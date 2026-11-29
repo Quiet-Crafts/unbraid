@@ -9,15 +9,28 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
+import okhttp3.ConnectionPool
+import okhttp3.Dns
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okio.BufferedSink
 import java.io.IOException
 import java.math.BigInteger
+import java.net.InetAddress
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 import java.security.KeyPairGenerator
 import java.security.NoSuchAlgorithmException
 import java.security.spec.NamedParameterSpec
 import java.util.Base64
+import java.util.concurrent.TimeUnit
 import java.util.zip.CRC32
 import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLException
 import kotlin.random.Random
 
 /** Curve25519 key pairs in WireGuard's base64 form, for providers that register our own public key. */
@@ -204,7 +217,101 @@ object Mullvad : Provider {
         val usable get() = wireguard.relays.filter { it.active && it.location in locations && Addr.server(it.ip) }
     }
 
-    private const val API = "https://api.mullvad.net"
+    private const val API_HOST = "api.mullvad.net"
+    private const val API = "https://$API_HOST"
+    private const val API_LIST_LIMIT = 8 shl 20
+    // Mullvad's production API bootstrap address (mullvad-api-constants).
+    private val bootstrapAddress = InetAddress.getByAddress(byteArrayOf(45, 83, 223.toByte(), 196.toByte()))
+    // Each fallback uses the current proxy selector and fresh sockets, including after a network change.
+    private fun bootstrapClient() = OkHttpClient.Builder()
+        .dns { host -> if (host == API_HOST) listOf(bootstrapAddress) else Dns.SYSTEM.lookup(host) }
+        .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+        .followRedirects(false)
+        .retryOnConnectionFailure(false)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
+        .build()
+
+    /** Kept injectable so tests can exercise fallback without reaching a real account or server. */
+    internal var bootstrapRequest: (String, String, Map<String, String>, String?) -> Pair<Int, String> = ::requestBootstrap
+
+    private fun requestBootstrap(method: String, url: String, headers: Map<String, String>, json: String?): Pair<Int, String> {
+        // Keep the URL, TLS identity and proxy selection intact. Only direct DNS resolution of this host is overridden.
+        val body = if (method == "GET") null else object : RequestBody() {
+            private val bytes = json.orEmpty().toByteArray()
+            override fun contentType() = json?.let { "application/json".toMediaType() }
+            override fun contentLength() = bytes.size.toLong()
+            override fun isOneShot() = true
+            override fun writeTo(sink: BufferedSink) { sink.write(bytes) }
+        }
+        val request = Request.Builder().url(url).method(method, body).header("Accept", "application/json").apply {
+            headers.forEach { (name, value) -> header(name, value) }
+        }.build()
+        return bootstrapClient().newCall(request).execute().use { response ->
+            val text = when {
+                method == "POST" -> String(response.body.byteStream().readNBytes(1 shl 20))
+                method == "GET" && response.isSuccessful -> {
+                    val bytes = response.body.byteStream().readNBytes(API_LIST_LIMIT + 1)
+                    if (bytes.size > API_LIST_LIMIT) throw IOException("Response too large")
+                    String(bytes)
+                }
+                else -> ""
+            }
+            response.code to text
+        }
+    }
+
+    /** One API operation. A successful fallback also supplies the path for its subsequent device requests. */
+    private class Api {
+        private var onBootstrap = false
+
+        // The token can be requested again. Creating or removing a device uses the selected path only once.
+        fun tokenReply(account: String): Pair<Int, String> {
+            val url = "$API/auth/v1/token"
+            val body = """{"account_number":"$account"}"""
+            return read({ postJsonRaw(url, body) }) { bootstrapRequest("POST", url, emptyMap(), body) }
+        }
+
+        fun accessToken(account: String) = token(tokenReply(account))
+
+        fun register(body: String, headers: Map<String, String>): Pair<Int, String> {
+            val url = "$API/accounts/v1/devices"
+            return if (onBootstrap) bootstrapRequest("POST", url, headers, body) else postJsonRaw(url, body, headers)
+        }
+
+        fun get(path: String, headers: Map<String, String> = emptyMap()): String {
+            val url = "$API/$path"
+            return read({ Http.get(url, headers) }) {
+                val (code, body) = bootstrapRequest("GET", url, headers, null)
+                if (code == 401 && headers.isNotEmpty()) throw Http.Refused()
+                if (code !in 200..299) throw Http.Status(code, "HTTP $code")
+                body
+            }
+        }
+
+        fun deleteDevice(id: String, headers: Map<String, String>) {
+            val url = "$API/accounts/v1/devices/${Http.enc(id)}"
+            if (onBootstrap) {
+                val (code, _) = bootstrapRequest("DELETE", url, headers, null)
+                if (code == 401) throw Http.Refused()
+                if (code !in 200..299) throw Http.Status(code, "HTTP $code")
+            } else {
+                Http.delete(url, headers)
+            }
+        }
+
+        private fun <T> read(system: () -> T, bootstrap: () -> T): T {
+            if (onBootstrap) return bootstrap()
+            return try {
+                system()
+            } catch (e: IOException) {
+                if (e !is UnknownHostException && e !is SocketException && e !is SocketTimeoutException && e !is SSLException) throw e
+                bootstrap().also { onBootstrap = true }
+            }
+        }
+    }
+
     private const val DNS = "10.64.0.1"
     private const val PORT = 51820
     /** Mullvad's Shadowsocks cipher and password, from mullvadvpn-app `tunnel-obfuscation/src/shadowsocks.rs`. */
@@ -237,19 +344,20 @@ object Mullvad : Provider {
     override fun signIn(input: Map<String, String>): String {
         val n = input["account"].orEmpty().filterNot { it.isWhitespace() || it == '-' }
         require(n.matches(Regex("\\d{16}"))) { "A Mullvad account number has 16 digits" }
-        val token = Http.signingIn("Mullvad doesn't recognise that account number") { accessToken(n) }
+        val api = Api()
+        val token = Http.signingIn("Mullvad doesn't recognise that account number") { api.accessToken(n) }
         val keys = WgKeys.generate()
         val reply = try {
-            postJsonRaw("$API/accounts/v1/devices", """{"pubkey":"${keys.public}","hijack_dns":false}""", bearer(token))
+            api.register("""{"pubkey":"${keys.public}","hijack_dns":false}""", bearer(token))
         } catch (e: IOException) {
-            return adopted(token, n, keys) ?: throw e
+            return adopted(api, token, n, keys) ?: throw e
         }
         // The registration went through, so the slot is taken by this key: a reply that says nothing the app can use
         // is reconciled as a reply that never arrived, and the id it did give releases the device when the list can't
         // hand it back, so a slot is given up rather than lost and only a device that stays is said to be left taken.
         return try { device(reply, n, keys.private) } catch (e: app.unbraid.vpn.Fail) {
-            adopted(token, n, keys) ?: run {
-                if (release(token, made(reply))) throw e
+            adopted(api, token, n, keys) ?: run {
+                if (release(api, token, made(reply))) throw e
                 throw DeviceLeftTaken(
                     "Mullvad took this device but its reply couldn't be used, so $APP couldn't find the device this " +
                         "sign-in made. Remove it in the Mullvad account page, then try again later")
@@ -258,7 +366,8 @@ object Mullvad : Provider {
     }
 
     override fun signOut(account: String): Boolean = account(account).let { a ->
-        released({ tokenReply(a.account) }) { token -> Http.delete("$API/accounts/v1/devices/${Http.enc(a.deviceId)}", bearer(token)) }
+        val api = Api()
+        released({ api.tokenReply(a.account) }) { token -> api.deleteDevice(a.deviceId, bearer(token)) }
     }
 
     /**
@@ -282,8 +391,9 @@ object Mullvad : Provider {
 
     override fun revoked(account: String): Boolean {
         val a = try { account(account) } catch (e: IOException) { return false }
-        return revoked({ tokenReply(a.account) }) { token ->
-            Http.get("$API/accounts/v1/devices/${Http.enc(a.deviceId)}", bearer(token))
+        val api = Api()
+        return revoked({ api.tokenReply(a.account) }) { token ->
+            api.get("accounts/v1/devices/${Http.enc(a.deviceId)}", bearer(token))
         }
     }
 
@@ -304,7 +414,8 @@ object Mullvad : Provider {
     /** This phone's device and how many of the slots are taken (the page's device count); offline, the name saved at sign-in. */
     override fun device(account: String): Device {
         val a = account(account)
-        val list = try { devices(Http.get("$API/accounts/v1/devices", bearer(accessToken(a.account)))) } catch (e: IOException) { null }
+        val api = Api()
+        val list = try { devices(api.get("accounts/v1/devices", bearer(api.accessToken(a.account)))) } catch (e: IOException) { null }
         return deviceLine(a, list)
     }
 
@@ -315,7 +426,10 @@ object Mullvad : Provider {
         return Device("Its own device${if (name.isNotBlank()) ", $name" else ""}, removed when you sign out", DEVICES, list?.size)
     }
 
-    override fun plan(account: String): String? = expiry(Http.get("$API/accounts/v1/accounts/me", bearer(accessToken(account(account).account))))?.let(Plans::line)
+    override fun plan(account: String): String? {
+        val api = Api()
+        return expiry(api.get("accounts/v1/accounts/me", bearer(api.accessToken(account(account).account))))?.let(Plans::line)
+    }
 
     /** The paid-until time (epoch seconds) from an `accounts/me` reply, e.g. "2026-11-22T12:00:00+00:00". */
     internal fun expiry(body: String) = Http.parsed("Mullvad") { NordApi.json.decodeFromString(AccountReply.serializer(), body) }
@@ -323,13 +437,9 @@ object Mullvad : Provider {
 
     private fun bearer(token: String) = mapOf("Authorization" to "Bearer $token")
 
-    private fun tokenReply(account: String) = postJsonRaw("$API/auth/v1/token", """{"account_number":"$account"}""")
-
-    private fun accessToken(account: String) = token(tokenReply(account))
-
     /** The device Mullvad registered for [keys] although its reply never arrived, if the account lists one. */
-    private fun adopted(token: String, account: String, keys: WgKeys.Keys): String? = try {
-        adopt(Http.get("$API/accounts/v1/devices", bearer(token)), account, keys)
+    private fun adopted(api: Api, token: String, account: String, keys: WgKeys.Keys): String? = try {
+        adopt(api.get("accounts/v1/devices", bearer(token)), account, keys)
     } catch (e: IOException) {
         null
     }
@@ -343,8 +453,8 @@ object Mullvad : Provider {
     }.getOrNull()?.takeIf { it.isNotBlank() }
 
     /** Deletes a device this sign-in made and can't use: true once Mullvad freed its slot or it was gone already. */
-    private fun release(token: String, id: String?): Boolean = id != null && try {
-        Http.delete("$API/accounts/v1/devices/${Http.enc(id)}", bearer(token))
+    private fun release(api: Api, token: String, id: String?): Boolean = id != null && try {
+        api.deleteDevice(id, bearer(token))
         true
     } catch (e: Http.Status) {
         // A 404 means the device is gone, so its slot is free: as sign-out's release reads the deletion.
@@ -403,7 +513,7 @@ object Mullvad : Provider {
         return l.match(loc, ownedOnly()).sortedWith(compareByDescending<Relay> { it.weight }.thenBy { it.hostname }).take(limit).map { server(it, l) }
     }
 
-    private fun fetch() = parse(Http.get("$API/${if (disguised()) "app/v1/relays" else "public/relays/wireguard/v2"}")).also { l ->
+    private fun fetch() = parse(Api().get(if (disguised()) "app/v1/relays" else "public/relays/wireguard/v2")).also { l ->
         val owned = l.usable.filter { it.owned }.mapTo(HashSet()) { Triple(it.hostname, it.ip, it.publicKey) }
         // Compared and published as one, so two reads finishing together can't hide a change from each other.
         val changed = synchronized(this) { (owned != ownedRelays).also { ownedRelays = owned; if (it) listVersion++ } }
