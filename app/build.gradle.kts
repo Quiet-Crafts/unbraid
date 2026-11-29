@@ -22,8 +22,8 @@ android {
         applicationId = "app.unbraid"
         minSdk = 33
         targetSdk = 37
-        versionCode = 94
-        versionName = "3.3.1"
+        versionCode = 95
+        versionName = "3.3.2"
         ndk { abiFilters += "arm64-v8a" }
     }
     signingConfigs {
