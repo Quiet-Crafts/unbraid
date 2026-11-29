@@ -66,6 +66,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.BuildConfig
 import app.unbraid.data.Providers
+import app.unbraid.data.disguise
 import app.unbraid.vpn.VpnState.Phase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -198,6 +199,17 @@ internal fun removeServerText(used: Int, refused: app.unbraid.data.CarriesDefaul
 
 /** The profile whose default a refused removal needs changed: null for the setup in use. */
 internal fun defaultHolder(refused: app.unbraid.data.CarriesDefault) = if (refused.live) null else refused.profiles.firstOrNull()
+
+/** Port and Junk packets don't apply while a disguise carries the tunnel: their rows keep the value and take no taps. */
+internal fun disguiseIdle(key: String, mode: String?): Boolean =
+    mode != null && (key == app.unbraid.data.PORT_OPT || key == app.unbraid.data.JUNK_OPT)
+
+/** How a disguised route's tunnel goes, said after its server name; null when no disguise is on. */
+internal fun disguiseLabel(mode: String?) = when (mode) {
+    "shadowsocks" -> "through Shadowsocks"
+    "v2ray" -> "through V2Ray"
+    else -> null
+}
 
 /** [rise]: the first rows' index on a page that plays the first-load reveal (the hub), or null. */
 private fun LazyListScope.group(title: String?, items: List<Item>, rise: Pair<Boolean, Int>? = null) {
@@ -517,10 +529,14 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         Item("This phone", d.line, d.url?.let { u -> { context.openUrl(u) } }, icon = Icons.info) { if (d.url != null) Icon(Icons.external, null, Modifier.size(20.dp), tint = Ink.dim) }
                     }))
                     val protect = pr.protection
+                    val disguiseMode = setup.disguise(pr.id)
                     val optItem = { o: app.unbraid.data.Opt ->
                         val v = setup.opt(pr.id, o.key)
-                        if (o.choices.isEmpty()) Item(o.label, o.sub, { ui.setOpt(pr.id, o.key, if (v == "on") "off" else "on"); Unit }, checked = v == "on") { Toggle(v == "on") }
-                        else Item(o.label, o.choices.firstOrNull { it.first == v }?.second ?: v?.takeIf(o::allows)?.let { "UDP $it" } ?: o.sub, { dialog = "opt:${pr.id}:${o.key}" }) { Chevron() }
+                        val idle = disguiseIdle(o.key, disguiseMode)
+                        // The value stays as it is; the row says why it no longer applies, and takes no taps.
+                        val sub = if (idle) "Not used while Disguise is on" else null
+                        if (o.choices.isEmpty()) Item(o.label, sub ?: o.sub, { ui.setOpt(pr.id, o.key, if (v == "on") "off" else "on"); Unit }.takeUnless { idle }, checked = v == "on") { Toggle(v == "on", enabled = !idle) }
+                        else Item(o.label, sub ?: o.choices.firstOrNull { it.first == v }?.second ?: v?.takeIf(o::allows)?.let { "UDP $it" } ?: o.sub, { dialog = "opt:${pr.id}:${o.key}" }.takeUnless { idle }) { Chevron() }
                     }
                     // Every provider's own blocking under one name and in one place; unbraid's filter on VPN routes replaces it
                     // (shown off, the choice kept). Without a switch the row leads to the filter.
@@ -541,7 +557,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         val sites = app.unbraid.data.Sites.applied(setup, reported = vpn.tsSuffix).count { it.value == r.id }
                         // A route that turned the provider's blocking on or off for itself says so.
                         val own = r.filter?.takeIf { protect != null }?.let { "${protect!!.label} ${if (it) "on" else "off"} here" }
-                        Item(r.name, listOfNotNull(if (r.id == setup.defaultRoute) "Default route" else "$apps ${if (apps == 1) "app" else "apps"}", sites.takeIf { it > 0 }?.let { if (it == 1) "1 website" else "$it websites" }, vpn.servers[r.id]?.name, own).joinToString(" · ")) { RouteMark(r.code, Ink.route(r.hue), Modifier.clearAndSetSemantics {}, hops = r.hops) }
+                        Item(r.name, listOfNotNull(if (r.id == setup.defaultRoute) "Default route" else "$apps ${if (apps == 1) "app" else "apps"}", sites.takeIf { it > 0 }?.let { if (it == 1) "1 website" else "$it websites" }, vpn.servers[r.id]?.name, disguiseLabel(disguiseMode), own).joinToString(" · ")) { RouteMark(r.code, Ink.route(r.hue), Modifier.clearAndSetSemantics {}, hops = r.hops) }
                     })
                     val adv = shownOpts.filter { it.advanced }
                     // How the key was made, read from its config, and where configs are managed: shown, never changed here.

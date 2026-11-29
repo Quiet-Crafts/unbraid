@@ -128,11 +128,21 @@ open class ProtonVpn(private val free: Boolean) : KeyProvider() {
             if (original == null && pin != null && pin.publicKey == trusted && Addr.server(pin.ip)) return verifiedLink(pin, a)
         }
         if (original == null && pin == null && matches(loc, null)) {
-            val row = try { entries() } catch (e: java.io.IOException) { throw Fail("The server address for this older $name config is unavailable. $reimport") }
+            val row = try { entries() } catch (e: java.io.IOException) {
+                throw Fail("This older $name config's server address can't be read now. Try again later, or sign in again with its whole .conf.")
+            }
                 .firstOrNull { it.wgpubkey == trusted && it.ipv4?.let(Addr::server) == true }
             if (row != null) return verifiedLink(Server("Configured server", row.ipv4!!, row.ipv4!!, trusted, -1), a)
         }
-        throw Unsupported("This $name config cannot verify ${loc.label}. Choose Configured server for this route, or sign in again with the intended server's .conf")
+        // An account saved before its config's endpoint was kept has no place to check against: say how to give it one.
+        // The imported file identifies a country at best, so a city, region or group route must change its place as well.
+        // Both texts fit the 160 characters Routes keeps of a message, so neither action is ever cut off.
+        if (original == null && !matches(loc, null)) throw Unsupported("This older $name config has no saved location. " + when {
+            loc.city != null || loc.cityId != null || loc.region != null || loc.group != null ->
+                "Re-import the .conf, then change this route to the country it names, or to Configured server."
+            else -> "Re-import the .conf in Settings: it must name this route's country, or choose Configured server."
+        })
+        throw Unsupported("This $name config cannot verify ${loc.label}. Choose Configured server, or sign in again with an .conf that names the country.")
     }
 }
 

@@ -68,6 +68,8 @@ object SpeedTest {
     private val _run = MutableStateFlow<Run?>(null)
     val run = _run.asStateFlow()
     @Volatile private var attempt = 0
+    /** The ndt7 run the current test dials on: its own cancel, so a newer test never clears a cancelled run's workers. */
+    private var ndt: Ndt7.Run? = null
     /** Guards [attempt] with [_run] and [_all]: a cancelled test can't publish once a newer one (or none) took over. */
     private val lock = Any()
     /** Tailscale exit-node switches, in order: a restore never overtakes the next test's switch. */
@@ -97,6 +99,7 @@ object SpeedTest {
         val node = if (exit.startsWith(NODE)) nodes().firstOrNull { NODE + it.ip == exit } ?: return false else null
         val tag = if (node != null) Compiler.TS_TAG else UnbraidVpn.tags[exit] ?: return false
         cancel()
+        val ndt = ndt7Run() // this run's own cancel: the one above stays cancelled, and this one starts alive
         if (Unbraid.store.testsToday >= PER_DAY) { _run.value = Run(exit, Phase.Failed, error = DAY_LIMIT); return false }
         val setup = UnbraidVpn.running ?: Unbraid.store.setup.value // what the engine runs, for the label and the record
         val route = setup.route(exit)
@@ -111,7 +114,7 @@ object SpeedTest {
         // An engine restart (a reload, or a move to new fake IPs) puts Tailscale back on its configured exit node.
         val engine = UnbraidVpn.state.value.engine
         val recordAs = Stats.note(exit, setup)
-        val mine = synchronized(lock) { _run.value = Run(exit); ++attempt }
+        val mine = synchronized(lock) { this.ndt = ndt; _run.value = Run(exit); ++attempt }
         val stop = { attempt != mine }
         // A tested node after an engine restart: what goes through Tailscale since leaves by the configured node.
         val moved = { node != null && UnbraidVpn.state.value.engine != engine }
@@ -121,7 +124,7 @@ object SpeedTest {
         val test = Runnable {
             try {
                 if (moved()) throw Moved() // before any of its own traffic, which would go through another engine
-                val located = Ndt7.locate(tag, home, strict = !anywhere)
+                val located = Ndt7.locate(ndt, tag, home, strict = !anywhere)
                 if (stop()) return@Runnable
                 if (moved()) throw Moved()
                 if (located == null) {
@@ -131,17 +134,17 @@ object SpeedTest {
                     return@Runnable
                 }
                 set { it.copy(server = located) }
-                val ping = Ndt7.ping(tag, located)
+                val ping = Ndt7.ping(ndt, tag, located)
                 if (stop()) return@Runnable
                 if (moved()) throw Moved()
                 set { it.copy(ping = ping, phase = Phase.Download) }
                 val t0 = SystemClock.elapsedRealtime()
                 val elapsed = { SystemClock.elapsedRealtime() - t0 }
-                val (server, down) = anyOf(located) { s -> Ndt7.download(tag, s.download, halt, firstData = { if (!flowed) { if (moved()) throw Moved(); flowed = true; if (!reserve(1, mine) && !stop()) throw DayLimit() } }) { bps -> set { it.copy(now = bps, elapsedMs = elapsed()) } } }
+                val (server, down) = anyOf(located) { s -> Ndt7.download(ndt, tag, s.download, halt, firstData = { if (!flowed) { if (moved()) throw Moved(); flowed = true; if (!reserve(1, mine) && !stop()) throw DayLimit() } }) { bps -> set { it.copy(now = bps, elapsedMs = elapsed()) } } }
                 if (stop()) return@Runnable
                 if (moved()) throw Moved()
                 set { it.copy(phase = Phase.Upload, down = down, now = 0, server = server, ping = it.ping.takeIf { server == located }) }
-                val up = Ndt7.upload(tag, server.upload, halt) { bps -> set { it.copy(now = bps, elapsedMs = elapsed()) } }
+                val up = Ndt7.upload(ndt, tag, server.upload, halt) { bps -> set { it.copy(now = bps, elapsedMs = elapsed()) } }
                 if (stop()) return@Runnable
                 // Moved to another provider or server meanwhile: the numbers belong to neither.
                 if (Stats.idOf(exit, UnbraidVpn.running ?: setup) != recordAs) { set { it.copy(phase = Phase.Failed, error = "The route changed during the test. Try again.") }; return@Runnable }
@@ -182,7 +185,8 @@ object SpeedTest {
 
     // ---- every exit at once ----------------------------------------------------------------------------------------
 
-    /** Most exits in one combined run: a few people's worth of tests, well inside what M-Lab's terms expect. */
+    /** Most routes in one combined run: a few people's worth of tests, well inside what M-Lab's terms expect. The sheet
+     *  caps the ticks at this and says so, so the count GO promises is the count that runs. */
     const val MAX_TOGETHER = 10
     /** A combined figure needs the exits to have run together at least this long. */
     const val MIN_OVERLAP_MS = 3000L
@@ -229,13 +233,14 @@ object SpeedTest {
      */
     fun startAll(exits: List<String>, metered: Boolean): Boolean {
         val setup = Unbraid.store.setup.value
-        val legs = exits.distinct().filter { setup.route(it) != null }.take(MAX_TOGETHER)
+        val legs = togetherRun(exits.filter { setup.route(it) != null })
         if (legs.size < 2 || UnbraidVpn.probe == null) return false
         cancel()
+        val ndt = ndt7Run() // this run's own cancel: the one above stays cancelled, and this one starts alive
         val id = System.currentTimeMillis()
         val epoch = Stats.epoch
         val recordAs = legs.associateWith { Stats.note(it, setup) }
-        val mine = synchronized(lock) { _all.value = All(id, legs.map { Leg(it) }, metered); ++attempt }
+        val mine = synchronized(lock) { this.ndt = ndt; _all.value = All(id, legs.map { Leg(it) }, metered); ++attempt }
         val stop = { attempt != mine }
         val set = { f: (All) -> All -> synchronized(lock) { if (!stop()) _all.value?.let { _all.value = f(it) } } }
         val leg = { exit: String, f: (Leg) -> Leg -> set { a -> a.legs.map { if (it.exit == exit) f(it) else it }.let { l -> a.copy(legs = l, now = l.sumOf { it.now }) } } }
@@ -268,7 +273,7 @@ object SpeedTest {
             if (going.size < 2) return failed("At least two routes need a test server to run together.")
             if (!fits(Unbraid.store.testsToday, going.size)) return failed("M-Lab allows $PER_DAY tests a day; this run needs ${going.size} of them. Try fewer routes, or tomorrow.")
             set { it.copy(legs = going, phase = Phase.Preparing) }
-            parallel(going.map { it.exit }) { e -> val p = Ndt7.ping(tag(e), going.first { it.exit == e }.server!!); leg(e) { it.copy(ping = p) } }
+            parallel(going.map { it.exit }) { e -> val p = Ndt7.ping(ndt, tag(e), going.first { it.exit == e }.server!!); leg(e) { it.copy(ping = p) } }
             if (stop()) return
             // The server keeps this with each result, so M-Lab's data shows the line was shared. Nothing that ties
             // the exits' addresses to each other (no run id): they are published, and some are the person's own.
@@ -279,14 +284,14 @@ object SpeedTest {
             val t0 = SystemClock.elapsedRealtime()
             val ok = { _all.value?.legs.orEmpty().filter { it.error == null }.map { it.exit } }
             val down = phase(Phase.Download, going.map { it.exit }, t0, flowed) { e, sample, rate ->
-                val (s, r) = anyOf(going.first { it.exit == e }.server!!) { s -> Ndt7.download(tag(e), s.download, stop, extra, sample, { if (flowed.add(e) && !reserve(1, mine) && !stop()) throw DayLimit() }, rate) }
+                val (s, r) = anyOf(going.first { it.exit == e }.server!!) { s -> Ndt7.download(ndt, tag(e), s.download, stop, extra, sample, { if (flowed.add(e) && !reserve(1, mine) && !stop()) throw DayLimit() }, rate) }
                 // Another of Locate's servers took the test: its ping wasn't measured, and the card names it.
                 if (s != going.first { it.exit == e }.server) leg(e) { it.copy(server = s, ping = null) }
                 used[e] = s; r
             }
             if (stop()) return
             combined(ok().takeIf { it.size >= 2 }.orEmpty().map { down.getValue(it) })?.let { (bps, ms) -> set { it.copy(down = bps, windowMs = ms) } } ?: return failed(apart(ok().size))
-            val up = phase(Phase.Upload, ok(), t0, flowed) { e, sample, rate -> Ndt7.upload(tag(e), used.getValue(e).upload, stop, extra, sample, rate) }
+            val up = phase(Phase.Upload, ok(), t0, flowed) { e, sample, rate -> Ndt7.upload(ndt, tag(e), used.getValue(e).upload, stop, extra, sample, rate) }
             if (stop()) return
             // An exit moved to another provider or server meanwhile: its numbers belong to neither.
             val running = UnbraidVpn.running ?: setup
@@ -336,10 +341,10 @@ object SpeedTest {
                     val country = setup.route(e)?.takeIf { !it.imported && it.tsExit == null }?.loc?.countryCode?.uppercase()
                     try {
                         if (stop()) return@parallel // cancelled: nothing more is asked of M-Lab
-                        val s = Ndt7.locate(tag(e), country)
+                        val s = Ndt7.locate(ndt, tag(e), country)
                         // Outside the lock: a slow answer mustn't hold up a cancel on the main thread.
                         // Optional: a failed nearby lookup keeps the confirmed "none in its country"; M-Lab's limit still says so.
-                        val near = if (s == null && !stop()) runCatching { Ndt7.locate(tag(e), country, strict = false) }.getOrElse { if (it is Ndt7.Limited) throw it else null } else null
+                        val near = if (s == null && !stop()) runCatching { Ndt7.locate(ndt, tag(e), country, strict = false) }.getOrElse { if (it is Ndt7.Limited) throw it else null } else null
                         leg(e) { if (s != null) it.copy(server = s) else it.copy(missing = true, server = near) }
                     } catch (x: Ndt7.Limited) { leg(e) { it.copy(limited = true) } }
                     catch (x: Exception) { leg(e) { it.copy(error = "M-Lab couldn't be reached through it.") } }
@@ -452,7 +457,7 @@ object SpeedTest {
         attempt++
         proceed = null
         if (testing || _all.value?.phase == Phase.Deciding) {
-            Ndt7.abort()
+            ndt?.abort()
             if (_run.value?.phase.busy) _run.value = null
             _all.value = null
             if (wasNode) restoreNode()
@@ -463,3 +468,9 @@ object SpeedTest {
     /** Leaving the result screen forgets the last run (it's in History if stats are on). */
     fun clear() = synchronized(lock) { if (!testing) { _run.value = null; if (_all.value?.phase != Phase.Deciding) _all.value = null } }
 }
+
+/**
+ * The routes a combined run measures: the ones given, each once, at most [SpeedTest.MAX_TOGETHER]. The sheet caps the
+ * ticks at the same number and says so, so the count GO promises is the count that runs.
+ */
+internal fun togetherRun(exits: List<String>) = exits.distinct().take(SpeedTest.MAX_TOGETHER)

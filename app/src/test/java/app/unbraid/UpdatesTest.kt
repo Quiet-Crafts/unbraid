@@ -86,6 +86,21 @@ class UpdatesTest {
         assertFalse(result.enabled); assertEquals(old, result.latest); assertFalse(result.failed); assertEquals(result, s.updates)
     }
 
+    /**
+     * A check that stops after it recorded its attempt (the app was killed, or the fetch was cancelled) is due again in
+     * an hour, not the next day: the attempt is saved as one that got no answer.
+     */
+    @Test fun anInterruptedCheckIsRetriedOnTheShortInterval() = runBlocking {
+        val s = store()
+        s.updates = UpdateState(enabled = true, lastAttemptMs = 1_000)
+        var fetched = false
+        try {
+            Updates.check(s, 1, 100_000_000) { fetched = true; throw kotlinx.coroutines.CancellationException("interrupted") }
+        } catch (_: kotlinx.coroutines.CancellationException) { }
+        assertTrue(fetched); assertEquals(100_000_000L, s.updates.lastAttemptMs)
+        assertTrue("an interrupted check waits an hour", Updates.due(s.updates, 100_000_000 + 3_600_000))
+    }
+
     /** The check names only the app and its version: no phone model or Android version, which the system's own agent would send. */
     @Test fun updateCheckSendsANeutralAgent() = runBlocking {
         val original = app.unbraid.data.Http.open

@@ -30,6 +30,7 @@ import kotlin.random.Random
 
 class MullvadTest {
     private val list = Mullvad.parse(javaClass.getResource("/mullvad_relays.json")!!.readText())
+    private val appV1 by lazy { Mullvad.parse(javaClass.getResource("/mullvad_app_v1.json")!!.readText()) }
     private val acct = Mullvad.Account("1234567890123456", "cHJpdmF0ZS1wcml2YXRlLXByaXZhdGUtcHJpdmF0ZTE=", "10.66.12.34/32", "dev-1")
 
     private fun hex(s: String) = ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
@@ -214,12 +215,81 @@ class MullvadTest {
         }
     }
 
+    @Test fun appV1ListParsesSsRangesAndExtras() {
+        assertEquals(listOf(listOf(51900, 51949)), appV1.wireguard.ssRanges)
+        val tia = appV1.wireguard.relays.first { it.hostname == "al-tia-wg-001" }
+        assertEquals("45.142.26.12", tia.ssExtra.first())
+        assertTrue(tia.ssExtra.any { ':' in it })
+        assertFalse(appV1.usable.any { it.hostname == "au-per-wg-002" })
+    }
+
+    @Test fun v2ListHasNoSsIngress() {
+        assertTrue(list.wireguard.ssRanges.isEmpty())
+        assertTrue(list.usable.all { Mullvad.ssIngress(it, list).isEmpty() })
+    }
+
+    @Test fun ssIngressPrimaryThenIpv4Extras() {
+        val tia = appV1.usable.first { it.hostname == "al-tia-wg-001" }
+        val got = Mullvad.ssIngress(tia, appV1)
+        assertEquals(listOf("45.142.26.2", "45.142.26.12", "45.142.26.13", "45.142.26.14", "45.142.26.15", "45.142.26.16"), got.map { it.ip })
+        assertEquals(1, got.map { it.port }.distinct().size)
+        assertTrue(got.all { it.port in 51900..51949 })
+    }
+
+    @Test fun ipv6OnlyOrMissingExtrasKeepThePrimary() {
+        for (host in listOf("au-syd-wg-001", "au-syd-wg-101")) {
+            val r = appV1.usable.first { it.hostname == host }
+            assertEquals(listOf(r.ip), Mullvad.ssIngress(r, appV1).map { it.ip })
+        }
+    }
+
+    @Test fun ssPortIsInRangeAndStable() {
+        val tia = appV1.usable.first { it.hostname == "al-tia-wg-001" }
+        val got = Mullvad.ssIngress(tia, appV1)
+        assertTrue(got.isNotEmpty() && got.all { it.port in 51900..51949 })
+        assertEquals(got, Mullvad.ssIngress(tia, appV1))
+        val reparsed = Mullvad.parse(javaClass.getResource("/mullvad_app_v1.json")!!.readText())
+        assertEquals(got, Mullvad.ssIngress(reparsed.usable.first { it.hostname == "al-tia-wg-001" }, reparsed))
+    }
+
+    private fun ssList(ranges: String, extras: String = "[]") = Mullvad.parse("""{"locations":{"xx-aaa":{"country":"X","city":"A"}},"wireguard":{"relays":[
+        {"hostname":"xx-aaa-wg-001","location":"xx-aaa","active":true,"ipv4_addr_in":"45.142.26.2","public_key":"k","shadowsocks_extra_addr_in":$extras}],
+        "shadowsocks_port_ranges":$ranges}}""")
+
+    @Test fun badRangesAndAddressesAreIgnored() {
+        val bad = ssList("[[51949,51900],[0,10],[70000,70001],[51900]]")
+        assertTrue(Mullvad.ssIngress(bad.usable.single(), bad).isEmpty())
+        val ok = ssList("[[51900,51949]]", """["127.0.0.1","10.1.2.3","not-an-ip","45.142.26.12"]""")
+        assertEquals(listOf("45.142.26.2", "45.142.26.12"), Mullvad.ssIngress(ok.usable.single(), ok).map { it.ip })
+    }
+
+    @Test fun malformedSsFieldsLeaveTheListUsable() {
+        val l = ssList("""[null,"x",[1],[51900,51949]]""", """[{},5,"45.142.26.12"]""")
+        val r = l.usable.single()
+        assertEquals(listOf(listOf(51900, 51949)), l.wireguard.ssRanges)
+        assertEquals(listOf("45.142.26.12"), r.ssExtra)
+        val got = Mullvad.ssIngress(r, l)
+        assertEquals(listOf("45.142.26.2", "45.142.26.12"), got.map { it.ip })
+        assertTrue(got.all { it.port in 51900..51949 })
+        assertEquals("45.142.26.2", Mullvad.link(l, Location("mullvad", countryCode = "XX"), acct).server.ip)
+        // A wholly wrong type for either field still leaves the list usable.
+        assertTrue(ssList("\"51900\"").wireguard.ssRanges.isEmpty())
+        assertTrue(ssList("[[51900,51949]]", "5").wireguard.relays.single().ssExtra.isEmpty())
+    }
+
+    @Test fun fullWidthAndOverlappingRangesPickOnePortCheaply() {
+        fun port(ranges: String) = ssList(ranges).let { l -> Mullvad.ssIngress(l.usable.single(), l).single().port }
+        assertTrue(port("[[1,65535]]") in 1..65535)
+        assertEquals(port("[[51900,51960]]"), port("[[51900,51949],[51920,51960]]"))
+        assertEquals(port("[[51900,51949]]"), port("[[51920,51949],[51900,51919]]"))
+    }
+
     @Test fun automaticPortsAndBlockingCategories() {
         assertEquals(listOf(51820, 53, 123, 4500), Mullvad.link(list, Location("mullvad", countryCode = "NL"), acct).ports)
         assertEquals("100.64.0.7", Mullvad.blockingDns { null })
         assertEquals("100.64.0.47", Mullvad.blockingDns { if (it == "adult" || it == "social") "on" else "off" })
         assertEquals("100.64.0.63", Mullvad.blockingDns { "on" })
-        assertEquals(listOf("adult", "gambling", "social", "owned", "port"), Mullvad.options("").map { it.key })
+        assertEquals(listOf("adult", "gambling", "social", "owned", "port", "disguise"), Mullvad.options("").map { it.key })
     }
 
     @Test fun unknownCountryFails() {

@@ -36,7 +36,7 @@ class DebugHooks : BroadcastReceiver() {
                         "account ${p.id} ok, ${p.countries(s.accounts.value.getValue(p.id)).size} countries"
                     }
                     "health" -> kotlinx.coroutines.runBlocking { val out = mutableListOf<String>(); for (t in UnbraidVpn.tags.values.distinct().filter { it.startsWith("r-") }) out += "$t=${app.unbraid.vpn.Health.reachable(t)}"; out.joinToString() }
-                    "ndt" -> { val t = i.getStringExtra("arg")!!; val sv = app.unbraid.stats.Ndt7.locate(t, null)!!; "ndt $t ${sv.city} ping=${app.unbraid.stats.Ndt7.ping(t, sv)}ms down=${app.unbraid.stats.Ndt7.download(t, sv.download, { false }) {} / 1_000_000}Mbps" }
+                    "ndt" -> { val t = i.getStringExtra("arg")!!; val run = app.unbraid.stats.ndt7Run(); val sv = app.unbraid.stats.Ndt7.locate(run, t, null)!!; "ndt $t ${sv.city} ping=${app.unbraid.stats.Ndt7.ping(run, t, sv)}ms down=${app.unbraid.stats.Ndt7.download(run, t, sv.download, { false }) {} / 1_000_000}Mbps" }
                     "dl" -> { val (t, host, path) = i.getStringExtra("arg")!!.split('|'); val c = app.unbraid.vpn.Probe.open(t, host)
                         c.output.write("GET $path HTTP/1.0\r\nHost: $host\r\n\r\n".toByteArray()); app.unbraid.vpn.Probe.head(c.input)
                         val buf = ByteArray(1 shl 16); val t0 = System.nanoTime(); var n = 0L

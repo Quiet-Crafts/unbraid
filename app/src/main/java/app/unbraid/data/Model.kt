@@ -62,6 +62,8 @@ data class WgPeer(
     val keepalive: Int? = null,
     /** Carried inside V2Ray (VMess over TCP, dressed as web traffic) to this server, for networks that block VPNs. */
     val vmess: Vmess? = null,
+    /** Carried inside a UDP Shadowsocks hop to this server; its peer address is 127.0.0.1 at the endpoint's port. */
+    val ss: SsHop? = null,
     /** Random packets the engine sends before each handshake ([app.unbraid.data.JUNK_OPT]); 0 = none. */
     val junk: Int = 0,
 )
@@ -75,6 +77,16 @@ data class WgIdentity(val name: String, val endpoint: String, val publicKey: Str
 /** A provider's V2Ray server for a disguised WireGuard tunnel: address, TCP port and the account-wide user id. */
 @Serializable
 data class Vmess(val server: String, val port: Int, val uuid: String)
+
+/** AEAD methods only: the engine refuses the older, unauthenticated ones. */
+val SS_HOP_METHODS = setOf("aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305")
+
+/** A provider's Shadowsocks hop for a disguised WireGuard tunnel: address, UDP port, AEAD method and password. */
+@Serializable
+data class SsHop(val server: String, val port: Int, val method: String, val password: String) {
+    /** Whether this hop can be used: a server on the internet, a port, an AEAD method and a password. */
+    fun valid() = Addr.server(server) && port in 1..65535 && method in SS_HOP_METHODS && password.isNotEmpty()
+}
 
 /** An imported OpenVPN profile (ExpressVPN, CyberGhost…): the raw .ovpn plus its login. */
 @Serializable
@@ -291,7 +303,7 @@ fun String.takeGraphemes(n: Int): String = chars(this).let { b -> var end = 0; r
  * The newest [Setup.version]. 2: every value is written, defaults too (older files left out those equal to a default).
  * 3: website routes, which an older build would drop without a word; only a setup that has one is saved as 3 ([Setup.stamped]).
  */
-const val VERSION = 9
+const val VERSION = 10
 
 @Serializable
 data class Setup(
@@ -591,6 +603,7 @@ data class Setup(
     fun site(name: String?, site: String, routeId: String?) = editing(name) { it.copy(sites = if (routeId == null) it.sites - site else it.sites + (site to routeId)) }
 
     /**
+     * Format 10 protects Disguise: Shadowsocks, which builds before it would run as plain WireGuard.
      * Format 9 protects a local proxy as a default, which builds before it refuse to load. Format 8 protects the UDP opt-in from older readers. Format 7 protects local proxy settings from being read as a provider route. Format 6 keeps restore deadlines.
      * Format 5 for signer-gated app choices, including legacy grants awaiting approval. Format 4 with a
      * Via somewhere, format 3 with a website route or a Block, so a setup without
@@ -598,6 +611,7 @@ data class Setup(
      * server, drop the websites, and take a blocked app for one on a route that is gone.
      */
     val stamped get() = copy(version = when {
+        opts.values.any { it[DISGUISE_OPT] == "shadowsocks" } -> 10
         routes.filter { it.socks5 != null }.any { r -> (profiles + live).any { it.defaultRoute == r.id } } -> 9
         routes.any { it.socks5?.allowUdp == true } || servers.any { it.socks5?.allowUdp == true } -> 8
         routes.any { it.socks5 != null } || servers.any { it.socks5 != null } -> 7

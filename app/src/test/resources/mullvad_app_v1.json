@@ -1,0 +1,324 @@
+{
+ "locations": {
+  "al-tia": {
+   "country": "Albania",
+   "city": "Tirana",
+   "latitude": 41.327953,
+   "longitude": 19.819025
+  },
+  "au-syd": {
+   "country": "Australia",
+   "city": "Sydney",
+   "latitude": -33.861481,
+   "longitude": 151.205475
+  },
+  "au-per": {
+   "country": "Australia",
+   "city": "Perth",
+   "latitude": -31.953512,
+   "longitude": 115.857048
+  },
+  "ar-bue": {
+   "country": "Argentina",
+   "city": "Buenos Aires",
+   "latitude": -34.474561,
+   "longitude": -58.664522
+  }
+ },
+ "wireguard": {
+  "relays": [
+   {
+    "hostname": "al-tia-wg-001",
+    "location": "al-tia",
+    "active": true,
+    "owned": false,
+    "provider": "iRegister",
+    "stboot": true,
+    "ipv4_addr_in": "45.142.26.2",
+    "include_in_country": true,
+    "weight": 100,
+    "public_key": "ofyfRvMPB0PPIGGItNL+5tNdvTKXuWye5CfjPgPNvQ8=",
+    "ipv6_addr_in": "2a04:27c0:0:e::f001",
+    "daita": true,
+    "shadowsocks_extra_addr_in": [
+     "45.142.26.12",
+     "45.142.26.13",
+     "45.142.26.14",
+     "45.142.26.15",
+     "45.142.26.16",
+     "2a04:27c0:0:e::b002",
+     "2a04:27c0:0:e::b003",
+     "2a04:27c0:0:e::b004",
+     "2a04:27c0:0:e::b005",
+     "2a04:27c0:0:e::b006",
+     "2a04:27c0:0:e::b007",
+     "2a04:27c0:0:e::b008",
+     "2a04:27c0:0:e::b009",
+     "2a04:27c0:0:e::b00a",
+     "2a04:27c0:0:e::b00b",
+     "2a04:27c0:0:e::b00c",
+     "2a04:27c0:0:e::b00d",
+     "2a04:27c0:0:e::b00e",
+     "2a04:27c0:0:e::b00f",
+     "2a04:27c0:0:e::b010",
+     "2a04:27c0:0:e::b011",
+     "2a04:27c0:0:e::b012",
+     "2a04:27c0:0:e::b013",
+     "2a04:27c0:0:e::b014",
+     "2a04:27c0:0:e::b015",
+     "2a04:27c0:0:e::b016",
+     "2a04:27c0:0:e::b017",
+     "2a04:27c0:0:e::b018",
+     "2a04:27c0:0:e::b019",
+     "2a04:27c0:0:e::b01a",
+     "2a04:27c0:0:e::b01b",
+     "2a04:27c0:0:e::b01c",
+     "2a04:27c0:0:e::b01d",
+     "2a04:27c0:0:e::b01e",
+     "2a04:27c0:0:e::b01f"
+    ],
+    "features": {
+     "daita": {},
+     "lwo": {},
+     "quic": {
+      "addr_in": [
+       "45.142.26.8",
+       "45.142.26.9",
+       "45.142.26.10",
+       "45.142.26.11",
+       "2a04:27c0:0:e::c002",
+       "2a04:27c0:0:e::c003",
+       "2a04:27c0:0:e::c004",
+       "2a04:27c0:0:e::c005",
+       "2a04:27c0:0:e::c006",
+       "2a04:27c0:0:e::c007",
+       "2a04:27c0:0:e::c008",
+       "2a04:27c0:0:e::c009",
+       "2a04:27c0:0:e::c00a",
+       "2a04:27c0:0:e::c00b",
+       "2a04:27c0:0:e::c00c",
+       "2a04:27c0:0:e::c00d",
+       "2a04:27c0:0:e::c00e",
+       "2a04:27c0:0:e::c00f",
+       "2a04:27c0:0:e::c010",
+       "2a04:27c0:0:e::c011",
+       "2a04:27c0:0:e::c012",
+       "2a04:27c0:0:e::c013",
+       "2a04:27c0:0:e::c014",
+       "2a04:27c0:0:e::c015",
+       "2a04:27c0:0:e::c016",
+       "2a04:27c0:0:e::c017",
+       "2a04:27c0:0:e::c018",
+       "2a04:27c0:0:e::c019",
+       "2a04:27c0:0:e::c01a",
+       "2a04:27c0:0:e::c01b",
+       "2a04:27c0:0:e::c01c",
+       "2a04:27c0:0:e::c01d",
+       "2a04:27c0:0:e::c01e",
+       "2a04:27c0:0:e::c01f"
+      ],
+      "token": "d18a23fc-7d5e-4fd2-8372-5e0e73de741a",
+      "domain": "al-tia-wg-001.blockerad.eu"
+     }
+    }
+   },
+   {
+    "hostname": "au-syd-wg-001",
+    "location": "au-syd",
+    "active": true,
+    "owned": false,
+    "provider": "M247",
+    "stboot": true,
+    "ipv4_addr_in": "146.70.200.2",
+    "include_in_country": true,
+    "weight": 100,
+    "public_key": "4JpfHBvthTFOhCK0f5HAbzLXAVcB97uAkuLx7E8kqW0=",
+    "ipv6_addr_in": "2001:ac8:84:5::f001",
+    "shadowsocks_extra_addr_in": [
+     "2001:ac8:84:5::b001",
+     "2001:ac8:84:5::b002",
+     "2001:ac8:84:5::b003"
+    ],
+    "features": {
+     "quic": {
+      "addr_in": [
+       "2001:ac8:84:5::c001",
+       "2001:ac8:84:5::c002",
+       "2001:ac8:84:5::c003"
+      ],
+      "token": "d18a23fc-7d5e-4fd2-8372-5e0e73de741a",
+      "domain": "au-syd-wg-001.blockerad.eu"
+     }
+    }
+   },
+   {
+    "hostname": "au-syd-wg-101",
+    "location": "au-syd",
+    "active": true,
+    "owned": false,
+    "provider": "xtom",
+    "stboot": true,
+    "ipv4_addr_in": "103.136.147.3",
+    "include_in_country": true,
+    "weight": 100,
+    "public_key": "NKP4jSvSDZg5HJ3JxpGYMxIYt7QzoxSFrU2F0m1ZxwA=",
+    "ipv6_addr_in": "2a11:3:500::f001"
+   },
+   {
+    "hostname": "au-per-wg-002",
+    "location": "au-per",
+    "active": false,
+    "owned": false,
+    "provider": "hostuniversal",
+    "stboot": true,
+    "ipv4_addr_in": "158.173.123.81",
+    "include_in_country": true,
+    "weight": 100,
+    "public_key": "crTrjN1YwjM+Q6z6KhMZmSNKkuu7JN39tum18sW0rCo=",
+    "ipv6_addr_in": "2406:d501:f:dff::f001",
+    "shadowsocks_extra_addr_in": [
+     "158.173.123.87",
+     "158.173.123.88",
+     "158.173.123.89",
+     "158.173.123.90",
+     "158.173.123.91",
+     "2406:d501:f:dff::b002",
+     "2406:d501:f:dff::b003",
+     "2406:d501:f:dff::b004",
+     "2406:d501:f:dff::b005",
+     "2406:d501:f:dff::b006",
+     "2406:d501:f:dff::b007",
+     "2406:d501:f:dff::b008",
+     "2406:d501:f:dff::b009",
+     "2406:d501:f:dff::b00a",
+     "2406:d501:f:dff::b00b",
+     "2406:d501:f:dff::b00c",
+     "2406:d501:f:dff::b00d",
+     "2406:d501:f:dff::b00e",
+     "2406:d501:f:dff::b00f",
+     "2406:d501:f:dff::b010",
+     "2406:d501:f:dff::b011",
+     "2406:d501:f:dff::b012",
+     "2406:d501:f:dff::b013",
+     "2406:d501:f:dff::b014",
+     "2406:d501:f:dff::b015",
+     "2406:d501:f:dff::b016",
+     "2406:d501:f:dff::b017",
+     "2406:d501:f:dff::b018",
+     "2406:d501:f:dff::b019",
+     "2406:d501:f:dff::b01a",
+     "2406:d501:f:dff::b01b",
+     "2406:d501:f:dff::b01c",
+     "2406:d501:f:dff::b01d",
+     "2406:d501:f:dff::b01e",
+     "2406:d501:f:dff::b01f"
+    ],
+    "features": {
+     "lwo": {},
+     "quic": {
+      "addr_in": [
+       "158.173.123.92",
+       "158.173.123.93",
+       "158.173.123.94",
+       "158.173.123.95",
+       "158.173.123.96",
+       "2406:d501:f:dff::c002",
+       "2406:d501:f:dff::c003",
+       "2406:d501:f:dff::c004",
+       "2406:d501:f:dff::c005",
+       "2406:d501:f:dff::c006",
+       "2406:d501:f:dff::c007",
+       "2406:d501:f:dff::c008",
+       "2406:d501:f:dff::c009",
+       "2406:d501:f:dff::c00a",
+       "2406:d501:f:dff::c00b",
+       "2406:d501:f:dff::c00c",
+       "2406:d501:f:dff::c00d",
+       "2406:d501:f:dff::c00e",
+       "2406:d501:f:dff::c00f",
+       "2406:d501:f:dff::c010",
+       "2406:d501:f:dff::c011",
+       "2406:d501:f:dff::c012",
+       "2406:d501:f:dff::c013",
+       "2406:d501:f:dff::c014",
+       "2406:d501:f:dff::c015",
+       "2406:d501:f:dff::c016",
+       "2406:d501:f:dff::c017",
+       "2406:d501:f:dff::c018",
+       "2406:d501:f:dff::c019",
+       "2406:d501:f:dff::c01a",
+       "2406:d501:f:dff::c01b",
+       "2406:d501:f:dff::c01c",
+       "2406:d501:f:dff::c01d",
+       "2406:d501:f:dff::c01e",
+       "2406:d501:f:dff::c01f"
+      ],
+      "token": "d18a23fc-7d5e-4fd2-8372-5e0e73de741a",
+      "domain": "au-per-wg-002.blockerad.eu"
+     }
+    }
+   },
+   {
+    "hostname": "ar-bue-wg-001",
+    "location": "ar-bue",
+    "active": true,
+    "owned": false,
+    "provider": "DataPacket",
+    "stboot": true,
+    "ipv4_addr_in": "149.22.83.2",
+    "include_in_country": true,
+    "weight": 100,
+    "public_key": "1WN0Mqa0Azw7cYYEamHPgHXE8SuylNIG2QobZKOaclA=",
+    "ipv6_addr_in": "2a02:6ea0:f002:1::f001",
+    "shadowsocks_extra_addr_in": [
+     "149.22.83.5",
+     "2a02:6ea0:f002:1::b001",
+     "2a02:6ea0:f002:1::b002",
+     "2a02:6ea0:f002:1::b003"
+    ],
+    "features": {
+     "quic": {
+      "addr_in": [
+       "149.22.83.4",
+       "2a02:6ea0:f002:1::c001",
+       "2a02:6ea0:f002:1::c002",
+       "2a02:6ea0:f002:1::c003"
+      ],
+      "token": "d18a23fc-7d5e-4fd2-8372-5e0e73de741a",
+      "domain": "ar-bue-wg-001.blockerad.eu"
+     }
+    }
+   }
+  ],
+  "port_ranges": [
+   [
+    53,
+    53
+   ],
+   [
+    123,
+    123
+   ],
+   [
+    4000,
+    33433
+   ],
+   [
+    33565,
+    51820
+   ],
+   [
+    52001,
+    60000
+   ]
+  ],
+  "shadowsocks_port_ranges": [
+   [
+    51900,
+    51949
+   ]
+  ],
+  "ipv4_gateway": "10.64.0.1",
+  "ipv6_gateway": "fc00:bbbb:bbbb:bb01::1"
+ }
+}

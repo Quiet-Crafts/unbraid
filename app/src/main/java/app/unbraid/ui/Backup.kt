@@ -84,6 +84,17 @@ fun passProblem(pass: String, again: String, keys: Boolean): String? = when {
     else -> null
 }
 
+/**
+ * [plain] sealed with [pass], then read back as a restore would read it: a setup too large for one file says so, with
+ * what to remove ([app.unbraid.data.Backup.Reason.TooBig]), never the restore error a file too large to read gives
+ * ([app.unbraid.data.Backup.Reason.Unrestorable]). Throws [app.unbraid.data.Backup.Failed].
+ */
+internal fun sealChecked(plain: ByteArray, pass: String): ByteArray {
+    val sealed = Backup.seal(plain, pass)
+    Backup.readBack(plain)
+    return sealed
+}
+
 /** Said when the save picker gave a file that already holds something ([saveInto]). */
 private const val SAVE_TAKEN = "unbraid saves a backup only to a new file, so that one was left as it is. Save again and choose a new name."
 
@@ -333,8 +344,8 @@ class BackupFlow(private val ui: Ui) {
                 runCatching {
                     val now = System.currentTimeMillis()
                     val plain = Backup.export(setup.resolveWaiting(now, installed), BuildConfig.VERSION_NAME, now, withKeys)
-                    // Read back first: a backup that couldn't be restored is said now, while the setup can still be mended.
-                    try { Backup.readBack(plain); Backup.seal(plain, p) } finally { plain.fill(0) }
+                    // Read back too: a backup that couldn't be restored is said now, while the setup can still be mended.
+                    try { sealChecked(plain, p) } finally { plain.fill(0) }
                 }
             }
             busy = false

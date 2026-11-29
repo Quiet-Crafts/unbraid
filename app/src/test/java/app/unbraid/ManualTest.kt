@@ -382,8 +382,9 @@ class ManualTest {
         val longPw = Base64.getEncoder().encodeToString(("aes-256-gcm:" + "p".repeat(2000)).toByteArray())
         rejects("credentials are too long") { Manual.parseSs("ss://$longPw@h.example:1") }
         rejects("credentials are too long") { Manual.parseSs("ss://aes-256-gcm:" + "p".repeat(2000) + "@h.example:1") }
-        rejects("name is too long") { Manual.parseSs("ss://$ok@h.example:1#" + "n".repeat(200)) }
         rejects("name is too long") { Manual.parseSs("ss://$ok@h.example:1", "n".repeat(200)) }
+        // A fragment longer than a name may be is shortened, so a link carrying one still imports under its own name.
+        assertEquals(128, Manual.parseSs("ss://$ok@h.example:1#" + "n".repeat(200)).name.length)
         rejects("host is too long") { Manual.parseSs("ss://$ok@" + "h".repeat(300) + ":1") }
         assertEquals(128, Manual.parseSs("ss://$ok@h.example:1#" + "n".repeat(128)).name.length)
     }

@@ -3,18 +3,29 @@ package app.unbraid
 import app.unbraid.data.AuthException
 import app.unbraid.data.Country
 import app.unbraid.data.DIRECT
+import app.unbraid.data.Disguise
 import app.unbraid.data.Field
 import app.unbraid.data.Link
 import app.unbraid.data.Location
+import app.unbraid.data.NordApi
 import app.unbraid.data.Provider
 import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
+import app.unbraid.data.SsHop
+import app.unbraid.data.Vmess
 import app.unbraid.data.WgLink
 import app.unbraid.data.WgPeer
 import app.unbraid.data.asListed
 import app.unbraid.vpn.Fail
 import app.unbraid.vpn.LinkPicker
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -422,6 +433,130 @@ class LinkPickerTest {
         val got = pick(s, p, last)
         assertEquals(hop, (got.links.getValue("1") as WgLink).disguise)
         assertTrue(pick(s, p).blocked.getValue("1").message!!.contains("V2Ray"))
+    }
+
+    /** A Shadowsocks disguise carries its hop and keeps the relay's real endpoint; junk never applies. */
+    @Test fun shadowsocksDisguiseCarriesTheHopAndKeepsTheRelayEndpoint() {
+        val r = Route("1", Location("fake", countryCode = "NL", pinned = a))
+        val s = setup(r).copy(opts = mapOf("fake" to mapOf(app.unbraid.data.DISGUISE_OPT to "shadowsocks", app.unbraid.data.JUNK_OPT to "on")))
+        val hop = SsHop("198.51.100.7", 8388, "aes-256-gcm", "a-password")
+        val got = LinkPicker.ported(s, mapOf("1" to link(a).copy(ss = hop)), emptyMap()).getValue("1") as WgLink
+        assertEquals(hop, got.ss)
+        assertEquals(hop, got.peer.ss)
+        assertEquals("203.0.113.1:51820", got.peer.endpoint)
+        assertEquals(1280, got.peer.mtu)
+        assertEquals(0, got.peer.junk)
+    }
+
+    /** With Shadowsocks on, a plain tunnel never stands in, and neither does another kind of disguise. */
+    @Test fun shadowsocksModeNeverRunsPlain() {
+        val r = Route("1", Location("fake", countryCode = "NL"))
+        val s = setup(r).copy(opts = mapOf("fake" to mapOf(app.unbraid.data.DISGUISE_OPT to "shadowsocks")))
+        val plain = pick(s, Fake(listOf(a)))
+        assertTrue(plain.links.isEmpty())
+        assertTrue(plain.blocked.getValue("1").message!!.contains("Shadowsocks"))
+        val v2 = app.unbraid.data.Disguise(app.unbraid.data.Vmess("203.0.113.1", 443, "00000000-0000-0000-0000-000000000000"), 2049)
+        val onlyV2Ray = object : Provider by Fake(listOf(a)) {
+            override fun connect(loc: Location, account: String): Link = link(a).copy(disguise = v2)
+        }
+        val out = LinkPicker.pick(s, emptyMap(), null, emptyMap(), mapOf("fake" to "acc"), emptyMap()) { onlyV2Ray }
+        assertTrue(out.links.isEmpty())
+        assertTrue(out.blocked.getValue("1").message!!.contains("Shadowsocks"))
+    }
+
+    /** A bad Shadowsocks hop refuses only its own route: the other route of the provider still starts. */
+    @Test fun aBadShadowsocksHopRefusesOnlyItsRoute() {
+        val r = setup(Route("1", Location("fake", countryCode = "NL")), Route("2", Location("fake", countryCode = "DE")))
+        val s = r.copy(opts = mapOf("fake" to mapOf(app.unbraid.data.DISGUISE_OPT to "shadowsocks")))
+        val bad = SsHop("198.51.100.7", 8388, "rc4-md5", "a-password")
+        val good = SsHop("198.51.100.8", 8388, "aes-256-gcm", "a-password")
+        val p = object : Provider by Fake(listOf(a, b)) {
+            override fun connect(loc: Location, account: String): Link = link(loc.pinned ?: if (loc.countryCode == "NL") a else b)
+                .let { it.copy(ss = if (it.server.name == "a") bad else good) }
+        }
+        val out = LinkPicker.pick(s, emptyMap(), null, emptyMap(), mapOf("fake" to "acc"), emptyMap()) { p }
+        assertEquals(setOf("2"), out.links.keys)
+        assertTrue(out.blocked.getValue("1").message!!.contains("Shadowsocks"))
+    }
+
+    @Test fun aDisguisedRouteWithABadPortRefusesOnlyItself() {
+        val r = setup(Route("1", Location("fake", countryCode = "NL")), Route("2", Location("fake", countryCode = "DE")))
+        val s = r.copy(opts = mapOf("fake" to mapOf(app.unbraid.data.DISGUISE_OPT to "shadowsocks")))
+        val hop = SsHop("198.51.100.8", 8388, "aes-256-gcm", "a-password")
+        val p = object : Provider by Fake(listOf(a, b)) {
+            override fun connect(loc: Location, account: String): Link = link(loc.pinned ?: if (loc.countryCode == "NL") a else b)
+                .let { it.copy(ss = hop, peer = if (it.server.name == "a") it.peer.copy(endpoint = "203.0.113.1:x") else it.peer) }
+        }
+        val out = LinkPicker.pick(s, emptyMap(), null, emptyMap(), mapOf("fake" to "acc"), emptyMap()) { p }
+        assertEquals(setOf("2"), out.links.keys)
+        assertTrue(out.blocked.getValue("1").message!!.contains("Shadowsocks"))
+        app.unbraid.vpn.Compiler.shared(s, LinkPicker.ported(s, out.links, emptyMap()), out.blocked.keys)
+    }
+
+    /** A disguise on the exit's or the entry's provider refuses the Via, whichever side it is on. */
+    @Test fun anyDisguiseRefusesVia() {
+        val hop = SsHop("198.51.100.7", 8388, "aes-256-gcm", "a-password")
+        fun provider(pid: String, bestServer: Server) = object : Provider by Fake(listOf(bestServer)) {
+            override val id = pid
+            override val name = pid
+            override fun connect(loc: Location, account: String): Link = link(loc.pinned ?: bestServer).copy(ss = hop)
+        }
+        val exit = Route("exit", Location("one", countryCode = "NL", pinned = a), via = "entry")
+        val entry = Route("entry", Location("two", countryCode = "DE", pinned = b))
+        val one = provider("one", a)
+        val two = provider("two", b)
+        fun run(s: Setup) = LinkPicker.pick(s, emptyMap(), null, emptyMap(), mapOf("one" to "acc", "two" to "acc"), emptyMap()) { if (it == "one") one else two }
+        for (p in listOf("one", "two")) {
+            val s = Setup(routes = listOf(exit, entry), defaultRoute = "exit", opts = mapOf(p to mapOf(app.unbraid.data.DISGUISE_OPT to "shadowsocks")))
+            val out = run(s)
+            assertFalse("exit" in out.links)
+            assertTrue(out.blocked.getValue("exit").message!!.contains("Disguise"))
+        }
+    }
+
+    /** Disguise on, a pinned server's list unreadable: its last Shadowsocks tunnel stands in; with none, it stays blocked. */
+    @Test fun aPinnedShadowsocksRouteTakesItsLastDisguisedTunnel() {
+        val r = Route("1", Location("fake", countryCode = "NL", pinned = a))
+        val s = setup(r).copy(opts = mapOf("fake" to mapOf(app.unbraid.data.DISGUISE_OPT to "shadowsocks")))
+        val p = Fake(listOf(a)) // a pinned connect answers with the saved server and no hop, as a provider whose list is down
+        val hop = SsHop("203.0.113.1", 8388, "aes-256-gcm", "a-password")
+        val last = mapOf(LinkPicker.cacheKey(r) to link(a).copy(ss = hop))
+        val got = pick(s, p, last)
+        assertEquals(hop, (got.links.getValue("1") as WgLink).ss)
+        assertTrue(pick(s, p).blocked.getValue("1").message!!.contains("Shadowsocks"))
+    }
+
+    /**
+     * A Shadowsocks-only link is stored beside a V2Ray one without breaking older builds: 3.3.0 reads links.bin with a
+     * required [Disguise] and ignores unknown keys, so the hop is a new WgLink key and a null one writes nothing.
+     */
+    @Test fun anSsOnlyLinkLeavesTheOfflineCacheReadableForOlderBuilds() {
+        val server = Server("ivpn #1", "ivpn.example", "149.22.83.102", "pub", 0)
+        val peer = WgPeer("ivpn #1", "priv", listOf("10.5.0.2/32"), "pub", endpoint = "149.22.83.102:51820", allowedIps = listOf("0.0.0.0/0"))
+        val d = Disguise(Vmess("149.22.83.99", 80, "27de860d-5601-412d-8b71-baa048a94b98"), 2049)
+        val v2ray = WgLink(server, peer, disguise = d)
+        val relay = Server("mullvad #1", "mullvad.example", "198.51.100.9", "pub", 0)
+        val ssOnly = WgLink(relay, peer.copy(name = "mullvad #1", endpoint = "198.51.100.9:51820"), ss = SsHop("198.51.100.7", 8388, "aes-256-gcm", "a-password"))
+        val ser = MapSerializer(String.serializer(), Link.serializer())
+        val cache: Map<String, Link> = mapOf("ivpn|NL" to v2ray, "mullvad|DE" to ssOnly)
+        val encoded = NordApi.json.encodeToString(ser, cache)
+        // (1) The new build reads both back.
+        assertEquals(cache, NordApi.json.decodeFromString(ser, encoded))
+        // (2) The SS-only record keeps its hop at the WgLink level, with no disguise a 3.3.0 decoder would require.
+        val ssJson = Json.parseToJsonElement(NordApi.json.encodeToString(Link.serializer(), ssOnly)).jsonObject
+        assertEquals("app.unbraid.data.WgLink", ssJson["type"]!!.jsonPrimitive.content)
+        assertTrue("ss" in ssJson)
+        assertFalse("disguise" in ssJson)
+        // (3) The V2Ray record is byte-identical to main's: a null ss adds no key (explicitNulls/defaults).
+        val v2Json = Json.parseToJsonElement(NordApi.json.encodeToString(Link.serializer(), v2ray)).jsonObject
+        assertEquals(setOf("type", "server", "peer", "disguise"), v2Json.keys)
+        val main = buildJsonObject {
+            put("type", "app.unbraid.data.WgLink")
+            put("server", Json.encodeToJsonElement(Server.serializer(), server))
+            put("peer", Json.encodeToJsonElement(WgPeer.serializer(), peer))
+            put("disguise", Json.encodeToJsonElement(Disguise.serializer(), d))
+        }
+        assertEquals(main.toString(), NordApi.json.encodeToString(Link.serializer(), v2ray))
     }
 
     /** Provider tunnels take their page's MTU (1280 by default, 1280 to 1420); imports keep theirs, at most 1280. */

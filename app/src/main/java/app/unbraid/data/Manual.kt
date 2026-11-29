@@ -29,6 +29,23 @@ object Manual {
     /** [plain], cut to at most [max] characters people see, never in the middle of one. */
     fun cleanName(raw: String, max: Int): String = plain(raw).takeGraphemes(max)
 
+    /**
+     * [plain] [raw] cut to at most [max] UTF-16 characters, the measure a saved name is held to, and never in the middle
+     * of one people see. The same measure on both sides is what lets a name an import shortened be read back by the
+     * backup check: cut by characters people see, a name of emoji would be twice as long there as a name may be.
+     */
+    private fun fitName(raw: String, max: Int): String {
+        val s = plain(raw)
+        if (s.length <= max) return s
+        val b = java.text.BreakIterator.getCharacterInstance().apply { setText(s) }
+        var end = b.first()
+        while (true) {
+            val next = b.next()
+            if (next == java.text.BreakIterator.DONE || next > max) return s.take(end)
+            end = next
+        }
+    }
+
     /** The TLS 1.2 suites sing-openvpn's `tls.cipher` accepts, by OpenSSL and by IANA name. */
     private val TLS_CIPHERS = (
         "RC4-SHA DES-CBC3-SHA AES128-SHA AES256-SHA AES128-SHA256 AES128-GCM-SHA256 AES256-GCM-SHA384 " +
@@ -522,8 +539,16 @@ object Manual {
         require("prefix" !in params) { "Outline connection prefixes aren't supported" }
         val spec = params["plugin"]?.takeIf { it.isNotBlank() }
         val pluginName = spec?.substringBefore(';')?.let { SS_PLUGINS[it] ?: throw IllegalArgumentException("Unsupported Shadowsocks plugin (only obfs-local and v2ray-plugin)") }
-        val label = plain(name).ifBlank { tag }.ifBlank { host }
-        require(label.length <= MAX_SS_NAME || label == host) { "The server name is too long (at most $MAX_SS_NAME characters)" }
+        // A name given for the server is refused when it is too long, as before, unless it is only the host itself: a
+        // server saved under its own long host name is what a backup of it holds, and restoring that must read it back.
+        val given = plain(name)
+        require(given.length <= MAX_SS_NAME || given == host) { "The server name is too long (at most $MAX_SS_NAME characters)" }
+        // A fragment longer than a name may be is shortened instead, so a link carrying one still imports (the prompt
+        // applies the name it was given after this), cut by the measure the backup check holds a saved name to, then
+        // trimmed: the check reads a saved name back trimmed, so a name left ending in the space the cut fell after
+        // wouldn't read back and the backup holding it would fail. Shortened to nothing, it falls back as an empty one.
+        val named = given.ifBlank { tag }.ifBlank { host }
+        val label = if (named == host) named else fitName(named, MAX_SS_NAME).trim().ifBlank { tag.ifBlank { host } }
         val opts = spec?.substringAfter(';', "")?.ifEmpty { null }
         // v2ray-plugin's cert= names a file on the phone, which the engine would read: only an inline certificate is taken.
         // SIP003 escapes with backslashes; they're dropped first so "c\ert=" can't slip past.

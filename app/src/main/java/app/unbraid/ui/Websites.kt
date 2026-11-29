@@ -143,13 +143,18 @@ internal fun AppsOrSites(sites: Boolean, onPick: (Boolean) -> Unit) =
         }
     }
 
-/** Add website, under the list: the same square as the add button on Routes. Greyed at the most a profile holds. */
+/** Whether another website fits: the same limit [siteError] names, so the add control is never a tap that does nothing. */
+internal fun siteRoom(s: Setup) = s.sites.size < Sites.MAX
+
+/** Add website, under the list: the same square as the add button on Routes. Greyed, and not tappable, at the most a profile holds. */
 @Composable
 internal fun AddSiteBar(room: Boolean, onAdd: () -> Unit) =
     Row(Modifier.fillMaxWidth().padding(Gutter), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
         if (!room) Text("${Sites.MAX} websites is the most. Remove one to add another.", style = Type.caption, color = Ink.dim, modifier = Modifier.weight(1f))
         Box(
-            Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(if (room) Ink.accent else Ink.surfaceHigh).tap({ if (room) onAdd() }, role = Role.Button)
+            Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(if (room) Ink.accent else Ink.surfaceHigh)
+                // Nothing to add at the limit: no button role and no tap for a control that could only do nothing.
+                .then(if (room) Modifier.tap(onAdd, role = Role.Button) else Modifier)
                 .semantics { contentDescription = "Add website" },
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.add, null, Modifier.size(24.dp), tint = if (room) Ink.onAccent else Ink.faint) }

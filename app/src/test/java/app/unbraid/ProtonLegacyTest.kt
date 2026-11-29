@@ -1,0 +1,219 @@
+package app.unbraid
+
+import app.unbraid.data.Catalog
+import app.unbraid.data.Location
+import app.unbraid.data.Proton
+import app.unbraid.data.ProtonFree
+import app.unbraid.data.ProtonVpn
+import app.unbraid.data.Route
+import app.unbraid.data.Server
+import app.unbraid.data.Setup
+import app.unbraid.data.Unsupported
+import app.unbraid.data.WgLink
+import app.unbraid.data.WgPeer
+import app.unbraid.vpn.LinkPicker
+import app.unbraid.vpn.blockedText
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+
+/**
+ * A Proton account saved before its config's endpoint was kept holds the peer key but no
+ * [app.unbraid.data.KeyProvider.Account.configIp] or configName, so it cannot say which server it authorizes. A route
+ * that names a place can only be kept by importing the whole .conf again: it must say so, in a refusal short enough for
+ * the one line Routes shows, and it must never fall back to a key from the server list. A config that does know its
+ * server keeps the ordinary refusal for any other place.
+ */
+class ProtonLegacyTest {
+    private val priv = "dW5icmFpZC10ZXN0LXByaXZhdGUta2V5LTAwMDAwMDE="
+    private val serverKey = "vOgsnvam/Xc6w8zfQeGcynOr8RMxYzpki3b0EaOkEoI="
+    /** A key that is not this account's: a row of the list that never matches it. */
+    private val otherKey = "aW5jb3JyZWN0LXNlcnZlci1rZXktMDAwMDAwMDAwMDAwMDAwMDA9"
+
+    /** What a build before the endpoint was kept saved for a Proton account: the peer key, no configIp and no configName. */
+    private val legacy = """{"privateKey":"$priv","address":["10.2.0.2/32"],"dns":["10.2.0.1"],"port":51820,"mtu":1420,"publicKey":"$serverKey"}"""
+
+    private fun conf(endpoint: String, label: String) = """
+        [Interface]
+        PrivateKey = $priv
+        Address = 10.2.0.2/32
+        DNS = 10.2.0.1
+
+        [Peer]
+        # $label
+        PublicKey = $serverKey
+        AllowedIPs = 0.0.0.0/0
+        Endpoint = $endpoint
+    """.trimIndent()
+
+    /** The same downloaded file without its `[Peer]` label: its endpoint is kept, its country is not. */
+    private fun unlabeled(endpoint: String) =
+        conf(endpoint, "").lines().filterNot { it.trimStart().startsWith("#") }.joinToString("\n")
+
+    /** What an older account on a route naming a country reads: the file must identify that country. */
+    private fun older(p: ProtonVpn) = "This older ${p.name} config has no saved location. " +
+        "Re-import the .conf in Settings: it must name this route's country, or choose Configured server."
+
+    /** The same on a city, region or group route: the file names a country only, so the place must change too. */
+    private fun olderPlace(p: ProtonVpn) = "This older ${p.name} config has no saved location. " +
+        "Re-import the .conf, then change this route to the country it names, or to Configured server."
+
+    /** The ordinary refusal: what any config that cannot verify the route's place reads. */
+    private fun cannotVerify(p: ProtonVpn, loc: Location) = "This ${p.name} config cannot verify ${loc.label}. " +
+        "Choose Configured server, or sign in again with an .conf that names the country."
+
+    /** The reason [block] gives, whatever kind it is, or null when it gives none. */
+    private fun why(block: () -> Unit): Exception? = try { block(); null } catch (e: IOException) { e }
+
+    /** The refusal [block] gives, which must be an [Unsupported]: a plain Fail carrying the same words fails here. */
+    private fun refusal(block: () -> Unit): Unsupported {
+        val e = why(block) ?: throw AssertionError("nothing was refused")
+        assertTrue("${e.javaClass.simpleName} instead of Unsupported: ${e.message}", e is Unsupported)
+        return e as Unsupported
+    }
+
+    /** What Routes shows for [loc] keeps [e] whole: [app.unbraid.vpn.Redact.message] keeps only 160 characters, cuts the rest. */
+    private fun assertFits(p: ProtonVpn, loc: Location, e: Exception) {
+        val text = e.message.orEmpty()
+        assertTrue("${p.name} ${loc.label}: ${text.length} characters: $text", text.length <= 160)
+        val setup = Setup(routes = listOf(Route("1", loc)), defaultRoute = "1")
+        val shown = blockedText(setup, mapOf("1" to e))!!
+        assertTrue("${p.name} ${loc.label}, cut off: $shown", shown.endsWith(text))
+    }
+
+    @Test fun olderConfigOnItsOwnCountryAsksForItsWholeConf() {
+        for (p in listOf(Proton, ProtonFree)) {
+            val a = p.account(legacy)
+            var calls = 0
+            val entries: () -> List<Catalog.Entry> = { calls++; emptyList() }
+            for (loc in listOf(Location(p.id, countryCode = "DE", country = "Germany"), Location(p.id, country = "Germany"))) {
+                assertEquals(older(p), refusal { p.link(loc, a, entries) }.message)
+            }
+            assertEquals(0, calls)
+            // Re-importing the whole config gives the route its own country back, and only that one, at its own address.
+            val blob = p.signIn(mapOf("key" to conf("1.1.1.1:51999", "DE-FREE#1")))
+            assertEquals("DE", p.countries(blob).single().code)
+            val l = p.connect(Location(p.id, countryCode = "DE", country = "Germany"), blob) as WgLink
+            assertEquals("1.1.1.1:51999", l.peer.endpoint)
+            assertEquals(serverKey, l.peer.publicKey)
+            // An account that does know its server keeps the ordinary refusal for another country: never "re-import".
+            for (other in listOf(Location(p.id, countryCode = "AT", country = "Austria"),
+                Location(p.id, countryCode = "DE", country = "Germany", city = "Berlin", cityId = 1))) {
+                assertEquals(cannotVerify(p, other), refusal { p.connect(other, blob) }.message)
+            }
+        }
+    }
+
+    @Test fun olderConfigOnAnotherCountryAsksForItsWholeConf() {
+        for (p in listOf(Proton, ProtonFree)) {
+            val a = p.account(legacy)
+            var calls = 0
+            val entries: () -> List<Catalog.Entry> = { calls++; emptyList() }
+            assertEquals(older(p), refusal { p.link(Location(p.id, countryCode = "AT", country = "Austria"), a, entries) }.message)
+            // A city route: the imported file can only give this account a country.
+            assertEquals(olderPlace(p),
+                refusal { p.link(Location(p.id, countryCode = "US", country = "United States", city = "New York", cityId = 7), a, entries) }.message)
+            assertEquals(0, calls)
+        }
+    }
+
+    /** A city, region or group route never comes back after a re-import alone: the route's own place must change too. */
+    @Test fun olderConfigOnACityRegionOrGroupRouteIsToldToChangeTheRoute() {
+        for (p in listOf(Proton, ProtonFree)) {
+            val a = p.account(legacy)
+            var calls = 0
+            val entries: () -> List<Catalog.Entry> = { calls++; emptyList() }
+            val routes = listOf(Location(p.id, countryCode = "DE", country = "Germany", city = "Berlin", cityId = 1),
+                Location(p.id, region = "de-frankfurt"), Location(p.id, group = "eu"))
+            for (loc in routes) assertEquals(olderPlace(p), refusal { p.link(loc, a, entries) }.message)
+            assertEquals(0, calls)
+            // The same country alone keeps the shorter guidance: importing the file is enough there.
+            assertEquals(older(p), refusal { p.link(Location(p.id, countryCode = "DE", country = "Germany"), a, entries) }.message)
+        }
+    }
+
+    @Test fun olderConfigOnACountryRouteWithItsPinAsksForItsWholeConf() {
+        for (p in listOf(Proton, ProtonFree)) {
+            val a = p.account(legacy)
+            val pin = Server("DE-FREE#1", "de.protonvpn.net", "1.1.1.1", serverKey, -1)
+            var calls = 0
+            val entries: () -> List<Catalog.Entry> = { calls++; emptyList() }
+            assertEquals(older(p), refusal { p.link(Location(p.id, countryCode = "DE", country = "Germany", pinned = pin), a, entries) }.message)
+            // The same pin with no place on the route is still this config's own server: no list, no re-import.
+            assertEquals("1.1.1.1:51820", p.link(Location(p.id, pinned = pin), a, entries).peer.endpoint)
+            assertEquals(0, calls)
+            // Unpinned Configured server, the list read and no row of this key: the ordinary refusal, not the migration one.
+            val row = Catalog.Entry(vpn = "protonvpn", serverName = "DE-FREE#9", hostname = "de.protonvpn.net",
+                wgpubkey = otherKey, ips = listOf("1.1.1.9"), free = true)
+            var looked = 0
+            assertEquals(cannotVerify(p, Location(p.id)), refusal { p.link(Location(p.id), a) { looked++; listOf(row) } }.message)
+            assertEquals(1, looked)
+        }
+    }
+
+    /**
+     * On a restart [LinkPicker] considers a tunnel that was working before asking the provider. An older account's
+     * Germany route takes neither it nor the saved copy: the route has no link, and says why.
+     */
+    @Test fun olderConfigOnAGermanyRouteIsNotKeptByItsOldTunnel() {
+        for (p in listOf(Proton, ProtonFree)) {
+            val a = p.account(legacy)
+            val route = Route("1", Location(p.id, countryCode = "DE", country = "Germany"))
+            val setup = Setup(routes = listOf(route), defaultRoute = "1")
+            // Last session's tunnel at this config's own key: one an unpinned Configured server route is still trusted with.
+            val tunnel = WgLink(Server("DE-FREE#1", "de.protonvpn.net", "1.1.1.1", serverKey, -1),
+                WgPeer("DE-FREE#1", a.privateKey, a.address, serverKey, endpoint = "1.1.1.1:${a.port}",
+                    allowedIps = listOf("0.0.0.0/0"), dns = a.dns, mtu = a.mtu))
+            assertTrue(p.trustsRoute(tunnel, legacy, Location(p.id)))
+            val accounts = mapOf(p.id to legacy)
+            val out = LinkPicker.pick(setup, mapOf("1" to tunnel), setup, accounts, accounts,
+                mapOf(LinkPicker.cacheKey(route) to tunnel)) { if (it == p.id) p else null }
+            assertTrue("${p.name}: an older account kept a Germany tunnel", out.links.isEmpty())
+            // The reason is an Unsupported, the only kind Routes keeps off its transient-error path, and it reads whole.
+            val refused = out.blocked.getValue("1")
+            assertTrue("${p.name}: refused with ${refused.javaClass.simpleName}", refused is Unsupported)
+            assertEquals(older(p), refused.message)
+        }
+    }
+
+    /** Routes keeps 160 characters of a refusal: every one of them must fit, or an action the user needs is cut off. */
+    @Test fun everyRefusalFitsTheLineRoutesShows() {
+        for (p in listOf(Proton, ProtonFree)) {
+            val a = p.account(legacy)
+            // An older account, on each kind of place it cannot check: country, city, region, group.
+            for (loc in listOf(Location(p.id, countryCode = "DE", country = "Germany"),
+                Location(p.id, countryCode = "US", country = "United States", city = "New York", cityId = 7),
+                Location(p.id, region = "de-frankfurt"), Location(p.id, group = "eu"))) {
+                assertFits(p, loc, refusal { p.link(loc, a) { emptyList() } })
+            }
+            // The same on Configured server, with the server list unreadable: its own refusal, also one line.
+            assertFits(p, Location(p.id), why { p.link(Location(p.id), a) { throw IOException("offline") } }!!)
+            // A config that does know its server, refusing the longest place a route can name.
+            val blob = p.signIn(mapOf("key" to conf("1.1.1.1:51999", "DE-FREE#1")))
+            val far = Location(p.id, countryCode = "BA", country = "Bosnia and Herzegovina", city = "Sarajevo", cityId = 9)
+            assertFits(p, far, refusal { p.link(far, p.account(blob)) { emptyList() } })
+        }
+    }
+
+    /**
+     * The whole .conf imported again may carry no `[Peer]` label: its endpoint is then saved but no country is, so the
+     * Germany route still refuses. The refusal names what the file must do, and Configured server as the other way.
+     */
+    @Test fun olderConfigReimportedWithoutItsLabelIsToldWhatTheFileMustName() {
+        for (p in listOf(Proton, ProtonFree)) {
+            val germany = Location(p.id, countryCode = "DE", country = "Germany")
+            // Before the re-import: the refusal itself says the file must identify the route's country.
+            val before = refusal { p.link(germany, p.account(legacy)) { throw IOException("offline") } }
+            assertEquals(older(p), before.message)
+            assertTrue("names the country: ${before.message}", "must name this route's country" in before.message!!)
+            // The whole .conf imported again, its `[Peer]` label left out: the endpoint is kept, no country is.
+            val blob = p.signIn(mapOf("key" to unlabeled("1.1.1.1:51999")))
+            assertTrue("${p.name}: an unlabeled file named a country", p.countries(blob).isEmpty())
+            // The Germany route still refuses, in the ordinary words, which offer Configured server rather than another file.
+            assertEquals(cannotVerify(p, germany), refusal { p.link(germany, p.account(blob)) { throw IOException("offline") } }.message)
+            // Configured server keeps that file's own address, so the way out the refusal names really works.
+            assertEquals("1.1.1.1:51999", p.link(Location(p.id), p.account(blob)) { throw IOException("offline") }.peer.endpoint)
+        }
+    }
+}

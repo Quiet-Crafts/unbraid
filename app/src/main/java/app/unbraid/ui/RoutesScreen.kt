@@ -155,6 +155,9 @@ internal fun dropText(draft: String, chose: Int, elsewhere: Boolean = true, remo
 /** The sheet action that takes a route out of profile [draft]: the route itself goes when no other profile lists it ([removes]). */
 internal fun dropLabel(draft: String, removes: Boolean) = if (removes) "Remove route" else "Remove from $draft"
 
+/** What a switch the engine refused says, on Routes and on Apps: which profile it kept, when it kept one. */
+internal fun switchFailedText(to: String, kept: String?) = "Couldn't switch to $to.${kept?.let { " $it is still in use." }.orEmpty()}"
+
 /**
  * The warning on a route's card: its Tailscale exit device is offline ([offline], the device's name), a provider route
  * the service stopped moving because no server works on this network ([stalled]), or an own server whose internet check
@@ -483,7 +486,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                 // A switch the engine couldn't run: the last profile is back, said once, with Try again.
                 failed?.let { f ->
                     item(key = "switchFailed") {
-                        Notice(Icons.error, Ink.bad, "Couldn't switch to ${f.to}.${f.kept?.let { " $it is still in use." }.orEmpty()}", "Try again", dismiss = { ui.switchFailed.value = null }, live = true) { switchTo(f.to) }
+                        Notice(Icons.error, Ink.bad, switchFailedText(f.to, f.kept), "Try again", dismiss = { ui.switchFailed.value = null }, live = true) { switchTo(f.to) }
                     }
                 }
                 // The last switch by network that didn't happen, also when its notice was off or replaced, while it still holds.
@@ -692,9 +695,9 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     }
 }
 
-/** A card on Routes that asks for one thing: [action] does it, [dismiss] (when given) puts it away. */
+/** A card on Routes (and on Apps, for the whole setup's refusals) that asks for one thing: [action] does it, [dismiss] (when given) puts it away. */
 @Composable
-private fun Notice(
+internal fun Notice(
     icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color, text: String, action: String,
     dismiss: (() -> Unit)? = null, dismissLabel: String = "Dismiss", live: Boolean = false, onAction: () -> Unit,
 ) = Row(

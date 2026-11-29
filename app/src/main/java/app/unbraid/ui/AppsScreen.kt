@@ -68,7 +68,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
 import app.unbraid.data.Setup
-import app.unbraid.data.Sites
 
 private fun Setup.codeOf(id: String) = route(id)?.code ?: "··"
 private fun Setup.colorOf(id: String) = route(id)?.let { Ink.route(it.hue) } ?: if (id == BLOCK) Ink.bad else Ink.direct
@@ -139,6 +138,12 @@ internal fun routeState(s: Setup, pkg: String): String {
     return "$where, " + if (s.follows(pkg)) "follows default" else "chosen"
 }
 
+/**
+ * The line Apps says over its list when the engine refused a hand-made switch — the same line Routes says — and the action
+ * beside it. Over the list, never a row of it: a row scrolls away, and the news is the whole setup's.
+ */
+internal fun refusedSwitch(f: app.unbraid.vpn.Profiles.Refused) = switchFailedText(f.to, f.kept) to "Try again"
+
 @Composable
 fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     val disclosed by ui.disclosed.collectAsStateWithLifecycle()
@@ -152,6 +157,8 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     val byUid = remember(apps) { apps.groupBy { it.uid } }
     val lockdown = ui.vpn.collectAsStateWithLifecycle().value.lockdown
     val switchTo = rememberProfileSwitch(ui)
+    // A switch by hand the engine refused: rolled back already, said here as well as on Routes.
+    val failed by ui.switchFailed.collectAsStateWithLifecycle()
     var q by rememberSaveable { mutableStateOf("") }
     // What points at one profile's exits starts over when another is viewed; the search stays.
     var filter by rememberSaveable(viewing) { mutableStateOf<String?>(null) }
@@ -230,8 +237,14 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
             if (sites) SearchField(siteQ, { siteQ = it }, "Search websites") else SearchField(q, { q = it }, "Search apps")
         },
         // Websites are added from the bar under their list, where Profiles has Add profile.
-        bottom = if (!sites) null else { { AddSiteBar(setup.sites.size < Sites.MAX) { addSite = true } } },
+        bottom = if (!sites) null else { { AddSiteBar(siteRoom(setup)) { addSite = true } } },
         belowSearch = {
+            // A switch the engine refused is the whole setup's, not this list's: said over the list, as Routes says it, with
+            // Try again — never as a row of it, where scrolling down and tapping Use would leave the news above the screen.
+            failed?.let { f ->
+                val (text, action) = refusedSwitch(f)
+                Notice(Icons.error, Ink.bad, text, action, dismiss = { ui.switchFailed.value = null }, live = true) { switchTo(f.to) }
+            }
             // The same exits filter either list: the one in use is the open list's own.
             val chosen = if (sites) siteFilter else filter
             val choose = { id: String? -> if (sites) siteFilter = id else filter = id }

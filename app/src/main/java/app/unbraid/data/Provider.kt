@@ -61,8 +61,11 @@ object AutoProtocol {
     fun matches(r: Route, l: Link) = r.loc.protocol != AUTO_PROTOCOL || (l is OvpnLink) == (r.via == null && onTcp(r.id))
 }
 
-/** Provider page setting: "v2ray" carries the provider's WireGuard tunnels inside V2Ray ([WgLink.disguise]); "off". */
+/** Provider page setting: "v2ray" or "shadowsocks" carries the provider's WireGuard tunnels inside that hop ([WgLink.disguise], [WgLink.ss]); "off". */
 const val DISGUISE_OPT = "disguise"
+
+/** The disguise mode [provider]'s page asks for ([DISGUISE_OPT]): "v2ray", "shadowsocks", or null for off. */
+fun Setup.disguise(provider: String): String? = opt(provider, DISGUISE_OPT)?.takeIf { it != "off" }
 
 const val AUTO = "auto"
 /** Key of every WireGuard provider's MTU setting: [AUTO] is 1280, as in Mullvad's Android app; else up to 1420. */
@@ -136,11 +139,20 @@ sealed interface Link {
 data class WgLink(
     override val server: Server, val peer: WgPeer, val ports: List<Int> = emptyList(), val entries: List<String> = emptyList(),
     val portEntry: Map<Int, Int> = emptyMap(), val disguise: Disguise? = null,
+    /** The provider's Shadowsocks hop for this server, for Disguise: Shadowsocks. */
+    val ss: SsHop? = null,
     /** The port this server takes forwarded tunnels on from the provider's other servers (its multi-hop), if it does. */
     val hopPort: Int? = null,
     /** Set once this tunnel goes to [hopPort] through this entry server's address (the provider's multi-hop). */
     val hopEntry: String? = null,
-) : Link
+) : Link {
+    /** Whether this link offers the disguise [mode] ("v2ray" or "shadowsocks"); a hop that can't be used offers nothing. */
+    fun offers(mode: String) = when (mode) {
+        "v2ray" -> disguise != null
+        "shadowsocks" -> ss?.valid() == true && peer.endpoint.substringAfterLast(':').toIntOrNull()?.let { it in 1..65535 } == true
+        else -> false
+    }
+}
 
 /** How this server takes a disguised tunnel ([DISGUISE_OPT]): its V2Ray server, and the WireGuard port behind it. */
 @Serializable

@@ -16,9 +16,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -157,63 +155,65 @@ private fun Form(ui: Ui, provider: Provider, onClose: (() -> Unit)?, back: () ->
         ui.signIn(provider, fields.associate { it.key to ui.form[key(it)].orEmpty() })
     }
 
-    Box(Modifier.fillMaxSize()) {
-        Screen(
-            overline = "Sign in", title = provider.name, sub = "Enter your details",
-            navigation = { IconTap(Icons.back, "Back", back) },
-        ) {
-            item {
-                Column(Modifier.padding(start = Gutter, end = Gutter, top = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    fields.forEachIndexed { i, f ->
-                        if (f == asked?.field) asked.image?.let { png ->
-                            remember(png) { android.graphics.BitmapFactory.decodeByteArray(png, 0, png.size)?.asImageBitmap() }?.let {
-                                androidx.compose.foundation.Image(it, "Captcha", Modifier.padding(horizontal = 8.dp).fillMaxWidth().height(96.dp).background(androidx.compose.ui.graphics.Color.White))
-                            }
-                        }
-                        Text(f.label, style = Type.sub.copy(fontWeight = FontWeight.Medium), color = Ink.text, modifier = Modifier.padding(horizontal = 8.dp))
-                        PillField(
-                            ui.form[key(f)].orEmpty(), { ui.form[key(f)] = it; if (f != asked?.field) { ui.formError.remove(provider.id); ui.formLink.remove(provider.id); ui.challenge.remove(provider.id); ui.slotsFull.remove(provider.id) } },
-                            f.label, placeholder = f.hint.ifBlank { f.label }, secret = f.secret,
-                            imeAction = if (i == fields.lastIndex) ImeAction.Done else ImeAction.Next, onDone = ::submit,
-                        )
-                        if (f.qr) Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Or scan its QR code: take a photo, or pick a screenshot", style = Type.caption, color = Ink.dim, modifier = Modifier.weight(1f))
-                            Secondary("Scan QR code", { scanFor = f.key; scanning = true })
-                        }
-                        if (f.file) Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            val v = ui.form[key(f)].orEmpty()
-                            Text(if ('\n' in v) "Config file loaded" else "Or load the downloaded file", style = Type.caption, color = Ink.dim, modifier = Modifier.weight(1f))
-                            Secondary("Choose file", { fileFor = f.key; pickFile.launch(arrayOf("*/*")) })
+    Screen(
+        overline = "Sign in", title = provider.name, sub = "Enter your details",
+        navigation = { IconTap(Icons.back, "Back", back) },
+        // The Continue bar is laid out under the form, in the screen's own bottom slot: the room it takes — its height
+        // at the text size in use, the keyboard and navigation bar under it — is kept clear of the form's last field.
+        bottom = {
+            Column(
+                Modifier.fillMaxWidth().background(Ink.ground).imePadding().navigationBarsPadding()
+                    .padding(start = Gutter, end = Gutter, top = 8.dp, bottom = 16.dp),
+            ) { Primary("Continue", ::submit, enabled = ready, busy = busy) }
+        },
+    ) {
+        item {
+            Column(Modifier.padding(start = Gutter, end = Gutter, top = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                fields.forEachIndexed { i, f ->
+                    if (f == asked?.field) asked.image?.let { png ->
+                        remember(png) { android.graphics.BitmapFactory.decodeByteArray(png, 0, png.size)?.asImageBitmap() }?.let {
+                            androidx.compose.foundation.Image(it, "Captcha", Modifier.padding(horizontal = 8.dp).fillMaxWidth().height(96.dp).background(androidx.compose.ui.graphics.Color.White))
                         }
                     }
-                    // A question isn't a failure: it reads as an instruction, not in red.
-                    error?.let { Text(it, style = Type.caption, color = if (asked != null) Ink.text else Ink.bad, modifier = Modifier.padding(horizontal = 8.dp)) }
-                    link?.let { u -> Secondary("Open the ${provider.name} client area", { context.openUrl(u) }) }
-                    if (full != null && !busy) {
-                        Row(
-                            Modifier.padding(top = 8.dp).heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(Ink.accentContainer)
-                                .clickable(role = Role.Button) { confirmFull = true }.padding(horizontal = 20.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.logout, null, Modifier.size(20.dp), tint = Ink.accent)
-                            Text("Sign out your other devices", style = Type.body, color = Ink.text)
-                        }
-                        Text(
-                            "${provider.name} signs out every other device on this account, then this phone signs in. You are asked first.",
-                            style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp),
-                        )
+                    Text(f.label, style = Type.sub.copy(fontWeight = FontWeight.Medium), color = Ink.text, modifier = Modifier.padding(horizontal = 8.dp))
+                    PillField(
+                        ui.form[key(f)].orEmpty(), { ui.form[key(f)] = it; if (f != asked?.field) { ui.formError.remove(provider.id); ui.formLink.remove(provider.id); ui.challenge.remove(provider.id); ui.slotsFull.remove(provider.id) } },
+                        f.label, placeholder = f.hint.ifBlank { f.label }, secret = f.secret,
+                        imeAction = if (i == fields.lastIndex) ImeAction.Done else ImeAction.Next, onDone = ::submit,
+                    )
+                    if (f.qr) Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Or scan its QR code: take a photo, or pick a screenshot", style = Type.caption, color = Ink.dim, modifier = Modifier.weight(1f))
+                        Secondary("Scan QR code", { scanFor = f.key; scanning = true })
+                    }
+                    if (f.file) Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val v = ui.form[key(f)].orEmpty()
+                        Text(if ('\n' in v) "Config file loaded" else "Or load the downloaded file", style = Type.caption, color = Ink.dim, modifier = Modifier.weight(1f))
+                        Secondary("Choose file", { fileFor = f.key; pickFile.launch(arrayOf("*/*")) })
+                    }
+                }
+                // A question isn't a failure: it reads as an instruction, not in red.
+                error?.let { Text(it, style = Type.caption, color = if (asked != null) Ink.text else Ink.bad, modifier = Modifier.padding(horizontal = 8.dp)) }
+                link?.let { u -> Secondary("Open the ${provider.name} client area", { context.openUrl(u) }) }
+                if (full != null && !busy) {
+                    Row(
+                        Modifier.padding(top = 8.dp).heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(Ink.accentContainer)
+                            .clickable(role = Role.Button) { confirmFull = true }.padding(horizontal = 20.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.logout, null, Modifier.size(20.dp), tint = Ink.accent)
+                        Text("Sign out your other devices", style = Type.body, color = Ink.text)
                     }
                     Text(
-                        "${provider.help} Stored encrypted on this phone.",
+                        "${provider.name} signs out every other device on this account, then this phone signs in. You are asked first.",
                         style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp),
                     )
                 }
+                Text(
+                    "${provider.help} Stored encrypted on this phone.",
+                    style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp),
+                )
             }
         }
-        Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Ink.ground).imePadding().navigationBarsPadding()
-                .padding(start = Gutter, end = Gutter, top = 8.dp, bottom = 16.dp),
-        ) { Primary("Continue", ::submit, enabled = ready, busy = busy) }
     }
     if (confirmFull && full != null) Prompt("Sign out your other ${provider.name} devices?", "Sign out the others", {
         confirmFull = false

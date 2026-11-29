@@ -309,7 +309,23 @@ object AutoSwitch {
             // Saved off the main thread and never cut short: once the setup in use changed, the switch is followed (and
             // put back if the engine refuses it), whether or not the file could be written. Checked again inside the
             // store's own update, so a network change, a pick, a rule edit or the app coming on screen meanwhile wins.
-            withContext(NonCancellable + Dispatchers.IO) { store.update { if (run.commit(d, it.onNet, Unbraid.foreground.value)) it.use(to, PREVIOUS) else it }; if (store.setup.value.profile == to) { notSwitched.value = null; Profiles.started(to) } }
+            withContext(NonCancellable + Dispatchers.IO) {
+                var why: String? = null
+                store.update { now ->
+                    val next = now.use(to, PREVIOUS)
+                    if (next.profile == to) { if (run.commit(d, now.onNet, Unbraid.foreground.value)) next else now }
+                    else {
+                        // The setup can have changed since the decision (the last profile slot filled meanwhile): with no
+                        // room to keep this one as Previous nothing switches, so it must not be marked done as saved. It
+                        // is noted done as blocked instead, with the reason: left pending, no later settle would try it.
+                        if (run.commit(d, now.onNet, Unbraid.foreground.value, blocked = true)) why = decide(now, to, over(store.accounts.value)).blocked
+                        now
+                    }
+                }
+                // Said as a switch that didn't happen is, and the card offers it again once room is freed.
+                why?.let { notSwitched.value = NotSwitched(to, n.kind!!, n.id, it, d.left); UnbraidVpn.problem(ctx, it) }
+                if (store.setup.value.profile == to) { notSwitched.value = null; Profiles.started(to) }
+            }
             if (store.setup.value.profile != to) return@collectLatest
             // Refused by the engine: what it still runs is back in use ([Profiles.watch]); here it is only said.
             Profiles.switching.first { it != to }

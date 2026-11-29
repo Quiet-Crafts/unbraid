@@ -164,6 +164,7 @@ fun Screen(
     }
     search?.invoke()
     belowSearch?.invoke()
+    // [bottom] is laid out under the list, never over it: the room it takes is its own measured height.
     LazyColumn(Modifier.weight(1f), state = state, contentPadding = PaddingValues(bottom = 24.dp), content = content)
     bottom?.invoke()
 }
@@ -179,7 +180,9 @@ fun SearchField(value: String, onChange: (String) -> Unit, placeholder: String) 
         if (value.isEmpty()) Text(placeholder, style = Type.body.copy(color = Ink.dim)) // faint fails 4.5:1 on this surface
         BasicTextField(
             value, onChange, singleLine = true, textStyle = Type.body.copy(color = Ink.text), cursorBrush = SolidColor(Ink.accent),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), modifier = Modifier.fillMaxWidth(),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            // The placeholder is the field's own name: said as a label, so it stays once typing starts and the placeholder is gone.
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = placeholder },
         )
     }
     if (value.isNotEmpty()) IconTap(Icons.close, "Clear search", { onChange("") })

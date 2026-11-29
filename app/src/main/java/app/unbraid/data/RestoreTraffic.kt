@@ -939,12 +939,18 @@ object RestoreTraffic {
         // Refused now because its route waits for its server's config, rather than blocked by choice: said apart.
         val applied = Sites.applied(current)
         val waits = { id: String? -> current.route(id)?.let { r -> r.keyless || current.servers.any { it.id == r.own && it.keyless } } == true }
+        // A proxy route is counted as blocked by [compile] because a preview can't test a running proxy app: that is not
+        // the same as a route that can't connect, so it is not said as one.
+        val proxyCounted = { id: String? -> current.route(id)?.let { r -> r.socks5 != null && current.activeRoutes.any { it.id == r.id } } == true }
         val opened = with(Loss.Unblocked)
         // Said Direct where it then leaves outside any VPN.
         val leavesDirect = { w: Who -> Loss.ToDirect in found.losses[w].orEmpty() }
         val goes = if (leavesDirect(Who.Default)) "goes out Direct" else "goes out"
-        if (Who.Default in opened) out += Note(if (waits(current.defaultRoute)) "The default route can't connect now, because its route waits for a server's config. After the restore its traffic $goes."
-            else "The default route can't connect now. After the restore its traffic $goes.", Loss.Unblocked, setOf(Who.Default))
+        if (Who.Default in opened) out += Note(when {
+            waits(current.defaultRoute) -> "The default route can't connect now, because its route waits for a server's config. After the restore its traffic $goes."
+            proxyCounted(current.defaultRoute) -> "The default route is a proxy route, which this comparison counts as blocked. After the restore its traffic $goes."
+            else -> "The default route can't connect now. After the restore its traffic $goes."
+        }, Loss.Unblocked, setOf(Who.Default))
         val waiting = opened.filterTo(HashSet()) { w -> (w is Who.App && waits(current.routeOf(w.of))) || (w is Who.Site && waits(Sites.match(w.name, applied.keys)?.let(applied::get))) }
         val blockedApps = apps(opened).filterNot { it in waiting }
         val blockedSites = sites(opened).filterNot { it in waiting }

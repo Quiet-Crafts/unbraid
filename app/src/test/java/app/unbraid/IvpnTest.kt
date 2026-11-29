@@ -398,4 +398,15 @@ class IvpnTest {
             try { Ivpn.signIn(mapOf("account" to bad)); fail() } catch (e: IllegalArgumentException) { }
         }
     }
+
+    /** A disguise saved before Shadowsocks existed (V2Ray server and WireGuard port only) still reads as V2Ray. */
+    @Test fun aDisguiseSavedBeforeShadowsocksStillMeansV2Ray() {
+        val d = NordApi.json.decodeFromString(app.unbraid.data.Disguise.serializer(), """{"vmess":{"server":"149.22.83.102","port":80,"uuid":"27de860d-5601-412d-8b71-baa048a94b98"},"wgPort":2049}""")
+        assertEquals(2049, d.wgPort)
+        val server = app.unbraid.data.Server("x", "149.22.83.102", "149.22.83.102", "", 0)
+        val peer = app.unbraid.data.WgPeer("x", "", emptyList(), "", endpoint = "149.22.83.102:51820", allowedIps = emptyList())
+        val link = app.unbraid.data.WgLink(server, peer, disguise = d)
+        assertTrue(link.offers("v2ray"))
+        assertFalse(link.offers("shadowsocks"))
+    }
 }

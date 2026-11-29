@@ -29,6 +29,54 @@ object Ndt7 {
     /** The test server turned the WebSocket away; another of Locate's candidates may not. */
     class Refused : java.io.IOException("The test server refused the test")
 
+    /** A cancel reached this step before it dialled: the run is cleared, and nothing of it goes out through the tunnel. */
+    class Cancelled : Exception("Cancelled")
+
+    /**
+     * One test's own cancel and its own sockets: a cancel clears the run it was given for, so a newer test's start never
+     * lets a cancelled run's workers dial again.
+     */
+    class Run internal constructor() {
+        @Volatile private var cancelled = false
+        /** The connections a test is reading or writing, so a cancel ends a blocked read or write at once. */
+        private val live = java.util.concurrent.ConcurrentHashMap.newKeySet<Probe.Conn>()
+        /** The sockets a lookup or a handshake is opening: they have no [Probe.Conn] yet, and a cancel closes them all the same. */
+        private val dialling = java.util.concurrent.ConcurrentHashMap.newKeySet<java.net.Socket>()
+        /** Guards registering a socket against a cancel: a cancel either sees the socket, or the registration refuses it. */
+        private val gate = Any()
+
+        fun cancelled() = cancelled
+
+        /** Throws [Cancelled] once this run's cancel has landed: no step of it dials after that. */
+        fun check() { if (cancelled) throw Cancelled() }
+
+        /** Ends what this run is doing on the network now, and nothing of it dials after. */
+        fun abort() {
+            val all = synchronized(gate) { cancelled = true; live.toList() to dialling.toList() }
+            all.first.forEach { it.close() }
+            all.second.forEach { runCatching { it.close() } }
+        }
+
+        /** A socket for this run to dial on, registered *before* it connects: a cancel either closes it or refuses it. */
+        internal fun socket(): java.net.Socket = synchronized(gate) {
+            check()
+            java.net.Socket().also { dialling += it }
+        }
+
+        /** [c], opened on [s]: from here a cancel closes the connection, not the socket under it. */
+        internal fun opened(s: java.net.Socket, c: Probe.Conn) {
+            synchronized(gate) {
+                dialling -= s
+                if (cancelled) { c.close(); throw Cancelled() }
+                live += c
+            }
+        }
+
+        internal fun forget(c: Probe.Conn) { live -= c }
+
+        internal fun forget(s: java.net.Socket) { dialling -= s; runCatching { s.close() } }
+    }
+
     private const val SECONDS = 10
     private const val LOCATE = "locate.measurementlab.net"
 
@@ -44,14 +92,16 @@ object Ndt7 {
      * outside it (an exit's address alone can place it far away: an IVPN Vienna address got Doha).
      * Throws [Limited] when M-Lab is rate-limiting the exit's address.
      */
-    fun locate(tag: String, wanted: String?, strict: Boolean = true): Server? {
+    fun locate(run: Run, tag: String, wanted: String?, strict: Boolean = true): Server? {
+        // Refused after a cancel, and registered before it dials: a cancel during the lookup closes it.
+        val raw = run.socket()
         val country = code(wanted)
         val q = CLIENT + (country?.let { "&country=$it" + if (strict) "&strict=true" else "" } ?: "")
-        val body = try { Probe.get(tag, LOCATE, "/v2/nearest/ndt/ndt7?$q") }
+        val body = try { Probe.get(tag, LOCATE, "/v2/nearest/ndt/ndt7?$q", raw = raw) }
         catch (e: IllegalStateException) {
             when (status(e.message)) { 204, 429 -> throw Limited(); 500 -> if (country != null && strict) return null }
             throw e
-        }
+        } finally { run.forget(raw) }
         val all = NordApi.json.parseToJsonElement(body).jsonObject["results"]?.jsonArray?.map { it.jsonObject }.orEmpty().map { r ->
             val loc = r["location"]?.jsonObject
             val urls = r.getValue("urls").jsonObject
@@ -71,11 +121,22 @@ object Ndt7 {
      * resolves its name. Measured by the phone: many M-Lab sites sit behind a cloud proxy, so the server's own
      * round-trip figure only sees the proxy next to it. The median shrugs off one slow handshake, unlike the mean.
      */
-    fun ping(tag: String, server: Server): Ping {
+    fun ping(run: Run, tag: String, server: Server): Ping {
         val host = URI(server.download).host
-        Probe.handshakeMs(tag, host)
-        val ms = List(5) { Probe.handshakeMs(tag, host).toInt().coerceAtLeast(1) }.sorted()
+        run.check()
+        handshake(run, tag, host)
+        // Each handshake is a dial through the tunnel: a cancel closes it, and stops the ones after it.
+        val ms = List(5) { run.check(); handshake(run, tag, host).toInt().coerceAtLeast(1) }.sorted()
         return Ping(ms[2], ms.first(), ms.last())
+    }
+
+    /**
+     * One handshake on a socket this run registered before it connects: a cancel that lands during it closes the
+     * socket, so the wait ends at once instead of after the proxy's timeout.
+     */
+    private fun handshake(run: Run, tag: String, host: String): Long {
+        val raw = run.socket()
+        return try { Probe.handshakeMs(tag, host, raw = raw) } finally { run.forget(raw) }
     }
 
     private fun JsonObject.str(k: String) = get(k)?.jsonPrimitive?.content.orEmpty()
@@ -85,8 +146,8 @@ object Ndt7 {
      * (elapsedRealtime ms) and running count at most every 20 ms and at the end ([extra] URL parameters tag a combined run).
      * [firstData] runs once, when the first data arrives from the server (a throw from it ends the test).
      */
-    fun download(tag: String, url: String, stop: () -> Boolean, extra: String = "", sample: (Long, Long) -> Unit = { _, _ -> }, firstData: () -> Unit = {}, rate: (Long) -> Unit): Long {
-        val c = socket(tag, url, extra)
+    fun download(run: Run, tag: String, url: String, stop: () -> Boolean, extra: String = "", sample: (Long, Long) -> Unit = { _, _ -> }, firstData: () -> Unit = {}, rate: (Long) -> Unit): Long {
+        val c = socket(run, tag, url, extra)
         val input = DataInputStream(c.input)
         val scratch = ByteArray(1 shl 16)
         val start = SystemClock.elapsedRealtime()
@@ -98,7 +159,7 @@ object Ndt7 {
                 val (op, len) = header(input) ?: break
                 when (op) {
                     8 -> break
-                    1 -> { count(len); input.skipBytes(len.toInt()) } // the server's own reports; the phone counts what it receives
+                    1 -> textReport(input, len, count) // the server's own reports: the phone counts them once their body is here
                     9 -> { val p = ByteArray(len.toInt()).also(input::readFully); frame(c.output, 10, p, p.size) }
                     else -> { var left = len; while (left > 0 && !stop()) { val n = input.read(scratch, 0, minOf(left, scratch.size.toLong()).toInt()); if (n < 0) break; left -= n; count(n.toLong()) } }
                 }
@@ -107,7 +168,7 @@ object Ndt7 {
             }
             sample(SystemClock.elapsedRealtime(), got)
             return got * 8000 / (SystemClock.elapsedRealtime() - start).coerceAtLeast(1)
-        } finally { c.close(); live -= c }
+        } finally { c.close(); run.forget(c) }
     }
 
     /**
@@ -115,8 +176,8 @@ object Ndt7 {
      * buffers. The live figure falls back to bytes sent until the server's first report. [sample] gets the server's
      * received count as each report arrives, timed by the server's own clock from the connection's start.
      */
-    fun upload(tag: String, url: String, stop: () -> Boolean, extra: String = "", sample: (Long, Long) -> Unit = { _, _ -> }, rate: (Long) -> Unit): Long {
-        val c = socket(tag, url, extra)
+    fun upload(run: Run, tag: String, url: String, stop: () -> Boolean, extra: String = "", sample: (Long, Long) -> Unit = { _, _ -> }, rate: (Long) -> Unit): Long {
+        val c = socket(run, tag, url, extra)
         val opened = SystemClock.elapsedRealtime()
         sample(opened, 0)
         val input = DataInputStream(c.input)
@@ -158,23 +219,22 @@ object Ndt7 {
             reader.join(1500)
             // What left the phone may still sit in buffers: without the server's own count there is no honest result.
             return server.get().takeIf { it > 0 } ?: throw java.io.IOException("The test server didn't report the upload")
-        } finally { c.close(); live -= c }
+        } finally { c.close(); run.forget(c) }
     }
 
     private val BYTES_RECEIVED = Regex("\"BytesReceived\":(\\d+)")
     private val ELAPSED = Regex("\"ElapsedTime\":(\\d+)")
 
-    /** The tests' open sockets, so a cancel can close them under a blocked read or write. */
-    private val live = java.util.concurrent.ConcurrentHashMap.newKeySet<Probe.Conn>()
-
-    /** Ends whatever a test is doing on the network now. */
-    fun abort() = live.forEach { it.close() }
-
     /** Opens the test's WebSocket (RFC 6455) through the exit and checks the server accepted it. */
-    private fun socket(tag: String, url: String, extra: String): Probe.Conn {
+    private fun socket(run: Run, tag: String, url: String, extra: String): Probe.Conn {
         val u = URI(url)
-        val c = Probe.open(tag, u.host, if (u.port > 0) u.port else 443, 15_000).also { live += it }
+        // The run's own socket, registered before it connects: a cancel during the handshake closes it.
+        val raw = run.socket()
+        val c = try { Probe.open(tag, u.host, if (u.port > 0) u.port else 443, 15_000, raw = raw) }
+        catch (e: Exception) { run.forget(raw); throw e }
         try {
+            // From here a cancel closes the connection, under the same gate that hands sockets out.
+            run.opened(raw, c)
             val key = Base64.getEncoder().encodeToString(Random.nextBytes(16))
             c.output.write(("GET ${u.rawPath}?${listOfNotNull(u.rawQuery, CLIENT, extra.ifEmpty { null }).joinToString("&")} HTTP/1.1\r\nHost: ${u.host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
                 "Sec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: net.measurementlab.ndt.v7\r\nUser-Agent: unbraid/${BuildConfig.VERSION_NAME}\r\n\r\n").toByteArray())
@@ -183,7 +243,7 @@ object Ndt7 {
             if (head.firstOrNull()?.split(' ')?.getOrNull(1) != "101" || head.none { it.startsWith("Sec-WebSocket-Accept:", true) && it.substringAfter(':').trim() == accept })
                 throw Refused()
             return c
-        } catch (e: Exception) { c.close(); live -= c; throw e }
+        } catch (e: Exception) { c.close(); run.forget(c); throw e }
     }
 
     /**
@@ -219,4 +279,17 @@ object Ndt7 {
         else o.write(ByteArray(len) { (payload[it].toInt() xor mask[it % 4].toInt()).toByte() }) // pongs echo real bytes
         o.flush()
     }
+}
+
+/** A fresh run for one speed test: its own cancel and its own sockets, which no newer test's start clears. */
+internal fun ndt7Run() = Ndt7.Run()
+
+/**
+ * One text report from the test server and its body: the body is the measurement, so it is counted once it is here. A
+ * connection that ends between the two has measured nothing, and must not use up one of the day's tests.
+ */
+internal fun textReport(input: DataInputStream, len: Long, count: (Long) -> Unit) {
+    val body = ByteArray(len.toInt())
+    input.readFully(body)
+    count(body.size.toLong())
 }

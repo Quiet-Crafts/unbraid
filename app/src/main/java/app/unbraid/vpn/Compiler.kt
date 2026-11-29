@@ -468,6 +468,7 @@ object Compiler {
             putJsonArray("outbounds") {
                 add(obj("type" to "direct", "tag" to "direct"))
                 active.filter { shared[it.id] == "r-${it.id}" }.forEach { r -> (i.links[r.id] as? WgLink)?.peer?.vmess?.let { add(vmess(tag(r.id), it)) } }
+                active.filter { shared[it.id] == "r-${it.id}" }.forEach { r -> (i.links[r.id] as? WgLink)?.peer?.ss?.let { add(ss(tag(r.id), it)) } }
                 active.filter { shared[it.id] == "r-${it.id}" }.forEach { r -> (i.links[r.id] as? SsLink)?.let {
                     add(Manual.ssOutbound(tag(r.id), it.profile).let { o -> if (tcpOnly(r.id)) JsonObject(o + ("network" to JsonPrimitive("tcp"))) else o })
                 } }
@@ -676,9 +677,12 @@ object Compiler {
         put("private_key", p.privateKey)
         putJsonArray("peers") {
             add(buildJsonObject {
-                val host = p.endpoint.substringBeforeLast(':').removePrefix("[").removeSuffix("]")
+                val host = if (p.ss != null) "127.0.0.1" else p.endpoint.substringBeforeLast(':').removePrefix("[").removeSuffix("]")
+                val port = p.endpoint.substringAfterLast(':').toIntOrNull()
+                // A Shadowsocks hop goes to the endpoint's own port: no hop reaches a default instead.
+                if (p.ss != null) require(port != null && port in 1..65535) { "$name: Invalid WireGuard port for its Shadowsocks hop" }
                 put("address", host)
-                put("port", p.endpoint.substringAfterLast(':').toIntOrNull() ?: 51820)
+                put("port", port ?: 51820)
                 put("public_key", p.publicKey)
                 p.presharedKey?.let { put("pre_shared_key", it) }
                 put("allowed_ips", arr("0.0.0.0/0"))
@@ -686,9 +690,10 @@ object Compiler {
                 put("persistent_keepalive_interval", keepalive(p))
             })
         }
-        // A disguised tunnel goes through its V2Ray hop; Via with a disguise is refused before this ([LinkPicker]).
-        require(p.vmess == null || detour == null) { "$name: Disguise doesn't work with Via yet" }
-        (p.vmess?.let { "v2-$tag" } ?: detour)?.let { put("detour", it) }
+        // A disguised tunnel goes through its V2Ray or Shadowsocks hop; Via with a disguise is refused before this ([LinkPicker]).
+        require((p.vmess == null && p.ss == null) || detour == null) { "$name: Disguise doesn't work with Via yet" }
+        require(p.vmess == null || p.ss == null) { "$name: A tunnel can't use two disguises" }
+        (p.ss?.let { "ss-$tag" } ?: p.vmess?.let { "v2-$tag" } ?: detour)?.let { put("detour", it) }
     }
 
     /**
@@ -710,6 +715,14 @@ object Compiler {
     }
 
     private val VMESS_ID = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+    /** The UDP Shadowsocks hop a disguised tunnel ([WgPeer.ss]) goes through; its WireGuard peer is at the relay itself. */
+    private fun ss(tag: String, s: app.unbraid.data.SsHop) = buildJsonObject {
+        require(s.valid()) { "Invalid Shadowsocks hop" }
+        put("type", "shadowsocks"); put("tag", "ss-$tag")
+        put("server", s.server); put("server_port", s.port); put("method", s.method); put("password", s.password)
+        put("network", "udp")
+    }
 
     private val OPENVPN_ROUTING = listOf("route ", "route-ipv6 ", "route-metric", "redirect-gateway", "redirect-private", "block-ipv6", "block-outside-dns")
 
@@ -780,8 +793,8 @@ object Compiler {
 
     private fun wgIdentity(p: WgPeer) = listOf(p.endpoint.lowercase(), p.publicKey, sha(p.privateKey)).joinToString("|")
     // Address order too: the engine sends from the last IPv4 address.
-    // With its V2Ray hop too: a disguised tunnel and a plain one to the same server are never one shared tunnel.
-    private fun wgKey(p: WgPeer) = listOf("wg", wgIdentity(p), sha(p.presharedKey.orEmpty()), p.address.joinToString(","), minOf(p.mtu, app.unbraid.data.MTU_MIN), keepalive(p), p.junk, p.vmess?.let { sha(it.toString()) }.orEmpty()).joinToString("|")
+    // With its disguise too: a disguised tunnel and a plain one to the same server are never one shared tunnel.
+    private fun wgKey(p: WgPeer) = listOf("wg", wgIdentity(p), sha(p.presharedKey.orEmpty()), p.address.joinToString(","), minOf(p.mtu, app.unbraid.data.MTU_MAX), keepalive(p), p.junk, p.vmess?.let { sha(it.toString()) }.orEmpty(), p.ss?.let { sha(it.toString()) }.orEmpty()).joinToString("|")
     private fun keepalive(p: WgPeer) = p.keepalive ?: 25
 
     const val CLASH = "Another of your WireGuard connections uses this key on the same server with other settings. Use one config for both."

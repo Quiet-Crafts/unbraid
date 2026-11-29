@@ -1137,6 +1137,45 @@ class CompilerTest {
         } finally { f.delete() }
     }
 
+    /** A Shadowsocks-disguised tunnel goes to the relay's own WireGuard port through its UDP hop; the engine accepts it. */
+    @Test fun shadowsocksDisguisedTunnelGoesThroughItsHop() {
+        val hop = app.unbraid.data.SsHop("198.51.100.7", 8388, "aes-256-gcm", "a-strong-password")
+        val peer = Nord.peer(sv("b"), "5p4RkybdRU5uaDi90eu4KZPTFif0lKCg4Qp6t1c4F30=").copy(ss = hop)
+        val (c, _) = two(WgLink(sv("b"), peer))
+        val ep = c["endpoints"]!!.jsonArray.map { it.jsonObject }.single { it["tag"]!!.jsonPrimitive.content == "r-b" }
+        assertEquals("ss-r-b", ep["detour"]!!.jsonPrimitive.content)
+        val wgPeer = ep["peers"]!!.jsonArray[0].jsonObject
+        assertEquals(listOf("127.0.0.1", "51820"), listOf(wgPeer["address"], wgPeer["port"]).map { it!!.jsonPrimitive.content })
+        val o = c["outbounds"]!!.jsonArray.map { it.jsonObject }.single { it["tag"]!!.jsonPrimitive.content == "ss-r-b" }
+        assertEquals(listOf("shadowsocks", "198.51.100.7", "8388", "aes-256-gcm", "udp"),
+            listOf(o["type"], o["server"], o["server_port"], o["method"], o["network"]).map { it!!.jsonPrimitive.content })
+        assertNull(o["plugin"])
+        // A local address, a bad port, an unknown method or a blank password never reaches the engine, and no message names it.
+        for (bad in listOf(hop.copy(server = "10.0.0.1"), hop.copy(port = 0), hop.copy(method = "rc4-md5"), hop.copy(password = ""))) {
+            try { two(WgLink(sv("b"), peer.copy(ss = bad))); fail() } catch (e: IllegalArgumentException) { assertFalse(e.message!!.contains(hop.password)) }
+        }
+        // A Shadowsocks hop with a Via detour is refused too.
+        val s = Setup(routes = listOf(Route("a", Location("nord", 1, "NL", "Netherlands")), Route("b", Location("nord", 2, "DE", "Germany"), via = "a")), defaultRoute = "b")
+        try { compile(s, links = mapOf("a" to WgLink(sv("a"), Nord.peer(sv("a"), key)), "b" to WgLink(sv("b"), peer))); fail() } catch (e: IllegalArgumentException) { }
+        val bin = java.io.File(System.getenv("SING_BOX_CLI") ?: "${System.getenv("WORK") ?: "${System.getProperty("user.home")}/.cache/unbraid-libbox"}/sing-box-cli")
+        org.junit.Assume.assumeTrue("sing-box-cli not found", bin.canExecute())
+        val f = java.io.File.createTempFile("shadowsocks", ".json")
+        try {
+            f.writeText(c.toString())
+            val p = ProcessBuilder(bin.path, "check", "-c", f.path).redirectErrorStream(true).start()
+            val out = p.inputStream.bufferedReader().readText()
+            assertTrue("sing-box check timed out", p.waitFor(60, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals("sing-box check: $out", 0, p.exitValue())
+        } finally { f.delete() }
+    }
+
+    /** A Shadowsocks hop goes to the endpoint's own port, so a port that isn't a number is refused, never silently 51820. */
+    @Test fun aDisguisedPeerNeedsANumericPort() {
+        val hop = app.unbraid.data.SsHop("198.51.100.7", 8388, "aes-256-gcm", "a-password")
+        val peer = Nord.peer(sv("b"), "5p4RkybdRU5uaDi90eu4KZPTFif0lKCg4Qp6t1c4F30=").copy(ss = hop, endpoint = "1.2.3.4:x")
+        try { two(WgLink(sv("b"), peer)); fail() } catch (e: IllegalArgumentException) { }
+    }
+
     /** Via: route b's tunnel goes through route a's; a runs even with no app of its own; the engine accepts it. */
     @Test fun viaGoesThroughTheEntryTunnel() {
         val s = Setup(
@@ -1195,6 +1234,16 @@ class CompilerTest {
             assertTrue("sing-box check timed out", p.waitFor(60, java.util.concurrent.TimeUnit.SECONDS))
             assertEquals("sing-box check: $out", 0, p.exitValue())
         } finally { f.delete() }
+    }
+
+    /** A Shadowsocks-disguised tunnel and a plain one on the same key and server are never one tunnel: the later gives way. */
+    @Test fun shadowsocksAndPlainTunnelsToOneRelayNeverShare() {
+        val other = "5p4RkybdRU5uaDi90eu4KZPTFif0lKCg4Qp6t1c4F30="
+        val s = Setup(routes = listOf(Route("a", Location("nord", 1, "NL", "Netherlands")), Route("b", Location("nord", 2, "DE", "Germany"), via = "a")), defaultRoute = "b")
+        val links = mapOf("a" to WgLink(sv("a"), Nord.peer(sv("a"), key)), "b" to WgLink(sv("b"), Nord.peer(sv("b"), other)))
+        val disguised = (links.getValue("a") as WgLink).let { it.copy(peer = it.peer.copy(ss = app.unbraid.data.SsHop("203.0.113.1", 8388, "aes-256-gcm", "a-password"))) }
+        val twin = s.copy(routes = s.routes.map { it.copy(via = null) } + Route("d", Location("nord", 3, "FR", "France"), hue = 3), defaultRoute = "a", apps = mapOf("x" to "d"))
+        assertEquals(setOf("d"), Compiler.clashes(twin, mapOf("a" to links.getValue("a"), "b" to links.getValue("b"), "d" to disguised)))
     }
 
     /** A route whose Via entry isn't connected (signed out, say) is blocked, never sent straight to its server. */

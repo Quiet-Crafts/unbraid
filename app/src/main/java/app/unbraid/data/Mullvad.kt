@@ -1,9 +1,14 @@
 package app.unbraid.data
 
 import app.unbraid.APP
+import app.unbraid.vpn.Compiler
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import java.io.IOException
 import java.math.BigInteger
 import java.net.URL
@@ -11,6 +16,7 @@ import java.security.KeyPairGenerator
 import java.security.NoSuchAlgorithmException
 import java.security.spec.NamedParameterSpec
 import java.util.Base64
+import java.util.zip.CRC32
 import javax.net.ssl.HttpsURLConnection
 import kotlin.random.Random
 
@@ -100,12 +106,14 @@ internal fun postJsonRaw(url: String, body: String, headers: Map<String, String>
  * Sign-in follows mullvad-api (github.com/mullvad/mullvadvpn-app): `POST auth/v1/token {account_number}` gives an
  * `access_token`; `POST accounts/v1/devices {pubkey, hijack_dns}` with `Authorization: Bearer` returns 201 with the
  * device `id` and `ipv4_address`. One device (one of the account's 5) serves every relay.
- * Server list: `GET /public/relays/wireguard/v2`; port 51820 and DNS 10.64.0.1 as in Mullvad's own mullvad-wg.sh.
+ * Server list: `GET /public/relays/wireguard/v2`, or `GET /app/v1/relays` (the same shape, with the Shadowsocks ingress
+ * ranges) for Disguise: Shadowsocks; port 51820 and DNS 10.64.0.1 as in Mullvad's own mullvad-wg.sh.
  * Every relay takes WireGuard on any port in the list's `port_ranges`; [PORTS] are the ones Automatic tries.
  * Blocking DNS is 100.64.0.N, N the sum of the categories (ads 1, trackers 2, malware 4, adult 8, gambling 16, social 32).
  * Sign-out frees the slot: `DELETE accounts/v1/devices/{id}` (204) with a fresh token. A device reply lost in transit
- * would orphan a slot, so a transport failure on the POST is reconciled by listing `GET accounts/v1/devices` and adopting
- * the entry with our public key.
+ * would orphan a slot, so a transport failure on the POST, or a 201 whose reply says nothing usable, is reconciled by
+ * listing `GET accounts/v1/devices` and adopting the entry with our public key; a device that list can't give back is
+ * released through the id the reply itself named.
  * INVALID_ACCOUNT / MAX_DEVICES_REACHED are matched on the response body, not the HTTP status.
  * Its page reads the paid-until date from `GET accounts/v1/accounts/me` and the device count from the device list.
  */
@@ -118,6 +126,10 @@ object Mullvad : Provider {
 
     @Serializable
     internal class DeviceReply(val id: String, val pubkey: String = "", @SerialName("ipv4_address") val ipv4Address: String, val name: String = "")
+
+    /** A device reply read for its id alone: the address beside it may be one the app can't use. */
+    @Serializable
+    private class IdReply(val id: String = "")
 
     @Serializable
     private class AccountReply(val expiry: String? = null)
@@ -135,10 +147,56 @@ object Mullvad : Provider {
         @SerialName("include_in_country") val inCountry: Boolean = true,
         val weight: Int = 0,
         val owned: Boolean = false,
-    )
+        // Optional, read leniently: a malformed entry is dropped, never the whole list.
+        @SerialName("shadowsocks_extra_addr_in") private val ssExtraJson: JsonElement? = null,
+    ) {
+        val ssExtra get() = (ssExtraJson as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content }.orEmpty()
+    }
 
     @Serializable
-    internal data class Wireguard(val relays: List<Relay> = emptyList())
+    internal data class Wireguard(
+        val relays: List<Relay> = emptyList(),
+        @SerialName("shadowsocks_port_ranges") private val ssRangesJson: JsonElement? = null,
+    ) {
+        /** Well-formed `[start, end]` integer pairs only. */
+        val ssRanges get() = (ssRangesJson as? JsonArray)?.mapNotNull { r ->
+            (r as? JsonArray)?.takeIf { it.size == 2 }?.map { (it as? JsonPrimitive)?.takeUnless(JsonPrimitive::isString)?.intOrNull ?: return@mapNotNull null }
+        }.orEmpty()
+    }
+
+    internal data class SsIngress(val ip: String, val port: Int)
+
+    /** The list's valid port ranges, sorted and merged where they overlap or touch. */
+    private fun ssPortRanges(l: RelayList) = l.wireguard.ssRanges.filter { it[0] in 1..it[1] && it[1] <= 65535 }.sortedBy { it[0] }
+        .fold(emptyList<IntRange>()) { acc, r -> acc.lastOrNull()?.takeIf { r[0] <= it.last + 1 }?.let { acc.dropLast(1) + listOf(it.first..maxOf(it.last, r[1])) } ?: (acc + listOf(r[0]..r[1])) }
+
+    /** The relay's Shadowsocks ingress addresses (primary, then its public IPv4 extras) on one stable port. */
+    internal fun ssIngress(r: Relay, l: RelayList): List<SsIngress> {
+        val ranges = ssPortRanges(l)
+        val total = ranges.sumOf { it.last.toLong() - it.first + 1 }
+        if (total == 0L) return emptyList()
+        var index = CRC32().apply { update(r.hostname.toByteArray()) }.value % total
+        for (range in ranges) {
+            val n = range.last - range.first + 1L
+            if (index < n) return (listOf(r.ip) + r.ssExtra).filter { ssAddress(it) }.distinct().map { SsIngress(it, range.first + index.toInt()) }
+            index -= n
+        }
+        return emptyList()
+    }
+
+    /**
+     * Special-purpose IPv4 no Shadowsocks ingress is at. Addr.server already drops some of these; they are repeated
+     * here, with the ranges it lets through (benchmarking, documentation, reserved), so this check stands on its own.
+     */
+    private val SS_NOT_INGRESS = listOf(
+        "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
+        "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4",
+    ).map { Compiler.ipv4(it)!! }
+
+    /** Whether [ip] can be a Shadowsocks ingress: a server address, not in special-purpose space. */
+    private fun ssAddress(ip: String) = Addr.server(ip) && Compiler.ipv4(ip)?.let { (a, _) ->
+        SS_NOT_INGRESS.none { (b, m) -> (a xor b) shr (32 - m) == 0L }
+    } == true
 
     @Serializable
     internal data class RelayList(val locations: Map<String, Loc> = emptyMap(), val wireguard: Wireguard = Wireguard()) {
@@ -149,6 +207,9 @@ object Mullvad : Provider {
     private const val API = "https://api.mullvad.net"
     private const val DNS = "10.64.0.1"
     private const val PORT = 51820
+    /** Mullvad's Shadowsocks cipher and password, from mullvadvpn-app `tunnel-obfuscation/src/shadowsocks.rs`. */
+    private const val SS_METHOD = "aes-256-gcm"
+    private const val SS_PASSWORD = "mullvad"
     /** Automatic's order: the standard port, then ones restrictive networks tend to leave open. All inside Mullvad's ranges. */
     private val PORTS = listOf(PORT, 53, 123, 4500)
     private const val OWNED = "owned"
@@ -160,11 +221,13 @@ object Mullvad : Provider {
     override val id = "mullvad"
     override val name = "Mullvad"
     override val protection = Opt(PROTECT, "DNS content blocking", "Ads, trackers and malware")
-    override val defaults = mapOf(PROTECT to "off", PORT_OPT to AUTO, OWNED to "off") + EXTRA.associate { it.first to "off" }
+    override val defaults = mapOf(PROTECT to "off", PORT_OPT to AUTO, OWNED to "off", DISGUISE_OPT to "off") + EXTRA.associate { it.first to "off" }
     override fun blockingDns(opts: (String) -> String?) = "100.64.0.${7 + EXTRA.sumOf { (k, bit) -> if (opts(k) == "on") bit else 0 }}"
     override fun options(account: String) = EXTRA.map { (k, _, label) -> Opt(k, label, "Also blocked while Mullvad blocking is on") } + listOf(
         Opt(OWNED, "Mullvad-owned servers only", "Leaves out servers Mullvad rents. Servers you pinned stay"),
         Opt(PORT_OPT, "Port", "Automatic tries 51820 first, then other ports when a network blocks it", listOf(AUTO to "Automatic") + PORTS.map { "$it" to "UDP $it" }, advanced = true),
+        Opt(DISGUISE_OPT, "Disguise", "Shadowsocks wraps the tunnel for networks that block VPNs. Needs UDP. A little slower",
+            listOf("off" to "Off", "shadowsocks" to "Shadowsocks"), advanced = true),
     )
     /** Five device slots per account; unbraid registers one. */
     override fun limit(account: String) = Limit("device", perTunnel = false, SLOTS)
@@ -181,7 +244,17 @@ object Mullvad : Provider {
         } catch (e: IOException) {
             return adopted(token, n, keys) ?: throw e
         }
-        return device(reply, n, keys.private)
+        // The registration went through, so the slot is taken by this key: a reply that says nothing the app can use
+        // is reconciled as a reply that never arrived, and the id it did give releases the device when the list can't
+        // hand it back, so a slot is given up rather than lost and only a device that stays is said to be left taken.
+        return try { device(reply, n, keys.private) } catch (e: app.unbraid.vpn.Fail) {
+            adopted(token, n, keys) ?: run {
+                if (release(token, made(reply))) throw e
+                throw DeviceLeftTaken(
+                    "Mullvad took this device but its reply couldn't be used, so $APP couldn't find the device this " +
+                        "sign-in made. Remove it in the Mullvad account page, then try again later")
+            }
+        }
     }
 
     override fun signOut(account: String): Boolean = account(account).let { a ->
@@ -264,6 +337,22 @@ object Mullvad : Provider {
     internal fun adopt(list: String, account: String, keys: WgKeys.Keys): String? =
         devices(list).firstOrNull { it.pubkey == keys.public }?.let { blob(account, keys.private, it) }
 
+    /** The id of the device a registration reply names, read without its address: the address may be one the app can't use. */
+    private fun made(reply: Pair<Int, String>): String? = if (reply.first != 201) null else runCatching {
+        NordApi.json.decodeFromString(IdReply.serializer(), reply.second).id
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+
+    /** Deletes a device this sign-in made and can't use: true once Mullvad freed its slot or it was gone already. */
+    private fun release(token: String, id: String?): Boolean = id != null && try {
+        Http.delete("$API/accounts/v1/devices/${Http.enc(id)}", bearer(token))
+        true
+    } catch (e: Http.Status) {
+        // A 404 means the device is gone, so its slot is free: as sign-out's release reads the deletion.
+        e.code == 404
+    } catch (e: IOException) {
+        false
+    }
+
     internal fun token(reply: Pair<Int, String>): String {
         val (code, body) = reply
         if (code == 400 && "INVALID_ACCOUNT" in body || code == 401 || code == 403) throw AuthException("Mullvad doesn't recognise that account number")
@@ -290,6 +379,8 @@ object Mullvad : Provider {
 
     private fun ownedOnly() = Providers.opt(id, OWNED) == "on"
 
+    private fun disguised() = Providers.opt(id, DISGUISE_OPT) == "shadowsocks"
+
     /** The relays Mullvad owns (host name, address, key), as the last list read said; null until one is read. */
     @Volatile internal var ownedRelays: Set<Triple<String, String, String>>? = null
 
@@ -298,7 +389,12 @@ object Mullvad : Provider {
 
     /** A pinned server is looked up in the fresh list so a changed IP or key is picked up; if the list is unreachable the pinned values are used. */
     override fun connect(loc: Location, account: String): Link {
-        val list = if (loc.pinned == null) fetch() else try { fetch() } catch (e: IOException) { null }
+        var list = if (loc.pinned == null) fetch() else try { fetch() } catch (e: IOException) { null }
+        // A list that leaves the pinned relay out is read once more: one glitch there would otherwise block the pin,
+        // which the running VPN remembers for the rest of its session. Only a second read that came back without the
+        // relay confirms it is gone; one that fails says nothing, so its failure stands as when the list can't be read.
+        val pin = loc.pinned
+        if (list != null && pin != null && list.usable.none { it.hostname == pin.host || it.ip == pin.ip }) list = fetch()
         return link(list, loc, account(account))
     }
 
@@ -307,7 +403,7 @@ object Mullvad : Provider {
         return l.match(loc, ownedOnly()).sortedWith(compareByDescending<Relay> { it.weight }.thenBy { it.hostname }).take(limit).map { server(it, l) }
     }
 
-    private fun fetch() = parse(Http.get("$API/public/relays/wireguard/v2")).also { l ->
+    private fun fetch() = parse(Http.get("$API/${if (disguised()) "app/v1/relays" else "public/relays/wireguard/v2"}")).also { l ->
         val owned = l.usable.filter { it.owned }.mapTo(HashSet()) { Triple(it.hostname, it.ip, it.publicKey) }
         // Compared and published as one, so two reads finishing together can't hide a change from each other.
         val changed = synchronized(this) { (owned != ownedRelays).also { ownedRelays = owned; if (it) listVersion++ } }
@@ -342,12 +438,26 @@ object Mullvad : Provider {
     }
 
     internal fun link(l: RelayList?, loc: Location, a: Account, rnd: Random = Random, ownedOnly: Boolean = ownedOnly()): WgLink {
-        val sv = loc.pinned?.let { p -> if (l == null) p else current(l, p) } ?: run {
-            val rs = l!!.match(loc, ownedOnly)
+        val pinned = loc.pinned
+        val r: Relay?
+        val sv: Server
+        if (pinned != null) {
+            if (l == null) {
+                r = null
+                sv = pinned
+            } else {
+                r = current(l, pinned)
+                sv = server(r, l)
+            }
+        } else {
+            val list = l!!
+            val rs = list.match(loc, ownedOnly)
             if (rs.isEmpty()) throw IOException("No active ${if (ownedOnly) "Mullvad-owned" else "Mullvad"} server for ${loc.label}")
-            server(pick(rs, rnd), l)
+            r = pick(rs, rnd)
+            sv = server(r, list)
         }
         Addr.usable(sv)
+        val hop = if (r != null && disguised()) ssIngress(r, l!!).firstOrNull()?.let { SsHop(it.ip, it.port, SS_METHOD, SS_PASSWORD) } else null
         return WgLink(
             sv,
             WgPeer(
@@ -355,14 +465,14 @@ object Mullvad : Provider {
                 publicKey = sv.publicKey, endpoint = "${sv.ip}:$PORT", allowedIps = listOf("0.0.0.0/0"), dns = listOf(DNS),
             ),
             PORTS,
+            ss = hop,
         )
     }
 
     /** [p] as the fresh list has it, found by host name, else by IP. */
-    private fun current(l: RelayList, p: Server): Server {
-        val r = l.usable.firstOrNull { it.hostname == p.host } ?: l.usable.firstOrNull { it.ip == p.ip }
+    private fun current(l: RelayList, p: Server): Relay {
+        return l.usable.firstOrNull { it.hostname == p.host } ?: l.usable.firstOrNull { it.ip == p.ip }
             ?: throw NoLongerOffered(p)
-        return server(r, l)
     }
 
     /** Mullvad's `weight` is a selection weight (higher = preferred), not a load; the app picks weighted at random. */

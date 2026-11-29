@@ -17,6 +17,9 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  * proxy, whose user name picks the tunnel, then TLS with the system's certificate and host-name checks.
  */
 object Probe {
+    /** The most a whole head may take, however slowly it trickles in. */
+    private const val HEAD_MS = 10_000
+
     class Conn(val socket: SSLSocket) {
         val input: InputStream = BufferedInputStream(socket.inputStream, 1 shl 16)
         val output = socket.outputStream
@@ -34,7 +37,7 @@ object Probe {
             raw.soTimeout = timeoutMs
             val auth = Base64.getEncoder().encodeToString("$tag:$password".toByteArray())
             raw.outputStream.write("CONNECT $host:$port HTTP/1.1\r\nHost: $host:$port\r\nProxy-Authorization: Basic $auth\r\n\r\n".toByteArray())
-            val status = head(raw.inputStream).firstOrNull().orEmpty()
+            val status = head(raw.inputStream, timeoutMs, raw).firstOrNull().orEmpty()
             if (status.split(' ').getOrNull(1) != "200") error("The exit didn't connect")
             val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(raw, host, port, true) as SSLSocket
             tls.startHandshake()
@@ -60,7 +63,7 @@ object Probe {
         val c = open(tag, host, raw = raw)
         try {
             c.output.write("GET $path HTTP/1.0\r\nHost: $host\r\nUser-Agent: unbraid\r\nAccept: $accept\r\n\r\n".toByteArray())
-            val status = head(c.input).firstOrNull().orEmpty()
+            val status = head(c.input, HEAD_MS, c.socket).firstOrNull().orEmpty()
             if (status.split(' ').getOrNull(1) != "200") error("HTTP ${status.substringAfter(' ')}")
             val body = c.input.readNBytes(max + 1)
             if (body.size > max) throw java.io.IOException("Response too large")
@@ -71,10 +74,15 @@ object Probe {
     /**
      * One TCP handshake with [host] through [tag], in ms: the engine's SOCKS5 side answers only once its own connection
      * to the server is up, so the wait is one round trip through the tunnel (Ookla's "ping"). No data, no TLS.
+     * Closing [raw] from another thread ends a blocked attempt at once.
      */
-    fun handshakeMs(tag: String, host: String, port: Int = 443): Long {
-        val (proxyPort, password) = UnbraidVpn.probe ?: error("Connect first")
-        Socket().use { s ->
+    fun handshakeMs(tag: String, host: String, port: Int = 443, raw: Socket = Socket()): Long {
+        // The request carries the host name's length in one byte: a longer name would wrap and send a request for
+        // another name entirely, so it is refused here instead.
+        val h = host.toByteArray()
+        raw.use { s ->
+            require(h.size in 1..255) { "That server's name is too long to ask the proxy for" }
+            val (proxyPort, password) = UnbraidVpn.probe ?: error("Connect first")
             s.tcpNoDelay = true
             s.connect(InetSocketAddress("127.0.0.1", proxyPort), 5_000); s.soTimeout = 5_000
             val o = s.outputStream; val i = java.io.DataInputStream(s.inputStream)
@@ -83,7 +91,6 @@ object Probe {
             val u = tag.toByteArray(); val p = password.toByteArray()
             o.write(byteArrayOf(1, u.size.toByte()) + u + byteArrayOf(p.size.toByte()) + p)
             if (i.readUnsignedByte() != 1 || i.readUnsignedByte() != 0) error("Proxy refused")
-            val h = host.toByteArray()
             val start = System.nanoTime()
             o.write(byteArrayOf(5, 1, 0, 3, h.size.toByte()) + h + byteArrayOf((port shr 8).toByte(), port.toByte()))
             i.readUnsignedByte()
@@ -92,14 +99,29 @@ object Probe {
         }
     }
 
-    /** Reads an HTTP head byte by byte (never past it), as its lines. */
-    fun head(input: InputStream): List<String> {
+    /**
+     * Reads an HTTP head byte by byte (never past it), as its lines. [millis] caps the whole read: a socket's read
+     * timeout starts again with every byte, so a server sending one byte at a time would keep it waiting for good. The
+     * socket the bytes come from ([socket]) has its timeout narrowed to what is left of the cap before every read, so a
+     * read already in progress can't outlast it either; its own timeout is put back after the head, which is all this
+     * bounds. A head that ends early — cut off, timed out, too long, past the cap — is no head at all: none of its lines
+     * come back, so a reply cut off after "200" is never read as a success.
+     */
+    fun head(input: InputStream, millis: Int = HEAD_MS, socket: Socket? = null): List<String> {
+        val end = System.nanoTime() + millis * 1_000_000L
+        val before = socket?.soTimeout
         val sb = StringBuilder()
-        while (!sb.endsWith("\r\n\r\n")) {
-            val b = input.read()
-            if (b < 0 || sb.length > 16_384) break
-            sb.append(b.toChar())
-        }
+        try {
+            while (!sb.endsWith("\r\n\r\n")) {
+                val left = (end - System.nanoTime()) / 1_000_000
+                if (left <= 0) return emptyList()
+                if (socket != null) socket.soTimeout = left.toInt()
+                val b = input.read()
+                if (b < 0 || sb.length > 16_384) return emptyList()
+                sb.append(b.toChar())
+            }
+        } catch (_: java.io.InterruptedIOException) { return emptyList() } // its read timeout: the head is incomplete
+        finally { if (socket != null && before != null) runCatching { socket.soTimeout = before } }
         return sb.split("\r\n").filter { it.isNotEmpty() }
     }
 }

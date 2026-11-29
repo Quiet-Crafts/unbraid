@@ -198,13 +198,22 @@ object Pia : Provider {
     internal fun parseAddKey(body: String): AddKey {
         val r = Http.parsed("PIA") { json.decodeFromString(AddKeyReply.serializer(), body) }
         if (r.status != "OK") throw IOException("PIA refused the key")
+        val port = r.serverPort ?: throw IOException("PIA's reply has no server_port")
+        val dns = r.dns.map(String::trim).filter(String::isNotEmpty)
+        // Only the first resolver is ever asked (the compiler takes the tunnel's first): a later one that isn't an
+        // address is harmless, but a port the engine's 16-bit field can't hold, or a first resolver it can't read,
+        // would fail the whole config after connect has returned, so both are refused here and [connect] moves on.
+        if (port !in 1..65535 || dns.firstOrNull()?.let { !isIp(it) } == true) throw IOException("PIA's reply has a server this phone can't use")
         return AddKey(
             (r.serverKey ?: throw IOException("PIA's reply has no server_key")).takeIf(::validWgKey) ?: throw Addr.unexpected("PIA"),
-            r.serverPort ?: throw IOException("PIA's reply has no server_port"),
+            port,
             Addr.assigned(r.peerIp ?: throw IOException("PIA's reply has no peer_ip")) ?: throw Addr.unexpected("PIA"),
-            r.dns,
+            dns,
         )
     }
+
+    /** A bare IPv4 or IPv6 address, with no mask and no port: what the engine reads as this route's resolver. */
+    private fun isIp(s: String) = s == s.trim() && ('/' !in s && app.unbraid.vpn.Compiler.ipv4(s)?.second == 32 || WgConf.ipv6(s))
 
     /** TLS trust limited to PIA's own CA, as the scripts do with `--cacert`. */
     internal val tls: SSLSocketFactory by lazy {

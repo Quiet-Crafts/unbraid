@@ -9,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -38,10 +39,21 @@ fun qrPhoto(context: Context): File = cameraFile(context).apply {
     check(createNewFile())
 }
 
+/**
+ * The picture a camera launch left in the cache for good: Android killed the process before its result came back, and
+ * that start didn't restore the launch either, so no result is on its way. Run at app start, before any screen: the
+ * capture a restored launch still needs is kept ([rememberQrScan] drops it once its own state says nothing waits), and
+ * the result itself deletes it either way. True when a picture was there.
+ */
+fun dropAbandonedCapture(context: Context): Boolean = cameraFile(context).delete()
+
 @Composable
 fun rememberQrScan(onPicked: (Uri?, InputStream?) -> Unit): QrScan {
     val context = LocalContext.current
     var cameraPending by rememberSaveable { mutableStateOf(false) }
+    // A capture whose result this process never got (Android killed it) would keep its picture in the cache for good:
+    // the picker's next start drops it. While a launch still waits for its result the file is that capture's, not stale.
+    LaunchedEffect(Unit) { if (!cameraPending) cameraFile(context).delete() }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val file = cameraFile(context)
         // Detach the completed capture before the next launch can reuse its path. The recipient owns the handle.

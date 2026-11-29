@@ -83,6 +83,19 @@ object FakePool {
     }
 
     /**
+     * [input] with every route [LinkPicker.plainRoutes] finds given no tunnel (blocked): a failed change that kept or
+     * restored it must never run plain once [saved] requires a disguise. [saved] is the currently saved setup
+     * ([app.unbraid.data.Store.setup]), the authority for what disguise is required now; the input's own setup, what its
+     * links were compiled with, may be older and have had Disguise off.
+     */
+    fun blockedPlain(input: Compiler.Input, saved: Setup): Compiler.Input {
+        val drop = LinkPicker.plainRoutes(saved, input.setup, input.links)
+        if (drop.isEmpty()) return input
+        return Compiler.Input(input.setup, input.links - drop, input.selfPackage, input.lockdown, input.tsDir, input.cacheFile,
+            input.tsSuffix, input.probe, input.fakeBlock, input.blocked + drop, input.tsLoginPending, input.blockedKin, input.socksBridges)
+    }
+
+    /**
      * How a [restart] ended: [Ran]; [Kept], nothing given up (the engine runs as before); [Failed], none runs. Once the
      * old engine is gone (`gone`), every failure is [Failed].
      */

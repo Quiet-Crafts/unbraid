@@ -66,9 +66,15 @@ object Ivpn : Provider {
     /** A session IVPN opened without a usable quantum-safe key; [token] lets the sign-in close it again. */
     internal class NoPq(val token: String) : app.unbraid.vpn.Fail(NO_PQ)
     internal const val NO_PQ = "IVPN didn't send a quantum-safe key, so $APP didn't finish signing in. Try again later"
+    /** A session IVPN opened whose address the app can't use; [token] lets the sign-in close it again, as [NoPq]'s. */
+    internal class Unusable(val token: String, val why: Exception) : app.unbraid.vpn.Fail(why.message.orEmpty())
     /** The sign-in's error, telling the user when the device it took couldn't be given back. */
     internal fun unfreed(e: NoPq, freed: Boolean): Exception = if (freed) e else DeviceLeftTaken(
         "IVPN didn't send a quantum-safe key, so $APP didn't finish signing in, and it couldn't free the device this sign-in took. " +
+            "Remove it in the IVPN client area, then try again later")
+    /** The same for the session whose address couldn't be used. */
+    internal fun unfreed(e: Unusable, freed: Boolean): Exception = if (freed) e.why else DeviceLeftTaken(
+        "IVPN sent this sign-in an address $APP can't use, so $APP didn't finish signing in, and it couldn't free the device this sign-in took. " +
             "Remove it in the IVPN client area, then try again later")
 
     @Serializable
@@ -279,10 +285,17 @@ object Ivpn : Provider {
             session(postJsonRaw("$API/v4/session/new", sessionBody(acct, keys.public, kemPublic, input).toString()), acct, keys.private, kemPrivate, forced(acct, input))
         } catch (e: NoPq) {
             // Free the slot this sign-in just took: without the key this session is of no use.
-            val freed = runCatching { postJsonRaw("$API/v4/session/delete", buildJsonObject { put("session_token", e.token) }.toString()).first in 200..299 }.getOrDefault(false)
-            throw unfreed(e, freed)
+            throw unfreed(e, release(e.token))
+        } catch (e: Unusable) {
+            // Same for a session IVPN sent an address for that can't be used: it is of no use either.
+            throw unfreed(e, release(e.token))
         }
     }
+
+    /** Gives back the session [token] of a sign-in that can't go on; false when IVPN couldn't be asked. */
+    private fun release(token: String) = runCatching {
+        postJsonRaw("$API/v4/session/delete", buildJsonObject { put("session_token", token) }.toString()).first in 200..299
+    }.getOrDefault(false)
 
     /** Forced only for the very account the user agreed for: the agreement carries its ID, so a changed field never inherits it. */
     private fun forced(acct: String, input: Map<String, String>) = input[FORCE]?.let { it.isNotEmpty() && it == acct } == true
@@ -346,12 +359,17 @@ object Ivpn : Provider {
             70012 -> throw Challenge("That code didn't work. Enter the current one.", codeField, keep = kept)
             else -> throw Http.Status(status, "IVPN error $status")
         }
-        val ip = o.wireguard?.ipAddress ?: throw app.unbraid.vpn.Fail("IVPN didn't assign a WireGuard address. Try again later")
-        Addr.assigned(ip) ?: throw Addr.unexpected("IVPN")
         val token = o.token ?: throw app.unbraid.vpn.Fail("IVPN didn't return a session. Try again later")
-        val psk = o.wireguard?.kemCipher?.let { c -> runCatching { kyber.psk(kemPrivate, c) }.getOrNull()?.takeIf(::isKey) }
+        val wg = o.wireguard
+        // A reply that carries a session but no address the app can use: [signIn] gives that session back before it gives up.
+        val address = wg?.ipAddress
+        if (address == null || Addr.assigned(address) == null) {
+            throw Unusable(token, address?.let { Addr.unexpected("IVPN") }
+                ?: app.unbraid.vpn.Fail("IVPN didn't assign a WireGuard address. Try again later"))
+        }
+        val psk = wg.kemCipher?.let { c -> runCatching { kyber.psk(kemPrivate, c) }.getOrNull()?.takeIf(::isKey) }
             ?: throw NoPq(token)
-        return NordApi.json.encodeToString(Account.serializer(), Account(account, token, privateKey, ip.substringBefore('/'), o.device.orEmpty().take(64), o.service?.deviceLimit ?: 0, psk, System.currentTimeMillis()))
+        return NordApi.json.encodeToString(Account.serializer(), Account(account, token, privateKey, address.substringBefore('/'), o.device.orEmpty().take(64), o.service?.deviceLimit ?: 0, psk, System.currentTimeMillis()))
     }
 
     fun account(blob: String) = Http.parsed("IVPN") { NordApi.json.decodeFromString(Account.serializer(), blob) }
@@ -359,7 +377,15 @@ object Ivpn : Provider {
     override fun countries(account: String) = countries(fetch())
 
     // A pinned server is looked up in the current list (its address and key may have changed); the saved one only offline.
-    override fun connect(loc: Location, account: String): Link = link(if (loc.pinned == null) fetch(true) else runCatching { fetch() }.getOrNull(), loc, account(account))
+    override fun connect(loc: Location, account: String): Link {
+        var l = if (loc.pinned == null) fetch(true) else runCatching { fetch() }.getOrNull()
+        // A list that leaves the pinned host out is read once more: one glitch there would otherwise block the pin,
+        // which the running VPN remembers for the rest of its session. Only a second read that came back without the
+        // host confirms it is gone; one that fails says nothing, so its failure stands as when the list can't be read.
+        val pin = loc.pinned
+        if (l != null && pin != null && l.wireguard.none { g -> g.hosts.any { it.hostname == pin.host } }) l = fetch()
+        return link(l, loc, account(account))
+    }
 
     override fun servers(loc: Location, account: String, limit: Int): List<Server> =
         listed(fetch(true), loc, limit)

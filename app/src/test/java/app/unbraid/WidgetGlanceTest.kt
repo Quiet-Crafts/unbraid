@@ -191,6 +191,22 @@ class WidgetGlanceTest {
         assertEquals(2, g.all)
     }
 
+    /**
+     * A route in use only as another's Via entry, or only for a speed test, opens its tunnel too: the widget lists it and
+     * counts it, as the engine does ([Setup.activeRoutes]).
+     */
+    @Test fun aRouteUsedOnlyAsAViaEntryOrForASpeedTestIsShownAndCounted() {
+        val s = Setup(routes = listOf(r("nl", "NL", "Netherlands"), r("us", "US", "United States"), r("br", "BR", "Brazil")), defaultRoute = "us", apps = mapOf("a" to "us"))
+        // Brazil opens only for a speed test; the United States goes through the Netherlands.
+        val t = s.copy(testing = setOf("br"), routes = s.routes.map { if (it.id == "us") it.copy(via = "nl") else it })
+        val v = VpnState(Phase.On, servers = mapOf("nl" to srv, "us" to srv, "br" to srv), passed = passed(t, "nl", "us", "br"))
+        val g = glance(v, t, NET)
+        assertEquals(listOf("Brazil", "Netherlands"), g.others.map { it.name })
+        assertEquals(listOf(0, 0), g.others.map { it.apps }) // neither carries an app of its own; their tunnels are open all the same
+        assertEquals(3 to 3, g.ok to g.total)
+        assertEquals("3/3 routes OK", g.count(short = false))
+    }
+
     /** A route only websites use is in use: listed, counted and checked like one with apps. */
     @Test fun aRouteOnlyWebsitesUseIsShown() {
         val s = Setup(routes = listOf(Route("nl", Location("nord", 153, "NL", "Netherlands")), Route("it", Location("nord", 106, "IT", "Italy"))), defaultRoute = "nl",

@@ -82,6 +82,38 @@ class PiaTest {
         try { Pia.parseAddKey("not json"); fail() } catch (e: IOException) { }
     }
 
+    /**
+     * A port the engine's 16-bit field can't hold, or a resolver that isn't an address, is refused here: past connect
+     * it would fail the whole config, and PIA's next server would never be tried.
+     */
+    @Test fun addKeyReplyWithAnUnusablePortIsRefused() {
+        val good = res("pia_addkey.json")
+        for (bad in listOf(
+            good.replace("\"server_port\":1337", "\"server_port\":70000"),
+            good.replace("\"server_port\":1337", "\"server_port\":0"),
+            good.replace("\"server_port\":1337", "\"server_port\":-1"),
+            good.replace("10.0.0.243", "not-an-address"),
+        )) {
+            assertTrue(bad != good)
+            try { Pia.parseAddKey(bad); fail(bad) } catch (e: IOException) { assertFalse(e is app.unbraid.vpn.Fail) }
+        }
+        assertEquals(1337, Pia.parseAddKey(good).serverPort)
+    }
+
+    /**
+     * The compiler gives the tunnel only the reply's first resolver, so that is the one checked here: a later one this
+     * phone can't read is left out, while a mask or a port on the one used is refused where connect can still move to
+     * the server's next one.
+     */
+    @Test fun onlyTheFirstResolverIsCheckedAndItMustBeABareAddress() {
+        val good = res("pia_addkey.json")
+        assertEquals(listOf("10.0.0.243", "not-a-address"), Pia.parseAddKey(good.replace("\"10.0.0.242\"", "\"not-a-address\"")).dns)
+        assertEquals(listOf("2606:4700:4700::1111", "10.0.0.242"), Pia.parseAddKey(good.replace("\"10.0.0.243\"", "\"2606:4700:4700::1111\"")).dns)
+        for (bad in listOf("10.0.0.243/32", "10.0.0.243/8", "10.0.0.243:53", "1.2.3.4:5.6", "10.0.0.243.5")) {
+            try { Pia.parseAddKey(good.replace("\"10.0.0.243\"", "\"$bad\"")); fail(bad) } catch (e: IOException) { assertFalse(e is app.unbraid.vpn.Fail) }
+        }
+    }
+
     @Test
     fun caLoadsIntoKeyStore() {
         val ks = Pia.caStore()

@@ -34,6 +34,7 @@ import app.unbraid.data.Link
 import app.unbraid.data.Providers
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
+import app.unbraid.data.disguise
 import app.unbraid.stats.SpeedTest
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
@@ -460,6 +461,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private var appliedAccounts: Map<String, String> = emptyMap()
     /** A setup + accounts pair the engine refused: not retried until either changes, so a sign-out is never skipped. */
     private var rejected: Pair<Setup, Map<String, String>>? = null
+    /** A restore kept the running engine but blocked plain routes the saved setup now needs disguised: reload once it may run them again. */
+    @Volatile private var reducedByDisguise = false
     /** True between stopping the old engine and the new one running: only then is there something to restore. */
     private var restarting = false
     private var lastGood: String? = null
@@ -537,8 +540,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             health = scope.launch { watchHealth(built) }
             pool = scope.launch { watchPool() }
             watch = combine(store.setup, store.accounts, store.restores) { s, a, _ -> s to a }.debounce { (s, _) ->
-                // Edits in a row are taken together, but one that moves apps off Direct doesn't wait.
-                if (LinkPicker.leavesDirect(applied, s, s.activeRoutes.mapTo(HashSet()) { it.id }, lastInput?.tsSuffix, store.tsSuffix)) 0L else 400L
+                // Edits in a row are taken together, but one that moves apps off Direct or turns Disguise on doesn't wait.
+                if (LinkPicker.leavesDirect(applied, s, s.activeRoutes.mapTo(HashSet()) { it.id }, lastInput?.tsSuffix, store.tsSuffix) || LinkPicker.tightensDisguise(applied, s)) 0L else 400L
             }.onEach { (s, a) ->
                 val allowed = s.activeRoutes.filter { it.imported && Health.eligible(it) }.map { it.id }.toSet()
                 state.update { it.copy(notAnswering = it.notAnswering intersect allowed) }
@@ -546,7 +549,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 if (lock.withLock {
                     // Moved on from a refused setup (a switch put back): trying that one again later is a fresh attempt.
                     if (rejected != null && rejected?.first != s) { rejected = null; state.update { it.copy(refused = 0) } }
-                    ranRestores != store.restoreGeneration || (s != applied || a != appliedAccounts) && (s to a) != rejected
+                    // A restore that had to block plain routes is retried once it may run them again; rejected still guards repeat failures.
+                    ranRestores != store.restoreGeneration || (s != applied || a != appliedAccounts || reducedByDisguise) && (s to a) != rejected
                 }) scope.launch { reload() }
             }.launchIn(scope)
             // A Mullvad list read anywhere (a server picker too) that changes which relays it owns: routes checked again.
@@ -770,6 +774,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // A refusal is over once a setup runs again: a retry of the same one is judged afresh.
         state.update { it.copy(applied = if (picked.blocked.values.none { it is LinkPicker.Waiting }) setup.hashCode() else it.applied, refused = 0) }
         rejected = null
+        reducedByDisguise = false
         this.links = links
         retryBlocked(picked.blocked)
     }
@@ -833,8 +838,11 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         runCatching {
             // A move keeps the routes that ran. An observed restored app may have settled while this engine was active.
             store.refreshWaiting(System.currentTimeMillis(), ::installation)
-            val input = FakePool.restoreInput(lastInput ?: error("nothing ran"), block, spent, newProbe(),
+            val restored = FakePool.restoreInput(lastInput ?: error("nothing ran"), block, spent, newProbe(),
                 if (move) null else store.setup.value.home.tsSuffixAllowed, if (move) null else store.tsSuffix, isLockdownEnabled, tsLoginPending, move, ::verifiedSetup, socksEndpoints()) { blockedKin(it) }
+            val input = FakePool.blockedPlain(restored, store.setup.value)
+            // [applied] stays the setup it was: the watcher reloads once the disguise that blocked these routes is off.
+            if (input.links.size != restored.links.size) reducedByDisguise = true
             input to Compiler.compile(input).also(Libbox::checkConfig)
         }.onFailure { Log.e(TAG, "restore: ${logLine(it)}") }.getOrThrow()
     }, note = { blockSpent ->
@@ -917,12 +925,13 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         }
 
     /**
-     * Whether route [id]'s running tunnel lacks the V2Ray disguise its provider page now asks for: its link has none, or
-     * the engine runs a setup without it (the link is the same, the disguise is added when it is installed).
+     * Whether route [id]'s running tunnel lacks the disguise its provider page now asks for: its link has another or none,
+     * or the engine runs a setup without it (the link is the same, the disguise is added when it is installed).
      */
     private fun plain(setup: Setup, id: String) = setup.route(id)?.takeIf { !it.imported }?.let { r ->
         val p = r.loc.provider
-        setup.opt(p, app.unbraid.data.DISGUISE_OPT) == "v2ray" && (links[id] as? app.unbraid.data.WgLink)?.let { it.disguise == null || applied?.opt(p, app.unbraid.data.DISGUISE_OPT) != "v2ray" } == true
+        val mode = setup.disguise(p)
+        mode != null && (links[id] as? app.unbraid.data.WgLink)?.let { !it.offers(mode) || applied?.disguise(p) != mode } == true
     } == true
 
     /**
@@ -957,11 +966,13 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             // whose account was signed out or refused, or that a provider setting now rules out, stops now too, not once the others are found.
             // So does a running tunnel that now has to go through another route (Via): never straight while the entry is fetched.
             // And an app or the default moved onto a Via route still waiting: blocked meanwhile, not left on its old route.
+            // And an app or the default moved onto a route still waiting that needs a disguise: blocked meanwhile too.
             // And a running tunnel without the disguise its provider now asks for: never plain while a disguised one is fetched.
             val socksChanged = setup.activeRoutes.any { r -> r.socks5 != null && r != applied?.route(r.id) } ||
                 localExits.keys.any { it !in ready.links }
             val stopNow = socksChanged || ready.blocked.any { (id, e) -> (e is AuthException || e is LinkPicker.Unsuited) && id in links } ||
                 ready.blocked.keys.any { id -> setup.route(id)?.via != null && (id in links || applied?.let { LinkPicker.movedOnto(it, setup, id) } == true) } ||
+                ready.blocked.keys.any { id -> applied?.let { LinkPicker.movedOntoDisguised(it, setup, id) } == true } ||
                 links.keys.any { id -> setup.route(id)?.via != applied?.route(id)?.via || plain(setup, id) } ||
                 !LinkPicker.stillSuits(setup, links, Providers::get) // also a running tunnel left out of [keep] by a health move
             // So does an app installed into what Android may leave out: applied now, not once the provider answers.
@@ -1000,7 +1011,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val restarted = restarting
         // A failed candidate can already own live listeners. Revoke those that never belonged to the last good input.
         retireSocksExcept(FakePool.retainedBridges(lastInput?.socksBridges.orEmpty(), socksEndpoints()).keys)
-        val outcome = FakePool.afterFailure(restarted, { ranRestores == store.restoreGeneration }) { restoreLastGood(srv) }
+        // A change that failed before restart keeps the running engine: never keep it running plain once the saved setup
+        // requires a disguise. Recover with the offending routes blocked, exactly as after a failed restart.
+        val outcome = FakePool.afterFailure(restarted || LinkPicker.plainRoutes(store.setup.value, lastInput?.setup, lastInput?.links.orEmpty()).isNotEmpty(),
+            { ranRestores == store.restoreGeneration }) { restoreLastGood(srv) }
         restarting = false
         if (outcome == FakePool.Outcome.Superseded || ranRestores != store.restoreGeneration) lose(RESTORE_REFUSED)
         else if (outcome == FakePool.Outcome.Failed) lose(Redact.message(e, "Connection lost"))
@@ -1147,7 +1161,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 if (dropping != state.value.dropping) state.update { it.copy(dropping = dropping) }
                 val deadTags = checked.filter { t -> streaks[t]?.let { Health.dead(it, now, holds[t] ?: 0) } == true }
                 // A dead tunnel on Automatic also tries its provider's next port: a failed check can't tell a blocked port from a dead server.
-                fun steps(id: String) = current.route(id)?.takeIf { !it.imported }?.loc?.provider?.takeIf { p -> (links[id] as? app.unbraid.data.WgLink)?.ports.orEmpty().size > 1 && current.opt(p, app.unbraid.data.PORT_OPT) == app.unbraid.data.AUTO && current.opt(p, app.unbraid.data.DISGUISE_OPT) != "v2ray" && (links[id] as? app.unbraid.data.WgLink)?.hopEntry == null }
+                fun steps(id: String) = current.route(id)?.takeIf { !it.imported }?.loc?.provider?.takeIf { p -> (links[id] as? app.unbraid.data.WgLink)?.ports.orEmpty().size > 1 && current.opt(p, app.unbraid.data.PORT_OPT) == app.unbraid.data.AUTO && current.disguise(p) == null && (links[id] as? app.unbraid.data.WgLink)?.hopEntry == null }
                 // Only what a move restarts every tunnel for spends the move budget; imported routes keep their warning.
                 deadTags.forEach { t ->
                     val acts = byTag[t].orEmpty().any { id -> current.route(id)?.let(Health::movable) == true || steps(id) != null }

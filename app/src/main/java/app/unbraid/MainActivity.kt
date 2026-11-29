@@ -91,6 +91,7 @@ import app.unbraid.ui.settingsHub
 import app.unbraid.ui.settingsProviders
 import app.unbraid.ui.settingsProxy
 import app.unbraid.ui.ProxyScreen
+import app.unbraid.ui.dropAbandonedCapture
 import app.unbraid.ui.importTarget
 import app.unbraid.ui.reselected
 import app.unbraid.stats.Stats
@@ -203,6 +204,10 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        // A camera picture the killed process never came back for would sit in the cache for good: a start that restored
+        // nothing has no camera result on its way, so it goes now, not only when the import form is opened again. A start
+        // that did restore may still be waiting for one, and that form keeps what it waits for ([rememberQrScan]).
+        if (savedInstanceState == null) dropAbandonedCapture(this)
         Onboarding.init(this)
         if (savedInstanceState == null) { showProfile(intent); reconnectAfterUpdate(intent) }
         // Started on unreadable settings: what onResume and the shortcut skipped runs once they open.

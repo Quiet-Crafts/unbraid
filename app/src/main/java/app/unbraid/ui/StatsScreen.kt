@@ -1120,6 +1120,45 @@ private fun androidx.compose.foundation.layout.RowScope.SpeedCard(icon: ImageVec
 private fun total(bps: Long) = if (bps >= 1_000_000_000) String.format(Locale.US, "%.2f", bps / 1e9) to "Gbps" else mbps(bps) to "Mbps"
 
 /**
+ * The exits a combined run's sheet opens with unticked: all but the first [SpeedTest.MAX_TOGETHER], so eleven routes
+ * never open all ticked while only ten run.
+ */
+internal fun untickedFirst(exits: List<String>) = exits.drop(SpeedTest.MAX_TOGETHER).toSet()
+
+/**
+ * [off] against the routes there are [now]: the exits the person unticked that are still there stay unticked, and the
+ * ones ticked by default are cut back to the [SpeedTest.MAX_TOGETHER] that run, from the end of the list (the sheet
+ * keeps no record of which ids are new). A route that went away stops counting, so one that comes back takes the room
+ * again.
+ */
+internal fun reconciled(off: Set<String>, now: List<String>): Set<String> {
+    val kept = off.filter { it in now }.toSet()
+    // Ticks past the ten that run, taken from the end: an untick the person made is never undone here.
+    var over = now.count { it !in kept } - SpeedTest.MAX_TOGETHER
+    if (over <= 0) return kept
+    val out = kept.toMutableSet()
+    for (i in now.indices.reversed()) { if (over == 0) break; if (now[i] !in out) { out += now[i]; over-- } }
+    return out
+}
+
+/**
+ * A tap on one row of the combined sheet, counted from what the sheet shows ([reconciled], not the raw [off]): a ticked
+ * route is unticked, an unticked one is ticked only while fewer than [SpeedTest.MAX_TOGETHER] run, and what is left
+ * unticked is the routes there are [now] minus the ones ticked — so an untick hands the room it frees to a route the
+ * cap was hiding, instead of moving the untick to that route.
+ */
+internal fun toggled(off: Set<String>, now: List<String>, id: String): Set<String> {
+    val shown = reconciled(off, now) // the routes the sheet shows unticked
+    val ticked = now.filterNot { it in shown } // and the ones it shows ticked
+    val next = when {
+        id !in shown -> ticked - id // a ticked route is tapped: it stops running
+        ticked.size < SpeedTest.MAX_TOGETHER -> ticked + id // an unticked one joins, while fewer than ten run
+        else -> ticked // ten run together: the tap changes nothing
+    }
+    return now.toSet() - next // what is stored is the routes minus the ones that run
+}
+
+/**
  * Every routed exit at once: tick the exits, GO finds a test server for each (no test data yet), a sheet asks about
  * an exit without one at home or a metered network, then all download together and all upload together.
  */
@@ -1127,8 +1166,12 @@ private fun total(bps: Long) = if (bps >= 1_000_000_000) String.format(Locale.US
 @Composable
 private fun SpeedAll(v: View, exits: List<Ex>, nodes: List<Ex>, setup: app.unbraid.data.Setup, history: () -> Unit) {
     val a by SpeedTest.all.collectAsStateWithLifecycle()
-    var off by rememberSaveable { mutableStateOf(setOf<String>()) } // exits unticked
-    val picked = exits.filter { it.id !in off }
+    val ids = exits.map { it.id }
+    var off by rememberSaveable { mutableStateOf(untickedFirst(ids)) } // exits unticked, never past ten
+    // A profile switch or an exit that came back changes the routes under the sheet: what it shows is the person's own
+    // unticked set reconciled with them, so the ten that run is what stays ticked.
+    val chosen = reconciled(off, ids)
+    val picked = exits.filter { it.id !in chosen }
     val phase = a?.phase
     val measuring = phase == SpeedTest.Phase.Download || phase == SpeedTest.Phase.Upload
     val working = phase == SpeedTest.Phase.Preparing || phase == SpeedTest.Phase.Deciding
@@ -1195,10 +1238,14 @@ private fun SpeedAll(v: View, exits: List<Ex>, nodes: List<Ex>, setup: app.unbra
                     val n = exits.size + nodes.size
                     exits.forEachIndexed { i, e ->
                         val l = legs.firstOrNull { it.exit == e.id }
-                        val on = e.id !in off
+                        val on = e.id !in chosen
                         Row(
                             Modifier.fillMaxWidth().clip(groupShape(i, n)).background(Ink.surface)
-                                .then(if (working) Modifier else Modifier.toggleable(on, role = Role.Checkbox) { off = if (it) off - e.id else off + e.id })
+                                .then(if (working) Modifier else Modifier.toggleable(on, role = Role.Checkbox) {
+                                    // Ten run together; the tap is counted from the ticks the sheet shows, so an untick
+                                    // frees its room for a route the cap was hiding instead of moving the untick there.
+                                    off = toggled(off, ids, e.id)
+                                })
                                 .padding(start = 16.dp, end = 12.dp).heightIn(min = 52.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -1230,7 +1277,7 @@ private fun SpeedAll(v: View, exits: List<Ex>, nodes: List<Ex>, setup: app.unbra
                     }
                 }
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Go(150, Ink.text, "GO", "Test ${picked.size} routes together", preparing = working) {
+                    Go(150, Ink.text, "GO", "Test ${minOf(picked.size, SpeedTest.MAX_TOGETHER)} routes together", preparing = working) {
                         if (picked.size >= 2) { if (Unbraid.store.mlabConsent) begin() else asking = true }
                     }
                 }
@@ -1239,6 +1286,7 @@ private fun SpeedAll(v: View, exits: List<Ex>, nodes: List<Ex>, setup: app.unbra
                         working -> "No test data is sent yet. Nothing runs until every route has a server or you decide."
                         picked.size < 2 -> "Tick at least two routes."
                         else -> "GO first finds a test server for every route. Then all download together, then all upload together: ten seconds each." +
+                            (if (picked.size > SpeedTest.MAX_TOGETHER || (picked.size == SpeedTest.MAX_TOGETHER && exits.size > SpeedTest.MAX_TOGETHER)) " At most ${SpeedTest.MAX_TOGETHER} routes run together: untick one to pick another." else "") +
                             (if (picked.any { p -> setup.activeRoutes.none { it.id == p.id } }) " Routes without apps connect just for the test, so the VPN restarts for a moment before and after." else "")
                     },
                     style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp), textAlign = TextAlign.Center,
@@ -1453,12 +1501,12 @@ private fun History(v: View, go: (String?) -> Unit, from: String? = null) {
     val tests by produceState(emptyList<Stats.Test>()) { value = withContext(Dispatchers.IO) { Stats.read { Stats.tests() }.orEmpty() } }
     val f = DateTimeFormatter.ofPattern("d MMM · HH:mm", locale())
     Section("history", "${tests.count { it.exit != SpeedTest.ALL }} tests", "History", back = { go(from?.let { "speed:$it" } ?: "speed") }) {
-        val best = tests.filter { it.grp == 0L }.maxByOrNull { it.down }
         // A combined run is one row with its exits listed under it; their own rows aren't repeated.
         val shown = tests.filter { it.grp == 0L || it.exit == SpeedTest.ALL }
+        val best = historyBest(tests)
         item(key = "hero") {
-            if (best == null) Empty("No speed tests yet.")
-            else Hero("Best download", mbps(best.down), "Mbps", "${v.exits[best.exit]?.name ?: best.exit} · ${best.at.local(f)} · download")
+            if (best != null) Hero("Best download", mbps(best.down), "Mbps", "${v.exits[best.exit]?.name ?: best.exit} · ${best.at.local(f)} · download")
+            else if (tests.isEmpty()) Empty("No speed tests yet.")
         }
         if (tests.isNotEmpty()) item(key = "label") {
             // Column heads over the three numbers, aligned with the rows' first line.
@@ -1501,6 +1549,12 @@ private fun History(v: View, go: (String?) -> Unit, from: String? = null) {
         }
     }
 }
+
+/**
+ * History's best download: every row that carries one route's own figure, a combined run's exits included. The run's own
+ * row adds its routes up, and a History holding only combined runs is not empty.
+ */
+internal fun historyBest(tests: List<Stats.Test>): Stats.Test? = tests.filter { it.exit != SpeedTest.ALL }.maxByOrNull { it.down }
 
 /** History's three number columns, right-aligned so heads and values line up. */
 @Composable

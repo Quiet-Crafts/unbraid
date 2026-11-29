@@ -248,6 +248,21 @@ class ProviderFixesTest {
         } finally { Http.open = original }
     }
 
+    /**
+     * One relay whose WireGuard key can't be used is left out of the list, as one without an address is: kept, it would
+     * reach the compiler, which requires a valid key for the whole config, and every route would fail to start.
+     */
+    @Test fun nordServersWithoutAUsableKeyAreLeftOut() {
+        fun sv(host: String, key: String) = """{"name":"$host","hostname":"$host.nordvpn.com","station":"89.187.175.1","load":3,
+            "locations":[{"country":{"code":"US"}}],
+            "technologies":[{"identifier":"wireguard_udp","metadata":[{"name":"public_key","value":"$key"}]}]}"""
+        val body = "[${sv("us1", key1)},${sv("us2", "")},${sv("us3", "not-a-key")},${sv("us4", key2)}]"
+        assertEquals(listOf("us1.nordvpn.com", "us4.nordvpn.com"), NordApi.parseServers(body).map { it.host })
+        // OpenVPN's servers carry no key at all, so nothing is dropped for them.
+        assertEquals(4, NordApi.parseServers(body, needKey = false).size)
+    }
+
+
     // ---- Windscribe, AirVPN
 
     private val wsConf = { endpoint: String -> """

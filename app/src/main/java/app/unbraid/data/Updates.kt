@@ -18,7 +18,7 @@ data class UpdateState(
     val enabled: Boolean = false, val lastAttemptMs: Long = 0, val dismissedCode: Int = 0, val latest: Release? = null,
     /** Whether the user has been asked to turn checks on, at welcome or later. */
     val asked: Boolean = false,
-    /** Whether the last attempt got no valid answer. */
+    /** Whether the last attempt got no valid answer: an attempt is saved as one until its answer is written ([Updates.due]). */
     val failed: Boolean = false,
     /**
      * Whether checks were turned on by default for this install (from 3.2.2): once,
@@ -84,14 +84,19 @@ object Updates {
 
     suspend fun check(store: Store, installed: Int, now: Long = System.currentTimeMillis(), force: Boolean = false, fetch: suspend () -> String? = { fetchLatest() }): UpdateState = mutex.withLock {
         withContext(Dispatchers.IO) {
-            synchronized(store) {
+            // The attempt is saved as one that got no answer until its answer is written: a check that stops here (the
+            // app killed, the fetch cancelled) is then due again on the short interval, not after a day ([due]).
+            val (before, attempt) = synchronized(store) {
                 val initial = store.updates
-                if (initial.enabled && (force || due(initial, now))) initial.copy(lastAttemptMs = now).also { store.updates = it } else null
-            } ?: return@withContext store.updates
+                initial to (if (initial.enabled && (force || due(initial, now))) initial.copy(lastAttemptMs = now, failed = true).also { store.updates = it } else null)
+            }
+            if (attempt == null) return@withContext store.updates
             val release = try { fetch()?.takeIf { it.toByteArray(Charsets.UTF_8).size <= 4096 }?.let(::parse) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             synchronized(store) {
                 val current = store.updates
-                if (!current.enabled) current else current.copy(latest = release ?: current.latest, failed = release == null).also { store.updates = it }
+                // Checks turned off meanwhile: the answer goes with the attempt's mark, which goes back to what it was.
+                (if (!current.enabled) current.copy(failed = before.failed)
+                else current.copy(latest = release ?: current.latest, failed = release == null)).also { store.updates = it }
             }
         }
     }

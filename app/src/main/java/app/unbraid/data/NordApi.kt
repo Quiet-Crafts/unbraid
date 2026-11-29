@@ -74,18 +74,31 @@ object NordApi {
     )
 
     /**
+     * The servers of a reply, and every host name it carried at all: [parseServers] leaves out a server whose key or
+     * address this phone can't use, and a pin must tell that from one the list no longer has.
+     */
+    data class Place(val servers: List<Server>, val named: Set<String> = emptySet())
+
+    /**
      * A city's servers for [tech], or a country's without a city (the API can't look one up by host name), cut down to
      * what a [Server] needs: a few hundred at most per city, some thousands for a whole large country. Without either,
      * every server: only for a pinned server whose country isn't known.
      */
-    fun inPlace(countryId: Int?, cityId: Int?, tech: String): List<Server> = parseServers(get(
-        "/servers?" + query(
-            *listOfNotNull(if (cityId != null) "filters[country_city_id]" to "$cityId" else countryId?.let { "filters[country_id]" to "$it" }).toTypedArray(),
-            "filters[servers_technologies][identifier]" to tech, "limit" to "20000",
-            *listOf("name", "hostname", "station", "load", "locations.country.code", "locations.country.city.name", "technologies.identifier", "technologies.metadata")
-                .map { "fields[servers.$it]" to null }.toTypedArray(),
-        ),
-    ), tech == "wireguard_udp")
+    fun inPlace(countryId: Int?, cityId: Int?, tech: String): Place {
+        val body = get(
+            "/servers?" + query(
+                *listOfNotNull(if (cityId != null) "filters[country_city_id]" to "$cityId" else countryId?.let { "filters[country_id]" to "$it" }).toTypedArray(),
+                "filters[servers_technologies][identifier]" to tech, "limit" to "20000",
+                *listOf("name", "hostname", "station", "load", "locations.country.code", "locations.country.city.name", "technologies.identifier", "technologies.metadata")
+                    .map { "fields[servers.$it]" to null }.toTypedArray(),
+            ),
+        )
+        return Place(parseServers(body, tech == "wireguard_udp"), hostnames(body))
+    }
+
+    /** Every host name a servers reply names, including the ones [parseServers] leaves out for a key or address it can't use. */
+    internal fun hostnames(body: String): Set<String> =
+        json.parseToJsonElement(body).jsonArray.mapNotNull { it.jsonObject["hostname"]?.jsonPrimitive?.content }.toSet()
 
     /**
      * Country codes with servers in a specialty [group]. `/servers/recommendations` is distance-sorted and cuts a long
@@ -101,19 +114,33 @@ object NordApi {
     /**
      * The servers of the account's active Dedicated IP services, as nordvpn-linux does it (daemon/serverpicker/dip.go):
      * `/users/services` lists them (service id 11, `details.servers[].id`), and the ids are looked up in the Dedicated IP group.
+     * [Dedicated.unusable] tells an account without one from one whose servers Nord named and left none this phone can use.
      */
-    fun dedicated(token: String, tech: String): List<Server> {
+    fun dedicated(token: String, tech: String): Dedicated {
         val ids = dedicatedIds(get("/users/services", token))
-        if (ids.isEmpty()) return emptyList()
+        if (ids.isEmpty()) return Dedicated(emptyList())
         val all = groupServers(
             "legacy_dedicated_ip", tech, "id", "name", "hostname", "station", "load", "locations.country.code", "locations.country.city.name",
             "technologies.identifier", "technologies.metadata",
         )
-        return withIds(all, ids, tech == "wireguard_udp")
+        val mine = withIds(all, ids, tech == "wireguard_udp")
+        // The account has a Dedicated IP, but Nord's own list left no server of it this phone can use ([parseServers]).
+        return Dedicated(mine, unusable = mine.isEmpty(), named = hostsWithIds(all, ids))
     }
+
+    /**
+     * The account's Dedicated IP servers, whether Nord named servers of it that its list left none usable of, and the
+     * host names it named for the account at all ([hostsWithIds]).
+     */
+    data class Dedicated(val servers: List<Server>, val unusable: Boolean = false, val named: Set<String> = emptySet())
 
     internal fun withIds(body: String, ids: Set<Long>, needKey: Boolean): List<Server> =
         parseServers(JsonArray(json.parseToJsonElement(body).jsonArray.filter { it.jsonObject["id"]?.jsonPrimitive?.long in ids }).toString(), needKey)
+
+    /** The host names [body] carries for the account's own [ids], usable or not ([parseServers] drops the unusable). */
+    internal fun hostsWithIds(body: String, ids: Set<Long>): Set<String> = json.parseToJsonElement(body).jsonArray
+        .map { it.jsonObject }.filter { it["id"]?.jsonPrimitive?.long in ids }
+        .mapNotNull { it["hostname"]?.jsonPrimitive?.content }.toSet()
 
     internal fun dedicatedIds(body: String, now: LocalDateTime = LocalDateTime.now(ZoneOffset.UTC)): Set<Long> = json.parseToJsonElement(body).jsonArray
         .map { it.jsonObject }
@@ -133,6 +160,9 @@ object NordApi {
             ?.get("metadata")?.jsonArray?.map { it.jsonObject }
             ?.firstOrNull { it["name"]?.jsonPrimitive?.content == "public_key" }
             ?.get("value")?.jsonPrimitive?.content ?: if (needKey) return@mapNotNull null else ""
+        // A server whose key can't be used is left out, as one without an address is: the compiler requires a valid key
+        // for the whole config (Compiler.wg), so one bad server in the list would stop every route from starting.
+        if (needKey && !validWgKey(key)) return@mapNotNull null
         val ip = o["station"]!!.jsonPrimitive.content.takeIf(Addr::server) ?: return@mapNotNull null
         val where = ((o["locations"] as? JsonArray)?.firstOrNull() as? JsonObject)?.get("country")?.jsonObject
         val city = where?.get("city")?.jsonObject?.get("name")?.jsonPrimitive?.content.orEmpty()

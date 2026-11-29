@@ -575,11 +575,24 @@ class NetSequencesTest {
         assertTrue(java.io.File("src/main/java/app/unbraid/vpn/AutoSwitch.kt").readText().contains("own?.net, own?.unknown == true"))
         assertTrue(app.unbraid.ui.ON_NET_NOTE.contains("when you restore a backup"))
         val watch = java.io.File("src/main/java/app/unbraid/vpn/AutoSwitch.kt").readText().substringAfter("fun watch(")
-        assertTrue(Regex("""store\.update \{ if \(run\.commit\(d, it\.onNet, Unbraid\.foreground\.value\)\) it\.use\(to, PREVIOUS\) else it \}""").containsMatchIn(watch))
+        // The switch is made first and the decision marked done only once it happened, so a setup that has no room left
+        // to keep this one as Previous (an edit since the decision) is not noted as done.
+        assertTrue(watch.contains("if (next.profile == to) { if (run.commit(d, now.onNet, Unbraid.foreground.value)) next else now }"))
         // A rule edit reaches the model, and the card is re-judged when the setup or the accounts change.
         val ui = java.io.File("src/main/java/app/unbraid/ui/Ui.kt").readText()
         assertTrue(Regex("""fun setOnNet\([^\n]*store\.edit \{[^\n]*\}; app\.unbraid\.vpn\.AutoSwitch\.ruleEdited\(kind\)""").containsMatchIn(ui))
         assertTrue(Regex("""combine\(notSwitched, store\.setup, store\.accounts, model\)[^\n]*\.current\(s, m, acc\)[^\n]*unblocked\(c\.first\.net, c\.first\.profile\)""").containsMatchIn(watch))
+    }
+
+    /**
+     * A switch whose write finds no room left (the last profile slot filled since it was decided) is noted done as
+     * blocked with the reason, and said as such: left pending, no later settle for that network would try it again.
+     */
+    @Test fun aSwitchThatFoundNoRoomIsNotLeftPending() {
+        val watch = java.io.File("src/main/java/app/unbraid/vpn/AutoSwitch.kt").readText().substringAfter("fun watch(")
+        assertTrue(Regex("""if \(run\.commit\(d, now\.onNet, Unbraid\.foreground\.value, blocked = true\)\) why = decide\(now, to, over\(store\.accounts\.value\)\)\.blocked""")
+            .containsMatchIn(watch))
+        assertTrue(Regex("""why\?\.let \{ notSwitched\.value = NotSwitched\(to, n\.kind!!, n\.id, it, d\.left\)""").containsMatchIn(watch))
     }
 
     private fun Random.nextKind() = if (nextBoolean()) WIFI else MOBILE

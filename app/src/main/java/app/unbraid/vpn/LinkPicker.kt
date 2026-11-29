@@ -15,6 +15,7 @@ import app.unbraid.data.Socks5Link
 import app.unbraid.data.SsLink
 import app.unbraid.data.TsLink
 import app.unbraid.data.WgLink
+import app.unbraid.data.disguise
 
 /** Chooses the tunnel each active route runs. Kept free of Android so it can be tested. */
 object LinkPicker {
@@ -130,7 +131,9 @@ object LinkPicker {
                         else saved(r, last)?.takeIf { c -> disguised(setup, r, c) && trusted(c, r, accounts, providers) && app.unbraid.data.AutoProtocol.matches(r, c) && (c as? WgLink)?.hopEntry == null } ?: l
                     }.also {
                         if (!Addr.usable(it)) throw Addr.refused(it.server.name)
-                        if (!disguised(setup, r, it)) throw Fail("${r.name}: ${it.server.name} can't be reached through V2Ray right now. Pick another server, or turn Disguise off on the ${providers(r.loc.provider)?.name} page")
+                        if (!disguised(setup, r, it)) throw Fail("${r.name}: ${it.server.name} can't be reached through " +
+                            (if (setup.disguise(r.loc.provider) == "shadowsocks") "Shadowsocks" else "V2Ray") +
+                            " right now. Pick another server, or turn Disguise off on the ${providers(r.loc.provider)?.name} page")
                     }
             } } catch (e: Exception) { blocked[r.id] = e; continue }
             if (!r.imported) used += "${r.loc.provider}|${serverId(link.server)}"
@@ -176,7 +179,7 @@ object LinkPicker {
         setup.activeRoutes.filter { it.via != null && it.id in out }.forEach { r ->
             val why = setup.viaProblem(r) ?: "Via works for WireGuard routes only".takeIf { out[r.id] !is WgLink }
                 // Not tried together yet: blocked rather than sent without the disguise or the Via.
-                ?: listOfNotNull(r, setup.route(r.via!!)).firstOrNull { setup.opt(it.loc.provider, app.unbraid.data.DISGUISE_OPT) == "v2ray" }
+                ?: listOfNotNull(r, setup.route(r.via!!)).firstOrNull { setup.disguise(it.loc.provider) != null }
                     ?.let { "${r.name}: Disguise doesn't work with Via yet. Turn Disguise off on the ${providers(it.loc.provider)?.name} page, or remove the Via" }
                 ?: setup.route(r.via!!)?.takeIf { !r.viaNative && it.id !in out }?.let { "${r.name} waits for ${it.name}, the route it goes through" }
             if (why != null) { out.remove(r.id); blocked[r.id] = Fail(why) }
@@ -216,8 +219,10 @@ object LinkPicker {
     private fun portedOne(setup: Setup, p: String?, l: Link, lists: Map<String?, List<Int>>, only: Map<String?, Map<Int, Int>>, step: Int): Link {
         if (l !is WgLink) return l
         if (p == null) return l.copy(peer = l.peer.copy(mtu = minOf(l.peer.mtu, app.unbraid.data.MTU_MIN)))
-        // Disguised: the tunnel goes inside V2Ray to the server's own WireGuard port behind it; the port setting doesn't apply.
-        l.disguise?.takeIf { setup.opt(p, app.unbraid.data.DISGUISE_OPT) == "v2ray" }?.let { d ->
+        // Disguised: the tunnel goes inside V2Ray or a Shadowsocks hop; the port setting doesn't apply.
+        val mode = setup.disguise(p)
+        if (mode == "shadowsocks" && l.offers(mode)) return l.copy(peer = l.peer.copy(ss = l.ss, mtu = app.unbraid.data.MTU_MIN))
+        l.disguise?.takeIf { mode == "v2ray" }?.let { d ->
             return l.copy(peer = l.peer.copy(endpoint = "${l.peer.endpoint.substringBeforeLast(':')}:${d.wgPort}", vmess = d.vmess, mtu = app.unbraid.data.MTU_MIN))
         }
         // Proton's imported config fixes the endpoint port too, including after a settings restore.
@@ -247,16 +252,46 @@ object LinkPicker {
             old.sites != new.sites || Sites.applied(old, reported = oldSuffix) != Sites.applied(new, reported = newSuffix) || new.apps.any { (pkg, to) -> to == BLOCK && old.apps[pkg] != BLOCK } // newly blocked: not a moment longer on what it had
     }
 
+    /** Whether [new] requires a disguise [old] did not for some provider route: the change applies at once, not after the
+     *  watcher's debounce, so a plain tunnel never keeps running for that wait. */
+    fun tightensDisguise(old: Setup?, new: Setup): Boolean = old != null && new.activeRoutes.any { r ->
+        !r.imported && new.disguise(r.loc.provider) != null && old.disguise(r.loc.provider) == null
+    }
+
     /** True if [new] sends the default or an app to route [id] where [old] sent it elsewhere (explicitly or by default). */
     fun movedOnto(old: Setup, new: Setup, id: String): Boolean = (new.defaultRoute == id && old.defaultRoute != id) ||
         (old.apps.keys + new.apps.keys).any { new.routeOf(it) == id && old.routeOf(it) != id }
 
+    /** Whether [new] moves the default or an app onto route [id], whose provider now requires a disguise: it is blocked
+     *  before the provider is asked, never left on its old route meanwhile. */
+    fun movedOntoDisguised(old: Setup, new: Setup, id: String): Boolean =
+        new.route(id)?.let { !it.imported && new.disguise(it.loc.provider) != null && movedOnto(old, new, id) } == true
+
     /** The junk packets [p]'s page asks for before each handshake ([app.unbraid.data.JUNK_OPT]). */
     private fun junk(setup: Setup, p: String) = if (setup.opt(p, app.unbraid.data.JUNK_OPT) == "on") app.unbraid.data.JUNK_COUNT else 0
 
-    /** With Disguise on for its provider, a WireGuard tunnel must come with its V2Ray hop: never a plain one instead. */
-    private fun disguised(setup: Setup, r: Route, l: Link) =
-        setup.opt(r.loc.provider, app.unbraid.data.DISGUISE_OPT) != "v2ray" || l !is WgLink || l.disguise != null
+    /** With Disguise on for its provider, a WireGuard tunnel must come with that disguise: never a plain one instead. */
+    private fun disguised(setup: Setup, r: Route, l: Link): Boolean {
+        val mode = setup.disguise(r.loc.provider) ?: return true
+        return l !is WgLink || l.offers(mode)
+    }
+
+    /**
+     * The routes of [saved] whose tunnel in [links] runs plain WireGuard although [saved] requires a disguise for its
+     * provider now, plus every Via exit whose entry is among them (it would go through that plain tunnel). [links] is
+     * whatever input is about to be kept, restored or replayed, and [ran] the setup it was compiled with
+     * (Compiler.Input.setup): a link that offers the disguise ([WgLink.offers]) still ran plain if [ran] had Disguise
+     * off, as an IVPN link always keeps its V2Ray data. [saved] is the setup that decides the disguise now. A route
+     * without a WireGuard tunnel, or whose provider page has Disguise off, complies.
+     */
+    fun plainRoutes(saved: Setup, ran: Setup?, links: Map<String, Link>): Set<String> {
+        val broken = saved.activeRoutes.filterTo(HashSet()) { r ->
+            !r.imported && saved.disguise(r.loc.provider)?.let { mode ->
+                (links[r.id] as? WgLink)?.let { !it.offers(mode) || ran?.disguise(r.loc.provider) != mode } == true
+            } == true
+        }.mapTo(HashSet()) { it.id }
+        return broken + saved.activeRoutes.filterTo(HashSet()) { it.via in broken }.mapTo(HashSet()) { it.id }
+    }
 
     /** A kept or cached tunnel is reused only if its provider still vouches for its server key ([Provider.trusts]). */
     private fun trusted(l: Link, r: Route, accounts: Map<String, String>, providers: (String) -> Provider?): Boolean {

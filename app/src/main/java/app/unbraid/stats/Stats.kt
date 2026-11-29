@@ -53,7 +53,7 @@ object Stats {
     internal lateinit var ctx: Context
     private var helper: Helper? = null
     private val db: SQLiteDatabase get() = (helper ?: Helper(ctx).also { helper = it }).writableDatabase
-    private val worker = Executors.newSingleThreadExecutor { Thread(it, "stats").apply { isDaemon = true } }
+    private val worker = Executors.newSingleThreadScheduledExecutor { Thread(it, "stats").apply { isDaemon = true } }
 
     /** Runs [f] on the worker; failures are logged, never thrown into the app. */
     internal fun post(f: () -> Unit) = worker.execute { runCatching(f).onFailure { Log.w("Unbraid", "stats: ${it.javaClass.simpleName}") } }
@@ -246,12 +246,19 @@ object Stats {
     // ---- sessions: protected and paused spans, from the service state ------------------------------------------
 
     @Volatile private var open: Pair<Long, Boolean>? = null
+    /** Keeps a paused run's open span current: while paused there are no engine status messages to checkpoint it. */
+    private var pauseTick: java.util.concurrent.ScheduledFuture<*>? = null
+    private const val PAUSE_TICK = 25_000L
 
     /** On every phase change (Off when stats are turned off): closes the running span, opens the next while recording. */
     fun phase(p: Phase) = post {
         val now = System.currentTimeMillis()
         open?.let { (start, paused) -> writeSpan(start, now, paused) }
         open = if (recording) when (p) { Phase.On -> now to false; Phase.Paused -> now to true; else -> null } else null
+        // The new span is written at once, so a killed process keeps when it began, and a pause keeps being written.
+        checkpointNow()
+        pauseTick?.cancel(false)
+        pauseTick = open?.takeIf { it.second }?.let { worker.scheduleWithFixedDelay({ post { checkpointNow() } }, PAUSE_TICK, PAUSE_TICK, java.util.concurrent.TimeUnit.MILLISECONDS) }
     }
 
     private fun writeSpan(start: Long, end: Long, paused: Boolean) =
@@ -416,10 +423,10 @@ internal object Collector {
         })
         client = c
         val g = Stats.gen
-        Thread { runCatching { c.connect() }.onFailure { Log.w("Unbraid", "stats: no engine connection"); retry(g) } }.start()
+        Thread { runCatching { c.connect() }.onFailure { Log.w("Unbraid", "stats: no engine connection"); Stats.post { retry(g) } } }.start()
     }
 
-    /** A subscription the engine dropped (not one we stopped) comes back after a growing pause, the ledger kept. */
+    /** A subscription the engine dropped (not one we stopped) comes back after a growing pause, the ledger kept. Worker only: [retries] is its own. */
     private fun retry(gen: Int) {
         val wait = 2_000L shl retries.coerceAtMost(5)
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
@@ -471,7 +478,7 @@ internal object Collector {
         }
 
         override fun connected() = Unit
-        override fun disconnected(message: String?) = retry(gen)
+        override fun disconnected(message: String?) = Stats.post { retry(gen) } // its wait is worked out from the worker's own count
         override fun clearLogs() = Unit
         override fun initializeClashMode(modeList: StringIterator?, currentMode: String?) = Unit
         override fun setDefaultLogLevel(level: Int) = Unit

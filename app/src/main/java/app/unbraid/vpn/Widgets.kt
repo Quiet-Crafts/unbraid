@@ -126,9 +126,11 @@ fun glance(vpn: VpnState, setup: Setup, net: Long? = null, held: Boolean = false
         return WidgetRoute(r.code, if (r.imported) r.source else r.name, r.hue, apps, direct = false, live = on, failing = f, sites = sites, working = !f && working(r), missing = missing(id))
     }
     val default = row(setup.defaultRoute)
-    // A route is in use through its apps or through saved websites alone, applied or not: its tunnel is open either way
-    // ([Setup.activeRoutes]). Only the per-row website count is of applied ones.
-    @OptIn(app.unbraid.data.SavedSites::class) val others = (setup.apps.values.toSet() + setup.sites.values - setup.defaultRoute).mapNotNull(::row).sortedWith(compareBy({ !it.failing }, { it.direct }, { it.name.lowercase() }))
+    // A route is in use through its apps, through saved websites alone (applied or not), as another route's Via entry or
+    // for a speed test: [Setup.activeRoutes] is all of them, and its tunnel is open either way. Direct is no route of it,
+    // but its apps and websites still get their row. Only the per-row website count is of applied ones.
+    @OptIn(app.unbraid.data.SavedSites::class) val others = (setup.activeRoutes.map { it.id }.toSet() + setup.apps.values + setup.sites.values - setup.defaultRoute)
+        .mapNotNull(::row).sortedWith(compareBy({ !it.failing }, { it.direct }, { it.name.lowercase() }))
     val tunnels = (listOfNotNull(default) + others).filter { !it.direct }
     val known = tunnels.filter { it.failing || it.working }
     return Glance(
@@ -374,11 +376,30 @@ object Widgets {
     }
 }
 
+/**
+ * Whether [intent] is a widget update Android itself sent: one of its own actions, and for an update the ids of widgets
+ * placed for this provider ([placed]). The receivers stay exported, as Android needs, so another app can reach them: a
+ * broadcast of its own would otherwise redraw every placed widget ([Widgets.update]).
+ */
+internal fun systemWidgetUpdate(action: String?, ids: IntArray?, placed: Set<Int>) = when (action) {
+    AppWidgetManager.ACTION_APPWIDGET_UPDATE -> ids != null && ids.any { it in placed }
+    // Android's other widget actions: they report a placement, and nothing here redraws for them.
+    AppWidgetManager.ACTION_APPWIDGET_OPTIONS_CHANGED, AppWidgetManager.ACTION_APPWIDGET_DELETED,
+    AppWidgetManager.ACTION_APPWIDGET_ENABLED, AppWidgetManager.ACTION_APPWIDGET_DISABLED,
+    AppWidgetManager.ACTION_APPWIDGET_RESTORED -> true
+    else -> false
+}
+
 /** A home-screen widget that mirrors the connection: drawn by [draw] from the current [Glance]. */
 abstract class GlanceWidget : AppWidgetProvider() {
     override fun onUpdate(ctx: Context, m: AppWidgetManager, ids: IntArray) = Widgets.update(ctx)
     // Resized or moved: drawn again for its new height.
     override fun onAppWidgetOptionsChanged(ctx: Context, m: AppWidgetManager, id: Int, options: android.os.Bundle) = Widgets.update(ctx)
+    /** Another app's broadcast to this exported receiver does nothing: only Android's own widget updates redraw. */
+    override fun onReceive(ctx: Context, intent: Intent) {
+        val placed = runCatching { AppWidgetManager.getInstance(ctx).getAppWidgetIds(ComponentName(ctx, javaClass))?.toSet().orEmpty() }.getOrDefault(emptySet())
+        if (systemWidgetUpdate(intent.action, intent.getIntArrayExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS), placed)) super.onReceive(ctx, intent)
+    }
 }
 
 /** 1x1: the status badge, the profile in use, and one action. */

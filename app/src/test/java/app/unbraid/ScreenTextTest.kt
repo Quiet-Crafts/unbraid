@@ -2,8 +2,13 @@ package app.unbraid
 
 import app.unbraid.data.DIRECT
 import app.unbraid.data.Ivpn
+import app.unbraid.data.JUNK_OPT
+import app.unbraid.data.MTU_OPT
+import app.unbraid.data.PORT_OPT
 import app.unbraid.data.NordApi
 import app.unbraid.ui.ivpnKeyNote
+import app.unbraid.ui.disguiseIdle
+import app.unbraid.ui.disguiseLabel
 import app.unbraid.ui.viaLabels
 import app.unbraid.ui.viaEntries
 import app.unbraid.ui.ivpnKeyPending
@@ -53,6 +58,7 @@ import app.unbraid.ui.AppInfo
 import app.unbraid.data.Filter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -342,5 +348,20 @@ class ScreenTextTest {
         assertEquals(listOf("n1"), viaEntries(loose, af.copy(via = null)).map { it.id })
         // Without profiles every route is offered.
         assertEquals(listOf("n1", "n2"), viaEntries(Setup(routes = listOf(shared, orphan, af)), af).map { it.id })
+    }
+
+    @Test fun disguiseGreysPortAndJunkOnly() {
+        assertTrue(disguiseIdle(PORT_OPT, "shadowsocks"))
+        assertTrue(disguiseIdle(JUNK_OPT, "v2ray"))
+        assertFalse(disguiseIdle(PORT_OPT, null))
+        assertFalse(disguiseIdle(JUNK_OPT, null))
+        assertFalse(disguiseIdle(MTU_OPT, "shadowsocks"))
+    }
+
+    @Test fun usedByRowsSayHowTheTunnelGoes() {
+        assertEquals("through Shadowsocks", disguiseLabel("shadowsocks"))
+        assertEquals("through V2Ray", disguiseLabel("v2ray"))
+        assertNull(disguiseLabel(null))
+        assertNull(disguiseLabel("off"))
     }
 }

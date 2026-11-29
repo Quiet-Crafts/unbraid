@@ -334,7 +334,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** True once the stored state is read: until then an empty one means unknown, not no news. */
     val updatesLoaded = MutableStateFlow(false)
     /** Asks for the newest version (checks are throttled and serialized); the stored answer shows meanwhile. */
-    fun checkUpdates() { viewModelScope.launch(Dispatchers.IO) { runCheck() } }
+    fun checkUpdates(force: Boolean = false) { viewModelScope.launch(Dispatchers.IO) { runCheck(force) } }
     private suspend fun runCheck(force: Boolean = false) {
         updates.update { mergeUpdates(store.updates, it) }
         updatesLoaded.value = true
@@ -347,13 +347,19 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     fun answerUpdates(on: Boolean) = setUpdates { it.copy(enabled = on, asked = true, turnedOn = true) }
     /** Turning it on is an answer to the question too. Takes effect at once; the write happens off the main thread. */
     fun setUpdateCheck(on: Boolean) = setUpdates { it.copy(enabled = on, asked = true, turnedOn = true) }
+    /** The last of the update-setting writes: each waits for the one before it, so a slow write can't land an older tap last. */
+    private var updateWrite: kotlinx.coroutines.Job? = null
     private fun setUpdates(f: (UpdateState) -> UpdateState) {
         val was = updates.value.enabled
         updates.update(f)
-        viewModelScope.launch(Dispatchers.IO) {
+        val before = updateWrite
+        updateWrite = viewModelScope.launch(Dispatchers.IO) {
+            // One write at a time, in the order the taps were made: each applies its change to what the one before it saved.
+            before?.join()
             val now = synchronized(store) { f(store.updates).also { store.updates = it } }
-            // Just turned on: the first check runs now, not at the next resume (nor before the terms are accepted).
-            if (checkAtOnce(BuildConfig.UPDATE_CHECK, was, now.enabled, Onboarding.termsOk)) runCheck(force = true)
+            // Just turned on: the first check starts now, not at the next resume (nor before the terms are accepted). In
+            // its own job, so the next write doesn't wait for the answer.
+            if (checkAtOnce(BuildConfig.UPDATE_CHECK, was, now.enabled, Onboarding.termsOk)) checkUpdates(force = true)
         }
     }
 

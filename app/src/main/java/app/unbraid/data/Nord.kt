@@ -55,8 +55,11 @@ object Nord : Provider {
         // A pinned server as Nord lists it now (address and key can change); as saved when the list can't be read.
         val sv = loc.pinned?.let { p ->
             // A Dedicated IP server comes from the account's own list, which a refused login must not hide.
-            val list = try { if (loc.group == DEDICATED_IP) NordApi.dedicated(a.token, tech) else NordApi.inPlace(loc.countryId ?: countryOf(p), loc.cityId, tech) } catch (e: AuthException) { throw e } catch (e: Exception) { null }
-            p.asListed(list)
+            val place = try {
+                if (loc.group == DEDICATED_IP) NordApi.dedicated(a.token, tech).let { NordApi.Place(it.servers, it.named) }
+                else NordApi.inPlace(loc.countryId ?: countryOf(p), loc.cityId, tech)
+            } catch (e: AuthException) { throw e } catch (e: Exception) { null }
+            p.refreshed(place)
         }
             ?: if (loc.group == DEDICATED_IP) dedicated(a, loc, tech).firstOrNull() ?: throw IOException("Your Dedicated IP isn't in ${loc.label}")
             // One of the three least loaded, not always the first: Nord gives an account one WireGuard key for every
@@ -75,22 +78,36 @@ object Nord : Provider {
 
     /**
      * A pin made from Fastest anywhere has no country of its own: its server's country code (a backup keeps it) finds the
-     * list, else the whole list has it by its exact host name ([Server.asListed]).
+     * list, else the whole list has it by its exact host name ([refreshed]).
      */
     private fun countryOf(p: Server) = p.country.takeIf { it.isNotEmpty() }?.let { c ->
         // Only narrows the list: when the countries can't be read, the whole list still has it.
         runCatching { NordApi.countries() }.getOrNull()?.firstOrNull { it.code.equals(c, true) }?.id
     }
 
+    /**
+     * The pinned server as Nord lists it now; as saved when the list couldn't be read ([place] null). A server the list
+     * no longer names is [NoLongerOffered]; one it names but whose key or address this phone can't use now is only
+     * unusable now: an [IOException] the next attempt may get past, never a pin blocked for the whole VPN session.
+     */
+    internal fun Server.refreshed(place: NordApi.Place?): Server = place?.let { l ->
+        l.servers.firstOrNull { it.host == host }
+            ?: throw if (host in l.named) IOException("NordVPN sent details for $name this phone can't use. Try again later.") else NoLongerOffered(this)
+    } ?: this
+
     /** Country codes that have servers in a specialty [group] (P2P, Double VPN, Onion…). */
     fun groupCountries(group: String): Set<String> =
         NordApi.groupCountries(group, if (group in openVpnOnly) "openvpn_udp" else "wireguard_udp")
 
-    /** The servers of the account's own Dedicated IP, narrowed to [loc]'s country; an account without one is told so. */
+    /**
+     * The servers of the account's own Dedicated IP, narrowed to [loc]'s country. An account without one is told so; one
+     * whose servers Nord named but left none this phone can use is told that instead, never to add what it already owns.
+     */
     private fun dedicated(a: Account, loc: Location, tech: String): List<Server> {
         val mine = NordApi.dedicated(a.token, tech)
-        if (mine.isEmpty()) throw IOException("This NordVPN account has no Dedicated IP. Add one in your Nord Account, or pick another server group.")
-        return mine.filter { loc.countryCode == null || it.country.equals(loc.countryCode, true) }
+        if (mine.unusable) throw IOException("NordVPN sent details for your Dedicated IP this phone can't use. Try again later, or pick another server group.")
+        if (mine.servers.isEmpty()) throw IOException("This NordVPN account has no Dedicated IP. Add one in your Nord Account, or pick another server group.")
+        return mine.servers.filter { loc.countryCode == null || it.country.equals(loc.countryCode, true) }
     }
 
     override fun servers(loc: Location, account: String, limit: Int) =
