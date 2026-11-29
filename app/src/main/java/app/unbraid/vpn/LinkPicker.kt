@@ -12,6 +12,7 @@ import app.unbraid.data.Server
 import app.unbraid.data.Setup
 import app.unbraid.data.Sites
 import app.unbraid.data.Socks5Link
+import app.unbraid.data.SsHop
 import app.unbraid.data.SsLink
 import app.unbraid.data.TsLink
 import app.unbraid.data.WgLink
@@ -54,6 +55,45 @@ object LinkPicker {
         val r = setup.route(id) ?: return true
         val key = links[id]?.let { serverKey(r, it) } ?: return true
         return links.count { (o, l) -> setup.route(o)?.let { serverKey(it, l) } == key } <= 1
+    }
+
+    /** A failed pinned Mullvad tunnel changes only its Shadowsocks hop. All routes sharing it move together. */
+    internal fun retryPinnedMullvad(
+        running: Setup,
+        pending: Setup,
+        links: Map<String, Link>,
+        routeIds: Collection<String>,
+        tried: Set<SsHop>,
+        appliedAccount: String?,
+        activeAccount: String?,
+    ): Map<String, WgLink> {
+        if (appliedAccount.isNullOrEmpty() || appliedAccount != activeAccount || running.profile != pending.profile ||
+            running.disguise("mullvad") != "shadowsocks" || pending.disguise("mullvad") != "shadowsocks") return emptyMap()
+
+        val active = pending.activeRoutes.associateBy { it.id }
+        val group = linkedMapOf<String, WgLink>()
+        var pinLink: WgLink? = null
+        for (id in routeIds) {
+            val route = active[id] ?: return emptyMap()
+            if (route != running.route(id) || route.imported || route.keyless || route.loc.provider != "mullvad" ||
+                pending.viaProblem(route) != null) return emptyMap()
+            val link = links[id] as? WgLink ?: return emptyMap()
+            if (link.hopEntry != null || !link.offers("shadowsocks") || !Addr.usable(link)) return emptyMap()
+            route.loc.pinned?.let { pin ->
+                if (pin.host != link.server.host && pin.ip != link.server.ip) return emptyMap()
+                if (pinLink == null && link.ssCandidates.isNotEmpty()) pinLink = link
+            }
+            group[id] = link
+        }
+        val source = pinLink ?: return emptyMap()
+        val current = source.ss ?: return emptyMap()
+        val peer = source.peer.copy(ss = null)
+        if (group.values.any { it.server != source.server || it.ss != current || it.peer.copy(ss = null) != peer }) return emptyMap()
+        val next = source.ssCandidates.firstOrNull { hop ->
+            hop != current && hop !in tried && hop.valid() && hop.method == current.method && hop.password == current.password &&
+                group.values.all { it.ssCandidates.isEmpty() || hop in it.ssCandidates }
+        } ?: return emptyMap()
+        return group.mapValues { (_, link) -> link.copy(ss = next, ssRetryPending = true) }
     }
 
     fun cacheKey(r: Route) = "${r.loc.provider}|${r.loc.copy(pinned = null)}|${r.loc.pinned?.let(::pinId).orEmpty()}"
@@ -170,6 +210,7 @@ object LinkPicker {
                 out[r.id] = l.copy(peer = l.peer.copy(endpoint = "${entry.ip}:$port"), hopEntry = entry.ip)
             } catch (x: Exception) { if (x is AuthException) throw x; out.remove(r.id); blocked[r.id] = x }
         }
+        shareRunningShadowsocks(setup, keep, out)
         // A tunnel that would clash with another one's identity is blocked, never started beside it. Checked on the ports
         // and entries it will be installed with, as [Compiler.shared] checks them: two tunnels can meet only there. Each
         // one blocked can change the provider's port list, so until none is left.
@@ -184,8 +225,27 @@ object LinkPicker {
                 ?: setup.route(r.via!!)?.takeIf { !r.viaNative && it.id !in out }?.let { "${r.name} waits for ${it.name}, the route it goes through" }
             if (why != null) { out.remove(r.id); blocked[r.id] = Fail(why) }
         }
-        val remember = setup.activeRoutes.filter { !it.imported }.mapNotNull { r -> (bases[r.id]?.takeIf { r.id in out } ?: out[r.id])?.let { cacheKey(r) to it } }.toMap()
+        val remember = setup.activeRoutes.filter { !it.imported }.mapNotNull { r ->
+            (bases[r.id]?.takeIf { r.id in out } ?: out[r.id])?.takeUnless { it is WgLink && it.ssRetryPending }?.let { cacheKey(r) to it }
+        }.toMap()
         return Result(out, remember, blocked)
+    }
+
+    /** A new route can join a kept tunnel when its fresh catalog still offers that tunnel's hop. */
+    private fun shareRunningShadowsocks(setup: Setup, keep: Map<String, Link>, out: MutableMap<String, Link>) {
+        if (setup.disguise("mullvad") != "shadowsocks") return
+        val routes = setup.activeRoutes.filter { !it.imported && it.loc.provider == "mullvad" && it.via == null }
+        val running = routes.mapNotNull { route ->
+            (out[route.id] as? WgLink)?.takeIf { it == keep[route.id] && it.ss != null }
+        }
+        for (route in routes) {
+            val link = out[route.id] as? WgLink ?: continue
+            if (link == keep[route.id] || link.ssCandidates.isEmpty()) continue
+            val shared = running.firstOrNull { old ->
+                old.server == link.server && old.peer == link.peer && old.ss in link.ssCandidates
+            } ?: continue
+            out[route.id] = link.copy(ss = shared.ss, ssRetryPending = shared.ssRetryPending)
+        }
     }
 
     /**

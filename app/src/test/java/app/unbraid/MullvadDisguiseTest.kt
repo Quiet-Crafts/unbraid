@@ -12,15 +12,27 @@ import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.data.Socks5Profile
 import app.unbraid.data.SsHop
+import app.unbraid.data.WgLink
 import app.unbraid.data.newSetup
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.Socket
+import java.net.SocketAddress
+import java.net.URI
 import java.net.URL
 import java.net.URLConnection
+import java.util.concurrent.atomic.AtomicInteger
+import javax.net.SocketFactory
 
 class MullvadDisguiseTest {
     private val appV1 by lazy { Mullvad.parse(javaClass.getResource("/mullvad_app_v1.json")!!.readText()) }
@@ -59,6 +71,90 @@ class MullvadDisguiseTest {
         val link = disguise("shadowsocks") { Mullvad.link(appV1, location, acct) }
         assertEquals(pin, link.server)
         assertEquals(SsHop("45.142.26.12", 51942, "aes-256-gcm", "mullvad"), link.ss)
+    }
+
+    @Test fun pinnedDisguiseOffersDistinctDedicatedRetryPairs() {
+        val pin = disguise(null) { Mullvad.link(appV1, albania, acct) }.server
+        val link = disguise("shadowsocks") { Mullvad.link(appV1, Location("mullvad", pinned = pin), acct) }
+        // The safety-net check runs this test before the field exists too.
+        val field = link.javaClass.declaredFields.find { it.name == "ssCandidates" }
+        val candidates = (field?.apply { isAccessible = true }?.get(link) as? List<*>)?.filterIsInstance<SsHop>().orEmpty()
+        val advertised = Mullvad.ssIngress(appV1.usable.first { it.hostname == pin.host }, appV1)
+        assertEquals(link.ss, candidates.firstOrNull())
+        assertEquals(4, candidates.distinct().size)
+        assertEquals(4, candidates.size)
+        assertTrue(candidates.all { candidate -> advertised.any { it.ip == candidate.server } && candidate.port in 51900..51949 })
+        assertTrue(candidates.drop(1).any { it.server != link.ss?.server && it.port != link.ss?.port })
+        assertEquals(pin, link.server)
+    }
+
+    @Test fun retryPairsAreTransientAndNeedAFreshDisguisedLink() {
+        val pin = disguise(null) { Mullvad.link(appV1, albania, acct) }.server
+        val location = Location("mullvad", pinned = pin)
+        val link = disguise("shadowsocks") { Mullvad.link(appV1, location, acct) }
+        assertTrue(link.ssCandidates.isNotEmpty())
+        val codec = Json { encodeDefaults = true }
+        val serializer = WgLink.serializer()
+        val encoded = codec.encodeToString(serializer, link.copy(ssRetryPending = true))
+        assertFalse(encoded.contains("\"ssCandidates\""))
+        assertFalse(encoded.contains("\"ssRetryPending\""))
+        assertEquals(link.copy(ssCandidates = emptyList()), codec.decodeFromString(serializer, encoded))
+        assertTrue(disguise("off") { Mullvad.link(appV1, location, acct) }.ssCandidates.isEmpty())
+        assertTrue(disguise("shadowsocks") { Mullvad.link(null, location, acct) }.ssCandidates.isEmpty())
+        assertEquals(link.ssCandidates, disguise("shadowsocks") { Mullvad.link(appV1, albania, acct) }.ssCandidates)
+    }
+
+    @Test fun retryPairsRespectTheAddressTierAndPortAvailability() {
+        fun pinned(ranges: String, extras: String): WgLink {
+            val list = Mullvad.parse("""{"locations":{"xx-aaa":{"country":"X","city":"A"}},"wireguard":{"relays":[
+                {"hostname":"xx-aaa-wg-001","location":"xx-aaa","active":true,"ipv4_addr_in":"45.142.26.2","public_key":"k",
+                 "shadowsocks_extra_addr_in":$extras}],"shadowsocks_port_ranges":$ranges}}""")
+            val pin = disguise("off") { Mullvad.link(list, Location("mullvad", countryCode = "XX"), acct) }.server
+            return disguise("shadowsocks") { Mullvad.link(list, Location("mullvad", pinned = pin), acct) }
+        }
+
+        val primary = pinned("[[65534,65535],[65535,65535]]", "[]")
+        assertEquals(primary.ss, primary.ssCandidates.first())
+        assertEquals(2, primary.ssCandidates.size)
+        assertEquals(setOf(65534, 65535), primary.ssCandidates.map { it.port }.toSet())
+        assertTrue(primary.ssCandidates.all { it.server == primary.server.ip })
+        val dedicated = pinned("[]", """["10.0.0.1","45.142.26.12"]""")
+        assertEquals(SsHop("45.142.26.12", 443, "aes-256-gcm", "mullvad"), dedicated.ssCandidates.first())
+        assertTrue(dedicated.ssCandidates.size > 1)
+        assertTrue(dedicated.ssCandidates.all { it.server == "45.142.26.12" && it.port in 1..65535 })
+        assertTrue(pinned("[]", "[]").ssCandidates.isEmpty())
+    }
+
+    @Test fun apiHealthProbeUsesBoundFactoryAndSkipsSocksProxy() {
+        val calls = AtomicInteger()
+        val factory = object : SocketFactory() {
+            override fun createSocket(): Socket {
+                calls.incrementAndGet()
+                throw IOException("Test network factory refuses the socket")
+            }
+            override fun createSocket(host: String, port: Int) = error("Expected an unconnected socket")
+            override fun createSocket(host: InetAddress, port: Int) = error("Expected an unconnected socket")
+            override fun createSocket(host: String, port: Int, local: InetAddress, localPort: Int) = error("Expected an unconnected socket")
+            override fun createSocket(host: InetAddress, port: Int, local: InetAddress, localPort: Int) = error("Expected an unconnected socket")
+        }
+        val previous = ProxySelector.getDefault()
+        var proxy = Proxy.NO_PROXY
+        try {
+            ProxySelector.setDefault(object : ProxySelector() {
+                override fun select(uri: URI): List<Proxy> {
+                    assertEquals("https://api.mullvad.net/app/v1/api-addrs", uri.toString())
+                    return listOf(proxy)
+                }
+                override fun connectFailed(uri: URI, address: SocketAddress, failure: IOException) = Unit
+            })
+            assertFalse(Mullvad.bootstrapReachable(factory))
+            assertEquals(1, calls.get())
+            proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved("example.invalid", 1080))
+            assertFalse(Mullvad.bootstrapReachable(factory))
+            assertEquals(1, calls.get())
+        } finally {
+            ProxySelector.setDefault(previous)
+        }
     }
 
     @Test fun plainModeLinkHasNoHop() {

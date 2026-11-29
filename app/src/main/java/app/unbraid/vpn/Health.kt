@@ -92,6 +92,42 @@ object Health {
     suspend fun blame(down: Set<String>, checked: Set<String>, direct: suspend () -> Boolean): Set<String>? =
         if (down.isNotEmpty() && down == checked && !direct()) null else down
 
+    /** Provider reachability only settles the subset whose provider was reached. Leave the other tunnels unjudged. */
+    internal suspend fun blameWithProvider(
+        down: Set<String>, checked: Set<String>, providerTags: Set<String>,
+        direct: suspend () -> Boolean, provider: suspend () -> Boolean,
+    ): Pair<Set<String>, Set<String>?> {
+        blame(down, checked, direct)?.let { return checked to it }
+        val scoped = down intersect providerTags
+        return if (scoped.isNotEmpty() && provider()) scoped to scoped else checked to null
+    }
+
+    /** Failed and scheduled pairs for a live tunnel on the current underlying network. */
+    internal class ShadowsocksAttempts {
+        private var network: Long? = null
+        private val triedHops = HashMap<app.unbraid.data.WgPeer, Set<app.unbraid.data.SsHop>>()
+
+        fun round(handle: Long, active: Collection<app.unbraid.data.Link>) {
+            if (handle != network) {
+                network = handle
+                triedHops.clear()
+            } else if (triedHops.isNotEmpty()) {
+                triedHops.keys.retainAll(active.filterIsInstance<app.unbraid.data.WgLink>().mapTo(HashSet(), ::peer))
+            }
+        }
+
+        fun tried(link: app.unbraid.data.WgLink) = triedHops[peer(link)].orEmpty()
+
+        fun attempt(link: app.unbraid.data.WgLink, next: app.unbraid.data.SsHop) {
+            val current = link.ss ?: return
+            triedHops[peer(link)] = tried(link) + current + next
+        }
+
+        fun settled(link: app.unbraid.data.WgLink) { triedHops.remove(peer(link)) }
+
+        private fun peer(link: app.unbraid.data.WgLink) = link.peer.copy(ss = null)
+    }
+
     /**
      * A tunnel's latest checks, oldest first ([true] = answered), as kept for [dropping]: the last six.
      */

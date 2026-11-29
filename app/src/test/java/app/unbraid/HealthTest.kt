@@ -3,6 +3,9 @@ package app.unbraid
 import app.unbraid.vpn.Health
 import app.unbraid.data.Route
 import app.unbraid.data.WgPeer
+import app.unbraid.data.WgLink
+import app.unbraid.data.Server
+import app.unbraid.data.SsHop
 import app.unbraid.data.OvpnProfile
 import app.unbraid.data.SsProfile
 import kotlinx.coroutines.runBlocking
@@ -31,6 +34,41 @@ class HealthTest {
     @Test fun somePartialOrNoFailuresNeedNoNetworkCheck() {
         assertEquals(setOf("a"), blame(setOf("a"), setOf("a", "b"), direct = false))
         assertEquals(emptySet<String>(), blame(emptySet(), setOf("a"), direct = false))
+    }
+
+    @Test fun providerProofOnlyJudgesItsTunnels() = runBlocking {
+        val all = setOf("mullvad", "other")
+        val scoped = setOf("mullvad")
+        assertEquals(scoped to scoped, Health.blameWithProvider(all, all, scoped, { false }, { true }))
+        assertEquals(all to null, Health.blameWithProvider(all, all, scoped, { false }, { false }))
+        assertEquals(all to all, Health.blameWithProvider(all, all, scoped, { true }, { error("already proved") }))
+        assertEquals(all to scoped, Health.blameWithProvider(scoped, all, scoped, { error("a tunnel answered") }, { error("already proved") }))
+        assertEquals(all to null, Health.blameWithProvider(all, all, emptySet(), { false }, { error("no eligible tunnel") }))
+    }
+
+    @Test fun shadowsocksAttemptsSurviveAnEngineReloadButNotANetworkChange() {
+        val first = SsHop("45.142.26.12", 51909, "aes-256-gcm", "mullvad")
+        val next = first.copy(port = 51910)
+        val peer = WgPeer(name = "pin", privateKey = "private", publicKey = "public", address = listOf("10.64.0.2/32"),
+            endpoint = "45.142.26.2:51820", allowedIps = listOf("0.0.0.0/0"), dns = listOf("10.64.0.1"))
+        val initial = WgLink(Server("pin", "pin", "45.142.26.2", "public", 0), peer, ss = first)
+        val changed = initial.copy(ss = next, peer = peer.copy(ss = next))
+        val attempts = Health.ShadowsocksAttempts()
+        attempts.round(1, listOf(initial))
+        attempts.attempt(initial, next)
+        // A rejected install leaves the old endpoint running but still spends the trial.
+        attempts.round(1, listOf(initial))
+        assertEquals(setOf(first, next), attempts.tried(initial))
+        attempts.round(1, listOf(changed))
+        assertEquals(setOf(first, next), attempts.tried(changed))
+        attempts.round(2, listOf(changed))
+        assertTrue(attempts.tried(changed).isEmpty())
+        attempts.attempt(changed, first)
+        attempts.settled(changed)
+        assertTrue(attempts.tried(changed).isEmpty())
+        attempts.attempt(changed, first)
+        attempts.round(2, emptyList())
+        assertTrue(attempts.tried(changed).isEmpty())
     }
 
     /** On and off counts once three of the last six checks failed, and clears after three answers in a row. */

@@ -70,6 +70,119 @@ class LinkPickerTest {
         assertEquals("bb", r.links.getValue("2").server.name)
     }
 
+    @Test fun pinnedMullvadRetriesSameShadowsocksTunnel() {
+        val mullvad = app.unbraid.data.Mullvad
+        val catalog = javaClass.getResourceAsStream("/mullvad_app_v1.json")!!.bufferedReader().use { it.readLines().joinToString("\n") }
+        val relays = mullvad.parse(catalog)
+        val account = app.unbraid.data.Mullvad.Account("1234567890123456", "cHJpdmF0ZS1wcml2YXRlLXByaXZhdGUtcHJpdmF0ZTE=", "10.66.12.34/32", "dev-1")
+        val location = Location("mullvad", countryCode = "AL")
+        val oldOpt = app.unbraid.data.Providers.opt
+        val unpinned: WgLink
+        val pinned: WgLink
+        try {
+            app.unbraid.data.Providers.opt = { provider, key ->
+                if (provider == "mullvad" && key == app.unbraid.data.DISGUISE_OPT) "shadowsocks" else oldOpt(provider, key)
+            }
+            unpinned = mullvad.link(relays, location, account)
+            pinned = mullvad.link(relays, location.copy(pinned = unpinned.server), account)
+        } finally {
+            app.unbraid.data.Providers.opt = oldOpt
+        }
+        val pin = Route("pin", location.copy(pinned = pinned.server))
+        val other = Route("other", location)
+        val s = setup(pin, other).copy(opts = mapOf("mullvad" to mapOf(app.unbraid.data.DISGUISE_OPT to "shadowsocks")))
+        val links = mapOf(pin.id to pinned, other.id to unpinned)
+        val group = links.keys
+
+        fun compiledHop(choices: Map<String, Link>): Pair<String, Int> {
+            val ported = LinkPicker.ported(s, choices, emptyMap())
+            val compiler = app.unbraid.vpn.Compiler
+            assertEquals(1, compiler.shared(s, ported, emptySet()).values.toSet().size)
+            val input = app.unbraid.vpn.Compiler.Input(s, ported, "app.unbraid", false, "/tmp/ts", "/tmp/cache.db")
+            val json = Json.parseToJsonElement(compiler.compile(input)).jsonObject
+            val outbounds = json.getValue("outbounds") as kotlinx.serialization.json.JsonArray
+            val shadowsocks = outbounds.single { it.jsonObject["type"]?.jsonPrimitive?.content == "shadowsocks" }.jsonObject
+            val endpoints = json.getValue("endpoints") as kotlinx.serialization.json.JsonArray
+            val wireguard = endpoints.single { it.jsonObject["type"]?.jsonPrimitive?.content == "wireguard" }.jsonObject
+            assertEquals(shadowsocks.getValue("tag"), wireguard.getValue("detour"))
+            val peers = wireguard.getValue("peers") as kotlinx.serialization.json.JsonArray
+            val peer = peers.single().jsonObject
+            assertEquals("127.0.0.1", peer.getValue("address").jsonPrimitive.content)
+            assertEquals(pinned.peer.publicKey, peer.getValue("public_key").jsonPrimitive.content)
+            return shadowsocks.getValue("server").jsonPrimitive.content to shadowsocks.getValue("server_port").jsonPrimitive.content.toInt()
+        }
+
+        val before = compiledHop(links)
+        fun reachable(pair: Pair<String, Int>) = pair != before
+        assertFalse(reachable(before))
+        // The safety net also runs this against the baseline, where this entry point is absent.
+        val method = LinkPicker.javaClass.methods.singleOrNull { it.name.substringBefore('$') == "retryPinnedMullvad" }
+        @Suppress("UNCHECKED_CAST")
+        val next = method?.invoke(LinkPicker, s, s, links, group, setOf(pinned.ss!!), "account", "account") as? Map<String, WgLink> ?: emptyMap()
+        assertEquals(group, next.keys)
+        val retried = next.getValue(pin.id)
+        assertEquals(pinned.server, retried.server)
+        assertEquals(pinned.peer, retried.peer)
+        assertEquals(retried.ss, next.getValue(other.id).ss)
+        assertTrue(reachable(compiledHop(next)))
+        val plain = LinkPicker.ported(s.copy(opts = emptyMap()), next, emptyMap())
+        assertTrue(plain.values.all { (it as WgLink).peer.ss == null })
+    }
+
+    @Test fun pinnedMullvadRetryRejectsExhaustedOrChangedGroups() {
+        val relay = server("mullvad relay", "45.142.26.2", "al-tia-wg-001")
+        val first = SsHop("45.142.26.12", 51942, "aes-256-gcm", "mullvad")
+        val next = first.copy(server = "45.142.26.13", port = 51910)
+        val invalid = first.copy(server = "127.0.0.1")
+        val pin = Route("pin", Location("mullvad", countryCode = "AL", pinned = relay))
+        val other = Route("other", Location("mullvad", countryCode = "AL"))
+        val s = setup(pin, other).copy(opts = mapOf("mullvad" to mapOf(app.unbraid.data.DISGUISE_OPT to "shadowsocks")))
+        val old = link(relay).copy(ss = first)
+        val fresh = old.copy(ssCandidates = listOf(first, invalid, next))
+        val links = mapOf(pin.id to fresh, other.id to old)
+        fun retry(pending: Setup = s, active: String? = "account", choices: Map<String, WgLink> = links, tried: Set<SsHop> = emptySet()) =
+            LinkPicker.retryPinnedMullvad(s, pending, choices, links.keys, tried, "account", active)
+
+        val replacements = retry()
+        assertEquals(next, replacements.getValue(pin.id).ss)
+        assertEquals(emptyList<SsHop>(), replacements.getValue(other.id).ssCandidates)
+        assertTrue(retry(choices = replacements, tried = setOf(first, next)).isEmpty())
+        // Cached links from older builds have their working hop but no candidates to replace it with.
+        assertTrue(retry(choices = mapOf(pin.id to old, other.id to old)).isEmpty())
+        assertTrue(retry(pending = s.copy(opts = emptyMap())).isEmpty())
+        assertTrue(retry(active = "different-account").isEmpty())
+        assertTrue(retry(pending = s.copy(routes = listOf(pin, other.copy(loc = other.loc.copy(countryCode = "DE"))))).isEmpty())
+        assertTrue(retry(choices = mapOf(pin.id to fresh, other.id to old.copy(peer = old.peer.copy(privateKey = "another")))).isEmpty())
+        assertTrue(retry(pending = s.copy(apps = emptyMap())).isEmpty())
+    }
+
+    @Test fun aNewMullvadPinJoinsTheWorkingRetryWithoutCachingAnUnprovenHop() {
+        val relay = server("mullvad relay", "45.142.26.2", "al-tia-wg-001")
+        val first = SsHop("45.142.26.12", 51942, "aes-256-gcm", "mullvad")
+        val alternate = first.copy(server = "45.142.26.13", port = 51910)
+        val location = Location("mullvad", countryCode = "AL", pinned = relay)
+        val original = Route("original", location)
+        val added = Route("added", location)
+        val options = mapOf("mullvad" to mapOf(app.unbraid.data.DISGUISE_OPT to "shadowsocks"))
+        val running = setup(original).copy(opts = options)
+        val pending = setup(original, added).copy(opts = options)
+        val accounts = mapOf("mullvad" to "account")
+        val fresh = link(relay).copy(ss = first, ssCandidates = listOf(first, alternate))
+        val provider = object : Provider by Fake(listOf(relay)) {
+            override val id = "mullvad"
+            override fun connect(loc: Location, account: String): Link = fresh
+        }
+        fun join(pendingProof: Boolean) = LinkPicker.pick(pending,
+            mapOf(original.id to fresh.copy(ss = alternate, ssRetryPending = pendingProof)), running, accounts, accounts, emptyMap()) { provider }
+        val tentative = join(true)
+        assertTrue(tentative.blocked.isEmpty())
+        assertEquals(listOf(alternate, alternate), tentative.links.values.map { (it as WgLink).ss })
+        assertTrue(tentative.remember.isEmpty())
+        val answered = join(false)
+        assertTrue(answered.blocked.isEmpty())
+        assertEquals(alternate, (answered.remember.getValue(LinkPicker.cacheKey(added)) as WgLink).ss)
+    }
+
     @Test fun pinnedCollisionSharesTheServer() {
         val p = Fake(listOf(a, b))
         val r = pick(setup(Route("1", Location("fake", countryCode = "NL", pinned = a)), Route("2", Location("fake", countryCode = "DE", pinned = a))), p)

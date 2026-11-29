@@ -19,8 +19,11 @@ import okio.BufferedSink
 import java.io.IOException
 import java.math.BigInteger
 import java.net.InetAddress
+import java.net.Proxy
+import java.net.ProxySelector
 import java.net.SocketException
 import java.net.SocketTimeoutException
+import java.net.URI
 import java.net.URL
 import java.net.UnknownHostException
 import java.security.KeyPairGenerator
@@ -29,6 +32,7 @@ import java.security.spec.NamedParameterSpec
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import java.util.zip.CRC32
+import javax.net.SocketFactory
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLException
 import kotlin.random.Random
@@ -200,6 +204,25 @@ object Mullvad : Provider {
         return emptyList()
     }
 
+    /** Sample the selected address tier in catalog order, varying the port as well when there is a choice. */
+    private fun ssRetryCandidates(ingress: List<SsIngress>, l: RelayList, first: SsHop): List<SsHop> {
+        val limit = 4
+        val ranges = ssPortRanges(l)
+        val ports = if (ranges.isEmpty()) {
+            // Only dedicated addresses reach here without ranges. They accept ports outside the advertised ranges.
+            (listOf(first.port) + PORTS).distinct().take(limit)
+        } else {
+            val after = ranges.asSequence().flatMap { (maxOf(it.first, first.port + 1)..it.last).asSequence() }
+            val before = ranges.asSequence().flatMap { (it.first until minOf(it.last + 1, first.port)).asSequence() }
+            (sequenceOf(first.port) + after + before).take(limit).toList()
+        }
+        return List(minOf(limit, ingress.size * ports.size)) { attempt ->
+            val address = attempt % ingress.size
+            val round = attempt / ingress.size
+            first.copy(server = ingress[address].ip, port = ports[(address + round) % ports.size])
+        }
+    }
+
     /**
      * Special-purpose IPv4 no Shadowsocks ingress is at. Addr.server already drops some of these; they are repeated
      * here, with the ranges it lets through (benchmarking, documentation, reserved), so this check stands on its own.
@@ -229,7 +252,7 @@ object Mullvad : Provider {
     // Mullvad's production API bootstrap address (mullvad-api-constants).
     private val bootstrapAddress = InetAddress.getByAddress(byteArrayOf(45, 83, 223.toByte(), 196.toByte()))
     // Each fallback uses the current proxy selector and fresh sockets, including after a network change.
-    private fun bootstrapClient() = OkHttpClient.Builder()
+    private fun bootstrapClientBuilder() = OkHttpClient.Builder()
         .dns { host -> if (host == API_HOST) listOf(bootstrapAddress) else Dns.SYSTEM.lookup(host) }
         .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
         .followRedirects(false)
@@ -237,7 +260,23 @@ object Mullvad : Provider {
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .callTimeout(25, TimeUnit.SECONDS)
-        .build()
+
+    /** Checks the public API through a socket bound to the network being tested. */
+    internal fun bootstrapReachable(socketFactory: SocketFactory): Boolean {
+        val url = "$API/app/v1/api-addrs"
+        return try {
+            val proxy = ProxySelector.getDefault()?.select(URI(url))?.firstOrNull() ?: Proxy.NO_PROXY
+            // OkHttp opens SOCKS sockets itself, bypassing the network-bound factory.
+            if (proxy.type() == Proxy.Type.SOCKS) return false
+            val client = bootstrapClientBuilder().proxy(proxy).socketFactory(socketFactory).callTimeout(4, TimeUnit.SECONDS).build()
+            val request = Request.Builder().url(url).build()
+            client.newCall(request).execute().use { it.isSuccessful }
+        } catch (_: IOException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+    }
 
     /** Kept injectable so tests can exercise fallback without reaching a real account or server. */
     internal var bootstrapRequest: (String, String, Map<String, String>, String?) -> Pair<Int, String> = ::requestBootstrap
@@ -254,7 +293,7 @@ object Mullvad : Provider {
         val request = Request.Builder().url(url).method(method, body).header("Accept", "application/json").apply {
             headers.forEach { (name, value) -> header(name, value) }
         }.build()
-        return bootstrapClient().newCall(request).execute().use { response ->
+        return bootstrapClientBuilder().build().newCall(request).execute().use { response ->
             val text = when {
                 method == "POST" -> String(response.body.byteStream().readNBytes(1 shl 20))
                 method == "GET" && response.isSuccessful -> {
@@ -573,7 +612,9 @@ object Mullvad : Provider {
             sv = server(r, list)
         }
         Addr.usable(sv)
-        val hop = if (r != null && disguised()) ssIngress(r, l!!).firstOrNull()?.let { SsHop(it.ip, it.port, SS_METHOD, SS_PASSWORD) } else null
+        val ingress = if (r != null && l != null && disguised()) ssIngress(r, l) else emptyList()
+        val hop = ingress.firstOrNull()?.let { SsHop(it.ip, it.port, SS_METHOD, SS_PASSWORD) }
+        val candidates = if (l != null && hop != null) ssRetryCandidates(ingress, l, hop) else emptyList()
         return WgLink(
             sv,
             WgPeer(
@@ -582,6 +623,7 @@ object Mullvad : Provider {
             ),
             PORTS,
             ss = hop,
+            ssCandidates = candidates,
         )
     }
 

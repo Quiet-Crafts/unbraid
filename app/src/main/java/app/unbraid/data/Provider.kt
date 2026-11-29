@@ -2,6 +2,7 @@ package app.unbraid.data
 
 import app.unbraid.APP
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import java.io.IOException
 
 /** Credentials were refused; the user must sign in again. [url]: where the user can fix it (a device list, say). */
@@ -145,6 +146,9 @@ data class WgLink(
     val hopPort: Int? = null,
     /** Set once this tunnel goes to [hopPort] through this entry server's address (the provider's multi-hop). */
     val hopEntry: String? = null,
+    /** In-memory Shadowsocks endpoints from the current relay list, with the initial choice first. */
+    @Transient val ssCandidates: List<SsHop> = emptyList(),
+    @Transient val ssRetryPending: Boolean = false,
 ) : Link {
     /** Whether this link offers the disguise [mode] ("v2ray" or "shadowsocks"); a hop that can't be used offers nothing. */
     fun offers(mode: String) = when (mode) {
