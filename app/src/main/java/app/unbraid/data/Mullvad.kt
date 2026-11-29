@@ -183,15 +183,18 @@ object Mullvad : Provider {
     private fun ssPortRanges(l: RelayList) = l.wireguard.ssRanges.filter { it[0] in 1..it[1] && it[1] <= 65535 }.sortedBy { it[0] }
         .fold(emptyList<IntRange>()) { acc, r -> acc.lastOrNull()?.takeIf { r[0] <= it.last + 1 }?.let { acc.dropLast(1) + listOf(it.first..maxOf(it.last, r[1])) } ?: (acc + listOf(r[0]..r[1])) }
 
-    /** The relay's Shadowsocks ingress addresses (primary, then its public IPv4 extras) on one stable port. */
+    /** Prefer the relay's dedicated Shadowsocks IPv4 addresses. Its primary address needs an advertised port. */
     internal fun ssIngress(r: Relay, l: RelayList): List<SsIngress> {
+        val dedicated = r.ssExtra.filter { it != r.ip && ssAddress(it) }.distinct()
         val ranges = ssPortRanges(l)
         val total = ranges.sumOf { it.last.toLong() - it.first + 1 }
-        if (total == 0L) return emptyList()
+        // Dedicated addresses accept any nonzero UDP port, including when no range is advertised.
+        if (total == 0L) return dedicated.map { SsIngress(it, 443) }
+        val addresses = dedicated.ifEmpty { listOf(r.ip).filter(::ssAddress) }
         var index = CRC32().apply { update(r.hostname.toByteArray()) }.value % total
         for (range in ranges) {
             val n = range.last - range.first + 1L
-            if (index < n) return (listOf(r.ip) + r.ssExtra).filter { ssAddress(it) }.distinct().map { SsIngress(it, range.first + index.toInt()) }
+            if (index < n) return addresses.map { SsIngress(it, range.first + index.toInt()) }
             index -= n
         }
         return emptyList()
@@ -207,9 +210,12 @@ object Mullvad : Provider {
     ).map { Compiler.ipv4(it)!! }
 
     /** Whether [ip] can be a Shadowsocks ingress: a server address, not in special-purpose space. */
-    private fun ssAddress(ip: String) = Addr.server(ip) && Compiler.ipv4(ip)?.let { (a, _) ->
-        SS_NOT_INGRESS.none { (b, m) -> (a xor b) shr (32 - m) == 0L }
-    } == true
+    private fun ssAddress(ip: String): Boolean {
+        // Android's digit classes also match non-ASCII digits, which the tunnel's address parser rejects.
+        if (ip.any { it !in '0'..'9' && it != '.' } || !Addr.server(ip)) return false
+        val (address, _) = Compiler.ipv4(ip) ?: return false
+        return SS_NOT_INGRESS.none { (base, mask) -> (address xor base) shr (32 - mask) == 0L }
+    }
 
     @Serializable
     internal data class RelayList(val locations: Map<String, Loc> = emptyMap(), val wireguard: Wireguard = Wireguard()) {

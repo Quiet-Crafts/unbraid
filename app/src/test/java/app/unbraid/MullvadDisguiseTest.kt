@@ -49,8 +49,16 @@ class MullvadDisguiseTest {
         val disguised = disguise("shadowsocks") { Mullvad.link(appV1, albania, acct) }
         assertEquals(plain.server, disguised.server)
         assertEquals(plain.peer.endpoint, disguised.peer.endpoint)
-        assertEquals(SsHop("45.142.26.2", port, "aes-256-gcm", "mullvad"), disguised.ss)
+        assertEquals(SsHop("45.142.26.12", port, "aes-256-gcm", "mullvad"), disguised.ss)
         assertTrue(disguised.offers("shadowsocks"))
+    }
+
+    @Test fun pinnedDisguisedLinkUsesItsDedicatedAddress() {
+        val pin = disguise(null) { Mullvad.link(appV1, albania, acct) }.server
+        val location = Location("mullvad", pinned = pin)
+        val link = disguise("shadowsocks") { Mullvad.link(appV1, location, acct) }
+        assertEquals(pin, link.server)
+        assertEquals(SsHop("45.142.26.12", 51942, "aes-256-gcm", "mullvad"), link.ss)
     }
 
     @Test fun plainModeLinkHasNoHop() {

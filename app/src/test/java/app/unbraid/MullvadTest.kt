@@ -228,10 +228,10 @@ class MullvadTest {
         assertTrue(list.usable.all { Mullvad.ssIngress(it, list).isEmpty() })
     }
 
-    @Test fun ssIngressPrimaryThenIpv4Extras() {
+    @Test fun ssIngressUsesDedicatedIpv4WhenAvailable() {
         val tia = appV1.usable.first { it.hostname == "al-tia-wg-001" }
         val got = Mullvad.ssIngress(tia, appV1)
-        assertEquals(listOf("45.142.26.2", "45.142.26.12", "45.142.26.13", "45.142.26.14", "45.142.26.15", "45.142.26.16"), got.map { it.ip })
+        assertEquals(listOf("45.142.26.12", "45.142.26.13", "45.142.26.14", "45.142.26.15", "45.142.26.16"), got.map { it.ip })
         assertEquals(1, got.map { it.port }.distinct().size)
         assertTrue(got.all { it.port in 51900..51949 })
     }
@@ -256,11 +256,22 @@ class MullvadTest {
         {"hostname":"xx-aaa-wg-001","location":"xx-aaa","active":true,"ipv4_addr_in":"45.142.26.2","public_key":"k","shadowsocks_extra_addr_in":$extras}],
         "shadowsocks_port_ranges":$ranges}}""")
 
+    @Test fun dedicatedIpv4DoesNotRequirePortRanges() {
+        val extras = """["４５.１４２.２６.２","45.142.26.2","45.142.26.12","45.142.26.12","2001:db8::1","127.0.0.1"]"""
+        for (ranges in listOf("[]", "[[0,10],[65536,70000]]")) {
+            val list = ssList(ranges, extras)
+            val got = Mullvad.ssIngress(list.usable.single(), list)
+            assertEquals(listOf(Mullvad.SsIngress("45.142.26.12", 443)), got)
+        }
+        val onlyPrimary = ssList("[]", """["45.142.26.2","2001:db8::1"]""")
+        assertTrue(Mullvad.ssIngress(onlyPrimary.usable.single(), onlyPrimary).isEmpty())
+    }
+
     @Test fun badRangesAndAddressesAreIgnored() {
         val bad = ssList("[[51949,51900],[0,10],[70000,70001],[51900]]")
         assertTrue(Mullvad.ssIngress(bad.usable.single(), bad).isEmpty())
         val ok = ssList("[[51900,51949]]", """["127.0.0.1","10.1.2.3","not-an-ip","45.142.26.12"]""")
-        assertEquals(listOf("45.142.26.2", "45.142.26.12"), Mullvad.ssIngress(ok.usable.single(), ok).map { it.ip })
+        assertEquals(listOf("45.142.26.12"), Mullvad.ssIngress(ok.usable.single(), ok).map { it.ip })
     }
 
     @Test fun malformedSsFieldsLeaveTheListUsable() {
@@ -269,7 +280,7 @@ class MullvadTest {
         assertEquals(listOf(listOf(51900, 51949)), l.wireguard.ssRanges)
         assertEquals(listOf("45.142.26.12"), r.ssExtra)
         val got = Mullvad.ssIngress(r, l)
-        assertEquals(listOf("45.142.26.2", "45.142.26.12"), got.map { it.ip })
+        assertEquals(listOf("45.142.26.12"), got.map { it.ip })
         assertTrue(got.all { it.port in 51900..51949 })
         assertEquals("45.142.26.2", Mullvad.link(l, Location("mullvad", countryCode = "XX"), acct).server.ip)
         // A wholly wrong type for either field still leaves the list usable.
