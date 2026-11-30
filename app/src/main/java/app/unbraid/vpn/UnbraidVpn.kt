@@ -1991,6 +1991,10 @@ internal fun blockedText(setup: Setup, blocked: Map<String, Exception>): String?
 /** The Block setting the health watcher starts from: the one compiled into the running tunnel ([built]), else Android's. */
 internal fun startingLockdown(built: Compiler.Input?, android: Boolean) = built?.lockdown ?: android
 
+internal fun Compiler.Input.usesSocksBridge(id: String, endpoint: Compiler.SocksBridge): Boolean =
+    socksBridges[id] == endpoint && links[id] is app.unbraid.data.Socks5Link &&
+        setup.activeRoutes.any { it.id == id && it.socks5 != null } && id !in unavailableSocks
+
 /** Decisions about the policy already running in the engine. The service holds its lifecycle lock. */
 internal class EnginePolicyRecovery {
     @Volatile private var reduced = false
