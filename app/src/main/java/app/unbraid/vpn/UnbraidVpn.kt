@@ -1381,13 +1381,16 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private val retiredExits = mutableListOf<Socks5Bridge>()
 
     private fun retireSocksExcept(keep: Set<String>) {
+        val accepted = lastInput
         for (id in localExits.keys - keep) {
-            val bridge = localExits.remove(id)!!.bridge
+            val exit = localExits.remove(id)!!
+            val bridge = exit.bridge
             bridge.revoke()
-            val published = policyRecovery.reserveRetiredBridge(
-                lastInput?.socksBridges?.get(id)?.port == bridge.port,
-                tunInput?.socksBridges?.get(id)?.port == bridge.port,
-            )
+            val endpoint = accepted?.socksBridges?.get(id)
+            val retired = Compiler.SocksBridge(bridge.port, bridge.username, bridge.password, exit.profile.allowUdp)
+            val active = accepted?.usesSocksBridge(id, retired) == true
+            val published = policyRecovery.reserveRetiredBridge(active,
+                endpoint?.port == bridge.port || tunInput?.socksBridges?.get(id)?.port == bridge.port)
             if (published) retiredExits += bridge else bridge.close()
         }
     }
@@ -1400,6 +1403,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private fun closeSocks() {
         retireSocksExcept(emptySet())
         releaseRetiredSocks()
+        policyRecovery.applied()
     }
 
     private fun socksEndpoints() = localExits.mapValues { (_, exit) ->
@@ -2006,8 +2010,11 @@ internal class EnginePolicyRecovery {
     fun reloadNeeded(restoreChanged: Boolean, inputsChanged: Boolean, rejected: Boolean): Boolean =
         restoreChanged || (inputsChanged || reduced) && !rejected
 
-    fun reserveRetiredBridge(inAppliedConfig: Boolean, inCandidateConfig: Boolean): Boolean =
-        inAppliedConfig || inCandidateConfig
+    /** An undo can restore the same settings without restoring an irrevocably retired listener. */
+    fun reserveRetiredBridge(activeInAppliedConfig: Boolean, referencedByEngine: Boolean): Boolean {
+        if (activeInAppliedConfig) reduced()
+        return activeInAppliedConfig || referencedByEngine
+    }
 }
 
 /** A start ([on]) or a stop or pause, numbered [n] in the order asked. */
