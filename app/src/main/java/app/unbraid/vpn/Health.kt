@@ -1,5 +1,6 @@
 package app.unbraid.vpn
 
+import app.unbraid.data.disguise
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.STUNTestHandler
 import io.nekohasekai.libbox.STUNTestProgress
@@ -100,6 +101,28 @@ object Health {
         blame(down, checked, direct)?.let { return checked to it }
         val scoped = down intersect providerTags
         return if (scoped.isNotEmpty() && provider()) scoped to scoped else checked to null
+    }
+
+    /** Tags whose failed probes the Mullvad API can help judge. */
+    internal fun mullvadWitnessTags(
+        setup: app.unbraid.data.Setup,
+        groups: Map<String?, List<String>>,
+        links: Map<String, app.unbraid.data.Link>,
+    ): Set<String> = mullvadPinnedTags(setup, groups, links)
+
+    /** Tags with a pinned Mullvad Shadowsocks route and more than one hop to try. */
+    internal fun mullvadPinnedTags(
+        setup: app.unbraid.data.Setup,
+        groups: Map<String?, List<String>>,
+        links: Map<String, app.unbraid.data.Link>,
+    ): Set<String> {
+        if (setup.disguise(app.unbraid.data.Mullvad.id) != "shadowsocks") return emptySet()
+        return groups.filterValues { ids ->
+            ids.any { id ->
+                setup.route(id)?.let { !it.imported && it.loc.provider == app.unbraid.data.Mullvad.id && it.loc.pinned != null } == true &&
+                    (links[id] as? app.unbraid.data.WgLink)?.ssCandidates.orEmpty().size > 1
+            }
+        }.keys.filterNotNull().toSet()
     }
 
     /** Failed and scheduled pairs for a live tunnel on the current underlying network. */

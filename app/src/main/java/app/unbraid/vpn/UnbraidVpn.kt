@@ -1121,12 +1121,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     .groupBy { tags[it] }.filterKeys { it != null && it != Compiler.TS_TAG }
                     .also { groups ->
                         servers = groups.mapValues { (_, ids) -> ids.mapNotNull { id -> s.route(id)?.takeIf { !it.imported }?.let { r -> links[id]?.let { LinkPicker.serverKey(r, it) } } } }
-                        if (s.disguise(Mullvad.id) == "shadowsocks") mullvadTags = groups.filterValues { ids ->
-                            ids.any { id ->
-                                s.route(id)?.let { !it.imported && it.loc.provider == Mullvad.id && it.loc.pinned != null } == true &&
-                                    (links[id] as? WgLink)?.ssCandidates.orEmpty().size > 1
-                            }
-                        }.keys.filterNotNull().toSet()
+                        mullvadTags = Health.mullvadWitnessTags(s, groups, links)
                     }
             }
             // Restarted tunnels or another network: earlier checks don't carry over, and the new ones get time to settle.
