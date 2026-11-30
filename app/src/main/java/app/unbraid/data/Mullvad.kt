@@ -1,6 +1,7 @@
 package app.unbraid.data
 
 import app.unbraid.APP
+import app.unbraid.BuildConfig
 import app.unbraid.vpn.Compiler
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -31,6 +32,7 @@ import java.security.NoSuchAlgorithmException
 import java.security.spec.NamedParameterSpec
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.CRC32
 import javax.net.SocketFactory
 import javax.net.ssl.HttpsURLConnection
@@ -310,6 +312,77 @@ object Mullvad : Provider {
         }
     }
 
+    /** The failures the bootstrap transport can work around: resolving, connecting or the TLS setup, not the server's answer. */
+    private fun transportFailure(e: IOException) =
+        e is UnknownHostException || e is SocketException || e is SocketTimeoutException || e is SSLException
+
+    /** A GET over the bootstrap transport, classified as any other operation: the body is returned, never kept. */
+    private fun bootstrapGet(url: String, headers: Map<String, String> = emptyMap()): String {
+        val (code, body) = bootstrapRequest("GET", url, headers, null)
+        if (code == 401 && headers.isNotEmpty()) throw Http.Refused()
+        if (code !in 200..299) throw Http.Status(code, "HTTP $code")
+        return body
+    }
+
+    /** Android's current app default network, and the clock the hint ages by; kept injectable for tests. */
+    @Volatile internal var catalogNetwork: () -> Long? = { null }
+    @Volatile internal var catalogClock: () -> Long = System::nanoTime
+
+    private val catalogHintAge = TimeUnit.MINUTES.toNanos(5)
+
+    private data class CatalogNetwork(val handle: Long, val selector: ProxySelector?)
+
+    private data class CatalogHint(val network: CatalogNetwork, val observed: Long)
+
+    /** The last bootstrap read that worked: which network it was, and when. It holds no catalogue body. */
+    private val catalogHint = AtomicReference<CatalogHint?>()
+
+    /** The network a direct read of [url] would use, or null when it is unknown or would go through a proxy. */
+    private fun directCatalogNetwork(url: String): CatalogNetwork? = try {
+        val handle = catalogNetwork()
+        val selector = ProxySelector.getDefault()
+        if (handle == null || (selector != null && selector.select(URI(url)) != listOf(Proxy.NO_PROXY))) {
+            null
+        } else {
+            CatalogNetwork(handle, selector)
+        }
+    } catch (_: RuntimeException) {
+        null
+    }
+
+    /**
+     * A relay catalogue read. Within five minutes of a bootstrap read that worked on this network, it is tried first;
+     * only a transport failure falls back to the system path. Only a fallback from the system path starts the window.
+     */
+    private fun catalog(path: String): RelayList {
+        val url = "$API/$path"
+        val scope = directCatalogNetwork(url)
+        val now = catalogClock()
+        val previous = catalogHint.get()
+        val cached = scope != null && previous != null && previous.network == scope &&
+            now - previous.observed in 0 until catalogHintAge
+        if (cached) {
+            try {
+                return parse(bootstrapGet(url))
+            } catch (e: IOException) {
+                if (!transportFailure(e)) throw e
+                catalogHint.compareAndSet(previous, null)
+                return parse(Http.get(url))
+            }
+        }
+        // Stale or from another network: gone before the system path runs, so a hint read meanwhile isn't overwritten.
+        if (previous != null) catalogHint.compareAndSet(previous, null)
+        val baseline = catalogHint.get()
+        return try {
+            parse(Http.get(url))
+        } catch (e: IOException) {
+            if (!transportFailure(e)) throw e
+            parse(bootstrapGet(url)).also {
+                if (scope != null && scope == directCatalogNetwork(url)) catalogHint.compareAndSet(baseline, CatalogHint(scope, catalogClock()))
+            }
+        }
+    }
+
     /** One API operation. A successful fallback also supplies the path for its subsequent device requests. */
     private class Api {
         private var onBootstrap = false
@@ -330,12 +403,7 @@ object Mullvad : Provider {
 
         fun get(path: String, headers: Map<String, String> = emptyMap()): String {
             val url = "$API/$path"
-            return read({ Http.get(url, headers) }) {
-                val (code, body) = bootstrapRequest("GET", url, headers, null)
-                if (code == 401 && headers.isNotEmpty()) throw Http.Refused()
-                if (code !in 200..299) throw Http.Status(code, "HTTP $code")
-                body
-            }
+            return read({ Http.get(url, headers) }) { bootstrapGet(url, headers) }
         }
 
         fun deleteDevice(id: String, headers: Map<String, String>) {
@@ -354,7 +422,7 @@ object Mullvad : Provider {
             return try {
                 system()
             } catch (e: IOException) {
-                if (e !is UnknownHostException && e !is SocketException && e !is SocketTimeoutException && e !is SSLException) throw e
+                if (!transportFailure(e)) throw e
                 bootstrap().also { onBootstrap = true }
             }
         }
@@ -579,11 +647,19 @@ object Mullvad : Provider {
     private fun RelayList.disguiseCandidates(relays: List<Relay>, disguise: Boolean) =
         if (disguise) relays.filter { ssIngress(it, this).isNotEmpty() } else relays
 
-    private fun fetch(disguise: Boolean = disguised()) = parse(Api().get(if (disguise) "app/v1/relays" else "public/relays/wireguard/v2")).also { l ->
-        val owned = l.usable.filter { it.owned }.mapTo(HashSet()) { Triple(it.hostname, it.ip, it.publicKey) }
-        // Compared and published as one, so two reads finishing together can't hide a change from each other.
-        val changed = synchronized(this) { (owned != ownedRelays).also { ownedRelays = owned; if (it) listVersion++ } }
-        if (changed) listChanged?.invoke()
+    private fun fetch(disguise: Boolean = disguised()): RelayList {
+        val at = System.nanoTime()
+        val list = try {
+            catalog(if (disguise) "app/v1/relays" else "public/relays/wireguard/v2")
+        } finally {
+            if (BuildConfig.DEBUG) android.util.Log.d("Unbraid", "Mullvad catalogue: ${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - at)} ms")
+        }
+        return list.also { l ->
+            val owned = l.usable.filter { it.owned }.mapTo(HashSet()) { Triple(it.hostname, it.ip, it.publicKey) }
+            // Compared and published as one, so two reads finishing together can't hide a change from each other.
+            val changed = synchronized(this) { (owned != ownedRelays).also { ownedRelays = owned; if (it) listVersion++ } }
+            if (changed) listChanged?.invoke()
+        }
     }
 
     /** Counts changes of [ownedRelays]: a start that read it before can tell one came meanwhile. */
