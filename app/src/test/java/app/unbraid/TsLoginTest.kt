@@ -20,11 +20,23 @@ class TsLoginTest {
         assertEquals(false, TsLogin.pending("", "Starting", false))
     }
 
+    @Test fun runningClearsTheLoginExceptionDespiteALingeringUrl() {
+        assertEquals(false, TsLogin.pending("https://hs.example.net/login", "Running", true))
+    }
+
+    @Test fun customLoginRequiresTheSameHttpsPortForAutomaticOpening() {
+        val custom = "https://hs.example.net:8443/Team"
+        assertEquals(OPEN, v("https://HS.example.net.:8443/login", custom))
+        assertEquals(ASK, v("https://hs.example.net:9443/login", custom))
+        assertEquals(ASK, v("https://hs.example.net/login", custom))
+        assertEquals(OPEN, v("https://hs.example.net/login", "https://hs.example.net:443"))
+        assertEquals(ASK, v("https://hs.example.net/login", "https://hs.example.net:/Team"))
+    }
+
     @Test fun tailscaleLinksOpenWithTheDefaultServer() {
         assertEquals(OPEN, v("https://login.tailscale.com/a/1a2b3c"))
         assertEquals(OPEN, v("https://LOGIN.Tailscale.com./a/1a2b3c"))
         assertEquals(OPEN, v("https://login.tailscale.com/a/x", "https://controlplane.tailscale.com"))
-        assertEquals(OPEN, v("https://login.tailscale.com/a/x", "  "))
     }
 
     @Test fun headscaleLinksOpenOnlyOnItsOwnHost() {
@@ -33,6 +45,10 @@ class TsLoginTest {
         assertEquals(ASK, v("https://login.tailscale.com/a/x", "https://hs.example.net"))
         assertEquals(ASK, v("https://idp.example.org/auth", "https://hs.example.net"))
         assertEquals(ASK, v("https://login.tailscale.com/a/x", "https://other.tailscale.com"))
+    }
+
+    @Test fun aBlankSavedControlIsNotTheOfficialDefault() {
+        assertEquals(ASK, v("https://login.tailscale.com/a/x", "  "))
     }
 
     @Test fun anUnreadableCustomServerTrustsNothing() {

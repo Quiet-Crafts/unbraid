@@ -1562,7 +1562,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     val was = store.tsSignIn
                     val now = TsLogin.signIn(ep.backendState, was, tsTry.value, ran != null)
                     if (now != was) store.tsSignIn = now
-                    state.update { s -> s.copy(tsLoginUrl = ep.authURL.ifEmpty { null }, tsState = ep.backendState, tsExitNodes = nodes, tsAnnounced = reported) }
+                    val authUrl = if (ep.backendState == "Running") "" else ep.authURL
+                    state.update { s -> s.copy(tsLoginUrl = authUrl.ifEmpty { null }, tsState = ep.backendState, tsExitNodes = nodes, tsAnnounced = reported) }
                     // Signed in: the key is single-use and no longer needed. Only the key the engine ran with goes: a newer
                     // one saved meanwhile stays.
                     if (ep.backendState == "Running") {
@@ -1572,7 +1573,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     // The sign-in pages' way around the exit opens with a sign-in link and closes only once signed in: a
                     // restarted engine reports no link at first, which must not close it (each reload restarts Tailscale).
                     // Compared with what the engine runs, so a reload that failed is tried again on the next status.
-                    tsLoginPending = TsLogin.pending(ep.authURL, ep.backendState, tsLoginPending)
+                    tsLoginPending = TsLogin.pending(authUrl, ep.backendState, tsLoginPending)
                     if (lastInput?.let { it.tsLoginPending != tsLoginPending } == true) scope.launch { reload() }
                     // A speed test that was cut off left Tailscale on its test node: put the configured one back.
                     if (ep.backendState == "Running" && store.tsTestFrom != null && !SpeedTest.testing) SpeedTest.restoreNode()

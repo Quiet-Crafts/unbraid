@@ -587,6 +587,10 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** A new control server or auth key means a new node: drop the old Tailscale state and reconnect fresh. */
     /** Switches control server: the engine must be fully down before its Tailscale state is deleted. */
     fun setTailscaleServer(url: String?, authKey: String?): app.unbraid.data.CarriesDefault? {
+        if (url != null && app.unbraid.vpn.TsLogin.control(url) == null) {
+            notice.value = app.unbraid.vpn.TsLogin.CONTROL_ERROR
+            return null
+        }
         // A real server change drops the old server's exit routes, like a sign-out: checked first, and held until done.
         val gone = { s: Setup -> if (tsServerDropsRoutes(url, s.home.tsControlUrl, s.tsRoutes)) s.tsRoutes else emptySet() }
         val drops = gone(setup.value).isNotEmpty()

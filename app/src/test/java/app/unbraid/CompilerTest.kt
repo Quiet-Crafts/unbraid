@@ -892,6 +892,29 @@ class CompilerTest {
         assertTrue(runCatching { compile(with("http://hs.example.com")) }.exceptionOrNull() is IllegalArgumentException)
     }
 
+    @Test fun invalidHeadscaleControlFailsWithAnEditableSettingsError() {
+        for (url in listOf("https://hs.example.com/Team|East", "https://hs.example.com:",
+            "https://hs.example.com:65536", "https://hs.example.com/team?region=east", "https://hs.example.com/team#id")) {
+            val setup = example.copy(home = example.home.copy(tailscale = true, tsControlUrl = url))
+            val input = Compiler.Input(setup, links(setup), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", tsLoginPending = true)
+            val error = runCatching { Compiler.compile(input) }.exceptionOrNull()
+            assertTrue(url, error is IllegalArgumentException && error.message.orEmpty().contains("Settings"))
+        }
+    }
+
+    @Test fun headscaleControlKeepsThePrefixAndPort() {
+        val url = "https://hs.example.com:8443/Team%20East/"
+        val setup = example.copy(home = example.home.copy(tailscale = true, tsControlUrl = url))
+        val endpoint = compile(setup)["endpoints"]!!.jsonArray.map { it.jsonObject }
+            .single { it["type"]!!.jsonPrimitive.content == "tailscale" }
+        assertEquals(url, endpoint["control_url"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun officialHeadscaleClassificationIgnoresTheRootDot() {
+        assertTrue(Compiler.officialTs(Home(tsControlUrl = "https://CONTROLPLANE.Tailscale.COM.")))
+        assertFalse(Compiler.officialTs(Home(tsControlUrl = "https://tailscale.com.example.net.")))
+    }
+
     /** The engine signs in with the saved key; once the service erases it, the next config has none. */
     @Test fun tailscaleKeyIsInTheConfigOnlyWhileSaved() {
         fun key(k: String?) = compile(example.copy(home = example.home.copy(tailscale = true, tsAuthKey = k)))["endpoints"]!!.jsonArray.map { it.jsonObject }

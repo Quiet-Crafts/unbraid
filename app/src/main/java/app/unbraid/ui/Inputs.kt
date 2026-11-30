@@ -102,7 +102,7 @@ fun rememberTsLogin(controlUrl: String?): (String) -> Unit {
     var refused by remember { mutableStateOf(false) }
     pending?.let { r ->
         Prompt("Open this sign-in link?", "Open", { pending = null; r.url?.let(context::openUrl) }, { pending = null }) {
-            Text("Your control server sent a sign-in link to ${r.host}, not to its own address. Open it only if you trust that site.")
+            Text("Your control server sent a sign-in link to ${r.destination}. Open it only if you trust that address.")
         }
     }
     if (refused) Prompt("Sign-in link not opened", "OK", { refused = false }, { refused = false }) {

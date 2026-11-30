@@ -263,6 +263,9 @@ object Compiler {
         val homeWg = s.home.wg
         val tsExit = activeRoutes.firstNotNullOfOrNull { it.tsExit }
         val ts = s.home.tailscale || tsExit != null
+        val tsControl = s.home.tsControlUrl?.takeIf { ts }?.let {
+            requireNotNull(TsLogin.control(it)) { TsLogin.CONTROL_ERROR }
+        }
         // An exit keeps the endpoint running, but only the home toggle grants every app tailnet access.
         val homeTs = s.home.tailscale
         // A filter that lives in a home network is asked through that tunnel, as any connection to its address goes.
@@ -460,8 +463,7 @@ object Compiler {
                     put("hostname", "unbraid")
                     put("accept_routes", true)
                     s.home.tsAuthKey?.let { put("auth_key", it) }
-                    // Over plain HTTP a network attacker could hand Tailscale a fake control-server key.
-                    s.home.tsControlUrl?.let { require(it.startsWith("https://")) { "Headscale needs an https:// address. Change it in Settings." }; put("control_url", it) }
+                    tsControl?.let { put("control_url", it.url) }
                     tsExit?.let { put("exit_node", it); put("exit_node_allow_lan_access", s.prefs.lan) }
                 })
             }
@@ -525,13 +527,13 @@ object Compiler {
                     val tsLogin = if (!ts || !i.tsLoginPending) emptyList() else listOfNotNull(
                         ("domain_suffix" to arr("tailscale.com", "tailscale.io")).takeIf { tsExit != null && officialTs(s.home) },
                         // An address only when it truly is one (no lookup): "1hs.example.com" is a name.
-                        s.home.tsControlUrl?.let { u -> java.net.URI(u).host?.let { h ->
+                        tsControl?.host?.let { h ->
                             when {
                                 ipv4(h) != null -> "ip_cidr" to arr("$h/32")
                                 h.startsWith("[") -> h.trim('[', ']').takeIf { '%' !in it }?.let { "ip_cidr" to arr("$it/128") } // a zone can't be routed on
                                 else -> "domain" to arr(h)
                             }
-                        } },
+                        },
                     )
                     val onTs = { id: String -> s.route(id)?.tsExit != null }
                     if (retired.isNotEmpty()) add(obj(*match(retired), "action" to "reject", "no_drop" to true))
@@ -744,7 +746,8 @@ object Compiler {
     fun tsSuffix(raw: String?): String? = raw?.trim()?.lowercase()?.trim('.')?.takeIf { it.matches(DOMAIN) && it != "ts.net" }
 
     /** Tailscale's own control server (none set, or one on tailscale.com) rather than a Headscale. */
-    fun officialTs(h: Home) = h.tsControlUrl == null || runCatching { java.net.URI(h.tsControlUrl).host.lowercase() }.getOrNull()?.let { it == "tailscale.com" || it.endsWith(".tailscale.com") } == true
+    fun officialTs(h: Home) = h.tsControlUrl == null ||
+        TsLogin.control(h.tsControlUrl)?.host?.let(TsLogin::tailscaleHost) == true
 
     /**
      * The suffix the tailnet's DNS may answer for every app: a tailnet's own under ts.net on Tailscale's server; on

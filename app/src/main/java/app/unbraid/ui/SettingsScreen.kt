@@ -255,7 +255,6 @@ private val octet = "(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)"
 private val cidr = Regex("$octet(\\.$octet){3}/([12]?\\d|3[0-2])")
 private val separators = Regex("[,\\s]+")
 private fun split(s: String) = s.split(separators).filter { it.isNotEmpty() }
-private val httpsUrl = Regex("https://[A-Za-z0-9.-]+(:\\d{1,5})?(/.*)?")
 /** Licence files are hard-wrapped near 80 columns: a single line break inside a paragraph, but not before a list item. */
 private val rewrap = Regex("""[ \t]*(?<!\n)\n(?!\n|[ \t]*([*•-]|\d+[.)]|\([a-z0-9]+\))\s)[ \t]*""")
 
@@ -826,7 +825,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
         "tsserver", "tsserver-own" -> {
             var own by rememberSaveable { mutableStateOf(home.tsControlUrl != null || dialog == "tsserver-own") }
             var url by rememberSaveable { mutableStateOf(home.tsControlUrl.orEmpty()) }
-            val ok = !own || httpsUrl.matches(url.trim())
+            val ok = !own || app.unbraid.vpn.TsLogin.control(url) != null
             Prompt("Server", "Save", { dialog = null; ui.setTailscaleServer(url.trim().takeIf { own }, null)?.let { ui.notice.value = it.text } }, { dialog = null }, enabled = ok) {
                 Text("Where this phone signs in.", style = Type.sub)
                 Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -849,9 +848,11 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
         "tskey" -> if (!tsKeyOpened) LaunchedEffect(Unit) { dialog = null } else {
             var key by remember { mutableStateOf("") }
             val off = vpn.phase != Phase.On
+            val validServer = home.tsControlUrl?.let { app.unbraid.vpn.TsLogin.control(it) != null } ?: true
             Prompt("Sign in with an auth key", if (off) "Save key" else "Sign in", {
                 dialog = null; UnbraidVpn.tsTry.value = app.unbraid.vpn.TsLogin.KEY; tsWaited = false; ui.setTailscaleServer(home.tsControlUrl, key.trim())
-            }, { dialog = null }, enabled = key.isNotBlank(), secure = true) {
+            }, { dialog = null }, enabled = key.isNotBlank() && validServer, secure = true) {
+                if (!validServer) Text(app.unbraid.vpn.TsLogin.CONTROL_ERROR, style = Type.sub, color = Ink.bad)
                 Text("Signs in to ${tsServerName(home.tsControlUrl)}." + if (off) " $APP is off, so the key is saved and used when it connects." else "", style = Type.sub)
                 DialogField(key, { key = it }, "Auth key", "Paste the key", secret = true)
                 Text("Where to get one: Tailscale admin console › Settings › Keys. On your own server, ask whoever runs it. A single-use key is enough.", style = Type.caption, color = Ink.dim)
