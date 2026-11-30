@@ -716,7 +716,6 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         generation++
         val counted = installs.get() // before the user ids are read for the setup: one installed after is counted after
         val links = picked.links
-        val previousLinks = this.links
         val blocked = picked.blocked.keys
         var input = input(setup, links, blocked)
         var json = Compiler.compile(input)
@@ -735,7 +734,6 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             // A new block starts from a deleted table: never an old file, which a missing or bad one would follow into it.
             requireCurrent(seen)
             if (pinRetry?.let { !it.isCurrent() } == true) throw StalePinRetry()
-            pinRetry?.record(this.links, links)
             if (engine("$APP couldn't save its state. Try again.") { FakePool.spend(input.fakeBlock, lastBlock, filesDir) { store.fakeBlock = it } })
                 blockSince = SystemClock.elapsedRealtime()
             lastBlock = input.fakeBlock; lastNoted = true
@@ -786,11 +784,6 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         policyRecovery.applied()
         this.links = links
         retryBlocked(picked.blocked)
-        if (pinRetry?.let { !it.isCurrent() } == true) {
-            val appliedGeneration = generation
-            val keep = pinRetry.keepBefore(previousLinks, links)
-            scope.launch { reload(keep, keepFrom = appliedGeneration) }
-        }
     }
 
     private var retry: Job? = null
@@ -1004,7 +997,14 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         }
         // A route without a tunnel (signed out, refused, unreachable) is blocked; the others keep running. Tunnels come
         // from the offline pass, which already dropped any a changed location or account can't keep.
+        val timeMullvad = app.unbraid.BuildConfig.DEBUG && ask.setup.activeRoutes.any { r ->
+            !r.imported && r.loc.provider == Mullvad.id && ask.ready.blocked[r.id] is LinkPicker.Waiting &&
+                ask.applied?.route(r.id)?.loc != r.loc
+        }
+        val pickAt = if (timeMullvad) SystemClock.elapsedRealtime() else 0L
         val picked = LinkPicker.pick(ask.setup, ask.ready.links, ask.applied, ask.appliedAccounts, ask.accounts, ask.last, avoid + failing, ask.refused, false, portStep, Providers::get)
+        val pickedAt = if (timeMullvad) SystemClock.elapsedRealtime() else 0L
+        if (timeMullvad) Log.d(TAG, "Mullvad location selection: ${pickedAt - pickAt} ms")
         lock.withLock {
             // Stopped, reloaded or edited during the provider calls: the newer state wins (the watcher reloads an edit).
             if (destroyed || state.value.phase != VpnState.Phase.On || generation != ask.generation || store.setup.value != ask.setup || store.accounts.value != ask.accounts || !retryCurrent()) return
@@ -1012,12 +1012,15 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             if (store.restoreGeneration != ask.seen || !LinkPicker.stillSuits(ask.setup, picked.links, Providers::get)) { scope.launch { reload() }; return }
             noteRefusals(ask.setup, ask.accounts, picked)
             runCatching { store.rememberLinks(picked.remember) }.onFailure { Log.w(TAG, "last servers not saved") }
-            install(ask.srv, ask.setup, picked, ask.accounts, ask.seen, pinRetry)
+            val applied = install(ask.srv, ask.setup, picked, ask.accounts, ask.seen, pinRetry)
+            if (timeMullvad) Log.d(TAG, "Mullvad location apply: ${SystemClock.elapsedRealtime() - pickedAt} ms, applied=$applied")
         }
     }
 
     /** Runs [picked] on the engine and shows it; on failure brings back what ran. False if it didn't apply. Caller holds [lock]. */
     private fun install(srv: CommandServer, setup: Setup, selection: LinkPicker.Result, accounts: Map<String, String>, seen: Long, pinRetry: PinRetry? = null): Boolean = try {
+        val previousLinks = links
+        val previousStart = starts
         val picked = prepareSocks(setup, selection)
         apply(srv, setup, picked, accounts, seen, pinRetry)
         requireCurrent(seen)
@@ -1025,13 +1028,21 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         state.update { it.copy(servers = picked.links.mapValues { l -> l.value.server }, error = blockedText(setup, picked.blocked), stuck = stuck(setup, picked.blocked)) }
         notify(setup)
         if (setup.tailscale && ts == null) watchTailscale()
+        if (pinRetry != null && store.restoreGeneration == seen) {
+            if (!pinRetry.isCurrent()) {
+                // A change during native start or publish wins. Keep the neighbors and restore just the stale trial.
+                val appliedGeneration = generation
+                val keep = pinRetry.keepBefore(previousLinks, picked.links)
+                scope.launch { reload(keep, keepFrom = appliedGeneration) }
+            } else if (starts != previousStart) {
+                pinRetry.record(previousLinks, picked.links, picked.blocked.keys)
+            }
+        }
         true
     } catch (_: StalePinRetry) {
         retireSocksExcept(FakePool.retainedBridges(lastInput?.socksBridges.orEmpty(), socksEndpoints()).keys)
         false
     } catch (e: Exception) {
-        // A current trial rejected during compilation or validation is spent too; otherwise it keeps winning every retry.
-        if (pinRetry?.isCurrent() == true) pinRetry.record(links, selection.links)
         Log.e(TAG, "reload: ${logLine(e)}")
         rejected = setup to accounts // don't retry the same broken pair in a loop; [applied] stays what runs
         // libbox stops the old engine before starting the new one: only then bring the last good config back. It comes
@@ -1305,12 +1316,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             if (link == links[id]) before[id] ?: link else link
         }
 
-        // Record only the replacements the guarded reload is about to apply, even if that install later rolls back.
-        fun record(before: Map<String, Link>, picked: Map<String, Link>) {
+        // Record only the replacement a pair installed and still current consumes: a blocked route's hop is not spent.
+        fun record(before: Map<String, Link>, picked: Map<String, Link>, blocked: Set<String>) {
             for ((id, next) in links) {
                 val old = before[id] as? WgLink ?: continue
                 val hop = next.ss ?: continue
-                if (picked[id] == next) attempts.attempt(old, hop)
+                if (id !in blocked && picked[id] == next) attempts.attempt(old, hop)
             }
         }
     }

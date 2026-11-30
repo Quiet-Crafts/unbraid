@@ -211,7 +211,8 @@ object Mullvad : Provider {
 
     /** Sample the selected address tier in catalog order, varying the port as well when there is a choice. */
     private fun ssRetryCandidates(ingress: List<SsIngress>, l: RelayList, first: SsHop): List<SsHop> {
-        val limit = 4
+        // Retry through a larger but bounded set, so every default port choice fits while the cost stays capped.
+        val limit = 8
         val ranges = ssPortRanges(l)
         val ports = if (ranges.isEmpty()) {
             // Only dedicated addresses reach here without ranges. They accept ports outside the advertised ranges.

@@ -81,11 +81,26 @@ class MullvadDisguiseTest {
         val candidates = (field?.apply { isAccessible = true }?.get(link) as? List<*>)?.filterIsInstance<SsHop>().orEmpty()
         val advertised = Mullvad.ssIngress(appV1.usable.first { it.hostname == pin.host }, appV1)
         assertEquals(link.ss, candidates.firstOrNull())
-        assertEquals(4, candidates.distinct().size)
-        assertEquals(4, candidates.size)
+        assertEquals(8, candidates.distinct().size)
+        assertEquals(8, candidates.size)
         assertTrue(candidates.all { candidate -> advertised.any { it.ip == candidate.server } && candidate.port in 51900..51949 })
         assertTrue(candidates.drop(1).any { it.server != link.ss?.server && it.port != link.ss?.port })
         assertEquals(pin, link.server)
+    }
+
+    @Test fun retryCanReachTheFifthDedicatedAddress() {
+        val extras = (11..15).joinToString(",") { "\"45.142.26.$it\"" }
+        val list = Mullvad.parse("""{"locations":{"xx-aaa":{"country":"X","city":"A"}},"wireguard":{"relays":[
+            {"hostname":"xx-aaa-wg-001","location":"xx-aaa","active":true,"ipv4_addr_in":"45.142.26.2","public_key":"k",
+            "shadowsocks_extra_addr_in":[$extras]}],"shadowsocks_port_ranges":[]}}""")
+        val location = Location("mullvad", countryCode = "XX")
+        val plain = Mullvad.link(list, location, acct, ownedOnly = false, disguise = false)
+        val link = Mullvad.link(list, location.copy(pinned = plain.server), acct, ownedOnly = false, disguise = true)
+        val first = link.ssCandidates.take(5).map { it.server }
+        assertEquals((11..15).map { "45.142.26.$it" }, first)
+        assertEquals(link.ss, link.ssCandidates.first())
+        assertEquals(8, link.ssCandidates.toSet().size)
+        assertEquals(link.ssCandidates.size, link.ssCandidates.toSet().size)
     }
 
     @Test fun retryPairsAreTransientAndNeedAFreshDisguisedLink() {
