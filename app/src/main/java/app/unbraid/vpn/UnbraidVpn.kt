@@ -465,7 +465,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     /** A setup + accounts pair the engine refused: not retried until either changes, so a sign-out is never skipped. */
     private var rejected: Pair<Setup, Map<String, String>>? = null
     /** A restore kept the running engine but blocked plain routes the saved setup now needs disguised: reload once it may run them again. */
-    @Volatile private var reducedByDisguise = false
+    private val policyRecovery = EnginePolicyRecovery()
     /** True between stopping the old engine and the new one running: only then is there something to restore. */
     private var restarting = false
     private var lastGood: String? = null
@@ -553,7 +553,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     // Moved on from a refused setup (a switch put back): trying that one again later is a fresh attempt.
                     if (rejected != null && rejected?.first != s) { rejected = null; state.update { it.copy(refused = 0) } }
                     // A restore that had to block plain routes is retried once it may run them again; rejected still guards repeat failures.
-                    ranRestores != store.restoreGeneration || (s != applied || a != appliedAccounts || reducedByDisguise) && (s to a) != rejected
+                    policyRecovery.reloadNeeded(ranRestores != store.restoreGeneration, s != applied || a != appliedAccounts, (s to a) == rejected)
                 }) scope.launch { reload() }
             }.launchIn(scope)
             // A Mullvad list read anywhere (a server picker too) that changes which relays it owns: routes checked again.
@@ -783,7 +783,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // A refusal is over once a setup runs again: a retry of the same one is judged afresh.
         state.update { it.copy(applied = if (picked.blocked.values.none { it is LinkPicker.Waiting }) setup.hashCode() else it.applied, refused = 0) }
         rejected = null
-        reducedByDisguise = false
+        policyRecovery.applied()
         this.links = links
         retryBlocked(picked.blocked)
         if (pinRetry?.let { !it.isCurrent() } == true) {
@@ -856,7 +856,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 if (move) null else store.setup.value.home.tsSuffixAllowed, if (move) null else store.tsSuffix, isLockdownEnabled, tsLoginPending, move, ::verifiedSetup, socksEndpoints()) { blockedKin(it) }
             val input = FakePool.blockedPlain(restored, store.setup.value)
             // [applied] stays the setup it was: the watcher reloads once the disguise that blocked these routes is off.
-            if (input.links.size != restored.links.size) reducedByDisguise = true
+            if (input.links.size != restored.links.size) policyRecovery.reduced()
             input to Compiler.compile(input).also(Libbox::checkConfig)
         }.onFailure { Log.e(TAG, "restore: ${logLine(it)}") }.getOrThrow()
     }, note = { blockSpent ->
@@ -1384,8 +1384,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         for (id in localExits.keys - keep) {
             val bridge = localExits.remove(id)!!.bridge
             bridge.revoke()
-            val published = lastInput?.socksBridges?.get(id)?.port == bridge.port ||
-                tunInput?.socksBridges?.get(id)?.port == bridge.port
+            val published = policyRecovery.reserveRetiredBridge(
+                lastInput?.socksBridges?.get(id)?.port == bridge.port,
+                tunInput?.socksBridges?.get(id)?.port == bridge.port,
+            )
             if (published) retiredExits += bridge else bridge.close()
         }
     }
@@ -1988,6 +1990,21 @@ internal fun blockedText(setup: Setup, blocked: Map<String, Exception>): String?
 
 /** The Block setting the health watcher starts from: the one compiled into the running tunnel ([built]), else Android's. */
 internal fun startingLockdown(built: Compiler.Input?, android: Boolean) = built?.lockdown ?: android
+
+/** Decisions about the policy already running in the engine. The service holds its lifecycle lock. */
+internal class EnginePolicyRecovery {
+    @Volatile private var reduced = false
+
+    fun reduced() { reduced = true }
+
+    fun applied() { reduced = false }
+
+    fun reloadNeeded(restoreChanged: Boolean, inputsChanged: Boolean, rejected: Boolean): Boolean =
+        restoreChanged || (inputsChanged || reduced) && !rejected
+
+    fun reserveRetiredBridge(inAppliedConfig: Boolean, inCandidateConfig: Boolean): Boolean =
+        inAppliedConfig || inCandidateConfig
+}
 
 /** A start ([on]) or a stop or pause, numbered [n] in the order asked. */
 class Ask(val n: Int, val on: Boolean)
