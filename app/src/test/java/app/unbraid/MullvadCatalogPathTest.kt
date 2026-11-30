@@ -77,16 +77,6 @@ class MullvadCatalogPathTest {
         }
     }
 
-    @Test fun catalogueHintDoesNotChangeSignInTransport() {
-        withCatalog {
-            read()
-            requests.clear()
-            systemWorked = true
-            assertThrows(IOException::class.java) { Mullvad.signIn(mapOf("account" to "1234567890123456")) }
-            assertEquals(listOf("system"), requests.toList())
-        }
-    }
-
     private class Fixture {
         var handle: Long? = 11L
         var now = TimeUnit.MINUTES.toNanos(10)

@@ -336,70 +336,90 @@ object Mullvad : Provider {
     private val failedHops = LinkedHashMap<FailedHop, Long>()
     private val failedHopAge = TimeUnit.MINUTES.toNanos(10)
 
-    private val catalogHintAge = TimeUnit.MINUTES.toNanos(5)
+    private val apiHintAge = TimeUnit.MINUTES.toNanos(5)
 
-    private data class CatalogNetwork(val handle: Long, val selector: ProxySelector?)
+    private data class ApiNetwork(val handle: Long, val selector: ProxySelector?)
 
-    private data class CatalogHint(val network: CatalogNetwork, val observed: Long)
+    private data class ApiHint(val network: ApiNetwork, val observed: Long)
 
-    /** The last bootstrap read that worked: which network it was, and when. It holds no catalogue body. */
-    private val catalogHint = AtomicReference<CatalogHint?>()
+    /** The last bootstrap read that worked for any API operation: which network it was, and when. It holds no reply. */
+    private val apiHint = AtomicReference<ApiHint?>()
 
     /** The network a direct read of [url] would use, or null when it is unknown or would go through a proxy. */
-    private fun directCatalogNetwork(url: String): CatalogNetwork? = try {
+    private fun directApiNetwork(url: String): ApiNetwork? = try {
         val handle = catalogNetwork()
         val selector = ProxySelector.getDefault()
         if (handle == null || (selector != null && selector.select(URI(url)) != listOf(Proxy.NO_PROXY))) {
             null
         } else {
-            CatalogNetwork(handle, selector)
+            ApiNetwork(handle, selector)
         }
     } catch (_: RuntimeException) {
         null
     }
 
     /**
-     * A relay catalogue read. Within five minutes of a bootstrap read that worked on this network, it is tried first;
-     * only a transport failure falls back to the system path. Only a fallback from the system path starts the window.
+     * One API read, whichever operation it belongs to. Within five minutes of a bootstrap read that worked on this
+     * network and proxy, the bootstrap transport is tried first; only a transport failure falls back to the system
+     * path. Only a fallback from the system path that [succeeded] starts the window, and a cached read that works
+     * does not extend it. The value comes with the transport it was read on: true for the bootstrap transport.
      */
-    private fun catalog(path: String): RelayList {
-        val url = "$API/$path"
-        val scope = directCatalogNetwork(url)
+    private fun <T> readApi(
+        url: String,
+        system: () -> T,
+        bootstrap: () -> T,
+        succeeded: (T) -> Boolean = { true },
+    ): Pair<T, Boolean> {
+        // Captured first: a newer observation read later could look younger than this read and then be erased.
+        val previous = apiHint.get()
+        val scope = directApiNetwork(url)
         val now = catalogClock()
-        val previous = catalogHint.get()
         val cached = scope != null && previous != null && previous.network == scope &&
-            now - previous.observed in 0 until catalogHintAge
+            now - previous.observed in 0 until apiHintAge
         if (cached) {
             try {
-                return parse(bootstrapGet(url))
+                return bootstrap() to true
             } catch (e: IOException) {
                 if (!transportFailure(e)) throw e
-                catalogHint.compareAndSet(previous, null)
-                return parse(Http.get(url))
+                // The cached hint was wrong about this network: it goes before the system path runs.
+                apiHint.compareAndSet(previous, null)
+                return system() to false
             }
         }
         // Stale or from another network: gone before the system path runs, so a hint read meanwhile isn't overwritten.
-        if (previous != null) catalogHint.compareAndSet(previous, null)
-        val baseline = catalogHint.get()
-        return try {
-            parse(Http.get(url))
+        if (previous != null) apiHint.compareAndSet(previous, null)
+        val baseline = apiHint.get()
+        try {
+            return system() to false
         } catch (e: IOException) {
             if (!transportFailure(e)) throw e
-            parse(bootstrapGet(url)).also {
-                if (scope != null && scope == directCatalogNetwork(url)) catalogHint.compareAndSet(baseline, CatalogHint(scope, catalogClock()))
+            val value = bootstrap()
+            // Only a read that worked, on the same network and proxy, speaks for the next operation.
+            if (succeeded(value) && scope != null && scope == directApiNetwork(url)) {
+                apiHint.compareAndSet(baseline, ApiHint(scope, catalogClock()))
             }
+            return value to true
         }
+    }
+
+    /** A relay catalogue read: the same parse policy on both transports, and no auth headers forwarded. */
+    private fun catalog(path: String): RelayList {
+        val url = "$API/$path"
+        return readApi(url, { parse(Http.get(url)) }, { parse(bootstrapGet(url)) }).first
     }
 
     /** One API operation. A successful fallback also supplies the path for its subsequent device requests. */
     private class Api {
         private var onBootstrap = false
+        /** Set once this operation's first read picked a path; later reads of the operation keep it. */
+        private var readStarted = false
 
         // The token can be requested again. Creating or removing a device uses the selected path only once.
         fun tokenReply(account: String): Pair<Int, String> {
             val url = "$API/auth/v1/token"
             val body = """{"account_number":"$account"}"""
-            return read({ postJsonRaw(url, body) }) { bootstrapRequest("POST", url, emptyMap(), body) }
+            // A token POST reads only, so it may take the cross-operation hint; a refusal is no hint.
+            return read(url, { postJsonRaw(url, body) }, { bootstrapRequest("POST", url, emptyMap(), body) }) { (code, _) -> code in 200..299 }
         }
 
         fun accessToken(account: String) = token(tokenReply(account))
@@ -411,7 +431,7 @@ object Mullvad : Provider {
 
         fun get(path: String, headers: Map<String, String> = emptyMap()): String {
             val url = "$API/$path"
-            return read({ Http.get(url, headers) }) { bootstrapGet(url, headers) }
+            return read(url, { Http.get(url, headers) }, { bootstrapGet(url, headers) })
         }
 
         fun deleteDevice(id: String, headers: Map<String, String>) {
@@ -425,8 +445,24 @@ object Mullvad : Provider {
             }
         }
 
-        private fun <T> read(system: () -> T, bootstrap: () -> T): T {
-            if (onBootstrap) return bootstrap()
+        private fun <T> read(url: String, system: () -> T, bootstrap: () -> T, succeeded: (T) -> Boolean = { true }): T {
+            if (!readStarted) {
+                val (value, usedBootstrap) = readApi(url, system, bootstrap, succeeded)
+                onBootstrap = usedBootstrap
+                readStarted = true
+                return value
+            }
+            if (onBootstrap) {
+                // A safe read: after a lost registration reply the new network's system transport may be needed to reconcile.
+                val hint = apiHint.get()?.takeIf { it.network == directApiNetwork(url) }
+                try {
+                    return bootstrap()
+                } catch (e: IOException) {
+                    if (!transportFailure(e)) throw e
+                    if (hint != null) apiHint.compareAndSet(hint, null)
+                    return system().also { onBootstrap = false }
+                }
+            }
             return try {
                 system()
             } catch (e: IOException) {
