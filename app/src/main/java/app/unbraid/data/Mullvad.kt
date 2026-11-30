@@ -544,21 +544,36 @@ object Mullvad : Provider {
 
     /** A pinned server is looked up in the fresh list so a changed IP or key is picked up; if the list is unreachable the pinned values are used. */
     override fun connect(loc: Location, account: String): Link {
-        var list = if (loc.pinned == null) fetch() else try { fetch() } catch (e: IOException) { null }
+        // Use the same mode to choose the catalogue and interpret its reply, even if settings change during the request.
+        val disguise = disguised()
+        var list = try { fetch(disguise) } catch (e: IOException) {
+            // A disguised pin can use the picker's cache, but a failed optional alternate must leave the working relay in place.
+            if (loc.pinned != null && !disguise) null else throw e
+        }
         // A list that leaves the pinned relay out is read once more: one glitch there would otherwise block the pin,
         // which the running VPN remembers for the rest of its session. Only a second read that came back without the
         // relay confirms it is gone; one that fails says nothing, so its failure stands as when the list can't be read.
         val pin = loc.pinned
-        if (list != null && pin != null && list.usable.none { it.hostname == pin.host || it.ip == pin.ip }) list = fetch()
-        return link(list, loc, account(account))
+        if (list != null && pin != null && list.usable.none { it.hostname == pin.host || it.ip == pin.ip }) list = fetch(disguise)
+        val chosen = link(list, loc, account(account), disguise = disguise)
+        // A fresh negative cannot use the saved disguised link. A list we couldn't read says nothing about that hop.
+        if (disguise && list != null && pin != null && chosen.ss == null) {
+            throw Unsupported("${chosen.server.name} can't be reached through Shadowsocks right now. Pick another server, or turn Disguise off on the Mullvad page")
+        }
+        return chosen
     }
 
     override fun servers(loc: Location, account: String, limit: Int): List<Server> {
-        val l = fetch()
-        return l.match(loc, ownedOnly()).sortedWith(compareByDescending<Relay> { it.weight }.thenBy { it.hostname }).take(limit).map { server(it, l) }
+        val disguise = disguised()
+        val l = fetch(disguise)
+        return l.disguiseCandidates(l.match(loc, ownedOnly()), disguise)
+            .sortedWith(compareByDescending<Relay> { it.weight }.thenBy { it.hostname }).take(limit).map { server(it, l) }
     }
 
-    private fun fetch() = parse(Api().get(if (disguised()) "app/v1/relays" else "public/relays/wireguard/v2")).also { l ->
+    private fun RelayList.disguiseCandidates(relays: List<Relay>, disguise: Boolean) =
+        if (disguise) relays.filter { ssIngress(it, this).isNotEmpty() } else relays
+
+    private fun fetch(disguise: Boolean = disguised()) = parse(Api().get(if (disguise) "app/v1/relays" else "public/relays/wireguard/v2")).also { l ->
         val owned = l.usable.filter { it.owned }.mapTo(HashSet()) { Triple(it.hostname, it.ip, it.publicKey) }
         // Compared and published as one, so two reads finishing together can't hide a change from each other.
         val changed = synchronized(this) { (owned != ownedRelays).also { ownedRelays = owned; if (it) listVersion++ } }
@@ -592,7 +607,7 @@ object Mullvad : Provider {
         }
     }
 
-    internal fun link(l: RelayList?, loc: Location, a: Account, rnd: Random = Random, ownedOnly: Boolean = ownedOnly()): WgLink {
+    internal fun link(l: RelayList?, loc: Location, a: Account, rnd: Random = Random, ownedOnly: Boolean = ownedOnly(), disguise: Boolean = disguised()): WgLink {
         val pinned = loc.pinned
         val r: Relay?
         val sv: Server
@@ -608,11 +623,13 @@ object Mullvad : Provider {
             val list = l!!
             val rs = list.match(loc, ownedOnly)
             if (rs.isEmpty()) throw IOException("No active ${if (ownedOnly) "Mullvad-owned" else "Mullvad"} server for ${loc.label}")
-            r = pick(rs, rnd)
+            val eligible = list.disguiseCandidates(rs, disguise)
+            if (eligible.isEmpty()) throw Unsupported("No Mullvad server for ${loc.label} can be reached through Shadowsocks right now")
+            r = pick(eligible, rnd)
             sv = server(r, list)
         }
         Addr.usable(sv)
-        val ingress = if (r != null && l != null && disguised()) ssIngress(r, l) else emptyList()
+        val ingress = if (r != null && l != null && disguise) ssIngress(r, l) else emptyList()
         val hop = ingress.firstOrNull()?.let { SsHop(it.ip, it.port, SS_METHOD, SS_PASSWORD) }
         val candidates = if (l != null && hop != null) ssRetryCandidates(ingress, l, hop) else emptyList()
         return WgLink(
