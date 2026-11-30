@@ -103,6 +103,7 @@ import androidx.compose.ui.semantics.liveRegion
 import app.unbraid.BuildConfig
 import app.unbraid.Unbraid
 import app.unbraid.data.Updates
+import app.unbraid.data.disguise
 import app.unbraid.stats.SpeedTest
 import app.unbraid.support.Nudges
 import app.unbraid.data.BLOCK
@@ -110,6 +111,7 @@ import app.unbraid.data.DIRECT
 import app.unbraid.data.MAX_PROFILES
 import app.unbraid.data.Home
 import app.unbraid.data.Ivpn
+import app.unbraid.data.Mullvad
 import app.unbraid.data.Nord
 import app.unbraid.data.Profile
 import app.unbraid.data.Providers
@@ -184,6 +186,29 @@ internal fun ivpnKeyNote(route: Route?, active: Boolean, pending: Boolean, vpn: 
         route.id in vpn.stalled || route.id in vpn.notAnswering) return null
     return "IVPN key change pending. $APP will retry if needed."
 }
+
+/**
+ * The Mullvad routes whose tunnel the checks say stopped answering on network [net] ([app.unbraid.vpn.Health]): they are
+ * excluded from exit checks. The result applies to the installed engine and network running Mullvad Disguise.
+ */
+internal fun mullvadFailures(vpn: VpnState, running: Setup?, net: Long?): Set<String> {
+    if (running == null || running.disguise(Mullvad.id) != "shadowsocks" || vpn.phase != Phase.On) return emptySet()
+    val checked = vpn.passed?.takeIf { it.engine == vpn.engine && it.net == net && it.net != 0L } ?: return emptySet()
+    return running.activeRoutes.filter { route ->
+        route.id in vpn.servers && !route.imported && route.loc.provider == Mullvad.id && app.unbraid.vpn.Health.failed(checked, route)
+    }.mapTo(HashSet()) { it.id }
+}
+
+/**
+ * Whether route [route], as saved now, is a Mullvad route whose location was changed from [previous], the route the
+ * engine still runs. Its old exit report belongs to the location currently being replaced.
+ */
+internal fun mullvadLocationChanging(route: Route?, previous: Route?): Boolean =
+    route != null && previous != null && !route.imported && !previous.imported && route.id == previous.id &&
+        route.loc.provider == Mullvad.id && previous.loc.provider == Mullvad.id && route.loc != previous.loc
+
+internal fun currentExitReport(report: ExitReport?, vpn: VpnState, id: String, net: Long?, hidden: Boolean): ExitReport? =
+    report?.takeIf { !hidden && vpn.phase == Phase.On && it.engine == vpn.engine && it.server == vpn.servers[id] && it.net == net }
 
 /** Apps whose chosen route no longer exists: [n] of them, offline until they get another. */
 /** Said before a route goes that [n] websites are set to: they go with their app again. Null for none. */
@@ -362,8 +387,17 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
             .fold(e) { t, line -> if (line == null) t else t.replace(line, "") }.trim().ifEmpty { null }
     }
     val exits by ui.exits.collectAsStateWithLifecycle()
-    // A route's report holds only for the engine and server it was taken on.
-    val report = { id: String -> exits[id]?.takeIf { on && it.engine == vpn.engine && it.server == vpn.servers[id] } }
+    // The network the phone is on: a report holds only for the network it was asked on too.
+    val net by app.unbraid.vpn.AutoSwitch.net.collectAsStateWithLifecycle()
+    // Mullvad routes whose tunnel stopped answering on this network: not asked, and no address of theirs shows.
+    val running = UnbraidVpn.running
+    val failedMullvad = mullvadFailures(vpn, running, net?.id)
+    val changedMullvad: Set<String> = if (!lit) emptySet() else
+        shown.activeRoutes.mapNotNullTo(HashSet()) { saved -> saved.id.takeIf { mullvadLocationChanging(saved, running?.route(saved.id)) } }
+    val pendingMullvad = if (vpn.refused == setup.hashCode()) emptySet() else changedMullvad
+    fun hidesExit(id: String) = id in failedMullvad || id in changedMullvad
+    fun placeRoute(route: Route): Route =
+        if (route.id in changedMullvad) running?.route(route.id)?.let { route.copy(loc = it.loc) } ?: route else route
     // Each exit is asked once its tunnels are up after a connect or a restart (a new server restarts them), then again
     // for any that didn't answer yet: a tunnel can take some seconds to carry traffic. Only while Routes is on screen;
     // leaving it stops the asking.
@@ -372,17 +406,31 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     val testRun by app.unbraid.stats.SpeedTest.run.collectAsStateWithLifecycle()
     val testAll by app.unbraid.stats.SpeedTest.all.collectAsStateWithLifecycle()
     val testing = remember(testRun, testAll) { app.unbraid.stats.SpeedTest.testing }
-    var asking by remember(on, vpn.engine, activeIds, testing) { mutableStateOf(on && ui.exitTriesLeft()) }
-    LaunchedEffect(on, vpn.engine, activeIds, testing) {
+    var asking by remember(on, vpn.engine, net?.id, failedMullvad, activeIds, testing) { mutableStateOf(on && ui.exitTriesLeft()) }
+    LaunchedEffect(on, vpn.engine, net?.id, failedMullvad, activeIds, testing) {
         if (!on) return@LaunchedEffect
         delay(3_000)
         for (wait in listOf(10_000L, 20_000L, 40_000L)) { if (ui.checkExits() || !ui.exitTriesLeft()) break; delay(wait) }
         if (!ui.checkExits()) asking = false
     }
     // A route with a tunnel and no answer yet says it is being checked, so its card keeps its size meanwhile; it says it
-    // couldn't be checked only once every attempt has failed.
-    val exitOf = { id: String -> if (!lit) null else report(id) ?: ExitReport(null, 0, vpn.engine, null).takeIf { id in vpn.servers || setup.route(id)?.tsExit != null } }
+    // couldn't be checked only once every attempt has failed. A route that fails its checks, or whose location changed
+    // and isn't taken yet, says nothing of an address: it isn't asked.
+    val exitOf = { id: String ->
+        val hidden = !lit || hidesExit(id)
+        currentExitReport(exits[id], vpn, id, net?.id, hidden)
+            ?: ExitReport(null, 0, vpn.engine, null, net?.id).takeIf { !hidden && (id in vpn.servers || setup.route(id)?.tsExit != null) }
+    }
     val pendingOf = { r: ExitReport? -> r != null && r.ip == null && asking }
+    // A Mullvad route that stopped answering, or one whose location changed and isn't taken yet: said on its card.
+    val mullvadWarning = { id: String ->
+        when {
+            !lit -> null
+            id in failedMullvad -> "Mullvad tunnel isn't answering"
+            id in pendingMullvad -> "Changing location…"
+            else -> null
+        }
+    }
     // Right after a sign-in, a provider's new key may not reach all its servers for a minute: say so instead of nothing.
     val accounts by ui.accounts.collectAsStateWithLifecycle()
     val ivpnAccount = accounts[Ivpn.id]
@@ -444,7 +492,11 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                 },
                 subColor = if (vpn.error != null) Ink.bad else Ink.dim,
                 sub = switching?.let { "To $it · apps reconnect for a moment" } ?: shownError ?: settingUp.takeIf { it.isNotEmpty() }?.let { ps -> "${ps.joinToString(" and ") { Providers.get(it)?.name ?: it }} is setting up your key. Its routes can take a minute to work" } ?: when (vpn.phase) {
-                    Phase.On -> "Tap to pause or disconnect"
+                    Phase.On -> when {
+                        failedMullvad.isNotEmpty() -> if (failedMullvad.size == 1) "A Mullvad route isn't answering" else "Mullvad routes aren't answering"
+                        pendingMullvad.isNotEmpty() -> "Changing Mullvad location…"
+                        else -> "Tap to pause or disconnect"
+                    }
                     Phase.Paused -> if (vpn.lockdown) "Apps are offline (Block connections without VPN) · tap to resume" else "Apps skip the VPN · tap to resume"
                     Phase.Connecting -> "Setting up your routes"
                     Phase.Off -> "Tap to connect"
@@ -522,19 +574,20 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                 }
                 item(key = "default") {
                     val route = setup.route(shown.defaultRoute)
+                    val displayed = route?.let(::placeRoute)
                     // An empty profile has no default route yet: one to choose, never Direct by accident.
                     if (shown.defaultRoute.isEmpty()) NotSet { openPicker("default") }
                     else if (shown.defaultMissing) Notice(Icons.error, Ink.bad, "Your default route no longer exists. Choose one.", "Choose", live = true) { openPicker("default") }
                     else Rise("routes", 0, reveal) { DefaultTile(
                         key = shown.defaultRoute,
-                        apps = defaultLabel(defaultPkgs.size.takeIf { disclosed && !hideApps }, chosenDefault), code = route?.code, chip = if (lit && route != null) Ink.route(route.hue) else Ink.dim, direct = route == null,
-                        title = route?.name ?: "Direct", meta = route?.let { place(it, live, setup.routes) } ?: "No VPN for these apps",
+                        apps = defaultLabel(defaultPkgs.size.takeIf { disclosed && !hideApps }, chosenDefault), code = displayed?.code, chip = if (lit && route != null) Ink.route(route.hue) else Ink.dim, direct = route == null,
+                        title = displayed?.name ?: "Direct", meta = displayed?.let { place(it, live, setup.routes) } ?: "No VPN for these apps",
                         hops = route?.hops ?: 1, tag = route?.let { viaTag(it, setup.routes) }, broken = route?.let { setup.viaProblem(it) } != null, spoken = route?.let { viaSpoken(it, setup.routes) }.orEmpty(),
                         extra = if (route != null && server != null) serverId(route, server) else null,
                         border = (route?.let { Ink.route(it.hue) } ?: Ink.line).copy(alpha = if (lit) 0.45f else 0.25f),
                         exit = exitOf(shown.defaultRoute)?.takeIf { offlineExit(vpn, route) == null }?.let { it to pendingOf(it) },
                         keyNote = keyNote(route),
-                        warning = routeWarning(lit && shown.defaultRoute in vpn.stalled, lit && shown.defaultRoute in vpn.notAnswering, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null),
+                        warning = routeWarning(lit && shown.defaultRoute in vpn.stalled, lit && shown.defaultRoute in vpn.notAnswering, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null) ?: mullvadWarning(shown.defaultRoute),
                     ) { sheet = shown.defaultRoute } }
                 }
                 // Android refused the VPN: most often another VPN app holds Always-on.
@@ -557,10 +610,10 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                 itemsIndexed(exceptions, key = { _, id -> id }) { i, id ->
                     val route = shown.route(id)
                     Rise("routes", i + 1, reveal) { RouteRow(
-                        ui, route, live, byRoute[id].orEmpty(), labels, lit, groupShape(i, exceptions.size), sites = sitesBy[id].orEmpty(), hideApps = hideApps,
+                        ui, route?.let(::placeRoute), live, byRoute[id].orEmpty(), labels, lit, groupShape(i, exceptions.size), sites = sitesBy[id].orEmpty(), hideApps = hideApps,
                         exit = if (route == null || offlineExit(vpn, route) != null) null else exitOf(id)?.let { it to pendingOf(it) },
                         keyNote = keyNote(route),
-                        warning = routeWarning(lit && id in vpn.stalled, lit && id in vpn.notAnswering, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null), blocked = id == BLOCK,
+                        warning = routeWarning(lit && id in vpn.stalled, lit && id in vpn.notAnswering, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null) ?: mullvadWarning(id), blocked = id == BLOCK,
                     ) { sheet = id } }
                 }
                 // Nothing set apart yet: say what that means instead of leaving the page empty.

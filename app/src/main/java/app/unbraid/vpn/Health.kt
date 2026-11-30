@@ -31,15 +31,24 @@ object Health {
     /**
      * Routes whose latest check answered, through engine start [engine] (each runs its own servers) on network [net]
      * ([AutoSwitch.Net.id]), each as it was checked ([checkedAs]). Any other engine or network makes them unknown again,
-     * whoever starts it; so does a route saved since with another server, kind or check setting.
+     * whoever starts it; so does a route saved since with another server, kind or check setting. [failed] holds the
+     * routes whose latest check failed instead, the same way.
      */
-    data class Passed(val engine: Int, val net: Long, val routes: Map<String, app.unbraid.data.Route>)
+    data class Passed(
+        val engine: Int,
+        val net: Long,
+        val routes: Map<String, app.unbraid.data.Route>,
+        val failed: Map<String, app.unbraid.data.Route> = emptyMap(),
+    )
 
     /** What of route [r] its check is about: everything but its colour. */
     fun checkedAs(r: app.unbraid.data.Route) = r.copy(hue = 0)
 
     /** Route [r], as saved now, is the one [p] holds an answer for. */
     fun answered(p: Passed, r: app.unbraid.data.Route) = eligible(r) && p.routes[r.id] == checkedAs(r)
+
+    /** Route [r], as saved now, is the one [p] holds a failure for. */
+    fun failed(p: Passed, r: app.unbraid.data.Route) = eligible(r) && p.failed[r.id] == checkedAs(r)
 
     /**
      * [old] after a round of checks on [engine] and [net]: [checked] is each tunnel checked (tag) with its routes, [route]
@@ -49,9 +58,18 @@ object Health {
      */
     fun round(old: Passed?, engine: Int, net: Long?, checked: Map<String, List<String>>, down: Set<String>?, route: (String) -> app.unbraid.data.Route?): Passed? {
         if (net == null || net == 0L) return null
-        val (ok, failed) = checked.entries.partition { down != null && it.key !in down }
-        val kept = old?.takeIf { it.engine == engine && it.net == net }?.routes.orEmpty() - failed.flatMap { it.value }.toSet()
-        return Passed(engine, net, kept + ok.flatMap { it.value }.mapNotNull { id -> route(id)?.let { id to checkedAs(it) } })
+        val (ok, bad) = checked.entries.partition { down != null && it.key !in down }
+        // Each route this round checked: whatever [old] said of it is about an earlier check, so it goes.
+        val touched = checked.values.flatten().toSet()
+        val kept = old?.takeIf { it.engine == engine && it.net == net }
+        // This round's routes as the engine ran them; one saved away since cannot be named any more.
+        fun asChecked(entries: List<Map.Entry<String, List<String>>>) =
+            entries.flatMap { it.value }.mapNotNull { id -> route(id)?.let { r -> id to checkedAs(r) } }.toMap()
+        return Passed(
+            engine, net,
+            routes = kept?.routes.orEmpty() - touched + asChecked(ok),
+            failed = kept?.failed.orEmpty() - touched + asChecked(bad),
+        )
     }
 
     private val SERVERS = listOf("stun.l.google.com:19302", "stun.cloudflare.com:3478")

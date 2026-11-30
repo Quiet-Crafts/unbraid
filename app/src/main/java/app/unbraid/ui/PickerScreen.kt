@@ -28,6 +28,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedVisibility
 import app.unbraid.data.OwnServer
+import app.unbraid.data.disguise
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.DropdownMenuItem
@@ -136,6 +137,10 @@ internal fun blockingToApply(pending: Boolean?, now: Boolean) = pending?.takeIf 
 /** The blocking to set with [loc] on [route]: it belongs to the route's provider, so only when the route stays with it. */
 internal fun blockingFor(route: app.unbraid.data.Route, loc: app.unbraid.data.Location, pending: Boolean?, now: Boolean) =
     if (!route.imported && route.loc.provider == loc.provider) blockingToApply(pending, now) else null
+
+/** The protocol line: a Mullvad server reached over Shadowsocks reads WireGuard, so say what carries it. */
+internal fun pickerProtocolLabel(label: String, provider: String?, disguise: String?): String =
+    if (provider == "mullvad" && disguise == "shadowsocks" && label == "WireGuard") "$label · Shadowsocks" else label
 
 /**
  * What the picker says while a provider lists no location: loading ([fetch] under way or not started), why the last
@@ -274,7 +279,8 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     )
     val groupLabel = NordGroups.firstOrNull { it.first == group }?.second ?: "Other"
     // A protocol the list lacks (from a restored file) reads Other, kept until another is picked.
-    val protocolLabel = protocols.firstOrNull { it.first == protocol }?.second ?: if (protocol == null) Providers.get(provider.orEmpty())?.protocol.orEmpty() else "Other"
+    val selectedProtocolLabel = protocols.firstOrNull { it.first == protocol }?.second ?: if (protocol == null) Providers.get(provider.orEmpty())?.protocol.orEmpty() else "Other"
+    val protocolLabel = pickerProtocolLabel(selectedProtocolLabel, provider, provider?.let(setup::disguise))
 
     fun LazyListScope.countryRow(c: Country) = item(key = "c:${c.id}") {
         val all = Location(pick.provider, c.id, c.code, c.name, group = group, protocol = protocol)

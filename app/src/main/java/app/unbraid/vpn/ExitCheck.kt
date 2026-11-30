@@ -10,9 +10,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * What one exit reported when asked: its public address as Cloudflare saw it, or [ip] null when it couldn't be asked.
- * [engine] and [server] are what ran then, so a later restart or server change retires it.
+ * [engine] and [server] are what ran then, so a later restart or server change retires it; so does the network [net]
+ * ([AutoSwitch.Net.id]) it was asked on. There is no persistence: a report lives as long as the app's state does.
  */
-data class ExitReport(val ip: String?, val at: Long, val engine: Int, val server: Server?)
+data class ExitReport(val ip: String?, val at: Long, val engine: Int, val server: Server?, val net: Long? = null)
 
 /**
  * Asks Cloudflare's trace page, through each exit (the app's own way in, [Probe]), which address it sees. While Routes
