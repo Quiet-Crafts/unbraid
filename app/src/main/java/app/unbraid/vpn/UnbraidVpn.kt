@@ -1111,6 +1111,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             var checkedGeneration = 0
             var ran: app.unbraid.data.Setup? = null // the setup the engine ran when the round started: what was checked
             var mullvadTags = emptySet<String>()
+            var mullvadWitnessTags = emptySet<String>()
             val byTag = lock.withLock {
                 engine = starts
                 checkedGeneration = generation
@@ -1121,7 +1122,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     .groupBy { tags[it] }.filterKeys { it != null && it != Compiler.TS_TAG }
                     .also { groups ->
                         servers = groups.mapValues { (_, ids) -> ids.mapNotNull { id -> s.route(id)?.takeIf { !it.imported }?.let { r -> links[id]?.let { LinkPicker.serverKey(r, it) } } } }
-                        mullvadTags = Health.mullvadWitnessTags(s, groups, links)
+                        mullvadWitnessTags = Health.mullvadWitnessTags(s, groups, links)
+                        mullvadTags = Health.mullvadPinnedTags(s, groups, links)
                     }
             }
             // Restarted tunnels or another network: earlier checks don't carry over, and the new ones get time to settle.
@@ -1158,7 +1160,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             val gate = Semaphore(4)
             val answered = coroutineScope { attempted.map { t -> async { gate.withPermit { t to Health.reachable(t) } } }.awaitAll() }.toMap()
             val failed = attempted.filterTo(HashSet()) { answered[it] != true }
-            val (checked, down) = Health.blameWithProvider(failed, attempted, mullvadTags,
+            val (checked, down) = Health.blameWithProvider(failed, attempted, mullvadWitnessTags,
                 direct = { Health.direct(network) }, provider = {
                     if (net.network != network || generation != checkedGeneration) false
                     else withContext(Dispatchers.IO) { Mullvad.bootstrapReachable(network.socketFactory) }

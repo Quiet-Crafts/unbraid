@@ -108,7 +108,15 @@ object Health {
         setup: app.unbraid.data.Setup,
         groups: Map<String?, List<String>>,
         links: Map<String, app.unbraid.data.Link>,
-    ): Set<String> = mullvadPinnedTags(setup, groups, links)
+    ): Set<String> {
+        if (setup.disguise(app.unbraid.data.Mullvad.id) != "shadowsocks") return emptySet()
+        return groups.filter { (tag, ids) ->
+            tag != null && ids.isNotEmpty() && ids.all { id ->
+                setup.route(id)?.let { !it.imported && it.loc.provider == app.unbraid.data.Mullvad.id } == true &&
+                    (links[id] as? app.unbraid.data.WgLink)?.let { it.offers("shadowsocks") && it.hopEntry == null } == true
+            }
+        }.keys.filterNotNull().toSet()
+    }
 
     /** Tags with a pinned Mullvad Shadowsocks route and more than one hop to try. */
     internal fun mullvadPinnedTags(
