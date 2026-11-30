@@ -92,20 +92,26 @@ class MullvadIngressTest {
     }
 
     @Test fun unavailableAlternateKeepsTheWorkingDisguisedRelay() = disguise({ "shadowsocks" }) {
-        val body = mixedRelays(ranges = "[[51900,51949]]")
+        val body = mixedRelays()
         val routes = listOf(Route("first", location), Route("second", location))
         val setup = newSetup().copy(routes = routes, defaultRoute = "first", apps = mapOf("app.example" to "second"),
             opts = mapOf(Mullvad.id to mapOf(DISGUISE_OPT to "shadowsocks")))
         var calls = 0
-        // The second route tries the alternate offered by servers(). Only that final lookup is unavailable.
-        withCatalog({ url -> if (++calls == 4) FakeHttps(url, 503, "") else FakeHttps(url, 200, body) }) {
+        // The optional listing finds a new alternate, but its connection lookup fails.
+        withCatalog({ url ->
+            when (++calls) {
+                3 -> FakeHttps(url, 200, mixedRelays(ranges = "[[51900,51949]]"))
+                4 -> FakeHttps(url, 503, "")
+                else -> FakeHttps(url, 200, body)
+            }
+        }) {
             val result = LinkPicker.pick(setup, emptyMap(), null, emptyMap(), mapOf(Mullvad.id to accountBlob), emptyMap()) {
                 Mullvad.takeIf { p -> p.id == it }
             }
             assertEquals(4, calls)
             assertTrue(result.blocked.isEmpty())
             assertEquals(setOf("first", "second"), result.links.keys)
-            assertTrue(result.links.values.all { it is WgLink && it.offers("shadowsocks") && it.server.host == "xx-aaa-wg-001" })
+            assertTrue(result.links.values.all { it is WgLink && it.offers("shadowsocks") && it.server.host == "xx-aaa-wg-002" })
         }
     }
 
@@ -121,6 +127,44 @@ class MullvadIngressTest {
                 mapOf(LinkPicker.cacheKey(route) to cached)) { Mullvad.takeIf { p -> p.id == it } }
             assertNull(result.links[route.id])
             assertTrue(route.id in result.blocked)
+        }
+    }
+
+    @Test fun automaticDisguisePrefersDedicatedIngress() {
+        val list = Mullvad.parse(mixedRelays(ranges = "[[51900,51949]]"))
+        val primary = Mullvad.link(list, location, account, disguise = false)
+        assertEquals("xx-aaa-wg-001", primary.server.host)
+        val dedicated = Mullvad.link(list, location, account, disguise = true)
+        assertEquals("xx-aaa-wg-002", dedicated.server.host)
+        val explicit = Mullvad.link(list, location.copy(pinned = primary.server), account, disguise = true)
+        assertEquals(primary.server, explicit.server)
+        assertEquals(primary.server.ip, explicit.ss?.server)
+    }
+
+    @Test fun automaticAvoidanceChecksTheFullCatalog() {
+        disguise({ "shadowsocks" }) {
+            val key = "cHVibGljLWtleS1wdWJsaWMta2V5LXB1YmxpYy1rZXk="
+            val avoided = (1..11).map { "45.142.27.$it" }
+            val relays = (avoided + "45.142.27.20").mapIndexed { index, ip ->
+                val weight = if (ip in avoided) 100 else 0
+                val extra = if (ip in avoided) "\"45.142.28.${index + 1}\"" else ""
+                """{"hostname":"xx-aaa-wg-${index + 1}","location":"xx-aaa","active":true,"ipv4_addr_in":"$ip",
+                    "public_key":"$key","weight":$weight,"shadowsocks_extra_addr_in":[$extra]}"""
+            }.joinToString(",")
+            val catalog = """{"locations":{"xx-aaa":{"country":"X","city":"A"}},"wireguard":{
+                "relays":[$relays],"shadowsocks_port_ranges":[[51900,51949]]}}"""
+            val route = Route("region", location)
+            val setup = newSetup().copy(routes = listOf(route), defaultRoute = route.id,
+                opts = mapOf(Mullvad.id to mapOf(DISGUISE_OPT to "shadowsocks")))
+            var requests = 0
+            withCatalog({ url -> requests += 1; FakeHttps(url, 200, catalog) }) {
+                val result = LinkPicker.pick(setup, emptyMap(), null, emptyMap(), mapOf(Mullvad.id to accountBlob), emptyMap(),
+                    avoid = avoided.map { "${Mullvad.id}|$it" }.toSet()) { Mullvad.takeIf { p -> p.id == it } }
+                val chosen = result.links.getValue(route.id) as WgLink
+                assertEquals("45.142.27.20", chosen.server.ip)
+                assertTrue(chosen.offers("shadowsocks"))
+                assertEquals(1, requests)
+            }
         }
     }
 

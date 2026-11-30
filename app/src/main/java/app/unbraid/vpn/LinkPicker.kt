@@ -5,6 +5,7 @@ import app.unbraid.data.AuthException
 import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
 import app.unbraid.data.Link
+import app.unbraid.data.Mullvad
 import app.unbraid.data.OvpnLink
 import app.unbraid.data.Provider
 import app.unbraid.data.Route
@@ -383,7 +384,11 @@ object LinkPicker {
         val loc = (pinned?.takeUnless { p is app.unbraid.data.ProtonVpn }?.let { saved(r, last)?.server?.let { r.loc.copy(pinned = it) } } ?: r.loc)
             .let { it.copy(protocol = app.unbraid.data.AutoProtocol.of(r)) }
         val l = try {
-            again(p, r, acc, last, used) ?: p.connect(loc, acc)
+            again(p, r, acc, last, used) ?: if (p === Mullvad && pinned == null) {
+                val prefix = "${p.id}|"
+                val avoidIps = used.filter { it.startsWith(prefix) }.mapTo(HashSet()) { it.removePrefix(prefix) }
+                Mullvad.connect(loc, acc, avoidIps)
+            } else p.connect(loc, acc)
         } catch (e: Exception) {
             if (e is AuthException || e is app.unbraid.data.NoLongerOffered || e is app.unbraid.data.Unsupported || e is Addr.Refused) throw e
             val cached = saved(r, last)?.takeIf { trusted(it, r, accounts, providers) && app.unbraid.data.AutoProtocol.matches(r, it) && (it as? WgLink)?.hopEntry == null }

@@ -187,9 +187,12 @@ object Mullvad : Provider {
     private fun ssPortRanges(l: RelayList) = l.wireguard.ssRanges.filter { it[0] in 1..it[1] && it[1] <= 65535 }.sortedBy { it[0] }
         .fold(emptyList<IntRange>()) { acc, r -> acc.lastOrNull()?.takeIf { r[0] <= it.last + 1 }?.let { acc.dropLast(1) + listOf(it.first..maxOf(it.last, r[1])) } ?: (acc + listOf(r[0]..r[1])) }
 
+    /** The relay's dedicated Shadowsocks IPv4 addresses: usable, deduplicated and never its primary address. */
+    private fun dedicatedIngress(r: Relay) = r.ssExtra.filter { it != r.ip && ssAddress(it) }.distinct()
+
     /** Prefer the relay's dedicated Shadowsocks IPv4 addresses. Its primary address needs an advertised port. */
     internal fun ssIngress(r: Relay, l: RelayList): List<SsIngress> {
-        val dedicated = r.ssExtra.filter { it != r.ip && ssAddress(it) }.distinct()
+        val dedicated = dedicatedIngress(r)
         val ranges = ssPortRanges(l)
         val total = ranges.sumOf { it.last.toLong() - it.first + 1 }
         // Dedicated addresses accept any nonzero UDP port, including when no range is advertised.
@@ -543,7 +546,10 @@ object Mullvad : Provider {
     override fun suits(server: Server) = !ownedOnly() || ownedRelays?.contains(Triple(server.host, server.ip, server.publicKey)) == true
 
     /** A pinned server is looked up in the fresh list so a changed IP or key is picked up; if the list is unreachable the pinned values are used. */
-    override fun connect(loc: Location, account: String): Link {
+    override fun connect(loc: Location, account: String): Link = connect(loc, account, emptySet())
+
+    /** As the two-argument [connect], avoiding the primary addresses in [avoidIps] for an unpinned relay when it can. */
+    internal fun connect(loc: Location, account: String, avoidIps: Set<String>): Link {
         // Use the same mode to choose the catalogue and interpret its reply, even if settings change during the request.
         val disguise = disguised()
         var list = try { fetch(disguise) } catch (e: IOException) {
@@ -555,7 +561,7 @@ object Mullvad : Provider {
         // relay confirms it is gone; one that fails says nothing, so its failure stands as when the list can't be read.
         val pin = loc.pinned
         if (list != null && pin != null && list.usable.none { it.hostname == pin.host || it.ip == pin.ip }) list = fetch(disguise)
-        val chosen = link(list, loc, account(account), disguise = disguise)
+        val chosen = link(list, loc, account(account), disguise = disguise, avoidIps = avoidIps)
         // A fresh negative cannot use the saved disguised link. A list we couldn't read says nothing about that hop.
         if (disguise && list != null && pin != null && chosen.ss == null) {
             throw Unsupported("${chosen.server.name} can't be reached through Shadowsocks right now. Pick another server, or turn Disguise off on the Mullvad page")
@@ -607,7 +613,7 @@ object Mullvad : Provider {
         }
     }
 
-    internal fun link(l: RelayList?, loc: Location, a: Account, rnd: Random = Random, ownedOnly: Boolean = ownedOnly(), disguise: Boolean = disguised()): WgLink {
+    internal fun link(l: RelayList?, loc: Location, a: Account, rnd: Random = Random, ownedOnly: Boolean = ownedOnly(), disguise: Boolean = disguised(), avoidIps: Set<String> = emptySet()): WgLink {
         val pinned = loc.pinned
         val r: Relay?
         val sv: Server
@@ -625,7 +631,10 @@ object Mullvad : Provider {
             if (rs.isEmpty()) throw IOException("No active ${if (ownedOnly) "Mullvad-owned" else "Mullvad"} server for ${loc.label}")
             val eligible = list.disguiseCandidates(rs, disguise)
             if (eligible.isEmpty()) throw Unsupported("No Mullvad server for ${loc.label} can be reached through Shadowsocks right now")
-            r = pick(eligible, rnd)
+            // Spread routes across different relays when possible, then prefer dedicated ingress.
+            val unused = if (disguise && avoidIps.isNotEmpty()) eligible.filter { it.ip !in avoidIps }.ifEmpty { eligible } else eligible
+            val preferred = if (disguise) unused.filter { dedicatedIngress(it).isNotEmpty() }.ifEmpty { unused } else unused
+            r = pick(preferred, rnd)
             sv = server(r, list)
         }
         Addr.usable(sv)
