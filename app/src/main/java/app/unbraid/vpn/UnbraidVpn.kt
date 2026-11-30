@@ -1219,6 +1219,17 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 if (dropping != state.value.dropping) state.update { it.copy(dropping = dropping) }
                 val deadTags = checked.filter { t -> streaks[t]?.let { Health.dead(it, now, holds[t] ?: 0) } == true }
                 val mullvadAccount = store.accounts.value[Mullvad.id]
+                // Record the result for the currently installed hop before a replacement is chosen.
+                if (pending == current && mullvadAccount != null && appliedAccounts[Mullvad.id] == mullvadAccount &&
+                    Mullvad.pinNetwork() == network.networkHandle) {
+                    val deadPins = deadTags.filter { it in mullvadTags }.flatMap { byTag[it].orEmpty() }
+                    (passed + deadPins).forEach { id ->
+                        val route = current.route(id) ?: return@forEach
+                        val link = links[id] as? WgLink ?: return@forEach
+                        if (!route.imported && route.loc.provider == Mullvad.id && route.loc.pinned != null && route.via == null)
+                            Mullvad.notePinnedHop(network.networkHandle, mullvadAccount, link, failed = id !in passed)
+                    }
+                }
                 val retryGroups = deadTags.filter { it in mullvadTags }.associateWith { tag ->
                     val ids = byTag[tag].orEmpty()
                     val first = ids.firstOrNull()?.let(links::get) as? WgLink

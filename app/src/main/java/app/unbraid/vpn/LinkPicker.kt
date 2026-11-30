@@ -232,17 +232,20 @@ object LinkPicker {
         return Result(out, remember, blocked)
     }
 
-    /** A new route can join a kept tunnel when its fresh catalog still offers that tunnel's hop. */
+    /** Compatible routes use the held hop first, or share a fresh candidate chosen after a recent failure. */
     private fun shareRunningShadowsocks(setup: Setup, keep: Map<String, Link>, out: MutableMap<String, Link>) {
         if (setup.disguise("mullvad") != "shadowsocks") return
         val routes = setup.activeRoutes.filter { !it.imported && it.loc.provider == "mullvad" && it.via == null }
         val running = routes.mapNotNull { route ->
             (out[route.id] as? WgLink)?.takeIf { it == keep[route.id] && it.ss != null }
         }
+        val replacement = routes.mapNotNull { route ->
+            (out[route.id] as? WgLink)?.takeIf { it != keep[route.id] && it.ssRetryPending }
+        }
         for (route in routes) {
             val link = out[route.id] as? WgLink ?: continue
             if (link == keep[route.id] || link.ssCandidates.isEmpty()) continue
-            val shared = running.firstOrNull { old ->
+            val shared = (running.asSequence() + replacement.asSequence()).firstOrNull { old ->
                 old.server == link.server && old.peer == link.peer && old.ss in link.ssCandidates
             } ?: continue
             out[route.id] = link.copy(ss = shared.ss, ssRetryPending = shared.ssRetryPending)

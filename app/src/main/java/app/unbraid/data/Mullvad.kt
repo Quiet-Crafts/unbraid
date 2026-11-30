@@ -329,6 +329,13 @@ object Mullvad : Provider {
     @Volatile internal var catalogNetwork: () -> Long? = { null }
     @Volatile internal var catalogClock: () -> Long = System::nanoTime
 
+    /** The active network used to scope recently failed pinned hops. */
+    @Volatile internal var pinNetwork: () -> Long? = { null }
+
+    private data class FailedHop(val network: Long, val device: String, val host: String, val publicKey: String, val hop: SsHop)
+    private val failedHops = LinkedHashMap<FailedHop, Long>()
+    private val failedHopAge = TimeUnit.MINUTES.toNanos(10)
+
     private val catalogHintAge = TimeUnit.MINUTES.toNanos(5)
 
     private data class CatalogNetwork(val handle: Long, val selector: ProxySelector?)
@@ -617,10 +624,40 @@ object Mullvad : Provider {
     /** A pinned server is looked up in the fresh list so a changed IP or key is picked up; if the list is unreachable the pinned values are used. */
     override fun connect(loc: Location, account: String): Link = connect(loc, account, emptySet())
 
+    /** Updates a pin's failure history with the result of a current health check. */
+    internal fun notePinnedHop(network: Long, accountBlob: String, link: WgLink, failed: Boolean) {
+        val device = runCatching { account(accountBlob).deviceId }.getOrNull()?.takeIf { it.isNotBlank() } ?: return
+        val hop = link.ss ?: return
+        if (network == 0L || link.hopEntry != null || link.ssCandidates.size < 2 || hop !in link.ssCandidates) return
+        val key = FailedHop(network, device, link.server.host, link.server.publicKey, hop)
+        synchronized(failedHops) {
+            val now = catalogClock()
+            failedHops.entries.removeAll { (_, seen) -> now - seen !in 0 until failedHopAge }
+            failedHops.remove(key)
+            if (failed) {
+                failedHops[key] = now
+                if (failedHops.size > 64) failedHops.remove(failedHops.keys.first())
+            }
+        }
+    }
+
+    private fun preferUnfailedHop(link: WgLink, network: Long, device: String): WgLink {
+        if (network == 0L || device.isBlank() || link.ssCandidates.size < 2) return link
+        val original = link.ss ?: return link
+        val alternate = synchronized(failedHops) {
+            val now = catalogClock()
+            failedHops.entries.removeAll { (_, seen) -> now - seen !in 0 until failedHopAge }
+            fun key(hop: SsHop) = FailedHop(network, device, link.server.host, link.server.publicKey, hop)
+            if (key(original) !in failedHops) null else link.ssCandidates.firstOrNull { key(it) !in failedHops }
+        }
+        return if (alternate == null) link else link.copy(ss = alternate, ssRetryPending = true)
+    }
+
     /** As the two-argument [connect], avoiding the primary addresses in [avoidIps] for an unpinned relay when it can. */
     internal fun connect(loc: Location, account: String, avoidIps: Set<String>): Link {
         // Use the same mode to choose the catalogue and interpret its reply, even if settings change during the request.
         val disguise = disguised()
+        val network = if (disguise) pinNetwork() else null
         var list = try { fetch(disguise) } catch (e: IOException) {
             // A disguised pin can use the picker's cache, but a failed optional alternate must leave the working relay in place.
             if (loc.pinned != null && !disguise) null else throw e
@@ -630,12 +667,13 @@ object Mullvad : Provider {
         // relay confirms it is gone; one that fails says nothing, so its failure stands as when the list can't be read.
         val pin = loc.pinned
         if (list != null && pin != null && list.usable.none { it.hostname == pin.host || it.ip == pin.ip }) list = fetch(disguise)
-        val chosen = link(list, loc, account(account), disguise = disguise, avoidIps = avoidIps)
+        val signedIn = account(account)
+        val chosen = link(list, loc, signedIn, disguise = disguise, avoidIps = avoidIps)
         // A fresh negative cannot use the saved disguised link. A list we couldn't read says nothing about that hop.
         if (disguise && list != null && pin != null && chosen.ss == null) {
             throw Unsupported("${chosen.server.name} can't be reached through Shadowsocks right now. Pick another server, or turn Disguise off on the Mullvad page")
         }
-        return chosen
+        return if (network != null && network == pinNetwork()) preferUnfailedHop(chosen, network, signedIn.deviceId) else chosen
     }
 
     override fun servers(loc: Location, account: String, limit: Int): List<Server> {
