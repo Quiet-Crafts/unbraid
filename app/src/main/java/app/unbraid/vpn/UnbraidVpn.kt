@@ -173,9 +173,28 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         private const val EXTRA_MINUTES = "minutes"
         /** On the timed resume: which pause it ends ([pauses]). */
         private const val EXTRA_PAUSE = "pause"
-        /** Pauses in this process; a timed resume for an older one, or after a disconnect, does nothing. */
+        /**
+         * On the timed resume: the end ([PauseNote]) it was set for, on the elapsed clock. The alarm carries it back, so
+         * a start with no pause of its own to end ([onDestroy]) still proves it is that pause's end that came.
+         */
+        private const val EXTRA_WAKE = "wake"
+        /**
+         * Pauses numbered in this process; a timed resume for an older one, or after a disconnect, does nothing. The
+         * numbering is never reset, not even by [onDestroy]: a pause that outlives its service keeps it, so the resume
+         * its alarm brings is not taken for a stale one.
+         */
         @Volatile private var pauses = 0
+        /**
+         * Guards the durable pause — its note, its alarm and the notice a pause that outlived its service leaves — apart
+         * from [lock]: a Stop invalidates them on the main thread, which never takes that.
+         */
+        private val durable = Any()
         private const val CHANNEL = "vpn"
+        /**
+         * The paused notice a service that Android ended under a timed pause leaves behind ([onDestroy]): not the
+         * foreground id, which goes with the service, so the user still sees the pause and can still disconnect.
+         */
+        private const val PAUSED_ID = 6
         /** The foreground notice while [hold] keeps apps offline. */
         private const val UNREADABLE = "$APP can't open your settings, so apps are offline. Open $APP."
         private const val TAG = "Unbraid"
@@ -310,6 +329,13 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     /** The last thing handled ended the connection: the service may go once no command is pending. */
     @Volatile private var stopWanted = false
     @Volatile private var destroyed = false
+    /**
+     * An unlocked Stop was handed to this instance: its pause ends even if [onDestroy]'s cleanup is all that is left to
+     * act on it. Revoke marks the same ([revokedBySystem]).
+     */
+    @Volatile private var stopDelivered = false
+    /** Android took the VPN away ([onRevoke]): a pause ends with the service then, as it does with the user's Stop. */
+    @Volatile private var revokedBySystem = false
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private val store get() = Unbraid.store
     private lateinit var cm: ConnectivityManager
@@ -386,8 +412,13 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // (a notification listener, the widget host). The in-app controls are only reachable unlocked anyway.
         lastStartId = startId
         val locked = getSystemService(KeyguardManager::class.java).isDeviceLocked
-        // A timed resume reaching a paused service keeps the paused notice: the pause may be a newer one it doesn't end.
-        val timedWhilePaused = (intent?.getIntExtra(EXTRA_PAUSE, 0) ?: 0) != 0 && state.value.phase == VpnState.Phase.Paused
+        // An unlocked Stop ends the pause now, even if the process dies before [handle] runs: its note, its alarm and the
+        // notice a pause that outlived its service left are invalidated here, under [durable].
+        if (intent?.action == ACTION_STOP && !locked) synchronized(durable) { stopDelivered = true; endPause() }
+        // A timed resume reaching a pause this instance is running keeps the paused notice, timed or until resumed by
+        // hand: the pause may be a newer one it doesn't end. A new instance promotes itself to the foreground even so
+        // ([pausedLive]: only a pause it holds).
+        val timedWhilePaused = (intent?.getIntExtra(EXTRA_PAUSE, 0) ?: 0) != 0 && pausedLive(state.value)
         // Android's own start (Always-on) names the VPN interface; it must go foreground like the app's.
         if ((intent?.action == null || intent.action == VpnService.SERVICE_INTERFACE) && !timedWhilePaused) {
             // Another VPN app may have taken the slot since: Android then refuses this service type. Never crash on it.
@@ -396,8 +427,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             val consent = prepare(this) == null
             val allowed = runCatching {
                 // The systemExempted type exists from Android 14; on 13 a foreground service needs no type.
-                // Android's own start reaching a pause keeps the paused notice: the pause goes on ([handle]).
-                val first = if (state.value.phase == VpnState.Phase.Paused && intent?.action == VpnService.SERVICE_INTERFACE) pausedNotice(state.value) else notification("Connecting…")
+                // Reaching a pause keeps the paused notice, whether the pause is this instance's or a kept one ([handle]).
+                val first = if (state.value.phase == VpnState.Phase.Paused) pausedNotice(state.value) else notification("Connecting…")
                 if (android.os.Build.VERSION.SDK_INT >= 34) startForeground(1, first, ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
                 else startForeground(1, first)
             }.isSuccess && consent
@@ -433,23 +464,85 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 if (state.value.phase == VpnState.Phase.Off) { stopWanted = true; return }
                 readFlags()
             }
-            // Refused while locked: the tunnel keeps running and keeps its restart policy.
-            ACTION_STOP -> if (!locked) teardown(null)
+            // Refused while locked: the tunnel keeps running and keeps its restart policy. Handled here and no longer
+            // waiting: the cleanup that may follow no longer reads it as a Stop still to come.
+            ACTION_STOP -> if (!locked) { stopDelivered = false; teardown(null) }
             // Nothing to pause (stale widget or sheet): don't leave an idle sticky service that a restart would turn into a connect.
             ACTION_PAUSE -> if (state.value.phase == VpnState.Phase.Off) stopWanted = true else if (!locked) pause(intent.getIntExtra(EXTRA_MINUTES, 15))
             else -> {
-                // A timed resume only ends its own pause. In a new process (killed while paused) it still reconnects.
+                // A timed resume ends only its own pause, and only once its end has come. A pause that outlived its
+                // service leaves its note ([onDestroy]), so the note [PauseNote.due] holds is what proves the alarm is
+                // that pause's: a stale one (a Stop or a manual start cleared it), an early one, or one for a pause
+                // since replaced does nothing. Nothing reconnects but in Off or Paused.
                 val p = intent?.getIntExtra(EXTRA_PAUSE, 0) ?: 0
-                if (p != 0 && pauses != 0 && (p != pauses || state.value.phase != VpnState.Phase.Paused)) {
-                    // Its start put up "Connecting…" if the pause had already ended: put the running notice back.
-                    if (state.value.phase == VpnState.Phase.On) { if (holding) notice(heldNotice) else notify(store.setup.value) } else stopWanted = state.value.phase == VpnState.Phase.Off
-                    return
+                if (p != 0) {
+                    val wake = intent?.getLongExtra(EXTRA_WAKE, 0L) ?: 0L
+                    val phase = state.value.phase
+                    // The note and the flags that end a pause are read as one, under [durable]: an unlocked Stop or a
+                    // revoke handed here either ended this pause before the read or is not yet acted on, so an alarm
+                    // never resumes a pause they ended, nor one whose service is already gone. Only the connect is
+                    // left outside this: it must not run under the lock.
+                    val due = synchronized(durable) {
+                        !destroyed && !stopDelivered && !revokedBySystem &&
+                            (phase == VpnState.Phase.Off || phase == VpnState.Phase.Paused) && when {
+                                // The note must be the very end this alarm was set for, and reached.
+                                wake > 0 -> PauseNote.due(this, wake)
+                                // An alarm from before the note carried its end: this pause must still be the one it
+                                // ends, and its note must have reached its own end too.
+                                pauses != 0 -> phase == VpnState.Phase.Paused && p == pauses && PauseNote.due(this)
+                                // Nor this process ever paused: the note is the only account of which pause it ends.
+                                else -> PauseNote.due(this)
+                            }
+                    }
+                    if (!due) {
+                        // Its start put up "Connecting…" over the running notice: put that back. A tunnel that runs is
+                        // not a stale alarm's to end.
+                        if (phase == VpnState.Phase.On) { if (holding) notice(heldNotice) else notify(store.setup.value); return }
+                        // A pause this instance still runs keeps it, its timer or its own wait to be resumed by hand:
+                        // this alarm is not its end.
+                        if (pausedLive(state.value)) return
+                        if (phase != VpnState.Phase.Off && phase != VpnState.Phase.Paused) return
+                        // A pause detached from its timer, whose end is still ahead (one that outlived its service):
+                        // taken up again for that same end, so this start neither reconnects early nor loses it by
+                        // stopping. Its note stands.
+                        PauseNote.pending(this)?.let { pause(0, again = true, wakeAt = it); return }
+                        // What is left is a note whose own end has come, or no note at all, and this alarm's identity
+                        // proves nothing of either. The noted end of this boot is what says whether a pause is still to
+                        // end: read under [durable] with the flags that end one, so a Stop handed here either ended the
+                        // pause before this read or is not yet acted on.
+                        val held = synchronized(durable) {
+                            val end = PauseNote.wake(this) ?: 0L
+                            if (end > 0 && end <= SystemClock.elapsedRealtime() && !destroyed && !stopDelivered && !revokedBySystem) end else 0L
+                        }
+                        // Noted and due under no Stop and no revoke: that pause's end has come, whatever pause the alarm
+                        // named and whether or not this process ever numbered one, so it connects here, in this
+                        // serialized command. Arming that same end again and stopping instead would cancel the wake it
+                        // arms as the service goes ([onDestroy]), leaving the pause with nothing to end it.
+                        if (held > 0) { connect(); return }
+                        // No note to end: a stale alarm, of a pause since stopped, resumed by hand or replaced. Nothing
+                        // reconnects on it, and the service goes.
+                        stopWanted = true
+                        return
+                    }
                 }
-                // Android's own start (after it killed the app, or Always-on) during a pause the user set: paused on until its end.
-                if ((intent == null || intent.action == VpnService.SERVICE_INTERFACE) && state.value.phase == VpnState.Phase.Off) PauseNote.wake(this)?.let { pause(0, again = true, wakeAt = it); return }
-                // Android's own start reaching a live pause (Always-on settings changed) keeps the pause: only its notice again.
-                if (intent?.action == VpnService.SERVICE_INTERFACE && state.value.phase == VpnState.Phase.Paused) {
-                    getSystemService(NotificationManager::class.java).notify(1, pausedNotice(state.value)); return
+                // Android's own start (after it killed the app, or Always-on): the VPN interface, or nothing named at
+                // all. Never a start the app made, which carries a request number ([ask]), nor one a notification's
+                // Resume makes, which names this service and no action. A pause it finds is kept, not ended by a
+                // reconnect the user never asked for.
+                if (p == 0 && (intent == null || intent.action == VpnService.SERVICE_INTERFACE)) {
+                    val paused = state.value
+                    // A pause this instance is running (its own timer, or one to resume by hand): only its flags and
+                    // its notice again, as Android's start may have changed them.
+                    if (pausedLive(paused)) {
+                        readFlags()
+                        getSystemService(NotificationManager::class.java).notify(1, pausedNotice(state.value))
+                        return
+                    }
+                    // A pause that outlived its service (Off after a kill, or Paused with no timer of this instance's)
+                    // still has its end noted: taken up again for that same end ([pause]), so this start neither
+                    // reconnects early nor ends it by stopping.
+                    if (paused.phase == VpnState.Phase.Off || paused.phase == VpnState.Phase.Paused) PauseNote.pending(this)?.let { pause(0, again = true, wakeAt = it); return }
+                    // No note, or one whose end has come: the start goes as any other.
                 }
                 connect(intent?.getBooleanExtra(EXTRA_UPDATED, false) == true)
             }
@@ -1656,7 +1749,60 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         main.post(::stopIfIdle)
     }
 
-    private val resumeIntent get() = PendingIntent.getBroadcast(this, 4, Intent(this, Resume::class.java).putExtra(EXTRA_PAUSE, pauses), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    /** The alarm's way in: which pause to end, and the end it was set for, so the start it brings can prove its own. */
+    private fun resumeIntent(wake: Long, flags: Int) = PendingIntent.getBroadcast(this, 4, Intent(this, Resume::class.java).putExtra(EXTRA_PAUSE, pauses).putExtra(EXTRA_WAKE, wake), PendingIntent.FLAG_IMMUTABLE or flags)
+
+    /** Wakes this process at [wake] ([EXTRA_WAKE]); true when the alarm is exact. Caller holds [lock]. */
+    private fun scheduleResume(wake: Long): Boolean {
+        val am = getSystemService(AlarmManager::class.java)
+        val at = resumeIntent(wake, PendingIntent.FLAG_UPDATE_CURRENT)
+        val exact = am.canScheduleExactAlarms() && runCatching { am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, wake, at) }.isSuccess
+        if (!exact) am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, wake, at)
+        return exact
+    }
+
+    /**
+     * Arms again the end a kept pause's note names, for a pause no alarm will end any more: the resume set for it was
+     * delivered to an instance that ended before [handle] could act on it ([onDestroy], or a callback of another pause).
+     * The note is then all that is left of that end, and it is armed under this process's own numbering, so the start it
+     * brings reads as that pause's end and never as Android's own ([resumeIntent]). Caller holds [durable]; false when
+     * nothing could be armed, and the pause must end instead ([endHeld]).
+     */
+    private fun rearmHeld(wake: Long): Boolean {
+        if (wake <= 0) return false
+        // The start an armed end brings must read as a pause's, never as Android's own ([resumeIntent], [handle]): a
+        // process that noted none yet numbers this one, and every later pause counts on from it.
+        if (pauses == 0) pauses = 1
+        return runCatching { scheduleResume(wake) }.isSuccess
+    }
+
+    /**
+     * Ends a pause whose end nothing will wake, and says so: its notice goes, the app is off, and the existing notice
+     * offers the reconnect the pause's own resume no longer will. Caller holds [durable], so a Stop handed here either
+     * ended the pause before this runs or finds it already gone.
+     */
+    private fun endHeld() {
+        endPause()
+        if (state.value.phase != VpnState.Phase.Off) state.value = VpnState()
+        AfterUpdate.tell(this, AfterUpdate.RESUME)
+    }
+
+    /** The notice a pause that outlived its service left; gone with the pause it speaks for. Caller holds [durable]. */
+    private fun cancelPausedNotice() { getSystemService(NotificationManager::class.java).cancel(PAUSED_ID) }
+
+    /** Ends the durable pause: its note, its alarm and the notice it left. Caller holds [durable]. */
+    private fun endPause() {
+        PauseNote.clear(this)
+        cancelPausedNotice()
+        runCatching { PendingIntent.getBroadcast(this, 4, Intent(this, Resume::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE) }
+            .getOrNull()?.let { getSystemService(AlarmManager::class.java).cancel(it) }
+    }
+
+    /** Ends a pause: no resume of its own, no note and no alarm for it. Caller holds [lock]. */
+    private fun cancelResume() {
+        resume?.cancel(); resume = null
+        synchronized(durable) { endPause() }
+    }
 
     /**
      * A pause's timed resume. The alarm wakes this receiver rather than starting the service itself, so the app runs even
@@ -1665,55 +1811,75 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
      */
     class Resume : android.content.BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
+            // The end it was set for goes with it: the service checks it against the pause's own note ([handle]).
             val pause = intent.getIntExtra(EXTRA_PAUSE, 0)
-            runCatching { ctx.startService(Intent(ctx, UnbraidVpn::class.java).putExtra(EXTRA_PAUSE, pause)) }
-                .onFailure { AfterUpdate.tell(ctx, AfterUpdate.RESUME) }
+            val wake = intent.getLongExtra(EXTRA_WAKE, 0L)
+            runCatching { ctx.startService(Intent(ctx, UnbraidVpn::class.java).putExtra(EXTRA_PAUSE, pause).putExtra(EXTRA_WAKE, wake)) }
+                // Said only of a pause still noted and reached: an alarm of one since stopped, resumed by hand or
+                // replaced is no resume that failed, and this receiver outlives the service that set it.
+                .onFailure { if (pause != 0 && due(ctx, wake)) AfterUpdate.tell(ctx, AfterUpdate.RESUME) }
+        }
+
+        /** Whether the pause this alarm was set for is still noted and reached. Read with the Stop that would clear it. */
+        private fun due(ctx: Context, wake: Long): Boolean = synchronized(durable) {
+            if (wake > 0) PauseNote.due(ctx, wake) else PauseNote.due(ctx)
         }
     }
 
-    private fun cancelResume() {
-        resume?.cancel(); resume = null
-        PauseNote.clear(this)
-        getSystemService(AlarmManager::class.java).cancel(resumeIntent)
-    }
+    /**
+     * Whether [p] is a pause this instance runs itself: one it times ([resume]), or one until resumed by hand, which
+     * only a running service holds — it leaves no note to outlive the service ([PauseNote]), so nothing timed can end
+     * or replace it by waking. A start that finds one keeps it: its notice stays, and an alarm of an older pause
+     * neither promotes nor ends it. A pause noted with no timer of this instance's ([onDestroy]) is not one; it is
+     * taken up again for its noted end ([pause]).
+     */
+    private fun pausedLive(p: VpnState) = p.phase == VpnState.Phase.Paused &&
+        (resume != null || (p.pausedUntil == 0L && synchronized(durable) { PauseNote.wake(this) == null }))
 
     /** Traffic leaves without the VPN until resumed, by hand or after [minutes]. Caller holds [lock]. */
     private fun pause(minutes: Int) = pause(if (minutes > 0) minutes * 60_000L else 0L, again = false, wakeAt = null)
 
     /**
      * Pauses for [ms] (0: until resumed by hand). [again]: a pause Android's own start found noted ([PauseNote]), in a
-     * new process with no engine running. Its end is noted and its alarm set before the engine stops, so a kill at any
-     * point after leaves a restart that pauses on, or reconnects.
+     * new process with no engine running, or the one this instance left to outlive its service. Its end is noted and its
+     * alarm set before the engine stops, so a kill at any point after leaves a restart that pauses on, or reconnects.
      */
     private fun pause(ms: Long, again: Boolean, wakeAt: Long?) {
-        if (state.value.phase != (if (again) VpnState.Phase.Off else VpnState.Phase.On)) return
+        val phase = state.value.phase
+        if (if (again) phase != VpnState.Phase.Off && phase != VpnState.Phase.Paused else phase != VpnState.Phase.On) return
         AfterUpdate.off(this) // paused by the user: an update never turns it back on
         // Read now: what the pause notice promises (apps offline or not) depends on them.
         val lockdown = isLockdownEnabled
         val alwaysOn = isAlwaysOn
+        // A pause restored keeps the start it already had, so its countdown doesn't begin again.
+        val began = state.value.takeIf { again }?.pausedAt?.takeIf { it > 0 }
         val pause = ++pauses
         // One deadline on the clock that counts sleep and ignores clock changes, for the coroutine and the alarm alike; a
         // noted one ([wakeAt]) kept as it was, so a pause restored after a kill never ends later.
         val wake = wakeAt ?: if (ms > 0) SystemClock.elapsedRealtime() + ms else 0L
         val until = if (wake > 0) System.currentTimeMillis() + (wake - SystemClock.elapsedRealtime()) else 0L
         // Only a pause with an end is noted: one until resumed by hand, kept by a note that couldn't be cleared, would never end.
-        if (wake > 0) PauseNote.note(this, wake) else PauseNote.clear(this)
-        // Short steps against the elapsed clock: a single delay doesn't count while the phone sleeps.
-        var exact = true
-        if (wake > 0) {
-            // The coroutine stalls while the phone sleeps; this wakes it so background traffic doesn't stay unprotected.
-            // On time when Android allows exact alarms; otherwise it may come somewhat later, and the notice says so.
-            val am = getSystemService(AlarmManager::class.java)
-            exact = am.canScheduleExactAlarms() && runCatching { am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, wake, resumeIntent) }.isSuccess
-            if (!exact) am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, wake, resumeIntent)
+        // Under [durable] with the alarm: a Stop or a revoke that invalidates them either ends this pause before they are
+        // written, or clears them after. One it ended, even a restored one, is not recorded or scheduled again.
+        val exact = synchronized(durable) {
+            if (stopDelivered || revokedBySystem) { endPause(); return }
+            if (wake > 0) PauseNote.note(this, wake) else PauseNote.clear(this)
+            // The coroutine stalls while the phone sleeps; this alarm wakes this process so background traffic doesn't
+            // stay unprotected. On time when Android allows exact alarms; otherwise it may come somewhat later, and the
+            // notice says so.
+            wake <= 0 || scheduleResume(wake)
         }
         if (!again) stopEngine()
+        // Never a Stop's: one handed to this instance and still queued ends this pause too, whoever set it ([onDestroy]).
         stopWanted = false
+        // Short steps against the elapsed clock: a single delay doesn't count while the phone sleeps.
         if (wake > 0) resume = scope.launch {
             while (SystemClock.elapsedRealtime() < wake) kotlinx.coroutines.delay((wake - SystemClock.elapsedRealtime()).coerceIn(1, 15_000))
-            lock.withLock { if (state.value.phase == VpnState.Phase.Paused && pauses == pause) connect() }
+            // A Stop or a revoke handed to this instance meanwhile ends the pause: this timer connects past neither.
+            lock.withLock { if (state.value.phase == VpnState.Phase.Paused && pauses == pause && !stopDelivered && !revokedBySystem) connect() }
         }
-        val paused = VpnState(VpnState.Phase.Paused, pausedUntil = until, pausedAt = System.currentTimeMillis(), pausedAbout = !exact, lockdown = lockdown, alwaysOn = alwaysOn)
+        val paused = VpnState(VpnState.Phase.Paused, pausedUntil = until, pausedAt = began ?: System.currentTimeMillis(), pausedAbout = !exact, lockdown = lockdown, alwaysOn = alwaysOn)
+        cancelPausedNotice() // the service's own notice, under its own id, speaks for the pause from here
         getSystemService(NotificationManager::class.java).notify(1, pausedNotice(paused))
         // Last: whoever sees Paused (a resume refused for lack of consent) finds the alarm and notice to cancel.
         state.value = paused
@@ -1725,7 +1891,23 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         return notification(if (p.pausedUntil <= 0) "Paused" else if (!p.pausedAbout) "Paused until $at" else "Paused until about $at", paused = true)
     }
 
-    override fun onRevoke() = stoppedOutside("Android turned off $APP's VPN: another VPN app took over, or it was disconnected in Android's settings.", revoked = true)
+    /**
+     * The pause a service that ended before showing it left only its note of ([onDestroy]): its end on the elapsed clock
+     * put on the wall clock, with Android's flags as they are now. About: nothing certifies an exact alarm for a pause
+     * no instance is timing.
+     */
+    private fun restated(held: Long): VpnState {
+        val now = System.currentTimeMillis()
+        return VpnState(VpnState.Phase.Paused, pausedUntil = now + (held - SystemClock.elapsedRealtime()), pausedAt = now,
+            pausedAbout = true, lockdown = isLockdownEnabled, alwaysOn = isAlwaysOn)
+    }
+
+    override fun onRevoke() {
+        // Read by the cleanup, which may be all that is left of this instance: the pause ends here, with its note and
+        // its alarm. Not of an instance that is no longer the live one: a late revoke ends no newer pause.
+        synchronized(durable) { if (current === this) { revokedBySystem = true; endPause() } }
+        stoppedOutside("Android turned off $APP's VPN: another VPN app took over, or it was disconnected in Android's settings.", revoked = true)
+    }
 
     override fun onDestroy() {
         // Killed without teardown: never leave a tunnel or an "On" state behind. Cleanup waits for whatever holds the
@@ -1734,7 +1916,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         if (current === this) current = null
         runCatching { unregisterReceiver(installed) }
         asked.update { a -> a?.takeIf { it.n > delivered } } // what it was handed it never will; newer ones go to the next
-        cancelResume()
+        // The local timer goes with the scope. A timed pause keeps its note and alarm, which the cleanup decides on: the
+        // tunnel it would have protected is already down ([pause]), and Android ending the service ends neither.
         scope.cancel()
         val before = cleanup
         cleanup = bg.launch {
@@ -1754,9 +1937,45 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 forgetLookups(this@UnbraidVpn)
                 failing = emptySet()
                 probe = null; links = emptyMap(); running = null; tags = emptyMap(); tunnelDns = emptyMap(); tcpOnly = emptySet()
-                cancelResume() // again: a pause that was still running when the service went may have set an alarm
+                // A timed pause still noted, that no Stop and no revoke ended, outlives the service: its note and alarm
+                // carry it to its own end, so the start the alarm brings still finds it ([handle]), and its notice stays
+                // under its own id so the user can still see the pause and disconnect. Its numbering is left as it is:
+                // only that pause's own end counts, and no pause is reset here. The note, not a timer of this instance's,
+                // is what a pause is kept by: a service Android started on a stale callback owns none, and must not end
+                // one that another instance left. Anything else ends with the service, as it always did.
+                // Under [durable]: the decision and its notice are one with the Stop that would invalidate them, so a
+                // Stop already handed here never races a notice left for a pause it ended.
+                synchronized(durable) {
+                    val paused = state.value
+                    // Read once: the note's end alone says whether this pause still outlives the service, and by when.
+                    val held = PauseNote.wake(this@UnbraidVpn) ?: 0L
+                    // A pause holds also when this instance never ran the command that would have said so (Android ended
+                    // it first): its state says Off, and its note is all it was left of that pause.
+                    val noted = when (paused.phase) {
+                        VpnState.Phase.Paused -> paused.pausedUntil > 0
+                        VpnState.Phase.Off -> true
+                        else -> false
+                    }
+                    val kept = noted && held > 0 && !stopDelivered && !revokedBySystem
+                    // No timer of this instance will resume the pause: its end has come already, and the alarm set for it
+                    // was delivered to this instance, or this instance never ran the command that would have taken it up
+                    // and its state still says Off, with the note alone left of the pause. Either way that same end is
+                    // armed again from the note before the pause is kept, or the pause ends and says so, rather than
+                    // outlive the service with nothing to wake it.
+                    val needsArm = kept && (paused.phase == VpnState.Phase.Off || held <= SystemClock.elapsedRealtime())
+                    if (!kept) {
+                        cancelResume() // its note, its alarm and its notice go with the pause they speak for
+                        if (state.value.phase != VpnState.Phase.Off) state.value = VpnState()
+                    } else if (needsArm && !rearmHeld(held)) endHeld()
+                    else {
+                        // An instance that never showed the pause (a new one Android ended before its command ran) shows
+                        // it from the note, which is what a start the alarm brings finds too ([handle]).
+                        val shown = if (paused.phase == VpnState.Phase.Paused) paused else restated(held)
+                        if (shown !== paused) state.value = shown
+                        getSystemService(NotificationManager::class.java).notify(PAUSED_ID, pausedNotice(shown))
+                    }
+                }
                 AfterUpdate.off(this@UnbraidVpn)
-                if (state.value.phase != VpnState.Phase.Off) state.value = VpnState()
             }
         }
         super.onDestroy()
