@@ -2,9 +2,12 @@ package app.unbraid
 
 import app.unbraid.data.AuthException
 import app.unbraid.data.Challenge
+import app.unbraid.data.Http
 import app.unbraid.data.Ivpn
+import app.unbraid.data.Link
 import app.unbraid.data.Location
 import app.unbraid.data.NordApi
+import app.unbraid.data.Provider
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.ui.ivpnKeyNote
@@ -16,6 +19,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Assert.fail
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -67,6 +71,7 @@ class IvpnTest {
     }
     private val list = Ivpn.parse(javaClass.getResource("/ivpn_servers.json")!!.readText())
     private val acct = Ivpn.Account("i-ABCD-EFGH-IJKL", "session", "cHJpdmF0ZS1wcml2YXRlLXByaXZhdGUtcHJpdmF0ZTE=", "172.16.34.56")
+    private fun encoded(a: Ivpn.Account) = NordApi.json.encodeToString(Ivpn.Account.serializer(), a)
 
     /** A new key is due by age, to finish a change, or to add the quantum-safe key; IVPN's answer decides what's kept. */
     /** A device release or a sign-in waits for a key change under way (the lock [app.unbraid.vpn.Rotation.run] holds). */
@@ -96,6 +101,8 @@ class IvpnTest {
         val next = Ivpn.rekeyed(200 to """{"status":200,"ip_address":"172.16.9.9","kem_cipher1":"good"}""", pending, 20 * day)
         assertEquals(Ivpn.Account(a.accountId, a.sessionToken, p.privateKey, "172.16.9.9", psk = PSK, keyAt = 20 * day), next)
         assertEquals(a.ipAddress, Ivpn.rekeyed(200 to """{"status":200,"kem_cipher1":"good"}""", pending, 0).ipAddress)
+        assertEquals(a.ipAddress, Ivpn.rekeyed(200 to """{"status":200,"ip_address":null,"kem_cipher1":"good"}""", pending, 0).ipAddress)
+        assertEquals(next.copy(ipAddress = a.ipAddress), Ivpn.rekeyed(200 to """{"kem_cipher1":"good"}""", pending, 20 * day))
         // Refused: the old key stays. Signed out elsewhere: a new sign-in. No usable quantum-safe key: never a plain key.
         try { Ivpn.rekeyed(200 to """{"status":422,"message":"bad"}""", pending, 0); fail() } catch (e: Ivpn.Rejected) { }
         try { Ivpn.rekeyed(200 to """{"status":601}""", pending, 0); fail() } catch (e: AuthException) { }
@@ -397,6 +404,343 @@ class IvpnTest {
         for (bad in listOf("", "i-ABCD", "x-ABCD-EFGH-IJKL", "1234567890")) {
             try { Ivpn.signIn(mapOf("account" to bad)); fail() } catch (e: IllegalArgumentException) { }
         }
+    }
+
+    /**
+     * IVPN takes the new key but its reply carries a quantum-safe key that can't be used, so the change stays staged.
+     * The resumed finish-only round, refused, must not throw that staged key away: IVPN may already hold the new key,
+     * so the old one may no longer work. The staged key, the current key, its PSK and its age all stay as saved.
+     */
+    @Test fun aMalformedKeyReplyThenARefusalKeepsTheStagedKey() {
+        val original = app.unbraid.data.Http.open
+        val day = 86_400_000L
+        val old = acct.copy(psk = PSK, keyAt = 10 * day)
+        val now = 18 * day
+        var store = NordApi.json.encodeToString(Ivpn.Account.serializer(), old)
+        val saved = mutableListOf<String>()
+        val save = { b: String -> saved += b; store = b; true }
+        val paths = mutableListOf<String>()
+        try {
+            // Success, but the key IVPN sent back doesn't open to a preshared key: nothing is saved away.
+            app.unbraid.data.Http.open = { u: java.net.URL ->
+                paths += u.path
+                FakeHttps(u, 200, """{"status":200,"ip_address":"172.16.9.9","kem_cipher1":"short"}""") as java.net.URLConnection
+            }
+            try { Ivpn.rotate(store, 7, now, false, save); fail() } catch (e: IOException) { assertFalse(e is Ivpn.Rejected || e is AuthException) }
+            assertTrue(saved.size >= 1)
+            val staged = Ivpn.account(store)
+            val pending = staged.pending ?: throw AssertionError("the staged key was not saved before the request")
+            assertEquals(old, staged.copy(pending = null))
+            assertTrue(pending.privateKey != old.privateKey)
+            // The finish-only round on the same account, refused by IVPN: the staged key must survive it.
+            app.unbraid.data.Http.open = { u: java.net.URL ->
+                paths += u.path
+                FakeHttps(u, 200, """{"status":422,"message":"the request was refused"}""") as java.net.URLConnection
+            }
+            try { Ivpn.rotate(store, 7, now + 60_000, true, save); fail() } catch (e: IOException) { }
+            assertEquals(listOf("/v4/session/wg/set", "/v4/session/wg/set"), paths)
+            val after = Ivpn.account(store)
+            val kept = after.pending ?: throw AssertionError("the refused finish threw the staged key away")
+            assertEquals(old, after.copy(pending = null))
+            assertEquals(pending.privateKey to pending.publicKey, kept.privateKey to kept.publicKey)
+            assertEquals(pending.kemPublic to pending.kemPrivate, kept.kemPublic to kept.kemPrivate)
+        } finally { app.unbraid.data.Http.open = original }
+    }
+
+    /**
+     * IVPN accepted the new key and address, but the save of the finished change fails, so only the staged key is on
+     * disk. Read back, resumed finish-only, refused: the staged key must stay, because the key IVPN now holds is the
+     * new one and the old one is exactly what the refusal must not fall back to.
+     */
+    @Test fun aCompletedKeyChangeWhoseSaveFailedIsKeptThroughARefusal() {
+        val original = app.unbraid.data.Http.open
+        val day = 86_400_000L
+        val old = acct.copy(psk = PSK, keyAt = 10 * day)
+        val now = 18 * day
+        var store = NordApi.json.encodeToString(Ivpn.Account.serializer(), old)
+        var saves = 0
+        val save = { b: String -> saves++; if (saves == 2) false else { store = b; true } }
+        val paths = mutableListOf<String>()
+        try {
+            // The key IVPN takes; the save that would hold it is refused, so the staged key is all that is kept.
+            app.unbraid.data.Http.open = { u: java.net.URL ->
+                paths += u.path
+                FakeHttps(u, 200, """{"status":200,"ip_address":"172.16.9.9","kem_cipher1":"good"}""") as java.net.URLConnection
+            }
+            assertFalse(Ivpn.rotate(store, 7, now, false, save))
+            assertTrue(saves >= 2)
+            assertEquals(listOf("/v4/session/wg/set"), paths)
+            val staged = Ivpn.account(store)
+            val pending = staged.pending ?: throw AssertionError("the staged key was not saved before the request")
+            assertEquals(old, staged.copy(pending = null))
+            assertTrue(pending.privateKey != old.privateKey)
+            // Resumed finish-only and refused: the staged key, the current key, its PSK and its age all stay.
+            app.unbraid.data.Http.open = { u: java.net.URL ->
+                paths += u.path
+                FakeHttps(u, 422, """{"status":422,"message":"the request was refused"}""") as java.net.URLConnection
+            }
+            val resumed = { b: String -> store = b; true }
+            try { Ivpn.rotate(store, 7, now + 60_000, true, resumed); fail() } catch (e: IOException) { }
+            assertEquals(2, paths.size)
+            assertEquals("/v4/session/wg/set", paths.last())
+            val after = Ivpn.account(store)
+            val kept = after.pending ?: throw AssertionError("the refused finish threw the staged key away")
+            assertEquals(old, after.copy(pending = null))
+            assertEquals(pending.privateKey to pending.publicKey, kept.privateKey to kept.publicKey)
+            assertEquals(pending.kemPublic to pending.kemPrivate, kept.kemPublic to kept.kemPrivate)
+        } finally { app.unbraid.data.Http.open = original }
+    }
+
+    /** Positive: a refusal of the first request withdraws the staged key and a lost reply keeps it, the old key working. */
+    @Test fun aFirstRefusalOrALostRequestLeavesTheOldKeyWorking() {
+        val original = app.unbraid.data.Http.open
+        val day = 86_400_000L
+        val old = acct.copy(psk = PSK, keyAt = 10 * day)
+        val now = 18 * day
+        var store = NordApi.json.encodeToString(Ivpn.Account.serializer(), old)
+        val save = { b: String -> store = b; true }
+        try {
+            for (http in listOf(200, 400, 422, 409)) {
+                store = encoded(old)
+                app.unbraid.data.Http.open = { u: java.net.URL ->
+                    FakeHttps(u, http, """{"status":422,"message":"the request was refused"}""")
+                }
+                val refusal = assertThrows(Ivpn.Rejected::class.java) { Ivpn.rotate(store, 7, now, false, save) }
+                val after = Ivpn.account(store)
+                assertEquals(http != 409, refusal.invalidKey)
+                assertEquals(http == 409, after.pending != null)
+                assertEquals(old, after.copy(pending = null))
+                assertEquals(old.privateKey to PSK, Ivpn.link(list, Location("ivpn", countryCode = "NL"), after).peer.let { it.privateKey to it.presharedKey })
+            }
+            // No answer at all: the request may have gone through, so the staged key is kept and the old one still used.
+            store = NordApi.json.encodeToString(Ivpn.Account.serializer(), old)
+            app.unbraid.data.Http.open = { u: java.net.URL -> throw IOException("network down") }
+            try { Ivpn.rotate(store, 7, now, false, save); fail() } catch (e: IOException) { assertFalse(e is Ivpn.Rejected) }
+            assertTrue(Ivpn.account(store).pending != null)
+            assertEquals(old.privateKey to PSK, Ivpn.link(list, Location("ivpn", countryCode = "NL"), Ivpn.account(store)).peer.let { it.privateKey to it.presharedKey })
+        } finally { app.unbraid.data.Http.open = original }
+    }
+
+    @Test fun aRefusedReplayWaitsForConnectAndPromotesTheSameCandidate() {
+        val original = Http.open
+        val old = acct.copy(psk = Base64.getEncoder().encodeToString(ByteArray(32) { 3 }), keyAt = 1)
+        val now = 18 * 86_400_000L
+        val prior = Ivpn.link(list, Location(Ivpn.id, countryCode = "NL"), old)
+        try {
+            for ((http, status) in listOf(200 to 423, 409 to 409, 400 to 422)) {
+                var saved = encoded(old)
+                var failPromotion = http == 409
+                val save = { blob: String ->
+                    if (failPromotion && Ivpn.account(blob).pending == null) { failPromotion = false; false }
+                    else { saved = blob; true }
+                }
+                var requests = 0
+                var code = 200
+                val good = """{"status":200,"ip_address":"172.16.9.9","kem_cipher1":"good"}"""
+                var body = if (failPromotion) good else """{"status":200,"kem_cipher1":{"echo":"SECRET"}}"""
+                Http.open = { u ->
+                    assertEquals("/v4/session/wg/set", u.path)
+                    assertTrue(Ivpn.account(saved).pending != null)
+                    requests++
+                    FakeHttps(u, code, body)
+                }
+                if (failPromotion) assertFalse(Ivpn.rotate(saved, 7, now, false, save))
+                else {
+                    val bad = assertThrows(IOException::class.java) { Ivpn.rotate(saved, 7, now, false, save) }
+                    assertFalse(bad is AuthException || bad is Ivpn.Rejected)
+                    assertFalse(bad.message.orEmpty().contains("SECRET"))
+                    assertNull(bad.cause)
+                }
+                val staged = Ivpn.account(saved).pending!!
+                assertFalse(Ivpn.trusts(prior, saved))
+
+                code = http; body = """{"status":$status,"message":"echo SECRET"}"""
+                val refused = assertThrows(IOException::class.java) { Ivpn.rotate(saved, 7, now + 1, true, save) }
+                assertFalse(refused is AuthException)
+                assertFalse(refused.message.orEmpty().contains("SECRET") || refused.message.orEmpty().contains("stays"))
+                val parked = saved
+                repeat(2) { assertFalse(Ivpn.rotate(saved, 7, now + 2, true, save)) }
+                assertEquals(2, requests)
+                assertEquals(parked, saved)
+                val kept = Ivpn.account(parked).pending!!
+                assertEquals(listOf(staged.privateKey, staged.publicKey, staged.kemPublic, staged.kemPrivate),
+                    listOf(kept.privateKey, kept.publicKey, kept.kemPublic, kept.kemPrivate))
+                assertEquals(old, Ivpn.account(parked).copy(pending = null))
+                assertFalse(Ivpn.trusts(prior, parked))
+
+                code = 503; body = good
+                assertThrows(IOException::class.java) { Ivpn.rotate(saved, 7, now + 3, false, save) }
+                assertEquals(parked, saved)
+                assertFalse(Ivpn.trusts(prior, saved))
+
+                code = 200
+                assertTrue(Ivpn.rotate(saved, 7, now + 4, false, save))
+                assertEquals(4, requests)
+                assertEquals(old.copy(privateKey = staged.privateKey, psk = PSK, ipAddress = "172.16.9.9", keyAt = now + 4), Ivpn.account(saved))
+                assertFalse(Ivpn.trusts(prior, saved))
+            }
+        } finally { Http.open = original }
+    }
+
+    @Test fun repeatedMalformedAcknowledgementsWaitForConnect() {
+        val original = Http.open
+        val old = acct.copy(psk = PSK, keyAt = 1)
+        val now = 18 * 86_400_000L
+        var saved = encoded(old)
+        val save = { blob: String -> saved = blob; true }
+        var requests = 0
+        try {
+            Http.open = { u ->
+                assertEquals("/v4/session/wg/set", u.path)
+                requests++
+                FakeHttps(u, 200, if (requests <= 2) """{"status":200,"kem_cipher1":{}}"""
+                    else """{"status":200,"ip_address":"172.16.9.9","kem_cipher1":"good"}""")
+            }
+            assertThrows(IOException::class.java) { Ivpn.rotate(saved, 7, now, false, save) }
+            val staged = Ivpn.account(saved).pending!!
+            assertTrue(staged.unconfirmed)
+            assertFalse(staged.postponed)
+            assertThrows(IOException::class.java) { Ivpn.rotate(saved, 7, now + 1, true, save) }
+            assertEquals(old.copy(pending = staged.copy(postponed = true)), Ivpn.account(saved))
+            assertFalse(Ivpn.rotate(saved, 7, now + 2, true, save))
+            assertEquals(2, requests)
+
+            assertTrue(Ivpn.rotate(saved, 7, now + 3, false, save))
+            assertEquals(3, requests)
+            assertEquals(old.copy(privateKey = staged.privateKey, ipAddress = "172.16.9.9", keyAt = now + 3), Ivpn.account(saved))
+        } finally { Http.open = original }
+    }
+
+    @Test fun appServerErrorOnHttpRefusalKeepsAnAcknowledgedCandidateEligibleForFinish() {
+        val original = Http.open
+        val old = acct.copy(psk = PSK, keyAt = 1)
+        val now = 18 * 86_400_000L
+        var saved = encoded(old)
+        var saves = 0
+        val save = { blob: String -> saves++; saved = blob; true }
+        try {
+            Http.open = { u -> FakeHttps(u, 200, """{"status":200,"kem_cipher1":"short"}""") }
+            assertThrows(IOException::class.java) { Ivpn.rotate(saved, 7, now, false, save) }
+            val acknowledged = saved
+            val staged = Ivpn.account(acknowledged).pending!!
+            assertTrue(staged.unconfirmed)
+            assertFalse(staged.postponed)
+
+            val savesBeforeReplay = saves
+            Http.open = { u -> FakeHttps(u, 409, """{"status":503,"kem_cipher1":"good"}""") }
+            val failure = assertThrows(IOException::class.java) { Ivpn.rotate(saved, 7, now + 1, true, save) }
+            assertFalse(failure is Ivpn.Rejected || failure is AuthException)
+            assertEquals(savesBeforeReplay, saves)
+            assertEquals(acknowledged, saved)
+
+            Http.open = { u -> FakeHttps(u, 200, """{"status":200,"kem_cipher1":"good"}""") }
+            assertTrue(Ivpn.rotate(saved, 7, now + 2, true, save))
+            assertEquals(old.copy(privateKey = staged.privateKey, keyAt = now + 2), Ivpn.account(saved))
+        } finally { Http.open = original }
+    }
+
+    @Test fun onlyTheMarkedProviderRoutesAreBlockedBeforeAnyLinkIsChosen() {
+        val original = Http.open
+        val old = acct.copy(psk = PSK)
+        var saved = encoded(old)
+        val route = Route("ivpn", Location(Ivpn.id, countryCode = "NL"))
+        val prior = Ivpn.link(list, route.loc, old)
+        val pin = route.copy(id = "pin", loc = route.loc.copy(pinned = prior.server))
+        val own = route.copy(id = "own", wg = prior.peer)
+        val other = route.copy(id = "other", loc = route.loc.copy(provider = "other"))
+        val otherLink = prior.copy(peer = prior.peer.copy(privateKey = PSK))
+        val impostor = object : Provider by Ivpn {
+            override fun trusts(link: Link, account: String) = true
+        }
+        val setup = Setup(routes = listOf(route, pin, own, other), defaultRoute = route.id,
+            apps = mapOf("test.pin" to pin.id, "test.own" to own.id, "test.other" to other.id))
+        try {
+            Http.open = { u -> FakeHttps(u, 200, """{"status":200,"ip_address":"not-an-IP","kem_cipher1":"good"}""") }
+            assertThrows(IOException::class.java) { Ivpn.rotate(saved, 7, 18 * 86_400_000L, false) { saved = it; true } }
+            Http.open = { u -> throw AssertionError("Unexpected network request: ${u.path}") }
+            val accounts = mapOf(Ivpn.id to saved, "other" to saved)
+            val keep = mapOf(route.id to prior, other.id to otherLink)
+            val cached = mapOf(LinkPicker.cacheKey(route) to prior, LinkPicker.cacheKey(pin) to prior)
+            for (offline in listOf(true, false)) {
+                val picked = LinkPicker.pick(setup, keep, setup, accounts, accounts, cached, offline = offline) {
+                    if (it == Ivpn.id) Ivpn else impostor
+                }
+                assertEquals(setOf(own.id, other.id), picked.links.keys)
+                assertEquals(setOf(route.id, pin.id), picked.blocked.keys)
+                for (e in picked.blocked.values) {
+                    assertTrue(e is AuthException)
+                    assertTrue(e.message.orEmpty().contains("Sign in to IVPN again"))
+                }
+            }
+            assertThrows(AuthException::class.java) { Ivpn.connect(pin.loc, saved) }
+            assertFalse(Ivpn.trusts(prior, saved))
+            val only = Setup(routes = listOf(route), defaultRoute = route.id)
+            assertEquals(setOf(route.id), LinkPicker.pick(only, keep, only, accounts, accounts, cached, offline = true) { impostor }.links.keys)
+        } finally { Http.open = original }
+    }
+
+    @Test fun uncertainRepliesKeepLegacyPendingAndTheOldRouteEligible() {
+        val original = Http.open
+        val old = acct.copy(psk = PSK, keyAt = 1)
+        val now = 18 * 86_400_000L
+        val route = Route("ivpn", Location(Ivpn.id, countryCode = "NL"))
+        val prior = Ivpn.link(list, route.loc, old)
+        val setup = Setup(routes = listOf(route), defaultRoute = route.id)
+        try {
+            var saved = encoded(old)
+            val save = { blob: String -> saved = blob; true }
+            Http.open = { u -> FakeHttps(u, 200, """{"status":423}""") }
+            assertThrows(IOException::class.java) { Ivpn.rotate(saved, 7, now, false, save) }
+            val staged = saved
+            assertTrue(Ivpn.account(staged).pending != null)
+            for ((http, body) in listOf(
+                202 to """{"status":200,"kem_cipher1":"short"}""",
+                202 to """{"status":200,"kem_cipher1":"good"}""",
+                429 to """{"status":200,"kem_cipher1":"good"}""",
+                503 to """{"status":200,"kem_cipher1":"good"}""",
+                200 to """{"status":200,"kem_cipher1":"SECRET" """,
+                200 to """{"status":{"echo":"SECRET"},"kem_cipher1":"good"}""",
+                401 to "",
+                200 to """{"status":601,"kem_cipher1":{"echo":"SECRET"}}""",
+            )) {
+                var sent = false
+                Http.open = { u -> sent = true; FakeHttps(u, http, body) }
+                val e = assertThrows(IOException::class.java) { Ivpn.rotate(saved, 7, now + 1, true, save) }
+                assertTrue(sent)
+                assertEquals(http == 401 || body.contains("601"), e is AuthException)
+                assertFalse(e is Ivpn.Rejected || e.message.orEmpty().contains("SECRET"))
+                assertEquals(staged, saved)
+            }
+            val accounts = mapOf(Ivpn.id to saved)
+            assertTrue(Ivpn.trusts(prior, saved))
+            val kept = LinkPicker.pick(setup, mapOf(route.id to prior), setup, accounts, accounts, emptyMap(), offline = true) { Ivpn }
+            assertSame(prior, kept.links[route.id])
+            assertTrue(kept.blocked.isEmpty())
+        } finally { Http.open = original }
+    }
+
+    @Test fun aReplyCannotOverwriteAnAccountReplacedOrRemovedDuringTheRequest() {
+        val original = Http.open
+        val old = encoded(acct.copy(psk = PSK))
+        val now = 18 * 86_400_000L
+        try {
+            Http.open = { throw AssertionError("The staged account was not saved") }
+            assertFalse(Ivpn.rotate(old, 7, now, false) { false })
+            for (replacement in listOf(null, encoded(acct.copy(sessionToken = "new-session", psk = PSK)))) {
+                var saved: String? = old
+                var expect = old
+                val save = { blob: String ->
+                    if (saved != expect) false else { saved = blob; expect = blob; true }
+                }
+                Http.open = { u ->
+                    assertTrue(Ivpn.account(saved!!).pending != null)
+                    saved = replacement
+                    FakeHttps(u, 200, """{"status":200,"ip_address":"172.16.9.9","kem_cipher1":"good"}""")
+                }
+                assertFalse(Ivpn.rotate(old, 7, now, false, save))
+                assertEquals(replacement, saved)
+            }
+        } finally { Http.open = original }
     }
 
     /** A disguise saved before Shadowsocks existed (V2Ray server and WireGuard port only) still reads as V2Ray. */

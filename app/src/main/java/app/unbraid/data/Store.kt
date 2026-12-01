@@ -434,7 +434,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     // A Keystore hiccup must not crash a tap: the change stays in memory, the banner says so, and a retry writes it.
     private fun saveSetup() = safely { seal("setup.bin", explicit.encodeToString(Setup.serializer(), _setup.value.stamped)) }
         .also { if (!it) Log.e("Unbraid", "store: setup not saved"); failed(setup = !it) }
-    private fun saveAccounts() = safely { seal("accounts.bin", json.encodeToString(accountsSer, _accounts.value)) }
+    private fun saveAccounts(accounts: Map<String, String> = _accounts.value) = safely { seal("accounts.bin", json.encodeToString(accountsSer, accounts)) }
         .also { if (!it) Log.e("Unbraid", "store: accounts not saved"); failed(accounts = !it); if (it) settled() }
     private inline fun safely(f: () -> Boolean) = runCatching(f).getOrDefault(false)
 
@@ -741,11 +741,12 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
      */
     @Synchronized
     fun replaceAccount(provider: String, expect: String, blob: String): Boolean {
-        if (_unreadable.value || _accounts.value[provider] != expect) return false
-        _accounts.update { it + (provider to blob) }
-        if (saveAccounts()) return true
-        _accounts.update { it + (provider to expect) }
-        return false
+        val current = _accounts.value
+        if (_unreadable.value || current[provider] != expect) return false
+        val next = current + (provider to blob)
+        if (!saveAccounts(next)) return false
+        _accounts.value = next
+        return true
     }
 
     /** Preview builds kept the Nord token and key in their own files. Only while there is no accounts file at all. */

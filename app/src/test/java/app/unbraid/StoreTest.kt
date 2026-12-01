@@ -33,6 +33,11 @@ import app.unbraid.data.newSetup
 import app.unbraid.data.UpdateState
 import app.unbraid.data.Release
 import app.unbraid.support.NudgeState
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -57,6 +62,35 @@ class StoreTest {
     private val key: SecretKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
 
     private val installedSigner = AppIdentity("ab".repeat(32), emptySet())
+
+    @Test fun accountReplacementIsPublishedOnlyAfterItIsSaved() = runBlocking {
+        val dir = tmp.newFolder()
+        val store = Store(dir) { key }
+        val old = mapOf("ivpn" to "staged", "nord" to "unrelated")
+        val next = old + ("ivpn" to "promoted")
+        old.forEach { (id, blob) -> assertTrue(store.account(id, blob)) }
+        val seen = mutableListOf<Map<String, String>>()
+        val collect = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            store.accounts.collect { seen += it }
+        }
+        try {
+            val temp = File(dir, "accounts.bin.tmp")
+            assertTrue(temp.mkdir())
+            temp.resolve("block").writeText("x")
+            assertFalse(store.replaceAccount("ivpn", "staged", "failed"))
+            assertEquals(listOf(old), seen)
+            assertEquals(old, Store(dir) { key }.accounts.value)
+            assertTrue(store.unsaved.value)
+
+            assertTrue(temp.deleteRecursively())
+            assertFalse(store.replaceAccount("ivpn", "stale", "wrong"))
+            assertEquals(listOf(old), seen)
+            assertTrue(store.replaceAccount("ivpn", "staged", "promoted"))
+            assertEquals(listOf(old, next), seen)
+            assertEquals(next, Store(dir) { key }.accounts.value)
+            assertFalse(store.unsaved.value)
+        } finally { collect.cancelAndJoin() }
+    }
 
     private fun legacy(dir: File, setup: Setup): Store {
         val file = File(dir, "setup.bin")

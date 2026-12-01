@@ -3,7 +3,11 @@ package app.unbraid.data
 import app.unbraid.APP
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import java.io.IOException
 import kotlin.math.roundToInt
@@ -42,10 +46,13 @@ object Ivpn : Provider {
     )
 
     @Serializable
-    data class Pending(val privateKey: String, val publicKey: String, val kemPublic: String, val kemPrivate: String)
-
-    @Serializable
-    private class SetReply(val status: Int? = null, @SerialName("ip_address") val ipAddress: String? = null, @SerialName("kem_cipher1") val kemCipher: String? = null)
+    data class Pending(
+        val privateKey: String, val publicKey: String, val kemPublic: String, val kemPrivate: String,
+        /** IVPN accepted the change, but we couldn't save a usable new config. Don't use the old key. */
+        val unconfirmed: Boolean = false,
+        /** A replay was refused or couldn't confirm the key. Keep the exact candidate for an ordinary connect. */
+        val postponed: Boolean = false,
+    )
 
     @Serializable
     private class WgReply(@SerialName("ip_address") val ipAddress: String? = null, @SerialName("kem_cipher1") val kemCipher: String? = null)
@@ -198,25 +205,46 @@ object Ivpn : Provider {
     /** The plan's device limit as read at sign-in; unbraid always holds one session. */
     /** A cached tunnel stands in only if it was made for this sign-in: its key and quantum-safe key both match. */
     override fun trusts(link: Link, account: String): Boolean =
-        link !is WgLink || runCatching { account(account).let { link.peer.privateKey == it.privateKey && link.peer.presharedKey == it.psk } }.getOrDefault(false)
+        link !is WgLink || runCatching { account(account).let {
+            it.pending?.unconfirmed != true && link.peer.privateKey == it.privateKey && link.peer.presharedKey == it.psk
+        } }.getOrDefault(false)
+
+    internal fun renewalBlock(blob: String): AuthException? = runCatching { account(blob) }.getOrNull()?.let(::renewalBlock)
+
+    private fun renewalBlock(a: Account): AuthException? = if (a.pending?.unconfirmed == true)
+        AuthException("IVPN couldn't confirm this phone's WireGuard key. Sign in to IVPN again") else null
 
     /**
      * A new WireGuard and quantum-safe key on the same session (`POST /v4/session/wg/set`, as IVPN's apps do with no
-     * tunnel up). The new key is saved before IVPN hears of it and retried as is after a lost reply. IVPN answering
-     * with an error leaves the old key in place; a reply without a usable quantum-safe key can't be used, so the
-     * page then asks for a new sign-in.
+     * tunnel up). The new key is saved before IVPN hears of it and retried as is after a lost reply. A refusal of a
+     * replay doesn't tell us what happened to the first request.
      */
     override fun rotate(account: String, days: Int?, now: Long, finishOnly: Boolean, save: (String) -> Boolean): Boolean {
         var a = account(account)
-        if (!due(a, days, now) || (finishOnly && a.pending == null)) return false
+        val resumed = a.pending != null
+        if (!due(a, days, now) || (finishOnly && (!resumed || a.pending?.postponed == true))) return false
         val p = a.pending ?: WgKeys.generate().let { k -> kyber.keyPair().let { (pub, priv) -> Pending(k.private, k.public, pub, priv) } }
-        if (a.pending == null) { a = a.copy(pending = p); if (!save(encode(a))) return false }
+        if (!resumed) { a = a.copy(pending = p); if (!save(encode(a))) return false }
+        fun unconfirm() {
+            val pending = p.copy(unconfirmed = true, postponed = p.postponed || p.unconfirmed)
+            if (pending != p) save(encode(a.copy(pending = pending)))
+        }
         val reply = postJsonRaw("$API/v4/session/wg/set", buildJsonObject {
             put("session_token", a.sessionToken); put("public_key", p.publicKey); put("connected_public_key", "")
             put("kem_public_key1", p.kemPublic); put("kem_library_version", KEM_VERSION)
         }.toString())
-        val next = try { rekeyed(reply, a, now) } catch (e: Rejected) { save(encode(a.copy(pending = null))); throw e }
-        return save(encode(next))
+        var acknowledged = false
+        val next = try {
+            rekeyed(reply, a, now) { acknowledged = true }
+        } catch (e: Rejected) {
+            if (!resumed && e.invalidKey) save(encode(a.copy(pending = null)))
+            else if (resumed && !p.postponed) save(encode(a.copy(pending = p.copy(postponed = true))))
+            throw e
+        } catch (e: IOException) {
+            if (acknowledged) unconfirm()
+            throw e
+        }
+        return save(encode(next)).also { if (!it) unconfirm() }
     }
 
     /** An unfinished change, a missing quantum-safe key, or a key [days] old (null = never by age). */
@@ -226,24 +254,39 @@ object Ivpn : Provider {
     private val REFUSED = (400..499).filterNot { it in BUSY || it == 401 }.toSet()
     private val again get() = app.unbraid.vpn.Fail("IVPN didn't answer the key change. It is tried again")
 
-    /** IVPN refused the new key: the old one still works. */
-    internal class Rejected(message: String) : app.unbraid.vpn.Fail(message)
+    internal class Rejected(val invalidKey: Boolean) : app.unbraid.vpn.Fail("IVPN didn't confirm the key change")
 
-    internal fun rekeyed(reply: Pair<Int, String>, a: Account, now: Long): Account {
+    internal fun rekeyed(reply: Pair<Int, String>, a: Account, now: Long, acknowledged: () -> Unit = {}): Account {
         val p = requireNotNull(a.pending)
-        if (reply.first == 401) throw AuthException("IVPN signed this phone out. Sign in again")
-        val o = Http.parsed("IVPN") { NordApi.json.decodeFromString(SetReply.serializer(), reply.second) }
-        when (o.status ?: reply.first) {
-            200 -> Unit
-            401, 601 -> throw AuthException("IVPN signed this phone out. Sign in again")
-            // A plain refusal of the request: the old key stays. Anything else (busy, server error) may hide an earlier
-            // change that went through, so the new key is kept and tried again.
-            in REFUSED -> if (reply.first < 500 && reply.first !in BUSY) throw Rejected("IVPN didn't take the new key; the current one stays") else throw again
-            else -> throw again
+        val (http, body) = reply
+        fun signedOut(): Nothing = throw AuthException("IVPN signed this phone out. Sign in again")
+        if (http == 401 || http == 601) signedOut()
+        // Read the envelope before the config fields: a malformed KEM or address mustn't hide an explicit success.
+        val (o, status) = try {
+            val fields = Http.parsed("IVPN") { NordApi.json.parseToJsonElement(body) as? JsonObject ?: throw again }
+            fields to fields["status"]?.takeUnless { it == JsonNull }?.let { (it as? JsonPrimitive)?.intOrNull ?: throw again }
+        } catch (e: IOException) {
+            // The HTTP refusal alone can postpone a replay, but an unreadable body can't confirm an invalid key.
+            if (http in REFUSED) throw Rejected(invalidKey = false)
+            throw e
         }
-        val psk = o.kemCipher?.let { c -> runCatching { kyber.psk(p.kemPrivate, c) }.getOrNull()?.takeIf(::isKey) }
+        if (status == 401 || status == 601) signedOut()
+        if (http in BUSY || status in BUSY) throw again
+        if (http in 400..499 && status != null && status in 500..599) throw again
+        if (http in REFUSED || (http == 200 && status in REFUSED)) {
+            val invalidKey = (http == 422 && (status == null || status == 422)) ||
+                ((http == 200 || http == 400) && status == 422)
+            throw Rejected(invalidKey)
+        }
+        if (http != 200 || (status != null && status != 200)) throw again
+        if (status == 200) acknowledged()
+
+        fun stringField(name: String) = (o[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val psk = stringField("kem_cipher1")?.let { c -> runCatching { kyber.psk(p.kemPrivate, c) }.getOrNull()?.takeIf(::isKey) }
             ?: throw app.unbraid.vpn.Fail("IVPN didn't send a quantum-safe key for the new key. Sign in to IVPN again")
-        val ip = o.ipAddress?.let { Addr.assigned(it) ?: throw Addr.unexpected("IVPN") } ?: a.ipAddress
+        val address = o["ip_address"]
+        val ip = if (address == null || address == JsonNull) a.ipAddress
+            else stringField("ip_address")?.let(Addr::assigned) ?: throw Addr.unexpected("IVPN")
         return a.copy(privateKey = p.privateKey, psk = psk, ipAddress = ip, keyAt = now, pending = null)
     }
 
@@ -378,13 +421,15 @@ object Ivpn : Provider {
 
     // A pinned server is looked up in the current list (its address and key may have changed); the saved one only offline.
     override fun connect(loc: Location, account: String): Link {
+        val a = account(account)
+        renewalBlock(a)?.let { throw it }
         var l = if (loc.pinned == null) fetch(true) else runCatching { fetch() }.getOrNull()
         // A list that leaves the pinned host out is read once more: one glitch there would otherwise block the pin,
         // which the running VPN remembers for the rest of its session. Only a second read that came back without the
         // host confirms it is gone; one that fails says nothing, so its failure stands as when the list can't be read.
         val pin = loc.pinned
         if (l != null && pin != null && l.wireguard.none { g -> g.hosts.any { it.hostname == pin.host } }) l = fetch()
-        return link(l, loc, account(account))
+        return link(l, loc, a)
     }
 
     override fun servers(loc: Location, account: String, limit: Int): List<Server> =

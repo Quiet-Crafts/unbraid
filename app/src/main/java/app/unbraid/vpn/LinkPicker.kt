@@ -4,6 +4,7 @@ import app.unbraid.data.Addr
 import app.unbraid.data.AuthException
 import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
+import app.unbraid.data.Ivpn
 import app.unbraid.data.Link
 import app.unbraid.data.Mullvad
 import app.unbraid.data.OvpnLink
@@ -152,6 +153,9 @@ object LinkPicker {
             refused[r.id]?.let { blocked[r.id] = it; continue }
             // Also a route given a server still waiting for its config, however it got there.
             if (r.keyless || setup.servers.any { it.id == r.own && it.keyless }) { blocked[r.id] = KeyLeftOut(r.name); continue }
+            if (!r.imported && r.loc.provider == Ivpn.id && providers(Ivpn.id) === Ivpn) {
+                accounts[Ivpn.id]?.let(Ivpn::renewalBlock)?.let { blocked[r.id] = it; continue }
+            }
             // A Via that can't be used stops the route before its provider is asked anything (PIA's set-up would reach the exit).
             (Compiler.socksRouteProblem(setup, r) ?: setup.viaProblem(r))?.let { blocked[r.id] = Fail(it); continue }
             val link = try { when {
