@@ -1086,7 +1086,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 if (!retryCurrent()) return
                 if (!install(srv, setup, ready, accounts, seen, pinRetry)) return
             }
-            Ask(srv, setup, accounts, ready, applied, appliedAccounts, refusedFor(setup, accounts), store.lastLinks, generation, seen)
+            Ask(srv, setup, accounts, ready, applied, appliedAccounts, refusedFor(setup, accounts), store.lastLinks(accounts), generation, seen)
         }
         // A route without a tunnel (signed out, refused, unreachable) is blocked; the others keep running. Tunnels come
         // from the offline pass, which already dropped any a changed location or account can't keep.
@@ -1104,7 +1104,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             // A provider list read meanwhile may rule out a server picked from an older one (Mullvad-owned only): picked again.
             if (store.restoreGeneration != ask.seen || !LinkPicker.stillSuits(ask.setup, picked.links, Providers::get)) { scope.launch { reload() }; return }
             noteRefusals(ask.setup, ask.accounts, picked)
-            runCatching { store.rememberLinks(picked.remember) }.onFailure { Log.w(TAG, "last servers not saved") }
+            runCatching { store.rememberLinks(picked.remember, ask.accounts) }.onFailure { Log.w(TAG, "last servers not saved") }
             val applied = install(ask.srv, ask.setup, picked, ask.accounts, ask.seen, pinRetry)
             if (timeMullvad) Log.d(TAG, "Mullvad location apply: ${SystemClock.elapsedRealtime() - pickedAt} ms, applied=$applied")
         }
@@ -1395,7 +1395,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         }.toMap()
         if (confirmed.isEmpty()) return
         val saved = confirmed.mapNotNull { (id, link) -> setup.route(id)?.let { LinkPicker.cacheKey(it) to link } }.toMap()
-        runCatching { store.rememberLinks(saved) }.onSuccess { links = links + confirmed }
+        runCatching { store.rememberLinks(saved, appliedAccounts) }.onSuccess { links = links + confirmed }
             .onFailure { Log.w(TAG, "last servers not saved") }
     }
 
@@ -1438,10 +1438,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /** Caller holds [lock]. */
     private fun pickLinks(setup: Setup, keep: Map<String, Link>, accounts: Map<String, String>, avoid: Set<String> = emptySet(), offline: Boolean = false): LinkPicker.Result {
-        val r = LinkPicker.pick(setup, keep, applied, appliedAccounts, accounts, store.lastLinks, avoid + failing, refusedFor(setup, accounts), offline, portStep, Providers::get)
+        val r = LinkPicker.pick(setup, keep, applied, appliedAccounts, accounts, store.lastLinks(accounts), avoid + failing, refusedFor(setup, accounts), offline, portStep, Providers::get)
         noteRefusals(setup, accounts, r)
         // Only a fallback cache: failing to write it never stops a connection.
-        if (!offline) runCatching { store.rememberLinks(r.remember) }.onFailure { Log.w(TAG, "last servers not saved") }
+        if (!offline) runCatching { store.rememberLinks(r.remember, accounts) }.onFailure { Log.w(TAG, "last servers not saved") }
         return r
     }
 

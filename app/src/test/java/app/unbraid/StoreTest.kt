@@ -3,7 +3,19 @@ package app.unbraid
 import app.unbraid.data.AppIdentity
 import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
+import app.unbraid.data.ExpressVpn
 import app.unbraid.data.InstallState
+import app.unbraid.data.Ivpn
+import app.unbraid.data.KeyProvider
+import app.unbraid.data.Link
+import app.unbraid.data.Mullvad
+import app.unbraid.data.Nord
+import app.unbraid.data.OvpnLink
+import app.unbraid.data.OvpnProfile
+import app.unbraid.data.Pia
+import app.unbraid.data.Server
+import app.unbraid.data.WgLink
+import app.unbraid.data.Windscribe
 import app.unbraid.data.checkedApps
 import app.unbraid.data.Filter
 import app.unbraid.data.Home
@@ -21,6 +33,13 @@ import app.unbraid.data.newSetup
 import app.unbraid.data.UpdateState
 import app.unbraid.data.Release
 import app.unbraid.support.NudgeState
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -248,6 +267,313 @@ class StoreTest {
         assertTrue(s.lastLinks.isEmpty())
     }
 
+    /**
+     * A sign-out's prune can fail to reach the disk, and the record it removed stays there. It holds the old account's
+     * own device key, so it must not be offered to the account signed in next. Fixtures of its own, so this reads the
+     * same on the code from before cached links were owned.
+     */
+    @Test fun aFailedPruneLeavesTheNextAccountNoLink() {
+        val dir = tmp.newFolder()
+        val keyA = "A".repeat(44)
+        val keyB = "B".repeat(44)
+        val link = app.unbraid.data.WgLink(
+            app.unbraid.data.Server("se-1", "se-1.example", "198.51.100.7", "c2VydmVy", 0),
+            app.unbraid.data.WgPeer("se-1", keyA, listOf("10.64.0.1/32"), "c2VydmVy", endpoint = "198.51.100.7:51820", allowedIps = listOf("0.0.0.0/0")),
+        )
+        fun account(key: String) = NordApi.json.encodeToString(app.unbraid.data.Mullvad.Account.serializer(),
+            app.unbraid.data.Mullvad.Account("1234567890123456", key, "10.64.0.1/32", "device"))
+        File(dir, "links.bin").writeBytes(sealed("{\"mullvad|se\":${NordApi.json.encodeToJsonElement(app.unbraid.data.Link.serializer(), link)}}"))
+        File(dir, "accounts.bin").writeBytes(sealed(kotlinx.serialization.json.JsonObject(
+            mapOf("mullvad" to kotlinx.serialization.json.JsonPrimitive(account(keyA)))).toString()))
+        // A's saved cache is usable as it stands.
+        assertEquals(setOf("mullvad|se"), Store(dir) { key }.lastLinks.keys)
+        // The prune can't be written: links.bin.tmp is a directory that isn't empty, so the record survives the sign-out.
+        File(dir, "links.bin.tmp").apply { mkdir(); resolve("block").writeText("x") }
+        val s = Store(dir) { key }
+        assertTrue(s.signOut("mullvad") != null)
+        assertTrue(opened(File(dir, "links.bin")).contains("mullvad|se"))
+        // B signs in over that record: it is the account before it, so B is offered nothing.
+        assertTrue(s.account("mullvad", account(keyB)))
+        assertTrue(s.lastLinks.isEmpty())
+        assertTrue(Store(dir) { key }.lastLinks.isEmpty())
+    }
+
+    /**
+     * A failed sign-out prune leaves the previous account's record on disk. Nothing in it can be shown to have been
+     * selected by the account signed in now, so it is refused rather than offered to the next connection.
+     */
+    @Test fun aCacheThePreviousAccountLeftIsRefusedByTheNextSignIn() {
+        val dir = tmp.newFolder()
+        cache(dir, mapOf("nord|NL" to cached(nordLink())), mapOf("nord" to "blob-b"))
+        assertTrue(Store(dir) { key }.lastLinks.isEmpty())
+        // Where its own device key does prove the account, the record is kept across the upgrade.
+        cache(dir, mapOf("mullvad|se" to cached(mullvadLink(keyA))), mapOf("mullvad" to mullvadAccount(keyA)))
+        assertEquals(setOf("mullvad|se"), Store(dir) { key }.lastLinks.keys)
+    }
+
+    /** A record tagged for another account is that account's, and a tag that is malformed is no record an older version wrote. */
+    @Test fun aRecordOfAnotherAccountOrWithAMalformedTagIsRefused() {
+        val dir = tmp.newFolder()
+        cache(dir, mapOf("nord|NL" to cached(nordLink(), "ab".repeat(32))), mapOf("nord" to "blob-b"))
+        assertTrue(Store(dir) { key }.lastLinks.isEmpty())
+        // Malformed never falls back to the untagged path, even where that path would have proven the account.
+        cache(dir, mapOf("mullvad|se" to cached(mullvadLink(keyA), "not-a-fingerprint")), mapOf("mullvad" to mullvadAccount(keyA)))
+        assertTrue(Store(dir) { key }.lastLinks.isEmpty())
+    }
+
+    /**
+     * Older records carry no tag: one is kept only where its own device key is the account's, as Mullvad's, AirVPN's and
+     * IVPN's WireGuard keys are, and refused where another key holds it, or where the account it would have to prove
+     * itself against won't parse.
+     */
+    @Test fun anOlderCacheIsKeptOnlyWhereItsDeviceKeyProvesItsAccount() {
+        val dir = tmp.newFolder()
+        val records = mapOf(
+            "mullvad|se" to cached(mullvadLink(keyA)),
+            "airvpn|nl" to cached(airLink(keyA)),
+            "ivpn|ch" to cached(ivpnLink(keyA)),
+            "nord|NL" to cached(nordLink()),
+        )
+        cache(dir, records, mapOf("mullvad" to mullvadAccount(keyA), "airvpn" to airAccount(keyA), "ivpn" to ivpnAccount(keyA), "nord" to "blob"))
+        assertEquals(setOf("mullvad|se", "airvpn|nl", "ivpn|ch"), Store(dir) { key }.lastLinks.keys)
+        // The same records after signing in to another account of each provider: its device keys are another's too.
+        cache(dir, records - "nord|NL", mapOf("mullvad" to mullvadAccount(keyB), "airvpn" to airAccount(keyB), "ivpn" to ivpnAccount(keyB)))
+        assertTrue(Store(dir) { key }.lastLinks.isEmpty())
+        // One record that won't decode doesn't take the others with it.
+        cache(dir, records + ("nord|NL" to JsonObject(mapOf("type" to JsonPrimitive("app.unbraid.data.WgLink")))),
+            mapOf("mullvad" to mullvadAccount(keyA), "airvpn" to airAccount(keyA), "ivpn" to ivpnAccount(keyA), "nord" to "blob"))
+        assertEquals(setOf("mullvad|se", "airvpn|nl", "ivpn|ch"), Store(dir) { key }.lastLinks.keys)
+    }
+
+    /**
+     * Every provider that puts the account's own login or key in the link: NordVPN's WireGuard key and its manual service
+     * login, ExpressVPN's manual login, PIA's and Windscribe's device key. Each is kept for the account that holds it,
+     * and only for it: another account's blob, another login, another preshared key, or one signed in by token alone is
+     * refused.
+     */
+    @Test fun anOlderCacheIsKeptWhereTheAccountsOwnLoginOrKeyIsInTheLink() {
+        val dir = tmp.newFolder()
+        val records = mapOf(
+            "nord|NL" to cached(nordLink()),
+            "nord|SE" to cached(ovpnLink("se-1", "nord", "svc-user", "svc-pass")),
+            "expressvpn|uk" to cached(ovpnLink("uk-1", "expressvpn", "ev-user", "ev-pass")),
+            "pia|nl" to cached(link("nl-1", "pia", keyA)),
+            "windscribe|ca" to cached(link("ca-1", "windscribe", keyA, psk = "psk")),
+        )
+        val accounts = mapOf(
+            "nord" to nordAccount(keyA, "svc-user", "svc-pass"), "expressvpn" to expressAccount("ev-user", "ev-pass"),
+            "pia" to piaAccount(keyA), "windscribe" to windAccount(keyA, "psk"),
+        )
+        cache(dir, records, accounts)
+        assertEquals(records.keys, Store(dir) { key }.lastLinks.keys)
+        // The same records under another account of each provider: none of them is that account's.
+        cache(dir, records, mapOf(
+            "nord" to nordAccount(keyB, "other-user", "other-pass"), "expressvpn" to expressAccount("other-user", "other-pass"),
+            "pia" to piaAccount(keyB), "windscribe" to windAccount(keyB, "other"),
+        ))
+        assertTrue(Store(dir) { key }.lastLinks.isEmpty())
+        // A Windscribe config's preshared key and address are as much its identity as its key.
+        cache(dir, mapOf("windscribe|ca" to cached(link("ca-1", "windscribe", keyA, psk = "psk"))), mapOf("windscribe" to windAccount(keyA, "other")))
+        assertTrue(Store(dir) { key }.lastLinks.isEmpty())
+        // NordVPN signed in by token alone kept no manual login, so its OpenVPN profile proves nothing.
+        cache(dir, mapOf("nord|SE" to cached(ovpnLink("se-1", "nord", "svc-user", "svc-pass"))), mapOf("nord" to nordAccount(keyA)))
+        assertTrue(Store(dir) { key }.lastLinks.isEmpty())
+    }
+
+    /**
+     * Proton's own check rebuilds the link from the imported config: only that exact peer, preshared key included, is
+     * the account's. AirVPN's OpenVPN profile carries no login at all, so it proves nothing.
+     */
+    @Test fun anOlderCacheIsKeptOnlyForTheProtonConfigAndNeverForAnAirVpnProfile() {
+        val dir = tmp.newFolder()
+        val (priv, pub) = "A".repeat(43) + "=" to "B".repeat(43) + "="
+        val account = protonAccount(priv, pub, "198.51.100.9", "NL#12", "cHNr")
+        val server = Server("NL#12", "198.51.100.9", "198.51.100.9", pub, -1, country = "NL")
+        val link = WgLink(server, protonPeer(priv, pub, "198.51.100.9", "NL#12", "cHNr"))
+        cache(dir, mapOf("proton|NL" to cached(link)), mapOf("proton" to account))
+        assertEquals(setOf("proton|NL"), Store(dir) { key }.lastLinks.keys)
+        // Another preshared key is another config, even with the same key and server.
+        cache(dir, mapOf("proton|NL" to cached(link.copy(peer = link.peer.copy(presharedKey = "b3RoZXI=")))), mapOf("proton" to account))
+        assertTrue(Store(dir) { key }.lastLinks.isEmpty())
+        // AirVPN's OpenVPN profile is built with an empty login: nothing in it is the account's.
+        cache(dir, mapOf("airvpn|nl" to cached(ovpnLink("nl-1", "airvpn", "", ""))), mapOf("airvpn" to airAccount(keyA)))
+        assertTrue(Store(dir) { key }.lastLinks.isEmpty())
+    }
+
+
+    @Test fun aRecordIsReadOnlyByTheAccountThatSelectedIt() {
+        val dir = tmp.newFolder()
+        val s = Store(dir) { key }
+        assertTrue(s.account("nord", "blob-a"))
+        s.rememberLinks(mapOf("nord|NL" to nordLink()), mapOf("nord" to "blob-a"))
+        assertEquals(setOf("nord|NL"), s.lastLinks.keys)
+        assertEquals(setOf("nord|NL"), Store(dir) { key }.lastLinks.keys)
+        // The same sign-in rotated its account ([replaceAccount]): the record is the account before it.
+        assertTrue(s.replaceAccount("nord", "blob-a", "blob-b"))
+        assertTrue(s.lastLinks.isEmpty())
+        s.rememberLinks(mapOf("nord|DE" to nordLink()), mapOf("nord" to "blob-b"))
+        assertEquals(setOf("nord|DE"), s.lastLinks.keys)
+        assertEquals(setOf("nord|DE"), Store(dir) { key }.lastLinks.keys)
+    }
+
+    /**
+     * A pick that finishes after another account signed in is never saved as that account's, and never prunes what that
+     * account had. An addition with no selecting account tags nothing instead of naming the account signed in now.
+     */
+    @Test fun aDelayedPickIsNeverSavedAsTheAccountSignedInNow() {
+        val dir = tmp.newFolder()
+        val s = Store(dir) { key }
+        assertTrue(s.account("nord", "new"))
+        s.rememberLinks(mapOf("nord|DE" to nordLink()), mapOf("nord" to "new"))
+        s.rememberLinks(mapOf("nord|NL" to nordLink()), mapOf("nord" to "old")) // picked under the sign-in before
+        assertEquals(setOf("nord|DE"), s.lastLinks.keys)
+        s.rememberLinks(mapOf("nord|SE" to nordLink()))
+        assertEquals(setOf("nord|DE"), s.lastLinks.keys)
+        assertEquals(setOf("nord|DE"), Store(dir) { key }.lastLinks.keys)
+    }
+
+    /** A tagged record stays readable by the version before it: its own keys are untouched, one more key is added. */
+    @Test fun anOlderReaderStillParsesATaggedRecord() {
+        val dir = tmp.newFolder()
+        val link = nordLink()
+        val s = Store(dir) { key }
+        assertTrue(s.account("nord", "blob-a"))
+        s.rememberLinks(mapOf("nord|NL" to link), mapOf("nord" to "blob-a"))
+        val text = unsealed(File(dir, "links.bin"))
+        assertEquals(mapOf("nord|NL" to link),
+            NordApi.json.decodeFromString(MapSerializer(String.serializer(), Link.serializer()), text))
+        val record = Json.parseToJsonElement(text).jsonObject.getValue("nord|NL").jsonObject
+        assertEquals(64, record.getValue("cacheOwner").jsonPrimitive.content.length)
+        assertTrue(record.keys.containsAll(setOf("type", "server", "peer")))
+        assertFalse(text.contains("blob-a")) // the account is never kept a second time
+    }
+
+    /**
+     * IVPN saves the key its rotate() is about to register before the request that registers it. The link selected
+     * under the key still in use stays this account's across a restart and an unrelated cache write, and goes once the
+     * new key and its quantum-safe key are saved. A withdrawn change leaves it, and a pick that finishes from the
+     * earlier sign-in is refused.
+     */
+    @Test fun aStagedIvpnKeyChangeKeepsTheLinkItIsReplacingUntilTheNewKeyIsSaved() {
+        val dir = tmp.newFolder()
+        val s = Store(dir) { key }
+        val old = "A".repeat(43) + "="
+        val new = "B".repeat(43) + "="
+        fun blob(privateKey: String, psk: String? = "psk", pending: app.unbraid.data.Ivpn.Pending? = null) =
+            NordApi.json.encodeToString(app.unbraid.data.Ivpn.Account.serializer(),
+                app.unbraid.data.Ivpn.Account("acc", "session", privateKey, "10.64.0.1/32", psk = psk, pending = pending))
+        fun link(privateKey: String) = app.unbraid.data.WgLink(
+            app.unbraid.data.Server("ch-1", "ch-1.example", "198.51.100.7", "c2VydmVy", 0),
+            app.unbraid.data.WgPeer("ch-1", privateKey, listOf("10.64.0.1/32"), "c2VydmVy", presharedKey = "psk",
+                endpoint = "198.51.100.7:51820", allowedIps = listOf("0.0.0.0/0")),
+        )
+        val signedIn = blob(old)
+        assertTrue(s.account("ivpn", signedIn))
+        s.rememberLinks(mapOf("ivpn|ch" to link(old)), mapOf("ivpn" to signedIn))
+        assertEquals(setOf("ivpn|ch"), Store(dir) { key }.lastLinks.keys)
+        // rotate() keeps the key it is about to register before IVPN hears of it: the same account, and the same link.
+        val staged = blob(old, pending = app.unbraid.data.Ivpn.Pending(new, "pub", "kem", "kemprivate"))
+        assertTrue(s.account("ivpn", staged))
+        assertEquals(setOf("ivpn|ch"), Store(dir) { key }.lastLinks.keys)
+        s.rememberLinks(emptyMap()) // an unrelated prune rewrites the cache around it
+        assertEquals(setOf("ivpn|ch"), s.lastLinks.keys)
+        s.rememberLinks(mapOf("ivpn|de" to link(old)), mapOf("ivpn" to staged)) // another location picked meanwhile
+        assertEquals(setOf("ivpn|ch", "ivpn|de"), s.lastLinks.keys)
+        // IVPN refused the new key and the change is withdrawn: the link it was replacing is still the account's.
+        assertTrue(s.account("ivpn", signedIn))
+        assertEquals(setOf("ivpn|ch", "ivpn|de"), s.lastLinks.keys)
+        // The new key and preshared key are saved: nothing selected under the old ones is this account's now.
+        assertTrue(s.account("ivpn", blob(new, psk = "other")))
+        assertTrue(s.lastLinks.isEmpty())
+        s.rememberLinks(mapOf("ivpn|ch" to link(old)), mapOf("ivpn" to signedIn)) // a pick delayed from the old sign-in
+        assertTrue(s.lastLinks.isEmpty())
+        assertTrue(Store(dir) { key }.lastLinks.isEmpty())
+    }
+
+    /**
+     * AirVPN saves the time it asked for a new key before asking, and the old key keeps working meanwhile. The link
+     * selected under that key stays this account's across a restart and an unrelated cache write, and goes once the
+     * new device key is saved; a request that brought no new key keeps it.
+     */
+    @Test fun aStagedAirVpnRenewalKeepsTheLinkItIsReplacingUntilTheNewKeyIsSaved() {
+        val dir = tmp.newFolder()
+        val s = Store(dir) { key }
+        val old = "A".repeat(43) + "="
+        val new = "B".repeat(43) + "="
+        fun blob(privateKey: String, keyAt: Long = 1_000, renewing: Long = 0) =
+            NordApi.json.encodeToString(app.unbraid.data.KeyProvider.Account.serializer(),
+                app.unbraid.data.KeyProvider.Account(privateKey, listOf("10.64.0.1/32"), emptyList(), 51820, 1420,
+                    apiKey = "api-key", device = "unbraid", deviceKey = "device-key", deviceId = "dev-1",
+                    ownDevice = true, keyAt = keyAt, renewing = renewing))
+        fun link(privateKey: String) = app.unbraid.data.WgLink(
+            app.unbraid.data.Server("nl-1", "nl-1.example", "198.51.100.7", "c2VydmVy", 0),
+            app.unbraid.data.WgPeer("nl-1", privateKey, listOf("10.64.0.1/32"), "c2VydmVy",
+                endpoint = "198.51.100.7:51820", allowedIps = listOf("0.0.0.0/0")),
+        )
+        val signedIn = blob(old)
+        assertTrue(s.account("airvpn", signedIn))
+        s.rememberLinks(mapOf("airvpn|nl" to link(old)), mapOf("airvpn" to signedIn))
+        assertEquals(setOf("airvpn|nl"), Store(dir) { key }.lastLinks.keys)
+        // rotate() notes the time it asked, before AirVPN hears of it: the same account read from disk.
+        val renewing = blob(old, renewing = 2_000_000)
+        assertTrue(s.account("airvpn", renewing))
+        assertEquals(setOf("airvpn|nl"), Store(dir) { key }.lastLinks.keys)
+        s.rememberLinks(emptyMap())
+        assertEquals(setOf("airvpn|nl"), s.lastLinks.keys)
+        // No new key came back within the hour, so the old one stands, and its link with it.
+        assertTrue(s.account("airvpn", signedIn))
+        assertEquals(setOf("airvpn|nl"), s.lastLinks.keys)
+        // The new key is saved: nothing selected under the old one is this account's.
+        assertTrue(s.account("airvpn", blob(new, keyAt = 2_000_000)))
+        assertTrue(s.lastLinks.isEmpty())
+        s.rememberLinks(mapOf("airvpn|nl" to link(old)), mapOf("airvpn" to signedIn))
+        assertTrue(s.lastLinks.isEmpty())
+        assertTrue(Store(dir) { key }.lastLinks.isEmpty())
+    }
+
+    /**
+     * A legacy Surfshark record is the account's when its own key and saved preshared key are in it. Which servers
+     * Surfshark's list still vouches for is asked where the record is used (LinkPicker), never of a saved list while
+     * reading, so a record whose server key is in no such list is still available to be checked again when it is used.
+     */
+    @Test fun anOlderSurfsharkRecordIsKeptForItsKeyWhateverTheSavedListSays() {
+        val dir = tmp.newFolder()
+        val s = Store(dir) { key }
+        val clientKey = "A".repeat(43) + "="
+        fun blob(privateKey: String, psk: String? = null, delegated: Boolean = false) =
+            NordApi.json.encodeToString(app.unbraid.data.KeyProvider.Account.serializer(),
+                app.unbraid.data.KeyProvider.Account(privateKey, listOf("10.14.0.2/16"), listOf("162.252.172.57"), 51820, 1280,
+                    presharedKey = psk, apiKey = "api-key".takeIf { delegated }, device = "unbraid".takeIf { delegated },
+                    deviceKey = "device-key".takeIf { delegated }))
+        val serverKey = "c2VydmVyLW5vdC1pbi1hbnktbGlzdA=="
+        fun link(privateKey: String, psk: String? = null) = app.unbraid.data.WgLink(
+            app.unbraid.data.Server("nl-1", "nl-1.example", "198.51.100.7", serverKey, 0),
+            app.unbraid.data.WgPeer("nl-1", privateKey, listOf("10.14.0.2/16"), serverKey, presharedKey = psk,
+                endpoint = "198.51.100.7:51820", allowedIps = listOf("0.0.0.0/0")),
+        )
+        fun record(l: app.unbraid.data.Link) {
+            File(dir, "links.bin").writeBytes(sealed(
+                "{\"surfshark|nl\":" + NordApi.json.encodeToString(app.unbraid.data.Link.serializer(), l) + "}"))
+        }
+        // A bare key and an account whose key its own API made (a delegated one) are both the record's account.
+        for (account in listOf(blob(clientKey), blob(clientKey, delegated = true))) {
+            assertTrue(s.account("surfshark", account))
+            record(link(clientKey))
+            assertEquals(setOf("surfshark|nl"), Store(dir) { key }.lastLinks.keys)
+        }
+        // A preshared key it saved is part of that account: another one, or none, is another sign-in.
+        assertTrue(s.account("surfshark", blob(clientKey, psk = "cHNr")))
+        record(link(clientKey, psk = "cHNr"))
+        assertEquals(setOf("surfshark|nl"), Store(dir) { key }.lastLinks.keys)
+        record(link(clientKey, psk = "b3RoZXI="))
+        assertTrue(Store(dir) { key }.lastLinks.isEmpty())
+        record(link(clientKey))
+        assertTrue(Store(dir) { key }.lastLinks.isEmpty())
+        // Another client key is another account, whatever the list says about the server.
+        record(link("B".repeat(43) + "=", psk = "cHNr"))
+        assertTrue(Store(dir) { key }.lastLinks.isEmpty())
+    }
+
     @Test fun catalogDateRetriesAfterFailedWrite() {
         val dir = tmp.newFolder()
         val s = Store(dir) { key }
@@ -396,6 +722,65 @@ class StoreTest {
     }
 
     private fun saved(dir: File) = Store(dir) { key }.apply { assertTrue(account("nord", "blob")); assertTrue(update { it.copy(defaultRoute = "x") }) }
+
+    /** What this test's key sealed into [file]. */
+    private fun unsealed(file: File) = file.readBytes().let { b ->
+        String(Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, b, 0, 12)) }.doFinal(b, 12, b.size - 12))
+    }
+
+    /** A record as a version without owner tags wrote it; [tag] puts one inside it, as this one does. */
+    private fun cached(link: Link, tag: String? = null): JsonObject =
+        NordApi.json.encodeToJsonElement(Link.serializer(), link).jsonObject.let { o -> if (tag == null) o else JsonObject(o + ("cacheOwner" to JsonPrimitive(tag))) }
+
+    /** [records] and [accounts] sealed into links.bin and accounts.bin, as the app leaves them on disk. */
+    private fun cache(dir: File, records: Map<String, JsonObject>, accounts: Map<String, String>) {
+        File(dir, "links.bin").writeBytes(sealed(JsonObject(records).toString()))
+        File(dir, "accounts.bin").writeBytes(sealed(NordApi.json.encodeToString(MapSerializer(String.serializer(), String.serializer()), accounts)))
+    }
+
+    private val keyA = "A".repeat(43)
+    private val keyB = "B".repeat(43)
+
+    private fun link(name: String, provider: String, privateKey: String, psk: String? = null) = WgLink(
+        Server(name, "$provider.example", "198.51.100.7", "pub", 0),
+        WgPeer(name, privateKey, listOf("10.64.0.1/32"), "pub", presharedKey = psk, endpoint = "198.51.100.7:51820", allowedIps = listOf("0.0.0.0/0")),
+    )
+    private fun nordLink() = link("nl-1", "nord", keyA)
+    private fun mullvadLink(privateKey: String) = link("se-1", "mullvad", privateKey)
+    private fun airLink(privateKey: String) = link("nl-1", "airvpn", privateKey)
+    private fun ivpnLink(privateKey: String) = link("ch-1", "ivpn", privateKey, psk = "psk")
+    private fun mullvadAccount(privateKey: String) =
+        NordApi.json.encodeToString(Mullvad.Account.serializer(), Mullvad.Account("1234567890123456", privateKey, "10.64.0.1/32", "device"))
+    private fun airAccount(privateKey: String) =
+        NordApi.json.encodeToString(KeyProvider.Account.serializer(), KeyProvider.Account(privateKey, listOf("10.64.0.1/32"), emptyList(), 51820, 1420))
+    private fun ivpnAccount(privateKey: String) =
+        NordApi.json.encodeToString(Ivpn.Account.serializer(), Ivpn.Account("acc", "session", privateKey, "10.64.0.1/32", psk = "psk"))
+
+    /** An OpenVPN link as the provider built it, with the manual login it passes to the profile. */
+    private fun ovpnLink(name: String, provider: String, user: String, pass: String) = OvpnLink(
+        Server(name, "$provider.example", "198.51.100.8", "", 0),
+        OvpnProfile(name, "client\ndev tun\n", user, pass),
+    )
+    private fun nordAccount(key: String, user: String = "", pass: String = "") =
+        NordApi.json.encodeToString(Nord.Account.serializer(), Nord.Account("t".repeat(32), key, user, pass))
+    private fun expressAccount(user: String, pass: String) =
+        NordApi.json.encodeToString(ExpressVpn.Account.serializer(), ExpressVpn.Account(user, pass))
+    private fun piaAccount(privateKey: String) =
+        NordApi.json.encodeToString(Pia.Account.serializer(), Pia.Account("p1234567", "pw", "token", 0, privateKey, "pub"))
+    private fun windAccount(privateKey: String, psk: String) =
+        NordApi.json.encodeToString(Windscribe.Account.serializer(), Windscribe.Account(privateKey, listOf("10.64.0.1/32"), psk))
+
+    /** A Proton account from a downloaded .conf, as [KeyProvider.fromConf] saves it. */
+    private fun protonAccount(privateKey: String, publicKey: String, ip: String, label: String, psk: String) =
+        NordApi.json.encodeToString(KeyProvider.Account.serializer(), KeyProvider.Account(
+            privateKey, listOf("10.2.0.2/32"), listOf("10.2.0.1"), 51820, 1420, presharedKey = psk, publicKey = publicKey,
+            configIp = ip, configName = label,
+        ))
+    /** The peer Proton's own verified link builds for that account and server. */
+    private fun protonPeer(privateKey: String, publicKey: String, ip: String, label: String, psk: String) = WgPeer(
+        label, privateKey, listOf("10.2.0.2/32"), publicKey, presharedKey = psk,
+        endpoint = "$ip:51820", allowedIps = listOf("0.0.0.0/0"), dns = listOf("10.2.0.1"), mtu = 1420,
+    )
     private fun sealed(text: String) = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key) }.let { it.iv + it.doFinal(text.toByteArray()) }
 
     /** A key that fails once (a Keystore hiccup) is asked again: the data opens and nothing is marked. */

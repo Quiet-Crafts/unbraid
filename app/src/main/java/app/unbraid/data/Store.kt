@@ -12,6 +12,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import java.io.File
 import java.io.FileOutputStream
 import java.security.KeyStore
@@ -19,6 +23,29 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * A cached link's owner tag ([Store]'s [OWNER]): SHA-256 over the provider and the account blob that selected the
+ * link, so a record proves which account it came from without a second copy of that account. Domain-separated by
+ * provider, so two providers' blobs can't produce one tag.
+ */
+private fun fingerprint(provider: String, blob: String): String = java.security.MessageDigest.getInstance("SHA-256")
+    .digest("unbraid.link-cache.1\n$provider\n${withoutIntent(provider, blob)}".toByteArray()).toHexString()
+
+/**
+ * [blob] as the account it stands for, for [fingerprint]: the same blob for every provider but the two that save a
+ * change before making it. IVPN keeps the key its rotate() is about to register ([Ivpn.Account.pending]) and AirVPN the
+ * time it asked for a new one ([KeyProvider.Account.renewing]); both are saved while the link selected before them is
+ * still the account's, so they are cleared, and every other field — private key, preshared key, address, device,
+ * ownership and the times the keys were made — stays in. A blob that won't parse is only its own, never another's.
+ */
+private fun withoutIntent(provider: String, blob: String): String = runCatching {
+    when (provider) {
+        Ivpn.id -> NordApi.json.encodeToString(Ivpn.Account.serializer(), Ivpn.account(blob).copy(pending = null))
+        AirVpn.id -> NordApi.json.encodeToString(KeyProvider.Account.serializer(), AirVpn.account(blob).copy(renewing = 0))
+        else -> blob
+    }
+}.getOrDefault(blob)
 
 /** Android verifies the rotation lineage for a single signer. Multiple signers identify the app as one exact set. */
 internal data class AppIdentity(val current: String, val ancestors: Set<String>) {
@@ -438,16 +465,112 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         if (d[name] != epochSeconds) (d + (name to epochSeconds)).let { if (write("catalog-dates.json", json.encodeToString(datesSer, it))) catalogDates.value = it }
     }
 
-    /** Last tunnel that worked per "provider|location", used when a provider's API is unreachable. Holds keys, so sealed. */
+    /**
+     * Last tunnel that worked per "provider|location", used when a provider's API is unreachable. Holds keys, so sealed.
+     * Read against the account signed in now: a caller that picked with another snapshot asks for [lastLinks] itself.
+     */
     val lastLinks: Map<String, Link>
-        get() = runCatching { open("links.bin")?.let { json.decodeFromString(linksSer, it) } }.getOrNull().orEmpty()
+        get() = lastLinks(_accounts.value)
 
-    /** Merges [add], keeping only providers still signed in (a sign-out may have raced a connect). Only a cache: never throws. */
+    /**
+     * The cache's records for [accounts], the sign-in snapshot a pick is made with. A record tagged with the account
+     * that selected it ([OWNER]) is read only while that is still the account signed in; one without a tag only while
+     * its own fields prove which account it came from ([owns]). Never throws, and each record is judged on its own, so
+     * one that is malformed or another account's leaves the rest readable. No lock: it reads one sealed file, published
+     * by a rename, against the caller's own immutable snapshot of the accounts.
+     */
+    internal fun lastLinks(accounts: Map<String, String>): Map<String, Link> =
+        records(accounts).mapNotNull { (key, record) ->
+            runCatching { json.decodeFromJsonElement(Link.serializer(), record) }.getOrNull()?.let { key to it }
+        }.toMap()
+
+    /**
+     * Merges [add] into the cache, each record tagged with the account that selected it: [selecting] is the sign-in
+     * snapshot the pick was made with, and a record is kept only while that provider still has that same account, so a
+     * pick that arrives after a new sign-in is never saved as the new account's. Records another account selected, or
+     * of providers signed out since, are pruned; [add] left empty only prunes ([account], [signOut]). Only a cache:
+     * never throws, and a write that fails leaves the previous file as it was.
+     */
     @Synchronized
-    fun rememberLinks(add: Map<String, Link>) {
-        val live = _accounts.value.keys
-        if (!safely { seal("links.bin", json.encodeToString(linksSer, (lastLinks + add).filterKeys { it.substringBefore('|') in live })) }) Log.w("Unbraid", "store: last servers not saved")
+    fun rememberLinks(add: Map<String, Link>, selecting: Map<String, String> = emptyMap()) {
+        val live = _accounts.value
+        val next = LinkedHashMap<String, JsonElement>(records(live))
+        for ((key, link) in add) {
+            val provider = key.substringBefore('|')
+            val blob = selecting[provider]?.takeIf { it == live[provider] } ?: continue
+            val record = runCatching { json.encodeToJsonElement(Link.serializer(), link).jsonObject }.getOrNull() ?: continue
+            next[key] = JsonObject(record + (OWNER to JsonPrimitive(fingerprint(provider, blob))))
+        }
+        if (!safely { seal("links.bin", JsonObject(next).toString()) }) Log.w("Unbraid", "store: last servers not saved")
     }
+
+    /** The records [lastLinks] reads, as written, so one an older version left untagged is kept as it was. */
+    private fun records(accounts: Map<String, String>): Map<String, JsonObject> {
+        val all = runCatching { open("links.bin")?.let { json.parseToJsonElement(it).jsonObject } }.getOrNull() ?: return emptyMap()
+        val out = LinkedHashMap<String, JsonObject>()
+        for ((key, element) in all) {
+            val record = element as? JsonObject ?: continue
+            val provider = key.substringBefore('|')
+            val blob = accounts[provider] ?: continue
+            val tag = record[OWNER]
+            val proven = when {
+                tag == null -> owns(provider, blob, record)
+                // A tag that isn't a fingerprint is no account's: failing closed, never as a record an older version wrote.
+                tag !is JsonPrimitive || !tag.isString || !tag.content.matches(OWNER_TAG) -> false
+                else -> tag.content == fingerprint(provider, blob)
+            }
+            if (proven) out[key] = record
+        }
+        return out
+    }
+
+    /**
+     * Whether a record with no [OWNER] tag proves it was selected by [blob]: only where this account's own local
+     * credentials are inside the link, as that provider's [Provider.connect] writes them. Each provider is read from its
+     * own account blob, so a link nothing ties to an account — a Shadowsocks or Tailscale one, an AirVPN OpenVPN profile
+     * whose login is empty, a provider that isn't signed in — is no account's until a successful pick tags it. Every
+     * read fails closed: an account or a record that won't parse proves nothing.
+     */
+    private fun owns(provider: String, blob: String, record: JsonObject): Boolean = runCatching {
+        val link = json.decodeFromJsonElement(Link.serializer(), record)
+        when (val p = Providers.get(provider)) {
+            // NordVPN: NordLynx carries the account's own WireGuard key; OpenVPN, the manual service login when the
+            // account kept one (one signed in by token alone has none: its profile's login came from the API).
+            Nord -> when (link) {
+                is WgLink -> Nord.account(blob).key.let { it.isNotBlank() && it == link.peer.privateKey }
+                is OvpnLink -> Nord.account(blob).let { a ->
+                    a.user.isNotBlank() && a.pass.isNotBlank() && link.profile.username == a.user && link.profile.password == a.pass
+                }
+                else -> false
+            }
+            // ExpressVPN: the manual-configuration username and password, which its profile carries as the login.
+            ExpressVpn -> link is OvpnLink && ExpressVpn.account(blob).let { a ->
+                a.username.isNotBlank() && a.password.isNotBlank() &&
+                    link.profile.username == a.username && link.profile.password == a.password
+            }
+            // PIA and Mullvad: each device is issued its own key, and the account blob holds exactly that one.
+            Pia -> link is WgLink && Pia.account(blob).privateKey.let { it.isNotBlank() && it == link.peer.privateKey }
+            Mullvad -> link is WgLink && Mullvad.account(blob).privateKey.let { it.isNotBlank() && it == link.peer.privateKey }
+            // Windscribe: one config's key, preshared key and address serve every server, so all three are the account's.
+            Windscribe -> link is WgLink && Windscribe.account(blob).let { a ->
+                a.privateKey.isNotBlank() && a.presharedKey.isNotBlank() && link.peer.privateKey == a.privateKey &&
+                    link.peer.presharedKey == a.presharedKey && link.peer.address == a.address
+            }
+            // IVPN and the key providers (Proton's own verified-link check included) tie the link's key to the account.
+            // For anything but WireGuard their trusts() says true, which proves nothing here.
+            Ivpn -> link is WgLink && Ivpn.trusts(link, blob)
+            // Surfshark: one registered key and its preshared key serve every server, and those are the account's here.
+            // Which servers its list still vouches for is [Provider.trusts]' question where a record is used
+            // (LinkPicker), not one to ask of a saved list while reading: a list that lacks the record's server key,
+            // or that can't be read, says nothing about whose key is in it.
+            Surfshark -> link is WgLink && Surfshark.account(blob).let { a ->
+                a.privateKey.isNotBlank() && link.peer.privateKey == a.privateKey && link.peer.presharedKey == a.presharedKey
+            }
+            is KeyProvider -> link is WgLink && p.trusts(link, blob) &&
+                p.account(blob).let { a -> a.privateKey.isNotBlank() && link.peer.presharedKey == a.presharedKey }
+            else -> false
+        }
+    }.getOrDefault(false)
 
     /** Signed-in providers: provider id → the sealed account blob its [Provider.signIn] returned. */
     private val _accounts = MutableStateFlow(readAccounts() ?: if (ACCOUNTS in bad) emptyMap() else migrateNord())
@@ -812,7 +935,9 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         const val TS_PLAIN = "tailscale/tailscaled.state"
         const val TS_SIGNIN = "tailscale/signin"
         val countriesSer = ListSerializer(Country.serializer())
-        val linksSer = MapSerializer(String.serializer(), Link.serializer())
+        /** Inside a cached link's own JSON object: the [fingerprint] of the account that selected it. Older readers ignore it. */
+        const val OWNER = "cacheOwner"
+        val OWNER_TAG = Regex("[0-9a-f]{64}")
         val accountsSer = MapSerializer(String.serializer(), String.serializer())
         val releasesSer = ListSerializer(PendingRelease.serializer())
         val datesSer = MapSerializer(String.serializer(), Long.serializer())
