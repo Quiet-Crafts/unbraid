@@ -38,6 +38,8 @@ abstract class KeyProvider : Provider {
         /** Proton config identity. Older full configs kept the peer key but omitted its endpoint and label. */
         val configIp: String? = null,
         val configName: String? = null,
+        /** AirVPN saw a replacement key for the pending renewal, even if its config wasn't ready. */
+        val renewalKeySeen: Boolean = false,
     )
 
     /** Comment lines ("# NetShield = 0") a provider writes into its configs that say how the key was made, to show them. */

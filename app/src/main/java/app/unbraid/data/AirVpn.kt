@@ -3,6 +3,7 @@ package app.unbraid.data
 import app.unbraid.APP
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import java.util.Base64
 
 /**
  * AirVPN over WireGuard. AirVPN issues the key per *device* (Client Area → Devices), together with a device-specific
@@ -197,8 +198,8 @@ object AirVpn : KeyProvider() {
     /**
      * A new key for $APP's own device (`devices?action=renew`, which AirVPN queues, dropping the old key at once). The
      * time is saved just before asking, so a renewal cut short is finished, never asked for twice: a later check only
-     * looks for the new key and fetches its config like at sign-in. One that shows no new key within [LOST] was lost or
-     * refused, and the old key, still listed, stays.
+     * looks for the new key and fetches its config. If the old key is still listed after [LOST] and no replacement key
+     * has been seen, the request was lost or refused, and the old key stays.
      */
     override fun rotate(account: String, days: Int?, now: Long, finishOnly: Boolean, save: (String) -> Boolean): Boolean {
         var a = account(account)
@@ -208,25 +209,56 @@ object AirVpn : KeyProvider() {
         fun mine() = devices(key).firstOrNull { it.id == id && it.status != "deleted" } ?: throw AuthException("$APP's AirVPN device is gone. Sign in again", DEVICES)
         if (a.renewing == 0L) {
             if (mine().key != a.deviceKey) return false // renewed elsewhere: [revoked] tells the user
-            a = a.copy(renewing = now); if (!save(encode(a))) return false
+            a = a.copy(renewing = now, renewalKeySeen = false); if (!save(encode(a))) return false
             val r = reply(api("devices", key, listOf("action" to "renew", "id" to id)))
             // A refusal may answer a resent copy of a request that went through: kept, and settled by what the list shows.
             if (r.error != null) throw app.unbraid.vpn.Fail("AirVPN didn't renew the key. It is checked again")
         }
         // Health rounds look once; a start waits a little for AirVPN's queue.
         val tries = if (finishOnly) 1 else 11 // a start looks for 20 s
+        val outgoingKey = a.deviceKey?.trim()
+        var lag: GeneratorLag? = null
         for (i in 1..tries) {
             val d = mine()
-            if (d.status == "ready" && !d.key.isNullOrBlank() && d.key != a.deviceKey) {
-                return save(NordApi.json.encodeToString(Account.serializer(), account(signed(key, d, own = true)).copy(keyAt = now)))
+            val listedKey = d.key?.trim()
+            if (d.status == "ready" && listedKey != null && listedKey != outgoingKey && isCanonicalNonzeroWgKey(listedKey)) {
+                // Keep the evidence even if reading or verifying this config fails.
+                if (!a.renewalKeySeen) {
+                    val observed = a.copy(renewalKeySeen = true)
+                    if (!save(encode(observed))) return false
+                    a = observed
+                }
+                val replacement = try {
+                    signed(key, d, own = true, outgoing = a)
+                } catch (e: GeneratorLag) {
+                    if (lag != null || i == tries) throw e
+                    lag = e
+                    null
+                }
+                if (replacement != null) return save(encode(account(replacement).copy(keyAt = now)))
+            } else {
+                // After seeing a replacement, a stale list cannot prove the renewal was lost.
+                lag?.let { throw it }
+                if (!a.renewalKeySeen && d.status == "ready" && listedKey != null && listedKey == outgoingKey &&
+                    now - a.renewing > LOST && validWgKey(listedKey)) {
+                    save(encode(a.copy(renewing = 0)))
+                    return false
+                }
             }
-            if (d.status == "ready" && d.key == a.deviceKey && now - a.renewing > LOST) { save(encode(a.copy(renewing = 0))); return false }
             if (i < tries) pause(2_000)
         }
         throw app.unbraid.vpn.Fail("AirVPN is still making the new key. It is tried again")
     }
 
     private const val LOST = 3_600_000L
+
+    private fun isCanonicalNonzeroWgKey(key: String): Boolean {
+        if (!validWgKey(key)) return false
+        val decoded = Base64.getDecoder().decode(key)
+        return decoded.any { it != 0.toByte() } && Base64.getEncoder().encodeToString(decoded) == key
+    }
+
+    private class GeneratorLag(message: String) : app.unbraid.vpn.Fail(message)
 
     private fun encode(a: Account) = NordApi.json.encodeToString(Account.serializer(), a)
 
@@ -317,7 +349,7 @@ object AirVpn : KeyProvider() {
     }
 
     /** Device [d]'s config from the generator, as an account. */
-    private fun signed(key: String, d: DeviceInfo, own: Boolean): String {
+    private fun signed(key: String, d: DeviceInfo, own: Boolean, outgoing: Account? = null): String {
         val server = parse(status(), "").minByOrNull { it.load }?.serverName ?: throw java.io.IOException("Empty AirVPN server list")
         val conf = api("generator", key, listOf(
             "protocols" to "wireguard_1_udp_$defaultPort", "servers" to server, "device" to d.name, "system" to "linux",
@@ -325,10 +357,23 @@ object AirVpn : KeyProvider() {
         ))
         if (conf.trimStart().startsWith("{")) { failed(conf); throw app.unbraid.vpn.Fail("AirVPN didn't make a config for ${d.name}. Try again later") }
         val a = account(super.signIn(mapOf("key" to conf)))
+        val listedKey = d.key?.trim()?.takeIf { it.isNotEmpty() }
+        val generatedKey = listedKey?.let { WgKeys.publicOf(a.privateKey) }
+        val addresses = a.address.map { it.substringBefore('/') }
+        if (outgoing != null && d.ipv4?.let { it != "0.0.0.0" && Addr.assigned(it) == it } != true) {
+            throw app.unbraid.vpn.Fail("AirVPN hasn't listed the new IPv4 address for ${d.name}. Try again in a minute")
+        }
+        val listedAddressMatches = !d.ipv4.isNullOrEmpty() && d.ipv4 in addresses
+        val olderKey = "AirVPN sent an older key for ${d.name}. Try again in a minute"
+        // Only rotate supplies the saved owned device. A full stale config may still carry its old address.
+        if (outgoing != null && outgoing.ownDevice && outgoing.deviceId == d.id &&
+            generatedKey != null && generatedKey != listedKey && generatedKey == outgoing.deviceKey?.trim() &&
+            (listedAddressMatches || (a.publicKey == outgoing.publicKey && a.presharedKey == outgoing.presharedKey &&
+                outgoing.address.mapNotNull(Addr::assigned).any { it in addresses }))
+        ) throw GeneratorLag(olderKey)
         // A device AirVPN doesn't know gets the Default device's config: the address must be this device's own.
-        if (!d.ipv4.isNullOrEmpty() && a.address.none { it.substringBefore('/') == d.ipv4 }) throw app.unbraid.vpn.Fail("AirVPN sent another device's config. Try again")
-        // Right after a renewal the generator can still hand out the old key: saved as new, the route would stay dead.
-        if (!d.key.isNullOrBlank() && WgKeys.publicOf(a.privateKey) != d.key.trim()) throw app.unbraid.vpn.Fail("AirVPN sent an older key for ${d.name}. Try again in a minute")
+        if (!d.ipv4.isNullOrEmpty() && !listedAddressMatches) throw app.unbraid.vpn.Fail("AirVPN sent another device's config. Try again")
+        if (listedKey != null && generatedKey != listedKey) throw app.unbraid.vpn.Fail(olderKey)
         return NordApi.json.encodeToString(Account.serializer(), a.copy(apiKey = key, device = d.name, deviceKey = d.key, deviceId = d.id.ifEmpty { null }, ownDevice = own, keyAt = System.currentTimeMillis()))
     }
 

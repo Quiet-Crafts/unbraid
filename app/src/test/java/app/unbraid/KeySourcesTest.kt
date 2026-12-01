@@ -6,6 +6,7 @@ import app.unbraid.data.KeyProvider
 import app.unbraid.data.Location
 import app.unbraid.data.Server
 import app.unbraid.data.Snapshot
+import app.unbraid.data.Store
 import app.unbraid.data.Surfshark
 import app.unbraid.data.WgKeys
 import org.junit.After
@@ -14,9 +15,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.IOException
 import java.net.UnknownHostException
+import javax.crypto.spec.SecretKeySpec
 
 /** Server keys come only from the provider (or the user's .conf), never from gluetun's catalogue. */
 /** Surfshark's addresses come from the catalogue: give every one of [entries]' hosts the address [ip]. */
@@ -25,6 +29,9 @@ internal fun surfsharkAt(entries: List<Catalog.Entry>, ip: String = "203.0.113.7
 }
 
 class KeySourcesTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val storeKey = SecretKeySpec(ByteArray(32), "AES")
+
     private val priv = "dW5icmFpZC10ZXN0LXByaXZhdGUta2V5LTAwMDAwMDE="
     private val psk = "dW5icmFpZC10ZXN0LXByZXNoYXJlZC1rZXktMDAwMDE="
     private val accountKey = "vOgsnvam/Xc6w8zfQeGcynOr8RMxYzpki3b0EaOkEoI="
@@ -217,12 +224,17 @@ class KeySourcesTest {
         val saved = mutableListOf<String>()
         air.stale = old
         try { AirVpn.rotate(enc(a), 7, due, false) { saved += it; true }; fail() } catch (e: IOException) { assertTrue("older key" in e.message!!) }
-        assertEquals(listOf(due), saved.map { AirVpn.account(it).renewing }) // only the start of the renewal
+        val staged = a.copy(renewing = due)
+        val observed = staged.copy(renewalKeySeen = true)
+        assertEquals(listOf(staged, observed), saved.map(AirVpn::account))
         air.stale = null
-        assertTrue(AirVpn.rotate(saved.single(), 7, due, true) { saved += it; true })
+        assertTrue(AirVpn.rotate(saved.last(), 7, due, true) { saved += it; true })
+        assertEquals(3, saved.size)
         val b = AirVpn.account(saved.last())
         assertEquals(listOf(0L, air.devices.last().key), listOf(b.renewing, b.deviceKey))
+        assertFalse(b.renewalKeySeen)
         assertTrue(b.privateKey != old)
+        assertEquals(1, air.renews)
     }
 
     /** Only unbraid's own device is renewed, when due; asked for once, finished where it stopped, dropped when refused or lost. */
@@ -242,13 +254,16 @@ class KeySourcesTest {
         assertTrue(saved.isEmpty() && air.renews == 0)
         assertTrue(AirVpn.rotate(blob, 7, due, false, save))
         assertEquals(1, air.renews)
-        assertEquals(due, AirVpn.account(saved[0]).renewing)
+        assertEquals(3, saved.size)
+        assertEquals(a.copy(renewing = due), AirVpn.account(saved[0]))
+        assertEquals(a.copy(renewing = due, renewalKeySeen = true), AirVpn.account(saved[1]))
         assertFalse(AirVpn.revoked(saved[0])) // mid-renewal: not taken for a device renewed elsewhere
-        val b = AirVpn.account(saved[1])
+        val b = AirVpn.account(saved[2])
         val dev = air.devices.last()
         assertEquals(listOf(dev.key, "${dev.ip}/32", 0L, due), listOf(b.deviceKey, b.address.single(), b.renewing, b.keyAt))
         assertTrue(b.deviceKey != a.deviceKey)
-        assertFalse(AirVpn.revoked(saved[1]))
+        assertFalse(b.renewalKeySeen)
+        assertFalse(AirVpn.revoked(saved[2]))
         // Cut short after asking (AirVPN still lists the old key for a while): looked for, never asked again.
         saved.clear(); air.renews = 0
         val asked = enc(b.copy(renewing = due))
@@ -263,7 +278,9 @@ class KeySourcesTest {
         saved.clear()
         assertTrue(AirVpn.rotate(enc(a.copy(renewing = due)), null, due, true, save))
         assertEquals(0, air.renews)
-        assertEquals(dev.key, AirVpn.account(saved.single()).deviceKey)
+        assertEquals(2, saved.size)
+        assertEquals(a.copy(renewing = due, renewalKeySeen = true), AirVpn.account(saved.first()))
+        assertEquals(dev.key, AirVpn.account(saved.last()).deviceKey)
         // Refused: kept until the list settles it; the old key still listed, the renewal is dropped an hour on.
         saved.clear()
         air.refuseRenew = true
@@ -658,5 +675,378 @@ class KeySourcesTest {
         val s = Snapshot({ null }, { throw IOException("disk full") })
         s.write("list")
         assertEquals("list", s.read())
+    }
+
+    @Test fun airvpnRenewalRetriesItsOwnStaleGeneratorReplyWithinTheSameStart() {
+        val air = FakeAir("Default")
+        val outgoing = AirVpn.account(airSignIn())
+        val dev = air.devices.last()
+        val due = outgoing.keyAt + 8 * 86_400_000L
+        val freshPsk = WgKeys.generate().private
+        val saved = mutableListOf<KeyProvider.Account>()
+        fun generatorReads() = air.calls.count { it.first == "generator" }
+        // Use only the original account fields so this regression test can run on the unpatched source.
+        fun active(a: KeyProvider.Account) = listOf(a.privateKey, a.address, a.publicKey, a.presharedKey, a.deviceKey, a.deviceId, a.keyAt)
+
+        air.calls.clear()
+        air.stale = outgoing.privateKey
+        var retryDelay = 0L
+        AirVpn.pause = { delay ->
+            if (generatorReads() == 1) {
+                retryDelay += delay
+                if (air.stale != null) {
+                    assertEquals(listOf(due, due), saved.map { it.renewing })
+                    assertEquals(List(2) { active(outgoing) }, saved.map(::active))
+                    air.stale = null
+                    air.generated = conf("${dev.ip}/32")
+                        .replace("PrivateKey = $priv", "PrivateKey = ${dev.priv}")
+                        .replace("PresharedKey = $psk", "PresharedKey = $freshPsk")
+                }
+            }
+        }
+
+        assertTrue(AirVpn.rotate(enc(outgoing), 7, due, false) { blob ->
+            val next = AirVpn.account(blob)
+            if (next.renewing == due && active(next) == active(outgoing)) {
+                assertEquals(saved.size, air.renews)
+                assertEquals(0, generatorReads())
+            } else {
+                assertEquals(2, generatorReads()) // promotion, not the observation
+            }
+            saved += next
+            true
+        })
+        assertEquals(1, air.renews)
+        assertEquals(2, generatorReads())
+        assertTrue("Expected a bounded delay between generator reads: $retryDelay ms", retryDelay in 1L..20_000L)
+        assertEquals(3, saved.size)
+        assertEquals(outgoing.copy(renewing = due), saved.first())
+        assertEquals(active(outgoing), active(saved[1]))
+        assertEquals(due, saved[1].renewing)
+        val promoted = saved.last()
+        assertTrue(outgoing.privateKey != dev.priv)
+        assertTrue(outgoing.address != listOf("${dev.ip}/32"))
+        assertEquals(dev.priv, promoted.privateKey)
+        assertEquals(freshPsk, promoted.presharedKey)
+        assertEquals(listOf("${dev.ip}/32"), promoted.address)
+        assertEquals(dev.key, promoted.deviceKey)
+        assertEquals(0L, promoted.renewing)
+        assertEquals(due, promoted.keyAt)
+    }
+
+    @Test fun airvpnRenewalRetriesACompleteOutgoingConfigWithoutSavingIt() {
+        val air = FakeAir("Default")
+        val outgoing = AirVpn.account(airSignIn())
+        val due = outgoing.keyAt + 8 * 86_400_000L
+        val pending = outgoing.copy(renewing = due)
+        val dev = air.devices.last().apply { newKey(); ip = "10.171.20.5" }
+        air.generated = conf(outgoing.address.single()).replace("PrivateKey = $priv", "PrivateKey = ${outgoing.privateKey}")
+        air.calls.clear()
+        val pauses = mutableListOf<Long>()
+        AirVpn.pause = { pauses += it; air.generated = null }
+        val saved = mutableListOf<KeyProvider.Account>()
+
+        assertTrue(AirVpn.rotate(enc(pending), 7, due, false) { saved += AirVpn.account(it); true })
+        assertEquals(listOf("devices", "generator", "devices", "generator"), air.calls.map { it.first })
+        assertEquals(listOf(2_000L), pauses)
+        assertEquals(0, air.renews)
+        assertEquals(2, saved.size)
+        assertEquals(pending.copy(renewalKeySeen = true), saved.first())
+        val promoted = saved.last()
+        assertEquals(listOf(dev.key, "${dev.ip}/32", 0L), listOf(promoted.deviceKey, promoted.address.single(), promoted.renewing))
+        assertFalse(promoted.renewalKeySeen)
+    }
+
+    @Test fun airvpnGeneratorLagIsBoundedInStartsAndHealthChecks() {
+        val air = FakeAir("Default")
+        val outgoing = AirVpn.account(airSignIn())
+        val due = outgoing.keyAt + 8 * 86_400_000L
+        val pending = outgoing.copy(renewing = due)
+        air.devices.last().apply { newKey(); ip = "10.171.20.5" }
+        air.stale = outgoing.privateKey
+        val pauses = mutableListOf<Long>()
+        AirVpn.pause = { pauses += it }
+        val status = AirVpn.status
+        var statusReads = 0
+        AirVpn.status = { statusReads++; status() }
+
+        for (finishOnly in listOf(true, false)) {
+            air.calls.clear()
+            pauses.clear()
+            statusReads = 0
+            val saved = mutableListOf<KeyProvider.Account>()
+            assertFailsWith("older key") {
+                AirVpn.rotate(enc(pending), 7, due, finishOnly) {
+                    assertEquals(listOf("devices"), air.calls.map { it.first })
+                    assertEquals(0, statusReads)
+                    saved += AirVpn.account(it)
+                    true
+                }
+            }
+            assertEquals(listOf(pending.copy(renewalKeySeen = true)), saved)
+            val observations = if (finishOnly) 1 else 2
+            assertEquals(List(observations) { listOf("devices", "generator") }.flatten(), air.calls.map { it.first })
+            assertEquals(observations, statusReads)
+            assertEquals(List(observations - 1) { 2_000L }, pauses)
+            assertEquals(0, air.renews)
+        }
+    }
+
+    @Test fun airvpnGeneratorLagAtTheLastPollDoesNotExtendTheSchedule() {
+        val air = FakeAir("Default")
+        val outgoing = AirVpn.account(airSignIn())
+        val due = outgoing.keyAt + 8 * 86_400_000L
+        air.devices.last().apply { status = "create"; readyAt = air.lists + 11 }
+        air.stale = outgoing.privateKey
+        air.calls.clear()
+        val pauses = mutableListOf<Long>()
+        AirVpn.pause = { pauses += it }
+        val pending = outgoing.copy(renewing = due)
+        val saved = mutableListOf<KeyProvider.Account>()
+
+        assertFailsWith("older key") {
+            AirVpn.rotate(enc(pending), 7, due, false) { saved += AirVpn.account(it); true }
+        }
+        assertEquals(listOf(pending.copy(renewalKeySeen = true)), saved)
+        assertEquals(List(11) { "devices" } + "generator", air.calls.map { it.first })
+        assertEquals(List(10) { 2_000L }, pauses)
+    }
+
+    @Test fun airvpnGeneratorLagPreventsExpiringPendingOnARegressedList() {
+        val air = FakeAir("Default")
+        val outgoing = AirVpn.account(airSignIn())
+        val due = outgoing.keyAt + 8 * 86_400_000L
+        val dev = air.devices.last().apply { newKey(); ip = "10.171.20.5" }
+        air.stale = outgoing.privateKey
+        air.calls.clear()
+        AirVpn.pause = {
+            dev.key = outgoing.deviceKey!!
+            dev.ip = outgoing.address.single().substringBefore('/')
+        }
+
+        val pending = outgoing.copy(renewing = due)
+        val saved = mutableListOf<KeyProvider.Account>()
+        assertFailsWith("older key") {
+            AirVpn.rotate(enc(pending), 7, due + 2 * 3_600_000L, false) {
+                saved += AirVpn.account(it)
+                true
+            }
+        }
+        assertEquals(listOf(pending.copy(renewalKeySeen = true)), saved)
+        assertEquals(listOf("devices", "generator", "devices"), air.calls.map { it.first })
+        assertEquals(0, air.renews)
+    }
+
+    @Test fun airvpnRenewalDoesNotRetryUnrelatedGeneratorFailures() {
+        val air = FakeAir("Default")
+        val outgoing = AirVpn.account(airSignIn())
+        val due = outgoing.keyAt + 8 * 86_400_000L
+        val sharedIpv6 = "2001:db8::1/128"
+        val pending = outgoing.copy(renewing = due, address = outgoing.address + sharedIpv6)
+        val dev = air.devices.last().apply { newKey(); ip = "10.171.20.5" }
+        fun generated(address: String, privateKey: String) =
+            conf(address).replace("PrivateKey = $priv", "PrivateKey = $privateKey")
+        AirVpn.pause = { fail("only positively identified lag can wait for another poll") }
+
+        for ((reply, error) in listOf(
+            generated("${dev.ip}/32", air.devices.first().priv) to "older key",
+            generated("10.171.20.99/32, $sharedIpv6", outgoing.privateKey) to "another device",
+            generated(outgoing.address.single(), outgoing.privateKey).replace("PublicKey = $accountKey", "PublicKey = ${dev.key}") to "another device",
+            generated(outgoing.address.single(), outgoing.privateKey).replace("PresharedKey = $psk", "PresharedKey = ${dev.key}") to "another device",
+            generated(outgoing.address.single(), dev.priv) to "another device",
+            generated("${dev.ip}/32", outgoing.privateKey).replace("PresharedKey = $psk", "PresharedKey = bad") to "Invalid PresharedKey",
+            """{"error":"Not authorized"}""" to "API key",
+        )) {
+            air.generated = reply
+            air.calls.clear()
+            val saved = mutableListOf<KeyProvider.Account>()
+            assertFailsWith(error) {
+                AirVpn.rotate(enc(pending), 7, due, false) { saved += AirVpn.account(it); true }
+            }
+            assertEquals(listOf(pending.copy(renewalKeySeen = true)), saved)
+            assertEquals(listOf("devices", "generator"), air.calls.map { it.first })
+        }
+        assertEquals(0, air.renews)
+    }
+
+    @Test fun airvpnRenewalNeedsAUsableListedIpv4EvenWithTheNewKey() {
+        val air = FakeAir("Default")
+        val outgoing = AirVpn.account(airSignIn())
+        val due = outgoing.keyAt + 8 * 86_400_000L
+        val pending = outgoing.copy(renewing = due)
+        val dev = air.devices.last().apply { newKey() }
+        air.generated = conf(outgoing.address.single()).replace("PrivateKey = $priv", "PrivateKey = ${dev.priv}")
+        AirVpn.pause = { fail("health looks only once") }
+        val saved = mutableListOf<KeyProvider.Account>()
+
+        for (ip in listOf("", "10.171.999.1", "0.0.0.0")) {
+            dev.ip = ip
+            air.calls.clear()
+            assertFailsWith("hasn't listed the new IPv4 address") {
+                AirVpn.rotate(enc(pending), null, due, true) {
+                    assertEquals(listOf("devices"), air.calls.map { it.first })
+                    saved += AirVpn.account(it)
+                    true
+                }
+            }
+            assertEquals(listOf(pending.copy(renewalKeySeen = true)), saved)
+            assertEquals(listOf("devices", "generator"), air.calls.map { it.first })
+            saved.clear()
+        }
+        assertEquals(0, air.renews)
+    }
+
+    @Test fun airvpnFreshSignInCanStillUseAConfigWithoutListedIpv4() {
+        val air = FakeAir("Default").apply { refuseAdd = true }
+        val dev = air.devices.single().apply { ip = "" }
+        air.generated = conf("10.171.9.1/32").replace("PrivateKey = $priv", "PrivateKey = ${dev.priv}")
+        val account = AirVpn.account(airSignIn())
+        assertEquals(dev.key, account.deviceKey)
+        assertEquals(listOf("10.171.9.1/32"), account.address)
+    }
+
+    @Test fun airvpnDoesNotRecordUnreadyOrMalformedListKeys() {
+        val air = FakeAir("Default")
+        val outgoing = AirVpn.account(airSignIn())
+        val due = outgoing.keyAt + 8 * 86_400_000L
+        val pending = enc(outgoing.copy(renewing = due))
+        val dev = air.devices.last().apply { newKey() }
+        AirVpn.pause = { fail("health looks only once") }
+        for ((status, key) in listOf("create" to dev.key, "ready" to "bad-key", "ready" to "")) {
+            dev.status = status
+            dev.readyAt = Int.MAX_VALUE
+            dev.key = key
+            air.calls.clear()
+            assertFailsWith("still making the new key") {
+                AirVpn.rotate(pending, null, due, true) { fail("no affirmative evidence"); false }
+            }
+            assertEquals(listOf("devices"), air.calls.map { it.first })
+        }
+    }
+
+    @Test fun airvpnIgnoresPadBitsAliasAndZeroKeyBeforeRenewalExpires() {
+        val air = FakeAir("Default")
+        val outgoing = AirVpn.account(airSignIn())
+        val outgoingKey = outgoing.deviceKey!!
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        val lastSextet = alphabet.indexOf(outgoingKey[outgoingKey.length - 2])
+        val alias = outgoingKey.dropLast(2) + alphabet[lastSextet or 1] + "=" // Set an unused pad bit.
+        val pending = outgoing.copy(renewing = outgoing.keyAt + 8 * 86_400_000L)
+        val afterLost = pending.renewing + 2 * 3_600_000L
+        val dir = tmp.newFolder()
+        val initial = Store(dir) { storeKey }
+        assertTrue(initial.account("airvpn", enc(pending)))
+        val dev = air.devices.last()
+
+        fun round(store: Store): Boolean {
+            val expected = store.accounts.value.getValue("airvpn")
+            return AirVpn.rotate(expected, null, afterLost, finishOnly = true) { next ->
+                store.replaceAccount("airvpn", expected, next)
+            }
+        }
+
+        air.calls.clear()
+        for (key in listOf(alias, evilKey)) {
+            dev.key = key
+            assertFailsWith("still making the new key") { round(initial) }
+            assertEquals(pending, AirVpn.account(initial.accounts.value.getValue("airvpn")))
+        }
+
+        dev.key = outgoingKey
+        assertFalse(round(Store(dir) { storeKey }))
+        assertEquals(outgoing, AirVpn.account(Store(dir) { storeKey }.accounts.value.getValue("airvpn")))
+        assertEquals(List(3) { "devices" to emptyMap<String, String>() }, air.calls)
+    }
+
+    @Test fun airvpnObservedKeySurvivesReopenedHealthRoundsPastLostUntilPromotion() {
+        val air = FakeAir("Default")
+        val outgoing = AirVpn.account(airSignIn())
+        val due = outgoing.keyAt + 8 * 86_400_000L
+        val afterLost = due + 2 * 3_600_000L
+        val pending = outgoing.copy(renewing = due)
+        val dir = tmp.newFolder()
+        val initial = Store(dir) { storeKey }
+        assertTrue(initial.account("airvpn", enc(pending)))
+        val dev = air.devices.last().apply { newKey(); ip = "10.171.20.5" }
+        val replacementKey = dev.key
+        val replacementIp = dev.ip
+        air.stale = outgoing.privateKey
+        AirVpn.pause = { fail("health looks only once") }
+
+        val saved = mutableListOf<KeyProvider.Account>()
+        fun round(store: Store, now: Long): Boolean {
+            var expected = store.accounts.value.getValue("airvpn")
+            return AirVpn.rotate(expected, null, now, true) { next ->
+                saved += AirVpn.account(next)
+                store.replaceAccount("airvpn", expected, next).also { if (it) expected = next }
+            }
+        }
+
+        air.calls.clear()
+        assertFailsWith("older key") { round(initial, due) }
+        val observed = pending.copy(renewalKeySeen = true)
+        assertEquals(listOf(observed), saved)
+        assertEquals(listOf("devices", "generator"), air.calls.map { it.first })
+
+        val reopened = Store(dir) { storeKey }
+        assertEquals(observed, AirVpn.account(reopened.accounts.value.getValue("airvpn")))
+        dev.key = outgoing.deviceKey!!
+        dev.ip = outgoing.address.single().substringBefore('/')
+        air.calls.clear()
+        assertFailsWith("still making the new key") { round(reopened, afterLost) }
+        assertEquals(listOf("devices"), air.calls.map { it.first })
+        assertEquals(listOf(observed), saved)
+
+        val again = Store(dir) { storeKey }
+        assertEquals(observed, AirVpn.account(again.accounts.value.getValue("airvpn")))
+        dev.key = replacementKey
+        dev.ip = replacementIp
+        air.stale = null
+        air.calls.clear()
+        assertTrue(round(again, afterLost))
+        assertEquals(listOf("devices", "generator"), air.calls.map { it.first })
+        assertEquals(2, saved.size)
+        val promoted = AirVpn.account(Store(dir) { storeKey }.accounts.value.getValue("airvpn"))
+        assertEquals(saved.last(), promoted)
+        assertEquals(dev.priv, promoted.privateKey)
+        assertEquals(replacementKey, promoted.deviceKey)
+        assertEquals(listOf("$replacementIp/32"), promoted.address)
+        assertEquals(afterLost, promoted.keyAt)
+        assertEquals(0L, promoted.renewing)
+        assertFalse(promoted.renewalKeySeen)
+        assertEquals(0, air.renews)
+    }
+
+    @Test fun airvpnRenewalStopsWhenAnyAccountSaveLosesItsCas() {
+        for (loseAt in 1..3) {
+            val air = FakeAir("Default")
+            val blob = airSignIn()
+            val outgoing = AirVpn.account(blob)
+            val due = outgoing.keyAt + 8 * 86_400_000L
+            val dir = tmp.newFolder()
+            val store = Store(dir) { storeKey }
+            assertTrue(store.account("airvpn", blob))
+            air.calls.clear()
+            air.stale = outgoing.privateKey
+            AirVpn.pause = { if (air.calls.any { it.first == "generator" }) air.stale = null }
+            var expected = blob
+            var saves = 0
+            var callsAtLoss = 0
+
+            assertFalse(AirVpn.rotate(blob, 7, due, false) { next ->
+                if (++saves == loseAt) {
+                    assertEquals(expected, store.signOut("airvpn")!!.blob)
+                    callsAtLoss = air.calls.size
+                }
+                store.replaceAccount("airvpn", expected, next).also { if (it) expected = next }
+            })
+            assertTrue(store.accounts.value.isEmpty())
+            assertTrue(Store(dir) { storeKey }.accounts.value.isEmpty())
+            assertEquals(loseAt, saves)
+            assertEquals(callsAtLoss, air.calls.size)
+            assertEquals(if (loseAt == 1) 0 else 1, air.renews)
+            assertEquals(if (loseAt == 3) 2 else 0, air.calls.count { it.first == "generator" })
+            assertTrue(air.calls.mapNotNull { it.second["action"] }.all { it == "renew" })
+        }
     }
 }

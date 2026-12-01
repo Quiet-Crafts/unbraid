@@ -526,19 +526,19 @@ class StoreTest {
 
     /**
      * AirVPN saves the time it asked for a new key before asking, and the old key keeps working meanwhile. The link
-     * selected under that key stays this account's across a restart and an unrelated cache write, and goes once the
-     * new device key is saved; a request that brought no new key keeps it.
+     * selected under that key stays this account's across a restart and an unrelated cache write, even after the list
+     * shows a replacement. It goes once the new device key is saved; a request that brought no new key keeps it.
      */
     @Test fun aStagedAirVpnRenewalKeepsTheLinkItIsReplacingUntilTheNewKeyIsSaved() {
         val dir = tmp.newFolder()
         val s = Store(dir) { key }
         val old = "A".repeat(43) + "="
         val new = "B".repeat(43) + "="
-        fun blob(privateKey: String, keyAt: Long = 1_000, renewing: Long = 0) =
+        fun blob(privateKey: String, keyAt: Long = 1_000, renewing: Long = 0, renewalKeySeen: Boolean = false) =
             NordApi.json.encodeToString(app.unbraid.data.KeyProvider.Account.serializer(),
                 app.unbraid.data.KeyProvider.Account(privateKey, listOf("10.64.0.1/32"), emptyList(), 51820, 1420,
                     apiKey = "api-key", device = "unbraid", deviceKey = "device-key", deviceId = "dev-1",
-                    ownDevice = true, keyAt = keyAt, renewing = renewing))
+                    ownDevice = true, keyAt = keyAt, renewing = renewing, renewalKeySeen = renewalKeySeen))
         fun link(privateKey: String) = app.unbraid.data.WgLink(
             app.unbraid.data.Server("nl-1", "nl-1.example", "198.51.100.7", "c2VydmVy", 0),
             app.unbraid.data.WgPeer("nl-1", privateKey, listOf("10.64.0.1/32"), "c2VydmVy",
@@ -557,11 +557,21 @@ class StoreTest {
         // No new key came back within the hour, so the old one stands, and its link with it.
         assertTrue(s.account("airvpn", signedIn))
         assertEquals(setOf("airvpn|nl"), s.lastLinks.keys)
+        // On another renewal the list shows a replacement, but the active credentials have not changed.
+        assertTrue(s.replaceAccount("airvpn", signedIn, renewing))
+        val observed = blob(old, renewing = 2_000_000, renewalKeySeen = true)
+        assertTrue(s.replaceAccount("airvpn", renewing, observed))
+        assertFalse(s.replaceAccount("airvpn", renewing, signedIn)) // writers still compare the exact blob
+        val reopened = Store(dir) { key }
+        assertEquals(observed, reopened.accounts.value["airvpn"])
+        assertEquals(setOf("airvpn|nl"), reopened.lastLinks.keys)
+        reopened.rememberLinks(emptyMap())
+        assertEquals(setOf("airvpn|nl"), Store(dir) { key }.lastLinks.keys)
         // The new key is saved: nothing selected under the old one is this account's.
-        assertTrue(s.account("airvpn", blob(new, keyAt = 2_000_000)))
-        assertTrue(s.lastLinks.isEmpty())
-        s.rememberLinks(mapOf("airvpn|nl" to link(old)), mapOf("airvpn" to signedIn))
-        assertTrue(s.lastLinks.isEmpty())
+        assertTrue(reopened.replaceAccount("airvpn", observed, blob(new, keyAt = 2_000_000)))
+        assertTrue(reopened.lastLinks.isEmpty())
+        reopened.rememberLinks(mapOf("airvpn|nl" to link(old)), mapOf("airvpn" to signedIn))
+        assertTrue(reopened.lastLinks.isEmpty())
         assertTrue(Store(dir) { key }.lastLinks.isEmpty())
     }
 

@@ -35,14 +35,14 @@ private fun fingerprint(provider: String, blob: String): String = java.security.
 /**
  * [blob] as the account it stands for, for [fingerprint]: the same blob for every provider but the two that save a
  * change before making it. IVPN keeps the key its rotate() is about to register ([Ivpn.Account.pending]) and AirVPN the
- * time it asked for a new one ([KeyProvider.Account.renewing]); both are saved while the link selected before them is
- * still the account's, so they are cleared, and every other field — private key, preshared key, address, device,
- * ownership and the times the keys were made — stays in. A blob that won't parse is only its own, never another's.
+ * time it asked for a new one and whether it saw a replacement. The link selected before that intent still belongs
+ * to the account, so clear only the intent. Keep the credentials, address, device, ownership and key creation times.
+ * A blob that won't parse is only its own, never another's.
  */
 private fun withoutIntent(provider: String, blob: String): String = runCatching {
     when (provider) {
         Ivpn.id -> NordApi.json.encodeToString(Ivpn.Account.serializer(), Ivpn.account(blob).copy(pending = null))
-        AirVpn.id -> NordApi.json.encodeToString(KeyProvider.Account.serializer(), AirVpn.account(blob).copy(renewing = 0))
+        AirVpn.id -> NordApi.json.encodeToString(KeyProvider.Account.serializer(), AirVpn.account(blob).copy(renewing = 0, renewalKeySeen = false))
         else -> blob
     }
 }.getOrDefault(blob)
