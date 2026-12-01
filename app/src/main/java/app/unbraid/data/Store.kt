@@ -714,9 +714,15 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         get() = read("tstest")?.takeIf { it != "1" } ?: if (File(dir, "tstest").exists()) "" else null
         set(v) { if (v != null) write("tstest", v) else File(dir, "tstest").delete() }
 
-    fun signOutAll() {
-        if (_unreadable.value) return
-        _accounts.value.keys.toList().forEach { account(it, null) }
+    /**
+     * Signs out of every account under one lock: each is kept as a pending release before it goes, as [signOut] does, so
+     * a sign-in that races this can never be dropped without a slot to release. Returns the releases that couldn't be
+     * kept ([SignedOut.kept] false), which the caller must try now.
+     */
+    @Synchronized
+    fun signOutAll(): List<Pair<String, String>> {
+        if (_unreadable.value) return emptyList()
+        val now = _accounts.value.keys.toList().mapNotNull { p -> signOut(p)?.takeIf { !it.kept }?.let { p to it.blob } }
         // Written once more: a removal above whose save failed must not bring that account back after a restart.
         _accounts.value = emptyMap(); saveAccounts()
         update { it.copy(home = it.home.copy(tsAuthKey = null)) }
@@ -725,16 +731,22 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         // Copies older versions kept of files that failed to open hold accounts and keys too.
         listOf("links.bin", "cache.db", "setup.bin.bad", "accounts.bin.bad", "links.bin.bad").forEach { File(dir, it).delete() }
         File(dir, "tailscale").deleteRecursively()
+        return now
     }
 
     private fun read(name: String) = File(dir, name).takeIf { it.exists() }?.readText()
 
     private fun write(name: String, text: String) = durable(name, text.toByteArray())
 
-    /** Replaces [name] with [bytes] in one rename, the data synced to disk first so a crash can't leave it half written. */
-    private fun durable(name: String, bytes: ByteArray): Boolean {
+    /**
+     * Replaces [name] with [bytes] in one rename, the data synced to disk first so a crash can't leave it half written.
+     * The staging file has one name per destination, so writes to it are serialized by [staging]: stores sharing a
+     * directory, or threads sharing a store, never stage, sync or rename over each other. Only this file's own temp,
+     * sync and rename run under it.
+     */
+    private fun durable(name: String, bytes: ByteArray): Boolean = synchronized(staging) {
         val tmp = File(dir, "$name.tmp")
-        return try {
+        try {
             FileOutputStream(tmp).use { it.write(bytes); it.fd.sync() }
             tmp.renameTo(File(dir, name))
         } finally { tmp.delete() }
@@ -784,6 +796,8 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     }
 
     private companion object {
+        /** Held by [durable] for its temp, sync and rename: the one staging path of a destination is shared by every store. */
+        val staging = Any()
         const val ALIAS = "unbraid"
         const val SETUP = "setup.bin"
         const val LOCAL_APP_UPGRADE = "local-app-upgrade.done"

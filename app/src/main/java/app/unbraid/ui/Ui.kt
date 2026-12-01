@@ -706,11 +706,11 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         val tailscale = setup.value.tailscale
         viewModelScope.launch(Dispatchers.IO) {
             val loggedOut = stopVpn(tailscale)
-            // Each account is kept as a pending release before it goes, so a slot is released even if the app closes now.
+            // Each account is kept as a pending release before it goes, under one store lock, so a sign-in racing this
+            // can't slip in between and be signed out without its release.
             var now = emptyList<Pair<String, String>>()
             if (!whileStopped("sign out") {
-                now = store.accounts.value.keys.toList().mapNotNull { p -> store.signOut(p)?.takeIf { !it.kept }?.let { p to it.blob } }
-                store.signOutAll()
+                now = store.signOutAll()
             }) return@launch
             form.clear(); formError.clear(); importDraft.clear()
             _signedIn.value = false

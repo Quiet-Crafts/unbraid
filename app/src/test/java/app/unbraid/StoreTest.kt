@@ -321,6 +321,80 @@ class StoreTest {
         assertFalse(File(dir, "accounts.bin.bad").exists())
     }
 
+    /**
+     * Signing out of everything keeps each account as a pending release, as signing out of one does: called on its own,
+     * with no sign-outs before it, nothing is dropped without the slot it used being released later.
+     */
+    @Test fun signOutAllKeepsEveryAccountAsAPendingRelease() {
+        val dir = tmp.newFolder()
+        val s = Store(dir) { key }
+        assertTrue(s.account("nord", "blob-n")); assertTrue(s.account("airvpn", "blob-a"))
+        s.signOutAll()
+        assertTrue(s.accounts.value.isEmpty())
+        val again = Store(dir) { key }
+        assertEquals(mapOf("nord" to "blob-n", "airvpn" to "blob-a"), again.pendingReleases.associate { it.provider to it.blob })
+        assertTrue(again.pendingReleases.none { it.done || it.tries != 0 })
+        assertTrue(again.accounts.value.isEmpty()) // and the removal is on disk
+    }
+
+    /**
+     * The bulk sign-out takes the store's monitor before it publishes anything. With an empty store there is nothing to
+     * sign out, yet a version that writes first and locks later saves accounts.bin while it waits here. No sleep, and
+     * no looking inside the store: only the thread's state and the file it would have written.
+     */
+    @Test fun aBulkSignOutWaitsBeforePublishing() {
+        val dir = tmp.newFolder()
+        val s = Store(dir) { key }
+        assertFalse(File(dir, "accounts.bin").exists()) // a new store has published no accounts yet
+        val started = java.util.concurrent.CountDownLatch(1)
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable>()
+        val signOut = Thread({ started.await(); runCatching { s.signOutAll() }.onFailure { failure.set(it) } }, "sign-out-all")
+        signOut.isDaemon = true
+        try {
+            synchronized(s) {
+                signOut.start(); started.countDown()
+                // Bounded wait for the documented monitor state: a thread waiting to enter this monitor is BLOCKED.
+                val deadline = System.nanoTime() + 10_000_000_000L
+                while (signOut.state != Thread.State.BLOCKED && System.nanoTime() < deadline) Thread.yield()
+                assertTrue("the bulk sign-out waits for the store", signOut.state == Thread.State.BLOCKED)
+                assertFalse("nothing is published before it holds the monitor", File(dir, "accounts.bin").exists())
+            }
+        } finally {
+            signOut.join(10_000)
+        }
+        assertFalse(signOut.isAlive)
+        assertEquals(null, failure.get())
+        assertTrue(File(dir, "accounts.bin").exists()) // released, it publishes the empty list
+        assertTrue(s.accounts.value.isEmpty())
+    }
+
+    /**
+     * Several stores share one directory, so their writes stage under the same temporary name: one must never sync,
+     * rename or clean up another's half-written file. Every publish succeeds and one whole catalog is what stays.
+     */
+    @Test fun storesSharingADirectoryNeverPublishEachOthersStagedWrite() {
+        val dir = tmp.newFolder()
+        val stores = (0 until 4).map { Store(dir) { key } }
+        // One catalog per store, each of another length, so a mixture of two can't read back as any of them.
+        val catalogs = stores.indices.map { n -> (0..n).map { app.unbraid.data.Country(n * 10 + it, "c$n-$it", "x$n$it", serverCount = 1) } }
+        val rounds = 40
+        val barrier = java.util.concurrent.CyclicBarrier(stores.size)
+        val results = java.util.concurrent.ConcurrentLinkedQueue<Result<Boolean>>()
+        val threads = stores.mapIndexed { n, s ->
+            Thread({
+                repeat(rounds) { results.add(runCatching { barrier.await(30, java.util.concurrent.TimeUnit.SECONDS); s.countries("nord", catalogs[n]) }) }
+            }, "store-$n").apply { isDaemon = true }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join(30_000) }
+        assertTrue("every store finished", threads.none { it.isAlive })
+        assertEquals(rounds * stores.size, results.size)
+        val failed = results.filter { it.getOrNull() != true }
+        assertTrue("all $rounds publishes of each store succeeded, failed: $failed", failed.isEmpty())
+        val kept = Store(dir) { key }.countries("nord")
+        assertTrue("the catalog left is one whole one, not $kept", kept in catalogs)
+    }
+
     private fun saved(dir: File) = Store(dir) { key }.apply { assertTrue(account("nord", "blob")); assertTrue(update { it.copy(defaultRoute = "x") }) }
     private fun sealed(text: String) = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key) }.let { it.iv + it.doFinal(text.toByteArray()) }
 
@@ -728,6 +802,34 @@ class StoreTest {
         assertFalse(out.kept)
         assertEquals("blob-a", out.blob)
         assertEquals(emptyMap<String, String>(), Store(dir) { key }.accounts.value) // signed out all the same, on disk
+    }
+
+    /**
+     * The bulk sign-out hands back every release it couldn't keep, with its provider and blob, and signs out all the
+     * same: the caller releases those slots at once. The store's directory is gone, a file in its place, so neither the
+     * journal nor the accounts can be written; the old accounts file is still what a start before a retry reads.
+     */
+    @Test fun aBulkSignOutReturnsTheReleasesItCouldNotKeep() {
+        val dir = tmp.newFolder()
+        val s = Store(dir) { key }
+        assertTrue(s.account("airvpn", "blob-a")); assertTrue(s.account("nord", "blob-n"))
+        val aside = File(dir.parentFile, "${dir.name}.aside")
+        assertTrue(dir.renameTo(aside))
+        try {
+            dir.writeText("not a directory") // no staging file can be made for any of these writes
+            // Compared whole: the prepatch build's Unit result still compiles here, and every pair is checked at once.
+            assertEquals(listOf("airvpn" to "blob-a", "nord" to "blob-n"), s.signOutAll())
+            assertTrue(s.accounts.value.isEmpty())
+            assertTrue(s.unsaved.value)
+        } finally {
+            dir.delete()
+            assertTrue(aside.renameTo(dir))
+        }
+        // The file the failed save couldn't replace is back, so a start before a retry still signs the accounts in.
+        assertEquals(mapOf("airvpn" to "blob-a", "nord" to "blob-n"), Store(dir) { key }.accounts.value)
+        assertTrue(s.saveAgain())
+        assertFalse(s.unsaved.value)
+        assertEquals(emptyMap<String, String>(), Store(dir) { key }.accounts.value) // the removal is on disk now
     }
 
     /**
