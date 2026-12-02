@@ -380,6 +380,15 @@ class RestoreTrafficTest {
             notes(mullvad, mullvad.copy(opts = mapOf("mullvad" to mapOf("protect" to "on")))))
     }
 
+    @Test fun restoringAnOlderMullvadSetupWarnsWhenDisguiseStops() {
+        val current = base.copy(defaultRoute = "m1", opts = mapOf("mullvad" to mapOf("disguise" to "shadowsocks")))
+        val older = current.copy(opts = emptyMap())
+        val warning = "Mullvad stops using its Shadowsocks disguise, so networks that block VPNs can see its connections."
+        assertTrue(warning in notes(current, older))
+        assertTrue(warning !in notes(current, current))
+        assertTrue(warning !in notes(current, older.copy(routes = older.routes.filter { it.id != "m1" }, defaultRoute = "nl")))
+    }
+
     @Test fun aSetupThatCanNotBeCompiledIsSaidSo() {
         val two = base.copy(routes = base.routes + Route("t1", tsExit = "100.64.0.1") + Route("t2", tsExit = "100.64.0.2"), apps = mapOf("org.a" to "t1", "org.b" to "t2"))
         assertEquals(listOf(RestoreTraffic.UNKNOWN), notes(two, base))

@@ -8,6 +8,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
+import java.io.File
 import java.io.IOException
 
 class Ndt7FramesTest {
@@ -67,4 +68,17 @@ class Ndt7FramesTest {
 
     /** Only the first [len] bytes of a buffer are sent: the upload reuses one buffer for growing messages. */
     @Test fun onlyLenBytesAreSent() = assertEquals(2 + 4 + 16, sent(2, ByteArray(1 shl 20), 16).size)
+
+    /**
+     * The upgrade's head is read under the same 15 s the connection itself uses, bounded on the run's own socket, and
+     * not under Probe.head's shorter default: a slow server must not lose the upgrade to it.
+     */
+    @Test fun theUpgradeReadsItsHeadUnderTheConnectionsFifteenSeconds() {
+        val src = File("src/main/java/app/unbraid/stats/Ndt7.kt").readText()
+        val socket = src.substringAfter("private fun socket(").substringBefore("\n    /**")
+        assertEquals(
+            listOf("Probe.head(c.input, 15_000, c.socket)"),
+            Regex("""Probe\.head\([^)]*\)""").findAll(socket).map { it.value }.toList(),
+        )
+    }
 }

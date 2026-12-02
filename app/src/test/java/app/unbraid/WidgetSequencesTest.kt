@@ -9,6 +9,7 @@ import app.unbraid.vpn.TsNode
 import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.VpnState.Phase
 import app.unbraid.vpn.glance
+import app.unbraid.vpn.systemWidgetUpdate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -118,6 +119,20 @@ class WidgetSequencesTest {
         assertTrue(ts(v.copy(tsExitNodes = listOf(TsNode("nas", "100.64.0.9", false)))).let { it.failing && !it.working })
         assertTrue(ts(v.copy(tsExitNodes = listOf(TsNode("other", "100.64.0.8", true)))).let { !it.failing && !it.working })
         assertFalse(ts(v.copy(tsExitNodes = listOf(TsNode("nas", "100.64.0.9", true))), null).working) // no network
+    }
+
+    /**
+     * Some Android versions announce the first placed widget with APPWIDGET_ENABLE_AND_UPDATE instead of
+     * APPWIDGET_UPDATE: it redraws for a widget placed for this provider, and never for another app's broadcast.
+     */
+    @Test fun aFirstPlacementUpdateCountsAsAnUpdate() {
+        val first = "android.appwidget.action.APPWIDGET_ENABLE_AND_UPDATE"
+        assertTrue(systemWidgetUpdate(first, intArrayOf(2, 5), setOf(5)))
+        assertFalse(systemWidgetUpdate(first, intArrayOf(2), setOf(5)))
+        assertFalse(systemWidgetUpdate(first, null, setOf(5)))
+        assertFalse(systemWidgetUpdate("app.unbraid.NOT_A_WIDGET_ACTION", intArrayOf(5), setOf(5)))
+        // The plain update keeps the same rule.
+        assertTrue(systemWidgetUpdate(android.appwidget.AppWidgetManager.ACTION_APPWIDGET_UPDATE, intArrayOf(2, 5), setOf(5)))
     }
 
     /**

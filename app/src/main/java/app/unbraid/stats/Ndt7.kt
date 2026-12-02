@@ -238,7 +238,7 @@ object Ndt7 {
             val key = Base64.getEncoder().encodeToString(Random.nextBytes(16))
             c.output.write(("GET ${u.rawPath}?${listOfNotNull(u.rawQuery, CLIENT, extra.ifEmpty { null }).joinToString("&")} HTTP/1.1\r\nHost: ${u.host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
                 "Sec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: net.measurementlab.ndt.v7\r\nUser-Agent: unbraid/${BuildConfig.VERSION_NAME}\r\n\r\n").toByteArray())
-            val head = Probe.head(c.input)
+            val head = Probe.head(c.input, 15_000, c.socket)
             val accept = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-1").digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray()))
             if (head.firstOrNull()?.split(' ')?.getOrNull(1) != "101" || head.none { it.startsWith("Sec-WebSocket-Accept:", true) && it.substringAfter(':').trim() == accept })
                 throw Refused()

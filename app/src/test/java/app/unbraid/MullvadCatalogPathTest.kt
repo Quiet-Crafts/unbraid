@@ -3,6 +3,7 @@ package app.unbraid
 import app.unbraid.data.Http
 import app.unbraid.data.Mullvad
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ProxySelector
@@ -77,12 +78,30 @@ class MullvadCatalogPathTest {
         }
     }
 
+    /**
+     * A hinted read that hits OkHttp's whole-call deadline is a dead transport like any other: the wrong hint goes and
+     * the read still answers over the system path. Only an answer from the server stays on the bootstrap path.
+     */
+    @Test fun aCachedReadThatHitsTheCallTimeoutFallsBackToTheSystemPath() {
+        withCatalog {
+            read()
+            requests.clear()
+            deadBootstrap = true
+            bootstrapFailure = InterruptedIOException("timeout")
+            systemWorked = true
+            assertEquals(emptyList<Any>(), read())
+            assertEquals(listOf("bootstrap", "system"), requests.toList())
+        }
+    }
+
     private class Fixture {
         var handle: Long? = 11L
         var now = TimeUnit.MINUTES.toNanos(10)
         var proxy = Proxy.NO_PROXY
         var status = 200
         var deadBootstrap = false
+        /** What a dead bootstrap read dies of: the socket's timeout, or OkHttp's whole-call deadline. */
+        var bootstrapFailure: IOException = SocketTimeoutException()
         var systemWorked = false
         val requests = mutableListOf<String>()
         fun read() = Mullvad.countries("")
@@ -115,7 +134,7 @@ class MullvadCatalogPathTest {
                 fixture.requests += "bootstrap"
                 assertEquals("GET", method)
                 assertEquals(emptyMap<String, String>(), headers)
-                if (fixture.deadBootstrap) throw SocketTimeoutException()
+                if (fixture.deadBootstrap) throw fixture.bootstrapFailure
                 fixture.status to "{}"
             }
             fixture.check()

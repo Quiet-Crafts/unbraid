@@ -382,13 +382,16 @@ object Widgets {
  * broadcast of its own would otherwise redraw every placed widget ([Widgets.update]).
  */
 internal fun systemWidgetUpdate(action: String?, ids: IntArray?, placed: Set<Int>) = when (action) {
-    AppWidgetManager.ACTION_APPWIDGET_UPDATE -> ids != null && ids.any { it in placed }
+    AppWidgetManager.ACTION_APPWIDGET_UPDATE, ENABLE_AND_UPDATE -> ids != null && ids.any { it in placed }
     // Android's other widget actions: they report a placement, and nothing here redraws for them.
     AppWidgetManager.ACTION_APPWIDGET_OPTIONS_CHANGED, AppWidgetManager.ACTION_APPWIDGET_DELETED,
     AppWidgetManager.ACTION_APPWIDGET_ENABLED, AppWidgetManager.ACTION_APPWIDGET_DISABLED,
     AppWidgetManager.ACTION_APPWIDGET_RESTORED -> true
     else -> false
 }
+
+/** The extra update some versions send for a first placement, instead of [AppWidgetManager.ACTION_APPWIDGET_UPDATE]. */
+private const val ENABLE_AND_UPDATE = "android.appwidget.action.APPWIDGET_ENABLE_AND_UPDATE"
 
 /** A home-screen widget that mirrors the connection: drawn by [draw] from the current [Glance]. */
 abstract class GlanceWidget : AppWidgetProvider() {

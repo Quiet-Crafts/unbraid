@@ -883,6 +883,8 @@ object RestoreTraffic {
                 p.defaults["list"]?.let { d -> if (current.opt(id, "list") != d && next.opt(id, "list") == d) out += "${p.name}'s block list goes back to the standard one." }
             }
             if (off("owned")) out += "${p.name} no longer keeps to the servers it owns."
+            if (id == "mullvad" && current.opt(id, DISGUISE_OPT) == "shadowsocks" && next.opt(id, DISGUISE_OPT) != "shadowsocks")
+                out += "Mullvad stops using its Shadowsocks disguise, so networks that block VPNs can see its connections."
         }
         return out
     }

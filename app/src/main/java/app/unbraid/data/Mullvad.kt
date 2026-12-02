@@ -18,6 +18,7 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okio.BufferedSink
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.math.BigInteger
 import java.net.InetAddress
 import java.net.Proxy
@@ -317,6 +318,14 @@ object Mullvad : Provider {
     private fun transportFailure(e: IOException) =
         e is UnknownHostException || e is SocketException || e is SocketTimeoutException || e is SSLException
 
+    /**
+     * OkHttp's whole-call deadline, which only the bootstrap client sets: a call that hits it ends with an
+     * [InterruptedIOException] whose message is "timeout", and that is not the socket's own [SocketTimeoutException].
+     * A cancelled call is no such failure, and is left to the caller.
+     */
+    private fun callTimeout(e: IOException) =
+        e is InterruptedIOException && e !is SocketTimeoutException && e.message == "timeout"
+
     /** A GET over the bootstrap transport, classified as any other operation: the body is returned, never kept. */
     private fun bootstrapGet(url: String, headers: Map<String, String> = emptyMap()): String {
         val (code, body) = bootstrapRequest("GET", url, headers, null)
@@ -380,7 +389,7 @@ object Mullvad : Provider {
             try {
                 return bootstrap() to true
             } catch (e: IOException) {
-                if (!transportFailure(e)) throw e
+                if (!transportFailure(e) && !callTimeout(e)) throw e
                 // The cached hint was wrong about this network: it goes before the system path runs.
                 apiHint.compareAndSet(previous, null)
                 return system() to false
@@ -392,7 +401,7 @@ object Mullvad : Provider {
         try {
             return system() to false
         } catch (e: IOException) {
-            if (!transportFailure(e)) throw e
+            if (!transportFailure(e) && !callTimeout(e)) throw e
             val value = bootstrap()
             // Only a read that worked, on the same network and proxy, speaks for the next operation.
             if (succeeded(value) && scope != null && scope == directApiNetwork(url)) {
@@ -458,7 +467,7 @@ object Mullvad : Provider {
                 try {
                     return bootstrap()
                 } catch (e: IOException) {
-                    if (!transportFailure(e)) throw e
+                    if (!transportFailure(e) && !callTimeout(e)) throw e
                     if (hint != null) apiHint.compareAndSet(hint, null)
                     return system().also { onBootstrap = false }
                 }
@@ -466,7 +475,7 @@ object Mullvad : Provider {
             return try {
                 system()
             } catch (e: IOException) {
-                if (!transportFailure(e)) throw e
+                if (!transportFailure(e) && !callTimeout(e)) throw e
                 bootstrap().also { onBootstrap = true }
             }
         }

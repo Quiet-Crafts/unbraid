@@ -25,8 +25,10 @@ class ScreensWiringTest {
         assertTrue(ui.contains("val switched = { app.unbraid.stats.SpeedTest.testing || store.tsTestFrom != null }"))
         assertTrue(ui.contains(".filterValues { !held || it != app.unbraid.vpn.Compiler.TS_TAG }"))
         assertTrue(ui.contains("tags.filterValues { !late || it != app.unbraid.vpn.Compiler.TS_TAG }"))
-        assertTrue(ui.contains("if (!held) tried.let"))
-        assertTrue(src("ui/RoutesScreen.kt").contains("LaunchedEffect(on, vpn.engine, activeIds, testing)"))
+        // A held check is let through on its own, before the count is asked for: it spends no attempt.
+        assertTrue(ui.contains("val admitted = held || withContext(Dispatchers.Main) {"))
+        assertTrue(ui.contains("else -> { tried = key to (if (tried.first == key) tried.second + 1 else 1); true }"))
+        assertTrue(src("ui/RoutesScreen.kt").contains("LaunchedEffect(on, vpn.engine, net?.id, failedMullvad, activeIds, testing)"))
     }
 
     /** The background announcement waits for the terms and for notifications that can be seen. */
