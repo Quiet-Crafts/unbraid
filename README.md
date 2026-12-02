@@ -65,7 +65,8 @@ without a VPN. Every app follows the *default route* unless you give it one of i
   chosen apps or as the default route.
 - Chain two servers: a WireGuard route can go through another route first (*Via*), even one from another provider,
   so the second server sees the first server's address instead of yours. IVPN's own multi-hop works too.
-- Get through networks that block VPNs: IVPN's V2Ray disguise, junk packets before each WireGuard connection starts,
+- Get through networks that block VPNs: IVPN's V2Ray disguise, Mullvad's Shadowsocks disguise (for routes made
+  through the Mullvad sign-in), junk packets before each WireGuard connection starts,
   and OpenVPN over TCP for AirVPN and NordVPN (much slower). AirVPN's *Automatic* can switch to it by itself when
   WireGuard stops answering, with an API-key sign-in and on routes without a Via.
 - With IVPN, each sign-in adds a Kyber key, which protects recorded traffic against future quantum computers. By
