@@ -17,6 +17,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
@@ -1082,10 +1083,14 @@ private fun HomeRow(home: Home, lit: Boolean, signIn: Boolean, devices: Int?, ap
             style = Type.title, color = Ink.text, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null)
         // What a tap opens stands out from the rest of the line: the devices, or the sign-in it waits for.
         val rest = line.removePrefix("Tailscale · ").takeIf { it != line }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp, if (end) Alignment.End else Alignment.Start), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (rest == null) line else "Tailscale ·", style = Type.caption, color = Ink.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            rest?.let { Text(it, style = Type.caption.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = if (signIn) Ink.accent else Ink.route(3), maxLines = 1) }
+        // One text, so a narrow row wraps the action onto a second line instead of cutting it.
+        val text = androidx.compose.ui.text.buildAnnotatedString {
+            if (rest == null) append(line) else {
+                append("Tailscale · ")
+                withStyle(androidx.compose.ui.text.SpanStyle(color = if (signIn) Ink.accent else Ink.route(3), fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)) { append(rest) }
+            }
         }
+        Text(text, style = Type.caption, color = Ink.dim, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null)
     }
     Column(
         Modifier.padding(horizontal = Gutter, vertical = 1.dp).fillMaxWidth().heightIn(min = 72.dp).clip(shape).background(Ink.surface)
