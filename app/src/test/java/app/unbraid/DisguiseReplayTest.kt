@@ -75,6 +75,14 @@ class DisguiseReplayTest {
         }
     }
 
+    /** A restored or reduced engine keeps the name this phone ran with: the tailnet never sees it flip back to the default. */
+    @Test fun theFallbackKeepsThePhoneName() {
+        val links: Map<String, Link> = mapOf("disguised" to plain(one), "healthy" to plain(two))
+        val last = Compiler.Input(saved(), links, "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", null, 1 to "old", 3, emptySet(), true, emptySet(), tsName = "my-phone")
+        for (move in listOf(true, false)) assertEquals("$move", "my-phone", FakePool.restoreInput(last, 4, 3, 2 to "new", null, null, false, false, move) { emptySet() }.tsName)
+        assertEquals("my-phone", FakePool.blockedPlain(last, saved("v2ray")).tsName)
+    }
+
     /** A pool move while the disguise edit is pending never replays the plain peer; a healthy route of another provider runs. */
     @Test fun aPoolMoveWhileTheEditIsPendingNeverReplaysAPlainPeer() {
         val last = Compiler.Input(saved(), mapOf("disguised" to plain(one) as Link, "healthy" to plain(two) as Link), "app.unbraid",

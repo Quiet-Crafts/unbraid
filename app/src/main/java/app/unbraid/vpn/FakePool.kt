@@ -79,7 +79,8 @@ object FakePool {
         val setup = if (move) checked else checked.copy(home = checked.home.copy(tsSuffixAllowed = tsSuffixAllowed))
         val blockNetwork = if (move) last.lockdown || lockdown && last.socksBridges.isNotEmpty() else lockdown
         return Compiler.Input(setup, last.links, last.selfPackage, blockNetwork, last.tsDir, last.cacheFile, if (move) last.tsSuffix else tsSuffix, probe,
-            block ?: restoreBlock(last.fakeBlock, spent), last.blocked, last.tsLoginPending && tsLoginPending, last.blockedKin + runCatching { kin(setup) }.getOrDefault(emptySet()), socksBridges = retainedBridges(last.socksBridges, socksBridges))
+            block ?: restoreBlock(last.fakeBlock, spent), last.blocked, last.tsLoginPending && tsLoginPending, last.blockedKin + runCatching { kin(setup) }.getOrDefault(emptySet()), socksBridges = retainedBridges(last.socksBridges, socksBridges),
+            tsName = last.tsName) // the name the restored engine ran with: the tailnet never sees it flip
     }
 
     /**
@@ -92,7 +93,7 @@ object FakePool {
         val drop = LinkPicker.plainRoutes(saved, input.setup, input.links)
         if (drop.isEmpty()) return input
         return Compiler.Input(input.setup, input.links - drop, input.selfPackage, input.lockdown, input.tsDir, input.cacheFile,
-            input.tsSuffix, input.probe, input.fakeBlock, input.blocked + drop, input.tsLoginPending, input.blockedKin, input.socksBridges)
+            input.tsSuffix, input.probe, input.fakeBlock, input.blocked + drop, input.tsLoginPending, input.blockedKin, input.socksBridges, tsName = input.tsName)
     }
 
     /**

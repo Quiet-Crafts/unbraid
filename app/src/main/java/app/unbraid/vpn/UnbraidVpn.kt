@@ -454,8 +454,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     /** Android's Always-on and Block connections settings, which can change while connected. Caller holds [lock]. */
     private fun readFlags() {
         state.update { it.copy(alwaysOn = isAlwaysOn, lockdown = isLockdownEnabled) }
-        // Lockdown decides which apps and networks the interface excludes: a change needs a rebuilt one.
-        if (state.value.phase == VpnState.Phase.On && lastInput?.lockdown != isLockdownEnabled) scope.launch { reload() }
+        // Lockdown decides which apps and networks the interface excludes, and the name is what the tailnet sees: both
+        // need a rebuilt engine, so either change reloads once.
+        if (state.value.phase == VpnState.Phase.On && (lastInput?.lockdown != isLockdownEnabled || lastInput?.tsName != store.tsName)) scope.launch { reload() }
     }
 
     /** One start command, in arrival order; caller holds [lock]. */
@@ -655,8 +656,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             app.unbraid.data.Mullvad.listChanged = { if (!destroyed) scope.launch { reload() } }
             // One that came while this was starting (before the hook was set) is checked now.
             if (app.unbraid.data.Mullvad.listVersion != startList) scope.launch { reload() }
-            // An app installed while this was starting: judged now, with the VPN on.
-            if (installs.get() != builtInstalls || again || store.setup.value != setup || store.restoreGeneration != seen) scope.launch { reload() } // changed meanwhile: at once
+            // An app installed while this was starting, or the Tailscale name: judged now, with the VPN on.
+            if (installs.get() != builtInstalls || again || store.setup.value != setup || store.restoreGeneration != seen || lastInput?.tsName != store.tsName) scope.launch { reload() } // changed meanwhile: at once
         } catch (e: Exception) {
             Log.e(TAG, "connect: ${logLine(e)}")
             // After an update the notice offers the reconnect; a tap shows what fails, in the app.
@@ -1489,7 +1490,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     private fun input(setup: Setup, links: Map<String, Link>, blocked: Set<String>, p: Pair<Int, String>? = probe) =
         verifiedSetup(setup).let { checked ->
-            Compiler.Input(checked, LinkPicker.ported(checked, links, portStep), packageName, isLockdownEnabled, File(filesDir, "tailscale").path, File(filesDir, "cache.db").path, store.tsSuffix, p, fakeBlock(), blocked, tsLoginPending, blockedKin(checked), socksBridges = socksEndpoints())
+            Compiler.Input(checked, LinkPicker.ported(checked, links, portStep), packageName, isLockdownEnabled, File(filesDir, "tailscale").path, File(filesDir, "cache.db").path, store.tsSuffix, p, fakeBlock(), blocked, tsLoginPending, blockedKin(checked), socksBridges = socksEndpoints(), tsName = store.tsName)
         }
 
     // Access to the registry is serialized with engine installs. Verification runs on the bridge's

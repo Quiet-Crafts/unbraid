@@ -62,8 +62,8 @@ class CompilerTest {
         }
     }
 
-    private fun compile(s: Setup, lockdown: Boolean = false, links: Map<String, Link> = links(s), tsSuffix: String? = null, blocked: Set<String> = emptySet(), login: Boolean = false): JsonObject {
-        val out = Compiler.compile(Compiler.Input(s, links - blocked, "app.unbraid", lockdown, "/tmp/ts", "/tmp/cache.db", tsSuffix, blocked = blocked, tsLoginPending = login))
+    private fun compile(s: Setup, lockdown: Boolean = false, links: Map<String, Link> = links(s), tsSuffix: String? = null, blocked: Set<String> = emptySet(), login: Boolean = false, tsName: String? = null): JsonObject {
+        val out = Compiler.compile(Compiler.Input(s, links - blocked, "app.unbraid", lockdown, "/tmp/ts", "/tmp/cache.db", tsSuffix, blocked = blocked, tsLoginPending = login, tsName = tsName))
         File("build/compiled").apply { mkdirs() }.resolve("${s.hashCode()}-$lockdown-${blocked.sorted()}-$login.json").writeText(out)
         return Json.parseToJsonElement(out).jsonObject.also { assertRefusesOtherBlocks(it) }
     }
@@ -921,6 +921,14 @@ class CompilerTest {
             .single { it["type"]!!.jsonPrimitive.content == "tailscale" }["auth_key"]?.jsonPrimitive?.content
         assertEquals("tskey-test", key("tskey-test"))
         assertNull(key(null))
+    }
+
+    /** The name the user gave this phone is what the tailnet shows; without one, the default. */
+    @Test fun theChosenPhoneNameIsSentToTailscale() {
+        fun hostname(name: String?) = compile(example.copy(home = example.home.copy(tailscale = true)), tsName = name)["endpoints"]!!.jsonArray.map { it.jsonObject }
+            .single { it["type"]!!.jsonPrimitive.content == "tailscale" }["hostname"]!!.jsonPrimitive.content
+        assertEquals("unbraid", hostname(null))
+        assertEquals("my-phone", hostname("my-phone"))
     }
 
     /** Apps test "online?" with a TCP connect to 8.8.8.8:53; a hijacked TCP flow never completes, so only UDP is hijacked. */

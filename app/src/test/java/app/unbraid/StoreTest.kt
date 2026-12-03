@@ -47,6 +47,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -1077,6 +1078,52 @@ class StoreTest {
         assertFalse(s.unsaved.value)
         assertEquals("{\"node\":1}", Store(dir) { key }.tsState)
     }
+
+    /** The name is this phone's, kept at the store's top and not in the node's folder: a first sign-in keeps it. */
+    @Test fun thePhoneNameIsKeptApartFromTheNode() {
+        val dir = tmp.newFolder()
+        val s = Store(dir) { key }
+        assertNull(s.tsName)
+        assertTrue(s.saveTsName("my-phone", s.tsNameGen))
+        assertFalse(File(dir, "tailscale").exists()) // chosen before any node: none is made for it
+        assertEquals("my-phone", Store(dir) { key }.tsName)
+        File(dir, "tailscale").deleteRecursively() // what a first sign-in does to the node's folder
+        assertEquals("my-phone", s.tsName)
+        assertFalse(s.tsStored)
+        assertTrue(s.saveTsName(null, s.tsNameGen))
+        assertNull(s.tsName)
+        assertFalse(File(dir, "tsname").exists())
+    }
+
+    /** A sign-out or reset beats a name picked before it: the save for the identity that went writes nothing. */
+    @Test fun aResetBeatsANameSavedBeforeIt() {
+        val dir = tmp.newFolder()
+        val s = Store(dir) { key }
+        val gen = s.tsNameGen
+        assertTrue(s.forgetTsName())
+        assertFalse(s.saveTsName("old", gen))
+        assertNull(s.tsName)
+        assertFalse(File(dir, "tsname").exists())
+        assertTrue(s.saveTsName("new", s.tsNameGen))
+        assertEquals("new", Store(dir) { key }.tsName)
+    }
+
+    /** Signing out of everything forgets the name: it named an identity this phone no longer has. */
+    @Test fun signingOutOfEverythingForgetsTheName() {
+        val dir = tmp.newFolder()
+        val s = Store(dir) { key }
+        assertTrue(s.saveTsName("my-phone", s.tsNameGen))
+        s.signOutAll()
+        assertNull(s.tsName)
+        assertNull(Store(dir) { key }.tsName)
+    }
+
+    /** A name file that isn't there reads as none, never a throw. */
+    @Test fun aVanishedNameReadsAsNone() {
+        val dir = tmp.newFolder()
+        assertNull(Store(dir) { key }.tsName)
+    }
+
     @Test fun updateAndNudgeSettingsRoundTripAndDefaultOnCorruption() {
         val dir = tmp.newFolder()
         val s = Store(dir) { key }

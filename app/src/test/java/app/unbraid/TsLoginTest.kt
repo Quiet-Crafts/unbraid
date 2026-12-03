@@ -85,4 +85,12 @@ class TsLoginTest {
         assertEquals(REFUSE, v("https://bücher.example/auth", "https://bücher.example"))
         assertEquals(OPEN, v("https://xn--bcher-kva.example/auth", "https://xn--bcher-kva.example"))
     }
+
+    @Test fun aPhoneNameIsCheckedBeforeItIsKept() {
+        assertEquals("my-phone", TsLogin.phoneName("my-phone"))
+        assertEquals("Pixel11", TsLogin.phoneName("Pixel11"))
+        assertEquals("a", TsLogin.phoneName("  a  "))
+        for (bad in listOf("", " ", "-a", "a-", "a b", "é", "a.b", "a".repeat(64))) assertNull(bad, TsLogin.phoneName(bad))
+        assertEquals("a".repeat(63), TsLogin.phoneName("a".repeat(63)))
+    }
 }

@@ -18,6 +18,8 @@ object TsLogin {
     internal class HttpsEndpoint(val url: String, val host: String, val port: Int)
 
     private val TAILSCALE_CONTROL = setOf("controlplane.tailscale.com", "login.tailscale.com")
+    /** A name Tailscale takes for a node: 1 to 63, letters, digits and hyphens, neither at either end. */
+    private val PHONE_NAME = Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 
     /**
      * Whether a sign-in waits, from a Tailscale status: yes with a sign-in link, no once signed in (Running), else as
@@ -43,6 +45,12 @@ object TsLogin {
         "NeedsLogin" -> NONE
         else -> was
     }
+
+    /**
+     * The name this phone asks the tailnet to show ([app.unbraid.vpn.Compiler.Input.tsName]): trimmed, 1 to 63 characters,
+     * only ASCII letters, digits and '-', never starting or ending with one. Null when the tailnet wouldn't take it.
+     */
+    fun phoneName(raw: String): String? = raw.trim().takeIf { it.matches(PHONE_NAME) }
 
     fun check(url: String, controlUrl: String?): Result {
         val link = https(url, control = false) ?: return Result(Verdict.REFUSE, null, null)

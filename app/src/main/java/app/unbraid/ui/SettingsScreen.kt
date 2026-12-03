@@ -302,6 +302,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     val tsStored by ui.tsStored.collectAsStateWithLifecycle()
     val tsDirLast by UnbraidVpn.tsDevices.flow.collectAsStateWithLifecycle()
     val tsSignIn by ui.tsSignIn.collectAsStateWithLifecycle()
+    val tsName by ui.tsName.collectAsStateWithLifecycle()
     // A browser sign-in asked for before the engine has its link: opened as soon as the link comes.
     var tsWant by remember { mutableStateOf(false) }
     var tsOldLink by remember { mutableStateOf<String?>(null) } // a link from before a saved key was forgotten: never opened
@@ -626,7 +627,10 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         Item("Sign in with an auth key", if (home.tsAuthKey != null && vpn.phase != Phase.On) "Key saved · tap to use another one" else "No browser: paste a key",
                             { tsKeyOpened = true; dialog = "tskey" }, icon = Icons.vpnKey) { Chevron() },
                     )
-                })
+                } + listOfNotNull(
+                    // Chosen before signing in too: it is what the tailnet shows once this phone joins it.
+                    (Item("This phone's name", "${tsName ?: "unbraid"} · the name it asks your tailnet for", { dialog = "tsname" }) { Chevron() }).takeIf { setup.tailscale },
+                ))
                 if (setup.tailscale && tsShown == null && vpn.tsState != "NeedsMachineAuth") caption("Using Headscale? Change the server first. Both ways to sign in work with Tailscale and with your own server.")
                 if (setup.tailscale && vpn.tsExitNodes.isNotEmpty()) group("Exit nodes", vpn.tsExitNodes.sortedByDescending { it.online }.map { n ->
                     val used = setup.routes.count { it.tsExit == n.ip }
@@ -883,6 +887,16 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 DialogField(key, { key = it }, "Auth key", "Paste the key", secret = true)
                 Text("Where to get one: Tailscale admin console › Settings › Keys. On your own server, ask whoever runs it. A single-use key is enough.", style = Type.caption, color = Ink.dim)
                 Text("For a personal phone, use a key without a tag, and not Ephemeral. A tagged key can limit which devices and exit nodes this phone can use. An ephemeral one is removed whenever the phone goes offline.", style = Type.caption, color = Ink.accent)
+            }
+        }
+        "tsname" -> {
+            var text by rememberSaveable { mutableStateOf(tsName.orEmpty()) }
+            val name = app.unbraid.vpn.TsLogin.phoneName(text)
+            Prompt("This phone's name", "Save", { dialog = null; ui.setTsName(name) }, { dialog = null }, enabled = name != null) {
+                DialogField(text, { text = it.take(63) }, "Name", "e.g. my-phone")
+                if (name == null && text.isNotBlank()) Text("Letters, digits and hyphens, up to 63", style = Type.caption, color = Ink.bad)
+                Text("Shown in your tailnet. If an admin renamed this phone in Tailscale, that name stays. Changing it reconnects Tailscale for a moment.", style = Type.caption, color = Ink.dim)
+                if (tsName != null) Secondary("Use unbraid", { dialog = null; ui.setTsName(null) })
             }
         }
         "subnets" -> HomeSubnetsDialog(home.subnets, ui, { dialog = null })

@@ -90,6 +90,8 @@ object Compiler {
          */
         val blockedKin: Set<String> = emptySet(),
         val socksBridges: Map<String, SocksBridge> = emptyMap(),
+        /** The name this phone shows in the tailnet ([TsLogin.phoneName] checked it); null = "unbraid". */
+        val tsName: String? = null,
     ) {
         private val socksPolicy by lazy {
             if (setup.routes.none { it.socks5 != null }) SocksPolicy()
@@ -460,7 +462,7 @@ object Compiler {
                 if (ts) add(buildJsonObject {
                     put("type", "tailscale"); put("tag", TS_TAG)
                     put("state_directory", i.tsDir)
-                    put("hostname", "unbraid")
+                    put("hostname", i.tsName ?: "unbraid")
                     put("accept_routes", true)
                     s.home.tsAuthKey?.let { put("auth_key", it) }
                     tsControl?.let { put("control_url", it.url) }

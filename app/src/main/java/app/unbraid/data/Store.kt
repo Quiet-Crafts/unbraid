@@ -694,6 +694,8 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     @Synchronized
     fun startFresh(): Boolean = synchronized(changing) {
         if (!_unreadable.value) return true // they opened meanwhile (a VPN start reopens them): nothing to reset
+        // The name goes with the identity it named, first.
+        if (!forgetTsName()) return false
         // The old Tailscale sign-in first: if it stays, nothing else goes and the mark stays.
         if (!File(dir, "tailscale").deleteRecursively()) return false
         listOf(SETUP, ACCOUNTS, RELEASES, "links.bin", "token.bin", "nlk.bin", "servers.json", "tssuffix", "expiry",
@@ -799,6 +801,35 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         get() = read(TS_SIGNIN)
         set(v) { if (v == null) File(dir, TS_SIGNIN).delete() else if (File(dir, TS_STATE).parentFile?.isDirectory == true) write(TS_SIGNIN, v) }
 
+    /**
+     * The name this phone gives its Tailscale node ([app.unbraid.vpn.Compiler.Input.tsName]); null = "unbraid". This
+     * phone's own and never in a backup: kept for a first sign-in, which deletes the node's directory, and across a
+     * server change made before signing in. Cleared only by a Tailscale sign-out ([forgetTsName]), signing out of
+     * everything ([signOutAll]) and starting fresh ([startFresh]).
+     */
+    val tsName: String?
+        @Synchronized get() = runCatching { read(TS_NAME) }.getOrNull()
+
+    /** Counts the identities this phone had: a name saved for one that went meanwhile ([forgetTsName]) never lands on the next. */
+    @Volatile var tsNameGen = 0
+        private set
+
+    /** Forgets the name with the identity it named: a sign-out or a reset. Any name save that began before it loses. */
+    @Synchronized
+    fun forgetTsName(): Boolean {
+        tsNameGen++
+        val f = File(dir, TS_NAME)
+        return !f.exists() || f.delete()
+    }
+
+    /** Saves [name] for the identity generation [gen]; false, nothing written, when the identity it was chosen for went. */
+    @Synchronized
+    fun saveTsName(name: String?, gen: Int): Boolean {
+        if (gen != tsNameGen) return false
+        if (name == null) File(dir, TS_NAME).delete() else write(TS_NAME, name)
+        return tsName == name
+    }
+
     /** A Tailscale node is kept on this phone (sealed or from an older version), signed in or not. No decryption. */
     val tsStored get() = File(dir, TS_STATE).exists() || File(dir, TS_PLAIN).exists()
 
@@ -852,6 +883,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         update { it.copy(home = it.home.copy(tsAuthKey = null)) }
         File(dir, "expiry").delete() // left by older versions
         tsSuffix = null
+        forgetTsName()
         // Copies older versions kept of files that failed to open hold accounts and keys too.
         listOf("links.bin", "cache.db", "setup.bin.bad", "accounts.bin.bad", "links.bin.bad").forEach { File(dir, it).delete() }
         File(dir, "tailscale").deleteRecursively()
@@ -935,6 +967,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         const val TS_STATE = "tailscale/state.bin"
         const val TS_PLAIN = "tailscale/tailscaled.state"
         const val TS_SIGNIN = "tailscale/signin"
+        const val TS_NAME = "tsname"
         val countriesSer = ListSerializer(Country.serializer())
         /** Inside a cached link's own JSON object: the [fingerprint] of the account that selected it. Older readers ignore it. */
         const val OWNER = "cacheOwner"

@@ -227,16 +227,29 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** A Tailscale node is kept on this phone ([app.unbraid.data.Store.tsStored]); refreshed by [checkTailscale]. */
     private val _tsStored = MutableStateFlow(false)
     val tsStored = _tsStored.asStateFlow()
-    fun checkTailscale() = viewModelScope.launch(Dispatchers.IO) { _tsStored.value = store.tsStored; _tsSignIn.value = store.tsSignIn }
+    fun checkTailscale() = viewModelScope.launch(Dispatchers.IO) { _tsStored.value = store.tsStored; _tsSignIn.value = store.tsSignIn; _tsName.value = store.tsName }
     /** How the kept node signed in ([TsLogin.KEY] or BROWSER), or null: not signed in, or not known yet. */
     private val _tsSignIn = MutableStateFlow<String?>(null)
     val tsSignIn = _tsSignIn.asStateFlow()
+    /** The name this phone shows in its tailnet ([app.unbraid.data.Store.tsName]); null = "unbraid". */
+    private val _tsName = MutableStateFlow<String?>(null)
+    val tsName = _tsName.asStateFlow()
+    /** Names this phone in its tailnet (null = back to "unbraid"). Kept on this phone only; a change reconnects it. */
+    fun setTsName(name: String?) {
+        val gen = store.tsNameGen // on the caller's thread: a sign-out or reset after this never takes this name
+        viewModelScope.launch(Dispatchers.IO) {
+            if (store.saveTsName(name, gen)) _tsName.value = name
+            // The service compares it with what runs: a name already applied reloads nothing, an unapplied one is retried.
+            UnbraidVpn.refreshFlags(getApplication())
+        }
+    }
     init {
         viewModelScope.launch(Dispatchers.IO) {
             vpn.map { it.tsState }.distinctUntilChanged().collect {
                 // The service records the method; the engine keeps a node it just made: the page must know it is there.
                 _tsStored.value = store.tsStored
                 _tsSignIn.value = store.tsSignIn
+                _tsName.value = store.tsName
             }
         }
     }
@@ -690,6 +703,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         viewModelScope.launch(Dispatchers.IO) {
             val loggedOut = stopVpn(had)
             if (!whileStopped("turn Tailscale off") {
+                store.forgetTsName() // signed out: an explicit new identity next time, never this name
                 store.update { s -> s.without(s.tsRoutes).copy(home = s.home.copy(tailscale = false, tsAuthKey = null)) }
                 File(getApplication<Application>().filesDir, "tailscale").deleteRecursively()
                 store.tsSuffix = null
