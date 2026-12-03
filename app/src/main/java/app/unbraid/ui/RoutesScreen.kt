@@ -29,7 +29,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.ripple
@@ -51,7 +50,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -84,6 +82,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -319,14 +318,19 @@ internal fun where(r: Route, live: Map<String, Server>) = when {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-/** [quiet]: no sheet, dialog or tour is open over the app (the support card waits for that). */
-fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Boolean = true, openProxy: (String) -> Unit = {}, openPicker: (String) -> Unit) {
+/** [quiet]: no sheet, dialog or tour is open over the app (the support card waits for that). [openTailscale]: Settings on Tailscale, or on its Devices page. */
+fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Boolean = true, openProxy: (String) -> Unit = {}, openTailscale: (Boolean) -> Unit = {}, openPicker: (String) -> Unit) {
     val reveal = firstShow("routes")
     val context = LocalContext.current
     val openSettings = { action: String -> runCatching { context.startActivity(Intent(action)) } }
     val setup by ui.setup.collectAsStateWithLifecycle()
-    val tsLogin = rememberTsLogin(setup.home.tsControlUrl)
     val vpn by ui.vpn.collectAsStateWithLifecycle()
+    // The tailnet's devices, as the engine last reported them: the home row says how many are reachable from here.
+    val tsDir by UnbraidVpn.tsDevices.flow.collectAsStateWithLifecycle()
+    // Whether this phone is signed in to Tailscale, judged as Settings judges it; read again as the engine reports.
+    val tsStored by ui.tsStored.collectAsStateWithLifecycle()
+    val tsSignIn by ui.tsSignIn.collectAsStateWithLifecycle()
+    LaunchedEffect(setup.home.tailscale) { if (setup.home.tailscale) ui.checkTailscale() } // Ui reads it again as the state changes
     val apps by ui.apps.collectAsStateWithLifecycle()
     val disclosed by ui.disclosed.collectAsStateWithLifecycle()
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
@@ -578,17 +582,23 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                     // An empty profile has no default route yet: one to choose, never Direct by accident.
                     if (shown.defaultRoute.isEmpty()) NotSet { openPicker("default") }
                     else if (shown.defaultMissing) Notice(Icons.error, Ink.bad, "Your default route no longer exists. Choose one.", "Choose", live = true) { openPicker("default") }
-                    else Rise("routes", 0, reveal) { DefaultTile(
-                        key = shown.defaultRoute,
-                        apps = defaultLabel(defaultPkgs.size.takeIf { disclosed && !hideApps }, chosenDefault), code = displayed?.code, chip = if (lit && route != null) Ink.route(route.hue) else Ink.dim, direct = route == null,
-                        title = displayed?.name ?: "Direct", meta = displayed?.let { place(it, live, setup.routes) } ?: "No VPN for these apps",
-                        hops = route?.hops ?: 1, tag = route?.let { viaTag(it, setup.routes) }, broken = route?.let { setup.viaProblem(it) } != null, spoken = route?.let { viaSpoken(it, setup.routes) }.orEmpty(),
-                        extra = if (route != null && server != null) serverId(route, server) else null,
-                        border = (route?.let { Ink.route(it.hue) } ?: Ink.line).copy(alpha = if (lit) 0.45f else 0.25f),
-                        exit = exitOf(shown.defaultRoute)?.takeIf { offlineExit(vpn, route) == null }?.let { it to pendingOf(it) },
-                        keyNote = keyNote(route),
-                        warning = routeWarning(lit && shown.defaultRoute in vpn.stalled, lit && shown.defaultRoute in vpn.notAnswering, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null) ?: mullvadWarning(shown.defaultRoute),
-                    ) { sheet = shown.defaultRoute } }
+                    else Rise("routes", 0, reveal) {
+                        // The default is a route row of its own: its app icons, where it exits, and its chip, under the
+                        // tour's anchor. Its outline and soft fill take the route's colour; Direct stays plain grey.
+                        val tint = displayed?.let { if (lit) Ink.route(it.hue) else Ink.dim }
+                        RouteRow(
+                            // No icons when the app list can't be trusted, as the card before it showed none then.
+                            ui, displayed, live, if (hideApps || !disclosed) emptyList() else defaultPkgs, labels, lit, RoundedCornerShape(24.dp),
+                            exit = exitOf(shown.defaultRoute)?.takeIf { offlineExit(vpn, route) == null }?.let { it to pendingOf(it) },
+                            keyNote = keyNote(route),
+                            warning = routeWarning(lit && shown.defaultRoute in vpn.stalled, lit && shown.defaultRoute in vpn.notAnswering, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null) ?: mullvadWarning(shown.defaultRoute),
+                            appsLabel = defaultLabel(defaultPkgs.size.takeIf { disclosed && !hideApps }, chosenDefault),
+                            meta = displayed?.let { place(it, live, setup.routes) } ?: "No VPN for these apps",
+                            outline = tint ?: Ink.line, soft = tint?.copy(alpha = 0.12f)?.compositeOver(Ink.surface),
+                            extra = if (route != null && server != null) serverId(route, server) else null,
+                            shared = shown.defaultRoute, modifier = Modifier.then(tourAnchor(TourStop.DefaultRoute)),
+                        ) { sheet = shown.defaultRoute }
+                    }
                 }
                 // Android refused the VPN: most often another VPN app holds Always-on.
                 if (Onboarding.consentFailed && vpn.phase == Phase.Off) item(key = "consent") {
@@ -624,7 +634,9 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                     Text("All apps use the default route. Tap + to send some apps through another route.", style = Type.sub, color = Ink.dim, modifier = Modifier.padding(start = 24.dp, end = Gutter, top = 12.dp))
                 }
                 if (setup.home.tailscale || setup.home.wg != null) item(key = "home") {
-                    HomeRow(setup.home, lit = on, loginUrl = vpn.tsLoginUrl.takeIf { setup.home.tailscale }) { tsLogin(it) }
+                    SectionLabel("Home network", tall = true)
+                    // A sign-in Tailscale still waits for is what its row opens; otherwise its devices.
+                    HomeRow(setup.home, lit = on, signIn = setup.home.tailscale && tsShownSignIn(tsStored, tsSignIn, on && vpn.tsState == "NeedsLogin") == null, devices = tsDir?.takeIf { on }?.others, approval = on && vpn.tsState == "NeedsMachineAuth") { openTailscale(it) }
                 }
                 if (setup.activeRoutes.count { !it.imported && it.loc.provider == "nord" } > 6) item(key = "note") {
                     Text(
@@ -944,81 +956,53 @@ internal fun appsLabel(pkgs: List<String>, labels: Map<String, String>, sites: L
     else -> listOfNotNull(count(pkgs.size).takeIf { pkgs.isNotEmpty() }, (if (sites.size == 1) "1 website" else "${sites.size} websites").takeIf { sites.isNotEmpty() }).joinToString(" · ")
 }
 
-/** The default route as the hero: where everything else exits, large, and how many apps that is. No icons: it is "the rest". */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun DefaultTile(
-    key: String, apps: String, code: String?, chip: Color, direct: Boolean, title: String, meta: String, extra: String?, border: Color,
-    hops: Int = 1, tag: String? = null, broken: Boolean = false, spoken: String = "", exit: Pair<ExitReport, Boolean>? = null, warning: String? = null, keyNote: String? = null, onClick: () -> Unit,
-) {
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    // Press: corners tighten 28 → 16 dp and the card squishes, then both spring back.
-    val corner by animateDpAsState(if (pressed) 16.dp else 28.dp, MaterialTheme.motionScheme.fastSpatialSpec(), label = "corner")
-    val press = squish(source)
-    val shape = RoundedCornerShape(corner)
-    Column(
-        Modifier.padding(horizontal = Gutter).then(tourAnchor(TourStop.DefaultRoute)).graphicsLayer { scaleX = press.value; scaleY = press.value }.then(sharedRoute(key, shape))
-            .fillMaxWidth().clip(shape).background(Ink.surfaceTop).border(1.dp, border, shape)
-            .clickable(source, ripple(), onClick = onClick).padding(horizontal = 20.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(apps.uppercase(), style = Type.overline, color = Ink.dim, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            Icon(Icons.chevron, null, Modifier.size(20.dp), tint = Ink.dim)
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            RouteMark(code, chip, Modifier.clearAndSetSemantics {}, direct = direct, hops = hops)
-            Text(title, style = Type.title.copy(fontSize = 24.sp, lineHeight = 30.sp), color = Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        // At large text the place and the server each take a line, instead of the place being cut short.
-        if (LocalDensity.current.fontScale >= 1.5f) {
-            PlaceLine(meta, tag, spoken, maxLines = Int.MAX_VALUE, broken = broken)
-            extra?.let { Text(it, style = Type.code, color = Ink.dim) }
-        } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.weight(1f, fill = false)) { PlaceLine(meta, tag, spoken, broken = broken) }
-            extra?.let { Text(it, style = Type.code, color = Ink.dim, maxLines = 1) }
-        }
-        (warning ?: keyNote)?.let { Text(it, style = Type.caption, color = if (warning != null) Ink.bad else Ink.dim) }
-        exit?.let { (r, pending) -> ExitLine(r, pending) }
-    }
-}
-
-/** One exception: its apps on the left (five icons at most, then +N), where they exit on the right. A null [route] is Direct. */
+/**
+ * One route row: its apps on the left (five icons at most, then +N), where it exits on the right. A null [route] is
+ * Direct. The default route draws itself with the same anatomy, saying what it shows itself: [appsLabel] replaces the
+ * app line, [meta] the place, [extra] adds the server line, and [outline]/[soft] give it the card's own colours.
+ */
 @Composable
 private fun RouteRow(
     ui: Ui, route: Route?, live: Map<String, Server>, pkgs: List<String>, labels: Map<String, String>, lit: Boolean, shape: Shape,
-    exit: Pair<ExitReport, Boolean>? = null, warning: String? = null, keyNote: String? = null, sites: List<String> = emptyList(), blocked: Boolean = false, hideApps: Boolean = false, onClick: () -> Unit,
+    exit: Pair<ExitReport, Boolean>? = null, warning: String? = null, keyNote: String? = null, sites: List<String> = emptyList(), blocked: Boolean = false, hideApps: Boolean = false,
+    appsLabel: String? = null, meta: String? = null, outline: Color? = null, soft: Color? = null, extra: String? = null,
+    shared: String? = route?.id, modifier: Modifier = Modifier, onClick: () -> Unit,
 ) {
     val source = remember { MutableInteractionSource() }
     val press = squish(source)
     val direct = route == null
-    val fill = if (direct) Color.Transparent else Ink.surface
+    val fill = soft ?: if (direct) Color.Transparent else Ink.surface
     val chip = if (blocked) Ink.bad else if (direct) Ink.direct else if (lit) Ink.route(route!!.hue) else Ink.dim // ground text on faint would be about 3:1
     // Everything about the exit reads together on the right, its address under its server. A long (IPv6) address takes
     // a line of its own under the row; at large text the row stacks, apps above the exit, so nothing is cut away.
     val wide = exit?.first?.ip?.contains(':') == true
     val stacked = LocalDensity.current.fontScale >= 1.5f
+    // The default row says more than an exception ("123 apps · 12 chosen", the server): its lines wrap, as its card's did.
+    val full = appsLabel != null
     val apps = @Composable {
         // Websites only: their mark in place of the empty app slot.
         if (pkgs.isEmpty() && sites.isNotEmpty()) Box(Modifier.size(24.dp).clip(RoundedCornerShape(8.dp)).background(Ink.surfaceTop), Alignment.Center) { Icon(Icons.link, null, Modifier.size(16.dp), tint = Ink.text) }
         else AppStack(ui, pkgs, labels, edge = if (direct) Ink.ground else fill)
-        Text(if (hideApps && sites.isEmpty()) "App list unavailable" else appsLabel(pkgs, labels, sites), style = Type.caption, color = if (pkgs.isEmpty() && sites.isEmpty()) Ink.dim else Ink.text, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis)
+        // The helper is reached through its package: this row's own [appsLabel] parameter shadows its name.
+        val text = appsLabel ?: if (hideApps && sites.isEmpty()) "App list unavailable" else app.unbraid.ui.appsLabel(pkgs, labels, sites)
+        Text(text, style = Type.caption, color = if (pkgs.isEmpty() && sites.isEmpty()) Ink.dim else Ink.text, maxLines = if (stacked || full) 2 else 1, overflow = TextOverflow.Ellipsis)
     }
     val where = @Composable { end: Boolean ->
         Text(route?.name ?: if (blocked) "Block" else "Direct", style = Type.title, color = Ink.text, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null)
         val routes = ui.setup.value.routes
-        PlaceLine(route?.let { place(it, live, routes) } ?: if (blocked) "No traffic" else "Skips the VPN", route?.let { viaTag(it, routes) }, route?.let { viaSpoken(it, routes) }.orEmpty(), if (stacked) 2 else 1, end,
+        PlaceLine(meta ?: (route?.let { place(it, live, routes) } ?: if (blocked) "No traffic" else "Skips the VPN"), route?.let { viaTag(it, routes) }, route?.let { viaSpoken(it, routes) }.orEmpty(), if (stacked) (if (full) Int.MAX_VALUE else 2) else 1, end,
             // A Via the route can't use (its entry changed, say) blocks it: the tag turns red, as for a removed entry.
             broken = route?.let { ui.setup.value.viaProblem(it) } != null)
+        // The server it exits through, under the place it reads beside.
+        extra?.let { Text(it, style = Type.code, color = Ink.dim, maxLines = if (stacked) Int.MAX_VALUE else 1, textAlign = if (end) TextAlign.End else null, overflow = TextOverflow.Ellipsis) }
         (warning ?: keyNote)?.let { Text(it, style = Type.caption, color = if (warning != null) Ink.bad else Ink.dim, textAlign = if (end) TextAlign.End else null) }
         if (!wide) exit?.let { (r, pending) -> ExitLine(r, pending) }
     }
     Column(
-        Modifier.padding(horizontal = Gutter, vertical = 1.dp).graphicsLayer { scaleX = press.value; scaleY = press.value }
-            .then(if (route != null) sharedRoute(route.id, shape) else Modifier)
+        Modifier.padding(horizontal = Gutter, vertical = 1.dp).then(modifier).graphicsLayer { scaleX = press.value; scaleY = press.value }
+            .then(shared?.let { sharedRoute(it, shape) } ?: Modifier)
             .fillMaxWidth().heightIn(min = 72.dp).clip(shape).background(fill)
-            .then(if (direct) Modifier.dashed(shape) else Modifier)
+            .then(when { outline != null -> Modifier.border(1.5.dp, outline, shape); direct -> Modifier.dashed(shape); else -> Modifier })
             .clickable(source, ripple(), onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(if (stacked) 10.dp else 6.dp, Alignment.CenterVertically),
     ) {
@@ -1070,26 +1054,56 @@ private fun AppStack(ui: Ui, pkgs: List<String>, labels: Map<String, String>, ed
     )
 }
 
+/**
+ * The home network's line: where it goes and, for Tailscale, what a tap opens — the sign-in Settings › Tailscale waits
+ * for, the devices it has through this phone, or the tailnet itself. WireGuard has nowhere to tap.
+ */
+internal fun homeLine(tailscale: Boolean, wgHost: String?, signIn: Boolean, devices: Int?, approval: Boolean = false): String = when {
+    !tailscale -> "WireGuard · ${wgHost.orEmpty()}"
+    // Signed in, the server still has to let this phone in: nothing to sign in to, Settings says so.
+    signIn && approval -> "Tailscale · Waiting for approval ›"
+    signIn -> "Tailscale · Sign-in needed ›"
+    devices != null -> "Tailscale · ${if (devices == 1) "1 device" else "$devices devices"} ›"
+    else -> "Tailscale ›"
+}
+
+/** The home network as one row, in the route rows' shape: every app reaches it, and the row says where it goes. */
 @Composable
-private fun HomeRow(home: Home, lit: Boolean, loginUrl: String?, signIn: (String) -> Unit) {
-    val via = if (home.tailscale) "Tailscale" else "WireGuard · ${home.wg?.endpoint?.substringBeforeLast(':').orEmpty()}"
+private fun HomeRow(home: Home, lit: Boolean, signIn: Boolean, devices: Int?, approval: Boolean, open: (Boolean) -> Unit) {
+    val line = homeLine(home.tailscale, home.wg?.endpoint?.substringBeforeLast(':'), signIn, devices, approval)
+    val stacked = LocalDensity.current.fontScale >= 1.5f
+    val shape = RoundedCornerShape(24.dp)
+    val apps = @Composable {
+        Box(Modifier.size(24.dp).clip(RoundedCornerShape(8.dp)).background(Ink.surfaceTop), Alignment.Center) { Icon(Icons.apps, null, Modifier.size(16.dp), tint = Ink.text) }
+        Text("Every app", style = Type.caption, color = Ink.text, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis)
+    }
+    val where = @Composable { end: Boolean ->
+        Text(home.subnets.joinToString(", ").ifEmpty { if (home.tailscale) "Your tailnet" else "Home tunnel" },
+            style = Type.title, color = Ink.text, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null)
+        // What a tap opens stands out from the rest of the line: the devices, or the sign-in it waits for.
+        val rest = line.removePrefix("Tailscale · ").takeIf { it != line }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp, if (end) Alignment.End else Alignment.Start), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (rest == null) line else "Tailscale ·", style = Type.caption, color = Ink.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            rest?.let { Text(it, style = Type.caption.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = if (signIn) Ink.accent else Ink.route(3), maxLines = 1) }
+        }
+    }
     Column(
-        Modifier.padding(start = Gutter, end = Gutter, top = 12.dp).fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Ink.homeSurface)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+        Modifier.padding(horizontal = Gutter, vertical = 1.dp).fillMaxWidth().heightIn(min = 72.dp).clip(shape).background(Ink.surface)
+            .border(1.5.dp, if (lit) Ink.route(3) else Ink.line, shape)
+            .then(if (home.tailscale) Modifier.tap({ open(!signIn) }, if (signIn) "Open Tailscale settings" else "Show devices", Role.Button) else Modifier).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (stacked) 10.dp else 6.dp, Alignment.CenterVertically),
     ) {
-        Row(Modifier.heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.width(AppsColumn), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.size(24.dp).clip(RoundedCornerShape(8.dp)).background(Ink.surfaceTop), Alignment.Center) { Icon(Icons.apps, null, Modifier.size(16.dp), tint = Ink.text) }
-                Text("Every app", style = Type.caption, color = Ink.text, maxLines = 1)
+        if (stacked) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { apps() }
+            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) { where(false) }
+                Slot { RouteMark("HM", if (lit) Ink.route(3) else Ink.dim, Modifier.clearAndSetSemantics {}, hops = 0) }
             }
-            // Laid out like the route rows: the chip closes the row on the right.
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text("Home network", style = Type.title, color = Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(listOfNotNull(via, home.subnets.joinToString(", ").ifBlank { null }).joinToString(" · "), style = Type.caption, color = Ink.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+        } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.width(AppsColumn), verticalArrangement = Arrangement.spacedBy(8.dp)) { apps() }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) { where(true) }
             Slot { RouteMark("HM", if (lit) Ink.route(3) else Ink.dim, Modifier.clearAndSetSemantics {}, hops = 0) }
         }
-        loginUrl?.let { Secondary("Sign in to Tailscale", { signIn(it) }, Modifier.offset(x = (-16).dp)) }
     }
 }
 

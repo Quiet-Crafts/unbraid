@@ -34,6 +34,7 @@ import app.unbraid.ui.ticked
 import app.unbraid.ui.toSave
 import app.unbraid.ui.routeWarning
 import app.unbraid.ui.connectedLabel
+import app.unbraid.ui.homeLine
 import app.unbraid.ui.missingAppsText
 import app.unbraid.ui.summary
 import app.unbraid.ui.pausedLabel
@@ -356,6 +357,20 @@ class ScreenTextTest {
         assertFalse(disguiseIdle(PORT_OPT, null))
         assertFalse(disguiseIdle(JUNK_OPT, null))
         assertFalse(disguiseIdle(MTU_OPT, "shadowsocks"))
+    }
+
+    /** The home network's row says where it goes, and what tapping it opens: the sign-in, its devices, or the tailnet. */
+    @Test fun homeRowSaysWhereATapGoes() {
+        assertEquals("WireGuard · home.example.org", homeLine(tailscale = false, wgHost = "home.example.org", signIn = false, devices = null))
+        assertEquals("Tailscale · Sign-in needed ›", homeLine(tailscale = true, wgHost = null, signIn = true, devices = null))
+        assertEquals("Tailscale · 0 devices ›", homeLine(tailscale = true, wgHost = null, signIn = false, devices = 0))
+        assertEquals("Tailscale · 1 device ›", homeLine(tailscale = true, wgHost = null, signIn = false, devices = 1))
+        assertEquals("Tailscale · 5 devices ›", homeLine(tailscale = true, wgHost = null, signIn = false, devices = 5))
+        // Nothing reported yet (or not connected): the row still says where it goes.
+        assertEquals("Tailscale ›", homeLine(tailscale = true, wgHost = null, signIn = false, devices = null))
+        // Signed in, waiting for the server to approve this phone: no sign-in to offer.
+        assertEquals("Tailscale · Waiting for approval ›", homeLine(true, null, true, null, approval = true))
+        assertEquals("Tailscale · 5 devices ›", homeLine(true, null, false, 5, approval = true))
     }
 
     @Test fun usedByRowsSayHowTheTunnelGoes() {

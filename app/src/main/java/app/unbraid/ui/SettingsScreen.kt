@@ -281,6 +281,9 @@ fun settingsProviders() { path = listOf("providers") }
 /** The next time Settings opens, it opens on proxy server [id]'s page. */
 fun settingsProxy(id: String) { path = listOf("providers", "proxy:$id") }
 
+/** The next time Settings opens, it opens on Tailscale, or on its Devices page. */
+fun settingsTailscale(devices: Boolean) { path = if (devices) listOf("tailscale", "tsdevices") else listOf("tailscale") }
+
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: () -> Unit, chooseDefault: () -> Unit) {
