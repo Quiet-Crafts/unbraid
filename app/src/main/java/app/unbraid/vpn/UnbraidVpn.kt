@@ -138,6 +138,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val state = MutableStateFlow(VpnState())
         /** The way to sign in to Tailscale the user just chose ([TsLogin.KEY] or BROWSER): kept until the node runs. */
         val tsTry = MutableStateFlow<String?>(null)
+        /** The tailnet's devices, kept apart from [state] on purpose: device names and addresses never reach reports or anything else built from it. */
+        val tsDevices = TsDeviceSlot()
         /** Runs [block] under the running service's lifecycle lock, so no engine starts meanwhile; null when none runs. Blocks: never on the main thread nor under that lock. */
         fun <T> underLock(block: () -> T): T? = kotlinx.coroutines.runBlocking { lock.withLock { current?.takeIf { !it.destroyed }?.let { block() } } }
         const val RESTORE_REFUSED = "The restored setup couldn't start. Check your routes."
@@ -772,6 +774,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         lastBlock = block
         openTable(true)
         tunPolicy = TunPolicy(null, null) // the unreadable-store hold only refuses traffic
+        tsDevices.forget() // a new engine: what the last one reported is gone until it says otherwise
         engine("The connection engine couldn't start.") { srv.startOrReloadService(json, OverrideOptions()) }
         starts++
         releaseRetiredSocks()
@@ -841,6 +844,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             Health.stun.udpless(udpless) { tcpOnly = tcpOnly + udpless }
             tunPolicy = TunPolicy(input, seen)
             requireCurrent(seen)
+            tsDevices.forget() // a new engine: what the last one reported is gone until it says otherwise
             engine("The connection engine couldn't start.") { srv.startOrReloadService(json, OverrideOptions()) }
             requireCurrent(seen)
             tcpOnly = udpless
@@ -961,6 +965,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         Compiler.tcpOnly(json).let { u -> Health.stun.udpless(u) { tcpOnly = tcpOnly + u } }
         tunPolicy = TunPolicy(input, ranRestores)
         requireCurrent(ranRestores)
+        tsDevices.forget() // a new engine: what the last one reported is gone until it says otherwise
         srv.startOrReloadService(json, OverrideOptions())
         requireCurrent(ranRestores)
         tcpOnly = Compiler.tcpOnly(json)
@@ -1121,6 +1126,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         state.update { it.copy(servers = picked.links.mapValues { l -> l.value.server }, error = blockedText(setup, picked.blocked), stuck = stuck(setup, picked.blocked)) }
         notify(setup)
         if (setup.tailscale && ts == null) watchTailscale()
+        if (!setup.tailscale) tsDevices.forget()
         if (pinRetry != null && store.restoreGeneration == seen) {
             if (!pinRetry.isCurrent()) {
                 // A change during native start or publish wins. Keep the neighbors and restore just the stale trial.
@@ -1647,25 +1653,34 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         throw Fail("Could not allocate a local check port")
     }
 
+    /** A libbox peer as plain [TsPeer] values: the status converts each one once, so nothing holds a libbox object. */
+    private fun peer(p: io.nekohasekai.libbox.TailscalePeer) = TsPeer(
+        p.stableID, p.hostName, p.dnsName, p.os, buildList { val ips = p.tailscaleIPs(); while (ips.hasNext()) add(ips.next()) },
+        p.online, p.exitNode, p.exitNodeOption, p.shareeNode, p.lastSeen,
+    )
+
     private fun watchTailscale() {
+        val mine = session // taken when the subscription starts: a late callback of a stopped engine is told apart by it
         ts = runCatching {
             Libbox.newStandaloneCommandClient().subscribeTailscaleStatus(object : TailscaleStatusHandler {
                 override fun onError(message: String?) { Log.w(TAG, "tailscale: ${logText(message)}") }
                 override fun onStatusUpdate(u: TailscaleStatusUpdate) {
+                    if (session != mine) return
+                    val token = tsDevices.begin() // a clear from here on wins over this status, which may be an old engine's
                     val it = u.endpoints()
-                    if (!it.hasNext()) return
+                    if (!it.hasNext()) { tsDevices.forget(); return }
                     val ep = it.next()
-                    val nodes = buildList {
-                        val groups = ep.userGroups()
-                        while (groups.hasNext()) {
-                            val peers = groups.next().peers()
-                            while (peers.hasNext()) {
-                                val p = peers.next()
-                                val ips = p.tailscaleIPs()
-                                if (p.exitNodeOption && ips.hasNext()) add(TsNode(p.hostName.ifEmpty { p.dnsName.substringBefore('.') }, ips.next(), p.online, p.stableID, p.exitNode))
-                            }
+                    val self = ep.self?.let(::peer)
+                    val groups = buildList {
+                        val gs = ep.userGroups()
+                        while (gs.hasNext()) {
+                            val g = gs.next()
+                            val peers = g.peers()
+                            add(TsGroup(g.loginName, g.displayName, buildList { while (peers.hasNext()) add(peer(peers.next())) }))
                         }
-                    }.sortedBy { it.name.lowercase() }
+                    }
+                    val nodes = TsDevices.exitNodes(groups)
+                    tsDevices.publish(token, TsDevices.directory(ep.backendState, self, groups, ep.networkName))
                     val suffix = Compiler.tsSuffix(ep.magicDNSSuffix)
                     val reported = if (ep.backendState == "Running") suffix else store.tsSuffix
                     // How this phone signed in is decided before the screen hears the status, and before the key is erased
@@ -1720,6 +1735,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         session++
         retry?.cancel(); retry = null; retryTicket++; retries = 0; retrying = emptyMap(); net.onChange = null; refusals = emptyMap(); gone = emptyMap(); failing = emptySet()
         runCatching { ts?.close() }; ts = null
+        tsDevices.forget()
         tsLoginPending = false
         holding = false
         tunPolicy = null
@@ -1926,6 +1942,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 // Whatever this instance still had waiting (provider answers, a stop from outside) is about its own connection.
                 generation++
                 session++
+                runCatching { ts?.close() }; ts = null; tsDevices.forget() // killed without stopEngine: no list outlives its engine
                 // Closing the command server alone leaves a running engine (and its own copy of the tunnel) alive.
                 runCatching { server?.closeService() }
                 runCatching { server?.close() }

@@ -1,0 +1,140 @@
+package app.unbraid.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import app.unbraid.vpn.TsDevice
+import app.unbraid.vpn.TsDirectory
+import app.unbraid.vpn.TsDevices
+import app.unbraid.vpn.VpnState.Phase
+
+/** What the page says with no directory yet, and whether a Connect button belongs under it. */
+internal fun devicesWait(phase: Phase, tsState: String?): Pair<String, Boolean> = when {
+    phase == Phase.Off || phase == Phase.Paused -> "Connect to load devices" to true
+    tsState == "NeedsLogin" -> "Sign in to Tailscale first" to false
+    tsState == "NeedsMachineAuth" -> "Waiting for your administrator to approve this phone" to false
+    else -> "Waiting for Tailscale…" to false // connected and starting, or the node is still settling
+}
+
+/** Settings › Tailscale › Devices: this phone, then every other device by owner; a tap opens that device's addresses. */
+fun LazyListScope.devicesPage(
+    dir: TsDirectory?, phase: Phase, tsState: String?, query: String, onQuery: (String) -> Unit, connect: () -> Unit,
+    open: (TsDevice) -> Unit,
+) {
+    val now = System.currentTimeMillis() / 1000
+    if (dir == null) {
+        val (text, retry) = devicesWait(phase, tsState)
+        item("devices-wait") {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(text, style = Type.sub, color = Ink.dim, textAlign = TextAlign.Center)
+                if (retry) Primary("Connect", connect)
+            }
+        }
+        return
+    }
+    dir.self?.let { d ->
+        item("devices-self-label") { SectionLabel("This phone") }
+        item("devices-self") { DeviceRow(d, "This phone", 0, 1) { open(d) } }
+    }
+    item("devices-search") {
+        PillField(query, onQuery, "Search devices", Modifier.padding(horizontal = Gutter, vertical = 8.dp), placeholder = "Search name or address")
+    }
+    val owners = dir.owners.map { o -> o to o.devices.filter { TsDevices.matches(it, query) } }.filter { it.second.isNotEmpty() }
+    if (owners.isEmpty()) item("devices-none") {
+        Text(
+            if (query.isBlank()) "No other devices" else "No matches",
+            style = Type.sub, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
+        )
+    }
+    owners.forEachIndexed { g, (o, list) ->
+        item("devices-owner:$g") { SectionLabel("${o.label} · ${list.size}") }
+        itemsIndexed(list, key = { _, d -> "device:${d.id}" }) { i, d -> DeviceRow(d, state(d, now), i, list.size) { open(d) } }
+    }
+}
+
+/** One device: its name over whether it is reachable now, with its IPv4 where it has one. */
+@Composable
+private fun DeviceRow(d: TsDevice, sub: String, i: Int, n: Int, onClick: () -> Unit) {
+    val ip = d.ipv4
+    val trailing: (@Composable () -> Unit)? = if (ip == null) null else { { Ip(ip) } }
+    GroupRow(i, n, d.name, sub, onClick = onClick, trailing = trailing)
+}
+
+/** An address, in the mono face every address is set in. */
+@Composable
+private fun Ip(ip: String) = Text(ip, style = Type.code, color = Ink.dim)
+
+/** "Online" or "Offline · seen …" (Tailscale may not say when), then whether it offers itself as an exit node. */
+private fun state(d: TsDevice, now: Long) =
+    (if (d.online) "Online" else listOfNotNull("Offline", TsDevices.seen(d.lastSeen, now)).joinToString(" · ")) +
+        if (d.exitOption) " · Exit node" else ""
+
+/** One device's card: what it is, then every address it has, each with its own copy button. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DeviceSheet(d: TsDevice, owner: String?, onDismiss: () -> Unit) {
+    val now = System.currentTimeMillis() / 1000
+    ModalBottomSheet(onDismiss, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(d.name, style = Type.title.copy(fontSize = Type.headline.fontSize * 0.5f))
+                Text(listOfNotNull(state(d, now), d.os.takeIf { it.isNotBlank() }, owner).joinToString(" · "), style = Type.caption, color = Ink.dim)
+            }
+            listOfNotNull(
+                d.ipv4?.let { "IPv4" to it },
+                d.ipv6?.let { "IPv6" to it },
+                d.dns?.let { "MagicDNS name" to it },
+            ).forEach { (label, value) -> ValueRow(label, value) }
+        }
+    }
+}
+
+/** [label] over [value] in the mono face: a MagicDNS name is long, so it wraps rather than being cut. */
+@Composable
+private fun ValueRow(label: String, value: String) {
+    val context = LocalContext.current
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = Gutter).heightIn(min = 64.dp).clip(RoundedCornerShape(22.dp))
+            .background(Ink.surfaceTop).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, style = Type.caption, color = Ink.dim)
+            Text(value, style = Type.code, color = Ink.text)
+        }
+        IconTap(Icons.copy, "Copy $label", { copy(context, label, value) }, tint = Ink.dim)
+    }
+}
+
+/** Copies [value] as [label]; below Android 13 nothing confirms it, so a Toast says so (13 and up shows its own). */
+private fun copy(context: Context, label: String, value: String) {
+    context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(label, value))
+    if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
+}

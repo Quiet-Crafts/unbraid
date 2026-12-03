@@ -119,6 +119,14 @@ private const val IDLE = "Reach your tailnet from every app"
 /** The server a Tailscale sign-in goes to, as the rows name it: Tailscale, or the own server's host. */
 internal fun tsServerName(controlUrl: String?) = controlUrl?.let { runCatching { java.net.URI(it.trim()).host }.getOrNull() ?: it } ?: "Tailscale"
 
+/** The Devices row's line: what the last status knew, or why nothing is known yet. */
+private fun devicesSub(dir: app.unbraid.vpn.TsDirectory?, on: Boolean) = when {
+    dir == null && on -> "Waiting for Tailscale"
+    dir == null -> "Connect to see them"
+    dir.others == 0 -> "This phone only"
+    else -> "This phone and ${dir.others} ${if (dir.others == 1) "other" else "others"} · ${dir.online} online"
+}
+
 /** The browser sign-in row's line: what a tap does now. */
 internal fun tsBrowserSub(controlUrl: String?, off: Boolean, waiting: Boolean) = when {
     waiting -> "Getting the sign-in page…"
@@ -289,10 +297,12 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     val home = setup.home
     var stack by rememberSaveable { mutableStateOf(path) } // survives the app being killed behind a file picker
     val tsStored by ui.tsStored.collectAsStateWithLifecycle()
+    val tsDirLast by UnbraidVpn.tsDevices.flow.collectAsStateWithLifecycle()
     val tsSignIn by ui.tsSignIn.collectAsStateWithLifecycle()
     // A browser sign-in asked for before the engine has its link: opened as soon as the link comes.
     var tsWant by remember { mutableStateOf(false) }
     var tsOldLink by remember { mutableStateOf<String?>(null) } // a link from before a saved key was forgotten: never opened
+    val tsDir = tsDirLast.takeIf { vpn.phase == Phase.On } // only while connected: never a list from an engine that stopped
     val tsShown = tsShownSignIn(tsStored, tsSignIn, vpn.phase == Phase.On && vpn.tsState == "NeedsLogin")
     LaunchedEffect(tsWant, vpn.tsLoginUrl, vpn.tsState) {
         if (!tsWant) return@LaunchedEffect
@@ -316,6 +326,11 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     var advOpen by rememberSaveable(page) { mutableStateOf(false) }
     var wgError by rememberSaveable { mutableStateOf<String?>(null) }
     var tsKeyOpened by remember { mutableStateOf(false) } // false again after a rotation, which closes the dialog holding the key
+    // Keyed on the tailnet: a search for one account's devices, and the device it had open, mean nothing in another.
+    // Not saved across a restart: a search or an open device must never come back under another account.
+    var devicesQuery by remember(tsDirLast?.tailnet) { mutableStateOf("") }
+    var devicesOpen by remember(tsDirLast?.tailnet) { mutableStateOf<String?>(null) } // the open device's id
+    LaunchedEffect(page) { if (page != "tsdevices") { devicesQuery = ""; devicesOpen = null } }
     BackHandler(page != null) { back() }
     // Tapping Settings again goes back to the hub, as Back does; on the hub, it scrolls to the top.
     OnReselect(Tab.Settings) { stack = emptyList(); settingsHub() }
@@ -588,7 +603,11 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 ) + when {
                     !setup.tailscale -> emptyList()
                     // Signed in: one row says how and where. Changing either is a sign-out first (its caption says so).
-                    tsShown != null -> tsSignedIn(tsShown, home.tsControlUrl).let { (t, sub) -> listOf(Item(t, sub, icon = Icons.vpnKey)) }
+                    tsShown != null -> tsSignedIn(tsShown, home.tsControlUrl).let { (t, sub) -> listOf(
+                        Item(t, sub, icon = Icons.vpnKey),
+                        // Read-only: the tailnet's own list, so a device can be found or its address copied.
+                        Item("Devices", devicesSub(tsDir, vpn.phase == Phase.On), { go("tsdevices") }, icon = Icons.phone) { Chevron() },
+                    ) }
                     // Signed in, waiting for the server's approval: nothing to do on the phone.
                     vpn.phase == Phase.On && vpn.tsState == "NeedsMachineAuth" -> emptyList()
                     else -> listOf(
@@ -622,6 +641,10 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 ))
                 // Whatever the sign-in's state, and also with Tailscale off while its node is still kept on the phone.
                 if (setup.tailscale || tsStored) group(null, listOf(ui.signOutTailscaleRefused().let { no -> Item("Sign out of Tailscale", no?.text ?: "Its exit routes are removed; their apps follow the default route. Sign out to change the server or how you sign in.", { dialog = "tsout" }.takeIf { no == null }, danger = true) }))
+            }
+
+            p == "tsdevices" -> Page("Devices", back, over = "Tailscale") {
+                devicesPage(tsDir, vpn.phase, vpn.tsState, devicesQuery, { devicesQuery = it }, connect) { devicesOpen = it.id }
             }
 
             p == "local" -> Page("Local & home access", back) {
@@ -989,6 +1012,13 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             }
         }
     }
+    // The open device's sheet follows the newest directory: a device Tailscale no longer reports closes it.
+    val devicesSheet = devicesOpen?.let { id -> tsDir?.let { dir ->
+        dir.self?.takeIf { it.id == id }?.let { dev -> dev to null }
+            ?: dir.owners.firstNotNullOfOrNull { o -> o.devices.firstOrNull { it.id == id }?.let { dev -> dev to o.label } }
+    } }
+    LaunchedEffect(devicesOpen, devicesSheet) { if (devicesOpen != null && devicesSheet == null) devicesOpen = null }
+    devicesSheet?.let { (dev, owner) -> DeviceSheet(dev, owner) { devicesOpen = null } }
     importer.Dialogs()
 }
 
