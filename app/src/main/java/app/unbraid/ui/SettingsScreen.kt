@@ -629,7 +629,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     )
                 } + listOfNotNull(
                     // Chosen before signing in too: it is what the tailnet shows once this phone joins it.
-                    (Item("This phone's name", "${tsName ?: "unbraid"} · the name it asks your tailnet for", { dialog = "tsname" }, icon = Icons.phone) { Chevron() }).takeIf { setup.tailscale },
+                    (Item("This phone's name", "${tsName ?: "unbraid"} · the name it asks your tailnet for", { dialog = "tsname" }, icon = Icons.edit) { Chevron() }).takeIf { setup.tailscale },
                 ))
                 if (setup.tailscale && tsShown == null && vpn.tsState != "NeedsMachineAuth") caption("Using Headscale? Change the server first. Both ways to sign in work with Tailscale and with your own server.")
                 if (setup.tailscale && vpn.tsExitNodes.isNotEmpty()) group("Exit nodes", vpn.tsExitNodes.sortedByDescending { it.online }.map { n ->
