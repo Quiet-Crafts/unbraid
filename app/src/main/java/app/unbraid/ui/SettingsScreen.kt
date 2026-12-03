@@ -1035,7 +1035,9 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             ?: dir.owners.firstNotNullOfOrNull { o -> o.devices.firstOrNull { it.id == id }?.let { dev -> dev to o.label } }
     } }
     LaunchedEffect(devicesOpen, devicesSheet) { if (devicesOpen != null && devicesSheet == null) devicesOpen = null }
-    devicesSheet?.let { (dev, owner) -> DeviceSheet(dev, owner) { devicesOpen = null } }
+    devicesSheet?.let { (dev, owner) ->
+        DeviceSheet(dev, owner, canPing = vpn.phase == Phase.On && vpn.tsState == "Running" && dev.ipv4 != null) { devicesOpen = null }
+    }
     importer.Dialogs()
 }
 

@@ -48,6 +48,8 @@ import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.RoutePrefix
 import io.nekohasekai.libbox.StringIterator
+import io.nekohasekai.libbox.TailscalePingHandler
+import io.nekohasekai.libbox.TailscalePingResult
 import io.nekohasekai.libbox.TailscaleStatusHandler
 import io.nekohasekai.libbox.TailscaleStatusSubscription
 import io.nekohasekai.libbox.TailscaleStatusUpdate
@@ -317,6 +319,31 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             val call = bg.async { runCatching { Libbox.newStandaloneCommandClient().tailscaleLogout(Compiler.TS_TAG) }.isSuccess }
             return withTimeoutOrNull(8_000) { call.await() } == true
         }
+
+        /** The ping attempt the Devices sheet shows; kept apart from [state], which it changes every second. */
+        val pinger = Pinger()
+        /** The engine's pings, one session at a time: [PingRunner] does every open and close on its own thread. */
+        private val pingRunner by lazy {
+            PingRunner(pinger, PingOpener { ip, onReply, onEnd ->
+                val session = runCatching {
+                    Libbox.newStandaloneCommandClient().startTailscalePing(Compiler.TS_TAG, ip, object : TailscalePingHandler {
+                        override fun onPingResult(r: TailscalePingResult) {
+                            val path = pingPath(r.isDirect, r.peerRelay.orEmpty(), r.derpRegionCode.orEmpty())
+                            onReply(PingReply(r.latencyMs, path, r.error?.ifEmpty { null }))
+                        }
+                        // The engine's own failure ends the attempt: its receive loop returns after this.
+                        override fun onError(message: String?) = onEnd(message?.ifEmpty { null } ?: "the ping stopped")
+                    })
+                }.onFailure { Log.w(TAG, "ping: ${logLine(it)}") }.getOrThrow()
+                PingSession { session.close() }
+            }, PingThread())
+        }
+
+        /** Pings [ip], the address of [peerId], through Tailscale: five replies or ten seconds, one attempt at a time. */
+        fun ping(peerId: String, ip: String) = pingRunner.ping(peerId, ip)
+
+        /** Ends the running attempt: its replies stop with it and its session closes on the ping's own thread. */
+        fun stopPing() = pingRunner.stop()
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -1737,6 +1764,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         retry?.cancel(); retry = null; retryTicket++; retries = 0; retrying = emptyMap(); net.onChange = null; refusals = emptyMap(); gone = emptyMap(); failing = emptySet()
         runCatching { ts?.close() }; ts = null
         tsDevices.forget()
+        stopPing() // the engine that answers a ping goes with it
         tsLoginPending = false
         holding = false
         tunPolicy = null

@@ -21,16 +21,25 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.unbraid.vpn.PingState
 import app.unbraid.vpn.TsDevice
 import app.unbraid.vpn.TsDirectory
 import app.unbraid.vpn.TsDevices
+import app.unbraid.vpn.UnbraidVpn
 import app.unbraid.vpn.VpnState.Phase
+import app.unbraid.vpn.pingLine
+import app.unbraid.vpn.pingSummary
 
 /** What the page says with no directory yet, and whether a Connect button belongs under it. */
 internal fun devicesWait(phase: Phase, tsState: String?): Pair<String, Boolean> = when {
@@ -96,11 +105,17 @@ private fun state(d: TsDevice, now: Long) =
     (if (d.online) "Online" else listOfNotNull("Offline", TsDevices.seen(d.lastSeen, now)).joinToString(" · ")) +
         if (d.exitOption) " · Exit node" else ""
 
-/** One device's card: what it is, then every address it has, each with its own copy button. */
+/** One device's card: what it is, then every address it has, each with its own copy button; a ping where it can answer one. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DeviceSheet(d: TsDevice, owner: String?, onDismiss: () -> Unit) {
+fun DeviceSheet(d: TsDevice, owner: String?, canPing: Boolean, onDismiss: () -> Unit) {
     val now = System.currentTimeMillis() / 1000
+    val ping by UnbraidVpn.pinger.state.collectAsStateWithLifecycle()
+    val shown = ping?.takeIf { it.peerId == d.id } // the attempt of this device: another one's is never shown here
+    // Leaving this device's sheet ends its ping: the engine pings forever, and the sheet shows only this device's attempt.
+    DisposableEffect(d.id) { onDispose { UnbraidVpn.stopPing() } }
+    // So does the app going away: nothing on screen would say the ping still runs.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { UnbraidVpn.stopPing() }
     ModalBottomSheet(onDismiss, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -112,7 +127,19 @@ fun DeviceSheet(d: TsDevice, owner: String?, onDismiss: () -> Unit) {
                 d.ipv6?.let { "IPv6" to it },
                 d.dns?.let { "MagicDNS name" to it },
             ).forEach { (label, value) -> ValueRow(label, value) }
+            val ip = d.ipv4
+            if (canPing && ip != null) PingBlock(d.id, ip, shown)
         }
+    }
+}
+
+/** Ping this device, or stop it, then what came back: five replies at most, and a deadline that names no culprit. */
+@Composable
+private fun PingBlock(peerId: String, ip: String, ping: PingState?) {
+    Column(Modifier.padding(horizontal = Gutter), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (ping != null && !ping.done) Secondary("Stop", { UnbraidVpn.stopPing() }) else Primary("Ping", { UnbraidVpn.ping(peerId, ip) })
+        ping?.replies?.forEach { Text(pingLine(it), style = Type.code, color = Ink.text) }
+        ping?.let { pingSummary(it) }?.let { Text(it, style = Type.caption, color = Ink.dim) }
     }
 }
 
