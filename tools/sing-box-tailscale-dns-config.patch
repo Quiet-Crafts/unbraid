@@ -1,0 +1,190 @@
+diff --git a/adapter/tailscale.go b/adapter/tailscale.go
+index 7e57747..237ee59 100644
+--- a/adapter/tailscale.go
++++ b/adapter/tailscale.go
+@@ -7,6 +7,7 @@ import (
+ )
+ 
+ type TailscaleEndpoint interface {
++	DNSConfigJSON() (string, error)
+ 	SubscribeTailscaleStatus(ctx context.Context, fn func(*TailscaleEndpointStatus)) error
+ 	StartTailscalePing(ctx context.Context, peerIP string, fn func(*TailscalePingResult)) error
+ 	SetTailscaleExitNode(ctx context.Context, stableID string) error
+diff --git a/daemon/tailscale_dns_config.go b/daemon/tailscale_dns_config.go
+new file mode 100644
+index 0000000..0329228
+--- /dev/null
++++ b/daemon/tailscale_dns_config.go
+@@ -0,0 +1,26 @@
++package daemon
++
++import "github.com/sagernet/sing-box/adapter"
++
++// TailscaleDNSConfig reports the DNS settings the tailnet administrator configured, as JSON, or {"available":false}; it only reads them.
++func (s *StartedService) TailscaleDNSConfig(endpointTag string) (string, error) {
++	unavailable := `{"available":false}`
++	s.serviceAccess.RLock()
++	closed := s.closed
++	s.serviceAccess.RUnlock()
++	if closed {
++		return unavailable, nil
++	}
++	// The lease reads the instance under the lock and keeps a reload or a stop off it while it is used.
++	instance, _, release, err := s.leaseInstance(s.ctx)
++	if err != nil {
++		return unavailable, nil
++	}
++	defer release()
++	if endpoint, err := resolveTailscaleEndpoint(instance, endpointTag); err == nil {
++		if provider, ok := endpoint.(adapter.TailscaleEndpoint); ok {
++			return provider.DNSConfigJSON()
++		}
++	}
++	return unavailable, nil
++}
+diff --git a/experimental/libbox/command_server.go b/experimental/libbox/command_server.go
+index ec0af2a..2118e8e 100644
+--- a/experimental/libbox/command_server.go
++++ b/experimental/libbox/command_server.go
+@@ -222,6 +222,10 @@ func (s *CommandServer) SetError(message string) {
+ 	s.StartedService.SetError(E.New(message))
+ }
+ 
++func (s *CommandServer) TailscaleDNSConfig(endpointTag string) (string, error) {
++	return s.StartedService.TailscaleDNSConfig(endpointTag)
++}
++
+ func (s *CommandServer) NeedWIFIState() bool {
+ 	instance := s.StartedService.Instance()
+ 	if instance == nil || instance.Box() == nil {
+diff --git a/protocol/tailscale/dns_config.go b/protocol/tailscale/dns_config.go
+new file mode 100644
+index 0000000..95a0e87
+--- /dev/null
++++ b/protocol/tailscale/dns_config.go
+@@ -0,0 +1,90 @@
++//go:build with_gvisor
++
++package tailscale
++
++import (
++	"encoding/json"
++	"maps"
++	"net/netip"
++	"slices"
++
++	"github.com/sagernet/tailscale/ipn"
++	"github.com/sagernet/tailscale/ipn/ipnlocal"
++	"github.com/sagernet/tailscale/types/netmap"
++)
++
++const unavailableDNSConfig = `{"available":false}`
++
++func (t *Endpoint) DNSConfigJSON() (string, error) {
++	backend := t.server.ExportLocalBackend()
++	if backend == nil || backend.State() != ipn.Running {
++		return unavailableDNSConfig, nil
++	}
++	prefs := backend.Prefs()
++	nm := backend.NetMapNoPeers() // O(1) in the tailnet size: only the DNS settings and the self node are read
++	if !prefs.Valid() || !prefs.WantRunning() || nm == nil || nm.Cached || !nm.SelfNode.Valid() || nm.SelfNode.Expired() {
++		return unavailableDNSConfig, nil
++	}
++	// A logout, a login, an expiry or a prefs edit can land inside the read below: its JSON is used only if nothing moved.
++	out, err := dnsConfigJSON(nm, prefs.ControlURLOrDefault(backend.PolicyClient()), tailnetResolver(backend, nm, prefs.RouteAll()))
++	if after := backend.Prefs(); err != nil || !after.Valid() || !after.WantRunning() || after.ControlURL() != prefs.ControlURL() ||
++		after.RouteAll() != prefs.RouteAll() || backend.State() != ipn.Running || backend.NetMapNoPeers() != nm {
++		return unavailableDNSConfig, nil
++	}
++	return out, nil
++}
++
++// tailnetResolver reports whether the endpoint dials a resolver address through the tailnet: the address of a peer, or
++// an address inside a subnet route when the user accepts routes. It asks what PreferredAddress asks through PeerForIP:
++// the self node is no peer, a default route is no route, and a dial needs the self node's own address of that family.
++func tailnetResolver(backend *ipnlocal.LocalBackend, nm *netmap.NetworkMap, routeAll bool) func(addr string) bool {
++	self := nm.SelfNode.Addresses()
++	return func(addr string) bool {
++		ip, err := netip.ParseAddr(addr) // an IP literal, bare or with a port; a DNS URL, a hostname or a bracketed IPv4 is none
++		if addrPort, portErr := netip.ParseAddrPort(addr); portErr == nil {
++			ip, err = addrPort.Addr(), nil
++		}
++		if err != nil || ip.Zone() != "" || !self.ContainsFunc(func(prefix netip.Prefix) bool { return prefix.Addr().Is4() == ip.Is4() }) {
++			return false
++		}
++		peer, found := backend.PeerForIP(ip)
++		return found && !peer.IsSelf && peer.Route.Bits() > 0 && (routeAll || peer.Route == netip.PrefixFrom(ip, ip.BitLen()))
++	}
++}
++
++func dnsConfigJSON(nm *netmap.NetworkMap, controlURL string, tailnet func(addr string) bool) (string, error) {
++	type resolver struct {
++		Addr            string       `json:"addr"`
++		Tailnet         bool         `json:"tailnet"`
++		Bootstrap       []netip.Addr `json:"bootstrap"`
++		UseWithExitNode bool         `json:"useWithExitNode"`
++	}
++	type route struct {
++		Domain    string     `json:"domain"`
++		Resolvers []resolver `json:"resolvers"`
++	}
++	routes := make([]route, 0, len(nm.DNS.Routes))
++	for _, domain := range slices.Sorted(maps.Keys(nm.DNS.Routes)) {
++		r := route{domain, make([]resolver, 0, len(nm.DNS.Routes[domain]))}
++		for _, server := range nm.DNS.Routes[domain] {
++			entry := resolver{Bootstrap: []netip.Addr{}} // an empty entry leaves its domain unusable, not the others
++			if server != nil {
++				entry = resolver{server.Addr, tailnet(server.Addr), append([]netip.Addr{}, server.BootstrapResolution...), server.UseWithExitNode}
++				slices.SortFunc(entry.Bootstrap, netip.Addr.Compare)
++			}
++			r.Resolvers = append(r.Resolvers, entry)
++		}
++		routes = append(routes, r)
++	}
++	data, err := json.Marshal(struct {
++		Available      bool     `json:"available"`
++		ControlURL     string   `json:"controlURL"`
++		Tailnet        string   `json:"tailnet"`
++		SelfUser       string   `json:"selfUser"`
++		MagicDNS       bool     `json:"magicDNS"`
++		MagicDNSSuffix string   `json:"magicDNSSuffix"`
++		Routes         []route  `json:"routes"`
++		SearchDomains  []string `json:"searchDomains"`
++	}{true, controlURL, nm.Domain, nm.User().String(), nm.DNS.Proxied, nm.MagicDNSSuffix(), routes, append([]string{}, nm.DNS.Domains...)})
++	return string(data), err
++}
+diff --git a/protocol/tailscale/dns_config_test.go b/protocol/tailscale/dns_config_test.go
+new file mode 100644
+index 0000000..8d9b3d2
+--- /dev/null
++++ b/protocol/tailscale/dns_config_test.go
+@@ -0,0 +1,29 @@
++//go:build with_gvisor
++
++package tailscale
++
++import (
++	"net/netip"
++	"testing"
++
++	"github.com/sagernet/tailscale/tailcfg"
++	"github.com/sagernet/tailscale/types/dnstype"
++	"github.com/sagernet/tailscale/types/netmap"
++)
++
++func TestDNSConfigJSON(t *testing.T) {
++	nm := &netmap.NetworkMap{
++		Domain: "example.test", SelfNode: (&tailcfg.Node{Name: "node.example.test.", User: 42}).View(),
++		DNS: tailcfg.DNSConfig{Proxied: true, Domains: []string{"z.test", "a.test"}, Routes: map[string][]*dnstype.Resolver{
++			"z.test": {{Addr: "100.64.0.2:53", BootstrapResolution: []netip.Addr{netip.MustParseAddr("192.0.2.9"), netip.MustParseAddr("192.0.2.1")}, UseWithExitNode: true}, {Addr: "192.0.2.53"}},
++			"m.test": {nil, {Addr: "100.64.0.3"}}, // a malformed entry keeps its domain, and its valid resolver
++			"a.test": nil,
++		}},
++	}
++	const want = `{"available":true,"controlURL":"https://example.test","tailnet":"example.test","selfUser":"userid:42","magicDNS":true,"magicDNSSuffix":"example.test","routes":[{"domain":"a.test","resolvers":[]},{"domain":"m.test","resolvers":[{"addr":"","tailnet":false,"bootstrap":[],"useWithExitNode":false},{"addr":"100.64.0.3","tailnet":true,"bootstrap":[],"useWithExitNode":false}]},{"domain":"z.test","resolvers":[{"addr":"100.64.0.2:53","tailnet":true,"bootstrap":["192.0.2.1","192.0.2.9"],"useWithExitNode":true},{"addr":"192.0.2.53","tailnet":false,"bootstrap":[],"useWithExitNode":false}]}],"searchDomains":["z.test","a.test"]}`
++	for range 10 {
++		if got, err := dnsConfigJSON(nm, "https://example.test", func(addr string) bool { return addr != "192.0.2.53" }); err != nil || got != want {
++			t.Fatalf("config: %s, %v", got, err)
++		}
++	}
++}
