@@ -103,8 +103,9 @@ object DnsRules {
      * (the root, a name only listed) and one for names the tailnet's own lookup rule answers (ts.net, the MagicDNS
      * domain [reported]) or a reverse lookup: those stay as they were. A tailnet rule asks the first of its servers that can be used, in the
      * admin's order: one the engine reaches through the tailnet, through Tailscale; a public one through the default
-     * route's tunnel, while that is a tunnel ([unusable]: routes that have none now); an IPv6 or named one is passed
-     * over. A damaged one ("") before that, or none usable, refuses the names (no tunnel, as [FakePool] marks one).
+     * route's tunnel, while that is a tunnel ([unusable]: routes that have none now); an IPv6 or named one outside the
+     * tailnet is passed over. A damaged one ("") or a tailnet one the app can't use (IPv6, a name, another port) before
+     * that, or none usable, refuses the names (no tunnel, as [FakePool] marks one): never a later public server.
      * Never throws: a bad copy only refuses names.
      */
     fun all(s: Setup, reported: String? = null, unusable: Set<String> = emptySet()): List<DnsRule> {
@@ -114,8 +115,7 @@ object DnsRules {
         return own + copy.routes.filter { r -> r.applies && r.names != "." && (own.map { it.names } + tsNames).none { Sites.under(r.names, it) } }.map { r ->
             if (r.servers.isEmpty()) return@map DnsRule(r.names, TAILNET_DNS, VIA_TAILNET)
             for (x in r.servers) {
-                if (x.addr.isEmpty()) break
-                val ip = resolver(x.addr) ?: continue
+                val ip = resolver(x.addr) ?: if (x.addr.isEmpty() || x.tailnet) break else continue
                 if (x.tailnet) return@map DnsRule(r.names, ip, VIA_TAILNET)
                 if (!Compiler.isPrivate(ip) && exit(s, unusable) != null) return@map DnsRule(r.names, ip, VIA_EXIT)
             }

@@ -2169,7 +2169,7 @@ class CompilerTest {
             assertEquals(at, "reject", RoutingProbe.lookup(d, "com.a", "x.corp.example", "TXT"))
             assertEquals(at, "reject", RoutingProbe.connect(r, d, "com.a", "x.corp.example", kept = "fake"))
         }
-        val later = tailnet(ts("corp.example", res("fd7a:115c:a1e0::53", true), res("8.8.8.8"), res("100.64.0.53", true)), base = ruled().copy(defaultRoute = DIRECT))
+        val later = tailnet(ts("corp.example", res("2001:4860:4860::8888"), res("8.8.8.8"), res("100.64.0.53", true)), base = ruled().copy(defaultRoute = DIRECT))
         assertEquals(mapOf("100.64.0.53" to Compiler.TS_TAG), ruleServers(compile(later)))
     }
 
@@ -2181,6 +2181,28 @@ class CompilerTest {
         assertEquals("reject", RoutingProbe.lookup(dns, "com.a", "x.corp.example", "A"))
         assertEquals("reject", RoutingProbe.connect(route, dns, "com.a", "x.corp.example", kept = "fake"))
         assertEquals(Compiler.TS_TAG, RoutingProbe.connect(route, dns, "com.a", "x.ok.example", kept = "fake"))
+    }
+
+    /** A tailnet server the app can't use (IPv6, a name, another port) refuses its route: the names never go to a later public server through the default route. */
+    @Test fun anUnusableTailnetServerRefusesItsRouteNeverALaterPublicOne() {
+        for (addr in listOf("fd7a:115c:a1e0::53", "100.64.0.53:5353", "dns.corp.example")) {
+            val s = tailnet(ts("corp.example", res(addr, true), res("8.8.8.8")))
+            assertEquals(addr, emptyMap<String?, String?>(), ruleServers(compile(s)))
+            val (dns, route) = RoutingProbe.compiled(s, null)
+            assertEquals(addr, "reject", RoutingProbe.lookup(dns, "com.a", "x.corp.example", "A"))
+            assertEquals(addr, "reject", RoutingProbe.lookup(dns, "com.a", "x.corp.example", "TXT"))
+            assertEquals(addr, "reject", RoutingProbe.connect(route, dns, "com.a", "x.corp.example", kept = "fake"))
+        }
+    }
+
+    /** One outside the tailnet the app can't use is still passed over for the next (X8: the first usable server). */
+    @Test fun anUnusableOutsideServerIsPassedOverForTheTailnetOne() {
+        for (addr in listOf("2001:4860:4860::8888", "8.8.8.8:5353", "dns.example", "192.168.5.5")) {
+            val s = tailnet(ts("corp.example", res(addr), res("100.64.0.53", true)))
+            assertEquals(addr, mapOf("100.64.0.53" to Compiler.TS_TAG), ruleServers(compile(s)))
+            val (dns, route) = RoutingProbe.compiled(s, null)
+            assertEquals(addr, Compiler.TS_TAG, RoutingProbe.connect(route, dns, "com.a", "x.corp.example", kept = "fake"))
+        }
     }
 
     /** A route Tailscale answers itself (no servers) is asked of the tailnet's own DNS, explicitly, and connects through Tailscale. */

@@ -259,7 +259,7 @@ class DnsRulesTest {
             TsDnsRoute("printer.lan", listOf(srv("100.64.0.9", true))), // under yours: yours answers
             TsDnsRoute("a.example", listOf(srv("100.64.0.53:53", true))),
             TsDnsRoute("b.example", emptyList()),
-            TsDnsRoute("c.example", listOf(srv("fd7a:115c:a1e0::53", true), srv("9.9.9.9"))),
+            TsDnsRoute("c.example", listOf(srv("2001:4860:4860::8888"), srv("9.9.9.9"))),
             TsDnsRoute("d.example", listOf(srv(""), srv("100.64.0.53", true))),
             TsDnsRoute("e.example", listOf(srv("10.0.0.53"))),
             TsDnsRoute(".", emptyList(), false), TsDnsRoute("x.ts.net", emptyList())))
