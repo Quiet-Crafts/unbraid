@@ -1696,6 +1696,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val mine = session // taken when the subscription starts: a late callback of a stopped engine is told apart by it
         ts = runCatching {
             Libbox.newStandaloneCommandClient().subscribeTailscaleStatus(object : TailscaleStatusHandler {
+                /** The engine start ([starts]) Tailscale was last seen Running on: a sign-in it then wants means the tailnet's rules are gone ([TsDns.lost]). */
+                private var ranOn: Int? = null
+
                 override fun onError(message: String?) { Log.w(TAG, "tailscale: ${logText(message)}") }
                 override fun onStatusUpdate(u: TailscaleStatusUpdate) {
                     if (session != mine) return
@@ -1734,14 +1737,21 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     // restarted engine reports no link at first, which must not close it (each reload restarts Tailscale).
                     // Compared with what the engine runs, so a reload that failed is tried again on the next status.
                     tsLoginPending = TsLogin.pending(authUrl, ep.backendState, tsLoginPending)
-                    if (lastInput?.let { it.tsLoginPending != tsLoginPending } == true) scope.launch { reload() }
+                    val loginChanged = lastInput?.let { it.tsLoginPending != tsLoginPending } == true
                     // A speed test that was cut off left Tailscale on its test node: put the configured one back.
                     if (ep.backendState == "Running" && store.tsTestFrom != null && !SpeedTest.testing) SpeedTest.restoreNode()
-                    // The tailnet's own domain is only known once signed in: reload once so DNS routes it to Tailscale.
-                    if (ep.backendState == "Running" && suffix != store.tsSuffix) {
-                        store.tsSuffix = suffix
-                        scope.launch { reload() }
-                    }
+                    // The tailnet's own DNS rules: read (outside the store's lock) only from a Running engine, kept as the
+                    // last known copy ([TsDns.publish]), only while this connection runs (checked again under the store's
+                    // lock, so a sign-out meanwhile wins). The setup watcher reloads for a changed copy like any other setting.
+                    val rules = if (ep.backendState == "Running") TsDns.parse(runCatching { server?.tailscaleDNSConfig(Compiler.TS_TAG) }.getOrNull()) else null
+                    val lost = TsDns.lost(ranOn, starts, ep.backendState)
+                    if (ep.backendState == "Running") ranOn = starts
+                    if (store.setup.value.let { TsDns.publish(it, rules, ep.backendState, true, lost) !== it }) store.update { st -> TsDns.publish(st, rules, ep.backendState, session == mine, lost) }
+                    // The tailnet's own domain is only known once signed in: reload so DNS routes it to Tailscale. Rules and
+                    // domain are saved first, so one restart takes the sign-in, the domain and the rules together.
+                    val suffixChanged = ep.backendState == "Running" && suffix != store.tsSuffix
+                    if (suffixChanged) store.tsSuffix = suffix
+                    if (loginChanged || suffixChanged) scope.launch { reload() }
                 }
             })
         }.onFailure { Log.w(TAG, "tailscale status: ${logLine(it)}") }.getOrNull()

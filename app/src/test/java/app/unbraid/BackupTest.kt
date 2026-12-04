@@ -17,6 +17,9 @@ import app.unbraid.data.Profile
 import app.unbraid.data.Route
 import app.unbraid.data.Scrypt
 import app.unbraid.data.Setup
+import app.unbraid.data.TailnetDns
+import app.unbraid.data.TsDnsRoute
+import app.unbraid.data.TsDnsServer
 import app.unbraid.data.VERSION
 import app.unbraid.data.WAIT_MS
 import app.unbraid.data.WgConf
@@ -199,11 +202,16 @@ class BackupTest {
         assertEquals(VERSION, Backup.read(old).setup.version)
     }
 
+    private fun tailnet(name: String) = TailnetDns("https://mine.example", "example.com", "u", listOf(TsDnsRoute(name, listOf(TsDnsServer("100.64.0.2", true, false)))))
+
     @Test fun restoreReplacesButKeepsThisPhonesTailscaleAndConsent() {
         val here = Setup(routes = listOf(Route("de", Location("nord", 81, "DE", "Germany"))), defaultRoute = "de",
-            home = Home(tailscale = true, tsAuthKey = "here-key", tsControlUrl = "https://mine.example"), prefs = Prefs(stats = false), version = VERSION)
+            home = Home(tailscale = true, tsAuthKey = "here-key", tsControlUrl = "https://mine.example", tsDns = tailnet("corp.example")), prefs = Prefs(stats = false), version = VERSION)
         val b = Backup.read(Backup.export(full(), "", 0)).setup
         val r = here.restoredFrom(b, null, 1000)!!
+        // The tailnet's DNS rules are this phone's, like its sign-in: a restore keeps them, even over a setup that carries other ones.
+        assertEquals(tailnet("corp.example"), r.home.tsDns)
+        assertEquals(tailnet("corp.example"), here.restoredFrom(b.copy(home = b.home.copy(tsDns = tailnet("other.example"))), null, 1000)!!.home.tsDns)
         assertEquals(b.routes, r.routes); assertEquals(b.apps, r.apps); assertEquals(b.profiles, r.profiles); assertEquals(b.servers, r.servers)
         assertEquals(here.home.copy(wg = b.home.wg), r.home)
         assertFalse(r.prefs.stats)

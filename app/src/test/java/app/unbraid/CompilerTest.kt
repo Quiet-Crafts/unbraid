@@ -19,6 +19,9 @@ import app.unbraid.data.PROTECT
 import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
+import app.unbraid.data.TailnetDns
+import app.unbraid.data.TsDnsRoute
+import app.unbraid.data.TsDnsServer
 import app.unbraid.data.Socks5Link
 import app.unbraid.data.Socks5Profile
 import app.unbraid.data.SsLink
@@ -317,6 +320,13 @@ class CompilerTest {
             val direct = c.rules().filter { it["outbound"] == JsonPrimitive("direct") && "ip_cidr" !in it }
             assertTrue(direct.all { it["package_name"] == JsonArray(listOf(JsonPrimitive("com.proxy"))) })
         }
+    }
+
+    /** B7 only keeps the tailnet's DNS rules: the engine's config is the same with or without them. */
+    @Test fun theTailnetsDnsRulesDontChangeTheConfigYet() {
+        val rules = TailnetDns("https://controlplane.tailscale.com", "example.com", "u", listOf(TsDnsRoute("corp.example", listOf(TsDnsServer("100.64.0.2", true, false))), TsDnsRoute(".", emptyList(), false)))
+        fun raw(s: Setup) = Compiler.compile(Compiler.Input(s, links(s), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", "tail1234.ts.net"))
+        assertEquals(raw(example), raw(example.copy(home = example.home.copy(tsDns = rules))))
     }
 
     /** Each new domain table hands out fake IPs from its block of the pool and refuses the others, before any exit is chosen. */

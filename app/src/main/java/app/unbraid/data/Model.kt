@@ -199,7 +199,30 @@ data class Home(
     val wg: WgPeer? = null,
     /** A Headscale server's DNS suffix the user allowed to answer every app's lookups under it; Tailscale's own needs none. */
     val tsSuffixAllowed: String? = null,
+    /** The tailnet's own DNS rules as last read from a running Tailscale ([app.unbraid.vpn.TsDns]); null = none read yet. */
+    val tsDns: TailnetDns? = null,
 )
+
+/**
+ * A tailnet's split DNS settings and whose they are: the control server, tailnet and user the engine reported them for.
+ * This phone's own, like the sign-in: never in a backup. Cleared when Tailscale is signed out or its server changes.
+ */
+@Serializable
+data class TailnetDns(val controlUrl: String, val tailnet: String, val user: String, val routes: List<TsDnsRoute>)
+
+/**
+ * Names ending in [names] are answered by [servers], in the admin's order; none = Tailscale answers them itself. Not
+ * [applies]: listed only, never applied (the root ".", a name a rule can never have, the MagicDNS suffix with resolvers).
+ */
+@Serializable
+data class TsDnsRoute(val names: String, val servers: List<TsDnsServer>, val applies: Boolean = true)
+
+/**
+ * One resolver as the tailnet gives it: [addr] as written ("" = a damaged entry, which no lookup may use), whether the
+ * engine reaches it through the tailnet, and whether the admin wants it used while an exit node is on.
+ */
+@Serializable
+data class TsDnsServer(val addr: String, val tailnet: Boolean, val withExitNode: Boolean)
 
 /**
  * One of the user's own DNS rules: names ending in [names] are answered by [server], through [via] ("ts" = Tailscale,
@@ -223,6 +246,8 @@ data class Prefs(
     val blockLan: Boolean = true,
     /** The user's own DNS rules: names ending in a rule's [DnsRule.names] are answered by its server, through its tunnel. */
     val dnsRules: List<DnsRule> = emptyList(),
+    /** "Use your tailnet's rules": the tailnet's own DNS rules ([Home.tsDns]) apply too. On by default, as Tailscale does. */
+    val tailnetDns: Boolean = true,
 )
 
 /** One of the user's own servers, added in Settings and picked for any route (which keeps a copy of the config). */
@@ -311,7 +336,7 @@ fun String.takeGraphemes(n: Int): String = chars(this).let { b -> var end = 0; r
 /**
  * The newest [Setup.version]. 2: every value is written, defaults too (older files left out those equal to a default).
  * 3: website routes, which an older build would drop without a word; only a setup that has one is saved as 3 ([Setup.stamped]).
- * 11: local name rules, dropped the same way by a build from before them; only a setup that has one is saved as 11.
+ * 11: local name rules (own or the tailnet's), dropped the same way by a build from before them; only a setup that has one is saved as 11.
  */
 const val VERSION = 11
 
@@ -621,7 +646,7 @@ data class Setup(
      * server, drop the websites, and take a blocked app for one on a route that is gone.
      */
     val stamped get() = copy(version = when {
-        prefs.dnsRules.isNotEmpty() -> 11
+        prefs.dnsRules.isNotEmpty() || home.tsDns?.routes.orEmpty().isNotEmpty() -> 11
         opts.values.any { it[DISGUISE_OPT] == "shadowsocks" } -> 10
         routes.filter { it.socks5 != null }.any { r -> (profiles + live).any { it.defaultRoute == r.id } } -> 9
         routes.any { it.socks5?.allowUdp == true } || servers.any { it.socks5?.allowUdp == true } -> 8

@@ -664,7 +664,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         if (authKey == null) UnbraidVpn.tsTry.value = null // a new server: no key is being tried on it
         // Tailscale not in use: nothing runs on the old server, so nothing is stopped or restarted.
         if (!store.setup.value.tailscale) {
-            store.update { it.let { s -> if (drops) s.without(s.tsRoutes) else s }.let { it.copy(home = it.home.copy(tsControlUrl = url, tsAuthKey = authKey ?: it.home.tsAuthKey.takeIf { _ -> url == it.home.tsControlUrl }, tsSuffixAllowed = null)) } }
+            store.update { it.let { s -> if (drops) s.without(s.tsRoutes) else s }.let { it.copy(home = it.home.copy(tsControlUrl = url, tsAuthKey = authKey ?: it.home.tsAuthKey.takeIf { _ -> url == it.home.tsControlUrl }, tsSuffixAllowed = null, tsDns = null)) } }
             File(getApplication<Application>().filesDir, "tailscale").deleteRecursively(); store.tsSuffix = null
             authKey?.let(::clearClipboardIf); checkTailscale(); return
         }
@@ -676,7 +676,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         if (!whileStopped("switch servers") {
             File(getApplication<Application>().filesDir, "tailscale").deleteRecursively()
             store.tsSuffix = null
-            saved = store.update { it.let { s -> if (drops) s.without(s.tsRoutes) else s }.let { it.copy(home = it.home.copy(tsControlUrl = url, tsAuthKey = authKey ?: it.home.tsAuthKey.takeIf { _ -> url == it.home.tsControlUrl }, tsSuffixAllowed = null)) } }
+            saved = store.update { it.let { s -> if (drops) s.without(s.tsRoutes) else s }.let { it.copy(home = it.home.copy(tsControlUrl = url, tsAuthKey = authKey ?: it.home.tsAuthKey.takeIf { _ -> url == it.home.tsControlUrl }, tsSuffixAllowed = null, tsDns = null)) } }
         }) return
         if (saved) authKey?.let(::clearClipboardIf)
         checkTailscale()
@@ -704,7 +704,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
             val loggedOut = stopVpn(had)
             if (!whileStopped("turn Tailscale off") {
                 store.forgetTsName() // signed out: an explicit new identity next time, never this name
-                store.update { s -> s.without(s.tsRoutes).copy(home = s.home.copy(tailscale = false, tsAuthKey = null)) }
+                store.update { s -> s.without(s.tsRoutes).copy(home = s.home.copy(tailscale = false, tsAuthKey = null, tsDns = null)) }
                 File(getApplication<Application>().filesDir, "tailscale").deleteRecursively()
                 store.tsSuffix = null
             }) return@launch

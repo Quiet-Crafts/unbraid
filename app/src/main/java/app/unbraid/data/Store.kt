@@ -880,7 +880,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         val now = _accounts.value.keys.toList().mapNotNull { p -> signOut(p)?.takeIf { !it.kept }?.let { p to it.blob } }
         // Written once more: a removal above whose save failed must not bring that account back after a restart.
         _accounts.value = emptyMap(); saveAccounts()
-        update { it.copy(home = it.home.copy(tsAuthKey = null)) }
+        update { it.copy(home = it.home.copy(tsAuthKey = null, tsDns = null)) }
         File(dir, "expiry").delete() // left by older versions
         tsSuffix = null
         forgetTsName()
