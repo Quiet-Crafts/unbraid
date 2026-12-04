@@ -321,12 +321,20 @@ object RestoreTraffic {
             r.str("outbound")?.let { if (host != null && !real) rby = d; return Step(outcome(it), d, rby, answered()) }
             when (r.str("action")) {
                 "reject" -> return Step(Outcome(if (c.held[i]) HELD else REJECT), d, d)
-                "resolve" -> if (host != null && !real) { resolver = r.str("server") ?: c.resolver; rby = d; ip = address; real = true }
+                // A rule's own server is taken to answer with an address its tunnel carries, as its own is (D12 refuses the rest).
+                "resolve" -> if (host != null && !real) { resolver = r.str("server") ?: c.resolver; rby = d; ip = ruled(c, resolver) ?: address; real = true }
                 "sniff", "route-options" -> Unit
                 else -> return null
             }
         }
         return Step(outcome(c.final), By.None, rby, answered())
+    }
+
+    /** The address of a rule's own server [tag] (Tailscale's own resolver for the tailnet's DNS); null for any other resolver. */
+    private fun ruled(c: Config, tag: String?) = when {
+        tag == "dns-tailnet" -> ip(DnsRules.TAILNET_DNS)
+        tag?.startsWith(RULE_TAG) == true -> c.servers[tag]?.str("server")?.let(Compiler::ipv4)?.first
+        else -> null
     }
 
     /** A lookup alone, of question [type], for [name] by an app of user id [pkgs]: refused, answered empty, or by which resolver through which exit. */

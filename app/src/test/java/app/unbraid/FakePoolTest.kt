@@ -298,8 +298,10 @@ class FakePoolTest {
         assertFalse(FakePool.unruled(last, rules(lan)))
         val c = kotlinx.serialization.json.Json.parseToJsonElement(Compiler.compile(FakePool.ruled(restore(last, null, 3), rules(lan)))).jsonObject
         assertTrue(c["dns"]!!.jsonObject["servers"]!!.jsonArray.any { it.jsonObject["tag"]?.jsonPrimitive?.content == "dns-rule-0" && it.jsonObject["server"]?.jsonPrimitive?.content == lan.server })
-        val own = c["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }.filter { it["domain_suffix"]?.jsonArray?.map { n -> n.jsonPrimitive.content } == listOf("lan") }
-        assertEquals(listOf("dns-rule-0", Compiler.TS_TAG), own.map { (it["server"] ?: it["outbound"])!!.jsonPrimitive.content })
+        val lan = { r: kotlinx.serialization.json.JsonObject -> r["domain_suffix"]?.jsonArray?.map { n -> n.jsonPrimitive.content } == listOf("lan") }
+        val own = c["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }.filter { lan(it) || it["rules"]?.jsonArray?.first()?.jsonObject?.let(lan) == true }
+        // Resolved there, into its tunnel for what that carries, the rest refused (D12).
+        assertEquals(listOf("dns-rule-0", Compiler.TS_TAG, "reject"), own.map { (it["server"] ?: it["outbound"] ?: it["action"])!!.jsonPrimitive.content })
     }
 
     /** A rule removed since a change that failed: recovery drops it from what runs, with the one restricted restart. */

@@ -1126,7 +1126,7 @@ class CompilerTest {
         val tags = mapOf("dns-rule-0" to Compiler.TS_TAG, "dns-rule-1" to "home-wg")
         own.withIndex().filter { (_, r) -> r.str("server") in tags }.forEach { (i, r) ->
             assertEquals(tags[r.str("server")], own[i + 1]["outbound"]!!.jsonPrimitive.content)
-            assertEquals(r["domain_suffix"], own[i + 1]["domain_suffix"])
+            assertEquals(r["domain_suffix"], own[i + 1]["rules"]!!.jsonArray[0].jsonObject["domain_suffix"])
         }
     }
 
@@ -1882,12 +1882,64 @@ class CompilerTest {
             assertEquals("ipv4_only", rules[i].str("strategy"))
             assertEquals(JsonPrimitive(true), rules[i]["disable_optimistic_cache"])
             assertNull("a rule's address is never stale", rules[i]["disable_cache"])
-            assertEquals(rules[i]["domain_suffix"], rules[i + 1]["domain_suffix"])
+            // Then its tunnel, for the names AND the addresses that tunnel carries (D12), then the rest of the names refused.
+            val (names, within) = rules[i + 1]["rules"]!!.jsonArray.map { it.jsonObject }
+            assertEquals("and", rules[i + 1].str("mode"))
+            assertEquals(rules[i]["domain_suffix"], names["domain_suffix"])
+            assertEquals(if (n == 0) listOf("100.64.0.0/10", "192.168.1.0/24") else listOf("192.168.1.0/24"), within["ip_cidr"]!!.jsonArray.map { it.jsonPrimitive.content })
             assertEquals(if (n == 0) Compiler.TS_TAG else "home-wg", rules[i + 1].str("outbound"))
             assertNull(rules[i + 1]["action"])
+            assertEquals(rules[i]["domain_suffix"], rules[i + 2]["domain_suffix"])
+            assertEquals("reject", rules[i + 2].str("action"))
+            assertEquals(JsonPrimitive(true), rules[i + 2]["no_drop"])
         }
         // The longer name's rule comes first, whatever the order the rules were saved in.
         assertTrue(rules.indexOfFirst { it.str("server") == "dns-rule-1" } < rules.indexOfFirst { it.str("server") == "dns-rule-0" })
+    }
+
+    /**
+     * D12: a name under a rule of yours connects through the rule's tunnel only to an address that tunnel carries (the
+     * home WireGuard's AllowedIPs; the tailnet and its subnets for Tailscale without an exit node). Any other answer, such
+     * as the public address a home server gives for www.example.com, is refused at once: never sent in to hang there,
+     * never another route (the LAN, the app's, the default).
+     */
+    @Test fun aRuleNameItsTunnelCantCarryIsRefusedAtOnce() {
+        for ((via, tag) in listOf("ts" to Compiler.TS_TAG, "wg" to "home-wg")) {
+            val (dns, route) = RoutingProbe.compiled(ruled(DnsRule("example.com", "192.168.1.1", via)), null)
+            for (app in listOf("com.a", "")) {
+                val at = "via=$via app=$app"
+                assertEquals(at, tag to listOf("192.168.1.20"), RoutingProbe.dial(route, dns, app, "www.example.com", kept = "fake", answer = listOf("192.168.1.20")))
+                for (outside in listOf("203.0.113.10", "192.168.0.5")) // public, and the LAN outside the home ranges
+                    assertEquals("$at $outside", "reject" to emptyList<String>(), RoutingProbe.dial(route, dns, app, "www.example.com", kept = "fake", answer = listOf(outside)))
+            }
+            // The tailnet is Tailscale's to carry, never the home WireGuard's.
+            assertEquals(via, if (via == "ts") tag else "reject", RoutingProbe.dial(route, dns, "com.a", "www.example.com", kept = "fake", answer = listOf("100.101.1.2")).first)
+        }
+    }
+
+    /** D12 for the tailnet's rules asked through Tailscale: only the tailnet and its subnets connect, a public answer is refused at once. */
+    @Test fun aTailnetRuleNameOutsideTheTailnetIsRefusedAtOnce() {
+        val (dns, route) = RoutingProbe.compiled(tailnet(ts("corp.example", res("100.64.0.53", true))), null)
+        for (inside in listOf("100.64.1.2", "192.168.1.20"))
+            assertEquals(inside, Compiler.TS_TAG to listOf(inside), RoutingProbe.dial(route, dns, "com.a", "x.corp.example", kept = "fake", answer = listOf(inside)))
+        assertEquals("reject" to emptyList<String>(), RoutingProbe.dial(route, dns, "com.a", "x.corp.example", kept = "fake", answer = listOf("203.0.113.10")))
+    }
+
+    /**
+     * A rule whose tunnel carries every address connects whatever the answer, as before D12: a tailnet rule asked of a public
+     * server through the default route's tunnel, a home WireGuard peer that routes everything, Tailscale with an exit node.
+     */
+    @Test fun aRuleWhoseTunnelCarriesEverythingConnectsAnyAnswer() {
+        val public = listOf("203.0.113.10")
+        val (d, r) = RoutingProbe.compiled(tailnet(ts("corp.example", res("8.8.8.8"))), null)
+        assertEquals("r-nl" to public, RoutingProbe.dial(r, d, "com.a", "x.corp.example", kept = "fake", answer = public))
+        val wg = ruled(DnsRule("example.com", "192.168.1.1", "wg")).let { it.copy(home = it.home.copy(wg = it.home.wg!!.copy(allowedIps = listOf("0.0.0.0/0")))) }
+        val exit = ruled(DnsRule("example.com", "192.168.1.1", "ts"), apps = example.apps + ("com.n" to "ts"))
+            .let { it.copy(routes = it.routes + Route("ts", tsExit = "100.101.102.103", hue = 4)) }
+        for ((s, tag) in listOf(wg to "home-wg", exit to Compiler.TS_TAG)) {
+            val (dns, route) = RoutingProbe.compiled(s, null)
+            assertEquals(tag, tag to public, RoutingProbe.dial(route, dns, "com.a", "www.example.com", kept = "fake", answer = public))
+        }
     }
 
     /** A rule that can't run refuses its names' connections too: never the LAN, a route's resolver, a stand-in or the default. */

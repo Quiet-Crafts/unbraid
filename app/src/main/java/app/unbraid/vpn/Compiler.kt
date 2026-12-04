@@ -371,8 +371,19 @@ object Compiler {
         // usual way, at the lookup and at the connection: each of its rules matches its names and NOT that domain's.
         val carved = DnsRules.carved(s, i.tsSuffix)
         val cuts = dnsRules.map { r -> carved?.takeIf { DnsRules.tailnets(r, s) && Sites.under(it, r.names) } }
-        val cut = { n: Int, r: JsonObject -> cuts[n]?.let { c -> JsonObject(r.filterKeys { it !in MATCH } + mapOf("type" to JsonPrimitive("logical"), "mode" to JsonPrimitive("and"),
-            "rules" to JsonArray(listOf(JsonObject(r.filterKeys { it in MATCH }), obj("domain_suffix" to arr(c), "invert" to true))))) } ?: r }
+        // [also]: one more condition the rule's names must meet too (a logical "and": in one rule the engine ORs names and addresses).
+        fun cut(n: Int, r: JsonObject, also: JsonObject? = null): JsonObject {
+            val more = listOfNotNull(also, cuts[n]?.let { c -> obj("domain_suffix" to arr(c), "invert" to true) })
+            return if (more.isEmpty()) r else JsonObject(r.filterKeys { it !in MATCH } + mapOf("type" to JsonPrimitive("logical"), "mode" to JsonPrimitive("and"),
+                "rules" to JsonArray(listOf(JsonObject(r.filterKeys { it in MATCH })) + more)))
+        }
+        // D12: the addresses a rule's tunnel carries, its names' answers checked against them after the resolve; null = every
+        // address (a peer that routes all, Tailscale with an exit node, the default route's tunnel). IPv4 only: so is the resolve.
+        val carries = dnsRules.map { r -> when {
+            r.via == "wg" -> homeWg?.let { w -> (w.allowedIps.mapNotNull(::canonical) + homeCidrs(w)).distinct() }
+            r.via == DnsRules.VIA_EXIT || tsExit != null -> null
+            else -> listOf(TAILNET) + homeSubnets(s)
+        }?.takeUnless { "0.0.0.0/0" in it } }
         // The longest ending first: a name under two of them is answered by the more specific rule, whatever the list order.
         val bySpecificity = dnsRules.indices.sortedByDescending { dnsRules[it].names.length }
         // A setup with rules of its own gets new rules on the connection side; without them every rule stays as it was.
@@ -638,12 +649,15 @@ object Compiler {
                         add(obj("domain_suffix" to arr(*tsDomains.toTypedArray()), "action" to "reject", "no_drop" to true))
                     // A name you gave a rule is resolved again at that rule's own server and sent only into its own tunnel:
                     // never the route of its app or of a website, the home network by address or the LAN straight out. A
-                    // rule that can't run refuses its names here, never leaving them to another resolver.
+                    // rule that can't run refuses its names here, never leaving them to another resolver. An answer its
+                    // tunnel can't carry is refused at once too (D12), never sent in to hang there.
                     if (ruled) for (n in bySpecificity) {
                         val names = "domain_suffix" to arr(dnsRules[n].names)
                         if (!placed[n]) { add(cut(n, obj(names, "action" to "reject", "no_drop" to true))); continue }
                         add(cut(n, obj(names, "action" to "resolve", "server" to ruleDns[n], "strategy" to "ipv4_only", "disable_optimistic_cache" to true)))
-                        add(cut(n, obj(names, "outbound" to ruleTag[n])))
+                        val within = carries[n]?.let { obj("ip_cidr" to JsonArray(it.map(::JsonPrimitive))) }
+                        add(cut(n, obj(names, "outbound" to ruleTag[n]), within))
+                        if (within != null) add(cut(n, obj(names, "action" to "reject", "no_drop" to true)))
                     }
                     // Never a name a rule of yours answers: that rule decided it above.
                     if (retired.isNotEmpty()) add(if (ruleNames.isEmpty()) obj(*match(retired), "action" to "reject", "no_drop" to true)
