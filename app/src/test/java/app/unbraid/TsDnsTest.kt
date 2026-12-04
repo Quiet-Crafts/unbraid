@@ -1,6 +1,8 @@
 package app.unbraid
 
 import app.unbraid.data.Backup
+import app.unbraid.data.DnsRule
+import app.unbraid.data.DnsRules
 import app.unbraid.data.Home
 import app.unbraid.data.Prefs
 import app.unbraid.data.Setup
@@ -10,6 +12,7 @@ import app.unbraid.data.TsDnsRoute
 import app.unbraid.data.TsDnsServer
 import app.unbraid.data.VERSION
 import app.unbraid.data.newSetup
+import app.unbraid.data.restoredFrom
 import app.unbraid.vpn.TsDns
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -32,8 +35,9 @@ class TsDnsTest {
     private fun res(addr: String, tailnet: Boolean = false, exit: Boolean = false) =
         """{"addr":"$addr","tailnet":$tailnet,"bootstrap":[],"useWithExitNode":$exit}"""
     private fun route(domain: String, vararg resolvers: String) = """{"domain":"$domain","resolvers":[${resolvers.joinToString(",")}]}"""
-    private fun report(vararg routes: String, control: String = official, user: String = "userid:42", suffix: String = "tail1234.ts.net") =
-        """{"available":true,"controlURL":"$control","tailnet":"example.com","selfUser":"$user","magicDNS":true,""" +
+    private fun report(vararg routes: String, control: String = official, user: String = "userid:42", suffix: String = "tail1234.ts.net",
+                       tailnet: String = "example.com") =
+        """{"available":true,"controlURL":"$control","tailnet":"$tailnet","selfUser":"$user","magicDNS":true,""" +
             """"magicDNSSuffix":"$suffix","routes":[${routes.joinToString(",")}],"searchDomains":["corp.example"]}"""
 
     /** The copy kept after a status, starting from [stored]; [Unchanged] when publish hands back the same setup. */
@@ -118,13 +122,22 @@ class TsDnsTest {
         assertEquals(emptyList<TsDnsServer>(), stored.routes.first().servers)
     }
 
-    /** Only while this connection runs: a late status of a stopped one changes nothing, and can't bring back a cleared copy. */
+    /**
+     * Only while this connection runs: a late status of a stopped one changes nothing, neither doubts nor brings back a
+     * copy. Lost, the copy is kept and marked unconfirmed, and its names are refused: a late Running status of an earlier
+     * engine can make a sign-in at this start read as lost, and clearing then would ask the tailnet's names the usual way.
+     */
     @Test fun aDeadConnectionChangesNothing() {
         val t = TsDns.parse(corp)!!
         assertSame(Unchanged, pub(null, t, "Running", null, live = false))
         assertSame(Unchanged, pub(t, null, "NeedsLogin", null, live = false, lost = true))
-        // Lost: cleared once; a late answer of the stopped connection after that leaves it cleared.
-        assertNull(pub(t, null, "NeedsLogin", null, lost = true))
+        // Lost: kept, unconfirmed, its names refused until a Running report replaces it.
+        val doubt = pub(t, null, "NeedsLogin", null, lost = true) as TailnetDns
+        assertEquals(t.copy(confirmed = false), doubt)
+        assertEquals(listOf(DnsRule("corp.example", "", "")),
+            DnsRules.all(TsDns.publish(Setup(home = Home(tailscale = true, tsDns = t)), null, "NeedsLogin", true, lost = true)))
+        // Doubting it again, and a late answer of the stopped connection after that, both leave it as it is.
+        assertSame(Unchanged, pub(doubt, null, "NeedsLogin", null, lost = true))
         assertSame(Unchanged, pub(null, null, "NeedsLogin", null, lost = true))
         assertSame(Unchanged, pub(null, t, "Running", null, live = false))
     }
@@ -136,11 +149,18 @@ class TsDnsTest {
         assertEquals((1..TsDns.MAX_SERVERS).map { TsDnsServer("192.0.2.$it", false, false) }, wide.routes.single().servers)
     }
 
-    @Test fun aRestartChangesNothing() {
+    /** Starting, signed out, unavailable, then the same rules again: the copy is kept, its rules never once cleared. */
+    @Test fun aRestartKeepsTheCopy() {
         val stored = TsDns.parse(corp)!!
-        // Starting, signed out, unavailable, then the same rules again: the copy stays as it is, not once cleared.
         val statuses = listOf("Starting" to null, "NeedsLogin" to null, "Running" to null, "Running" to """{"available":false}""", "Starting" to corp, "Running" to corp)
-        assertEquals(0, statuses.count { (state, json) -> pub(stored, TsDns.parse(json), state, null) != Unchanged })
+        var copy = stored
+        val confirmed = statuses.map { (state, json) ->
+            (pub(copy, TsDns.parse(json), state, null).let { if (it == Unchanged) copy else (it as TailnetDns) }).also { copy = it }
+            assertEquals(state, stored.routes, copy.routes)
+            copy.confirmed
+        }
+        // Only the sign-in it wanted in doubt left it unconfirmed: the next Running report confirmed it again.
+        assertEquals(listOf(true, false, false, false, false, true), confirmed)
     }
 
     @Test fun aChangedSetChangesOnce() {
@@ -182,7 +202,7 @@ class TsDnsTest {
         // Another address, or the same one for other names, is read as reported.
         val moved = TsDns.parse(report(route("corp.example", res("10.1.0.54"), res("192.0.2.53")), route("other.example", res("10.1.0.53"))))!!
         assertEquals(moved, pub(stored, moved, "Running", null))
-        // Cleared (sign-out, server change, loss), it starts again from the report.
+        // Cleared (sign-out, server change), it starts again from the report.
         assertEquals(withdrawn, pub(null, withdrawn, "Running", null))
     }
 
@@ -200,6 +220,98 @@ class TsDnsTest {
     @Test fun nothingChangesUnlessRunning() {
         val t = TsDns.parse(corp)!!
         for (state in listOf("Starting", "NeedsLogin", "Stopped", "NeedsMachineAuth", "NoState", "")) assertSame(Unchanged, pub(null, t, state, null))
+    }
+
+    /**
+     * A sign-in wanted after a restart is a doubt about whose rules these are, not a loss: the copy is kept, unconfirmed,
+     * and refused until a Running Tailscale reports it again. The user may sign in on the same server as another account,
+     * which a tailnet with no name and no user (a Headscale's) can't be told apart by.
+     */
+    @Test fun aSignInWantedAfterARestartLeavesTheCopyUnconfirmed() {
+        val stored = TsDns.parse(report(route("corp.example", res("100.64.0.2:53", true), res("192.0.2.53")), route("old.example", res("192.0.2.1"))))!!
+        assertTrue(stored.confirmed)
+        val doubt = pub(stored, null, "NeedsLogin", null) as TailnetDns
+        assertFalse(doubt.confirmed)
+        assertEquals(stored.routes, doubt.routes)
+        // A status that can't tell, and one that doubts it again, both leave it as it is.
+        assertSame(Unchanged, pub(doubt, null, "Starting", null))
+        assertSame(Unchanged, pub(doubt, null, "NeedsMachineAuth", null))
+        // Another account on the same server, with no tailnet name and no user to tell it by: replaced, confirmed, and
+        // the route only the old copy had is gone.
+        val other = report(route("corp.example", res("100.64.0.2:53")), user = "", tailnet = "")
+        val fresh = pub(doubt, TsDns.parse(other), "Running", null) as TailnetDns
+        assertEquals(TsDns.parse(other), fresh)
+        assertTrue(fresh.confirmed)
+        assertEquals(listOf("corp.example"), fresh.routes.map { it.names })
+        assertEquals(listOf(TsDnsServer("100.64.0.2:53", false, false)), fresh.routes.single().servers)
+        // An unconfirmed copy carries no hint of which of its servers went through the tailnet; a confirmed one still does.
+        val kept = pub(stored, TsDns.parse(other), "Running", null) as TailnetDns
+        assertEquals(listOf(TsDnsServer("100.64.0.2:53", true, false)), kept.routes.single().servers)
+    }
+
+    /**
+     * A copy whose sign-in was in doubt still says which of its servers went through the tailnet when the report names the
+     * same account: then a subnet route withdrawn stays reached through Tailscale. Blank on either side, or another
+     * tailnet or user, and the report is read as it is.
+     */
+    @Test fun anUnconfirmedCopyCarriesItsTailnetResolversOnlyForTheSameAccount() {
+        val stored = TsDns.parse(report(route("corp.example", res("10.1.0.53", true), res("192.0.2.53"))))!!
+        val doubt = pub(stored, null, "NeedsLogin", null) as TailnetDns
+        assertFalse(doubt.confirmed)
+        val withdrawn = report(route("corp.example", res("10.1.0.53"), res("192.0.2.53")))
+        // The same account (the same tailnet and user): the withdrawn route's resolver stays on the tailnet.
+        val kept = pub(doubt, TsDns.parse(withdrawn), "Running", null) as TailnetDns
+        assertTrue(kept.confirmed)
+        assertEquals(listOf(TsDnsServer("10.1.0.53", true, false), TsDnsServer("192.0.2.53", false, false)), kept.routes.single().servers)
+        // Blank on either side: no account to check, so the report is read as it is.
+        val blankNew = report(route("corp.example", res("10.1.0.53"), res("192.0.2.53")), user = "", tailnet = "")
+        val outside = listOf(TsDnsServer("10.1.0.53", false, false), TsDnsServer("192.0.2.53", false, false))
+        for ((old, new) in listOf(doubt.copy(tailnet = "", user = "") to withdrawn, doubt to blankNew)) {
+            val read = pub(old, TsDns.parse(new), "Running", null) as TailnetDns
+            assertEquals(TsDns.parse(new), read)
+            assertEquals(outside, read.routes.single().servers)
+        }
+        // Another user of the same tailnet, and another tailnet of the same user: read as it is too.
+        for (other in listOf(report(route("corp.example", res("10.1.0.53"), res("192.0.2.53")), user = "userid:7"),
+                report(route("corp.example", res("10.1.0.53"), res("192.0.2.53")), tailnet = "other.example"))) {
+            val read = pub(doubt, TsDns.parse(other), "Running", null) as TailnetDns
+            assertEquals(TsDns.parse(other), read)
+            assertEquals(outside, read.routes.single().servers)
+        }
+    }
+
+    /** A sign-in wanted with no copy to doubt changes nothing, and doubting the same copy twice changes nothing either. */
+    @Test fun aSignInWantedWithoutACopyChangesNothing() {
+        for (state in listOf("NeedsLogin", "NeedsMachineAuth")) {
+            assertSame(state, Unchanged, pub(null, null, state, null))
+            assertSame(state, Unchanged, pub(null, TsDns.parse(corp), state, null))
+        }
+        val doubt = pub(TsDns.parse(corp)!!, null, "NeedsLogin", null) as TailnetDns
+        assertSame(Unchanged, pub(doubt, null, "NeedsLogin", null))
+    }
+
+    /**
+     * The copy is saved as it is, doubted or not, and signing out of everything forgets it, unconfirmed too. A backup never
+     * carries it: a restored setup keeps this phone's, so an unconfirmed one is dropped on export like any other.
+     */
+    @Test fun anUnconfirmedCopyIsSavedAndDroppedBySignOutAndBackups() {
+        val t = TsDns.parse(corp)!!.copy(confirmed = false)
+        val setup = newSetup().copy(home = Home(tailscale = true, tsDns = t))
+        val dir = tmp.newFolder()
+        assertTrue(Store(dir) { key }.update { setup })
+        assertEquals(t, Store(dir) { key }.setup.value.home.tsDns)
+        assertFalse(Store(dir) { key }.setup.value.home.tsDns!!.confirmed)
+        Store(dir) { key }.signOutAll()
+        assertNull(Store(dir) { key }.setup.value.home.tsDns)
+        // Never in a backup, with the switch either way, and a restore keeps this phone's copy rather than a file's.
+        for (s in listOf(setup, setup.copy(prefs = setup.prefs.copy(tailnetDns = false)))) {
+            val back = Backup.read(Backup.export(s, "3.3.5", 0)).setup
+            assertNull(back.home.tsDns)
+            assertEquals(setup.home.tsDns, setup.restoredFrom(back, null, 1000)!!.home.tsDns)
+        }
+        // A saved copy from before the flag came from a Running report: confirmed.
+        val older = """{"controlUrl":"$official","tailnet":"example.com","user":"userid:42","routes":[]}"""
+        assertTrue(Json.decodeFromString<TailnetDns>(older).confirmed)
     }
 
     /** The tailnet's rules are this phone's: saved as format 11 while it has any, never in a backup; older files read as none. */
@@ -226,7 +338,7 @@ class TsDnsTest {
         assertTrue(Setup().prefs.tailnetDns)
     }
 
-    /** Gone for good only when Tailscale was Running on the same engine start and then wants a sign-in; never at start. */
+    /** In doubt only when Tailscale was Running on the same engine start and then wants a sign-in; never at start. */
     @Test fun rulesAreLostOnlyAfterRunningOnTheSameEngineStart() {
         for (state in listOf("NoState", "Starting", "NeedsLogin", "NeedsMachineAuth", "Running", "Stopped", "")) {
             assertFalse(state, TsDns.lost(null, 1, state))

@@ -1696,7 +1696,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val mine = session // taken when the subscription starts: a late callback of a stopped engine is told apart by it
         ts = runCatching {
             Libbox.newStandaloneCommandClient().subscribeTailscaleStatus(object : TailscaleStatusHandler {
-                /** The engine start ([starts]) Tailscale was last seen Running on: a sign-in it then wants means the tailnet's rules are gone ([TsDns.lost]). */
+                /** The engine start ([starts]) Tailscale was last seen Running on: a sign-in it then wants puts the tailnet's rules in doubt ([TsDns.lost]). */
                 private var ranOn: Int? = null
 
                 override fun onError(message: String?) { Log.w(TAG, "tailscale: ${logText(message)}") }
@@ -1743,6 +1743,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     // The tailnet's own DNS rules: read (outside the store's lock) only from a Running engine, kept as the
                     // last known copy ([TsDns.publish]), only while this connection runs (checked again under the store's
                     // lock, so a sign-out meanwhile wins). The setup watcher reloads for a changed copy like any other setting.
+                    // The rules are the live tailnet settings of the engine running now (the command server's own instance),
+                    // never those of the status object that brought the news, and that engine answers "available": false
+                    // unless its Tailscale is Running: a late status of an earlier engine can't confirm a copy.
                     val rules = if (ep.backendState == "Running") TsDns.parse(runCatching { server?.tailscaleDNSConfig(Compiler.TS_TAG) }.getOrNull()) else null
                     val lost = TsDns.lost(ranOn, starts, ep.backendState)
                     if (ep.backendState == "Running") ranOn = starts

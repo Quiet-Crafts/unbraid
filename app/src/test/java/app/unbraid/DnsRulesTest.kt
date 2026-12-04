@@ -278,4 +278,32 @@ class DnsRulesTest {
         assertFalse(DnsRules.answer("x.d.example", s)!!.placed)
         assertEquals(own, DnsRules.answer("x.printer.lan", s)!!.rule)
     }
+
+    /**
+     * A copy whose sign-in is in doubt refuses every name it would answer and asks none of its servers: on no tunnel, never
+     * the default route's.
+     */
+    @Test fun anUnconfirmedCopyRefusesItsNamesAndYourOwnStillWin() {
+        fun srv(a: String, t: Boolean = false) = TsDnsServer(a, t, false)
+        val copy = TailnetDns("https://controlplane.tailscale.com", "", "", listOf(
+            TsDnsRoute("a.example", listOf(srv("100.64.0.53", true))),
+            TsDnsRoute("b.example", emptyList()),
+            TsDnsRoute("c.example", listOf(srv("9.9.9.9"))),
+            TsDnsRoute("lan", listOf(srv("100.64.0.54", true)))), confirmed = false)
+        val own = DnsRule("lan", "192.168.1.1", "ts")
+        val s = Setup(routes = listOf(Route("nl", Location("nord", 153, "NL", "Netherlands"))), defaultRoute = "nl",
+            home = Home(tailscale = true, tsDns = copy), prefs = Prefs(dnsRules = listOf(own)))
+        val refused = listOf(own, DnsRule("a.example", "", ""), DnsRule("b.example", "", ""), DnsRule("c.example", "", ""))
+        assertEquals(refused, DnsRules.all(s))
+        // Nothing of it answers a name, and nothing of it would be asked through the default route either.
+        assertFalse(DnsRules.answer("x.a.example", s)!!.placed)
+        assertFalse(DnsRules.answer("x.b.example", s)!!.placed)
+        assertFalse(DnsRules.answer("x.c.example", s)!!.placed)
+        // Yours for the same names answers as before.
+        assertEquals(own, DnsRules.answer("x.lan", s)!!.rule)
+        // Confirmed again, the copy runs as it did.
+        assertEquals(DnsRule("a.example", "100.64.0.53", "tailnet"), DnsRules.all(s.copy(home = s.home.copy(tsDns = copy.copy(confirmed = true))))[1])
+        // With the switch off none of it was ever applied, so none of it is refused.
+        assertEquals(listOf(own), DnsRules.all(s.copy(prefs = s.prefs.copy(tailnetDns = false))))
+    }
 }

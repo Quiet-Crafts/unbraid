@@ -175,6 +175,15 @@ internal fun tailnetCompiledApplies(rule: DnsRule, setup: Setup, vpn: VpnState):
 
 private const val TS_ALREADY = "Not applied: your tailnet's names are answered through Tailscale already"
 
+/** What "From your tailnet" says when the copy's sign-in is in doubt: its names are refused until a Running Tailscale reports them again. */
+internal const val TAILNET_SIGN_IN = "Waiting for Tailscale to sign in again. Until then these names are refused."
+
+/** Why the compiler refuses a route's names while the copy's sign-in is in doubt, as one row says it ([tailnetRuleLine]). */
+private const val SIGN_IN_WANTED = "waiting for Tailscale to sign in again"
+
+/** One route's sub line while the sign-in is in doubt: exactly the rows [TAILNET_SIGN_IN] stands for. */
+internal const val TAILNET_ROW = "These names won't resolve: $SIGN_IN_WANTED"
+
 /**
  * One tailnet route's sub line, matching what the compiler ([DnsRules.all]) does with it: off while Reach your tailnet
  * or the switch is off, why a listed-only route doesn't apply, which of your own rules wins, or the server and path
@@ -196,15 +205,26 @@ internal fun tailnetRuleLine(
         own != null -> "Your rule for ${own.names} is used instead"
         Sites.under(route.names, "ts.net") -> TS_ALREADY
         magic != null && Sites.under(route.names, magic) -> "Not applied: device names under $magic are off in Tailscale › Advanced"
-        else -> compiledLine(route, setup, vpn, unusable)
+        else -> compiledLine(route, setup, vpn, unusable, tailnetCopy(setup)?.confirmed != false)
     }
 }
 
+/**
+ * Whether "From your tailnet" says [TAILNET_SIGN_IN]: "Use your tailnet's rules" is on and at least one listed route
+ * reaches the compiler with its names refused for that reason alone — its own row says [TAILNET_ROW]. A route that
+ * doesn't apply, or that a rule of yours covers, was never applied under this copy or any other, so it says nothing
+ * about the sign-in; nor does any route while the switch is off.
+ */
+internal fun tailnetSignInDue(setup: Setup, vpn: VpnState, unusable: Set<String> = unusableRoutes(setup, vpn)): Boolean =
+    setup.home.tailscale && setup.prefs.tailnetDns && tailnetCopy(setup)?.confirmed == false &&
+        tailnetRoutes(setup).any { tailnetRuleLine(it, setup, vpn, unusable = unusable) == TAILNET_ROW }
+
 /** A tailnet route the compiler runs ([DnsRules.tailnet]): who answers it and how, or the compiler's reason for refusing it. */
-private fun compiledLine(route: TsDnsRoute, setup: Setup, vpn: VpnState, unusable: Set<String>): String {
-    val (rule, no) = DnsRules.tailnet(route, setup, unusable)
+private fun compiledLine(route: TsDnsRoute, setup: Setup, vpn: VpnState, unusable: Set<String>, confirmed: Boolean): String {
+    val (rule, no) = DnsRules.tailnet(route, setup, unusable, confirmed)
     val def = setup.route(setup.defaultRoute)
     if (no != null) return "These names won't resolve: " + when {
+        no.signIn -> SIGN_IN_WANTED
         !no.noExit -> no.outside?.let { "$it isn't reached through Tailscale" } ?: "$APP can't use this kind of server"
         setup.defaultRoute == DIRECT -> "your default route is Direct"
         setup.defaultRoute == BLOCK -> "your default route is Block"
@@ -429,6 +449,7 @@ private fun LazyListScope.localNames(
     if (showTailnet) {
         item("tailnet-label") { SectionLabel("From your tailnet") }
         val tsRoutes = tailnetRoutes(setup)
+        val signIn = tailnetSignInDue(setup, vpn, unusable)
         val tailnetRows = 1 + tsRoutes.size
         val switchOn = setup.home.tailscale && setup.prefs.tailnetDns
         item("tailnet-switch") {
@@ -443,7 +464,14 @@ private fun LazyListScope.localNames(
                 GroupRow(i + 1, tailnetRows, route.names, tailnetRuleLine(route, setup, vpn, unusable = unusable))
             }
         }
-        if (tsRoutes.isEmpty()) item("tailnet-empty") {
+        // Whose rules these are can't be checked while the sign-in is in doubt: the routes it refuses say so, once.
+        if (signIn) item("tailnet-sign-in") {
+            Text(
+                TAILNET_SIGN_IN,
+                style = Type.sub, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+            )
+        }
+        if (tsRoutes.isEmpty() && !signIn) item("tailnet-empty") {
             Text(
                 tailnetEmptyText(setup),
                 style = Type.sub, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),

@@ -381,4 +381,26 @@ class SitesTest {
         assertEquals("Not applied: a DNS rule answers this name (names ending in corp.example)", siteState(s, "wiki.corp.example"))
         assertEquals(s.sites, Sites.applied(s.copy(prefs = s.prefs.copy(tailnetDns = false))))
     }
+
+    /**
+     * A copy whose sign-in is in doubt refuses its names: a website under one is off for that rule, as over a confirmed
+     * copy, and the name is refused rather than handed to the default route's provider.
+     */
+    @Test fun aNameUnderAnUnconfirmedTailnetCopyIsOff() {
+        val copy = app.unbraid.data.TailnetDns("https://controlplane.tailscale.com", "example.com", "userid:1",
+            listOf(app.unbraid.data.TsDnsRoute("corp.example", listOf(app.unbraid.data.TsDnsServer("100.64.0.53", true, false)))),
+            confirmed = false)
+        val s = setup.copy(home = app.unbraid.data.Home(tailscale = true, tsDns = copy), sites = mapOf("wiki.corp.example" to "it", "example.com" to "it"))
+        assertEquals(mapOf("example.com" to "it"), Sites.applied(s))
+        assertEquals("Not applied: a DNS rule answers this name (names ending in corp.example)", siteState(s, "wiki.corp.example"))
+        // The rule is there but refuses the name (no tunnel), rather than asking it through the default route.
+        val refused = app.unbraid.data.DnsRules.answer("wiki.corp.example", s)!!
+        assertEquals("", refused.rule.via)
+        assertFalse(refused.placed)
+        // Confirmed again, the same rule answers it through Tailscale; the website stays off either way.
+        val back = app.unbraid.data.DnsRules.answer("wiki.corp.example", s.copy(home = s.home.copy(tsDns = copy.copy(confirmed = true))))!!
+        assertEquals("100.64.0.53", back.rule.server)
+        assertTrue(back.placed)
+        assertEquals(mapOf("example.com" to "it"), Sites.applied(s.copy(home = s.home.copy(tsDns = copy.copy(confirmed = true)))))
+    }
 }

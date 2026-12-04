@@ -13,6 +13,8 @@ import app.unbraid.data.TailnetDns
 import app.unbraid.data.TsDnsRoute
 import app.unbraid.data.TsDnsServer
 import app.unbraid.data.WgPeer
+import app.unbraid.ui.TAILNET_ROW
+import app.unbraid.ui.TAILNET_SIGN_IN
 import app.unbraid.ui.deleteTakeoverNote
 import app.unbraid.ui.localNamesHub
 import app.unbraid.ui.localNamesSummary
@@ -22,6 +24,7 @@ import app.unbraid.ui.tailnetEmptyText
 import app.unbraid.ui.tailnetRoutes
 import app.unbraid.ui.tailnetRuleLine
 import app.unbraid.ui.tailnetSetUp
+import app.unbraid.ui.tailnetSignInDue
 import app.unbraid.ui.tailnetSwitchSub
 import app.unbraid.ui.unusableRoutes
 import app.unbraid.vpn.VpnState
@@ -335,6 +338,46 @@ class LocalNamesTailnetTextTest {
         assertEquals("Tailscale isn't set up, these names won't resolve", ruleState(ownLan, signedOut, on))
         assertEquals("1 of yours · 1 not working", localNamesSummary(signedOut, on))
         assertEquals("", localNamesHub(signedOut, on))
+    }
+
+    /**
+     * A copy whose sign-in is in doubt says so in one line, and the rows it stands for say their names are refused. The
+     * line is for refused routes only: a switch that is off, a route your own rule covers, and a route that never applies
+     * say nothing about the sign-in, so no line and no such row appear. A row the switch already keeps off says that
+     * instead, as it did.
+     */
+    @Test fun anUnconfirmedCopySaysTheSignInIsWantedAgain() {
+        val route = TsDnsRoute("corp.example", listOf(srv("10.1.0.53", tailnet = true)))
+        val confirmed = setupWith(route)
+        val doubt = confirmed.copy(home = confirmed.home.copy(tsDns = confirmed.home.tsDns!!.copy(confirmed = false)))
+        assertEquals("Waiting for Tailscale to sign in again. Until then these names are refused.", TAILNET_SIGN_IN)
+        assertEquals("Answered by 10.1.0.53 · Applied", tailnetRuleLine(route, confirmed, on))
+        assertEquals("These names won't resolve: waiting for Tailscale to sign in again", tailnetRuleLine(route, doubt, on))
+        assertEquals("These names won't resolve: waiting for Tailscale to sign in again", TAILNET_ROW)
+        assertTrue(tailnetSignInDue(doubt, on))
+        assertEquals("1 from your tailnet · 1 not working", localNamesSummary(doubt, on))
+        assertEquals("", localNamesHub(doubt, on))
+        // A confirmed copy says nothing of a sign-in.
+        assertFalse(tailnetSignInDue(confirmed, on))
+        // Yours for the same names still answers, as it did over a confirmed copy, and then no route is refused for it.
+        val own = DnsRule("corp.example", "192.168.1.1", "ts")
+        val yours = doubt.copy(prefs = doubt.prefs.copy(dnsRules = listOf(own)))
+        assertEquals("Your rule for corp.example is used instead", tailnetRuleLine(route, yours, on))
+        assertFalse(tailnetSignInDue(yours, on))
+        // Deleting your rule never claims a refused tailnet rule takes over.
+        assertNull(deleteTakeoverNote(own, yours))
+        // The switch off says so, whatever the sign-in: the names were never applied, so none is refused.
+        val switchedOff = doubt.copy(prefs = doubt.prefs.copy(tailnetDns = false))
+        assertEquals("Not used: the switch is off", tailnetRuleLine(route, switchedOff, on))
+        assertFalse(tailnetSignInDue(switchedOff, on))
+        // Reach your tailnet off says so too.
+        assertFalse(tailnetSignInDue(doubt.copy(home = doubt.home.copy(tailscale = false)), on))
+        // A route that never applies (listed only) says nothing about the sign-in, and neither do no routes at all.
+        val listed = TsDnsRoute("other.ts.net", listOf(srv("192.0.2.1")), applies = false)
+        val listedOnly = setupWith(listed).let { s -> s.copy(home = s.home.copy(tsDns = s.home.tsDns!!.copy(confirmed = false))) }
+        assertEquals("Not applied: your tailnet's names are answered through Tailscale already", tailnetRuleLine(listed, listedOnly, on))
+        assertFalse(tailnetSignInDue(listedOnly, on))
+        assertFalse(tailnetSignInDue(setupWith().let { s -> s.copy(home = s.home.copy(tsDns = s.home.tsDns!!.copy(confirmed = false))) }, on))
     }
 
     @Test fun mismatchedServerCopyAndReverseRoutesAreIgnored() {

@@ -101,8 +101,10 @@ object DnsRules {
      * tailnet's rules" and Reach your tailnet on, and only a copy of the control server the app is set to). Yours wins:
      * a tailnet rule for names yours covers, the same ending or one under it, is left out. So is one never applied
      * (the root, a name only listed) and one for names the tailnet's own lookup rule answers (ts.net, the MagicDNS
-     * domain [reported]) or a reverse lookup: those stay as they were. A tailnet rule asks the first of its servers that can be used, in the
-     * admin's order: one the engine reaches through the tailnet, through Tailscale; a public one through the default
+     * domain [reported]) or a reverse lookup: those stay as they were. A copy whose sign-in is in doubt (not
+     * [TailnetDns.confirmed]) refuses every name it would have answered and asks no server at all. A tailnet rule asks the
+     * first of its servers that can be used, in the admin's order: one the engine reaches through the tailnet, through
+     * Tailscale; a public one through the default
      * route's tunnel, while that is a tunnel ([unusable]: routes that have none now); an IPv6 or named one outside the
      * tailnet is passed over. A damaged one ("") or a tailnet one the app can't use (IPv6, a name, another port) before
      * that, or none usable, refuses the names (no tunnel, as [FakePool] marks one): never a later public server.
@@ -112,17 +114,23 @@ object DnsRules {
         val own = s.prefs.dnsRules
         val copy = s.home.tsDns?.takeIf { s.prefs.tailnetDns && s.home.tailscale && TsDns.sameServer(s.home.tsControlUrl, it.controlUrl) } ?: return own
         val tsNames = listOfNotNull("ts.net", Compiler.tsSuffix(reported)) + TsDns.REVERSE // a copy saved before reverse lookups were dropped too
-        return own + copy.routes.filter { r -> r.applies && r.names != "." && (own.map { it.names } + tsNames).none { Sites.under(r.names, it) } }.map { tailnet(it, s, unusable).first }
+        return own + copy.routes.filter { r -> r.applies && r.names != "." && (own.map { it.names } + tsNames).none { Sites.under(r.names, it) } }.map { tailnet(it, s, unusable, copy.confirmed).first }
     }
 
     /**
-     * Why [tailnet] refuses a route's names: a public server met while the default route has no tunnel ([noExit]); else a
-     * private one outside the tailnet ([outside], the first); else no server the app can use (damaged, IPv6, a name, a port).
+     * Why [tailnet] refuses a route's names: a sign-in in doubt, when the copy isn't confirmed and whose rules these are
+     * can't be told; else a public server met while the default route has no tunnel ([noExit]); else a private one outside
+     * the tailnet ([outside], the first); else no server the app can use (damaged, IPv6, a name, a port).
      */
-    class Refused(val noExit: Boolean, val outside: String?)
+    class Refused(val noExit: Boolean, val outside: String?, val signIn: Boolean = false)
 
-    /** Tailnet route [r] as [all] runs it: its rule ([DnsRule.via] "" refuses the names) and, when refused, why. */
-    fun tailnet(r: TsDnsRoute, s: Setup, unusable: Set<String> = emptySet()): Pair<DnsRule, Refused?> {
+    /**
+     * Tailnet route [r] as [all] runs it: its rule ([DnsRule.via] "" refuses the names) and, when refused, why. An
+     * unconfirmed copy ([confirmed] false) refuses every one of its routes: the tailnet may have reported them for
+     * another sign-in.
+     */
+    fun tailnet(r: TsDnsRoute, s: Setup, unusable: Set<String> = emptySet(), confirmed: Boolean = true): Pair<DnsRule, Refused?> {
+        if (!confirmed) return DnsRule(r.names, "", "") to Refused(false, null, signIn = true)
         if (r.servers.isEmpty()) return DnsRule(r.names, TAILNET_DNS, VIA_TAILNET) to null
         var noExit = false
         var outside: String? = null

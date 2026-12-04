@@ -18,6 +18,7 @@ import app.unbraid.data.Location
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.ui.FOLLOW
+import app.unbraid.ui.TAILNET_SIGN_IN
 import app.unbraid.ui.defaultLabel
 import app.unbraid.ui.defaultApps
 import app.unbraid.ui.dropText
@@ -395,5 +396,11 @@ class ScreenTextTest {
         assertTrue(on.contains("real address") && on.contains("Block"))
         assertTrue(directPingSub(false).startsWith("Off"))
         assertFalse(listOf(on, directPingSub(false)).any { it.contains('–') || it.contains('—') })
+    }
+
+    /** "From your tailnet" waiting for a sign-in again says what it is waiting for, without dashes. */
+    @Test fun theWaitingTailnetLineSaysWhatItWaitsFor() {
+        assertEquals("Waiting for Tailscale to sign in again. Until then these names are refused.", TAILNET_SIGN_IN)
+        assertFalse(TAILNET_SIGN_IN.contains('–') || TAILNET_SIGN_IN.contains('—'))
     }
 }

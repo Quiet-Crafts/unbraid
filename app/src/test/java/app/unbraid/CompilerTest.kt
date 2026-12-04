@@ -2295,6 +2295,27 @@ class CompilerTest {
         }
     }
 
+    /**
+     * A copy whose sign-in is in doubt refuses every name it would answer: none of its servers is set up, not the one out
+     * on the default route either, so those names are refused rather than resolved anywhere. Your own rule for the same
+     * names still wins, as it does with a confirmed copy.
+     */
+    @Test fun anUnconfirmedCopyRefusesItsNames() {
+        val s = tailnet(ts("corp.example", res("100.64.0.53", true)), ts("pub.example", res("8.8.8.8")),
+            base = ruled(DnsRule("corp.example", "192.168.1.1", "wg")))
+            .let { it.copy(home = it.home.copy(tsDns = it.home.tsDns!!.copy(confirmed = false))) }
+        assertEquals(mapOf("192.168.1.1" to "home-wg"), ruleServers(compile(s)))
+        val (dns, route) = RoutingProbe.compiled(s, null)
+        assertEquals("reject", RoutingProbe.lookup(dns, "com.a", "x.pub.example", "A"))
+        assertEquals("reject", RoutingProbe.lookup(dns, "com.a", "x.pub.example", "TXT"))
+        assertEquals("reject", RoutingProbe.connect(route, dns, "com.a", "x.pub.example", kept = "fake"))
+        assertEquals("home-wg", RoutingProbe.connect(route, dns, "com.a", "x.corp.example", kept = "fake"))
+        // Confirmed again, the copy's names are answered by its own server and the default route's, as they were.
+        val confirmed = s.copy(home = s.home.copy(tsDns = s.home.tsDns!!.copy(confirmed = true)))
+        assertEquals(setOf("192.168.1.1", "8.8.8.8"), ruleServers(compile(confirmed)).keys)
+        assertEquals("fake", RoutingProbe.lookup(RoutingProbe.compiled(confirmed, null).first, "com.a", "x.pub.example", "A"))
+    }
+
     /** A route Tailscale answers itself (no servers) is asked of the tailnet's own DNS, explicitly, and connects through Tailscale. */
     @Test fun aRouteTailscaleAnswersItselfGoesToTheTailnetsDns() {
         val s = tailnet(TsDnsRoute("corp.example", emptyList()))

@@ -206,9 +206,14 @@ data class Home(
 /**
  * A tailnet's split DNS settings and whose they are: the control server, tailnet and user the engine reported them for.
  * This phone's own, like the sign-in: never in a backup. Cleared when Tailscale is signed out or its server changes.
+ * [confirmed]: whether a Running Tailscale has reported these rules since the sign-in was last in doubt. A tailnet may
+ * report no name and no user at all (Headscale often does), so whose they are can't be checked by name: rules that
+ * aren't [confirmed] are refused rather than applied for a sign-in they may not belong to. Saved copies from before the
+ * flag read as confirmed: they came from a Running report.
  */
 @Serializable
-data class TailnetDns(val controlUrl: String, val tailnet: String, val user: String, val routes: List<TsDnsRoute>)
+data class TailnetDns(val controlUrl: String, val tailnet: String, val user: String, val routes: List<TsDnsRoute>,
+                      val confirmed: Boolean = true)
 
 /**
  * Names ending in [names] are answered by [servers], in the admin's order; none = Tailscale answers them itself. Not

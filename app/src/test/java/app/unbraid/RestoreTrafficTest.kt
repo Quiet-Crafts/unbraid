@@ -576,6 +576,24 @@ class RestoreTrafficTest {
         assertEquals(mapOf(RestoreTraffic.Who.Rule("home.example.com") to setOf(Loss.Unblocked)), RestoreTraffic.found(here, off)!!.losses)
     }
 
+    /**
+     * A copy whose sign-in is in doubt refuses its names: a lookup for one is refused, never asked of the default route's
+     * provider, and a restore that lifts the doubt is said as the name no longer refused, for its rule.
+     */
+    @Test fun anUnconfirmedTailnetCopyRefusesItsNames() {
+        val copy = app.unbraid.data.TailnetDns("https://controlplane.tailscale.com", "example.com", "userid:1",
+            listOf(app.unbraid.data.TsDnsRoute("corp.example", listOf(app.unbraid.data.TsDnsServer("100.64.0.53", true, false)))))
+        val here = base.copy(home = Home(tailscale = true, tsDns = copy))
+        val doubt = here.copy(home = here.home.copy(tsDns = copy.copy(confirmed = false)))
+        // Confirmed, the rule answers the name itself.
+        assertEquals(Resolver.Rule, walk(here, null, "x.corp.example").resolver)
+        // In doubt, the name is refused: the walk never reaches a resolver on the default route with it.
+        assertEquals(Outcome(REJECT), walk(doubt, null, "x.corp.example"))
+        // Lifting the doubt is said for the rule, as opening a refused one is; the doubt itself loses nothing.
+        assertEquals(mapOf(RestoreTraffic.Who.Rule("corp.example") to setOf(Loss.Unblocked)), RestoreTraffic.found(doubt, here)!!.losses)
+        assertTrue(RestoreTraffic.found(here, doubt)!!.losses.isEmpty())
+    }
+
     /** The tailnet's names go ahead of a rule only while Reach your tailnet is on: off, a Headscale domain under a rule is the rule's. */
     @Test fun aRuleIsTheTailnetsOnlyWhileReachYourTailnetIsOn() {
         val home = Home(tailscale = false, tsControlUrl = "https://hs.example.org", tsSuffixAllowed = "corp.example", wg = wg(7, "192.168.178.0/24"))

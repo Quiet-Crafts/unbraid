@@ -55,16 +55,23 @@ object TsDns {
     }
 
     /**
-     * [setup] with the copy a status leaves; the same object when nothing changes. Only while this connection is [live]:
-     * cleared when the rules are [lost]; else replaced by a live answer ([parsed]) of a Running Tailscale from the control
-     * server the app is set to (null = Tailscale's). An answer that can't tell (null) never clears it.
+     * [setup] with the copy a status leaves; the same object when nothing changes. Only while this connection is [live].
+     * A sign-in or an admin's approval wanted, from [lost] or from the status itself, marks the copy unconfirmed and never
+     * clears it: a late Running status of an earlier engine can make this start's own sign-in read as [lost], and the user
+     * may sign in on the same server as another account, which a tailnet reporting no name and no user can't be told apart
+     * by. An unconfirmed copy refuses every name it would have answered ([DnsRules]) until a Running report replaces it:
+     * fail closed either way. Nothing here drops the copy; signing out, changing the server and a new key still do. Any
+     * other status leaves the copy as it is; a live answer ([parsed]) of a Running Tailscale from the control server the
+     * app is set to (null = Tailscale's) replaces it, and an answer that can't tell (null) never clears it.
      */
     fun publish(setup: Setup, parsed: TailnetDns?, backendState: String, live: Boolean, lost: Boolean = false): Setup {
         val h = setup.home
         val next = when {
             !live -> return setup
-            lost -> null
-            else -> parsed?.takeIf { backendState == "Running" && sameServer(h.tsControlUrl, it.controlUrl) }?.let { sticky(h.tsDns, it) } ?: return setup
+            lost || backendState == "NeedsLogin" || backendState == "NeedsMachineAuth" ->
+                h.tsDns?.takeIf { it.confirmed }?.let { it.copy(confirmed = false) } ?: return setup
+            else -> parsed?.takeIf { backendState == "Running" && sameServer(h.tsControlUrl, it.controlUrl) }
+                ?.let { sticky(h.tsDns, it) } ?: return setup
         }
         return if (next == h.tsDns) setup else setup.copy(home = h.copy(tsDns = next))
     }
@@ -72,18 +79,30 @@ object TsDns {
     /**
      * [new] with each server [old] had reached through the tailnet still so, for the same names and address: a
      * subnet route withdrawn makes the engine report its resolver as outside, which must fail through Tailscale, never be
-     * asked through the default route's provider. Sticky until the copy is cleared (sign-out, server change, loss).
+     * asked through the default route's provider. Sticky until the copy is cleared (sign-out, server change). A copy
+     * whose sign-in was in doubt carries that over only while it names the same tailnet and the same user as [new], both
+     * not blank: those rules are then the same account's, whose servers these were. Blank on either side, or different,
+     * and it says nothing about them: [new] is read as it is.
      */
-    private fun sticky(old: TailnetDns?, new: TailnetDns) = new.copy(routes = new.routes.map { r ->
+    private fun sticky(old: TailnetDns?, new: TailnetDns) = if (old != null && !old.confirmed && !sameIdentity(old, new)) new else new.copy(routes = new.routes.map { r ->
         val id = { a: String -> DnsRules.resolver(a) ?: a }
         val was = old?.routes?.firstOrNull { it.names == r.names }?.servers.orEmpty().filter { it.tailnet }.map { id(it.addr) }
         r.copy(servers = r.servers.map { if (!it.tailnet && id(it.addr) in was) it.copy(tailnet = true) else it })
     })
 
     /**
-     * Whether [backendState] means the tailnet's rules are gone for good: Tailscale was Running on this same engine start
-     * ([ranOn] = the start it ran on, null = never; [starts] = the current one) and now wants a sign-in or an admin's
-     * approval (the device was removed, its key expired). A restarted engine asking for one at start never is.
+     * Whether [a] and [b] name the same tailnet and the same user, neither blank: a copy whose sign-in was in doubt still
+     * says whose servers these were when a report names the same account (the same control server is [publish]'s).
+     */
+    private fun sameIdentity(a: TailnetDns, b: TailnetDns) =
+        a.tailnet.isNotBlank() && a.tailnet == b.tailnet && a.user.isNotBlank() && a.user == b.user
+
+    /**
+     * Whether [backendState] leaves the copy's rules in doubt: Tailscale was Running on this same engine start ([ranOn] =
+     * the start it ran on, null = never; [starts] = the current one) and now wants a sign-in or an admin's approval (the
+     * device was removed, its key expired). A restarted engine asking for one at start never is. In doubt, the copy is
+     * kept and only marked unconfirmed ([publish]), never cleared: a late Running status of an earlier engine can make a
+     * later sign-in at this start read as this, so dropping it would let the tailnet's names be asked the usual way.
      */
     fun lost(ranOn: Int?, starts: Int, backendState: String) = ranOn == starts && (backendState == "NeedsLogin" || backendState == "NeedsMachineAuth")
 

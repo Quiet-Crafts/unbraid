@@ -250,6 +250,33 @@ class FakePoolTest {
     private fun srv(a: String, t: Boolean = false) = app.unbraid.data.TsDnsServer(a, t, false)
 
     /**
+     * A copy whose sign-in is in doubt answers nothing, and no restore brings a confirmed copy's rules back: the engine
+     * that ran had them applied, and answering them again would do it for a sign-in the tailnet may not have reported
+     * them for. The names stay refused, through the restore and every recovery after it.
+     */
+    @Test fun aRestoreNeverRevivesTheRulesOfACopyWhoseSignInIsInDoubt() {
+        val corp = app.unbraid.data.TsDnsRoute("corp.example", listOf(srv("100.64.0.53", true)))
+        val ran = tsCopy(setup, corp)
+        val doubt = ran.copy(home = ran.home.copy(tsDns = ran.home.tsDns!!.copy(confirmed = false)))
+        assertEquals(listOf(DnsRule("corp.example", "100.64.0.53", "tailnet")), DnsRules.all(ran))
+        assertEquals(listOf(DnsRule("corp.example", "", "")), DnsRules.all(doubt))
+        val last = input(3, s = ran)
+        assertTrue(FakePool.unruled(last, doubt))
+        // Restored on a failed change: held as it is, its names refused, never asked through the tailnet again.
+        val r = FakePool.ruled(restore(last, null, 3), doubt)
+        assertFalse(r.setup.prefs.tailnetDns)
+        assertEquals(listOf(DnsRule("corp.example", "", "")), r.setup.prefs.dnsRules)
+        assertFalse(r.answers("corp.example"))
+        assertTrue(refuses(r, "corp.example"))
+        // Ruled once, nothing more to change, and a second recovery (a move too) keeps the refusal.
+        assertFalse(FakePool.unruled(r, doubt))
+        assertSame(r, FakePool.ruled(r, doubt))
+        val moved = FakePool.ruled(restore(r, Compiler.nextBlock(3, false), 3, move = true), doubt)
+        assertEquals(listOf(DnsRule("corp.example", "", "")), moved.setup.prefs.dnsRules)
+        assertTrue(refuses(moved, "corp.example"))
+    }
+
+    /**
      * Recovery reads both lists with the routes the running config has no tunnel for (here the default, nl): a server the
      * admin removed since, which ran as the fallback, is refused, never kept. A copy that differs is held even when it
      * gives the same rules now.
