@@ -2,6 +2,8 @@ package app.unbraid
 
 import app.unbraid.data.DISGUISE_OPT
 import app.unbraid.data.Disguise
+import app.unbraid.data.DnsRule
+import app.unbraid.data.DnsRules
 import app.unbraid.data.Link
 import app.unbraid.data.Location
 import app.unbraid.data.Route
@@ -60,6 +62,22 @@ class DisguiseReplayTest {
      * The gap: an IVPN link always carries its V2Ray or Shadowsocks data, so it still offers the disguise after the saved
      * setup turns it on. The input being kept or replayed was compiled with Disguise off, so it would run that link plain.
      */
+    /** A failed change that turned Disguise on and added a local-name rule: recovery blocks the plain peer and refuses the rule's names. */
+    @Test fun disguiseAndRuleRecoveryKeepBothReductions() {
+        val rule = DnsRule("lan", "100.64.0.53", "ts")
+        fun withRule(s: Setup, vararg r: DnsRule) = s.copy(home = s.home.copy(tailscale = true), prefs = s.prefs.copy(dnsRules = r.toList()))
+        val last = Compiler.Input(withRule(saved()), mapOf("disguised" to plain(one) as Link, "healthy" to plain(two) as Link), "app.unbraid",
+            false, "/tmp/ts", "/tmp/cache.db", null, 1 to "old", 3, emptySet(), true, emptySet())
+        val now = withRule(saved("v2ray"), rule)
+        val restored = FakePool.restoreInput(last, null, 3, 2 to "new", null, null, false, false, false) { emptySet() }
+        val r = FakePool.ruled(FakePool.blockedPlain(restored, now), now)
+        assertEquals(setOf("healthy"), r.links.keys)
+        assertEquals(setOf("disguised"), r.blocked)
+        assertFalse(DnsRules.placeable(r.setup.prefs.dnsRules.single(), r.setup))
+        assertFalse(FakePool.unruled(r, now))
+        assertTrue(LinkPicker.plainRoutes(now, r.setup, r.links).isEmpty())
+    }
+
     @Test fun aLinkThatOffersTheDisguiseButRanWithoutItIsBlocked() {
         for (mode in listOf("v2ray", "shadowsocks")) {
             val links: Map<String, Link> = mapOf("disguised" to if (mode == "v2ray") v2ray(one) else ss(one), "healthy" to plain(two))

@@ -11,13 +11,17 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import app.unbraid.data.BLOCK
+import app.unbraid.data.DnsRule
+import app.unbraid.data.DnsRules
 import app.unbraid.data.Home
 import app.unbraid.data.Location
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.data.VERSION
+import app.unbraid.data.WgPeer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -154,7 +158,7 @@ class FakePoolTest {
 
     private val setup = Setup(routes = listOf(Route("nl", Location("nord", 153, "NL", "Netherlands"))), defaultRoute = "nl",
         apps = mapOf("com.b" to BLOCK), version = VERSION, home = Home(tsSuffixAllowed = "old.ts.net"))
-    private fun input(block: Int, pending: Boolean = true, bridges: Map<String, Compiler.SocksBridge> = emptyMap(), lockdown: Boolean = false) = Compiler.Input(setup, emptyMap(), "app.unbraid", lockdown, "/tmp/ts", "/tmp/cache.db", "old.ts.net",
+    private fun input(block: Int, pending: Boolean = true, bridges: Map<String, Compiler.SocksBridge> = emptyMap(), lockdown: Boolean = false, s: Setup = setup) = Compiler.Input(s, emptyMap(), "app.unbraid", lockdown, "/tmp/ts", "/tmp/cache.db", "old.ts.net",
         1 to "old", block, setOf("nl"), tsLoginPending = pending, blockedKin = setOf("com.b"), socksBridges = bridges)
     private fun restore(last: Compiler.Input, block: Int?, spent: Int?, lockdown: Boolean = false, pending: Boolean = true, move: Boolean = false, kin: (Setup) -> Set<String> = { setOf("com.b") }) =
         FakePool.restoreInput(last, block, spent, 2 to "new", null, "new.ts.net", lockdown, pending, move, kin = kin)
@@ -180,6 +184,110 @@ class FakePoolTest {
         assertFalse(restore(input(3), null, 3, lockdown = false).lockdown) // today's, as a reload would compile it
         assertEquals(true, restore(input(3), null, 3).tsLoginPending)
         assertEquals(false, FakePool.restoreInput(input(3, pending = false), null, 3, 2 to "new", null, null, false, true, false) { emptySet() }.tsLoginPending)
+    }
+
+    // Local-name rules after a failed change: the names of the rules saved now are answered only as saved (X12).
+    private val lan = DnsRule("lan", "100.64.0.53", "ts")
+    private fun rules(vararg r: DnsRule, ts: Boolean = true) = setup.copy(home = setup.home.copy(tailscale = ts), prefs = setup.prefs.copy(dnsRules = r.toList()))
+    private fun Compiler.Input.answers(names: String) = setup.prefs.dnsRules.single { it.names == names }.let { DnsRules.placeable(it, setup) }
+    /** Whether the compiled [i] refuses lookups and connections for [names], with no server of its own for them. */
+    private fun refuses(i: Compiler.Input, names: String): Boolean {
+        val c = kotlinx.serialization.json.Json.parseToJsonElement(Compiler.compile(i)).jsonObject
+        fun JsonObject.list(k: String) = this[k]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        fun JsonObject.refused() = this["domain_suffix"]?.jsonArray?.map { it.jsonPrimitive.content } == listOf(names) && this["action"]?.jsonPrimitive?.content == "reject"
+        val servers = c["dns"]!!.jsonObject["servers"]!!.jsonArray.map { it.jsonObject["server"]?.jsonPrimitive?.content }
+        return c.list("dns").any { it.refused() } && c.list("route").any { it.refused() } && i.setup.prefs.dnsRules.single { it.names == names }.server !in servers
+    }
+
+    /**
+     * A change that added a rule, changed one or made one unplaceable failed: the last good setup comes back, and the
+     * names of each such rule are refused (never answered the old way, nor by the route's resolver), the rule that ran
+     * unchanged keeps answering. Only the running input changes; the saved setup is what the user wrote.
+     */
+    @Test fun aFailedChangeRefusesTheNewRulesNames() {
+        val home = DnsRule("home.arpa", "100.64.0.99", "ts")
+        val saved = rules(lan, home)
+        val r = FakePool.ruled(restore(input(3, s = rules(lan)), null, 3), saved)
+        assertEquals(listOf("lan", "home.arpa"), r.setup.prefs.dnsRules.map { it.names })
+        assertTrue(r.answers("lan"))
+        assertFalse(refuses(r, "lan"))
+        assertFalse(r.answers("home.arpa"))
+        assertTrue(refuses(r, "home.arpa"))
+        assertEquals(listOf(lan, home), saved.prefs.dnsRules)
+        // A changed server, or a rule the saved setup can no longer place, is refused too.
+        assertFalse(FakePool.ruled(input(3, s = rules(lan)), rules(lan.copy(server = "100.64.0.54"))).answers("lan"))
+        val off = FakePool.ruled(input(3, s = rules(lan)), rules(lan, ts = false))
+        assertFalse(off.answers("lan"))
+        assertTrue(refuses(off, "lan"))
+    }
+
+    /** A rule that ran exactly as saved keeps running: its own resolver, and its names resolved there and sent into its tunnel. */
+    @Test fun aRuleThatRanKeepsRunning() {
+        val last = input(3, s = rules(lan))
+        assertSame(last, FakePool.ruled(last, rules(lan).copy(apps = mapOf("com.c" to BLOCK))))
+        assertFalse(FakePool.unruled(last, rules(lan)))
+        val c = kotlinx.serialization.json.Json.parseToJsonElement(Compiler.compile(FakePool.ruled(restore(last, null, 3), rules(lan)))).jsonObject
+        assertTrue(c["dns"]!!.jsonObject["servers"]!!.jsonArray.any { it.jsonObject["tag"]?.jsonPrimitive?.content == "dns-rule-0" && it.jsonObject["server"]?.jsonPrimitive?.content == lan.server })
+        val own = c["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }.filter { it["domain_suffix"]?.jsonArray?.map { n -> n.jsonPrimitive.content } == listOf("lan") }
+        assertEquals(listOf("dns-rule-0", Compiler.TS_TAG), own.map { (it["server"] ?: it["outbound"])!!.jsonPrimitive.content })
+    }
+
+    /** A rule removed since a change that failed: recovery drops it from what runs, with the one restricted restart. */
+    @Test fun aRemovedRuleIsDroppedByRecovery() {
+        val last = input(3, s = rules(lan))
+        assertTrue(FakePool.unruled(last, rules()))
+        val r = FakePool.ruled(restore(last, null, 3), rules())
+        assertTrue(r.setup.prefs.dnsRules.isEmpty())
+        assertFalse(FakePool.unruled(r, rules()))
+    }
+
+    /** A rule is kept only through the very tunnel it ran on: a replaced home WireGuard peer that still covers its server refuses it. */
+    @Test fun aReplacedTunnelRefusesTheRule() {
+        val nas = DnsRule("lan", "192.168.1.1", "wg")
+        fun key(c: Char) = java.util.Base64.getEncoder().encodeToString(ByteArray(32) { c.code.toByte() })
+        fun peer(key: String) = WgPeer("home", key('p'), listOf("10.6.0.2/32"), key, endpoint = "203.0.113.9:51820", allowedIps = listOf("192.168.0.0/16"))
+        fun wg(key: String) = rules(nas, ts = false).let { it.copy(home = it.home.copy(wg = peer(key))) }
+        assertTrue(input(3, s = wg(key('o'))).answers("lan"))
+        assertFalse(FakePool.unruled(input(3, s = wg(key('o'))), wg(key('o'))))
+        val r = FakePool.ruled(input(3, s = wg(key('o'))), wg(key('n')))
+        assertFalse(r.answers("lan"))
+        assertTrue(refuses(r, "lan"))
+        // Tailscale on another control server is another tailnet.
+        assertFalse(FakePool.ruled(input(3, s = rules(lan)), rules(lan).let { it.copy(home = it.home.copy(tsControlUrl = "https://hs.example")) }).answers("lan"))
+    }
+
+    /** The running engine misses a saved rule: one restart on the ruled input, and after it nothing more to do. */
+    @Test fun recoveryForRulesHappensOnce() {
+        val saved = rules(lan)
+        val last = input(3, s = rules())
+        assertTrue(FakePool.unruled(last, saved))
+        val r = FakePool.ruled(restore(last, null, 3), saved)
+        assertFalse(FakePool.unruled(r, saved))
+        assertSame(r, FakePool.ruled(r, saved))
+        val again = FakePool.ruled(restore(r, null, 3), saved) // a second failed change keeps the refusal
+        assertFalse(again.answers("lan"))
+        assertTrue(refuses(again, "lan"))
+    }
+
+    /** Moves restart what runs: a refused rule stays refused through each, and is never placed by a move. */
+    @Test fun secondPoolMoveKeepsTheRefusal() {
+        val saved = rules(lan)
+        var r = FakePool.ruled(restore(input(3, s = rules()), null, 3), saved)
+        for (block in listOf(4, 5)) {
+            r = FakePool.ruled(restore(r, block, block - 1, move = true), saved)
+            assertEquals(block, r.fakeBlock)
+            assertFalse(r.answers("lan"))
+            assertTrue(refuses(r, "lan"))
+        }
+    }
+
+    /** Without rules, saved or running, every restore and move runs exactly what it did before. */
+    @Test fun recoveryWithoutRulesIsUnchanged() {
+        for (move in listOf(false, true)) {
+            val restored = restore(input(3), 4, 3, move = move)
+            assertSame(restored, FakePool.ruled(restored, setup))
+            assertFalse(FakePool.unruled(restored, setup))
+        }
     }
 
     @Test fun aFailedReloadKeepsOnlyTheSamePublishedBridge() {

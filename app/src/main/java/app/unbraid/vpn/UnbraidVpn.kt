@@ -972,9 +972,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             store.refreshWaiting(System.currentTimeMillis(), ::installation)
             val restored = FakePool.restoreInput(lastInput ?: error("nothing ran"), block, spent, newProbe(),
                 if (move) null else store.setup.value.home.tsSuffixAllowed, if (move) null else store.tsSuffix, isLockdownEnabled, tsLoginPending, move, ::verifiedSetup, socksEndpoints()) { blockedKin(it) }
-            val input = FakePool.blockedPlain(restored, store.setup.value)
-            // [applied] stays the setup it was: the watcher reloads once the disguise that blocked these routes is off.
+            // Local-name rules as saved now: one new or changed since never answers the old way, its names are refused.
+            val input = FakePool.ruled(FakePool.blockedPlain(restored, store.setup.value), store.setup.value)
+            // [applied] stays the setup it was: the watcher reloads once the disguise that blocked these routes is off,
+            // or the rule edit is undone.
             if (input.links.size != restored.links.size) policyRecovery.reduced()
+            if (input.setup.prefs.dnsRules != restored.setup.prefs.dnsRules) policyRecovery.reduced()
             input to Compiler.compile(input).also(Libbox::checkConfig)
         }.onFailure { Log.e(TAG, "restore: ${logLine(it)}") }.getOrThrow()
     }, note = { blockSpent ->
@@ -1179,7 +1182,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         retireSocksExcept(FakePool.retainedBridges(lastInput?.socksBridges.orEmpty(), socksEndpoints()).keys)
         // A change that failed before restart keeps the running engine: never keep it running plain once the saved setup
         // requires a disguise. Recover with the offending routes blocked, exactly as after a failed restart.
-        val outcome = FakePool.afterFailure(restarted || LinkPicker.plainRoutes(store.setup.value, lastInput?.setup, lastInput?.links.orEmpty()).isNotEmpty(),
+        // Likewise a running engine that would answer a saved rule's names the old way: recovered with them refused, once.
+        val outcome = FakePool.afterFailure(restarted || LinkPicker.plainRoutes(store.setup.value, lastInput?.setup, lastInput?.links.orEmpty()).isNotEmpty() ||
+            lastInput?.let { FakePool.unruled(it, store.setup.value) } == true,
             { ranRestores == store.restoreGeneration }) { restoreLastGood(srv) }
         restarting = false
         if (outcome == FakePool.Outcome.Superseded || ranRestores != store.restoreGeneration) lose(RESTORE_REFUSED)
