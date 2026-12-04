@@ -19,8 +19,11 @@ object TsDns {
     const val MAX_ROUTES = 64
     const val MAX_SERVERS = 4
     private const val MAX_ADDR = 255
-    /** Reverse-lookup endings: never a tailnet rule, so they keep their usual lookup. */
+    /** Reverse-lookup endings: auto-generated ones (no resolvers) are dropped; explicit ones (with resolvers) are kept and refused. */
     val REVERSE = listOf("in-addr.arpa", "ip6.arpa")
+
+    /** Whether [names] is under a reverse-lookup ending (in-addr.arpa or ip6.arpa). */
+    fun isReverse(names: String) = REVERSE.any { Sites.under(names, it) }
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -34,9 +37,11 @@ object TsDns {
      * answer with no routes is a tailnet without rules. Names are kept as [DnsRules.canonical] writes them ("." for the
      * root), sorted, each once; no name at all is dropped. The root, and a route with resolvers for a name a rule can never
      * have ([DnsRules.refusal]) or for the MagicDNS suffix, is kept to be listed, marked not [TsDnsRoute.applies]; any other
-     * that Tailscale answers itself (no resolvers) applies. Reverse lookups (in-addr.arpa, ip6.arpa) are dropped before the
-     * [MAX_ROUTES] cap: they keep their usual lookup. Resolvers keep the admin's order; a damaged or oversized one stays
-     * as "" so its route can't be used, rather than quietly falling to the next.
+     * that Tailscale answers itself (no resolvers) applies. Auto-generated reverse lookups (in-addr.arpa, ip6.arpa with no
+     * resolvers) are dropped before the [MAX_ROUTES] cap so they keep their usual lookup; an admin's explicit one (with
+     * resolvers) is kept, not [TsDnsRoute.applies], so [DnsRules.all] refuses its names, and capped apart from the rest so
+     * it never displaces an ordinary route. Resolvers keep the admin's order; a damaged or oversized one stays as "" so its
+     * route can't be used, rather than quietly falling to the next.
      */
     fun parse(text: String?): TailnetDns? {
         val r = text?.let { runCatching { json.decodeFromString<Report>(it) }.getOrNull() } ?: return null
@@ -44,14 +49,18 @@ object TsDns {
         val magic = Compiler.tsSuffix(r.magicDNSSuffix)
         val kept = routes.mapNotNull { route ->
             val names = (if (route.domain.trim() == ".") "." else DnsRules.canonical(route.domain)) ?: return@mapNotNull null
-            // Reverse lookups: never a rule, and dropped before the cap, so Headscale's own can't crowd out the admin's.
-            if (REVERSE.any { Sites.under(names, it) }) return@mapNotNull null
+            // Auto-generated reverse lookups (no resolvers) are dropped before the cap, so Headscale's own can't crowd out
+            // the admin's. An explicit one (with resolvers) is kept as not applying so its names are refused.
+            if (isReverse(names) && route.resolvers.isEmpty()) return@mapNotNull null
             val servers = route.resolvers.take(MAX_SERVERS).map { TsDnsServer(it.addr.trim().takeIf { a -> a.length <= MAX_ADDR }.orEmpty(), it.tailnet, it.useWithExitNode) }
             TsDnsRoute(names, servers, names != "." && (servers.isEmpty() || names != magic && DnsRules.refusal(names) == null))
         }
         // Sorted in full before duplicates go, so the same rules in any order give the same copy.
-        val sorted = kept.sortedWith(compareBy<TsDnsRoute>({ it.names }, { it.servers.size }, { it.servers.toString() }))
-        return TailnetDns(r.controlURL.trim(), r.tailnet, r.selfUser, sorted.distinctBy { it.names }.take(MAX_ROUTES))
+        val sorted = kept.sortedWith(compareBy<TsDnsRoute>({ it.names }, { it.servers.size }, { it.servers.toString() })).distinctBy { it.names }
+        // An explicit reverse lookup is capped apart and listed after the ordinary routes, so it can never take one of
+        // their [MAX_ROUTES] places.
+        val (reverse, ordinary) = sorted.partition { isReverse(it.names) }
+        return TailnetDns(r.controlURL.trim(), r.tailnet, r.selfUser, ordinary.take(MAX_ROUTES) + reverse.take(MAX_ROUTES))
     }
 
     /**

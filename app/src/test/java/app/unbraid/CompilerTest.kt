@@ -2316,6 +2316,28 @@ class CompilerTest {
         assertEquals("fake", RoutingProbe.lookup(RoutingProbe.compiled(confirmed, null).first, "com.a", "x.pub.example", "A"))
     }
 
+    /** An admin's explicit reverse-lookup rule (with resolvers) is refused at lookup and connection, never on the default route. */
+    @Test fun anExplicitReverseLookupRuleIsRefusedNeverOnTheDefaultRoute() {
+        val v4 = TsDnsRoute("10.in-addr.arpa", listOf(res("100.64.0.53", true)), applies = false)
+        val v6 = TsDnsRoute("8.b.d.0.1.0.0.2.ip6.arpa", listOf(res("8.8.8.8")), applies = false)
+        val s = tailnet(v4, v6)
+        assertEquals(emptyMap<String?, String?>(), ruleServers(compile(s)))
+        for ((at, setup) in listOf("vpn default" to s, "direct default" to s.copy(defaultRoute = DIRECT))) {
+            val (dns, route) = RoutingProbe.compiled(setup, null)
+            for (name in listOf("1.0.0.10.in-addr.arpa", "1.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa")) {
+                for (app in listOf("com.other", "com.a")) {
+                    assertEquals("$at $app $name PTR", "reject", RoutingProbe.lookup(dns, app, name, "PTR"))
+                    assertEquals("$at $app $name A", "reject", RoutingProbe.lookup(dns, app, name, "A"))
+                    assertEquals("$at $app $name connect", "reject", RoutingProbe.connect(route, dns, app, name, kept = "fake"))
+                }
+            }
+        }
+        // With the switch off, reverse lookups go as usual on the default route again.
+        val (offDns, offRoute) = RoutingProbe.compiled(s.copy(prefs = s.prefs.copy(tailnetDns = false)), null)
+        assertEquals("dns-r-nl", RoutingProbe.lookup(offDns, "com.other", "1.0.0.10.in-addr.arpa", "PTR"))
+        assertEquals("r-nl", RoutingProbe.connect(offRoute, offDns, "com.other", "1.0.0.10.in-addr.arpa", kept = "fake"))
+    }
+
     /** A route Tailscale answers itself (no servers) is asked of the tailnet's own DNS, explicitly, and connects through Tailscale. */
     @Test fun aRouteTailscaleAnswersItselfGoesToTheTailnetsDns() {
         val s = tailnet(TsDnsRoute("corp.example", emptyList()))

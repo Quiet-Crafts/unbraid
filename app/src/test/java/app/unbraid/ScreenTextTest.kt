@@ -14,11 +14,19 @@ import app.unbraid.ui.viaLabels
 import app.unbraid.ui.viaEntries
 import app.unbraid.ui.ivpnKeyPending
 import app.unbraid.vpn.VpnState
+import app.unbraid.data.Home
 import app.unbraid.data.Location
+import app.unbraid.data.Prefs
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
+import app.unbraid.data.TailnetDns
+import app.unbraid.data.TsDnsRoute
+import app.unbraid.data.TsDnsServer
 import app.unbraid.ui.FOLLOW
+import app.unbraid.ui.TAILNET_REVERSE
+import app.unbraid.ui.TAILNET_ROW
 import app.unbraid.ui.TAILNET_SIGN_IN
+import app.unbraid.ui.tailnetSummary
 import app.unbraid.ui.defaultLabel
 import app.unbraid.ui.defaultApps
 import app.unbraid.ui.dropText
@@ -398,9 +406,27 @@ class ScreenTextTest {
         assertFalse(listOf(on, directPingSub(false)).any { it.contains('–') || it.contains('—') })
     }
 
-    /** "From your tailnet" waiting for a sign-in again says what it is waiting for, without dashes. */
+    /** "From your tailnet" texts say what happens without dashes. */
     @Test fun theWaitingTailnetLineSaysWhatItWaitsFor() {
         assertEquals("Waiting for Tailscale to sign in again. Until then these names are refused.", TAILNET_SIGN_IN)
-        assertFalse(TAILNET_SIGN_IN.contains('–') || TAILNET_SIGN_IN.contains('—'))
+        assertEquals("Refused until Tailscale signs in again", TAILNET_ROW)
+        assertEquals("Not supported: reverse lookups for these addresses are refused", TAILNET_REVERSE)
+        val official = "https://controlplane.tailscale.com"
+        val ok = TsDnsRoute("a.example", listOf(TsDnsServer("10.1.0.53", true, false)))
+        val rev = TsDnsRoute("10.in-addr.arpa", listOf(TsDnsServer("10.1.0.53", true, false)), applies = false)
+        fun withRoutes(vararg routes: TsDnsRoute) = Setup(
+            routes = listOf(nl), defaultRoute = "nl",
+            home = Home(tailscale = true, tsDns = TailnetDns(official, "example.com", "userid:1", routes.toList())),
+            prefs = Prefs(tailnetDns = true),
+        )
+        val vpn = VpnState(phase = VpnState.Phase.On, tsState = "Running")
+        val texts = listOf(
+            TAILNET_SIGN_IN,
+            TAILNET_ROW,
+            TAILNET_REVERSE,
+            tailnetSummary(withRoutes(ok), vpn)!!,
+            tailnetSummary(withRoutes(ok, rev), vpn)!!,
+        )
+        for (t in texts) assertFalse(t, t.contains('-') || t.contains('–') || t.contains('—'))
     }
 }

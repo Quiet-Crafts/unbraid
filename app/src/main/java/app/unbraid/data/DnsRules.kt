@@ -101,7 +101,9 @@ object DnsRules {
      * tailnet's rules" and Reach your tailnet on, and only a copy of the control server the app is set to). Yours wins:
      * a tailnet rule for names yours covers, the same ending or one under it, is left out. So is one never applied
      * (the root, a name only listed) and one for names the tailnet's own lookup rule answers (ts.net, the MagicDNS
-     * domain [reported]) or a reverse lookup: those stay as they were. A copy whose sign-in is in doubt (not
+     * domain [reported]) or an auto-generated reverse lookup (no resolvers): those stay as they were. An admin's explicit
+     * reverse lookup (under in-addr.arpa or ip6.arpa with resolvers) is refused (no tunnel) so it never falls back to the
+     * phone's DNS or the default route. A copy whose sign-in is in doubt (not
      * [TailnetDns.confirmed]) refuses every name it would have answered and asks no server at all. A tailnet rule asks the
      * first of its servers that can be used, in the admin's order: one the engine reaches through the tailnet, through
      * Tailscale; a public one through the default
@@ -113,8 +115,16 @@ object DnsRules {
     fun all(s: Setup, reported: String? = null, unusable: Set<String> = emptySet()): List<DnsRule> {
         val own = s.prefs.dnsRules
         val copy = s.home.tsDns?.takeIf { s.prefs.tailnetDns && s.home.tailscale && TsDns.sameServer(s.home.tsControlUrl, it.controlUrl) } ?: return own
-        val tsNames = listOfNotNull("ts.net", Compiler.tsSuffix(reported)) + TsDns.REVERSE // a copy saved before reverse lookups were dropped too
-        return own + copy.routes.filter { r -> r.applies && r.names != "." && (own.map { it.names } + tsNames).none { Sites.under(r.names, it) } }.map { tailnet(it, s, unusable, copy.confirmed).first }
+        val tsNames = listOfNotNull("ts.net", Compiler.tsSuffix(reported))
+        return own + copy.routes.mapNotNull { r ->
+            when {
+                // Explicit reverse-lookup routes fail closed; auto-generated ones (no resolvers) stay skipped.
+                TsDns.isReverse(r.names) -> DnsRule(r.names, "", "").takeIf { r.servers.isNotEmpty() }
+                r.applies && r.names != "." && (own.map { it.names } + tsNames).none { Sites.under(r.names, it) } ->
+                    tailnet(r, s, unusable, copy.confirmed).first
+                else -> null
+            }
+        }
     }
 
     /**

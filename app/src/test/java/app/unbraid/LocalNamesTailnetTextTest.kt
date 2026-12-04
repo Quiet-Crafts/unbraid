@@ -13,6 +13,7 @@ import app.unbraid.data.TailnetDns
 import app.unbraid.data.TsDnsRoute
 import app.unbraid.data.TsDnsServer
 import app.unbraid.data.WgPeer
+import app.unbraid.ui.TAILNET_REVERSE
 import app.unbraid.ui.TAILNET_ROW
 import app.unbraid.ui.TAILNET_SIGN_IN
 import app.unbraid.ui.deleteTakeoverNote
@@ -25,6 +26,7 @@ import app.unbraid.ui.tailnetRoutes
 import app.unbraid.ui.tailnetRuleLine
 import app.unbraid.ui.tailnetSetUp
 import app.unbraid.ui.tailnetSignInDue
+import app.unbraid.ui.tailnetSummary
 import app.unbraid.ui.tailnetSwitchSub
 import app.unbraid.ui.unusableRoutes
 import app.unbraid.vpn.VpnState
@@ -352,8 +354,8 @@ class LocalNamesTailnetTextTest {
         val doubt = confirmed.copy(home = confirmed.home.copy(tsDns = confirmed.home.tsDns!!.copy(confirmed = false)))
         assertEquals("Waiting for Tailscale to sign in again. Until then these names are refused.", TAILNET_SIGN_IN)
         assertEquals("Answered by 10.1.0.53 · Applied", tailnetRuleLine(route, confirmed, on))
-        assertEquals("These names won't resolve: waiting for Tailscale to sign in again", tailnetRuleLine(route, doubt, on))
-        assertEquals("These names won't resolve: waiting for Tailscale to sign in again", TAILNET_ROW)
+        assertEquals("Refused until Tailscale signs in again", tailnetRuleLine(route, doubt, on))
+        assertEquals("Refused until Tailscale signs in again", TAILNET_ROW)
         assertTrue(tailnetSignInDue(doubt, on))
         assertEquals("1 from your tailnet · 1 not working", localNamesSummary(doubt, on))
         assertEquals("", localNamesHub(doubt, on))
@@ -400,5 +402,94 @@ class LocalNamesTailnetTextTest {
         assertEquals(setOf("k", "st", "px", "hop"), unusableRoutes(s, stuckVpn))
         // While VPN is off, stuck provider map is ignored; keyless and unconfirmed proxy stay unusable.
         assertEquals(setOf("k", "px"), unusableRoutes(s, off.copy(stuck = mapOf("mullvad" to true))))
+    }
+
+    @Test fun explicitReverseLookupRouteSaysNotSupportedAndRefused() {
+        val revV4 = TsDnsRoute("10.in-addr.arpa", listOf(srv("10.1.0.53", tailnet = true)), applies = false)
+        val revV6 = TsDnsRoute("8.b.d.0.1.0.0.2.ip6.arpa", listOf(srv("8.8.8.8")), applies = false)
+        val autoRev = TsDnsRoute("64.100.in-addr.arpa", emptyList())
+        val s = setupWith(revV4, revV6, autoRev)
+        assertEquals(listOf(revV4, revV6), tailnetRoutes(s))
+        assertEquals("Not supported: reverse lookups for these addresses are refused", TAILNET_REVERSE)
+        assertEquals(TAILNET_REVERSE, tailnetRuleLine(revV4, s, on))
+        assertEquals(TAILNET_REVERSE, tailnetRuleLine(revV6, s, on))
+        assertEquals("Not used: the switch is off", tailnetRuleLine(revV4, s.copy(prefs = s.prefs.copy(tailnetDns = false)), on))
+        assertEquals("Not used while Reach your tailnet is off", tailnetRuleLine(revV4, s.copy(home = s.home.copy(tailscale = false)), on))
+        // Even while the copy is unconfirmed, an explicit reverse route stays refused as unsupported, not waiting for sign-in.
+        val unconfirmed = s.copy(home = s.home.copy(tsDns = s.home.tsDns!!.copy(confirmed = false)))
+        assertEquals(TAILNET_REVERSE, tailnetRuleLine(revV4, unconfirmed, on))
+        assertFalse(tailnetSignInDue(unconfirmed, on))
+    }
+
+    @Test fun tailnetSummaryCountsListedAndNotUsedRoutes() {
+        val ok1 = TsDnsRoute("a.example", listOf(srv("10.1.0.53", tailnet = true)))
+        val ok2 = TsDnsRoute("b.example", listOf(srv("8.8.8.8")))
+        val refused = TsDnsRoute("v6.example", listOf(srv("fd7a:115c:a1e0::53", tailnet = true)))
+        val reverse = TsDnsRoute("10.in-addr.arpa", listOf(srv("10.1.0.53", tailnet = true)), applies = false)
+        val listedOnly = TsDnsRoute(".", listOf(srv("8.8.8.8")), applies = false)
+        val overridden = TsDnsRoute("lan", listOf(srv("10.1.0.53", tailnet = true)))
+        val ownLan = DnsRule("lan", "192.168.1.1", "ts")
+
+        // All used (plural and singular), whether unbraid is on or off.
+        assertEquals("2 rules from your tailnet, all used", tailnetSummary(setupWith(ok1, ok2), on))
+        assertEquals("2 rules from your tailnet, all used", tailnetSummary(setupWith(ok1, ok2), off))
+        assertEquals("1 rule from your tailnet, all used", tailnetSummary(setupWith(ok1), on))
+        // Singular not used.
+        assertEquals("1 rule from your tailnet, 1 not used", tailnetSummary(setupWith(refused), on))
+        assertEquals("1 rule from your tailnet, 1 not used", tailnetSummary(setupWith(reverse), on))
+        // Mix: 1 used, 4 not used (refused, explicit reverse, listed-only, overridden by your own rule).
+        assertEquals(
+            "5 rules from your tailnet, 4 not used",
+            tailnetSummary(setupWith(ok1, refused, reverse, listedOnly, overridden, own = listOf(ownLan)), on),
+        )
+        // Public server refused because default route is Direct -> counted as not used.
+        assertEquals("2 rules from your tailnet, 1 not used", tailnetSummary(setupWith(ok1, ok2, defaultRoute = DIRECT), on))
+        // Unconfirmed copy refuses both routes -> both counted as not used.
+        val unconfirmed = setupWith(ok1, ok2).let { s -> s.copy(home = s.home.copy(tsDns = s.home.tsDns!!.copy(confirmed = false))) }
+        assertEquals("2 rules from your tailnet, 2 not used", tailnetSummary(unconfirmed, on))
+        // MagicDNS empty-resolver route applies on official Tailscale; unallowed Headscale MagicDNS does not.
+        val magic = TsDnsRoute("tail1234.ts.net", emptyList())
+        assertEquals("1 rule from your tailnet, all used", tailnetSummary(setupWith(magic), on, reported = "tail1234.ts.net"))
+        val hsMagic = TsDnsRoute("corp.example", emptyList())
+        assertEquals(
+            "1 rule from your tailnet, 1 not used",
+            tailnetSummary(setupWith(hsMagic, controlUrl = "https://hs.example.org"), on, reported = "corp.example"),
+        )
+        // No summary line when the switch is off, Reach your tailnet is off, or there are no listed routes.
+        assertNull(tailnetSummary(setupWith(ok1, tailnetDns = false), on))
+        assertNull(tailnetSummary(setupWith(ok1, tailscale = false), on))
+        assertNull(tailnetSummary(setupWith(), on))
+        assertNull(tailnetSummary(Setup(home = Home(tailscale = true)), on))
+        assertNull(tailnetSummary(setupWith(TsDnsRoute("64.100.in-addr.arpa", emptyList())), on))
+        assertNull(tailnetSummary(setupWith(ok1, controlUrl = "https://hs.example.org", copyControlUrl = official), on))
+
+        // The summary can't disagree with the rows: a route counts as used exactly when its own row says it is answered.
+        fun assertSummaryFollowsTheRows(s: Setup, vpn: VpnState, reported: String? = vpn.tsSuffix) {
+            val routes = tailnetRoutes(s)
+            val summary = tailnetSummary(s, vpn, reported = reported)!!
+            val notUsed = Regex("""(\d+) not used""").find(summary)?.groupValues?.get(1)?.toInt() ?: 0
+            val answered = routes.count { tailnetRuleLine(it, s, vpn, reported = reported).startsWith("Answered by ") }
+            assertEquals(summary, routes.size - notUsed, answered)
+        }
+        assertSummaryFollowsTheRows(setupWith(ok1, ok2), on)
+        assertSummaryFollowsTheRows(setupWith(ok1, ok2), off)
+        assertSummaryFollowsTheRows(setupWith(ok1, ok2), tsStopped)
+        assertSummaryFollowsTheRows(setupWith(ok1, refused, reverse, listedOnly, overridden, own = listOf(ownLan)), on)
+        assertSummaryFollowsTheRows(setupWith(ok1, ok2, defaultRoute = DIRECT), on)
+        assertSummaryFollowsTheRows(unconfirmed, on)
+        assertSummaryFollowsTheRows(setupWith(magic), on, "tail1234.ts.net")
+        val magicWithServer = TsDnsRoute("tail1234.ts.net", listOf(srv("10.1.0.53", tailnet = true)))
+        assertSummaryFollowsTheRows(setupWith(ok1, magicWithServer), on, "tail1234.ts.net")
+    }
+
+    @Test fun unusableTailnetServerIsListedOrOverriddenByOwnRule() {
+        val v6 = TsDnsRoute("ipv6.example", listOf(srv("fd7a:115c:a1e0::53", tailnet = true)))
+        val alone = setupWith(v6)
+        assertEquals(listOf(v6), tailnetRoutes(alone))
+        assertEquals("These names won't resolve: unbraid can't use this kind of server", tailnetRuleLine(v6, alone, on))
+
+        val covered = setupWith(v6, own = listOf(DnsRule("ipv6.example", "192.168.1.1", "ts")))
+        assertEquals(listOf(v6), tailnetRoutes(covered))
+        assertEquals("Your rule for ipv6.example is used instead", tailnetRuleLine(v6, covered, on))
     }
 }

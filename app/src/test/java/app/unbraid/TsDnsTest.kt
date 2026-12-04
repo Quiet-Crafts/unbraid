@@ -95,22 +95,40 @@ class TsDnsTest {
         val t = TsDns.parse(report(route("localhost", res("192.0.2.1")), route("10.in-addr.arpa", res("192.0.2.1")), route("home.arpa", res("192.0.2.1")),
             route("bad_name", res("192.0.2.1")), route(".", res("192.0.2.1")), route("LAN", res("192.0.2.1")), route("lan.", res("192.0.2.9"))))!!
         val s = listOf(TsDnsServer("192.0.2.1", false, false))
-        // The reverse lookup 10.in-addr.arpa is dropped, not listed.
+        // An explicit reverse lookup (with a resolver) is kept, not applied, and listed after the ordinary routes.
         assertEquals(listOf(TsDnsRoute(".", s, applies = false), TsDnsRoute("home.arpa", s),
-            TsDnsRoute("lan", s), TsDnsRoute("localhost", s, applies = false)), t.routes)
+            TsDnsRoute("lan", s), TsDnsRoute("localhost", s, applies = false), TsDnsRoute("10.in-addr.arpa", s, applies = false)), t.routes)
         // The root without resolvers too: listed, never applied.
         assertEquals(listOf(TsDnsRoute(".", emptyList(), applies = false)), TsDns.parse(report(route(".")))!!.routes)
     }
 
     /**
-     * A Headscale's own reverse-lookup routes (one per /16 of the tailnet range, and its IPv6 one) are dropped before
-     * the cap, so the admin's real route, which sorts after them, survives and applies.
+     * A Headscale's own reverse-lookup routes (no resolvers, one per /16 of the tailnet range and its IPv6 one) are
+     * dropped before the cap, so the admin's real route, which sorts after them, survives and applies. An admin's
+     * explicit reverse-lookup route (with a resolver) is kept in the copy, marked not applies.
      */
     @Test fun reverseLookupRoutesNeverCrowdOutTheAdminsRoutes() {
-        val reverse = (64..127).map { route("$it.100.in-addr.arpa") } + route("0.e.1.a.c.5.1.1.a.7.d.f.ip6.arpa")
-        val t = TsDns.parse(report(*(reverse + route("corp.example", res("100.64.0.53", true))).toTypedArray()))!!
-        assertEquals(listOf(TsDnsRoute("corp.example", listOf(TsDnsServer("100.64.0.53", true, false)))), t.routes) // applies (the default)
+        val auto = (64..127).map { route("$it.100.in-addr.arpa") } + route("0.e.1.a.c.5.1.1.a.7.d.f.ip6.arpa")
+        val srv = listOf(TsDnsServer("100.64.0.53", true, false))
+        val t = TsDns.parse(report(*(auto + route("corp.example", res("100.64.0.53", true))).toTypedArray()))!!
+        assertEquals(listOf(TsDnsRoute("corp.example", srv)), t.routes) // applies (the default)
         assertTrue(t.routes.single().applies)
+
+        // Explicit reverse-lookup routes (with resolvers) survive alongside the dropped auto ones, marked not applies,
+        // and listed after the ordinary routes: they hold no place of the cap the ordinary ones share.
+        val explicitV4 = route("168.192.in-addr.arpa", res("100.64.0.53", true))
+        val explicitV6 = route("8.b.d.0.1.0.0.2.ip6.arpa", res("100.64.0.53", true))
+        val mixed = TsDns.parse(report(*(auto + listOf(explicitV4, explicitV6, route("corp.example", res("100.64.0.53", true)))).toTypedArray()))!!
+        assertEquals(listOf(
+            TsDnsRoute("corp.example", srv, applies = true),
+            TsDnsRoute("168.192.in-addr.arpa", srv, applies = false),
+            TsDnsRoute("8.b.d.0.1.0.0.2.ip6.arpa", srv, applies = false),
+        ), mixed.routes)
+        assertFalse(mixed.routes[1].applies)
+        assertFalse(mixed.routes[2].applies)
+        // If both an auto (no resolvers) and explicit (with resolver) entry appear for the same zone, the explicit one stays.
+        val dup = TsDns.parse(report(route("10.in-addr.arpa"), route("10.in-addr.arpa", res("100.64.0.53", true))))!!
+        assertEquals(listOf(TsDnsRoute("10.in-addr.arpa", srv, applies = false)), dup.routes)
     }
 
     /** The same rules in another order, duplicates too, give the same copy: a reordered report is no change. */
@@ -147,6 +165,30 @@ class TsDnsTest {
         assertEquals(TsDns.MAX_ROUTES, TsDns.parse(report(*many.toTypedArray()))!!.routes.size)
         val wide = TsDns.parse(report(route("w.test", *(1..TsDns.MAX_SERVERS + 2).map { res("192.0.2.$it") }.toTypedArray())))!!
         assertEquals((1..TsDns.MAX_SERVERS).map { TsDnsServer("192.0.2.$it", false, false) }, wide.routes.single().servers)
+    }
+
+    /**
+     * The cap is the ordinary routes' own: an explicit reverse-lookup route keeps a list of its own, capped on its own and
+     * listed after theirs, so 64 ordinary ones plus a reverse one keep all 64 (the reverse one takes no place of theirs).
+     */
+    @Test fun anExplicitReverseRouteNeverTakesAnOrdinaryRoutesPlaceAtTheCap() {
+        val srv = listOf(TsDnsServer("192.0.2.53", false, false))
+        val many = (1..TsDns.MAX_ROUTES).map { route("n%03d.test".format(it), res("192.0.2.1")) }
+        val t = TsDns.parse(report(*(many + route("168.192.in-addr.arpa", res("192.0.2.53"))).toTypedArray()))!!
+        assertEquals(TsDns.MAX_ROUTES + 1, t.routes.size)
+        assertEquals((1..TsDns.MAX_ROUTES).map { "n%03d.test".format(it) }, t.routes.dropLast(1).map { it.names })
+        assertEquals(TsDnsRoute("168.192.in-addr.arpa", srv, applies = false), t.routes.last())
+
+        // The reverse list is capped and sorted apart, and the whole copy stays the same whatever order it comes in.
+        val reverses = (1..TsDns.MAX_ROUTES + 2).map { route("$it.10.in-addr.arpa", res("192.0.2.53")) }
+        val capped = TsDns.parse(report(*(many + reverses).toTypedArray()))!!
+        assertEquals(TsDns.MAX_ROUTES * 2, capped.routes.size)
+        assertEquals((1..TsDns.MAX_ROUTES).map { "n%03d.test".format(it) }, capped.routes.take(TsDns.MAX_ROUTES).map { it.names })
+        val kept = capped.routes.drop(TsDns.MAX_ROUTES).map { it.names }
+        assertEquals(TsDns.MAX_ROUTES, kept.size)
+        assertTrue(kept.all { TsDns.isReverse(it) })
+        assertEquals(kept.sorted(), kept)
+        assertEquals(capped, TsDns.parse(report(*(many + reverses).reversed().toTypedArray()))!!)
     }
 
     /** Starting, signed out, unavailable, then the same rules again: the copy is kept, its rules never once cleared. */

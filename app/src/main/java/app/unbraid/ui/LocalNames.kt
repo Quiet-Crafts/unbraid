@@ -151,11 +151,11 @@ internal fun tailnetSetUp(setup: Setup, tsStored: Boolean): Boolean =
     setup.tailscale || tsStored || tailnetCopy(setup) != null
 
 /**
- * The tailnet routes shown under "From your tailnet": every route of [tailnetCopy], without reverse-lookup entries
- * ([TsDns.REVERSE], dropped on parse and filtered here too for any older saved copy).
+ * The tailnet routes shown under "From your tailnet": every route of [tailnetCopy], without auto-generated
+ * reverse-lookup entries (no resolvers, dropped on parse and filtered here too for any older saved copy).
  */
 internal fun tailnetRoutes(setup: Setup): List<TsDnsRoute> =
-    tailnetCopy(setup)?.routes.orEmpty().filter { r -> TsDns.REVERSE.none { Sites.under(r.names, it) } }
+    tailnetCopy(setup)?.routes.orEmpty().filterNot { r -> TsDns.isReverse(r.names) && r.servers.isEmpty() }
 
 /** The "Use your tailnet's rules" switch sub line: where the rules live, or why the switch is held off. */
 internal fun tailnetSwitchSub(setup: Setup): String =
@@ -178,16 +178,22 @@ private const val TS_ALREADY = "Not applied: your tailnet's names are answered t
 /** What "From your tailnet" says when the copy's sign-in is in doubt: its names are refused until a Running Tailscale reports them again. */
 internal const val TAILNET_SIGN_IN = "Waiting for Tailscale to sign in again. Until then these names are refused."
 
-/** Why the compiler refuses a route's names while the copy's sign-in is in doubt, as one row says it ([tailnetRuleLine]). */
-private const val SIGN_IN_WANTED = "waiting for Tailscale to sign in again"
-
 /** One route's sub line while the sign-in is in doubt: exactly the rows [TAILNET_SIGN_IN] stands for. */
-internal const val TAILNET_ROW = "These names won't resolve: $SIGN_IN_WANTED"
+internal const val TAILNET_ROW = "Refused until Tailscale signs in again"
+
+/** One route's sub line for an admin's explicit reverse-lookup rule (with resolvers), whose names are refused. */
+internal const val TAILNET_REVERSE = "Not supported: reverse lookups for these addresses are refused"
+
+/**
+ * How a row says its names are answered, and nothing else does: [tailnetSummary] counts a route as used by exactly this,
+ * the row's own line ([tailnetRuleLine], [compiledLine]), so the summary and the rows can never disagree.
+ */
+private const val ANSWERED = "Answered by "
 
 /**
  * One tailnet route's sub line, matching what the compiler ([DnsRules.all]) does with it: off while Reach your tailnet
- * or the switch is off, why a listed-only route doesn't apply, which of your own rules wins, or the server and path
- * it uses, or why it is refused ([DnsRules.tailnet], the compiler's own loop).
+ * or the switch is off, why an explicit reverse-lookup or listed-only route doesn't apply, which of your own rules
+ * wins, or the server and path it uses, or why it is refused ([DnsRules.tailnet], the compiler's own loop).
  */
 internal fun tailnetRuleLine(
     route: TsDnsRoute, setup: Setup, vpn: VpnState,
@@ -199,14 +205,32 @@ internal fun tailnetRuleLine(
         !setup.home.tailscale -> "Not used while Reach your tailnet is off"
         !setup.prefs.tailnetDns -> "Not used: the switch is off"
         route.names == "." -> "Not applied: $APP doesn't override all DNS"
+        TsDns.isReverse(route.names) && route.servers.isNotEmpty() -> TAILNET_REVERSE
         !route.applies -> DnsRules.refusal(route.names)?.let { "Not applied: ${it.replaceFirstChar(Char::lowercase)}" } ?: TS_ALREADY
         Compiler.tsDomains(setup.home, reported).any { Sites.under(route.names, it) } ->
-            if (route.servers.isEmpty()) "Answered by Tailscale · ${liveState("ts", setup, vpn)}" else TS_ALREADY
+            if (route.servers.isEmpty()) "${ANSWERED}Tailscale · ${liveState("ts", setup, vpn)}" else TS_ALREADY
         own != null -> "Your rule for ${own.names} is used instead"
         Sites.under(route.names, "ts.net") -> TS_ALREADY
         magic != null && Sites.under(route.names, magic) -> "Not applied: device names under $magic are off in Tailscale › Advanced"
         else -> compiledLine(route, setup, vpn, unusable, tailnetCopy(setup)?.confirmed != false)
     }
+}
+
+/**
+ * Summary line under "From your tailnet": counts the listed routes and how many aren't used, a route being used exactly
+ * when its own row says its names are answered ([ANSWERED]). Null while the switch (or Reach your tailnet) is off, or when
+ * there are no listed routes.
+ */
+internal fun tailnetSummary(
+    setup: Setup, vpn: VpnState,
+    reported: String? = vpn.tsSuffix, unusable: Set<String> = unusableRoutes(setup, vpn),
+): String? {
+    if (!setup.home.tailscale || !setup.prefs.tailnetDns) return null
+    val routes = tailnetRoutes(setup)
+    if (routes.isEmpty()) return null
+    val notUsed = routes.count { !tailnetRuleLine(it, setup, vpn, reported, unusable).startsWith(ANSWERED) }
+    val count = if (routes.size == 1) "1 rule" else "${routes.size} rules"
+    return if (notUsed == 0) "$count from your tailnet, all used" else "$count from your tailnet, $notUsed not used"
 }
 
 /**
@@ -223,14 +247,13 @@ internal fun tailnetSignInDue(setup: Setup, vpn: VpnState, unusable: Set<String>
 private fun compiledLine(route: TsDnsRoute, setup: Setup, vpn: VpnState, unusable: Set<String>, confirmed: Boolean): String {
     val (rule, no) = DnsRules.tailnet(route, setup, unusable, confirmed)
     val def = setup.route(setup.defaultRoute)
-    if (no != null) return "These names won't resolve: " + when {
-        no.signIn -> SIGN_IN_WANTED
+    if (no != null) return if (no.signIn) TAILNET_ROW else "These names won't resolve: " + when {
         !no.noExit -> no.outside?.let { "$it isn't reached through Tailscale" } ?: "$APP can't use this kind of server"
         setup.defaultRoute == DIRECT -> "your default route is Direct"
         setup.defaultRoute == BLOCK -> "your default route is Block"
         else -> "${def?.name ?: "your default route"} has no tunnel right now"
     }
-    val by = "Answered by ${if (rule.server == DnsRules.TAILNET_DNS) "Tailscale" else rule.server}"
+    val by = ANSWERED + if (rule.server == DnsRules.TAILNET_DNS) "Tailscale" else rule.server
     return when {
         rule.via == DnsRules.VIA_TAILNET -> "$by · ${liveState("ts", setup, vpn)}"
         vpn.phase != VpnState.Phase.On -> "$by · asked through ${def?.name} · $WAITING"
@@ -450,6 +473,14 @@ private fun LazyListScope.localNames(
         item("tailnet-label") { SectionLabel("From your tailnet") }
         val tsRoutes = tailnetRoutes(setup)
         val signIn = tailnetSignInDue(setup, vpn, unusable)
+        tailnetSummary(setup, vpn, unusable = unusable)?.let { summary ->
+            item("tailnet-summary") {
+                Text(
+                    summary,
+                    style = Type.caption, color = Ink.dim, modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
+                )
+            }
+        }
         val tailnetRows = 1 + tsRoutes.size
         val switchOn = setup.home.tailscale && setup.prefs.tailnetDns
         item("tailnet-switch") {

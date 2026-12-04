@@ -306,4 +306,26 @@ class DnsRulesTest {
         // With the switch off none of it was ever applied, so none of it is refused.
         assertEquals(listOf(own), DnsRules.all(s.copy(prefs = s.prefs.copy(tailnetDns = false))))
     }
+
+    /** An explicit reverse-lookup route (with resolvers) is refused as a no-tunnel rule; an auto one (no resolvers) is skipped. */
+    @Test fun explicitReverseLookupRoutesAreRefusedAndAutoReverseSkipped() {
+        fun srv(a: String, t: Boolean = false) = TsDnsServer(a, t, false)
+        val copy = TailnetDns("https://controlplane.tailscale.com", "", "", listOf(
+            TsDnsRoute("10.in-addr.arpa", listOf(srv("100.64.0.53", true)), applies = false),
+            TsDnsRoute("8.b.d.0.1.0.0.2.ip6.arpa", listOf(srv("8.8.8.8")), applies = false),
+            TsDnsRoute("64.100.in-addr.arpa", emptyList()),
+            TsDnsRoute("corp.example", listOf(srv("100.64.0.53", true))),
+        ))
+        val s = Setup(routes = listOf(Route("nl", Location("nord", 153, "NL", "Netherlands"))), defaultRoute = "nl",
+            home = Home(tailscale = true, tsDns = copy))
+        assertEquals(listOf(
+            DnsRule("10.in-addr.arpa", "", ""),
+            DnsRule("8.b.d.0.1.0.0.2.ip6.arpa", "", ""),
+            DnsRule("corp.example", "100.64.0.53", "tailnet"),
+        ), DnsRules.all(s))
+        assertFalse(DnsRules.answer("1.0.0.10.in-addr.arpa", s)!!.placed)
+        assertFalse(DnsRules.answer("1.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa", s)!!.placed)
+        assertNull(DnsRules.answer("1.0.64.100.in-addr.arpa", s))
+        assertEquals(emptyList<DnsRule>(), DnsRules.all(s.copy(prefs = s.prefs.copy(tailnetDns = false))))
+    }
 }
