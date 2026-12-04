@@ -135,6 +135,10 @@ private fun count(n: Int) = if (n == 1) "1 app" else "$n apps"
  * The default card's overline: how many apps use the default route ([total], null before the app list may be read) and
  * how many of them chose it ([chosen]); the rest follow the default and move with it.
  */
+/** The apps the default card counts and shows: those on the default, less hidden system parts that follow it. */
+internal fun defaultApps(apps: List<AppInfo>, setup: app.unbraid.data.Setup) =
+    apps.filter { setup.routeOf(it.pkg) == setup.defaultRoute && (!it.system || it.pkg in setup.apps) }.map { it.pkg }
+
 internal fun defaultLabel(total: Int?, chosen: Int) = when {
     total == null -> "All other apps"
     chosen == 0 -> "All other apps · $total"
@@ -367,8 +371,9 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     // Block is built in too: listed last, once an app or a website is on it.
     val exceptions = (shown.routes.map { it.id } + DIRECT + BLOCK).filter { it != shown.defaultRoute && it !in hidden && (!app.unbraid.data.builtIn(it) || it in byRoute || it in sitesBy) }
     val labels = remember(apps) { apps.associate { it.pkg to it.label } }
-    // The default carries every app not sent elsewhere; its preview shows user apps, not system ones.
-    val defaultPkgs = remember(apps, shown) { apps.filter { shown.routeOf(it.pkg) == shown.defaultRoute }.sortedBy { it.system }.map { it.pkg } }
+    // The default carries every app not sent elsewhere. Its card counts and shows them as the Apps list does by default:
+    // hidden system parts (no icon to open) left out, unless one was given this route of its own.
+    val defaultPkgs = remember(apps, shown) { defaultApps(apps, shown) }
     // Of those, the apps that chose the default: they stay when the default changes.
     val chosenDefault = defaultPkgs.count { !shown.follows(it) }
     // A new default moves the apps that follow the default: asked first when there are any.
@@ -983,7 +988,8 @@ private fun RouteRow(
     val apps = @Composable {
         // Websites only: their mark in place of the empty app slot.
         if (pkgs.isEmpty() && sites.isNotEmpty()) Box(Modifier.size(24.dp).clip(RoundedCornerShape(8.dp)).background(Ink.surfaceTop), Alignment.Center) { Icon(Icons.link, null, Modifier.size(16.dp), tint = Ink.text) }
-        else AppStack(ui, pkgs, labels, edge = if (direct) Ink.ground else fill)
+        // The default's line already counts its apps: no "+N" beside its icons to read against it.
+        else AppStack(ui, pkgs, labels, edge = if (direct) Ink.ground else fill, more = !full)
         // The helper is reached through its package: this row's own [appsLabel] parameter shadows its name.
         val text = appsLabel ?: if (hideApps && sites.isEmpty()) "App list unavailable" else app.unbraid.ui.appsLabel(pkgs, labels, sites)
         Text(text, style = Type.caption, color = if (pkgs.isEmpty() && sites.isEmpty()) Ink.dim else Ink.text, maxLines = if (stacked || full) 2 else 1, overflow = TextOverflow.Ellipsis)
@@ -1040,14 +1046,14 @@ private fun ExitLine(r: ExitReport, pending: Boolean) = Row(verticalAlignment = 
 
 /** Up to five overlapping icons, then a "+N" pill; an empty slot when no app is assigned. */
 @Composable
-private fun AppStack(ui: Ui, pkgs: List<String>, labels: Map<String, String>, edge: Color) = Row(
+private fun AppStack(ui: Ui, pkgs: List<String>, labels: Map<String, String>, edge: Color, more: Boolean = true) = Row(
     Modifier.height(24.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy((-6).dp),
 ) {
     if (pkgs.isEmpty()) Box(Modifier.size(24.dp).dashed(RoundedCornerShape(8.dp)))
     pkgs.take(5).forEach { pkg ->
         Box(Modifier.border(1.5.dp, edge, RoundedCornerShape(8.dp))) { AppIcon(ui, pkg, labels[pkg] ?: pkg, 24.dp) }
     }
-    if (pkgs.size > 5) Text(
+    if (more && pkgs.size > 5) Text(
         "+${pkgs.size - 5}", style = Type.code.copy(fontSize = 11.sp), color = Ink.text, maxLines = 1,
         modifier = Modifier.padding(start = 10.dp).height(24.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(12.dp)).background(Ink.surfaceTop)
             .padding(horizontal = 7.dp).wrapContentHeight(Alignment.CenterVertically),

@@ -18,6 +18,7 @@ import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.ui.FOLLOW
 import app.unbraid.ui.defaultLabel
+import app.unbraid.ui.defaultApps
 import app.unbraid.ui.dropText
 import app.unbraid.ui.dropLabel
 import app.unbraid.ui.keepName
@@ -85,6 +86,13 @@ class ScreenTextTest {
         assertEquals("All other apps · 12", defaultLabel(12, 0))
         assertEquals("12 apps · 2 chosen", defaultLabel(12, 2))
         assertEquals("1 app · 1 chosen", defaultLabel(1, 1))
+        // Hidden system parts (no icon) that follow the default aren't counted, as the Apps list hides them; one given a route is.
+        val list = listOf(
+            app.unbraid.ui.AppInfo("a.user", "User", false, 1), app.unbraid.ui.AppInfo("a.part", "Part", true, 2),
+            app.unbraid.ui.AppInfo("a.chosen", "Chosen part", true, 3), app.unbraid.ui.AppInfo("a.away", "Away", false, 4),
+        )
+        val setup = Setup(defaultRoute = DIRECT, apps = mapOf("a.chosen" to DIRECT, "a.away" to "r1"))
+        assertEquals(listOf("a.user", "a.chosen"), defaultApps(list, setup))
     }
 
     /** Removing a route says what is lost before it goes. */
