@@ -1,6 +1,7 @@
 package app.unbraid
 
 import app.unbraid.data.DIRECT
+import app.unbraid.data.DnsRule
 import app.unbraid.data.Home
 import app.unbraid.data.Link
 import app.unbraid.data.Manual
@@ -1578,6 +1579,236 @@ class CompilerTest {
         assertThrows(IllegalArgumentException::class.java) { WgConf.parse(FRITZ.replace("PersistentKeepalive = 25", "PersistentKeepalive = soon"), "x") }
         val provider = compile(example)["endpoints"]!!.jsonArray.map { it.jsonObject }.first { it["type"]!!.jsonPrimitive.content == "wireguard" }
         assertEquals("25", provider["peers"]!!.jsonArray[0].jsonObject["persistent_keepalive_interval"]!!.jsonPrimitive.content)
+    }
+
+    // ---- local-name DNS rules ----
+
+    @Test fun aRuleAnswersItsNamesThroughItsTunnelOnly() {
+        val rule = DnsRule("lan", "192.168.1.1", "ts")
+        val s = example.copy(
+            home = Home(tailscale = true, subnets = listOf("192.168.1.0/24")),
+            prefs = Prefs(dnsRules = listOf(rule)),
+        )
+        val raw = compile(s)
+        val dns = raw["dns"]!!.jsonObject
+        val server = raw.dnsServers()["dns-rule-0"]!!
+        assertEquals("udp", server.str("type"))
+        assertEquals("192.168.1.1", server.str("server"))
+        // No port of its own (53 is the default), so a rule's server is never read as the filter by its port.
+        assertNull(server.str("server_port"))
+        assertEquals(Compiler.TS_TAG, server.str("detour"))
+
+        val asked = mutableListOf<String>()
+        assertEquals("fake", RoutingProbe.lookup(dns, "com.a", "printer.lan", "A") { srv, _, _ ->
+            asked += srv; RoutingProbe.Answer.Address
+        })
+        assertEquals(listOf("dns-rule-0"), asked)
+        assertEquals("dns-rule-0", RoutingProbe.lookup(dns, "com.a", "printer.lan", "TXT"))
+        assertEquals("empty", RoutingProbe.lookup(dns, "com.a", "printer.lan", "HTTPS"))
+        assertEquals("empty", RoutingProbe.lookup(dns, "com.a", "printer.lan", "SVCB"))
+        // Timeout / tunnel down fails closed, never falls through to fake or local.
+        assertEquals("reject", RoutingProbe.lookup(dns, "com.a", "printer.lan", "A") { _, _, _ -> RoutingProbe.Answer.Timeout })
+
+        // Names outside the rule keep their usual DNS without touching the rule's server.
+        asked.clear()
+        assertEquals("fake", RoutingProbe.lookup(dns, "com.a", "example.com", "A") { srv, _, _ ->
+            asked += srv; RoutingProbe.Answer.Address
+        })
+        assertTrue(asked.isEmpty())
+        assertEquals("dns-r-us", RoutingProbe.lookup(dns, "com.a", "example.com", "TXT"))
+
+        // Overlap with home WireGuard: the rule's chosen via ("ts") still decides the detour, not homeVia's wg-first order.
+        val overlap = s.copy(home = s.home.copy(wg = WgConf.parse(FRITZ, "Home").copy(allowedIps = listOf("192.168.1.0/24"))))
+        assertEquals(Compiler.TS_TAG, compile(overlap).dnsServers()["dns-rule-0"]!!.str("detour"))
+
+        // RestoreTraffic still parses the compiled config cleanly. What a rule's names do is the rule's own until the
+        // preview is given rules their meaning: its walk stays unknown, never Direct and never a route.
+        val preview = app.unbraid.data.RestoreTraffic.Config(raw.toString(), s)
+        assertNotNull(app.unbraid.data.RestoreTraffic.lookup(preview, setOf("com.a"), "printer.lan", "A"))
+        assertNotNull(app.unbraid.data.RestoreTraffic.lookup(preview, setOf("com.a"), "printer.lan", "TXT"))
+        assertNull(app.unbraid.data.RestoreTraffic.connect(preview, setOf("com.a"), "printer.lan"))
+    }
+
+    @Test fun aNameTheHomeServerDoesNotKnowStaysUnknown() {
+        val s = example.copy(
+            home = Home(tailscale = true, subnets = listOf("192.168.1.0/24")),
+            prefs = Prefs(dnsRules = listOf(DnsRule("lan", "192.168.1.1", "ts"))),
+        )
+        val dns = compile(s)["dns"]!!.jsonObject
+        val out = RoutingProbe.lookup(dns, "com.a", "missing.lan", "A") { _, _, _ -> RoutingProbe.Answer.Nxdomain }
+        assertEquals("nxdomain", out)
+    }
+
+    @Test fun aRuleWithoutItsTunnelRefusesItsNames() {
+        val rule = DnsRule("lan", "192.168.1.1", "ts")
+        val off = example.copy(
+            home = Home(tailscale = false, subnets = listOf("192.168.1.0/24")),
+            prefs = Prefs(lan = true, dnsRules = listOf(rule)),
+        )
+        val exitOnly = off.copy(routes = off.routes + Route("ts", tsExit = "nas"), defaultRoute = "ts")
+        for (s in listOf(off, exitOnly)) {
+            val raw = compile(s)
+            assertNull(raw.dnsServers()["dns-rule-0"])
+            val dns = raw["dns"]!!.jsonObject
+            for (type in listOf("A", "AAAA", "TXT", "HTTPS", "SVCB")) {
+                assertEquals(type, "reject", RoutingProbe.lookup(dns, "com.a", "printer.lan", type))
+            }
+        }
+    }
+
+    @Test fun aRuleBeatsTheLocalNetworkResolver() {
+        val rule = DnsRule("lan", "192.168.1.1", "ts")
+        val placeable = example.copy(
+            home = Home(tailscale = true, subnets = listOf("192.168.1.0/24")),
+            prefs = Prefs(lan = true, dnsRules = listOf(rule)),
+        )
+        val dnsOn = compile(placeable)["dns"]!!.jsonObject
+        assertEquals("fake", RoutingProbe.lookup(dnsOn, "com.a", "printer.lan", "A"))
+        assertEquals("dns-rule-0", RoutingProbe.lookup(dnsOn, "com.a", "printer.lan", "TXT"))
+        assertEquals("local", RoutingProbe.lookup(dnsOn, "com.a", "box.fritz.box", "A"))
+
+        val dnsOff = compile(placeable.copy(home = Home(tailscale = false)))["dns"]!!.jsonObject
+        assertEquals("reject", RoutingProbe.lookup(dnsOff, "com.a", "printer.lan", "A"))
+        assertEquals("reject", RoutingProbe.lookup(dnsOff, "com.a", "printer.lan", "TXT"))
+    }
+
+    @Test fun blockStillWinsOverARule() {
+        val s = example.copy(
+            home = Home(tailscale = true, subnets = listOf("192.168.1.0/24")),
+            apps = example.apps + ("com.barred" to app.unbraid.data.BLOCK),
+            sites = mapOf("blocked.lan" to app.unbraid.data.BLOCK),
+            prefs = Prefs(lan = true, blockLan = false, dnsRules = listOf(DnsRule("lan", "192.168.1.1", "ts"))),
+        )
+        val dns = compile(s)["dns"]!!.jsonObject
+        for (type in listOf("A", "AAAA", "TXT", "HTTPS", "SVCB", "PTR")) {
+            assertEquals("barred $type", "reject", RoutingProbe.lookup(dns, "com.barred", "printer.lan", type))
+            assertEquals("unattributed $type", "reject", RoutingProbe.lookup(dns, "", "printer.lan", type))
+            assertEquals("blocked site $type", "reject", RoutingProbe.lookup(dns, "com.a", "blocked.lan", type))
+        }
+        // Engine-originated lookups (no TUN inbound) still reach the rule.
+        assertEquals("dns-rule-0", RoutingProbe.lookup(dns, "", "printer.lan", "TXT", inbound = ""))
+    }
+
+    @Test fun aSocksCompanionNeverAsksARuleName() {
+        val setup = Setup(
+            routes = listOf(socks),
+            defaultRoute = DIRECT,
+            apps = mapOf("com.target" to socks.id, "com.proxy" to DIRECT),
+            home = Home(tailscale = true, subnets = listOf("192.168.1.0/24")),
+            prefs = Prefs(dnsRules = listOf(DnsRule("lan", "192.168.1.1", "ts"))),
+        )
+        val dns = Json.parseToJsonElement(Compiler.compile(socksInput(setup))).jsonObject["dns"]!!.jsonObject
+        for (type in listOf("A", "AAAA", "TXT", "HTTPS", "SVCB")) {
+            assertEquals(type, "reject", RoutingProbe.lookup(dns, "com.proxy", "printer.lan", type))
+        }
+        // Non-rule names still go to local for the companion.
+        assertEquals("local", RoutingProbe.lookup(dns, "com.proxy", "example.com", "A"))
+        assertEquals("local", RoutingProbe.lookup(dns, "com.proxy", "example.com", "TXT"))
+    }
+
+    @Test fun theLongerRuleWins() {
+        val s = example.copy(
+            home = Home(tailscale = true, subnets = listOf("192.168.1.0/24")),
+            prefs = Prefs(dnsRules = listOf(
+                DnsRule("lan", "192.168.1.1", "ts"),
+                DnsRule("media.lan", "192.168.1.2", "ts"),
+            )),
+        )
+        val raw = compile(s)
+        val dns = raw["dns"]!!.jsonObject
+        assertEquals("192.168.1.1", raw.dnsServers()["dns-rule-0"]!!.str("server"))
+        assertEquals("192.168.1.2", raw.dnsServers()["dns-rule-1"]!!.str("server"))
+
+        val asked = mutableListOf<String>()
+        assertEquals("fake", RoutingProbe.lookup(dns, "com.a", "tv.media.lan", "A") { srv, _, _ ->
+            asked += srv; RoutingProbe.Answer.Address
+        })
+        assertEquals(listOf("dns-rule-1"), asked)
+        assertEquals("dns-rule-1", RoutingProbe.lookup(dns, "com.a", "tv.media.lan", "TXT"))
+        assertEquals("dns-rule-1", RoutingProbe.lookup(dns, "com.a", "media.lan", "TXT"))
+        // Unknown under media.lan stays unknown (never falls through to the shorter lan rule).
+        assertEquals("nxdomain", RoutingProbe.lookup(dns, "com.a", "ghost.media.lan", "A") { _, _, _ -> RoutingProbe.Answer.Nxdomain })
+
+        asked.clear()
+        assertEquals("fake", RoutingProbe.lookup(dns, "com.a", "printer.lan", "A") { srv, _, _ ->
+            asked += srv; RoutingProbe.Answer.Address
+        })
+        assertEquals(listOf("dns-rule-0"), asked)
+        assertEquals("dns-rule-0", RoutingProbe.lookup(dns, "com.a", "printer.lan", "TXT"))
+    }
+
+    @Test fun aRuleServerOutsideItsTunnelIsRefused() {
+        val s = example.copy(
+            home = Home(tailscale = true, subnets = listOf("192.168.1.0/24")),
+            prefs = Prefs(dnsRules = listOf(DnsRule("lan", "192.168.50.1", "ts"))),
+        )
+        val raw = compile(s)
+        assertNull(raw.dnsServers()["dns-rule-0"])
+        val dns = raw["dns"]!!.jsonObject
+        for (type in listOf("A", "AAAA", "TXT", "HTTPS", "SVCB")) {
+            assertEquals(type, "reject", RoutingProbe.lookup(dns, "com.a", "printer.lan", type))
+        }
+    }
+
+    /** A rule that goes through the home WireGuard answers nothing while there is none: never another resolver's answer. */
+    @Test fun aWireGuardRuleWithoutHomeWireGuardRefusesItsNames() {
+        val s = example.copy(prefs = Prefs(dnsRules = listOf(DnsRule("lan", "192.168.178.10", "wg"))))
+        assertNull(s.home.wg)
+        val raw = compile(s)
+        assertNull(raw.dnsServers()["dns-rule-0"])
+        val dns = raw["dns"]!!.jsonObject
+        for (type in listOf("A", "AAAA", "TXT", "HTTPS", "SVCB")) {
+            assertEquals(type, "reject", RoutingProbe.lookup(dns, "com.a", "printer.lan", type))
+        }
+        // With the home WireGuard there, the same rule answers its names through it.
+        val withWg = s.copy(home = s.home.copy(wg = WgConf.parse(FRITZ, "Home")))
+        val raw2 = compile(withWg)
+        assertEquals("home-wg", raw2.dnsServers()["dns-rule-0"]!!.str("detour"))
+        assertEquals("dns-rule-0", RoutingProbe.lookup(raw2["dns"]!!.jsonObject, "com.a", "printer.lan", "TXT"))
+    }
+
+    /** A rule's names go to the rule's own server and its stand-in, never to the filter's resolver, though the filter is on. */
+    @Test fun ruleNamesNeverReachTheFilter() {
+        val s = example.copy(
+            home = Home(tailscale = true, subnets = listOf("192.168.1.0/24")),
+            prefs = Prefs(filter = Filter("quad9", routes = true), dnsRules = listOf(DnsRule("lan", "192.168.1.1", "ts"))),
+        )
+        val raw = compile(s)
+        val dns = raw["dns"]!!.jsonObject
+        // The filter does answer other names on the routes, so the check is not empty.
+        assertEquals("9.9.9.9", raw.dnsServers()["dns-r-us"]!!.str("server"))
+        assertEquals("dns-r-us", RoutingProbe.lookup(dns, "com.a", "example.com", "TXT"))
+
+        val asked = mutableListOf<String>()
+        assertEquals("fake", RoutingProbe.lookup(dns, "com.a", "printer.lan", "A") { srv, _, _ ->
+            asked += srv; RoutingProbe.Answer.Address
+        })
+        assertEquals(listOf("dns-rule-0"), asked)
+        assertEquals("dns-rule-0", RoutingProbe.lookup(dns, "com.a", "printer.lan", "TXT"))
+        // Whichever app asks, and whatever the type: a rule's name never meets the filter.
+        for (app in listOf("com.a", "com.x", "")) for (type in listOf("A", "AAAA", "TXT", "PTR")) {
+            assertNotEquals("$app $type", "dns-filter", RoutingProbe.lookup(dns, app, "printer.lan", type))
+        }
+    }
+
+    /** A Headscale suffix a user rule's ending covers stays with the tailnet; the rule answers the names beside it. */
+    @Test fun aHeadscaleSuffixStaysWithTheTailnet() {
+        val s = example.copy(
+            home = Home(tailscale = true, tsControlUrl = "https://hs.example.com", tsSuffixAllowed = "hs.example.com",
+                wg = WgConf.parse(FRITZ, "Home")),
+            prefs = Prefs(dnsRules = listOf(DnsRule("example.com", "192.168.178.10", "wg"))),
+        )
+        val dns = compile(s, tsSuffix = "hs.example.com")["dns"]!!.jsonObject
+        for (type in listOf("A", "TXT")) {
+            assertEquals(type, "dns-tailnet", RoutingProbe.lookup(dns, "com.a", "nas.hs.example.com", type))
+            assertEquals(type, "dns-tailnet", RoutingProbe.lookup(dns, "com.a", "hs.example.com", type))
+        }
+        val asked = mutableListOf<String>()
+        assertEquals("fake", RoutingProbe.lookup(dns, "com.a", "x.example.com", "A") { srv, _, _ ->
+            asked += srv; RoutingProbe.Answer.Address
+        })
+        assertEquals(listOf("dns-rule-0"), asked)
+        assertEquals("dns-rule-0", RoutingProbe.lookup(dns, "com.a", "x.example.com", "TXT"))
     }
 
     companion object {

@@ -1,5 +1,6 @@
 package app.unbraid.data
 
+import app.unbraid.vpn.Compiler
 import java.net.IDN
 
 /**
@@ -65,4 +66,35 @@ object DnsRules {
      */
     fun validStored(rules: List<DnsRule>) = rules.size <= MAX && rules.distinctBy { it.names }.size == rules.size &&
         rules.all { it.via in VIAS && canonical(it.names) == it.names && refusal(it.names) == null && server(it.server) == it.server }
+
+    /**
+     * Whether [rule] can run in [setup]: its own tunnel is there, and its server is reached through that tunnel. "ts" is
+     * Tailscale with Reach your tailnet on (the compiler's `homeTs`); its server lies in the tailnet, Tailscale's own
+     * resolver aside, or in a private home subnet. "wg" is the home WireGuard, and its server in that peer's own ranges, or
+     * anywhere when the peer routes every address. Never another tunnel that happens to cover the same address: a rule's
+     * own via decides, not the order the home's tunnels are tried in for an app.
+     */
+    fun placeable(rule: DnsRule, setup: Setup): Boolean {
+        val ip = rule.server.takeIf { server(it) == it } ?: return false
+        val h = setup.home
+        return when (rule.via) {
+            "ts" -> h.tailscale && reaches(ip, listOf(TAILNET) + h.subnets.mapNotNull(Compiler::canonical).filter(Compiler::isPrivate))
+            "wg" -> h.wg?.let { w -> routesAll(w) || reaches(ip, Compiler.homeCidrs(w)) } == true
+            else -> false
+        }
+    }
+
+    /** The one range Tailscale always carries: an address in it is reached through the tailnet, an app's or a rule's. */
+    private const val TAILNET = "100.64.0.0/10"
+
+    /** Whether IPv4 address [ip] lies inside one of [ranges]. */
+    private fun reaches(ip: String, ranges: List<String>): Boolean {
+        val a = Compiler.ipv4(ip)?.first ?: return false
+        return ranges.any { r -> Compiler.ipv4(r)?.let { (b, len) -> (a xor b) shr (32 - len) == 0L } == true }
+    }
+
+    /** Whether [p] sends every address through its peer ("0.0.0.0/0", or the two halves that add up to it). */
+    private fun routesAll(p: WgPeer) = p.allowedIps.mapNotNull(Compiler::canonical).let { c ->
+        "0.0.0.0/0" in c || "0.0.0.0/1" in c && "128.0.0.0/1" in c
+    }
 }

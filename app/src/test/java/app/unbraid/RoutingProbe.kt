@@ -50,22 +50,55 @@ object RoutingProbe {
         return exact.orEmpty().any { it == name } || suffix.orEmpty().any { if (it.startsWith(".")) name.endsWith(it) else name == it || name.endsWith(".$it") }
     }
 
-    /** The resolver or action that answers [app]'s lookup of [name] for record [type], asked from [inbound]; an empty app means Android didn't name an owner. */
-    fun lookup(dns: JsonObject, app: String, name: String, type: String, inbound: String = "tun"): String {
+    /** What a rule's DNS server answered an `evaluate` probe with: an address, no such name, or no answer (timeout/down). */
+    enum class Answer { Address, Nxdomain, Timeout }
+
+    /**
+     * The resolver or action that answers [app]'s lookup of [name] for record [type], asked from [inbound]; an empty app
+     * means Android didn't name an owner. [answer] supplies the simulated reply of a rule's server on `evaluate`.
+     */
+    fun lookup(
+        dns: JsonObject,
+        app: String,
+        name: String,
+        type: String,
+        inbound: String = "tun",
+        answer: (server: String, name: String, type: String) -> Answer = { _, _, _ -> Answer.Address },
+    ): String {
+        var evaluated: Answer? = null
         fun match(r: JsonObject): Boolean {
             if (r.text("type") == "logical") {
                 val all = r["rules"]!!.jsonArray.map { match(it.jsonObject) }
                 return (if (r.text("mode") == "and") all.all { it } else all.any { it }) != (r.text("invert") == "true")
             }
-            val unknown = r.keys - setOf("domain", "domain_suffix", "package_name", "package_name_regex", "invert", "inbound", "query_type", "server", "action", "rcode", "rewrite_ttl")
+            val unknown = r.keys - setOf("domain", "domain_suffix", "package_name", "package_name_regex", "invert", "inbound", "query_type",
+                "server", "action", "rcode", "rewrite_ttl", "match_response", "ip_accept_any", "disable_cache", "disable_optimistic_cache")
             check(unknown.isEmpty()) { "DNS rule field the probe can't read: $unknown" }
-            val checks = listOfNotNull(named(r, name), r.list("package_name")?.contains(app), r.list("query_type")?.contains(type),
-                r.list("package_name_regex")?.any { Regex(it).containsMatchIn(app) }, r.list("inbound")?.contains(inbound))
+            if (r.text("match_response") == "true" && (evaluated == null || evaluated == Answer.Timeout)) return r.text("invert") == "true"
+            val checks = listOfNotNull(
+                named(r, name),
+                r.list("package_name")?.contains(app),
+                r.list("query_type")?.contains(type),
+                r.list("package_name_regex")?.any { Regex(it).containsMatchIn(app) },
+                r.list("inbound")?.contains(inbound),
+                if (r.text("ip_accept_any") == "true") evaluated == Answer.Address else null,
+            )
             return checks.all { it } != (r.text("invert") == "true")
         }
         for (r in dns["rules"]!!.jsonArray.map { it.jsonObject }) {
             if (!match(r)) continue
-            return when (r.text("action")) { null, "route" -> r.text("server")!!; "predefined" -> "empty"; else -> r.text("action")!! }
+            when (r.text("action")) {
+                "evaluate" -> { evaluated = answer(r.text("server")!!, name, type); continue }
+                "respond" -> return when (evaluated) {
+                    Answer.Nxdomain -> "nxdomain"
+                    // A rule's name is the rule's to answer: an app must never get a real address for one.
+                    Answer.Address -> error("respond with an address answer for $name: a rule's name never gets one")
+                    null, Answer.Timeout -> error("respond with no evaluated response")
+                }
+                null, "route" -> return r.text("server")!!
+                "predefined" -> return "empty"
+                else -> return r.text("action")!!
+            }
         }
         return dns.text("final")!!
     }
@@ -97,7 +130,7 @@ object RoutingProbe {
      */
     fun dial(route: JsonObject, dns: JsonObject, app: String, name: String, kept: String? = null, answer: List<String>? = null): Pair<String, List<String>> {
         val a = kept ?: lookup(dns, app, name, "A")
-        if (a == "reject" || a == "empty") return "none" to emptyList()
+        if (a == "reject" || a == "empty" || a == "nxdomain") return "none" to emptyList()
         // A stand-in address carries the name; any other answer is a plain address.
         var domain: String? = if (a == "fake") name else null
         var ips = listOf(if (a == "fake") "198.18.0.5" else address(a, name))

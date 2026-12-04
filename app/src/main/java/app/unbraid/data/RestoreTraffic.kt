@@ -55,10 +55,12 @@ object RestoreTraffic {
     /** UDP an exit can't carry (a Shadowsocks plugin carries TCP only): refused there. */
     const val TCP_ONLY = "tcp-only"
     private const val DIRECT_TAG = "direct"
+    /** How the compiler tags a rule's own DNS server (`dns-rule-0`): one kind of resolver, never the filter. */
+    private const val RULE_TAG = "dns-rule-"
     private const val PUBLIC = "203.0.113.80"
 
-    /** Who answered a connection's name: unbraid's filter, the provider's own blocking, the phone's network, a route's own, the home network's. */
-    enum class Resolver { Filter, Provider, Local, Route, Home }
+    /** Who answered a connection's name: unbraid's filter, the provider's own blocking, the phone's network, a route's own, the home network's, a rule's own. */
+    enum class Resolver { Filter, Provider, Local, Route, Home, Rule }
 
     /**
      * How one connection leaves: [exit] ([REJECT], [EMPTY], [TCP_ONLY], Direct, the home tunnel, the tailnet or a
@@ -300,6 +302,9 @@ object RestoreTraffic {
             val server = r?.str("server") ?: if (r == null) c.dnsFinal else null
             when {
                 r?.str("action") == "reject" -> return Step(Outcome(if (c.heldDns[i]) HELD else REJECT), c.dnsBy[i], c.dnsBy[i])
+                // A rule's own `evaluate` and `respond` say what only the rule knows (B3 gives them their meaning): the walk
+                // stays unknown here, never Direct and never a route.
+                r?.str("action") == "evaluate" || r?.str("action") == "respond" -> return null
                 server == "fake" -> { ip = c.fake; real = false }
                 server != null -> { resolver = server; host = null; rby = i?.let(c.dnsBy::get) ?: By.None }
                 else -> return null
@@ -326,14 +331,18 @@ object RestoreTraffic {
     /** A lookup alone, of question [type], for [name] by an app of user id [pkgs]: refused, answered empty, or by which resolver through which exit. */
     fun lookup(c: Config, pkgs: Set<String>, name: String, type: String): Step? {
         if (pkgs.any { it in c.left }) return Step(Outcome(DIRECT_TAG, Resolver.Local), By.AppFirst, By.AppFirst)
+        var evaluated: String? = null // the server a rule's own `evaluate` asked
         for (i in c.reach(true, pkgs)) {
             val r = c.dnsRules[i]
             if (!(match(c, r, pkgs, name, null, false, type, "udp", null) ?: return null)) continue
             val by = c.dnsBy[i]
-            return when (r.str("action")) {
-                "reject" -> Step(Outcome(if (c.heldDns[i]) HELD else REJECT), by, by)
-                "predefined" -> Step(Outcome(EMPTY), by, by)
-                else -> (r.str("server") ?: return null).let { Step(answer(c, it), by, by, it) }
+            when (r.str("action")) {
+                "reject" -> return Step(Outcome(if (c.heldDns[i]) HELD else REJECT), by, by)
+                "predefined" -> return Step(Outcome(EMPTY), by, by)
+                // A rule asks its own server: what it answered is what `respond` hands on, and a stand-in follows for addresses.
+                "evaluate" -> evaluated = r.str("server")
+                "respond" -> return (evaluated ?: return null).let { Step(answer(c, it), by, by, it) }
+                else -> return (r.str("server") ?: return null).let { Step(answer(c, it), by, by, it) }
             }
         }
         return Step(answer(c, c.dnsFinal), By.None, By.None, c.dnsFinal)
@@ -351,6 +360,9 @@ object RestoreTraffic {
         if ("domain" in r || "domain_suffix" in r) hit = host != null && c.named(host, r["domain"], r["domain_suffix"])
         for ((k, v) in r) when (k) {
             "action", "outbound", "server", "no_drop", "rewrite_ttl", "invert", "mode", "domain", "domain_suffix", "rcode" -> Unit
+            // A rule's own server is taken to have answered (what the sheet says about one rule is B3's): the response
+            // is there, so these hold, and the cache options are no condition on the question at all.
+            "match_response", "ip_accept_any", "disable_cache", "disable_optimistic_cache" -> Unit
             "type" -> if ((v as? JsonPrimitive)?.content != "logical") return null
             "rules" -> {
                 val subs = (v as? JsonArray ?: return null).map { match(c, it as? JsonObject ?: return null, pkgs, host, ip, real, dns, net, touch) ?: return null }
@@ -381,10 +393,12 @@ object RestoreTraffic {
 
     internal fun within(ip: Long, r: Pair<Long, Int>) = r.second == 0 || (r.first xor ip) shr (32 - r.second) == 0L
 
-    private fun kind(c: Config, tag: String): Resolver = when (tag) {
-        "dns-filter" -> Resolver.Filter
-        "local" -> Resolver.Local
-        "dns-tailnet" -> Resolver.Home
+    private fun kind(c: Config, tag: String): Resolver = when {
+        tag == "dns-filter" -> Resolver.Filter
+        tag == "local" -> Resolver.Local
+        tag == "dns-tailnet" -> Resolver.Home
+        // A rule's own server answers for that rule alone, never for the filter: it is written without a port of its own.
+        tag.startsWith(RULE_TAG) -> Resolver.Rule
         // The filter is written with its own port (and TLS or a path); a route's resolver with neither.
         else -> c.servers[tag]?.let { d -> if ("server_port" in d) Resolver.Filter else if (tag in c.blocking) Resolver.Provider else null } ?: Resolver.Route
     }

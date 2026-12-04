@@ -5,6 +5,7 @@ import app.unbraid.data.DIRECT
 import app.unbraid.data.DISGUISE_OPT
 import app.unbraid.data.DnsRule
 import app.unbraid.data.DnsRules
+import app.unbraid.data.Home
 import app.unbraid.data.Location
 import app.unbraid.data.OwnServer
 import app.unbraid.data.Prefs
@@ -13,11 +14,13 @@ import app.unbraid.data.Setup
 import app.unbraid.data.Socks5Profile
 import app.unbraid.data.Store
 import app.unbraid.data.VERSION
+import app.unbraid.data.WgConf
 import app.unbraid.data.newSetup
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -173,5 +176,50 @@ class DnsRulesTest {
         assertEquals(11, back.version)
         assertEquals(listOf(rule), back.prefs.dnsRules)
         assertEquals(proxy, back.routes.first { it.id == route.id }.socks5)
+    }
+
+    /** Whether a rule can run follows the tunnel it chose, never another tunnel that happens to cover the same address. */
+    @Test fun placeableFollowsTheChosenTunnel() {
+        val wgLan = WgConf.parse(CompilerTest.FRITZ, "Home").copy(allowedIps = listOf("192.168.1.0/24"))
+        val wgAll = WgConf.parse(CompilerTest.FRITZ, "Home") // has 0.0.0.0/0
+        val tsHome = newSetup().copy(home = Home(tailscale = true, subnets = listOf("192.168.1.0/24")))
+        val exitOnly = newSetup().copy(
+            routes = listOf(Route("ts", tsExit = "nas")), defaultRoute = "ts",
+            home = Home(tailscale = false, subnets = listOf("192.168.1.0/24")),
+        )
+        // Tailscale: tailnet addresses (not quad-100) and private home subnets, only while Reach your tailnet is on.
+        assertTrue(DnsRules.placeable(DnsRule("lan", "100.64.0.5", "ts"), tsHome))
+        assertTrue(DnsRules.placeable(DnsRule("lan", "192.168.1.1", "ts"), tsHome))
+        assertFalse(DnsRules.placeable(DnsRule("lan", "100.100.100.100", "ts"), tsHome))
+        assertFalse(DnsRules.placeable(DnsRule("lan", "192.168.50.1", "ts"), tsHome))
+        assertFalse(DnsRules.placeable(DnsRule("lan", "8.8.8.8", "ts"), tsHome.copy(home = tsHome.home.copy(subnets = listOf("8.8.8.0/24")))))
+        assertFalse(DnsRules.placeable(DnsRule("lan", "100.64.0.5", "ts"), exitOnly))
+        assertFalse(DnsRules.placeable(DnsRule("lan", "192.168.1.1", "ts"), exitOnly))
+
+        // Home WireGuard: its allowed ranges, or any valid IPv4 when the peer routes 0.0.0.0/0 (never quad-100).
+        val wgOnly = newSetup().copy(home = Home(wg = wgLan))
+        assertTrue(DnsRules.placeable(DnsRule("lan", "192.168.1.1", "wg"), wgOnly))
+        assertFalse(DnsRules.placeable(DnsRule("lan", "10.0.0.53", "wg"), wgOnly))
+        assertFalse(DnsRules.placeable(DnsRule("lan", "192.168.1.1", "ts"), wgOnly))
+        val wgFull = newSetup().copy(home = Home(wg = wgAll))
+        assertTrue(DnsRules.placeable(DnsRule("lan", "10.0.0.53", "wg"), wgFull))
+        assertTrue(DnsRules.placeable(DnsRule("lan", "1.1.1.1", "wg"), wgFull))
+        assertFalse(DnsRules.placeable(DnsRule("lan", "100.100.100.100", "wg"), wgFull))
+
+        // Disjoint tunnels: each rule checks ONLY the tunnel it asked for.
+        val bothDisjoint = newSetup().copy(home = Home(tailscale = true, subnets = listOf("192.168.1.0/24"), wg = wgLan.copy(allowedIps = listOf("10.20.0.0/16"))))
+        assertTrue(DnsRules.placeable(DnsRule("lan", "192.168.1.1", "ts"), bothDisjoint))
+        assertFalse(DnsRules.placeable(DnsRule("lan", "192.168.1.1", "wg"), bothDisjoint))
+        assertTrue(DnsRules.placeable(DnsRule("lan", "10.20.0.53", "wg"), bothDisjoint))
+        assertFalse(DnsRules.placeable(DnsRule("lan", "10.20.0.53", "ts"), bothDisjoint))
+
+        // Overlap: both tunnels cover 192.168.1.0/24; each via is independently placeable and disabling one leaves the other.
+        val bothOverlap = newSetup().copy(home = Home(tailscale = true, subnets = listOf("192.168.1.0/24"), wg = wgLan))
+        assertTrue(DnsRules.placeable(DnsRule("lan", "192.168.1.1", "ts"), bothOverlap))
+        assertTrue(DnsRules.placeable(DnsRule("lan", "192.168.1.1", "wg"), bothOverlap))
+        assertFalse(DnsRules.placeable(DnsRule("lan", "192.168.1.1", "ts"), bothOverlap.copy(home = bothOverlap.home.copy(tailscale = false))))
+        assertTrue(DnsRules.placeable(DnsRule("lan", "192.168.1.1", "wg"), bothOverlap.copy(home = bothOverlap.home.copy(tailscale = false))))
+        assertTrue(DnsRules.placeable(DnsRule("lan", "192.168.1.1", "ts"), bothOverlap.copy(home = bothOverlap.home.copy(wg = null))))
+        assertFalse(DnsRules.placeable(DnsRule("lan", "192.168.1.1", "wg"), bothOverlap.copy(home = bothOverlap.home.copy(wg = null))))
     }
 }

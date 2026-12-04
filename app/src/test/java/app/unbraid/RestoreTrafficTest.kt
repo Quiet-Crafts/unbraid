@@ -26,6 +26,7 @@ import app.unbraid.data.restoredFrom
 import app.unbraid.data.withoutSecrets
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Random
@@ -512,6 +513,36 @@ class RestoreTrafficTest {
         // Said the way every setup too large to check is, before anything is built.
         assertTrue(RestoreTraffic.found(here, next)!!.cut)
         assertEquals(RestoreTraffic.CUT, notes(here, next).last())
+    }
+
+    /**
+     * A rule's names are unknown to the walk until the rules are given their meaning: never Direct and never a route, and
+     * the sheet says it couldn't be worked out rather than guessing.
+     */
+    @Test fun aRulesNamesStayUnknownToTheWalk() {
+        val rule = DnsRule("lan", "192.168.178.10", "ts")
+        val here = base.copy(home = Home(tailscale = true, subnets = listOf("192.168.178.0/24")), prefs = Prefs(dnsRules = listOf(rule)))
+        val c = RestoreTraffic.compile(here, { emptySet() })!!
+        assertNotNull(c.servers["dns-rule-0"])
+        assertNull(RestoreTraffic.connect(c, setOf(OTHER), "printer.lan"))
+        assertNull(RestoreTraffic.connect(c, setOf(OTHER), "printer.lan", "192.168.178.10"))
+        assertEquals(listOf(RestoreTraffic.UNKNOWN), notes(here, here.copy(prefs = here.prefs.copy(dnsRules = emptyList()))))
+    }
+
+    /** A rule's own server is its own kind of resolver, never taken for the filter: it keeps no port the filter is read by. */
+    @Test fun aRuleServerIsNeverTakenForTheFilter() {
+        val rule = DnsRule("lan", "192.168.178.10", "ts")
+        val s = base.copy(home = Home(tailscale = true, subnets = listOf("192.168.178.0/24")),
+            prefs = Prefs(filter = Filter("adguard", routes = true), dnsRules = listOf(rule)))
+        val c = RestoreTraffic.compile(s, { emptySet() })!!
+        assertTrue("server_port" !in c.servers.getValue("dns-rule-0"))
+        val txt = RestoreTraffic.lookup(c, setOf(OTHER), "printer.lan", "TXT")!!
+        assertEquals(Resolver.Rule, txt.out.resolver)
+        assertTrue(txt.out.blocks.isEmpty())
+        // The filter is on the routes all the same: it answers the names that are not a rule's.
+        val other = RestoreTraffic.lookup(c, setOf(OTHER), OTHER_NAME, "TXT")!!
+        assertEquals(Resolver.Filter, other.out.resolver)
+        assertTrue(other.out.blocks.isNotEmpty())
     }
 
     // ---- situations the phone can be in, and the cost of the check ----
