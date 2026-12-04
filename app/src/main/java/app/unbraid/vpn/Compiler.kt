@@ -448,8 +448,11 @@ object Compiler {
                         // A hint a program would connect to as it is: answered empty, so the connection goes by the name.
                         add(cut(n, obj(names, "query_type" to arr("HTTPS", "SVCB"), "action" to "predefined", "rcode" to "NOERROR")))
                         add(cut(n, obj(names, addresses, "action" to "evaluate", "server" to ruleDns[n], "disable_optimistic_cache" to true)))
-                        // Answered: a stand-in that carries the name on to the rule's tunnel.
-                        add(cut(n, obj(names, addresses, "match_response" to true, "ip_accept_any" to true, "server" to "fake", "rewrite_ttl" to 1)))
+                        // Answered with an address: a stand-in that carries the name on to the rule's tunnel. The address
+                        // test is a rule of its own: beside the names it would be either-or (sing-box), so no such name got one too.
+                        add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOfNotNull(obj(names, addresses),
+                            cuts[n]?.let { obj("domain_suffix" to arr(it), "invert" to true) }, obj("match_response" to true, "ip_accept_any" to true))),
+                            "server" to "fake", "rewrite_ttl" to 1))
                         // Answered with no such name or no address: `respond` hands the answer on as it is, a SERVFAIL
                         // included, never another resolver's answer.
                         add(cut(n, obj(names, addresses, "match_response" to true, "action" to "respond")))
@@ -939,7 +942,7 @@ object Compiler {
     }
 
     /** The fields of a rule that say which lookups it matches, as against what it does with them. */
-    private val MATCH = setOf("domain_suffix", "query_type", "match_response", "ip_accept_any")
+    private val MATCH = setOf("domain_suffix", "query_type", "match_response")
 
     private fun arr(vararg v: String) = JsonArray(v.map(::JsonPrimitive))
 

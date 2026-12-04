@@ -1656,6 +1656,15 @@ class CompilerTest {
         assertEquals("nxdomain", out)
     }
 
+    /** Emulator B5c: a name the rule's server says doesn't exist, or has no address of this kind, gets no stand-in. */
+    @Test fun aNameTheRuleServerDoesNotKnowIsHandedOnAsNxdomain() {
+        val s = example.copy(home = Home(tailscale = true, subnets = listOf("192.168.1.0/24")), prefs = Prefs(dnsRules = listOf(DnsRule("lan", "192.168.1.1", "ts"))))
+        val dns = compile(s)["dns"]!!.jsonObject
+        assertEquals("nxdomain", RoutingProbe.lookup(dns, "com.a", "gone.lan", "A") { _, _, _ -> RoutingProbe.Answer.Nxdomain })
+        assertEquals("empty", RoutingProbe.lookup(dns, "com.a", "v4only.lan", "AAAA") { _, _, _ -> RoutingProbe.Answer.Empty })
+        assertEquals("fake", RoutingProbe.lookup(dns, "com.a", "printer.lan", "A") { _, _, _ -> RoutingProbe.Answer.Address })
+    }
+
     @Test fun aRuleWithoutItsTunnelRefusesItsNames() {
         val rule = DnsRule("lan", "192.168.1.1", "ts")
         val off = example.copy(
@@ -2100,6 +2109,19 @@ class CompilerTest {
             assertEquals(addr, Compiler.TS_TAG to listOf("192.168.1.20"), RoutingProbe.dial(route, dns, "com.a", "wiki.corp.example", kept = "fake", resolved = asked))
             assertEquals(addr, listOf("dns-rule-0"), asked)
             assertEquals(addr, Compiler.TS_TAG, RoutingProbe.connect(route, dns, "", "corp.example", kept = "fake"))
+        }
+    }
+
+    /** Emulator B5c, for a tailnet rule too, the X10 carve-out included: no such name is handed on, never a stand-in. */
+    @Test fun aNameATailnetRulesServerDoesNotKnowIsHandedOnAsNxdomain() {
+        val plain = tailnet(ts("corp.example", res("100.64.0.53", true)))
+        val hs = tailnet(ts("example.net", res("100.64.0.53", true)), base = ruled().let { it.copy(home = it.home.copy(tsControlUrl = "https://hs.example.com", tsSuffixAllowed = null)) })
+            .let { it.copy(home = it.home.copy(tsDns = it.home.tsDns!!.copy(controlUrl = "https://hs.example.com"))) }
+        for ((s, suffix, name) in listOf(Triple(plain, null, "gone.corp.example"), Triple(hs, "hs.example.net", "gone.example.net"))) {
+            val (dns, _) = RoutingProbe.compiled(s, suffix)
+            assertEquals(name, "nxdomain", RoutingProbe.lookup(dns, "com.a", name, "A") { _, _, _ -> RoutingProbe.Answer.Nxdomain })
+            assertEquals(name, "empty", RoutingProbe.lookup(dns, "com.a", name, "AAAA") { _, _, _ -> RoutingProbe.Answer.Empty })
+            assertEquals(name, "fake", RoutingProbe.lookup(dns, "com.a", name, "A") { _, _, _ -> RoutingProbe.Answer.Address })
         }
     }
 

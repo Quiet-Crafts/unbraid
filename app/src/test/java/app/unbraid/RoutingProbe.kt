@@ -50,8 +50,11 @@ object RoutingProbe {
         return exact.orEmpty().any { it == name } || suffix.orEmpty().any { if (it.startsWith(".")) name.endsWith(it) else name == it || name.endsWith(".$it") }
     }
 
-    /** What a rule's DNS server answered an `evaluate` probe with: an address, no such name, or no answer (timeout/down). */
-    enum class Answer { Address, Nxdomain, Timeout }
+    /**
+     * What a rule's DNS server answered an `evaluate` probe with: an address (NOERROR), no such name (NXDOMAIN, no
+     * addresses), the name without this record (NOERROR, no addresses), or no answer (timeout/down).
+     */
+    enum class Answer { Address, Nxdomain, Empty, Timeout }
 
     /**
      * The resolver or action that answers [app]'s lookup of [name] for record [type], asked from [inbound]; an empty app
@@ -75,13 +78,14 @@ object RoutingProbe {
                 "server", "action", "rcode", "rewrite_ttl", "match_response", "ip_accept_any", "disable_cache", "disable_optimistic_cache")
             check(unknown.isEmpty()) { "DNS rule field the probe can't read: $unknown" }
             if (r.text("match_response") == "true" && (evaluated == null || evaluated == Answer.Timeout)) return r.text("invert") == "true"
+            // As in sing-box, a rule's names and its address condition are one group: either matching is enough.
+            val any = if (r.text("ip_accept_any") == "true") evaluated == Answer.Address else null
             val checks = listOfNotNull(
-                named(r, name),
+                listOfNotNull(named(r, name), any).takeIf { it.isNotEmpty() }?.any { it },
                 r.list("package_name")?.contains(app),
                 r.list("query_type")?.contains(type),
                 r.list("package_name_regex")?.any { Regex(it).containsMatchIn(app) },
                 r.list("inbound")?.contains(inbound),
-                if (r.text("ip_accept_any") == "true") evaluated == Answer.Address else null,
             )
             return checks.all { it } != (r.text("invert") == "true")
         }
@@ -91,6 +95,7 @@ object RoutingProbe {
                 "evaluate" -> { evaluated = answer(r.text("server")!!, name, type); continue }
                 "respond" -> return when (evaluated) {
                     Answer.Nxdomain -> "nxdomain"
+                    Answer.Empty -> "empty"
                     // A rule's name is the rule's to answer: an app must never get a real address for one.
                     Answer.Address -> error("respond with an address answer for $name: a rule's name never gets one")
                     null, Answer.Timeout -> error("respond with no evaluated response")
