@@ -371,4 +371,14 @@ class SitesTest {
         assertEquals(2, setup.copy(sites = emptyMap(), apps = emptyMap()).stamped.version)
         assertEquals("1 app · 2 websites", laneCount(listOf("a", Stats.SITE + "x.com", Stats.SITE + "y.com"))); assertEquals("1 website", laneCount(listOf(Stats.SITE + "x.com"))); assertEquals("0 apps", laneCount(emptyList()))
     }
+
+    /** A website a tailnet rule answers is off the same way, the rule named; with "Use your tailnet's rules" off it applies again. */
+    @Test fun aNameATailnetRuleAnswersIsOff() {
+        val copy = app.unbraid.data.TailnetDns("https://controlplane.tailscale.com", "", "",
+            listOf(app.unbraid.data.TsDnsRoute("corp.example", listOf(app.unbraid.data.TsDnsServer("100.64.0.53", true, false)))))
+        val s = setup.copy(home = app.unbraid.data.Home(tailscale = true, tsDns = copy), sites = mapOf("wiki.corp.example" to "it", "example.com" to "it"))
+        assertEquals(mapOf("example.com" to "it"), Sites.applied(s))
+        assertEquals("Not applied: a DNS rule answers this name (names ending in corp.example)", siteState(s, "wiki.corp.example"))
+        assertEquals(s.sites, Sites.applied(s.copy(prefs = s.prefs.copy(tailnetDns = false))))
+    }
 }

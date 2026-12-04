@@ -322,11 +322,11 @@ class CompilerTest {
         }
     }
 
-    /** B7 only keeps the tailnet's DNS rules: the engine's config is the same with or without them. */
-    @Test fun theTailnetsDnsRulesDontChangeTheConfigYet() {
+    /** B8 (B7 only kept them, theTailnetsDnsRulesDontChangeTheConfigYet): the tailnet's DNS rules reach the engine's config. */
+    @Test fun theTailnetsDnsRulesChangeTheConfig() {
         val rules = TailnetDns("https://controlplane.tailscale.com", "example.com", "u", listOf(TsDnsRoute("corp.example", listOf(TsDnsServer("100.64.0.2", true, false))), TsDnsRoute(".", emptyList(), false)))
         fun raw(s: Setup) = Compiler.compile(Compiler.Input(s, links(s), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", "tail1234.ts.net"))
-        assertEquals(raw(example), raw(example.copy(home = example.home.copy(tsDns = rules))))
+        assertNotEquals(raw(example), raw(example.copy(home = example.home.copy(tsDns = rules))))
     }
 
     /** Each new domain table hands out fake IPs from its block of the pool and refuses the others, before any exit is chosen. */
@@ -2076,6 +2076,210 @@ class CompilerTest {
     @Test fun noRulesCompileAsBefore() {
         val raw = Compiler.compile(Compiler.Input(golden, links(golden), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db"))
         assertEquals(javaClass.getResource("/no-rules.json")!!.readText(), raw)
+    }
+
+    // ---- the tailnet's DNS rules (B8) ----
+
+    /** [base] with the tailnet's [routes], a copy from Tailscale's own control server (the one the example is set to). */
+    private fun tailnet(vararg routes: TsDnsRoute, base: Setup = ruled()) =
+        base.copy(home = base.home.copy(tsDns = TailnetDns("https://controlplane.tailscale.com", "example.com", "u", routes.toList())))
+    private fun res(addr: String, tailnet: Boolean = false) = TsDnsServer(addr, tailnet, false)
+    private fun ts(names: String, vararg servers: TsDnsServer) = TsDnsRoute(names, servers.toList())
+    /** The rule servers of [c]: address -> the tunnel it is asked through. */
+    private fun ruleServers(c: JsonObject) = c.dnsServers().values.filter { it.str("tag")!!.startsWith("dns-rule-") }.associate { it.str("server") to it.str("detour") }
+
+    /** A tailnet rule's names are asked at its server through Tailscale and connect only there: never the app's route or a website's. */
+    @Test fun aTailnetRuleAnswersAndConnectsThroughTheTailnetOnly() {
+        for (addr in listOf("100.64.0.53", "100.64.0.53:53")) {
+            val s = tailnet(ts("corp.example", res(addr, tailnet = true)), base = ruled(sites = mapOf("wiki.corp.example" to "it")))
+            assertEquals(addr, mapOf("100.64.0.53" to Compiler.TS_TAG), ruleServers(compile(s)))
+            val (dns, route) = RoutingProbe.compiled(s, null)
+            assertEquals(addr, "fake", RoutingProbe.lookup(dns, "com.a", "wiki.corp.example", "A"))
+            assertEquals(addr, "dns-rule-0", RoutingProbe.lookup(dns, "com.a", "wiki.corp.example", "TXT"))
+            val asked = mutableListOf<String>()
+            assertEquals(addr, Compiler.TS_TAG to listOf("192.168.1.20"), RoutingProbe.dial(route, dns, "com.a", "wiki.corp.example", kept = "fake", resolved = asked))
+            assertEquals(addr, listOf("dns-rule-0"), asked)
+            assertEquals(addr, Compiler.TS_TAG, RoutingProbe.connect(route, dns, "", "corp.example", kept = "fake"))
+        }
+    }
+
+    /** D3: your own rule wins over the tailnet's for its own names and every name under them; the tailnet's others still apply. */
+    @Test fun yourOwnRuleBeatsTheTailnetsForItsNamesAndThoseUnderThem() {
+        val s = tailnet(ts("corp.example", res("100.64.0.53", true)), ts("eu.corp.example", res("100.64.0.54", true)), ts("other.example", res("100.64.0.55", true)),
+            base = ruled(DnsRule("corp.example", "192.168.1.1", "wg")))
+        assertEquals(mapOf("192.168.1.1" to "home-wg", "100.64.0.55" to Compiler.TS_TAG), ruleServers(compile(s)))
+        val (dns, route) = RoutingProbe.compiled(s, null)
+        for ((name, want) in listOf("corp.example" to ("home-wg" to "dns-rule-0"), "x.eu.corp.example" to ("home-wg" to "dns-rule-0"), "x.other.example" to (Compiler.TS_TAG to "dns-rule-1"))) {
+            val asked = mutableListOf<String>()
+            assertEquals(name, want.first, RoutingProbe.dial(route, dns, "com.a", name, kept = "fake", resolved = asked).first)
+            assertEquals(name, listOf(want.second), asked)
+        }
+    }
+
+    /** Otherwise the longest ending answers, whether it is yours or the tailnet's. */
+    @Test fun theLongestEndingAnswersAcrossYourRulesAndTheTailnets() {
+        val s = tailnet(ts("corp.example", res("100.64.0.53", true)), ts("eu.corp.example", res("100.64.0.54", true)),
+            base = ruled(DnsRule("printer.corp.example", "192.168.1.1", "wg")))
+        val (dns, route) = RoutingProbe.compiled(s, null)
+        for ((name, want) in listOf("a.printer.corp.example" to ("home-wg" to "dns-rule-0"), "www.corp.example" to (Compiler.TS_TAG to "dns-rule-1"), "x.eu.corp.example" to (Compiler.TS_TAG to "dns-rule-2"))) {
+            val asked = mutableListOf<String>()
+            assertEquals(name, want.first, RoutingProbe.dial(route, dns, "com.a", name, kept = "fake", resolved = asked).first)
+            assertEquals(name, listOf(want.second), asked)
+            assertEquals(name, want.second, RoutingProbe.lookup(dns, "com.a", name, "TXT"))
+        }
+    }
+
+    /**
+     * A public server outside the tailnet is asked through the default route's tunnel (D4, X8), and the names connect there,
+     * whatever the app's route. With a Direct or blocked default, or a private address outside the tailnet, the names are
+     * refused: never the phone's own network. The first server that can be used is taken, in the admin's order.
+     */
+    @Test fun anOutsideServerIsAskedThroughTheDefaultRouteOrRefused() {
+        val s = tailnet(ts("corp.example", res("8.8.8.8")))
+        assertEquals(mapOf("8.8.8.8" to "r-nl"), ruleServers(compile(s)))
+        val (dns, route) = RoutingProbe.compiled(s, null)
+        assertEquals("fake", RoutingProbe.lookup(dns, "com.a", "x.corp.example", "A"))
+        assertEquals("r-nl", RoutingProbe.connect(route, dns, "com.a", "x.corp.example", kept = "fake"))
+        for ((at, refused) in listOf("direct" to (s.copy(defaultRoute = DIRECT) to emptySet()), "blocked" to (s to setOf("nl")),
+                "private" to (tailnet(ts("corp.example", res("192.168.5.5"))) to emptySet()))) {
+            val (d, r) = RoutingProbe.compiled(refused.first, null, refused.second)
+            assertEquals(at, "reject", RoutingProbe.lookup(d, "com.a", "x.corp.example", "A"))
+            assertEquals(at, "reject", RoutingProbe.lookup(d, "com.a", "x.corp.example", "TXT"))
+            assertEquals(at, "reject", RoutingProbe.connect(r, d, "com.a", "x.corp.example", kept = "fake"))
+        }
+        val later = tailnet(ts("corp.example", res("fd7a:115c:a1e0::53", true), res("8.8.8.8"), res("100.64.0.53", true)), base = ruled().copy(defaultRoute = DIRECT))
+        assertEquals(mapOf("100.64.0.53" to Compiler.TS_TAG), ruleServers(compile(later)))
+    }
+
+    /** A damaged server entry before a usable one leaves its route unusable: the names are refused, never asked of the next. */
+    @Test fun aDamagedServerRefusesItsRouteNeverTheNextOne() {
+        val s = tailnet(ts("corp.example", res(""), res("100.64.0.53", true)), ts("ok.example", res("100.64.0.54", true), res("")))
+        assertEquals(mapOf("100.64.0.54" to Compiler.TS_TAG), ruleServers(compile(s)))
+        val (dns, route) = RoutingProbe.compiled(s, null)
+        assertEquals("reject", RoutingProbe.lookup(dns, "com.a", "x.corp.example", "A"))
+        assertEquals("reject", RoutingProbe.connect(route, dns, "com.a", "x.corp.example", kept = "fake"))
+        assertEquals(Compiler.TS_TAG, RoutingProbe.connect(route, dns, "com.a", "x.ok.example", kept = "fake"))
+    }
+
+    /** A route Tailscale answers itself (no servers) is asked of the tailnet's own DNS, explicitly, and connects through Tailscale. */
+    @Test fun aRouteTailscaleAnswersItselfGoesToTheTailnetsDns() {
+        val s = tailnet(TsDnsRoute("corp.example", emptyList()))
+        val c = compile(s)
+        assertEquals(emptyMap<String?, String?>(), ruleServers(c))
+        assertTrue(c.dnsRules().any { it.str("action") == "evaluate" && it.str("server") == "dns-tailnet" })
+        val (dns, route) = RoutingProbe.compiled(s, null)
+        assertEquals("fake", RoutingProbe.lookup(dns, "com.a", "x.corp.example", "A"))
+        assertEquals("dns-tailnet", RoutingProbe.lookup(dns, "com.a", "x.corp.example", "TXT"))
+        val asked = mutableListOf<String>()
+        assertEquals(Compiler.TS_TAG to listOf("100.100.1.1"), RoutingProbe.dial(route, dns, "com.a", "x.corp.example", kept = "fake", resolved = asked))
+        assertEquals(listOf("dns-tailnet"), asked)
+    }
+
+    /**
+     * Without a copy that applies, the config is exactly the one without the tailnet's rules: the switch off, Reach your
+     * tailnet off, a copy from another control server, and routes only listed (the root, a name a rule can't have), the
+     * tailnet's own names (ts.net, the MagicDNS domain), reverse lookups (D14, a copy saved before it) or names your own rule covers.
+     */
+    @Test fun withoutACopyThatAppliesTheConfigIsAsWithout() {
+        fun raw(s: Setup, suffix: String = "tail1234.ts.net") = Compiler.compile(Compiler.Input(s, links(s), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", suffix))
+        val base = ruled(DnsRule("lan", "192.168.1.1", "ts"))
+        val s = tailnet(ts("corp.example", res("100.64.0.53", true)), base = base)
+        assertNotEquals(raw(base), raw(s))
+        assertEquals(raw(base), raw(s.copy(prefs = s.prefs.copy(tailnetDns = false))))
+        val off = base.copy(home = base.home.copy(tailscale = false))
+        assertEquals(raw(off), raw(s.copy(home = s.home.copy(tailscale = false))))
+        val hs = base.copy(home = base.home.copy(tsControlUrl = "https://hs.example.com"))
+        assertEquals(raw(hs), raw(s.copy(home = s.home.copy(tsControlUrl = "https://hs.example.com"))))
+        assertEquals(raw(base), raw(tailnet(TsDnsRoute(".", listOf(res("100.64.0.53", true)), false), TsDnsRoute(".", emptyList(), false),
+            TsDnsRoute("localhost", listOf(res("100.64.0.53", true)), false), TsDnsRoute("tail1234.ts.net", emptyList()), TsDnsRoute("other.ts.net", emptyList()), TsDnsRoute("100.100.in-addr.arpa", emptyList()),
+            ts("lan", res("100.64.0.53", true)), ts("printer.lan", res("100.64.0.54", true)), base = base)))
+        // A Headscale's MagicDNS domain the user didn't allow stays with its usual lookup.
+        val hsMagic = tailnet(TsDnsRoute("hs.example.net", emptyList()), base = hs).let { it.copy(home = it.home.copy(tsDns = it.home.tsDns!!.copy(controlUrl = "https://hs.example.com"))) }
+        assertEquals(raw(hs, "hs.example.net"), raw(hsMagic, "hs.example.net"))
+        assertNotEquals(raw(hs), raw(hsMagic))
+    }
+
+    /** Tailscale down or waiting for a sign-in: a tailnet rule's names fail, never asked elsewhere or connected another way. */
+    @Test fun aTailnetRulesNamesFailWhileTailscaleIsDown() {
+        val s = tailnet(ts("corp.example", res("100.64.0.53", true)))
+        val (dns, route) = RoutingProbe.compiled(s, null)
+        assertEquals("reject", RoutingProbe.lookup(dns, "com.a", "x.corp.example", "A") { _, _, _ -> RoutingProbe.Answer.Timeout })
+        assertEquals("reject", RoutingProbe.connect(route, dns, "com.a", "x.corp.example", kept = "fake", down = setOf("dns-rule-0")))
+        assertEquals("reject", RoutingProbe.connect(route, dns, "", "x.corp.example", kept = "fake", down = setOf("dns-rule-0")))
+        // Waiting for a sign-in changes nothing for them: still the rule's server through Tailscale only.
+        assertEquals(mapOf("100.64.0.53" to Compiler.TS_TAG), ruleServers(compile(s, login = true)))
+    }
+
+    /** The engine takes every shape the tailnet's rules bring: through Tailscale, Tailscale's own, the default route's, refused. */
+    @Test fun theEngineAcceptsConfigsWithTailnetRules() {
+        val bin = java.io.File(System.getenv("SING_BOX_CLI") ?: "${System.getenv("WORK") ?: "${System.getProperty("user.home")}/.cache/unbraid-libbox"}/sing-box-cli")
+        org.junit.Assume.assumeTrue("sing-box-cli not found", bin.canExecute())
+        val s = tailnet(ts("corp.example", res("100.64.0.53:53", true)), TsDnsRoute("self.example", emptyList()), ts("pub.example", res("8.8.8.8")),
+            ts("bad.example", res("")), TsDnsRoute(".", emptyList(), false), base = ruled(DnsRule("lan", "192.168.1.1", "ts"), apps = example.apps + ("com.blocked" to app.unbraid.data.BLOCK)))
+        // And a Headscale's unallowed MagicDNS domain carved out of a tailnet rule above it (logical rules, X10).
+        val hs = tailnet(ts("example.net", res("100.64.0.53", true)), base = ruled().let { it.copy(home = it.home.copy(tsControlUrl = "https://hs.example.com")) })
+            .let { it.copy(home = it.home.copy(tsDns = it.home.tsDns!!.copy(controlUrl = "https://hs.example.com"))) }
+        for ((setup, suffix) in listOf(s to "tail1234.ts.net", hs to "hs.example.net")) {
+            val f = java.io.File.createTempFile("tailnet", ".json")
+            try {
+                f.writeText(Compiler.compile(Compiler.Input(setup, links(setup), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", suffix)))
+                val p = ProcessBuilder(bin.path, "check", "-c", f.path).redirectErrorStream(true).start()
+                val out = p.inputStream.bufferedReader().readText()
+                assertTrue("sing-box check timed out", p.waitFor(60, java.util.concurrent.TimeUnit.SECONDS))
+                assertEquals("$suffix: sing-box check: $out", 0, p.exitValue())
+            } finally { f.delete() }
+        }
+    }
+
+    // ---- B8 review round 1 ----
+
+    /** X10 on Headscale: a tailnet rule above the MagicDNS domain the user hasn't allowed leaves its names their usual way. */
+    @Test fun anUnallowedMagicDomainUnderATailnetRuleKeepsItsUsualWay() {
+        val hs = ruled().let { it.copy(home = it.home.copy(tsControlUrl = "https://hs.example.com", tsSuffixAllowed = null)) }
+        val s = tailnet(ts("example.net", res("100.64.0.53", true)), base = hs).let { it.copy(home = it.home.copy(tsDns = it.home.tsDns!!.copy(controlUrl = "https://hs.example.com"))) }
+        val (dns, route) = RoutingProbe.compiled(s, "hs.example.net")
+        // The admin's rule answers its other names, through Tailscale only.
+        assertEquals("dns-rule-0", RoutingProbe.lookup(dns, "com.a", "www.example.net", "TXT"))
+        assertEquals(Compiler.TS_TAG, RoutingProbe.connect(route, dns, "com.a", "www.example.net", kept = "fake"))
+        // The MagicDNS names go as without the rule: a stand-in, the app's own route, its own resolver for other types.
+        val (plainDns, plainRoute) = RoutingProbe.compiled(hs, "hs.example.net")
+        for (type in listOf("A", "TXT")) assertEquals(type, RoutingProbe.lookup(plainDns, "com.a", "nas.hs.example.net", type), RoutingProbe.lookup(dns, "com.a", "nas.hs.example.net", type))
+        assertEquals(RoutingProbe.connect(plainRoute, plainDns, "com.a", "nas.hs.example.net", kept = "fake"), RoutingProbe.connect(route, dns, "com.a", "nas.hs.example.net", kept = "fake"))
+        assertNull(app.unbraid.data.DnsRules.answer("nas.hs.example.net", s, reported = "hs.example.net"))
+        assertEquals("example.net", app.unbraid.data.DnsRules.answer("www.example.net", s, reported = "hs.example.net")!!.rule.names)
+    }
+
+    /** An outside server on a default that looks names up over TCP (a plugin, a proxy) is asked over TCP too. */
+    @Test fun anOutsideServerOnATcpOnlyDefaultIsAskedOverTcp() {
+        val p = ssPlain.copy(plugin = "obfs-local", pluginOpts = "obfs=http;obfs-host=a.example")
+        val ss = ssSetup(p, Prefs(lan = false)).let { it.copy(home = Home(tailscale = true)) }.let { tailnet(ts("corp.example", res("8.8.8.8")), base = it) }
+        val c = compile(ss, links = mapOf("s" to SsLink(sv("s"), p)))
+        c.dnsServers().values.single { it.str("server") == "8.8.8.8" }.let { assertEquals("tcp", it.str("type")); assertEquals("r-s", it.str("detour")) }
+        val proxy = tailnet(ts("corp.example", res("8.8.8.8")), base = Setup(routes = listOf(socks), defaultRoute = socks.id, apps = mapOf("com.proxy" to DIRECT), home = Home(tailscale = true)))
+        val sc = Json.parseToJsonElement(Compiler.compile(socksInput(proxy))).jsonObject
+        assertEquals("tcp", sc.dnsServers().values.single { it.str("server") == "8.8.8.8" }.str("type"))
+    }
+
+    /** An outside server on a Tailscale-exit default is asked through Tailscale (its exit node), and its names connect there. */
+    @Test fun anOutsideServerOnATailscaleExitDefaultGoesThroughTheExit() {
+        val s = tailnet(ts("corp.example", res("8.8.8.8"))).let { it.copy(routes = it.routes + Route("ts", tsExit = "nas"), defaultRoute = "ts") }
+        assertEquals(mapOf("8.8.8.8" to Compiler.TS_TAG), ruleServers(compile(s)))
+        val (dns, route) = RoutingProbe.compiled(s, null)
+        assertEquals(Compiler.TS_TAG, RoutingProbe.connect(route, dns, "com.a", "x.corp.example", kept = "fake"))
+    }
+
+    /** With only the tailnet's rules, a blocked app's unattributed lookups and a proxy companion still never reach their names. */
+    @Test fun tailnetRulesKeepTheBlockedAppAndCompanionRefusals() {
+        val s = tailnet(ts("corp.example", res("100.64.0.53", true)), base = ruled(apps = example.apps + ("com.blocked" to app.unbraid.data.BLOCK)))
+        val (dns, route) = RoutingProbe.compiled(s, null)
+        assertEquals("reject", RoutingProbe.lookup(dns, "", "x.corp.example", "A"))
+        assertEquals("reject", RoutingProbe.lookup(dns, "com.blocked", "x.corp.example", "A"))
+        val proxy = tailnet(ts("corp.example", res("100.64.0.53", true)), base = Setup(routes = listOf(socks), defaultRoute = DIRECT,
+            apps = mapOf("com.target" to socks.id, "com.proxy" to DIRECT), home = Home(tailscale = true)))
+        val c = Json.parseToJsonElement(Compiler.compile(socksInput(proxy))).jsonObject
+        val names = JsonArray(listOf(JsonPrimitive("corp.example")))
+        for (rules in listOf(c.dnsRules(), c.rules())) assertTrue(rules.any { it["domain_suffix"] == names && it.str("action") == "reject" && it["package_name"] == JsonArray(listOf(JsonPrimitive("com.proxy"))) })
+        assertEquals("reject", RoutingProbe.connect(route, dns, "com.blocked", "x.corp.example", kept = "fake"))
     }
 
     companion object {

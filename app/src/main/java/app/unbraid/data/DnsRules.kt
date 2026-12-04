@@ -1,6 +1,7 @@
 package app.unbraid.data
 
 import app.unbraid.vpn.Compiler
+import app.unbraid.vpn.TsDns
 import java.net.IDN
 
 /**
@@ -72,17 +73,67 @@ object DnsRules {
      * Tailscale with Reach your tailnet on (the compiler's `homeTs`); its server lies in the tailnet, Tailscale's own
      * resolver aside, or in a private home subnet. "wg" is the home WireGuard, and its server in that peer's own ranges, or
      * anywhere when the peer routes every address. Never another tunnel that happens to cover the same address: a rule's
-     * own via decides, not the order the home's tunnels are tried in for an app.
+     * own via decides, not the order the home's tunnels are tried in for an app. A tailnet rule ([all]) runs through
+     * Tailscale while Reach your tailnet is on, or through the default route's tunnel while that has one ([unusable]: routes
+     * that have none now).
      */
-    fun placeable(rule: DnsRule, setup: Setup): Boolean {
-        val ip = rule.server.takeIf { server(it) == it } ?: return false
+    fun placeable(rule: DnsRule, setup: Setup, unusable: Set<String> = emptySet()): Boolean {
         val h = setup.home
+        if (rule.via == VIA_TAILNET) return h.tailscale
+        val ip = rule.server.takeIf { server(it) == it } ?: return false
         return when (rule.via) {
             "ts" -> h.tailscale && reaches(ip, listOf(TAILNET) + h.subnets.mapNotNull(Compiler::canonical).filter(Compiler::isPrivate))
             "wg" -> h.wg?.let { w -> routesAll(w) || reaches(ip, Compiler.homeCidrs(w)) } == true
+            VIA_EXIT -> exit(setup, unusable) != null
             else -> false
         }
     }
+
+    /** How a tailnet rule is asked: through Tailscale (the engine reaches its server there, or Tailscale answers itself), or through the default route's tunnel. */
+    const val VIA_TAILNET = "tailnet"
+    const val VIA_EXIT = "exit"
+
+    /** The server of a tailnet rule that Tailscale answers itself: its own resolver, the compiler's `dns-tailnet`. */
+    const val TAILNET_DNS = QUAD_100
+
+    /**
+     * Every rule [s] runs, as the compiler emits them: your own, then the tailnet's ([Home.tsDns], only with "Use your
+     * tailnet's rules" and Reach your tailnet on, and only a copy of the control server the app is set to). Yours wins
+     * (D3): a tailnet rule for names yours covers, the same ending or one under it, is left out. So is one never applied
+     * (the root, a name only listed) and one for names the tailnet's own lookup rule answers (ts.net, the MagicDNS
+     * domain [reported]) or a reverse lookup: those stay as they were. A tailnet rule asks the first of its servers that can be used, in the
+     * admin's order: one the engine reaches through the tailnet, through Tailscale; a public one through the default
+     * route's tunnel, while that is a tunnel ([unusable]: routes that have none now); an IPv6 or named one is passed
+     * over. A damaged one ("") before that, or none usable, refuses the names (no tunnel, as [FakePool] marks one).
+     * Never throws: a bad copy only refuses names.
+     */
+    fun all(s: Setup, reported: String? = null, unusable: Set<String> = emptySet()): List<DnsRule> {
+        val own = s.prefs.dnsRules
+        val copy = s.home.tsDns?.takeIf { s.prefs.tailnetDns && s.home.tailscale && TsDns.sameServer(s.home.tsControlUrl, it.controlUrl) } ?: return own
+        val tsNames = listOfNotNull("ts.net", Compiler.tsSuffix(reported)) + TsDns.REVERSE // a copy saved before D14 too
+        return own + copy.routes.filter { r -> r.applies && r.names != "." && (own.map { it.names } + tsNames).none { Sites.under(r.names, it) } }.map { r ->
+            if (r.servers.isEmpty()) return@map DnsRule(r.names, TAILNET_DNS, VIA_TAILNET)
+            for (x in r.servers) {
+                if (x.addr.isEmpty()) break
+                val ip = resolver(x.addr) ?: continue
+                if (x.tailnet) return@map DnsRule(r.names, ip, VIA_TAILNET)
+                if (!Compiler.isPrivate(ip) && exit(s, unusable) != null) return@map DnsRule(r.names, ip, VIA_EXIT)
+            }
+            DnsRule(r.names, "", "")
+        }
+    }
+
+    /** A tailnet resolver's address as one is told from another ("8.8.8.8" and "8.8.8.8:53" are the same); null when no rule can use it. */
+    fun resolver(addr: String) = server(addr.trim().removeSuffix(":53"))
+
+    /** The MagicDNS domain [reported] while the user hasn't let the tailnet answer it (Headscale): a tailnet rule above it leaves its names to their usual way (X10). */
+    fun carved(s: Setup, reported: String?) = Compiler.tsSuffix(reported)?.takeIf { it !in Compiler.tsDomains(s.home, reported) }
+
+    /** Whether [r], of the rules [all] gives for [s], is the tailnet's rather than yours. */
+    fun tailnets(r: DnsRule, s: Setup) = r.via == VIA_TAILNET || r.via == VIA_EXIT || r !in s.prefs.dnsRules
+
+    /** The default route a tailnet rule's outside server is asked through; null when the default is Direct, Block or has no tunnel. */
+    fun exit(s: Setup, unusable: Set<String> = emptySet()) = s.defaultRoute.takeIf { it != DIRECT && it != BLOCK && it !in unusable && s.route(it) != null }
 
     /** The rule that answers a name ([rule]), and whether its own tunnel can carry it ([placed] false: it refuses the name). */
     class Answer(val rule: DnsRule, val placed: Boolean)
@@ -96,7 +147,7 @@ object DnsRules {
      */
     fun answer(name: String, s: Setup, reported: String? = null): Answer? = name.lowercase().trimEnd('.').let { n ->
         if (s.home.tailscale && Compiler.tsDomains(s.home, reported).any { Sites.under(n, it) }) null
-        else s.prefs.dnsRules.filter { Sites.under(n, it.names) }.maxByOrNull { it.names.length }?.let { Answer(it, placeable(it, s)) }
+        else all(s, reported).filter { Sites.under(n, it.names) && carved(s, reported)?.takeIf { c -> tailnets(it, s) && Sites.under(n, c) } == null }.maxByOrNull { it.names.length }?.let { Answer(it, placeable(it, s)) }
     }
 
     /** The one range Tailscale always carries: an address in it is reached through the tailnet, an app's or a rule's. */

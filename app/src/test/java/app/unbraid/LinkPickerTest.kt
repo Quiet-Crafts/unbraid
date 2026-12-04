@@ -753,4 +753,14 @@ class LinkPickerTest {
         val own = Route("2", ovpn = app.unbraid.data.OvpnProfile("home", "client\ndev tun\nremote 192.168.1.1 1194\n"))
         assertTrue("2" in LinkPicker.pick(setup(own), emptyMap(), null, emptyMap(), emptyMap(), emptyMap()) { null }.links)
     }
+
+    /** A change of the tailnet's rules, or of the switch for them, applies at once like a change of your own. */
+    @Test fun aTailnetRuleChangeLeavesDirectAtOnce() {
+        val s = Setup(routes = listOf(Route("v", Location("fake"))), defaultRoute = "v", home = app.unbraid.data.Home(tailscale = true))
+        val copy = app.unbraid.data.TailnetDns("https://controlplane.tailscale.com", "", "", listOf(app.unbraid.data.TsDnsRoute("corp.example", emptyList())))
+        val ruled = s.copy(home = s.home.copy(tsDns = copy))
+        assertTrue(LinkPicker.leavesDirect(s, ruled, setOf("v")))
+        assertTrue(LinkPicker.leavesDirect(ruled, ruled.copy(prefs = ruled.prefs.copy(tailnetDns = false)), setOf("v")))
+        assertFalse(LinkPicker.leavesDirect(ruled, ruled, setOf("v")))
+    }
 }

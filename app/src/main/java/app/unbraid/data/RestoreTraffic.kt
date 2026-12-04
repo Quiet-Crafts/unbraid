@@ -508,7 +508,7 @@ object RestoreTraffic {
         val tailnet = listOf(current, next).flatMap { Compiler.tsDomains(it.home, it.home.tsSuffixAllowed) }
         val byName = { m: String, home: Boolean -> Sites.match(m, sites)?.let { Who.Site(it) } ?: if (Compiler.LOCAL_NAMES.any { Sites.under(m, it) }) Who.Local
             else if (home || tailnet.any { Sites.under(m, it) }) Who.Home else Who.SignIn }
-        val rules = listOf(current, next).flatMap { it.prefs.dnsRules }.sortedByDescending { it.names.length }
+        val rules = listOf(current, next).flatMap { DnsRules.all(it) }.sortedByDescending { it.names.length } // yours and the tailnet's
         val lost = HashMap<Who, MutableSet<Loss>>()
         val later = HashMap<Who, MutableSet<Loss>>()
         val leaving = HashMap<Who, Loss?>()

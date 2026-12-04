@@ -568,6 +568,14 @@ class RestoreTrafficTest {
         assertEquals(listOf("1 DNS rule removed: home.example.com.", "1 name your DNS rules answer is no longer refused."), notes(here, here.copy(prefs = Prefs())))
     }
 
+    /** A name a tailnet rule covers is said for that rule too, ahead of a website above it: here a refused one the switch opens. */
+    @Test fun aTailnetRulesNameIsSaidForItsRule() {
+        val copy = app.unbraid.data.TailnetDns("https://controlplane.tailscale.com", "", "", listOf(app.unbraid.data.TsDnsRoute("home.example.com", listOf(app.unbraid.data.TsDnsServer("", false, false)))))
+        val here = base.copy(defaultRoute = DIRECT, sites = mapOf("example.com" to "nl"), home = Home(tailscale = true, tsDns = copy))
+        val off = here.copy(prefs = here.prefs.copy(tailnetDns = false))
+        assertEquals(mapOf(RestoreTraffic.Who.Rule("home.example.com") to setOf(Loss.Unblocked)), RestoreTraffic.found(here, off)!!.losses)
+    }
+
     /** The tailnet's names go ahead of a rule only while Reach your tailnet is on: off, a Headscale domain under a rule is the rule's. */
     @Test fun aRuleIsTheTailnetsOnlyWhileReachYourTailnetIsOn() {
         val home = Home(tailscale = false, tsControlUrl = "https://hs.example.org", tsSuffixAllowed = "corp.example", wg = wg(7, "192.168.178.0/24"))

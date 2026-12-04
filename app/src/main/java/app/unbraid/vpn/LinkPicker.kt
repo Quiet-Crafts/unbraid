@@ -4,6 +4,7 @@ import app.unbraid.data.Addr
 import app.unbraid.data.AuthException
 import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
+import app.unbraid.data.DnsRules
 import app.unbraid.data.Ivpn
 import app.unbraid.data.Link
 import app.unbraid.data.Mullvad
@@ -309,14 +310,14 @@ object LinkPicker {
 
     /**
      * True if an app that went Direct under [old] goes to one of [routes] under [new] (explicitly or by default). Any change
-     * to the websites or to your own DNS rules counts: one added, moved or removed (a Direct one too), or one whose rule
+     * to the websites or to the DNS rules (yours or the tailnet's) counts: one added, moved or removed (a Direct one too), or one whose rule
      * starts or stops applying (the local network, the tailnet or a rule of yours answering its name), can leave traffic
      * Direct that [new] sends to them. [oldSuffix] is the tailnet domain the installed config was compiled with,
      * [newSuffix] the one the new config gets. So does an app newly on Block: what refuses it is installed at once, not
      * after the routes that wait.
      */
     @OptIn(app.unbraid.data.SavedSites::class)
-    fun leavesDirect(old: Setup?, new: Setup, routes: Set<String>, oldSuffix: String? = null, newSuffix: String? = null): Boolean = old != null && (old.prefs.dnsRules != new.prefs.dnsRules || routes.any { id ->
+    fun leavesDirect(old: Setup?, new: Setup, routes: Set<String>, oldSuffix: String? = null, newSuffix: String? = null): Boolean = old != null && (DnsRules.all(old, oldSuffix) != DnsRules.all(new, newSuffix) || routes.any { id ->
         (old.apps.keys + new.apps.keys).any { new.routeOf(it) == id && old.routeOf(it) == DIRECT } || (new.defaultRoute == id && old.defaultRoute == DIRECT) ||
             old.sites != new.sites || Sites.applied(old, reported = oldSuffix) != Sites.applied(new, reported = newSuffix) || new.apps.any { (pkg, to) -> to == BLOCK && old.apps[pkg] != BLOCK } // newly blocked: not a moment longer on what it had
     }) // a rule's tunnel is the home's: it leaves Direct with no route in use

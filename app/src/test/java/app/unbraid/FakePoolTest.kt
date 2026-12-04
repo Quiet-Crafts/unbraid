@@ -221,6 +221,76 @@ class FakePoolTest {
         assertTrue(refuses(off, "lan"))
     }
 
+    /**
+     * The tailnet's rules after a failed change (X12): the copy saved now applies only as it ran. A route the admin added
+     * since has its names refused, the one that ran keeps running; with the switch turned on since, all are refused, and
+     * a repeated recovery keeps the refusal.
+     */
+    @Test fun aFailedChangeRefusesTheTailnetsNewNames() {
+        val corp = app.unbraid.data.TsDnsRoute("corp.example", listOf(app.unbraid.data.TsDnsServer("100.64.0.53", true, false)))
+        val added = app.unbraid.data.TsDnsRoute("new.example", listOf(app.unbraid.data.TsDnsServer("100.64.0.54", true, false)))
+        fun copy(vararg r: app.unbraid.data.TsDnsRoute, on: Boolean = true) = rules().let {
+            it.copy(home = it.home.copy(tsDns = app.unbraid.data.TailnetDns("https://controlplane.tailscale.com", "", "", r.toList())), prefs = it.prefs.copy(tailnetDns = on))
+        }
+        val last = input(3, s = copy(corp))
+        assertSame(last, FakePool.ruled(last, copy(corp)))
+        assertFalse(FakePool.unruled(last, copy(corp)))
+        assertTrue(FakePool.unruled(last, copy(corp, added)))
+        val r = FakePool.ruled(restore(last, null, 3), copy(corp, added))
+        assertTrue(r.answers("corp.example"))
+        assertFalse(refuses(r, "corp.example"))
+        assertTrue(refuses(r, "new.example"))
+        val on = FakePool.ruled(restore(input(3, s = copy(corp, on = false)), null, 3), copy(corp))
+        assertTrue(refuses(on, "corp.example"))
+        assertSame(on, FakePool.ruled(on, copy(corp)))
+    }
+
+    private fun tsCopy(base: Setup, vararg r: app.unbraid.data.TsDnsRoute) =
+        base.copy(home = base.home.copy(tailscale = true, tsDns = app.unbraid.data.TailnetDns("https://controlplane.tailscale.com", "", "", r.toList())))
+    private fun srv(a: String, t: Boolean = false) = app.unbraid.data.TsDnsServer(a, t, false)
+
+    /**
+     * Recovery reads both lists with the routes the running config has no tunnel for (here the default, nl): a server the
+     * admin removed since, which ran as the fallback, is refused, never kept. A copy that differs is held even when it
+     * gives the same rules now.
+     */
+    @Test fun recoveryReadsTheRulesAsTheRunningConfigDoes() {
+        val both = app.unbraid.data.TsDnsRoute("corp.example", listOf(srv("8.8.8.8"), srv("100.64.0.53", true)))
+        val last = input(3, s = tsCopy(setup, both))
+        val saved = tsCopy(setup, app.unbraid.data.TsDnsRoute("corp.example", listOf(srv("8.8.8.8"))))
+        assertTrue(FakePool.unruled(last, saved))
+        assertTrue(refuses(FakePool.ruled(last, saved), "corp.example"))
+        // Another tailnet's copy with the same routes: held as it ran, the switch off.
+        val other = saved.copy(home = saved.home.copy(tsDns = last.setup.home.tsDns!!.copy(tailnet = "other")))
+        val held = FakePool.ruled(last, other)
+        assertFalse(held === last)
+        assertFalse(held.setup.prefs.tailnetDns)
+        assertTrue(held.answers("corp.example"))
+    }
+
+    /** An outside server asked through the default route: the default changed since (its id, or what the same id is), it is refused. */
+    @Test fun anExitRuleOnAChangedDefaultIsRefused() {
+        val two = setup.copy(routes = setup.routes + Route("us", Location("nord", 228, "US", "United States")))
+        val running = tsCopy(two, app.unbraid.data.TsDnsRoute("corp.example", listOf(srv("8.8.8.8"))))
+        val last = Compiler.Input(running, emptyMap(), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", "old.ts.net")
+        assertSame(last, FakePool.ruled(last, running))
+        for (saved in listOf(running.copy(defaultRoute = "us"), running.copy(routes = listOf(Route("nl", tsExit = "100.64.0.1")) + running.routes.drop(1)))) {
+            assertTrue(FakePool.unruled(last, saved))
+            assertEquals(listOf(DnsRule("corp.example", "8.8.8.8", "")), FakePool.ruled(last, saved).setup.prefs.dnsRules) // no tunnel: refused
+        }
+    }
+
+    /** A held list through a second restore, after you added your own rule for the same names: yours, refused until it runs. */
+    @Test fun aHeldListThenYourOwnRuleForTheSameNames() {
+        val corp = app.unbraid.data.TsDnsRoute("corp.example", listOf(srv("100.64.0.53", true)))
+        val first = FakePool.ruled(restore(input(3, s = tsCopy(rules(), corp)), null, 3), tsCopy(rules(), corp, app.unbraid.data.TsDnsRoute("new.example", listOf(srv("100.64.0.54", true)))))
+        assertFalse(first.setup.prefs.tailnetDns)
+        val mine = DnsRule("corp.example", "100.64.0.99", "ts")
+        val second = FakePool.ruled(restore(first, null, 3), tsCopy(rules(mine), corp))
+        assertEquals(listOf(mine.copy(via = "")), second.setup.prefs.dnsRules)
+        assertTrue(refuses(second, "corp.example"))
+    }
+
     /** A rule that ran exactly as saved keeps running: its own resolver, and its names resolved there and sent into its tunnel. */
     @Test fun aRuleThatRanKeepsRunning() {
         val last = input(3, s = rules(lan))

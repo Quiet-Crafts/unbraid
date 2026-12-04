@@ -2,6 +2,7 @@ package app.unbraid.vpn
 
 import app.unbraid.data.DnsRules
 import app.unbraid.data.Setup
+import app.unbraid.data.Sites
 import app.unbraid.data.TailnetDns
 import app.unbraid.data.TsDnsRoute
 import app.unbraid.data.TsDnsServer
@@ -18,6 +19,8 @@ object TsDns {
     const val MAX_ROUTES = 64
     const val MAX_SERVERS = 4
     private const val MAX_ADDR = 255
+    /** Reverse-lookup endings (D14): never a tailnet rule, so they keep their usual lookup. */
+    val REVERSE = listOf("in-addr.arpa", "ip6.arpa")
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -31,7 +34,8 @@ object TsDns {
      * answer with no routes is a tailnet without rules. Names are kept as [DnsRules.canonical] writes them ("." for the
      * root), sorted, each once; no name at all is dropped. The root, and a route with resolvers for a name a rule can never
      * have ([DnsRules.refusal]) or for the MagicDNS suffix, is kept to be listed, marked not [TsDnsRoute.applies]; any other
-     * that Tailscale answers itself (no resolvers) applies. Resolvers keep the admin's order; a damaged or oversized one stays
+     * that Tailscale answers itself (no resolvers) applies. Reverse lookups (in-addr.arpa, ip6.arpa) are dropped before the
+     * [MAX_ROUTES] cap: they keep their usual lookup. Resolvers keep the admin's order; a damaged or oversized one stays
      * as "" so its route can't be used, rather than quietly falling to the next.
      */
     fun parse(text: String?): TailnetDns? {
@@ -40,6 +44,8 @@ object TsDns {
         val magic = Compiler.tsSuffix(r.magicDNSSuffix)
         val kept = routes.mapNotNull { route ->
             val names = (if (route.domain.trim() == ".") "." else DnsRules.canonical(route.domain)) ?: return@mapNotNull null
+            // Reverse lookups (D14): never a rule, and dropped before the cap, so Headscale's own can't crowd out the admin's.
+            if (REVERSE.any { Sites.under(names, it) }) return@mapNotNull null
             val servers = route.resolvers.take(MAX_SERVERS).map { TsDnsServer(it.addr.trim().takeIf { a -> a.length <= MAX_ADDR }.orEmpty(), it.tailnet, it.useWithExitNode) }
             TsDnsRoute(names, servers, names != "." && (servers.isEmpty() || names != magic && DnsRules.refusal(names) == null))
         }
@@ -58,10 +64,21 @@ object TsDns {
         val next = when {
             !live -> return setup
             lost -> null
-            else -> parsed?.takeIf { backendState == "Running" && sameServer(h.tsControlUrl, it.controlUrl) } ?: return setup
+            else -> parsed?.takeIf { backendState == "Running" && sameServer(h.tsControlUrl, it.controlUrl) }?.let { sticky(h.tsDns, it) } ?: return setup
         }
         return if (next == h.tsDns) setup else setup.copy(home = h.copy(tsDns = next))
     }
+
+    /**
+     * [new] with each server [old] had reached through the tailnet still so, for the same names and address (X9): a
+     * subnet route withdrawn makes the engine report its resolver as outside, which must fail through Tailscale, never be
+     * asked through the default route's provider. Sticky until the copy is cleared (sign-out, server change, loss).
+     */
+    private fun sticky(old: TailnetDns?, new: TailnetDns) = new.copy(routes = new.routes.map { r ->
+        val id = { a: String -> DnsRules.resolver(a) ?: a }
+        val was = old?.routes?.firstOrNull { it.names == r.names }?.servers.orEmpty().filter { it.tailnet }.map { id(it.addr) }
+        r.copy(servers = r.servers.map { if (!it.tailnet && id(it.addr) in was) it.copy(tailnet = true) else it })
+    })
 
     /**
      * Whether [backendState] means the tailnet's rules are gone for good: Tailscale was Running on this same engine start
@@ -70,13 +87,16 @@ object TsDns {
      */
     fun lost(ranOn: Int?, starts: Int, backendState: String) = ranOn == starts && (backendState == "NeedsLogin" || backendState == "NeedsMachineAuth")
 
-    /** Whether the engine's [reported] control server is the one the app is set to: host, port and path, or Tailscale's for null. */
-    private fun sameServer(configured: String?, reported: String): Boolean {
+    /** Whether the engine's [reported] control server is the one the app is set to (null = Tailscale's): host, port and path. */
+    fun sameServer(configured: String?, reported: String): Boolean {
         val r = TsLogin.control(reported) ?: return false
-        val c = configured?.let { TsLogin.control(it) ?: return false }
-        if (c == null || TsLogin.tailscaleHost(c.host)) return TsLogin.tailscaleHost(r.host)
-        return c.host == r.host && c.port == r.port && path(c.url) == path(r.url)
+        val c = TsLogin.control(configured ?: OFFICIAL) ?: return false
+        // Tailscale's own servers under any of their names, but on the same port and path.
+        val host = if (TsLogin.tailscaleHost(c.host)) TsLogin.tailscaleHost(r.host) else c.host == r.host
+        return host && c.port == r.port && path(c.url) == path(r.url)
     }
+
+    private const val OFFICIAL = "https://controlplane.tailscale.com"
 
     private fun path(url: String) = runCatching { URI(url).rawPath.orEmpty().trimEnd('/') }.getOrNull()
 }

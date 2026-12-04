@@ -228,19 +228,29 @@ object Compiler {
         return JsonObject(o + ("dns" to JsonObject(dns + ("rules" to rules))) + (experimental?.let { mapOf("experimental" to it) } ?: emptyMap())).toString()
     }
 
-    fun compile(i: Input): String {
-        // An app on Direct kept inside for another app of its user id ([Input.blockedKin]) has no rule of its own, filtered or
-        // not: the engine knows the user id, not which of its apps asked, so its rule would take the other app Direct too.
+    /**
+     * [i]'s setup as compiled, its proxy policy, and the routes that get no tunnel. An app on Direct kept inside for another
+     * app of its user id ([Input.blockedKin]) has no rule of its own, filtered or not: the engine knows the user id, not
+     * which of its apps asked, so its rule would take the other app Direct too. Blocked routes ([Input.blocked], a proxy that
+     * can't be used and the routes riding it) get no tunnel, DNS server or probe; their apps still match, to be refused.
+     */
+    private fun tunnels(i: Input): Triple<Setup, SocksPolicy, Set<String>> {
         val s = i.setup.let { it.copy(apps = it.apps.filter { (p, r) -> r != DIRECT || p !in i.blockedKin }) }
+        val socksIds = s.routes.mapNotNull { route -> route.id.takeIf { route.socks5 != null } }.toSet()
+        if (socksIds.isEmpty()) return Triple(s, SocksPolicy(), i.blocked)
+        val socks = socksPolicy(i, s.activeRoutes)
+        return Triple(s, socks, i.blocked + socks.unavailable + s.activeRoutes.mapNotNull { route -> route.id.takeIf { route.via in socksIds } })
+    }
+
+    /** Routes [i] compiles with no tunnel, as the compiler refuses them: blocked, missing and Block. */
+    fun refused(i: Input) = tunnels(i).let { (s, _, blocked) -> blocked + missing(s) + BLOCK }
+
+    fun compile(i: Input): String {
+        val (s, socks, blocked) = tunnels(i)
         if (s.defaultMissing) throw MissingDefault()
-        // Blocked routes get no tunnel, DNS server or probe; their apps still match, to be refused. So do apps on a route
-        // that no longer exists.
+        // Apps on a route that no longer exists are refused too.
         val activeRoutes = s.activeRoutes
         val socksIds = s.routes.mapNotNull { route -> route.id.takeIf { route.socks5 != null } }.toSet()
-        val socks = if (socksIds.isEmpty()) SocksPolicy() else socksPolicy(i, activeRoutes)
-        val blocked = if (socksIds.isEmpty()) i.blocked else i.blocked + socks.unavailable + activeRoutes.mapNotNull { route ->
-            route.id.takeIf { route.via in socksIds }
-        }
         val socksCompanions = socks.companions
         val companionPackages = JsonArray(socksCompanions.sorted().map(::JsonPrimitive))
         val refused = blocked + missing(s) + BLOCK
@@ -346,13 +356,23 @@ object Compiler {
         @OptIn(SavedSites::class) val retired = s.sites.filterValues { it != BLOCK }.keys
             .flatMap { n -> answered.mapNotNull { x -> if (Sites.under(n, x)) n else x.takeIf { Sites.under(it, n) } } }.distinct().sorted()
 
-        // The user's own rules: names ending in a rule's own names are answered by its server through the tunnel it chose
-        // ("ts" or "wg", the same tags the home routes use), never through another one that happens to cover the address.
-        // A rule whose tunnel can't reach its server answers nothing: its names are refused, never left to a stand-in or
-        // to the route's own resolver (that would hand the name to the provider).
-        val dnsRules = s.prefs.dnsRules
+        // The user's own rules, then the tailnet's ([DnsRules.all]): names ending in a rule's own names are answered by its
+        // server through the tunnel it goes by ("ts" or "wg", the same tags the home routes use; a tailnet rule's Tailscale,
+        // or the default route's tunnel for a server out on the internet), never through another one that happens to cover
+        // the address. A rule whose tunnel can't reach its server answers nothing: its names are refused, never left to a
+        // stand-in or to the route's own resolver (that would hand the name to the provider).
+        val dnsRules = DnsRules.all(s, i.tsSuffix, refused)
         val ruleNames = dnsRules.map { it.names }
-        val ruleTag = dnsRules.map { if (it.via == "wg") "home-wg" else TS_TAG }
+        val ruleTag = dnsRules.map { when (it.via) { "wg" -> "home-wg"; DnsRules.VIA_EXIT -> tag(s.defaultRoute); else -> TS_TAG } }
+        val placed = dnsRules.map { DnsRules.placeable(it, s, refused) }
+        // A tailnet rule Tailscale answers itself is asked of the tailnet's own DNS; every other rule of its own server.
+        val ruleDns = dnsRules.mapIndexed { n, r -> if (r.via == DnsRules.VIA_TAILNET && r.server == DnsRules.TAILNET_DNS) "dns-tailnet" else "dns-rule-$n" }
+        // X10: a tailnet rule above a Headscale MagicDNS domain the user hasn't allowed leaves that domain's names to their
+        // usual way, at the lookup and at the connection: each of its rules matches its names and NOT that domain's.
+        val carved = DnsRules.carved(s, i.tsSuffix)
+        val cuts = dnsRules.map { r -> carved?.takeIf { DnsRules.tailnets(r, s) && Sites.under(it, r.names) } }
+        val cut = { n: Int, r: JsonObject -> cuts[n]?.let { c -> JsonObject(r.filterKeys { it !in MATCH } + mapOf("type" to JsonPrimitive("logical"), "mode" to JsonPrimitive("and"),
+            "rules" to JsonArray(listOf(JsonObject(r.filterKeys { it in MATCH }), obj("domain_suffix" to arr(c), "invert" to true))))) } ?: r }
         // The longest ending first: a name under two of them is answered by the more specific rule, whatever the list order.
         val bySpecificity = dnsRules.indices.sortedByDescending { dnsRules[it].names.length }
         // A setup with rules of its own gets new rules on the connection side; without them every rule stays as it was.
@@ -371,8 +391,9 @@ object Compiler {
                     add(obj("type" to "fakeip", "tag" to "fake", "inet4_range" to FAKE_RANGES[i.fakeBlock]))
                     add(obj("type" to "local", "tag" to "local"))
                     // One per rule that can run, through the tunnel that rule chose.
-                    bySpecificity.filter { DnsRules.placeable(dnsRules[it], s) }.forEach { n ->
-                        add(obj("type" to "udp", "tag" to "dns-rule-$n", "server" to dnsRules[n].server, "detour" to ruleTag[n]))
+                    bySpecificity.filter { placed[it] && ruleDns[it] != "dns-tailnet" }.forEach { n ->
+                        val tcp = dnsRules[n].via == DnsRules.VIA_EXIT && tcpDns(s.defaultRoute) // as the route's own lookups go
+                        add(obj("type" to if (tcp) "tcp" else "udp", "tag" to ruleDns[n], "server" to dnsRules[n].server, "detour" to ruleTag[n]))
                     }
                     val boots = HashSet<String>() // one lookup server per tunnel: the engine allows one OpenVPN DNS server per endpoint
                     active.filter { !ovpnDns(it.id) }.forEach { r ->
@@ -420,24 +441,23 @@ object Compiler {
                     if (barred.isNotEmpty() && ruleNames.isNotEmpty()) add(obj("type" to "logical", "mode" to "and",
                         "rules" to JsonArray(unnamed + obj("domain_suffix" to arr(*ruleNames.toTypedArray()))), "action" to "reject"))
                     for (n in bySpecificity) {
-                        val rule = dnsRules[n]
-                        val names = "domain_suffix" to arr(rule.names)
+                        val names = "domain_suffix" to arr(dnsRules[n].names)
                         val addresses = "query_type" to arr("A", "AAAA")
                         // Never "no rule": without one the name would fall to a stand-in or to the route's resolver.
-                        if (!DnsRules.placeable(rule, s)) { add(obj(names, "action" to "reject")); continue }
+                        if (!placed[n]) { add(cut(n, obj(names, "action" to "reject"))); continue }
                         // A hint a program would connect to as it is: answered empty, so the connection goes by the name.
-                        add(obj(names, "query_type" to arr("HTTPS", "SVCB"), "action" to "predefined", "rcode" to "NOERROR"))
-                        add(obj(names, addresses, "action" to "evaluate", "server" to "dns-rule-$n", "disable_optimistic_cache" to true))
+                        add(cut(n, obj(names, "query_type" to arr("HTTPS", "SVCB"), "action" to "predefined", "rcode" to "NOERROR")))
+                        add(cut(n, obj(names, addresses, "action" to "evaluate", "server" to ruleDns[n], "disable_optimistic_cache" to true)))
                         // Answered: a stand-in that carries the name on to the rule's tunnel.
-                        add(obj(names, addresses, "match_response" to true, "ip_accept_any" to true, "server" to "fake", "rewrite_ttl" to 1))
+                        add(cut(n, obj(names, addresses, "match_response" to true, "ip_accept_any" to true, "server" to "fake", "rewrite_ttl" to 1)))
                         // Answered with no such name or no address: `respond` hands the answer on as it is, a SERVFAIL
                         // included, never another resolver's answer.
-                        add(obj(names, addresses, "match_response" to true, "action" to "respond"))
+                        add(cut(n, obj(names, addresses, "match_response" to true, "action" to "respond")))
                         // No answer at all (a timeout, the tunnel down or its server unreachable): the lookup fails, it
                         // never becomes a stand-in.
-                        add(obj(names, addresses, "action" to "reject"))
+                        add(cut(n, obj(names, addresses, "action" to "reject")))
                         // Any other type (TXT, SRV, PTR…) is the rule's server's to answer, and only its.
-                        add(obj(names, "server" to "dns-rule-$n", "disable_cache" to true))
+                        add(cut(n, obj(names, "server" to ruleDns[n], "disable_cache" to true)))
                     }
                     // With the local network blocked too for blocked apps, a local name Android names no app for may be a blocked
                     // app's: never asked of the local network's resolver.
@@ -617,11 +637,10 @@ object Compiler {
                     // never the route of its app or of a website, the home network by address or the LAN straight out. A
                     // rule that can't run refuses its names here, never leaving them to another resolver.
                     if (ruled) for (n in bySpecificity) {
-                        val rule = dnsRules[n]
-                        val names = "domain_suffix" to arr(rule.names)
-                        if (!DnsRules.placeable(rule, s)) { add(obj(names, "action" to "reject", "no_drop" to true)); continue }
-                        add(obj(names, "action" to "resolve", "server" to "dns-rule-$n", "strategy" to "ipv4_only", "disable_optimistic_cache" to true))
-                        add(obj(names, "outbound" to ruleTag[n]))
+                        val names = "domain_suffix" to arr(dnsRules[n].names)
+                        if (!placed[n]) { add(cut(n, obj(names, "action" to "reject", "no_drop" to true))); continue }
+                        add(cut(n, obj(names, "action" to "resolve", "server" to ruleDns[n], "strategy" to "ipv4_only", "disable_optimistic_cache" to true)))
+                        add(cut(n, obj(names, "outbound" to ruleTag[n])))
                     }
                     // Never a name a rule of yours answers: that rule decided it above.
                     if (retired.isNotEmpty()) add(if (ruleNames.isEmpty()) obj(*match(retired), "action" to "reject", "no_drop" to true)
@@ -918,6 +937,9 @@ object Compiler {
             r.id.takeIf { twin || seen.getOrPut(wgIdentity(p)) { key }.let { it == "home" || it != key } }
         }
     }
+
+    /** The fields of a rule that say which lookups it matches, as against what it does with them. */
+    private val MATCH = setOf("domain_suffix", "query_type", "match_response", "ip_accept_any")
 
     private fun arr(vararg v: String) = JsonArray(v.map(::JsonPrimitive))
 

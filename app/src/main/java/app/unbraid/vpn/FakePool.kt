@@ -1,7 +1,7 @@
 package app.unbraid.vpn
 
+import app.unbraid.data.DnsRule
 import app.unbraid.data.DnsRules
-import app.unbraid.data.Home
 import app.unbraid.data.Setup
 
 /**
@@ -99,30 +99,47 @@ object FakePool {
     }
 
     /**
-     * [input] answering the names of [saved]'s own DNS rules ([saved] as for [blockedPlain]) only as saved: a rule that
-     * ran exactly so (same names, server and tunnel, the same home WireGuard peer or Tailscale setup, placeable then and
-     * now) keeps running, a new, changed or no longer placeable one has its names refused, a removed one is gone. Refused is a copy of the rule on no tunnel, which
-     * [DnsRules.placeable] never places, so the compiler refuses its names at the lookup and at the connection. It lives
+     * [input] answering the names of [saved]'s own DNS rules and its tailnet's ([DnsRules.all]; [saved] as for
+     * [blockedPlain]) only as saved: a rule that ran exactly so (same names, server and tunnel, the same home WireGuard
+     * peer, Tailscale setup or default route, placeable then and now) keeps running, a new, changed or no longer placeable
+     * one has its names refused, a removed one is gone. Refused is a copy of the rule on no tunnel, which
+     * [DnsRules.placeable] never places, so the compiler refuses its names at the lookup and at the connection. The
+     * tailnet's rules are then held as rules of the input's own, the switch off, so a later copy can't change them. It lives
      * in this input only, never saved, and stays through every later restore and move: such a copy never ran as saved.
      * Nothing to change (a setup without rules too): [input] itself.
      */
     fun ruled(input: Compiler.Input, saved: Setup): Compiler.Input {
-        val rules = rules(input.setup, saved)
-        if (rules == input.setup.prefs.dnsRules) return input
-        return Compiler.Input(input.setup.copy(prefs = input.setup.prefs.copy(dnsRules = rules)), input.links, input.selfPackage, input.lockdown, input.tsDir,
+        val rules = rules(input, saved)
+        // A copy or switch of the tailnet's that differs is held too, though it gives the same rules now: it may not later.
+        val held = !input.setup.prefs.tailnetDns || input.setup.home.tsDns == saved.home.tsDns && saved.prefs.tailnetDns
+        if (held && rules == running(input)) return input
+        return Compiler.Input(input.setup.copy(prefs = input.setup.prefs.copy(dnsRules = rules, tailnetDns = false)), input.links, input.selfPackage, input.lockdown, input.tsDir,
             input.cacheFile, input.tsSuffix, input.probe, input.fakeBlock, input.blocked, input.tsLoginPending, input.blockedKin, input.socksBridges, tsName = input.tsName)
     }
 
     /** Whether [input] runs rules other than [ruled] would, a removed one too: a failed change then restarts on [ruled], once. */
-    fun unruled(input: Compiler.Input, saved: Setup) = rules(input.setup, saved) != input.setup.prefs.dnsRules
+    fun unruled(input: Compiler.Input, saved: Setup) = rules(input, saved) != running(input)
 
-    private fun rules(ran: Setup, saved: Setup) = saved.prefs.dnsRules.map { r ->
-        if (r in ran.prefs.dnsRules && sameTunnel(r.via, ran.home, saved.home) && DnsRules.placeable(r, ran) && DnsRules.placeable(r, saved)) r else r.copy(via = "")
+    /** The rules [input] runs, read with the routes its config has no tunnel for, as the compiler reads them. */
+    private fun running(input: Compiler.Input) = DnsRules.all(input.setup, input.tsSuffix, Compiler.refused(input))
+
+    private fun rules(input: Compiler.Input, saved: Setup): List<DnsRule> {
+        val ran = input.setup
+        val running = running(input)
+        return DnsRules.all(saved, input.tsSuffix, Compiler.refused(input)).map { r ->
+            if (r in running && sameTunnel(r.via, ran, saved) && DnsRules.placeable(r, ran) && DnsRules.placeable(r, saved)) r else r.copy(via = "")
+        }
     }
 
-    /** Whether tunnel [via] is the one it was: the same home WireGuard peer, or the same Tailscale on the same control server. */
-    private fun sameTunnel(via: String, a: Home, b: Home) =
-        if (via == "wg") a.wg == b.wg else a.tailscale == b.tailscale && a.tsControlUrl == b.tsControlUrl
+    /**
+     * Whether tunnel [via] is the one it was: the same home WireGuard peer, the same default route as set (its server,
+     * provider or Tailscale exit, not only its id), or Tailscale on the same control server.
+     */
+    private fun sameTunnel(via: String, s: Setup, t: Setup) = when (via) {
+        "wg" -> s.home.wg == t.home.wg
+        DnsRules.VIA_EXIT -> s.route(s.defaultRoute).let { it != null && it == t.route(t.defaultRoute) }
+        else -> s.home.tailscale == t.home.tailscale && s.home.tsControlUrl == t.home.tsControlUrl
+    }
 
     /**
      * How a [restart] ended: [Ran]; [Kept], nothing given up (the engine runs as before); [Failed], none runs. Once the

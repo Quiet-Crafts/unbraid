@@ -79,7 +79,8 @@ class TsDnsTest {
             route("tail1234.ts.net.", res("192.0.2.2")), route("corp.example", res("192.0.2.3")), route("tail1234.ts.net", res("192.0.2.4")).replace("tail1234", "TAIL1234")))!!
         // The MagicDNS suffix appears once (the first, with no resolvers: Tailscale answers it); another ts.net name with a
         // resolver is listed, never applied.
-        assertEquals(listOf(TsDnsRoute("100.100.in-addr.arpa", emptyList()), TsDnsRoute("corp.example", listOf(TsDnsServer("192.0.2.3", false, false))),
+        // D14: the reverse lookup is dropped (it keeps its usual lookup).
+        assertEquals(listOf(TsDnsRoute("corp.example", listOf(TsDnsServer("192.0.2.3", false, false))),
             TsDnsRoute("other.ts.net", listOf(TsDnsServer("192.0.2.1", false, false)), applies = false), TsDnsRoute("tail1234.ts.net", emptyList())), t.routes)
         val magic = TsDns.parse(report(route("tail1234.ts.net", res("192.0.2.4"))))!!
         assertEquals(listOf(TsDnsRoute("tail1234.ts.net", listOf(TsDnsServer("192.0.2.4", false, false)), applies = false)), magic.routes)
@@ -90,10 +91,22 @@ class TsDnsTest {
         val t = TsDns.parse(report(route("localhost", res("192.0.2.1")), route("10.in-addr.arpa", res("192.0.2.1")), route("home.arpa", res("192.0.2.1")),
             route("bad_name", res("192.0.2.1")), route(".", res("192.0.2.1")), route("LAN", res("192.0.2.1")), route("lan.", res("192.0.2.9"))))!!
         val s = listOf(TsDnsServer("192.0.2.1", false, false))
-        assertEquals(listOf(TsDnsRoute(".", s, applies = false), TsDnsRoute("10.in-addr.arpa", s, applies = false), TsDnsRoute("home.arpa", s),
+        // D14: the reverse lookup 10.in-addr.arpa is dropped, not listed.
+        assertEquals(listOf(TsDnsRoute(".", s, applies = false), TsDnsRoute("home.arpa", s),
             TsDnsRoute("lan", s), TsDnsRoute("localhost", s, applies = false)), t.routes)
         // The root without resolvers too: listed, never applied.
         assertEquals(listOf(TsDnsRoute(".", emptyList(), applies = false)), TsDns.parse(report(route(".")))!!.routes)
+    }
+
+    /**
+     * D14: a Headscale's own reverse-lookup routes (one per /16 of the tailnet range, and its IPv6 one) are dropped before
+     * the cap, so the admin's real route, which sorts after them, survives and applies.
+     */
+    @Test fun reverseLookupRoutesNeverCrowdOutTheAdminsRoutes() {
+        val reverse = (64..127).map { route("$it.100.in-addr.arpa") } + route("0.e.1.a.c.5.1.1.a.7.d.f.ip6.arpa")
+        val t = TsDns.parse(report(*(reverse + route("corp.example", res("100.64.0.53", true))).toTypedArray()))!!
+        assertEquals(listOf(TsDnsRoute("corp.example", listOf(TsDnsServer("100.64.0.53", true, false)))), t.routes) // applies (the default)
+        assertTrue(t.routes.single().applies)
     }
 
     /** The same rules in another order, duplicates too, give the same copy: a reordered report is no change. */
@@ -156,6 +169,32 @@ class TsDnsTest {
         // Tailscale's own servers under any of their names.
         assertEquals(ts, pub(null, ts, "Running", "https://login.tailscale.com"))
         assertSame(Unchanged, pub(null, TsDns.parse(report(control = "https://tailscale.com.evil.example")), "Running", null))
+    }
+
+    /** X9: a resolver the copy had reached through the tailnet stays so when a report says otherwise (a withdrawn route). */
+    @Test fun aWithdrawnRouteKeepsItsResolverOnTheTailnet() {
+        val stored = TsDns.parse(report(route("corp.example", res("10.1.0.53", true), res("192.0.2.53"))))!!
+        val withdrawn = TsDns.parse(report(route("corp.example", res("10.1.0.53"), res("192.0.2.53"))))!!
+        assertSame(Unchanged, pub(stored, withdrawn, "Running", null))
+        // The same address written another way ("10.1.0.53:53") is the same resolver.
+        assertEquals(stored.routes.single().servers.first().copy(addr = "10.1.0.53:53"),
+            (pub(stored, TsDns.parse(report(route("corp.example", res("10.1.0.53:53"), res("192.0.2.53"))))!!, "Running", null) as TailnetDns).routes.single().servers.first())
+        // Another address, or the same one for other names, is read as reported.
+        val moved = TsDns.parse(report(route("corp.example", res("10.1.0.54"), res("192.0.2.53")), route("other.example", res("10.1.0.53"))))!!
+        assertEquals(moved, pub(stored, moved, "Running", null))
+        // Cleared (sign-out, server change, loss), it starts again from the report.
+        assertEquals(withdrawn, pub(null, withdrawn, "Running", null))
+    }
+
+    /** Tailscale's own servers under another name only on the same port and path: one on another port or path is not ours. */
+    @Test fun anOfficialAliasMustMatchPortAndPath() {
+        for (control in listOf("https://controlplane.tailscale.com:8443/other", "https://controlplane.tailscale.com/other", "https://login.tailscale.com:8443")) {
+            val t = TsDns.parse(report(route("corp.example", res("192.0.2.53")), control = control))!!
+            assertSame(control, Unchanged, pub(null, t, "Running", null))
+            assertSame(control, Unchanged, pub(null, t, "Running", "https://login.tailscale.com"))
+        }
+        val alias = TsDns.parse(report(route("corp.example", res("192.0.2.53")), control = "https://login.tailscale.com/"))!!
+        assertEquals(alias, pub(null, alias, "Running", null))
     }
 
     @Test fun nothingChangesUnlessRunning() {

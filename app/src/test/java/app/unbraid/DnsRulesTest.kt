@@ -11,6 +11,9 @@ import app.unbraid.data.OwnServer
 import app.unbraid.data.Prefs
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
+import app.unbraid.data.TsDnsServer
+import app.unbraid.data.TsDnsRoute
+import app.unbraid.data.TailnetDns
 import app.unbraid.data.Socks5Profile
 import app.unbraid.data.Store
 import app.unbraid.data.VERSION
@@ -246,5 +249,33 @@ class DnsRulesTest {
         assertEquals("corp.example", DnsRules.answer("nas.corp.example", hs)!!.rule.names)
         // A setup without rules answers nothing, as every analyser answered before rules could route a name.
         assertNull(DnsRules.answer("printer.lan", s.copy(prefs = Prefs())))
+    }
+
+    /** Every rule a setup runs: yours, then the tailnet's as each runs (D3, X8): through Tailscale, Tailscale's own, the default route's, or refused. */
+    @Test fun allListsYourRulesThenTheTailnetsAsTheyRun() {
+        val own = DnsRule("lan", "192.168.1.1", "ts")
+        fun srv(a: String, t: Boolean = false) = TsDnsServer(a, t, false)
+        val copy = TailnetDns("https://controlplane.tailscale.com", "", "", listOf(
+            TsDnsRoute("printer.lan", listOf(srv("100.64.0.9", true))), // under yours: yours answers
+            TsDnsRoute("a.example", listOf(srv("100.64.0.53:53", true))),
+            TsDnsRoute("b.example", emptyList()),
+            TsDnsRoute("c.example", listOf(srv("fd7a:115c:a1e0::53", true), srv("9.9.9.9"))),
+            TsDnsRoute("d.example", listOf(srv(""), srv("100.64.0.53", true))),
+            TsDnsRoute("e.example", listOf(srv("10.0.0.53"))),
+            TsDnsRoute(".", emptyList(), false), TsDnsRoute("x.ts.net", emptyList())))
+        val s = Setup(routes = listOf(Route("nl", Location("nord", 153, "NL", "Netherlands"))), defaultRoute = "nl",
+            home = Home(tailscale = true, tsDns = copy), prefs = Prefs(dnsRules = listOf(own)))
+        assertEquals(listOf(own, DnsRule("a.example", "100.64.0.53", "tailnet"), DnsRule("b.example", DnsRules.TAILNET_DNS, "tailnet"),
+            DnsRule("c.example", "9.9.9.9", "exit"), DnsRule("d.example", "", ""), DnsRule("e.example", "", "")), DnsRules.all(s))
+        assertEquals(DnsRule("c.example", "", ""), DnsRules.all(s, unusable = setOf("nl"))[3])
+        assertEquals(DnsRule("c.example", "", ""), DnsRules.all(s.copy(defaultRoute = DIRECT))[3])
+        assertEquals(listOf(own), DnsRules.all(s.copy(prefs = s.prefs.copy(tailnetDns = false))))
+        assertEquals(listOf(own), DnsRules.all(s.copy(home = s.home.copy(tsControlUrl = "https://hs.example.org"))))
+        assertEquals(listOf(own), DnsRules.all(s.copy(home = s.home.copy(tailscale = false))))
+        // The analysers read them the same way.
+        assertEquals("b.example", DnsRules.answer("x.b.example", s)!!.rule.names)
+        assertTrue(DnsRules.answer("x.c.example", s)!!.placed)
+        assertFalse(DnsRules.answer("x.d.example", s)!!.placed)
+        assertEquals(own, DnsRules.answer("x.printer.lan", s)!!.rule)
     }
 }
