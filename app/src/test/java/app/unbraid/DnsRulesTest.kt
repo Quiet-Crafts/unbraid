@@ -251,7 +251,7 @@ class DnsRulesTest {
         assertNull(DnsRules.answer("printer.lan", s.copy(prefs = Prefs())))
     }
 
-    /** Every rule a setup runs: yours, then the tailnet's as each runs (D3, X8): through Tailscale, Tailscale's own, the default route's, or refused. */
+    /** Every rule a setup runs: yours, then the tailnet's as each runs: through Tailscale, Tailscale's own, the default route's, or refused. */
     @Test fun allListsYourRulesThenTheTailnetsAsTheyRun() {
         val own = DnsRule("lan", "192.168.1.1", "ts")
         fun srv(a: String, t: Boolean = false) = TsDnsServer(a, t, false)

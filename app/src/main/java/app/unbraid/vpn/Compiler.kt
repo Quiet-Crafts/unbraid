@@ -367,7 +367,7 @@ object Compiler {
         val placed = dnsRules.map { DnsRules.placeable(it, s, refused) }
         // A tailnet rule Tailscale answers itself is asked of the tailnet's own DNS; every other rule of its own server.
         val ruleDns = dnsRules.mapIndexed { n, r -> if (r.via == DnsRules.VIA_TAILNET && r.server == DnsRules.TAILNET_DNS) "dns-tailnet" else "dns-rule-$n" }
-        // X10: a tailnet rule above a Headscale MagicDNS domain the user hasn't allowed leaves that domain's names to their
+        // A tailnet rule above a Headscale MagicDNS domain the user hasn't allowed leaves that domain's names to their
         // usual way, at the lookup and at the connection: each of its rules matches its names and NOT that domain's.
         val carved = DnsRules.carved(s, i.tsSuffix)
         val cuts = dnsRules.map { r -> carved?.takeIf { DnsRules.tailnets(r, s) && Sites.under(it, r.names) } }
@@ -377,7 +377,7 @@ object Compiler {
             return if (more.isEmpty()) r else JsonObject(r.filterKeys { it !in MATCH } + mapOf("type" to JsonPrimitive("logical"), "mode" to JsonPrimitive("and"),
                 "rules" to JsonArray(listOf(JsonObject(r.filterKeys { it in MATCH })) + more)))
         }
-        // D12: the addresses a rule's tunnel carries, its names' answers checked against them after the resolve; null = every
+        // The addresses a rule's tunnel carries, its names' answers checked against them after the resolve; null = every
         // address (a peer that routes all, Tailscale with an exit node, the default route's tunnel). IPv4 only: so is the resolve.
         // Tailscale: every private range (the tailnet, Home subnets, and any subnet route it advertises: accept_routes).
         val carries = dnsRules.map { r -> when {
@@ -651,7 +651,7 @@ object Compiler {
                     // A name you gave a rule is resolved again at that rule's own server and sent only into its own tunnel:
                     // never the route of its app or of a website, the home network by address or the LAN straight out. A
                     // rule that can't run refuses its names here, never leaving them to another resolver. An answer its
-                    // tunnel can't carry is refused at once too (D12), never sent in to hang there.
+                    // tunnel can't carry is refused at once too, never sent in to hang there.
                     if (ruled) for (n in bySpecificity) {
                         val names = "domain_suffix" to arr(dnsRules[n].names)
                         if (!placed[n]) { add(cut(n, obj(names, "action" to "reject", "no_drop" to true))); continue }

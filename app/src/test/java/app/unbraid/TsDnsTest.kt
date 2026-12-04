@@ -79,19 +79,19 @@ class TsDnsTest {
             route("tail1234.ts.net.", res("192.0.2.2")), route("corp.example", res("192.0.2.3")), route("tail1234.ts.net", res("192.0.2.4")).replace("tail1234", "TAIL1234")))!!
         // The MagicDNS suffix appears once (the first, with no resolvers: Tailscale answers it); another ts.net name with a
         // resolver is listed, never applied.
-        // D14: the reverse lookup is dropped (it keeps its usual lookup).
+        // The reverse lookup is dropped (it keeps its usual lookup).
         assertEquals(listOf(TsDnsRoute("corp.example", listOf(TsDnsServer("192.0.2.3", false, false))),
             TsDnsRoute("other.ts.net", listOf(TsDnsServer("192.0.2.1", false, false)), applies = false), TsDnsRoute("tail1234.ts.net", emptyList())), t.routes)
         val magic = TsDns.parse(report(route("tail1234.ts.net", res("192.0.2.4"))))!!
         assertEquals(listOf(TsDnsRoute("tail1234.ts.net", listOf(TsDnsServer("192.0.2.4", false, false)), applies = false)), magic.routes)
     }
 
-    /** Changed in the B7 fix round: the root and refused names were dropped; they are now listed, never applied (X10). */
+    /** The root and refused names were dropped; they are now listed, never applied. */
     @Test fun theRootAndRefusedNamesAreListedButNotAppliedAndInvalidNamesDropped() {
         val t = TsDns.parse(report(route("localhost", res("192.0.2.1")), route("10.in-addr.arpa", res("192.0.2.1")), route("home.arpa", res("192.0.2.1")),
             route("bad_name", res("192.0.2.1")), route(".", res("192.0.2.1")), route("LAN", res("192.0.2.1")), route("lan.", res("192.0.2.9"))))!!
         val s = listOf(TsDnsServer("192.0.2.1", false, false))
-        // D14: the reverse lookup 10.in-addr.arpa is dropped, not listed.
+        // The reverse lookup 10.in-addr.arpa is dropped, not listed.
         assertEquals(listOf(TsDnsRoute(".", s, applies = false), TsDnsRoute("home.arpa", s),
             TsDnsRoute("lan", s), TsDnsRoute("localhost", s, applies = false)), t.routes)
         // The root without resolvers too: listed, never applied.
@@ -99,7 +99,7 @@ class TsDnsTest {
     }
 
     /**
-     * D14: a Headscale's own reverse-lookup routes (one per /16 of the tailnet range, and its IPv6 one) are dropped before
+     * A Headscale's own reverse-lookup routes (one per /16 of the tailnet range, and its IPv6 one) are dropped before
      * the cap, so the admin's real route, which sorts after them, survives and applies.
      */
     @Test fun reverseLookupRoutesNeverCrowdOutTheAdminsRoutes() {
@@ -171,7 +171,7 @@ class TsDnsTest {
         assertSame(Unchanged, pub(null, TsDns.parse(report(control = "https://tailscale.com.evil.example")), "Running", null))
     }
 
-    /** X9: a resolver the copy had reached through the tailnet stays so when a report says otherwise (a withdrawn route). */
+    /** A resolver the copy had reached through the tailnet stays so when a report says otherwise (a withdrawn route). */
     @Test fun aWithdrawnRouteKeepsItsResolverOnTheTailnet() {
         val stored = TsDns.parse(report(route("corp.example", res("10.1.0.53", true), res("192.0.2.53"))))!!
         val withdrawn = TsDns.parse(report(route("corp.example", res("10.1.0.53"), res("192.0.2.53"))))!!
@@ -220,7 +220,7 @@ class TsDnsTest {
         val back = Backup.read(Backup.export(setup.copy(prefs = Prefs(tailnetDns = false)), "3.3.5", 0)).setup
         assertNull(back.home.tsDns)
         assertFalse(back.prefs.tailnetDns)
-        // Files from before: no copy, and the switch on (D1).
+        // Files from before: no copy, and the switch on.
         assertNull(Json.decodeFromString<Home>("{}").tsDns)
         assertTrue(Json.decodeFromString<Prefs>("{}").tailnetDns)
         assertTrue(Setup().prefs.tailnetDns)

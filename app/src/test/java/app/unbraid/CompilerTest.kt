@@ -322,7 +322,7 @@ class CompilerTest {
         }
     }
 
-    /** B8 (B7 only kept them, theTailnetsDnsRulesDontChangeTheConfigYet): the tailnet's DNS rules reach the engine's config. */
+    /** The tailnet's DNS rules reach the engine's config. */
     @Test fun theTailnetsDnsRulesChangeTheConfig() {
         val rules = TailnetDns("https://controlplane.tailscale.com", "example.com", "u", listOf(TsDnsRoute("corp.example", listOf(TsDnsServer("100.64.0.2", true, false))), TsDnsRoute(".", emptyList(), false)))
         fun raw(s: Setup) = Compiler.compile(Compiler.Input(s, links(s), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", "tail1234.ts.net"))
@@ -1656,7 +1656,7 @@ class CompilerTest {
         assertEquals("nxdomain", out)
     }
 
-    /** Emulator B5c: a name the rule's server says doesn't exist, or has no address of this kind, gets no stand-in. */
+    /** A name the rule's server says doesn't exist, or has no address of this kind, gets no stand-in. */
     @Test fun aNameTheRuleServerDoesNotKnowIsHandedOnAsNxdomain() {
         val s = example.copy(home = Home(tailscale = true, subnets = listOf("192.168.1.0/24")), prefs = Prefs(dnsRules = listOf(DnsRule("lan", "192.168.1.1", "ts"))))
         val dns = compile(s)["dns"]!!.jsonObject
@@ -1882,7 +1882,7 @@ class CompilerTest {
             assertEquals("ipv4_only", rules[i].str("strategy"))
             assertEquals(JsonPrimitive(true), rules[i]["disable_optimistic_cache"])
             assertNull("a rule's address is never stale", rules[i]["disable_cache"])
-            // Then its tunnel, for the names AND the addresses that tunnel carries (D12), then the rest of the names refused.
+            // Then its tunnel, for the names AND the addresses that tunnel carries, then the rest of the names refused.
             val (names, within) = rules[i + 1]["rules"]!!.jsonArray.map { it.jsonObject }
             assertEquals("and", rules[i + 1].str("mode"))
             assertEquals(rules[i]["domain_suffix"], names["domain_suffix"])
@@ -1898,7 +1898,7 @@ class CompilerTest {
     }
 
     /**
-     * D12: a name under a rule of yours connects through the rule's tunnel only to an address that tunnel carries (the
+     * A name under a rule of yours connects through the rule's tunnel only to an address that tunnel carries (the
      * home WireGuard's AllowedIPs; every private range for Tailscale without an exit node). Any other answer, such
      * as the public address a home server gives for www.example.com, is refused at once: never sent in to hang there,
      * never another route (the LAN, the app's, the default).
@@ -1919,7 +1919,7 @@ class CompilerTest {
         }
     }
 
-    /** D12 for the tailnet's rules asked through Tailscale: only the tailnet and its subnets connect, a public answer is refused at once. */
+    /** The tailnet's rules asked through Tailscale: only the tailnet and its subnets connect, a public answer is refused at once. */
     @Test fun aTailnetRuleNameOutsideTheTailnetIsRefusedAtOnce() {
         val (dns, route) = RoutingProbe.compiled(tailnet(ts("corp.example", res("100.64.0.53", true))), null)
         for (inside in listOf("100.64.1.2", "192.168.1.20"))
@@ -1940,7 +1940,7 @@ class CompilerTest {
     }
 
     /**
-     * A rule whose tunnel carries every address connects whatever the answer, as before D12: a tailnet rule asked of a public
+     * A rule whose tunnel carries every address connects whatever the answer, as before answers were checked against the tunnel: a tailnet rule asked of a public
      * server through the default route's tunnel, a home WireGuard peer that routes everything, Tailscale with an exit node.
      */
     @Test fun aRuleWhoseTunnelCarriesEverythingConnectsAnyAnswer() {
@@ -2153,7 +2153,7 @@ class CompilerTest {
         assertEquals(javaClass.getResource("/no-rules.json")!!.readText(), raw)
     }
 
-    // ---- the tailnet's DNS rules (B8) ----
+    // ---- the tailnet's DNS rules ----
 
     /** [base] with the tailnet's [routes], a copy from Tailscale's own control server (the one the example is set to). */
     private fun tailnet(vararg routes: TsDnsRoute, base: Setup = ruled()) =
@@ -2178,7 +2178,7 @@ class CompilerTest {
         }
     }
 
-    /** Emulator B5c, for a tailnet rule too, the X10 carve-out included: no such name is handed on, never a stand-in. */
+    /** For a tailnet rule too, the carve-out for an unallowed MagicDNS domain included: no such name is handed on, never a stand-in. */
     @Test fun aNameATailnetRulesServerDoesNotKnowIsHandedOnAsNxdomain() {
         val plain = tailnet(ts("corp.example", res("100.64.0.53", true)))
         val hs = tailnet(ts("example.net", res("100.64.0.53", true)), base = ruled().let { it.copy(home = it.home.copy(tsControlUrl = "https://hs.example.com", tsSuffixAllowed = null)) })
@@ -2191,7 +2191,7 @@ class CompilerTest {
         }
     }
 
-    /** D3: your own rule wins over the tailnet's for its own names and every name under them; the tailnet's others still apply. */
+    /** Your own rule wins over the tailnet's for its own names and every name under them; the tailnet's others still apply. */
     @Test fun yourOwnRuleBeatsTheTailnetsForItsNamesAndThoseUnderThem() {
         val s = tailnet(ts("corp.example", res("100.64.0.53", true)), ts("eu.corp.example", res("100.64.0.54", true)), ts("other.example", res("100.64.0.55", true)),
             base = ruled(DnsRule("corp.example", "192.168.1.1", "wg")))
@@ -2218,7 +2218,7 @@ class CompilerTest {
     }
 
     /**
-     * A public server outside the tailnet is asked through the default route's tunnel (D4, X8), and the names connect there,
+     * A public server outside the tailnet is asked through the default route's tunnel, and the names connect there,
      * whatever the app's route. With a Direct or blocked default, or a private address outside the tailnet, the names are
      * refused: never the phone's own network. The first server that can be used is taken, in the admin's order.
      */
@@ -2261,7 +2261,7 @@ class CompilerTest {
         }
     }
 
-    /** One outside the tailnet the app can't use is still passed over for the next (X8: the first usable server). */
+    /** One outside the tailnet the app can't use is still passed over for the next (the first usable server). */
     @Test fun anUnusableOutsideServerIsPassedOverForTheTailnetOne() {
         for (addr in listOf("2001:4860:4860::8888", "8.8.8.8:5353", "dns.example", "192.168.5.5")) {
             val s = tailnet(ts("corp.example", res(addr), res("100.64.0.53", true)))
@@ -2288,7 +2288,7 @@ class CompilerTest {
     /**
      * Without a copy that applies, the config is exactly the one without the tailnet's rules: the switch off, Reach your
      * tailnet off, a copy from another control server, and routes only listed (the root, a name a rule can't have), the
-     * tailnet's own names (ts.net, the MagicDNS domain), reverse lookups (D14, a copy saved before it) or names your own rule covers.
+     * tailnet's own names (ts.net, the MagicDNS domain), reverse lookups (a copy saved before they were dropped) or names your own rule covers.
      */
     @Test fun withoutACopyThatAppliesTheConfigIsAsWithout() {
         fun raw(s: Setup, suffix: String = "tail1234.ts.net") = Compiler.compile(Compiler.Input(s, links(s), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", suffix))
@@ -2326,7 +2326,7 @@ class CompilerTest {
         org.junit.Assume.assumeTrue("sing-box-cli not found", bin.canExecute())
         val s = tailnet(ts("corp.example", res("100.64.0.53:53", true)), TsDnsRoute("self.example", emptyList()), ts("pub.example", res("8.8.8.8")),
             ts("bad.example", res("")), TsDnsRoute(".", emptyList(), false), base = ruled(DnsRule("lan", "192.168.1.1", "ts"), apps = example.apps + ("com.blocked" to app.unbraid.data.BLOCK)))
-        // And a Headscale's unallowed MagicDNS domain carved out of a tailnet rule above it (logical rules, X10).
+        // And a Headscale's unallowed MagicDNS domain carved out of a tailnet rule above it (logical rules).
         val hs = tailnet(ts("example.net", res("100.64.0.53", true)), base = ruled().let { it.copy(home = it.home.copy(tsControlUrl = "https://hs.example.com")) })
             .let { it.copy(home = it.home.copy(tsDns = it.home.tsDns!!.copy(controlUrl = "https://hs.example.com"))) }
         for ((setup, suffix) in listOf(s to "tail1234.ts.net", hs to "hs.example.net")) {
@@ -2341,9 +2341,9 @@ class CompilerTest {
         }
     }
 
-    // ---- B8 review round 1 ----
+    // ---- tailnet rules: edge cases ----
 
-    /** X10 on Headscale: a tailnet rule above the MagicDNS domain the user hasn't allowed leaves its names their usual way. */
+    /** Headscale: a tailnet rule above the MagicDNS domain the user hasn't allowed leaves its names their usual way. */
     @Test fun anUnallowedMagicDomainUnderATailnetRuleKeepsItsUsualWay() {
         val hs = ruled().let { it.copy(home = it.home.copy(tsControlUrl = "https://hs.example.com", tsSuffixAllowed = null)) }
         val s = tailnet(ts("example.net", res("100.64.0.53", true)), base = hs).let { it.copy(home = it.home.copy(tsDns = it.home.tsDns!!.copy(controlUrl = "https://hs.example.com"))) }

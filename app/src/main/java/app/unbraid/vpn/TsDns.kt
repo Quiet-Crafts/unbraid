@@ -19,7 +19,7 @@ object TsDns {
     const val MAX_ROUTES = 64
     const val MAX_SERVERS = 4
     private const val MAX_ADDR = 255
-    /** Reverse-lookup endings (D14): never a tailnet rule, so they keep their usual lookup. */
+    /** Reverse-lookup endings: never a tailnet rule, so they keep their usual lookup. */
     val REVERSE = listOf("in-addr.arpa", "ip6.arpa")
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -44,7 +44,7 @@ object TsDns {
         val magic = Compiler.tsSuffix(r.magicDNSSuffix)
         val kept = routes.mapNotNull { route ->
             val names = (if (route.domain.trim() == ".") "." else DnsRules.canonical(route.domain)) ?: return@mapNotNull null
-            // Reverse lookups (D14): never a rule, and dropped before the cap, so Headscale's own can't crowd out the admin's.
+            // Reverse lookups: never a rule, and dropped before the cap, so Headscale's own can't crowd out the admin's.
             if (REVERSE.any { Sites.under(names, it) }) return@mapNotNull null
             val servers = route.resolvers.take(MAX_SERVERS).map { TsDnsServer(it.addr.trim().takeIf { a -> a.length <= MAX_ADDR }.orEmpty(), it.tailnet, it.useWithExitNode) }
             TsDnsRoute(names, servers, names != "." && (servers.isEmpty() || names != magic && DnsRules.refusal(names) == null))
@@ -70,7 +70,7 @@ object TsDns {
     }
 
     /**
-     * [new] with each server [old] had reached through the tailnet still so, for the same names and address (X9): a
+     * [new] with each server [old] had reached through the tailnet still so, for the same names and address: a
      * subnet route withdrawn makes the engine report its resolver as outside, which must fail through Tailscale, never be
      * asked through the default route's provider. Sticky until the copy is cleared (sign-out, server change, loss).
      */

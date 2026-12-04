@@ -186,7 +186,7 @@ class FakePoolTest {
         assertEquals(false, FakePool.restoreInput(input(3, pending = false), null, 3, 2 to "new", null, null, false, true, false) { emptySet() }.tsLoginPending)
     }
 
-    // Local-name rules after a failed change: the names of the rules saved now are answered only as saved (X12).
+    // Local-name rules after a failed change: the names of the rules saved now are answered only as saved.
     private val lan = DnsRule("lan", "100.64.0.53", "ts")
     private fun rules(vararg r: DnsRule, ts: Boolean = true) = setup.copy(home = setup.home.copy(tailscale = ts), prefs = setup.prefs.copy(dnsRules = r.toList()))
     private fun Compiler.Input.answers(names: String) = setup.prefs.dnsRules.single { it.names == names }.let { DnsRules.placeable(it, setup) }
@@ -222,7 +222,7 @@ class FakePoolTest {
     }
 
     /**
-     * The tailnet's rules after a failed change (X12): the copy saved now applies only as it ran. A route the admin added
+     * The tailnet's rules after a failed change: the copy saved now applies only as it ran. A route the admin added
      * since has its names refused, the one that ran keeps running; with the switch turned on since, all are refused, and
      * a repeated recovery keeps the refusal.
      */
@@ -300,7 +300,7 @@ class FakePoolTest {
         assertTrue(c["dns"]!!.jsonObject["servers"]!!.jsonArray.any { it.jsonObject["tag"]?.jsonPrimitive?.content == "dns-rule-0" && it.jsonObject["server"]?.jsonPrimitive?.content == lan.server })
         val lan = { r: kotlinx.serialization.json.JsonObject -> r["domain_suffix"]?.jsonArray?.map { n -> n.jsonPrimitive.content } == listOf("lan") }
         val own = c["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }.filter { lan(it) || it["rules"]?.jsonArray?.first()?.jsonObject?.let(lan) == true }
-        // Resolved there, into its tunnel for what that carries, the rest refused (D12).
+        // Resolved there, into its tunnel for what that carries, the rest refused.
         assertEquals(listOf("dns-rule-0", Compiler.TS_TAG, "reject"), own.map { (it["server"] ?: it["outbound"] ?: it["action"])!!.jsonPrimitive.content })
     }
 

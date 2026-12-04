@@ -33,7 +33,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The words and decisions of Local names' "From your tailnet" group (batch B9): every row state in the spec, the
+ * The words and decisions of Local names' "From your tailnet" group: every row state in the spec, the
  * switch sub line, empty states, summary and hub counts, delete takeover note, unusable default routes, and sign-out.
  */
 class LocalNamesTailnetTextTest {
@@ -228,7 +228,7 @@ class LocalNamesTailnetTextTest {
         val r1 = TsDnsRoute("a.example", listOf(srv("10.1.0.53", tailnet = true)))
         val r2 = TsDnsRoute("b.example", listOf(srv("10.1.0.53", tailnet = true)))
         val r3 = TsDnsRoute("c.example", listOf(srv("8.8.8.8")))
-        val rDup = TsDnsRoute("lan", listOf(srv("10.1.0.53", tailnet = true))) // covered by own1 (D3)
+        val rDup = TsDnsRoute("lan", listOf(srv("10.1.0.53", tailnet = true))) // covered by own1
         val rBad = TsDnsRoute("bad.example", listOf(srv("https://dns.example/dns-query")))
         val rRoot = TsDnsRoute(".", listOf(srv("8.8.8.8")), applies = false)
 

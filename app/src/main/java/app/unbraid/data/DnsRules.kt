@@ -98,8 +98,8 @@ object DnsRules {
 
     /**
      * Every rule [s] runs, as the compiler emits them: your own, then the tailnet's ([Home.tsDns], only with "Use your
-     * tailnet's rules" and Reach your tailnet on, and only a copy of the control server the app is set to). Yours wins
-     * (D3): a tailnet rule for names yours covers, the same ending or one under it, is left out. So is one never applied
+     * tailnet's rules" and Reach your tailnet on, and only a copy of the control server the app is set to). Yours wins:
+     * a tailnet rule for names yours covers, the same ending or one under it, is left out. So is one never applied
      * (the root, a name only listed) and one for names the tailnet's own lookup rule answers (ts.net, the MagicDNS
      * domain [reported]) or a reverse lookup: those stay as they were. A tailnet rule asks the first of its servers that can be used, in the
      * admin's order: one the engine reaches through the tailnet, through Tailscale; a public one through the default
@@ -111,7 +111,7 @@ object DnsRules {
     fun all(s: Setup, reported: String? = null, unusable: Set<String> = emptySet()): List<DnsRule> {
         val own = s.prefs.dnsRules
         val copy = s.home.tsDns?.takeIf { s.prefs.tailnetDns && s.home.tailscale && TsDns.sameServer(s.home.tsControlUrl, it.controlUrl) } ?: return own
-        val tsNames = listOfNotNull("ts.net", Compiler.tsSuffix(reported)) + TsDns.REVERSE // a copy saved before D14 too
+        val tsNames = listOfNotNull("ts.net", Compiler.tsSuffix(reported)) + TsDns.REVERSE // a copy saved before reverse lookups were dropped too
         return own + copy.routes.filter { r -> r.applies && r.names != "." && (own.map { it.names } + tsNames).none { Sites.under(r.names, it) } }.map { tailnet(it, s, unusable).first }
     }
 
@@ -139,7 +139,7 @@ object DnsRules {
     /** A tailnet resolver's address as one is told from another ("8.8.8.8" and "8.8.8.8:53" are the same); null when no rule can use it. */
     fun resolver(addr: String) = server(addr.trim().removeSuffix(":53"))
 
-    /** The MagicDNS domain [reported] while the user hasn't let the tailnet answer it (Headscale): a tailnet rule above it leaves its names to their usual way (X10). */
+    /** The MagicDNS domain [reported] while the user hasn't let the tailnet answer it (Headscale): a tailnet rule above it leaves its names to their usual way. */
     fun carved(s: Setup, reported: String?) = Compiler.tsSuffix(reported)?.takeIf { it !in Compiler.tsDomains(s.home, reported) }
 
     /** Whether [r], of the rules [all] gives for [s], is the tailnet's rather than yours. */

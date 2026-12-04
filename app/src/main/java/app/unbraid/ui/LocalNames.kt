@@ -56,7 +56,7 @@ import app.unbraid.vpn.TsDns
 import app.unbraid.vpn.VpnState
 
 /**
- * Local names (issue 10, batches B4 and B9): the user's own DNS rules (one per name ending) and the tailnet's own
+ * Local names (issue 10): the user's own DNS rules (one per name ending) and the tailnet's own
  * split DNS rules ("From your tailnet"). Names ending in [DnsRule.names] are answered by [DnsRule.server], through
  * [DnsRule.via]. [app.unbraid.data.DnsRules] decides what a setup may hold and what the compiler runs ([DnsRules.all]);
  * this file says what the page, its two sheets and the entrances say about those rules, and saves them where the filter
@@ -152,7 +152,7 @@ internal fun tailnetSetUp(setup: Setup, tsStored: Boolean): Boolean =
 
 /**
  * The tailnet routes shown under "From your tailnet": every route of [tailnetCopy], without reverse-lookup entries
- * ([TsDns.REVERSE], dropped on parse since D14 and filtered here too for any older saved copy).
+ * ([TsDns.REVERSE], dropped on parse and filtered here too for any older saved copy).
  */
 internal fun tailnetRoutes(setup: Setup): List<TsDnsRoute> =
     tailnetCopy(setup)?.routes.orEmpty().filter { r -> TsDns.REVERSE.none { Sites.under(r.names, it) } }
@@ -177,7 +177,7 @@ private const val TS_ALREADY = "Not applied: your tailnet's names are answered t
 
 /**
  * One tailnet route's sub line, matching what the compiler ([DnsRules.all]) does with it: off while Reach your tailnet
- * or the switch is off, why a listed-only route doesn't apply, which of your own rules wins (D3), or the server and path
+ * or the switch is off, why a listed-only route doesn't apply, which of your own rules wins, or the server and path
  * it uses, or why it is refused ([DnsRules.tailnet], the compiler's own loop).
  */
 internal fun tailnetRuleLine(

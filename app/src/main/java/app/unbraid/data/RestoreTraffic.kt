@@ -321,7 +321,7 @@ object RestoreTraffic {
             r.str("outbound")?.let { if (host != null && !real) rby = d; return Step(outcome(it), d, rby, answered()) }
             when (r.str("action")) {
                 "reject" -> return Step(Outcome(if (c.held[i]) HELD else REJECT), d, d)
-                // A rule's own server is taken to answer with an address its tunnel carries, as its own is (D12 refuses the rest).
+                // A rule's own server is taken to answer with an address its tunnel carries, as its own is (the rest is refused).
                 "resolve" -> if (host != null && !real) { resolver = r.str("server") ?: c.resolver; rby = d; ip = ruled(c, resolver) ?: address; real = true }
                 "sniff", "route-options" -> Unit
                 else -> return null
@@ -369,7 +369,7 @@ object RestoreTraffic {
         if ("domain" in r || "domain_suffix" in r) hit = host != null && c.named(host, r["domain"], r["domain_suffix"])
         for ((k, v) in r) when (k) {
             "action", "outbound", "server", "no_drop", "rewrite_ttl", "invert", "mode", "domain", "domain_suffix", "rcode" -> Unit
-            // A rule's own server is taken to have answered (what the sheet says about one rule is B3's): the response
+            // A rule's own server is taken to have answered (as the sheet says about one rule): the response
             // is there, so these hold, and the cache options and strategy are no condition on the question at all.
             "match_response", "ip_accept_any", "disable_cache", "disable_optimistic_cache", "strategy" -> Unit
             "type" -> if ((v as? JsonPrimitive)?.content != "logical") return null
