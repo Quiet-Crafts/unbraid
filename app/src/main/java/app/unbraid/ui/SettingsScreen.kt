@@ -443,7 +443,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                             running -> "Always-on on · blocking on"
                             else -> "Always-on and blocking, set in Android"
                         }, { go("behaviour") }, icon = Icons.tunnel, cta = running && !(vpn.alwaysOn && vpn.lockdown)) { Chevron() },
-                        Item("Protection", filterSummary(filter, setup.defaultRoute, setup.apps) ?: "Each provider's own blocking", { go("dns") }, icon = Icons.dns) { Chevron() },
+                        Item("Protection", (filterSummary(filter, setup.defaultRoute, setup.apps) ?: "Each provider's own blocking") + localNamesHub(setup, vpn), { go("dns") }, icon = Icons.dns) { Chevron() },
                     ))
                     group("This app", listOf(
                         Item("Statistics", if (prefs.stats) "Recording · ${"%.1f".format(statsSize / 1e6)} MB" else if (statsSize > 0) "Off · ${"%.1f".format(statsSize / 1e6)} MB saved" else "Off", { go("stats") }, icon = Icons.stats) { Chevron() },
@@ -611,6 +611,8 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         Item(t, sub, icon = Icons.vpnKey),
                         // Read-only: the tailnet's own list, so a device can be found or its address copied.
                         Item("Devices", devicesSub(tsDir, vpn.phase == Phase.On), { go("tsdevices") }, icon = Icons.phone) { Chevron() },
+                        // The names the user's own tunnels answer: the same page Protection opens.
+                        Item("Local names", localNamesSummary(setup, vpn), { go("localnames") }, icon = Icons.lan) { Chevron() },
                     ) }
                     // Signed in, waiting for the server's approval: nothing to do on the phone.
                     vpn.phase == Phase.On && vpn.tsState == "NeedsMachineAuth" -> emptyList()
@@ -630,6 +632,9 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 } + listOfNotNull(
                     // Chosen before signing in too: it is what the tailnet shows once this phone joins it.
                     (Item("This phone's name", "${tsName ?: "unbraid"} · the name it asks your tailnet for", { dialog = "tsname" }, icon = Icons.edit) { Chevron() }).takeIf { setup.tailscale },
+                    // Under Devices above when signed in; here otherwise, so a Tailscale that isn't signed in still finds it.
+                    Item("Local names", localNamesSummary(setup, vpn), { go("localnames") }, icon = Icons.lan) { Chevron() }
+                        .takeIf { setup.tailscale && tsShown == null },
                 ))
                 if (setup.tailscale && tsShown == null && vpn.tsState != "NeedsMachineAuth") caption("Using Headscale? Change the server first. Both ways to sign in work with Tailscale and with your own server.")
                 if (setup.tailscale && vpn.tsExitNodes.isNotEmpty()) group("Exit nodes", vpn.tsExitNodes.sortedByDescending { it.online }.map { n ->
@@ -678,6 +683,13 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     Item("Home subnets through Tailscale", home.subnets.joinToString(", ").ifEmpty { "None" } + " · a WireGuard tunnel uses its own config's ranges", { dialog = "subnets" }, icon = Icons.router) { Chevron() },
                 ))
             }
+
+            p == "localnames" -> LocalNamesPage(
+                ui, setup, vpn, privateDns,
+                // Back goes where the page was opened from: Protection, or Tailscale.
+                over = if (stack.getOrNull(stack.size - 2) == "tailscale") "Tailscale" else "Protection",
+                onBack = back, onHome = { go("local") },
+            )
 
             p == "behaviour" -> Page("VPN behaviour", back) {
                 notice(ui, notice)
@@ -733,6 +745,9 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     }
                 }
                 privateDns?.let { caption("Android's Private DNS ($it) does lookups itself, for every app: apps on routes skip their routes' DNS. Set it to Automatic in Android settings.") }
+                // The user's own local names, last: names only the home network answers.
+                group(null, listOf(Item("Local names", localNamesSummary(setup, vpn), { go("localnames") }) { Chevron() }))
+                caption("Names that only your home network can answer, like printer.lan.")
             }
 
             p == "stats" -> Page("Statistics", back) {
@@ -1043,7 +1058,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
 
 /** A sub-page of Settings: back at the top-leading corner, the parent's name above the title. */
 @Composable
-private fun Page(title: String, back: () -> Unit, over: String = "Settings", content: LazyListScope.() -> Unit) =
+internal fun Page(title: String, back: () -> Unit, over: String = "Settings", content: LazyListScope.() -> Unit) =
     Screen(overline = over, title = title, sub = "", navigation = { IconTap(Icons.back, "Back", back) }) { content(); item { Gap(24.dp) } }
 
 /** The tonal M3E button for a page's main action (Add connection). */
