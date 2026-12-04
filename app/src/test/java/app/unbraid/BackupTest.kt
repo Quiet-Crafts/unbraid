@@ -5,6 +5,7 @@ import app.unbraid.data.Backup
 import app.unbraid.data.Backup.Reason
 import app.unbraid.data.InstallState
 import app.unbraid.data.DIRECT
+import app.unbraid.data.DnsRule
 import app.unbraid.data.Filter
 import app.unbraid.data.Home
 import app.unbraid.data.Location
@@ -202,7 +203,16 @@ class BackupTest {
         assertEquals(VERSION, Backup.read(old).setup.version)
     }
 
-    private fun tailnet(name: String) = TailnetDns("https://mine.example", "example.com", "u", listOf(TsDnsRoute(name, listOf(TsDnsServer("100.64.0.2", true, false)))))
+    @Test fun yourLocalNameRulesTravelInABackup() {
+        val rules = listOf(DnsRule("lan", "192.168.77.1", "wg"), DnsRule("corp.example", "100.64.0.5", "ts"))
+        val f = full().let { it.copy(prefs = it.prefs.copy(dnsRules = rules)) }
+        val b = Backup.read(Backup.export(f, "", 0)).setup
+        assertEquals(rules, b.prefs.dnsRules)
+        // Restored over a setup without rules, the backup's rules are the ones used.
+        assertEquals(rules, Setup(version = VERSION).restoredFrom(b, null, 1000)!!.prefs.dnsRules)
+    }
+
+    private fun tailnet(name: String) =TailnetDns("https://mine.example", "example.com", "u", listOf(TsDnsRoute(name, listOf(TsDnsServer("100.64.0.2", true, false)))))
 
     @Test fun restoreReplacesButKeepsThisPhonesTailscaleAndConsent() {
         val here = Setup(routes = listOf(Route("de", Location("nord", 81, "DE", "Germany"))), defaultRoute = "de",
