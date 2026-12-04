@@ -1,0 +1,202 @@
+diff --git a/protocol/tailscale/dns_transport.go b/protocol/tailscale/dns_transport.go
+index cd6b296..b27a7e8 100644
+--- a/protocol/tailscale/dns_transport.go
++++ b/protocol/tailscale/dns_transport.go
+@@ -130,6 +130,9 @@ func (t *DNSTransport) onReconfig(cfg *wgcfg.Config, routerCfg *router.Config, d
+ 
+ func (t *DNSTransport) updateDNSServers(routeConfig *router.Config, dnsConfig *nDNS.Config) error {
+ 	routePrefixes := buildRoutePrefixes(routeConfig)
++	// Unbraid: a resolver outside the tailnet's routes fails closed instead of leaving on the bare network, except for
++	// the ts.net route: Tailscale's own resolver for other tailnets' public names keeps its direct dial, as upstream.
++	refuseDialer := func() N.Dialer { return &DNSDialer{transport: t} }
+ 	directDialerOnce := sync.OnceValue(func() N.Dialer {
+ 		directDialer := common.Must1(dialer.NewDefault(t.ctx, option.DialerOptions{}))
+ 		return &DNSDialer{transport: t, fallbackDialer: directDialer}
+@@ -138,8 +141,12 @@ func (t *DNSTransport) updateDNSServers(routeConfig *router.Config, dnsConfig *n
+ 	routes := make(map[string][]adapter.DNSTransport)
+ 	for domain, resolvers := range dnsConfig.Routes {
+ 		var myResolvers []adapter.DNSTransport
++		routeDialer := refuseDialer
++		if mDNS.CanonicalName(domain.WithTrailingDot()) == "ts.net." {
++			routeDialer = directDialerOnce
++		}
+ 		for _, resolver := range resolvers {
+-			myResolver, err := t.createResolver(resolverScope, directDialerOnce, resolver)
++			myResolver, err := t.createResolver(resolverScope, routeDialer, resolver)
+ 			if err != nil {
+ 				return E.Errors(err, resolverScope.Close())
+ 			}
+@@ -150,7 +157,7 @@ func (t *DNSTransport) updateDNSServers(routeConfig *router.Config, dnsConfig *n
+ 	domains := newTailnetDomains(dnsConfig)
+ 	var defaultResolvers []adapter.DNSTransport
+ 	for _, resolver := range dnsConfig.DefaultResolvers {
+-		myResolver, err := t.createResolver(resolverScope, directDialerOnce, resolver)
++		myResolver, err := t.createResolver(resolverScope, refuseDialer, resolver)
+ 		if err != nil {
+ 			return E.Errors(err, resolverScope.Close())
+ 		}
+@@ -532,7 +539,11 @@ func (t *DNSTransport) collectResolversLocked() []adapter.DNSTransport {
+ 
+ type DNSDialer struct {
+ 	transport      *DNSTransport
+-	fallbackDialer N.Dialer
++	fallbackDialer N.Dialer // nil: refuse
++}
++
++func outsideTailnet(destination M.Socksaddr) error {
++	return E.New("tailscale DNS: resolver ", destination, " is outside the tailnet routes, refused")
+ }
+ 
+ func (d *DNSDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+@@ -545,6 +556,9 @@ func (d *DNSDialer) DialContext(ctx context.Context, network string, destination
+ 			return d.transport.endpoint.DialContext(ctx, network, destination)
+ 		}
+ 	}
++	if d.fallbackDialer == nil {
++		return nil, outsideTailnet(destination)
++	}
+ 	return d.fallbackDialer.DialContext(ctx, network, destination)
+ }
+ 
+@@ -558,6 +572,9 @@ func (d *DNSDialer) ListenPacket(ctx context.Context, destination M.Socksaddr) (
+ 			return d.transport.endpoint.ListenPacket(ctx, destination)
+ 		}
+ 	}
++	if d.fallbackDialer == nil {
++		return nil, outsideTailnet(destination)
++	}
+ 	return d.fallbackDialer.ListenPacket(ctx, destination)
+ }
+ 
+diff --git a/protocol/tailscale/dns_transport_outside_test.go b/protocol/tailscale/dns_transport_outside_test.go
+new file mode 100644
+index 0000000..49cf7e0
+--- /dev/null
++++ b/protocol/tailscale/dns_transport_outside_test.go
+@@ -0,0 +1,126 @@
++//go:build with_gvisor
++
++package tailscale
++
++import (
++	"context"
++	"net"
++	"net/netip"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/common/dialer"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/tailscale/net/dns"
++	"github.com/sagernet/tailscale/tsnet"
++	"github.com/sagernet/tailscale/types/dnstype"
++	"github.com/sagernet/tailscale/util/dnsname"
++	"github.com/sagernet/tailscale/wgengine/router"
++
++	mDNS "github.com/miekg/dns"
++)
++
++// udpResolver answers every query and counts it.
++func udpResolver(t *testing.T, address string) (string, chan struct{}) {
++	conn, err := net.ListenPacket("udp", address)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { conn.Close() })
++	hits := make(chan struct{}, 16)
++	go func() {
++		buffer := make([]byte, 1500)
++		for {
++			n, from, err := conn.ReadFrom(buffer)
++			if err != nil {
++				return
++			}
++			hits <- struct{}{}
++			var query mDNS.Msg
++			if query.Unpack(buffer[:n]) == nil {
++				reply, _ := new(mDNS.Msg).SetReply(&query).Pack()
++				conn.WriteTo(reply, from)
++			}
++		}
++	}()
++	return conn.LocalAddr().String(), hits
++}
++
++func hit(hits chan struct{}) bool {
++	select {
++	case <-hits:
++		return true
++	case <-time.After(200 * time.Millisecond):
++		return false
++	}
++}
++
++// A forwarded name whose resolver is outside the tailnet's routes fails closed: nothing reaches the resolver.
++// The ts.net route keeps its direct dial; a resolver inside the routes is dialed through the endpoint.
++func TestOutsideResolverFailsClosed(t *testing.T) {
++	outside, outsideHits := udpResolver(t, "127.0.0.1:0")
++	tsNet, tsNetHits := udpResolver(t, "127.0.0.1:0")
++	inside, insideHits := udpResolver(t, "[::1]:0")
++	tcp, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer tcp.Close()
++	accepted := make(chan struct{}, 1)
++	go func() {
++		if conn, err := tcp.Accept(); err == nil {
++			accepted <- struct{}{}
++			conn.Close()
++		}
++	}()
++	systemDialer, err := dialer.NewDefault(context.Background(), option.DialerOptions{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	endpoint := &Endpoint{server: &tsnet.Server{}, logger: log.NewNOPFactory().Logger(), systemDialer: systemDialer}
++	tr := &DNSTransport{ctx: context.Background(), logger: log.NewNOPFactory().Logger(), endpoint: endpoint}
++	err = tr.updateDNSServers(&router.Config{Routes: []netip.Prefix{netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("::1/128")}},
++		&dns.Config{Routes: map[dnsname.FQDN][]*dnstype.Resolver{
++			"udp.test.": {{Addr: outside}},
++			"doh.test.": {{Addr: "https://" + tcp.Addr().String() + "/dns-query"}},
++			"ts.net.":   {{Addr: tsNet}},
++			"in.test.":  {{Addr: inside}},
++		}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	tr.magicHosts = nil // no backend in this test
++	exchange := func(name string) error {
++		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
++		defer cancel()
++		message := new(mDNS.Msg)
++		message.SetQuestion(name, mDNS.TypeA)
++		_, err := tr.Exchange(ctx, message)
++		return err
++	}
++	for _, name := range []string{"a.udp.test.", "a.doh.test."} {
++		if exchange(name) == nil {
++			t.Errorf("%s: answered, want a refusal", name)
++		}
++	}
++	if hit(outsideHits) {
++		t.Error("a query left on the bare network to the outside UDP resolver")
++	}
++	select {
++	case <-accepted:
++		t.Error("a query left on the bare network to the outside DoH resolver")
++	case <-time.After(200 * time.Millisecond):
++	}
++	if err := exchange("funnel.example.ts.net."); err != nil || !hit(tsNetHits) {
++		t.Errorf("ts.net: %v, want Tailscale's own resolver asked directly as before", err)
++	}
++	// Inside the routes the endpoint dials: not ready, nothing leaves; ready, the resolver answers.
++	if exchange("a.in.test.") == nil || hit(insideHits) {
++		t.Error("a resolver inside the routes was reached around a Tailscale that is not ready")
++	}
++	endpoint.started.Store(true)
++	if err := exchange("a.in.test."); err != nil || !hit(insideHits) {
++		t.Errorf("inside: %v, want the resolver asked through the endpoint", err)
++	}
++}
