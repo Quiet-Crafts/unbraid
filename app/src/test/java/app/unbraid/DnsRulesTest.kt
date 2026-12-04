@@ -1,0 +1,177 @@
+package app.unbraid
+
+import app.unbraid.data.Backup
+import app.unbraid.data.DIRECT
+import app.unbraid.data.DISGUISE_OPT
+import app.unbraid.data.DnsRule
+import app.unbraid.data.DnsRules
+import app.unbraid.data.Location
+import app.unbraid.data.OwnServer
+import app.unbraid.data.Prefs
+import app.unbraid.data.Route
+import app.unbraid.data.Setup
+import app.unbraid.data.Socks5Profile
+import app.unbraid.data.Store
+import app.unbraid.data.VERSION
+import app.unbraid.data.newSetup
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+
+/** Local name rules: how a name is kept, which names and servers can never have one, and what a save or a backup may hold. */
+class DnsRulesTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val key: SecretKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+    private val rule = DnsRule("lan", "192.168.1.1", "ts")
+
+    @Test fun aNameIsKeptAsItsEnding() {
+        for ((raw, want) in listOf(
+            "lan" to "lan", "LAN" to "lan", "home.arpa." to "home.arpa", "  Fritz.Box  " to "fritz.box",
+            "bücher.lan" to "xn--bcher-kva.lan", "corp.example.net" to "corp.example.net",
+        )) assertEquals(raw, want, DnsRules.canonical(raw))
+        // A full stop ends a name, the ideographic and fullwidth ones as the dot does.
+        for (end in listOf(".", "\u3002", "\uFF0E", "\uFF61")) {
+            assertEquals(end, "home.arpa", DnsRules.canonical("home.arpa$end"))
+            assertEquals(end, "home.arpa", DnsRules.canonical(" Home.ARPA$end "))
+            assertEquals(end, "xn--bcher-kva.lan", DnsRules.canonical("bücher.lan$end"))
+        }
+        // An encoded label is a label when it is one: kept as it is, refused when it is not a name at all.
+        assertEquals("xn--bcher-kva.lan", DnsRules.canonical("xn--bcher-kva.lan"))
+        for (bad in listOf("xn--", "xn---", "xn--.lan", "xn--bcher-kva-.lan")) assertNull(bad, DnsRules.canonical(bad))
+        for (bad in listOf("", "   ", ".", "-x.lan", "x-.lan", "a..lan", "a".repeat(64) + ".lan", ("a".repeat(60) + ".").repeat(5) + "lan", "lan/24", "la n")) {
+            assertNull(bad, DnsRules.canonical(bad))
+        }
+        // What is kept reads back as itself: a saved rule's name is checked that way.
+        for (raw in listOf("LAN", "Home.ARPA.", "Home.ARPA\u3002", "bücher.lan")) DnsRules.canonical(raw)!!.let { assertEquals(it, DnsRules.canonical(it)) }
+    }
+
+    @Test fun someEndingsCanNeverHaveARule() {
+        for (bad in listOf("", ".", "localhost", "x.localhost", "ts.net", "x.ts.net", "arpa", "in-addr.arpa", "1.0.192.in-addr.arpa", "ip6.arpa", "x.ip6.arpa")) {
+            assertNotNull(bad, DnsRules.refusal(bad))
+        }
+        // The home's own names are what a rule is for; so is a name under another ending.
+        for (good in listOf("lan", "home.arpa", "nas.home.arpa", "fritz.box", "corp.example.net", "notts.net", "x.arpa.example")) {
+            assertNull(good, DnsRules.refusal(good))
+        }
+    }
+
+    @Test fun onlyAnIPv4AddressThatCanAnswer() {
+        for ((raw, want) in listOf("192.168.1.1" to "192.168.1.1", " 10.0.0.53 " to "10.0.0.53", "1.1.1.1" to "1.1.1.1", "100.100.100.101" to "100.100.100.101")) {
+            assertEquals(raw, want, DnsRules.server(raw))
+        }
+        for (bad in listOf("100.100.100.100", "0.0.0.0", "0.1.2.3", "127.0.0.1", "127.1.2.3", "255.255.255.255", "224.0.0.1", "239.1.1.1",
+            "999.1.1.1", "192.168.1", "192.168.1.1/24", "fd00::1", "dns.example", "", "192.168.001.1")) {
+            assertNull(bad, DnsRules.server(bad))
+        }
+    }
+
+    @Test fun whatASavedSetupMayHold() {
+        assertTrue(DnsRules.validStored(emptyList()))
+        assertTrue(DnsRules.validStored(listOf(rule, DnsRule("nas.home.arpa", "10.0.0.53", "wg"))))
+        assertTrue(DnsRules.validStored((1..DnsRules.MAX).map { DnsRule("lan$it", "192.168.1.1", "ts") }))
+        fun refused(vararg rules: DnsRule) = !DnsRules.validStored(rules.toList())
+        assertTrue(refused(*Array(DnsRules.MAX + 1) { DnsRule("lan$it", "192.168.1.1", "ts") })) // one more than the cap
+        assertTrue(refused(rule, rule)) // the same ending twice
+        assertTrue(refused(DnsRule("lan", "192.168.1.1", "xx"))) // not a tunnel unbraid has
+        assertTrue(refused(DnsRule("LAN", "192.168.1.1", "ts"))) // not as unbraid writes a name
+        assertTrue(refused(DnsRule("lan.", "192.168.1.1", "ts")))
+        assertTrue(refused(DnsRule("lan", " 192.168.1.1 ", "ts")))
+        assertTrue(refused(DnsRule("lan", "100.100.100.100", "ts")))
+        assertTrue(refused(DnsRule("localhost", "192.168.1.1", "ts")))
+        assertTrue(refused(DnsRule("ts.net", "192.168.1.1", "ts")))
+    }
+
+    /** Format 11 protects a rule from a build that would drop it without a word; a setup without one is stamped as before. */
+    @Test fun onlyASetupWithRulesIsSavedAsFormat11() {
+        val plain = newSetup()
+        assertEquals(2, plain.stamped.version)
+        assertEquals(2, plain.copy(prefs = Prefs()).stamped.version)
+        val setup = plain.copy(prefs = Prefs(dnsRules = listOf(rule)))
+        assertEquals(11, setup.stamped.version)
+        // A website route and a rule together: the newer stamp wins.
+        assertEquals(11, setup.copy(sites = mapOf("example.com" to setup.defaultRoute)).stamped.version)
+        val dir = tmp.newFolder()
+        val store = Store(dir) { key }
+        assertTrue(store.update { setup })
+        val saved = Store(dir) { key }.setup.value
+        assertEquals(VERSION, saved.version)
+        assertEquals(listOf(rule), saved.prefs.dnsRules)
+        // A backup of it says 11; without a rule, 2, as before.
+        fun stamp(s: Setup) = Json.parseToJsonElement(String(Backup.export(s, "3.3.5", 0))).jsonObject["setup"]!!.jsonObject["version"]!!.jsonPrimitive.content
+        assertEquals("11", stamp(setup)); assertEquals("2", stamp(plain))
+    }
+
+    /** A backup carries a rule as it is, and refuses a damaged or hostile list as it does a website's. */
+    @Test fun aBackupWithADamagedRuleIsRefused() {
+        val s = newSetup().copy(routes = listOf(Route("nl", Location("nord", 153, "NL", "Netherlands"))), defaultRoute = "nl",
+            prefs = Prefs(dnsRules = listOf(rule, DnsRule("nas.home.arpa", "10.0.0.53", "wg"))))
+        val back = Backup.read(Backup.export(s, "3.3.5", 0)).setup
+        assertEquals(s.prefs.dnsRules, back.prefs.dnsRules)
+        fun refused(bad: Setup) = runCatching { Backup.read(Backup.export(bad, "3.3.5", 0)) }.exceptionOrNull() is Backup.Failed
+        assertTrue(refused(s.copy(prefs = s.prefs.copy(dnsRules = listOf(DnsRule("ts.net", "192.168.1.1", "ts")))))) // a name that can never have one
+        assertTrue(refused(s.copy(prefs = s.prefs.copy(dnsRules = listOf(DnsRule("LAN", "192.168.1.1", "ts")))))) // not as unbraid writes it
+        assertTrue(refused(s.copy(prefs = s.prefs.copy(dnsRules = listOf(DnsRule("lan", "100.100.100.100", "ts")))))) // never through quad-100
+        assertTrue(refused(s.copy(prefs = s.prefs.copy(dnsRules = (1..DnsRules.MAX + 1).map { DnsRule("lan$it", "192.168.1.1", "ts") }))))
+        // Also on its own, as a restore preview checks it.
+        assertTrue(runCatching { Backup.valid(s.copy(prefs = s.prefs.copy(dnsRules = listOf(rule, rule)))) }.exceptionOrNull() is Backup.Failed)
+        assertEquals(s.prefs.dnsRules, Backup.valid(s).prefs.dnsRules)
+    }
+
+    /**
+     * A setup that holds a rule yet says it is older than rules is impossible: refused as damaged where it is read, not
+     * migrated to the newer format, so a file can't pass its rules off as something an older build wrote.
+     */
+    @Test fun aBackupClaimingAnOlderFormatWithRulesIsRefused() {
+        val setup = newSetup().copy(prefs = Prefs(dnsRules = listOf(rule)))
+        val plain = String(Backup.export(setup, "3.3.5", 0))
+        assertTrue("\"version\":11" in plain)
+        for (old in listOf(10, 9, 2, 0)) {
+            val older = plain.replace("\"version\":11", "\"version\":$old")
+            assertTrue("\"version\":$old" in older)
+            val failed = runCatching { Backup.read(older.toByteArray()) }.exceptionOrNull() as? Backup.Failed
+            assertEquals("version $old", Backup.Reason.Invalid, failed?.reason)
+            assertEquals("version $old", "This backup can't be restored: local name rules need the newer setup format", failed?.message)
+        }
+        // A setup with no rule still reads the older number it always said, migrated as before.
+        val noRules = String(Backup.export(newSetup(), "3.3.5", 0)).replace("\"version\":2", "\"version\":0").toByteArray()
+        assertEquals(VERSION, Backup.read(noRules).setup.version)
+    }
+
+    /** The neighbouring format: a rule beside a local proxy is stamped 11 and reads back whole; without a rule, 7, 8 or 9 as before. */
+    @Test fun rulesWithShadowsocksStillReadAsFormat11() {
+        val proxy = Socks5Profile("Box", "127.0.0.1", 1080, "org.example.box", "aa".repeat(32), "user", "pass")
+        val server = OwnServer("p", socks5 = proxy)
+        val route = Route("r", own = server.id, socks5 = proxy)
+        val plain = Setup(routes = listOf(route), servers = listOf(server), defaultRoute = DIRECT, added = listOf(route.id))
+        assertEquals(7, plain.stamped.version)
+        assertEquals(8, plain.copy(routes = listOf(route.copy(socks5 = proxy.copy(allowUdp = true)))).stamped.version)
+        assertEquals(9, plain.copy(defaultRoute = route.id).stamped.version)
+        // Disguise's own number, 10, is the one right below rules: still 11 beside them.
+        val disguise = plain.copy(opts = mapOf("nord" to mapOf(DISGUISE_OPT to "shadowsocks")))
+        assertEquals(10, disguise.stamped.version)
+        assertEquals(11, disguise.copy(prefs = Prefs(dnsRules = listOf(rule))).stamped.version)
+        val setup = plain.copy(prefs = Prefs(dnsRules = listOf(rule)))
+        assertEquals(11, setup.stamped.version)
+        // The newer number costs neither the proxy nor the rule: both come back from the saved setup.
+        val dir = tmp.newFolder()
+        assertTrue(Store(dir) { key }.update { setup })
+        val saved = Store(dir) { key }.setup.value
+        assertEquals(11, saved.version)
+        assertEquals(listOf(rule), saved.prefs.dnsRules)
+        assertEquals(proxy, saved.routes.first { it.id == route.id }.socks5)
+        // And from a backup of it: read back as 11, with the same rule and the same proxy.
+        val back = Backup.read(Backup.export(setup, "3.3.5", 0)).setup
+        assertEquals(11, back.version)
+        assertEquals(listOf(rule), back.prefs.dnsRules)
+        assertEquals(proxy, back.routes.first { it.id == route.id }.socks5)
+    }
+}

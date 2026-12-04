@@ -3,6 +3,8 @@ package app.unbraid
 import app.unbraid.data.BLOCK
 import app.unbraid.data.Backup
 import app.unbraid.data.DIRECT
+import app.unbraid.data.DnsRule
+import app.unbraid.data.DnsRules
 import app.unbraid.data.Filter
 import app.unbraid.data.Home
 import app.unbraid.data.Location
@@ -492,6 +494,24 @@ class RestoreTrafficTest {
         val cut = notes(apart, apart.copy(sites = apart.sites + ("work.example" to DIRECT)))
         println("RESTORE-CHECK 200 exits, 49 websites apart, 5000 apps: ${(System.nanoTime() - t2) / 1_000_000} ms, $cut")
         assertEquals(listOf("1 website goes from a VPN route to Direct.", "Traffic Android can't tie to an app is no longer refused and goes Direct.", RestoreTraffic.CUT), cut)
+    }
+
+    /**
+     * The rules a setup holds are part of what the check is sized by: measured just under the most entries one check may
+     * hold, the most rules a setup may keep cross it, and the sheet says the rest went unchecked.
+     */
+    @Test fun rulesCountTowardTheRestoreBudget() {
+        val here = base.copy(defaultRoute = DIRECT, sites = (0 until 3842).associate { "s$it.example" to DIRECT })
+        val rules = (1..DnsRules.MAX).map { DnsRule("lan$it", "192.168.1.1", "ts") }
+        val next = here.copy(prefs = here.prefs.copy(dnsRules = rules))
+        val (was, now) = RestoreTraffic.size(here) to RestoreTraffic.size(next)
+        println("RESTORE-CHECK sized $was without rules, $now with ${rules.size} rules, the budget is ${RestoreTraffic.MAX_ENTRIES}")
+        assertTrue("$was", was <= RestoreTraffic.MAX_ENTRIES)
+        assertTrue("$now", now > RestoreTraffic.MAX_ENTRIES)
+        assertEquals(rules.size.toLong(), now - was)
+        // Said the way every setup too large to check is, before anything is built.
+        assertTrue(RestoreTraffic.found(here, next)!!.cut)
+        assertEquals(RestoreTraffic.CUT, notes(here, next).last())
     }
 
     // ---- situations the phone can be in, and the cost of the check ----

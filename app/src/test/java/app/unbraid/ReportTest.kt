@@ -1,6 +1,7 @@
 package app.unbraid
 
 import app.unbraid.data.DIRECT
+import app.unbraid.data.DnsRule
 import app.unbraid.data.Filter
 import app.unbraid.data.Home
 import app.unbraid.data.Location
@@ -23,7 +24,7 @@ class ReportTest {
     private val secrets = listOf(
         "SECRET-NAME", "wgPRIVATEkey", "wgPUBLICkey", "10.66.66.2", "vpn.secret-host.example", "51820", "OVPN-PASS", "ovpn-user", "ss-passw0rd", "ss.secret-host.example",
         "com.secret.app", "100.64.1.9", "tailnet-secret.ts.net", "TS-AUTH-KEY", "1.2.3.4", "dns.secret.example", "headscale.secret.example", "Home-WiFi", "SECRET-ERROR",
-        "SECRET-REGION", "secretcity", "nl9999", "profile-secret",
+        "SECRET-REGION", "secretcity", "nl9999", "profile-secret", "secretnames.lan", "203.0.113.77",
     )
 
     private val wg = WgPeer("SECRET-NAME wg", "wgPRIVATEkey", listOf("10.66.66.2/32"), "wgPUBLICkey", "wgPRESHARED", "vpn.secret-host.example:51820", listOf("0.0.0.0/0"), listOf("dns.secret.example"))
@@ -41,7 +42,8 @@ class ReportTest {
         defaultRoute = "a",
         apps = mapOf("com.secret.app" to "b", "com.secret.two" to "b", "com.secret.three" to DIRECT, "com.secret.four" to "d"),
         home = Home(tailscale = true, tsAuthKey = "TS-AUTH-KEY", tsControlUrl = "https://headscale.secret.example", subnets = listOf("192.168.1.0/24"), tsSuffixAllowed = "tailnet-secret.ts.net"),
-        prefs = Prefs(customDns = listOf("dns.secret.example"), filter = Filter("own", "https://dns.secret.example/dns-query", routes = true)),
+        prefs = Prefs(customDns = listOf("dns.secret.example"), filter = Filter("own", "https://dns.secret.example/dns-query", routes = true),
+            dnsRules = listOf(DnsRule("secretnames.lan", "203.0.113.77", "ts"))),
         profiles = listOf(app.unbraid.data.Profile("profile-secret", "a")), profile = "profile-secret",
     )
     private val vpn = VpnState(
@@ -111,6 +113,22 @@ class ReportTest {
         assertTrue(text.contains("Tailscale: on"))
         assertTrue(text.contains("Profiles: 1"))
         assertTrue(Report.build("1", "foss", "17", "Pixel", setup, VpnState(), null, null).contains("Current error: none"))
+    }
+
+    /** Rules show as a count, never a name, a server or a tunnel: whoever reads the report can't see what the user answers. */
+    @Test fun localNameRulesAppearAsACountOnly() {
+        val text = build()
+        assertTrue(text.lines().contains("Local name rules: 1"))
+        for (value in listOf("secretnames.lan", "secretnames", "203.0.113.77", "192.168", "100.100.100.100")) {
+            assertFalse("leaked $value", text.contains(value))
+        }
+        assertTrue(Report.build("1", "foss", "17", "Phone", setup.copy(prefs = Prefs()), VpnState(), null, null).lines().contains("Local name rules: 0"))
+        // Two different lists of the same size read the same: not a name, a server or a tunnel of them reaches the report.
+        fun report(s: Setup) = Report.build("2.8.4 (52)", "foss", "17", "Pixel 11 Pro", s, vpn, s, 20)
+        val other = setup.copy(prefs = setup.prefs.copy(dnsRules = listOf(DnsRule("other.example", "10.0.0.53", "wg"))))
+        assertEquals(report(setup), report(other))
+        assertTrue(report(other).lines().contains("Local name rules: 1"))
+        for (value in listOf("other.example", "10.0.0.53")) assertFalse("leaked $value", report(other).contains(value))
     }
 
     @Test fun unappliedChangesAreSaid() {

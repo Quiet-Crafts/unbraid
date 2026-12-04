@@ -385,6 +385,7 @@ object Backup {
         val proxies = setup.routes.filter { it.socks5 != null }.mapTo(HashSet()) { it.id }
         if ((setup.profiles + setup.live).any { it.defaultRoute in proxies }) need(setup.version >= 9, "a proxy default needs the newer setup format")
         if (setup.opts.values.any { it[DISGUISE_OPT] == "shadowsocks" }) need(setup.version >= 10, "Disguise: Shadowsocks needs the newer setup format")
+        if (setup.prefs.dnsRules.isNotEmpty()) need(setup.version >= 11, "local name rules need the newer setup format")
         if (!c.keys) {
             need(setup.servers.none { it.socks5 != null && !it.keyless } && setup.routes.none { it.socks5 != null && !it.keyless },
                 "a backup without keys holds a local proxy config")
@@ -523,6 +524,7 @@ object Backup {
         }
         need(s.profile == null || s.profiles.any { it.name == s.profile && it.ready }, "the profile in use is missing")
         need(s.prefs.filter.id == null || s.prefs.filter.server() != null, "the Protection filter is damaged")
+        need(DnsRules.validStored(s.prefs.dnsRules), "a local names rule is damaged")
         need(s.opts.size <= 64 && s.opts.values.all { o -> o.size <= 64 && o.all { (k, v) -> k.length <= 64 && v.length <= 256 } }, "a provider page setting is damaged")
         // Built as the engine would get it with no provider signed in: own servers get their tunnels, the rest is blocked.
         // Every ready profile too: one that can't run would only fail once the user switches to it.

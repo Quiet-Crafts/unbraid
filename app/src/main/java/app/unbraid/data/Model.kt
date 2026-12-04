@@ -201,6 +201,13 @@ data class Home(
     val tsSuffixAllowed: String? = null,
 )
 
+/**
+ * One of the user's own DNS rules: names ending in [names] are answered by [server], through [via] ("ts" = Tailscale,
+ * "wg" = home WireGuard). [DnsRules] says what a rule may hold.
+ */
+@Serializable
+data class DnsRule(val names: String, val server: String, val via: String)
+
 @Serializable
 data class Prefs(
     /** Moved to NordVPN's page ([Setup.opts]); read only to carry an older choice over ([Setup.migrated]). */
@@ -214,6 +221,8 @@ data class Prefs(
      * bypassing it ([lan]), so that app can't reach the devices around it. Off: the LAN bypasses as usual, for every app.
      */
     val blockLan: Boolean = true,
+    /** The user's own DNS rules: names ending in a rule's [DnsRule.names] are answered by its server, through its tunnel. */
+    val dnsRules: List<DnsRule> = emptyList(),
 )
 
 /** One of the user's own servers, added in Settings and picked for any route (which keeps a copy of the config). */
@@ -302,8 +311,9 @@ fun String.takeGraphemes(n: Int): String = chars(this).let { b -> var end = 0; r
 /**
  * The newest [Setup.version]. 2: every value is written, defaults too (older files left out those equal to a default).
  * 3: website routes, which an older build would drop without a word; only a setup that has one is saved as 3 ([Setup.stamped]).
+ * 11: local name rules, dropped the same way by a build from before them; only a setup that has one is saved as 11.
  */
-const val VERSION = 10
+const val VERSION = 11
 
 @Serializable
 data class Setup(
@@ -611,6 +621,7 @@ data class Setup(
      * server, drop the websites, and take a blocked app for one on a route that is gone.
      */
     val stamped get() = copy(version = when {
+        prefs.dnsRules.isNotEmpty() -> 11
         opts.values.any { it[DISGUISE_OPT] == "shadowsocks" } -> 10
         routes.filter { it.socks5 != null }.any { r -> (profiles + live).any { it.defaultRoute == r.id } } -> 9
         routes.any { it.socks5?.allowUdp == true } || servers.any { it.socks5?.allowUdp == true } -> 8

@@ -67,6 +67,7 @@ object Report {
             "Tailscale: ${on(s.tailscale)}" + vpn.tsState?.takeIf { it in tailscale }?.let { " ($it)" }.orEmpty(),
             "Home WireGuard: ${on(s.home.wg != null)}",
             "Profiles: ${s.profiles.size}",
+            "Local name rules: ${s.prefs.dnsRules.size}", // a count only, never a name, a server or a tunnel
             "",
             "Problems",
             "Current error: " + if (vpn.error != null) "yes" else "none",

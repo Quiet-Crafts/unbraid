@@ -260,7 +260,7 @@ object RestoreTraffic {
     internal fun size(s: Setup): Long {
         val ranges = (s.home.wg?.let(Compiler::homeCidrs)?.size ?: 0) + s.home.subnets.size + 12
         val sites = Sites.applied(s).size
-        return (s.apps.values.toSet().size + sites + 3L) * (ranges + 6) + s.apps.size + sites * 8L + s.routes.size * 8L
+        return (s.apps.values.toSet().size + sites + 3L) * (ranges + 6) + s.apps.size + sites * 8L + s.routes.size * 8L + s.prefs.dnsRules.size
     }
 
     /**
