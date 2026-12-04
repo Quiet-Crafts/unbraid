@@ -222,4 +222,29 @@ class DnsRulesTest {
         assertTrue(DnsRules.placeable(DnsRule("lan", "192.168.1.1", "ts"), bothOverlap.copy(home = bothOverlap.home.copy(wg = null))))
         assertFalse(DnsRules.placeable(DnsRule("lan", "192.168.1.1", "wg"), bothOverlap.copy(home = bothOverlap.home.copy(wg = null))))
     }
+
+    /**
+     * The one decision every analyser shares: which rule answers a name, the longest ending first, and whether its tunnel
+     * can carry it (a rule that can't refuses its names). A tailnet's own names stay with the tailnet, as the compiler
+     * puts them ahead of a rule; a setup without rules answers nothing.
+     */
+    @Test fun answerNamesTheLongestRuleAndWhetherItRuns() {
+        val home = Home(tailscale = true, subnets = listOf("192.168.1.0/24"))
+        val rules = listOf(DnsRule("lan", "192.168.1.1", "ts"), DnsRule("media.lan", "192.168.50.1", "ts"), DnsRule("corp.example", "100.64.0.5", "ts"))
+        val s = newSetup().copy(home = home, prefs = Prefs(dnsRules = rules))
+        assertEquals("media.lan", DnsRules.answer("tv.media.lan", s)!!.rule.names)
+        assertEquals("lan", DnsRules.answer("printer.lan", s)!!.rule.names)
+        // Read as Sites.match reads a name: any case, a final dot or not.
+        assertEquals("media.lan", DnsRules.answer("TV.Media.LAN.", s)!!.rule.names)
+        assertEquals("corp.example", DnsRules.answer("nas.corp.example", s)!!.rule.names)
+        assertTrue(DnsRules.answer("printer.lan", s)!!.placed)
+        assertFalse("192.168.50.1 is in no home range", DnsRules.answer("tv.media.lan", s)!!.placed)
+        assertNull(DnsRules.answer("example.com", s))
+        // The tailnet's own names first, a rule's ending above them or not.
+        val hs = s.copy(home = home.copy(tsControlUrl = "https://hs.example.org", tsSuffixAllowed = "corp.example"))
+        assertNull(DnsRules.answer("wiki.corp.example", hs, reported = "corp.example"))
+        assertEquals("corp.example", DnsRules.answer("nas.corp.example", hs)!!.rule.names)
+        // A setup without rules answers nothing, as every analyser answered before rules could route a name.
+        assertNull(DnsRules.answer("printer.lan", s.copy(prefs = Prefs())))
+    }
 }

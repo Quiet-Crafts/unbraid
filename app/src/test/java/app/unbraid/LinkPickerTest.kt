@@ -310,6 +310,22 @@ class LinkPickerTest {
         assertFalse(LinkPicker.leavesDirect(null, directDefault, setOf("v")))
     }
 
+    /** A rule of your own added, moved to another tunnel or removed applies at once, like a website's: its names leave Direct. */
+    @Test fun aRuleChangeLeavesDirectAtOnce() {
+        val s = Setup(routes = listOf(Route("v", Location("fake"))), defaultRoute = "v",
+            home = app.unbraid.data.Home(tailscale = true, subnets = listOf("192.168.1.0/24")))
+        val rule = app.unbraid.data.DnsRule("lan", "192.168.1.1", "ts")
+        val ruled = s.copy(prefs = s.prefs.copy(dnsRules = listOf(rule)))
+        assertTrue(LinkPicker.leavesDirect(s, ruled, setOf("v")))
+        assertTrue(LinkPicker.leavesDirect(ruled, s, setOf("v")))
+        assertTrue(LinkPicker.leavesDirect(ruled, ruled.copy(prefs = ruled.prefs.copy(dnsRules = listOf(rule.copy(server = "192.168.1.2")))), setOf("v")))
+        assertFalse(LinkPicker.leavesDirect(ruled, ruled, setOf("v")))
+        // With no route in use at all (Direct default, no app or website on a VPN), a rule still leaves Direct at once.
+        val direct = s.copy(defaultRoute = DIRECT)
+        assertTrue(LinkPicker.leavesDirect(direct, direct.copy(prefs = ruled.prefs), emptySet()))
+        assertFalse(LinkPicker.leavesDirect(direct, direct, emptySet()))
+    }
+
     /** An app or the default moved onto a waiting Via route is installed blocked at once, not left on its old route. */
     @Test fun movingOntoARouteIsSeenExplicitlyAndByDefault() {
         val s = Setup(routes = listOf(Route("a", Location("fake")), Route("v", Location("fake"), via = "a")), defaultRoute = "a", apps = mapOf("x" to "a"))

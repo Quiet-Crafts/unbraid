@@ -332,8 +332,11 @@ object Compiler {
         val runs = Sites.runs(Sites.applied(s, reported = i.tsSuffix))
         val sites = runs.map { (id, names) -> id to match(names) }
         // The most specific rule wins, Block included: a name with a route or Direct of its own under a blocked website is
-        // left to its own rule, as a blocked name under a routed website is blocked.
-        val routed = runs.filter { it.first != BLOCK }.flatMap { it.second }
+        // left to its own rule, as a blocked name under a routed website is blocked. A website a rule of yours answers is
+        // no website rule any more, but it stays a block's exception (the block never sees a name a rule answers), unless
+        // its own route can't run: then the block stands, as it would for the website's own rule.
+        val routed = runs.filter { it.first != BLOCK }.flatMap { it.second } +
+            @OptIn(SavedSites::class) (s.sites.filter { (n, id) -> id !in refused && Sites.off(n, id, s, reported = i.tsSuffix)?.by == Sites.Off.By.RULE }.keys)
         val except = { names: List<String> -> routed.filter { r -> names.any { r.endsWith(".$it") } } }
         // Where a saved website and an ending the tailnet's or the local network's lookup rule answers overlap (the website
         // itself, or such an ending under it), lookups get a plain address there. A connection that still carries such a

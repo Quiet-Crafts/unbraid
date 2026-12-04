@@ -303,9 +303,9 @@ object RestoreTraffic {
             val server = r?.str("server") ?: if (r == null) c.dnsFinal else null
             when {
                 r?.str("action") == "reject" -> return Step(Outcome(if (c.heldDns[i]) HELD else REJECT), c.dnsBy[i], c.dnsBy[i])
-                // A rule's own `evaluate` and `respond` say what only the rule knows (B3 gives them their meaning): the walk
-                // stays unknown here, never Direct and never a route.
-                r?.str("action") == "evaluate" || r?.str("action") == "respond" -> return null
+                // A rule's own server answered the name: the connection carries it on as a stand-in does, and the route side
+                // below resolves it again at that server and sends it only into that rule's tunnel (or refuses it there).
+                r?.str("action") == "evaluate" || r?.str("action") == "respond" -> { ip = c.fake; real = false; resolver = r.str("server") ?: resolver }
                 server == "fake" -> { ip = c.fake; real = false }
                 server != null -> { resolver = server; host = null; rby = i?.let(c.dnsBy::get) ?: By.None }
                 else -> return null
@@ -455,6 +455,8 @@ object RestoreTraffic {
         /** App [pkg], or an app sharing its user id with [of], whose choice it follows. */
         data class App(val pkg: String, val of: String = pkg) : Who
         data class Site(val name: String) : Who
+        /** A name one of your own DNS rules answers (or refuses, when its tunnel can't carry its server): its own tunnel. */
+        data class Rule(val names: String) : Who
         /** Connections Android names no app for, pings included. */
         data object NoApp : Who
         /** The local network, its addresses and the names its own resolver answers. */
@@ -504,8 +506,9 @@ object RestoreTraffic {
         // Whose a name is: a website's, the local network's, the tailnet's, or else one of Tailscale's sign-in pages.
         val sites = listOf(current, next).flatMap { s -> sits.flatMap { Sites.applied(s, reported = it.suffix).keys } }.toSet()
         val tailnet = listOf(current, next).flatMap { Compiler.tsDomains(it.home, it.home.tsSuffixAllowed) }
-        val place = { m: String, home: Boolean -> Sites.match(m, sites)?.let { Who.Site(it) } ?: if (Compiler.LOCAL_NAMES.any { Sites.under(m, it) }) Who.Local
+        val byName = { m: String, home: Boolean -> Sites.match(m, sites)?.let { Who.Site(it) } ?: if (Compiler.LOCAL_NAMES.any { Sites.under(m, it) }) Who.Local
             else if (home || tailnet.any { Sites.under(m, it) }) Who.Home else Who.SignIn }
+        val rules = listOf(current, next).flatMap { it.prefs.dnsRules }.sortedByDescending { it.names.length }
         val lost = HashMap<Who, MutableSet<Loss>>()
         val later = HashMap<Who, MutableSet<Loss>>()
         val leaving = HashMap<Who, Loss?>()
@@ -518,6 +521,11 @@ object RestoreTraffic {
                 if (waiting) compile(current, kin, true, x) ?: return null else null, if (waiting) compile(next, kin, true, x) ?: return null else null)
             val all = side.all
             if (all.any { !it.known }) return null
+            // A name a rule of yours covers is that rule's, ahead of any website, as the compiler orders them; but the
+            // tailnet's own names, while Reach your tailnet is on with this situation's domain, stay the tailnet's.
+            val ts = listOf(current, next).filter { it.home.tailscale }.flatMap { Compiler.tsDomains(it.home, x.suffix) }
+            val place = { m: String, home: Boolean ->
+                rules.firstOrNull { Sites.under(m, it.names) }?.let { r -> if (ts.any { Sites.under(m, it) }) Who.Home else Who.Rule(r.names) } ?: byName(m, home) }
 
             // ---- the classes, read from the configs ----
             val pkgLists = (all.flatMap { it.atoms("package_name") } + all.map { it.left }).distinct()
@@ -754,6 +762,7 @@ object RestoreTraffic {
             out += Note("Restored proxy servers stay blocked until you confirm the proxy app on this phone.")
         }
         exitChanges(current, next).forEach { if (out.none { n -> n.text == it }) out += Note(it) }
+        out += ruleChanges(current, next).map(::Note)
         // A new install's placeholder isn't the user's: there is no traffic to compare.
         if (current.untouched) return listOfNotNull(Note(FILTER_OFF).takeIf { filterOff }) + out
         val first = found(current, next, kin, budget)
@@ -885,6 +894,23 @@ object RestoreTraffic {
     }
 
     /**
+     * Your own DNS rules added, removed, or answered by another server or sent through another tunnel: a rule takes a
+     * name off every website and app rule, so a change of one moves traffic as a change of a route does. Whole names, the
+     * way the Local names page shows them.
+     */
+    private fun ruleChanges(current: Setup, next: Setup): List<String> {
+        val was = current.prefs.dnsRules.associateBy { it.names }
+        val now = next.prefs.dnsRules.associateBy { it.names }
+        val names = { rs: Collection<DnsRule> -> rs.map { it.names } }
+        return listOfNotNull(
+            names(now.values.filter { it.names !in was }).takeIf { it.isNotEmpty() }?.let { "${count(it.size, "DNS rule")} added for ${list(it)}." },
+            names(was.values.filter { it.names !in now }).takeIf { it.isNotEmpty() }?.let { "${count(it.size, "DNS rule")} removed: ${list(it)}." },
+            names(now.values.filter { r -> was[r.names]?.let { it != r } == true }).takeIf { it.isNotEmpty() }
+                ?.let { "${count(it.size, "DNS rule")} answered by another server or through another tunnel now: ${list(it)}." },
+        )
+    }
+
+    /**
      * Provider settings that block more, or choose more carefully, turned off for a provider [next] has routes on. A
      * blocking one only where that provider's blocking answered traffic before ([answered]: and what it no longer blocks).
      */
@@ -932,11 +958,13 @@ object RestoreTraffic {
         val with = { l: Loss -> worst.filterValues { it == l }.keys }
         val apps = { w: Set<Who> -> w.filterIsInstance<Who.App>() }
         val sites = { w: Set<Who> -> w.filterIsInstance<Who.Site>() }
+        val rules = { w: Set<Who> -> w.filterIsInstance<Who.Rule>() }
         // The parts of a sentence, each with whether it reads as many.
         fun parts(w: Set<Who>): List<Pair<String, Boolean>> = listOfNotNull(
             ("the default route" to false).takeIf { Who.Default in w },
             apps(w).size.takeIf { it > 0 }?.let { count(it, "app") to (it > 1) },
             sites(w).size.takeIf { it > 0 }?.let { count(it, "website") to (it > 1) },
+            rules(w).size.takeIf { it > 0 }?.let { if (it == 1) "1 name your DNS rules answer" to false else "$it names your DNS rules answer" to true },
             ("traffic Android can't tie to an app" to false).takeIf { Who.NoApp in w },
             ("Tailscale's sign-in pages" to true).takeIf { Who.SignIn in w },
             ("the local network" to false).takeIf { Who.Local in w },
@@ -948,7 +976,7 @@ object RestoreTraffic {
         }
         val direct = with(Loss.ToDirect)
         if (Who.Default in direct) out += Note("The default route goes from ${Backup.label(current.route(current.defaultRoute)?.name, "a VPN")} to Direct.", Loss.ToDirect, setOf(Who.Default))
-        say(direct.filterTo(HashSet()) { it is Who.App || it is Who.Site || it == Who.NoApp }, Loss.ToDirect)
+        say(direct.filterTo(HashSet()) { it is Who.App || it is Who.Site || it is Who.Rule || it == Who.NoApp }, Loss.ToDirect)
         if (Who.SignIn in direct) out += Note("While Tailscale waits for you to sign in, its sign-in pages go Direct.", Loss.ToDirect, setOf(Who.SignIn))
         if (Who.Home in direct) out += Note("Part of the home network goes Direct instead of through the home tunnel.", Loss.ToDirect, setOf(Who.Home))
         if (Who.Local in direct) out += Note("Apps can reach the local network again.", Loss.ToDirect, setOf(Who.Local))
@@ -976,9 +1004,11 @@ object RestoreTraffic {
         }
         for (d in listOf(true, false)) say(waiting.filterTo(HashSet()) { leavesDirect(it) == d }, Loss.Unblocked) { many ->
             "that can't connect now, because ${if (many) "their routes wait" else "its route waits"} for a server's config, ${if (many) "go" else "goes"} out${if (d) " Direct" else ""} without it" }
-        // Each in a sentence of its own, said Direct where it then leaves outside any VPN.
-        for (w in listOf(Who.NoApp, Who.SignIn)) if (w in opened) say(setOf(w), Loss.Unblocked) { many ->
-            (if (many) "are no longer refused" else "is no longer refused") + if (!leavesDirect(w)) "" else if (many) " and go Direct" else " and goes Direct" }
+        // Each in a sentence of its own (the names your DNS rules refused together), said Direct where it then leaves
+        // outside any VPN.
+        val freed = listOf(Who.NoApp, Who.SignIn).filter { it in opened }.map { setOf(it) } + rules(opened).groupBy(leavesDirect).values.map { it.toSet() }
+        for (w in freed) say(w, Loss.Unblocked) { many ->
+            (if (many) "are no longer refused" else "is no longer refused") + if (!leavesDirect(w.first())) "" else if (many) " and go Direct" else " and goes Direct" }
         if (Who.Local in opened) out += Note("Blocked apps can reach the local network.", Loss.Unblocked, setOf(Who.Local))
         if (Who.Home in opened) out += Note("Part of the home network that is refused now won't be.", Loss.Unblocked, setOf(Who.Home))
 

@@ -256,6 +256,30 @@ class SitesTest {
         assertFalse(LinkPicker.leavesDirect(setup, setup, setOf("it")))
     }
 
+    /**
+     * A website whose name one of your own DNS rules answers is off, its row naming the rule: the rule's own server
+     * answers that name through its own tunnel, so the engine gets no website rule for it. A block of one stays a block.
+     */
+    @Test fun aNameARuleAnswersIsOffAndNamesTheRule() {
+        val home = app.unbraid.data.Home(tailscale = true, subnets = listOf("192.168.1.0/24"))
+        val sites = mapOf("printer.lan" to "it", "nas.lan" to app.unbraid.data.BLOCK, "example.com" to "it")
+        val s = setup.copy(home = home, prefs = setup.prefs.copy(dnsRules = listOf(app.unbraid.data.DnsRule("lan", "192.168.1.1", "ts"))), sites = sites)
+        assertEquals(mapOf("nas.lan" to app.unbraid.data.BLOCK, "example.com" to "it"), Sites.applied(s))
+        assertEquals("Not applied: a DNS rule answers this name (names ending in lan)", siteState(s, "printer.lan"))
+        assertEquals("Covers nas.lan and every address under it. Not applied now: a DNS rule answers this name (names ending in lan)",
+            app.unbraid.ui.siteHint(s, "nas.lan", "it"))
+        assertEquals("Blocked, no traffic", siteState(s, "nas.lan")); assertEquals("Italy", siteState(s, "example.com"))
+        // The engine gets the rule's own lookup for the name, and no website rule beside it.
+        val c = compile(s)
+        assertTrue(c.dns().any { it.strings("domain_suffix") == listOf("lan") && it.text("server") == "dns-rule-0" })
+        assertTrue(c.dns().none { r -> r.strings("domain").orEmpty().contains("printer.lan") })
+        // Without a rule the same website applies, as it did before rules could answer a name.
+        val plain = s.copy(prefs = s.prefs.copy(lan = false, dnsRules = emptyList()))
+        assertTrue("printer.lan" in Sites.applied(plain).keys); assertNull(Sites.off("printer.lan", "it", plain))
+        // A rule whose tunnel can't reach its server answers it all the same: its names are refused, never a route's.
+        assertTrue(Sites.applied(s.copy(home = home.copy(subnets = emptyList()))).none { it.key == "printer.lan" })
+    }
+
     /** Saved as format 3 only with a website somewhere, so a setup without one still opens in a build from before them. */
     @Test fun onlyASetupWithWebsitesIsSavedInTheNewFormat() {
         val setup = this.setup.copy(apps = emptyMap()) // isolate the older website format from signer-gated app choices

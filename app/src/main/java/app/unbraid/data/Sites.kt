@@ -71,10 +71,10 @@ object Sites {
     /**
      * Why a website's rule doesn't apply now, in its row's words: one of the engine's earlier lookup rules answers the
      * name itself, so no connection carries a name a website rule
-     * could match: the tailnet's while Reach your tailnet is on ([By.TAILNET]), the local network's while it bypasses the
-     * VPN ([By.LOCAL]). The compiler's own domains, from its own functions.
+     * could match: the tailnet's while Reach your tailnet is on ([By.TAILNET]), one of your own DNS rules' ([By.RULE]),
+     * the local network's while it bypasses the VPN ([By.LOCAL]). The compiler's own domains, from its own functions.
      */
-    class Off(val by: By, val why: String) { enum class By { TAILNET, LOCAL } }
+    class Off(val by: By, val why: String) { enum class By { TAILNET, RULE, LOCAL } }
 
     /**
      * The one decision whether website [name], set to route [id], applies now;
@@ -83,12 +83,16 @@ object Sites {
      * domain Tailscale gave, which a Headscale tailnet's own domain needs: without it only what holds whatever Tailscale
      * reports counts (all of ts.net on Tailscale's own server, local names), so it never leaves out more than the compiler.
      */
-    fun off(name: String, id: String?, s: Setup, reported: String? = null): Off? = when {
-        id == BLOCK -> null
-        s.home.tailscale && Compiler.tsDomains(s.home, reported).any { under(name, it) } ->
-            Off(Off.By.TAILNET, if (Compiler.officialTs(s.home)) "Tailscale answers ts.net names while Reach your tailnet is on" else "your tailnet answers this name while Reach your tailnet is on")
-        s.prefs.lan && Compiler.LOCAL_NAMES.any { under(name, it) } -> Off(Off.By.LOCAL, "your network answers this name while Local network bypasses the VPN is on")
-        else -> null
+    fun off(name: String, id: String?, s: Setup, reported: String? = null): Off? {
+        val ruled = DnsRules.answer(name, s, reported)
+        return when {
+            id == BLOCK -> null
+            s.home.tailscale && Compiler.tsDomains(s.home, reported).any { under(name, it) } ->
+                Off(Off.By.TAILNET, if (Compiler.officialTs(s.home)) "Tailscale answers ts.net names while Reach your tailnet is on" else "your tailnet answers this name while Reach your tailnet is on")
+            ruled != null -> Off(Off.By.RULE, "a DNS rule answers this name (names ending in ${ruled.rule.names})")
+            s.prefs.lan && Compiler.LOCAL_NAMES.any { under(name, it) } -> Off(Off.By.LOCAL, "your network answers this name while Local network bypasses the VPN is on")
+            else -> null
+        }
     }
 
     /**

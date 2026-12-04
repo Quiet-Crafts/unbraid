@@ -1638,12 +1638,12 @@ class CompilerTest {
         val overlap = s.copy(home = s.home.copy(wg = WgConf.parse(FRITZ, "Home").copy(allowedIps = listOf("192.168.1.0/24"))))
         assertEquals(Compiler.TS_TAG, compile(overlap).dnsServers()["dns-rule-0"]!!.str("detour"))
 
-        // RestoreTraffic still parses the compiled config cleanly. What a rule's names do is the rule's own until the
-        // preview is given rules their meaning: its walk stays unknown, never Direct and never a route.
+        // RestoreTraffic still parses the compiled config cleanly, and walks a rule's names too: its own server answered
+        // them, and the connection is the rule's own tunnel's.
         val preview = app.unbraid.data.RestoreTraffic.Config(raw.toString(), s)
         assertNotNull(app.unbraid.data.RestoreTraffic.lookup(preview, setOf("com.a"), "printer.lan", "A"))
         assertNotNull(app.unbraid.data.RestoreTraffic.lookup(preview, setOf("com.a"), "printer.lan", "TXT"))
-        assertNull(app.unbraid.data.RestoreTraffic.connect(preview, setOf("com.a"), "printer.lan"))
+        assertEquals(Compiler.TS_TAG, app.unbraid.data.RestoreTraffic.connect(preview, setOf("com.a"), "printer.lan")!!.exit)
     }
 
     @Test fun aNameTheHomeServerDoesNotKnowStaysUnknown() {
@@ -1913,6 +1913,13 @@ class CompilerTest {
         assertEquals("reject", RoutingProbe.connect(route, dns, "com.a", "x.ads.example", kept = "fake"))
         // Its routed exception is left out of the refusal, and goes by the rule of its name.
         assertEquals(Compiler.TS_TAG, RoutingProbe.connect(route, dns, "com.a", "ok.ads.example", kept = "fake"))
+    }
+
+    /** A website under a blocked one whose route can't run is no exception: a rule above it never lifts the block. */
+    @Test fun aBlockedWebsitesUnrunnableExceptionStaysRefused() {
+        val s = ruled(DnsRule("example", "192.168.1.1", "ts"), sites = mapOf("ads.example" to app.unbraid.data.BLOCK, "ok.ads.example" to "gone"))
+        val (dns, route) = RoutingProbe.compiled(s, null)
+        assertEquals("reject", RoutingProbe.connect(route, dns, "com.a", "ok.ads.example", kept = "fake"))
     }
 
     /** An app on Block never reaches a rule's server, nor does a connection Android names no app for while one is blocked. */

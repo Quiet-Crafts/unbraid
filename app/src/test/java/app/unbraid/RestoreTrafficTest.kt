@@ -516,17 +516,77 @@ class RestoreTrafficTest {
     }
 
     /**
-     * A rule's names are unknown to the walk until the rules are given their meaning: never Direct and never a route, and
-     * the sheet says it couldn't be worked out rather than guessing.
+     * A rule's names go only through the rule's own tunnel, as the compiler sends them: the rule's server answered the
+     * lookup, and the connection is the home tunnel's, never its app's route nor Direct. A rule that can't run refuses them.
      */
-    @Test fun aRulesNamesStayUnknownToTheWalk() {
+    @Test fun aRulesNameGoesOnlyThroughItsTunnel() {
         val rule = DnsRule("lan", "192.168.178.10", "ts")
         val here = base.copy(home = Home(tailscale = true, subnets = listOf("192.168.178.0/24")), prefs = Prefs(dnsRules = listOf(rule)))
         val c = RestoreTraffic.compile(here, { emptySet() })!!
-        assertNotNull(c.servers["dns-rule-0"])
-        assertNull(RestoreTraffic.connect(c, setOf(OTHER), "printer.lan"))
-        assertNull(RestoreTraffic.connect(c, setOf(OTHER), "printer.lan", "192.168.178.10"))
-        assertEquals(listOf(RestoreTraffic.UNKNOWN), notes(here, here.copy(prefs = here.prefs.copy(dnsRules = emptyList()))))
+        assertEquals(Outcome("home-ts", Resolver.Rule, "home-ts"), RestoreTraffic.connect(c, setOf(OTHER), "printer.lan"))
+        // Its app's route does not decide it: the US route's app goes the same way.
+        assertEquals("home-ts", RestoreTraffic.connect(c, setOf("org.a"), "printer.lan")!!.exit)
+        // A rule whose tunnel can't reach its server refuses its names, at the lookup and at the connection.
+        val unreachable = here.copy(home = here.home.copy(subnets = emptyList()))
+        val off = RestoreTraffic.compile(unreachable, { emptySet() })!!
+        assertEquals(Outcome(REJECT), RestoreTraffic.connect(off, setOf(OTHER), "printer.lan"))
+        assertEquals(Outcome(REJECT), RestoreTraffic.lookup(off, setOf(OTHER), "printer.lan", "A")!!.out)
+        // Without the rule, the same name is the local network's, as it always was.
+        val plain = RestoreTraffic.compile(here.copy(prefs = Prefs()), { emptySet() })!!
+        assertEquals(Resolver.Local, RestoreTraffic.connect(plain, setOf(OTHER), "printer.lan")!!.resolver)
+    }
+
+    /** A rule of yours added, removed or pointed elsewhere is listed, before what it does to each connection. */
+    @Test fun aRuleChangesAreListed() {
+        val lan = DnsRule("lan", "192.168.178.10", "ts")
+        val here = base.copy(home = Home(tailscale = true, subnets = listOf("192.168.178.0/24")))
+        val there = here.copy(prefs = Prefs(dnsRules = listOf(lan)))
+        assertEquals(listOf("1 DNS rule added for lan."), notes(here, there))
+        assertEquals("1 DNS rule removed: lan.", notes(there, here).first())
+        val other = there.copy(prefs = Prefs(dnsRules = listOf(lan.copy(server = "192.168.178.11"))))
+        assertEquals("1 DNS rule answered by another server or through another tunnel now: lan.", notes(there, other).first())
+        // A second rule beside it, listed by its own name.
+        val more = there.copy(prefs = Prefs(dnsRules = listOf(lan, DnsRule("corp.example", "100.64.0.5", "ts"))))
+        assertEquals("1 DNS rule added for corp.example.", notes(there, more).first())
+        assertTrue(notes(there, there).isEmpty())
+    }
+
+    /** What gets weaker for a rule's name is said for that rule, never for a website, the home network or a sign-in page. */
+    @Test fun aRulesNameIsSaidForItsRule() {
+        val rule = DnsRule("lan", "192.168.178.10", "ts")
+        val here = base.copy(home = Home(tailscale = true, subnets = listOf("192.168.178.0/24")), prefs = Prefs(dnsRules = listOf(rule)))
+        val said = notes(here, here.copy(prefs = Prefs()))
+        assertEquals("1 name your DNS rules answer sends some DNS lookups Direct that don't go out Direct now.", said.last())
+        assertTrue(said.toString(), said.none { it.contains("website") || it.startsWith("Part of the home") || it.startsWith("While Tailscale") })
+    }
+
+    /** A name a rule of yours covers is said for that rule, ahead of a website above it, as the compiler orders them. */
+    @Test fun aRuleIsSaidBeforeTheWebsiteAboveIt() {
+        val here = base.copy(defaultRoute = DIRECT, sites = mapOf("example.com" to "nl"), prefs = Prefs(dnsRules = listOf(DnsRule("home.example.com", "192.168.50.1", "ts"))))
+        val found = RestoreTraffic.found(here, here.copy(prefs = Prefs()))!!
+        assertEquals(mapOf(RestoreTraffic.Who.Rule("home.example.com") to setOf(Loss.Unblocked)), found.losses)
+        assertEquals(listOf("1 DNS rule removed: home.example.com.", "1 name your DNS rules answer is no longer refused."), notes(here, here.copy(prefs = Prefs())))
+    }
+
+    /** The tailnet's names go ahead of a rule only while Reach your tailnet is on: off, a Headscale domain under a rule is the rule's. */
+    @Test fun aRuleIsTheTailnetsOnlyWhileReachYourTailnetIsOn() {
+        val home = Home(tailscale = false, tsControlUrl = "https://hs.example.org", tsSuffixAllowed = "corp.example", wg = wg(7, "192.168.178.0/24"))
+        val here = base.copy(defaultRoute = DIRECT, home = home, prefs = Prefs(dnsRules = listOf(DnsRule("corp.example", "192.168.178.10", "wg"))))
+        val found = RestoreTraffic.found(here, here.copy(prefs = Prefs()))!!
+        assertEquals(setOf(RestoreTraffic.Who.Rule("corp.example")), found.losses.keys)
+    }
+
+    /** A Headscale domain under a local ending, with no rules, is said for the local network, as before rules existed. */
+    @Test fun withoutRulesAHeadscaleDomainIsSaidAsBefore() {
+        val here = base.copy(defaultRoute = DIRECT, home = Home(tailscale = true, tsControlUrl = "https://hs.example.org", tsSuffixAllowed = "corp.lan"))
+        val next = here.copy(home = Home())
+        assertEquals(mapOf(RestoreTraffic.Who.Local to setOf(Loss.Lookups), RestoreTraffic.Who.Home to setOf(Loss.ToDirect)), RestoreTraffic.found(here, next)!!.losses)
+    }
+
+    /** A rule's names it refused (its server out of its tunnel's reach), opened by a restore, are said: no longer refused. */
+    @Test fun aRefusingRuleRemovedIsSaid() {
+        val here = base.copy(defaultRoute = DIRECT, home = Home(tailscale = true), prefs = Prefs(dnsRules = listOf(DnsRule("corp.example", "192.168.50.1", "ts"))))
+        assertEquals(listOf("1 DNS rule removed: corp.example.", "1 name your DNS rules answer is no longer refused and goes Direct."), notes(here, here.copy(prefs = Prefs())))
     }
 
     /** A rule's own server is its own kind of resolver, never taken for the filter: it keeps no port the filter is read by. */

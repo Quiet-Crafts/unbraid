@@ -84,6 +84,21 @@ object DnsRules {
         }
     }
 
+    /** The rule that answers a name ([rule]), and whether its own tunnel can carry it ([placed] false: it refuses the name). */
+    class Answer(val rule: DnsRule, val placed: Boolean)
+
+    /**
+     * The rule of [s] that answers [name], and whether it can run there, for everything that says where a name goes
+     * without running the engine. The longest ending first, as the compiler emits the rules; null when no rule's names
+     * cover [name], or when the tailnet's own lookup rule answers it first (a Headscale suffix under a rule's ending):
+     * the compiler puts the tailnet's names ahead of every rule of yours. [reported] is the tailnet domain Tailscale gave.
+     * [name] is read as [Sites.match] reads one: any case, a final dot or not.
+     */
+    fun answer(name: String, s: Setup, reported: String? = null): Answer? = name.lowercase().trimEnd('.').let { n ->
+        if (s.home.tailscale && Compiler.tsDomains(s.home, reported).any { Sites.under(n, it) }) null
+        else s.prefs.dnsRules.filter { Sites.under(n, it.names) }.maxByOrNull { it.names.length }?.let { Answer(it, placeable(it, s)) }
+    }
+
     /** The one range Tailscale always carries: an address in it is reached through the tailnet, an app's or a rule's. */
     private const val TAILNET = "100.64.0.0/10"
 

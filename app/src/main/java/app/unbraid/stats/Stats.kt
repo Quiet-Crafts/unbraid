@@ -8,6 +8,7 @@ import android.util.Log
 import androidx.core.database.sqlite.transaction
 import app.unbraid.Unbraid
 import app.unbraid.data.DIRECT
+import app.unbraid.data.DnsRules
 import app.unbraid.data.Sites
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
@@ -386,6 +387,8 @@ internal object Collector {
     private var engine = Triple(app.unbraid.data.Setup(), emptyMap<String, String>(), emptyMap<String, app.unbraid.data.Server>())
     /** That engine's number ([VpnState.engine]): a node test's switch counts only for its own events. */
     private var engineNo = 0
+    /** The tailnet domain that engine was given: a Headscale tailnet's own names are its, never a rule's. */
+    private var suffix: String? = null
     private var interval = 0L
     private val seen = HashMap<String, Conn>()
     private var lastFlush = 0L
@@ -416,6 +419,7 @@ internal object Collector {
         stopClient()
         engine = Triple(UnbraidVpn.running ?: Unbraid.store.setup.value, UnbraidVpn.tags, UnbraidVpn.state.value.servers)
         engineNo = UnbraidVpn.state.value.engine
+        suffix = UnbraidVpn.state.value.tsSuffix
         startedAt = now
         interval = if (Stats.watching) 1_000_000_000L else 15_000_000_000L
         val c = Libbox.newCommandClient(Handler(Stats.gen), CommandClientOptions().apply {
@@ -501,9 +505,11 @@ internal object Collector {
         val sites = applied.keys
         val open = { e: Ev ->
             // A connection to a website with a route of its own counts under that website, not under the app that opened it.
-            val site = if (e.own) null else e.host?.let { Sites.match(it, sites) }
+            val byRule = !e.own && ruled(e.host, setup, suffix)
+            val site = if (e.own) null else siteOf(e.host, sites, byRule)
             val app = if (e.own) Stats.ctx.packageName else site?.let { Stats.SITE + it } ?: appOf(e).also(Stats::noteApp).pkg
-            val exit = (if (e.own) SpeedTest.exitOn(e.tag, engineNo) else SpeedTest.nodeExitOn(e.tag, engineNo)) ?: exitOf(e.tag, site?.let(applied::get) ?: setup.routeOf(app), tags, e.byAddress)
+            val tested = if (e.own) SpeedTest.exitOn(e.tag, engineNo) else SpeedTest.nodeExitOn(e.tag, engineNo)
+            val exit = exitOf(e.tag, site?.let(applied::get) ?: setup.routeOf(app), tags, e.byAddress, byRule, tested)
             Conn(app, ids.getOrPut(exit) { Stats.note(exit, setup) }, servers[exit]?.name, 0, 0)
         }
         val replayed = HashSet<String>()
@@ -586,11 +592,22 @@ internal object Collector {
     /** The app as the engine found it for this connection, and whether other apps share its uid; looked up afresh each batch. */
     private fun appOf(e: Ev) = Stats.resolveApp(e.pkg, e.uid, if (e.uid < 0) null else uidPackages.getOrPut(e.uid) { Stats.ctx.packageManager.getPackagesForUid(e.uid)?.toList().orEmpty() })
 
-    /** The tunnel tag says which tunnel; when routes share it, the app's or website's [own] route among them says which route. */
-    private fun exitOf(tag: String?, own: String, tags: Map<String, String>, byAddress: Boolean = false): String {
+    /** Whether [host] is a name one of your own DNS rules answers now ([reported]: the tailnet domain the engine runs with). */
+    internal fun ruled(host: String?, setup: Setup, reported: String? = null) = host != null && DnsRules.answer(host, setup, reported)?.placed == true
+
+    /** The website a connection to [host] counts under; none for a name a rule of yours answers ([ruled]): its tunnel, ahead of any website. */
+    internal fun siteOf(host: String?, sites: Collection<String>, ruled: Boolean) = if (ruled) null else host?.let { Sites.match(it, sites) }
+
+    /**
+     * The tunnel tag says which tunnel; when routes share it, the app's or website's [own] route among them says which route.
+     * [node]: the exit a speed test puts it on (a Tailscale node carries all but a rule's names: they stay the home's).
+     */
+    internal fun exitOf(tag: String?, own: String, tags: Map<String, String>, byAddress: Boolean = false, ruled: Boolean = false, node: String? = null): String {
+        if (node != null && !ruled) return node
         if (tag == null || tag == "direct") return DIRECT
-        // The home network over Tailscale shares its tunnel with a Tailscale exit: the rule that carried it tells them apart.
-        if (tag == "home-wg" || byAddress && tag == Compiler.TS_TAG) return Stats.HOME
+        // The home network over Tailscale shares its tunnel with a Tailscale exit: the rule that carried it tells them apart,
+        // a home address or a name a rule of yours answers ([ruled]). The tag itself always says which tunnel.
+        if (tag == "home-wg" || (byAddress || ruled) && tag == Compiler.TS_TAG) return Stats.HOME
         val candidates = tags.filterValues { it == tag }.keys
         if (candidates.isEmpty()) return if (tag == Compiler.TS_TAG) Stats.HOME else tag.removePrefix("r-")
         return if (own in candidates) own else if (tag == Compiler.TS_TAG) Stats.HOME else candidates.first()
