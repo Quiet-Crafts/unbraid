@@ -48,6 +48,24 @@ object DnsRules {
         else -> null
     }
 
+    /** The public top-level endings a name is written with: any two-letter country one, and the generic ones below. */
+    private val PUBLIC = setOf(
+        "com", "net", "org", "info", "biz", "edu", "gov", "mil", "int", "app", "dev", "xyz", "online", "site", "shop",
+        "store", "cloud", "tech", "blog", "me", "io", "ai",
+    )
+
+    /**
+     * Why [name] (as [canonical] gives it) answers every name there is on the internet, in the sheet's words; null when it
+     * answers the home's own names. One label that is a public top-level ending answers every name ending in it, which is
+     * never what a home network means: a longer ending ("example.com") is. Nothing else warns: a name under another
+     * ending, or the home's own ("lan", "home.arpa"), is what a rule is for.
+     */
+    fun publicEnding(name: String): String? {
+        if ('.' in name || name !in PUBLIC && !(name.length == 2 && name.all { it in 'a'..'z' })) return null
+        return "Every name ending in .$name would be answered by this server. Use a longer ending, such as example.$name, " +
+            "unless that is what you want."
+    }
+
     /**
      * The IPv4 address in [raw] as a rule keeps it; null when it can't be the one that answers, as a rule's server is
      * reached by address alone. Never Tailscale's own resolver, nor an address that answers nothing or has no single

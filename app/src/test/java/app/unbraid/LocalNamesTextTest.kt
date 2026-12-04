@@ -104,6 +104,49 @@ class LocalNamesTextTest {
         assertNull(tunnelNote("ts", "office", tsHome, VpnState(phase = Phase.Connecting)))
     }
 
+    @Test fun aTunnelStillComingUpSaysStartingNotOff() {
+        // Every rule change restarts the engine: for a few seconds unbraid is on and Tailscale reports no state yet.
+        for (state in listOf(null, "", "NoState", "Starting")) {
+            val coming = VpnState(phase = Phase.On, tsState = state)
+            assertEquals(state, "Tailscale is starting", ruleState(lan, tsHome, coming))
+            assertEquals(state, "Answered by 192.168.1.1 through Tailscale · Tailscale is starting", ruleLine(lan, tsHome, coming))
+            // Nothing to warn about in the sheet: the names resolve again on their own.
+            assertNull(state, tunnelNote("ts", "office", tsHome, coming))
+            // Nor does the entrance line count the rule as not working meanwhile.
+            assertFalse(state, localNamesSummary(tsHome.copy(prefs = tsHome.prefs.copy(dnsRules = listOf(lan))), coming).contains("not working"))
+            // A WireGuard rule's own problem still counts: its server lies outside what the home tunnel reaches.
+            val stray = DnsRule("nas", "10.9.9.9", "wg")
+            assertTrue(state, localNamesSummary(both.copy(prefs = both.prefs.copy(dnsRules = listOf(stray))), coming).endsWith("1 not working"))
+        }
+        // Gone, signed out, waiting for approval: the row still says the tunnel is off.
+        for (state in listOf("NeedsLogin", "NeedsMachineAuth", "Stopped", "InUseOtherUser")) {
+            val away = VpnState(phase = Phase.On, tsState = state)
+            assertEquals(state, "Tailscale is off, these names won't resolve", ruleState(lan, tsHome, away))
+            assertEquals(state, "Tailscale is off. Names ending in office won't resolve until it is on again.", tunnelNote("ts", "office", tsHome, away))
+        }
+        // Running means answered, and the home WireGuard has no state of its own: neither starts.
+        assertEquals("Applied", ruleState(lan, tsHome, on))
+        assertEquals("Applied", ruleState(homeLan, wgHome, VpnState(phase = Phase.On, tsState = null)))
+        // A tunnel this phone lost is not starting, and while unbraid is off the names wait for it.
+        assertEquals("Tailscale isn't set up, these names won't resolve", ruleState(lan, wgHome, VpnState(phase = Phase.On, tsState = "Starting")))
+        assertEquals("Applied when unbraid is on", ruleState(lan, tsHome, VpnState(phase = Phase.Off, tsState = "Starting")))
+    }
+
+    @Test fun aPublicEndingWarnsButStillSaves() {
+        val com = "Every name ending in .com would be answered by this server. Use a longer ending, such as example.com, unless that is what you want."
+        assertEquals(com, DnsRules.publicEnding("com"))
+        // The names typed are read as the rule keeps them, and a save that works is never blocked by the warning.
+        for ((typed, want) in listOf("com" to com, "NL" to com.replace("com", "nl"), "io" to com.replace("com", "io"))) {
+            assertEquals(typed, want, DnsRules.canonical(typed)?.let(DnsRules::publicEnding))
+            assertNull(typed, namesError(tsHome, typed))
+            assertTrue(typed, ruleReady(tsHome, typed, "192.168.1.1", "ts"))
+        }
+        // The home's own endings answer its names: nothing to say.
+        for (local in listOf("lan", "home", "internal", "corp.example", "home.arpa")) assertNull(local, DnsRules.canonical(local)?.let(DnsRules::publicEnding))
+        // Said without a dash anywhere, as the rest of the page is.
+        assertFalse(com, com.any { it == '-' || it == '\u2013' || it == '\u2014' })
+    }
+
     @Test fun theEntranceSaysHowManyRulesThereAreAndHowManyFail() {
         assertEquals("None yet", localNamesSummary(tsHome, on))
         assertEquals("1 of yours", localNamesSummary(with(lan), on))

@@ -88,9 +88,19 @@ internal fun answering(via: String, setup: Setup, vpn: VpnState): Boolean = when
 internal fun setUp(via: String, setup: Setup) = via in homeTunnels(setup)
 
 /**
+ * Whether [via]'s tunnel is coming up rather than gone: it is set up on this phone, [APP] is on, and Tailscale hasn't
+ * reported Running yet — no state, "NoState" or "Starting", as it is for the seconds after every rule change restarts the
+ * engine ([tailscaleSub]'s own reading). The home WireGuard has no state of its own, so it never is.
+ */
+internal fun starting(via: String, setup: Setup, vpn: VpnState): Boolean =
+    via != "wg" && setUp(via, setup) && vpn.phase == VpnState.Phase.On &&
+        (vpn.tsState.isNullOrEmpty() || vpn.tsState == "Starting" || vpn.tsState == "NoState")
+
+/**
  * Why [rule] doesn't answer now, in the row's own words, or [APPLIED] when it does. A tunnel gone from this phone says it
  * isn't set up; a server that doesn't lie where its tunnel reaches says that; while unbraid itself isn't on, the rule only
- * waits for it ([WAITING]) and nothing is wrong with it; and a tunnel that is there but down says it is off.
+ * waits for it ([WAITING]) and nothing is wrong with it; and a tunnel that is there but down says it is off, unless it is
+ * still coming up ([starting]) and says that instead.
  */
 internal fun ruleState(rule: DnsRule, setup: Setup, vpn: VpnState): String = when {
     !setUp(rule.via, setup) -> "${viaName(rule.via)} isn't set up, these names won't resolve"
@@ -98,9 +108,13 @@ internal fun ruleState(rule: DnsRule, setup: Setup, vpn: VpnState): String = whe
     else -> liveState(rule.via, setup, vpn)
 }
 
-/** A rule that can run, as it stands now: waiting for unbraid ([WAITING]), its tunnel off, or [APPLIED]. */
+/**
+ * A rule that can run, as it stands now: waiting for unbraid ([WAITING]), its tunnel coming up or off, or [APPLIED]. A
+ * tunnel that is starting isn't said to be off: it comes back on its own.
+ */
 private fun liveState(via: String, setup: Setup, vpn: VpnState) = when {
     vpn.phase != VpnState.Phase.On -> WAITING
+    starting(via, setup, vpn) -> "${viaName(via)} is starting"
     !answering(via, setup, vpn) -> "${viaName(via)} is off, these names won't resolve"
     else -> APPLIED
 }
@@ -112,11 +126,12 @@ internal fun ruleLine(rule: DnsRule, setup: Setup, vpn: VpnState) =
 /**
  * The Edit sheet's accent line: why the names won't resolve through [via] — the tunnel picked in THROUGH, not the saved
  * rule's — right now, or null when there is nothing to warn about. A tunnel this phone no longer has won't answer at all;
- * one that is off comes back. While unbraid itself isn't on, nothing is said: the names wait for it, as their row says.
+ * one that is off comes back, and one that is coming up comes back on its own. While unbraid itself isn't on, nothing is
+ * said: the names wait for it, as their row says.
  */
 internal fun tunnelNote(via: String, names: String, setup: Setup, vpn: VpnState): String? = when {
     !setUp(via, setup) -> "${viaName(via)} isn't set up. Names ending in $names won't resolve."
-    vpn.phase != VpnState.Phase.On -> null
+    vpn.phase != VpnState.Phase.On || starting(via, setup, vpn) -> null
     !answering(via, setup, vpn) -> "${viaName(via)} is off. Names ending in $names won't resolve until it is on again."
     else -> null
 }
@@ -297,8 +312,12 @@ private fun tailnetRules(setup: Setup, vpn: VpnState) =
 internal fun localNamesSummary(setup: Setup, vpn: VpnState): String {
     val rules = setup.prefs.dnsRules
     val tailnet = tailnetRules(setup, vpn)
+    // Rules through Tailscale aren't counted as failing for the few seconds it is still coming up after a restart
+    // ([starting]); a WireGuard rule's problem still is.
+    val coming = starting("ts", setup, vpn)
     val failing = if (vpn.phase == VpnState.Phase.On) {
-        rules.count { ruleState(it, setup, vpn) != APPLIED } + tailnet.count { !tailnetCompiledApplies(it, setup, vpn) }
+        rules.count { ruleState(it, setup, vpn) != APPLIED && !(coming && it.via == "ts") } +
+            if (coming) 0 else tailnet.count { !tailnetCompiledApplies(it, setup, vpn) }
     } else 0
     return listOfNotNull(
         "${rules.size} of yours".takeIf { rules.isNotEmpty() },
@@ -538,6 +557,10 @@ internal fun AddRuleSheet(setup: Setup, options: List<String>, onAdd: (DnsRule) 
             )
             Text("THROUGH", style = Type.overline, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp))
             Box(Modifier.padding(horizontal = 24.dp)) { TunnelChoice(options, via) { via = it } }
+            // The names typed: one label that is a public top-level ending answers every name on the internet.
+            DnsRules.canonical(names)?.let(DnsRules::publicEnding)?.let { note -> Text(
+                note, style = Type.caption, color = Ink.accent, modifier = Modifier.padding(horizontal = 24.dp),
+            ) }
             Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                 Secondary("Cancel", onDismiss, color = Ink.dim)
                 Primary("Add", add, enabled = ready)
@@ -548,7 +571,8 @@ internal fun AddRuleSheet(setup: Setup, options: List<String>, onAdd: (DnsRule) 
 
 /**
  * Editing a rule: the same fields prefilled, Save, and Delete last with its own question. A tunnel that is off, or gone
- * from this phone, says so in the accent, so a name that won't resolve now is no surprise.
+ * from this phone, says so in the accent, so a name that won't resolve now is no surprise; so does a name ending that would
+ * answer every public name there is ([DnsRules.publicEnding]), which is saved all the same.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -580,6 +604,9 @@ internal fun EditRuleSheet(
             Box(Modifier.padding(horizontal = 24.dp)) { TunnelChoice(options, via) { via = it } }
             // The tunnel picked above, not the saved rule's: changing THROUGH changes what this line is about.
             tunnelNote(via, rule.names, setup, vpn)?.let { note -> Text(
+                note, style = Type.caption, color = Ink.accent, modifier = Modifier.padding(horizontal = 24.dp),
+            ) }
+            DnsRules.canonical(names)?.let(DnsRules::publicEnding)?.let { note -> Text(
                 note, style = Type.caption, color = Ink.accent, modifier = Modifier.padding(horizontal = 24.dp),
             ) }
             Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {

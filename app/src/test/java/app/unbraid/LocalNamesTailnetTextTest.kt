@@ -85,6 +85,23 @@ class LocalNamesTailnetTextTest {
         assertEquals("Answered by 10.1.0.53 · Tailscale is off, these names won't resolve", tailnetRuleLine(route, s, tsStopped))
     }
 
+    @Test fun aRestartingTailscaleSaysStartingNotOff() {
+        // Every rule change restarts the engine: while Tailscale comes back up its rows don't say it is off.
+        val server = TsDnsRoute("internal.example.net", listOf(srv("10.1.0.53", tailnet = true)))
+        val magic = TsDnsRoute("corp.example", emptyList())
+        val s = setupWith(server, magic)
+        for (state in listOf(null, "NoState", "Starting")) {
+            val coming = VpnState(phase = Phase.On, tsState = state)
+            assertEquals(state, "Answered by 10.1.0.53 · Tailscale is starting", tailnetRuleLine(server, s, coming))
+            assertEquals(state, "Answered by Tailscale · Tailscale is starting", tailnetRuleLine(magic, s, coming))
+        }
+        // Signed out: the rows keep the words they had for a tunnel that is off.
+        assertEquals(
+            "Answered by 10.1.0.53 · Tailscale is off, these names won't resolve",
+            tailnetRuleLine(server, s, VpnState(phase = Phase.On, tsState = "NeedsLogin")),
+        )
+    }
+
     @Test fun emptyResolversAreAnsweredByTailscaleItself() {
         val route = TsDnsRoute("corp.example", emptyList())
         val s = setupWith(route)
