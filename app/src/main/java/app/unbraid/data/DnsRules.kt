@@ -112,15 +112,28 @@ object DnsRules {
         val own = s.prefs.dnsRules
         val copy = s.home.tsDns?.takeIf { s.prefs.tailnetDns && s.home.tailscale && TsDns.sameServer(s.home.tsControlUrl, it.controlUrl) } ?: return own
         val tsNames = listOfNotNull("ts.net", Compiler.tsSuffix(reported)) + TsDns.REVERSE // a copy saved before D14 too
-        return own + copy.routes.filter { r -> r.applies && r.names != "." && (own.map { it.names } + tsNames).none { Sites.under(r.names, it) } }.map { r ->
-            if (r.servers.isEmpty()) return@map DnsRule(r.names, TAILNET_DNS, VIA_TAILNET)
-            for (x in r.servers) {
-                val ip = resolver(x.addr) ?: if (x.addr.isEmpty() || x.tailnet) break else continue
-                if (x.tailnet) return@map DnsRule(r.names, ip, VIA_TAILNET)
-                if (!Compiler.isPrivate(ip) && exit(s, unusable) != null) return@map DnsRule(r.names, ip, VIA_EXIT)
-            }
-            DnsRule(r.names, "", "")
+        return own + copy.routes.filter { r -> r.applies && r.names != "." && (own.map { it.names } + tsNames).none { Sites.under(r.names, it) } }.map { tailnet(it, s, unusable).first }
+    }
+
+    /**
+     * Why [tailnet] refuses a route's names: a public server met while the default route has no tunnel ([noExit]); else a
+     * private one outside the tailnet ([outside], the first); else no server the app can use (damaged, IPv6, a name, a port).
+     */
+    class Refused(val noExit: Boolean, val outside: String?)
+
+    /** Tailnet route [r] as [all] runs it: its rule ([DnsRule.via] "" refuses the names) and, when refused, why. */
+    fun tailnet(r: TsDnsRoute, s: Setup, unusable: Set<String> = emptySet()): Pair<DnsRule, Refused?> {
+        if (r.servers.isEmpty()) return DnsRule(r.names, TAILNET_DNS, VIA_TAILNET) to null
+        var noExit = false
+        var outside: String? = null
+        for (x in r.servers) {
+            val ip = resolver(x.addr) ?: if (x.addr.isEmpty() || x.tailnet) break else continue
+            if (x.tailnet) return DnsRule(r.names, ip, VIA_TAILNET) to null
+            if (Compiler.isPrivate(ip)) outside = outside ?: ip
+            else if (exit(s, unusable) != null) return DnsRule(r.names, ip, VIA_EXIT) to null
+            else noExit = true
         }
+        return DnsRule(r.names, "", "") to Refused(noExit, outside)
     }
 
     /** A tailnet resolver's address as one is told from another ("8.8.8.8" and "8.8.8.8:53" are the same); null when no rule can use it. */

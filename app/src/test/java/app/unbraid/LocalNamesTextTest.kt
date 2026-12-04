@@ -5,6 +5,9 @@ import app.unbraid.data.DnsRules
 import app.unbraid.data.Home
 import app.unbraid.data.Prefs
 import app.unbraid.data.Setup
+import app.unbraid.data.TailnetDns
+import app.unbraid.data.TsDnsRoute
+import app.unbraid.data.TsDnsServer
 import app.unbraid.data.WgPeer
 import app.unbraid.ui.NAME_TYPED
 import app.unbraid.ui.SERVER_TYPED
@@ -105,9 +108,15 @@ class LocalNamesTextTest {
         assertEquals("None yet", localNamesSummary(tsHome, on))
         assertEquals("1 of yours", localNamesSummary(with(lan), on))
         assertEquals("2 of yours · 1 not working", localNamesSummary(with(lan, DnsRule("printer", "192.168.50.1", "ts")), on))
-        // The tailnet's own rules are batch B9: its count goes after the user's.
-        assertEquals("2 of yours · 3 from your tailnet", localNamesSummary(with(lan, office), on, tailnet = 3))
-        assertEquals("2 of yours", localNamesSummary(with(lan, office), on, tailnet = 0))
+        val tsRules = TailnetDns("https://controlplane.tailscale.com", "", "", listOf(
+            TsDnsRoute("a.example", listOf(TsDnsServer("10.1.0.53", true, false))),
+            TsDnsRoute("b.example", listOf(TsDnsServer("10.1.0.53", true, false))),
+            TsDnsRoute("c.example", listOf(TsDnsServer("8.8.8.8", false, false))),
+        ))
+        val withTailnet = with(lan, office, setup = tsHome.copy(home = tsHome.home.copy(tsDns = tsRules)))
+        val withEmptyTailnet = with(lan, office, setup = tsHome.copy(home = tsHome.home.copy(tsDns = tsRules.copy(routes = emptyList()))))
+        assertEquals("2 of yours · 3 from your tailnet", localNamesSummary(withTailnet, on))
+        assertEquals("2 of yours", localNamesSummary(withEmptyTailnet, on))
     }
 
     @Test fun theHubCountsTheNamesThatApply() {

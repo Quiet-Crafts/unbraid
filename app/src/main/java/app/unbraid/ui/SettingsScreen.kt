@@ -685,7 +685,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             }
 
             p == "localnames" -> LocalNamesPage(
-                ui, setup, vpn, privateDns,
+                ui, setup, vpn, tsStored, privateDns,
                 // Back goes where the page was opened from: Protection, or Tailscale.
                 over = if (stack.getOrNull(stack.size - 2) == "tailscale") "Tailscale" else "Protection",
                 onBack = back, onHome = { go("local") },

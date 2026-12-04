@@ -1,0 +1,361 @@
+package app.unbraid
+
+import app.unbraid.data.BLOCK
+import app.unbraid.data.DIRECT
+import app.unbraid.data.DnsRule
+import app.unbraid.data.Home
+import app.unbraid.data.Location
+import app.unbraid.data.Prefs
+import app.unbraid.data.Route
+import app.unbraid.data.Setup
+import app.unbraid.data.Socks5Profile
+import app.unbraid.data.TailnetDns
+import app.unbraid.data.TsDnsRoute
+import app.unbraid.data.TsDnsServer
+import app.unbraid.data.WgPeer
+import app.unbraid.ui.deleteTakeoverNote
+import app.unbraid.ui.localNamesHub
+import app.unbraid.ui.localNamesSummary
+import app.unbraid.ui.ruleState
+import app.unbraid.ui.tailnetCopy
+import app.unbraid.ui.tailnetEmptyText
+import app.unbraid.ui.tailnetRoutes
+import app.unbraid.ui.tailnetRuleLine
+import app.unbraid.ui.tailnetSetUp
+import app.unbraid.ui.tailnetSwitchSub
+import app.unbraid.ui.unusableRoutes
+import app.unbraid.vpn.VpnState
+import app.unbraid.vpn.VpnState.Phase
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * The words and decisions of Local names' "From your tailnet" group (batch B9): every row state in the spec, the
+ * switch sub line, empty states, summary and hub counts, delete takeover note, unusable default routes, and sign-out.
+ */
+class LocalNamesTailnetTextTest {
+    private val official = "https://controlplane.tailscale.com"
+    private val on = VpnState(phase = Phase.On, tsState = "Running")
+    private val off = VpnState(phase = Phase.Off)
+    private val tsStopped = VpnState(phase = Phase.On, tsState = "Stopped")
+    private val nl = Route("nl", Location("nord", 153, "NL", "Netherlands"))
+    private val homeVps = Route("vps", wg = WgPeer("Home VPS", "k", listOf("10.0.0.2/32"), "p", endpoint = "192.0.2.1:51820", allowedIps = listOf("0.0.0.0/0")))
+    private val tsExit = Route("ts-exit", tsExit = "100.64.0.9", tsName = "office-exit")
+
+    private fun srv(addr: String, tailnet: Boolean = false) = TsDnsServer(addr, tailnet, false)
+    private fun copy(vararg routes: TsDnsRoute, controlUrl: String = official) = TailnetDns(controlUrl, "example.com", "userid:1", routes.toList())
+    private fun setupWith(
+        vararg tsRoutes: TsDnsRoute,
+        own: List<DnsRule> = emptyList(),
+        tailscale: Boolean = true,
+        tailnetDns: Boolean = true,
+        defaultRoute: String = "nl",
+        routes: List<Route> = listOf(nl),
+        controlUrl: String? = null,
+        copyControlUrl: String = controlUrl ?: official,
+        tsSuffixAllowed: String? = null,
+    ) = Setup(
+        routes = routes,
+        defaultRoute = defaultRoute,
+        home = Home(
+            tailscale = tailscale,
+            tsControlUrl = controlUrl,
+            subnets = listOf("192.168.1.0/24"),
+            tsSuffixAllowed = tsSuffixAllowed,
+            tsDns = copy(*tsRoutes, controlUrl = copyControlUrl),
+        ),
+        prefs = Prefs(dnsRules = own, tailnetDns = tailnetDns),
+    )
+
+    @Test fun tailnetServerSaysAppliedWaitingOrTailscaleOff() {
+        val route = TsDnsRoute("internal.example.net", listOf(srv("10.1.0.53", tailnet = true)))
+        val withPort = TsDnsRoute("port.example.net", listOf(srv("100.64.0.53:53", tailnet = true)))
+        val s = setupWith(route, withPort)
+        assertEquals("Answered by 10.1.0.53 · Applied", tailnetRuleLine(route, s, on))
+        assertEquals("Answered by 100.64.0.53 · Applied", tailnetRuleLine(withPort, s, on))
+        assertEquals("Answered by 10.1.0.53 · Applied when unbraid is on", tailnetRuleLine(route, s, off))
+        assertEquals("Answered by 10.1.0.53 · Tailscale is off, these names won't resolve", tailnetRuleLine(route, s, tsStopped))
+    }
+
+    @Test fun emptyResolversAreAnsweredByTailscaleItself() {
+        val route = TsDnsRoute("corp.example", emptyList())
+        val s = setupWith(route)
+        assertEquals("Answered by Tailscale · Applied", tailnetRuleLine(route, s, on))
+        assertEquals("Answered by Tailscale · Applied when unbraid is on", tailnetRuleLine(route, s, off))
+        assertEquals("Answered by Tailscale · Tailscale is off, these names won't resolve", tailnetRuleLine(route, s, tsStopped))
+    }
+
+    @Test fun publicServerSaysAskedThroughTheDefaultRouteNameNeverAProvider() {
+        val route = TsDnsRoute("corp.example", listOf(srv("8.8.8.8")))
+        // Provider route: uses route name "Netherlands", never "Nord" / "NordVPN".
+        val viaNl = setupWith(route)
+        assertEquals("Answered by 8.8.8.8 · asked through Netherlands", tailnetRuleLine(route, viaNl, on))
+        assertEquals("Answered by 8.8.8.8 · asked through Netherlands · Applied when unbraid is on", tailnetRuleLine(route, viaNl, off))
+        // Public server via Netherlands still goes through Netherlands even if Tailscale's node is stopped.
+        assertEquals("Answered by 8.8.8.8 · asked through Netherlands", tailnetRuleLine(route, viaNl, tsStopped))
+        // Own WireGuard route: uses its route name.
+        val viaVps = setupWith(route, routes = listOf(homeVps), defaultRoute = "vps")
+        assertEquals("Answered by 8.8.8.8 · asked through Home VPS", tailnetRuleLine(route, viaVps, on))
+        // Tailscale exit node default: uses exit node name when Running, says Tailscale is off when stopped.
+        val viaExit = setupWith(route, routes = listOf(tsExit), defaultRoute = "ts-exit")
+        assertEquals("Answered by 8.8.8.8 · asked through office-exit", tailnetRuleLine(route, viaExit, on))
+        assertEquals("Answered by 8.8.8.8 · Tailscale is off, these names won't resolve", tailnetRuleLine(route, viaExit, tsStopped))
+        // Skips a public IPv6 first resolver and uses the next usable public IPv4 server in the admin's order.
+        val fallback = TsDnsRoute("dual.example", listOf(srv("2001:db8::53"), srv("9.9.9.9")))
+        assertEquals("Answered by 9.9.9.9 · asked through Netherlands", tailnetRuleLine(fallback, setupWith(fallback), on))
+    }
+
+    @Test fun defaultRouteDirectBlockOrUnusableRefusesPublicServers() {
+        val route = TsDnsRoute("corp.example", listOf(srv("8.8.8.8")))
+        assertEquals(
+            "These names won't resolve: your default route is Direct",
+            tailnetRuleLine(route, setupWith(route, defaultRoute = DIRECT), on),
+        )
+        assertEquals(
+            "These names won't resolve: your default route is Block",
+            tailnetRuleLine(route, setupWith(route, defaultRoute = BLOCK), on),
+        )
+        assertEquals(
+            "These names won't resolve: Netherlands has no tunnel right now",
+            tailnetRuleLine(route, setupWith(route), on, unusable = setOf("nl")),
+        )
+        assertEquals(
+            "These names won't resolve: your default route has no tunnel right now",
+            tailnetRuleLine(route, setupWith(route, defaultRoute = "gone"), on),
+        )
+        // A tailnet server does not depend on the default route: it still applies with Direct default.
+        val tsServer = TsDnsRoute("internal.example.net", listOf(srv("10.1.0.53", tailnet = true)))
+        assertEquals(
+            "Answered by 10.1.0.53 · Applied",
+            tailnetRuleLine(tsServer, setupWith(tsServer, defaultRoute = DIRECT), on),
+        )
+    }
+
+    @Test fun unsupportedAndUnreachableServersSayWhy() {
+        val doh = TsDnsRoute("doh.example", listOf(srv("https://dns.example.com/dns-query")))
+        val ipv6 = TsDnsRoute("v6.example", listOf(srv("fd7a:115c:a1e0::53", tailnet = true)))
+        val oddPort = TsDnsRoute("port.example", listOf(srv("10.1.0.53:5353", tailnet = true)))
+        val damaged = TsDnsRoute("bad.example", listOf(srv(""), srv("100.64.0.53", tailnet = true)))
+        val privOutside = TsDnsRoute("priv.example", listOf(srv("10.0.0.53", tailnet = false)))
+        val s = setupWith(doh, ipv6, oddPort, damaged, privOutside)
+        assertEquals("These names won't resolve: unbraid can't use this kind of server", tailnetRuleLine(doh, s, on))
+        assertEquals("These names won't resolve: unbraid can't use this kind of server", tailnetRuleLine(ipv6, s, on))
+        assertEquals("These names won't resolve: unbraid can't use this kind of server", tailnetRuleLine(oddPort, s, on))
+        assertEquals("These names won't resolve: unbraid can't use this kind of server", tailnetRuleLine(damaged, s, on))
+        assertEquals("These names won't resolve: 10.0.0.53 isn't reached through Tailscale", tailnetRuleLine(privOutside, s, on))
+    }
+
+    /** The reason is the compiler's own ([DnsRules.all]): a tailnet server it can't use refuses the names before any later server. */
+    @Test fun aRefusedRowSaysWhatTheCompilerRefusedItFor() {
+        val v6First = TsDnsRoute("v6.example", listOf(srv("fd7a:115c:a1e0::53", tailnet = true), srv("8.8.8.8")))
+        val portFirst = TsDnsRoute("port.example", listOf(srv("10.1.0.53:5353", tailnet = true), srv("10.0.0.9")))
+        val kind = "These names won't resolve: unbraid can't use this kind of server"
+        assertEquals(kind, tailnetRuleLine(v6First, setupWith(v6First), on))
+        assertEquals(kind, tailnetRuleLine(v6First, setupWith(v6First, defaultRoute = DIRECT), on))
+        assertEquals(kind, tailnetRuleLine(portFirst, setupWith(portFirst), on))
+        // Met before the unusable one, the public server's missing tunnel is still the reason.
+        val publicFirst = TsDnsRoute("pub.example", listOf(srv("8.8.8.8"), srv("fd7a:115c:a1e0::53", tailnet = true)))
+        assertEquals("These names won't resolve: your default route is Direct", tailnetRuleLine(publicFirst, setupWith(publicFirst, defaultRoute = DIRECT), on))
+    }
+
+    @Test fun yourOwnRuleWinsForTheSameOrBroaderNames() {
+        val ownLan = DnsRule("lan", "192.168.1.1", "ts")
+        val ownOffice = DnsRule("office.lan", "192.168.1.2", "ts")
+        val same = TsDnsRoute("lan", listOf(srv("10.1.0.53", tailnet = true)))
+        val narrower = TsDnsRoute("printer.lan", listOf(srv("10.1.0.53", tailnet = true)))
+        val mostSpecific = TsDnsRoute("nas.office.lan", listOf(srv("10.1.0.53", tailnet = true)))
+        val s = setupWith(same, narrower, mostSpecific, own = listOf(ownLan, ownOffice))
+        assertEquals("Your rule for lan is used instead", tailnetRuleLine(same, s, on))
+        assertEquals("Your rule for lan is used instead", tailnetRuleLine(narrower, s, on))
+        assertEquals("Your rule for office.lan is used instead", tailnetRuleLine(mostSpecific, s, on))
+    }
+
+    @Test fun switchOffAndReachYourTailnetOffSaySo() {
+        val route = TsDnsRoute("internal.example.net", listOf(srv("10.1.0.53", tailnet = true)))
+        val switchOff = setupWith(route, tailnetDns = false)
+        assertEquals("Set by your tailnet's admin. Read here, changed in Tailscale", tailnetSwitchSub(switchOff))
+        assertEquals("Not used: the switch is off", tailnetRuleLine(route, switchOff, on))
+
+        val reachOff = setupWith(route, tailscale = false, tailnetDns = true)
+        assertEquals("Off while Reach your tailnet is off", tailnetSwitchSub(reachOff))
+        assertEquals("Not used while Reach your tailnet is off", tailnetRuleLine(route, reachOff, on))
+
+        // Reach your tailnet off takes precedence over the switch being off.
+        val bothOff = setupWith(route, tailscale = false, tailnetDns = false)
+        assertEquals("Off while Reach your tailnet is off", tailnetSwitchSub(bothOff))
+        assertEquals("Not used while Reach your tailnet is off", tailnetRuleLine(route, bothOff, on))
+    }
+
+    @Test fun listedOnlyAndMagicDnsRoutesSayWhyTheyDoNotApply() {
+        val root = TsDnsRoute(".", listOf(srv("8.8.8.8")), applies = false)
+        val localhost = TsDnsRoute("localhost", listOf(srv("10.1.0.53", tailnet = true)), applies = false)
+        val otherTs = TsDnsRoute("other.ts.net", listOf(srv("10.1.0.53", tailnet = true)), applies = false)
+        val magicEmpty = TsDnsRoute("tail1234.ts.net", emptyList(), applies = true)
+        val s = setupWith(root, localhost, otherTs, magicEmpty)
+        assertEquals("Not applied: unbraid doesn't override all DNS", tailnetRuleLine(root, s, on))
+        assertEquals("Not applied: this phone's own names are never looked up, so no rule can answer them", tailnetRuleLine(localhost, s, on))
+        assertEquals("Not applied: your tailnet's names are answered through Tailscale already", tailnetRuleLine(otherTs, s, on))
+        assertEquals("Answered by Tailscale · Applied", tailnetRuleLine(magicEmpty, s, on, reported = "tail1234.ts.net"))
+
+        // Headscale MagicDNS suffix: allowed -> Tailscale answers; not allowed -> points to Tailscale › Advanced.
+        val hsDomain = TsDnsRoute("corp.example", emptyList(), applies = true)
+        val hsWithSrv = TsDnsRoute("corp.example", listOf(srv("10.1.0.53", tailnet = true)), applies = false)
+        val hsOff = setupWith(hsDomain, controlUrl = "https://hs.example.org")
+        assertEquals(
+            "Not applied: device names under corp.example are off in Tailscale › Advanced",
+            tailnetRuleLine(hsDomain, hsOff, on, reported = "corp.example"),
+        )
+        val hsAllowed = setupWith(hsDomain, controlUrl = "https://hs.example.org", tsSuffixAllowed = "corp.example")
+        assertEquals("Answered by Tailscale · Applied", tailnetRuleLine(hsDomain, hsAllowed, on, reported = "corp.example"))
+        val hsRefused = setupWith(hsWithSrv, controlUrl = "https://hs.example.org", tsSuffixAllowed = "corp.example")
+        assertEquals("Not applied: your tailnet's names are answered through Tailscale already", tailnetRuleLine(hsWithSrv, hsRefused, on, reported = "corp.example"))
+    }
+
+    @Test fun emptyTextTellsNoRulesFromNotReadYet() {
+        assertEquals("Your tailnet hasn't set any.", tailnetEmptyText(Setup(home = Home(tailscale = true, tsDns = copy()))))
+        assertEquals("Not read from Tailscale yet.", tailnetEmptyText(Setup(home = Home(tailscale = true))))
+        assertEquals("Not read from Tailscale yet.", tailnetEmptyText(Setup(home = Home(tailscale = false))))
+        // A copy from another control server was never read for this one.
+        assertEquals("Not read from Tailscale yet.", tailnetEmptyText(setupWith(controlUrl = "https://hs.example.org", copyControlUrl = official)))
+    }
+
+    @Test fun summaryAndHubCountOwnAndTailnetRulesFromCompiler() {
+        val own1 = DnsRule("lan", "192.168.1.1", "ts")
+        val own2 = DnsRule("office", "192.168.1.2", "ts")
+        val r1 = TsDnsRoute("a.example", listOf(srv("10.1.0.53", tailnet = true)))
+        val r2 = TsDnsRoute("b.example", listOf(srv("10.1.0.53", tailnet = true)))
+        val r3 = TsDnsRoute("c.example", listOf(srv("8.8.8.8")))
+        val rDup = TsDnsRoute("lan", listOf(srv("10.1.0.53", tailnet = true))) // covered by own1 (D3)
+        val rBad = TsDnsRoute("bad.example", listOf(srv("https://dns.example/dns-query")))
+        val rRoot = TsDnsRoute(".", listOf(srv("8.8.8.8")), applies = false)
+
+        // 2 own + 3 tailnet all working -> "2 of yours · 3 from your tailnet" and " · 5 local names".
+        val full = setupWith(r1, r2, r3, rDup, rRoot, own = listOf(own1, own2))
+        assertEquals("2 of yours · 3 from your tailnet", localNamesSummary(full, on))
+        assertEquals(" · 5 local names", localNamesHub(full, on))
+        assertEquals("", localNamesHub(full, off))
+
+        // Tailnet rules only (0 own): never "None yet · 3 from your tailnet".
+        val tailnetOnly = setupWith(r1, r2, r3)
+        assertEquals("3 from your tailnet", localNamesSummary(tailnetOnly, on))
+        assertEquals(" · 3 local names", localNamesHub(tailnetOnly, on))
+
+        // One failing tailnet rule (unsupported server) counts as 1 not working while connected, not when off.
+        val withBad = setupWith(r1, rBad, own = listOf(own1))
+        assertEquals("1 of yours · 2 from your tailnet · 1 not working", localNamesSummary(withBad, on))
+        assertEquals(" · 2 local names", localNamesHub(withBad, on))
+        assertEquals("1 of yours · 2 from your tailnet", localNamesSummary(withBad, off))
+
+        // Switch off or Reach your tailnet off: tailnet rules are not counted as active or failing.
+        assertEquals("2 of yours", localNamesSummary(full.copy(prefs = full.prefs.copy(tailnetDns = false)), on))
+        assertEquals(" · 2 local names", localNamesHub(full.copy(prefs = full.prefs.copy(tailnetDns = false)), on))
+        assertEquals("None yet", localNamesSummary(tailnetOnly.copy(prefs = tailnetOnly.prefs.copy(tailnetDns = false)), on))
+        assertEquals("", localNamesHub(tailnetOnly.copy(prefs = tailnetOnly.prefs.copy(tailnetDns = false)), on))
+        assertEquals("None yet", localNamesSummary(tailnetOnly.copy(home = tailnetOnly.home.copy(tailscale = false)), on))
+    }
+
+    @Test fun deleteConfirmMentionsTailnetRuleTakingOverOnlyWhenItWill() {
+        val ownLan = DnsRule("lan", "192.168.1.1", "ts")
+        val ownSub = DnsRule("printer.lan", "192.168.1.2", "ts")
+        val tsLan = TsDnsRoute("lan", listOf(srv("10.1.0.53", tailnet = true)))
+        val tsPublic = TsDnsRoute("corp.example", listOf(srv("8.8.8.8")))
+        val tsSelf = TsDnsRoute("self.example", emptyList())
+        val tsBad = TsDnsRoute("bad.example", listOf(srv("https://dns.example/dns-query")))
+        val tsNarrow = TsDnsRoute("office.lan", listOf(srv("10.1.0.54", tailnet = true)))
+
+        // Exact match -> spec's exact wording.
+        assertEquals(
+            "Your tailnet's rule (10.1.0.53) will be used instead.",
+            deleteTakeoverNote(ownLan, setupWith(tsLan, own = listOf(ownLan))),
+        )
+        // Public server via default route.
+        val ownCorp = DnsRule("corp.example", "192.168.1.1", "ts")
+        assertEquals(
+            "Your tailnet's rule (8.8.8.8) will be used instead.",
+            deleteTakeoverNote(ownCorp, setupWith(tsPublic, own = listOf(ownCorp))),
+        )
+        // Empty resolvers (Tailscale answers itself).
+        val ownSelf = DnsRule("self.example", "192.168.1.1", "ts")
+        assertEquals(
+            "Your tailnet's rule (Tailscale) will be used instead.",
+            deleteTakeoverNote(ownSelf, setupWith(tsSelf, own = listOf(ownSelf))),
+        )
+        // A refused tailnet rule (no usable server) never takes over: its names won't resolve at all.
+        val ownBad = DnsRule("bad.example", "192.168.1.1", "ts")
+        assertNull(deleteTakeoverNote(ownBad, setupWith(tsBad, own = listOf(ownBad))))
+        val ownExample = DnsRule("example", "192.168.1.1", "ts")
+        assertNull(deleteTakeoverNote(ownExample, setupWith(tsBad, own = listOf(ownExample))))
+        assertEquals(
+            "Your tailnet's rule for self.example (Tailscale) will be used instead.",
+            deleteTakeoverNote(ownExample, setupWith(tsBad, tsSelf, own = listOf(ownExample))),
+        )
+        // Broader tailnet rule covers deleted narrower own rule.
+        assertEquals(
+            "Your tailnet's rule (10.1.0.53) will be used instead.",
+            deleteTakeoverNote(ownSub, setupWith(tsLan, own = listOf(ownSub))),
+        )
+        // Narrower tailnet rule previously hidden under broader own rule activates on delete.
+        assertEquals(
+            "Your tailnet's rule for office.lan (10.1.0.54) will be used instead.",
+            deleteTakeoverNote(ownLan, setupWith(tsNarrow, own = listOf(ownLan))),
+        )
+        // Another own rule still covers the deleted rule -> tailnet does NOT take over.
+        assertNull(deleteTakeoverNote(ownSub, setupWith(tsLan, own = listOf(ownLan, ownSub))))
+        // Switch off -> tailnet rule will NOT take over.
+        assertNull(deleteTakeoverNote(ownLan, setupWith(tsLan, own = listOf(ownLan), tailnetDns = false)))
+        // Reach your tailnet off -> tailnet rule will NOT take over.
+        assertNull(deleteTakeoverNote(ownLan, setupWith(tsLan, own = listOf(ownLan), tailscale = false)))
+        // No matching tailnet rule.
+        assertNull(deleteTakeoverNote(ownLan, setupWith(tsPublic, own = listOf(ownLan))))
+    }
+
+    @Test fun signOutClearsTailnetGroupAndKeepsOwnRulesAsNotWorking() {
+        val ownLan = DnsRule("lan", "192.168.1.1", "ts")
+        val tsRoute = TsDnsRoute("internal.example.net", listOf(srv("10.1.0.53", tailnet = true)))
+        val signedIn = setupWith(tsRoute, own = listOf(ownLan))
+        assertTrue(tailnetSetUp(signedIn, tsStored = true))
+        assertEquals(1, tailnetRoutes(signedIn).size)
+        assertEquals("1 of yours · 1 from your tailnet", localNamesSummary(signedIn, on))
+        assertEquals(" · 2 local names", localNamesHub(signedIn, on))
+
+        // Reach your tailnet turned off while still signed in: group stays visible so user sees why it is off.
+        val reachOff = signedIn.copy(home = signedIn.home.copy(tailscale = false))
+        assertTrue(tailnetSetUp(reachOff, tsStored = true))
+        assertEquals("Off while Reach your tailnet is off", tailnetSwitchSub(reachOff))
+        assertEquals("Not used while Reach your tailnet is off", tailnetRuleLine(tsRoute, reachOff, on))
+
+        // Tailscale sign-out (Ui.signOutTailscale): tailscale = false, tsDns = null, tsStored = false; own rules stay.
+        val signedOut = signedIn.copy(home = signedIn.home.copy(tailscale = false, tsAuthKey = null, tsDns = null))
+        assertFalse(tailnetSetUp(signedOut, tsStored = false))
+        assertNull(tailnetCopy(signedOut))
+        assertEquals(emptyList<TsDnsRoute>(), tailnetRoutes(signedOut))
+        assertEquals("Tailscale isn't set up, these names won't resolve", ruleState(ownLan, signedOut, on))
+        assertEquals("1 of yours · 1 not working", localNamesSummary(signedOut, on))
+        assertEquals("", localNamesHub(signedOut, on))
+    }
+
+    @Test fun mismatchedServerCopyAndReverseRoutesAreIgnored() {
+        val rev = TsDnsRoute("64.100.in-addr.arpa", emptyList())
+        val real = TsDnsRoute("corp.example", listOf(srv("10.1.0.53", tailnet = true)))
+        val same = setupWith(rev, real)
+        assertEquals(listOf(real), tailnetRoutes(same))
+        val mismatched = setupWith(real, controlUrl = "https://hs.example.org", copyControlUrl = official)
+        assertNull(tailnetCopy(mismatched))
+        assertEquals(emptyList<TsDnsRoute>(), tailnetRoutes(mismatched))
+    }
+
+    @Test fun unusableRoutesDetectsRoutesWithoutATunnel() {
+        val keyless = nl.copy(id = "k", keyless = true)
+        val stuck = Route("st", Location("mullvad", 1, "SE", "Sweden"))
+        val proxy = Route("px", socks5 = Socks5Profile("Box", "127.0.0.1", 1080, "org.example.box", "aa".repeat(32), needsConfirmation = true))
+        val hop = Route("hop", Location("nord", 81, "DE", "Germany"), via = "st")
+        val s = Setup(routes = listOf(nl, keyless, stuck, proxy, hop), defaultRoute = "st")
+        val stuckVpn = on.copy(stuck = mapOf("mullvad" to true))
+        assertEquals(setOf("k", "st", "px", "hop"), unusableRoutes(s, stuckVpn))
+        // While VPN is off, stuck provider map is ignored; keyless and unconfirmed proxy stay unusable.
+        assertEquals(setOf("k", "px"), unusableRoutes(s, off.copy(stuck = mapOf("mullvad" to true))))
+    }
+}

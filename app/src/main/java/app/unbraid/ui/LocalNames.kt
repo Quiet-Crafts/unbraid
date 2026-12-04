@@ -43,19 +43,24 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.unbraid.APP
+import app.unbraid.data.BLOCK
+import app.unbraid.data.DIRECT
 import app.unbraid.data.DnsRule
 import app.unbraid.data.DnsRules
 import app.unbraid.data.Setup
+import app.unbraid.data.Sites
+import app.unbraid.data.TailnetDns
+import app.unbraid.data.TsDnsRoute
+import app.unbraid.vpn.Compiler
+import app.unbraid.vpn.TsDns
 import app.unbraid.vpn.VpnState
 
 /**
- * Local names (issue 10, batch B4): the user's own DNS rules, one per name ending. Names ending in [DnsRule.names] are
- * answered by [DnsRule.server], through [DnsRule.via]. [app.unbraid.data.DnsRules] says what a rule may hold; this file
- * says what the page and its two sheets say about one, and saves them where the filter settings go.
- *
- * The "From your tailnet" group the design has second on this page is batch B9: the tailnet's rules are not read or
- * stored yet, so the group, its switch and the tailnet half of the entrance summary are left to that batch (see the
- * mark in [LocalNamesPage]).
+ * Local names (issue 10, batches B4 and B9): the user's own DNS rules (one per name ending) and the tailnet's own
+ * split DNS rules ("From your tailnet"). Names ending in [DnsRule.names] are answered by [DnsRule.server], through
+ * [DnsRule.via]. [app.unbraid.data.DnsRules] decides what a setup may hold and what the compiler runs ([DnsRules.all]);
+ * this file says what the page, its two sheets and the entrances say about those rules, and saves them where the filter
+ * settings go.
  */
 
 /** A rule's row and its state when nothing stands in its way. */
@@ -90,8 +95,13 @@ internal fun setUp(via: String, setup: Setup) = via in homeTunnels(setup)
 internal fun ruleState(rule: DnsRule, setup: Setup, vpn: VpnState): String = when {
     !setUp(rule.via, setup) -> "${viaName(rule.via)} isn't set up, these names won't resolve"
     !DnsRules.placeable(rule, setup) -> "Not applied: ${rule.server} isn't reached through ${viaName(rule.via)}"
+    else -> liveState(rule.via, setup, vpn)
+}
+
+/** A rule that can run, as it stands now: waiting for unbraid ([WAITING]), its tunnel off, or [APPLIED]. */
+private fun liveState(via: String, setup: Setup, vpn: VpnState) = when {
     vpn.phase != VpnState.Phase.On -> WAITING
-    !answering(rule.via, setup, vpn) -> "${viaName(rule.via)} is off, these names won't resolve"
+    !answering(via, setup, vpn) -> "${viaName(via)} is off, these names won't resolve"
     else -> APPLIED
 }
 
@@ -112,20 +122,151 @@ internal fun tunnelNote(via: String, names: String, setup: Setup, vpn: VpnState)
 }
 
 /**
- * The entrance row's line: how many rules the user has, how many of them don't work, and (B9) how many the tailnet has.
- * [tailnet] stays null until those rules are read; an empty list with none of the tailnet's reads "None yet". While
- * unbraid isn't on, no rule is counted as not working: they all wait for it, and the count is all there is to say.
+ * Routes in [setup] that currently have no tunnel, matching the compiler's `refused` set as far as the UI can see:
+ * keyless restores, stuck providers while connected, unconfirmed or inside-VPN local proxies, broken Via chains and
+ * 2-hop Via routes whose entry has no tunnel.
  */
-internal fun localNamesSummary(setup: Setup, vpn: VpnState, tailnet: Int? = null): String {
+internal fun unusableRoutes(setup: Setup, vpn: VpnState): Set<String> {
+    val direct = setup.routes.mapNotNullTo(HashSet()) { r ->
+        val noTunnel = r.keyless ||
+            (!r.imported && vpn.phase == VpnState.Phase.On && r.loc.provider in vpn.stuck) ||
+            (r.socks5 != null && (r.socks5.needsConfirmation || !setup.outside(r.socks5.packageName))) ||
+            setup.viaProblem(r) != null
+        r.id.takeIf { noTunnel }
+    }
+    if (direct.isEmpty()) return direct
+    val viaBlocked = setup.routes.mapNotNull { r -> r.id.takeIf { r.via != null && r.via in direct } }
+    return if (viaBlocked.isEmpty()) direct else direct + viaBlocked
+}
+
+/**
+ * The last known tailnet DNS copy when it belongs to the control server [setup] is set to; null otherwise. Matches
+ * [DnsRules.all]'s server check, so a copy from another server is never shown or counted.
+ */
+internal fun tailnetCopy(setup: Setup): TailnetDns? =
+    setup.home.tsDns?.takeIf { TsDns.sameServer(setup.home.tsControlUrl, it.controlUrl) }
+
+/** Whether Tailscale is set up on this phone: active, kept signed in, or holding this server's tailnet rules. */
+internal fun tailnetSetUp(setup: Setup, tsStored: Boolean): Boolean =
+    setup.tailscale || tsStored || tailnetCopy(setup) != null
+
+/**
+ * The tailnet routes shown under "From your tailnet": every route of [tailnetCopy], without reverse-lookup entries
+ * ([TsDns.REVERSE], dropped on parse since D14 and filtered here too for any older saved copy).
+ */
+internal fun tailnetRoutes(setup: Setup): List<TsDnsRoute> =
+    tailnetCopy(setup)?.routes.orEmpty().filter { r -> TsDns.REVERSE.none { Sites.under(r.names, it) } }
+
+/** The "Use your tailnet's rules" switch sub line: where the rules live, or why the switch is held off. */
+internal fun tailnetSwitchSub(setup: Setup): String =
+    if (setup.home.tailscale) "Set by your tailnet's admin. Read here, changed in Tailscale"
+    else "Off while Reach your tailnet is off"
+
+/** What "From your tailnet" says when it has no rows: the tailnet set none, or its rules haven't been read yet. */
+internal fun tailnetEmptyText(setup: Setup) = if (tailnetCopy(setup) != null) "Your tailnet hasn't set any." else "Not read from Tailscale yet."
+
+/** Whether a tailnet rule emitted by [DnsRules.all] applies right now. */
+internal fun tailnetCompiledApplies(rule: DnsRule, setup: Setup, vpn: VpnState): Boolean = when {
+    vpn.phase != VpnState.Phase.On -> false
+    rule.via == DnsRules.VIA_TAILNET -> answering("ts", setup, vpn)
+    rule.via == DnsRules.VIA_EXIT -> setup.route(setup.defaultRoute)?.tsExit == null || vpn.tsState == "Running"
+    else -> false
+}
+
+private const val TS_ALREADY = "Not applied: your tailnet's names are answered through Tailscale already"
+
+/**
+ * One tailnet route's sub line, matching what the compiler ([DnsRules.all]) does with it: off while Reach your tailnet
+ * or the switch is off, why a listed-only route doesn't apply, which of your own rules wins (D3), or the server and path
+ * it uses, or why it is refused ([DnsRules.tailnet], the compiler's own loop).
+ */
+internal fun tailnetRuleLine(
+    route: TsDnsRoute, setup: Setup, vpn: VpnState,
+    reported: String? = vpn.tsSuffix, unusable: Set<String> = unusableRoutes(setup, vpn),
+): String {
+    val magic = Compiler.tsSuffix(reported)
+    val own = setup.prefs.dnsRules.filter { Sites.under(route.names, it.names) }.maxByOrNull { it.names.length }
+    return when {
+        !setup.home.tailscale -> "Not used while Reach your tailnet is off"
+        !setup.prefs.tailnetDns -> "Not used: the switch is off"
+        route.names == "." -> "Not applied: $APP doesn't override all DNS"
+        !route.applies -> DnsRules.refusal(route.names)?.let { "Not applied: ${it.replaceFirstChar(Char::lowercase)}" } ?: TS_ALREADY
+        Compiler.tsDomains(setup.home, reported).any { Sites.under(route.names, it) } ->
+            if (route.servers.isEmpty()) "Answered by Tailscale · ${liveState("ts", setup, vpn)}" else TS_ALREADY
+        own != null -> "Your rule for ${own.names} is used instead"
+        Sites.under(route.names, "ts.net") -> TS_ALREADY
+        magic != null && Sites.under(route.names, magic) -> "Not applied: device names under $magic are off in Tailscale › Advanced"
+        else -> compiledLine(route, setup, vpn, unusable)
+    }
+}
+
+/** A tailnet route the compiler runs ([DnsRules.tailnet]): who answers it and how, or the compiler's reason for refusing it. */
+private fun compiledLine(route: TsDnsRoute, setup: Setup, vpn: VpnState, unusable: Set<String>): String {
+    val (rule, no) = DnsRules.tailnet(route, setup, unusable)
+    val def = setup.route(setup.defaultRoute)
+    if (no != null) return "These names won't resolve: " + when {
+        !no.noExit -> no.outside?.let { "$it isn't reached through Tailscale" } ?: "$APP can't use this kind of server"
+        setup.defaultRoute == DIRECT -> "your default route is Direct"
+        setup.defaultRoute == BLOCK -> "your default route is Block"
+        else -> "${def?.name ?: "your default route"} has no tunnel right now"
+    }
+    val by = "Answered by ${if (rule.server == DnsRules.TAILNET_DNS) "Tailscale" else rule.server}"
+    return when {
+        rule.via == DnsRules.VIA_TAILNET -> "$by · ${liveState("ts", setup, vpn)}"
+        vpn.phase != VpnState.Phase.On -> "$by · asked through ${def?.name} · $WAITING"
+        tailnetCompiledApplies(rule, setup, vpn) -> "$by · asked through ${def?.name}"
+        else -> "$by · ${liveState("ts", setup, vpn)}" // a Tailscale exit default while Tailscale is down
+    }
+}
+
+/**
+ * The Edit sheet's Delete confirmation note when deleting [rule] lets a tailnet rule take over; null otherwise.
+ * Simulates the delete through [DnsRules.all], so a tailnet rule that is off, covered by another of your rules, behind
+ * MagicDNS, or refused (its names won't resolve at all) is never claimed to take over.
+ */
+internal fun deleteTakeoverNote(
+    rule: DnsRule, setup: Setup, reported: String? = null, unusable: Set<String> = emptySet(),
+): String? {
+    val after = setup.copy(prefs = setup.prefs.copy(dnsRules = setup.prefs.dnsRules - rule))
+    if (after.home.tailscale && Compiler.tsDomains(after.home, reported).any { Sites.under(rule.names, it) }) return null
+    val allAfter = DnsRules.all(after, reported, unusable)
+    fun runs(r: DnsRule) = DnsRules.tailnets(r, after) && r.via.isNotEmpty()
+    fun label(r: DnsRule) = if (r.server == DnsRules.TAILNET_DNS) "Tailscale" else r.server
+    val winner = allAfter.filter { Sites.under(rule.names, it.names) }.maxByOrNull { it.names.length }
+    if (winner != null) return "Your tailnet's rule (${label(winner)}) will be used instead.".takeIf { runs(winner) }
+    val under = allAfter.filter { runs(it) && Sites.under(it.names, rule.names) }
+    return when (under.size) {
+        0 -> null
+        1 -> "Your tailnet's rule for ${under[0].names} (${label(under[0])}) will be used instead."
+        else -> "Your tailnet's rules (${under.joinToString(", ") { it.names }}) will be used instead."
+    }
+}
+
+/** The tailnet's rules after yours, as [DnsRules.all] runs them for [setup] now. */
+private fun tailnetRules(setup: Setup, vpn: VpnState) =
+    DnsRules.all(setup, vpn.tsSuffix, unusableRoutes(setup, vpn)).drop(setup.prefs.dnsRules.size)
+
+/**
+ * The entrance row's line: how many rules the user has, how many active rules come from the tailnet ([DnsRules.all]),
+ * and how many of them don't work. An empty set reads "None yet". While unbraid isn't on, no rule is counted as not
+ * working: they all wait for it, and the counts are all there is to say.
+ */
+internal fun localNamesSummary(setup: Setup, vpn: VpnState): String {
     val rules = setup.prefs.dnsRules
-    val failing = if (vpn.phase == VpnState.Phase.On) rules.count { ruleState(it, setup, vpn) != APPLIED } else 0
-    val own = if (rules.isEmpty()) "None yet" else "${rules.size} of yours" + if (failing > 0) " · $failing not working" else ""
-    return own + (if (tailnet != null && tailnet > 0) " · $tailnet from your tailnet" else "")
+    val tailnet = tailnetRules(setup, vpn)
+    val failing = if (vpn.phase == VpnState.Phase.On) {
+        rules.count { ruleState(it, setup, vpn) != APPLIED } + tailnet.count { !tailnetCompiledApplies(it, setup, vpn) }
+    } else 0
+    return listOfNotNull(
+        "${rules.size} of yours".takeIf { rules.isNotEmpty() },
+        "${tailnet.size} from your tailnet".takeIf { tailnet.isNotEmpty() },
+        "$failing not working".takeIf { failing > 0 },
+    ).joinToString(" · ").ifEmpty { "None yet" }
 }
 
 /** What the Settings hub's Protection row adds: how many local names apply now (" · 5 local names"), or nothing. */
 internal fun localNamesHub(setup: Setup, vpn: VpnState): String {
-    val n = setup.prefs.dnsRules.count { ruleState(it, setup, vpn) == APPLIED }
+    val n = setup.prefs.dnsRules.count { ruleState(it, setup, vpn) == APPLIED } + tailnetRules(setup, vpn).count { tailnetCompiledApplies(it, setup, vpn) }
     return when (n) {
         0 -> ""
         1 -> " · 1 local name"
@@ -204,22 +345,26 @@ internal const val NAME_TYPED = 64
 internal const val SERVER_TYPED = 40
 
 /**
- * Settings › Local names: the user's own rules, one row each, then Add names; a tap opens the Edit sheet. [over] is where
- * Back goes (Protection or Tailscale), [onHome] opens Local & home access for a phone with no tunnel yet.
+ * Settings › Local names: the user's own rules, one row each, then Add names (a tap opens the Edit sheet); then, when
+ * Tailscale is set up, "From your tailnet" with its switch and read-only rows. [over] is where Back goes (Protection
+ * or Tailscale), [onHome] opens Local & home access for a phone with no tunnel yet.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LocalNamesPage(
-    ui: Ui, setup: Setup, vpn: VpnState, privateDns: String?, over: String, onBack: () -> Unit, onHome: () -> Unit,
+    ui: Ui, setup: Setup, vpn: VpnState, tsStored: Boolean, privateDns: String?, over: String, onBack: () -> Unit,
+    onHome: () -> Unit,
 ) {
     // "" opens the Add sheet; a rule's names opens the Edit sheet for it; null = no sheet.
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
     val rules = setup.prefs.dnsRules
     val has = homeTunnels(setup)
-    val addable = has.isNotEmpty() && rules.size < DnsRules.MAX
-    val rows = rules.size + (if (addable) 1 else 0) + (if (has.isEmpty()) 1 else 0)
+    val unusable = unusableRoutes(setup, vpn)
     Page("Local names", onBack, over = over) {
-        localNames(setup, vpn, privateDns, rules, rows, addable, has.isEmpty(), onHome) { names -> sheet = names }
+        localNames(
+            setup, vpn, privateDns, has.isEmpty(), tailnetSetUp(setup, tsStored), unusable, onHome,
+            { ui.setPrefs { it.copy(tailnetDns = !it.tailnetDns) } }, { names -> sheet = names },
+        )
     }
     val open = sheet
     val editing = rules.firstOrNull { it.names == open }
@@ -235,7 +380,7 @@ internal fun LocalNamesPage(
                 ui.setPrefs { it.copy(dnsRules = it.dnsRules + rule) }
             }
         }, { sheet = null })
-        editing != null -> EditRuleSheet(setup, editing, (has + editing.via).distinct(), vpn, { rule ->
+        editing != null -> EditRuleSheet(setup, editing, (has + editing.via).distinct(), vpn, unusable, { rule ->
             // As for Add: the rule replaces this one only if nothing else has taken its names meanwhile.
             if (saveError(rule, ui.setup.value.prefs.dnsRules, editing = editing.names) == null) {
                 sheet = null
@@ -248,11 +393,14 @@ internal fun LocalNamesPage(
     }
 }
 
-/** The page's list: Your rules, its rows, Add names, and what the rules mean. */
+/** The page's list: Your rules, From your tailnet (when Tailscale is set up), and the caption footer. */
 private fun LazyListScope.localNames(
-    setup: Setup, vpn: VpnState, privateDns: String?, rules: List<DnsRule>, rows: Int, addable: Boolean,
-    noTunnel: Boolean, onHome: () -> Unit, onOpen: (String) -> Unit,
+    setup: Setup, vpn: VpnState, privateDns: String?, noTunnel: Boolean, showTailnet: Boolean, unusable: Set<String>,
+    onHome: () -> Unit, onToggleTailnet: () -> Unit, onOpen: (String) -> Unit,
 ) {
+    val rules = setup.prefs.dnsRules
+    val addable = !noTunnel && rules.size < DnsRules.MAX
+    val rows = rules.size + (if (addable || noTunnel) 1 else 0)
     item("names-label") { SectionLabel("Your rules") }
     if (rules.isEmpty() && !noTunnel) item("names-empty") {
         Text(
@@ -278,11 +426,30 @@ private fun LazyListScope.localNames(
             style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
         )
     }
-    // -------------------------------------------------------------------------------------------------------------
-    // Batch B9 adds "From your tailnet" here: the "Use your tailnet's rules" switch in its own group, then the
-    // tailnet's own rules as read-only rows (no chevron), and the " · N from your tailnet" half of the entrance
-    // summary in localNamesSummary. Nothing reads or keeps a tailnet rule yet, so this page has only the user's own.
-    // -------------------------------------------------------------------------------------------------------------
+    if (showTailnet) {
+        item("tailnet-label") { SectionLabel("From your tailnet") }
+        val tsRoutes = tailnetRoutes(setup)
+        val tailnetRows = 1 + tsRoutes.size
+        val switchOn = setup.home.tailscale && setup.prefs.tailnetDns
+        item("tailnet-switch") {
+            GroupRow(
+                0, tailnetRows, "Use your tailnet's rules", tailnetSwitchSub(setup),
+                onClick = onToggleTailnet.takeIf { setup.home.tailscale }, checked = switchOn,
+                trailing = { Toggle(switchOn, enabled = setup.home.tailscale) },
+            )
+        }
+        tsRoutes.forEachIndexed { i, route ->
+            item("tailnet:$i:${route.names}") {
+                GroupRow(i + 1, tailnetRows, route.names, tailnetRuleLine(route, setup, vpn, unusable = unusable))
+            }
+        }
+        if (tsRoutes.isEmpty()) item("tailnet-empty") {
+            Text(
+                tailnetEmptyText(setup),
+                style = Type.sub, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+            )
+        }
+    }
     item("names-note") { Caption(LOCAL_NAMES_NOTE) }
     privateDns?.let { host -> item("names-private-dns") { Caption(privateDnsNote(host)) } }
 }
@@ -327,8 +494,8 @@ internal fun AddRuleSheet(setup: Setup, options: List<String>, onAdd: (DnsRule) 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun EditRuleSheet(
-    setup: Setup, rule: DnsRule, options: List<String>, vpn: VpnState, onSave: (DnsRule) -> Unit, onDelete: () -> Unit,
-    onDismiss: () -> Unit,
+    setup: Setup, rule: DnsRule, options: List<String>, vpn: VpnState, unusable: Set<String>, onSave: (DnsRule) -> Unit,
+    onDelete: () -> Unit, onDismiss: () -> Unit,
 ) {
     var names by rememberSaveable(rule.names) { mutableStateOf(rule.names) }
     var server by rememberSaveable(rule.names) { mutableStateOf(rule.server) }
@@ -365,8 +532,12 @@ internal fun EditRuleSheet(
             }
         }
     }
-    // The tailnet sentence ("Your tailnet's rule (… ) will be used instead") belongs to B9, when those rules are read.
-    if (deleting) Prompt("Delete your rule for ${rule.names}?", "Delete", { deleting = false; onDelete() }, { deleting = false }, danger = true) {}
+    if (deleting) {
+        val takeover = deleteTakeoverNote(rule, setup, vpn.tsSuffix, unusable)
+        Prompt("Delete your rule for ${rule.names}?", "Delete", { deleting = false; onDelete() }, { deleting = false }, danger = true) {
+            takeover?.let { Text(it, style = Type.sub) }
+        }
+    }
 }
 
 /** A sheet's head: the glyph in a tinted square, then what the sheet is for. */
