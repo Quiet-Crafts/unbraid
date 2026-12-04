@@ -239,8 +239,9 @@ object RestoreTraffic {
     private fun transports(r: JsonObject): Boolean {
         val net = strings(r["network"]); val port = strings(r["port"])
         val ok = net.all { it in setOf("tcp", "udp", "icmp") } && (r["rules"] as? JsonArray).orEmpty().all { it is JsonObject && transports(it) }
-        // UDP and ports appear only where port 53 is taken over as a lookup.
-        return ok && (("udp" !in net && port.isEmpty()) || (net == listOf("udp") && port == listOf("53") && r.str("action") == "hijack-dns"))
+        // Port 53 appears twice: taken over as a lookup over UDP, and refused over TCP at the tunnel's own DNS address.
+        val fiftyThree = port == listOf("53") && (net == listOf("udp") && r.str("action") == "hijack-dns" || net == listOf("tcp") && r.str("action") == "reject")
+        return ok && ("udp" !in net && port.isEmpty() || fiftyThree)
     }
 
     /**
@@ -361,8 +362,8 @@ object RestoreTraffic {
         for ((k, v) in r) when (k) {
             "action", "outbound", "server", "no_drop", "rewrite_ttl", "invert", "mode", "domain", "domain_suffix", "rcode" -> Unit
             // A rule's own server is taken to have answered (what the sheet says about one rule is B3's): the response
-            // is there, so these hold, and the cache options are no condition on the question at all.
-            "match_response", "ip_accept_any", "disable_cache", "disable_optimistic_cache" -> Unit
+            // is there, so these hold, and the cache options and strategy are no condition on the question at all.
+            "match_response", "ip_accept_any", "disable_cache", "disable_optimistic_cache", "strategy" -> Unit
             "type" -> if ((v as? JsonPrimitive)?.content != "logical") return null
             "rules" -> {
                 val subs = (v as? JsonArray ?: return null).map { match(c, it as? JsonObject ?: return null, pkgs, host, ip, real, dns, net, touch) ?: return null }

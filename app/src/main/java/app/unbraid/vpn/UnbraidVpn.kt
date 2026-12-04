@@ -716,8 +716,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     @Volatile private var blocks = false
 
     /** Android's tunnel with no engine behind it: every app inside is offline, only [out] stays out. */
-    private fun blockingTun(out: List<String>) = Builder().setSession("$APP").setMetered(false).addAddress("172.19.0.1", 30).addAddress("fdfe:dcba:9876::1", 126)
-        .addRoute("0.0.0.0", 0).addRoute("::", 0).addDnsServer("172.19.0.2")
+    private fun blockingTun(out: List<String>) = Builder().setSession("$APP").setMetered(false).addAddress(Compiler.TUN_ADDR, Compiler.TUN_PREFIX).addAddress("fdfe:dcba:9876::1", 126)
+        .addRoute("0.0.0.0", 0).addRoute("::", 0).addDnsServer(Compiler.TUN_DNS)
         .also { b -> out.forEach { runCatching { b.addDisallowedApplication(it) } } }.establish()
 
     /** Puts the blocking tunnel in place, leaving out those left out before that still may be. False: Android lets no tunnel block any more. */

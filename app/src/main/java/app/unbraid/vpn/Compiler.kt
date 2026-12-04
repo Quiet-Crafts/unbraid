@@ -45,6 +45,11 @@ object Compiler {
     const val NORD_DNS = "103.86.96.100"
     const val NORD_TP = "103.86.96.108"
     const val TS_TAG = "home-ts"
+    /** The tunnel's own address and prefix, as [UnbraidVpn] gives them to Android. */
+    const val TUN_ADDR = "172.19.0.1"
+    const val TUN_PREFIX = 30
+    /** The address in the tunnel the engine answers the phone's lookups on: Android's DNS server, the peer beside [TUN_ADDR]. */
+    const val TUN_DNS = "172.19.0.2"
     /** Apps set to Direct that pass through unbraid for its filter, as one group of app rules. */
     private const val FILTERED = "direct+filter"
     private val LAN = listOf("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32")
@@ -347,6 +352,14 @@ object Compiler {
         val ruleTag = dnsRules.map { if (it.via == "wg") "home-wg" else TS_TAG }
         // The longest ending first: a name under two of them is answered by the more specific rule, whatever the list order.
         val bySpecificity = dnsRules.indices.sortedByDescending { dnsRules[it].names.length }
+        // A setup with rules of its own gets new rules on the connection side; without them every rule stays as it was.
+        val ruled = dnsRules.isNotEmpty()
+        // A blocked website's names, its names with a route of their own under them aside: refused, at the lookup and at
+        // the connection (where `no_drop` is added: never dropped).
+        val banned = { names: List<String> -> except(names).let { own ->
+            if (own.isEmpty()) obj(*match(names), "action" to "reject")
+            else obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(obj(*match(names)), obj(*match(own), "invert" to true))), "action" to "reject")
+        } }
 
         return buildJsonObject {
             putJsonObject("log") { put("level", "warn"); put("timestamp", false) }
@@ -388,10 +401,7 @@ object Compiler {
                     if (socksCompanions.isNotEmpty() && ruleNames.isNotEmpty())
                         add(obj("package_name" to companionPackages, "domain_suffix" to arr(*ruleNames.toTypedArray()), "action" to "reject"))
                     if (socksCompanions.isNotEmpty()) add(obj("package_name" to companionPackages, "server" to "local"))
-                    for ((id, names) in runs) if (id == BLOCK) add(except(names).let { own ->
-                        if (own.isEmpty()) obj(*match(names), "action" to "reject")
-                        else obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(obj(*match(names)), obj(*match(own), "invert" to true))), "action" to "reject")
-                    })
+                    for ((id, names) in runs) if (id == BLOCK) add(banned(names))
                     // The tailnet's own names come before any rule's: a MagicDNS suffix a rule's ending covers (a Headscale
                     // suffix under a rule for the name above it) stays with the tailnet, which answers those names already.
                     if (homeTs && tsDomains.isNotEmpty()) {
@@ -461,7 +471,7 @@ object Compiler {
             putJsonArray("inbounds") {
                 add(buildJsonObject {
                     put("type", "tun"); put("tag", "tun")
-                    put("address", arr("172.19.0.1/30"))
+                    put("address", arr("$TUN_ADDR/$TUN_PREFIX"))
                     put("mtu", 9000)
                     put("auto_route", true)
                     put("strict_route", true)
@@ -543,6 +553,9 @@ object Compiler {
                     // An app on Block gets nothing, on any route: before its lookups are taken over, the home network, the LAN, a
                     // website's route and its own.
                     if (deniedOwners.isNotEmpty()) add(obj("package_name" to deniedOwners, "action" to "reject", "no_drop" to true))
+                    // With rules of your own, the tunnel's own DNS address is refused over TCP too: it answers no TCP
+                    // connection (the engine takes over UDP lookups only), so nothing may wait on one there.
+                    if (ruled) add(obj("ip_cidr" to arr("$TUN_DNS/32"), "port" to 53, "network" to "tcp", "action" to "reject", "no_drop" to true))
                     add(obj("inbound" to arr("tun"), "protocol" to "dns", "action" to "hijack-dns"))
                     // UDP only: the engine never completes a hijacked TCP connection, and apps test "am I online?" by
                     // opening TCP to 8.8.8.8:53. That TCP goes out through the app's own exit like any other connection.
@@ -560,6 +573,9 @@ object Compiler {
                     add(obj("ip_cidr" to JsonArray((FAKE_RANGES - FAKE_RANGES[i.fakeBlock]).map(::JsonPrimitive)), "action" to "reject", "no_drop" to true))
                     // The companion's upstream must never return through its own SOCKS5 listener.
                     if (socksCompanions.isNotEmpty()) {
+                        // A companion's own connection to a rule's name is refused: only the rule's tunnel may reach it,
+                        // never the phone's resolver this rule gives the companion just below.
+                        if (ruled) add(obj("package_name" to companionPackages, "domain_suffix" to arr(*ruleNames.toTypedArray()), "action" to "reject", "no_drop" to true))
                         add(obj("inbound" to arr("tun"), "package_name" to companionPackages, "action" to "resolve", "server" to "local"))
                         add(obj("inbound" to arr("tun"), "package_name" to companionPackages, "outbound" to "direct"))
                     }
@@ -568,7 +584,9 @@ object Compiler {
                         add(obj("inbound" to PROBE, "auth_user" to arr(t), "action" to "resolve", "server" to dns))
                         add(obj("inbound" to PROBE, "auth_user" to arr(t), "outbound" to t))
                     }
-                    network.forEach { add(it) }
+                    // The home and LAN address rules stand here only without rules of your own: with some, they wait until
+                    // below them, so a name is resolved at its own rule's server before any address decides where it goes.
+                    if (!ruled) network.forEach { add(it) }
                     // While Tailscale waits for a sign-in, its login pages skip the tailnet for apps on a Tailscale exit: the
                     // exit node can't carry them before the sign-in. Other apps keep their own exits, and once signed in
                     // these sites follow the exit too (the engine's own control traffic never needs the rule).
@@ -584,7 +602,29 @@ object Compiler {
                         },
                     )
                     val onTs = { id: String -> s.route(id)?.tsExit != null }
-                    if (retired.isNotEmpty()) add(obj(*match(retired), "action" to "reject", "no_drop" to true))
+                    // A blocked website's names are refused before any rule for your own names has its say: one under it
+                    // stays refused, its names with a route of their own aside (they reach their own rule below).
+                    if (ruled) for ((id, names) in runs) if (id == BLOCK) add(JsonObject(banned(names) + ("no_drop" to JsonPrimitive(true))))
+                    // The tailnet's names are the tailnet's to answer, its own lookup rule above any rule of yours: a
+                    // stand-in an app kept for one is refused, so the app looks the name up again instead of reaching it
+                    // through a rule's tunnel (a Headscale suffix under a rule for the name above it).
+                    if (ruled && homeTs && tsDomains.isNotEmpty())
+                        add(obj("domain_suffix" to arr(*tsDomains.toTypedArray()), "action" to "reject", "no_drop" to true))
+                    // A name you gave a rule is resolved again at that rule's own server and sent only into its own tunnel:
+                    // never the route of its app or of a website, the home network by address or the LAN straight out. A
+                    // rule that can't run refuses its names here, never leaving them to another resolver.
+                    if (ruled) for (n in bySpecificity) {
+                        val rule = dnsRules[n]
+                        val names = "domain_suffix" to arr(rule.names)
+                        if (!DnsRules.placeable(rule, s)) { add(obj(names, "action" to "reject", "no_drop" to true)); continue }
+                        add(obj(names, "action" to "resolve", "server" to "dns-rule-$n", "strategy" to "ipv4_only", "disable_optimistic_cache" to true))
+                        add(obj(names, "outbound" to ruleTag[n]))
+                    }
+                    // Never a name a rule of yours answers: that rule decided it above.
+                    if (retired.isNotEmpty()) add(if (ruleNames.isEmpty()) obj(*match(retired), "action" to "reject", "no_drop" to true)
+                        else obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(obj(*match(retired)), obj(*match(ruleNames), "invert" to true))),
+                            "action" to "reject", "no_drop" to true))
+                    if (ruled) network.forEach { add(it) }
                     if (sites.isNotEmpty()) {
                         // Matched on the name the lookup gave (a fake-IP connection reaches these rules as that name), never on
                         // one read off the connection: an app could write any name there and take a website's route, Direct
@@ -593,6 +633,9 @@ object Compiler {
                         // The most specific first, Block included: a blocked website's names go nowhere, except one under it
                         // with a route of its own, which comes before it.
                         for ((id, names) in sites) {
+                            // A blocked website was refused above when rules of your own exist: its routed exceptions reach
+                            // their own rule here.
+                            if (id == BLOCK && ruled) continue
                             if (id in refused) { add(obj(*names, "action" to "reject", "no_drop" to true)); continue }
                             // A website on a Tailscale exit that is itself a sign-in page skips the exit while the sign-in waits, as for an app.
                             if (onTs(id)) tsLogin.forEach { add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(obj(*names), obj(it))), "outbound" to "direct")) }

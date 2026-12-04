@@ -1111,6 +1111,13 @@ class CompilerTest {
         rules.withIndex().filter { it.value["action"]?.jsonPrimitive?.content == "resolve" }.forEach { (i, _) ->
             assertEquals("home-ts", rules[i + 1]["outbound"]!!.jsonPrimitive.content)
         }
+        // A rule of your own: its own resolve is followed at once by its own tunnel, never by an address rule.
+        val own = compile(ruled(DnsRule("lan", "192.168.1.1", "ts"), DnsRule("corp.example", "192.168.1.2", "wg"))).rules()
+        val tags = mapOf("dns-rule-0" to Compiler.TS_TAG, "dns-rule-1" to "home-wg")
+        own.withIndex().filter { (_, r) -> r.str("server") in tags }.forEach { (i, r) ->
+            assertEquals(tags[r.str("server")], own[i + 1]["outbound"]!!.jsonPrimitive.content)
+            assertEquals(r["domain_suffix"], own[i + 1]["domain_suffix"])
+        }
     }
 
     @Test fun wgConfParsesFritzExport() {
@@ -1809,6 +1816,249 @@ class CompilerTest {
         })
         assertEquals(listOf("dns-rule-0"), asked)
         assertEquals("dns-rule-0", RoutingProbe.lookup(dns, "com.a", "x.example.com", "TXT"))
+    }
+
+    // ---- local-name rules: the connection side ----
+
+    /**
+     * The example with a home network both tunnels reach (a rule's server lies in it, inside the LAN too) and [rules] of
+     * your own: what a rule's names do to connections.
+     */
+    private fun ruled(vararg rules: DnsRule, sites: Map<String, String> = emptyMap(), apps: Map<String, String> = example.apps, lan: Boolean = true) =
+        example.copy(
+            home = Home(tailscale = true, subnets = listOf("192.168.1.0/24"), wg = WgConf.parse(FRITZ, "Home").copy(allowedIps = listOf("192.168.1.0/24"))),
+            apps = apps, sites = sites, prefs = Prefs(lan = lan, dnsRules = rules.toList()),
+        )
+
+    /**
+     * A name a rule answers goes only into that rule's tunnel: never its app's route, a website's, the home network's by
+     * address or the LAN's straight out, though the address its server gives lies in the LAN and in both home networks.
+     */
+    @Test fun aRuleNameConnectsOnlyThroughItsTunnel() {
+        for ((via, tag) in listOf("ts" to Compiler.TS_TAG, "wg" to "home-wg")) {
+            val at = "via=$via"
+            val s = ruled(DnsRule("lan", "192.168.1.1", via), sites = mapOf("printer.lan" to "it"))
+            val (dns, route) = RoutingProbe.compiled(s, null)
+            // The app's (com.a, on the US route) lookup gets a stand-in that carries the name.
+            assertEquals(at, "fake", RoutingProbe.lookup(dns, "com.a", "printer.lan", "A"))
+            assertEquals(at, tag, RoutingProbe.connect(route, dns, "com.a", "printer.lan"))
+            // Kept from an earlier table: resolved again at the rule's own server only, and dialled there.
+            val asked = mutableListOf<String>()
+            assertEquals(at, tag to listOf("192.168.1.20"), RoutingProbe.dial(route, dns, "com.a", "printer.lan", kept = "fake", resolved = asked))
+            assertEquals(at, listOf("dns-rule-0"), asked)
+            // A connection Android names no app for goes the same way.
+            assertEquals(at, tag, RoutingProbe.connect(route, dns, "", "printer.lan", kept = "fake"))
+            // With the local network not answering, a website for the very name applies: the rule still wins.
+            val (offDns, offRoute) = RoutingProbe.compiled(s.copy(prefs = s.prefs.copy(lan = false)), null)
+            assertEquals(at, tag, RoutingProbe.connect(offRoute, offDns, "com.a", "printer.lan", kept = "fake"))
+        }
+    }
+
+    /** The route rule of a rule of your own: its names resolved at its own server, then only its own tunnel, adjacent. */
+    @Test fun aRuleResolveIsFollowedByItsTunnelOnly() {
+        val rules = compile(ruled(DnsRule("lan", "192.168.1.1", "ts"), DnsRule("corp.example", "192.168.1.2", "wg"))).rules()
+        for (n in 0..1) {
+            val i = rules.indexOfFirst { it.str("server") == "dns-rule-$n" }
+            assertEquals("resolve", rules[i].str("action"))
+            assertEquals("ipv4_only", rules[i].str("strategy"))
+            assertEquals(JsonPrimitive(true), rules[i]["disable_optimistic_cache"])
+            assertNull("a rule's address is never stale", rules[i]["disable_cache"])
+            assertEquals(rules[i]["domain_suffix"], rules[i + 1]["domain_suffix"])
+            assertEquals(if (n == 0) Compiler.TS_TAG else "home-wg", rules[i + 1].str("outbound"))
+            assertNull(rules[i + 1]["action"])
+        }
+        // The longer name's rule comes first, whatever the order the rules were saved in.
+        assertTrue(rules.indexOfFirst { it.str("server") == "dns-rule-1" } < rules.indexOfFirst { it.str("server") == "dns-rule-0" })
+    }
+
+    /** A rule that can't run refuses its names' connections too: never the LAN, a route's resolver, a stand-in or the default. */
+    @Test fun aRuleWithoutItsTunnelRefusesConnections() {
+        val off = ruled(DnsRule("lan", "192.168.1.1", "ts"), lan = false).let { it.copy(home = it.home.copy(tailscale = false)) }
+        val exitOnly = off.copy(routes = off.routes + Route("ts", tsExit = "nas"), defaultRoute = "ts")
+        for (s in listOf(off, exitOnly)) {
+            val at = "tailscale=${s.home.tailscale} default=${s.defaultRoute}"
+            val (dns, route) = RoutingProbe.compiled(s, null)
+            assertEquals(at, "none", RoutingProbe.connect(route, dns, "com.a", "printer.lan")) // the lookup itself is refused
+            assertEquals(at, "reject", RoutingProbe.connect(route, dns, "com.a", "printer.lan", kept = "fake"))
+            assertEquals(at, "reject", RoutingProbe.connect(route, dns, "", "printer.lan", kept = "fake"))
+        }
+    }
+
+    /** A rule that can't run refuses the names under it even where a working rule above it would answer them. */
+    @Test fun unplaceableChildBeatsWorkingParent() {
+        val s = ruled(DnsRule("lan", "192.168.1.1", "ts"), DnsRule("media.lan", "192.168.50.1", "ts"))
+        val (dns, route) = RoutingProbe.compiled(s, null)
+        assertEquals("reject", RoutingProbe.lookup(dns, "com.a", "tv.media.lan", "A"))
+        assertEquals("reject", RoutingProbe.connect(route, dns, "com.a", "tv.media.lan", kept = "fake"))
+        // The rule above it still answers its own names.
+        assertEquals("fake", RoutingProbe.lookup(dns, "com.a", "printer.lan", "A"))
+        assertEquals(Compiler.TS_TAG, RoutingProbe.connect(route, dns, "com.a", "printer.lan", kept = "fake"))
+    }
+
+    /** A blocked website's names stay refused where a rule answers them; one with a route of its own is no exception to that. */
+    @Test fun aBlockedWebsiteUnderARuleStaysBlocked() {
+        val s = ruled(DnsRule("example", "192.168.1.1", "ts"), sites = mapOf("ads.example" to app.unbraid.data.BLOCK, "ok.ads.example" to "it"))
+        val (dns, route) = RoutingProbe.compiled(s, null)
+        assertEquals("reject", RoutingProbe.lookup(dns, "com.a", "x.ads.example", "A"))
+        assertEquals("reject", RoutingProbe.connect(route, dns, "com.a", "x.ads.example", kept = "fake"))
+        // Its routed exception is left out of the refusal, and goes by the rule of its name.
+        assertEquals(Compiler.TS_TAG, RoutingProbe.connect(route, dns, "com.a", "ok.ads.example", kept = "fake"))
+    }
+
+    /** An app on Block never reaches a rule's server, nor does a connection Android names no app for while one is blocked. */
+    @Test fun aBlockedAppNeverReachesARuleName() {
+        val s = ruled(DnsRule("lan", "192.168.1.1", "ts"), apps = example.apps + ("com.barred" to app.unbraid.data.BLOCK))
+        val (dns, route) = RoutingProbe.compiled(s, null)
+        assertEquals("reject", RoutingProbe.lookup(dns, "com.barred", "printer.lan", "A"))
+        assertEquals("reject", RoutingProbe.connect(route, dns, "com.barred", "printer.lan", kept = "fake"))
+        // What Android names no app for may be the blocked app's: refused before the rule's tunnel.
+        assertEquals("reject", RoutingProbe.connect(route, dns, "", "printer.lan", kept = "fake"))
+        // Every other app still reaches it.
+        assertEquals(Compiler.TS_TAG, RoutingProbe.connect(route, dns, "com.a", "printer.lan", kept = "fake"))
+    }
+
+    /** A proxy companion's own connection to a rule's name is refused: the phone's resolver may not answer one for it. */
+    @Test fun aSocksCompanionNeverConnectsToARuleName() {
+        val setup = Setup(
+            routes = listOf(socks), defaultRoute = DIRECT, apps = mapOf("com.target" to socks.id, "com.proxy" to DIRECT),
+            home = Home(tailscale = true, subnets = listOf("192.168.1.0/24")),
+            prefs = Prefs(dnsRules = listOf(DnsRule("lan", "192.168.1.1", "ts"))),
+        )
+        val c = Json.parseToJsonElement(Compiler.compile(socksInput(setup))).jsonObject
+        val dns = c["dns"]!!.jsonObject
+        val route = c["route"]!!.jsonObject
+        assertEquals("reject", RoutingProbe.connect(route, dns, "com.proxy", "printer.lan", kept = "fake"))
+        // Any other name still goes straight out for it, its own resolver answering.
+        assertEquals("direct", RoutingProbe.connect(route, dns, "com.proxy", "example.com", kept = "fake"))
+    }
+
+    /** A tailnet suffix under a rule stays with the tailnet at the connection too: a stand-in an app kept for its names is refused. */
+    @Test fun aKeptTailnetStandInUnderARuleIsRefused() {
+        val s = example.copy(
+            home = Home(tailscale = true, subnets = listOf("192.168.1.0/24"), tsControlUrl = "https://hs.example.com",
+                tsSuffixAllowed = "hs.example.com", wg = WgConf.parse(FRITZ, "Home")),
+            prefs = Prefs(lan = true, dnsRules = listOf(DnsRule("example.com", "192.168.178.10", "wg"))),
+        )
+        val (dns, route) = RoutingProbe.compiled(s, "hs.example.com")
+        // The rule never answers a tailnet name (the tailnet's own lookup rule comes first), so a stand-in an app kept
+        // for one is refused: the app looks the name up again, it never reaches it through the rule's tunnel.
+        assertEquals("dns-tailnet", RoutingProbe.lookup(dns, "com.a", "host.hs.example.com", "A"))
+        assertEquals("reject", RoutingProbe.connect(route, dns, "com.a", "host.hs.example.com", kept = "fake"))
+        // A name beside the suffix still goes by the rule's tunnel.
+        assertEquals("home-wg", RoutingProbe.connect(route, dns, "com.a", "nas.example.com", kept = "fake"))
+        // Without rules of your own no such refusal is there: a setup without them compiles as it always did.
+        val plain = compile(s.copy(prefs = s.prefs.copy(dnsRules = emptyList())), tsSuffix = "hs.example.com")
+        assertTrue(plain.rules().none { r -> r["domain_suffix"]?.jsonArray.orEmpty().any { it.jsonPrimitive.content == "hs.example.com" } })
+    }
+
+    /** A name a rule answers is never refused as a website's stale stand-in, though a local ending covers it too. */
+    @Test fun aKeptStandInForARuleNameIsNotRetired() {
+        val s = ruled(DnsRule("fritz.box", "192.168.1.1", "ts"), sites = mapOf("nas.fritz.box" to "it"))
+        val (dns, route) = RoutingProbe.compiled(s, null)
+        assertEquals("fake", RoutingProbe.lookup(dns, "com.a", "nas.fritz.box", "A"))
+        assertEquals(Compiler.TS_TAG, RoutingProbe.connect(route, dns, "com.a", "nas.fritz.box", kept = "fake"))
+        // Without that rule, the same stand-in an app kept is refused.
+        val (bareDns, bareRoute) = RoutingProbe.compiled(s.copy(prefs = s.prefs.copy(dnsRules = emptyList())), null)
+        assertEquals("reject", RoutingProbe.connect(bareRoute, bareDns, "com.a", "nas.fritz.box", kept = "fake"))
+    }
+
+    /**
+     * The refusal of a website the tailnet or the local network answers (a stand-in kept for its names is stale) takes
+     * the whole ending away, a rule's own names aside: one rule, the retired endings AND NOT the names a rule answers.
+     */
+    @Test fun retiredSiblingStillRejects() {
+        val s = ruled(DnsRule("nas.fritz.box", "192.168.1.1", "ts"), sites = mapOf("fritz.box" to "it", "box.lan" to "us"))
+        val (dns, route) = RoutingProbe.compiled(s, null)
+        assertEquals(Compiler.TS_TAG, RoutingProbe.connect(route, dns, "com.a", "nas.fritz.box", kept = "fake"))
+        assertEquals("reject", RoutingProbe.connect(route, dns, "com.a", "box.lan", kept = "fake"))
+        // The saved website `fritz.box` is retired whole: a stand-in an app kept for a name under it, named by no rule,
+        // is refused, though the rule under it goes by its own tunnel.
+        assertEquals("reject", RoutingProbe.connect(route, dns, "com.a", "cam.fritz.box", kept = "fake"))
+        // Looked up now, that name gets the local network's own answer: no stand-in carries it any more.
+        assertEquals("local", RoutingProbe.lookup(dns, "com.a", "cam.fritz.box", "A"))
+        // The one rule behind it: the retired endings, and the names a rule of yours answers taken back out of them.
+        val retiredRule = route["rules"]!!.jsonArray.map { it.jsonObject }
+            .single { r -> r.str("type") == "logical" && r.str("action") == "reject" && r.str("no_drop") == "true" }
+        val parts = retiredRule["rules"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(listOf("box.lan", "fritz.box"), parts[0]["domain"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals("true", parts[1].str("invert"))
+        assertEquals(listOf("nas.fritz.box"), parts[1]["domain"]!!.jsonArray.map { it.jsonPrimitive.content })
+    }
+
+    /** A website saved while a lookup answered elsewhere keeps refusing an address an app kept for it, rules or not. */
+    @Test fun aStaleWebsiteStandInIsStillRefused() {
+        val s = ruled(DnsRule("corp.example", "192.168.1.1", "ts"), sites = mapOf("wiki.corp.office.lan" to "us", "box.tail1.ts.net" to "us"))
+        val (dns, route) = RoutingProbe.compiled(s, "tail1.ts.net")
+        assertEquals("reject", RoutingProbe.connect(route, dns, "com.a", "wiki.corp.office.lan", kept = "fake"))
+        assertEquals("reject", RoutingProbe.connect(route, dns, "com.a", "box.tail1.ts.net", kept = "fake"))
+        assertEquals(Compiler.TS_TAG, RoutingProbe.connect(route, dns, "com.a", "nas.corp.example", kept = "fake"))
+    }
+
+    /** With rules of your own only the tunnel's own DNS address is refused over TCP: 8.8.8.8:53 goes out as anything does. */
+    @Test fun onlyInternalTcpDnsIsRefused() {
+        assertEquals("172.19.0.2", Compiler.TUN_DNS)
+        val config = compile(ruled(DnsRule("lan", "192.168.1.1", "ts")))
+        val rules = config.rules()
+        val tcp = rules.filter { it.str("network") == "tcp" }
+        assertEquals(1, tcp.size)
+        assertEquals("53", tcp[0].str("port"))
+        assertEquals("reject", tcp[0].str("action"))
+        assertEquals(JsonPrimitive(true), tcp[0]["no_drop"])
+        // Its address, and no other: what a program tests "am I online?" with leaves as any other connection.
+        assertEquals(listOf(listOf("172.19.0.2/32")), tcp.map { r -> r["ip_cidr"]!!.jsonArray.map { it.jsonPrimitive.content } })
+        // Its address is the peer beside the engine's own, in the same /30: the tunnel the config hands to Android.
+        val tun = config["inbounds"]!!.jsonArray[0].jsonObject["address"]!!.jsonArray.single().jsonPrimitive.content
+        assertEquals("172.19.0.1/30", tun)
+        val (own, prefix) = tun.split('/')
+        assertEquals(Compiler.TUN_PREFIX.toString(), prefix)
+        assertEquals(own.substringBeforeLast('.') + "." + (own.substringAfterLast('.').toInt() + 1), Compiler.TUN_DNS)
+        // Before the lookups are taken over.
+        assertTrue(rules.indexOf(tcp[0]) < rules.indexOfFirst { it.str("action") == "hijack-dns" })
+        // A setup without rules has no such rule: the TCP to port 53 goes out as before.
+        assertTrue(compile(example).rules().none { it.str("network") == "tcp" })
+    }
+
+    /** A rule's server that answers nothing fails the connection: no later rule, no default, decides it instead. */
+    @Test fun aRuleServerDownRefusesTheConnection() {
+        val (dns, route) = RoutingProbe.compiled(ruled(DnsRule("lan", "192.168.1.1", "ts")), null)
+        assertEquals(Compiler.TS_TAG, RoutingProbe.connect(route, dns, "com.a", "printer.lan", kept = "fake"))
+        assertEquals("reject", RoutingProbe.connect(route, dns, "com.a", "printer.lan", kept = "fake", down = setOf("dns-rule-0")))
+    }
+
+    /** The example with every kind of rule a config can hold, but for rules of your own: what a setup without them must keep. */
+    private val golden = example.copy(
+        home = Home(tailscale = true, subnets = listOf("192.168.178.0/24"), wg = WgConf.parse(FRITZ, "Home")),
+        sites = mapOf("box.fritz.box" to "us", "blog.example" to app.unbraid.data.BLOCK, "vpn.example" to "it", "nested.blog.example" to "us"),
+        prefs = Prefs(lan = true, blockLan = false),
+    )
+
+    /** A setup without rules of your own compiles exactly as it did before rules could route a connection. */
+    /**
+     * The engine takes every new shape rules bring: a working and an unplaceable rule, one per tunnel, a blocked website
+     * with a routed exception under a rule, a blocked app, the tailnet's own names, and a SOCKS companion.
+     */
+    @Test fun theEngineAcceptsConfigsWithRules() {
+        val bin = java.io.File(System.getenv("SING_BOX_CLI") ?: "${System.getenv("WORK") ?: "${System.getProperty("user.home")}/.cache/unbraid-libbox"}/sing-box-cli")
+        org.junit.Assume.assumeTrue("sing-box-cli not found", bin.canExecute())
+        val s = ruled(DnsRule("lan", "192.168.1.1", "ts"), DnsRule("media.lan", "192.168.50.1", "ts"), DnsRule("nas.fritz.box", "192.168.1.1", "wg"),
+            sites = mapOf("ads.example" to app.unbraid.data.BLOCK, "ok.ads.example" to "it", "fritz.box" to "it"), apps = example.apps + ("com.blocked" to app.unbraid.data.BLOCK))
+        val socks = Setup(routes = listOf(socks), defaultRoute = DIRECT, apps = mapOf("com.target" to socks.id, "com.proxy" to DIRECT),
+            home = Home(tailscale = true, subnets = listOf("192.168.1.0/24")), prefs = Prefs(dnsRules = listOf(DnsRule("lan", "192.168.1.1", "ts"))))
+        for ((name, raw) in listOf("rules" to Compiler.compile(Compiler.Input(s, links(s), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db")), "socks" to Compiler.compile(socksInput(socks)))) {
+            val f = java.io.File.createTempFile("rules", ".json")
+            try {
+                f.writeText(raw)
+                val p = ProcessBuilder(bin.path, "check", "-c", f.path).redirectErrorStream(true).start()
+                val out = p.inputStream.bufferedReader().readText()
+                assertTrue("sing-box check timed out", p.waitFor(60, java.util.concurrent.TimeUnit.SECONDS))
+                assertEquals("$name: sing-box check: $out", 0, p.exitValue())
+            } finally { f.delete() }
+        }
+    }
+
+    @Test fun noRulesCompileAsBefore() {
+        val raw = Compiler.compile(Compiler.Input(golden, links(golden), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db"))
+        assertEquals(javaClass.getResource("/no-rules.json")!!.readText(), raw)
     }
 
     companion object {

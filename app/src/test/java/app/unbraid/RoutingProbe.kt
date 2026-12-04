@@ -109,9 +109,13 @@ object RoutingProbe {
         val (net, len) = cidr.split('/').let { it[0] to it[1].toInt() }
         return len == 0 || (ipv4(ip) xor ipv4(net)) shr (32 - len) == 0L
     }
-    /** The address a resolver gives for [name]: the tailnet's, the local network's, or a public one. */
+    /**
+     * The address a resolver gives for [name]: the tailnet's, a rule's own server's (a rule stands in the local network
+     * it answers for), the local network's, or a public one.
+     */
     private fun address(server: String, name: String) = when {
         server == "dns-tailnet" -> "100.100.1.1"
+        server.startsWith("dns-rule-") -> "192.168.1.20"
         server == "local" && listOf("lan", "local", "home.arpa", "fritz.box", "internal").any { name == it || name.endsWith(".$it") } -> "192.168.1.20"
         else -> "93.184.215.14"
     }
@@ -120,15 +124,19 @@ object RoutingProbe {
      * Where [app]'s TCP connection to port 443 of [name] goes: an outbound tag, "reject", or "none" when the lookup was
      * refused. [kept]: the app kept an address from before instead of looking the name up: a stand-in address ("fake",
      * the domain table outlives a reload, so it still carries the name) or a plain one a resolver gave (its server's tag).
+     * [down]: servers that answer nothing (a rule's tunnel down): the connection fails, as the engine refuses it.
      */
-    fun connect(route: JsonObject, dns: JsonObject, app: String, name: String, kept: String? = null): String = dial(route, dns, app, name, kept).first
+    fun connect(route: JsonObject, dns: JsonObject, app: String, name: String, kept: String? = null, down: Set<String> = emptySet()): String =
+        dial(route, dns, app, name, kept, down = down).first
 
     /**
      * [connect] and the addresses that connection dials. [answer]: what the engine's own lookup of [name] gives instead
-     * of one address, such as a local and a public one. A rule chosen by its own `ip_cidr` dials only the addresses it
-     * covers, as the engine is patched to (tools/sing-box-address-rule-dials-its-addresses.patch); other rules dial all.
+     * of one address, such as a local and a public one. [resolved]: filled with the servers the route asked, in order.
+     * A rule chosen by its own `ip_cidr` dials only the addresses it covers, as the engine is patched to
+     * (tools/sing-box-address-rule-dials-its-addresses.patch); other rules dial all.
      */
-    fun dial(route: JsonObject, dns: JsonObject, app: String, name: String, kept: String? = null, answer: List<String>? = null): Pair<String, List<String>> {
+    fun dial(route: JsonObject, dns: JsonObject, app: String, name: String, kept: String? = null, answer: List<String>? = null,
+        resolved: MutableList<String>? = null, down: Set<String> = emptySet()): Pair<String, List<String>> {
         val a = kept ?: lookup(dns, app, name, "A")
         if (a == "reject" || a == "empty" || a == "nxdomain") return "none" to emptyList()
         // A stand-in address carries the name; any other answer is a plain address.
@@ -139,12 +147,12 @@ object RoutingProbe {
                 val all = r["rules"]!!.jsonArray.map { match(it.jsonObject) }
                 return (if (r.text("mode") == "and") all.all { it } else all.any { it }) != (r["invert"]?.jsonPrimitive?.content == "true")
             }
-            val unknown = r.keys - setOf("domain", "domain_suffix", "package_name", "package_name_regex", "invert", "inbound", "auth_user", "protocol", "port", "network", "ip_cidr", "outbound", "action", "server", "no_drop")
+            val unknown = r.keys - setOf("domain", "domain_suffix", "package_name", "package_name_regex", "invert", "inbound", "auth_user", "protocol", "port", "network", "ip_cidr", "outbound", "action", "server", "no_drop", "strategy", "disable_optimistic_cache")
             check(unknown.isEmpty()) { "Route rule field the probe can't read: $unknown" }
             val checks = listOfNotNull(
                 named(r, domain),
                 r.list("package_name")?.contains(app),
-                r.list("package_name_regex")?.let { true }, // the connection names its app
+                r.list("package_name_regex")?.let { re -> app.isNotEmpty() && re.any { Regex(it).containsMatchIn(app) } },
                 r.list("inbound")?.contains("tun"),
                 r["auth_user"]?.let { false },
                 r["protocol"]?.let { false }, // TLS, not DNS
@@ -163,7 +171,13 @@ object RoutingProbe {
                     return r.text("outbound")!! to if (own) ips.filter { ip -> cidr!!.any { inCidr(ip, it) } } else ips
                 }
                 "reject" -> return "reject" to emptyList()
-                "resolve" -> if (domain != null) ips = answer ?: listOf(address(r.text("server")!!, domain))
+                "resolve" -> if (domain != null) {
+                    val server = r.text("server")!!
+                    resolved?.add(server)
+                    // A server that answers nothing (its tunnel is down) fails the connection: no rule below decides it.
+                    if (server in down) return "reject" to emptyList()
+                    ips = answer ?: listOf(address(server, domain))
+                }
                 else -> error("Route action the probe can't follow: ${r.text("action")}")
             }
         }
