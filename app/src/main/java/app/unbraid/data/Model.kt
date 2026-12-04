@@ -248,6 +248,11 @@ data class Prefs(
     val dnsRules: List<DnsRule> = emptyList(),
     /** "Use your tailnet's rules": the tailnet's own DNS rules ([Home.tsDns]) apply too. On by default, as Tailscale does. */
     val tailnetDns: Boolean = true,
+    /**
+     * "Ping over your normal connection": with Direct as the default, ping to the internet goes out on the phone's own
+     * connection even while an app is on a VPN. Off, that ping is refused. Refused while an app is on [BLOCK] either way.
+     */
+    val directPing: Boolean = false,
 )
 
 /** One of the user's own servers, added in Settings and picked for any route (which keeps a copy of the config). */

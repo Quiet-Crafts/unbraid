@@ -715,6 +715,30 @@ class CompilerTest {
         assertEquals(emptyList<JsonObject>(), icmp(directDefault.copy(apps = mapOf("com.x" to DIRECT))))
     }
 
+    /** Allowed, ping goes out on the normal connection; what has no app name is still held; an app on Block still refuses it. */
+    @Test fun pingGoesOutOnTheNormalConnectionWhenAllowed() {
+        fun icmp(s: Setup) = compile(s).rules().filter { (it["network"] as? JsonPrimitive)?.content == "icmp" }
+        val directDefault = example.copy(defaultRoute = DIRECT, prefs = Prefs(directPing = true))
+        // An app on a VPN no longer holds ping back: it leaves on the phone's own connection.
+        assertEquals(emptyList<JsonObject>(), icmp(directDefault))
+        // A connection Android names no app for could be that app's, so TCP and UDP are still held: only ping is let out.
+        val traffic = app.unbraid.data.RestoreTraffic
+        fun config(s: Setup) = app.unbraid.data.RestoreTraffic.Config(compile(s).toString(), s)
+        for (net in listOf("tcp", "udp"))
+            assertEquals("held: $net", traffic.HELD, traffic.connect(config(directDefault), emptySet(), null, net = net)?.exit)
+        // A ping to a name goes the same way: its name is looked up on the phone's connection, and the ping after it.
+        assertEquals("direct", traffic.connect(config(directDefault), emptySet(), "example.org", net = "icmp")?.exit)
+        // An app on Block refuses every ping, whichever way the setting is.
+        val blocked = directDefault.copy(apps = mapOf("com.a" to "us", "com.b" to app.unbraid.data.BLOCK))
+        assertEquals("reject", icmp(blocked).single()["action"]!!.jsonPrimitive.content)
+        // The app's own reading of the rules agrees: the ping leaves on the phone's connection, and nowhere while an app is blocked.
+        fun ping(s: Setup) = traffic.connect(config(s), emptySet(), null, net = "icmp")?.exit
+        assertEquals("direct", ping(directDefault))
+        assertEquals(traffic.HELD, ping(blocked))
+        // A VPN default carries ping in its own tunnel: the setting changes no rule.
+        assertEquals(compile(example), compile(example.copy(prefs = Prefs(directPing = true))))
+    }
+
     /** A connection or lookup with no known app could be a VPN app's: with Direct as the default it is refused, never sent direct. */
     /** The hold for unreadable settings answers no lookup when its block of stand-in addresses couldn't be noted down. */
     @Test fun aHoldWithAnUnnotedBlockAnswersNoLookup() {

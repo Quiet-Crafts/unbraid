@@ -81,6 +81,16 @@ class RestoreEngineTest {
             }
         }
         println("RESTORE-ENGINE asked the engine $asked times")
+        // Ping let out on the normal connection: with Direct as the default and an app on a VPN, the hold for what has
+        // no app name is a rule of rules, which the engine still has to accept.
+        val ping = Setup(routes = listOf(Route("w", wg = wg(1), own = "s")), defaultRoute = DIRECT, servers = listOf(OwnServer("s", wg = wg(1))),
+            apps = mapOf("org.a" to "w"), version = VERSION, prefs = Prefs(directPing = true))
+        val pingFile = File(dir, "ping.json")
+        val pingCompiled = Json.parseToJsonElement(Compiler.compile(Compiler.Input(ping, mapOf("w" to app.unbraid.data.WgLink(
+            app.unbraid.data.Server("w", "203.0.113.1", "", wg(1).publicKey, 0), wg(1))), "app.unbraid", false, "", File(dir, "cache.db").path))).jsonObject
+        val pingTunnels = (pingCompiled["endpoints"] as JsonArray).map { JsonObject(mapOf("type" to JsonPrimitive("direct"), "tag" to it.jsonObject["tag"]!!)) }
+        pingFile.writeText(JsonObject(pingCompiled - "endpoints" + ("outbounds" to JsonArray((pingCompiled["outbounds"] as JsonArray) + pingTunnels))).toString())
+        assertEquals("", run("check", "-c", pingFile.path).trim())
         dir.deleteRecursively()
     }
 }

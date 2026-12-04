@@ -212,6 +212,20 @@ class BackupTest {
         assertEquals(rules, Setup(version = VERSION).restoredFrom(b, null, 1000)!!.prefs.dnsRules)
     }
 
+    @Test fun thePingSettingTravelsInABackup() {
+        val f = full().let { it.copy(prefs = it.prefs.copy(directPing = true)) }
+        val saved = Backup.export(f, "", 0)
+        val b = Backup.read(saved).setup
+        assertTrue(b.prefs.directPing)
+        // Restored over a setup with the setting off, the backup's choice is the one used.
+        assertTrue(Setup(version = VERSION).restoredFrom(b, null, 1000)!!.prefs.directPing)
+        // A backup saved before the setting exists means off.
+        val text = String(saved)
+        assertTrue(text.contains("\"directPing\":true"))
+        val older = text.replace(",\"directPing\":true", "")
+        assertTrue(Backup.read(older.toByteArray()).setup.prefs.directPing.not())
+    }
+
     private fun tailnet(name: String) =TailnetDns("https://mine.example", "example.com", "u", listOf(TsDnsRoute(name, listOf(TsDnsServer("100.64.0.2", true, false)))))
 
     @Test fun restoreReplacesButKeepsThisPhonesTailscaleAndConsent() {

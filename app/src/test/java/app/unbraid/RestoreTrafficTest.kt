@@ -641,6 +641,14 @@ class RestoreTrafficTest {
         assertTrue(said.toString(), "Traffic Android can't tie to an app is no longer refused and goes Direct." in said)
     }
 
+    /** Ping let out on the normal connection is a rule of rules the walk still reads: the sheet keeps its per app sentences. */
+    @Test fun lettingPingOutOnTheNormalConnectionKeepsTheCheckKnown() {
+        val direct = base.copy(defaultRoute = DIRECT, apps = mapOf("org.a" to "nl"))
+        val ping = direct.copy(prefs = Prefs(directPing = true))
+        assertTrue(RestoreTraffic.compile(ping, { emptySet() })!!.known)
+        assertEquals(emptyList<String>(), notes(ping, ping))
+    }
+
     /** What could not leave before and leaves Direct after is said as going Direct, not only as no longer refused. */
     @Test fun somethingUnreachableThatGoesDirectIsSaidSo() {
         val blocked = base.copy(sites = mapOf("bank.example" to BLOCK))

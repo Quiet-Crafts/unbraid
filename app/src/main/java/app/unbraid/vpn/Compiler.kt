@@ -705,7 +705,12 @@ object Compiler {
                     // be one of an app kept on a VPN, so it is refused rather than sent out on the phone's own connection.
                     // After the LAN and home rules for addresses, before the default's lookup, so its name isn't asked
                     // on the normal connection. Lookups were answered above: a stand-in address as for every app, other types refused.
-                    if (unnamedRefused) add(obj("package_name_regex" to arr("."), "invert" to true, "action" to "reject"))
+                    // A ping has no name either: when the user lets ping out on the normal connection, this rule holds
+                    // back other connections and leaves ICMP to the rules below, which send it out there (named "not
+                    // icmp", as the hold above does, so it holds whatever other network the engine is handed).
+                    if (unnamedRefused) add(if (s.prefs.directPing)
+                        obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(obj("package_name_regex" to arr("."), "invert" to true), obj("network" to "icmp", "invert" to true))), "action" to "reject")
+                    else obj("package_name_regex" to arr("."), "invert" to true, "action" to "reject"))
                     add(obj("action" to "resolve", "server" to defaultDns))
                     network.forEach { add(it) }
                     // A proxy carries no ping, and no UDP unless it is allowed. After the LAN and home rules, names resolved.
@@ -714,9 +719,10 @@ object Compiler {
                         if (tcpOnly(s.defaultRoute)) add(obj("network" to "udp", "action" to "reject", "no_drop" to true))
                     }
                     // Ping has no owner the engine can look up, so it never matches an app's rule and lands here: with
-                    // Direct as the default, an app kept on a VPN could ping out from the phone's own address. Refused,
-                    // after the LAN and home rules (names resolved), so pinging the router or a home box still works.
-                    if (s.defaultRoute == DIRECT && perApp.keys.any { it != DIRECT }) add(obj("network" to "icmp", "action" to "reject"))
+                    // Direct as the default, an app kept on a VPN could ping out from the phone's own address. Refused
+                    // unless the user lets ping out on the normal connection, after the LAN and home rules (names
+                    // resolved), so pinging the router or a home box still works.
+                    if (s.defaultRoute == DIRECT && perApp.keys.any { it != DIRECT } && !s.prefs.directPing) add(obj("network" to "icmp", "action" to "reject"))
                 }
                 put("final", if (active.isEmpty() || defaultBlocked) "direct" else tag(s.defaultRoute)) // blocked: never reached
                 put("auto_detect_interface", true)

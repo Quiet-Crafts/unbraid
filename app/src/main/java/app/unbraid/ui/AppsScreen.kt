@@ -81,6 +81,12 @@ internal fun blockLanSub(on: Boolean) =
     if (on) "Blocked apps can't reach devices on your Wi-Fi either. While an app is blocked, the local network goes through $APP: casting or printing may not find devices."
     else "The local network stays outside $APP, as usual. A blocked app can't reach the internet, but can reach devices on your Wi-Fi."
 
+/** Ping while an app is on a VPN: whether it goes out on the phone's own connection, and what each position costs. */
+internal const val DIRECT_PING = "Ping over your normal connection"
+internal fun directPingSub(on: Boolean) =
+    if (on) "When Direct is the default, ping goes out on your normal connection. If an app on a VPN pings (some games do), the server sees your real address, and a name it pings is looked up outside the VPN. Ping stays blocked while an app is on Block."
+    else "Off · when Direct is the default and an app is on a VPN, ping to the internet is refused. Your router and home devices still answer."
+
 /**
  * The Apps list when nothing shows: why, and the one action that brings apps back ("Show system apps" or "Show all"),
  * or null. [query] typed, [filter] the route filter's name (null = All), [hiddenSystem] matching system apps hidden.

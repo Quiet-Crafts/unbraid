@@ -707,6 +707,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     }
                 }
                 caption((if (running) "" else "Connect to see how they're set. ") + "Blocking off: before the first connect, while paused and if $APP stops, apps use your normal connection. $LEAK_TRADEOFF While $APP is on, Direct apps always use your normal connection.")
+                group("Ping", listOf(Item(DIRECT_PING, directPingSub(prefs.directPing), { ui.setPrefs { it.copy(directPing = !it.directPing) } }, checked = prefs.directPing, icon = Icons.direct) { Toggle(prefs.directPing) }))
             }
 
             p == "dns" -> Page("Protection", back) {

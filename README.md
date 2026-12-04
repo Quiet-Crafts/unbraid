@@ -262,7 +262,9 @@ network rules still run first. When an app hands a connection to another app or 
 download, a browser tab or a push message, that connection follows the other app or service's route.
 
 Ping has no owning app, so it follows the default route. When Direct is the default and other apps use VPN routes,
-or a proxy server is the default, internet ping is refused instead.
+or a proxy server is the default, internet ping is refused instead. *Ping over your normal connection* (Settings, VPN
+behaviour, off by default) lets ping out on the normal connection when Direct is the default, and a name an app pings
+is looked up outside the VPN too. Ping stays refused while an app is on Block.
 
 DNS is answered with fake addresses and looked up again on the exit the app really uses, so a site sees the country
 you picked for that app, or for that website when it has a route of its own.

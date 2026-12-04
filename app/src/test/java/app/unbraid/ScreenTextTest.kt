@@ -9,6 +9,7 @@ import app.unbraid.data.NordApi
 import app.unbraid.ui.ivpnKeyNote
 import app.unbraid.ui.disguiseIdle
 import app.unbraid.ui.disguiseLabel
+import app.unbraid.ui.directPingSub
 import app.unbraid.ui.viaLabels
 import app.unbraid.ui.viaEntries
 import app.unbraid.ui.ivpnKeyPending
@@ -386,5 +387,13 @@ class ScreenTextTest {
         assertEquals("through V2Ray", disguiseLabel("v2ray"))
         assertNull(disguiseLabel(null))
         assertNull(disguiseLabel("off"))
+    }
+
+    /** Ping on the normal connection says what it gives away and that Block still holds, without dashes. */
+    @Test fun thePingSettingSaysWhatItGivesAway() {
+        val on = directPingSub(true)
+        assertTrue(on.contains("real address") && on.contains("Block"))
+        assertTrue(directPingSub(false).startsWith("Off"))
+        assertFalse(listOf(on, directPingSub(false)).any { it.contains('–') || it.contains('—') })
     }
 }
