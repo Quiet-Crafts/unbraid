@@ -1886,7 +1886,7 @@ class CompilerTest {
             val (names, within) = rules[i + 1]["rules"]!!.jsonArray.map { it.jsonObject }
             assertEquals("and", rules[i + 1].str("mode"))
             assertEquals(rules[i]["domain_suffix"], names["domain_suffix"])
-            assertEquals(if (n == 0) listOf("100.64.0.0/10", "192.168.1.0/24") else listOf("192.168.1.0/24"), within["ip_cidr"]!!.jsonArray.map { it.jsonPrimitive.content })
+            assertEquals(if (n == 0) listOf("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10") else listOf("192.168.1.0/24"), within["ip_cidr"]!!.jsonArray.map { it.jsonPrimitive.content })
             assertEquals(if (n == 0) Compiler.TS_TAG else "home-wg", rules[i + 1].str("outbound"))
             assertNull(rules[i + 1]["action"])
             assertEquals(rules[i]["domain_suffix"], rules[i + 2]["domain_suffix"])
@@ -1899,7 +1899,7 @@ class CompilerTest {
 
     /**
      * D12: a name under a rule of yours connects through the rule's tunnel only to an address that tunnel carries (the
-     * home WireGuard's AllowedIPs; the tailnet and its subnets for Tailscale without an exit node). Any other answer, such
+     * home WireGuard's AllowedIPs; every private range for Tailscale without an exit node). Any other answer, such
      * as the public address a home server gives for www.example.com, is refused at once: never sent in to hang there,
      * never another route (the LAN, the app's, the default).
      */
@@ -1909,8 +1909,10 @@ class CompilerTest {
             for (app in listOf("com.a", "")) {
                 val at = "via=$via app=$app"
                 assertEquals(at, tag to listOf("192.168.1.20"), RoutingProbe.dial(route, dns, app, "www.example.com", kept = "fake", answer = listOf("192.168.1.20")))
-                for (outside in listOf("203.0.113.10", "192.168.0.5")) // public, and the LAN outside the home ranges
-                    assertEquals("$at $outside", "reject" to emptyList<String>(), RoutingProbe.dial(route, dns, app, "www.example.com", kept = "fake", answer = listOf(outside)))
+                assertEquals(at, "reject" to emptyList<String>(), RoutingProbe.dial(route, dns, app, "www.example.com", kept = "fake", answer = listOf("203.0.113.10")))
+                // A private address outside the home ranges: Tailscale may carry it (a subnet route of the tailnet), the home WireGuard can't.
+                val lan = listOf("192.168.0.5")
+                assertEquals(at, if (via == "ts") tag to lan else "reject" to emptyList(), RoutingProbe.dial(route, dns, app, "www.example.com", kept = "fake", answer = lan))
             }
             // The tailnet is Tailscale's to carry, never the home WireGuard's.
             assertEquals(via, if (via == "ts") tag else "reject", RoutingProbe.dial(route, dns, "com.a", "www.example.com", kept = "fake", answer = listOf("100.101.1.2")).first)
@@ -1923,6 +1925,18 @@ class CompilerTest {
         for (inside in listOf("100.64.1.2", "192.168.1.20"))
             assertEquals(inside, Compiler.TS_TAG to listOf(inside), RoutingProbe.dial(route, dns, "com.a", "x.corp.example", kept = "fake", answer = listOf(inside)))
         assertEquals("reject" to emptyList<String>(), RoutingProbe.dial(route, dns, "com.a", "x.corp.example", kept = "fake", answer = listOf("203.0.113.10")))
+    }
+
+    /**
+     * A tailnet rule whose server sits on a subnet route the tailnet advertises (the engine accepts them all) connects there
+     * through Tailscale though the user listed no Home subnets: Tailscale carries every private address. Public: refused.
+     */
+    @Test fun aTailnetRuleOnAnUnlistedSubnetRouteConnectsThroughTailscale() {
+        val base = ruled().let { it.copy(home = it.home.copy(subnets = emptyList())) }
+        val (dns, route) = RoutingProbe.compiled(tailnet(ts("corp.example.com", res("10.0.0.53", true)), base = base), null)
+        val inside = listOf("10.0.0.20")
+        assertEquals(Compiler.TS_TAG to inside, RoutingProbe.dial(route, dns, "com.a", "x.corp.example.com", kept = "fake", answer = inside))
+        assertEquals("reject" to emptyList<String>(), RoutingProbe.dial(route, dns, "com.a", "x.corp.example.com", kept = "fake", answer = listOf("203.0.113.10")))
     }
 
     /**

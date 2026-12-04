@@ -379,10 +379,11 @@ object Compiler {
         }
         // D12: the addresses a rule's tunnel carries, its names' answers checked against them after the resolve; null = every
         // address (a peer that routes all, Tailscale with an exit node, the default route's tunnel). IPv4 only: so is the resolve.
+        // Tailscale: every private range (the tailnet, Home subnets, and any subnet route it advertises: accept_routes).
         val carries = dnsRules.map { r -> when {
             r.via == "wg" -> homeWg?.let { w -> (w.allowedIps.mapNotNull(::canonical) + homeCidrs(w)).distinct() }
             r.via == DnsRules.VIA_EXIT || tsExit != null -> null
-            else -> listOf(TAILNET) + homeSubnets(s)
+            else -> PRIVATE
         }?.takeUnless { "0.0.0.0/0" in it } }
         // The longest ending first: a name under two of them is answered by the more specific rule, whatever the list order.
         val bySpecificity = dnsRules.indices.sortedByDescending { dnsRules[it].names.length }
