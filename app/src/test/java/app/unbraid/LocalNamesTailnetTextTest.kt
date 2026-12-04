@@ -508,5 +508,9 @@ class LocalNamesTailnetTextTest {
         val covered = setupWith(v6, own = listOf(DnsRule("ipv6.example", "192.168.1.1", "ts")))
         assertEquals(listOf(v6), tailnetRoutes(covered))
         assertEquals("Your rule for ipv6.example is used instead", tailnetRuleLine(v6, covered, on))
+
+        // A tailnet server on another port than 53: the same row.
+        val port = TsDnsRoute("port.example", listOf(srv("100.64.0.53:5353", tailnet = true)))
+        assertEquals("These names won't resolve: unbraid can't use this kind of server", tailnetRuleLine(port, setupWith(port), on))
     }
 }
