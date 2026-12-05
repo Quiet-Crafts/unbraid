@@ -1,21 +1,47 @@
-Changes to sing-box v1.14.4 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-11-18:
+Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
 a stand-in (fake) address is never handed to a second name while the range is unchanged: once the range is used
-up, lookups of new names are answered with a server failure instead, an address that still names a domain is
-skipped even when the saved position is older (a start moves past such addresses), and libbox tells how many
-addresses can still be handed out (FakeIPRemaining), so the app can move to a fresh range in time.
+up, lookups of new names are answered with a server failure instead, a block the position is about to move over is
+refused while it still names domains (nothing is deleted to make room), and libbox tells how many addresses can
+still be handed out (FakeIPRemaining), so the app can move to a fresh range in time.
 
 What is promised, and against what: within one table (one range in one cache file's life) an address is never
 given to a second name. This holds across crashes (each name is committed before its address is handed out, and the
 database commits atomically) and across every error the database reports (a failed read or write, a failed
-transaction, a panic): the table then hands out nothing more, FakeIPRemaining is 0, no checkpoint survives, and a
-cache file holding fake-IP names is never replaced by an empty one (found damaged at open, the start fails). The app
-then moves to a new range with a deleted file. A cache file changed or corrupted without any reported error is out
-of scope: it is the app's own private file, and the app deletes it at every connect, app start and range move.
+transaction, a panic): the table then hands out nothing more, FakeIPRemaining is 0, it takes its checkpoint away at
+close, and a cache file holding fake-IP names is never replaced by an empty one (found damaged at open, the start
+fails). The checkpoint is taken away only while the file can still be written: when the database is gone (a panic,
+ErrDatabaseNotOpen) the close cannot remove it, and the checkpoint stays - safe, since it is written ahead of
+allocation and is therefore never behind an address that was handed out, so a start carries on from it rather than
+starting the range again (a checkpoint record that is itself damaged is the exception: the table then hands out nothing). The app then moves
+to a new range with a deleted file. A cache file changed or corrupted without any reported error is out of scope:
+it is the app's own private file, and the app deletes it at every connect, app start and range move.
 The root zone (".") is answered with no address, as it has no name to save.
+
+How this differs from upstream 1.14.7, which reserves addresses the same way for the opposite goal: upstream writes
+the position ahead of allocation and, when the block comes round again, DELETES every mapping in it, so an address
+goes to a second name while programs still hold the first. This patch keeps the reservation ahead - the saved
+position can no longer be older than the names, which is what our start scan and per-address skip were for - and
+drops the rest of what our 1.14.4 version needed to second-guess it: the background checkpoint save and its timer,
+the final-save handshake, and the reconciliation scan.
+
+In their place, five rules. The range never wraps: a block is clamped at the last usable address and counts only
+the addresses it really has, and a used-up range answers with a server failure before any reservation is written.
+The cache refuses a reservation whose block still names domains instead of emptying it: the table then hands out
+nothing and deletes nothing, so the old names keep their addresses; and it refuses, in the same transaction, a save
+that would give an address to a second name, which two fake-IP servers on one cache file can otherwise attempt.
+A start that finds addresses of its range still naming domains, but no checkpoint to say where they were handed
+out, empties nothing either: it hands out nothing.
+An address whose name could not be saved is not handed out: the position and the reservation are put back, and the
+table stops. And any trouble - a failed cache read or write, ErrDatabaseNotOpen, a database that could not be reset,
+a damaged file at open - leaves the table handing out nothing, its count 0, its checkpoint removed at close while
+the file can still be written, and the file on disk as it was.
+Reset() (the clash API cache flush only; the app never enables the clash API) wipes the names.
+A kept file whose range has changed while it still holds names hands out nothing (the app deletes the file at every
+connect, so this does not arise there).
 Applied by tools/build-libbox.sh; git apply skips these lines.
 
 diff --git a/dns/transport/fakeip/fakeip.go b/dns/transport/fakeip/fakeip.go
-index 03daeff..4d21e23 100644
+index d4406c5..271e6f5 100644
 --- a/dns/transport/fakeip/fakeip.go
 +++ b/dns/transport/fakeip/fakeip.go
 @@ -2,6 +2,7 @@ package fakeip
@@ -26,7 +52,7 @@ index 03daeff..4d21e23 100644
  	"net/netip"
  
  	"github.com/sagernet/sing-box/adapter"
-@@ -72,7 +73,16 @@ func (t *Transport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg,
+@@ -75,7 +76,16 @@ func (t *Transport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg,
  	if len(domain) > 255 {
  		return nil, E.New("domain name too long for fakeip")
  	}
@@ -43,8 +69,51 @@ index 03daeff..4d21e23 100644
  	if err != nil {
  		return nil, err
  	}
+diff --git a/dns/transport/fakeip/memory.go b/dns/transport/fakeip/memory.go
+index 5a3361f..f50bb82 100644
+--- a/dns/transport/fakeip/memory.go
++++ b/dns/transport/fakeip/memory.go
+@@ -5,6 +5,7 @@ import (
+ 	"sync"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
++	E "github.com/sagernet/sing/common/exceptions"
+ 	"github.com/sagernet/sing/common/logger"
+ )
+ 
+@@ -34,10 +35,30 @@ func (s *MemoryStorage) FakeIPSaveMetadata(metadata *adapter.FakeIPMetadata) err
+ 	return nil
+ }
+ 
++// FakeIPReserve: as the cache file does it, a block that still names domains is refused and nothing is deleted.
+ func (s *MemoryStorage) FakeIPReserve(metadata *adapter.FakeIPMetadata, current netip.Addr, reservedEnd netip.Addr) error {
++	s.addressAccess.RLock()
++	defer s.addressAccess.RUnlock()
++	for address, domain := range s.addressCache {
++		if address.Is4() == current.Is4() && address.Compare(current) > 0 && address.Compare(reservedEnd) <= 0 {
++			return E.New("fakeip reserve: ", address, " still names ", domain)
++		}
++	}
+ 	return nil
+ }
+ 
++// FakeIPRangeNamed: as the cache file does it, one address of [from, to] already names a domain.
++func (s *MemoryStorage) FakeIPRangeNamed(from netip.Addr, to netip.Addr) (bool, error) {
++	s.addressAccess.RLock()
++	defer s.addressAccess.RUnlock()
++	for address := range s.addressCache {
++		if address.Is4() == from.Is4() && address.Compare(from) >= 0 && address.Compare(to) <= 0 {
++			return true, nil
++		}
++	}
++	return false, nil
++}
++
+ func (s *MemoryStorage) FakeIPStore(address netip.Addr, domain string) error {
+ 	s.addressAccess.Lock()
+ 	s.domainAccess.Lock()
 diff --git a/dns/transport/fakeip/store.go b/dns/transport/fakeip/store.go
-index b7c51df..066e6af 100644
+index 01f2f15..7d959f6 100644
 --- a/dns/transport/fakeip/store.go
 +++ b/dns/transport/fakeip/store.go
 @@ -2,8 +2,11 @@ package fakeip
@@ -59,7 +128,7 @@ index b7c51df..066e6af 100644
  
  	"github.com/sagernet/sing-box/adapter"
  	E "github.com/sagernet/sing/common/exceptions"
-@@ -13,6 +16,59 @@ import (
+@@ -15,6 +18,64 @@ const reservedAddressCount = 1024
  
  var _ adapter.FakeIPStore = (*Store)(nil)
  
@@ -84,11 +153,11 @@ index b7c51df..066e6af 100644
 +		return 0
 +	}
 +	left := int64(math.MaxInt32)
-+	if s.inet4Current.IsValid() {
-+		left = min(left, addressesBetween(s.inet4Current, s.inet4Last))
++	if s.inet4.current.IsValid() {
++		left = min(left, addressesBetween(s.inet4.current, s.inet4.last))
 +	}
-+	if s.inet6Current.IsValid() {
-+		left = min(left, addressesBetween(s.inet6Current, s.inet6Last))
++	if s.inet6.current.IsValid() {
++		left = min(left, addressesBetween(s.inet6.current, s.inet6.last))
 +	}
 +	return int32(left)
 +}
@@ -109,75 +178,119 @@ index b7c51df..066e6af 100644
 +
 +// One table is one range in one cache file's life. Within it an address is never handed to a second name; nothing else
 +// is promised. Any doubt about what the cache holds (a fake-IP read or write that failed, a database failure, see
-+// cachefile; a checkpoint missing or of another range while this range already has names, or older than its names)
-+// makes the store unsure for the rest of its life: it hands out nothing more (new names get a server failure),
-+// Remaining is 0, names it can still read keep their addresses, and it saves no checkpoint, so a later start on the
-+// same range finds names without one and is unsure as well. The only way out is a new table on a new range, which the
-+// app moves to when Remaining runs low or reaches 0. This holds across crashes (a name is committed before its address
-+// is handed out, and commits are atomic) and every error the database reports; a cache file changed without a reported
-+// error is out of scope (the app's own private file, deleted at every connect and range move).
++// cachefile; a position restored from a checkpoint whose next addresses already name domains, a block that still names
++// domains, or a range that names domains while its checkpoint is gone) makes the store unsure for the rest of its life:
++// it hands out nothing more (new names get a server failure), Remaining is 0, names it can still read keep their
++// addresses, and it takes its checkpoint away at close - while the database can still be written, so a later start on
++// the same range finds names without one and is unsure as well. When it cannot (the database was closed by a failure, so
++// every write reports ErrDatabaseNotOpen), the checkpoint of the reservation stays, and a later start carries on from
++// it (unless the record itself is damaged, and that start refuses the file): that is safe, because such a position is
++// written ahead of allocation and is therefore never behind an address that was handed out. The only way out is a new
++// table on a new range, which the app moves to when Remaining runs low or reaches 0. This holds across crashes (a name
++// is committed before its address is handed out, the position is written ahead of allocation, and commits are atomic)
++// and every error the database reports; a cache file changed without a reported error is out of scope (the app's own
++// private file, deleted at every connect and range move).
  type Store struct {
- 	ctx        context.Context
- 	logger     logger.Logger
-@@ -25,6 +81,9 @@ type Store struct {
+ 	ctx     context.Context
+ 	logger  logger.Logger
+@@ -23,6 +84,10 @@ type Store struct {
  	addressAccess sync.Mutex
- 	inet4Current  netip.Addr
- 	inet6Current  netip.Addr
+ 	inet4         addressPool
+ 	inet6         addressPool
 +
-+	// A mapping failed to save: what the cache holds may differ from what this store counted.
++	// A mapping failed to save, or the cache reported trouble: what the cache holds may differ from what this store
++	// counted.
 +	unsure bool
  }
  
- func NewStore(ctx context.Context, logger logger.Logger, inet4Range netip.Prefix, inet6Range netip.Prefix) *Store {
-@@ -79,33 +138,105 @@ func (s *Store) Start() error {
- 		if s.inet6Range.IsValid() {
- 			s.inet6Current = s.inet6Range.Addr().Next()
+ type addressPool struct {
+@@ -82,14 +147,6 @@ func broadcastAddress(prefix netip.Prefix) netip.Addr {
+ 	return netip.AddrFrom16(raw)
+ }
+ 
+-func (p *addressPool) next(current netip.Addr) netip.Addr {
+-	address := current.Next()
+-	if address == p.last || !p.addressRange.Contains(address) {
+-		address = p.addressRange.Addr().Next().Next()
+-	}
+-	return address
+-}
+-
+ func (p *addressPool) resetReservation() {
+ 	p.reservedCount = 0
+ 	p.reservedEnd = p.current
+@@ -104,8 +161,10 @@ func (s *Store) Start() error {
+ 	if storage == nil {
+ 		storage = NewMemoryStorage()
+ 	}
++	s.storage = storage
+ 	metadata := storage.FakeIPMetadata()
+-	if metadata != nil && metadata.Inet4Range == s.inet4.addressRange && metadata.Inet6Range == s.inet6.addressRange {
++	restored := metadata != nil && metadata.Inet4Range == s.inet4.addressRange && metadata.Inet6Range == s.inet6.addressRange
++	if restored {
+ 		s.inet4.current = metadata.Inet4Current
+ 		s.inet6.current = metadata.Inet6Current
+ 	} else {
+@@ -115,36 +174,114 @@ func (s *Store) Start() error {
+ 		if s.inet6.addressRange.IsValid() {
+ 			s.inet6.current = s.inet6.addressRange.Addr().Next()
  		}
 -		_ = storage.FakeIPReset()
-+		// Names are handed out in order from the range's first address: if that one is taken, this range was in use
-+		// without a checkpoint of its own to tell how far, and starting it afresh would hand out taken addresses.
-+		s.storage = storage
-+		if s.firstTaken() || s.troubled() || storage.FakeIPReset() != nil {
+ 	}
+ 	s.inet4.reservedEnd = s.inet4.current
+ 	s.inet6.reservedEnd = s.inet6.current
+-	s.storage = storage
++	// Unbraid: allocation goes in order from the position, so if the address it would hand out first already names a
++	// domain the position can't be trusted. Nothing is scanned and nothing reset: the store is unsure right away.
++	if s.nextTaken() || s.troubled() {
++		s.unsure = true
++	} else if !restored {
++		// Unbraid: only a range that names nothing is reset. One that still names domains is never emptied to make room
++		// for a fresh start - its addresses were handed out in a life whose position is gone (a reset that failed, a
++		// checkpoint written ahead of the first name, a checkpoint the close could not take away), so nothing more is
++		// handed out instead of starting the range again from an address a program may still hold.
++		if s.rangeNamed() || storage.FakeIPReset() != nil {
 +			s.unsure = true
 +		}
- 	}
- 	s.storage = storage
-+	inet4Current, inet6Current := s.inet4Current, s.inet6Current
-+	s.reconcile()
-+	if s.inet4Current != inet4Current || s.inet6Current != inet6Current {
-+		s.unsure = true // a checkpoint older than the names
 +	}
 +	running.Store(s)
  	return nil
  }
  
-+// reconcile moves each position past the addresses storage still maps: a restored position can be older than what was
-+// handed out (the cache saves it in the background, and a late save can land after the final one), and Remaining
-+// must count only what Create can still hand out. Allocation is in order, so they follow the position.
-+func (s *Store) reconcile() {
-+	pastMapped := func(current netip.Addr, last netip.Addr, prefix netip.Prefix) netip.Addr {
-+		for current.IsValid() {
-+			next := current.Next()
-+			if next == last || !prefix.Contains(next) {
-+				break
-+			}
-+			if _, used := s.storage.FakeIPLoad(next); !used {
-+				break
-+			}
-+			current = next
-+		}
-+		return current
++// rangeNamed: an address of this store's ranges (inet4 and inet6) already names a domain. One seek per family, as the
++// cache's reservation does it; a storage that cannot tell (no such method) is taken as empty after the reset.
++func (s *Store) rangeNamed() bool {
++	seeker, ok := s.storage.(interface {
++		FakeIPRangeNamed(from netip.Addr, to netip.Addr) (bool, error)
++	})
++	if !ok {
++		return false
 +	}
-+	s.inet4Current = pastMapped(s.inet4Current, s.inet4Last, s.inet4Range)
-+	s.inet6Current = pastMapped(s.inet6Current, s.inet6Last, s.inet6Range)
++	for _, pool := range []*addressPool{&s.inet4, &s.inet6} {
++		if !pool.addressRange.IsValid() {
++			continue
++		}
++		named, err := seeker.FakeIPRangeNamed(pool.addressRange.Addr(), pool.last)
++		// A failed walk leaves the range unknown, and the cache notes it as trouble: refuse the reset either way.
++		if err != nil || named {
++			return true
++		}
++	}
++	return false
 +}
 +
-+func (s *Store) firstTaken() bool {
-+	for _, prefix := range []netip.Prefix{s.inet4Range, s.inet6Range} {
-+		if prefix.IsValid() {
-+			if _, taken := s.storage.FakeIPLoad(prefix.Addr().Next().Next()); taken {
-+				return true
-+			}
++// nextTaken: the address a range's position would hand out next already names a domain.
++func (s *Store) nextTaken() bool {
++	for _, pool := range []*addressPool{&s.inet4, &s.inet6} {
++		if !pool.current.IsValid() {
++			continue
++		}
++		next := pool.current.Next()
++		if next == pool.last || !pool.addressRange.Contains(next) {
++			continue
++		}
++		if _, taken := s.storage.FakeIPLoad(next); taken {
++			return true
 +		}
 +	}
 +	return false
@@ -190,7 +303,7 @@ index b7c51df..066e6af 100644
 +}
 +
  func (s *Store) Contains(address netip.Addr) bool {
- 	return s.inet4Range.Contains(address) || s.inet6Range.Contains(address)
+ 	return s.inet4.addressRange.Contains(address) || s.inet6.addressRange.Contains(address)
  }
  
  func (s *Store) Close() error {
@@ -198,51 +311,47 @@ index b7c51df..066e6af 100644
  	if s.storage == nil {
  		return nil
  	}
++	// Unbraid: the lock is held through the write, as upstream does. Otherwise a Create landing between the read of the
++	// position and the write saves a later position first and has this older one written on top of it; the next start
++	// then finds the address it would hand out next named, and refuses a healthy table for good.
  	s.addressAccess.Lock()
--	metadata := &adapter.FakeIPMetadata{
--		Inet4Range:   s.inet4Range,
--		Inet6Range:   s.inet6Range,
--		Inet4Current: s.inet4Current,
--		Inet6Current: s.inet6Current,
-+	// After trouble no checkpoint, and one saved before it is taken away (reading it removes it): a later start on this
-+	// range then finds names without one, and is unsure too.
-+	var metadata *adapter.FakeIPMetadata
-+	if !s.troubled() {
-+		metadata = &adapter.FakeIPMetadata{
-+			Inet4Range:   s.inet4Range,
-+			Inet6Range:   s.inet6Range,
-+			Inet4Current: s.inet4Current,
-+			Inet6Current: s.inet6Current,
+ 	defer s.addressAccess.Unlock()
+ 	s.inet4.resetReservation()
+ 	s.inet6.resetReservation()
+-	return s.storage.FakeIPSaveMetadata(&adapter.FakeIPMetadata{
++	metadata := &adapter.FakeIPMetadata{
+ 		Inet4Range:   s.inet4.addressRange,
+ 		Inet6Range:   s.inet6.addressRange,
+ 		Inet4Current: s.inet4.current,
+ 		Inet6Current: s.inet6.current,
+-	})
++	}
++	// Unbraid: after trouble no checkpoint, and one saved before it is taken away (the cache keeps what it reads now):
++	// a later start on this range then finds names without one, and is unsure too - while the database can be written.
++	if s.troubled() {
++		remover, ok := s.storage.(interface{ FakeIPRemoveMetadata() error })
++		if !ok {
++			return nil
 +		}
- 	}
- 	s.addressAccess.Unlock()
-+	// The cache checks its own trouble again as it writes: a background save can fail after the check above.
-+	if final, ok := s.storage.(interface {
-+		FakeIPSaveFinalMetadata(*adapter.FakeIPMetadata) error
-+	}); ok {
-+		return final.FakeIPSaveFinalMetadata(metadata)
++		return remover.FakeIPRemoveMetadata()
 +	}
-+	if metadata == nil {
-+		s.storage.FakeIPMetadata()
-+		return nil
-+	}
- 	return s.storage.FakeIPSaveMetadata(metadata)
- }
- 
++	return s.storage.FakeIPSaveMetadata(metadata)
++}
++
 +// load is the address storage holds for domain, if it is of this store's range: one of another range (left by a
 +// reset that failed) names nothing here.
 +func (s *Store) load(domain string, isIPv6 bool) (netip.Addr, bool) {
 +	address, loaded := s.storage.FakeIPLoadDomain(domain, isIPv6)
 +	return address, loaded && s.Contains(address)
-+}
-+
+ }
+ 
  func (s *Store) Create(domain string, isIPv6 bool) (netip.Addr, error) {
 -	if address, loaded := s.storage.FakeIPLoadDomain(domain, isIPv6); loaded {
 +	if address, loaded := s.load(domain, isIPv6); loaded {
  		return address, nil
  	}
  
-@@ -113,35 +244,45 @@ func (s *Store) Create(domain string, isIPv6 bool) (netip.Addr, error) {
+@@ -152,7 +289,7 @@ func (s *Store) Create(domain string, isIPv6 bool) (netip.Addr, error) {
  	defer s.addressAccess.Unlock()
  
  	// Double-check after acquiring lock
@@ -251,69 +360,81 @@ index b7c51df..066e6af 100644
  		return address, nil
  	}
  
--	var address netip.Addr
--	if !isIPv6 {
--		if !s.inet4Current.IsValid() {
--			return netip.Addr{}, E.New("missing IPv4 fakeip address range")
--		}
--		nextAddress := s.inet4Current.Next()
--		if nextAddress == s.inet4Last || !s.inet4Range.Contains(nextAddress) {
--			nextAddress = s.inet4Range.Addr().Next().Next()
--		}
--		s.inet4Current = nextAddress
--		address = nextAddress
--	} else {
--		if !s.inet6Current.IsValid() {
-+	current, last, prefix := &s.inet4Current, s.inet4Last, s.inet4Range
-+	if isIPv6 {
-+		current, last, prefix = &s.inet6Current, s.inet6Last, s.inet6Range
-+	}
-+	if !current.IsValid() {
-+		if isIPv6 {
- 			return netip.Addr{}, E.New("missing IPv6 fakeip address range")
+@@ -166,10 +303,27 @@ func (s *Store) Create(domain string, isIPv6 bool) (netip.Addr, error) {
  		}
--		nextAddress := s.inet6Current.Next()
--		if nextAddress == s.inet6Last || !s.inet6Range.Contains(nextAddress) {
--			nextAddress = s.inet6Range.Addr().Next().Next()
-+		return netip.Addr{}, E.New("missing IPv4 fakeip address range")
-+	}
-+	// The position restored at start can be older than what was handed out (the cache saves it in the background, and
-+	// a late save can land after the final one): an address that still names a domain is skipped, never given to a
-+	// second one.
-+	address := current.Next()
-+	for {
-+		if address == last || !prefix.Contains(address) {
-+			return netip.Addr{}, ErrExhausted
-+		}
-+		*current = address
-+		if _, used := s.storage.FakeIPLoad(address); s.troubled() {
-+			s.unsure = true // that read can't tell whether the address is free
-+			return netip.Addr{}, ErrExhausted
-+		} else if !used {
-+			break
- 		}
--		s.inet6Current = nextAddress
--		address = nextAddress
-+		address = address.Next()
+ 		return netip.Addr{}, E.New("missing IPv4 fakeip address range")
  	}
-+	// An address whose name could not be saved is not handed out, and the position stays before it: no gap a later
-+	// start would stop at (reconcile), with mapped addresses counted as free beyond it. The cache can't be trusted
-+	// any more either, so the pool counts as used up and the app moves to a fresh range, which resets it.
- 	err := s.storage.FakeIPStore(address, domain)
- 	if err != nil {
++	// Unbraid: with any doubt about what the cache holds, nothing more is handed out, not even addresses of a block
++	// reserved before the doubt came.
++	if s.troubled() {
++		s.unsure = true
++		return netip.Addr{}, ErrExhausted
++	}
+ 	if pool.reservedCount == 0 {
++		// Unbraid: the block never wraps: it stops at the range's end, holds the addresses it really has, and when
++		// none is left nothing is written at all (a block ending at or before the position reads as one that wrapped).
+ 		reservedEnd := pool.current
+-		for range pool.reservedStep {
+-			reservedEnd = pool.next(reservedEnd)
++		reserved := 0
++		for reserved < pool.reservedStep {
++			next := reservedEnd.Next()
++			if next == pool.last || !pool.addressRange.Contains(next) {
++				break
++			}
++			reservedEnd = next
++			reserved++
++		}
++		if reserved == 0 {
++			return netip.Addr{}, ErrExhausted
+ 		}
+ 		metadata := &adapter.FakeIPMetadata{
+ 			Inet4Range:   s.inet4.addressRange,
+@@ -182,20 +336,31 @@ func (s *Store) Create(domain string, isIPv6 bool) (netip.Addr, error) {
+ 		} else {
+ 			metadata.Inet4Current = reservedEnd
+ 		}
++		// Unbraid: the cache refuses a block that still names domains (it never deletes one), so an address that names
++		// a domain is never handed out, and the store becomes unsure instead of carrying on.
+ 		err := s.storage.FakeIPReserve(metadata, pool.current, reservedEnd)
+ 		if err != nil {
+-			return netip.Addr{}, E.Cause(err, "save fakeip metadata")
++			s.unsure = true
++			return netip.Addr{}, ErrExhausted
+ 		}
+ 		pool.reservedEnd = reservedEnd
+-		pool.reservedCount = pool.reservedStep
++		pool.reservedCount = reserved
++	}
++	address := pool.current.Next()
++	if address == pool.last || !pool.addressRange.Contains(address) {
++		return netip.Addr{}, ErrExhausted
+ 	}
+ 	pool.reservedCount--
+-	pool.current = pool.next(pool.current)
+-	err := s.storage.FakeIPStore(pool.current, domain)
+-	if err != nil {
 -		s.logger.Warn("save FakeIP cache: ", err)
-+		*current = address.Prev()
++	pool.current = address
++	// Unbraid: an address whose name could not be saved is not handed out, and the position and the reservation stay
++	// as they were: no gap a later start would stop at, and no address counted free beyond it.
++	if err := s.storage.FakeIPStore(address, domain); err != nil {
++		pool.current = address.Prev()
++		pool.reservedCount++
 +		s.unsure = true
 +		return netip.Addr{}, E.Cause(err, "save FakeIP cache")
  	}
- 	s.storage.FakeIPSaveMetadataAsync(&adapter.FakeIPMetadata{
- 		Inet4Range:   s.inet4Range,
+-	return pool.current, nil
++	return address, nil
+ }
+ 
+ func (s *Store) Lookup(address netip.Addr) (string, bool) {
 diff --git a/dns/transport/fakeip/store_test.go b/dns/transport/fakeip/store_test.go
 new file mode 100644
-index 0000000..037af48
+index 0000000..475f546
 --- /dev/null
 +++ b/dns/transport/fakeip/store_test.go
-@@ -0,0 +1,552 @@
+@@ -0,0 +1,1107 @@
 +package fakeip
 +
 +import (
@@ -324,6 +445,7 @@ index 0000000..037af48
 +	"net/netip"
 +	"os"
 +	"testing"
++	"time"
 +
 +	"github.com/sagernet/bbolt"
 +	"github.com/sagernet/sing-box/adapter"
@@ -336,8 +458,17 @@ index 0000000..037af48
 +	mDNS "github.com/miekg/dns"
 +)
 +
++func newStore(t *testing.T, prefix netip.Prefix) *Store {
++	t.Helper()
++	store, err := NewStore(context.Background(), logger.NOP(), prefix, netip.Prefix{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	return store
++}
++
 +func TestStoreNeverReusesAnAddress(t *testing.T) {
-+	store := NewStore(context.Background(), logger.NOP(), netip.MustParsePrefix("198.18.0.0/28"), netip.Prefix{})
++	store := newStore(t, netip.MustParsePrefix("198.18.0.0/28"))
 +	if left := Remaining(); left != -1 {
 +		t.Fatalf("remaining %d before start, want -1", left)
 +	}
@@ -381,55 +512,42 @@ index 0000000..037af48
 +	}
 +}
 +
-+func TestStoreSkipsAddressesAStalePositionWouldReuse(t *testing.T) {
-+	store := NewStore(context.Background(), logger.NOP(), netip.MustParsePrefix("198.18.0.0/28"), netip.Prefix{})
-+	if err := store.Start(); err != nil {
-+		t.Fatal(err)
-+	}
-+	defer store.Close()
-+	first, _ := store.Create("a.example", false)
-+	second, _ := store.Create("b.example", false)
-+	// As if started from a position saved before both were handed out.
-+	store.inet4Current = netip.MustParseAddr("198.18.0.1")
-+	third, err := store.Create("c.example", false)
-+	if err != nil || third == first || third == second || third != netip.MustParseAddr("198.18.0.4") {
-+		t.Fatalf("c.example given %s (%v) after a and b had %s and %s", third, err, first, second)
-+	}
-+	for address, name := range map[netip.Addr]string{first: "a.example", second: "b.example", third: "c.example"} {
-+		if owner, _ := store.Lookup(address); owner != name {
-+			t.Fatalf("%s maps to %s, want %s", address, owner, name)
++// The count follows the in-memory position: one address fewer for each name, nothing counted for the addresses only
++// reserved ahead.
++func TestRemainingCountsOneFewerPerName(t *testing.T) {
++	store, _, stop := mustStart(t, t.TempDir()+"/cache.db", rangeA)
++	defer stop()
++	for left := int32(13); left > 0; left-- {
++		if got := Remaining(); got != left {
++			t.Fatalf("remaining %d with %d handed out, want %d", got, 13-left, left)
++		}
++		if _, err := store.Create(fmt.Sprint("n", 13-left, ".example"), false); err != nil {
++			t.Fatal(err)
 +		}
 +	}
-+	if left := Remaining(); left != 10 {
-+		t.Fatalf("remaining %d, want 10", left)
++	if left := Remaining(); left != 0 {
++		t.Fatalf("remaining %d with every address handed out, want 0", left)
 +	}
 +}
 +
-+func TestStartCountsOnlyWhatCanStillBeHandedOut(t *testing.T) {
-+	store := NewStore(context.Background(), logger.NOP(), netip.MustParsePrefix("198.18.0.0/28"), netip.Prefix{})
-+	if err := store.Start(); err != nil {
-+		t.Fatal(err)
++// On a /28 the reserved block is 6 addresses and the range holds 13: the last block holds 1, and the count of the
++// block is that one, not the step, so the far end of the range is handed out exactly once and never wrapped to.
++func TestTheLastBlockIsShort(t *testing.T) {
++	store, _, stop := mustStart(t, t.TempDir()+"/cache.db", rangeA)
++	defer stop()
++	want := netip.MustParseAddr("198.18.0.2")
++	for i := 0; i < 13; i++ {
++		address, err := store.Create(fmt.Sprint("n", i, ".example"), false)
++		if err != nil || address != want {
++			t.Fatalf("n%d given %s (%v), want %s", i, address, err, want)
++		}
++		want = want.Next()
 +	}
-+	defer store.Close()
-+	for i := 0; i < 3; i++ {
-+		store.Create(fmt.Sprint("n", i, ".example"), false)
++	if want != netip.MustParseAddr("198.18.0.15") {
++		t.Fatalf("walked to %s, want the broadcast address", want)
 +	}
-+	// A position saved before those three, as a start restores it.
-+	store.inet4Current = netip.MustParseAddr("198.18.0.1")
-+	store.reconcile()
-+	if left := Remaining(); left != 10 {
-+		t.Fatalf("remaining %d with three mapped, want 10", left)
-+	}
-+	for i := 3; i < 13; i++ {
-+		store.Create(fmt.Sprint("n", i, ".example"), false)
-+	}
-+	store.inet4Current = netip.MustParseAddr("198.18.0.1")
-+	store.reconcile()
-+	if left := Remaining(); left != 0 {
-+		t.Fatalf("remaining %d with the block mapped, want 0", left)
-+	}
-+	if address, err := store.Create("n0.example", false); err != nil || address != netip.MustParseAddr("198.18.0.2") {
-+		t.Fatalf("n0.example now %s (%v), want 198.18.0.2", address, err)
++	if _, err := store.Create("late.example", false); err != ErrExhausted {
++		t.Fatalf("late lookup: %v, want ErrExhausted", err)
 +	}
 +}
 +
@@ -445,17 +563,24 @@ index 0000000..037af48
 +	return s.MemoryStorage.FakeIPStore(address, domain)
 +}
 +
++// An address whose name could not be saved is not handed out, the position and the reservation stay as they were, and
++// the store hands out nothing more.
 +func TestAFailedSaveStopsTheStore(t *testing.T) {
-+	store := NewStore(context.Background(), logger.NOP(), netip.MustParsePrefix("198.18.0.0/28"), netip.Prefix{})
++	store := newStore(t, rangeA)
 +	if err := store.Start(); err != nil {
 +		t.Fatal(err)
 +	}
 +	storage := &failingStorage{MemoryStorage: store.storage.(*MemoryStorage)}
 +	store.storage = storage
 +	first, _ := store.Create("a.example", false)
++	current, reserved := store.inet4.current, store.inet4.reservedCount
 +	storage.fail = true
 +	if _, err := store.Create("b.example", false); err == nil {
 +		t.Fatal("b.example given an address whose name wasn't saved")
++	}
++	if store.inet4.current != current || store.inet4.reservedCount != reserved {
++		t.Fatalf("position %s with %d reserved after a failed save, want %s with %d",
++			store.inet4.current, store.inet4.reservedCount, current, reserved)
 +	}
 +	if left := Remaining(); left != 0 {
 +		t.Fatalf("remaining %d after a failed save, want 0", left)
@@ -473,9 +598,14 @@ index 0000000..037af48
 +	}
 +}
 +
-+// A store on a real cache file at path, as an engine start opens it ([wrap] may stand in front of the cache); the
-+// cache's start error if it refuses the file.
-+func startOnCache(t *testing.T, path string, prefix netip.Prefix, wrap func(*cachefile.CacheFile) adapter.CacheFile) (*Store, *cachefile.CacheFile, func(), error) {
++// A store on a real cache file at path, as an engine start opens it ([wrap] may stand in front of the cache).
++func startWith(t *testing.T, path string, prefix netip.Prefix, wrap func(*cachefile.CacheFile) adapter.CacheFile) (*Store, *cachefile.CacheFile, *adapter.Scope, error) {
++	t.Helper()
++	return startRanges(t, path, prefix, netip.Prefix{}, wrap)
++}
++
++// startRanges as startWith, with both ranges.
++func startRanges(t *testing.T, path string, inet4Range netip.Prefix, inet6Range netip.Prefix, wrap func(*cachefile.CacheFile) adapter.CacheFile) (*Store, *cachefile.CacheFile, *adapter.Scope, error) {
 +	t.Helper()
 +	ctx := context.Background()
 +	cache := cachefile.New(ctx, logger.NOP(), option.CacheFileOptions{Enabled: true, Path: path, StoreFakeIP: true})
@@ -487,10 +617,24 @@ index 0000000..037af48
 +	if wrap != nil {
 +		shown = wrap(cache)
 +	}
-+	store := NewStore(service.ContextWith[adapter.CacheFile](ctx, shown), logger.NOP(), prefix, netip.Prefix{})
++	store, err := NewStore(service.ContextWith[adapter.CacheFile](ctx, shown), logger.NOP(), inet4Range, inet6Range)
++	if err != nil {
++		scope.Close()
++		return nil, nil, nil, err
++	}
 +	if err := store.Start(); err != nil {
 +		scope.Close()
 +		t.Fatal(err)
++	}
++	return store, cache, scope, nil
++}
++
++// [stop] ends both as a clean shutdown does: the store first (it saves its checkpoint), the cache file after.
++func startOnCache(t *testing.T, path string, prefix netip.Prefix, wrap func(*cachefile.CacheFile) adapter.CacheFile) (*Store, *cachefile.CacheFile, func(), error) {
++	t.Helper()
++	store, cache, scope, err := startWith(t, path, prefix, wrap)
++	if err != nil {
++		return nil, nil, nil, err
 +	}
 +	return store, cache, func() {
 +		store.Close()
@@ -518,6 +662,22 @@ index 0000000..037af48
 +	}
 +	f(cache)
 +	scope.Close()
++}
++
++// Reads the cache file alone, behind the cache's back: what is left on disk after a failure.
++func onBolt(t *testing.T, path string, f func(*bbolt.Tx)) {
++	t.Helper()
++	db, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true, Timeout: time.Second})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer db.Close()
++	if err := db.View(func(tx *bbolt.Tx) error {
++		f(tx)
++		return nil
++	}); err != nil {
++		t.Fatal(err)
++	}
 +}
 +
 +var (
@@ -555,6 +715,7 @@ index 0000000..037af48
 +	return held
 +}
 +
++// A clean close saves the position it reached, so the same range carries on with the very next address.
 +func TestARestartOnTheSameRangeCarriesOn(t *testing.T) {
 +	path := t.TempDir() + "/cache.db"
 +	store, _, stop := mustStart(t, path, rangeA)
@@ -573,6 +734,34 @@ index 0000000..037af48
 +	defer stop()
 +	if address, err := store.Create("a.example", false); err != nil || address != netip.MustParseAddr("198.18.0.18") {
 +		t.Fatalf("a.example on the next range given %s (%v), want 198.18.0.18", address, err)
++	}
++}
++
++// A process killed after a reservation: the addresses of its block that were not handed out are skipped, and no
++// address it handed out is given to a second name.
++func TestACrashSkipsTheRestOfTheBlock(t *testing.T) {
++	path := t.TempDir() + "/cache.db"
++	store, cache, scope, err := startWith(t, path, rangeA, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	first := handOut(t, store, "a.example")
++	// No store.Close: the file is closed, and its last checkpoint is the one written for the reservation.
++	if err := cache.DB.Close(); err != nil {
++		t.Fatal(err)
++	}
++	scope.Close()
++	store, _, stop := mustStart(t, path, rangeA)
++	defer stop()
++	second, err := store.Create("b.example", false)
++	if err != nil || second != netip.MustParseAddr("198.18.0.8") {
++		t.Fatalf("b.example given %s (%v), want 198.18.0.8 (the rest of the block skipped)", second, err)
++	}
++	if owner, _ := store.Lookup(first["a.example"]); owner != "a.example" {
++		t.Fatalf("%s maps to %q, want a.example", first["a.example"], owner)
++	}
++	if left := Remaining(); left != 6 {
++		t.Fatalf("remaining %d, want 6", left)
 +	}
 +}
 +
@@ -608,10 +797,10 @@ index 0000000..037af48
 +	store, _, stop := mustStart(t, path, rangeA)
 +	held := handOut(t, store, "a.example", "b.example")
 +	stop()
-+	onCache(t, path, func(c *cachefile.CacheFile) { c.FakeIPMetadata() }) // reading it takes it out
-+	for i := 0; i < 2; i++ {                                              // and it stays so: an unsure store saves none
++	onCache(t, path, func(c *cachefile.CacheFile) { c.FakeIPRemoveMetadata() })
++	for i := 0; i < 2; i++ { // and it stays so: an unsure store saves none
 +		store, _, stop = mustStart(t, path, rangeA)
-+		assertUnsure(t, store, held)
++		assertUnsure(t, store, held) // the position would hand out 198.18.0.2, which names a.example
 +		stop()
 +	}
 +}
@@ -625,7 +814,7 @@ index 0000000..037af48
 +	held := handOut(t, store, "b.example", "c.example")
 +	stop()
 +	// B's checkpoint lost, A's still there from before.
-+	onCache(t, path, func(c *cachefile.CacheFile) { c.FakeIPMetadata(); c.FakeIPSaveMetadata(older) })
++	onCache(t, path, func(c *cachefile.CacheFile) { c.FakeIPRemoveMetadata(); c.FakeIPSaveMetadata(older) })
 +	store, _, stop = mustStart(t, path, rangeB)
 +	defer stop()
 +	assertUnsure(t, store, held)
@@ -636,10 +825,111 @@ index 0000000..037af48
 +	store, _, stop := mustStart(t, path, rangeA)
 +	held := handOut(t, store, "a.example", "b.example", "c.example")
 +	stop()
-+	onCache(t, path, func(c *cachefile.CacheFile) { c.FakeIPMetadata(); c.FakeIPSaveMetadata(older) })
++	onCache(t, path, func(c *cachefile.CacheFile) { c.FakeIPRemoveMetadata(); c.FakeIPSaveMetadata(older) })
 +	store, _, stop = mustStart(t, path, rangeA)
 +	defer stop()
 +	assertUnsure(t, store, held)
++}
++
++// A block that still names domains is never handed out and never emptied: the reservation refuses it, and the store
++// hands out nothing more (nothing is deleted, and the old names keep their addresses either way round).
++func TestAnOccupiedReserveBlockIsUnsureAndDeletesNothing(t *testing.T) {
++	path := t.TempDir() + "/cache.db"
++	onCache(t, path, func(c *cachefile.CacheFile) {
++		if err := c.FakeIPStore(netip.MustParseAddr("198.18.0.4"), "a.example"); err != nil {
++			t.Fatal(err)
++		}
++		if err := c.FakeIPStore(netip.MustParseAddr("198.18.0.5"), "b.example"); err != nil {
++			t.Fatal(err)
++		}
++		// A position saved before them, close enough that the two addresses it would hand out next are free.
++		if err := c.FakeIPSaveMetadata(older); err != nil {
++			t.Fatal(err)
++		}
++	})
++	store, cache, stop := mustStart(t, path, rangeA)
++	defer stop()
++	if left := Remaining(); left != 12 {
++		t.Fatalf("remaining %d, want 12 (the start found nothing amiss)", left)
++	}
++	if address, err := store.Create("c.example", false); err != ErrExhausted {
++		t.Fatalf("c.example given %s (%v), want ErrExhausted", address, err)
++	}
++	assertUnsure(t, store, map[string]netip.Addr{"a.example": netip.MustParseAddr("198.18.0.4"), "b.example": netip.MustParseAddr("198.18.0.5")})
++	if name, _ := cache.FakeIPLoad(netip.MustParseAddr("198.18.0.4")); name != "a.example" {
++		t.Fatalf("198.18.0.4 now maps to %q, want a.example", name)
++	}
++	if address, loaded := cache.FakeIPLoadDomain("b.example", false); !loaded || address != netip.MustParseAddr("198.18.0.5") {
++		t.Fatalf("b.example now %s (%v), want 198.18.0.5", address, loaded)
++	}
++}
++
++// The in-memory storage refuses an occupied block as the cache file does.
++func TestAnOccupiedMemoryBlockIsUnsure(t *testing.T) {
++	store := newStore(t, rangeA)
++	if err := store.Start(); err != nil {
++		t.Fatal(err)
++	}
++	defer store.Close()
++	held := handOut(t, store, "a.example", "b.example")
++	// As if started from a position saved before both.
++	store.inet4.current = netip.MustParseAddr("198.18.0.1")
++	store.inet4.reservedCount = 0
++	if address, err := store.Create("c.example", false); err != ErrExhausted {
++		t.Fatalf("c.example given %s (%v), want ErrExhausted", address, err)
++	}
++	assertUnsure(t, store, held)
++}
++
++// A cache file as the old store wrote it (a checkpoint and the mappings, nothing else) opens and carries on.
++func TestAnOldCacheFileContinuesWithoutReuse(t *testing.T) {
++	path := t.TempDir() + "/cache.db"
++	onCache(t, path, func(c *cachefile.CacheFile) {
++		a, b := netip.MustParseAddr("198.18.0.2"), netip.MustParseAddr("198.18.0.3")
++		metadataBinary, err := (&adapter.FakeIPMetadata{Inet4Range: rangeA, Inet4Current: b}).MarshalBinary()
++		if err != nil {
++			t.Fatal(err)
++		}
++		if err := c.DB.Update(func(tx *bbolt.Tx) error {
++			address, err := tx.CreateBucketIfNotExists([]byte("fakeip_address"))
++			if err != nil {
++				return err
++			}
++			domains, err := tx.CreateBucketIfNotExists([]byte("fakeip_domain4"))
++			if err != nil {
++				return err
++			}
++			for _, entry := range []struct {
++				address netip.Addr
++				name    string
++			}{{a, "a.example"}, {b, "b.example"}} {
++				err = address.Put(entry.address.AsSlice(), []byte(entry.name))
++				if err != nil {
++					return err
++				}
++				err = domains.Put([]byte(entry.name), entry.address.AsSlice())
++				if err != nil {
++					return err
++				}
++			}
++			return address.Put([]byte("fakeip_metadata"), metadataBinary)
++		}); err != nil {
++			t.Fatal(err)
++		}
++	})
++	store, _, stop := mustStart(t, path, rangeA)
++	defer stop()
++	if address, err := store.Create("a.example", false); err != nil || address != netip.MustParseAddr("198.18.0.2") {
++		t.Fatalf("a.example given %s (%v), want 198.18.0.2", address, err)
++	}
++	if address, err := store.Create("c.example", false); err != nil || address != netip.MustParseAddr("198.18.0.4") {
++		t.Fatalf("c.example given %s (%v), want 198.18.0.4", address, err)
++	}
++	for address, name := range map[netip.Addr]string{netip.MustParseAddr("198.18.0.2"): "a.example", netip.MustParseAddr("198.18.0.3"): "b.example"} {
++		if owner, _ := store.Lookup(address); owner != name {
++			t.Fatalf("%s maps to %q, want %s", address, owner, name)
++		}
++	}
 +}
 +
 +// A real cache whose reads of one address fail, as a disk error would: reported free, with the trouble noted.
@@ -670,8 +960,9 @@ index 0000000..037af48
 +	store, _, stop := mustStart(t, path, rangeA)
 +	held := handOut(t, store, "a.example", "b.example")
 +	stop()
-+	onCache(t, path, func(c *cachefile.CacheFile) { c.FakeIPMetadata() })
-+	// Without a checkpoint the start reads the range's first address: a failed read must not count it free.
++	onCache(t, path, func(c *cachefile.CacheFile) { c.FakeIPRemoveMetadata() })
++	// Without a checkpoint the start reads the address its position would hand out: a failed read must not count it
++	// free.
 +	store, _, stop, err := startOnCache(t, path, rangeA, flakyAt("198.18.0.2"))
 +	if err != nil {
 +		t.Fatal(err)
@@ -686,23 +977,106 @@ index 0000000..037af48
 +	assertUnsure(t, store, held)
 +}
 +
-+func TestAReadErrorAtAllocationHandsOutNothing(t *testing.T) {
++// A cache whose reservations fail while the rest keeps working.
++type failingReserve struct {
++	*cachefile.CacheFile
++	fail, failed bool
++}
++
++func (c *failingReserve) FakeIPReserve(metadata *adapter.FakeIPMetadata, current netip.Addr, reservedEnd netip.Addr) error {
++	if c.fail {
++		c.failed = true
++		return errors.New("disk full")
++	}
++	return c.CacheFile.FakeIPReserve(metadata, current, reservedEnd)
++}
++
++func (c *failingReserve) FakeIPTrouble() bool { return c.failed || c.CacheFile.FakeIPTrouble() }
++
++// A reservation that fails hands out nothing: the lookup is answered at once with a server failure, not left to the
++// resolver's timeout.
++func TestAFailedReserveIsTroubleAndServesFailure(t *testing.T) {
 +	path := t.TempDir() + "/cache.db"
-+	store, _, stop := mustStart(t, path, rangeA)
-+	held := handOut(t, store, "a.example", "b.example")
-+	stop()
-+	store, _, stop, err := startOnCache(t, path, rangeA, flakyAt("198.18.0.3"))
++	store, _, stop, err := startOnCache(t, path, rangeA, func(c *cachefile.CacheFile) adapter.CacheFile {
++		return &failingReserve{CacheFile: c, fail: true}
++	})
 +	if err != nil {
 +		t.Fatal(err)
 +	}
 +	defer stop()
-+	// As after a start from a position older than b that found nothing amiss: allocation reads b's address, and fails.
-+	store.inet4Current = netip.MustParseAddr("198.18.0.2")
++	transport := &Transport{store: store, inet4Enabled: true}
++	message := new(mDNS.Msg)
++	message.SetQuestion("a.example.", mDNS.TypeA)
++	response, err := transport.Exchange(context.Background(), message)
++	if err != nil || response.Rcode != mDNS.RcodeServerFailure {
++		t.Fatalf("a.example: %v (%v), want a server failure", response, err)
++	}
++	if store.inet4.current != netip.MustParseAddr("198.18.0.1") || store.inet4.reservedCount != 0 {
++		t.Fatalf("position %s with %d reserved after a failed reservation, want 198.18.0.1 with 0",
++			store.inet4.current, store.inet4.reservedCount)
++	}
++	assertUnsure(t, store, nil)
++}
++
++// A store the cache reports trouble for hands out nothing, even with addresses left in its reserved block.
++type troubledCache struct {
++	*cachefile.CacheFile
++	trouble bool
++}
++
++func (c *troubledCache) FakeIPTrouble() bool { return c.trouble || c.CacheFile.FakeIPTrouble() }
++
++func TestACacheTroubleStopsTheStoreMidBlock(t *testing.T) {
++	path := t.TempDir() + "/cache.db"
++	store, _, stop, err := startOnCache(t, path, rangeA, func(c *cachefile.CacheFile) adapter.CacheFile {
++		return &troubledCache{CacheFile: c}
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer stop()
++	held := handOut(t, store, "a.example")
++	if store.inet4.reservedCount != 5 {
++		t.Fatalf("%d addresses reserved after the first name, want 5", store.inet4.reservedCount)
++	}
++	store.storage.(*troubledCache).trouble = true
++	if address, err := store.Create("b.example", false); err != ErrExhausted {
++		t.Fatalf("b.example given %s (%v) with the cache in trouble, want ErrExhausted", address, err)
++	}
++	if left := Remaining(); left != 0 {
++		t.Fatalf("remaining %d, want 0", left)
++	}
++	// Nor does it once the cache works again: the doubt stays for the store's life.
++	store.storage.(*troubledCache).trouble = false
++	assertUnsure(t, store, held)
++}
++
++// A database that is gone (cachefile closes it when it fails) is trouble for every read and write of the store.
++func TestAClosedDatabaseStopsTheStore(t *testing.T) {
++	path := t.TempDir() + "/cache.db"
++	store, cache, stop := mustStart(t, path, rangeA)
++	defer stop()
++	held := handOut(t, store, "a.example", "b.example")
++	if err := cache.DB.Close(); err != nil {
++		t.Fatal(err)
++	}
++	// Every read and write now reports ErrDatabaseNotOpen, which is trouble for the cache and the store alike.
 +	if address, err := store.Create("c.example", false); err != ErrExhausted {
 +		t.Fatalf("c.example given %s (%v), want ErrExhausted", address, err)
 +	}
-+	store.storage.(*flakyCache).failAt = netip.Addr{}
-+	assertUnsure(t, store, held)
++	if !cache.FakeIPTrouble() {
++		t.Fatal("a cache whose database is gone does not report trouble")
++	}
++	if left := Remaining(); left != 0 {
++		t.Fatalf("remaining %d, want 0", left)
++	}
++	if address, err := store.Create("d.example", false); err != ErrExhausted {
++		t.Fatalf("d.example given %s (%v), want ErrExhausted", address, err)
++	}
++	if again, err := store.Create("a.example", false); err != ErrExhausted {
++		t.Fatalf("a.example given %s (%v) with the database gone, want ErrExhausted", again, err)
++	}
++	_ = held
 +}
 +
 +func TestADatabasePanicStopsTheStoreAndKeepsTheFile(t *testing.T) {
@@ -723,13 +1097,64 @@ index 0000000..037af48
 +		t.Fatalf("c.example given %s (%v), want ErrExhausted", address, err)
 +	}
 +	stop()
-+	// Not replaced by an empty file: with the bad record gone, the next start on the range finds its names.
-+	onCache(t, path, func(c *cachefile.CacheFile) {
-+		c.DB.Update(func(tx *bbolt.Tx) error { return tx.Bucket([]byte("fakeip_address")).Delete([]byte("fakeip_metadata")) })
++	// The database is closed, so the close could not take the checkpoint away: it stays with the names, in the file as
++	// it was. It is never behind a handed-out address - it is the one the reservation wrote, ahead of both names - so a
++	// start that can read it carries on (see TestAClosedDatabaseKeepsTheCheckpointAndTheNextStartCarriesOn); here the
++	// record itself is the damage, so the start refuses the file.
++	onBolt(t, path, func(tx *bbolt.Tx) {
++		addresses := tx.Bucket([]byte("fakeip_address"))
++		if addresses.Get([]byte("fakeip_metadata")) == nil {
++			t.Fatal("a close that could not write took the checkpoint away")
++		}
++		for name, address := range held {
++			if owner := string(addresses.Get(address.AsSlice())); owner != name {
++				t.Fatalf("%s names %q in the file, want %s", address, owner, name)
++			}
++		}
 +	})
 +	store, _, stop = mustStart(t, path, rangeA)
 +	defer stop()
-+	assertUnsure(t, store, held)
++	assertUnsure(t, store, nil)
++}
++
++// A database that is gone cannot have its checkpoint taken away: the close fails, the checkpoint of the reservation
++// stays, and the next start is healthy and carries on after it, handing out no address a second time.
++func TestAClosedDatabaseKeepsTheCheckpointAndTheNextStartCarriesOn(t *testing.T) {
++	path := t.TempDir() + "/cache.db"
++	store, cache, stop := mustStart(t, path, rangeA)
++	defer stop()
++	held := handOut(t, store, "a.example", "b.example")
++	if err := cache.DB.Close(); err != nil {
++		t.Fatal(err)
++	}
++	if address, err := store.Create("c.example", false); err != ErrExhausted {
++		t.Fatalf("c.example given %s (%v) with the database gone, want ErrExhausted", address, err)
++	}
++	if err := store.Close(); err == nil {
++		t.Fatal("a close whose checkpoint could not be removed reported no error")
++	}
++	onCache(t, path, func(c *cachefile.CacheFile) {
++		metadata := c.FakeIPMetadata()
++		if metadata == nil || metadata.Inet4Current != netip.MustParseAddr("198.18.0.7") {
++			t.Fatalf("checkpoint %v, want the reservation's at 198.18.0.7", metadata)
++		}
++	})
++	store, _, stop = mustStart(t, path, rangeA)
++	defer stop()
++	if left := Remaining(); left != 7 {
++		t.Fatalf("remaining %d on the next start, want 7 (a checkpoint ahead skips the block, nothing refused)", left)
++	}
++	for name, address := range held {
++		if again, err := store.Create(name, false); err != nil || again != address {
++			t.Fatalf("%s now %s (%v), want %s", name, again, err, address)
++		}
++		if owner, _ := store.Lookup(address); owner != name {
++			t.Fatalf("%s maps to %q, want %s", address, owner, name)
++		}
++	}
++	if address, err := store.Create("c.example", false); err != nil || address != netip.MustParseAddr("198.18.0.8") {
++		t.Fatalf("c.example given %s (%v), want 198.18.0.8", address, err)
++	}
 +}
 +
 +func TestAPanicAtStartIsUnsure(t *testing.T) {
@@ -750,7 +1175,7 @@ index 0000000..037af48
 +	if address, err := store.Create("new.example", false); err != ErrExhausted {
 +		t.Fatalf("new.example given %s (%v), want ErrExhausted", address, err)
 +	}
-+	_ = held
++	_ = held // the database is closed: the names are in the file, not readable here
 +}
 +
 +// A lookup of the root zone (".") reaches fake-IP through a catch-all address rule. It has no name to save, and must
@@ -796,7 +1221,7 @@ index 0000000..037af48
 +		t.Fatal(err)
 +	}
 +	held := handOut(t, store, "a.example", "b.example")
-+	// As the background save does: an exact checkpoint, then a save that fails.
++	// A checkpoint as a reservation writes it, then a save that fails.
 +	if err := cache.FakeIPSaveMetadata(&adapter.FakeIPMetadata{Inet4Range: rangeA, Inet4Current: held["b.example"]}); err != nil {
 +		t.Fatal(err)
 +	}
@@ -805,6 +1230,9 @@ index 0000000..037af48
 +		t.Fatal("c.example given an address whose name wasn't saved")
 +	}
 +	stop()
++	if metadata := cache.FakeIPMetadata(); metadata != nil {
++		t.Fatalf("checkpoint %v survived the troubled close", metadata)
++	}
 +	store, _, stop = mustStart(t, path, rangeA)
 +	defer stop()
 +	assertUnsure(t, store, held)
@@ -832,42 +1260,290 @@ index 0000000..037af48
 +	}
 +}
 +
-+// A real cache whose background checkpoint save fails just after the closing store checked for trouble ([armed]).
-+type troubleAfterCheck struct {
-+	*cachefile.CacheFile
-+	armed bool
-+}
-+
-+func (c *troubleAfterCheck) FakeIPTrouble() bool {
-+	trouble := c.CacheFile.FakeIPTrouble()
-+	if c.armed {
-+		c.armed = false
-+		// A write the database refuses (a name must not be empty) while it keeps working: real trouble, reported now.
-+		c.CacheFile.FakeIPStore(netip.MustParseAddr("198.18.1.1"), "")
-+	}
-+	return trouble
-+}
-+
-+// Close checks for trouble, a background save then reports an error, and Close writes its final checkpoint: none may
-+// survive, or the next start on the range would carry on from it instead of being unsure.
-+func TestTroubleJustAfterTheClosingCheckLeavesNoCheckpoint(t *testing.T) {
++// Names of the range are never wiped to make room for a fresh start: a life killed after its reservation committed leaves
++// a checkpoint and no names (on 1.14.4 no checkpoint could exist before the first name, so this is new); a second life
++// restores it, hands out two names and closes troubled, which removes the checkpoint; the third life then finds names
++// without one, and must hand out nothing instead of starting the range again from an address that is still free.
++func TestNamesWithoutACheckpointAreNeverWiped(t *testing.T) {
 +	path := t.TempDir() + "/cache.db"
-+	store, cache, stop, err := startOnCache(t, path, rangeA, func(c *cachefile.CacheFile) adapter.CacheFile { return &troubleAfterCheck{CacheFile: c} })
++	// Life 1: killed between the checkpoint of a reservation and the first save.
++	store, cache, scope, err := startWith(t, path, rangeA, func(c *cachefile.CacheFile) adapter.CacheFile {
++		return &failingSave{CacheFile: c, fail: true}
++	})
 +	if err != nil {
 +		t.Fatal(err)
 +	}
-+	held := handOut(t, store, "a.example", "b.example")
-+	store.storage.(*troubleAfterCheck).armed = true
-+	stop()
-+	if !cache.FakeIPTrouble() {
-+		t.Fatal("the late error was not noted as trouble")
++	if address, err := store.Create("a.example", false); err == nil {
++		t.Fatalf("a.example given %s with every save failing", address)
 +	}
++	// No store.Close: the process is killed, the cache file is closed with the checkpoint of the reservation in it.
++	if err := cache.DB.Close(); err != nil {
++		t.Fatal(err)
++	}
++	scope.Close()
++	onCache(t, path, func(c *cachefile.CacheFile) {
++		if metadata := c.FakeIPMetadata(); metadata == nil || metadata.Inet4Current != netip.MustParseAddr("198.18.0.7") {
++			t.Fatalf("checkpoint %v after the kill, want one at 198.18.0.7", metadata)
++		}
++	})
++	// Life 2: restores it, hands out two names, then trouble, then a clean close which removes the checkpoint.
++	store, cache, stop, err := startOnCache(t, path, rangeA, func(c *cachefile.CacheFile) adapter.CacheFile {
++		return &troubledCache{CacheFile: c}
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	held := handOut(t, store, "n0.example", "n1.example")
++	if held["n0.example"] != netip.MustParseAddr("198.18.0.8") || held["n1.example"] != netip.MustParseAddr("198.18.0.9") {
++		t.Fatalf("restored life handed out %v, want 198.18.0.8 and 198.18.0.9", held)
++	}
++	store.storage.(*troubledCache).trouble = true
++	stop()
++	onCache(t, path, func(c *cachefile.CacheFile) {
++		if metadata := c.FakeIPMetadata(); metadata != nil {
++			t.Fatalf("checkpoint %v survived the troubled close", metadata)
++		}
++	})
++	// Life 3: no checkpoint, and 198.18.0.2 (what a fresh start would hand out first) is free. The names of the range
++	// still stop it: nothing is handed out, and both names keep their addresses both ways round.
 +	store, _, stop = mustStart(t, path, rangeA)
 +	defer stop()
 +	assertUnsure(t, store, held)
++	for name, address := range held {
++		if again, err := store.Create(name, false); err != nil || again != address {
++			t.Fatalf("%s now %s (%v), want %s", name, again, err, address)
++		}
++		if owner, _ := store.Lookup(address); owner != name {
++			t.Fatalf("%s maps to %q, want %s", address, owner, name)
++		}
++	}
++}
++
++// The in-memory storage refuses the reset as the cache file does: the store finds the names of either range.
++func TestTheMemoryStorageNamesStopTheReset(t *testing.T) {
++	store := newStore(t, rangeA)
++	storage := NewMemoryStorage()
++	if err := storage.FakeIPStore(netip.MustParseAddr("198.18.0.5"), "a.example"); err != nil {
++		t.Fatal(err)
++	}
++	store.storage = storage
++	if !store.rangeNamed() {
++		t.Fatal("the name of the range was not found in the memory storage")
++	}
++	// An address of the other family is no name of a range this store does not have.
++	if named, err := storage.FakeIPRangeNamed(rangeB.Addr(), broadcastAddress(rangeB)); err != nil || named {
++		t.Fatalf("the next range names something (%v, %v)", named, err)
++	}
++	dual, err := NewStore(context.Background(), logger.NOP(), rangeA, rangeA6)
++	if err != nil {
++		t.Fatal(err)
++	}
++	dual.storage = storage
++	if err := storage.FakeIPStore(netip.MustParseAddr("fdfe:dcba:9876::2"), "b.example"); err != nil {
++		t.Fatal(err)
++	}
++	if !dual.rangeNamed() {
++		t.Fatal("the IPv6 name of the range was not found")
++	}
++	if err := storage.FakeIPReset(); err != nil {
++		t.Fatal(err)
++	}
++	if store.rangeNamed() || dual.rangeNamed() {
++		t.Fatal("a reset memory storage still names addresses")
++	}
++}
++
++// Reset (the clash API cache flush) is the one way left to lose the names of a range: it wipes the names and the
++// checkpoint, so a start after it begins the range afresh. The app never enables the clash API; the header says so.
++func TestResetWipesTheNamesAndTheCheckpoint(t *testing.T) {
++	path := t.TempDir() + "/cache.db"
++	store, cache, stop, err := startOnCache(t, path, rangeA, func(c *cachefile.CacheFile) adapter.CacheFile {
++		return &troubledCache{CacheFile: c}
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	handOut(t, store, "a.example", "b.example")
++	if err := store.Reset(); err != nil {
++		t.Fatal(err)
++	}
++	if name, _ := cache.FakeIPLoad(netip.MustParseAddr("198.18.0.2")); name != "" {
++		t.Fatalf("198.18.0.2 still names %q after a reset", name)
++	}
++	store.storage.(*troubledCache).trouble = true
++	stop()
++	store, _, stop = mustStart(t, path, rangeA)
++	defer stop()
++	if left := Remaining(); left != 13 {
++		t.Fatalf("remaining %d after a reset and a troubled close, want 13", left)
++	}
++	if address, err := store.Create("a.example", false); err != nil || address != netip.MustParseAddr("198.18.0.2") {
++		t.Fatalf("a.example given %s (%v), want 198.18.0.2", address, err)
++	}
++}
++
++// A checkpoint save held back before it reaches the database: what a slow disk does inside the address lock.
++type slowCheckpoint struct {
++	*cachefile.CacheFile
++	entered chan struct{}
++	wait    chan struct{}
++}
++
++func (c *slowCheckpoint) FakeIPSaveMetadata(metadata *adapter.FakeIPMetadata) error {
++	close(c.entered)
++	<-c.wait
++	return c.CacheFile.FakeIPSaveMetadata(metadata)
++}
++
++// Close writes the checkpoint inside the address lock, as upstream 1.14.7 does: a Create racing it either finishes
++// first (its address is in the checkpoint) or waits (its own checkpoint covers it), so the position saved is never
++// older than the names, the next start is not refused a healthy table, and no address is handed out twice.
++func TestACloseHoldsTheAddressLockThroughTheCheckpoint(t *testing.T) {
++	path := t.TempDir() + "/cache.db"
++	var wrapper *slowCheckpoint
++	store, _, scope, err := startWith(t, path, rangeA, func(c *cachefile.CacheFile) adapter.CacheFile {
++		wrapper = &slowCheckpoint{CacheFile: c, entered: make(chan struct{}), wait: make(chan struct{})}
++		return wrapper
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	first := handOut(t, store, "a.example")
++	closed := make(chan error, 1)
++	go func() { closed <- store.Close() }()
++	<-wrapper.entered
++	var (
++		second    netip.Addr
++		secondErr error
++		finished  = make(chan struct{})
++	)
++	go func() {
++		defer close(finished)
++		second, secondErr = store.Create("b.example", false)
++	}()
++	select {
++	case <-finished:
++		// The lock was released before the save: the Create ran under it.
++	case <-time.After(50 * time.Millisecond):
++		// The Create waits for the lock, as it should.
++	}
++	close(wrapper.wait)
++	if err := <-closed; err != nil {
++		t.Fatal(err)
++	}
++	<-finished
++	scope.Close()
++	if secondErr != nil {
++		t.Fatal(secondErr)
++	}
++	store, _, stop := mustStart(t, path, rangeA)
++	defer stop()
++	if left := Remaining(); left == 0 {
++		t.Fatal("the next start is unsure: the checkpoint was written outside the address lock")
++	}
++	if again, err := store.Create("a.example", false); err != nil || again != first["a.example"] {
++		t.Fatalf("a.example now %s (%v), want %s", again, err, first["a.example"])
++	}
++	if again, err := store.Create("b.example", false); err != nil || again != second {
++		t.Fatalf("b.example now %s (%v), want %s", again, err, second)
++	}
++	third, err := store.Create("c.example", false)
++	if err != nil || third == first["a.example"] || third == second {
++		t.Fatalf("c.example given %s (%v), want an address of its own", third, err)
++	}
++}
++
++// The same race without a slow disk, over and over: however a Create and a Close interleave, the position left on disk
++// is the last one handed out, so the next start is healthy and hands out no address twice.
++func TestACloseRacingCreateLeavesAHealthyCheckpoint(t *testing.T) {
++	if testing.Short() {
++		t.Skip("slow: 200 rounds")
++	}
++	dir := t.TempDir()
++	for round := 0; round < 200; round++ {
++		path := fmt.Sprint(dir, "/cache", round, ".db")
++		store, _, scope, err := startWith(t, path, rangeA, nil)
++		if err != nil {
++			t.Fatal(err)
++		}
++		first := handOut(t, store, "a.example")
++		var (
++			second    netip.Addr
++			secondErr error
++			done      = make(chan struct{})
++		)
++		go func() {
++			defer close(done)
++			second, secondErr = store.Create("b.example", false)
++		}()
++		if err := store.Close(); err != nil {
++			t.Fatalf("round %d: close: %v", round, err)
++		}
++		<-done
++		scope.Close()
++		if secondErr != nil {
++			t.Fatalf("round %d: b.example: %v", round, secondErr)
++		}
++		store, _, stop := mustStart(t, path, rangeA)
++		if left := Remaining(); left == 0 {
++			t.Fatalf("round %d: the next start is unsure (a=198.18.0.2, b=%s)", round, second)
++		}
++		if again, err := store.Create("a.example", false); err != nil || again != first["a.example"] {
++			t.Fatalf("round %d: a.example now %s (%v), want %s", round, again, err, first["a.example"])
++		}
++		if again, err := store.Create("b.example", false); err != nil || again != second {
++			t.Fatalf("round %d: b.example now %s (%v), want %s", round, again, err, second)
++		}
++		third, err := store.Create("c.example", false)
++		if err != nil || third == first["a.example"] || third == second {
++			t.Fatalf("round %d: c.example given %s (%v), want an address of its own", round, third, err)
++		}
++		stop()
++	}
++}
++
++var rangeA6 = netip.MustParsePrefix("fdfe:dcba:9876::/120")
++
++// A used-up range is no trouble: it is the answer the store is built to give, before anything is written. The other
++// family carries on, the cache stays healthy, the close saves the checkpoint instead of removing it, and the next start
++// on the file finds a full family and the other one carrying on.
++func TestACleanExhaustionIsNoTrouble(t *testing.T) {
++	path := t.TempDir() + "/cache.db"
++	store, cache, scope, err := startRanges(t, path, rangeA, rangeA6, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	for i := 0; i < 13; i++ {
++		if _, err := store.Create(fmt.Sprint("n", i, ".example"), false); err != nil {
++			t.Fatalf("n%d.example: %v", i, err)
++		}
++	}
++	if address, err := store.Create("late.example", false); err != ErrExhausted {
++		t.Fatalf("late.example given %s (%v), want ErrExhausted", address, err)
++	}
++	if cache.FakeIPTrouble() {
++		t.Fatal("a used-up range is reported as trouble")
++	}
++	six, err := store.Create("six.example", true)
++	if err != nil || !rangeA6.Contains(six) {
++		t.Fatalf("six.example given %s (%v), want an address of the IPv6 range", six, err)
++	}
++	if err := store.Close(); err != nil {
++		t.Fatal(err)
++	}
++	scope.Close()
++	onCache(t, path, func(c *cachefile.CacheFile) {
++		metadata := c.FakeIPMetadata()
++		if metadata == nil {
++			t.Fatal("a clean close of a used-up range saved no checkpoint")
++		}
++		if metadata.Inet4Current != netip.MustParseAddr("198.18.0.14") {
++			t.Fatalf("checkpoint at %s, want the IPv4 position at 198.18.0.14", metadata.Inet4Current)
++		}
++	})
 +}
 diff --git a/experimental/cachefile/cache.go b/experimental/cachefile/cache.go
-index 3cbec73..a82b09e 100644
+index 6a41b78..8dec5bc 100644
 --- a/experimental/cachefile/cache.go
 +++ b/experimental/cachefile/cache.go
 @@ -7,6 +7,7 @@ import (
@@ -878,51 +1554,35 @@ index 3cbec73..a82b09e 100644
  	"time"
  
  	"github.com/sagernet/bbolt"
-@@ -65,6 +66,13 @@ type CacheFile struct {
+@@ -62,6 +63,9 @@ type CacheFile struct {
  	saveRDRC           map[saveCacheKey]bool
  	saveDNSCacheAccess sync.RWMutex
  	saveDNSCache       map[saveCacheKey]saveDNSCacheEntry
 +
 +	// See FakeIPTrouble.
 +	fakeIPTrouble atomic.Bool
-+	// The background checkpoint save (check and write) against reading the checkpoint, which removes it.
-+	checkpointAccess sync.Mutex
-+	// The final checkpoint was written or removed (FakeIPSaveFinalMetadata): no background save after it.
-+	checkpointFinal bool
  }
  
  type saveCacheKey struct {
-@@ -191,6 +199,9 @@ func (c *CacheFile) start() error {
- 				continue
- 			}
- 			if E.IsMulti(err, bboltErrors.ErrInvalid, bboltErrors.ErrChecksum, bboltErrors.ErrVersionMismatch) {
-+				if c.storeFakeIP {
-+					return E.Cause(err, "damaged cache file kept: it holds fake-IP names")
-+				}
- 				rmErr := filemanager.Remove(c.ctx, c.path)
- 				if rmErr != nil {
- 					return err
-@@ -203,8 +214,11 @@ func (c *CacheFile) start() error {
- 		if err == nil {
- 			break
+@@ -199,6 +203,11 @@ func (c *CacheFile) start() error {
+ 			time.Sleep(100 * time.Millisecond)
+ 			continue
  		}
--		c.logger.Error("database corrupted: ", err, ": resetting")
- 		db.Close()
++		// Unbraid: an empty file would start the range afresh while programs still hold its addresses: keep the file,
++		// fail the start.
 +		if c.storeFakeIP {
 +			return E.Cause(err, "damaged cache file kept: it holds fake-IP names")
 +		}
-+		c.logger.Error("database corrupted: ", err, ": resetting")
+ 		c.logger.Error("database corrupted: ", err, ": resetting")
  		rmErr := filemanager.Remove(c.ctx, c.path)
  		if rmErr != nil {
- 			return err
-@@ -311,6 +325,15 @@ func (c *CacheFile) resetDB(failedDB *bbolt.DB, reason any) {
+@@ -315,6 +324,14 @@ func (c *CacheFile) resetDB(failedDB *bbolt.DB, reason any) {
  	if c.DB != failedDB {
  		return
  	}
++	// Unbraid: the file stays as it is: this instance's table stops handing out addresses (FakeIPTrouble), and a start
++	// that finds the file damaged refuses it, so only a fresh range gets a new file.
 +	if c.storeFakeIP {
-+		// Replaced by an empty file, a fake-IP table would start afresh on its range while programs still hold its
-+		// addresses. The file stays as it is: this instance's table stops handing out addresses (FakeIPTrouble), and a
-+		// start that finds the file damaged refuses it, so only a fresh range gets a new file.
 +		c.logger.Error("database corrupted: ", reason, ": closed")
 +		c.fakeIPTrouble.Store(true)
 +		failedDB.Close()
@@ -930,20 +1590,26 @@ index 3cbec73..a82b09e 100644
 +	}
  	c.logger.Error("database corrupted: ", reason, ": resetting")
  	failedDB.Close()
- 	filemanager.Remove(c.ctx, c.path)
+ 	err := filemanager.Remove(c.ctx, c.path)
 diff --git a/experimental/cachefile/fakeip.go b/experimental/cachefile/fakeip.go
-index 814c204..e161bcb 100644
+index bbc722e..e8d9b8f 100644
 --- a/experimental/cachefile/fakeip.go
 +++ b/experimental/cachefile/fakeip.go
-@@ -1,6 +1,7 @@
- package cachefile
+@@ -2,11 +2,13 @@ package cachefile
  
  import (
+ 	"bytes"
 +	"errors"
  	"net/netip"
  	"os"
- 	"time"
-@@ -21,7 +22,27 @@ var (
+ 
+ 	"github.com/sagernet/bbolt"
+ 	"github.com/sagernet/sing-box/adapter"
++	E "github.com/sagernet/sing/common/exceptions"
+ 	"github.com/sagernet/sing/common/logger"
+ 	M "github.com/sagernet/sing/common/metadata"
+ )
+@@ -20,6 +22,19 @@ var (
  	keyMetadata         = []byte(fakeipBucketPrefix + "metadata")
  )
  
@@ -961,21 +1627,13 @@ index 814c204..e161bcb 100644
 +}
 +
  func (c *CacheFile) FakeIPMetadata() *adapter.FakeIPMetadata {
-+	c.checkpointAccess.Lock()
-+	defer c.checkpointAccess.Unlock()
-+	return c.takeMetadata()
-+}
-+
-+// takeMetadata reads the checkpoint and removes it. Caller holds checkpointAccess.
-+func (c *CacheFile) takeMetadata() *adapter.FakeIPMetadata {
  	var metadata adapter.FakeIPMetadata
- 	err := c.batch(func(tx *bbolt.Tx) error {
- 		bucket := tx.Bucket(bucketFakeIP)
-@@ -39,13 +60,17 @@ func (c *CacheFile) FakeIPMetadata() *adapter.FakeIPMetadata {
+ 	err := c.view(func(tx *bbolt.Tx) error {
+@@ -34,94 +49,121 @@ func (c *CacheFile) FakeIPMetadata() *adapter.FakeIPMetadata {
  		return metadata.UnmarshalBinary(metadataBinary)
  	})
  	if err != nil {
-+		// Absent (no bucket, no key) is no trouble; anything else is.
++		// Unbraid: absent (no bucket, no key) is no trouble; anything else is.
 +		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, os.ErrInvalid) {
 +			c.fakeIPTrouble.Store(true)
 +		}
@@ -987,82 +1645,163 @@ index 814c204..e161bcb 100644
  func (c *CacheFile) FakeIPSaveMetadata(metadata *adapter.FakeIPMetadata) error {
 -	return c.batch(func(tx *bbolt.Tx) error {
 +	return c.fakeIPFailed(c.batch(func(tx *bbolt.Tx) error {
- 		bucket, err := tx.CreateBucketIfNotExists(bucketFakeIP)
- 		if err != nil {
- 			return err
-@@ -55,7 +80,7 @@ func (c *CacheFile) FakeIPSaveMetadata(metadata *adapter.FakeIPMetadata) error {
- 			return err
- 		}
- 		return bucket.Put(keyMetadata, metadataBinary)
+ 		return putFakeIPMetadata(tx, metadata)
 -	})
 +	}))
  }
  
- func (c *CacheFile) FakeIPSaveMetadataAsync(metadata *adapter.FakeIPMetadata) {
-@@ -63,21 +88,53 @@ func (c *CacheFile) FakeIPSaveMetadataAsync(metadata *adapter.FakeIPMetadata) {
- 	defer c.saveMetadataAccess.Unlock()
- 	c.saveMetadata = metadata
- 	if c.saveMetadataTimer == nil {
--		c.saveMetadataTimer = time.AfterFunc(C.FakeIPMetadataSaveInterval, func() {
--			c.saveMetadataAccess.Lock()
--			savedMetadata := c.saveMetadata
--			c.saveMetadataAccess.Unlock()
--			if savedMetadata != nil {
--				_ = c.FakeIPSaveMetadata(savedMetadata)
--			}
--		})
-+		c.saveMetadataTimer = time.AfterFunc(C.FakeIPMetadataSaveInterval, c.saveMetadataLater)
- 	} else {
- 		c.saveMetadataTimer.Reset(C.FakeIPMetadataSaveInterval)
- 	}
++// FakeIPRemoveMetadata takes the checkpoint away, so that a start on the same range finds names without one.
++func (c *CacheFile) FakeIPRemoveMetadata() error {
++	return c.fakeIPFailed(c.batch(func(tx *bbolt.Tx) error {
++		bucket := tx.Bucket(bucketFakeIP)
++		if bucket == nil {
++			return nil
++		}
++		return bucket.Delete(keyMetadata)
++	}))
++}
++
++// FakeIPReserve writes the position ahead of allocation, and only when the block (current, reservedEnd] holds no
++// mapping: an address that still names a domain is never handed out again, so nothing is ever deleted here.
+ func (c *CacheFile) FakeIPReserve(metadata *adapter.FakeIPMetadata, current netip.Addr, reservedEnd netip.Addr) error {
+-	return c.batch(func(tx *bbolt.Tx) error {
+-		err := putFakeIPMetadata(tx, metadata)
++	return c.fakeIPFailed(c.batch(func(tx *bbolt.Tx) error {
++		err := checkFakeIPRangeFree(tx, current, reservedEnd)
+ 		if err != nil {
+ 			return err
+ 		}
+-		return deleteFakeIPRange(tx, current, reservedEnd)
+-	})
++		return putFakeIPMetadata(tx, metadata)
++	}))
  }
  
-+// saveMetadataLater saves the newest checkpoint asked for, unless fake-IP trouble came since: after trouble no
-+// checkpoint is saved (see FakeIPTrouble).
-+func (c *CacheFile) saveMetadataLater() {
-+	c.saveMetadataAccess.Lock()
-+	savedMetadata := c.saveMetadata
-+	c.saveMetadataAccess.Unlock()
-+	// Check and write together, never around a troubled store's final reading of the checkpoint (FakeIPMetadata),
-+	// which takes it away: a write the check let through before trouble lands before that reading, never after.
-+	c.checkpointAccess.Lock()
-+	defer c.checkpointAccess.Unlock()
-+	if savedMetadata != nil && !c.checkpointFinal && !c.FakeIPTrouble() {
-+		afterTroubleCheck()
-+		_ = c.FakeIPSaveMetadata(savedMetadata)
-+	}
+-func putFakeIPMetadata(tx *bbolt.Tx, metadata *adapter.FakeIPMetadata) error {
+-	bucket, err := tx.CreateBucketIfNotExists(bucketFakeIP)
+-	if err != nil {
+-		return err
+-	}
+-	metadataBinary, err := metadata.MarshalBinary()
+-	if err != nil {
+-		return err
++// checkFakeIPRangeFree: the addresses (current, reservedEnd] name no domain.
++func checkFakeIPRangeFree(tx *bbolt.Tx, current netip.Addr, reservedEnd netip.Addr) error {
++	from, to := current.AsSlice(), reservedEnd.AsSlice()
++	if bytes.Compare(to, from) <= 0 {
++		return E.New("fakeip reserve: ", reservedEnd, " is not after ", current)
+ 	}
+-	return bucket.Put(keyMetadata, metadataBinary)
+-}
+-
+-func deleteFakeIPRange(tx *bbolt.Tx, current netip.Addr, reservedEnd netip.Addr) error {
+ 	bucket := tx.Bucket(bucketFakeIP)
+ 	if bucket == nil {
+ 		return nil
+ 	}
+-	var domainBucket *bbolt.Bucket
+-	if current.Is4() {
+-		domainBucket = tx.Bucket(bucketFakeIPDomain4)
+-	} else {
+-		domainBucket = tx.Bucket(bucketFakeIPDomain6)
+-	}
+-	from := current.AsSlice()
+-	to := reservedEnd.AsSlice()
+-	wrapped := bytes.Compare(to, from) <= 0
+-	var addresses, domains [][]byte
+ 	cursor := bucket.Cursor()
+ 	for key, value := cursor.Seek(from); key != nil; key, value = cursor.Next() {
+-		if !wrapped && bytes.Compare(key, to) > 0 {
+-			break
++		if bytes.Compare(key, to) > 0 {
++			return nil
+ 		}
+ 		if len(key) == len(from) && !bytes.Equal(key, from) {
+-			addresses = append(addresses, key)
+-			domains = append(domains, value)
++			return E.New("fakeip reserve: ", M.AddrFromIP(key), " still names ", string(value))
+ 		}
+ 	}
+-	if wrapped {
+-		for key, value := cursor.First(); key != nil && bytes.Compare(key, to) <= 0; key, value = cursor.Next() {
+-			if len(key) == len(from) {
+-				addresses = append(addresses, key)
+-				domains = append(domains, value)
+-			}
++	return nil
 +}
 +
-+// FakeIPSaveFinalMetadata is a closing store's last checkpoint (nil: none). The background save stops for good first;
-+// then the trouble check and the write, or the removal when there is trouble or no checkpoint, are one step under the
-+// lock that save takes: trouble a background save reported after the store's own check still removes the checkpoint.
-+func (c *CacheFile) FakeIPSaveFinalMetadata(metadata *adapter.FakeIPMetadata) error {
-+	c.saveMetadataAccess.Lock()
-+	if c.saveMetadataTimer != nil {
-+		c.saveMetadataTimer.Stop()
-+	}
-+	c.saveMetadata = nil
-+	c.saveMetadataAccess.Unlock()
-+	c.checkpointAccess.Lock()
-+	defer c.checkpointAccess.Unlock()
-+	c.checkpointFinal = true // a background save that already fired and waits for the lock saves nothing
-+	if metadata == nil || c.FakeIPTrouble() {
-+		c.takeMetadata()
++// FakeIPRangeNamed: an address of [from, to] already names a domain, in one seek. A store without a checkpoint uses it to
++// tell a range that was reset from one whose names outlived their position: the second must never be emptied.
++func (c *CacheFile) FakeIPRangeNamed(from netip.Addr, to netip.Addr) (bool, error) {
++	var named bool
++	err := c.fakeIPFailed(c.view(func(tx *bbolt.Tx) error {
++		bucket := tx.Bucket(bucketFakeIP)
++		if bucket == nil {
++			return nil
+ 		}
+-	}
+-	for i, address := range addresses {
+-		err := bucket.Delete(address)
+-		if err != nil {
+-			return err
++		named = fakeIPRangeNamed(bucket, from, to)
 +		return nil
-+	}
-+	return c.FakeIPSaveMetadata(metadata)
++	}))
++	return named, err
 +}
 +
-+// Tests only: runs between the background save's trouble check and its write.
-+var afterTroubleCheck = func() {}
++// fakeIPRangeNamed walks from the range's first address to its last, as checkFakeIPRangeFree does: the first key of the
++// address length is a name of this range.
++func fakeIPRangeNamed(bucket *bbolt.Bucket, from netip.Addr, to netip.Addr) bool {
++	start, end := from.AsSlice(), to.AsSlice()
++	cursor := bucket.Cursor()
++	for key, _ := cursor.Seek(start); key != nil; key, _ = cursor.Next() {
++		if bytes.Compare(key, end) > 0 {
++			return false
+ 		}
+-		if domainBucket != nil && bytes.Equal(domainBucket.Get(domains[i]), address) {
+-			err = domainBucket.Delete(domains[i])
+-			if err != nil {
+-				return err
+-			}
++		if len(key) == len(start) {
++			return true
+ 		}
+ 	}
+-	return nil
++	return false
++}
 +
++func putFakeIPMetadata(tx *bbolt.Tx, metadata *adapter.FakeIPMetadata) error {
++	bucket, err := tx.CreateBucketIfNotExists(bucketFakeIP)
++	if err != nil {
++		return err
++	}
++	metadataBinary, err := metadata.MarshalBinary()
++	if err != nil {
++		return err
++	}
++	return bucket.Put(keyMetadata, metadataBinary)
+ }
+ 
  func (c *CacheFile) FakeIPStore(address netip.Addr, domain string) error {
 -	return c.batch(func(tx *bbolt.Tx) error {
 +	return c.fakeIPFailed(c.batch(func(tx *bbolt.Tx) error {
  		bucket, err := tx.CreateBucketIfNotExists(bucketFakeIP)
  		if err != nil {
  			return err
-@@ -101,7 +158,7 @@ func (c *CacheFile) FakeIPStore(address netip.Addr, domain string) error {
+ 		}
+ 		oldDomain := bucket.Get(address.AsSlice())
++		// Unbraid: an address is never handed to a second name, not even at the write: two fake-IP servers on one cache
++		// file can reserve the same empty block, and the second save is then refused instead of renamed.
++		if oldDomain != nil && !bytes.Equal(oldDomain, []byte(domain)) {
++			return E.New("fakeip save: ", address, " already names ", string(oldDomain))
++		}
+ 		err = bucket.Put(address.AsSlice(), []byte(domain))
+ 		if err != nil {
+ 			return err
+@@ -141,7 +183,7 @@ func (c *CacheFile) FakeIPStore(address netip.Addr, domain string) error {
  			}
  		}
  		return bucket.Put([]byte(domain), address.AsSlice())
@@ -1071,7 +1810,7 @@ index 814c204..e161bcb 100644
  }
  
  func (c *CacheFile) FakeIPStoreAsync(address netip.Addr, domain string, logger logger.Logger) {
-@@ -144,14 +201,14 @@ func (c *CacheFile) FakeIPLoad(address netip.Addr) (string, bool) {
+@@ -184,14 +226,14 @@ func (c *CacheFile) FakeIPLoad(address netip.Addr) (string, bool) {
  		return cachedDomain, true
  	}
  	var domain string
@@ -1088,7 +1827,7 @@ index 814c204..e161bcb 100644
  	return domain, domain != ""
  }
  
-@@ -171,7 +228,7 @@ func (c *CacheFile) FakeIPLoadDomain(domain string, isIPv6 bool) (netip.Addr, bo
+@@ -211,7 +253,7 @@ func (c *CacheFile) FakeIPLoadDomain(domain string, isIPv6 bool) (netip.Addr, bo
  		return cachedAddress, true
  	}
  	var address netip.Addr
@@ -1097,7 +1836,7 @@ index 814c204..e161bcb 100644
  		var bucket *bbolt.Bucket
  		if isIPv6 {
  			bucket = tx.Bucket(bucketFakeIPDomain6)
-@@ -183,12 +240,12 @@ func (c *CacheFile) FakeIPLoadDomain(domain string, isIPv6 bool) (netip.Addr, bo
+@@ -223,12 +265,12 @@ func (c *CacheFile) FakeIPLoadDomain(domain string, isIPv6 bool) (netip.Addr, bo
  		}
  		address = M.AddrFromIP(bucket.Get([]byte(domain)))
  		return nil
@@ -1112,7 +1851,7 @@ index 814c204..e161bcb 100644
  		for _, bucketName := range [][]byte{bucketFakeIP, bucketFakeIPDomain4, bucketFakeIPDomain6} {
  			if tx.Bucket(bucketName) == nil {
  				continue
-@@ -199,5 +256,5 @@ func (c *CacheFile) FakeIPReset() error {
+@@ -239,5 +281,5 @@ func (c *CacheFile) FakeIPReset() error {
  			}
  		}
  		return nil
@@ -1121,20 +1860,21 @@ index 814c204..e161bcb 100644
  }
 diff --git a/experimental/cachefile/fakeip_test.go b/experimental/cachefile/fakeip_test.go
 new file mode 100644
-index 0000000..ee7f168
+index 0000000..81b46a0
 --- /dev/null
 +++ b/experimental/cachefile/fakeip_test.go
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,209 @@
 +package cachefile
 +
 +import (
 +	"bytes"
 +	"context"
++	"errors"
 +	"net/netip"
 +	"os"
 +	"testing"
-+	"time"
 +
++	bboltErrors "github.com/sagernet/bbolt/errors"
 +	"github.com/sagernet/sing-box/adapter"
 +	"github.com/sagernet/sing-box/option"
 +	"github.com/sagernet/sing/common/logger"
@@ -1151,15 +1891,18 @@ index 0000000..ee7f168
 +
 +func TestAFakeIPReadOrWriteThatFailsIsTrouble(t *testing.T) {
 +	address := netip.MustParseAddr("198.18.0.2")
++	metadata := &adapter.FakeIPMetadata{Inet4Range: netip.MustParsePrefix("198.18.0.0/28"), Inet4Current: address}
 +	for name, f := range map[string]func(*CacheFile){
 +		"checkpoint": func(c *CacheFile) { c.FakeIPMetadata() },
 +		"address":    func(c *CacheFile) { c.FakeIPLoad(address) },
 +		"name":       func(c *CacheFile) { c.FakeIPLoadDomain("a.example", false) },
 +		"save":       func(c *CacheFile) { c.FakeIPStore(address, "a.example") },
++		"reserve":    func(c *CacheFile) { c.FakeIPReserve(metadata, address, address.Next()) },
 +		"reset":      func(c *CacheFile) { c.FakeIPReset() },
 +		"checkpoint save": func(c *CacheFile) {
-+			c.FakeIPSaveMetadata(&adapter.FakeIPMetadata{Inet4Range: netip.MustParsePrefix("198.18.0.0/28"), Inet4Current: address})
++			c.FakeIPSaveMetadata(metadata)
 +		},
++		"checkpoint remove": func(c *CacheFile) { c.FakeIPRemoveMetadata() },
 +	} {
 +		cache := open(t, t.TempDir()+"/cache.db")
 +		if f(cache); cache.FakeIPTrouble() {
@@ -1172,19 +1915,64 @@ index 0000000..ee7f168
 +	}
 +}
 +
-+// A background save asked for before trouble saves nothing once trouble came: after it no checkpoint is saved.
-+func TestNoLateCheckpointAfterTrouble(t *testing.T) {
++// Every read and write of a database that is gone reports it as such, and it is trouble: a fake-IP table can no longer
++// tell which addresses are taken.
++func TestErrDatabaseNotOpenIsTrouble(t *testing.T) {
++	address := netip.MustParseAddr("198.18.0.2")
++	metadata := &adapter.FakeIPMetadata{Inet4Range: netip.MustParsePrefix("198.18.0.0/28"), Inet4Current: address}
++	for name, write := range map[string]func(*CacheFile) error{
++		"save":    func(c *CacheFile) error { return c.FakeIPSaveMetadata(metadata) },
++		"reserve": func(c *CacheFile) error { return c.FakeIPReserve(metadata, address, address.Next()) },
++		"store":   func(c *CacheFile) error { return c.FakeIPStore(address, "a.example") },
++		"remove":  func(c *CacheFile) error { return c.FakeIPRemoveMetadata() },
++		"reset":   func(c *CacheFile) error { return c.FakeIPReset() },
++	} {
++		cache := open(t, t.TempDir()+"/cache.db")
++		cache.database().Close()
++		err := write(cache)
++		if !errors.Is(err, bboltErrors.ErrDatabaseNotOpen) {
++			t.Fatalf("%s: %v, want ErrDatabaseNotOpen", name, err)
++		}
++		if !cache.FakeIPTrouble() {
++			t.Fatalf("%s: ErrDatabaseNotOpen not noted as trouble", name)
++		}
++	}
++	cache := open(t, t.TempDir()+"/cache.db")
++	cache.database().Close()
++	cache.FakeIPMetadata()
++	cache.FakeIPLoad(address)
++	cache.FakeIPLoadDomain("a.example", false)
++	if !cache.FakeIPTrouble() {
++		t.Fatal("a failed read of a gone database is not noted as trouble")
++	}
++}
++
++// A checkpoint is only removed on purpose: reading it no longer removes it (upstream keeps it for the position), so a
++// troubled close removes it explicitly, and the next start on the range is unsure.
++func TestATroubledCloseLeavesNoCheckpoint(t *testing.T) {
 +	cache := open(t, t.TempDir()+"/cache.db")
 +	defer cache.database().Close()
-+	cache.saveMetadata = &adapter.FakeIPMetadata{Inet4Range: netip.MustParsePrefix("198.18.0.0/28"), Inet4Current: netip.MustParseAddr("198.18.0.2")}
-+	cache.saveMetadataLater()
-+	if cache.FakeIPMetadata() == nil {
-+		t.Fatal("a late save without trouble saved nothing")
++	metadata := &adapter.FakeIPMetadata{Inet4Range: netip.MustParsePrefix("198.18.0.0/28"), Inet4Current: netip.MustParseAddr("198.18.0.2")}
++	if err := cache.FakeIPSaveMetadata(metadata); err != nil {
++		t.Fatal(err)
++	}
++	if loaded := cache.FakeIPMetadata(); loaded == nil || loaded.Inet4Current != metadata.Inet4Current {
++		t.Fatalf("checkpoint %v after reading it, want %v", loaded, metadata)
 +	}
 +	cache.fakeIPTrouble.Store(true)
-+	cache.saveMetadataLater()
++	if err := cache.FakeIPRemoveMetadata(); err != nil {
++		t.Fatal(err)
++	}
 +	if cache.FakeIPMetadata() != nil {
-+		t.Fatal("a late save after trouble saved a checkpoint")
++		t.Fatal("a checkpoint survived the troubled close")
++	}
++	// Without trouble the removal is the caller's call alone: nothing else takes a checkpoint away.
++	if err := cache.FakeIPSaveMetadata(metadata); err != nil {
++		t.Fatal(err)
++	}
++	cache.fakeIPTrouble.Store(false)
++	if loaded := cache.FakeIPMetadata(); loaded == nil {
++		t.Fatal("a checkpoint was taken away with no trouble and no removal")
 +	}
 +}
 +
@@ -1255,54 +2043,34 @@ index 0000000..ee7f168
 +	cache.database().Close()
 +}
 +
-+// A background save whose trouble check passed just before trouble came can't land after a troubled store took the
-+// checkpoint away (Store.Close reads it, which removes it): that reading waits for the write, and removes it too.
-+func TestNoCheckpointSurvivesATroubledClose(t *testing.T) {
++// An address that already names a different domain is never renamed: with two fake-IP servers on one cache file both can
++// reserve the same empty block, and the second save must fail instead of silently giving the address a second name. The
++// refusal happens in the same transaction, so the first name keeps its address, and a failed write is trouble.
++func TestAFakeIPStoreNeverRenamesAnAddress(t *testing.T) {
 +	cache := open(t, t.TempDir()+"/cache.db")
 +	defer cache.database().Close()
-+	checked, release := make(chan struct{}), make(chan struct{})
-+	afterTroubleCheck = func() { close(checked); <-release }
-+	defer func() { afterTroubleCheck = func() {} }()
-+	cache.saveMetadata = &adapter.FakeIPMetadata{Inet4Range: netip.MustParsePrefix("198.18.0.0/28"), Inet4Current: netip.MustParseAddr("198.18.0.2")}
-+	saved := make(chan struct{})
-+	go func() { cache.saveMetadataLater(); close(saved) }()
-+	<-checked
-+	cache.fakeIPTrouble.Store(true) // a failed allocation, while the database is still open
-+	taken := make(chan struct{})
-+	go func() { cache.FakeIPMetadata(); close(taken) }() // the troubled close's reading
-+	select {
-+	case <-taken:
-+	case <-time.After(100 * time.Millisecond): // it waits for the write
-+	}
-+	close(release)
-+	<-saved
-+	<-taken
-+	if cache.FakeIPMetadata() != nil {
-+		t.Fatal("a checkpoint survived the troubled close")
-+	}
-+}
-+
-+// The final checkpoint is the last word: a background save asked for before it, or one already under way, never lands
-+// after it, and trouble at the moment of the final write removes the checkpoint instead.
-+func TestTheFinalCheckpointIsTheLast(t *testing.T) {
-+	cache := open(t, t.TempDir()+"/cache.db")
-+	defer cache.database().Close()
-+	prefix := netip.MustParsePrefix("198.18.0.0/28")
-+	older := &adapter.FakeIPMetadata{Inet4Range: prefix, Inet4Current: netip.MustParseAddr("198.18.0.2")}
-+	final := &adapter.FakeIPMetadata{Inet4Range: prefix, Inet4Current: netip.MustParseAddr("198.18.0.5")}
-+	cache.FakeIPSaveMetadataAsync(older)
-+	if err := cache.FakeIPSaveFinalMetadata(final); err != nil {
++	address := netip.MustParseAddr("198.18.0.2")
++	if err := cache.FakeIPStore(address, "a.example"); err != nil {
 +		t.Fatal(err)
 +	}
-+	cache.saveMetadata = older
-+	cache.saveMetadataLater() // a timer that had already fired, waiting for the lock
-+	if got := cache.FakeIPMetadata(); got == nil || got.Inet4Current != final.Inet4Current {
-+		t.Fatalf("checkpoint %v after the final one, want %v", got, final)
++	if err := cache.FakeIPStore(address, "b.example"); err == nil {
++		t.Fatal("b.example was given the address of a.example")
 +	}
-+	cache.FakeIPSaveMetadata(older)
-+	cache.fakeIPTrouble.Store(true)
-+	if err := cache.FakeIPSaveFinalMetadata(final); err != nil || cache.FakeIPMetadata() != nil {
-+		t.Fatalf("a final checkpoint written after trouble (%v)", err)
++	if !cache.FakeIPTrouble() {
++		t.Fatal("a refused save not noted as trouble")
++	}
++	if name, _ := cache.FakeIPLoad(address); name != "a.example" {
++		t.Fatalf("%s names %q, want a.example", address, name)
++	}
++	if other, loaded := cache.FakeIPLoadDomain("a.example", false); !loaded || other != address {
++		t.Fatalf("a.example now %s (%v), want %s", other, loaded, address)
++	}
++	if other, loaded := cache.FakeIPLoadDomain("b.example", false); loaded {
++		t.Fatalf("b.example now %s, want no address", other)
++	}
++	// The same name on the same address is no rename.
++	if err := cache.FakeIPStore(address, "a.example"); err != nil {
++		t.Fatalf("re-saving the same name: %v", err)
 +	}
 +}
 diff --git a/experimental/libbox/fakeip.go b/experimental/libbox/fakeip.go
