@@ -53,27 +53,29 @@ index 0000000..e939d96
 +	return base64.StdEncoding.EncodeToString(h[:]), nil
 +}
 diff --git a/go.mod b/go.mod
-index 8d74d59..7063c0d 100644
+index aef61f9..6c195bd 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -95,6 +95,7 @@ require (
  	github.com/axiomhq/hyperloglog v0.0.0-20240319100328-84253e514e02 // indirect
  	github.com/cenkalti/backoff/v4 v4.3.0 // indirect
  	github.com/clipperhouse/uax29/v2 v2.2.0 // indirect
-+	github.com/cloudflare/circl v1.6.1
++	github.com/cloudflare/circl v1.6.3
  	github.com/coreos/go-iptables v0.7.1-0.20240112124308-65c67c9f46e6 // indirect
  	github.com/coreos/go-oidc/v3 v3.17.0 // indirect
  	github.com/database64128/netx-go v0.1.1 // indirect
 diff --git a/go.sum b/go.sum
-index 8b2a775..ba0ed40 100644
+index 55fd1e4..64eedc7 100644
 --- a/go.sum
 +++ b/go.sum
-@@ -46,6 +46,8 @@ github.com/cilium/ebpf v0.16.0/go.mod h1:L7u2Blt2jMM/vLAVgjxluxtBKlz3/GWjB0dMOEn
+@@ -46,6 +46,10 @@ github.com/cilium/ebpf v0.16.0/go.mod h1:L7u2Blt2jMM/vLAVgjxluxtBKlz3/GWjB0dMOEn
  github.com/client9/misspell v0.3.4/go.mod h1:qj6jICC3Q7zFZvVWo7KLAzC3yx5G7kyvSDkc90ppPyw=
  github.com/clipperhouse/uax29/v2 v2.2.0 h1:ChwIKnQN3kcZteTXMgb1wztSgaU+ZemkgWdohwgs8tY=
  github.com/clipperhouse/uax29/v2 v2.2.0/go.mod h1:EFJ2TJMRUaplDxHKj1qAEhCtQPW2tJSwu5BF98AuoVM=
 +github.com/cloudflare/circl v1.6.1 h1:zqIqSPIndyBh1bjLVVDHMPpVKqp8Su/V+6MeDzzQBQ0=
 +github.com/cloudflare/circl v1.6.1/go.mod h1:uddAzsPgqdMAYatqJ0lsjX1oECcQLIlRpzZh3pJrofs=
++github.com/cloudflare/circl v1.6.3 h1:9GPOhQGF9MCYUeXyMYlqTR6a5gTrgR/fBLXvUgtVcg8=
++github.com/cloudflare/circl v1.6.3/go.mod h1:2eXP6Qfat4O/Yhh8BznvKnJ+uzEoTQ6jVKJRn81BiS4=
  github.com/cncf/udpa/go v0.0.0-20191209042840-269d4d468f6f/go.mod h1:M8M6+tZqaGXZJjfX53e64911xZQV5JYwmTeXPW+k8Sc=
  github.com/coder/websocket v1.8.14 h1:9L0p0iKiNOibykf283eHkKUHHrpG7f65OE3BhhO7v9g=
  github.com/coder/websocket v1.8.14/go.mod h1:NX3SzP+inril6yawo5CQXx8+fk145lPDC6pumgx0mVg=
