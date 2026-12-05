@@ -37,7 +37,7 @@ index c4abc31..aba3fcc 100644
 +	return nil
 +}
 diff --git a/box.go b/box.go
-index 3654fb6..8fc58c5 100644
+index 7d77557..42c2ddf 100644
 --- a/box.go
 +++ b/box.go
 @@ -107,7 +107,7 @@ func Context(
@@ -49,7 +49,7 @@ index 3654fb6..8fc58c5 100644
  	createdAt := time.Now()
  	ctx := options.Context
  	if ctx == nil {
-@@ -206,6 +206,12 @@ func New(options Options) (*Box, error) {
+@@ -206,6 +206,15 @@ func New(options Options) (*Box, error) {
  	internalServices = append(internalServices, netnsManager)
  	dnsOptions := common.PtrValueOrDefault(options.DNS)
  	endpointManager := endpoint.NewManager(endpointRegistry)
@@ -59,20 +59,13 @@ index 3654fb6..8fc58c5 100644
 +			_ = endpointManager.CloseConstructed()
 +		}
 +	}()
++	// Unbraid: created before any endpoint exists and before every later step of New that can fail, and added first so it runs last on Close, after the endpoints' own cleanup (then a no-op).
++	scope := adapter.NewScope(ctx, logFactory.Logger())
++	scope.Add(endpointManager.CloseConstructed)
  	inboundManager := inbound.NewManager(inboundRegistry, endpointManager)
  	outboundManager := outbound.NewManager(outboundRegistry, endpointManager, routeOptions.Final)
  	dnsTransportManager := dns.NewTransportManager(dnsTransportRegistry, outboundManager, dnsOptions.Final)
-@@ -465,6 +471,9 @@ func New(options Options) (*Box, error) {
- 		})
- 		timeService.TimeService = ntpService
- 	}
-+	scope := adapter.NewScope(ctx, logFactory.Logger())
-+	// Unbraid: added first, so it runs last on Close, after the endpoints' own cleanup (then a no-op).
-+	scope.Add(endpointManager.CloseConstructed)
- 	return &Box{
- 		network:             networkManager,
- 		endpoint:            endpointManager,
-@@ -484,7 +493,7 @@ func New(options Options) (*Box, error) {
+@@ -494,7 +503,7 @@ func New(options Options) (*Box, error) {
  		logger:              logFactory.Logger(),
  		internalService:     internalServices,
  		ntpService:          ntpService,
@@ -82,10 +75,10 @@ index 3654fb6..8fc58c5 100644
  }
  
 diff --git a/common/stun/stun.go b/common/stun/stun.go
-index a4bb9d5..c54a5b3 100644
+index 027da3b..f31b7ca 100644
 --- a/common/stun/stun.go
 +++ b/common/stun/stun.go
-@@ -433,6 +433,13 @@ func Run(options Options) (*Result, error) {
+@@ -437,6 +437,13 @@ func Run(options Options) (*Result, error) {
  	defer func() {
  		_ = packetConn.Close()
  	}()
@@ -99,9 +92,9 @@ index a4bb9d5..c54a5b3 100644
  	if deadline.NeedAdditionalReadDeadline(packetConn) {
  		packetConn = deadline.NewPacketConn(bufio.NewPacketConn(packetConn))
  	}
-@@ -451,6 +458,9 @@ func Run(options Options) (*Result, error) {
+@@ -455,6 +462,9 @@ func Run(options Options) (*Result, error) {
  	txID := newTransactionID()
- 	resp, latency, err := roundTrip(packetConn, serverAddr, txID, nil, rto)
+ 	resp, latency, err := roundTrip(packetConn, serverSocksaddr, txID, nil, rto)
  	if err != nil {
 +		if ctx.Err() != nil {
 +			return nil, ctx.Err()
@@ -109,7 +102,7 @@ index a4bb9d5..c54a5b3 100644
  		return nil, E.Cause(err, "binding request")
  	}
  
-@@ -497,9 +507,14 @@ func Run(options Options) (*Result, error) {
+@@ -501,9 +511,14 @@ func Run(options Options) (*Result, error) {
  		LatencyMs:    result.LatencyMs,
  	})
  
@@ -125,12 +118,13 @@ index a4bb9d5..c54a5b3 100644
  
  	reportProgress(Progress{
  		Phase:        PhaseNATMapping,
-@@ -522,7 +537,11 @@ func Run(options Options) (*Result, error) {
+@@ -526,7 +541,12 @@ func Run(options Options) (*Result, error) {
  		NATMapping:   result.NATMapping,
  	})
  
--	result.NATFiltering = detectNATFiltering(packetConn, serverAddr, rto)
-+	natFiltering := detectNATFiltering(packetConn, serverAddr, rto)
+-	result.NATFiltering = detectNATFiltering(packetConn, serverSocksaddr, rto)
++	natFiltering := detectNATFiltering(packetConn, serverSocksaddr, rto)
++	// Unbraid: a test cut short by its context returns what it measured before, not a reading of the closed socket.
 +	if ctx.Err() != nil {
 +		return result, nil
 +	}
@@ -140,10 +134,10 @@ index a4bb9d5..c54a5b3 100644
  		Phase:        PhaseDone,
 diff --git a/common/stun/stun_cancel_test.go b/common/stun/stun_cancel_test.go
 new file mode 100644
-index 0000000..80ba9cf
+index 0000000..35729af
 --- /dev/null
 +++ b/common/stun/stun_cancel_test.go
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,109 @@
 +package stun
 +
 +import (
@@ -208,12 +202,25 @@ index 0000000..80ba9cf
 +// A test waiting for an answer that never comes returns as soon as its context ends, not after its retries
 +// (0.5 + 1 + 2 seconds), and sends nothing after that.
 +func TestRunReturnsWhenCancelledMidExchange(t *testing.T) {
++	assertCancelledMidExchange(t, Options{Dialer: plainDialer{}})
++}
++
++// The same with an IP-literal server address and no dialer: the engine resolves the address itself instead of taking
++// one from a dialer, and must still stop at once.
++func TestRunReturnsWhenCancelledWithIPLiteralServer(t *testing.T) {
++	assertCancelledMidExchange(t, Options{})
++}
++
++func assertCancelledMidExchange(t *testing.T, options Options) {
++	t.Helper()
 +	addr, requests, first := silentServer(t)
 +	ctx, cancel := context.WithCancel(context.Background())
 +	defer cancel()
++	options.Server = addr
++	options.Context = ctx
 +	done := make(chan error, 1)
 +	go func() {
-+		_, err := Run(Options{Server: addr, Dialer: plainDialer{}, Context: ctx})
++		_, err := Run(options)
 +		done <- err
 +	}()
 +	select {
@@ -964,10 +971,10 @@ index 0000000..894eb38
 +	}
 +}
 diff --git a/daemon/started_service.go b/daemon/started_service.go
-index 2a9983c..ad503d3 100644
+index e24020a..8cc5e45 100644
 --- a/daemon/started_service.go
 +++ b/daemon/started_service.go
-@@ -75,6 +75,9 @@ type StartedService struct {
+@@ -76,6 +76,9 @@ type StartedService struct {
  	clashModeObserver       *observable.Observer[struct{}]
  	notificationSubscriber  *observable.Subscriber[*NotificationEvent]
  	notificationObserver    *observable.Observer[*NotificationEvent]
@@ -977,7 +984,7 @@ index 2a9983c..ad503d3 100644
  }
  
  type ServiceOptions struct {
-@@ -206,6 +209,133 @@ func (s *StartedService) waitForStarted(ctx context.Context) error {
+@@ -207,6 +210,133 @@ func (s *StartedService) waitForStarted(ctx context.Context) error {
  	}
  }
  
@@ -1111,7 +1118,7 @@ index 2a9983c..ad503d3 100644
  func (s *StartedService) followInstance(ctx context.Context, run func(ctx context.Context, instance *Instance) error) error {
  	statusSubscription, statusDone, err := s.serviceStatusObserver.Subscribe()
  	if err != nil {
-@@ -260,13 +390,14 @@ func (s *StartedService) StartOrReloadService(ctx context.Context, profileConten
+@@ -261,13 +391,14 @@ func (s *StartedService) StartOrReloadService(ctx context.Context, profileConten
  	if oldInstance != nil {
  		s.instance = nil
  		s.updateStatus(ServiceStatus_STOPPING)
@@ -1127,7 +1134,7 @@ index 2a9983c..ad503d3 100644
  		runtimeDebug.FreeOSMemory()
  		s.serviceAccess.Lock()
  	}
-@@ -309,6 +440,7 @@ func (s *StartedService) StartOrReloadService(ctx context.Context, profileConten
+@@ -310,6 +441,7 @@ func (s *StartedService) StartOrReloadService(ctx context.Context, profileConten
  		return err
  	}
  	s.startedAt = time.Now()
@@ -1135,7 +1142,7 @@ index 2a9983c..ad503d3 100644
  	s.updateStatus(ServiceStatus_STARTED)
  	s.serviceAccess.Unlock()
  	runtimeDebug.FreeOSMemory()
-@@ -338,10 +470,9 @@ func (s *StartedService) CloseService() error {
+@@ -339,10 +471,9 @@ func (s *StartedService) CloseService() error {
  	}
  	s.instance = nil
  	s.updateStatus(ServiceStatus_STOPPING)
@@ -1148,7 +1155,7 @@ index 2a9983c..ad503d3 100644
  	s.serviceAccess.Lock()
  	s.startedAt = time.Time{}
  	s.updateStatus(ServiceStatus_IDLE)
-@@ -796,11 +927,14 @@ func (s *StartedService) SubscribeConnections(request *SubscribeConnectionsReque
+@@ -797,11 +928,14 @@ func (s *StartedService) SubscribeConnections(request *SubscribeConnectionsReque
  	if err != nil {
  		return err
  	}
@@ -1167,7 +1174,7 @@ index 2a9983c..ad503d3 100644
  	if trafficManager == nil {
  		return status.Error(codes.Unimplemented, "connection tracking not available")
  	}
-@@ -1493,9 +1627,11 @@ func (s *StartedService) StartNetworkQualityTest(
+@@ -1494,9 +1628,11 @@ func (s *StartedService) StartNetworkQualityTest(
  	if err != nil {
  		return err
  	}
@@ -1182,7 +1189,7 @@ index 2a9983c..ad503d3 100644
  
  	outbound, err := resolveOutbound(boxService, request.OutboundTag)
  	if err != nil {
-@@ -1517,11 +1653,13 @@ func (s *StartedService) StartNetworkQualityTest(
+@@ -1518,11 +1654,13 @@ func (s *StartedService) StartNetworkQualityTest(
  		NewMeasurementClient: measurementClientFactory,
  		Serial:               request.Serial,
  		MaxRuntime:           time.Duration(request.MaxRuntimeSeconds) * time.Second,
@@ -1197,7 +1204,7 @@ index 2a9983c..ad503d3 100644
  	if nqErr != nil {
  		return server.Send(&NetworkQualityTestProgress{
  			IsFinal: true,
-@@ -1539,14 +1677,22 @@ func (s *StartedService) StartSTUNTest(
+@@ -1540,14 +1678,22 @@ func (s *StartedService) StartSTUNTest(
  	if err != nil {
  		return err
  	}
@@ -1223,7 +1230,7 @@ index 2a9983c..ad503d3 100644
  
  	dnsServer, stunServer := splitSTUNServer(request.Server)
  	resolvedDialer := dialer.NewResolveDialer(boxService.ctx, outbound, true, dnsServer, adapter.DNSQueryOptions{}, 0)
-@@ -1554,11 +1700,12 @@ func (s *StartedService) StartSTUNTest(
+@@ -1555,11 +1701,12 @@ func (s *StartedService) StartSTUNTest(
  	result, stunErr := stun.Run(stun.Options{
  		Server:  stunServer,
  		Dialer:  resolvedDialer,
@@ -1237,7 +1244,7 @@ index 2a9983c..ad503d3 100644
  	if stunErr != nil {
  		return server.Send(&STUNTestProgress{
  			IsFinal: true,
-@@ -1691,16 +1838,18 @@ func (s *StartedService) StartTailscalePing(
+@@ -1692,16 +1839,18 @@ func (s *StartedService) StartTailscalePing(
  	if err != nil {
  		return err
  	}
@@ -1260,7 +1267,7 @@ index 2a9983c..ad503d3 100644
  		_ = server.Send(&TailscalePingResponse{
  			LatencyMs:      result.LatencyMs,
  			IsDirect:       result.IsDirect,
-@@ -1718,9 +1867,11 @@ func (s *StartedService) SetTailscaleExitNode(ctx context.Context, request *SetT
+@@ -1719,9 +1868,11 @@ func (s *StartedService) SetTailscaleExitNode(ctx context.Context, request *SetT
  	if err != nil {
  		return nil, err
  	}
@@ -1275,7 +1282,7 @@ index 2a9983c..ad503d3 100644
  
  	endpoint, err := resolveTailscaleEndpoint(boxService, request.EndpointTag)
  	if err != nil {
-@@ -1742,9 +1893,11 @@ func (s *StartedService) TailscaleLogout(ctx context.Context, request *Tailscale
+@@ -1743,9 +1894,11 @@ func (s *StartedService) TailscaleLogout(ctx context.Context, request *Tailscale
  	if err != nil {
  		return nil, err
  	}
@@ -1290,7 +1297,7 @@ index 2a9983c..ad503d3 100644
  
  	endpoint, err := resolveTailscaleEndpoint(boxService, request.EndpointTag)
  	if err != nil {
-@@ -1766,9 +1919,11 @@ func (s *StartedService) GetTailscaleCertificate(ctx context.Context, request *T
+@@ -1767,9 +1920,11 @@ func (s *StartedService) GetTailscaleCertificate(ctx context.Context, request *T
  	if err != nil {
  		return nil, err
  	}
@@ -1305,7 +1312,7 @@ index 2a9983c..ad503d3 100644
  
  	endpoint, err := resolveTailscaleEndpoint(boxService, request.EndpointTag)
  	if err != nil {
-@@ -1861,9 +2016,11 @@ func (s *StartedService) SubmitOpenConnectAuthResponse(ctx context.Context, requ
+@@ -1862,9 +2017,11 @@ func (s *StartedService) SubmitOpenConnectAuthResponse(ctx context.Context, requ
  	if err != nil {
  		return nil, err
  	}
@@ -1320,7 +1327,7 @@ index 2a9983c..ad503d3 100644
  
  	endpoint, err := resolveEndpoint[adapter.OpenConnectEndpoint](boxService, request.EndpointTag, C.TypeOpenConnect, "OpenConnect client")
  	if err != nil {
-@@ -1898,9 +2055,11 @@ func (s *StartedService) CancelOpenConnectAuthChallenge(ctx context.Context, req
+@@ -1899,9 +2056,11 @@ func (s *StartedService) CancelOpenConnectAuthChallenge(ctx context.Context, req
  	if err != nil {
  		return nil, err
  	}
@@ -1335,7 +1342,7 @@ index 2a9983c..ad503d3 100644
  
  	endpoint, err := resolveEndpoint[adapter.OpenConnectEndpoint](boxService, request.EndpointTag, C.TypeOpenConnect, "OpenConnect client")
  	if err != nil {
-@@ -2001,9 +2160,11 @@ func (s *StartedService) SubmitOpenVPNChallengeResponse(ctx context.Context, req
+@@ -2002,9 +2161,11 @@ func (s *StartedService) SubmitOpenVPNChallengeResponse(ctx context.Context, req
  	if err != nil {
  		return nil, err
  	}
@@ -1350,7 +1357,7 @@ index 2a9983c..ad503d3 100644
  
  	endpoint, err := resolveEndpoint[adapter.OpenVPNEndpoint](boxService, request.EndpointTag, C.TypeOpenVPNClient, "OpenVPN client")
  	if err != nil {
-@@ -2025,9 +2186,11 @@ func (s *StartedService) CancelOpenVPNChallenge(ctx context.Context, request *Op
+@@ -2026,9 +2187,11 @@ func (s *StartedService) CancelOpenVPNChallenge(ctx context.Context, request *Op
  	if err != nil {
  		return nil, err
  	}
@@ -1580,10 +1587,10 @@ index bc8b372..930e3df 100644
  	}
 diff --git a/experimental/libbox/endpoint_cleanup_test.go b/experimental/libbox/endpoint_cleanup_test.go
 new file mode 100644
-index 0000000..17100a1
+index 0000000..8ba2117
 --- /dev/null
 +++ b/experimental/libbox/endpoint_cleanup_test.go
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,195 @@
 +//go:build with_gvisor && with_wireguard && with_openvpn
 +
 +package libbox
@@ -1654,17 +1661,26 @@ index 0000000..17100a1
 +	})
 +}
 +
-+// The OpenVPN client builds its device and network stack the same way. Static-key mode, placeholder key material.
-+func TestCheckConfigReleasesOpenVPNStack(t *testing.T) {
++// The OpenVPN client builds its device and network stack the same way. Static-key mode, placeholder key material,
++// never contacted (the endpoint is not started).
++func cleanupTestOpenVPNEndpoint(t *testing.T) string {
++	t.Helper()
 +	lines := []string{"-----BEGIN OpenVPN Static key V1-----"}
 +	for i := 0; i < 16; i++ {
 +		lines = append(lines, strings.Repeat("0", 32))
 +	}
 +	lines = append(lines, "-----END OpenVPN Static key V1-----")
-+	key, _ := json.Marshal(lines)
-+	config := `{"log":{"disabled":true},"endpoints":[{"type":"openvpn-client","tag":"ovpn","server":"127.0.0.1","server_port":1194,` +
++	key, err := json.Marshal(lines)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return `{"type":"openvpn-client","tag":"ovpn","server":"127.0.0.1","server_port":1194,` +
 +		`"mode":"static_key","network":"udp","address":["10.8.0.2/30"],"peer_address":"10.8.0.1","topology":"p2p",` +
-+		`"static_key":` + string(key) + `,"key_direction":"client","cipher":"AES-256-CBC","auth":"SHA256"}]}`
++		`"static_key":` + string(key) + `,"key_direction":"client","cipher":"AES-256-CBC","auth":"SHA256"}`
++}
++
++func TestCheckConfigReleasesOpenVPNStack(t *testing.T) {
++	config := `{"log":{"disabled":true},"endpoints":[` + cleanupTestOpenVPNEndpoint(t) + `]}`
 +	assertNoGrowth(t, func(t *testing.T) {
 +		if err := CheckConfig(config); err != nil {
 +			t.Fatal(err)
@@ -1679,6 +1695,33 @@ index 0000000..17100a1
 +	assertNoGrowth(t, func(t *testing.T) {
 +		if err := CheckConfig(config); err == nil || !strings.Contains(err.Error(), "private key") {
 +			t.Fatalf("want a missing key error, got %v", err)
++		}
++	})
++}
++
++// Upstream validates DNS rule server references at the end of box.New, after the endpoints exist: a rule naming an
++// unknown server fails there, and both endpoints that were built are released.
++func TestFailedDNSRuleServerReleasesEndpoints(t *testing.T) {
++	config := `{"log":{"disabled":true},"dns":{"servers":[{"tag":"remote","type":"udp","server":"127.0.0.1"}],` +
++		`"rules":[{"domain":["example.com"],"action":"route","server":"missing"}]},` +
++		`"endpoints":[` + cleanupTestEndpoint + `,` + cleanupTestOpenVPNEndpoint(t) + `]}`
++	assertNoGrowth(t, func(t *testing.T) {
++		err := CheckConfig(config)
++		if err == nil || !strings.Contains(err.Error(), "server not found") {
++			t.Fatalf("want a missing DNS server error, got %v", err)
++		}
++	})
++}
++
++// The same for a route rule naming an unknown outbound, validated even later in box.New.
++func TestFailedRouteRuleOutboundReleasesEndpoints(t *testing.T) {
++	config := `{"log":{"disabled":true},` +
++		`"route":{"rules":[{"domain":["example.com"],"action":"route","outbound":"missing"}]},` +
++		`"endpoints":[` + cleanupTestEndpoint + `,` + cleanupTestOpenVPNEndpoint(t) + `]}`
++	assertNoGrowth(t, func(t *testing.T) {
++		err := CheckConfig(config)
++		if err == nil || !strings.Contains(err.Error(), "outbound not found") {
++			t.Fatalf("want a missing outbound error, got %v", err)
 +		}
 +	})
 +}
@@ -1744,7 +1787,7 @@ index 0000000..17100a1
 +	})
 +}
 diff --git a/protocol/openvpn/client.go b/protocol/openvpn/client.go
-index a0e585e..7c5880e 100644
+index 98f8f27..65f7d8a 100644
 --- a/protocol/openvpn/client.go
 +++ b/protocol/openvpn/client.go
 @@ -57,6 +57,8 @@ type ClientEndpoint struct {
@@ -1785,7 +1828,7 @@ index a0e585e..7c5880e 100644
 +	return c.closeErr
 +}
 diff --git a/protocol/wireguard/endpoint.go b/protocol/wireguard/endpoint.go
-index 4d51968..6d31495 100644
+index 32b1c07..e9b5c27 100644
 --- a/protocol/wireguard/endpoint.go
 +++ b/protocol/wireguard/endpoint.go
 @@ -47,6 +47,8 @@ type Endpoint struct {
@@ -1797,7 +1840,7 @@ index 4d51968..6d31495 100644
  }
  
  func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.WireGuardEndpointOptions) (adapter.Endpoint, error) {
-@@ -138,7 +140,7 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
+@@ -139,7 +141,7 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
  func (w *Endpoint) Start(stage adapter.StartStage, scope *adapter.Scope) error {
  	switch stage {
  	case adapter.StartStateInitialize:
@@ -1806,7 +1849,7 @@ index 4d51968..6d31495 100644
  	case adapter.StartStateStart:
  		return w.endpoint.Start(false)
  	case adapter.StartStatePostStart:
-@@ -157,6 +159,15 @@ func (w *Endpoint) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+@@ -158,6 +160,15 @@ func (w *Endpoint) Start(stage adapter.StartStage, scope *adapter.Scope) error {
  	return nil
  }
  
