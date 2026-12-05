@@ -1,5 +1,5 @@
 diff --git a/flow_dispatch.go b/flow_dispatch.go
-index aa03dba..e943534 100644
+index 26fcd6d..3a0e26c 100644
 --- a/flow_dispatch.go
 +++ b/flow_dispatch.go
 @@ -118,7 +118,7 @@ type ForwardDispatcher struct {
@@ -11,7 +11,7 @@ index aa03dba..e943534 100644
  
  	table        map[flowKey]*flowEntry
  	lastSweep    int64
-@@ -214,9 +214,9 @@ func (d *ForwardDispatcher) Dispatch(packet []byte) bool {
+@@ -216,9 +216,9 @@ func (d *ForwardDispatcher) Dispatch(packet []byte) bool {
  }
  
  func (d *ForwardDispatcher) dispatchParsed(packet []byte, parsed forwardPacket, miss judgeMiss) bool {
@@ -23,7 +23,7 @@ index aa03dba..e943534 100644
  		return false
  	}
  	key := parsed.flowKey()
-@@ -228,10 +228,10 @@ func (d *ForwardDispatcher) dispatchParsed(packet []byte, parsed forwardPacket,
+@@ -230,10 +230,10 @@ func (d *ForwardDispatcher) dispatchParsed(packet []byte, parsed forwardPacket,
  	}
  	if loaded {
  		handled := d.handleHit(key, entry, &parsed, packet, now)
@@ -36,7 +36,7 @@ index aa03dba..e943534 100644
  	if parsed.protocol == uint8(header.TCPProtocolNumber) &&
  		(parsed.tcpFlags&header.TCPFlagSyn == 0 || parsed.tcpFlags&header.TCPFlagAck != 0) {
  		return false
-@@ -298,6 +298,11 @@ func (d *ForwardDispatcher) judgeAndInstall(key flowKey, packet *forwardPacket,
+@@ -300,6 +300,11 @@ func (d *ForwardDispatcher) judgeAndInstall(key flowKey, packet *forwardPacket,
  }
  
  func (d *ForwardDispatcher) installVerdict(key flowKey, packet *forwardPacket, raw []byte, verdict FlowVerdict) bool {
@@ -48,7 +48,7 @@ index aa03dba..e943534 100644
  	if verdict.Transient {
  		if verdict.Action == ActionReject {
  			d.stageReject(packet)
-@@ -307,12 +312,30 @@ func (d *ForwardDispatcher) installVerdict(key flowKey, packet *forwardPacket, r
+@@ -309,12 +314,30 @@ func (d *ForwardDispatcher) installVerdict(key flowKey, packet *forwardPacket, r
  	if verdict.Action == ActionBypass && verdict.Port != nil {
  		verdict.Action = ActionFlow
  	}
@@ -84,7 +84,7 @@ index aa03dba..e943534 100644
  	switch verdict.Action {
  	case ActionFlow:
  		if verdict.Port != nil {
-@@ -613,8 +636,8 @@ func (d *ForwardDispatcher) Flush() {
+@@ -615,8 +638,8 @@ func (d *ForwardDispatcher) Flush() {
  	if d == nil || d.returnPath.closed.Load() {
  		return
  	}
@@ -108,7 +108,7 @@ index 2248f61..cf52115 100644
  		icmpForwarder.decisions = &t.transportDecisions[2]
  	}
 diff --git a/stack_gvisor_icmp.go b/stack_gvisor_icmp.go
-index d17263c..7e9fbb9 100644
+index 25c99e7..6b7761e 100644
 --- a/stack_gvisor_icmp.go
 +++ b/stack_gvisor_icmp.go
 @@ -21,10 +21,11 @@ import (
@@ -181,8 +181,8 @@ index d17263c..7e9fbb9 100644
  	f.completeEcho(id, key, pkt, verdict)
  	return true
  }
-@@ -146,6 +152,12 @@ func (f *ICMPForwarder) completeEcho(id stack.TransportEndpointID, key icmpFlowK
- 	case ActionReject, ActionDrop:
+@@ -149,6 +155,12 @@ func (f *ICMPForwarder) completeEcho(id stack.TransportEndpointID, key icmpFlowK
+ 	case ActionDrop:
  		return
  	case ActionFlow, ActionBypass:
 +		if target := verdict.Destination.Addr(); target.IsValid() && target != key.destination {
@@ -191,10 +191,10 @@ index d17263c..7e9fbb9 100644
 +			}
 +			return
 +		}
- 		if f.installFlow(key, verdict, pkt) {
- 			return
- 		}
-@@ -216,6 +228,9 @@ func (f *ICMPForwarder) completeEcho(id stack.TransportEndpointID, key icmpFlowK
+ 		if verdict.Port != nil {
+ 			if !f.installFlow(key, verdict, pkt) {
+ 				f.reject(id, pkt)
+@@ -231,6 +243,9 @@ func (f *ICMPForwarder) reject(id stack.TransportEndpointID, pkt *stack.PacketBu
  }
  
  func (f *ICMPForwarder) forwardCached(key icmpFlowKey, pkt *stack.PacketBuffer) bool {
@@ -303,16 +303,17 @@ index 0000000..dec0f29
 +}
 diff --git a/stack_gvisor_icmp_translate_test.go b/stack_gvisor_icmp_translate_test.go
 new file mode 100644
-index 0000000..932b232
+index 0000000..0c67241
 --- /dev/null
 +++ b/stack_gvisor_icmp_translate_test.go
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,267 @@
 +//go:build with_gvisor
 +
 +package tun
 +
 +import (
 +	"net/netip"
++	"sync"
 +	"testing"
 +
 +	"github.com/sagernet/sing-tun/gtcpip/header"
@@ -347,4 +348,229 @@ index 0000000..932b232
 +		}
 +		d.Close()
 +	}
++}
++
++// echoTranslatePort records what the dispatcher forwards, so a translated echo
++// is told apart from a locally answered one.
++type echoTranslatePort struct {
++	v4, v6  netip.Addr
++	access  sync.Mutex
++	packets [][]byte
++}
++
++func (p *echoTranslatePort) PortAddresses() (netip.Addr, netip.Addr) { return p.v4, p.v6 }
++func (*echoTranslatePort) PortMTU() uint32                           { return 1500 }
++func (*echoTranslatePort) AttachReturn(Return) error                 { return nil }
++func (*echoTranslatePort) DetachReturn(Return) error                 { return nil }
++
++func (p *echoTranslatePort) WritePackets(packets [][]byte) error {
++	p.access.Lock()
++	defer p.access.Unlock()
++	for _, packet := range packets {
++		p.packets = append(p.packets, append([]byte(nil), packet...))
++	}
++	return nil
++}
++
++func (p *echoTranslatePort) forwarded() [][]byte {
++	p.access.Lock()
++	defer p.access.Unlock()
++	return append([][]byte(nil), p.packets...)
++}
++
++// attachEchoTranslateDispatcher wires a dispatcher into the harness forwarder
++// the way stack_gvisor.go does for the real stack.
++func attachEchoTranslateDispatcher(t *testing.T, h *icmpDeferredHarness) *ForwardDispatcher {
++	t.Helper()
++	d := NewForwardDispatcher(nil, &pendingTestWriteback{}, nil, 0, 0)
++	t.Cleanup(d.Close)
++	h.forwarder.dispatcher = d
++	return d
++}
++
++// assertFragmentedEchoRejectedV4 checks the single reply is one host
++// unreachable quoting the whole reassembled echo. The quote carries the payload
++// that only the second fragment delivered, so a stage that answered per fragment
++// would not match.
++func assertFragmentedEchoRejectedV4(t *testing.T, raw []byte, wantIdent uint16) {
++	t.Helper()
++	if header.IPVersion(raw) != header.IPv4Version {
++		t.Fatalf("got IP version %d, want IPv4", header.IPVersion(raw))
++	}
++	ip := header.IPv4(raw)
++	if ip.TransportProtocol() != header.ICMPv4ProtocolNumber {
++		t.Fatalf("got protocol %d, want ICMPv4", ip.TransportProtocol())
++	}
++	icmpHdr := header.ICMPv4(ip.Payload())
++	if icmpHdr.Type() != header.ICMPv4DstUnreachable || icmpHdr.Code() != header.ICMPv4HostUnreachable {
++		t.Fatalf("got ICMPv4 type=%d code=%d, want DstUnreachable/HostUnreachable", icmpHdr.Type(), icmpHdr.Code())
++	}
++	quoted := header.IPv4(icmpHdr.Payload())
++	if quoted.FragmentOffset() != 0 {
++		t.Fatalf("quoted datagram still carries fragment offset %d", quoted.FragmentOffset())
++	}
++	quotedICMP := header.ICMPv4(quoted.Payload())
++	if quotedICMP.Type() != header.ICMPv4Echo || quotedICMP.Ident() != wantIdent {
++		t.Fatalf("quoted echo type=%d ident=%d, want type=%d ident=%d", quotedICMP.Type(), quotedICMP.Ident(), header.ICMPv4Echo, wantIdent)
++	}
++	if got := len(quotedICMP.Payload()); got != fragmentedEchoPayload {
++		t.Fatalf("quoted echo carries %d payload bytes, want %d: the quote is not the reassembled datagram", got, fragmentedEchoPayload)
++	}
++}
++
++// assertFragmentedEchoRejectedV6 checks the single reply is one network
++// unreachable. After reassembly the quote still starts with the first fragment's
++// IPv6 fragment header, so the quoted echo sits behind it. The quoted base header
++// keeps that fragment's payload length, so the bytes are read from the quote
++// itself rather than from the header field.
++func assertFragmentedEchoRejectedV6(t *testing.T, raw []byte, wantIdent uint16) {
++	t.Helper()
++	if header.IPVersion(raw) != header.IPv6Version {
++		t.Fatalf("got IP version %d, want IPv6", header.IPVersion(raw))
++	}
++	ip := header.IPv6(raw)
++	if ip.TransportProtocol() != header.ICMPv6ProtocolNumber {
++		t.Fatalf("got protocol %d, want ICMPv6", ip.TransportProtocol())
++	}
++	icmpHdr := header.ICMPv6(ip.Payload())
++	if icmpHdr.Type() != header.ICMPv6DstUnreachable || icmpHdr.Code() != header.ICMPv6NetworkUnreachable {
++		t.Fatalf("got ICMPv6 type=%d code=%d, want DstUnreachable/NetworkUnreachable", icmpHdr.Type(), icmpHdr.Code())
++	}
++	quoted := []byte(header.IPv6(icmpHdr.Payload()))
++	if len(quoted) < header.IPv6MinimumSize+header.IPv6FragmentHeaderSize {
++		t.Fatalf("quote is %d bytes, want at least the address header plus a fragment header", len(quoted))
++	}
++	// The IPv6 stack keeps the first fragment's fragment header attached after
++	// reassembly, so the quoted echo starts behind it.
++	if got := uint8(header.IPv6(quoted).TransportProtocol()); got != uint8(header.IPv6FragmentExtHdrIdentifier) {
++		t.Fatalf("quoted datagram carries next header %d, want the fragment header (%d)", got, uint8(header.IPv6FragmentExtHdrIdentifier))
++	}
++	quotedICMP := header.ICMPv6(quoted[header.IPv6MinimumSize+header.IPv6FragmentHeaderSize:])
++	if quotedICMP.Type() != header.ICMPv6EchoRequest || quotedICMP.Ident() != wantIdent {
++		t.Fatalf("quoted echo type=%d ident=%d, want type=%d ident=%d", quotedICMP.Type(), quotedICMP.Ident(), header.ICMPv6EchoRequest, wantIdent)
++	}
++	if got := len(quotedICMP.Payload()); got != fragmentedEchoPayload {
++		t.Fatalf("quoted echo carries %d payload bytes, want %d: the quote is not the reassembled datagram", got, fragmentedEchoPayload)
++	}
++}
++
++func echoTranslateTableSize(d *ForwardDispatcher) int {
++	d.access.Lock()
++	defer d.access.Unlock()
++	return len(d.table)
++}
++
++// A translation into the other IP family cannot be carried by this stack. The
++// echo is dropped quietly: no local reply, no unreachable, no port write.
++func TestEchoTranslatedOtherFamilyDrops(t *testing.T) {
++	port := &echoTranslatePort{v4: netip.MustParseAddr("192.0.2.99"), v6: netip.MustParseAddr("2001:db8::99")}
++	h := newICMPDeferredHarness(t, FlowVerdict{
++		Action:      ActionFlow,
++		Port:        port,
++		Destination: netip.MustParseAddrPort("[2001:db8::42]:43"),
++	})
++	d := attachEchoTranslateDispatcher(t, h)
++	h.injectEchoV4(0x601)
++	h.resolvePending()
++	if got := h.ep.NumQueued(); got != 0 {
++		t.Fatalf("got %d queued packets for a cross-family translation, want 0", got)
++	}
++	if got := port.forwarded(); len(got) != 0 {
++		t.Fatalf("got %d packets forwarded for a cross-family translation, want 0", len(got))
++	}
++	if got := echoTranslateTableSize(d); got != 0 {
++		t.Fatalf("got %d dispatcher entries for a cross-family translation, want 0", got)
++	}
++}
++
++// Without an admitted port there is nothing to forward to and nothing to
++// install: the translated echo is dropped instead of reaching installFlow.
++func TestEchoTranslatedWithoutPortDrops(t *testing.T) {
++	h := newICMPDeferredHarness(t, FlowVerdict{
++		Action:      ActionFlow,
++		Destination: netip.MustParseAddrPort("198.51.100.42:43"),
++	})
++	d := attachEchoTranslateDispatcher(t, h)
++	h.injectEchoV4(0x602)
++	h.resolvePending()
++	if got := h.ep.NumQueued(); got != 0 {
++		t.Fatalf("got %d queued packets for a portless translation, want 0", got)
++	}
++	if got := echoTranslateTableSize(d); got != 0 {
++		t.Fatalf("got %d dispatcher entries for a portless translation, want 0", got)
++	}
++}
++
++// A same-family translation with a port goes out through the dispatcher once
++// and is never answered locally.
++func TestEchoTranslatedSameFamilyForwards(t *testing.T) {
++	port := &echoTranslatePort{v4: netip.MustParseAddr("192.0.2.99"), v6: netip.MustParseAddr("2001:db8::99")}
++	target := netip.MustParseAddr("198.51.100.42")
++	h := newICMPDeferredHarness(t, FlowVerdict{
++		Action:      ActionFlow,
++		Port:        port,
++		Destination: netip.AddrPortFrom(target, 43),
++	})
++	d := attachEchoTranslateDispatcher(t, h)
++	h.injectEchoV4(0x603)
++	h.resolvePending()
++	forwarded := port.forwarded()
++	if len(forwarded) != 1 {
++		t.Fatalf("got %d forwarded packets for a translated echo, want 1", len(forwarded))
++	}
++	if got := h.ep.NumQueued(); got != 0 {
++		t.Fatalf("got %d queued packets for a translated echo, want 0", got)
++	}
++	raw := forwarded[0]
++	if header.IPVersion(raw) != header.IPv4Version {
++		t.Fatalf("got IP version %d for a forwarded echo, want IPv4", header.IPVersion(raw))
++	}
++	if got := netip.AddrFrom4(header.IPv4(raw).DestinationAddress().As4()); got != target {
++		t.Fatalf("got forwarded destination %s, want %s", got, target)
++	}
++	if got := echoTranslateTableSize(d); got != 1 {
++		t.Fatalf("got %d dispatcher entries for a translated echo, want 1", got)
++	}
++}
++
++// A reassembled echo gets the same verdict as an unfragmented one: one
++// unreachable, quoting the whole datagram it reassembled.
++func TestFragmentedEchoReject(t *testing.T) {
++	t.Run("v4", func(t *testing.T) {
++		h := newICMPDeferredHarness(t, FlowVerdict{Action: ActionReject})
++		h.injectFragmentedEchoV4(fragmentedEchoIdent)
++		h.resolvePending()
++		assertFragmentedEchoRejectedV4(t, h.readSinglePacket(), fragmentedEchoIdent)
++	})
++	t.Run("v6", func(t *testing.T) {
++		h := newICMPDeferredHarness(t, FlowVerdict{Action: ActionReject})
++		h.injectFragmentedEchoV6(fragmentedEchoIdent)
++		h.resolvePending()
++		assertFragmentedEchoRejectedV6(t, h.readSinglePacket(), fragmentedEchoIdent)
++	})
++}
++
++// A port that refuses the install owes the sender of a reassembled echo exactly
++// one unreachable too, and it must never see the packet.
++func TestFragmentedEchoInstallFailureRejects(t *testing.T) {
++	t.Run("v4", func(t *testing.T) {
++		port := &icmpDeferredPort{v4: netip.MustParseAddr("192.0.2.99"), v6: netip.MustParseAddr("2001:db8::99")}
++		h := newICMPDeferredHarness(t, FlowVerdict{Action: ActionFlow, Port: port})
++		h.injectFragmentedEchoV4(fragmentedEchoIdent)
++		h.resolvePending()
++		if got := port.writes.Load(); got != 0 {
++			t.Fatalf("port received %d writes for a refused install, want 0", got)
++		}
++		assertFragmentedEchoRejectedV4(t, h.readSinglePacket(), fragmentedEchoIdent)
++	})
++	t.Run("v6", func(t *testing.T) {
++		port := &icmpDeferredPort{v4: netip.MustParseAddr("192.0.2.99"), v6: netip.MustParseAddr("2001:db8::99")}
++		h := newICMPDeferredHarness(t, FlowVerdict{Action: ActionFlow, Port: port})
++		h.injectFragmentedEchoV6(fragmentedEchoIdent)
++		h.resolvePending()
++		if got := port.writes.Load(); got != 0 {
++			t.Fatalf("port received %d writes for a refused install, want 0", got)
++		}
++		assertFragmentedEchoRejectedV6(t, h.readSinglePacket(), fragmentedEchoIdent)
++	})
 +}

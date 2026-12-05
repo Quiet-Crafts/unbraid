@@ -242,7 +242,7 @@ index 0000000..576f64a
 +	p.packets = nil
 +}
 diff --git a/flow_dispatch.go b/flow_dispatch.go
-index 56b72f5..aa03dba 100644
+index d0cc1e7..26fcd6d 100644
 --- a/flow_dispatch.go
 +++ b/flow_dispatch.go
 @@ -110,6 +110,8 @@ func (f *forwardFlow) observeReverse(packet *forwardPacket, now int64) {
@@ -254,7 +254,7 @@ index 56b72f5..aa03dba 100644
  	epoch       time.Time
  	handler     Handler
  	writeback   ForwardWriteback
-@@ -153,6 +155,7 @@ func NewForwardDispatcher(handler Handler, writeback ForwardWriteback, logger lo
+@@ -155,6 +157,7 @@ func NewForwardDispatcher(handler Handler, writeback ForwardWriteback, logger lo
  		table:       make(map[flowKey]*flowEntry),
  		ports:       make(map[Port]*portNAT),
  	}
@@ -262,7 +262,7 @@ index 56b72f5..aa03dba 100644
  	if dispatcher.udpTimeout <= 0 {
  		dispatcher.udpTimeout = defaultUDPTimeout
  	}
-@@ -171,6 +174,9 @@ func (d *ForwardDispatcher) Close() {
+@@ -173,6 +176,9 @@ func (d *ForwardDispatcher) Close() {
  	if d == nil {
  		return
  	}
@@ -272,7 +272,7 @@ index 56b72f5..aa03dba 100644
  	d.returnPath.closed.Store(true)
  	d.access.Lock()
  	flows := make([]*forwardFlow, 0, len(d.table))
-@@ -194,6 +200,8 @@ func (d *ForwardDispatcher) Close() {
+@@ -196,6 +202,8 @@ func (d *ForwardDispatcher) Close() {
  	}
  }
  
@@ -281,7 +281,7 @@ index 56b72f5..aa03dba 100644
  func (d *ForwardDispatcher) Dispatch(packet []byte) bool {
  	if d == nil || d.returnPath.closed.Load() {
  		return false
-@@ -202,6 +210,10 @@ func (d *ForwardDispatcher) Dispatch(packet []byte) bool {
+@@ -204,6 +212,10 @@ func (d *ForwardDispatcher) Dispatch(packet []byte) bool {
  	if !ok || parsed.fragment || !parsed.hasFlow {
  		return false
  	}
@@ -292,7 +292,7 @@ index 56b72f5..aa03dba 100644
  	d.access.RLock()
  	if d.returnPath.closed.Load() {
  		d.access.RUnlock()
-@@ -224,6 +236,9 @@ func (d *ForwardDispatcher) Dispatch(packet []byte) bool {
+@@ -226,6 +238,9 @@ func (d *ForwardDispatcher) Dispatch(packet []byte) bool {
  		(parsed.tcpFlags&header.TCPFlagSyn == 0 || parsed.tcpFlags&header.TCPFlagAck != 0) {
  		return false
  	}
@@ -302,7 +302,7 @@ index 56b72f5..aa03dba 100644
  	return d.judgeAndInstall(key, &parsed, packet)
  }
  
-@@ -279,6 +294,16 @@ func (d *ForwardDispatcher) judgeAndInstall(key flowKey, packet *forwardPacket,
+@@ -281,6 +296,16 @@ func (d *ForwardDispatcher) judgeAndInstall(key flowKey, packet *forwardPacket,
  		firstPacket = header.UDP(packet.transport).Payload()
  	}
  	verdict := d.handler.JudgeFlow(packet.protocol, packet.source, packet.destination, firstPacket)
@@ -319,7 +319,7 @@ index 56b72f5..aa03dba 100644
  	if verdict.Action == ActionBypass && verdict.Port != nil {
  		verdict.Action = ActionFlow
  	}
-@@ -578,6 +603,9 @@ func (d *ForwardDispatcher) ResetNetwork() {
+@@ -580,6 +605,9 @@ func (d *ForwardDispatcher) ResetNetwork() {
  	if d == nil {
  		return
  	}
@@ -1019,7 +1019,7 @@ index 6f889ed..36faf05 100644
 +	}
  }
 diff --git a/stack_gvisor_icmp.go b/stack_gvisor_icmp.go
-index 360f600..d17263c 100644
+index cbe0cb4..25c99e7 100644
 --- a/stack_gvisor_icmp.go
 +++ b/stack_gvisor_icmp.go
 @@ -21,9 +21,10 @@ import (
@@ -1036,7 +1036,7 @@ index 360f600..d17263c 100644
  
  	returnPath icmpForwarderReturn
  
-@@ -97,35 +98,61 @@ func (f *ICMPForwarder) Close() error {
+@@ -97,41 +98,67 @@ func (f *ICMPForwarder) Close() error {
  }
  
  func (f *ICMPForwarder) HandlePacket(id stack.TransportEndpointID, pkt *stack.PacketBuffer) bool {
@@ -1073,19 +1073,24 @@ index 360f600..d17263c 100644
 -			nil,
 -		)
 -		switch verdict.Action {
--		case ActionReject, ActionDrop:
+-		case ActionReject:
+-			f.reject(id, pkt)
+-			return true
+-		case ActionDrop:
 -			return true
 -		case ActionFlow, ActionBypass:
--			if f.installFlow(key, verdict, pkt) {
+-			if verdict.Port != nil {
+-				if !f.installFlow(key, verdict, pkt) {
+-					f.reject(id, pkt)
+-				}
 -				return true
--			}
 +		key.identifier = h.Ident()
 +		protocol = header.ICMPv6ProtocolNumber
 +	} else {
 +		h := header.ICMPv4(pkt.TransportHeader().Slice())
 +		if h.Type() != header.ICMPv4Echo || h.Code() != 0 {
 +			return false
- 		}
++		}
 +		key.identifier = h.Ident()
 +	}
 +	source := netip.AddrPortFrom(key.source, key.identifier)
@@ -1109,12 +1114,18 @@ index 360f600..d17263c 100644
 +
 +func (f *ICMPForwarder) completeEcho(id stack.TransportEndpointID, key icmpFlowKey, pkt *stack.PacketBuffer, verdict FlowVerdict) {
 +	switch verdict.Action {
-+	case ActionReject, ActionDrop:
++	case ActionReject:
++		f.reject(id, pkt)
++		return
++	case ActionDrop:
 +		return
 +	case ActionFlow, ActionBypass:
-+		if f.installFlow(key, verdict, pkt) {
++		if verdict.Port != nil {
++			if !f.installFlow(key, verdict, pkt) {
++				f.reject(id, pkt)
+ 			}
 +			return
-+		}
+ 		}
 +	}
 +	if !key.v6 {
 +		ipHdr := header.IPv4(pkt.NetworkHeader().Slice())
@@ -1122,7 +1133,7 @@ index 360f600..d17263c 100644
  		icmpHdr.SetType(header.ICMPv4EchoReply)
  		sourceAddress := ipHdr.SourceAddress()
  		ipHdr.SetSourceAddress(ipHdr.DestinationAddress())
-@@ -136,7 +163,7 @@ func (f *ICMPForwarder) HandlePacket(id stack.TransportEndpointID, pkt *stack.Pa
+@@ -142,7 +169,7 @@ func (f *ICMPForwarder) HandlePacket(id stack.TransportEndpointID, pkt *stack.Pa
  		outgoingEP, gErr := f.stack.GetNetworkEndpoint(DefaultNIC, header.IPv4ProtocolNumber)
  		if gErr != nil {
  			f.logger.Error(E.Cause(gonet.TranslateNetstackError(gErr), "get IPv4 network endpoint"))
@@ -1131,7 +1142,7 @@ index 360f600..d17263c 100644
  		}
  		route, gErr := f.stack.FindRoute(
  			DefaultNIC,
-@@ -147,47 +174,14 @@ func (f *ICMPForwarder) HandlePacket(id stack.TransportEndpointID, pkt *stack.Pa
+@@ -153,53 +180,14 @@ func (f *ICMPForwarder) HandlePacket(id stack.TransportEndpointID, pkt *stack.Pa
  		)
  		if gErr != nil {
  			f.logger.Error(E.Cause(gonet.TranslateNetstackError(gErr), "find IPv4 route"))
@@ -1171,17 +1182,23 @@ index 360f600..d17263c 100644
 -			nil,
 -		)
 -		switch verdict.Action {
--		case ActionReject, ActionDrop:
+-		case ActionReject:
+-			f.reject(id, pkt)
+-			return true
+-		case ActionDrop:
 -			return true
 -		case ActionFlow, ActionBypass:
--			if f.installFlow(key, verdict, pkt) {
+-			if verdict.Port != nil {
+-				if !f.installFlow(key, verdict, pkt) {
+-					f.reject(id, pkt)
+-				}
 -				return true
 -			}
 -		}
  		icmpHdr.SetType(header.ICMPv6EchoReply)
  		sourceAddress := ipHdr.SourceAddress()
  		ipHdr.SetSourceAddress(ipHdr.DestinationAddress())
-@@ -202,7 +196,7 @@ func (f *ICMPForwarder) HandlePacket(id stack.TransportEndpointID, pkt *stack.Pa
+@@ -214,7 +202,7 @@ func (f *ICMPForwarder) HandlePacket(id stack.TransportEndpointID, pkt *stack.Pa
  		outgoingEP, gErr := f.stack.GetNetworkEndpoint(DefaultNIC, header.IPv6ProtocolNumber)
  		if gErr != nil {
  			f.logger.Error(E.Cause(gonet.TranslateNetstackError(gErr), "get IPv6 network endpoint"))
@@ -1190,7 +1207,7 @@ index 360f600..d17263c 100644
  		}
  		route, gErr := f.stack.FindRoute(
  			DefaultNIC,
-@@ -213,11 +207,11 @@ func (f *ICMPForwarder) HandlePacket(id stack.TransportEndpointID, pkt *stack.Pa
+@@ -225,11 +213,11 @@ func (f *ICMPForwarder) HandlePacket(id stack.TransportEndpointID, pkt *stack.Pa
  		)
  		if gErr != nil {
  			f.logger.Error(E.Cause(gonet.TranslateNetstackError(gErr), "find IPv6 route"))
@@ -1204,6 +1221,433 @@ index 360f600..d17263c 100644
  	}
  }
  
+diff --git a/stack_gvisor_icmp_deferred_test.go b/stack_gvisor_icmp_deferred_test.go
+new file mode 100644
+index 0000000..f3867a6
+--- /dev/null
++++ b/stack_gvisor_icmp_deferred_test.go
+@@ -0,0 +1,421 @@
++//go:build with_gvisor
++
++package tun
++
++import (
++	"context"
++	"net/netip"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sagernet/gvisor/pkg/buffer"
++	"github.com/sagernet/gvisor/pkg/tcpip"
++	"github.com/sagernet/gvisor/pkg/tcpip/checksum"
++	"github.com/sagernet/gvisor/pkg/tcpip/header"
++	"github.com/sagernet/gvisor/pkg/tcpip/link/channel"
++	"github.com/sagernet/gvisor/pkg/tcpip/stack"
++)
++
++type icmpDeferredPolicy struct {
++	Handler
++	begin func(uint8, netip.AddrPort, netip.AddrPort) (FlowVerdict, *PendingFlowDecision)
++}
++
++func (p *icmpDeferredPolicy) BeginFlow(network uint8, src, dst netip.AddrPort, _ []byte) (FlowVerdict, *PendingFlowDecision) {
++	return p.begin(network, src, dst)
++}
++
++func (*icmpDeferredPolicy) JudgeFlow(uint8, netip.AddrPort, netip.AddrPort, []byte) FlowVerdict {
++	panic("unexpected synchronous JudgeFlow call in deferred ICMP test")
++}
++
++type icmpDeferredPort struct {
++	v4, v6 netip.Addr
++	writes atomic.Int32
++}
++
++func (p *icmpDeferredPort) PortAddresses() (netip.Addr, netip.Addr) { return p.v4, p.v6 }
++func (*icmpDeferredPort) PortMTU() uint32                           { return 1500 }
++func (*icmpDeferredPort) AttachReturn(Return) error                 { return nil }
++func (*icmpDeferredPort) DetachReturn(Return) error                 { return nil }
++func (p *icmpDeferredPort) WritePackets(pkts [][]byte) error {
++	p.writes.Add(int32(len(pkts)))
++	return nil
++}
++
++type icmpDeferredHarness struct {
++	t           *testing.T
++	ep          *channel.Endpoint
++	forwarder   *ICMPForwarder
++	started     chan struct{}
++	startedOnce sync.Once
++	release     chan struct{}
++}
++
++func newICMPDeferredHarness(t *testing.T, verdict FlowVerdict) *icmpDeferredHarness {
++	t.Helper()
++	h := &icmpDeferredHarness{t: t, started: make(chan struct{}), release: make(chan struct{})}
++	policy := &icmpDeferredPolicy{
++		begin: func(_ uint8, _, _ netip.AddrPort) (FlowVerdict, *PendingFlowDecision) {
++			return FlowVerdict{}, &PendingFlowDecision{
++				Resolver: "test",
++				Resolve: func(ctx context.Context) FlowVerdict {
++					// A replayed packet starts a second exchange on the same key.
++					h.startedOnce.Do(func() { close(h.started) })
++					select {
++					case <-h.release:
++						return verdict
++					case <-ctx.Done():
++						return FlowVerdict{Action: ActionDrop}
++					}
++				},
++			}
++		},
++	}
++	ep := channel.New(16, 1500, "")
++	ip, err := NewGVisorStack(ep)
++	if err != nil {
++		ep.Close()
++		t.Fatal(err)
++	}
++	f := NewICMPForwarder(ip, policy, nil)
++	f.decisions = new(flowDecisionQueue)
++	ip.SetTransportProtocolHandler(header.ICMPv4ProtocolNumber, f.HandlePacket)
++	ip.SetTransportProtocolHandler(header.ICMPv6ProtocolNumber, f.HandlePacket)
++	h.ep, h.forwarder = ep, f
++	t.Cleanup(func() {
++		f.decisions.invalidate(true)
++		f.decisions.workers.Wait()
++		f.Close()
++		ip.Close()
++		ip.Wait()
++		ep.Close()
++	})
++	return h
++}
++
++func (h *icmpDeferredHarness) waitStarted() {
++	h.t.Helper()
++	select {
++	case <-h.started:
++	case <-time.After(3 * time.Second):
++		h.t.Fatal("timed out waiting for deferred ICMP resolver to start")
++	}
++	if got := h.ep.NumQueued(); got != 0 {
++		h.t.Fatalf("got %d packets while decision pending, want 0", got)
++	}
++}
++
++func (h *icmpDeferredHarness) resolvePending() {
++	h.t.Helper()
++	h.waitStarted()
++	close(h.release)
++	h.forwarder.decisions.workers.Wait()
++}
++
++func (h *icmpDeferredHarness) injectEchoV4(ident uint16) {
++	src := tcpip.AddrFrom4([4]byte{192, 0, 2, 2})
++	dst := tcpip.AddrFrom4([4]byte{198, 51, 100, 5})
++	raw := make([]byte, header.IPv4MinimumSize+header.ICMPv4MinimumSize)
++	iph := header.IPv4(raw)
++	iph.Encode(&header.IPv4Fields{
++		TotalLength: uint16(len(raw)), TTL: 64, Protocol: uint8(header.ICMPv4ProtocolNumber),
++		SrcAddr: src, DstAddr: dst,
++	})
++	iph.SetChecksum(^iph.CalculateChecksum())
++	icmp := header.ICMPv4(iph.Payload())
++	icmp.SetType(header.ICMPv4Echo)
++	icmp.SetIdent(ident)
++	icmp.SetChecksum(header.ICMPv4Checksum(icmp, 0))
++	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(raw)})
++	h.ep.InjectInbound(header.IPv4ProtocolNumber, pkt)
++	pkt.DecRef()
++}
++
++func (h *icmpDeferredHarness) injectEchoV6(ident uint16) {
++	src := tcpip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2})
++	dst := tcpip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 5})
++	raw := make([]byte, header.IPv6MinimumSize+header.ICMPv6MinimumSize)
++	iph := header.IPv6(raw)
++	iph.Encode(&header.IPv6Fields{
++		PayloadLength: header.ICMPv6MinimumSize, TransportProtocol: header.ICMPv6ProtocolNumber,
++		HopLimit: 64, SrcAddr: src, DstAddr: dst,
++	})
++	icmp := header.ICMPv6(iph.Payload())
++	icmp.SetType(header.ICMPv6EchoRequest)
++	icmp.SetIdent(ident)
++	icmp.SetChecksum(header.ICMPv6Checksum(header.ICMPv6ChecksumParams{Header: icmp, Src: src, Dst: dst}))
++	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(raw)})
++	h.ep.InjectInbound(header.IPv6ProtocolNumber, pkt)
++	pkt.DecRef()
++}
++
++const (
++	// fragmentedEchoIdent identifies the echoes the fragmentation helpers send.
++	fragmentedEchoIdent = uint16(0x0607)
++	// fragmentedEchoPayload is the echo data carried behind the ICMP header.
++	fragmentedEchoPayload = 8
++)
++
++// injectFragmentedEchoV4 sends one ICMPv4 echo as two IPv4 fragments, so only a
++// reassembled datagram reaches the ICMP stage.
++func (h *icmpDeferredHarness) injectFragmentedEchoV4(ident uint16) {
++	src := tcpip.AddrFrom4([4]byte{192, 0, 2, 2})
++	dst := tcpip.AddrFrom4([4]byte{198, 51, 100, 5})
++	echo := make([]byte, header.ICMPv4MinimumSize+fragmentedEchoPayload)
++	icmpHdr := header.ICMPv4(echo)
++	icmpHdr.SetType(header.ICMPv4Echo)
++	icmpHdr.SetIdent(ident)
++	for i := range icmpHdr.Payload() {
++		icmpHdr.Payload()[i] = byte(i + 1)
++	}
++	icmpHdr.SetChecksum(header.ICMPv4Checksum(icmpHdr[:header.ICMPv4MinimumSize], checksum.Checksum(icmpHdr.Payload(), 0)))
++	for _, fragment := range [...]struct {
++		payload []byte
++		offset  uint16
++		more    bool
++	}{
++		{payload: echo[:header.ICMPv4MinimumSize], more: true},
++		// IPv4Fields.FragmentOffset counts bytes, not 8-byte units.
++		{payload: echo[header.ICMPv4MinimumSize:], offset: header.ICMPv4MinimumSize},
++	} {
++		raw := make([]byte, header.IPv4MinimumSize+len(fragment.payload))
++		iph := header.IPv4(raw)
++		var flags uint8
++		if fragment.more {
++			flags = uint8(header.IPv4FlagMoreFragments)
++		}
++		iph.Encode(&header.IPv4Fields{
++			TotalLength: uint16(len(raw)), ID: 0x1234, Flags: flags, FragmentOffset: fragment.offset,
++			TTL: 64, Protocol: uint8(header.ICMPv4ProtocolNumber),
++			SrcAddr: src, DstAddr: dst,
++		})
++		iph.SetChecksum(^iph.CalculateChecksum())
++		copy(iph.Payload(), fragment.payload)
++		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(raw)})
++		h.ep.InjectInbound(header.IPv4ProtocolNumber, pkt)
++		pkt.DecRef()
++	}
++}
++
++// injectFragmentedEchoV6 sends one ICMPv6 echo as two fragments. The first
++// fragment's network header keeps the fragment header after reassembly, which is
++// the shape later stages have to understand.
++func (h *icmpDeferredHarness) injectFragmentedEchoV6(ident uint16) {
++	src := tcpip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2})
++	dst := tcpip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 5})
++	echo := make([]byte, header.ICMPv6MinimumSize+fragmentedEchoPayload)
++	icmpHdr := header.ICMPv6(echo)
++	icmpHdr.SetType(header.ICMPv6EchoRequest)
++	icmpHdr.SetIdent(ident)
++	for i := range icmpHdr.Payload() {
++		icmpHdr.Payload()[i] = byte(i + 1)
++	}
++	icmpHdr.SetChecksum(header.ICMPv6Checksum(header.ICMPv6ChecksumParams{
++		Header:      icmpHdr[:header.ICMPv6MinimumSize],
++		Src:         src,
++		Dst:         dst,
++		PayloadCsum: checksum.Checksum(icmpHdr.Payload(), 0),
++		PayloadLen:  len(icmpHdr.Payload()),
++	}))
++	for _, fragment := range [...]struct {
++		payload []byte
++		offset  uint16
++		more    bool
++	}{
++		{payload: echo[:header.ICMPv6MinimumSize], more: true},
++		// IPv6SerializableFragmentExtHdr.FragmentOffset counts 8-byte units.
++		{payload: echo[header.ICMPv6MinimumSize:], offset: header.ICMPv6MinimumSize / 8},
++	} {
++		raw := make([]byte, header.IPv6MinimumSize+header.IPv6FragmentHeaderSize+len(fragment.payload))
++		iph := header.IPv6(raw)
++		iph.Encode(&header.IPv6Fields{
++			PayloadLength:     uint16(header.IPv6FragmentHeaderSize + len(fragment.payload)),
++			TransportProtocol: header.ICMPv6ProtocolNumber,
++			HopLimit:          64,
++			SrcAddr:           src,
++			DstAddr:           dst,
++			ExtensionHeaders: header.IPv6ExtHdrSerializer{&header.IPv6SerializableFragmentExtHdr{
++				FragmentOffset: fragment.offset,
++				M:              fragment.more,
++				Identification: 0x1234,
++			}},
++		})
++		copy(iph.Payload()[header.IPv6FragmentHeaderSize:], fragment.payload)
++		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(raw)})
++		h.ep.InjectInbound(header.IPv6ProtocolNumber, pkt)
++		pkt.DecRef()
++	}
++}
++
++func (h *icmpDeferredHarness) readQueuedPackets(want int) [][]byte {
++	h.t.Helper()
++	if got := h.ep.NumQueued(); got != want {
++		h.t.Fatalf("got %d queued packets, want %d", got, want)
++	}
++	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
++	defer cancel()
++	packets := make([][]byte, 0, want)
++	for i := 0; i < want; i++ {
++		pkt := h.ep.ReadContext(ctx)
++		if pkt == nil {
++			h.t.Fatalf("read %d queued packets, want %d", i, want)
++		}
++		view := pkt.ToView()
++		packets = append(packets, append([]byte(nil), view.AsSlice()...))
++		view.Release()
++		pkt.DecRef()
++	}
++	return packets
++}
++
++func (h *icmpDeferredHarness) readSinglePacket() []byte {
++	h.t.Helper()
++	return h.readQueuedPackets(1)[0]
++}
++
++func assertICMPv4Unreachable(t *testing.T, raw []byte, wantIdent uint16) {
++	t.Helper()
++	if header.IPVersion(raw) != header.IPv4Version {
++		t.Fatalf("got IP version %d, want IPv4", header.IPVersion(raw))
++	}
++	ip := header.IPv4(raw)
++	if ip.TransportProtocol() != header.ICMPv4ProtocolNumber {
++		t.Fatalf("got protocol %d, want ICMPv4", ip.TransportProtocol())
++	}
++	icmp := header.ICMPv4(ip.Payload())
++	if icmp.Type() != header.ICMPv4DstUnreachable || icmp.Code() != header.ICMPv4HostUnreachable {
++		t.Fatalf("got ICMPv4 type=%d code=%d, want DstUnreachable/HostUnreachable", icmp.Type(), icmp.Code())
++	}
++	if len(icmp.Payload()) < header.IPv4MinimumSize+header.ICMPv4MinimumSize {
++		t.Fatalf("unreachable payload too short: %d", len(icmp.Payload()))
++	}
++	quotedICMP := header.ICMPv4(header.IPv4(icmp.Payload()).Payload())
++	if quotedICMP.Type() != header.ICMPv4Echo || quotedICMP.Ident() != wantIdent {
++		t.Fatalf("quoted echo type=%d ident=%d, want type=%d ident=%d", quotedICMP.Type(), quotedICMP.Ident(), header.ICMPv4Echo, wantIdent)
++	}
++}
++
++func TestICMPDeferredEchoV4Reject(t *testing.T) {
++	h := newICMPDeferredHarness(t, FlowVerdict{Action: ActionReject})
++	h.injectEchoV4(0x101)
++	h.resolvePending()
++	assertICMPv4Unreachable(t, h.readSinglePacket(), 0x101)
++}
++
++func TestICMPDeferredEchoV6Reject(t *testing.T) {
++	h := newICMPDeferredHarness(t, FlowVerdict{Action: ActionReject})
++	h.injectEchoV6(0x202)
++	h.resolvePending()
++	raw := h.readSinglePacket()
++	if header.IPVersion(raw) != header.IPv6Version {
++		t.Fatalf("got IP version %d, want IPv6", header.IPVersion(raw))
++	}
++	ip := header.IPv6(raw)
++	if ip.TransportProtocol() != header.ICMPv6ProtocolNumber {
++		t.Fatalf("got protocol %d, want ICMPv6", ip.TransportProtocol())
++	}
++	icmp := header.ICMPv6(ip.Payload())
++	if icmp.Type() != header.ICMPv6DstUnreachable || icmp.Code() != header.ICMPv6NetworkUnreachable {
++		t.Fatalf("got ICMPv6 type=%d code=%d, want DstUnreachable/NetworkUnreachable", icmp.Type(), icmp.Code())
++	}
++	if len(icmp.Payload()) < header.IPv6MinimumSize+header.ICMPv6MinimumSize {
++		t.Fatalf("unreachable payload too short: %d", len(icmp.Payload()))
++	}
++	quotedICMP := header.ICMPv6(header.IPv6(icmp.Payload()).Payload())
++	if quotedICMP.Type() != header.ICMPv6EchoRequest || quotedICMP.Ident() != 0x202 {
++		t.Fatalf("quoted echo type=%d ident=%d, want type=%d ident=%d", quotedICMP.Type(), quotedICMP.Ident(), header.ICMPv6EchoRequest, 0x202)
++	}
++}
++
++func TestICMPDeferredEchoBypassNilPortRepliesLocally(t *testing.T) {
++	// Contract defined in stack_gvisor_icmp.go completeEcho: ActionBypass with
++	// verdict.Port == nil skips installFlow without panicking and falls through
++	// to synthesize a local ICMP echo reply.
++	h := newICMPDeferredHarness(t, FlowVerdict{Action: ActionBypass, Port: nil})
++	h.injectEchoV4(0x303)
++	h.resolvePending()
++	icmp := header.ICMPv4(header.IPv4(h.readSinglePacket()).Payload())
++	if icmp.Type() != header.ICMPv4EchoReply || icmp.Ident() != 0x303 {
++		t.Fatalf("got ICMPv4 type=%d ident=%d, want EchoReply (%d) ident=%d", icmp.Type(), icmp.Ident(), header.ICMPv4EchoReply, 0x303)
++	}
++}
++
++func TestICMPDeferredEchoFlowInstallFailureRejects(t *testing.T) {
++	port := &icmpDeferredPort{v4: netip.MustParseAddr("192.0.2.99"), v6: netip.MustParseAddr("2001:db8::99")}
++	h := newICMPDeferredHarness(t, FlowVerdict{Action: ActionFlow, Port: port})
++	h.injectEchoV4(0x404)
++	h.resolvePending()
++	if got := port.writes.Load(); got != 0 {
++		t.Fatalf("port received %d writes despite non-unspecified address, want 0", got)
++	}
++	assertICMPv4Unreachable(t, h.readSinglePacket(), 0x404)
++}
++
++func TestICMPDeferredEchoDropWritesNothing(t *testing.T) {
++	h := newICMPDeferredHarness(t, FlowVerdict{Action: ActionDrop})
++	h.injectEchoV4(0x505)
++	h.resolvePending()
++	if got := h.ep.NumQueued(); got != 0 {
++		t.Fatalf("got %d queued packets after ActionDrop, want 0", got)
++	}
++}
++
++// A decision retired before its verdict is released owns nothing any more: the
++// late verdict must neither reply, reject, nor reach a port. The committed cases
++// are the control that the same setup does produce output while the generation
++// is live, so the retired cases cannot pass by producing nothing at all.
++func TestICMPDeferredEchoRetireWhilePending(t *testing.T) {
++	for _, testCase := range []struct {
++		name        string
++		action      FlowAction
++		withPort    bool
++		retire      bool
++		wantPackets int
++		wantWrites  int32
++	}{
++		{name: "reject/retired", action: ActionReject, retire: true},
++		{name: "reject/committed", action: ActionReject, wantPackets: 1},
++		{name: "flow/retired", action: ActionFlow, withPort: true, retire: true},
++		{name: "flow/committed", action: ActionFlow, withPort: true, wantWrites: 1},
++	} {
++		t.Run(testCase.name, func(t *testing.T) {
++			port := &icmpDeferredPort{v4: netip.IPv4Unspecified(), v6: netip.IPv6Unspecified()}
++			verdict := FlowVerdict{Action: testCase.action}
++			if testCase.withPort {
++				verdict.Port = port
++			}
++			h := newICMPDeferredHarness(t, verdict)
++			h.injectEchoV4(0x606)
++			h.waitStarted()
++			if testCase.retire {
++				// What ResetNetwork does with the dispatcher queue: retire the
++				// generation and discard every pending decision, without closing.
++				h.forwarder.decisions.invalidate(false)
++			}
++			close(h.release)
++			h.forwarder.decisions.workers.Wait()
++			if got := h.ep.NumQueued(); got != testCase.wantPackets {
++				t.Fatalf("got %d queued packets, want %d", got, testCase.wantPackets)
++			}
++			if got := port.writes.Load(); got != testCase.wantWrites {
++				t.Fatalf("port received %d writes, want %d", got, testCase.wantWrites)
++			}
++		})
++	}
++}
++
++// Two echoes held by one pending decision each get the verdict: the first is
++// committed and the rest replay through BeginFlow, so a rejection answers once
++// per echo and never once per decision.
++func TestICMPDeferredEchoQueuedTwiceRejectsBoth(t *testing.T) {
++	h := newICMPDeferredHarness(t, FlowVerdict{Action: ActionReject})
++	h.injectEchoV4(0x707)
++	h.injectEchoV4(0x707)
++	h.resolvePending()
++	for _, raw := range h.readQueuedPackets(2) {
++		assertICMPv4Unreachable(t, raw, 0x707)
++	}
++}
 diff --git a/stack_gvisor_lazy.go b/stack_gvisor_lazy.go
 index 34df1f2..8d91fdb 100644
 --- a/stack_gvisor_lazy.go
@@ -2061,10 +2505,10 @@ index 5cd0c93..807221b 100644
  		return E.Cause(os.ErrInvalid, "invalid destination")
  	} else if destination.IsIPv4() && w.sourceNetwork == header.IPv6ProtocolNumber {
 diff --git a/udp_nat.go b/udp_nat.go
-index 6d5dd94..d15201a 100644
+index f2a4e99..ed86682 100644
 --- a/udp_nat.go
 +++ b/udp_nat.go
-@@ -57,11 +57,12 @@ type UDPNatOptions struct {
+@@ -58,11 +58,12 @@ type UDPNatOptions struct {
  }
  
  type udpNatSessionKey struct {
@@ -2082,7 +2526,7 @@ index 6d5dd94..d15201a 100644
  }
  
  type udpNatFilterKey struct {
-@@ -146,12 +147,7 @@ func NewUDPNat(options UDPNatOptions) *UDPNat {
+@@ -147,12 +148,7 @@ func NewUDPNat(options UDPNatOptions) *UDPNat {
  	service.cleanup = newUDPNatCleanupQueue(service)
  	cache.SetLifetime(options.Timeout)
  	cache.SetHealthCheck(func(_ udpNatSessionKey, conn *udpNatConn) bool {
@@ -2096,7 +2540,7 @@ index 6d5dd94..d15201a 100644
  	})
  	cache.SetOnEvict(func(_ udpNatSessionKey, conn *udpNatConn) {
  		conn.closeFromCache()
-@@ -323,6 +319,10 @@ func (s *UDPNat) NewPacket(bufferSlices [][]byte, source M.Socksaddr, destinatio
+@@ -324,6 +320,10 @@ func (s *UDPNat) NewPacket(bufferSlices [][]byte, source M.Socksaddr, destinatio
  	if !ok {
  		return
  	}
@@ -2107,7 +2551,7 @@ index 6d5dd94..d15201a 100644
  	readWaitOptions := conn.loadReadWaitOptions()
  	var dataLen int
  	for _, bufferSlice := range bufferSlices {
-@@ -336,13 +336,14 @@ func (s *UDPNat) NewPacket(bufferSlices [][]byte, source M.Socksaddr, destinatio
+@@ -337,13 +337,14 @@ func (s *UDPNat) NewPacket(bufferSlices [][]byte, source M.Socksaddr, destinatio
  	conn.enqueue(buffer, destination)
  }
  
@@ -2128,7 +2572,7 @@ index 6d5dd94..d15201a 100644
  	}
  	switch s.mapping {
  	case NATMappingEndpointIndependent:
-@@ -353,6 +354,19 @@ func (s *UDPNat) getOrCreateConn(source M.Socksaddr, destination M.Socksaddr, us
+@@ -354,6 +355,19 @@ func (s *UDPNat) getOrCreateConn(source M.Socksaddr, destination M.Socksaddr, us
  		key.destinationAddr = destination.Addr.Unmap()
  		key.destinationPort = destination.Port
  	}
@@ -2148,7 +2592,7 @@ index 6d5dd94..d15201a 100644
  	var (
  		newContext context.Context
  		newOnClose N.CloseHandlerFunc
-@@ -729,6 +743,9 @@ func (c *udpNatConn) Close() error {
+@@ -750,6 +764,9 @@ func (c *udpNatConn) Close() error {
  
  func (c *udpNatConn) close() {
  	c.closeOnce.Do(func() {
@@ -2158,7 +2602,7 @@ index 6d5dd94..d15201a 100644
  		c.packetAccess.Lock()
  		close(c.doneChan)
  		drained := false
-@@ -755,6 +772,9 @@ func (c *udpNatConn) closeFromCache() {
+@@ -776,6 +793,9 @@ func (c *udpNatConn) closeFromCache() {
  }
  
  func (c *udpNatConn) isClosed() bool {
