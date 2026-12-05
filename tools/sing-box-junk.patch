@@ -1,3 +1,20 @@
+Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
+a new WireGuard endpoint option Junk (option/wireguard.go, transport/wireguard/endpoint_options.go,
+protocol/wireguard/endpoint.go) sends that many random packets of 30 to 100 bytes to the peer on the same socket
+just before each handshake initiation (type 1, 148 bytes), in transport/wireguard/client_bind.go (ClientBind.Send).
+Best effort: a failed junk write is dropped and never stops the handshake or closes the socket, and the reserved
+bytes stay with the handshake alone. Endpoint.useStdNetBind keeps the standard bind only for a UDP dialer with junk
+off or a listen port, and Endpoint.newClientBind caps the burst at 16 and counts a negative value as off. In the
+1.14.7 port this socket is unconnected (ListenPacket) where 1.14.4 dialed it connected: junk and the handshake
+still share one socket and its source port, but an ICMP error no longer comes back as a write error.
+
+Why: junk packets get a connection past some VPN blocking, the way AmneziaWG's compatible mode does, and the peer
+needs nothing changed because WireGuard drops what it cannot read. Off by default.
+
+Tests: TestJunkBeforeHandshake, TestJunkErrorDoesNotStopHandshake, TestJunkErrorKeepsUnconnectedHandshake,
+TestBindSelection, TestJunkCappedAt16, TestConnectConcurrent, and 3 more (transport/wireguard/client_bind_junk_test.go;
+TestConnectConcurrent is the -race proof of the socket race upstream fixes with an atomic pointer).
+
 diff --git a/option/wireguard.go b/option/wireguard.go
 index d25d0d2..9095494 100644
 --- a/option/wireguard.go

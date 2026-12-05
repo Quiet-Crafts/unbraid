@@ -1,3 +1,18 @@
+Changes to github.com/sagernet/gvisor v0.0.0-20260727.0-sing-box-mod.1 (Apache-2.0),
+made by the unbraid authors, last on 2026-12-05:
+Adds an IngressDecision field on stack.PacketBuffer (pkg/tcpip/stack/packet_buffer.go) to pass link-supplied
+context synchronously into local transport delivery; the field is not authoritative on its own, and consumers
+must verify the originating link and flow before use. DecRef clears it before pool reuse, packet copies and
+reassembly do not inherit it, bridgePort.DeliverNetworkPacket (pkg/tcpip/stack/bridge.go) clones the packet to
+strip it across bridges, and processExtensionHeaders (pkg/tcpip/network/ipv6/ipv6.go) keeps it only for local,
+non-forwarded delivery.
+
+Why: Lets sing-tun-deferred-flow hand an already-resolved verdict from the TUN link filter into gVisor's
+TCP/UDP/ICMP handlers without re-judging the packet, while ensuring fragments, copies, bridges, and pooled
+buffers can never inherit a stale or foreign decision.
+
+Tests: TestLocalIngressDecisionAndReassembly, TestIngressDecisionEndsAtPacketBoundaries
+
 diff --git a/pkg/tcpip/network/ipv6/ingress_decision_test.go b/pkg/tcpip/network/ipv6/ingress_decision_test.go
 new file mode 100644
 index 0000000..8a7b237

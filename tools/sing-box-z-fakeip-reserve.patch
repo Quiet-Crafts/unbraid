@@ -1,3 +1,22 @@
+Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
+inside the low-water reserve of a fake-IP range (below the app's quarter-left watermark, at most 4095 addresses)
+each Android app may take an eighth and the callers without an app identity a quarter between them, of the reserve's
+size when its first mapping was charged, at least one each, not of what is left (adapter/fakeip.go
+FakeIPCallerReserve.Allowance, adapter/dns.go InboundDNSQueryOptions and FakeIPCallerBucket, store.go). Only fresh
+mappings count, not hits on a saved name; IPv4 and IPv6 count apart and the counts live in the cache file, so they
+survive a reload. No raw UID or package is saved, only a per-table transformed caller id and its count. A caller
+counts for its own exchange only, shared for a bootstrap or another transport. A refusal answers SERVFAIL, writes
+nothing, is not trouble: counter, reserved block, forward and reverse mapping share one commit, no checkpoint left.
+
+Why: one app flooding lookups could use up the reserve the other apps still need (the patch's comment: "so that one
+app flooding lookups cannot use the reserve up for the others"). A refusal must cost no address, so a refused
+lookup rolls back its charge and writes neither a mapping nor a checkpoint.
+
+Tests: TestFakeIPReserveAcrossReload, TestFakeIPReserveSharedNamesAndFamilies, TestFakeIPReserveSizes,
+TestFakeIPReserveConcurrentSharedName, TestARefusedBlockIsNotSavedByTheOtherFamilysCheckpoint,
+TestFakeIPReserveFailureRollsBackMappingAndCharge, TestFakeIPCallerIsScopedToTheInboundExchange, and 8 more
+(dns/transport/fakeip/reserve_test.go, experimental/cachefile/fakeip_test.go, route/dns_caller_test.go).
+
 diff --git a/adapter/dns.go b/adapter/dns.go
 index 2cd726e..246a4a7 100644
 --- a/adapter/dns.go

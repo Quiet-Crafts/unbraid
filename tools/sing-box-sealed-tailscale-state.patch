@@ -1,3 +1,18 @@
+Changes to sing-box v1.14.7 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-05:
+Adds ReadTailscaleState and WriteTailscaleState to libbox.PlatformInterface and platformInterfaceWrapper
+(experimental/libbox/platform.go, experimental/libbox/service.go) and an in-memory ipn.StateStore in
+protocol/tailscale/platform_store.go for tsnet.Server.Store. In NewEndpoint (protocol/tailscale/endpoint.go),
+newPlatformStore returns nil, nil when the platform does not implement platformStateStore, and fails endpoint
+construction if reading or JSON-decoding existing state fails. WriteState serializes FileStore JSON, returns
+write errors without updating s.state, and advances in-memory state only after WriteTailscaleState succeeds so
+a repeat write of the same value is not skipped as unchanged.
+
+Why: Upstream tsnet's FileStore writes Tailscale node and machine keys in plain text on disk. Conditionally
+delegating state persistence to the platform lets unbraid on Android encrypt tailscale/state.bin with the
+Android Keystore and surface read, decode, or seal failures.
+
+Tests: none in this patch; covered by app StoreTest and on-disk sealing checks in the emulator matrix
+
 diff --git a/experimental/libbox/platform.go b/experimental/libbox/platform.go
 index 108cc20..367152e 100644
 --- a/experimental/libbox/platform.go

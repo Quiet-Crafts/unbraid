@@ -1,3 +1,15 @@
+Changes to github.com/sagernet/gvisor v0.0.0-20260727.0-sing-box-mod.1 (Apache-2.0),
+made by the unbraid authors, last on 2026-12-05:
+Adds Forwarder.HandlePacketWithHandler in pkg/tcpip/transport/tcp/forwarder.go and delegates HandlePacket to
+it. A caller can supply a request-specific callback for an admitted TCP SYN while sharing the forwarder's
+in-flight tracking table and maxInFlight limit with all other callers.
+
+Why: Lets sing-tun-deferred-flow resolve routing asynchronously before admitting a TCP SYN, then bind the
+chosen verdict and generation context to that specific request without holding a handshake slot while waiting
+for DNS resolution.
+
+Tests: TestForwarderPacketHandlerSharesAdmission
+
 diff --git a/pkg/tcpip/transport/tcp/forwarder.go b/pkg/tcpip/transport/tcp/forwarder.go
 index 646b23f..761b954 100644
 --- a/pkg/tcpip/transport/tcp/forwarder.go

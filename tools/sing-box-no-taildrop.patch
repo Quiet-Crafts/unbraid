@@ -1,3 +1,12 @@
+Changes to sing-box v1.14.7 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-05:
+Replaces handleTaildropRequest in protocol/tailscale/taildrop.go so every incoming Taildrop PeerAPI request
+unconditionally receives HTTP 403 Forbidden without looking up an endpoint or reading the request body.
+
+Why: Unbraid does not receive files over Taildrop on the phone, so tailnet peers cannot upload files to device
+storage or force the engine to read untrusted upload payloads.
+
+Tests: TestTaildropRefused
+
 diff --git a/protocol/tailscale/taildrop.go b/protocol/tailscale/taildrop.go
 index 78359a6..884f32b 100644
 --- a/protocol/tailscale/taildrop.go

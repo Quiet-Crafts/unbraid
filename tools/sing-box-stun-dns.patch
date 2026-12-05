@@ -1,3 +1,14 @@
+Changes to sing-box v1.14.7 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-05:
+Adds splitSTUNServer in daemon/stun_server.go and uses it in StartedService.StartSTUNTest
+(daemon/started_service.go). When request.Server has the form <dns-tag>|<host:port>, the DNS server tag is
+passed to dialer.NewResolveDialer and the host:port to stun.Run; an unknown tag fails the lookup instead of
+falling back to the default resolver.
+
+Why: Tunnel health checks must resolve their STUN server hostnames through the DNS server of the tunnel being
+checked, not through the phone's own network or default resolver.
+
+Tests: TestSplitSTUNServer, TestUnknownResolverFails
+
 diff --git a/daemon/started_service.go b/daemon/started_service.go
 index f1fb0f0..2bf5112 100644
 --- a/daemon/started_service.go

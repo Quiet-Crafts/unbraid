@@ -1,3 +1,15 @@
+Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
+a resolver of the tailnet's own DNS config that sits outside the tailnet's routes fails closed instead of leaving
+on the bare network: protocol/tailscale/dns_transport.go gives each route its own dialer, and a DNSDialer with a
+nil fallbackDialer refuses with "resolver ... is outside the tailnet routes, refused" in both DialContext and
+ListenPacket. The ts.net route keeps the direct fallback as upstream, the default resolvers refuse, and a resolver
+inside the routes is dialed through the endpoint, so nothing leaves before the endpoint is ready.
+
+Why: the tailnet's own DNS used to send a lookup to a server outside the tailnet over the phone's plain network
+connection; it is refused instead. Tailscale's own ts.net names work as before.
+
+Tests: TestOutsideResolverFailsClosed (protocol/tailscale/dns_transport_outside_test.go).
+
 diff --git a/protocol/tailscale/dns_transport.go b/protocol/tailscale/dns_transport.go
 index cd6b296..b27a7e8 100644
 --- a/protocol/tailscale/dns_transport.go

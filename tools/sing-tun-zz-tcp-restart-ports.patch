@@ -1,3 +1,16 @@
+Changes to sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de (GPL-3.0-or-later),
+made by the unbraid authors, last on 2026-12-05:
+Adds a random per-instance tcpOffset field to portNAT in flow_nat.go (initialized with rand.Uint32N over the
+TCP selector range in newPortNAT) and uses it to offset TCP fallback scans in allocateSelector while still
+visiting every slot in the range. Preferred source ports, UDP, and ICMP fallback selection are unchanged.
+
+Why: After a WireGuard reconnect or tunnel restart rebuilds portNAT, starting TCP fallback port allocation from
+the same initial counter can make new TCP connections collide with tuples the remote peer still holds from an
+earlier session; a random start offset reduces collision probability (though two starts can still draw the same
+offset).
+
+Tests: TestTCPFallbackVisitsEverySlot, TestTCPFallbackAcrossPortNATs
+
 diff --git a/flow_nat.go b/flow_nat.go
 index 4d2bca3..b46979b 100644
 --- a/flow_nat.go

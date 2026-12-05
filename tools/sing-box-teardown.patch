@@ -1,3 +1,25 @@
+Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
+(a) box.go and adapter/endpoint/manager.go close endpoints whose constructor built a device or stack, even when
+the box never initialized them: CloseConstructed runs last on Close and on a failed box.New, for WireGuard,
+OpenVPN and the WireGuard device stack. (b) daemon/started_service.go leases the running instance to each
+handler, refused unless started, and ends that lease at once on a reload, a stop or a client that left; a stop or
+reload waits up to two seconds (instanceUseLimit) for the calls still using the instance it took away and then
+closes it itself; calls that outlast the wait leave it to the last of them, never closed while one holds it.
+(c) common/stun/stun.go closes its socket when the context ends, so a test returns at once instead of retrying,
+and daemon/started_service.go StartSTUNTest refuses an outbound that carries TCP only.
+(d) a WireGuard stack whose address cannot be added is stopped.
+
+Why: without a lease a reload or a stop could hand a handler a nil instance or close the instance while the handler
+still used it, and a panic in a handler ends the whole process and the VPN with it. An endpoint built in a
+constructor but never initialized kept its sockets and network stacks alive, and a stop or a reload waited seconds
+for a STUN check that could not be answered.
+
+Tests: TestInstanceInUseIsNotClosed, TestInstanceReadAfterStopIsRefused, TestSTUNInFlightIsCutShort,
+TestCallPastTheLimitClosesLate, TestRunReturnsWhenCancelledMidExchange, TestCheckConfigReleasesWireGuardStack,
+TestFailedRouteRuleOutboundReleasesEndpoints, and 11 more (common/stun/stun_cancel_test.go,
+daemon/instance_inflight_test.go, daemon/instance_race_test.go, experimental/libbox/endpoint_cleanup_test.go, the
+last with build tags with_gvisor && with_wireguard && with_openvpn).
+
 diff --git a/adapter/endpoint/manager.go b/adapter/endpoint/manager.go
 index c4abc31..aba3fcc 100644
 --- a/adapter/endpoint/manager.go

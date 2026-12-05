@@ -1,3 +1,13 @@
+Changes to sing-box v1.14.7 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-05:
+Replaces saveConfigSnapshot in experimental/libbox/log.go so that instead of writing the active sing-box
+configuration to disk, it calls os.Remove(configSnapshotPath()) without checking the returned error to try to
+remove an existing configuration.json snapshot.
+
+Why: The rendered sing-box configuration holds private keys and credentials, so unbraid never writes it in
+plain text to disk and makes a best-effort attempt to remove any leftover snapshot from older builds.
+
+Tests: none in this patch; covered by on-disk checks after reload and diagnostic report in the emulator matrix
+
 diff --git a/experimental/libbox/log.go b/experimental/libbox/log.go
 index 992cf8f..d03636c 100644
 --- a/experimental/libbox/log.go

@@ -12,9 +12,10 @@ close, and a cache file holding fake-IP names is never replaced by an empty one 
 fails). The checkpoint is taken away only while the file can still be written: when the database is gone (a panic,
 ErrDatabaseNotOpen) the close cannot remove it, and the checkpoint stays - safe, since it is written ahead of
 allocation and is therefore never behind an address that was handed out, so a start carries on from it rather than
-starting the range again (a checkpoint record that is itself damaged is the exception: the table then hands out nothing). The app then moves
-to a new range with a deleted file. A cache file changed or corrupted without any reported error is out of scope:
-it is the app's own private file, and the app deletes it at every connect, app start and range move.
+starting the range again (a checkpoint record that is itself damaged is the exception: the table then hands out
+nothing). The app then moves to a new range with a deleted file. A cache file changed or corrupted without any
+reported error is out of scope: it is the app's own private file, and the app deletes it at every connect, app
+start and range move.
 The root zone (".") is answered with no address, as it has no name to save.
 
 How this differs from upstream 1.14.7, which reserves addresses the same way for the opposite goal: upstream writes
@@ -34,11 +35,22 @@ out, empties nothing either: it hands out nothing.
 An address whose name could not be saved is not handed out: the position and the reservation are put back, and the
 table stops. And any trouble - a failed cache read or write, ErrDatabaseNotOpen, a database that could not be reset,
 a damaged file at open - leaves the table handing out nothing, its count 0, its checkpoint removed at close while
-the file can still be written, and the file on disk as it was.
+the file can still be written, and the names on disk as they were.
 Reset() (the clash API cache flush only; the app never enables the clash API) wipes the names.
-A kept file whose range has changed while it still holds names hands out nothing (the app deletes the file at every
+A kept file whose range has changed: the names of the old range are wiped by the reset, and the table hands out
+nothing only if the new range itself already names domains or the reset fails (the app deletes the file at every
 connect, so this does not arise there).
 Applied by tools/build-libbox.sh; git apply skips these lines.
+
+Why: an address handed to a second name while a program still holds the first sends that program to the wrong
+server, and upstream's pool does that on purpose: it deletes a block's mappings when the block comes round again.
+Answering new names with a server failure instead lets the app move to a fresh range in time; the app rotates to
+the next of eight blocks when less than a quarter is left (vpn/FakePool.kt, at most every 10 minutes).
+
+Tests: TestStoreNeverReusesAnAddress, TestAFailedSaveStopsTheStore, TestTheLastBlockIsShort,
+TestAnOccupiedReserveBlockIsUnsureAndDeletesNothing, TestATroubledCloseLeavesNoCheckpoint,
+TestACloseRacingCreateLeavesAHealthyCheckpoint, and 29 more (dns/transport/fakeip/store_test.go,
+experimental/cachefile/fakeip_test.go).
 
 diff --git a/dns/transport/fakeip/fakeip.go b/dns/transport/fakeip/fakeip.go
 index d4406c5..271e6f5 100644

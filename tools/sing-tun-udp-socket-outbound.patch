@@ -1,3 +1,17 @@
+Changes to sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de (GPL-3.0-or-later),
+made by the unbraid authors, last on 2026-12-05:
+Adds UDPSocketTag to FlowVerdict and a UDPSocketTag(ctx) accessor in flow.go, adds outboundTag to
+udpNatSessionKey in udp_nat.go (getOrCreateConn), and propagates the tag through udpSessionPolicy and
+UDPForwarder.PreparePacketConnection in stack_gvisor_udp.go. Unbound UDP sessions from the same app socket are
+separated by their selected outbound tag, while destination-bound sessions stay keyed per destination.
+
+Why: UDP traffic from one app socket must follow the outbound chosen for each destination instead of reusing a
+NAT session on a different outbound, while peers on the same plain Direct or Shadowsocks route can still share
+a socket.
+
+Tests: none in this patch; covered by TestUDPWriterFollowsTheSelectedOutbound and
+TestUDPUnprovenWriterIsBoundToItsDestination in tools/sing-box-udp-socket-outbound.patch
+
 diff --git a/flow.go b/flow.go
 index bdd86c2..c4f6426 100644
 --- a/flow.go

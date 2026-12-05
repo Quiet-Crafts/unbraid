@@ -6,6 +6,12 @@ the VPN", the home tunnels) too. A rule that matched otherwise (a domain item, a
 answer) keeps every address.
 Applied by tools/build-libbox.sh; git apply skips these lines.
 
+Why: one local address in a name's answer used to send the name's public addresses out on the local route too, so
+a rule meant to keep local traffic off the VPN sent some of it around the tunnel instead.
+
+Tests: TestNarrowDestinationAddressesOnAConfiguredRule, TestNarrowDestinationAddressesKeepsWhatTheRuleCovers,
+TestNarrowDestinationAddressesLeavesOtherMatchesAlone (route/route_narrow_test.go, route/rule/rule_narrow_test.go).
+
 diff --git a/route/route.go b/route/route.go
 index bf25bae..292ab8f 100644
 --- a/route/route.go

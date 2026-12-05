@@ -1,3 +1,22 @@
+Changes to sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de (GPL-3.0-or-later),
+made by the unbraid authors, last on 2026-12-05:
+Adds asynchronous flow-decision queues (DeferredFlowHandler, PendingFlowDecision, flowDecisionQueue in
+flow.go, flow_decision.go, stack_gvisor_transport_decision.go) across ForwardDispatcher and the gVisor link,
+TCP, UDP, and ICMP forwarders (flow_dispatch.go, stack_gvisor.go, stack_gvisor_filter.go, stack_gvisor_tcp.go,
+stack_gvisor_lazy.go, stack_gvisor_udp.go, stack_gvisor_icmp.go, udp_nat.go). Flows awaiting route resolution
+queue bounded packets per resolver without stalling delivery; flowHandshakeLease and SuspendFlowDecisions/
+ResumeFlowDecisions retire pending decisions across resets, and DestinationBound/RouteContext isolate bound
+UDP sessions in udpNatSessionKey.
+
+Why: A route waiting on a slow or stalled DNS lookup must not block packet delivery for other routes or Direct
+connections, and network changes or VPN stops must discard obsolete pending decisions. Deferred ICMP echoes
+must wait for their verdict instead of replying locally while pending, then honor it in completeEcho: send ICMP
+unreachable on reject or port install failure, drop silently on ActionDrop, or reply locally on nil-port bypass.
+
+Tests: TestPendingFilterWakesAndDrainsInOrder, TestPendingFilterRetiresHeldDecision,
+TestPendingFilterReservesAnotherResolversCapacity, TestReassembledUDPPolicyAndBindings,
+TestTransportPendingSYNUsesNoHandshakeSlot, TestICMPDeferredEchoV4Reject, and 12 more
+
 diff --git a/flow.go b/flow.go
 index c735fc9..bdd86c2 100644
 --- a/flow.go

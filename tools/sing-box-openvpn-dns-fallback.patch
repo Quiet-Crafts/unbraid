@@ -1,3 +1,16 @@
+Changes to sing-box v1.14.7 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-05:
+Adds an optional fallback_server IP to OpenVPNDNSServerOptions (option/openvpn.go) and parses it in
+NewDNSTransport (protocol/openvpn/dns_transport.go). In DNSTransport.updateResolvers, when a valid fallback is
+configured and the server pushes no DNS servers or DNS routes at all, it starts a raw UDP resolver to that IP
+on port 53 over the OpenVPN tunnel dialer; when no fallback is configured, nothing is added. Any pushed DNS
+replaces the fallback, and pushed DNS routes without DNS servers still fail.
+
+Why: Some imported OpenVPN servers push no DNS configuration at all; with no custom DNS set, this lets unbraid
+resolve names through a configured fallback server (such as Quad9) inside the same tunnel instead of failing
+lookups.
+
+Tests: TestFallbackOnlyWithoutPushedDNS
+
 diff --git a/option/openvpn.go b/option/openvpn.go
 index d62aaf9..31f8fa8 100644
 --- a/option/openvpn.go

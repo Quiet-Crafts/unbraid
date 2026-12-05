@@ -1,3 +1,21 @@
+Changes to sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de (GPL-3.0-or-later),
+made by the unbraid authors, last on 2026-12-05:
+Wires ForwardDispatcher into ICMPForwarder (stack_gvisor.go, stack_gvisor_icmp.go) and adds
+stack_gvisor_icmp_translate.go (forwardTranslatedEcho, forwardCachedTranslation, translatedEchoPacket) so
+reassembled ICMPv4/ICMPv6 echoes with a translated verdict.Destination are rebuilt without the fragment header
+and sent through the dispatcher's NAT table instead of answered locally (cross-family or portless translations
+are dropped). Through forwardCachedTranslation, later whole or reassembled echoes reuse an established DNAT
+entry in the dispatcher, sharing its idle timer, return selector, and reset behavior with raw dispatch. In
+flow_dispatch.go, ForwardDispatcher.access becomes a sync.Mutex and installVerdict guards ICMP entries so a
+late approval keeps a live refusal and only reuses a matching route.
+
+Why: Fragmented ping requests for a hostname with several addresses are reassembled in gVisor before ICMP
+admission; without this, they lost the destination address chosen by the route, could not share an established
+translation with whole echoes, risked forged local replies, or let a late approval overwrite a live refusal.
+
+Tests: TestEchoKeepsLiveRefusal, TestEchoTranslatedOtherFamilyDrops, TestEchoTranslatedWithoutPortDrops,
+TestEchoTranslatedSameFamilyForwards, TestFragmentedEchoReject, TestFragmentedEchoInstallFailureRejects
+
 diff --git a/flow_dispatch.go b/flow_dispatch.go
 index 26fcd6d..3a0e26c 100644
 --- a/flow_dispatch.go

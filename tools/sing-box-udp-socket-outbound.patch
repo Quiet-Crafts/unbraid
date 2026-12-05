@@ -1,3 +1,21 @@
+Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
+a plain UDP flow (an IP destination, one Direct or Shadowsocks outbound, no route options set) carries the tag of
+the outbound that admitted it from route/route.go (preMatchRules) into routing (adapter/router.go flowVerdict
+UDPSocketTag), and routePacketConnection refuses to attach that shared socket when the policy it meets no longer
+matches: another tag, a detour, a DNS hijack or changed socket options. A UDP flow with no such outbound is bound
+to its destination instead (flowVerdict sets DestinationBound for it). route/rule/rule_action.go HasPlainUDPOptions
+says whether a route action leaves UDP destinations, dialing and socket lifetime unchanged, and the warm test
+outbound grows a Type() so its tag can be read.
+
+Why: a reusable UDP socket is kept with its selected outbound, and full routing can see different process
+information, so a writer for a different route must never own it: the flow is refused with "UDP socket policy
+changed ..." instead of being sent out under a policy that no longer matches. A flow that cannot prove a reusable
+outbound is bound to its destination instead.
+
+Tests: TestUDPWriterFollowsTheSelectedOutbound, TestUDPChangedSocketOptionsRefuseTheSelectedOutbound,
+TestUDPUnprovenWriterIsBoundToItsDestination (route/tun_udp_socket_test.go; the socket API they use lives in
+tools/sing-tun-udp-socket-outbound.patch).
+
 diff --git a/adapter/router.go b/adapter/router.go
 index 0bf000a..cf19ca3 100644
 --- a/adapter/router.go

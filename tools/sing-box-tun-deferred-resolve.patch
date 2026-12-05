@@ -1,3 +1,23 @@
+Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
+a TUN flow whose rule needs a name lookup no longer holds the packet thread: a fresh cached answer with no dynamic
+environment decides it on the spot (route/route.go resolveFromFreshCache), else the first lookup is deferred
+(adapter/router.go PendingPreMatch, BeginPreMatch; route/route.go startPreMatch; route/tun_resolve.go), bounded per
+resolver group (16) and in total (256), no goroutine waiting for a slot; tunResolveGroups groups the resolvers that
+share a detour or endpoint. The result is replayed once into full routing for the same socket
+(route/flow_resolve_replay.go: at most 8 receipts, 64 addresses, first pass only). A DNS cache clear or a network
+reset retires cached answers, reverse mappings and ECH names by generation (dns/router.go RetireMemoryCache), and
+route/network.go suspends admission across the reset; a delayed decision rechecks owner and fake-IP mapping.
+
+Why: a rule that resolves a name blocked TUN packet delivery while the lookup ran, which held up traffic for every
+other connection. Suspending admission across a reset keeps an answer from the old network from deciding a flow on
+the new one.
+
+Tests: TestNetworkResetPurgesECHPublicNames, TestDeferredPolicyResumesAfterTheMatchedAction,
+TestFlowResolveReplayFullMatchUsesOneLookupAndNarrows, TestNetworkResetPausesTunBeforeClosingSockets,
+TestRetiredAnswerCannotRepopulatePerNameCaches, TestWarmRouteDeliversWithItsOwnResolverAtCapacity, and 18 more
+(dns/client_clear_test.go, route/tun_resolve_test.go, route/flow_resolve_replay_test.go,
+route/tun_resolve_warm_test.go).
+
 diff --git a/adapter/router.go b/adapter/router.go
 index be62674..0bf000a 100644
 --- a/adapter/router.go

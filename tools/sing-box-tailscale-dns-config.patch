@@ -1,3 +1,17 @@
+Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
+reports the DNS settings the tailnet administrator set, as JSON: a new DNSConfigJSON on adapter/tailscale.go,
+reached through daemon/tailscale_dns_config.go (under the instance lease) and experimental/libbox/command_server.go;
+protocol/tailscale/dns_config.go builds availability, control URL, tailnet, self user, MagicDNS and its suffix, the
+routes with their resolvers' addresses, bootstrap and UseWithExitNode, the search domains and whether a resolver
+is dialed through the tailnet (tailnetResolver). Anything less than a healthy backend answers
+{"available":false}: not running, invalid prefs, prefs that do not want to run, a cached network map, an invalid or
+expired self node, a state that moves during the read, a closed service or a missing endpoint.
+
+Why: the app lists the tailnet's own DNS rules in its Local names screen and applies them the same safe way as the
+user's own rules, so it needs the settings read out of the engine instead of guessing at Tailscale's internals.
+
+Tests: TestDNSConfigJSON (protocol/tailscale/dns_config_test.go).
+
 diff --git a/adapter/tailscale.go b/adapter/tailscale.go
 index 7e57747..237ee59 100644
 --- a/adapter/tailscale.go

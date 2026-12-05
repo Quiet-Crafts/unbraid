@@ -1,3 +1,17 @@
+Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
+a new file experimental/libbox/kem.go exports Kyber1024KeyPair, which takes no input and generates a Round-3
+Kyber-1024 key pair ("public|private", both base64), and Kyber1024PSK, which decapsulates a base64 ciphertext with
+the base64 private key and returns base64(SHA-256(shared secret)). go.mod and go.sum add cloudflare/circl as a
+direct requirement, at v1.6.3 (up from v1.6.1, for GO-2026-4550). Kyber1024PSK checks the decoded private key and
+ciphertext lengths before use, so a bad value is an error and not a panic.
+
+Why: IVPN's servers complete the sign-in with Round-3 Kyber-1024 and do not accept ML-KEM, so the app needs that
+variant, and the sign-in uses the SHA-256 of the shared secret as the WireGuard preshared key.
+
+Tests: none in this patch. The 1.14.7 port compares 200 Kyber-1024 known-answer vectors before and after the circl
+1.6.3 bump and gets identical results, and it checks a round trip in the bench (key pair, encapsulate, decapsulate,
+equal preshared key); experimental/libbox compiles with circl resolved.
+
 diff --git a/experimental/libbox/kem.go b/experimental/libbox/kem.go
 new file mode 100644
 index 0000000..e939d96

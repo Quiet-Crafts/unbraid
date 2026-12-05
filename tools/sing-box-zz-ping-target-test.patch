@@ -1,3 +1,17 @@
+Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
+no engine code; this patch adds route/tun_ping_address_test.go (build tag with_gvisor). The test sends ICMP echo
+requests through a real gVisor stack into a hand-built router, IPv4 and IPv6, ordinary and fragmented, and checks
+that each echo reaches the outbound the narrowed rule chose, that two distinct destination aliases get distinct
+wire identities while the same alias keeps its identity in the other packet form, that the reply comes back to the
+tunnel with the requested destination as its source, and that a literal outside the rule's network takes its normal
+route; after ResetNetwork a late reply to a retired alias is not consumed.
+
+Why: the rules this patch set adds (narrowed destination addresses, deferred resolution) decide which address a
+ping goes to and how its reply is matched, and a reply has to come back to the address that was pinged; this test
+holds the ping path to that on 1.14.7 and its sing-tun.
+
+Tests: TestPingUsesNarrowedDestination, which is all this patch adds (route/tun_ping_address_test.go).
+
 diff --git a/route/tun_ping_address_test.go b/route/tun_ping_address_test.go
 new file mode 100644
 index 0000000..15bfe4f
