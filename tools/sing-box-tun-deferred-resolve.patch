@@ -99,7 +99,7 @@ index be62674..0bf000a 100644
  		return tun.FlowVerdict{Action: tun.ActionDrop}
  	case PreMatchBypass:
 diff --git a/dns/client.go b/dns/client.go
-index 51cedd6..09fe14f 100644
+index c6930ac..43cb88d 100644
 --- a/dns/client.go
 +++ b/dns/client.go
 @@ -8,6 +8,8 @@ import (
@@ -166,8 +166,8 @@ index 51cedd6..09fe14f 100644
  			if response != nil && (!isStale || !options.DisableOptimisticCache) {
  				operation.release()
  				if isStale {
--					c.backgroundRefreshDNS(transport, cacheKey, message.Copy(), options, responseChecker)
-+					c.backgroundRefreshDNS(ctx, transport, cacheKey, message.Copy(), options, responseChecker)
+-					c.backgroundRefreshDNS(transport, cacheKey, message.Copy(), options)
++					c.backgroundRefreshDNS(ctx, transport, cacheKey, message.Copy(), options)
  				}
  				if responseChecker != nil && !responseChecker(response) {
  					logRejectedResponse(c.logger, ctx, response)
@@ -248,8 +248,8 @@ index 51cedd6..09fe14f 100644
  		if options.DisableOptimisticCache {
  			return nil, ErrNotCached
  		}
--		c.backgroundRefreshDNS(transport, cacheKey, c.prepareExchangeMessage(message.Copy(), options), options, responseChecker)
-+		c.backgroundRefreshDNS(ctx, transport, cacheKey, c.prepareExchangeMessage(message.Copy(), options), options, responseChecker)
+-		c.backgroundRefreshDNS(transport, cacheKey, c.prepareExchangeMessage(message.Copy(), options), options)
++		c.backgroundRefreshDNS(ctx, transport, cacheKey, c.prepareExchangeMessage(message.Copy(), options), options)
  	}
  	if responseChecker != nil && !responseChecker(response) {
  		logRejectedResponse(c.logger, ctx, response)
@@ -257,7 +257,7 @@ index 51cedd6..09fe14f 100644
  	return timeToLive
  }
  
--func (c *Client) backgroundRefreshDNS(transport adapter.DNSTransport, key dnsCacheKey, message *dns.Msg, options adapter.DNSQueryOptions, responseChecker func(response *dns.Msg) bool) {
+-func (c *Client) backgroundRefreshDNS(transport adapter.DNSTransport, key dnsCacheKey, message *dns.Msg, options adapter.DNSQueryOptions) {
 +type refreshAdmissionKey struct{}
 +
 +// A route using bounded resolver work passes its existing admission function.
@@ -266,7 +266,7 @@ index 51cedd6..09fe14f 100644
 +	return context.WithValue(ctx, refreshAdmissionKey{}, acquire)
 +}
 +
-+func (c *Client) backgroundRefreshDNS(ctx context.Context, transport adapter.DNSTransport, key dnsCacheKey, message *dns.Msg, options adapter.DNSQueryOptions, responseChecker func(response *dns.Msg) bool) {
++func (c *Client) backgroundRefreshDNS(ctx context.Context, transport adapter.DNSTransport, key dnsCacheKey, message *dns.Msg, options adapter.DNSQueryOptions) {
  	_, loaded := c.backgroundRefresh.LoadOrStore(key, struct{}{})
  	if loaded {
  		return
@@ -289,15 +289,16 @@ index 51cedd6..09fe14f 100644
  		if timeout == 0 {
 diff --git a/dns/client_clear_test.go b/dns/client_clear_test.go
 new file mode 100644
-index 0000000..87f6c10
+index 0000000..2265151
 --- /dev/null
 +++ b/dns/client_clear_test.go
-@@ -0,0 +1,286 @@
+@@ -0,0 +1,574 @@
 +package dns
 +
 +import (
 +	"context"
 +	"net/netip"
++	"sync"
 +	"testing"
 +	"testing/synctest"
 +	"time"
@@ -305,6 +306,8 @@ index 0000000..87f6c10
 +	"github.com/miekg/dns"
 +	"github.com/sagernet/sing-box/adapter"
 +	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
 +	"github.com/sagernet/sing/contrab/freelru"
 +	"github.com/sagernet/sing/contrab/maphash"
 +	"github.com/sagernet/sing/service"
@@ -423,14 +426,11 @@ index 0000000..87f6c10
 +	ctx := context.Background()
 +	ip := netip.MustParseAddr("192.0.2.4")
 +	transport := &fakeDNSTransport{tag: "route", address: ip, immediate: true}
-+	r := raceTestRouter(t, transport)
-+	var err error
-+	r.dnsReverseMapping, err = freelru.New[netip.Addr, string](16, maphash.NewHasher[netip.Addr]().Hash32, true)
-+	require.NoError(t, err)
++	r := newNameCacheRouter(t, transport)
 +	admitted := r.ContextWithCacheGeneration(ctx)
 +	r.ResetNetwork()
 +	options := adapter.DNSQueryOptions{Transport: transport}
-+	_, err = r.Exchange(ctx, new(dns.Msg).SetQuestion("current.example.", dns.TypeA), options)
++	_, err := r.Exchange(ctx, new(dns.Msg).SetQuestion("current.example.", dns.TypeA), options)
 +	require.NoError(t, err)
 +	done := make(chan error, 1)
 +	r.ExchangeAsync(admitted, new(dns.Msg).SetQuestion("earlier.example.", dns.TypeA), options, func(_ *dns.Msg, err error) { done <- err })
@@ -579,11 +579,299 @@ index 0000000..87f6c10
 +	require.True(t, flushed)
 +	require.False(t, held)
 +}
++
++func newNameCacheRouter(t *testing.T, transports ...*fakeDNSTransport) *Router {
++	t.Helper()
++	r := raceTestRouter(t, transports...)
++	var err error
++	r.dnsReverseMapping, err = freelru.New[netip.Addr, string](16, maphash.NewHasher[netip.Addr]().Hash32, true)
++	require.NoError(t, err)
++	r.dnsECHPublicNames, err = freelru.New[string, string](16, maphash.NewHasher[string]().Hash32, true)
++	require.NoError(t, err)
++	return r
++}
++
++// echConfigList builds the SVCB ECH value holding a single config whose public name is publicName.
++func echConfigList(publicName string) []byte {
++	var contents []byte
++	contents = append(contents, 1)          // config id
++	contents = append(contents, 0x00, 0x20) // KEM id: X25519
++	publicKey := make([]byte, 32)
++	contents = append(contents, 0x00, byte(len(publicKey)))
++	contents = append(contents, publicKey...)
++	contents = append(contents, 0x00, 0x04, 0x00, 0x01, 0x00, 0x01) // cipher suites
++	contents = append(contents, 0)
++	contents = append(contents, byte(len(publicName)))
++	contents = append(contents, publicName...)
++	var configs []byte
++	configs = append(configs, 0xfe, 0x0d)
++	configs = append(configs, byte(len(contents)>>8), byte(len(contents)))
++	configs = append(configs, contents...)
++	return append([]byte{byte(len(configs) >> 8), byte(len(configs))}, configs...)
++}
++
++func echTestAnswer(message *dns.Msg, address netip.Addr, publicName string) *dns.Msg {
++	question := message.Question[0]
++	response := new(dns.Msg).SetReply(message)
++	response.Answer = []dns.RR{
++		&dns.A{
++			Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300},
++			A:   address.AsSlice(),
++		},
++		&dns.HTTPS{SVCB: dns.SVCB{
++			Hdr:      dns.RR_Header{Name: question.Name, Rrtype: dns.TypeHTTPS, Class: dns.ClassINET, Ttl: 300},
++			Priority: 1,
++			Target:   ".",
++			Value:    []dns.SVCBKeyValue{&dns.SVCBECHConfig{ECH: echConfigList(publicName)}},
++		}},
++	}
++	return response
++}
++
++type heldECHAnswer struct {
++	fakeDNSTransport
++	publicName string
++	answer     func(message *dns.Msg) *dns.Msg // nil: echTestAnswer
++	started    chan struct{}
++	release    chan struct{}
++	once       sync.Once
++}
++
++func (h *heldECHAnswer) Exchange(ctx context.Context, message *dns.Msg) (*dns.Msg, error) {
++	// One transport can answer several questions; only the first call signals.
++	h.once.Do(func() { close(h.started) })
++	<-h.release
++	if h.answer != nil {
++		return h.answer(message), nil
++	}
++	return echTestAnswer(message, h.address, h.publicName), nil
++}
++
++func newECHTestTransport(address netip.Addr, publicName string) *heldECHAnswer {
++	transport := &heldECHAnswer{
++		fakeDNSTransport: fakeDNSTransport{tag: "route", address: address},
++		publicName:       publicName,
++		started:          make(chan struct{}, 1),
++		release:          make(chan struct{}),
++	}
++	close(transport.release)
++	return transport
++}
++
++func TestNetworkResetPurgesECHPublicNames(t *testing.T) {
++	ctx := context.Background()
++	ip := netip.MustParseAddr("192.0.2.31")
++	transport := newECHTestTransport(ip, "stealth.example")
++	r := newNameCacheRouter(t)
++	options := adapter.DNSQueryOptions{Transport: transport, Strategy: C.DomainStrategyIPv4Only}
++	_, err := r.Exchange(ctx, new(dns.Msg).SetQuestion("ech.example.", dns.TypeA), options)
++	require.NoError(t, err)
++	require.Equal(t, "stealth.example", r.LookupECHPublicName("ech.example"))
++	mapped, found := r.LookupReverseMapping(ip)
++	require.True(t, found)
++	require.Equal(t, "ech.example", mapped)
++	r.ResetNetwork()
++	require.Empty(t, r.LookupECHPublicName("ech.example"))
++	_, found = r.LookupReverseMapping(ip)
++	require.False(t, found)
++}
++
++// An answer released after a reset cannot repopulate either per-name cache.
++func TestRetiredAnswerCannotRepopulatePerNameCaches(t *testing.T) {
++	ctx := context.Background()
++	ip := netip.MustParseAddr("192.0.2.32")
++	transport := &heldECHAnswer{
++		fakeDNSTransport: fakeDNSTransport{tag: "route", address: ip},
++		publicName:       "stealth.example",
++		started:          make(chan struct{}),
++		release:          make(chan struct{}),
++	}
++	r := newNameCacheRouter(t)
++	admitted := r.ContextWithCacheGeneration(ctx)
++	options := adapter.DNSQueryOptions{Transport: transport, Strategy: C.DomainStrategyIPv4Only}
++	done := make(chan error, 1)
++	go func() {
++		_, err := r.Exchange(admitted, new(dns.Msg).SetQuestion("held.example.", dns.TypeA), options)
++		done <- err
++	}()
++	<-transport.started
++	r.ResetNetwork()
++	close(transport.release)
++	require.NoError(t, <-done)
++	require.Empty(t, r.LookupECHPublicName("held.example"))
++	_, found := r.LookupReverseMapping(ip)
++	require.False(t, found)
++	// The same answer on the new network is still recorded.
++	current := newECHTestTransport(ip, "stealth.example")
++	_, err := r.Exchange(ctx, new(dns.Msg).SetQuestion("held.example.", dns.TypeA), adapter.DNSQueryOptions{Transport: current, Strategy: C.DomainStrategyIPv4Only})
++	require.NoError(t, err)
++	require.Equal(t, "stealth.example", r.LookupECHPublicName("held.example"))
++	mapped, found := r.LookupReverseMapping(ip)
++	require.True(t, found)
++	require.Equal(t, "held.example", mapped)
++}
++
++// An explicit clear still drops answers, reverse mappings and ECH public names before the system flush.
++func TestClearCachePurgesPerNameCaches(t *testing.T) {
++	ctx := context.Background()
++	ip := netip.MustParseAddr("192.0.2.33")
++	transport := newECHTestTransport(ip, "stealth.example")
++	r := newNameCacheRouter(t)
++	r.client = NewClient(ClientOptions{Context: ctx, Logger: r.logger})
++	options := adapter.DNSQueryOptions{Transport: transport, Strategy: C.DomainStrategyIPv4Only}
++	var flushes int
++	r.ctx = service.ContextWith[adapter.NetworkManager](ctx, testDNSClearGate{
++		suspend: func() func() { return func() {} },
++		flush:   func() { flushes++ },
++	})
++	_, err := r.Exchange(ctx, new(dns.Msg).SetQuestion("clear.example.", dns.TypeA), options)
++	require.NoError(t, err)
++	_, cached := r.LookupFreshCache(ctx, "clear.example", options)
++	require.True(t, cached)
++	require.Equal(t, "stealth.example", r.LookupECHPublicName("clear.example"))
++	mapped, found := r.LookupReverseMapping(ip)
++	require.True(t, found)
++	require.Equal(t, "clear.example", mapped)
++	r.ClearCache()
++	require.Equal(t, 1, flushes)
++	require.Empty(t, r.LookupECHPublicName("clear.example"))
++	_, found = r.LookupReverseMapping(ip)
++	require.False(t, found)
++	_, cached = r.LookupFreshCache(ctx, "clear.example", options)
++	require.False(t, cached)
++}
++
++// echLessTestAnswer answers an HTTPS question without any ECH config.
++func echLessTestAnswer(message *dns.Msg) *dns.Msg {
++	question := message.Question[0]
++	response := new(dns.Msg).SetReply(message)
++	response.Answer = []dns.RR{
++		&dns.HTTPS{SVCB: dns.SVCB{
++			Hdr:      dns.RR_Header{Name: question.Name, Rrtype: dns.TypeHTTPS, Class: dns.ClassINET, Ttl: 300},
++			Priority: 1,
++			Target:   ".",
++			Value:    []dns.SVCBKeyValue{&dns.SVCBAlpn{Alpn: []string{"h2", "h3"}}},
++		}},
++	}
++	return response
++}
++
++// newAppShapeRouter builds the router NewRouter builds for the app: a fake-IP
++// server configured and reverse_mapping unset, so only the ECH public name cache
++// exists and domains come from fake-IP rather than from a reverse mapping.
++func newAppShapeRouter(t *testing.T) *Router {
++	t.Helper()
++	router, err := NewRouter(context.Background(), log.NewNOPFactory(), option.DNSOptions{
++		RawDNSOptions: option.RawDNSOptions{
++			Servers: []option.DNSServerOptions{{Type: C.DNSTypeFakeIP, Tag: "fakeip"}},
++		},
++	})
++	require.NoError(t, err)
++	require.Nil(t, router.dnsReverseMapping)
++	require.NotNil(t, router.dnsECHPublicNames)
++	router.transport = &fakeDNSTransportManager{transports: make(map[string]adapter.DNSTransport)}
++	return router
++}
++
++// The app's shape: fake-IP on, dnsReverseMapping nil, the ECH cache alone.
++func TestAppShapeRetiredAnswerCannotPublishECHPublicName(t *testing.T) {
++	ctx := context.Background()
++	ip := netip.MustParseAddr("192.0.2.34")
++	r := newAppShapeRouter(t)
++	held := &heldECHAnswer{
++		fakeDNSTransport: fakeDNSTransport{tag: "route", address: ip},
++		publicName:       "stealth.example",
++		started:          make(chan struct{}),
++		release:          make(chan struct{}),
++	}
++	options := adapter.DNSQueryOptions{Transport: held, Strategy: C.DomainStrategyIPv4Only}
++	admitted := r.ContextWithCacheGeneration(ctx)
++	done := make(chan error, 1)
++	go func() {
++		_, err := r.Exchange(admitted, new(dns.Msg).SetQuestion("retired.example.", dns.TypeA), options)
++		done <- err
++	}()
++	<-held.started
++	r.ResetNetwork()
++	close(held.release)
++	require.NoError(t, <-done)
++	require.Empty(t, r.LookupECHPublicName("retired.example"))
++	_, found := r.LookupReverseMapping(ip)
++	require.False(t, found)
++	// The same answer on the new network is still recorded, and a reset purges it.
++	current := newECHTestTransport(ip, "stealth.example")
++	_, err := r.Exchange(ctx, new(dns.Msg).SetQuestion("retired.example.", dns.TypeA), adapter.DNSQueryOptions{Transport: current, Strategy: C.DomainStrategyIPv4Only})
++	require.NoError(t, err)
++	require.Equal(t, "stealth.example", r.LookupECHPublicName("retired.example"))
++	r.ResetNetwork()
++	require.Empty(t, r.LookupECHPublicName("retired.example"))
++}
++
++// A real HTTPS question, including the _443._https form browsers send, retired
++// across a reset must not record an ECH public name.
++func TestRetiredHTTPSQuestionCannotPublishECHPublicName(t *testing.T) {
++	ctx := context.Background()
++	ip := netip.MustParseAddr("192.0.2.35")
++	held := &heldECHAnswer{
++		fakeDNSTransport: fakeDNSTransport{tag: "route", address: ip},
++		publicName:       "stealth.example",
++		started:          make(chan struct{}),
++		release:          make(chan struct{}),
++	}
++	r := newNameCacheRouter(t)
++	options := adapter.DNSQueryOptions{Transport: held, Strategy: C.DomainStrategyIPv4Only}
++	admitted := r.ContextWithCacheGeneration(ctx)
++	done := make(chan error, 1)
++	go func() {
++		_, err := r.Exchange(admitted, new(dns.Msg).SetQuestion("_443._https.ech.example.", dns.TypeHTTPS), options)
++		done <- err
++	}()
++	<-held.started
++	r.ResetNetwork()
++	close(held.release)
++	require.NoError(t, <-done)
++	require.Empty(t, r.LookupECHPublicName("ech.example"))
++	require.Empty(t, r.LookupECHPublicName("_443._https.ech.example"))
++	// The transport serves a second question on the new network, and that one is recorded.
++	_, err := r.Exchange(ctx, new(dns.Msg).SetQuestion("_443._https.live.example.", dns.TypeHTTPS), options)
++	require.NoError(t, err)
++	require.Equal(t, "stealth.example", r.LookupECHPublicName("live.example"))
++	require.Empty(t, r.LookupECHPublicName("ech.example"))
++}
++
++// The Remove branch must honour the generation too: a retired HTTPS answer
++// without ECH cannot delete an ECH name learnt on the new network.
++func TestRetiredAnswerWithoutECHCannotRemoveNewECHPublicName(t *testing.T) {
++	ctx := context.Background()
++	held := &heldECHAnswer{
++		fakeDNSTransport: fakeDNSTransport{tag: "route", address: netip.MustParseAddr("192.0.2.36")},
++		answer:           echLessTestAnswer,
++		started:          make(chan struct{}),
++		release:          make(chan struct{}),
++	}
++	r := newNameCacheRouter(t)
++	options := adapter.DNSQueryOptions{Transport: held, Strategy: C.DomainStrategyIPv4Only}
++	admitted := r.ContextWithCacheGeneration(ctx)
++	done := make(chan error, 1)
++	go func() {
++		_, err := r.Exchange(admitted, new(dns.Msg).SetQuestion("keep.example.", dns.TypeHTTPS), options)
++		done <- err
++	}()
++	<-held.started
++	r.ResetNetwork()
++	current := newECHTestTransport(netip.MustParseAddr("192.0.2.37"), "stealth.example")
++	_, err := r.Exchange(ctx, new(dns.Msg).SetQuestion("keep.example.", dns.TypeHTTPS), adapter.DNSQueryOptions{Transport: current, Strategy: C.DomainStrategyIPv4Only})
++	require.NoError(t, err)
++	require.Equal(t, "stealth.example", r.LookupECHPublicName("keep.example"))
++	close(held.release)
++	require.NoError(t, <-done)
++	require.Equal(t, "stealth.example", r.LookupECHPublicName("keep.example"))
++}
 diff --git a/dns/router.go b/dns/router.go
-index 40107d9..d89c643 100644
+index 9834ad6..1d44b60 100644
 --- a/dns/router.go
 +++ b/dns/router.go
-@@ -41,7 +41,7 @@ type Router struct {
+@@ -43,7 +43,7 @@ type Router struct {
  	transport             adapter.DNSTransportManager
  	outbound              adapter.OutboundManager
  	powerManager          *powerreport.Manager
@@ -592,7 +880,7 @@ index 40107d9..d89c643 100644
  	rawRules              []option.DNSRule
  	rules                 []adapter.DNSRule
  	defaultDomainStrategy C.DomainStrategy
-@@ -1050,7 +1050,51 @@ type dnsExchangeContext struct {
+@@ -1058,7 +1058,51 @@ type dnsExchangeContext struct {
  	metadata      *adapter.InboundContext
  }
  
@@ -644,60 +932,70 @@ index 40107d9..d89c643 100644
  	if r.powerManager != nil {
  		recorder := r.powerManager.Recorder()
  		if recorder != nil {
-@@ -1118,9 +1162,14 @@ func (r *Router) prepareExchange(ctx context.Context, message *mDNS.Msg) (*dnsEx
+@@ -1126,13 +1170,19 @@ func (r *Router) prepareExchange(ctx context.Context, message *mDNS.Msg) (*dnsEx
  	}, nil, nil
  }
  
 -func (r *Router) recordReverseMapping(message *mDNS.Msg, response *mDNS.Msg, transport adapter.DNSTransport) {
 +func (r *Router) recordReverseMapping(ctx context.Context, message *mDNS.Msg, response *mDNS.Msg, transport adapter.DNSTransport) {
- 	if r.dnsReverseMapping != nil && len(message.Question) > 0 && response != nil && len(response.Answer) > 0 {
- 		if transport == nil || transport.Type() != C.DNSTypeFakeIP {
-+			r.client.cachePublication.RLock()
-+			defer r.client.cachePublication.RUnlock()
-+			if ctx.Value(r.client) != r.client.cacheGeneration.Load() {
-+				return
-+			}
- 			for _, answer := range response.Answer {
- 				switch record := answer.(type) {
- 				case *mDNS.A:
-@@ -1209,7 +1258,7 @@ func (r *Router) Exchange(ctx context.Context, message *mDNS.Msg, options adapte
- 	if err != nil {
+ 	if r.dnsECHPublicNames == nil || len(message.Question) == 0 || response == nil || response.Rcode != mDNS.RcodeSuccess {
+ 		return
+ 	}
+ 	if transport != nil && transport.Type() == C.DNSTypeFakeIP {
+ 		return
+ 	}
++	// A lookup retired by a reset must not publish an answer on the new network.
++	r.client.cachePublication.RLock()
++	defer r.client.cachePublication.RUnlock()
++	if ctx.Value(r.client) != r.client.cacheGeneration.Load() {
++		return
++	}
+ 	question := message.Question[0]
+ 	domain := FqdnToDomain(question.Name)
+ 	if port, origin, found := strings.Cut(domain, "._https."); found && question.Qtype == mDNS.TypeHTTPS && strings.HasPrefix(port, "_") {
+@@ -1292,7 +1342,7 @@ func (r *Router) Exchange(ctx context.Context, message *mDNS.Msg, options adapte
  		return nil, err
  	}
--	r.recordReverseMapping(message, response, transport)
-+	r.recordReverseMapping(ctx, message, response, transport)
+ 	if !options.DisableReverseMapping {
+-		r.recordReverseMapping(message, response, transport)
++		r.recordReverseMapping(ctx, message, response, transport)
+ 	}
  	return response, nil
  }
- 
-@@ -1223,30 +1272,31 @@ func (r *Router) ExchangeAsync(ctx context.Context, message *mDNS.Msg, options a
+@@ -1307,35 +1357,36 @@ func (r *Router) ExchangeAsync(ctx context.Context, message *mDNS.Msg, options a
  	if options.Transport != nil {
  		transport := options.Transport
  		r.client.ExchangeAsync(ctx, transport, message, r.finalizeExchangeOptions(options), nil, func(response *mDNS.Msg, exchangeErr error) {
--			r.finishExchangeAsync(message, transport, response, exchangeErr, callback)
-+			r.finishExchangeAsync(ctx, message, transport, response, exchangeErr, callback)
+-			r.finishExchangeAsync(message, options, transport, response, exchangeErr, callback)
++			r.finishExchangeAsync(ctx, message, options, transport, response, exchangeErr, callback)
  		})
  	} else if !exchangeCtx.legacyDNSMode {
  		r.exchangeWithRulesAsync(ctx, exchangeCtx.rules, message, options, true, func(result exchangeWithRulesResult) {
--			r.finishExchangeAsync(message, result.transport, result.response, result.err, callback)
-+			r.finishExchangeAsync(ctx, message, result.transport, result.response, result.err, callback)
+ 			if result.err != nil && result.rejectAction == nil {
+ 				r.logger.ErrorContext(ctx, E.Cause(result.err, "exchange failed for ", FormatQuestion(message.Question[0].String())))
+ 			}
+-			r.finishExchangeAsync(message, options, result.transport, result.response, result.err, callback)
++			r.finishExchangeAsync(ctx, message, options, result.transport, result.response, result.err, callback)
  		})
  	} else {
  		go func() {
  			response, transport, exchangeErr := r.exchangeLegacy(ctx, exchangeCtx, message, options)
--			r.finishExchangeAsync(message, transport, response, exchangeErr, callback)
-+			r.finishExchangeAsync(ctx, message, transport, response, exchangeErr, callback)
+-			r.finishExchangeAsync(message, options, transport, response, exchangeErr, callback)
++			r.finishExchangeAsync(ctx, message, options, transport, response, exchangeErr, callback)
  		}()
  	}
  }
  
--func (r *Router) finishExchangeAsync(message *mDNS.Msg, transport adapter.DNSTransport, response *mDNS.Msg, err error, callback func(response *mDNS.Msg, err error)) {
-+func (r *Router) finishExchangeAsync(ctx context.Context, message *mDNS.Msg, transport adapter.DNSTransport, response *mDNS.Msg, err error, callback func(response *mDNS.Msg, err error)) {
+-func (r *Router) finishExchangeAsync(message *mDNS.Msg, options adapter.DNSQueryOptions, transport adapter.DNSTransport, response *mDNS.Msg, err error, callback func(response *mDNS.Msg, err error)) {
++func (r *Router) finishExchangeAsync(ctx context.Context, message *mDNS.Msg, options adapter.DNSQueryOptions, transport adapter.DNSTransport, response *mDNS.Msg, err error, callback func(response *mDNS.Msg, err error)) {
  	if err != nil {
  		callback(nil, err)
  		return
  	}
--	r.recordReverseMapping(message, response, transport)
-+	r.recordReverseMapping(ctx, message, response, transport)
+ 	if !options.DisableReverseMapping {
+-		r.recordReverseMapping(message, response, transport)
++		r.recordReverseMapping(ctx, message, response, transport)
+ 	}
  	callback(response, nil)
  }
  
@@ -706,7 +1004,7 @@ index 40107d9..d89c643 100644
  	r.rulesAccess.RLock()
  	if r.closing {
  		r.rulesAccess.RUnlock()
-@@ -1372,14 +1422,20 @@ func addressLimitResponseCheck(rule adapter.DNSRule, metadata *adapter.InboundCo
+@@ -1461,17 +1512,23 @@ func addressLimitResponseCheck(rule adapter.DNSRule, metadata *adapter.InboundCo
  }
  
  func (r *Router) ClearCache() {
@@ -724,28 +1022,34 @@ index 40107d9..d89c643 100644
  	if r.dnsReverseMapping != nil {
  		r.dnsReverseMapping.Purge()
  	}
+ 	if r.dnsECHPublicNames != nil {
+ 		r.dnsECHPublicNames.Purge()
+ 	}
 +	network.FlushSystemDNSCache()
  }
  
  func (r *Router) LookupReverseMapping(ip netip.Addr) (string, bool) {
-@@ -1394,6 +1450,15 @@ func (r *Router) ResetNetwork() {
+@@ -1494,6 +1551,18 @@ func (r *Router) ResetNetwork() {
  	for _, transport := range r.transport.Transports() {
  		transport.Reset()
  	}
 +	r.RetireMemoryCache()
 +}
 +
-+// RetireMemoryCache drops answers and reverse mappings before the new network can admit flows.
++// RetireMemoryCache drops answers, reverse mappings and ECH public names before the new network can admit flows.
 +func (r *Router) RetireMemoryCache() {
 +	r.client.clearMemoryCache()
 +	if r.dnsReverseMapping != nil {
 +		r.dnsReverseMapping.Purge()
 +	}
++	if r.dnsECHPublicNames != nil {
++		r.dnsECHPublicNames.Purge()
++	}
  }
  
  func defaultRuleNeedsLegacyDNSModeFromAddressFilter(rule option.DefaultDNSRule) bool {
 diff --git a/protocol/tun/inbound.go b/protocol/tun/inbound.go
-index 231e88f..44791f9 100644
+index bd46723..d866a5b 100644
 --- a/protocol/tun/inbound.go
 +++ b/protocol/tun/inbound.go
 @@ -527,7 +527,25 @@ func (t *Inbound) InterfaceUpdated(ctx context.Context) {
@@ -991,10 +1295,10 @@ index 0000000..6753cda
 +}
 diff --git a/route/flow_resolve_replay_test.go b/route/flow_resolve_replay_test.go
 new file mode 100644
-index 0000000..eb1c549
+index 0000000..3ddd4c6
 --- /dev/null
 +++ b/route/flow_resolve_replay_test.go
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,161 @@
 +package route
 +
 +import (
@@ -1031,6 +1335,8 @@ index 0000000..eb1c549
 +	adapter.DNSRouter
 +	queries int
 +}
++
++func (d *replayTestDNS) LookupECHPublicName(string) string { return "" }
 +
 +func (d *replayTestDNS) Lookup(_ context.Context, _ string, _ adapter.DNSQueryOptions) ([]netip.Addr, error) {
 +	d.queries++
@@ -1155,10 +1461,10 @@ index 0000000..eb1c549
 +	require.Len(t, receipt.answers, maxFlowResolveReceipts)
 +}
 diff --git a/route/network.go b/route/network.go
-index 1ff6e49..93274b5 100644
+index 8a34756..3838d58 100644
 --- a/route/network.go
 +++ b/route/network.go
-@@ -452,7 +452,37 @@ func (r *NetworkManager) UpdateWIFIState(ctx context.Context) {
+@@ -470,7 +470,37 @@ func (r *NetworkManager) UpdateWIFIState(ctx context.Context) {
  	r.onWIFIStateChanged(state)
  }
  
@@ -1196,7 +1502,7 @@ index 1ff6e49..93274b5 100644
  	if r.connectionManager != nil {
  		r.connectionManager.CloseAll()
  	}
-@@ -463,14 +493,12 @@ func (r *NetworkManager) ResetNetwork(ctx context.Context) {
+@@ -481,14 +511,12 @@ func (r *NetworkManager) ResetNetwork(ctx context.Context) {
  			listener.InterfaceUpdated(ctx)
  		}
  	}
@@ -1249,18 +1555,18 @@ index ac10b30..e800099 100644
  }
  
 diff --git a/route/route.go b/route/route.go
-index 292ab8f..a1e66b9 100644
+index 991dbad..6016eef 100644
 --- a/route/route.go
 +++ b/route/route.go
-@@ -7,6 +7,7 @@ import (
- 	"net"
+@@ -8,6 +8,7 @@ import (
  	"net/netip"
+ 	"slices"
  	"strings"
 +	"sync/atomic"
  	"time"
  
  	"github.com/sagernet/sing-box/adapter"
-@@ -345,15 +346,37 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
+@@ -335,15 +336,37 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
  }
  
  func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) adapter.PreMatchResult {
@@ -1303,7 +1609,7 @@ index 292ab8f..a1e66b9 100644
  		metadata.ResetRuleCache()
  		if !currentRule.Match(&metadata) {
  			continue
-@@ -448,10 +471,47 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) a
+@@ -431,10 +454,47 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) a
  			}
  			return adapter.PreMatchResult{Action: adapter.PreMatchHijackDNS}
  		case *R.RuleActionResolve:
@@ -1355,7 +1661,7 @@ index 292ab8f..a1e66b9 100644
  			}
  		default:
  			return continueResult
-@@ -639,6 +699,7 @@ func (r *Router) matchRule(
+@@ -624,6 +684,7 @@ func (r *Router) matchRule(
  		return
  	}
  
@@ -1363,7 +1669,7 @@ index 292ab8f..a1e66b9 100644
  match:
  	for currentRuleIndex, currentRule := range r.rules {
  		metadata.ResetRuleCache()
-@@ -718,7 +779,10 @@ match:
+@@ -697,7 +758,10 @@ match:
  				return
  			}
  		case *R.RuleActionResolve:
@@ -1375,7 +1681,7 @@ index 292ab8f..a1e66b9 100644
  			if fatalErr != nil {
  				return
  			}
-@@ -932,30 +996,82 @@ func (r *Router) actionSniff(
+@@ -897,30 +961,82 @@ func (r *Router) actionSniff(
  	return
  }
  
@@ -1477,37 +1783,29 @@ index 292ab8f..a1e66b9 100644
 +	return hit
 +}
 diff --git a/route/router.go b/route/router.go
-index 0673dde..70f318c 100644
+index c10f121..dfdb854 100644
 --- a/route/router.go
 +++ b/route/router.go
-@@ -4,6 +4,7 @@ import (
- 	"context"
- 	"os"
- 	"runtime"
-+	"sync/atomic"
- 	"time"
- 
- 	"github.com/sagernet/sing-box/adapter"
-@@ -25,6 +26,10 @@ import (
+@@ -28,6 +28,10 @@ import (
  var _ adapter.Router = (*Router)(nil)
  
  type Router struct {
-+	preMatchSniffEnd  int // index immediately after the last rule that can inspect the first datagram
-+	tunResolveGroups  map[string]string
-+	tunResolveEpoch   atomic.Uint64
-+	tunResolves       tunResolveAdmission
- 	ctx               context.Context
- 	logger            log.ContextLogger
- 	inbound           adapter.InboundManager
-@@ -52,6 +57,7 @@ type Router struct {
- func NewRouter(ctx context.Context, logFactory log.Factory, options option.RouteOptions, dnsOptions option.DNSOptions) *Router {
++	preMatchSniffEnd             int // index immediately after the last rule that can inspect the first datagram
++	tunResolveGroups             map[string]string
++	tunResolveEpoch              atomic.Uint64
++	tunResolves                  tunResolveAdmission
+ 	ctx                          context.Context
+ 	logger                       log.ContextLogger
+ 	inbound                      adapter.InboundManager
+@@ -59,6 +63,7 @@ func NewRouter(ctx context.Context, logFactory log.Factory, options option.Route
+ 	platformInterface := service.FromContext[adapter.PlatformInterface](ctx)
  	return &Router{
  		ctx:               ctx,
 +		tunResolveGroups:  tunResolveGroups(dnsOptions.Servers),
  		logger:            logFactory.NewLogger("router"),
  		inbound:           service.FromContext[adapter.InboundManager](ctx),
  		outbound:          service.FromContext[adapter.OutboundManager](ctx),
-@@ -82,6 +88,7 @@ func (r *Router) Initialize(rules []option.Rule, ruleSets []option.RuleSet) erro
+@@ -89,6 +94,7 @@ func (r *Router) Initialize(rules []option.Rule, ruleSets []option.RuleSet) erro
  		}
  		r.rules = append(r.rules, rule)
  	}
@@ -1515,7 +1813,7 @@ index 0673dde..70f318c 100644
  	for i, options := range ruleSets {
  		for _, tag := range options.Tag {
  			if _, exists := r.ruleSetMap[tag]; exists {
-@@ -252,9 +259,20 @@ func (r *Router) NeighborResolver() adapter.NeighborResolver {
+@@ -290,9 +296,20 @@ func (r *Router) NeighborResolver() adapter.NeighborResolver {
  	return r.neighborResolver
  }
  
@@ -1677,10 +1975,10 @@ index 0000000..229eeae
 +}
 diff --git a/route/tun_resolve_test.go b/route/tun_resolve_test.go
 new file mode 100644
-index 0000000..9daa2fb
+index 0000000..e4a6286
 --- /dev/null
 +++ b/route/tun_resolve_test.go
-@@ -0,0 +1,335 @@
+@@ -0,0 +1,336 @@
 +package route
 +
 +import (
@@ -1723,6 +2021,7 @@ index 0000000..9daa2fb
 +	return d.lookup(ctx, name, opts)
 +}
 +func (d flowTestDNS) LookupReverseMapping(netip.Addr) (string, bool) { return "", false }
++func (d flowTestDNS) LookupECHPublicName(string) string              { return "" }
 +
 +type flowTestTransport struct {
 +	adapter.DNSTransport
@@ -1743,7 +2042,7 @@ index 0000000..9daa2fb
 +func (flowTestTransports) FakeIP() adapter.FakeIPTransport { return nil }
 +
 +func flowTestRouter(dns flowTestDNS, rules ...adapter.Rule) *Router {
-+	return &Router{preMatchSniffEnd: preMatchSniffEnd(rules), ctx: context.Background(), logger: log.NewNOPFactory().NewLogger("route"), dns: dns,
++	return &Router{preMatchSniffEnd: preMatchSniffEnd(rules), ctx: context.Background(), logger: log.NewNOPFactory().NewLogger("route"), dns: dns, needFindProcess: true,
 +		dnsTransport: flowTestTransports{byTag: map[string]adapter.DNSTransport{"a": &flowTestTransport{tag: "a"}, "b": &flowTestTransport{tag: "b"}}}, rules: rules}
 +}
 +func flowTestMetadata() adapter.InboundContext {
