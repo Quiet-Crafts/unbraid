@@ -307,7 +307,7 @@ You need JDK 17 or newer, Android SDK 37, NDK 28 and Go 1.26 (Go fetches the exa
 `GOTOOLCHAIN`).
 
 ```bash
-tools/build-libbox.sh                 # builds app/libs/libbox.aar from sing-box v1.14.4 with the patches in tools/
+tools/build-libbox.sh                 # builds app/libs/libbox.aar from sing-box v1.14.7 with the patches in tools/
 ./gradlew :app:assembleFossRelease    # the APK published here, without Google Play Billing
 ./gradlew :app:bundlePlayRelease      # a variant with a tip jar through Google Play Billing; not published
 ./gradlew :app:testFossDebugUnitTest
