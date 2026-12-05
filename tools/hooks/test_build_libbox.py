@@ -24,22 +24,34 @@ class Helpers(unittest.TestCase):
         os.makedirs(os.path.join(t, "repo/tools"))
         shutil.copy(SCRIPT, os.path.join(t, "repo/tools"))
         self.script = os.path.join(t, "repo/tools/build-libbox.sh")
+        with open(self.script) as f:  # the stub checkout is already at the pin the script pins
+            self.pin = next(line.split("=", 1)[1].strip() for line in f if line.startswith("PIN="))
+        # patch_dependency applies $ROOT/tools/<name>-*.patch, so the fake repo needs one per module.
+        for name in ("sing-tun", "gvisor"):
+            open(os.path.join(t, "repo/tools", name + "-stub.patch"), "w").close()
+        # The module source `go mod download -json` reports and patch_dependency copies.
+        self.module = os.path.join(t, "module")
+        os.makedirs(self.module)
+        open(os.path.join(self.module, "go.mod"), "w").close()
         self.work = os.path.join(t, "work")
         os.makedirs(os.path.join(self.work, "sing-box"))
         self.log = os.path.join(t, "bind.log")
         self.bin = os.path.join(t, "bin")  # first on PATH, holds go and git stubs and stale helpers
         os.makedirs(self.bin)
-        # git: pretend the checkout is already at the pin.
+        # git: pretend the checkout is already at the pin, and apply every patch.
         exe(os.path.join(self.bin, "git"),
-            '[ "$1" = rev-parse ] && echo c005f35300ce76427dc285481ec5695f5b179cd2\nexit 0\n')
-        # go: `install` writes helpers into $GOBIN, `version -m` reports STUB_VERSION for them.
+            '[ "$1" = rev-parse ] && echo %s\nexit 0\n' % self.pin)
+        # go: `install` writes helpers into $GOBIN, `version -m` reports STUB_VERSION for them, `list` and
+        # `mod download -json` give patch_dependency a module source to copy, `mod edit` is recorded elsewhere.
         exe(os.path.join(self.bin, "go"),
             'case "$1" in\n'
             ' install) for h in gomobile gobind; do\n'
             '   printf \'#!/bin/bash\\n[ "$1" = bind ] && { echo "gomobile=$0 gobind=$(command -v gobind)" > "%s"; exit 1; }\\n\' > "$GOBIN/$h"\n'
             '   chmod +x "$GOBIN/$h"; done ;;\n'
             ' version) printf "\\tmod\\tgithub.com/sagernet/gomobile\\t%%s\\th1:x\\n" "${STUB_VERSION:-v0.1.13}" ;;\n'
-            'esac\n' % self.log)
+            ' list) echo v1.0.0 ;;\n'
+            ' mod) case "$2" in download) printf \'{"Dir": "%%s"}\\n\' \'%s\' ;; edit) : ;; esac ;;\n'
+            'esac\n' % (self.log, self.module))
         self.stale = os.path.join(t, "stale")  # a custom GOBIN and a GOPATH/bin with old helpers
         os.makedirs(self.stale)
         for h in ("gomobile", "gobind"):
