@@ -74,6 +74,11 @@ without a VPN. Every app follows the *default route* unless you give it one of i
 - Reach your home network through Tailscale, Headscale (a Tailscale server you run yourself) or your router's
   WireGuard config, or send chosen apps out through a Tailscale exit node, such as a computer at home. Sign in to
   Tailscale or Headscale with your browser or with an auth key.
+- *Local names*, in Settings under *Protection*, answers names ending in a domain you pick, such as lan or
+  home.example, from the DNS server you choose, through Tailscale or your home WireGuard tunnel. Such a name is
+  answered only by that server, through that tunnel, and connects only through it: when the tunnel is off or can't
+  carry the answer the name is refused at once, never sent over a VPN route, Direct or the local network. A whole
+  public ending such as com gets a warning first.
 - Let unbraid pick a server with little load when the provider publishes it, or pin one server yourself. If a
   provider's server keeps failing, unbraid can move to another port or another server that matches your choice
   (pinned servers and imported configs keep theirs).
@@ -82,7 +87,9 @@ without a VPN. Every app follows the *default route* unless you give it one of i
   own. You choose whether it covers your VPN routes, Direct traffic or single Direct apps.
 - Save setups as profiles and let them switch by themselves on Wi-Fi and on mobile data. There are home-screen
   widgets, a quick-settings tile, and a pause that reconnects by itself.
-- Back up your setup to a file locked with a passphrase, and restore it on this phone or a new one.
+- Back up your setup to a file locked with a passphrase, and restore it on this phone or a new one. Before a
+  restore, unbraid says what the backup changes: the DNS filter it adds (the service, your NextDNS profile or your
+  own server's address) or switches to, and a home WireGuard tunnel it adds, with where that tunnel connects.
 - See stats on the phone: data per provider, app and routed website, when you were connected over the last 13
   weeks, and speed tests across several exits at once.
 - No ads, no unbraid account and no analytics of our own. unbraid is free software under the GPL.
@@ -173,7 +180,8 @@ that your local network or your tailnet has since taken over, is refused until t
 Names that your local network or your tailnet answer (such as printer.lan, or your tailnet's own names) go to them
 first, so a website rule doesn't apply to those while that setting is on, and the list says so. A route used only by
 such a "Not applied" website still keeps its VPN connection open. A shared ending such as co.uk or gov.au can't be
-added, as it would cover every website that ends in it; add the website itself.
+added, as it would cover every website that ends in it; add the website itself. A backup that holds such a rule
+leaves it out when it is restored, and the check before a restore names the rules it left out.
 
 ### What does Block do?
 
@@ -204,6 +212,19 @@ Yes. Tailscale is built in, so you don't need the Tailscale app, which Android w
 VPN app at a time. Apps routed through unbraid can reach your tailnet devices and their MagicDNS names while their
 internet traffic uses a VPN exit, and a Tailscale exit node can be a route's exit. All Tailscale routes share one exit
 node.
+
+The tailnet's own DNS rules apply too. *Use your tailnet's rules*, on by default, runs the rules your tailnet's admin
+set for particular domains the same safe way as your own rules, and your own rule wins for the same names. *Local
+names* lists them under *From your tailnet*, with what each one does now and a line counting how many are used. A
+lookup such a rule would send to a server outside your tailnet is refused instead of going over your normal
+connection, while Tailscale's own ts.net names work as before. When Tailscale asks you to sign in again, those names
+are refused.
+
+*Devices*, in Settings under *Tailscale*, lists this phone and every device in your tailnet, grouped by its owner,
+with search. A dot before each name is green while that device is online and a grey ring while it is not. A device's
+sheet shows its IPv4 and IPv6 addresses and its MagicDNS name, each with a copy button, and a *Ping* button: up to
+five replies or ten seconds, each with its time and whether it went direct, through a peer relay or through a relay
+region.
 
 For now unbraid only connects out: other tailnet devices can't open connections to apps on the phone, and Taildrop
 and Tailscale SSH are off. Letting them in, as options you turn on, is being worked on.
@@ -262,9 +283,9 @@ network rules still run first. When an app hands a connection to another app or 
 download, a browser tab or a push message, that connection follows the other app or service's route.
 
 Ping has no owning app, so it follows the default route. When Direct is the default and other apps use VPN routes,
-or a proxy server is the default, internet ping is refused instead. *Ping over your normal connection* (Settings, VPN
-behaviour, off by default) lets ping out on the normal connection when Direct is the default, and a name an app pings
-is looked up outside the VPN too. Ping stays refused while an app is on Block.
+or a proxy server is the default, internet ping gets an unreachable reply at once. *Ping over your normal connection* (Settings, VPN behaviour, off by default) lets ping out on the normal
+connection when Direct is the default, and a name an app pings is looked up outside the VPN too. Ping stays refused
+while an app is on Block.
 
 DNS is answered with fake addresses and looked up again on the exit the app really uses, so a site sees the country
 you picked for that app, or for that website when it has a route of its own.
