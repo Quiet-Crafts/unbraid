@@ -48,6 +48,24 @@ class RestoreTrafficTest {
         RestoreTraffic.connect(RestoreTraffic.compile(s, kin)!!, (pkg?.let { kin(it) + it } ?: setOf(OTHER)), name, address)!!.let { Outcome(it.exit, it.resolver) }
     private fun notes(a: Setup, b: Setup, kin: (String) -> Set<String> = { emptySet() }) = RestoreTraffic.notes(a, b, kin)
 
+    @Test fun anAddedDnsFilterNamesItsServer() {
+        val next = base.copy(prefs = Prefs(filter = Filter("quad9", routes = true)))
+        assertTrue(notes(base, next).contains("The DNS filter is added: Quad9."))
+    }
+
+    @Test fun anAddedNextDnsFilterNamesItsProfile() {
+        // NextDNS's profile is what tells one subscription from another, so the sheet names it.
+        val next = base.copy(prefs = Prefs(filter = Filter("nextdns", "abc123", routes = true)))
+        assertTrue(notes(base, next).contains("The DNS filter is added: NextDNS profile abc123."))
+    }
+
+    @Test fun anAddedHomeWireGuardNamesItsEndpoint() {
+        val next = base.copy(home = Home(wg = wg(7, allowed = "10.20.0.0/16")))
+        val added = "Your home WireGuard is added and connects to 203.0.113.7."
+        assertTrue(notes(base, base.restoredFrom(next, null, 0, keys = true)!!).contains(added))
+        assertTrue(added !in notes(base, base.restoredFrom(next, null, 0, keys = false)!!))
+    }
+
     @Test fun theWalkAgreesWithTheCompilersOwnRules() {
         val s = base.copy(apps = mapOf("org.b" to BLOCK, "org.d" to DIRECT, "org.f" to DIRECT, "org.w" to "w", "org.m" to "m1", "org.k" to "k1"),
             sites = mapOf("tracker.example" to BLOCK, "example.com" to DIRECT, "work.example" to "w"),
@@ -374,7 +392,7 @@ class RestoreTrafficTest {
         assertEquals(listOf("The DNS filter is turned off."), notes(filtered, filtered.copy(prefs = Prefs())))
         assertEquals(listOf("The default route loses the DNS filter."), notes(filtered, filtered.copy(prefs = Prefs(filter = Filter("quad9")))))
         // Another filter that blocks other kinds of sites: AdGuard blocks ads and trackers, not the malware Quad9 blocks.
-        assertEquals(listOf("The DNS filter changes to another server.", "The default route gets DNS blocking that blocks fewer kinds of sites than now."),
+        assertEquals(listOf("The DNS filter changes to AdGuard DNS.", "The default route gets DNS blocking that blocks fewer kinds of sites than now."),
             notes(filtered, filtered.copy(prefs = Prefs(filter = Filter("adguard", routes = true)))))
         assertEquals(listOf("Apps can reach the local network again."), notes(provider.copy(prefs = Prefs(lan = false)), provider))
         val mullvad = provider.copy(defaultRoute = "m1", opts = mapOf("mullvad" to mapOf("protect" to "on", "adult" to "on", "gambling" to "on", "owned" to "on")))

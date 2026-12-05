@@ -763,7 +763,8 @@ object RestoreTraffic {
         val was = current.prefs.filter.server()
         val now = next.prefs.filter.server()
         val filterOff = was != null && now == null
-        if (was != null && now != null && was != now) out += Note("The DNS filter changes to another server.")
+        if (was != null && now != null && was != now) out += Note("The DNS filter changes to ${filterName(now)}.")
+        if (was == null && now != null) out += Note("The DNS filter is added: ${filterName(now)}.")
         if (current.routes.any { it.socks5 != null } || next.routes.any { it.socks5 != null }) {
             out += Note("This comparison treats proxy server routes as blocked because it cannot verify a running proxy app.")
         }
@@ -801,6 +802,13 @@ object RestoreTraffic {
 
     /** A host or name as the sheet shows it: at most 60 characters, its end kept (where names differ most). */
     private fun shown(s: String) = if (s.length <= 60) s else "…" + s.takeLast(59)
+
+    /** A filter server as the sheet names it: your own by its address, NextDNS by its profile ([Filter.server]'s path), a public one by its name. */
+    private fun filterName(d: Filters.Dns) = when {
+        d.id == Filters.OWN -> shown(d.ip)
+        d.id == "nextdns" -> "NextDNS profile " + d.path.orEmpty().removePrefix("/")
+        else -> d.name
+    }
 
     /** One exit the user set up: its key (a server's or route's id), name, where it connects and the DNS servers it sets. */
     private data class Exit(val key: String, val name: String, val host: String?, val remotes: List<String>, val peer: String?, val dns: List<String>, val openVpnTrust: OpenVpnTrust?)
@@ -885,7 +893,8 @@ object RestoreTraffic {
     private fun exitChanges(current: Setup, next: Setup): List<String> {
         val was = exits(current)
         return exits(next).flatMap { n ->
-            val c = was.firstOrNull { it.key == n.key } ?: was.firstOrNull { n.key != "home" && it.key != "home" && it.name == n.name } ?: return@flatMap emptyList()
+            val c = was.firstOrNull { it.key == n.key } ?: was.firstOrNull { n.key != "home" && it.key != "home" && it.name == n.name }
+                ?: return@flatMap if (n.key == "home" && n.host != null) listOf("Your home WireGuard is added and connects to ${shown(n.host)}.") else emptyList()
             val who = if (n.key == "home") "Your home WireGuard" else Backup.label(n.name, "", 256).let { if (it.isEmpty()) "An own server" else "\"${shown(it)}\"" }
             listOfNotNull(
                 when {

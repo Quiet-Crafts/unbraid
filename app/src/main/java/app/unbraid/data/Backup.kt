@@ -316,6 +316,8 @@ object Backup {
         val format: Int = CONTENTS, val app: String = "", val created: Long = 0, val setup: Setup,
         /** False: saved without own servers' keys and passwords and without the home WireGuard peer ([contents]). */
         val keys: Boolean = true,
+        /** The names of the shared-ending website rules left out when reading, distinct and sorted; never supplied by the file itself. */
+        @kotlinx.serialization.Transient val droppedSharedSites: List<String> = emptyList(),
     )
 
     const val CONTENTS = 1
@@ -390,8 +392,13 @@ object Backup {
             need(setup.servers.none { it.socks5 != null && !it.keyless } && setup.routes.none { it.socks5 != null && !it.keyless },
                 "a backup without keys holds a local proxy config")
         }
-        val checked = valid(shown(named(setup.migrated())))
-        return c.copy(app = c.app.takeIf { APP_VERSION.matches(it) }.orEmpty(), setup =
+        val dropped = sortedSetOf<String>()
+        fun keepSites(sites: Map<String, String>) = sites.filterKeys { name ->
+            if (Sites.sharedEnding(name)) { dropped += name; false } else true
+        }
+        val migrated = shown(named(setup.migrated()))
+        val checked = valid(migrated.copy(sites = keepSites(migrated.sites), profiles = migrated.profiles.map { it.copy(sites = keepSites(it.sites)) }))
+        return c.copy(app = c.app.takeIf { APP_VERSION.matches(it) }.orEmpty(), droppedSharedSites = dropped.toList(), setup =
             if (c.format == CONTENTS) checkLegacyWgFields(checked, text) else checked)
     }
 

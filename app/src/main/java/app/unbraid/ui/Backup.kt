@@ -541,6 +541,7 @@ private fun Confirm(ui: Ui, flow: BackupFlow) {
     if (!here.untouched) Text(if (canKeep && flow.keep) "It replaces your profiles, favourites and settings on this phone." else "It replaces what is on this phone now: ${count(here.routes.size, "route")}, " +
         "${count(here.apps.size, "app choice")}, ${websites(here)}${count(here.profiles.size, "profile")}, ${count(here.servers.size, "own server")}, your favourites and settings.", style = Type.sub)
     Text("Your provider sign-ins and Tailscale stay as they are." + (flow.signIns(b)?.let { " Routes on $it stay blocked until you sign in." } ?: ""), style = Type.caption, color = Ink.dim)
+    sharedSitesNote(c.droppedSharedSites)?.let { Text(it, style = Type.caption, color = Ink.bad) }
     val missing = flow.missing
     if (missing > 0) Text("Saved without server keys: ${count(missing, "own server")} will need ${if (missing == 1) "its" else "their"} config added again. Until then, ${if (missing == 1) "its" else "their"} apps stay offline.", style = Type.caption, color = Ink.bad)
     if (here.home.wg != null && !(c.keys && b.home.wg == here.home.wg)) Text(homeNote(c.keys, b.home.wg != null), style = Type.caption, color = if (c.keys && b.home.wg == null) Ink.bad else Ink.dim)
@@ -573,6 +574,16 @@ private fun Switch(title: String, sub: String, on: Boolean, enabled: Boolean = t
 const val WEAK_TITLE = "Accept weak security to restore"
 
 fun weakCaption(weak: List<String>) = (weak + "Someone between you and ${if (weak.size == 1) "this server" else "these servers"} may be able to read or change the traffic. Restore waits until you accept it.").joinToString("\n")
+
+/** Website rules left out of the backup because they cover shared endings: the one, or at most three named and how many more. */
+fun sharedSitesNote(names: List<String>): String? {
+    if (names.isEmpty()) return null
+    if (names.size == 1) return "The website rule for ${names[0]} was left out because it covers a shared ending."
+    // Names past the three shown are only counted.
+    val rest = names.size - 3
+    return "${count(names.size, "website rule")} were left out because they cover shared endings: ${names.take(3).joinToString(", ")}" +
+        (if (rest > 0) " and $rest more" else "") + "."
+}
 
 /** What happens to this phone's home WireGuard, when it has one: a backup with keys brings its own, or none. */
 fun homeNote(keys: Boolean, backupHas: Boolean) = when {

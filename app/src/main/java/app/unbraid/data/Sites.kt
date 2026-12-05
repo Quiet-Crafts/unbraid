@@ -62,6 +62,9 @@ object Sites {
         return if (shared(name, rules)) "$name is a shared ending: many unrelated websites end in it, so one rule would cover them all. Add one website under it instead" else null
     }
 
+    /** Whether a saved website is an ending many websites share, using the same list as [refusal]. */
+    internal fun sharedEnding(name: String) = SHARED?.let { shared(name, it) } == true
+
     /** What [name] is when no website rule can ever work for it: no connection is ever made to it by name. */
     private fun never(name: String) = when {
         under(name, "localhost") -> "this phone itself"

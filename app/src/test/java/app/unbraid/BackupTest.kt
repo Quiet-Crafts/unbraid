@@ -34,6 +34,7 @@ import app.unbraid.ui.BACKUP_LEAVES
 import app.unbraid.ui.RestoreGate
 import app.unbraid.ui.keepKnown
 import app.unbraid.ui.keysSwitch
+import app.unbraid.ui.sharedSitesNote
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -89,6 +90,36 @@ class BackupTest {
         // A different passphrase spelling of the same text (decomposed accent) opens it too.
         val nfd = Backup.seal("x".toByteArray(), "café", logN = 10, r = 8, p = 1)
         assertArrayEquals("x".toByteArray(), Backup.open(nfd, "café"))
+    }
+
+    @OptIn(app.unbraid.data.SavedSites::class)
+    @Test fun sharedEndingWebsiteRulesAreLeftOut() {
+        val s = full().copy(sites = mapOf("co.uk" to BLOCK, "example.co.uk" to BLOCK))
+        assertEquals(mapOf("example.co.uk" to BLOCK), Backup.read(Backup.export(s, "3.0.0", 0)).setup.sites)
+        val old = s.copy(version = 1, profiles = s.profiles.map { it.copy(sites = s.sites) })
+        val older = Backup.read(kotlinx.serialization.json.Json { encodeDefaults = true }.encodeToString(Backup.Contents.serializer(), Backup.Contents(setup = old)).toByteArray())
+        assertEquals(mapOf("example.co.uk" to BLOCK), older.setup.sites)
+        assertTrue(older.setup.profiles.all { it.sites == older.setup.sites })
+    }
+
+    private fun olderBackup(s: app.unbraid.data.Setup): ByteArray {
+        val old = s.copy(version = 1, profiles = s.profiles.map { it.copy(sites = s.sites) })
+        return kotlinx.serialization.json.Json { encodeDefaults = true }.encodeToString(Backup.Contents.serializer(), Backup.Contents(setup = old)).toByteArray()
+    }
+
+    @OptIn(app.unbraid.data.SavedSites::class)
+    @Test fun leftOutSharedEndingsAreCountedOnTheSheet() {
+        val s = full().copy(sites = mapOf("co.uk" to BLOCK, "example.co.uk" to BLOCK))
+        val back = Backup.read(Backup.export(s, "3.0.0", 0))
+        assertEquals(listOf("co.uk"), back.droppedSharedSites)
+        // A rule in the setup and in every profile is one name left out, said once.
+        val older = Backup.read(olderBackup(s))
+        assertEquals(listOf("co.uk"), older.droppedSharedSites)
+        assertEquals("The website rule for co.uk was left out because it covers a shared ending.", sharedSitesNote(listOf("co.uk")))
+        assertEquals("2 website rules were left out because they cover shared endings: co.uk, com.au.", sharedSitesNote(listOf("co.uk", "com.au")))
+        assertEquals("5 website rules were left out because they cover shared endings: com.au, com.br, co.uk and 2 more.",
+            sharedSitesNote(listOf("com.au", "com.br", "co.uk", "co.jp", "org.uk")))
+        assertNull(sharedSitesNote(emptyList()))
     }
 
     @Test fun eachSaveIsDifferent() {
