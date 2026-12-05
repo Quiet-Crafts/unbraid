@@ -13,10 +13,10 @@ index d25d0d2..9095494 100644
  }
  
 diff --git a/protocol/wireguard/endpoint.go b/protocol/wireguard/endpoint.go
-index 6d31495..5ec061d 100644
+index c31a2b0..32b1c07 100644
 --- a/protocol/wireguard/endpoint.go
 +++ b/protocol/wireguard/endpoint.go
-@@ -102,6 +102,7 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
+@@ -100,6 +100,7 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
  			},
  		},
  		Dialer: outboundDialer,
@@ -25,7 +25,7 @@ index 6d31495..5ec061d 100644
  			return common.Must1(dialer.NewDefault(ctx, option.DialerOptions{
  				AbstractDialerOptions: option.AbstractDialerOptions{
 diff --git a/transport/wireguard/client_bind.go b/transport/wireguard/client_bind.go
-index f1a6584..b466fa2 100644
+index fa9d382..009b384 100644
 --- a/transport/wireguard/client_bind.go
 +++ b/transport/wireguard/client_bind.go
 @@ -2,6 +2,8 @@ package wireguard
@@ -37,65 +37,41 @@ index f1a6584..b466fa2 100644
  	"net"
  	"net/netip"
  	"sync"
-@@ -35,6 +37,7 @@ type ClientBind struct {
- 	isConnect           bool
- 	connectAddr         netip.AddrPort
+@@ -32,6 +34,7 @@ type ClientBind struct {
+ 	done                chan struct{}
+ 	destination         M.Socksaddr
  	reserved            [3]uint8
 +	junk                int
  }
  
- func NewClientBind(ctx context.Context, logger logger.Logger, dialer N.Dialer, isConnect bool, connectAddr netip.AddrPort, reserved [3]uint8) *ClientBind {
-@@ -52,15 +55,7 @@ func NewClientBind(ctx context.Context, logger logger.Logger, dialer N.Dialer, i
- }
- 
- func (c *ClientBind) connect() (*wireConn, error) {
--	serverConn := c.conn
--	if serverConn != nil {
--		select {
--		case <-serverConn.done:
--			serverConn = nil
--		default:
--			return serverConn, nil
--		}
--	}
-+	// c.conn is read and written only under connAccess: the receive goroutine and the sender both come here.
- 	c.connAccess.Lock()
- 	defer c.connAccess.Unlock()
- 	select {
-@@ -68,7 +63,7 @@ func (c *ClientBind) connect() (*wireConn, error) {
- 		return nil, net.ErrClosed
- 	default:
- 	}
--	serverConn = c.conn
-+	serverConn := c.conn
- 	if serverConn != nil {
- 		select {
- 		case <-serverConn.done:
-@@ -186,6 +181,15 @@ func (c *ClientBind) Send(bufs [][]byte, ep conn.Endpoint, offset int) error {
+ func NewClientBind(ctx context.Context, logger logger.Logger, dialer N.Dialer, destination M.Socksaddr, reserved [3]uint8) *ClientBind {
+@@ -168,6 +171,16 @@ func (c *ClientBind) Send(bufs [][]byte, ep conn.Endpoint, offset int) error {
  			}
  			copy(buf[1:4], reserved[:])
  		}
-+		// A handshake initiation (type 1, 148 bytes) goes after a burst of random packets, so it doesn't open the flow.
-+		// The burst is best effort: a packet that can't be sent never stops the handshake.
++		// Unbraid: a handshake initiation (type 1, 148 bytes) goes after a burst of random packets on the same socket to
++		// the same peer. Best effort: a failed junk send is dropped and never stops the handshake.
 +		if c.junk > 0 && len(buf) == 148 && buf[0] == 1 {
++			peerAddr := M.SocksaddrFromNetIP(destination).UDPAddr()
 +			for i := 0; i < c.junk; i++ {
 +				junk := make([]byte, 30+mrand.IntN(71))
 +				_, _ = rand.Read(junk)
-+				_, _ = udpConn.WriteToUDPAddrPort(junk, destination)
++				_, _ = udpConn.WriteTo(junk, peerAddr)
 +			}
 +		}
- 		_, err = udpConn.WriteToUDPAddrPort(buf, destination)
+ 		_, err = udpConn.WriteTo(buf, M.SocksaddrFromNetIP(destination).UDPAddr())
  		if err != nil {
  			udpConn.Close()
 diff --git a/transport/wireguard/client_bind_junk_test.go b/transport/wireguard/client_bind_junk_test.go
 new file mode 100644
-index 0000000..81d4fcc
+index 0000000..a566b55
 --- /dev/null
 +++ b/transport/wireguard/client_bind_junk_test.go
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,480 @@
 +package wireguard
 +
 +import (
++	"bytes"
 +	"context"
 +	"errors"
 +	"net"
@@ -105,48 +81,106 @@ index 0000000..81d4fcc
 +	"time"
 +
 +	"github.com/sagernet/sing/common/logger"
++	M "github.com/sagernet/sing/common/metadata"
 +	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/wireguard-go/conn"
 +)
 +
-+// The junk burst goes out before a handshake initiation, from the same socket to the same peer; other packets don't get one.
-+func TestJunkBeforeHandshake(t *testing.T) {
-+	l, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
++func listenLoopback(t *testing.T) (*net.UDPConn, netip.AddrPort) {
++	t.Helper()
++	listener, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 +	if err != nil {
 +		t.Fatal(err)
 +	}
-+	defer l.Close()
-+	peer := l.LocalAddr().(*net.UDPAddr).AddrPort()
-+	b := NewClientBind(context.Background(), logger.NOP(), N.SystemDialer, true, peer, [3]uint8{})
-+	b.junk = 5
-+	if _, _, err := b.Open(0); err != nil {
++	t.Cleanup(func() {
++		_ = listener.Close()
++	})
++	return listener, listener.LocalAddr().(*net.UDPAddr).AddrPort()
++}
++
++func handshakeInitiation() []byte {
++	initiation := make([]byte, 148)
++	initiation[0] = 1
++	return initiation
++}
++
++func readPackets(t *testing.T, listener *net.UDPConn, count int) []int {
++	t.Helper()
++	var sizes []int
++	buffer := make([]byte, 2048)
++	for i := 0; i < count; i++ {
++		_ = listener.SetReadDeadline(time.Now().Add(2 * time.Second))
++		n, _, err := listener.ReadFromUDP(buffer)
++		if err != nil {
++			t.Fatalf("packet %d: %v", i, err)
++		}
++		sizes = append(sizes, n)
++	}
++	return sizes
++}
++
++func readPayloads(t *testing.T, listener *net.UDPConn, count int) [][]byte {
++	t.Helper()
++	var payloads [][]byte
++	buffer := make([]byte, 2048)
++	for i := 0; i < count; i++ {
++		_ = listener.SetReadDeadline(time.Now().Add(2 * time.Second))
++		n, _, err := listener.ReadFromUDP(buffer)
++		if err != nil {
++			t.Fatalf("packet %d: %v", i, err)
++		}
++		payloads = append(payloads, append([]byte(nil), buffer[:n]...))
++	}
++	return payloads
++}
++
++func expectNoPacket(t *testing.T, listener *net.UDPConn) {
++	t.Helper()
++	buffer := make([]byte, 2048)
++	_ = listener.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
++	if n, _, err := listener.ReadFromUDP(buffer); err == nil {
++		t.Fatalf("unexpected extra packet of %d bytes", n)
++	}
++}
++
++func packetOfLength(length int, packetType byte) []byte {
++	packet := make([]byte, length)
++	packet[0] = packetType
++	return packet
++}
++
++// The junk burst goes out before a handshake initiation, from the same socket to the same peer; other packets don't get one.
++func TestJunkBeforeHandshake(t *testing.T) {
++	listener, peer := listenLoopback(t)
++	bind := NewClientBind(context.Background(), logger.NOP(), N.SystemDialer, M.SocksaddrFromNetIP(peer), [3]uint8{})
++	bind.junk = 5
++	if _, _, err := bind.Open(0); err != nil {
 +		t.Fatal(err)
 +	}
-+	defer b.Close()
-+	hs := make([]byte, 148)
-+	hs[0] = 1
++	defer bind.Close()
++	if err := bind.Send([][]byte{handshakeInitiation()}, remoteEndpoint(peer), 0); err != nil {
++		t.Fatal(err)
++	}
 +	data := make([]byte, 64)
 +	data[0] = 4
-+	if err := b.Send([][]byte{hs}, remoteEndpoint(peer), 0); err != nil {
-+		t.Fatal(err)
-+	}
-+	if err := b.Send([][]byte{data}, remoteEndpoint(peer), 0); err != nil {
++	if err := bind.Send([][]byte{data}, remoteEndpoint(peer), 0); err != nil {
 +		t.Fatal(err)
 +	}
 +	var sizes []int
 +	var from *net.UDPAddr
-+	buf := make([]byte, 2048)
++	buffer := make([]byte, 2048)
 +	for i := 0; i < 7; i++ {
-+		_ = l.SetReadDeadline(time.Now().Add(2 * time.Second))
-+		n, a, err := l.ReadFromUDP(buf)
++		_ = listener.SetReadDeadline(time.Now().Add(2 * time.Second))
++		n, addr, err := listener.ReadFromUDP(buffer)
 +		if err != nil {
 +			t.Fatalf("packet %d: %v", i, err)
 +		}
-+		if from != nil && a.Port != from.Port {
-+			t.Fatalf("packet %d from port %d, not %d", i, a.Port, from.Port)
++		if from != nil && addr.Port != from.Port {
++			t.Fatalf("packet %d from port %d, not %d", i, addr.Port, from.Port)
 +		}
-+		from = a
++		from = addr
 +		sizes = append(sizes, n)
-+		if i == 5 && (n != 148 || buf[0] != 1) {
++		if i == 5 && (n != 148 || buffer[0] != 1) {
 +			t.Fatalf("handshake not sixth: %v", sizes)
 +		}
 +	}
@@ -163,74 +197,351 @@ index 0000000..81d4fcc
 +// A socket that refuses every packet shorter than a handshake initiation, as a transient send error on the junk would.
 +type junkRefusingConn struct {
 +	net.PacketConn
-+	sent [][]byte
++	access sync.Mutex
++	sent   [][]byte
++	addr   []net.Addr
 +}
 +
 +func (c *junkRefusingConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 +	if len(b) < 148 {
 +		return 0, errors.New("send failed")
 +	}
++	c.access.Lock()
 +	c.sent = append(c.sent, append([]byte(nil), b...))
-+	return len(b), nil
++	c.addr = append(c.addr, addr)
++	c.access.Unlock()
++	return c.PacketConn.WriteTo(b, addr)
++}
++
++type fixedPacketDialer struct {
++	conn net.PacketConn
++}
++
++func (d *fixedPacketDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++	return nil, errors.New("junk test dialer never connects")
++}
++
++func (d *fixedPacketDialer) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
++	return d.conn, nil
++}
++
++// A socket that records where every write went, as the unconnected detour socket sees one address per peer.
++type recordingConn struct {
++	net.PacketConn
++	access sync.Mutex
++	addr   []net.Addr
++}
++
++func (c *recordingConn) WriteTo(b []byte, addr net.Addr) (int, error) {
++	c.access.Lock()
++	c.addr = append(c.addr, addr)
++	c.access.Unlock()
++	return c.PacketConn.WriteTo(b, addr)
++}
++
++func (c *recordingConn) writtenTo() []net.Addr {
++	c.access.Lock()
++	defer c.access.Unlock()
++	return append([]net.Addr(nil), c.addr...)
 +}
 +
 +// Junk is best effort: an error sending it never stops the handshake, and never closes the socket.
 +func TestJunkErrorDoesNotStopHandshake(t *testing.T) {
-+	l, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-+	if err != nil {
++	listener, peer := listenLoopback(t)
++	bind := NewClientBind(context.Background(), logger.NOP(), N.SystemDialer, M.Socksaddr{Addr: netip.IPv4Unspecified()}, [3]uint8{})
++	bind.junk = 3
++	if _, _, err := bind.Open(0); err != nil {
 +		t.Fatal(err)
 +	}
-+	defer l.Close()
-+	peer := l.LocalAddr().(*net.UDPAddr).AddrPort()
-+	b := NewClientBind(context.Background(), logger.NOP(), N.SystemDialer, false, netip.AddrPort{}, [3]uint8{})
-+	b.junk = 3
-+	if _, _, err := b.Open(0); err != nil {
-+		t.Fatal(err)
-+	}
-+	defer b.Close()
-+	fake := &junkRefusingConn{PacketConn: l}
-+	w := &wireConn{PacketConn: fake, done: make(chan struct{})}
-+	b.conn = w
-+	hs := make([]byte, 148)
-+	hs[0] = 1
-+	if err := b.Send([][]byte{hs}, remoteEndpoint(peer), 0); err != nil {
++	defer bind.Close()
++	fake := &junkRefusingConn{PacketConn: listener}
++	wrappedConn := &wireConn{PacketConn: fake, done: make(chan struct{})}
++	bind.conn.Store(wrappedConn)
++	if err := bind.Send([][]byte{handshakeInitiation()}, remoteEndpoint(peer), 0); err != nil {
 +		t.Fatalf("handshake not sent: %v", err)
 +	}
 +	if len(fake.sent) != 1 || len(fake.sent[0]) != 148 {
 +		t.Fatalf("handshake not written once: %d writes", len(fake.sent))
 +	}
 +	select {
-+	case <-w.done:
++	case <-wrappedConn.done:
 +		t.Fatal("socket closed after a junk error")
 +	default:
 +	}
 +}
 +
-+// The receive goroutine and a sender open or replace the socket at the same time (run with -race).
-+func TestConnectConcurrent(t *testing.T) {
-+	l, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
++// The detour socket is unconnected: junk goes out with WriteTo to the peer, a failing junk write is dropped, and the
++// handshake still leaves on the same socket.
++func TestJunkErrorKeepsUnconnectedHandshake(t *testing.T) {
++	listener, peer := listenLoopback(t)
++	socket, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 +	if err != nil {
 +		t.Fatal(err)
 +	}
-+	defer l.Close()
-+	b := NewClientBind(context.Background(), logger.NOP(), N.SystemDialer, true, l.LocalAddr().(*net.UDPAddr).AddrPort(), [3]uint8{})
-+	if _, _, err := b.Open(0); err != nil {
++	fake := &junkRefusingConn{PacketConn: socket}
++	bind := NewClientBind(context.Background(), logger.NOP(), &fixedPacketDialer{conn: fake}, M.SocksaddrFromNetIP(peer), [3]uint8{})
++	bind.junk = 4
++	if _, _, err = bind.Open(0); err != nil {
 +		t.Fatal(err)
 +	}
-+	defer b.Close()
++	defer bind.Close()
++	if err = bind.Send([][]byte{handshakeInitiation()}, remoteEndpoint(peer), 0); err != nil {
++		t.Fatalf("handshake not sent after failed junk: %v", err)
++	}
++	sizes := readPackets(t, listener, 1)
++	if sizes[0] != 148 {
++		t.Fatalf("handshake size %d", sizes[0])
++	}
++	fake.access.Lock()
++	written := len(fake.sent)
++	var writtenTo net.Addr
++	if written > 0 {
++		writtenTo = fake.addr[0]
++	}
++	fake.access.Unlock()
++	if written != 1 {
++		t.Fatalf("%d writes past the refused junk, want 1", written)
++	}
++	if writtenTo.String() != peer.String() {
++		t.Fatalf("handshake written to %v, not the peer %v", writtenTo, peer)
++	}
++	buffer := make([]byte, 2048)
++	_ = listener.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
++	if n, _, readErr := listener.ReadFromUDP(buffer); readErr == nil {
++		t.Fatalf("unexpected extra packet of %d bytes", n)
++	}
++	// The socket survived the junk failures: another handshake still goes out and arrives.
++	if err = bind.Send([][]byte{handshakeInitiation()}, remoteEndpoint(peer), 0); err != nil {
++		t.Fatalf("second handshake not sent: %v", err)
++	}
++	sizes = readPackets(t, listener, 1)
++	if sizes[0] != 148 {
++		t.Fatalf("second handshake size %d", sizes[0])
++	}
++}
++
++// Bind selection: our client bind only replaces upstream's std bind when junk is on and we don't listen.
++func TestBindSelection(t *testing.T) {
++	testCases := []struct {
++		name        string
++		junk        int
++		listenPort  uint16
++		udpListener bool
++		wantStdBind bool
++	}{
++		{name: "junk off", junk: 0, listenPort: 0, udpListener: true, wantStdBind: true},
++		{name: "negative junk", junk: -1, listenPort: 0, udpListener: true, wantStdBind: true},
++		{name: "junk off, listening", junk: 0, listenPort: 51820, udpListener: true, wantStdBind: true},
++		{name: "junk on", junk: 50, listenPort: 0, udpListener: true, wantStdBind: false},
++		{name: "junk on, listening", junk: 50, listenPort: 51820, udpListener: true, wantStdBind: true},
++		{name: "junk on, not a UDP listener", junk: 50, listenPort: 0, udpListener: false, wantStdBind: false},
++		{name: "junk off, not a UDP listener", junk: 0, listenPort: 0, udpListener: false, wantStdBind: false},
++	}
++	for _, testCase := range testCases {
++		t.Run(testCase.name, func(t *testing.T) {
++			endpoint := &Endpoint{options: EndpointOptions{
++				Context:    context.Background(),
++				Logger:     logger.NOP(),
++				Dialer:     N.SystemDialer,
++				Junk:       testCase.junk,
++				ListenPort: testCase.listenPort,
++			}}
++			if got := endpoint.useStdNetBind(testCase.udpListener); got != testCase.wantStdBind {
++				t.Fatalf("useStdNetBind(%v) = %v, want %v", testCase.udpListener, got, testCase.wantStdBind)
++			}
++			if testCase.wantStdBind {
++				return
++			}
++			bind := endpoint.newClientBind(M.Socksaddr{Addr: netip.IPv4Unspecified()}, [3]uint8{})
++			var asConnBind conn.Bind = bind
++			if _, isClientBind := asConnBind.(*ClientBind); !isClientBind {
++				t.Fatalf("bind is %T, not *ClientBind", asConnBind)
++			}
++			if bind.junk != min(max(testCase.junk, 0), 16) {
++				t.Fatalf("client bind junk %d, want %d", bind.junk, min(max(testCase.junk, 0), 16))
++			}
++		})
++	}
++}
++
++// A config above the cap still sends 16 junk packets, then the handshake.
++func TestJunkCappedAt16(t *testing.T) {
++	listener, peer := listenLoopback(t)
++	endpoint := &Endpoint{options: EndpointOptions{
++		Context: context.Background(),
++		Logger:  logger.NOP(),
++		Dialer:  N.SystemDialer,
++		Junk:    100,
++	}}
++	bind := endpoint.newClientBind(M.SocksaddrFromNetIP(peer), [3]uint8{})
++	if bind.junk != 16 {
++		t.Fatalf("junk %d, want the cap 16", bind.junk)
++	}
++	if _, _, err := bind.Open(0); err != nil {
++		t.Fatal(err)
++	}
++	defer bind.Close()
++	if err := bind.Send([][]byte{handshakeInitiation()}, remoteEndpoint(peer), 0); err != nil {
++		t.Fatal(err)
++	}
++	sizes := readPackets(t, listener, 17)
++	for i, n := range sizes[:16] {
++		if n < 30 || n > 100 {
++			t.Fatalf("junk packet %d is %d bytes: %v", i, n, sizes)
++		}
++	}
++	if sizes[16] != 148 {
++		t.Fatalf("handshake not seventeenth: %v", sizes)
++	}
++	buffer := make([]byte, 2048)
++	_ = listener.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
++	if n, _, err := listener.ReadFromUDP(buffer); err == nil {
++		t.Fatalf("junk above the cap: extra packet of %d bytes", n)
++	}
++}
++
++// A multi-peer bind has no single destination, so the junk burst and the handshake both have to go to the peer the
++// send names, never to the bind's unspecified destination.
++func TestJunkUnspecifiedDestinationGoesToPeer(t *testing.T) {
++	listener, peer := listenLoopback(t)
++	socket, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() {
++		_ = socket.Close()
++	})
++	recorder := &recordingConn{PacketConn: socket}
++	destination := M.Socksaddr{Addr: netip.IPv4Unspecified()}
++	bind := NewClientBind(context.Background(), logger.NOP(), &fixedPacketDialer{conn: recorder}, destination, [3]uint8{})
++	bind.junk = 4
++	if _, _, err = bind.Open(0); err != nil {
++		t.Fatal(err)
++	}
++	defer bind.Close()
++	if err = bind.Send([][]byte{handshakeInitiation()}, remoteEndpoint(peer), 0); err != nil {
++		t.Fatal(err)
++	}
++	payloads := readPayloads(t, listener, 5)
++	var sizes []int
++	for _, payload := range payloads {
++		sizes = append(sizes, len(payload))
++	}
++	for i, payload := range payloads[:4] {
++		if len(payload) < 30 || len(payload) > 100 {
++			t.Fatalf("junk packet %d is %d bytes, want the peer to get the junk burst first: %v", i, len(payload), sizes)
++		}
++	}
++	if handshake := payloads[4]; len(handshake) != 148 || handshake[0] != 1 {
++		t.Fatalf("handshake not fifth: %v", sizes)
++	}
++	written := recorder.writtenTo()
++	if len(written) != 5 {
++		t.Fatalf("%d writes, want four junk packets and the handshake", len(written))
++	}
++	for i, addr := range written {
++		if addr.String() != peer.String() {
++			t.Fatalf("write %d went to %v, not the peer %v", i, addr, peer)
++		}
++	}
++	expectNoPacket(t, listener)
++}
++
++// Only a real handshake initiation (type 1, 148 bytes) is preceded by junk: another type or another length gets none.
++func TestJunkOnlyBeforeInitiation(t *testing.T) {
++	testCases := []struct {
++		name     string
++		packet   []byte
++		wantJunk int
++	}{
++		{name: "initiation", packet: handshakeInitiation(), wantJunk: 3},
++		{name: "other type", packet: packetOfLength(148, 4), wantJunk: 0},
++		{name: "other length", packet: packetOfLength(92, 1), wantJunk: 0},
++	}
++	for _, testCase := range testCases {
++		t.Run(testCase.name, func(t *testing.T) {
++			listener, peer := listenLoopback(t)
++			bind := NewClientBind(context.Background(), logger.NOP(), N.SystemDialer, M.SocksaddrFromNetIP(peer), [3]uint8{})
++			bind.junk = 3
++			if _, _, err := bind.Open(0); err != nil {
++				t.Fatal(err)
++			}
++			defer bind.Close()
++			if err := bind.Send([][]byte{testCase.packet}, remoteEndpoint(peer), 0); err != nil {
++				t.Fatal(err)
++			}
++			payloads := readPayloads(t, listener, 1+testCase.wantJunk)
++			var sizes []int
++			for _, payload := range payloads {
++				sizes = append(sizes, len(payload))
++			}
++			for i, payload := range payloads[:testCase.wantJunk] {
++				if len(payload) < 30 || len(payload) > 100 {
++					t.Fatalf("junk packet %d is %d bytes: %v", i, len(payload), sizes)
++				}
++			}
++			if sent := payloads[testCase.wantJunk]; !bytes.Equal(sent, testCase.packet) {
++				t.Fatalf("packet arrived as %x, want %x: %v", sent, testCase.packet, sizes)
++			}
++			expectNoPacket(t, listener)
++		})
++	}
++}
++
++// Reserved bytes belong to the handshake: the handshake keeps them, and the random junk burst carries none of that.
++func TestJunkKeepsReservedInHandshake(t *testing.T) {
++	listener, peer := listenLoopback(t)
++	reserved := [3]uint8{0xaa, 0xbb, 0xcc}
++	bind := NewClientBind(context.Background(), logger.NOP(), N.SystemDialer, M.SocksaddrFromNetIP(peer), reserved)
++	bind.junk = 3
++	if _, _, err := bind.Open(0); err != nil {
++		t.Fatal(err)
++	}
++	defer bind.Close()
++	if err := bind.Send([][]byte{handshakeInitiation()}, remoteEndpoint(peer), 0); err != nil {
++		t.Fatal(err)
++	}
++	payloads := readPayloads(t, listener, 4)
++	var sizes []int
++	for _, payload := range payloads {
++		sizes = append(sizes, len(payload))
++	}
++	for i, payload := range payloads[:3] {
++		if len(payload) < 30 || len(payload) > 100 {
++			t.Fatalf("junk packet %d is %d bytes: %v", i, len(payload), sizes)
++		}
++	}
++	handshake := payloads[3]
++	if len(handshake) != 148 || handshake[0] != 1 {
++		t.Fatalf("handshake not fourth: %v", sizes)
++	}
++	if !bytes.Equal(handshake[1:4], reserved[:]) {
++		t.Fatalf("handshake reserved bytes %x, want %x", handshake[1:4], reserved)
++	}
++	expectNoPacket(t, listener)
++}
++
++// The receive goroutine and a sender open or replace the socket at the same time (run with -race).
++func TestConnectConcurrent(t *testing.T) {
++	_, peer := listenLoopback(t)
++	bind := NewClientBind(context.Background(), logger.NOP(), N.SystemDialer, M.SocksaddrFromNetIP(peer), [3]uint8{})
++	if _, _, err := bind.Open(0); err != nil {
++		t.Fatal(err)
++	}
++	defer bind.Close()
 +	var wg sync.WaitGroup
 +	for i := 0; i < 8; i++ {
 +		wg.Add(1)
 +		go func() {
 +			defer wg.Done()
 +			for j := 0; j < 200; j++ {
-+				w, err := b.connect()
++				serverConn, err := bind.connect()
 +				if err != nil {
 +					t.Error(err)
 +					return
 +				}
 +				if j%20 == 0 {
-+					w.Close() // the next connect replaces it
++					serverConn.Close() // the next connect replaces it
 +				}
 +			}
 +		}()
@@ -238,30 +549,47 @@ index 0000000..81d4fcc
 +	wg.Wait()
 +}
 diff --git a/transport/wireguard/endpoint.go b/transport/wireguard/endpoint.go
-index 407bf0f..1d9a949 100644
+index bc1ea64..63d1a31 100644
 --- a/transport/wireguard/endpoint.go
 +++ b/transport/wireguard/endpoint.go
-@@ -143,7 +143,8 @@ func (e *Endpoint) Start(postStart bool) error {
+@@ -143,7 +143,7 @@ func (e *Endpoint) Start(postStart bool) error {
  	}
  	var bind conn.Bind
  	udpListener, isUDPListener := common.Cast[dialer.UDPListener](e.options.Dialer)
 -	if isUDPListener {
-+	// Junk packets are sent by the client bind (unbraid): with them on, it is used whatever the dialer (not for a listener).
-+	if isUDPListener && (e.options.Junk == 0 || e.options.ListenPort != 0) {
++	if e.useStdNetBind(isUDPListener) {
  		listenerControl, egressEnabled := udpListener.UDPListenerControl()
  		standardBind := conn.NewStdNetBind(listenerControl).(*conn.StdNetBind)
  		if e.options.ListenPort == 0 && len(e.peers) == 1 && e.peers[0].endpoint.IsValid() {
-@@ -184,7 +185,9 @@ func (e *Endpoint) Start(postStart bool) error {
- 				connectAddr = e.peers[0].endpoint
+@@ -182,7 +182,7 @@ func (e *Endpoint) Start(postStart bool) error {
+ 				destination = M.SocksaddrFromNetIP(e.peers[0].endpoint)
  			}
  		}
--		bind = NewClientBind(e.options.Context, e.options.Logger, e.options.Dialer, isConnect, connectAddr, reserved)
-+		clientBind := NewClientBind(e.options.Context, e.options.Logger, e.options.Dialer, isConnect, connectAddr, reserved)
-+		clientBind.junk = min(max(e.options.Junk, 0), 16)
-+		bind = clientBind
+-		bind = NewClientBind(e.options.Context, e.options.Logger, e.options.Dialer, destination, reserved)
++		bind = e.newClientBind(destination, reserved)
  	}
  	if isUDPListener || len(e.peers) > 1 {
  		for _, peer := range e.peers {
+@@ -262,6 +262,19 @@ func (e *Endpoint) Start(postStart bool) error {
+ 	return nil
+ }
+ 
++// Unbraid: junk packets are sent by the client bind, so with them on it is used whatever the dialer, unless we listen.
++// A negative junk counts as off, as it does in newClientBind.
++func (e *Endpoint) useStdNetBind(isUDPListener bool) bool {
++	return isUDPListener && (e.options.Junk <= 0 || e.options.ListenPort != 0)
++}
++
++// Unbraid: the client bind carries the junk burst, capped so a bad config can't flood the peer.
++func (e *Endpoint) newClientBind(destination M.Socksaddr, reserved [3]uint8) *ClientBind {
++	clientBind := NewClientBind(e.options.Context, e.options.Logger, e.options.Dialer, destination, reserved)
++	clientBind.junk = min(max(e.options.Junk, 0), 16)
++	return clientBind
++}
++
+ func (e *Endpoint) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+ 	if !destination.Addr.IsValid() {
+ 		return nil, E.Cause(os.ErrInvalid, "invalid non-IP destination")
 diff --git a/transport/wireguard/endpoint_options.go b/transport/wireguard/endpoint_options.go
 index 006010a..92354ff 100644
 --- a/transport/wireguard/endpoint_options.go
