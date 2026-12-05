@@ -250,7 +250,6 @@ fun RouteMark(code: String?, color: Color, modifier: Modifier = Modifier, filled
     }
 }
 
-/** M3 Expressive segmented list: big outer corners, small inner ones, 2dp gaps. */
 /** The logo, large: "un/braid" in the display face, lowercase, its slash in the accent. On the Settings hub, top-trailing. */
 @Composable
 fun Wordmark(size: Int = 34) = Text(wordmarked(WORDMARK), style = Type.headline.copy(fontSize = size.sp, lineHeight = size.sp), color = Ink.text, maxLines = 1,
@@ -264,6 +263,7 @@ fun wordmarked(text: String) = androidx.compose.ui.text.buildAnnotatedString {
     }
 }
 
+/** M3 Expressive segmented list: big outer corners, small inner ones, 2dp gaps. */
 fun groupShape(i: Int, n: Int): Shape = when {
     n == 1 -> RoundedCornerShape(22.dp)
     i == 0 -> RoundedCornerShape(22.dp, 22.dp, 6.dp, 6.dp)
@@ -337,11 +337,11 @@ fun IconTap(icon: ImageVector, label: String, onClick: () -> Unit, size: Dp = 48
     contentAlignment = Alignment.Center,
 ) { Icon(icon, label, tint = tint, modifier = Modifier.size(24.dp)) }
 
-/** App icon, loaded off the main thread and cached. Falls back to an initial on a tinted tile. */
 /** A status dot; always beside words that say the same. */
 @Composable
 fun ToneDot(tone: Tone) = Box(Modifier.size(10.dp).clip(androidx.compose.foundation.shape.CircleShape).background(when (tone) { Tone.Good -> Ink.good; Tone.Warn -> Ink.accent; Tone.Bad -> Ink.bad; Tone.Idle -> Ink.faint }))
 
+/** App icon, loaded off the main thread and cached. Falls back to an initial on a tinted tile. */
 @Composable
 fun AppIcon(ui: Ui, pkg: String, label: String, size: Dp = 40.dp) {
     val bmp by produceState<android.graphics.Bitmap?>(null, pkg) { value = ui.icon(pkg) }

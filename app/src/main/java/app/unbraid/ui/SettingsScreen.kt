@@ -275,7 +275,7 @@ private var path: List<String> = emptyList()
 /** The tour shows the hub: the next time Settings opens, it opens there. */
 fun settingsHub() { path = emptyList() }
 
-/** The next time Settings opens, it opens on Providers & servers (own servers, Tailscale). */
+/** The next time Settings opens, it opens on Providers & servers (VPN providers, proxy and own servers). */
 fun settingsProviders() { path = listOf("providers") }
 
 /** The next time Settings opens, it opens on proxy server [id]'s page. */
@@ -557,7 +557,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         else Item(o.label, sub ?: o.choices.firstOrNull { it.first == v }?.second ?: v?.takeIf(o::allows)?.let { "UDP $it" } ?: o.sub, { dialog = "opt:${pr.id}:${o.key}" }.takeUnless { idle }) { Chevron() }
                     }
                     // Every provider's own blocking under one name and in one place; unbraid's filter on VPN routes replaces it
-                    // (shown off, the choice kept). Without a switch the row leads to the filter.
+                    // (shown off, the choice kept). Without a switch, the row opens the provider's blocking page or Protection.
                     val on = protect != null && setup.opt(pr.id, app.unbraid.data.PROTECT) == "on" && !customDns
                     val blocking = when {
                         protect != null -> Item("${pr.name} blocking", if (customDns) "Off while $APP's filter is on for VPN routes" else "${protect.label}: ${protect.sub.replaceFirstChar(Char::lowercase)}",
@@ -1069,7 +1069,7 @@ private fun Tonal(text: String, icon: ImageVector, onClick: () -> Unit) = Row(
     horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
 ) { Icon(icon, null, Modifier.size(22.dp), tint = Ink.accent); Text("  $text", style = Type.body, color = Ink.text) }
 
-/** A radio mark for a one-of-two row (the row itself is the target). */
+/** A radio mark for a single-choice row (the row itself is the target). */
 @Composable
 private fun Radio(on: Boolean) = Box(Modifier.size(24.dp).clip(RoundedCornerShape(12.dp)).border(if (on) 7.dp else 2.dp, if (on) Ink.accent else Ink.dim, RoundedCornerShape(12.dp)))
 

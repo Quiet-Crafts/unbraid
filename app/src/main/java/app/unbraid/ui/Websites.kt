@@ -114,7 +114,7 @@ internal fun sitesNote(outside: Boolean) = "A website's route beats its app's, a
 
 /**
  * The websites the list shows: those on route [filter] (null = all) whose address has [query] in it, grouped like the
- * apps: the other exits A to Z by name, then Direct, then the default; addresses A to Z inside each.
+ * apps: the other exits A to Z by name, then Direct, then Block, then the default; addresses A to Z inside each.
  */
 internal fun shownSites(s: Setup, query: String, filter: String?): List<String> {
     val rank = (s.routes.sortedBy { it.name.lowercase() }.map { it.id } + DIRECT + BLOCK).filter { it != s.defaultRoute }.withIndex().associate { (i, id) -> id to i }

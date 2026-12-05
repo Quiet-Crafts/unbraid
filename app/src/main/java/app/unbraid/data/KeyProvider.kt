@@ -127,8 +127,9 @@ abstract class KeyProvider : Provider {
 
     /**
      * The current address and key of a pinned server, found by host name and name (AirVPN shares one host name per
-     * country), else by IP ([sharedHosts]: never). The pinned values stand in only when the list can't be read; a server the list no longer
-     * has is an error rather than a stale endpoint.
+     * country), else by IP ([sharedHosts]: never). If the list can't be read, the pinned values stand in if [trustsKey]
+     * accepts the key. A listed server with no usable address keeps its pinned address, with the list's key if given.
+     * A server the list no longer has is an error rather than a stale endpoint.
      */
     private fun refreshed(p: Server, loc: Location, a: Account, entries: () -> List<Catalog.Entry>): Pair<Server, Catalog.Entry?> {
         val all = try { entries() } catch (e: IOException) { if (trustsKey(peerKey(p, a), a)) return p to null else throw e }

@@ -23,7 +23,7 @@ object Ndt7 {
     /** [others]: Locate's other candidates, tried in turn when this one turns the test away. */
     data class Server(val machine: String, val city: String, val country: String, val download: String, val upload: String, val others: List<Server> = emptyList())
 
-    /** Locate answered 204: M-Lab limits tests per address, and this exit's (often a VPN server's, shared) is used up. */
+    /** Locate answered 204 or 429: M-Lab limits tests per address, and this exit's (often a VPN server's, shared) is used up. */
     class Limited : Exception()
 
     /** The test server turned the WebSocket away; another of Locate's candidates may not. */
@@ -261,7 +261,7 @@ object Ndt7 {
     }
 
     private const val MAX_MESSAGE = 1L shl 20 // measurement messages are a few hundred bytes
-    private const val MAX_DATA = 1L shl 25    // ndt7 data frames are at most 16 MiB
+    private const val MAX_DATA = 1L shl 25    // the parser accepts data frames up to 32 MiB
 
     /** One final client frame, masked as the spec requires; the key is random, the payload sent as it is (see upload). */
     internal fun frame(o: OutputStream, op: Int, payload: ByteArray, len: Int) {

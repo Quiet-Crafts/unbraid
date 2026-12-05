@@ -46,7 +46,8 @@ object Sites {
 
     /**
      * The address in [raw] as a rule keeps it, from what people type or paste ("https://www.Example.com/page" →
-     * "example.com"): the name alone, lower case, without "www.", international names in their ASCII form. A rule covers
+     * "example.com"): the name alone, lower case, international names in their ASCII form. Leading "www." is dropped
+     * unless what remains is a single label or shared ending, or the list of shared endings is unavailable. A rule covers
      * the name and every name under it. Null when it names no website: no dot, an IP address, or characters no name has.
      * What a saved setup may hold; what a new one may be is [refusal]'s to say.
      */
@@ -96,8 +97,8 @@ object Sites {
     }
 
     /**
-     * The websites of [sites] whose rule applies now ([off]). The compiler, the routes in use, protection, statistics and
-     * every count go by it; the list and the editing go by what is saved.
+     * The websites of [sites] whose rule applies now ([off]). The compiler, protection, statistics and applied counts go
+     * by it; the routes in use ([Setup.activeRoutes]), saved website counts, the list and editing go by what is saved.
      */
     fun applied(s: Setup, sites: Map<String, String> = s.sites, reported: String? = null): Map<String, String> =
         sites.filter { (name, id) -> off(name, id, s, reported) == null }

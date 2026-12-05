@@ -306,8 +306,8 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         }
     }
 
-    // An empty profile's default can also be Direct (Routes lists Direct only once an app uses it): on either tab, and
-    // with no provider signed in too.
+    // An empty profile's default can also be Direct (Routes' exceptions list shows Direct only once an app or website uses
+    // it): on either tab, and with no provider signed in too.
     fun LazyListScope.direct() {
         if (target == "default") item(key = "direct") {
             PickRow({ once { ui.setDefault(DIRECT); close() } }, false, tint, Modifier.padding(horizontal = 8.dp)) {
@@ -408,7 +408,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         }
     }
 
-    // Setting servers up happens in Settings; this tab only picks among them.
+    // Setting up non-proxy servers and Tailscale happens in Settings; this tab picks among them and can add a proxy server.
     fun LazyListScope.settingsNote(empty: Boolean) = item(key = "settingsNote") {
         Row(
             Modifier.padding(horizontal = Gutter).padding(top = 16.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).border(1.dp, Ink.line, RoundedCornerShape(20.dp))
@@ -420,7 +420,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
                 else "Add or manage servers in Settings.",
                 style = Type.caption, color = Ink.dim, modifier = Modifier.weight(1f),
             )
-            Secondary("Open Settings", servers) // where own servers and Tailscale are: Providers & servers
+            Secondary("Open Settings", servers) // opens Providers & servers
         }
     }
 

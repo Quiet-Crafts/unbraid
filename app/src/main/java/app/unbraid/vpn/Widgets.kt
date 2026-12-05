@@ -383,7 +383,7 @@ object Widgets {
  */
 internal fun systemWidgetUpdate(action: String?, ids: IntArray?, placed: Set<Int>) = when (action) {
     AppWidgetManager.ACTION_APPWIDGET_UPDATE, ENABLE_AND_UPDATE -> ids != null && ids.any { it in placed }
-    // Android's other widget actions: they report a placement, and nothing here redraws for them.
+    // Android's other widget actions: options-changed (a resize or move) and restored redraw; deleted, enabled and disabled do not.
     AppWidgetManager.ACTION_APPWIDGET_OPTIONS_CHANGED, AppWidgetManager.ACTION_APPWIDGET_DELETED,
     AppWidgetManager.ACTION_APPWIDGET_ENABLED, AppWidgetManager.ACTION_APPWIDGET_DISABLED,
     AppWidgetManager.ACTION_APPWIDGET_RESTORED -> true

@@ -26,7 +26,7 @@ data class Location(
     /** Provider-specific region/city id (e.g. Mullvad "se-got", PIA "de-frankfurt"). */
     val region: String? = null,
     val group: String? = null,
-    /** One of its provider's [Provider.protocols] (NordVPN, AirVPN): null = the default, else openvpn_udp / openvpn_tcp. NordVPN's Double VPN and Onion always use OpenVPN. */
+    /** One of its provider's [Provider.protocols] (NordVPN, AirVPN): null = the default, else openvpn_udp / openvpn_tcp or [AUTO_PROTOCOL] (AirVPN). NordVPN's Double VPN and Onion always use OpenVPN. */
     val protocol: String? = null,
     val pinned: Server? = null,
 ) {
@@ -345,7 +345,7 @@ fun String.takeGraphemes(n: Int): String = chars(this).let { b -> var end = 0; r
 
 /**
  * The newest [Setup.version]. 2: every value is written, defaults too (older files left out those equal to a default).
- * 3: website routes, which an older build would drop without a word; only a setup that has one is saved as 3 ([Setup.stamped]).
+ * 3: website routes or blocked apps, which older builds would not honour; used if no newer format is needed ([Setup.stamped]).
  * 11: local name rules (own or the tailnet's), dropped the same way by a build from before them; only a setup that has one is saved as 11.
  */
 const val VERSION = 11
@@ -606,7 +606,8 @@ data class Setup(
     /** How many of [installed] follow the default: the apps a new default would move. */
     fun followers(installed: Collection<String>) = installed.count(::follows)
     /**
-     * Routes that carry traffic right now: the default plus any with apps or saved websites (and those up for a speed test).
+     * Routes in use: the default plus any with apps or saved websites, those up for a speed test, and the entry routes
+     * of active two-tunnel Via routes.
      * A website counts whether its rule applies or not, so tunnels, clash order and route ownership never depend on what
      * answers a name; a route used only by a website that is "Not applied" keeps its tunnel open.
      */

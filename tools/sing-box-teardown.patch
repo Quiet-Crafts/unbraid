@@ -264,7 +264,7 @@ index 0000000..35729af
 +		t.Fatal("did not return after the cancel")
 +	}
 +	sent := requests.Load()
-+	time.Sleep(1200 * time.Millisecond) // past the first two retransmit times
++	time.Sleep(1200 * time.Millisecond) // past the first retransmit only (0.5 s): the second is at 1.5 s
 +	if later := requests.Load(); later != sent {
 +		t.Fatalf("%d more requests after the test returned", later-sent)
 +	}
@@ -506,7 +506,7 @@ index 0000000..91ec5c9
 +				t.Fatal("the instance was closed while the call was still reading")
 +			}
 +			sent := requests.Load()
-+			time.Sleep(1200 * time.Millisecond) // past the next two retransmit times
++			time.Sleep(1200 * time.Millisecond) // past the first retransmit only: the next is at 1.5 s
 +			if later := requests.Load(); later != sent {
 +				t.Fatalf("%d more requests after the call was cut short", later-sent)
 +			}

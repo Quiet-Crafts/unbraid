@@ -666,7 +666,7 @@ object Mullvad : Provider {
     /** With Mullvad-owned only, a server suits only as the last list confirmed a relay Mullvad owns: name, address and key. */
     override fun suits(server: Server) = !ownedOnly() || ownedRelays?.contains(Triple(server.host, server.ip, server.publicKey)) == true
 
-    /** A pinned server is looked up in the fresh list so a changed IP or key is picked up; if the list is unreachable the pinned values are used. */
+    /** A pinned server is looked up in the fresh list so a changed IP or key is picked up; if the first list read fails with [IOException], the pinned values are used only with Disguise off, else the error is thrown. */
     override fun connect(loc: Location, account: String): Link = connect(loc, account, emptySet())
 
     /** Updates a pin's failure history with the result of a current health check. */

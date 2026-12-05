@@ -259,8 +259,8 @@ index 01f2f15..7d959f6 100644
 +	} else if !restored {
 +		// Unbraid: only a range that names nothing is reset. One that still names domains is never emptied to make room
 +		// for a fresh start - its addresses were handed out in a life whose position is gone (a reset that failed, a
-+		// checkpoint written ahead of the first name, a checkpoint the close could not take away), so nothing more is
-+		// handed out instead of starting the range again from an address a program may still hold.
++		// checkpoint a troubled close took away while the file could still be written), so nothing more is handed
++		// out instead of starting the range again from an address a program may still hold.
 +		if s.rangeNamed() || storage.FakeIPReset() != nil {
 +			s.unsure = true
 +		}
@@ -854,7 +854,7 @@ index 0000000..475f546
 +		if err := c.FakeIPStore(netip.MustParseAddr("198.18.0.5"), "b.example"); err != nil {
 +			t.Fatal(err)
 +		}
-+		// A position saved before them, close enough that the two addresses it would hand out next are free.
++		// A position saved before them: the first address it would hand out next is free, the second names a.example.
 +		if err := c.FakeIPSaveMetadata(older); err != nil {
 +			t.Fatal(err)
 +		}
@@ -1109,10 +1109,10 @@ index 0000000..475f546
 +		t.Fatalf("c.example given %s (%v), want ErrExhausted", address, err)
 +	}
 +	stop()
-+	// The database is closed, so the close could not take the checkpoint away: it stays with the names, in the file as
-+	// it was. It is never behind a handed-out address - it is the one the reservation wrote, ahead of both names - so a
-+	// start that can read it carries on (see TestAClosedDatabaseKeepsTheCheckpointAndTheNextStartCarriesOn); here the
-+	// record itself is the damage, so the start refuses the file.
++	// The database is closed, so the close could not take the checkpoint away: the record stays with the names, as the
++	// test left it, one zero byte where the reservation's checkpoint was. A start that can read a checkpoint carries on
++	// (see TestAClosedDatabaseKeepsTheCheckpointAndTheNextStartCarriesOn); here the record itself is the damage, so the
++	// start refuses the file.
 +	onBolt(t, path, func(tx *bbolt.Tx) {
 +		addresses := tx.Bucket([]byte("fakeip_address"))
 +		if addresses.Get([]byte("fakeip_metadata")) == nil {
@@ -1465,8 +1465,8 @@ index 0000000..475f546
 +	}
 +}
 +
-+// The same race without a slow disk, over and over: however a Create and a Close interleave, the position left on disk
-+// is the last one handed out, so the next start is healthy and hands out no address twice.
++// The same race without a slow disk, over and over: whichever runs first, the position on disk is never behind the last
++// address handed out (when the Close goes first, the Create after it writes its new block's end), so the next start is healthy and reuses no address.
 +func TestACloseRacingCreateLeavesAHealthyCheckpoint(t *testing.T) {
 +	if testing.Short() {
 +		t.Skip("slow: 200 rounds")

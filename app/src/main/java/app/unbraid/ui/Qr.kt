@@ -27,7 +27,7 @@ import java.io.File
 import java.io.InputStream
 import java.io.RandomAccessFile
 
-/** A QR code from a photo the camera app takes into [file], or from a picture the user picks; [onPicked] gets its address, or null. */
+/** A QR code from a photo the camera app takes, or from a picture the user picks; [rememberQrScan]'s callback receives a nullable URI and an optional photo stream. */
 class QrScan(val photo: () -> Unit, val picture: () -> Unit)
 
 private fun cameraFile(context: Context) = File(context.cacheDir, "scan/qr.jpg")

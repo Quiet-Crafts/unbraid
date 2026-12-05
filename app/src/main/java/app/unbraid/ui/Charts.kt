@@ -192,10 +192,6 @@ fun Spark(values: FloatArray, color: Color, modifier: Modifier = Modifier, summa
 }
 
 /**
- * One cell per day, oldest first, weeks as columns (Monday on top); negative = not yet (not drawn). [selected] is
- * outlined. Weekday letters on the left, month names above the week they start in.
- */
-/**
  * How strongly a day with [hours] connected is drawn, in steps so neighbouring levels are told apart; null for a day
  * with (almost) none, which is drawn as an outlined empty cell instead.
  */
@@ -207,6 +203,10 @@ internal fun heatAlpha(hours: Float): Float? = when {
     else -> 1f
 }
 
+/**
+ * One cell per day, oldest first, weeks as columns (Monday on top); negative = not yet (not drawn). [selected] is
+ * outlined. Weekday letters on the left, month names above the week they start in.
+ */
 @Composable
 fun Heatmap(hours: List<Float>, selected: Int, weekdays: List<String>, months: Map<Int, String>, summary: String, modifier: Modifier = Modifier) {
     val tm = rememberTextMeasurer()

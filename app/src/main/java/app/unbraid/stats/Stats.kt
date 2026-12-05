@@ -46,8 +46,8 @@ object Stats {
     const val HOME = "home"
     private const val HOUR = 3_600_000L
     private const val TESTS_KEPT = 100
-    /** A test's combined run: its start (0 = tested alone) and how many exits shared the line. */
     private const val APP_TABLE = "CREATE TABLE appname(pkg TEXT PRIMARY KEY, name TEXT NOT NULL, shared INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID"
+    /** A test's combined run: its start (0 = tested alone) and how many exits shared the line. */
     private const val RUN_COLUMNS = "grp INTEGER NOT NULL DEFAULT 0, n INTEGER NOT NULL DEFAULT 1"
 
     @SuppressLint("StaticFieldLeak")

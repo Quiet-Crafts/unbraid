@@ -56,14 +56,14 @@ object Catalog {
     private fun List<Entry>.usable(vpn: String) = map { it.copy(ips = it.ips.filter(Addr::server)) }
         .filter { it.vpn == vpn && it.ipv4 != null && it.place.isNotEmpty() && (vpn != "wireguard" || !it.wgpubkey.isNullOrEmpty()) }
 
-    /** Countries with their cities; ids are stable indexes, City.key = city name. */
+    /** Countries with their cities; ids are hashes of the names ([stableId]), [City.key] = city name. */
     fun countries(entries: List<Entry>): List<Country> = entries.groupBy { it.place }.entries.sortedBy { it.key }
         .map { (place, list) ->
             val cities = list.mapNotNull { it.city }.distinct().sorted()
             Country(stableId(place), place, code(place), list.size, cities.map { c -> City(stableId(c), c, c) })
         }
 
-    /** Servers for a location, shuffled so equals share the traffic; entries that carry a live [Entry.load] come lowest load first. */
+    /** Servers for a location, shuffled so equals share the traffic; entries without warnings first, then lowest live [Entry.load] first within each group. */
     fun pick(entries: List<Entry>, loc: Location): List<Entry> = entries
         .filter { e -> loc.country?.let { it == e.place } ?: loc.countryCode?.let { it == code(e.place) } ?: true }
         .filter { loc.region == null || it.city == loc.region }

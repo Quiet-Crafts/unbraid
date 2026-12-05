@@ -187,7 +187,7 @@ interface Provider {
     /** Where the user finds what [fields] ask for. */
     val help: String
 
-    /** Validates credentials (talking to the provider) and returns what [connect] needs later. */
+    /** Checks credentials with the provider or checks their format locally, and returns what [connect] needs later. */
     fun signIn(input: Map<String, String>): String
 
     /** Countries with cities, sorted by name. City.key / Location.region carry provider-specific ids. */

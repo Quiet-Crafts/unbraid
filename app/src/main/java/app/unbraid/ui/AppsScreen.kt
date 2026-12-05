@@ -194,7 +194,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     val offered = remember(routes, viewing) { routes.saved.offered(viewing) }
     val siteRoutes = remember(offered) { offered.filter { it.socks5 == null } }
     val motion = MaterialTheme.motionScheme
-    // Grouped by exit: the other exits A to Z by name (Albania, Bulgaria, United States), then Direct, then the default.
+    // Grouped by exit: the other exits A to Z by name (Albania, Bulgaria, United States), then Direct, then Block, then the default.
     val rank = remember(setup) {
         (setup.routes.sortedBy { it.name.lowercase() }.map { it.id } + DIRECT + BLOCK).filter { it != setup.defaultRoute }
             .withIndex().associate { (i, id) -> id to i }

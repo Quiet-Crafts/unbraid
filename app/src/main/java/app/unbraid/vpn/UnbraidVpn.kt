@@ -252,10 +252,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         fun startAfterUpdate(ctx: Context) = ask(true) { ctx.startForegroundService(Intent(ctx, UnbraidVpn::class.java).putExtra(EXTRA_ASK, it).putExtra(EXTRA_UPDATED, true)) }
         private const val EXTRA_UPDATED = "updated"
         fun stop(ctx: Context) = ask(false) { ctx.startService(Intent(ctx, UnbraidVpn::class.java).setAction(ACTION_STOP).putExtra(EXTRA_ASK, it)) }
-        /** Drops the tunnel for [minutes] (0 = until resumed); a start while paused resumes. */
         /** Reads Android's Always-on and Block-connections settings again (they can change while connected). Only while running. */
         fun refreshFlags(ctx: Context) { if (state.value.phase == VpnState.Phase.On || state.value.phase == VpnState.Phase.Paused) runCatching { ctx.startService(Intent(ctx, UnbraidVpn::class.java).setAction(ACTION_FLAGS)) } }
 
+        /** Drops the tunnel for [minutes] (0 = until resumed); a start while paused resumes. */
         fun pause(ctx: Context, minutes: Int) = ask(false) { ctx.startService(Intent(ctx, UnbraidVpn::class.java).setAction(ACTION_PAUSE).putExtra(EXTRA_MINUTES, minutes).putExtra(EXTRA_ASK, it)) }
 
         /** The newest start, stop or pause the service hasn't handled yet; see [vpnOn]. */
@@ -779,13 +779,13 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         if (store.restoreGeneration != seen) throw Fail(RESTORE_REFUSED)
     }
 
+    /** Whether [lastBlock] was noted down as spent; a hold on a block that wasn't answers no lookup ([hold]). */
+    private var lastNoted = true
+
     /**
      * Runs the engine with every app's connections refused, until the saved settings open (the app's Try again) or the
      * user starts fresh; then connects with them. Disconnect and Pause work as always. Caller holds [lock].
      */
-    /** Whether [lastBlock] was noted down as spent; a hold on a block that wasn't answers no lookup ([hold]). */
-    private var lastNoted = true
-
     private fun hold() {
         retireSocksExcept(emptySet())
         forgetLookups(this)
@@ -916,10 +916,6 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     /** The running setup's blocked routes, which [retry] tries again. */
     private var retrying: Map<String, Exception> = emptyMap()
 
-    /**
-     * Routes blocked for a passing reason (no network, provider unreachable) try again after 5 s, 15 s, 30 s, 1 min,
-     * then every 5 min; signed-out or refused ones wait for a sign-in, which reloads by itself.
-     */
     private val netKicks = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
     /** The connection ([session]) a network change asked a try for; -1 when none waits. */
     private val netWanted = java.util.concurrent.atomic.AtomicLong(-1)
@@ -929,6 +925,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private val fired = java.util.concurrent.atomic.AtomicLong()
     private var netWorker: Job? = null
 
+    /**
+     * Routes blocked for a passing reason (no network, provider unreachable) try again after 5 s, 15 s, 30 s, 1 min,
+     * then every 5 min; signed-out or refused ones wait for a sign-in, which reloads by itself.
+     */
     private fun retryBlocked(blocked: Map<String, Exception>) {
         retry?.cancel(); retry = null
         retrying = blocked
@@ -1515,7 +1515,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     /** Providers that refused an account, with that account and why: their routes stay blocked until it changes. */
     private var refusals: Map<String, Pair<String?, Exception>> = emptyMap()
 
-    /** Tunnel ([LinkPicker.serverKey]) → how many of its ports Automatic has moved past on this network ([LinkPicker.ported]). */
+    /** Server ([LinkPicker.serverKey]) → how many of its ports Automatic has moved past on this network ([LinkPicker.ported]). */
     @Volatile private var portStep: Map<String, Int> = emptyMap()
     /** The network [portStep] was learned on. */
     private var portNet: android.net.Network? = null
@@ -1672,10 +1672,11 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private fun fakeBlock() = Compiler.nextBlock(lastBlock ?: store.fakeBlock, FakePool.keeps(LookupTable.isOpen(), LookupTable.bytes(filesDir)))
 
 
-    /** The app's own way into each exit ([Compiler.PROBE]): a free loopback port and a 24-byte random password. */
+    /** The setup's own SOCKS5 ports, which a bridge or a probe port must not take. */
     private fun socksPorts(setup: Setup): Set<Int> =
         (setup.servers.mapNotNull { it.socks5?.port } + setup.routes.mapNotNull { it.socks5?.port }).toSet()
 
+    /** The app's own way into each exit ([Compiler.PROBE]): a free loopback port and a 24-byte random password. */
     private fun newProbe(): Pair<Int, String> {
         val excluded = socksPorts(store.setup.value)
         repeat(16) {
@@ -1850,7 +1851,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         AfterUpdate.tell(this, AfterUpdate.RESUME)
     }
 
-    /** The notice a pause that outlived its service left; gone with the pause it speaks for. Caller holds [durable]. */
+    /** The notice a pause that outlived its service left; gone with the pause it speaks for. Called under [durable] ([endPause]) and without it: a cancel needs no lock. */
     private fun cancelPausedNotice() { getSystemService(NotificationManager::class.java).cancel(PAUSED_ID) }
 
     /** Ends the durable pause: its note, its alarm and the notice it left. Caller holds [durable]. */
@@ -1861,7 +1862,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             .getOrNull()?.let { getSystemService(AlarmManager::class.java).cancel(it) }
     }
 
-    /** Ends a pause: no resume of its own, no note and no alarm for it. Caller holds [lock]. */
+    /** Ends a pause: no resume of its own, no note and no alarm for it. Callers hold [lock], except [onStartCommand]'s refused start. */
     private fun cancelResume() {
         resume?.cancel(); resume = null
         synchronized(durable) { endPause() }

@@ -38,7 +38,10 @@ object LinkPicker {
     /** [blocked]: routes that got no tunnel, with why; their apps are blocked until one is found ([Compiler.Input.blocked]). */
     class Result(val links: Map<String, Link>, val remember: Map<String, Link>, val blocked: Map<String, Exception> = emptyMap())
 
-    /** Fallback-cache key: a pinned route is its own entry, so it can never inherit another server's tunnel. */
+    /**
+     * A tunnel's server identity, provider and server address: whether routes share its server ([alone]), the port steps of
+     * Automatic ([stepOf]) and the servers to avoid. The fallback-cache key is [cacheKey].
+     */
     fun serverKey(r: Route, l: Link) = "${r.loc.provider}|${serverId(l.server)}"
 
     /**
@@ -113,8 +116,8 @@ object LinkPicker {
     fun goneKey(l: app.unbraid.data.Location) = l.pinned?.let { pinKey(l.provider, it) + "|" + if (l.provider == "nord") app.unbraid.data.Nord.tech(l) else l.protocol.orEmpty() }
 
     /**
-     * The route's saved tunnel. A pin's is its own server's only ([pinKey]), also under the key 3.1.1 saved a pin restored
-     * without its address with (its host name alone), until a pick saves it under its own.
+     * The route's saved tunnel ([cacheKey]). A pin's is its own server's only ([pinKey]), also under the older 3.1.1 key,
+     * which a pin without its address never takes.
      */
     private fun saved(r: Route, last: Map<String, Link>): Link? {
         val pin = r.loc.pinned ?: return last[cacheKey(r)]
@@ -259,7 +262,7 @@ object LinkPicker {
 
     /**
      * [links] with each provider WireGuard tunnel on the entry address, port and MTU its provider page asks for: a fixed port,
-     * or with Automatic the [step]-th of the server's ports: a step per tunnel ([serverKey]), so routes on one server move
+     * or with Automatic the [step]-th of the server's ports: a step per server ([serverKey]), so routes on one server move
      * on together when they stop answering, and the provider's other servers keep their ports.
      * A port the server takes on one entry only ([WgLink.portEntry]) goes to that entry; a tunnel without it skips the port.
      * Imported configs keep their own MTU, at most [app.unbraid.data.MTU_MIN].

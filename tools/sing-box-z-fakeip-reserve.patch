@@ -1,5 +1,5 @@
 Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
-inside the low-water reserve of a fake-IP range (below the app's quarter-left watermark, at most 4095 addresses)
+inside the low-water reserve of a fake-IP range (from the app's quarter-left watermark to the range's end, at most 4095 addresses)
 each Android app may take an eighth and the callers without an app identity a quarter between them, of the reserve's
 size when its first mapping was charged, at least one each, not of what is left (adapter/fakeip.go
 FakeIPCallerReserve.Allowance, adapter/dns.go InboundDNSQueryOptions and FakeIPCallerBucket, store.go). Only fresh
@@ -83,11 +83,11 @@ index a8ced5f..ba34e0e 100644
  	Reset() error
  }
  
-+// FakeIPCallerReserve charges only fresh mappings from the low-water reserve: one
-+// application may take an eighth of what is left of it, and the callers without an
-+// individual Android application identity a quarter between them, so that one app
-+// flooding lookups cannot use the reserve up for the others. Zero groups those
-+// shared callers. The allowance counts fresh mappings, not hits on a saved name.
++// FakeIPCallerReserve charges only fresh mappings from the low-water reserve: one application
++// may take an eighth of the reserve's size when its first mapping was charged, not of what is
++// left, and the callers without an individual Android application identity a quarter between
++// them, so that one app flooding lookups cannot use the reserve up for the others. Zero
++// groups those shared callers. The allowance counts fresh mappings, not hits on a saved name.
 +type FakeIPCallerReserve struct {
 +	Caller    uint32
 +	Remaining uint32
@@ -661,7 +661,7 @@ index 7d959f6..c5cd1bc 100644
  	return pool
  }
  
-+// Admission starts strictly below the app's quarter-full rotation watermark.
++// Admission starts at the app's rotation watermark: a quarter left, three quarters used.
 +// Cap bookkeeping even when a larger range is configured.
 +func reserveStart(prefix netip.Prefix, last netip.Addr) netip.Addr {
 +	capacity := addressesBetween(prefix.Addr().Next(), last)

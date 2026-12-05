@@ -338,7 +338,7 @@ object Backup {
         return linked.copy(home = Home(), servers = linked.servers.map { it.withoutSecrets() }, routes = linked.routes.map { it.withoutSecrets() })
     }
 
-    /** [s] with every imported route tied to an own server, so a route saved without keys has one to get them back through. */
+    /** [s] with imported non-Tailscale routes tied to own servers (only SOCKS5 routes if [localOnly]). */
     private fun linked(s: Setup, localOnly: Boolean = false): Setup {
         var servers = s.servers
         val routes = s.routes.map { r ->
@@ -424,10 +424,12 @@ object Backup {
     private val APP_VERSION = Regex("[0-9][0-9A-Za-z.+-]{0,31}")
 
     /**
-     * [s] as a backup may hold it: a pinned server by its name and host only. Every provider looks a pin up in its own
-     * list again and takes the saved address and key only while that list can't be read, so a backup must never be what
-     * names the server a provider's tunnel is made to. Nor may it choose a provider's blocking resolvers: IVPN's block
-     * list is saved as a pair of addresses, so it starts again from the standard one.
+     * [s] as a backup may hold it: a pinned server by its name and host only. Most providers look a pin up in their own
+     * list and can use saved values offline. PIA also keeps the saved address if the list lacks the server; [KeyProvider]
+     * keeps it if the listed server has no usable address. Proton can use its imported config or a trusted pin without
+     * a list, and Mullvad with Disguise needs the list. A backup must not supply the address or key of a provider's
+     * tunnel. Nor may it choose a provider's blocking resolvers: IVPN's block list is saved as a pair of addresses,
+     * so it starts again from the standard one.
      */
     fun named(s: Setup): Setup = s.copy(routes = s.routes.map { it.copy(loc = bare(it.loc)) }, favorites = s.favorites.map(::bare),
         opts = s.opts.mapValues { (p, o) -> if (p == "ivpn") o - "list" else o })
@@ -460,7 +462,9 @@ object Backup {
      * A name as the importers leave it, the rule every earlier version checked: no control or direction characters, not
      * padded. Other invisible formatting characters pass, as the importers keep them, so a backup an older version wrote
      * always opens; wherever a name from the file is shown, [safe] takes them out. It stays as it is when stored: a server
-     * saved without keys gets its config back from this phone's server of the same name.
+     * saved without keys can get its config back only from a local server with the same id and matching non-secret
+     * fields ([OwnServer.sameAs]), or an unowned local route matching a saved route's id and config (except OpenVPN).
+     * SOCKS5 and compact WireGuard labels are never refilled.
      */
     private fun plainName(n: String) = n.isNotBlank() && n.length <= 256 && Manual.cleanName(n, 256) == n
 

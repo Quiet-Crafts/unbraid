@@ -91,7 +91,7 @@ internal fun checkAtOnce(available: Boolean, was: Boolean, now: Boolean, termsOk
 /** A provider's server list being fetched, or why the last fetch failed. None: no fetch under way, the list shown is the latest. */
 sealed interface Fetch {
     object Loading : Fetch
-    /** [reason] is a sentence for the screen ([Http.explain]). */
+    /** [reason] is a sentence for the screen ([Http.explainList]). */
     data class Failed(val reason: String) : Fetch
 }
 
@@ -256,7 +256,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     /** Browser sign-in instead of a saved key: the key goes, or the engine would keep signing in with it. */
     fun forgetTsKey() { UnbraidVpn.tsTry.value = TsLogin.BROWSER; if (setup.value.home.tsAuthKey != null) setHome { it.copy(tsAuthKey = null) } }
-    /** Signed in to at least one provider, or holding an imported config. */
+    /** Signed-in provider accounts, keyed by provider id. */
     val accounts = store.accounts
     // A running VPN keeps its controls, also after its last provider signed out (its routes' apps wait blocked).
     private val _signedIn = MutableStateFlow(store.accounts.value.isNotEmpty() || store.setup.value.routes.any { it.imported } || store.setup.value.servers.isNotEmpty() || store.setup.value.home.tailscale || vpn.value.phase != VpnState.Phase.Off)
@@ -403,7 +403,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     }
     /** Hides the update card until a newer version than [code] comes. */
     fun dismissUpdate(code: Int) = setUpdates { it.copy(dismissedCode = code) }
-    /** The answer to the opt-in question (welcome page or the one-time screen): either way it is not asked again. */
+    /** The answer to the opt-in question on the welcome page: either way it is not asked again. */
     fun answerUpdates(on: Boolean) = setUpdates { it.copy(enabled = on, asked = true, turnedOn = true) }
     /** Turning it on is an answer to the question too. Takes effect at once; the write happens off the main thread. */
     fun setUpdateCheck(on: Boolean) = setUpdates { it.copy(enabled = on, asked = true, turnedOn = true) }
@@ -437,7 +437,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** Whether Check internet access is on for own-server route [id]: written as an explicit choice. */
     fun setCheckInternet(id: String, on: Boolean) = store.edit { s -> s.copy(routes = s.routes.map { if (it.id == id) it.copy(checkInternet = on) else it }) }
 
-    /** Something sign-out couldn't finish and the user must do by hand; shown in Settings, cleared by setting null. */
+    /** An action failure or sign-out notice for the user; shown in Settings and sign-in, cleared via [dismissNotice]. */
     val notice = MutableStateFlow<String?>(null)
 
     /** Sign-in form text, "provider:field" → value. In memory only (it holds secrets), so it survives rotation but not the process. */
@@ -774,7 +774,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     private fun loadApps() = (++appsAsked).let { n -> viewModelScope.launch {
         val self = getApplication<Application>().packageName
         val listedAt = System.currentTimeMillis()
-        // A failed read keeps the list as it was.
+        // A failed read keeps the list's entries and order, but clears their identities.
         val (list, known) = withContext(Dispatchers.IO) {
             runCatching {
                 val all = pm.getInstalledApplications(0)
@@ -980,7 +980,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     /**
      * Gives saved server [id], restored without keys, the config [server] the user imported again (named as the prompt left it), and
-     * unblocks every route through it. False if it is gone, already has its config, or the write failed.
+     * unblocks every route through it. Returns whether the write succeeded; throws if the server can no longer be refilled.
      */
     fun refillServer(id: String, server: OwnServer): Boolean {
         var done = false
@@ -1081,13 +1081,13 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** Calls and other UDP traffic through proxy server [shown]: turned on only for exactly what was shown. */
     fun setProxyUdp(shown: OwnServer, on: Boolean) { store.update { it.setProxyUdp(shown, on) } }
 
-    /** Renames a saved server and every route using it. */
     /** Route [id] goes through route [via] first (null: straight to its server); the entry may add a tunnel, so the limit is checked. */
     fun setVia(id: String, via: String?, native: Boolean = false) = guarded { s ->
         if (via != null && (s.route(id)?.socks5 != null || s.route(via)?.socks5 != null)) s
         else s.copy(routes = s.routes.map { if (it.id == id) it.copy(via = via, viaNative = via != null && native) else it })
     }
 
+    /** Renames a saved server and every route using it. */
     fun renameServer(id: String, name: String) = Manual.cleanName(name, 40).takeIf { it.isNotEmpty() }?.let { n ->
         fun OwnServer.named() = copy(wg = wg?.copy(name = n), ovpn = ovpn?.copy(name = n), ss = ss?.copy(name = n), socks5 = socks5?.copy(name = n))
         store.edit { s ->
@@ -1115,7 +1115,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /**
      * Gives an imported source to a route and returns its id. [target] is "" (new route), "app:<pkg>" (new route for
      * that app) or a route id (replace that route's source). [source] receives the blank route and sets wg/ovpn/ss/tsExit.
-     * With no provider signed in, the unusable provider routes are dropped and the new route becomes the default.
+     * On an untouched live setup with no provider signed in, a non-proxy import replaces the placeholder route and becomes the default.
      */
     fun addImported(target: String, source: (Route) -> Route) = addImported(target) { _, r -> source(r) }
 
@@ -1138,8 +1138,10 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     }
 
     /**
-     * Tailscale runs one exit node at a time: an existing exit route is retargeted instead of adding another. True if
-     * one was. [ip] is the node's tailnet address (what Tailscale is told, unambiguous); [name] is only for display.
+     * Tailscale runs one exit node at a time: existing exit routes (the profile's own while editing [draft]) are retargeted
+     * to [ip] and reused, while a [target] naming another existing route is also converted to [ip]. On the live setup, returns
+     * whether an exit route already existed; in [draft], returns false if [tsLock] blocks [ip] and true otherwise (even when a
+     * route is added). [ip] is the node's tailnet address (what Tailscale is told, unambiguous); [name] is only for display.
      */
     fun addTsExit(target: String, ip: String, name: String? = null): Boolean {
         if (tsLock(ip) != null) return false
@@ -1189,7 +1191,9 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     /**
      * Makes route [id] the default of the profile being viewed (saved only, nothing connects) or of the live setup. Apps
-     * that chose a route keep it; returns how many installed apps follow the default and so move ([moving], asked first).
+     * that chose a route keep it; [moving] counts how many installed apps follow the default and so move (asked first).
+     * Returns false if refused right away ([refusal]); returns true otherwise, though [limitAsk] may still defer a live
+     * save and the save re-checks before writing.
      */
     fun setDefault(id: String): Boolean {
         val s = setup.value
@@ -1432,7 +1436,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         editRoutes { p -> p.copy(sites = if (routeId == null) p.sites - site else p.sites + (site to routeId)) }
     }
 
-    /** App [pkg] gives up its own route and follows the default of the profile being viewed. */
+    /** App [a] gives up its own route and follows the default of the profile being viewed. */
     internal fun followDefault(a: AppInfo, profileName: String?) = assign(a.pkg, null, a.identity?.current, profileName)
 
     /** Route [id]'s own blocking choice; one equal to its provider page's is dropped, so the route follows the page again. */

@@ -25,8 +25,9 @@ import java.util.IdentityHashMap
  *    Routes waiting for their config are walked as they are and as once it is added ([Duo.later]).
  * 2. Traffic classes. Both setups are compiled as the engine gets them: each provider route with a stand-in tunnel of
  *    its own (a restore sheet has no sign-in, and nothing about a provider route's protection depends on its tunnel),
- *    each own server with its config, a route waiting for its config refused, and the real user ids of apps that share
- *    one. A connection is an app (a user id, or none: Android names no app), the name it looked up (or none), the
+ *    each own server with its config except local SOCKS5 proxies, which are always refused (the socket owner can't
+ *    be checked), a route waiting for its config refused, and the real user ids of apps that share one.
+ *    A connection is an app (a user id, or none: Android names no app), the name it looked up (or none), the
  *    address it really goes to, and how: TCP, UDP (which goes as TCP does but where an exit carries TCP only) or a
  *    ping. A lookup alone has a question type. Every condition a rule can test is a package list or pattern, a name list,
  *    an address range, the network and port, or the question type, so the classes are read from the configs' own rules:

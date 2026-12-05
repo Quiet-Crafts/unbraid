@@ -352,10 +352,10 @@ internal fun namesError(setup: Setup, raw: String, editing: String? = null): Str
 
 /**
  * Why [rule] can't be saved into [rules] as they are now, in the sheet's own words, or null: a rule that arrived meanwhile
- * (a restore, another window) already answers these names, or the list is full. Asked where a sheet saves as well as where
- * it types, so a sheet left open never writes a second rule for the same names (its names field is red by then) or one too
- * many. [editing] is the name of the rule [rule] replaces, which is not a duplicate of itself and leaves the list no
- * longer than it was.
+ * (a restore, another window) already answers these names, or the list is full. Checked when a sheet saves (while typing,
+ * [namesError] checks duplicates, not the rule limit), so a sheet left open never writes a second rule for the same names
+ * or one too many. [editing] is the name of the rule [rule] replaces, which is not a duplicate of itself and leaves the
+ * list no longer than it was.
  */
 internal fun saveError(rule: DnsRule, rules: List<DnsRule>, editing: String? = null): String? = when {
     rules.any { it.names == rule.names && it.names != editing } -> duplicateError(rule.names)
@@ -407,9 +407,10 @@ internal const val NAME_TYPED = 64
 internal const val SERVER_TYPED = 40
 
 /**
- * Settings › Local names: the user's own rules, one row each, then Add names (a tap opens the Edit sheet); then, when
- * Tailscale is set up, "From your tailnet" with its switch and read-only rows. [over] is where Back goes (Protection
- * or Tailscale), [onHome] opens Local & home access for a phone with no tunnel yet.
+ * Settings › Local names: the user's own rules, one row each (a tap opens the Edit sheet), then Add names (opens the Add
+ * sheet) when a tunnel exists and under [DnsRules.MAX] (otherwise a tunnel-setup row or the limit note); then, when
+ * Tailscale is set up, "From your tailnet" with its switch and read-only rows. [over] is where Back goes (Protection or
+ * Tailscale), [onHome] opens Local & home access for a phone with no tunnel yet.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -436,7 +437,8 @@ internal fun LocalNamesPage(
         open == null -> Unit
         open.isEmpty() -> AddRuleSheet(setup, has, { rule ->
             // Checked again against what is saved now: a rule that arrived while this sheet was open (a restore) keeps
-            // it open, saying why, instead of writing a second rule for the same names or one too many.
+            // it open instead of writing a second rule for the same names or one too many (the returned message is
+            // ignored here; duplicates still show under the names field, but a full list does not).
             if (saveError(rule, ui.setup.value.prefs.dnsRules) == null) {
                 sheet = null
                 ui.setPrefs { it.copy(dnsRules = it.dnsRules + rule) }
@@ -656,8 +658,8 @@ private fun RuleField(
 }
 
 /**
- * THROUGH: the tunnels this phone has. Two of them are a choice; one is a plain row at the same left edge as the overline
- * and the fields, so nothing stands where a radio button would.
+ * THROUGH: the tunnels this phone has. Two of them are a choice; one is a plain row indented a further 24 dp inside the
+ * caller's 24 dp padding (48 dp from the edge), with no radio button.
  */
 @Composable
 private fun TunnelChoice(options: List<String>, via: String, onPick: (String) -> Unit) {

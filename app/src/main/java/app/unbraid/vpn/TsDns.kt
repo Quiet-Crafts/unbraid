@@ -15,7 +15,10 @@ import java.net.URI
  * last known copy ([app.unbraid.data.Home.tsDns]) changes. Pure: nothing here reads the engine or the store.
  */
 object TsDns {
-    /** As many routes, and resolvers per route, as a copy keeps. */
+    /**
+     * Ordinary routes a copy keeps; an explicit reverse-lookup route gets a place under a second cap of the same size.
+     * [MAX_SERVERS] is the resolvers kept per route.
+     */
     const val MAX_ROUTES = 64
     const val MAX_SERVERS = 4
     private const val MAX_ADDR = 255

@@ -131,14 +131,14 @@ import kotlinx.coroutines.launch
 
 private fun count(n: Int) = if (n == 1) "1 app" else "$n apps"
 
-/**
- * The default card's overline: how many apps use the default route ([total], null before the app list may be read) and
- * how many of them chose it ([chosen]); the rest follow the default and move with it.
- */
 /** The apps the default card counts and shows: those on the default, less hidden system parts that follow it. */
 internal fun defaultApps(apps: List<AppInfo>, setup: app.unbraid.data.Setup) =
     apps.filter { setup.routeOf(it.pkg) == setup.defaultRoute && (!it.system || it.pkg in setup.apps) }.map { it.pkg }
 
+/**
+ * The default route's app label: how many apps use the default route ([total], null before the app list may be read) and
+ * how many of them chose it ([chosen]); the rest follow the default and move with it.
+ */
 internal fun defaultLabel(total: Int?, chosen: Int) = when {
     total == null -> "All other apps"
     chosen == 0 -> "All other apps · $total"
@@ -214,13 +214,13 @@ internal fun mullvadLocationChanging(route: Route?, previous: Route?): Boolean =
 internal fun currentExitReport(report: ExitReport?, vpn: VpnState, id: String, net: Long?, hidden: Boolean): ExitReport? =
     report?.takeIf { !hidden && vpn.phase == Phase.On && it.engine == vpn.engine && it.server == vpn.servers[id] && it.net == net }
 
-/** Apps whose chosen route no longer exists: [n] of them, offline until they get another. */
 /** Said before a route goes that [n] websites are set to: they go with their app again. Null for none. */
 internal fun sitesLose(n: Int) = when (n) { 0 -> null; 1 -> "1 website on it goes with its app again."; else -> "$n websites on it go with their app again." }
 
 internal fun missingSitesText(n: Int) =
     "${if (n == 1) "1 website is on a route that no longer exists, so it's" else "$n websites are on a route that no longer exists, so they're"} blocked. Remove ${if (n == 1) "it" else "them"}, or choose a route on Apps."
 
+/** Apps whose chosen route no longer exists: [n] of them, offline until they get another. */
 internal fun missingAppsText(n: Int) =
     "${if (n == 1) "1 app uses a route that no longer exists, so it's" else "$n apps use a route that no longer exists, so they're"} offline. Choose a route for ${if (n == 1) "it" else "them"}."
 
@@ -367,7 +367,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     val live = if (lit) vpn.servers else emptyMap()
     // A profile lists its own routes, and routes nothing uses yet (one just added), never another profile's.
     val hidden = remember(setup, draft) { setup.hiddenRoutes(draft) }
-    // Direct is built in, not a route: listed once an app in this profile uses it (its default shows as the card above).
+    // Direct is built in, not a route: listed once an app or a website in this profile uses it (its default shows as the card above).
     // Block is built in too: listed last, once an app or a website is on it.
     val exceptions = (shown.routes.map { it.id } + DIRECT + BLOCK).filter { it != shown.defaultRoute && it !in hidden && (!app.unbraid.data.builtIn(it) || it in byRoute || it in sitesBy) }
     val labels = remember(apps) { apps.associate { it.pkg to it.label } }
@@ -632,10 +632,10 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                         warning = routeWarning(lit && id in vpn.stalled, lit && id in vpn.notAnswering, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null) ?: mullvadWarning(id), blocked = id == BLOCK,
                     ) { sheet = id } }
                 }
-                // Nothing set apart yet: say what that means instead of leaving the page empty.
                 if (hideApps) item(key = "verifyApps") {
                     Text("Open Apps to check saved app assignments.", style = Type.sub, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp))
                 }
+                // Nothing set apart yet: say what that means instead of leaving the page empty.
                 if (!hideApps && shown.apps.values.all { it == shown.defaultRoute } && sitesBy.isEmpty() && shown.defaultRoute.isNotEmpty()) item(key = "allDefault") {
                     Text("All apps use the default route. Tap + to send some apps through another route.", style = Type.sub, color = Ink.dim, modifier = Modifier.padding(start = 24.dp, end = Gutter, top = 12.dp))
                 }
@@ -963,9 +963,10 @@ internal fun appsLabel(pkgs: List<String>, labels: Map<String, String>, sites: L
 }
 
 /**
- * One route row: its apps on the left (five icons at most, then +N), where it exits on the right. A null [route] is
- * Direct. The default route draws itself with the same anatomy, saying what it shows itself: [appsLabel] replaces the
- * app line, [meta] the place, [extra] adds the server line, and [outline]/[soft] give it the card's own colours.
+ * One route row: its apps on the left (five icons at most, then +N unless [appsLabel] is set), where it exits on the
+ * right. A null [route] is Direct, or Block when [blocked] is true. The default route draws itself with the same
+ * anatomy, saying what it shows itself: [appsLabel] replaces the app line, [meta] the place, [extra] adds the server
+ * line, and [outline]/[soft] give it the card's own colours.
  */
 @Composable
 private fun RouteRow(
