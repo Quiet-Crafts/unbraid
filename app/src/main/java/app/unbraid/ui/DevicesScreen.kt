@@ -6,15 +6,19 @@ import android.content.Context
 import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -70,7 +74,7 @@ fun LazyListScope.devicesPage(
     }
     dir.self?.let { d ->
         item("devices-self-label") { SectionLabel("This phone") }
-        item("devices-self") { DeviceRow(d, "This phone", 0, 1) { open(d) } }
+        item("devices-self") { DeviceRow(d, "This phone", 0, 1, online = deviceDot(d, self = true)) { open(d) } }
     }
     item("devices-search") {
         PillField(query, onQuery, "Search devices", Modifier.padding(horizontal = Gutter, vertical = 8.dp), placeholder = "Search name or address")
@@ -84,17 +88,29 @@ fun LazyListScope.devicesPage(
     }
     owners.forEachIndexed { g, (o, list) ->
         item("devices-owner:$g") { SectionLabel("${o.label} · ${list.size}") }
-        itemsIndexed(list, key = { _, d -> "device:${d.id}" }) { i, d -> DeviceRow(d, state(d, now), i, list.size) { open(d) } }
+        itemsIndexed(list, key = { _, d -> "device:${d.id}" }) { i, d -> DeviceRow(d, state(d, now), i, list.size, online = deviceDot(d, self = false)) { open(d) } }
     }
 }
 
-/** One device: its name over whether it is reachable now, with its IPv4 where it has one. */
+/** The dot a device row shows: this phone is online whenever the page has a directory; any other device as Tailscale says. */
+internal fun deviceDot(d: TsDevice, self: Boolean) = self || d.online
+
+/** One device: a status dot, its name over whether it is reachable now, with its IPv4 where it has one. */
 @Composable
-private fun DeviceRow(d: TsDevice, sub: String, i: Int, n: Int, onClick: () -> Unit) {
+private fun DeviceRow(d: TsDevice, sub: String, i: Int, n: Int, online: Boolean, onClick: () -> Unit) {
     val ip = d.ipv4
     val trailing: (@Composable () -> Unit)? = if (ip == null) null else { { Ip(ip) } }
-    GroupRow(i, n, d.name, sub, onClick = onClick, trailing = trailing)
+    GroupRow(i, n, d.name, sub, onClick = onClick, leading = { StatusDot(online) }, trailing = trailing)
 }
+
+/**
+ * Online: a filled green dot. Offline: a grey ring, because a device that is off for days is normal, not an error; the
+ * ring also differs in shape, so colour is never the only sign. Decorative: the row's text says Online or Offline.
+ */
+@Composable
+private fun StatusDot(online: Boolean) = Box(
+    Modifier.size(8.dp).clip(CircleShape).then(if (online) Modifier.background(Ink.good) else Modifier.border(1.5.dp, Ink.faint, CircleShape)),
+)
 
 /** An address, in the mono face every address is set in. */
 @Composable
