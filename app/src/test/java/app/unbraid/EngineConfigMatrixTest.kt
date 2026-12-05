@@ -1,0 +1,241 @@
+package app.unbraid
+
+import app.unbraid.data.BLOCK
+import app.unbraid.data.DIRECT
+import app.unbraid.data.DnsRule
+import app.unbraid.data.Filter
+import app.unbraid.data.Filters
+import app.unbraid.data.Home
+import app.unbraid.data.Link
+import app.unbraid.data.Location
+import app.unbraid.data.Manual
+import app.unbraid.data.Nord
+import app.unbraid.data.OvpnLink
+import app.unbraid.data.Prefs
+import app.unbraid.data.Route
+import app.unbraid.data.Server
+import app.unbraid.data.Setup
+import app.unbraid.data.Socks5Link
+import app.unbraid.data.Socks5Profile
+import app.unbraid.data.SsHop
+import app.unbraid.data.SsLink
+import app.unbraid.data.SsProfile
+import app.unbraid.data.TailnetDns
+import app.unbraid.data.TsDnsRoute
+import app.unbraid.data.TsDnsServer
+import app.unbraid.data.TsLink
+import app.unbraid.data.WgConf
+import app.unbraid.data.WgLink
+import app.unbraid.vpn.Compiler
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.io.File
+
+/**
+ * Every shape [Compiler.compile] produces, handed to a real sing-box binary (`check -c`) exactly as compiled: nothing is
+ * rewritten, since the engine these runs compare is built with WireGuard, OpenVPN and Tailscale. Two broken configs are
+ * checked to be refused, so an engine that accepted everything would not pass. Runs only where SING_BOX names an
+ * executable; each case prints one line ("MATRIX <case> ok|FAILED <first line of output>") so two binaries can be diffed.
+ */
+class EngineConfigMatrixTest {
+    private val box = System.getenv("SING_BOX")?.let(::File)?.takeIf { it.canExecute() }
+    private val key = "aGVsbG8taGVsbG8taGVsbG8taGVsbG8taGVsbG8tMTI="
+    private val tsSuffix = "tail1234.ts.net"
+    private val ansi = Regex("\u001B\\[[0-9;]*[A-Za-z]")
+
+    private fun wg(n: Int, allowed: String = "0.0.0.0/0") = WgConf.parse("[Interface]\nPrivateKey = ${('A' + n).toString().repeat(42)}E=\nAddress = 10.9.$n.2/32\n" +
+        "[Peer]\nPublicKey = ${('B' + n).toString().repeat(42)}E=\nEndpoint = 203.0.113.$n:51820\nAllowedIPs = $allowed\n", "Box $n")
+
+    private fun sv(id: String) = Server("$id #1", "$id.nordvpn.com", "10.9.${id.hashCode() and 0xff}.${id.hashCode() shr 8 and 0xff}",
+        "5p4RkybdRU5uaDi90eu4KZPTFif0lKCg4Qp6t1c4F30=", 10)
+
+    private fun nl() = Route("nl", Location("nord", 153, "NL", "Netherlands"))
+
+    /** The links the app builds for [s]: one per active route, of the kind the route is. */
+    private fun links(s: Setup): Map<String, Link> = s.activeRoutes.associate { r ->
+        r.id to when {
+            r.wg != null -> WgLink(sv(r.id), r.wg!!)
+            r.ovpn != null -> OvpnLink(sv(r.id), r.ovpn!!)
+            r.ss != null -> SsLink(sv(r.id), r.ss!!)
+            r.socks5 != null -> Socks5Link(sv(r.id))
+            r.tsExit != null -> TsLink(sv(r.id))
+            else -> WgLink(sv(r.id), Nord.peer(sv(r.id), key))
+        }
+    }
+
+    private fun compiled(dir: File, s: Setup, ts: String? = null, probe: Pair<Int, String>? = null, blocked: Set<String> = emptySet(),
+        socksBridges: Map<String, Compiler.SocksBridge> = emptyMap()): String =
+        Compiler.compile(Compiler.Input(s, links(s), "app.unbraid", false, File(dir, "ts").path, File(dir, "cache.db").path,
+            ts, probe, 0, blocked, socksBridges = socksBridges))
+
+    private fun run(vararg args: String): String {
+        val p = ProcessBuilder(box!!.path, *args).redirectErrorStream(true).start()
+        return p.inputStream.bufferedReader().readText().also { p.waitFor() }
+    }
+
+    /** Websites, apps and a tunnel at once: the negatives below rename one reference of its config. */
+    private fun mixed() = Setup(
+        routes = listOf(nl(), Route("w", wg = wg(1))),
+        defaultRoute = "w",
+        apps = mapOf("com.a" to "nl", "com.b" to DIRECT, "com.c" to BLOCK),
+        sites = mapOf("site.example" to "nl", "other.example" to DIRECT),
+        home = Home(),
+    )
+
+    /** [config] with the [key] of one [section] rule renamed to "missing": the first whose value [prefer] likes, else the first that has one. */
+    private fun renamed(config: String, section: (JsonObject) -> JsonObject, name: String, key: String, prefer: (String) -> Boolean): String {
+        val o = Json.parseToJsonElement(config).jsonObject
+        val body = section(o)
+        val rules = body["rules"]!!.jsonArray.map { it.jsonObject }
+        val at = rules.indexOfFirst { it[key]?.jsonPrimitive?.content?.let(prefer) == true }.takeIf { it >= 0 }
+            ?: rules.indexOfFirst { it.containsKey(key) }
+        check(at >= 0) { "no $name rule names a $key" }
+        val renamed = rules.mapIndexed { n, r -> if (n == at) JsonObject(r + (key to JsonPrimitive("missing"))) else r }
+        val edited = JsonObject(body + ("rules" to JsonArray(renamed)))
+        return JsonObject(o + (name to edited)).toString()
+    }
+
+    @Test fun everyShapeTheCompilerProducesIsAcceptedByTheEngine() {
+        assumeTrue("SING_BOX not set", box != null)
+        val dir = kotlin.io.path.createTempDirectory("engine-matrix").toFile()
+        val cases = linkedMapOf<String, () -> String>(
+            // 1. Direct as the default, nothing routed.
+            "direct-default" to { compiled(dir, Setup(defaultRoute = DIRECT, home = Home())) },
+            // 2. The default route with no tunnel right now (signed out, unreachable): every connection and lookup refused.
+            // A literal BLOCK default can't be compiled at all: [Setup.defaultMissing] refuses it (asserted below), and
+            // the app's "nothing goes out" config is [Compiler.blockAll] (case 15).
+            "blocked-default" to {
+                compiled(dir, Setup(routes = listOf(Route("w", wg = wg(1))), defaultRoute = "w", apps = mapOf("com.a" to DIRECT), home = Home()),
+                    blocked = setOf("w"))
+            },
+            // 3. A WireGuard route as the default, with apps on Direct, Block and on a second tunnel.
+            "wg-default-with-direct-and-block-apps" to {
+                compiled(dir, Setup(routes = listOf(Route("w", wg = wg(1)), Route("u", wg = wg(2))), defaultRoute = "w",
+                    apps = mapOf("com.a" to DIRECT, "com.b" to BLOCK, "com.c" to "u"), home = Home()))
+            },
+            // 4. Two routes on one server with one key: one shared tunnel.
+            "wg-shared-tunnel" to {
+                compiled(dir, Setup(routes = listOf(Route("a", wg = wg(1)), Route("b", wg = wg(1))), defaultRoute = "a",
+                    apps = mapOf("com.b" to "b"), home = Home()))
+            },
+            // 5. An app (and a website) on a route the setup no longer has: refused, never the default.
+            "missing-route-refused" to {
+                compiled(dir, Setup(routes = listOf(Route("w", wg = wg(1))), defaultRoute = "w",
+                    apps = mapOf("com.gone" to "gone"), sites = mapOf("gone.example" to "gone"), home = Home()))
+            },
+            // 6. Via: one WireGuard tunnel over another route's.
+            "wg-via" to {
+                compiled(dir, Setup(routes = listOf(Route("a", wg = wg(1)), Route("b", wg = wg(2), via = "a")), defaultRoute = "b", home = Home()))
+            },
+            // 7. An imported OpenVPN profile as the default route.
+            "openvpn-route" to {
+                val p = Manual.parseOvpn(javaClass.getResource("/ovpn/expressvpn.ovpn")!!.readText(), "x", "u", "pw")
+                compiled(dir, Setup(routes = listOf(Route("x", ovpn = p)), defaultRoute = "x", home = Home()))
+            },
+            // 8. Shadowsocks as the default route, and a WireGuard tunnel disguised as a Shadowsocks hop.
+            "ss-route" to {
+                compiled(dir, Setup(routes = listOf(Route("s", ss = SsProfile("s", "h.example", 8388, "aes-256-gcm", "pw"))),
+                    defaultRoute = "s", home = Home()))
+            },
+            "wg-over-ss" to {
+                val hop = SsHop("203.0.113.7", 8388, "aes-256-gcm", "a-password")
+                compiled(dir, Setup(routes = listOf(Route("d", wg = wg(3).copy(ss = hop))), defaultRoute = "d", home = Home()))
+            },
+            // 9. A SOCKS5 route: the engine's connection to the app-owned companion's bridge.
+            "socks5-companion" to {
+                val socks = Route("socks", socks5 = Socks5Profile("Companion", "127.0.0.1", 10808, "com.proxy", "a".repeat(64),
+                    "listener-user", "listener-password"))
+                compiled(dir, Setup(routes = listOf(socks), defaultRoute = DIRECT,
+                    apps = mapOf("com.target" to socks.id, "com.proxy" to DIRECT), sites = mapOf("upstream.example" to DIRECT), home = Home()),
+                    socksBridges = mapOf(socks.id to Compiler.SocksBridge(22331, "bridge-user", "bridge-password")))
+            },
+            // 10. The DNS filter on a VPN route, by plain address and by name (DoT).
+            "filter-plain-address" to {
+                compiled(dir, Setup(routes = listOf(Route("w", wg = wg(1))), defaultRoute = "w", apps = mapOf("com.a" to DIRECT), home = Home(),
+                    prefs = Prefs(filter = Filter(Filters.OWN, "1.1.1.1", routes = true))))
+            },
+            "filter-dot-name" to {
+                compiled(dir, Setup(routes = listOf(Route("w", wg = wg(1))), defaultRoute = "w", apps = mapOf("com.a" to DIRECT), home = Home(),
+                    prefs = Prefs(filter = Filter(Filters.OWN, "tls://dns.example.org", routes = true))))
+            },
+            // 11. Websites and apps together, one website blocked and one Direct.
+            "sites-and-apps" to { compiled(dir, mixed()) },
+            // 12. The local network kept inside and blocked for blocked apps.
+            "lan-and-blocklan" to {
+                compiled(dir, Setup(routes = listOf(Route("w", wg = wg(1))), defaultRoute = "w", apps = mapOf("com.b" to BLOCK),
+                    home = Home(), prefs = Prefs(lan = true, blockLan = true)))
+            },
+            // 13. Tailscale as the home network only, and as an exit node only.
+            "tailscale-home" to {
+                compiled(dir, Setup(routes = listOf(Route("w", wg = wg(1))), defaultRoute = "w",
+                    home = Home(tailscale = true, subnets = listOf("192.168.1.0/24"))), ts = tsSuffix)
+            },
+            "tailscale-exit-node" to {
+                compiled(dir, Setup(routes = listOf(Route("ex", tsExit = "100.64.0.9", tsName = "office-exit")), defaultRoute = "ex",
+                    home = Home()), ts = tsSuffix)
+            },
+            // 14. Split DNS: a rule of your own through the tailnet, and the tailnet's own rules beside it.
+            "split-dns-rules" to {
+                compiled(dir, Setup(routes = listOf(Route("w", wg = wg(1))), defaultRoute = "w",
+                    home = Home(tailscale = true, subnets = listOf("192.168.1.0/24"),
+                        tsDns = TailnetDns("https://controlplane.tailscale.com", "example.com", "userid:1", listOf(
+                            TsDnsRoute("internal.example.net", listOf(TsDnsServer("10.1.0.53", tailnet = true, withExitNode = false))),
+                            TsDnsRoute("corp.example", emptyList())))),
+                    prefs = Prefs(dnsRules = listOf(DnsRule("lan", "192.168.1.1", "ts")))), ts = tsSuffix)
+            },
+            // 15. The config that runs while the saved settings can't be read.
+            "block-all" to { Compiler.blockAll("app.unbraid", File(dir, "cache.db").path, 3) },
+            "block-all-without-lookups" to { Compiler.blockAll("app.unbraid", File(dir, "cache.db").path, 3, lookups = false) },
+            // 16. The probe inbounds of the app's own tests. The Input has no release/debug flag: the extra "direct" probe
+            // user is added under BuildConfig.DEBUG, and this source set is the debug variant, so only its shape can be
+            // compiled here. The release shape is this one without that user, which the engine accepts as it does this.
+            "probe-users" to {
+                compiled(dir, Setup(routes = listOf(Route("w", wg = wg(1))), defaultRoute = "w", apps = mapOf("com.c" to "w"), home = Home()),
+                    probe = 40000 to "pw")
+            },
+        )
+        val failures = mutableListOf<String>()
+        fun report(name: String, out: String, ok: Boolean) {
+            val first = out.lineSequence().firstOrNull { it.isNotBlank() }?.replace(ansi, "")?.trim().orEmpty()
+            println(listOf("MATRIX", name, if (ok) "ok" else "FAILED", first).filter { it.isNotEmpty() }.joinToString(" "))
+            if (!ok) failures += "$name: $first"
+        }
+
+        fun checked(name: String, config: () -> String) = runCatching { config() }.fold(
+            onSuccess = { text -> File(dir, "$name.json").apply { writeText(text) }.let { run("check", "-c", it.path).trim() } },
+            // A shape the compiler refuses is no shape of a config: said here, never silently dropped from the matrix.
+            onFailure = { e -> "the compiler refused it: ${e.message}" },
+        )
+
+        for ((name, make) in cases) {
+            val out = checked(name, make)
+            report(name, out, out.isEmpty())
+        }
+        // N1: one DNS rule names a resolver that isn't there.
+        val dnsOut = checked("n1-dns-server-missing") {
+            renamed(compiled(dir, mixed()), { it["dns"]!!.jsonObject }, "dns", "server", { it.startsWith("dns-r-") })
+        }
+        report("n1-dns-server-missing", dnsOut, dnsOut.isNotEmpty())
+        // N2: one route rule names an outbound that isn't there.
+        val routeOut = checked("n2-route-outbound-missing") {
+            renamed(compiled(dir, mixed()), { it["route"]!!.jsonObject }, "route", "outbound", { it.startsWith("r-") })
+        }
+        report("n2-route-outbound-missing", routeOut, routeOut.isNotEmpty())
+        // Why case 2 is a default with no tunnel rather than BLOCK: the compiler refuses a BLOCK default.
+        val blockDefault = runCatching { compiled(dir, Setup(defaultRoute = BLOCK, home = Home())) }
+        println("MATRIX blocked-default-is-refused-by-the-compiler ${if (blockDefault.isFailure) "ok ${blockDefault.exceptionOrNull()!!.message}" else "FAILED"}")
+
+        assertEquals("cases the engine refused:\n" + failures.joinToString("\n"), emptyList<String>(), failures)
+        assertTrue("a BLOCK default must not compile", blockDefault.isFailure)
+        dir.deleteRecursively()
+    }
+}
