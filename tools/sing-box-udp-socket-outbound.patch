@@ -24,10 +24,10 @@ index 0bf000a..cf19ca3 100644
  	case PreMatchFlow:
  		port, isPort := result.Outbound.(tun.Port)
 diff --git a/route/route.go b/route/route.go
-index a1e66b9..fd4c8a5 100644
+index 6016eef..8b1f92b 100644
 --- a/route/route.go
 +++ b/route/route.go
-@@ -247,6 +247,10 @@ func (r *Router) RoutePacketConnectionEx(ctx context.Context, conn N.PacketConn,
+@@ -236,6 +236,10 @@ func (r *Router) RoutePacketConnectionEx(ctx context.Context, conn N.PacketConn,
  }
  
  func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) error {
@@ -38,7 +38,7 @@ index a1e66b9..fd4c8a5 100644
  	//nolint:staticcheck
  	if metadata.InboundDetour != "" {
  		if metadata.LastInbound == metadata.InboundDetour {
-@@ -308,6 +312,10 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
+@@ -298,6 +302,10 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
  			}
  			return action.Error(ctx)
  		case *R.RuleActionHijackDNS:
@@ -49,7 +49,7 @@ index a1e66b9..fd4c8a5 100644
  			return r.hijackDNSPacket(ctx, conn, packetBuffers, metadata, onClose)
  		}
  	}
-@@ -319,6 +327,12 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
+@@ -309,6 +317,12 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
  		N.ReleaseMultiPacketBuffer(packetBuffers)
  		return err
  	}
@@ -59,10 +59,10 @@ index a1e66b9..fd4c8a5 100644
 +		N.ReleaseMultiPacketBuffer(packetBuffers)
 +		return E.New("UDP socket policy changed before opening outbound")
 +	}
- 	for _, buffer := range packetBuffers {
+ 	for _, buffer := range slices.Backward(packetBuffers) {
  		conn = bufio.NewCachedPacketConn(conn, buffer.Buffer, buffer.Destination)
  		N.PutPacketBuffer(buffer)
-@@ -345,6 +359,23 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
+@@ -335,6 +349,23 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
  	return nil
  }
  
@@ -80,13 +80,13 @@ index a1e66b9..fd4c8a5 100644
 +	return m.Destination.IsIP() && !m.FakeIP && m.Domain == "" && m.Protocol == "" &&
 +		!m.RouteOriginalDestination.IsValid() && len(m.DestinationAddresses) == 0 &&
 +		!m.UDPConnect && !m.UDPDisableDomainUnmapping && m.UDPTimeout == 0 &&
-+		m.NetworkStrategy == nil && len(m.NetworkType) == 0 && len(m.FallbackNetworkType) == 0 && m.FallbackDelay == 0
++		m.NetworkStrategy == nil && m.FallbackDelay == 0
 +}
 +
  func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) adapter.PreMatchResult {
  	return r.startPreMatch(metadata, firstPacket, nil)
  }
-@@ -366,7 +397,11 @@ func (r *Router) startPreMatch(metadata adapter.InboundContext, firstPacket []by
+@@ -356,7 +387,11 @@ func (r *Router) startPreMatch(metadata adapter.InboundContext, firstPacket []by
  }
  
  func (r *Router) preMatchRules(ctx, lookupCtx context.Context, metadata adapter.InboundContext, packetDestination M.Socksaddr, originalDomain string, firstPacket []byte, start int, pending **adapter.PendingPreMatch, replay *flowResolveReplay) (result adapter.PreMatchResult) {
@@ -98,7 +98,7 @@ index a1e66b9..fd4c8a5 100644
  		if replay != nil {
  			result.DestinationBound = true
  			if replay.hasResults() && (result.Action == adapter.PreMatchContinue || result.Action == adapter.PreMatchFlow || result.Action == adapter.PreMatchBypass) {
-@@ -389,6 +424,7 @@ func (r *Router) preMatchRules(ctx, lookupCtx context.Context, metadata adapter.
+@@ -379,6 +414,7 @@ func (r *Router) preMatchRules(ctx, lookupCtx context.Context, metadata adapter.
  		}
  		switch action := currentRule.Action().(type) {
  		case *R.RuleActionSniff:
@@ -106,7 +106,7 @@ index a1e66b9..fd4c8a5 100644
  			if metadata.Network == N.NetworkICMP {
  				continue
  			}
-@@ -434,12 +470,17 @@ func (r *Router) preMatchRules(ctx, lookupCtx context.Context, metadata adapter.
+@@ -417,12 +453,17 @@ func (r *Router) preMatchRules(ctx, lookupCtx context.Context, metadata adapter.
  				r.logger.DebugContext(ctx, "sniffed packet protocol: ", metadata.Protocol)
  			}
  		case *R.RuleActionRouteOptions:
@@ -124,7 +124,7 @@ index a1e66b9..fd4c8a5 100644
  			applyRouteOptionsOverride(&metadata, &action.RuleActionRouteOptions)
  			if action.Outbound == "" {
  				if metadata.Destination.IsDomain() || metadata.Destination != packetDestination {
-@@ -566,13 +607,18 @@ func (r *Router) preMatchFlow(ctx context.Context, metadata *adapter.InboundCont
+@@ -549,13 +590,18 @@ func (r *Router) preMatchFlow(ctx context.Context, metadata *adapter.InboundCont
  		return continueResult
  	}
  	outbound = chain[len(chain)-1]
@@ -145,10 +145,10 @@ index a1e66b9..fd4c8a5 100644
  	result := adapter.PreMatchResult{Action: adapter.PreMatchFlow, Outbound: outbound}
  	if metadata.Network == N.NetworkUDP {
 diff --git a/route/rule/rule_action.go b/route/rule/rule_action.go
-index 6fd1707..270ce0f 100644
+index 39fe55a..36d180d 100644
 --- a/route/rule/rule_action.go
 +++ b/route/rule/rule_action.go
-@@ -215,6 +215,13 @@ type RuleActionRouteOptions struct {
+@@ -213,6 +213,13 @@ type RuleActionRouteOptions struct {
  	TLSSpoofMethod            tlsspoof.Method
  }
  
@@ -156,7 +156,7 @@ index 6fd1707..270ce0f 100644
 +func (r *RuleActionRouteOptions) HasPlainUDPOptions() bool {
 +	return !r.OverrideAddress.IsValid() && r.OverridePort == 0 && !r.UDPConnect &&
 +		!r.UDPDisableDomainUnmapping && r.UDPTimeout == 0 && r.NetworkStrategy == nil &&
-+		len(r.NetworkType) == 0 && len(r.FallbackNetworkType) == 0 && r.FallbackDelay == 0
++		r.FallbackDelay == 0
 +}
 +
  func (r *RuleActionRouteOptions) Type() string {
@@ -176,10 +176,10 @@ index 97d01f8..4583005 100644
  type warmTestOutbounds struct{ adapter.OutboundManager }
 diff --git a/route/tun_udp_socket_test.go b/route/tun_udp_socket_test.go
 new file mode 100644
-index 0000000..be7b61a
+index 0000000..ce30ee0
 --- /dev/null
 +++ b/route/tun_udp_socket_test.go
-@@ -0,0 +1,235 @@
+@@ -0,0 +1,312 @@
 +//go:build with_gvisor
 +
 +package route
@@ -388,6 +388,83 @@ index 0000000..be7b61a
 +		t.Fatal("changed selection did not retire")
 +	}
 +	require.Equal(t, "proxy", send("203.0.113.8", 9001, 45001).owner)
++}
++
++// The same outbound reached with socket options set during full routing is not the
++// writer admitted for this association, whatever its tag says.
++func TestUDPChangedSocketOptionsRefuseTheSelectedOutbound(t *testing.T) {
++	cfg := func(typ, tag string, networks ...string) O.Adapter { return O.NewAdapter(typ, tag, networks, nil) }
++	for _, test := range []struct {
++		name    string
++		options R.RuleActionRouteOptions
++	}{
++		{"udp connect", R.RuleActionRouteOptions{UDPConnect: true}},
++		{"udp timeout", R.RuleActionRouteOptions{UDPTimeout: time.Second}},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			out := udpTestOutbounds{byTag: map[string]adapter.Outbound{
++				"proxy": &shadowsocks.Outbound{Adapter: cfg(C.TypeShadowsocks, "proxy", "udp")},
++			}}
++			ctx := context.Background()
++			changedPeer := netip.MustParseAddr("203.0.113.78")
++			// Nothing matches at pre-match, so the default outbound is admitted as a reusable
++			// writer. Full routing picks that same outbound with different socket options.
++			r := flowTestRouter(flowTestDNS{}, flowTestRule{match: func(m *adapter.InboundContext) bool {
++				return m.Destination.Addr == changedPeer && !m.PreMatch
++			}, action: &R.RuleActionRoute{Outbound: "proxy", RuleActionRouteOptions: test.options}})
++			finished := make(chan struct{}, 1)
++			r.outbound = out
++			received := make(chan udpTestDelivery, 1)
++			r.connection = udpTestConnections{received: received}
++			ep := channel.New(8, 1500, "")
++			defer ep.Close()
++			s, err := tun.NewGVisor(tun.StackOptions{Context: ctx, Tun: udpTestTun{link: ep}, Handler: udpTestHandler{warmTestHandler{router: r}, changedPeer, finished}, UDPTimeout: time.Minute, Logger: log.StdLogger()})
++			require.NoError(t, err)
++			require.NoError(t, s.Start())
++			defer s.Close()
++			inject := func(addr string, port, sourcePort uint16) {
++				source := tun.AddressFromAddr(netip.MustParseAddr("192.0.2.10"))
++				target := tun.AddressFromAddr(netip.MustParseAddr(addr))
++				raw := make([]byte, header.IPv4MinimumSize+header.UDPMinimumSize+2)
++				udp := header.UDP(raw[header.IPv4MinimumSize:])
++				udp.Encode(&header.UDPFields{SrcPort: sourcePort, DstPort: port, Length: uint16(len(udp))})
++				udp.SetChecksum(^udp.CalculateChecksum(header.PseudoHeaderChecksum(header.UDPProtocolNumber, source, target, uint16(len(udp)))))
++				ip := header.IPv4(raw)
++				ip.Encode(&header.IPv4Fields{TotalLength: uint16(len(raw)), TTL: 64, Protocol: uint8(header.UDPProtocolNumber), SrcAddr: source, DstAddr: target})
++				ip.SetChecksum(^ip.CalculateChecksum())
++				p := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(raw)})
++				ep.InjectInbound(header.IPv4ProtocolNumber, p)
++				p.DecRef()
++			}
++			send := func(addr string, port, sourcePort uint16) udpTestDelivery {
++				t.Helper()
++				inject(addr, port, sourcePort)
++				dst := netip.MustParseAddr(addr)
++				select {
++				case delivered := <-received:
++					require.Equal(t, netip.AddrPortFrom(dst, port), delivered.dest.AddrPort())
++					return delivered
++				case <-time.After(3 * time.Second):
++					t.Fatal("no outgoing datagram")
++					return udpTestDelivery{}
++				}
++			}
++			inject(changedPeer.String(), 9000, 45001)
++			select {
++			case <-finished:
++			case wrong := <-received:
++				t.Fatalf("changed socket options installed writer %q", wrong.owner)
++			case <-time.After(3 * time.Second):
++				t.Fatal("changed socket options did not retire")
++			}
++			select {
++			case wrong := <-received:
++				t.Fatalf("changed socket options installed writer %q", wrong.owner)
++			case <-time.After(200 * time.Millisecond):
++			}
++			require.Equal(t, "proxy", send("203.0.113.8", 9001, 45001).owner)
++		})
++	}
 +}
 +
 +// An early handoff or changed socket options cannot name an interchangeable writer.
