@@ -323,8 +323,8 @@ internal fun where(r: Route, live: Map<String, Server>) = when {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-/** [quiet]: no sheet, dialog or tour is open over the app (the support card waits for that). [openTailscale]: Settings on Tailscale, or on its Devices page. */
-fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Boolean = true, openProxy: (String) -> Unit = {}, openTailscale: (Boolean) -> Unit = {}, openPicker: (String) -> Unit) {
+/** [quiet]: no sheet, dialog or tour is open over the app (the support card waits for that). [openTailscale]: Settings on Tailscale, or on its Devices page. [openWifiProfiles]: Settings on Profiles by Wi-Fi. */
+fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Boolean = true, openProxy: (String) -> Unit = {}, openTailscale: (Boolean) -> Unit = {}, openWifiProfiles: () -> Unit = {}, openPicker: (String) -> Unit) {
     val reveal = firstShow("routes")
     val context = LocalContext.current
     val openSettings = { action: String -> runCatching { context.startActivity(Intent(action)) } }
@@ -348,6 +348,10 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     var sheetEmpty by rememberSaveable { mutableStateOf(false) }
     var full by rememberSaveable { mutableStateOf(false) }
     var adding by rememberSaveable { mutableStateOf(false) }
+    var pickingWifi by rememberSaveable { mutableStateOf<String?>(null) }
+    // What the Wi-Fi assign sheet says when the app refused the save it was asked for (cap reached, or name refused).
+    var wifiSaveError by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(setup.perWifi) { if (!setup.perWifi) pickingWifi = null }
     val switching by ui.switching.collectAsStateWithLifecycle()
     val failed by ui.switchFailed.collectAsStateWithLifecycle()
     val notSwitched by app.unbraid.vpn.AutoSwitch.notSwitched.collectAsStateWithLifecycle()
@@ -472,7 +476,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     val news = BuildConfig.UPDATE_CHECK && updates.enabled && Updates.showCard(updates, BuildConfig.VERSION_CODE)
     val nudges by Unbraid.nudges.collectAsStateWithLifecycle()
     val calm = quiet && (vpn.phase == Phase.On || vpn.phase == Phase.Off) && vpn.error == null && switching == null && failed == null && sheet == null && profileSheet == null &&
-        renaming == null && !managing && !adding && !full && draft == null && !news && !leakShown && privateDns == null && !Onboarding.consentFailed &&
+        pickingWifi == null && renaming == null && !managing && !adding && !full && draft == null && !news && !leakShown && privateDns == null && !Onboarding.consentFailed &&
         !Onboarding.tourPending && setup.testing.isEmpty() && !SpeedTest.testing
     // The ask counts once, when it is really on screen (the update state is known, the list is at its top). The visit then
     // keeps it (0 = not yet, 1 = counted, 2 = closed), but it shows only while the screen is calm.
@@ -492,6 +496,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     if (managing) {
         ProfilesPage(ui, setup, onBack = { managing = false }, onAdd = { addProfile(it) }, onEdit = { profileSheet = it })
     } else Box(Modifier.fillMaxSize()) {
+        val currentWifiLine = rememberCurrentWifiLine(setup, on, net, resumed)
         BackHandler(adding) { adding = false }
         Box(if (adding) Modifier.clearAndSetSemantics {} else Modifier) {
             Screen(
@@ -576,6 +581,11 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                 draft?.let { d ->
                     item(key = "useBar") {
                         UseBar(d, setup.profile, setup.profiles.first { it.name == d }.ready, onBack = { ui.view(null) }) { switchTo(d) }
+                    }
+                }
+                currentWifiLine?.let { wl ->
+                    item(key = "wifiLine") {
+                        WifiLineRow(wl, onPick = { wifiSaveError = null; pickingWifi = it }, onFix = openWifiProfiles)
                     }
                 }
                 if (full && setup.profiles.size >= MAX_PROFILES) item(key = "full") {
@@ -729,6 +739,21 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
         ProfileSheet(setup, editing.ifEmpty { null }, sheetEmpty,
             onSave = { n, empty -> if (editing.isEmpty()) ui.newProfile(n, empty) else ui.renameProfile(editing, n); profileSheet = null },
             onDelete = { ui.forgetProfile(editing); profileSheet = null }, onDismiss = { profileSheet = null })
+    }
+    pickingWifi?.let { wifi ->
+        val pickerState = remember(wifi, setup) { wifiAssignPicker(wifi, setup) }
+        WifiAssignSheet(
+            state = pickerState,
+            onSave = { chosen ->
+                // A save the app refused (the cap reached meanwhile, or a name kept as no rule) says why, sheet open.
+                if (ui.setOnWifi(wifi, chosen)) {
+                    pickingWifi = null
+                    wifiSaveError = null
+                } else wifiSaveError = wifiRuleSaveError(setup, wifi)
+            },
+            onDismiss = { pickingWifi = null; wifiSaveError = null },
+            error = wifiSaveError,
+        )
     }
     refused?.let { (text, where) ->
         // Nothing picks another default by itself: the user chooses one, here or in the profile that has it.
