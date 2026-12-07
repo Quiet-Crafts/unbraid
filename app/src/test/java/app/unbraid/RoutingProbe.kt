@@ -22,9 +22,9 @@ object RoutingProbe {
     private const val KEY = "aGVsbG8taGVsbG8taGVsbG8taGVsbG8taGVsbG8tMTI="
 
     /** One line per app and name: "app name A=... TXT=... go=...". [blocked]: routes without a tunnel. */
-    fun outcomes(s: Setup, tsSuffix: String?, names: List<String>, apps: List<String>, blocked: Set<String> = emptySet(), links: Map<String, app.unbraid.data.Link>? = null): List<String> {
+    fun outcomes(s: Setup, tsSuffix: String?, names: List<String>, apps: List<String>, blocked: Set<String> = emptySet(), links: Map<String, app.unbraid.data.Link>? = null, trustedWifi: Boolean = false): List<String> {
         val (dns, route) = compiled(s, tsSuffix, blocked, links)
-        return apps.flatMap { app -> names.map { name -> "$app $name A=${lookup(dns, app, name, "A")} TXT=${lookup(dns, app, name, "TXT")} go=${connect(route, dns, app, name)}" } }
+        return apps.flatMap { app -> names.map { name -> "$app $name A=${lookup(dns, app, name, "A", trustedWifi = trustedWifi)} TXT=${lookup(dns, app, name, "TXT", trustedWifi = trustedWifi)} go=${connect(route, dns, app, name, trustedWifi = trustedWifi)}" } }
     }
 
     /** The DNS and route sections of [s] compiled with the tailnet domain [tsSuffix], every exit a rule names checked to have its tunnel. */
@@ -66,6 +66,7 @@ object RoutingProbe {
         name: String,
         type: String,
         inbound: String = "tun",
+        trustedWifi: Boolean = false,
         answer: (server: String, name: String, type: String) -> Answer = { _, _, _ -> Answer.Address },
     ): String {
         var evaluated: Answer? = null
@@ -75,7 +76,7 @@ object RoutingProbe {
                 return (if (r.text("mode") == "and") all.all { it } else all.any { it }) != (r.text("invert") == "true")
             }
             val unknown = r.keys - setOf("domain", "domain_suffix", "package_name", "package_name_regex", "invert", "inbound", "query_type",
-                "server", "action", "rcode", "rewrite_ttl", "match_response", "ip_accept_any", "disable_cache", "disable_optimistic_cache")
+                "wifi_ssid", "server", "action", "rcode", "rewrite_ttl", "match_response", "ip_accept_any", "disable_cache", "disable_optimistic_cache")
             check(unknown.isEmpty()) { "DNS rule field the probe can't read: $unknown" }
             if (r.text("match_response") == "true" && (evaluated == null || evaluated == Answer.Timeout)) return r.text("invert") == "true"
             // As in sing-box, a rule's names and its address condition are one group: either matching is enough.
@@ -86,6 +87,7 @@ object RoutingProbe {
                 r.list("query_type")?.contains(type),
                 r.list("package_name_regex")?.any { Regex(it).containsMatchIn(app) },
                 r.list("inbound")?.contains(inbound),
+                r.list("wifi_ssid")?.let { trustedWifi && Compiler.TRUSTED_WIFI in it },
             )
             return checks.all { it } != (r.text("invert") == "true")
         }
@@ -131,18 +133,19 @@ object RoutingProbe {
      * the domain table outlives a reload, so it still carries the name) or a plain one a resolver gave (its server's tag).
      * [down]: servers that answer nothing (a rule's tunnel down): the connection fails, as the engine refuses it.
      */
-    fun connect(route: JsonObject, dns: JsonObject, app: String, name: String, kept: String? = null, down: Set<String> = emptySet()): String =
-        dial(route, dns, app, name, kept, down = down).first
+    fun connect(route: JsonObject, dns: JsonObject, app: String, name: String, kept: String? = null, down: Set<String> = emptySet(), trustedWifi: Boolean = false): String =
+        dial(route, dns, app, name, kept, down = down, trustedWifi = trustedWifi).first
 
     /**
      * [connect] and the addresses that connection dials. [answer]: what the engine's own lookup of [name] gives instead
      * of one address, such as a local and a public one. [resolved]: filled with the servers the route asked, in order.
+     * [trustedWifi]: whether the phone is on a trusted Wi-Fi (matches `wifi_ssid` rules carrying [Compiler.TRUSTED_WIFI]).
      * A rule chosen by its own `ip_cidr` dials only the addresses it covers, as the engine is patched to
      * (tools/sing-box-address-rule-dials-its-addresses.patch); other rules dial all.
      */
     fun dial(route: JsonObject, dns: JsonObject, app: String, name: String, kept: String? = null, answer: List<String>? = null,
-        resolved: MutableList<String>? = null, down: Set<String> = emptySet()): Pair<String, List<String>> {
-        val a = kept ?: lookup(dns, app, name, "A")
+        resolved: MutableList<String>? = null, down: Set<String> = emptySet(), trustedWifi: Boolean = false): Pair<String, List<String>> {
+        val a = kept ?: lookup(dns, app, name, "A", trustedWifi = trustedWifi)
         if (a == "reject" || a == "empty" || a == "nxdomain") return "none" to emptyList()
         // A stand-in address carries the name; any other answer is a plain address.
         var domain: String? = if (a == "fake") name else null
@@ -152,7 +155,7 @@ object RoutingProbe {
                 val all = r["rules"]!!.jsonArray.map { match(it.jsonObject) }
                 return (if (r.text("mode") == "and") all.all { it } else all.any { it }) != (r["invert"]?.jsonPrimitive?.content == "true")
             }
-            val unknown = r.keys - setOf("domain", "domain_suffix", "package_name", "package_name_regex", "invert", "inbound", "auth_user", "protocol", "port", "network", "ip_cidr", "outbound", "action", "server", "no_drop", "strategy", "disable_optimistic_cache")
+            val unknown = r.keys - setOf("domain", "domain_suffix", "package_name", "package_name_regex", "invert", "inbound", "auth_user", "protocol", "port", "network", "ip_cidr", "wifi_ssid", "outbound", "action", "server", "no_drop", "strategy", "disable_optimistic_cache")
             check(unknown.isEmpty()) { "Route rule field the probe can't read: $unknown" }
             val checks = listOfNotNull(
                 named(r, domain),
@@ -164,6 +167,7 @@ object RoutingProbe {
                 r["port"]?.jsonPrimitive?.content?.let { it == "443" },
                 r.text("network")?.let { it == "tcp" },
                 r.list("ip_cidr")?.let { c -> ips.any { ip -> c.any { inCidr(ip, it) } } },
+                r.list("wifi_ssid")?.let { trustedWifi && Compiler.TRUSTED_WIFI in it },
             )
             return checks.all { it } != (r.text("invert") == "true")
         }

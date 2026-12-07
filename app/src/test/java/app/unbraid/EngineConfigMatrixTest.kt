@@ -73,8 +73,8 @@ class EngineConfigMatrixTest {
     }
 
     private fun compiled(dir: File, s: Setup, ts: String? = null, probe: Pair<Int, String>? = null, blocked: Set<String> = emptySet(),
-        socksBridges: Map<String, Compiler.SocksBridge> = emptyMap()): String =
-        Compiler.compile(Compiler.Input(s, links(s), "app.unbraid", false, File(dir, "ts").path, File(dir, "cache.db").path,
+        socksBridges: Map<String, Compiler.SocksBridge> = emptyMap(), lockdown: Boolean = false): String =
+        Compiler.compile(Compiler.Input(s, links(s), "app.unbraid", lockdown, File(dir, "ts").path, File(dir, "cache.db").path,
             ts, probe, 0, blocked, socksBridges = socksBridges))
 
     private fun run(vararg args: String): String {
@@ -201,6 +201,13 @@ class EngineConfigMatrixTest {
             "probe-users" to {
                 compiled(dir, Setup(routes = listOf(Route("w", wg = wg(1))), defaultRoute = "w", apps = mapOf("com.c" to "w"), home = Home()),
                     probe = 40000 to "pw")
+            },
+            // 17. Home WireGuard paused on trusted Wi-Fi, with lockdown on and the LAN preference off.
+            "home-wg-pause-on-wifi" to {
+                compiled(dir, Setup(routes = listOf(Route("w", wg = wg(1))), defaultRoute = "w",
+                    apps = mapOf("com.a" to DIRECT, "com.b" to BLOCK),
+                    home = Home(wg = wg(2, allowed = "192.168.178.0/24"), pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi")),
+                    prefs = Prefs(lan = false)), lockdown = true)
             },
         )
         val failures = mutableListOf<String>()

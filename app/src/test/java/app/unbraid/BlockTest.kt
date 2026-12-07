@@ -3,6 +3,7 @@ package app.unbraid
 import app.unbraid.data.BLOCK
 import app.unbraid.data.Backup
 import app.unbraid.data.DIRECT
+import app.unbraid.data.Home
 import app.unbraid.data.Location
 import app.unbraid.data.Nord
 import app.unbraid.data.Profile
@@ -10,6 +11,7 @@ import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
 import app.unbraid.data.VERSION
+import app.unbraid.data.WgConf
 import app.unbraid.data.WgLink
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.LinkPicker
@@ -158,5 +160,25 @@ class BlockTest {
         assertTrue(refused(setup.copy(defaultRoute = BLOCK))); assertTrue(refused(s.copy(profiles = listOf(Profile("Kids", BLOCK)))))
         assertTrue(refused(setup.copy(routes = setup.routes + Route(BLOCK, Location("nord", 81, "DE", "Germany")))))
         assertEquals(s.apps, s.use("Kids").back(s).apps) // a refused switch goes back to what ran, the blocked app still blocked
+    }
+
+    /** A blocked app is refused before the trusted-Wi-Fi pause rule, so trusted Wi-Fi never opens the home range to it. */
+    @Test fun aBlockedAppStaysBlockedOnTrustedWifi() {
+        val fritz = WgConf.parse(CompilerTest.FRITZ, "Home").copy(allowedIps = listOf("192.168.1.0/24", "192.168.178.0/24"))
+        val paused = setup.copy(home = Home(wg = fritz, pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi")))
+        for (lockdown in listOf(false, true)) {
+            val rules = compile(paused, lockdown).rules()
+            val bar = rules.indexOfFirst { it.strings("package_name") == listOf("com.b") && it.text("action") == "reject" }
+            val pause = rules.indexOfFirst { "wifi_ssid" in it }
+            assertTrue("lockdown=$lockdown", bar in 0 until pause)
+        }
+        val (dns, route) = RoutingProbe.compiled(paused, null)
+        assertEquals("none", RoutingProbe.connect(route, dns, "com.b", "nas.example.com", trustedWifi = true))
+        assertEquals("reject", RoutingProbe.dial(route, dns, "com.b", "nas.example.com", kept = "fake", answer = listOf("192.168.178.10"), trustedWifi = true).first)
+        assertEquals("reject", RoutingProbe.dial(route, dns, "com.b", "printer.lan", kept = "local", trustedWifi = true).first)
+        assertEquals("reject", RoutingProbe.dial(route, dns, "", "nas.example.com", kept = "fake", answer = listOf("192.168.178.10"), trustedWifi = true).first)
+        // An allowed app still goes straight on trusted Wi-Fi and through the home tunnel off it.
+        assertEquals("direct", RoutingProbe.dial(route, dns, "com.a", "printer.lan", kept = "local", trustedWifi = true).first)
+        assertEquals("home-wg", RoutingProbe.dial(route, dns, "com.a", "printer.lan", kept = "local", trustedWifi = false).first)
     }
 }

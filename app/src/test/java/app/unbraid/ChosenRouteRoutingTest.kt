@@ -3,10 +3,13 @@ package app.unbraid
 import app.unbraid.data.DIRECT
 import app.unbraid.data.Filter
 import app.unbraid.data.Home
+import app.unbraid.data.Location
 import app.unbraid.data.Prefs
+import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.data.Store
 import app.unbraid.data.VERSION
+import app.unbraid.data.WgConf
 import app.unbraid.vpn.Compiler
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -67,6 +70,31 @@ class ChosenRouteRoutingTest {
             val t = s.copy(prefs = Prefs(filter = f))
             assertFalse(t.outside("org.example.bank"))
             assertEquals(listOf("app.unbraid"), compile(t).excluded())
+        }
+    }
+
+    /** A home WireGuard address goes straight on a trusted Wi-Fi and through the home tunnel otherwise. */
+    @Test fun homeAddressGoesStraightOnlyOnTrustedWifi() {
+        val fritz = WgConf.parse(CompilerTest.FRITZ, "Home")
+        val base = Setup(
+            routes = listOf(Route("nl", Location("nord", 153, "NL", "Netherlands")), Route("us", Location("nord", 228, "US", "United States"))),
+            defaultRoute = "nl",
+            apps = mapOf("com.a" to "us"),
+            home = Home(wg = fritz, pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi")),
+        )
+        for (lan in listOf(true, false)) {
+            val (dns, route) = RoutingProbe.compiled(base.copy(prefs = Prefs(lan = lan)), null)
+            for (app in listOf("com.other", "com.a")) {
+                assertEquals("lan=$lan $app trusted", "direct" to listOf("192.168.178.10"),
+                    RoutingProbe.dial(route, dns, app, "nas.example.com", answer = listOf("192.168.178.10"), trustedWifi = true))
+                assertEquals("lan=$lan $app untrusted", "home-wg" to listOf("192.168.178.10"),
+                    RoutingProbe.dial(route, dns, app, "nas.example.com", answer = listOf("192.168.178.10"), trustedWifi = false))
+                val exit = if (app == "com.a") "r-us" else "r-nl"
+                assertEquals("lan=$lan $app public", exit to listOf("203.0.113.5"),
+                    RoutingProbe.dial(route, dns, app, "www.example.com", answer = listOf("203.0.113.5"), trustedWifi = true))
+                if (!lan) assertEquals("lan=false $app non-home", exit to listOf("192.168.1.10"),
+                    RoutingProbe.dial(route, dns, app, "other.example.com", answer = listOf("192.168.1.10"), trustedWifi = true))
+            }
         }
     }
 }

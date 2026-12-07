@@ -203,7 +203,7 @@ object RestoreTraffic {
 
         /** The ranges an address rule sends through a home tunnel, and those it lets go to the local network straight. */
         val home = rules.filter { it.str("outbound") == "home-wg" || it.str("outbound") == Compiler.TS_TAG }.flatMapTo(HashSet()) { strings(it["ip_cidr"]) }
-        val local = (excluded + rules.filter { it.str("outbound") == DIRECT_TAG && "ip_cidr" in it }.flatMap { strings(it["ip_cidr"]) }).toHashSet()
+        val local = (excluded + rules.filter { it.str("outbound") == DIRECT_TAG && "ip_cidr" in it && "wifi_ssid" !in it }.flatMap { strings(it["ip_cidr"]) }).toHashSet()
     }
 
     private fun JsonObject.obj(k: String) = this[k] as? JsonObject ?: JsonObject(emptyMap())
@@ -262,7 +262,9 @@ object RestoreTraffic {
 
     /** About how many entries [s]'s config holds, known before it is built: the address rules come again after every app group and website. */
     internal fun size(s: Setup): Long {
-        val ranges = (s.home.wg?.let(Compiler::homeCidrs)?.size ?: 0) + s.home.subnets.size + 12
+        val homeWg = s.home.wg?.let(Compiler::homeCidrs)?.size ?: 0
+        val paused = if (homeWg > 0 && s.home.pauseOnWifi) homeWg + 2 else 0
+        val ranges = homeWg + paused + s.home.subnets.size + 12
         val sites = Sites.applied(s).size
         return (s.apps.values.toSet().size + sites + 3L) * (ranges + 6) + s.apps.size + sites * 8L + s.routes.size * 8L + s.prefs.dnsRules.size
     }
@@ -388,6 +390,8 @@ object RestoreTraffic {
             "ip_cidr" -> { if (dns != null || ip == null) return null; if (real) touch?.hit = true; hit = hit && c.ranges(v).has(ip) }
             "package_name" -> hit = hit && pkgs.any { it in c.set(v) }
             "package_name_regex" -> hit = hit && pkgs.any { p -> c.regexes(v).any { it.containsMatchIn(p) } }
+            // The preview can't know which Wi-Fi the phone is on, so a Wi-Fi-gated rule never matches here.
+            "wifi_ssid" -> hit = false
             else -> return null
         }
         return hit != ((r["invert"] as? JsonPrimitive)?.booleanOrNull == true)

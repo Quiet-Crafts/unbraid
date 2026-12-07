@@ -25,6 +25,7 @@ import app.unbraid.data.WgPeer
 import app.unbraid.data.restoredFrom
 import app.unbraid.data.withoutSecrets
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -857,5 +858,22 @@ class RestoreTrafficTest {
         val t = System.nanoTime()
         val stopped = runCatching { timed(big, RestoreTraffic.Budget { if (++ticks > 20) throw java.util.concurrent.CancellationException() }) }
         assertTrue(stopped.exceptionOrNull() is java.util.concurrent.CancellationException && (System.nanoTime() - t) / 1_000_000 < 1500)
+    }
+
+    /** The pause-on-trusted-Wi-Fi rule never fires in the restore preview and never makes home ranges look local-straight. */
+    @Test fun aPausedHomeRangeIsNotCalledLocal() {
+        val plain = base.copy(home = Home(wg = wg(7, allowed = "10.20.0.0/16").copy(name = "Home")), prefs = Prefs(lan = false))
+        val paused = plain.copy(home = plain.home.copy(pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi")))
+        for (lockdown in listOf(false, true)) {
+            val c = RestoreTraffic.compile(paused, { emptySet() }, at = RestoreTraffic.Situation(lockdown))!!
+            assertTrue("10.20.0.0/16" in c.home)
+            assertFalse("10.20.0.0/16" in c.local)
+            assertEquals("home-wg", RestoreTraffic.connect(c, setOf(OTHER), null, "10.20.0.1")!!.exit)
+        }
+        assertEquals(emptyList<String>(), notes(plain, paused))
+        assertEquals(emptyList<String>(), notes(paused, plain))
+        // Removing the paused home tunnel on a Direct default is reported as the home network, never as the local network.
+        val pausedDirect = paused.copy(defaultRoute = DIRECT)
+        assertEquals(listOf("Part of the home network goes Direct instead of through the home tunnel."), notes(pausedDirect, pausedDirect.copy(home = Home())))
     }
 }

@@ -2459,6 +2459,83 @@ class CompilerTest {
         assertEquals("reject", RoutingProbe.connect(route, dns, "com.blocked", "x.corp.example", kept = "fake"))
     }
 
+    // ---- home WireGuard: pause on trusted Wi-Fi ----
+
+    /** Pause on trusted Wi-Fi puts a direct rule gated on the trusted marker right before every home-wg rule, never the real Wi-Fi name. */
+    @Test fun pauseAddsADirectRuleBeforeTheHomeTunnel() {
+        val fritz = WgConf.parse(FRITZ, "Home")
+        val s = example.copy(home = Home(wg = fritz, pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi")))
+        val raw = Compiler.compile(Compiler.Input(s, links(s), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db"))
+        assertFalse("Home Wi-Fi" in raw)
+        val rules = Json.parseToJsonElement(raw).jsonObject.also { assertRefusesOtherBlocks(it) }.rules()
+        val wgAt = rules.indices.filter { rules[it].str("outbound") == "home-wg" }
+        assertTrue(wgAt.size > 1) // top network block and after every resolve
+        for (i in wgAt) {
+            assertTrue(i > 0)
+            val pause = rules[i - 1]
+            assertEquals(rules[i]["ip_cidr"], pause["ip_cidr"])
+            assertEquals(listOf(Compiler.TRUSTED_WIFI), pause["wifi_ssid"]!!.jsonArray.map { it.jsonPrimitive.content })
+            assertEquals("direct", pause.str("outbound"))
+        }
+        assertEquals(wgAt.size, rules.count { "wifi_ssid" in it })
+    }
+
+    /** With the pause switch off, saved Wi-Fi names leave the compiled JSON byte-identical to having no pause fields set. */
+    @Test fun pauseOffLeavesTheConfigUnchanged() {
+        fun raw(h: Home) = example.copy(home = h).let { s ->
+            Compiler.compile(Compiler.Input(s, links(s), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db"))
+        }
+        val fritz = WgConf.parse(FRITZ, "Home")
+        val plain = raw(Home(wg = fritz))
+        val withNamesOff = raw(Home(wg = fritz, pauseOnWifi = false, trustedWifi = listOf("Home Wi-Fi", "Office")))
+        assertEquals(plain, withNamesOff)
+        assertFalse("wifi_ssid" in withNamesOff)
+        assertFalse(Compiler.TRUSTED_WIFI in withNamesOff)
+    }
+
+    /** Wherever the address rules come again, the pause rule sits right before the home tunnel, the tailnet's ranges after it. */
+    @Test fun pauseRuleFollowsEveryResolve() {
+        val fritz = WgConf.parse(FRITZ, "Home")
+        val s = example.copy(sites = mapOf("shop.example" to "us"),
+            home = example.home.copy(wg = fritz, pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi")))
+        assertTrue(s.home.tailscale)
+        val rules = compile(s).rules()
+        val wgAt = rules.indices.filter { rules[it].str("outbound") == "home-wg" }
+        // The top block, the website's own route, an app group for each of two routes, and the default.
+        assertTrue("$wgAt", wgAt.size >= 5)
+        for (i in wgAt) {
+            assertTrue(i >= 2)
+            val pause = rules[i - 1]
+            assertEquals(rules[i]["ip_cidr"], pause["ip_cidr"])
+            assertEquals(listOf(Compiler.TRUSTED_WIFI), pause["wifi_ssid"]!!.jsonArray.map { it.jsonPrimitive.content })
+            assertEquals("direct", pause.str("outbound"))
+            // The tailnet's own ranges still follow the home tunnel's, never between them.
+            assertEquals(Compiler.TS_TAG, rules[i + 1].str("outbound"))
+        }
+        assertEquals(wgAt.size, rules.count { "wifi_ssid" in it })
+        // What the addresses are decided after, so every one of those places is covered above.
+        val after = wgAt.map { rules[it - 2] }
+        assertTrue("$after", after.any { it["domain_suffix"] != null && it.str("server") == "dns-r-us" })
+        assertTrue("$after", after.any { it["package_name"] != null && it.str("server") == "dns-r-us" })
+        assertTrue("$after", after.any { it["package_name"] == null && it["domain_suffix"] == null && it.str("action") == "resolve" })
+    }
+
+    /** With the pause switch on, an empty trusted list compiles exactly as a filled one: the rule follows the switch alone. */
+    @Test fun anEmptyListKeepsTheRuleSoAddingANameNeedsNoReload() {
+        fun raw(h: Home) = example.copy(home = h).let { s ->
+            Compiler.compile(Compiler.Input(s, links(s), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db"))
+        }
+        val fritz = WgConf.parse(FRITZ, "Home")
+        val none = raw(Home(wg = fritz, pauseOnWifi = true))
+        assertTrue(Compiler.TRUSTED_WIFI in none)
+        // Adding the first name or removing the last leaves the config byte for byte as it was, so no reload follows.
+        assertEquals(none, raw(Home(wg = fritz, pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi"))))
+        assertEquals(none, raw(Home(wg = fritz, pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi", "Office"))))
+        assertEquals(none, raw(Home(wg = fritz, pauseOnWifi = true, trustedWifi = emptyList())))
+        // No home WireGuard peer, no home ranges: nothing to send straight on the Wi-Fi.
+        assertFalse("wifi_ssid" in raw(Home(pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi"))))
+    }
+
     companion object {
         const val FRITZ = """
 [Interface]

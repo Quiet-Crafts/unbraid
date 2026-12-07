@@ -45,6 +45,8 @@ object Compiler {
     const val NORD_DNS = "103.86.96.100"
     const val NORD_TP = "103.86.96.108"
     const val TS_TAG = "home-ts"
+    /** Marker the app hands the engine only on a trusted Wi-Fi; real network names never enter the config. */
+    const val TRUSTED_WIFI = "unbraid-trusted"
     /** The tunnel's own address and prefix, as [UnbraidVpn] gives them to Android. */
     const val TUN_ADDR = "172.19.0.1"
     const val TUN_PREFIX = 30
@@ -329,7 +331,17 @@ object Compiler {
         // Destination rules that beat any app rule. Repeated after every resolve, because fake-IP connections
         // only get a real address there.
         val network = buildList {
-            homeWg?.let { w -> homeCidrs(w).takeIf { it.isNotEmpty() }?.let { add(obj("ip_cidr" to JsonArray(it.map(::JsonPrimitive)), "outbound" to "home-wg")) } }
+            homeWg?.let { w ->
+                homeCidrs(w).takeIf { it.isNotEmpty() }?.let { cidrs ->
+                    val ranges = JsonArray(cidrs.map(::JsonPrimitive))
+                    // On a trusted Wi-Fi the home ranges go straight on the local network instead of through the tunnel.
+                    // Decided by the switch alone: no Wi-Fi name enters the config, so editing the list of names leaves it
+                    // as it is and no reload follows (an empty list never matches, so the rule simply never fires).
+                    if (s.home.pauseOnWifi)
+                        add(obj("ip_cidr" to ranges, "wifi_ssid" to arr(TRUSTED_WIFI), "outbound" to "direct"))
+                    add(obj("ip_cidr" to ranges, "outbound" to "home-wg"))
+                }
+            }
             if (homeTs) add(obj("ip_cidr" to JsonArray((listOf(TAILNET) + homeSubnets(s)).map(::JsonPrimitive)), "outbound" to TS_TAG))
             if (s.prefs.lan) add(obj("ip_cidr" to JsonArray(LAN.map(::JsonPrimitive)), "outbound" to "direct"))
         }
