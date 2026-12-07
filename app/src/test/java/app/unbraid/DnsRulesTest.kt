@@ -20,6 +20,7 @@ import app.unbraid.data.VERSION
 import app.unbraid.data.WgConf
 import app.unbraid.data.newSetup
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -179,6 +180,44 @@ class DnsRulesTest {
         assertEquals(11, back.version)
         assertEquals(listOf(rule), back.prefs.dnsRules)
         assertEquals(proxy, back.routes.first { it.id == route.id }.socks5)
+    }
+
+    /**
+     * A rule of the home tunnel whose server lies in the home ranges is asked straight on the network on a trusted
+     * Wi-Fi, by a twin server of its own with no tunnel; on every other network by the rule's own server through the
+     * tunnel, as before.
+     */
+    @Test fun aHomeRuleIsAskedStraightOnTrustedWifi() {
+        val wg = WgConf.parse(CompilerTest.FRITZ, "Home").copy(allowedIps = listOf("192.168.1.0/24"))
+        val s = newSetup().copy(home = Home(wg = wg, pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi")),
+            prefs = Prefs(dnsRules = listOf(DnsRule("lan", "192.168.1.1", "wg"))))
+        val (dns, route) = RoutingProbe.compiled(s, null)
+        val servers = dns["servers"]!!.jsonArray.map { it.jsonObject }.associateBy { it["tag"]!!.jsonPrimitive.content }
+        assertEquals("192.168.1.1", servers.getValue("dns-rule-0")["server"]!!.jsonPrimitive.content)
+        assertEquals("home-wg", servers.getValue("dns-rule-0")["detour"]!!.jsonPrimitive.content)
+        // The twin is the same server and nothing else: the tunnel's detour is all it leaves out.
+        assertEquals(servers.getValue("dns-rule-0") - "tag" - "detour", servers.getValue("dns-rule-0-lan") - "tag")
+        for ((trusted, at) in listOf(true to "dns-rule-0-lan", false to "dns-rule-0")) {
+            assertEquals("$trusted: asked there", at, RoutingProbe.lookup(dns, "com.a", "printer.lan", "TXT", trustedWifi = trusted))
+            // The home answer goes straight on the network it is already on; elsewhere the tunnel carries it.
+            assertEquals("$trusted: connects", if (trusted) "direct" else "home-wg",
+                RoutingProbe.connect(route, dns, "com.a", "printer.lan", trustedWifi = trusted))
+        }
+    }
+
+    /** A server out on the internet has no twin: only the home tunnel reaches it, so the pause leaves its rule as it was. */
+    @Test fun aServerOutsideTheHomeRangesStaysInTheTunnel() {
+        val all = WgConf.parse(CompilerTest.FRITZ, "Home") // routes every address, so a server anywhere can be placed
+        val s = newSetup().copy(home = Home(wg = all, pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi")),
+            prefs = Prefs(dnsRules = listOf(DnsRule("corp.example", "10.0.0.53", "wg"))))
+        val (dns, route) = RoutingProbe.compiled(s, null)
+        val tags = dns["servers"]!!.jsonArray.map { it.jsonObject["tag"]!!.jsonPrimitive.content }
+        assertFalse("$tags", tags.any { it.endsWith("-lan") })
+        for (trusted in listOf(true, false)) {
+            assertEquals("$trusted: the rule's own server", "dns-rule-0", RoutingProbe.lookup(dns, "com.a", "nas.corp.example", "TXT", trustedWifi = trusted))
+            assertEquals("$trusted: the tunnel carries it", "home-wg",
+                RoutingProbe.dial(route, dns, "com.a", "nas.corp.example", kept = "fake", answer = listOf("192.168.178.10"), trustedWifi = trusted).first)
+        }
     }
 
     /** Whether a rule can run follows the tunnel it chose, never another tunnel that happens to cover the same address. */

@@ -379,13 +379,26 @@ object Compiler {
         val placed = dnsRules.map { DnsRules.placeable(it, s, refused) }
         // A tailnet rule Tailscale answers itself is asked of the tailnet's own DNS; every other rule of its own server.
         val ruleDns = dnsRules.mapIndexed { n, r -> if (r.via == DnsRules.VIA_TAILNET && r.server == DnsRules.TAILNET_DNS) "dns-tailnet" else "dns-rule-$n" }
+        // Pause on trusted Wi-Fi: a rule of yours that goes via the home tunnel and asks a server inside the home ranges is
+        // asked straight on the network there, by a twin of that server ([lanDns]) with no tunnel. A server out on the
+        // internet keeps none: only the tunnel reaches it. Decided by the switch alone, as the ranges' own rule is: naming
+        // a network leaves the config as it is (an empty list reports the marker for no network, so the twin never runs).
+        val lan = dnsRules.map { r ->
+            r.via == "wg" && s.home.pauseOnWifi &&
+                homeWg?.let { w -> homeCidrs(w).any { within(r.server, it) } } == true
+        }
+        val lanDns = dnsRules.indices.map { "dns-rule-$it-lan" }
+        // What one branch of a paused rule is gated on: the trusted Wi-Fi, or any network but it.
+        fun wifi(trusted: Boolean) = if (trusted) obj("wifi_ssid" to arr(TRUSTED_WIFI)) else obj("wifi_ssid" to arr(TRUSTED_WIFI), "invert" to true)
+        // The home network's own ranges, as a rule that matches them is written.
+        val homeRanges = JsonArray((homeWg?.let(::homeCidrs) ?: emptyList()).map(::JsonPrimitive))
         // A tailnet rule above a Headscale MagicDNS domain the user hasn't allowed leaves that domain's names to their
         // usual way, at the lookup and at the connection: each of its rules matches its names and NOT that domain's.
         val carved = DnsRules.carved(s, i.tsSuffix)
         val cuts = dnsRules.map { r -> carved?.takeIf { DnsRules.tailnets(r, s) && Sites.under(it, r.names) } }
-        // [also]: one more condition the rule's names must meet too (a logical "and": in one rule the engine ORs names and addresses).
-        fun cut(n: Int, r: JsonObject, also: JsonObject? = null): JsonObject {
-            val more = listOfNotNull(also, cuts[n]?.let { c -> obj("domain_suffix" to arr(c), "invert" to true) })
+        // [also]: further conditions the rule's names must meet too (a logical "and": in one rule the engine ORs names and addresses).
+        fun cut(n: Int, r: JsonObject, vararg also: JsonObject?): JsonObject {
+            val more = also.filterNotNull() + listOfNotNull(cuts[n]?.let { c -> obj("domain_suffix" to arr(c), "invert" to true) })
             return if (more.isEmpty()) r else JsonObject(r.filterKeys { it !in MATCH } + mapOf("type" to JsonPrimitive("logical"), "mode" to JsonPrimitive("and"),
                 "rules" to JsonArray(listOf(JsonObject(r.filterKeys { it in MATCH })) + more)))
         }
@@ -418,6 +431,8 @@ object Compiler {
                     bySpecificity.filter { placed[it] && ruleDns[it] != "dns-tailnet" }.forEach { n ->
                         val tcp = dnsRules[n].via == DnsRules.VIA_EXIT && tcpDns(s.defaultRoute) // as the route's own lookups go
                         add(obj("type" to if (tcp) "tcp" else "udp", "tag" to ruleDns[n], "server" to dnsRules[n].server, "detour" to ruleTag[n]))
+                        // The same server asked straight on the network, for the trusted Wi-Fi: nothing changed but the tunnel.
+                        if (lan[n]) add(obj("type" to if (tcp) "tcp" else "udp", "tag" to lanDns[n], "server" to dnsRules[n].server))
                     }
                     val boots = HashSet<String>() // one lookup server per tunnel: the engine allows one OpenVPN DNS server per endpoint
                     active.filter { !ovpnDns(it.id) }.forEach { r ->
@@ -471,7 +486,11 @@ object Compiler {
                         if (!placed[n]) { add(cut(n, obj(names, "action" to "reject"))); continue }
                         // A hint a program would connect to as it is: answered empty, so the connection goes by the name.
                         add(cut(n, obj(names, "query_type" to arr("HTTPS", "SVCB"), "action" to "predefined", "rcode" to "NOERROR")))
-                        add(cut(n, obj(names, addresses, "action" to "evaluate", "server" to ruleDns[n], "disable_optimistic_cache" to true)))
+                        // A paused rule asks its twin on a trusted Wi-Fi and its own server elsewhere: one rule per branch,
+                        // so a name is never asked twice and never left to the phone's DNS.
+                        val paths = if (lan[n]) listOf(lanDns[n] to wifi(true), ruleDns[n] to wifi(false)) else listOf(ruleDns[n] to null)
+                        for ((dns, only) in paths)
+                            add(cut(n, obj(names, addresses, "action" to "evaluate", "server" to dns, "disable_optimistic_cache" to true), only))
                         // Answered with an address: a stand-in that carries the name on to the rule's tunnel. The address
                         // test is a rule of its own: beside the names it would be either-or (sing-box), so no such name got one too.
                         add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOfNotNull(obj(names, addresses),
@@ -484,7 +503,7 @@ object Compiler {
                         // never becomes a stand-in.
                         add(cut(n, obj(names, addresses, "action" to "reject")))
                         // Any other type (TXT, SRV, PTR…) is the rule's server's to answer, and only its.
-                        add(cut(n, obj(names, "server" to ruleDns[n], "disable_cache" to true)))
+                        for ((dns, only) in paths) add(cut(n, obj(names, "server" to dns, "disable_cache" to true), only))
                     }
                     // With the local network blocked too for blocked apps, a local name Android names no app for may be a blocked
                     // app's: never asked of the local network's resolver.
@@ -667,7 +686,13 @@ object Compiler {
                     if (ruled) for (n in bySpecificity) {
                         val names = "domain_suffix" to arr(dnsRules[n].names)
                         if (!placed[n]) { add(cut(n, obj(names, "action" to "reject", "no_drop" to true))); continue }
-                        add(cut(n, obj(names, "action" to "resolve", "server" to ruleDns[n], "strategy" to "ipv4_only", "disable_optimistic_cache" to true)))
+                        // Resolved by the server its Wi-Fi state reaches, as its own lookup was.
+                        val paths = if (lan[n]) listOf(lanDns[n] to wifi(true), ruleDns[n] to wifi(false)) else listOf(ruleDns[n] to null)
+                        for ((dns, only) in paths)
+                            add(cut(n, obj(names, "action" to "resolve", "server" to dns, "strategy" to "ipv4_only", "disable_optimistic_cache" to true), only))
+                        // On a trusted Wi-Fi the home answers of a paused rule go straight on the network; every other
+                        // answer stays the tunnel's, or is refused, exactly as without the pause.
+                        if (lan[n]) add(cut(n, obj(names, "outbound" to "direct"), obj("ip_cidr" to homeRanges), wifi(true)))
                         val within = carries[n]?.let { obj("ip_cidr" to JsonArray(it.map(::JsonPrimitive))) }
                         add(cut(n, obj(names, "outbound" to ruleTag[n]), within))
                         if (within != null) add(cut(n, obj(names, "action" to "reject", "no_drop" to true)))

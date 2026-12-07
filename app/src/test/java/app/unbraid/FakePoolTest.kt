@@ -355,6 +355,29 @@ class FakePoolTest {
         assertFalse(FakePool.ruled(input(3, s = rules(lan)), rules(lan).let { it.copy(home = it.home.copy(tsControlUrl = "https://hs.example")) }).answers("lan"))
     }
 
+    /**
+     * Turning the pause on, or naming other networks to trust, keeps a rule of the home tunnel running: the tunnel is
+     * the peer, and the networks only say where it is paused.
+     */
+    @Test fun pauseKeepsTheRulesSameTunnel() {
+        val nas = DnsRule("lan", "192.168.178.10", "wg")
+        fun key(c: Char) = java.util.Base64.getEncoder().encodeToString(ByteArray(32) { c.code.toByte() })
+        fun peer() = WgPeer("home", key('p'), listOf("10.6.0.2/32"), key('q'), endpoint = "203.0.113.9:51820", allowedIps = listOf("192.168.0.0/16"))
+        fun home(pause: Boolean, vararg names: String) = rules(nas, ts = false).let {
+            it.copy(home = it.home.copy(wg = peer(), pauseOnWifi = pause, trustedWifi = names.toList()))
+        }
+        val last = input(3, s = home(true, "Home Wi-Fi"))
+        assertTrue(last.answers("lan"))
+        for (saved in listOf(home(true, "Home Wi-Fi", "Office"), home(false))) {
+            assertSame(last, FakePool.ruled(last, saved))
+            assertFalse(FakePool.unruled(last, saved))
+        }
+        // What runs is still the rule on its own server through the tunnel, with the twin the trusted Wi-Fi asks instead.
+        val c = kotlinx.serialization.json.Json.parseToJsonElement(Compiler.compile(last)).jsonObject
+        val tags = c["dns"]!!.jsonObject["servers"]!!.jsonArray.map { it.jsonObject["tag"]?.jsonPrimitive?.content }
+        assertTrue("$tags", "dns-rule-0" in tags && "dns-rule-0-lan" in tags)
+    }
+
     /** The running engine misses a saved rule: one restart on the ruled input, and after it nothing more to do. */
     @Test fun recoveryForRulesHappensOnce() {
         val saved = rules(lan)

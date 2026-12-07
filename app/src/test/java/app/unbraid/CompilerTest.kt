@@ -2536,6 +2536,87 @@ class CompilerTest {
         assertFalse("wifi_ssid" in raw(Home(pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi"))))
     }
 
+    /** [ruled] with the pause on over a trusted Wi-Fi: the servers of the home tunnel are asked straight there. */
+    private fun paused(vararg rules: DnsRule) =
+        ruled(*rules).let { s -> s.copy(home = s.home.copy(pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi"))) }
+
+    /** On either kind of network a paused rule's name is asked of one server only: its twin there, its own elsewhere. */
+    @Test fun pausedRuleResolvesOnce() {
+        val s = paused(DnsRule("lan", "192.168.1.1", "wg"), DnsRule("corp.example", "192.168.1.2", "wg"))
+        val (dns, route) = RoutingProbe.compiled(s, null)
+        for ((name, trusted, at) in listOf(Triple("printer.lan", true, "dns-rule-0-lan"), Triple("printer.lan", false, "dns-rule-0"),
+            Triple("nas.corp.example", true, "dns-rule-1-lan"), Triple("nas.corp.example", false, "dns-rule-1"))) {
+            val asked = mutableListOf<String>()
+            assertEquals("$name $trusted: one server answers", "fake",
+                RoutingProbe.lookup(dns, "com.a", name, "A", trustedWifi = trusted) { srv, _, _ -> asked += srv; RoutingProbe.Answer.Address })
+            assertEquals("$name $trusted: asked once", listOf(at), asked)
+            val resolved = mutableListOf<String>()
+            RoutingProbe.dial(route, dns, "com.a", name, kept = "fake", resolved = resolved, trustedWifi = trusted)
+            assertEquals("$name $trusted: resolved once", listOf(at), resolved)
+        }
+        // With the pause off, the one rule both kinds of network share.
+        val off = s.copy(home = s.home.copy(pauseOnWifi = false))
+        val (plainDns, plainRoute) = RoutingProbe.compiled(off, null)
+        for (trusted in listOf(true, false)) {
+            val resolved = mutableListOf<String>()
+            RoutingProbe.dial(plainRoute, plainDns, "com.a", "printer.lan", kept = "fake", resolved = resolved, trustedWifi = trusted)
+            assertEquals("$trusted", listOf("dns-rule-0"), resolved)
+        }
+    }
+
+    /**
+     * What the pause sends straight for a rule's name is a logical AND of the name, the home ranges and the trusted
+     * marker, never a plain rule: beside the names an address would be either-or (sing-box), so a name answering with a
+     * public address too would take it onto the local network. A public answer stays the tunnel's, as without the pause.
+     */
+    @Test fun aMixedAnswerNeverGoesDirect() {
+        val s = paused(DnsRule("lan", "192.168.1.1", "wg"))
+        val direct = compile(s).rules().single { r -> r.str("outbound") == "direct" && r["rules"]?.jsonArray.orEmpty().any { it.jsonObject["wifi_ssid"] != null } }
+        assertEquals("and", direct.str("mode"))
+        assertNull("never a plain rule", direct["ip_cidr"])
+        val children = direct["rules"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(JsonArray(listOf(JsonPrimitive("lan"))), children.single { it["domain_suffix"] != null }["domain_suffix"])
+        assertEquals(JsonArray(listOf(JsonPrimitive("192.168.1.0/24"))), children.single { it["ip_cidr"] != null }["ip_cidr"])
+        assertEquals(JsonArray(listOf(JsonPrimitive(Compiler.TRUSTED_WIFI))), children.single { it["wifi_ssid"] != null }["wifi_ssid"])
+        // The engine narrows what that rule dials to the home answers; a public answer is left to the rule's tunnel,
+        // which carries no such address, so the connection is refused, exactly as it is with the pause off.
+        val (dns, route) = RoutingProbe.compiled(s, null)
+        assertEquals("fake", RoutingProbe.lookup(dns, "com.a", "printer.lan", "A", trustedWifi = true))
+        for (trusted in listOf(true, false)) {
+            val (exit, dialled) = RoutingProbe.dial(route, dns, "com.a", "printer.lan", kept = "fake", answer = listOf("203.0.113.5"), trustedWifi = trusted)
+            assertEquals("$trusted: never direct", "reject", exit)
+            assertEquals("$trusted: nothing dialled", emptyList<String>(), dialled)
+        }
+    }
+
+    /** With the pause switch off, a rule of the home tunnel compiles byte for byte as with no pause fields set at all. */
+    @Test fun pauseOffLeavesDnsRulesUnchanged() {
+        val fritz = WgConf.parse(FRITZ, "Home").copy(allowedIps = listOf("192.168.1.0/24"))
+        fun raw(h: Home) = example.copy(home = h, prefs = Prefs(dnsRules = listOf(DnsRule("lan", "192.168.1.1", "wg")))).let { s ->
+            Compiler.compile(Compiler.Input(s, links(s), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db"))
+        }
+        val plain = raw(example.home.copy(wg = fritz))
+        assertEquals(plain, raw(example.home.copy(wg = fritz, pauseOnWifi = false, trustedWifi = listOf("Home Wi-Fi", "Office"))))
+        // Not one line of the twin: neither its server nor its tag, nor the trusted marker.
+        assertFalse("dns-rule-0-lan" in plain)
+        assertFalse(Compiler.TRUSTED_WIFI in plain)
+    }
+
+    /** With the pause switch on, an empty trusted list keeps the twin too: naming a network leaves the config as it is. */
+    @Test fun anEmptyListKeepsTheDnsTwinsSoAddingANameNeedsNoReload() {
+        val fritz = WgConf.parse(FRITZ, "Home").copy(allowedIps = listOf("192.168.1.0/24"))
+        fun raw(h: Home) = example.copy(home = h, prefs = Prefs(dnsRules = listOf(DnsRule("lan", "192.168.1.1", "wg")))).let { s ->
+            Compiler.compile(Compiler.Input(s, links(s), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db"))
+        }
+        val none = raw(Home(wg = fritz, pauseOnWifi = true))
+        assertTrue(none, "dns-rule-0-lan" in none)
+        assertTrue(none, Compiler.TRUSTED_WIFI in none)
+        // Adding the first name or removing the last leaves the config byte for byte as it was, so no reload follows.
+        assertEquals(none, raw(Home(wg = fritz, pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi"))))
+        assertEquals(none, raw(Home(wg = fritz, pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi", "Office"))))
+        assertEquals(none, raw(Home(wg = fritz, pauseOnWifi = true, trustedWifi = emptyList())))
+    }
+
     companion object {
         const val FRITZ = """
 [Interface]

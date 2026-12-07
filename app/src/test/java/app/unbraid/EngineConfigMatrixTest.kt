@@ -209,6 +209,15 @@ class EngineConfigMatrixTest {
                     home = Home(wg = wg(2, allowed = "192.168.178.0/24"), pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi")),
                     prefs = Prefs(lan = false)), lockdown = true)
             },
+            // 18. The same pause, with one of your own DNS rules whose server lies in the home ranges: its twin server
+            // (dns-rule-0-lan, no tunnel), the evaluate and resolve branches gated on the trusted Wi-Fi or its absence,
+            // and the rule's home answers let out straight on the network there (names AND ip_cidr AND wifi_ssid).
+            "home-wg-pause-dns-rule" to {
+                compiled(dir, Setup(routes = listOf(Route("w", wg = wg(1))), defaultRoute = "w",
+                    apps = mapOf("com.a" to DIRECT, "com.b" to BLOCK),
+                    home = Home(wg = wg(2, allowed = "192.168.178.0/24"), pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi")),
+                    prefs = Prefs(lan = false, dnsRules = listOf(DnsRule("lan", "192.168.178.1", "wg")))), lockdown = true)
+            },
         )
         val failures = mutableListOf<String>()
         fun report(name: String, out: String, ok: Boolean) {
