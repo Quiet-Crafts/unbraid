@@ -218,6 +218,15 @@ class EngineConfigMatrixTest {
                     home = Home(wg = wg(2, allowed = "192.168.178.0/24"), pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi")),
                     prefs = Prefs(lan = false, dnsRules = listOf(DnsRule("lan", "192.168.178.1", "wg")))), lockdown = true)
             },
+            // 19. A filter of your own that lives in the home ranges, asked on the routes and by Direct traffic, while the
+            // home tunnel is paused on a trusted Wi-Fi: a twin of the filter with no tunnel for every route it answers
+            // for (dns-r-<id>-lan, dns-filter-lan), and, `final` being unable to choose by Wi-Fi, the two catch-all rules
+            // that pick between the filter's servers.
+            "home-filter-pause" to {
+                compiled(dir, Setup(routes = listOf(Route("w", wg = wg(1))), defaultRoute = "w", apps = mapOf("com.a" to DIRECT),
+                    home = Home(wg = wg(2, allowed = "192.168.178.0/24"), pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi")),
+                    prefs = Prefs(filter = Filter(Filters.OWN, "192.168.178.53", routes = true, directApps = true))))
+            },
         )
         val failures = mutableListOf<String>()
         fun report(name: String, out: String, ok: Boolean) {

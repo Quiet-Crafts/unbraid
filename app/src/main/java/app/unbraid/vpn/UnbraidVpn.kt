@@ -1000,6 +1000,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         srv.startOrReloadService(json, OverrideOptions())
         requireCurrent(ranRestores)
         tcpOnly = Compiler.tcpOnly(json)
+        // As a start publishes it: the DNS server each tunnel is checked with is the restored config's own, never the one
+        // the failed candidate named, and it is there before the new engine number announces the restart.
+        tunnelDns = runCatching { Compiler.probeDns(json) }.getOrDefault(emptyMap())
         starts++
         // The restored engine has now released the failed candidate. Its revoked ports can be freed.
         retireSocksExcept(input.socksBridges.keys - input.unavailableSocks)

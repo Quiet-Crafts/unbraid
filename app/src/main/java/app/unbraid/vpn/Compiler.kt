@@ -307,6 +307,15 @@ object Compiler {
         // Direct websites are looked up with the filter when Direct traffic passing through is: also when the only filtered
         // Direct app lost its rule above, kept inside for another app of its user id.
         val directSitesFiltered = directFiltered || through.isNotEmpty() || i.setup.apps.any { (p, r) -> r == DIRECT && s.prefs.filter.through(p) }
+        // Pause on trusted Wi-Fi: a filter inside the home ranges ([filterVia]) is asked straight on the network there, by
+        // a twin of every server that names it ([twin]) with no tunnel, as if it were out on the internet. Decided by the
+        // switch alone, as the home ranges' own rule is: naming a network leaves the config as it is (an empty list
+        // reports the marker for no network, so a twin never runs). A filter out on the internet keeps none: only a tunnel reaches it.
+        val filterLan = filterVia == "home-wg" && s.home.pauseOnWifi
+        val twin: Map<String, String> = if (!filterLan) emptyMap() else buildMap {
+            if (filterRoutes) active.filter { !ovpnDns(it.id) }.forEach { put("dns-r-${it.id}", "dns-r-${it.id}-lan") }
+            if (directSitesFiltered) put("dns-filter", "dns-filter-lan")
+        }
         val defaultDns = if (directFiltered && !defaultBlocked) "dns-filter" else if (s.defaultRoute == DIRECT || defaultBlocked || active.isEmpty()) "local" else dnsFor(s.defaultRoute)
         // Every tunnel the app can test, with the DNS of a route on it; Tailscale even without an exit route (its nodes).
         val probeTags = active.groupBy { tag(it.id) }.mapValues { (_, rs) -> dnsFor(rs.first().id) }.toMutableMap()
@@ -390,6 +399,15 @@ object Compiler {
         val lanDns = dnsRules.indices.map { "dns-rule-$it-lan" }
         // What one branch of a paused rule is gated on: the trusted Wi-Fi, or any network but it.
         fun wifi(trusted: Boolean) = if (trusted) obj("wifi_ssid" to arr(TRUSTED_WIFI)) else obj("wifi_ssid" to arr(TRUSTED_WIFI), "invert" to true)
+        // [rule] as it is, or, when [tag] names a server with a twin here, the two rules that choose between them: one per
+        // Wi-Fi state, so a lookup is asked once and never left to the phone's DNS.
+        fun byWifi(rule: JsonObject, tag: String): List<JsonObject> = twin[tag]?.let { lan ->
+            val match = JsonObject(rule.filterKeys { it != "server" && it != "action" })
+            fun branch(to: String, only: JsonObject) = JsonObject(rule.filterKeys { it == "action" } + mapOf(
+                "server" to JsonPrimitive(to), "type" to JsonPrimitive("logical"), "mode" to JsonPrimitive("and"),
+                "rules" to JsonArray(listOfNotNull(match.takeIf { it.isNotEmpty() }, only))))
+            listOf(branch(lan, wifi(true)), branch(tag, wifi(false)))
+        } ?: listOf(rule)
         // The home network's own ranges, as a rule that matches them is written.
         val homeRanges = JsonArray((homeWg?.let(::homeCidrs) ?: emptyList()).map(::JsonPrimitive))
         // A tailnet rule above a Headscale MagicDNS domain the user hasn't allowed leaves that domain's names to their
@@ -438,7 +456,11 @@ object Compiler {
                     active.filter { !ovpnDns(it.id) }.forEach { r ->
                         val boot = "boot-${tag(r.id)}"
                         val own = obj("type" to if (tcpDns(r.id)) "tcp" else "udp", "tag" to "dns-r-${r.id}", "server" to dnsServer(s, r, i.links[r.id]), "detour" to tag(r.id))
-                        if (filter == null || !filterRoutes) add(own) else if (filterVia != null) add(filterDns(filter, "dns-r-${r.id}", filterVia, "dns-tailnet")) else {
+                        if (filter == null || !filterRoutes) add(own) else if (filterVia != null) {
+                            add(filterDns(filter, "dns-r-${r.id}", filterVia, "dns-tailnet"))
+                            // The same filter asked straight on the network, for the trusted Wi-Fi: nothing changed but the tunnel.
+                            if (filterLan) add(filterDns(filter, "dns-r-${r.id}-lan", "direct", "local"))
+                        } else {
                             // A filter reached by name is looked up first through the same tunnel, with the route's own resolver.
                             if (Filters.byName(filter) && boots.add(boot)) add(
                                 if (ovpnBoot(r.id)) obj("type" to "openvpn", "tag" to boot, "endpoint" to tag(r.id), "accept_default_resolvers" to true, "fallback_server" to "9.9.9.9")
@@ -448,7 +470,10 @@ object Compiler {
                         }
                     }
                     // Direct traffic the filter applies to goes to it straight, not through a tunnel.
-                    if (filter != null && directSitesFiltered) add(filterDns(filter, "dns-filter", filterVia ?: "direct", if (filterVia != null) "dns-tailnet" else "local"))
+                    if (filter != null && directSitesFiltered) {
+                        add(filterDns(filter, "dns-filter", filterVia ?: "direct", if (filterVia != null) "dns-tailnet" else "local"))
+                        if (filterLan) add(filterDns(filter, "dns-filter-lan", "direct", "local"))
+                    }
                     active.filter { ovpnDns(it.id) }.map { tag(it.id) }.distinct().forEach { t ->
                         // A server that pushes no DNS at all is answered by Quad9 through the same tunnel (an engine patch).
                         add(obj("type" to "openvpn", "tag" to "dns-ovpn-$t", "endpoint" to t, "accept_default_resolvers" to true, "fallback_server" to "9.9.9.9"))
@@ -520,14 +545,17 @@ object Compiler {
                     // to the asking app's own, never the ISP.
                     for ((id, names) in sites) if (id != BLOCK) {
                         if (id !in refused) add(obj(*names, "query_type" to arr("HTTPS", "SVCB"), "action" to "predefined", "rcode" to "NOERROR"))
-                        add(if (id in refused) obj(*names, "action" to "reject") else obj(*names, "server" to siteDns(id)))
+                        if (id in refused) add(obj(*names, "action" to "reject")) else byWifi(obj(*names, "server" to siteDns(id)), siteDns(id)).forEach { add(it) }
                     }
-                    for ((id, pkgs) in perApp) add(if (id in refused) obj("package_name" to pkgs, "action" to "reject") else obj("package_name" to pkgs, "server" to dnsFor(id)))
+                    for ((id, pkgs) in perApp) if (id in refused) add(obj("package_name" to pkgs, "action" to "reject"))
+                    else byWifi(obj("package_name" to pkgs, "server" to dnsFor(id)), dnsFor(id)).forEach { add(it) }
                     // A lookup Android names no app for matches no app rule: an address one got a stand-in above (its connection
                     // is decided by the app it is from); any other type would go to the default's resolver.
                     if (unnamedOdd && barred.isEmpty()) unnamedLookups.forEach { add(it) }
                     // A blocked default never falls back to another resolver: the phone's network would see the names.
                     if (defaultBlocked) add(obj("action" to "reject"))
+                    // `final` can't choose by Wi-Fi: where it names a server with a twin, the same two rules stand here instead.
+                    if (defaultDns in twin) byWifi(obj(), defaultDns).forEach { add(it) }
                 }
                 put("final", defaultDns)
                 put("strategy", "ipv4_only")
@@ -650,7 +678,7 @@ object Compiler {
                     }
                     // The app's own tests: each proxy user goes out through its exit only, names resolved there too.
                     if (i.probe != null) probeTags.forEach { (t, dns) -> // nothing to add when there is no tunnel
-                        add(obj("inbound" to PROBE, "auth_user" to arr(t), "action" to "resolve", "server" to dns))
+                        byWifi(obj("inbound" to PROBE, "auth_user" to arr(t), "action" to "resolve", "server" to dns), dns).forEach { add(it) }
                         add(obj("inbound" to PROBE, "auth_user" to arr(t), "outbound" to t))
                     }
                     // The home and LAN address rules stand here only without rules of your own: with some, they wait until
@@ -716,7 +744,7 @@ object Compiler {
                             if (id in refused) { add(obj(*names, "action" to "reject", "no_drop" to true)); continue }
                             // A website on a Tailscale exit that is itself a sign-in page skips the exit while the sign-in waits, as for an app.
                             if (onTs(id)) tsLogin.forEach { add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(obj(*names), obj(it))), "outbound" to "direct")) }
-                            add(obj(*names, "action" to "resolve", "server" to siteDns(id)))
+                            byWifi(obj(*names, "action" to "resolve", "server" to siteDns(id)), siteDns(id)).forEach { add(it) }
                             network.forEach { add(it) }
                             add(obj(*names, "outbound" to tag(id)))
                         }
@@ -727,7 +755,7 @@ object Compiler {
                             add(obj("package_name" to p, "network" to "udp", "action" to "reject", "no_drop" to true))
                         // Before its exit's DNS, which an exit node not yet signed in can't answer; Direct resolves locally.
                         if (onTs(id)) tsLogin.forEach { add(obj("package_name" to p, it, "outbound" to "direct")) }
-                        add(obj("package_name" to p, "action" to "resolve", "server" to dnsFor(id)))
+                        byWifi(obj("package_name" to p, "action" to "resolve", "server" to dnsFor(id)), dnsFor(id)).forEach { add(it) }
                         network.forEach { add(it) }
                         add(obj("package_name" to p, "outbound" to tag(id)))
                     }
@@ -748,7 +776,7 @@ object Compiler {
                     if (unnamedRefused) add(if (s.prefs.directPing)
                         obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(obj("package_name_regex" to arr("."), "invert" to true), obj("network" to "icmp", "invert" to true))), "action" to "reject")
                     else obj("package_name_regex" to arr("."), "invert" to true, "action" to "reject"))
-                    add(obj("action" to "resolve", "server" to defaultDns))
+                    byWifi(obj("action" to "resolve", "server" to defaultDns), defaultDns).forEach { add(it) }
                     network.forEach { add(it) }
                     // A proxy carries no ping, and no UDP unless it is allowed. After the LAN and home rules, names resolved.
                     if (socksDefault) {
@@ -943,11 +971,16 @@ object Compiler {
 
     private fun sha(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
-    /** Tunnel tag → the DNS server its probe user resolves with, read back from a compiled [config]. */
+    /**
+     * Tunnel tag → the DNS server its probe user resolves with, read back from a compiled [config]. Where the trusted
+     * Wi-Fi chooses between two servers, the user sits in the first sub-rule and the server in the rule itself: the last
+     * branch, the one every other network takes, is the one known here, as a health check can't tell the Wi-Fi apart.
+     */
     fun probeDns(config: String): Map<String, String> = kotlinx.serialization.json.Json.parseToJsonElement(config).let { c ->
         ((c as JsonObject)["route"] as JsonObject)["rules"].let { it as JsonArray }.map { it as JsonObject }
-            .filter { it["inbound"] == JsonPrimitive(PROBE) && it["action"] == JsonPrimitive("resolve") }
-            .associate { ((it["auth_user"] as JsonArray)[0] as JsonPrimitive).content to (it["server"] as JsonPrimitive).content }
+            .map { r -> r to if (r["inbound"] == JsonPrimitive(PROBE)) r else (r["rules"] as? JsonArray)?.firstOrNull() as? JsonObject }
+            .filter { (r, user) -> user?.get("inbound") == JsonPrimitive(PROBE) && r["action"] == JsonPrimitive("resolve") }
+            .associate { (r, user) -> ((user!!["auth_user"] as JsonArray)[0] as JsonPrimitive).content to (r["server"] as JsonPrimitive).content }
     }
 
     /** Tunnel tags that carry TCP only, read back from a compiled [config] so probes can omit UDP. */

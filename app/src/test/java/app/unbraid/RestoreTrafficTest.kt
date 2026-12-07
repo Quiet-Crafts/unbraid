@@ -6,6 +6,7 @@ import app.unbraid.data.DIRECT
 import app.unbraid.data.DnsRule
 import app.unbraid.data.DnsRules
 import app.unbraid.data.Filter
+import app.unbraid.data.Filters
 import app.unbraid.data.Home
 import app.unbraid.data.Location
 import app.unbraid.data.Manual
@@ -858,6 +859,36 @@ class RestoreTrafficTest {
         val t = System.nanoTime()
         val stopped = runCatching { timed(big, RestoreTraffic.Budget { if (++ticks > 20) throw java.util.concurrent.CancellationException() }) }
         assertTrue(stopped.exceptionOrNull() is java.util.concurrent.CancellationException && (System.nanoTime() - t) / 1_000_000 < 1500)
+    }
+
+    /**
+     * A filter that lives in the home ranges is still the filter the preview reports while the home tunnel is paused: the
+     * walk can't know which Wi-Fi the phone is on, so it walks the branch that answers off the trusted one, and the filter's
+     * own server is still the one it names.
+     */
+    @Test fun aPausedHomeFilterStillShowsTheFilter() {
+        val home = Home(wg = wg(7, allowed = "10.20.0.0/16").copy(name = "Home"))
+        val written = Prefs(filter = Filter(Filters.OWN, "10.20.0.53", routes = true))
+        val plain = base.copy(home = home, prefs = written)
+        val paused = plain.copy(home = home.copy(pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi")))
+        for (s in listOf(plain, paused)) {
+            val c = RestoreTraffic.compile(s, { emptySet() })!!
+            // A question goes out through the home tunnel, and the filter's own server answers it.
+            assertEquals("home-wg", RestoreTraffic.lookup(c, setOf(OTHER), OTHER_NAME, "TXT")!!.out.exit)
+            assertEquals(Resolver.Filter, RestoreTraffic.lookup(c, setOf(OTHER), OTHER_NAME, "TXT")!!.out.resolver)
+            assertEquals(Resolver.Filter, RestoreTraffic.connect(c, setOf(OTHER), OTHER_NAME)!!.resolver)
+            // An app on a route of its own is answered by it too.
+            assertEquals(Resolver.Filter, RestoreTraffic.connect(c, setOf(OTHER, "org.w"), OTHER_NAME)!!.resolver)
+            // Direct traffic the filter applies to is asked it too: through the home tunnel off the trusted Wi-Fi, the
+            // branch the walk takes, and straight on the network only on it.
+            val direct = s.copy(defaultRoute = DIRECT, prefs = s.prefs.copy(filter = s.prefs.filter.copy(direct = true)))
+            val d = RestoreTraffic.compile(direct, { emptySet() })!!
+            assertEquals("home-wg", RestoreTraffic.lookup(d, setOf(OTHER), OTHER_NAME, "TXT")!!.out.exit)
+            assertEquals(Resolver.Filter, RestoreTraffic.connect(d, setOf(OTHER), OTHER_NAME)!!.resolver)
+        }
+        // How a name is asked changes with the pause; who answers it does not, so the preview says the same either way.
+        assertEquals(emptyList<String>(), notes(plain, paused))
+        assertEquals(emptyList<String>(), notes(paused, plain))
     }
 
     /** The pause-on-trusted-Wi-Fi rule never fires in the restore preview and never makes home ranges look local-straight. */

@@ -2617,6 +2617,118 @@ class CompilerTest {
         assertEquals(none, raw(Home(wg = fritz, pauseOnWifi = true, trustedWifi = emptyList())))
     }
 
+    // ---- a DNS filter at home: pause on trusted Wi-Fi ----
+
+    /** The example setup with a filter of your own at [ip], asked on each route and by Direct traffic, in [home]. */
+    private fun homeFiltered(ip: String, home: Home = example.home.copy(wg = homeLan)) =
+        example.copy(prefs = Prefs(filter = Filter(Filters.OWN, ip, routes = true, directApps = true)), home = home)
+
+    /** A home peer whose ranges hold the filter server 192.168.1.5. */
+    private val homeLan = WgConf.parse(FRITZ, "Home").copy(allowedIps = listOf("192.168.1.0/24"))
+
+    /** The home peer above, with the pause on over a trusted Wi-Fi: the switch alone pauses the tunnel for good. */
+    private val pausedHome = example.home.copy(wg = homeLan, pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi"))
+
+    /** A filter that lives in the home ranges is asked through the home tunnel, and straight on the network on a trusted Wi-Fi. */
+    @Test fun aHomeFilterIsAskedStraightOnTrustedWifi() {
+        val d = compile(homeFiltered("192.168.1.5", pausedHome)).dnsServers()
+        val tags = listOf("dns-r-nl", "dns-r-us", "dns-r-it", "dns-filter")
+        // Off the trusted Wi-Fi nothing changed: the filter through the home tunnel, as any connection to its address goes.
+        for (t in tags) { assertEquals(t, "home-wg", d[t]!!.str("detour")); assertEquals("192.168.1.5", d[t]!!.str("server")) }
+        // On it, the same filter asked straight on the network: a twin with no tunnel, plain DNS as a filter out on the internet is.
+        for (t in tags) d["$t-lan"]!!.let { twin ->
+            assertEquals(t, "192.168.1.5", twin.str("server"))
+            assertNull(t, twin["detour"])
+            assertEquals(t, "udp", twin.str("type"))
+            assertEquals(t, "53", twin.str("server_port"))
+        }
+        assertEquals(tags.size, d.keys.count { it.endsWith("-lan") })
+        // The app's own tests still know each tunnel's server: a gated resolve keeps its probe user in the first sub-rule.
+        val s = homeFiltered("192.168.1.5", pausedHome)
+        val raw = Compiler.compile(Compiler.Input(s, links(s), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", probe = 40000 to "pw"))
+        for (t in listOf("r-nl", "r-us", "r-it")) assertEquals(t, "dns-$t", Compiler.probeDns(raw)[t])
+        // The switch off, or a filter out on the internet: no twin at all, only the tunnel reaches that one.
+        assertTrue(compile(homeFiltered("192.168.1.5")).dnsServers().keys.none { it.endsWith("-lan") })
+        assertTrue(compile(homeFiltered("1.1.1.1", pausedHome)).dnsServers().keys.none { it.endsWith("-lan") })
+    }
+
+    /** On either kind of network every lookup and every resolve names one server: the twin there, the filter's own elsewhere. */
+    @Test fun everyResolveHasOneServerPerWifiState() {
+        val s = homeFiltered("192.168.1.5", pausedHome).copy(sites = mapOf("shop.example" to "it"))
+        val (dns, route) = RoutingProbe.compiled(s, null)
+        // An app on a route, the default route's apps, Direct traffic the filter applies to, and a website's own route.
+        for ((app, name, own) in listOf(
+            Triple("com.a", "elsewhere.example", "dns-r-us"),
+            Triple("com.other", "elsewhere.example", "dns-r-nl"),
+            Triple("com.x", "elsewhere.example", "dns-filter"),
+            Triple("com.a", "shop.example", "dns-r-it"),
+        )) for ((trusted, at) in listOf(true to "$own-lan", false to own)) {
+            assertEquals("$app $name $trusted: the lookup is asked once", at, RoutingProbe.lookup(dns, app, name, "TXT", trustedWifi = trusted))
+            val resolved = mutableListOf<String>()
+            RoutingProbe.dial(route, dns, app, name, kept = "fake", resolved = resolved, trustedWifi = trusted)
+            assertEquals("$app $name $trusted: resolved once", listOf(at), resolved)
+        }
+    }
+
+    /**
+     * A Direct default whose lookups ask the filter: `final` can't choose by Wi-Fi, so the same choice stands as the last
+     * two rules before it, one per state and one only — the twin with no tunnel on a trusted Wi-Fi, the filter's own server
+     * elsewhere, never the phone's.
+     */
+    @Test fun aFilteredDirectDefaultChoosesItsServerByWifi() {
+        val s = example.copy(defaultRoute = DIRECT, prefs = Prefs(filter = Filter(Filters.OWN, "192.168.1.5", direct = true)), home = pausedHome)
+        val dns = compile(s)["dns"]!!.jsonObject
+        assertEquals("dns-filter", dns.str("final"))
+        // The pair: gated on the trusted marker alone, and on any network but it.
+        val (trusted, other) = dns["rules"]!!.jsonArray.map { it.jsonObject }.takeLast(2)
+        val marks = { r: JsonObject -> r["rules"]!!.jsonArray.single().jsonObject }
+        assertEquals("dns-filter-lan", trusted.str("server"))
+        assertEquals(JsonArray(listOf(JsonPrimitive(Compiler.TRUSTED_WIFI))), marks(trusted)["wifi_ssid"])
+        assertNull("the trusted state alone", marks(trusted).str("invert"))
+        assertEquals("dns-filter", other.str("server"))
+        assertEquals(JsonArray(listOf(JsonPrimitive(Compiler.TRUSTED_WIFI))), marks(other)["wifi_ssid"])
+        assertEquals("true", marks(other).str("invert"))
+        // One server per state, and it is the pair's: an app that follows the default is never left to the phone's DNS.
+        assertEquals("the pair alone names the filter", 2, dns["rules"]!!.jsonArray.map { it.jsonObject }.count { it.str("server") in setOf("dns-filter", "dns-filter-lan") })
+        for (trusted in listOf(true, false)) {
+            val at = if (trusted) "dns-filter-lan" else "dns-filter"
+            assertEquals("$trusted", at, RoutingProbe.lookup(dns, "com.other", "elsewhere.example", "TXT", trustedWifi = trusted))
+        }
+    }
+
+    /**
+     * A filter out on the internet keeps no twin: with the pause on, the config is byte for byte the one without it, the
+     * home ranges' own pause rule (B3) aside. Only a tunnel reaches such a server, so a Wi-Fi can't change how it is asked.
+     */
+    @Test fun aFilterOnTheInternetIsUnchangedByThePause() {
+        fun raw(h: Home) = homeFiltered("1.1.1.1", h).let { s ->
+            Compiler.compile(Compiler.Input(s, links(s), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db"))
+        }
+        // Everything but the address rules the pause adds itself.
+        fun rest(c: String) = Json.parseToJsonElement(c).jsonObject.let { o ->
+            val route = o["route"]!!.jsonObject
+            JsonObject(o + ("route" to JsonObject(route + ("rules" to JsonArray(route["rules"]!!.jsonArray.filter { "wifi_ssid" !in it.jsonObject }))))).toString()
+        }
+        val plain = raw(example.home.copy(wg = homeLan))
+        val paused = raw(pausedHome)
+        assertNotEquals(plain, paused) // the pause does reach the home ranges' own rule
+        assertEquals(rest(plain), rest(paused))
+        assertFalse("-lan" in paused)
+        assertFalse("dns-filter-lan" in paused)
+    }
+
+    /** With the pause switch off, a filter at home compiles byte for byte as with no pause fields set at all. */
+    @Test fun pauseOffLeavesTheFilterUnchanged() {
+        fun raw(h: Home) = homeFiltered("192.168.1.5", h).let { s ->
+            Compiler.compile(Compiler.Input(s, links(s), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db"))
+        }
+        val plain = raw(example.home.copy(wg = homeLan))
+        assertEquals(plain, raw(example.home.copy(wg = homeLan, pauseOnWifi = false, trustedWifi = listOf("Home Wi-Fi", "Office"))))
+        // Not one line of a twin: neither its server nor its tag, nor the trusted marker.
+        assertFalse("-lan" in plain)
+        assertFalse(Compiler.TRUSTED_WIFI in plain)
+    }
+
     companion object {
         const val FRITZ = """
 [Interface]
