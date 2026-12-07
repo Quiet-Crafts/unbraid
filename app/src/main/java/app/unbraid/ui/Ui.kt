@@ -1377,6 +1377,25 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** On [kind] of network ([app.unbraid.data.NET_KINDS]) the app switches to profile [name] by itself; null = it doesn't switch. */
     fun setOnNet(kind: String, name: String?) { store.edit { s -> s.copy(onNet = if (name == null) s.onNet - kind else s.onNet + (kind to name)) }; app.unbraid.vpn.AutoSwitch.ruleEdited(kind) }
 
+    /**
+     * On the Wi-Fi called [wifi] (as [app.unbraid.data.wifiRuleName] keeps it) the app switches to profile [name] by itself;
+     * null = that name has no profile of its own. False when the name can't be a rule or the list is full.
+     */
+    fun setOnWifi(wifi: String, name: String?): Boolean {
+        val key = app.unbraid.data.wifiRuleName(wifi) ?: return false
+        if (name != null && key !in setup.value.onWifi && setup.value.onWifi.size >= app.unbraid.data.MAX_WIFI_RULES) return false
+        store.edit { s -> s.copy(onWifi = if (name == null) s.onWifi - key else s.onWifi + (key to name)) }
+        app.unbraid.vpn.AutoSwitch.wifiRuleEdited(key)
+        return true
+    }
+
+    /** Turns switching by Wi-Fi name on or off; the names and their profiles are kept either way. */
+    fun setPerWifi(on: Boolean) {
+        if (setup.value.perWifi == on) return
+        store.edit { it.copy(perWifi = on) }
+        app.unbraid.vpn.AutoSwitch.perWifiTurned(setup.value.onWifi.keys)
+    }
+
     fun forgetProfile(name: String) { store.edit { it.forget(name) }; app.unbraid.vpn.AutoSwitch.deleted(name); if (viewing.value == name) viewing.value = null }
     fun moveProfile(name: String, by: Int) = store.edit { it.move(name, by) }
 

@@ -577,7 +577,7 @@ class NetSequencesTest {
         val watch = java.io.File("src/main/java/app/unbraid/vpn/AutoSwitch.kt").readText().substringAfter("fun watch(")
         // The switch is made first and the decision marked done only once it happened, so a setup that has no room left
         // to keep this one as Previous (an edit since the decision) is not noted as done.
-        assertTrue(watch.contains("if (next.profile == to) { if (run.commit(d, now.onNet, Unbraid.foreground.value)) next else now }"))
+        assertTrue(watch.contains("if (next.profile == to) { if (run.commit(d, rules(now), Unbraid.foreground.value)) next else now }"))
         // A rule edit reaches the model, and the card is re-judged when the setup or the accounts change.
         val ui = java.io.File("src/main/java/app/unbraid/ui/Ui.kt").readText()
         assertTrue(Regex("""fun setOnNet\([^\n]*store\.edit \{[^\n]*\}; app\.unbraid\.vpn\.AutoSwitch\.ruleEdited\(kind\)""").containsMatchIn(ui))
@@ -590,7 +590,7 @@ class NetSequencesTest {
      */
     @Test fun aSwitchThatFoundNoRoomIsNotLeftPending() {
         val watch = java.io.File("src/main/java/app/unbraid/vpn/AutoSwitch.kt").readText().substringAfter("fun watch(")
-        assertTrue(Regex("""if \(run\.commit\(d, now\.onNet, Unbraid\.foreground\.value, blocked = true\)\) why = decide\(now, to, over\(store\.accounts\.value\)\)\.blocked""")
+        assertTrue(Regex("""if \(run\.commit\(d, rules\(now\), Unbraid\.foreground\.value, blocked = true\)\) why = decide\(now, to, over\(store\.accounts\.value\)\)\.blocked""")
             .containsMatchIn(watch))
         assertTrue(Regex("""why\?\.let \{ notSwitched\.value = NotSwitched\(to, n\.kind!!, n\.id, it, d\.left\)""").containsMatchIn(watch))
     }

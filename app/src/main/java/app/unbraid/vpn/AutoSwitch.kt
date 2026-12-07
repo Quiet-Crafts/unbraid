@@ -54,13 +54,43 @@ object AutoSwitch {
     fun ruleKey(kind: String?, name: String?, secure: Boolean, rules: Map<String, String>): String? =
         (WIFI_NAME + name).takeIf { kind == WIFI && name != null && secure && it in rules } ?: kind
 
+    /** Whether rule key [key] is one Wi-Fi network's own ([WIFI_NAME]), not a kind of network's. */
+    fun named(key: String?) = key?.startsWith(WIFI_NAME) == true
+
+    /** The kind of network a rule key is for: [WIFI] for a named Wi-Fi's key, any other key as it is. */
+    fun raw(key: String?): String? = if (named(key)) WIFI else key
+
+    /**
+     * The monitor's network [n] (its kind as Android reports it) as the model sees it: its kind replaced by the key of the
+     * rule that applies there ([ruleKey]), with [wifi]'s name and security only when [wifi] is this very network. With
+     * the switch off or no name read, the key is [n]'s own kind, so the model runs exactly as by kind of network.
+     */
+    fun keyed(n: Net?, wifi: WifiTrust.Seen?, rules: Map<String, String>): Net? = n?.let {
+        val w = wifi?.takeIf { w -> w.network == it.id }
+        Net(ruleKey(it.kind, w?.name, w?.secure == true, rules), it.id)
+    }
+
+    /**
+     * What the monitor's network [k] (already [keyed]) is to the model at [s]: the same network under another rule key,
+     * where either key is a named Wi-Fi's, is a [Event.Rekeyed] (that rule is decided afresh, or a pick holds by its
+     * rules); anything else is [Event.Seen] as always. Without named keys it is always [Event.Seen].
+     */
+    fun route(s: State, k: Net?): Event {
+        val here = s.here
+        return if (s.watched && k != null && here != null && k.id == here.id && k.kind != here.kind && (named(k.kind) || named(here.kind))) Event.Rekeyed(k)
+        else Event.Seen(k)
+    }
+
     /**
      * [id] is Android's handle for this connection. Joining another network, or rejoining the same one, gives a new [id].
      * [kind] is [app.unbraid.data.WIFI] or [app.unbraid.data.MOBILE] for a matching transport, otherwise null.
      */
     data class Net(val kind: String?, val id: Long)
 
-    /** The network under the VPN; null with none (lost), or while nothing watches it. Follows [Run]. */
+    /**
+     * The network under the VPN; null with none (lost), or while nothing watches it. Follows [Run], always with Android's
+     * kind of network ([WIFI], [app.unbraid.data.MOBILE] or null), never a rule key: readers ask it whether this is Wi-Fi.
+     */
     val net = MutableStateFlow<Net?>(null)
 
     /** The whole model as last stepped: tells "nothing watches the network" ([State.watched] false) from "no network". */
@@ -77,9 +107,11 @@ object AutoSwitch {
          * was decided: a network seen lost, or left and joined again, has been left, however fast). Only while nothing
          * watches the network (the VPN off) is it not known whether the phone left. A profile
          * renamed or deleted, then another made under the old name, fails the rule check, so the card never acts on that
-         * other one.
+         * other one. [kind] is the rule key it was decided under ([rules]): on the same network under another key where
+         * either is a named Wi-Fi's (its name read or lost since, the switch by name turned, or its kind not known again
+         * yet), the decision it was about is gone, so it goes.
          */
-        fun holds(s: Setup, m: State) = s.onNet[kind] == profile && s.profile != profile && s.profiles.any { it.name == profile } && m.left == left && (!m.watched || m.here?.id == net)
+        fun holds(s: Setup, m: State) = rules(s)[kind] == profile && s.profile != profile && s.profiles.any { it.name == profile } && m.left == left && (!m.watched || m.here?.id == net) && (!m.watched || m.here?.kind == kind || !(named(m.here?.kind) || named(kind)))
 
         /**
          * The card as it stands for setup [s] and [accounts]: null once it no longer [holds], or once the switch is possible
@@ -112,6 +144,9 @@ object AutoSwitch {
      *   monitor (and with it the engine and the health checks) to it ([Event.Seen]), or at once when Android says it is
      *   lost ([Event.Lost]; the engine alone waits a moment for it to come back). [net] is published from it.
      * - A connected network without a recognised kind is a state of its own: picks made on it hold, and no rule applies to it.
+     * - A network's "kind" here is the key of the rule that applies on it ([rules], [ruleKey]): a named Wi-Fi's own key
+     *   when the switch by name is on and its name has a rule, else its kind of network. The same visit under another key
+     *   is [Event.Rekeyed]. With the switch off every key is a kind of network, so nothing here differs from switching by kind.
      * - Every input is an [Event], applied one at a time by [step] ([Run] holds the lock).
      * - A decision is made only once a network lasted [SETTLE_MS] ([Event.Settled]) and is [State.pending] until saved.
      *   It is void as soon as the phone leaves that network (even to come back to it), a pick or the VPN going off comes,
@@ -145,6 +180,16 @@ object AutoSwitch {
          * it): it holds on the first network seen, which becomes [acted] then.
          */
         val held: Map<String, String>? = null,
+        /**
+         * [acted] comes from a hand pick (one made here, or a [held] one bound to this network), not from a save or a
+         * network without a rule. Read only by [Event.Rekeyed]: a pick holds by its own rules there.
+         */
+        val hand: Boolean = false,
+        /**
+         * The rule key [acted] was taken under when it was not a pick (a save, or nothing to do). Kept with [acted] while
+         * the monitor stops, so a visit back under another key, where either is a named Wi-Fi's, is decided afresh.
+         */
+        val actedKey: String? = null,
     )
 
     sealed interface Event {
@@ -175,6 +220,11 @@ object AutoSwitch {
         data class Commit(val d: Decision, val rules: Map<String, String>, val shown: Boolean, val blocked: Boolean = false) : Event
         /** The switch to [profile] on network [net], noted done because it was blocked, is possible now: decided afresh, as after any settle. */
         data class Unblocked(val net: Long, val profile: String) : Event
+        /**
+         * The network now, [net], is under another rule key on the same visit: its Wi-Fi name read or lost, or a rule or the
+         * switch by name changed which rule applies. A pick holds by its own rules; anything else is decided afresh.
+         */
+        data class Rekeyed(val net: Net) : Event
     }
 
     /** Switch to [profile] on network [net], of [kind]; [n] tells it from a decision made again for the same ones. */
@@ -191,14 +241,18 @@ object AutoSwitch {
             // Android's handle 0 names no network. The same network again (its kind reported, a repeat) is no move.
             val n = e.net?.takeIf { it.id != 0L }
             if (s.watched && n != null && n.id == s.here?.id) Out(s.copy(here = n))
-            else Out(State(true, n, s.acted?.takeIf { it.first == n?.id } ?: if (n != null) s.held?.let { n.id to it } else null, blocked = s.blocked?.takeIf { it.net == n?.id }, made = s.made, stay = s.stay + 1, left = s.left + if (s.watched && s.here != null) 1 else 0, held = s.held.takeIf { n == null }))
+            else {
+                val kept = s.acted?.takeIf { it.first == n?.id }
+                val bound = if (kept == null && n != null) s.held?.let { n.id to it } else null
+                Out(State(true, n, kept ?: bound, blocked = s.blocked?.takeIf { it.net == n?.id }, made = s.made, stay = s.stay + 1, left = s.left + if (s.watched && s.here != null) 1 else 0, held = s.held.takeIf { n == null }, hand = if (kept != null) s.hand else bound != null, actedKey = s.actedKey.takeIf { kept != null }))
+            }
         }
         is Event.Lost -> Out(if (s.watched && s.here?.id == e.id) State(true, made = s.made, stay = s.stay, left = s.left + 1, held = s.held) else s)
         Event.Unwatched -> Out(s.copy(watched = false, here = null, pending = null))
         is Event.Picked -> {
             // Picked with no network known, it is for none: the next network's rule applies.
             val at = (if (s.watched) s.here else e.own)?.takeIf { it.id != 0L }
-            Out(s.copy(acted = at?.let { it.id to e.rules.toMap() }, pending = null, blocked = null, held = e.rules.toMap().takeIf { at == null && e.unknown }))
+            Out(s.copy(acted = at?.let { it.id to e.rules.toMap() }, pending = null, blocked = null, held = e.rules.toMap().takeIf { at == null && e.unknown }, hand = at != null, actedKey = null))
         }
         // What was acted on follows a rename, so it is no change; a decision not saved yet is made again under the new name.
         // A blocked decision stays unless it is about the renamed profile: freeing room elsewhere still lets it go ahead.
@@ -207,7 +261,7 @@ object AutoSwitch {
         // stay, and so does a blocked decision for another kind.
         is Event.RuleEdited -> Out(s.copy(acted = s.acted?.let { (n, r) -> n to (r - e.kind) }, held = s.held?.minus(e.kind), blocked = s.blocked?.takeIf { it.kind != e.kind }))
         is Event.Deleted -> Out(s.copy(acted = s.acted?.let { (n, r) -> n to r.filterValues { it != e.name } }, held = s.held?.filterValues { it != e.name }, pending = s.pending?.takeIf { it.profile != e.name }, blocked = s.blocked?.takeIf { it.profile != e.name }))
-        Event.Replaced -> Out(s.copy(acted = null, pending = null, blocked = null, held = null, stay = s.stay + 1))
+        Event.Replaced -> Out(s.copy(acted = null, pending = null, blocked = null, held = null, stay = s.stay + 1, hand = false, actedKey = null))
         is Event.Settled -> {
             val here = s.here
             val kind = here?.kind
@@ -215,10 +269,11 @@ object AutoSwitch {
             when {
                 // Settled on a network already left (or left and joined again since), or with no recognised kind.
                 !s.watched || here != e.net || e.stay != s.stay || kind == null -> Out(s)
-                // Acted on already, or a pick holds: only a new rule for this network applies over it.
-                s.acted?.let { it.first == here.id && it.second[kind] == rule } == true -> Out(s)
+                // Acted on already, or a pick holds: only a new rule for this network applies over it. Something done by
+                // itself under another key (before the monitor stopped, with a name since read or lost) is not this rule's.
+                s.acted?.let { it.first == here.id && it.second[kind] == rule && (s.hand || s.actedKey == kind || !(named(s.actedKey) || named(kind))) } == true -> Out(s)
                 s.pending?.let { it.net == here.id && it.profile == rule } == true -> Out(s) // being saved
-                rule == null -> Out(s.copy(acted = here.id to e.rules.toMap(), blocked = null))
+                rule == null -> Out(s.copy(acted = here.id to e.rules.toMap(), blocked = null, hand = false, actedKey = kind))
                 else -> Decision(here.id, rule, s.made + 1, s.left, kind).let { Out(s.copy(pending = it, made = it.n, blocked = null), it) }
             }
         }
@@ -226,15 +281,30 @@ object AutoSwitch {
             // Still pending means still the VPN on and the same stay on its network: leaving it or stopping voids it.
             val ok = s.pending == e.d && s.here?.kind?.let { e.rules[it] } == e.d.profile && !e.shown
             // Not saved: the decision is dropped and the next settle decides again.
-            Out(if (ok) s.copy(acted = e.d.net to e.rules.toMap(), pending = null, blocked = e.d.takeIf { e.blocked }) else if (s.pending == e.d) s.copy(pending = null) else s, save = ok)
+            Out(if (ok) s.copy(acted = e.d.net to e.rules.toMap(), pending = null, blocked = e.d.takeIf { e.blocked }, hand = false, actedKey = s.here?.kind) else if (s.pending == e.d) s.copy(pending = null) else s, save = ok)
         }
         // Only the blocked decision itself is forgotten (a pick, a rule edit or a restore since has cleared it): the stay
         // starts again, so the collector arms a fresh settle.
-        is Event.Unblocked -> Out(if (s.blocked?.let { it.net == e.net && it.profile == e.profile } == true && s.acted?.first == e.net) s.copy(acted = null, blocked = null, stay = s.stay + 1) else s)
+        is Event.Unblocked -> Out(if (s.blocked?.let { it.net == e.net && it.profile == e.profile } == true && s.acted?.first == e.net) s.copy(acted = null, blocked = null, stay = s.stay + 1, hand = false, actedKey = null) else s)
+        // Only on the network now, under another key. A decision waiting for its save was for the old key: it is void, and
+        // so are the timers for it (a new stay). A hand pick holds by the rules it was made under, as on any settle;
+        // anything else acted on was for the old key, so it is forgotten and the new key's rule decided once it lasted.
+        // The phone hasn't left, so departures stay as they are.
+        is Event.Rekeyed -> {
+            val here = s.here
+            if (!s.watched || here == null || here.id != e.net.id || here.kind == e.net.kind) Out(s)
+            else if (s.hand) Out(s.copy(here = e.net, pending = null, stay = s.stay + 1))
+            else Out(s.copy(here = e.net, acted = null, pending = null, blocked = null, stay = s.stay + 1, actedKey = null))
+        }
     }
 
     /** [step] applied one event at a time; [publish] gets the state after each. */
-    class Run(private val publish: (State) -> Unit = {}) {
+    /**
+     * [latest] gives the Wi-Fi name reader's reading now: when set, a settle and a save first take the network now again
+     * under the rule key that applies with it and their rules, in the same step, so neither acts on a key the name has
+     * left since. Without it (the switch by kind alone), they are only stepped.
+     */
+    class Run(private val publish: (State) -> Unit = {}, private val latest: (() -> WifiTrust.Seen?)? = null) {
         var state = State()
             private set
 
@@ -249,15 +319,40 @@ object AutoSwitch {
         fun ruleEdited(kind: String) = on(Event.RuleEdited(kind))
         fun replaced() = on(Event.Replaced)
         /** [stay] is the visit the timer started in; by default the one now. */
-        fun settle(n: Net, rules: Map<String, String>, stay: Int = state.stay) = on(Event.Settled(n, rules, stay)).decision
-        fun commit(d: Decision, rules: Map<String, String>, shown: Boolean, blocked: Boolean = false) = on(Event.Commit(d, rules, shown, blocked)).save
+        fun settle(n: Net, rules: Map<String, String>, stay: Int = state.stay) = synchronized(this) { rekey(rules); on(Event.Settled(n, rules, stay)).decision }
+        fun commit(d: Decision, rules: Map<String, String>, shown: Boolean, blocked: Boolean = false) = synchronized(this) { rekey(rules); on(Event.Commit(d, rules, shown, blocked)).save }
+        /** The network now under the key that applies with the latest Wi-Fi reading and [rules], if [latest] is set. */
+        fun rekey(rules: Map<String, String>) { val l = latest ?: return; synchronized(this) { rekeyed(state, l(), rules)?.let(::on) } }
         fun unblocked(net: Long, profile: String) = on(Event.Unblocked(net, profile))
     }
 
-    private val run = Run { model.value = it; net.value = it.here }
+    /** The network [net] publishes for state [s]: the one now, with its kind of network, never a named Wi-Fi's rule key. */
+    fun published(s: State): Net? = s.here?.let { Net(raw(it.kind), it.id) }
+
+    /**
+     * The network now at [s] under the rule key that applies to it with Wi-Fi [wifi] and [rules] now, when that key is
+     * another one; null when nothing watches the network, there is none, or the key is the same.
+     */
+    fun rekeyed(s: State, wifi: WifiTrust.Seen?, rules: Map<String, String>): Event.Rekeyed? {
+        val here = s.here?.takeIf { s.watched } ?: return null
+        val k = keyed(Net(raw(here.kind), here.id), wifi, rules) ?: return null
+        return if (k.kind != here.kind) Event.Rekeyed(k) else null
+    }
+
+    private val run = Run({ model.value = it; net.value = published(it) }, { UnbraidVpn.wifiNow.value })
+
+    /** The Wi-Fi name now and the rules now. Read under [run]'s lock, so no name or rule change slips in between. */
+    private fun wifiNow() = UnbraidVpn.wifiNow.value
+    private fun rulesNow() = rules(Unbraid.store.setup.value)
 
     /** The network monitor's network now (null = none), from the step that moves the monitor to it. */
-    fun seen(n: Net?) = run.seen(n)
+    fun seen(n: Net?) = synchronized(run) { run.on(route(run.state, keyed(n, wifiNow(), rulesNow()))) }
+
+    /**
+     * The network now taken again under the rule key that applies to it now: after its Wi-Fi name was read or lost, a
+     * named rule was set, changed or removed, or the switch by name was turned. Nothing when the key is the same.
+     */
+    fun rekey() = run.rekey(rulesNow())
 
     /** The switch to [profile] on network [net] that was blocked is possible now: it is decided afresh, as after any settle. */
     fun unblocked(net: Long, profile: String) = run.unblocked(net, profile)
@@ -274,7 +369,7 @@ object AutoSwitch {
     fun pickedByHand() {
         notSwitched.value = null
         val own = if (run.state.watched) null else cm?.let(::underlying)
-        run.pick(Unbraid.store.setup.value.onNet, own?.net, own?.unknown == true)
+        run.pick(rules(Unbraid.store.setup.value), own?.net, own?.unknown == true)
     }
 
     /** Profile [old] was renamed [new]. */
@@ -285,6 +380,12 @@ object AutoSwitch {
 
     /** The user set, changed or removed the rule for [kind] of network. */
     fun ruleEdited(kind: String) = run.ruleEdited(kind)
+
+    /** The user set, changed or removed the profile for the Wi-Fi called [name]: that rule is decided afresh. */
+    fun wifiRuleEdited(name: String) { run.ruleEdited(WIFI_NAME + name); rekey() }
+
+    /** The switch by Wi-Fi name was turned on or off with [names] holding a profile: each of those rules is decided afresh. */
+    fun perWifiTurned(names: Collection<String>) { names.forEach { run.ruleEdited(WIFI_NAME + it) }; rekey() }
 
     /** The setup was replaced by a restore: the Not switched card is about the old one. */
     fun replaced() { notSwitched.value = null; run.replaced() }
@@ -312,9 +413,11 @@ object AutoSwitch {
         cm = ctx.getSystemService(ConnectivityManager::class.java)
         val store = Unbraid.store
         // The card for a switch that didn't happen goes once it no longer holds, and doesn't come back.
+        // The network now is taken again under the rule that applies once its Wi-Fi name or the rules change.
+        launch { combine(UnbraidVpn.wifiNow, store.setup.map { rules(it) }.distinctUntilChanged()) { _, _ -> }.collect { rekey() } }
         launch { combine(notSwitched, store.setup, store.accounts, model) { ns, s, acc, m -> ns?.let { Triple(it, it.current(s, m, acc), it.freed(s, m, acc)) } }.collect { c -> if (c != null && c.first != c.second && notSwitched.compareAndSet(c.first, c.second) && c.third) unblocked(c.first.net, c.first.profile) } }
-        combine(UnbraidVpn.state.map { it.phase == Phase.On }.distinctUntilChanged(), model.map { m -> m.here?.let { it to m.stay } }.distinctUntilChanged(), Unbraid.foreground, store.setup.map { it.onNet }.distinctUntilChanged()) { on, n, shown, rules ->
-            n.takeIf { on && !shown && rules.isNotEmpty() && n?.first?.kind != null }
+        combine(UnbraidVpn.state.map { it.phase == Phase.On }.distinctUntilChanged(), model.map { m -> m.here?.let { it to m.stay } }.distinctUntilChanged(), Unbraid.foreground, store.setup.map { rules(it) }.distinctUntilChanged()) { on, n, shown, rules ->
+            n.takeIf { on && !shown && rules.isNotEmpty() && n?.first?.kind.let { k -> k != null && (k in rules || rules.keys.any { !named(it) }) } }
         }.collectLatest { visit ->
             visit ?: return@collectLatest
             val (n, stay) = visit
@@ -322,13 +425,13 @@ object AutoSwitch {
             // Settings that won't open are not changed, and nothing is decided on them.
             if (store.unreadable.value) return@collectLatest
             val s = store.setup.value
-            val d = run.settle(n, s.onNet, stay) ?: return@collectLatest
+            val d = run.settle(n, rules(s), stay) ?: return@collectLatest
             val acc = store.accounts.value
             val step = decide(s, d.profile, over(acc))
             val to = step.to
             // Nothing to switch (already in use, or blocked): noted as done, and said only if it still holds.
             if (to == null) {
-                if (run.commit(d, s.onNet, Unbraid.foreground.value, step.blocked != null)) step.blocked?.let { notSwitched.value = NotSwitched(d.profile, n.kind!!, n.id, it, d.left); UnbraidVpn.problem(ctx, it) }
+                if (run.commit(d, rules(s), Unbraid.foreground.value, step.blocked != null)) step.blocked?.let { notSwitched.value = NotSwitched(d.profile, n.kind!!, n.id, it, d.left); UnbraidVpn.problem(ctx, it) }
                 return@collectLatest
             }
             // Saved off the main thread and never cut short: once the setup in use changed, the switch is followed (and
@@ -338,12 +441,12 @@ object AutoSwitch {
                 var why: String? = null
                 store.update { now ->
                     val next = now.use(to, PREVIOUS)
-                    if (next.profile == to) { if (run.commit(d, now.onNet, Unbraid.foreground.value)) next else now }
+                    if (next.profile == to) { if (run.commit(d, rules(now), Unbraid.foreground.value)) next else now }
                     else {
                         // The setup can have changed since the decision (the last profile slot filled meanwhile): with no
                         // room to keep this one as Previous nothing switches, so it must not be marked done as saved. It
                         // is noted done as blocked instead, with the reason: left pending, no later settle would try it.
-                        if (run.commit(d, now.onNet, Unbraid.foreground.value, blocked = true)) why = decide(now, to, over(store.accounts.value)).blocked
+                        if (run.commit(d, rules(now), Unbraid.foreground.value, blocked = true)) why = decide(now, to, over(store.accounts.value)).blocked
                         now
                     }
                 }
