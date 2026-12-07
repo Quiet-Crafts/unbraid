@@ -2,6 +2,8 @@
 
 package app.unbraid.ui
 
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
@@ -52,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -66,6 +69,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
@@ -84,6 +88,9 @@ import app.unbraid.data.Profile
 import app.unbraid.data.Setup
 import app.unbraid.data.graphemes
 import app.unbraid.data.takeGraphemes
+import app.unbraid.vpn.AutoSwitch
+import app.unbraid.vpn.UnbraidVpn
+import app.unbraid.vpn.VpnState
 
 /** The label style of the profile controls: the title face at body size. */
 internal val Label = Type.title.copy(fontSize = Type.sub.fontSize)
@@ -379,16 +386,48 @@ internal const val ON_NET_NOTE = "Switches while $APP is connected, a few second
 @Composable
 fun ProfilesPage(ui: Ui, setup: Setup, onBack: () -> Unit, onAdd: (empty: Boolean) -> Unit, onEdit: (String) -> Unit) {
     val profiles = setup.saved
-    val reported = ui.vpn.collectAsStateWithLifecycle().value.tsSuffix
+    val context = LocalContext.current
+    val vpn by ui.vpn.collectAsStateWithLifecycle()
+    val reported = vpn.tsSuffix
     var dragging by remember { mutableStateOf<String?>(null) }
     var drift by remember { mutableFloatStateOf(0f) }
     var rowPx by remember { mutableFloatStateOf(1f) }
     // The kind of network whose profile is being chosen.
     var picking by rememberSaveable { mutableStateOf<String?>(null) }
+    // Named Wi-Fi picker, typed-name prompt, reassign confirmation, and save error (only while perWifi is on).
+    var pickingWifi by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickingWifiConfirmReassign by rememberSaveable { mutableStateOf(false) }
+    var typingWifi by rememberSaveable { mutableStateOf(false) }
+    var reassignWifi by rememberSaveable { mutableStateOf<String?>(null) }
+    var reassignFrom by rememberSaveable { mutableStateOf<String?>(null) }
+    var reassignTo by rememberSaveable { mutableStateOf<String?>(null) }
+    var wifiError by rememberSaveable { mutableStateOf<String?>(null) }
+    var wifiTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(setup.perWifi) {
+        if (!setup.perWifi) {
+            pickingWifi = null; pickingWifiConfirmReassign = false; typingWifi = false
+            reassignWifi = null; reassignFrom = null; reassignTo = null; wifiError = null
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (ui.setup.value.perWifi) wifiTick++
+    }
+    // Read location checks and the active Wi-Fi name only while switching by Wi-Fi name is on.
+    val (fine, bg, loc) = remember(setup.perWifi, wifiTick) { context.readTrustedWifiChecks(setup.perWifi) }
+    val canReadWifi = setup.perWifi && fine && bg && loc
+    val vpnNet by AutoSwitch.net.collectAsStateWithLifecycle()
+    val vpnWifi by UnbraidVpn.wifiNow.collectAsStateWithLifecycle()
+    val pageWifi = rememberPageWifiStatus(canReadWifi, vpnNet, wifiTick)
+    val liveWifi = remember(canReadWifi, vpn.phase, vpnNet, vpnWifi, pageWifi) {
+        effectivePageWifi(canReadWifi, vpn.phase == VpnState.Phase.On, vpnNet, vpnWifi, pageWifi)
+    }
+    val addCurrent = remember(liveWifi, canReadWifi) { addCurrentWifiRow(liveWifi, canReadWifi) }
+
     picking?.let { kind ->
-        Prompt("On ${NETS.first { it.first == kind }.second.removePrefix("On ")}, switch to", "Done", { picking = null }, { picking = null }) {
+        val options = if (setup.perWifi) wifiPickerProfiles(setup) else profiles.filter { it.ready }.map { it.name }
+        Prompt(onNetPickerTitle(kind, setup.perWifi), "Done", { picking = null }, { picking = null }) {
             Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()).selectableGroup()) {
-                (listOf<String?>(null) + profiles.filter { it.ready }.map { it.name }).forEach { name ->
+                (listOf<String?>(null) + options).forEach { name ->
                     val on = setup.onNet[kind] == name
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(on, role = Role.RadioButton) { ui.setOnNet(kind, name); picking = null }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Icon(Icons.check, null, Modifier.size(20.dp), tint = if (on) Ink.accent else Color.Transparent)
@@ -397,6 +436,51 @@ fun ProfilesPage(ui: Ui, setup: Setup, onBack: () -> Unit, onAdd: (empty: Boolea
                 }
             }
         }
+    }
+    pickingWifi?.let { wifi ->
+        WifiProfilePickerDialog(
+            wifi = wifi,
+            current = setup.onWifi[wifi],
+            options = wifiPickerProfiles(setup),
+            onChoose = { chosen ->
+                val confirm = if (pickingWifiConfirmReassign) reassignPrompt(wifi, ui.setup.value.onWifi[wifi], chosen) else null
+                pickingWifi = null
+                pickingWifiConfirmReassign = false
+                if (confirm != null) {
+                    reassignWifi = confirm.wifi
+                    reassignFrom = confirm.from
+                    reassignTo = confirm.to
+                } else if (!ui.setOnWifi(wifi, chosen)) {
+                    wifiError = wifiRuleSaveError(ui.setup.value, wifi)
+                }
+            },
+            onDismiss = { pickingWifi = null; pickingWifiConfirmReassign = false },
+        )
+    }
+    if (typingWifi) {
+        TypeWifiNameDialog(
+            onNext = { name ->
+                typingWifi = false
+                wifiError = null
+                pickingWifi = name
+                pickingWifiConfirmReassign = true
+            },
+            onDismiss = { typingWifi = false },
+        )
+    }
+    val pendingReassign = remember(reassignWifi, reassignFrom, reassignTo) {
+        val w = reassignWifi; val f = reassignFrom; val t = reassignTo
+        if (w != null && t != null) reassignPrompt(w, f, t) else null
+    }
+    pendingReassign?.let { prompt ->
+        ReassignWifiDialog(
+            prompt = prompt,
+            onConfirm = {
+                reassignWifi = null; reassignFrom = null; reassignTo = null
+                if (!ui.setOnWifi(prompt.wifi, prompt.to)) wifiError = wifiRuleSaveError(ui.setup.value, prompt.wifi)
+            },
+            onDismiss = { reassignWifi = null; reassignFrom = null; reassignTo = null },
+        )
     }
     Screen(
         overline = "Routes", title = "Profiles",
@@ -464,13 +548,26 @@ fun ProfilesPage(ui: Ui, setup: Setup, onBack: () -> Unit, onAdd: (empty: Boolea
         // With a profile to switch to: which one each kind of network takes, by itself.
         if (profiles.isNotEmpty()) {
             item(key = "netLabel") { SectionLabel("Switch by itself", tall = true) }
-            itemsIndexed(NETS, key = { _, n -> "net:" + n.first }) { i, (kind, label) ->
-                val name = setup.onNet[kind]
-                GroupRow(i, NETS.size, label, onNetSub(setup, kind), onClick = { picking = kind },
-                    leading = { Box(Modifier.size(40.dp).clip(RoundedCornerShape(14.dp)).background(Ink.surfaceTop), contentAlignment = Alignment.Center) { Icon(if (kind == WIFI) Icons.router else Icons.phone, null, Modifier.size(22.dp), tint = Ink.text) } },
-                    trailing = { Text(name ?: "Don't switch", style = Label, color = if (name == null) Ink.dim else Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis) })
+            if (setup.perWifi) {
+                perWifiSwitchSection(
+                    setup = setup,
+                    add = addCurrent,
+                    error = wifiError,
+                    onPickNet = { wifiError = null; picking = it },
+                    onPickWifi = { wifiError = null; pickingWifi = it; pickingWifiConfirmReassign = false },
+                    onRemoveWifi = { wifiError = null; ui.setOnWifi(it, null) },
+                    onAddCurrent = { wifiError = null; pickingWifi = it; pickingWifiConfirmReassign = true },
+                    onTypeName = { wifiError = null; typingWifi = true },
+                )
+            } else {
+                itemsIndexed(NETS, key = { _, n -> "net:" + n.first }) { i, (kind, label) ->
+                    val name = setup.onNet[kind]
+                    GroupRow(i, NETS.size, label, onNetSub(setup, kind), onClick = { picking = kind },
+                        leading = { Box(Modifier.size(40.dp).clip(RoundedCornerShape(14.dp)).background(Ink.surfaceTop), contentAlignment = Alignment.Center) { Icon(if (kind == WIFI) Icons.router else Icons.phone, null, Modifier.size(22.dp), tint = Ink.text) } },
+                        trailing = { Text(name ?: "Don't switch", style = Label, color = if (name == null) Ink.dim else Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                }
+                item(key = "netNote") { Caption(ON_NET_NOTE) }
             }
-            item(key = "netNote") { Caption(ON_NET_NOTE) }
         }
         item(key = "note") { Caption("The first three are also Quick Settings tiles and launcher shortcuts. Removing a route moves its apps to each profile's default route. A profile whose default it is needs a new default first.") }
     }

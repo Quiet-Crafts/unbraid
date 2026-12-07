@@ -274,7 +274,7 @@ private class PageWifiReader {
  * off, so "Add the Wi-Fi I'm on now" still works before connecting. Unregisters on ON_STOP and ignores late callbacks.
  */
 @Composable
-private fun rememberPageWifiStatus(active: Boolean, vpnNet: AutoSwitch.Net?, tick: Int): WifiStatus {
+internal fun rememberPageWifiStatus(active: Boolean, vpnNet: AutoSwitch.Net?, tick: Int): WifiStatus {
     val context = LocalContext.current
     val reader = remember { PageWifiReader() }
     val status by reader.flow.collectAsStateWithLifecycle()
