@@ -160,6 +160,26 @@ class WifiTrustTest {
         assertTrue(WifiTrust.leaving(marker, 100L, null, 100L))
     }
 
+    @Test fun aFreshEngineThatReadTheMarkerIsReset() {
+        // Trust left on the Wi-Fi it was decided on, and the engine read the marker and is still live On.
+        assertTrue(WifiTrust.resetOwed(leaving = true, markerServed = true, stillOnThatWifi = true, live = true))
+    }
+
+    @Test fun anEngineThatNeverReadTheMarkerIsNotReset() {
+        // Nothing was opened straight to home, so there is nothing old to drop.
+        assertFalse(WifiTrust.resetOwed(leaving = true, markerServed = false, stillOnThatWifi = true, live = true))
+    }
+
+    @Test fun noResetOnceThePhoneLeftThatWifi() {
+        // The interface change resets the engine for itself.
+        assertFalse(WifiTrust.resetOwed(leaving = true, markerServed = true, stillOnThatWifi = false, live = true))
+    }
+
+    @Test fun noResetWhileStopping() {
+        // A Stop or a revoke on its way takes the engine with it, and a downgraded phase is no engine to reset.
+        assertFalse(WifiTrust.resetOwed(leaving = true, markerServed = true, stillOnThatWifi = true, live = false))
+    }
+
     @Test fun anOpenWifiIsNeverTrusted() {
         assertFalse(WifiTrust.secured(WifiInfo.SECURITY_TYPE_OPEN))
         assertNull(decide(seen = WifiTrust.Seen(100L, "Home Wi-Fi")))

@@ -98,4 +98,14 @@ object WifiTrust {
      */
     fun leaving(was: String?, wasNet: Long?, now: String?, nowNet: Long?): Boolean =
         was != null && nowNet != null && (now == null || nowNet != wasNet)
+
+    /**
+     * Whether that leave owes the running engine one reset: trust is [leaving], the engine received the trusted marker
+     * ([markerServed]) and so opened connections to home devices, the phone is [stillOnThatWifi] the Wi-Fi the decision
+     * was made on, and the engine is [live] (no Stop or revoke on its way, and the phase still On). A Stop or a revoke
+     * takes the engine with it, an engine that never read the marker has nothing old open, and a phone that already
+     * left that Wi-Fi owes nothing: the interface change resets the engine for itself.
+     */
+    fun resetOwed(leaving: Boolean, markerServed: Boolean, stillOnThatWifi: Boolean, live: Boolean): Boolean =
+        leaving && markerServed && stillOnThatWifi && live
 }

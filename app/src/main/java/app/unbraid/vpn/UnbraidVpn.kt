@@ -388,6 +388,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /** The marker handed to the engine while on a trusted Wi-Fi ([Compiler.TRUSTED_WIFI]), or null. Read on the engine's thread. */
     @Volatile private var trusted: String? = null
+    /** Whether the running engine received a non-null [trusted] marker from [readWIFIState] since the last reset. */
+    @Volatile private var markerServed = false
     /** The network handle the decision behind [trusted] was made on, so a move to another trusted one is a leave. Caller holds [wifiLock]. */
     private var trustedNet: Long? = null
     /** Guards the Wi-Fi reader's callback/receiver registration, session number, and seen names across threads. */
@@ -832,6 +834,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         openTable(true)
         tunPolicy = TunPolicy(null, null) // the unreadable-store hold only refuses traffic
         tsDevices.forget() // a new engine: what the last one reported is gone until it says otherwise
+        markerServed = false
         engine("The connection engine couldn't start.") { srv.startOrReloadService(json, OverrideOptions()) }
         starts++
         releaseRetiredSocks()
@@ -902,6 +905,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             tunPolicy = TunPolicy(input, seen)
             requireCurrent(seen)
             tsDevices.forget() // a new engine: what the last one reported is gone until it says otherwise
+            markerServed = false
             engine("The connection engine couldn't start.") { srv.startOrReloadService(json, OverrideOptions()) }
             requireCurrent(seen)
             tcpOnly = udpless
@@ -920,7 +924,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         builtInstalls = counted
         lastInput = input // also when nothing restarted: a move restarts what is applied now
         tunnelDns = runCatching { Compiler.probeDns(json) }.getOrDefault(emptyMap())
-        syncWifiTrustLocked(fresh)
+        syncWifiTrustLocked()
         tags = Compiler.shared(setup, LinkPicker.ported(setup, links, portStep), blocked) + setup.activeRoutes.filter { it.tsExit != null }.associate { it.id to Compiler.TS_TAG }
         val was = running
         running = setup
@@ -1027,13 +1031,14 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         tunPolicy = TunPolicy(input, ranRestores)
         requireCurrent(ranRestores)
         tsDevices.forget() // a new engine: what the last one reported is gone until it says otherwise
+        markerServed = false
         srv.startOrReloadService(json, OverrideOptions())
         requireCurrent(ranRestores)
         tcpOnly = Compiler.tcpOnly(json)
         // As a start publishes it: the DNS server each tunnel is checked with is the restored config's own, never the one
         // the failed candidate named, and it is there before the new engine number announces the restart.
         tunnelDns = runCatching { Compiler.probeDns(json) }.getOrDefault(emptyMap())
-        syncWifiTrustLocked(fresh = true) // the restored engine is new: nothing old is open on it
+        syncWifiTrustLocked()
         starts++
         // The restored engine has now released the failed candidate. Its revoked ports can be freed.
         retireSocksExcept(input.socksBridges.keys - input.unavailableSocks)
@@ -2124,6 +2129,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             unregisterWifiReader()
             trusted = null
             trustedNet = null
+            markerServed = false
         }
     }
 
@@ -2233,11 +2239,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /**
      * A change in trust: [lost] when the trusted Wi-Fi ended, [leaving] when that owes the engine a dropped network
-     * ([WifiTrust.leaving]), [engine] the engine start ([starts]) it was computed against, and [net] the Wi-Fi the
-     * phone was on when it was decided (the one [leaving] names), so a delivery that runs later can tell whether the
-     * phone is still there.
+     * ([WifiTrust.leaving]), and [net] the Wi-Fi the phone was on when it was decided, so a later delivery can tell
+     * whether the phone is still there.
      */
-    private class WifiChange(val lost: Boolean, val leaving: Boolean, val engine: Int, val net: Long?)
+    private class WifiChange(val lost: Boolean, val leaving: Boolean, val net: Long?)
 
     /**
      * Caller holds [wifiLock]. Updates [trusted] and returns whether trust was lost or gained, the trusted network
@@ -2266,20 +2271,19 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val diff = next != was || leaving
         trusted = next
         trustedNet = current
-        return if (!diff) null else WifiChange(next == null, leaving, starts, current)
+        return if (!diff) null else WifiChange(next == null, leaving, current)
     }
 
-    /**
-     * Recomputes [trusted] for the installed engine and notifies it directly. Caller holds [lock]. [fresh] says the
-     * install started a new engine, which has nothing open and whose reset the change already carries.
-     */
-    private fun syncWifiTrustLocked(fresh: Boolean) {
+    /** Recomputes [trusted] for the installed engine and notifies it directly. Caller holds [lock]. */
+    private fun syncWifiTrustLocked() {
         val change = synchronized(wifiLock) { recomputeWifiTrust() }
         runCatching { server?.updateWIFIState() }
-        // Only a live engine on a live On state owes the reset: a Stop or a revoke on its way takes the engine with
-        // it, and a downgraded phase is no engine to reset.
-        if (!fresh && change?.leaving == true && !stopDelivered && !revokedBySystem && state.value.phase == VpnState.Phase.On)
+        // Only a live On engine that actually received the trusted marker owes the reset, and it is still on that Wi-Fi.
+        val live = !stopDelivered && !revokedBySystem && state.value.phase == VpnState.Phase.On
+        if (WifiTrust.resetOwed(change?.leaving == true, markerServed, stillOnThatWifi = true, live)) {
             runCatching { server?.resetNetwork() }
+            if (trusted == null) markerServed = false
+        }
     }
 
     /** Tells the running engine to read [readWIFIState] again under [lock], so it never races engine replacement. */
@@ -2290,14 +2294,13 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             lock.withLock {
                 if (!destroyed && lastInput != null) {
                     runCatching { server?.updateWIFIState() }
-                    // Connections already opened straight to home devices stay on the local network: past trust they
-                    // are dropped once, in this same delivery, so the new ones take the tunnel. A Stop or a revoke on
-                    // its way takes the engine with it, a downgraded phase is no engine to reset, an engine that was
-                    // replaced has nothing old open, and a phone that already left that Wi-Fi owes nothing: the
-                    // interface change resets the engine for itself.
-                    if (change.leaving && currentWifi() == change.net &&
-                        !stopDelivered && !revokedBySystem && state.value.phase == VpnState.Phase.On && starts == change.engine
-                    ) runCatching { server?.resetNetwork() }
+                    // Drop connections opened straight to home devices once trust ends, if this engine received the
+                    // marker, the phone is still on that Wi-Fi, and the VPN is still live On.
+                    val live = !stopDelivered && !revokedBySystem && state.value.phase == VpnState.Phase.On
+                    if (WifiTrust.resetOwed(change.leaving, markerServed, currentWifi() == change.net, live)) {
+                        runCatching { server?.resetNetwork() }
+                        if (trusted == null) markerServed = false
+                    }
                 }
             }
         }
@@ -2484,7 +2487,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     override fun underNetworkExtension() = false
     override fun includeAllNetworks() = false
     override fun clearDNSCache() {}
-    override fun readWIFIState(): WIFIState? = trusted?.let { WIFIState(it, "") }
+    override fun readWIFIState(): WIFIState? = trusted?.let { markerServed = true; WIFIState(it, "") }
     override fun localDNSTransport() = LocalDns(net)
     override fun sendNotification(n: io.nekohasekai.libbox.Notification) {}
     override fun cancelNotification(id: String, type: Int) {}
