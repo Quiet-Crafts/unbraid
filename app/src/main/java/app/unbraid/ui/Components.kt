@@ -294,6 +294,7 @@ fun GroupRow(
     selected: Boolean? = null,
     trailing: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
+    subColor: Color = Ink.dim,
 ) {
     // A tappable row presses like the cards: the shared squish, ripple kept.
     val source = remember { MutableInteractionSource() }
@@ -314,7 +315,7 @@ fun GroupRow(
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(wordmarked(title), style = Type.body, color = titleColor)
             // Wraps in full: a row's description (a privacy note, what a switch does) is never cut short.
-            sub?.let { Text(it, style = Type.caption, color = Ink.dim) }
+            sub?.let { Text(it, style = Type.caption, color = subColor) }
         }
         trailing?.invoke()
     }
@@ -353,14 +354,31 @@ fun AppIcon(ui: Ui, pkg: String, label: String, size: Dp = 40.dp) {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun Primary(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, busy: Boolean = false) = Box(
+fun Primary(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    busy: Boolean = false,
+    leading: ImageVector? = null,
+    trailing: ImageVector? = null,
+) = Box(
     modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(28.dp)).background(if (enabled) Ink.accent else Ink.surfaceTop)
         .clickable(enabled = enabled && !busy, role = Role.Button, onClick = onClick)
         .semantics { if (busy) stateDescription = "Working" },
     contentAlignment = Alignment.Center,
 ) {
     if (busy) LoadingIndicator(Modifier.size(40.dp), color = Ink.onAccent)
-    else Text(text, style = Type.title, color = if (enabled) Ink.onAccent else Ink.faint, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+    else Row(
+        Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        val ink = if (enabled) Ink.onAccent else Ink.faint
+        leading?.let { Icon(it, null, Modifier.size(20.dp), tint = ink) }
+        Text(text, style = Type.title, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        trailing?.let { Icon(it, null, Modifier.size(18.dp), tint = ink) }
+    }
 }
 
 @Composable
@@ -380,7 +398,7 @@ fun Gap(h: Dp) = Spacer(Modifier.height(h).width(h))
 // ---------------------------------------------------------------------------------------------
 
 object Icons {
-    private fun symbol(name: String, d: String) = ImageVector.Builder(name, 24.dp, 24.dp, 960f, 960f).apply {
+    internal fun symbol(name: String, d: String) = ImageVector.Builder(name, 24.dp, 24.dp, 960f, 960f).apply {
         addGroup(translationY = 960f)
         addPath(PathParser().parsePathString(d).toNodes(), fill = SolidColor(Color.White))
         clearGroup()

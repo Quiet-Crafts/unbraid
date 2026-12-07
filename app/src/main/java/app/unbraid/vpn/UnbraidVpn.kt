@@ -142,6 +142,9 @@ data class VpnState(
     fun restarted(engine: Int) = copy(engine = engine, passed = null, notAnswering = emptySet())
 }
 
+/** Live Wi-Fi trust state for Settings only: [name] is never logged and never put in notifications. */
+data class WifiStatus(val paused: Boolean = false, val wifi: Boolean = false, val name: String? = null, val secure: Boolean = false)
+
 /** An app gets its own DNS allocation budget only when its OS owner is unambiguous. */
 internal fun individualDnsOwner(isApp: Boolean, uid: Int, serviceUid: Int, names: List<String>, routingNames: List<String>): Boolean =
     isApp && uid != serviceUid && names.size == 1 && names[0].isNotEmpty() && routingNames == names
@@ -153,6 +156,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val tsTry = MutableStateFlow<String?>(null)
         /** The tailnet's devices, kept apart from [state] on purpose: device names and addresses never reach reports or anything else built from it. */
         val tsDevices = TsDeviceSlot()
+        /** Live Wi-Fi trust state for the Trusted Wi-Fi page; kept apart from [state] so Wi-Fi names never reach reports. */
+        val wifiStatus = MutableStateFlow(WifiStatus())
         /** Runs [block] under the running service's lifecycle lock, so no engine starts meanwhile; null when none runs. Blocks: never on the main thread nor under that lock. */
         fun <T> underLock(block: () -> T): T? = kotlinx.coroutines.runBlocking { lock.withLock { current?.takeIf { !it.destroyed }?.let { block() } } }
         const val RESTORE_REFUSED = "The restored setup couldn't start. Check your routes."
@@ -2130,6 +2135,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             trusted = null
             trustedNet = null
             markerServed = false
+            if (current === null || current === this) wifiStatus.value = WifiStatus()
         }
     }
 
@@ -2271,6 +2277,14 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val diff = next != was || leaving
         trusted = next
         trustedNet = current
+        if (!destroyed) {
+            wifiStatus.value = if (!wifiWatching || !on) WifiStatus() else WifiStatus(
+                paused = next != null,
+                wifi = current != null,
+                name = seen?.name,
+                secure = seen?.secure == true,
+            )
+        }
         return if (!diff) null else WifiChange(next == null, leaving, current)
     }
 

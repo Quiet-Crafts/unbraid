@@ -301,6 +301,8 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     var stack by rememberSaveable { mutableStateOf(path) } // survives the app being killed behind a file picker
     val tsStored by ui.tsStored.collectAsStateWithLifecycle()
     val tsDirLast by UnbraidVpn.tsDevices.flow.collectAsStateWithLifecycle()
+    val wifiStatus by UnbraidVpn.wifiStatus.collectAsStateWithLifecycle()
+    val net by app.unbraid.vpn.AutoSwitch.net.collectAsStateWithLifecycle()
     val tsSignIn by ui.tsSignIn.collectAsStateWithLifecycle()
     val tsName by ui.tsName.collectAsStateWithLifecycle()
     // A browser sign-in asked for before the engine has its link: opened as soon as the link comes.
@@ -355,12 +357,20 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     // Android 17 local network access. Re-checked on resume: it can also be changed in Android's settings.
     val activity = LocalActivity.current
     var lanCheck by remember { mutableStateOf(0) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { lanCheck++ }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        lanCheck++
+        if (ui.setup.value.home.pauseOnWifi) UnbraidVpn.refreshFlags(context)
+    }
     val lockdownLan = vpn.lockdown && prefs.lan
     val needsLan = remember(setup, lanCheck, lockdownLan) { context.needsLocalNetwork(setup, lockdownLan) }
+    val showLan = android.os.Build.VERSION.SDK_INT >= 37
+    val wifiChecks = remember(home.wg != null, home.pauseOnWifi, lanCheck) {
+        context.readTrustedWifiChecks(home.wg != null && home.pauseOnWifi)
+    }
     val privateDns = remember(lanCheck) { context.privateDnsHost() }
     val askLan = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         lanCheck++
+        UnbraidVpn.refreshFlags(context)
         // No dialog was shown (denied twice before): Android's app page is the only way left.
         if (!granted && activity?.shouldShowRequestPermissionRationale(LOCAL_NETWORK) == false) {
             start(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", context.packageName, null)))
@@ -659,29 +669,66 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 devicesPage(tsDir, vpn.phase, vpn.tsState, devicesQuery, { devicesQuery = it }, connect) { devicesOpen = it.id }
             }
 
-            p == "local" -> Page("Local & home access", back) {
-                notice(ui, notice)
-                group("This network", listOfNotNull(
-                    Item("Local network bypasses the VPN", "Printers, casting, network drives and your router stay reachable", { ui.setPrefs { it.copy(lan = !it.lan) } }, checked = prefs.lan, icon = Icons.lan) { Toggle(prefs.lan) },
-                    // For apps on Block, where the local network bypasses the VPN: whether it is cut off for them too.
-                    Item(BLOCK_LAN, blockLanSub(prefs.blockLan), { ui.setPrefs { it.copy(blockLan = !it.blockLan) } }, checked = prefs.blockLan, icon = Icons.block) { Toggle(prefs.blockLan) }.takeIf { prefs.lan },
-                    Item(
-                        "Allow Nearby devices",
-                        nearbyReason(setup, lockdownLan),
-                        { askLan.launch(LOCAL_NETWORK) }, cta = true,
-                    ) { Chevron() }.takeIf { needsLan },
-                ))
-                group("Home, from anywhere", listOf(
-                    Item("Through Tailscale", if (home.tailscale) tsStatus else "Off", { go("tailscale") }, icon = Icons.hub) { Chevron() },
-                    Item("Home WireGuard tunnel", home.wg?.let { "${it.name} · ${it.endpoint}" } ?: "Not set up · import your router's .conf", { pickConfig.launch(arrayOf("*/*")) }, icon = Icons.tunnel) {
-                        if (home.wg != null) Secondary("Remove", { dialog = "wgremove" }, color = Ink.bad) else Chevron()
-                    },
-                ))
-                wgError?.let { e -> item { Text(e, style = Type.caption, color = Ink.bad, modifier = Modifier.padding(start = 24.dp, end = Gutter, top = 8.dp)) } }
-                caption("Reach home from anywhere through Tailscale, or a WireGuard tunnel to your router (e.g. a FRITZ!Box).")
-                advanced(advOpen, { advOpen = !advOpen }, "Home subnets through Tailscale: ${home.subnets.joinToString(", ").ifEmpty { "none" }}", listOf(
-                    Item("Home subnets through Tailscale", home.subnets.joinToString(", ").ifEmpty { "None" } + " · a WireGuard tunnel uses its own config's ranges", { dialog = "subnets" }, icon = Icons.router) { Chevron() },
-                ))
+            p == "local" -> {
+                val trustedRow = home.wg?.let {
+                    trustedWifiRow(TrustedWifiInput(
+                        on = home.pauseOnWifi,
+                        trusted = home.trustedWifi,
+                        fine = wifiChecks.first,
+                        background = wifiChecks.second,
+                        locationOn = wifiChecks.third,
+                        showLocalNetwork = showLan,
+                        localNetwork = !showLan || !needsLan,
+                        vpnOn = vpn.phase == Phase.On,
+                        wifiStatus = wifiStatus,
+                        mobile = net?.kind == app.unbraid.data.MOBILE,
+                    ))
+                }
+                Page("Local & home access", back) {
+                    notice(ui, notice)
+                    group("This network", listOfNotNull(
+                        Item("Local network bypasses the VPN", "Printers, casting, network drives and your router stay reachable", { ui.setPrefs { it.copy(lan = !it.lan) } }, checked = prefs.lan, icon = Icons.lan) { Toggle(prefs.lan) },
+                        // For apps on Block, where the local network bypasses the VPN: whether it is cut off for them too.
+                        Item(BLOCK_LAN, blockLanSub(prefs.blockLan), { ui.setPrefs { it.copy(blockLan = !it.blockLan) } }, checked = prefs.blockLan, icon = Icons.block) { Toggle(prefs.blockLan) }.takeIf { prefs.lan },
+                        Item(
+                            "Allow Nearby devices",
+                            nearbyReason(setup, lockdownLan),
+                            { askLan.launch(LOCAL_NETWORK) }, cta = true,
+                        ) { Chevron() }.takeIf { needsLan },
+                    ))
+                    group("Home, from anywhere", listOfNotNull(
+                        Item("Through Tailscale", if (home.tailscale) tsStatus else "Off", { go("tailscale") }, icon = Icons.hub) { Chevron() },
+                        Item("Home WireGuard tunnel", home.wg?.let { "${it.name} · ${it.endpoint}" } ?: "Not set up · import your router's .conf", { pickConfig.launch(arrayOf("*/*")) }, icon = Icons.tunnel) {
+                            if (home.wg != null) Secondary("Remove", { dialog = "wgremove" }, color = Ink.bad) else Chevron()
+                        },
+                        trustedRow?.let { (sub, problem) ->
+                            Item("Pause on trusted Wi-Fi", sub, { go("trustedwifi") }, cta = problem, icon = WifiIcons.wifi) { Chevron() }
+                        },
+                    ))
+                    wgError?.let { e -> item { Text(e, style = Type.caption, color = Ink.bad, modifier = Modifier.padding(start = 24.dp, end = Gutter, top = 8.dp)) } }
+                    caption("Reach home from anywhere through Tailscale, or a WireGuard tunnel to your router (e.g. a FRITZ!Box).")
+                    advanced(advOpen, { advOpen = !advOpen }, "Home subnets through Tailscale: ${home.subnets.joinToString(", ").ifEmpty { "none" }}", listOf(
+                        Item("Home subnets through Tailscale", home.subnets.joinToString(", ").ifEmpty { "None" } + " · a WireGuard tunnel uses its own config's ranges", { dialog = "subnets" }, icon = Icons.router) { Chevron() },
+                    ))
+                }
+            }
+
+            p == "trustedwifi" -> {
+                if (home.wg == null) { LaunchedEffect(Unit) { back() }; return@AnimatedContent }
+                TrustedWifiPage(
+                    ui = ui,
+                    home = home,
+                    vpnOn = vpn.phase == Phase.On,
+                    vpnNet = net,
+                    wifiStatus = wifiStatus,
+                    checks = wifiChecks,
+                    checkTick = lanCheck,
+                    showLocalNetwork = showLan,
+                    localNetwork = !showLan || !needsLan,
+                    onAskLocalNetwork = { askLan.launch(LOCAL_NETWORK) },
+                    onRecheck = { lanCheck++; UnbraidVpn.refreshFlags(context) },
+                    onBack = back,
+                )
             }
 
             p == "localnames" -> LocalNamesPage(
