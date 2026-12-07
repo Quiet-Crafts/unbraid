@@ -132,10 +132,6 @@ private fun countSummary(trusted: List<String>) =
 /** Chooses the D-state card (overline, tone, headline, body, checklist, and single action) purely from [i]. */
 internal fun trustedWifiCard(i: TrustedWifiInput): TrustedWifiCard = when {
     !i.on -> TrustedWifiCard(TrustedWifiKind.Off, "BEFORE YOU TURN IT ON", Tone.Idle, TRUSTED_WIFI_LEAD, TRUSTED_WIFI_VPN_STAYS)
-    !i.vpnOn -> TrustedWifiCard(
-        TrustedWifiKind.VpnOff, "UNBRAID IS OFF", Tone.Idle, "Nothing is routed right now",
-        "The Home tunnel isn't running. Your trusted Wi-Fi list is kept for when you connect.",
-    )
     !i.fine -> TrustedWifiCard(
         TrustedWifiKind.NeedsPrecise, LABEL_STAYS_ON, Tone.Warn, "Precise location isn't allowed yet",
         "unbraid can't read the Wi-Fi name without it, so it never pauses.", checksFor(i), TrustedWifiAction.PreciseLocation,
@@ -156,13 +152,17 @@ internal fun trustedWifiCard(i: TrustedWifiInput): TrustedWifiCard = when {
         TrustedWifiKind.NeedsLocalNetwork, LABEL_STAYS_ON, Tone.Warn, "Local network access isn't allowed yet",
         "Android blocks direct access to home devices without it, so unbraid never pauses.", checksFor(i), TrustedWifiAction.LocalNetwork,
     )
+    !i.vpnOn -> TrustedWifiCard(
+        TrustedWifiKind.VpnOff, "UNBRAID IS OFF", Tone.Idle, "Nothing is routed right now",
+        "The Home tunnel isn't running. Your trusted Wi-Fi list is kept for when you connect.",
+    )
     i.wifiStatus.paused -> TrustedWifiCard(
         TrustedWifiKind.Paused, "HOME TUNNEL PAUSED", Tone.Good, i.wifiStatus.name?.let { "On $it" } ?: "On a trusted Wi-Fi",
         "Home devices are reached directly. This traffic counts as Direct in Stats. The rest of the VPN stays on.",
     )
     i.wifiStatus.wifi && i.wifiStatus.name != null && !i.wifiStatus.secure -> TrustedWifiCard(
-        TrustedWifiKind.OpenWifi, LABEL_STAYS_ON, Tone.Warn, "This Wi-Fi has no password",
-        "unbraid pauses only on Wi-Fi that needs a password to join. Another network could copy this one's name.",
+        TrustedWifiKind.OpenWifi, LABEL_STAYS_ON, Tone.Warn, "This Wi-Fi isn't secure enough",
+        "unbraid pauses only on Wi-Fi protected by WPA2 or newer. Another network could copy this one's name.",
     )
     i.trusted.isEmpty() -> TrustedWifiCard(
         TrustedWifiKind.EmptyList, LABEL_IN_USE, Tone.Idle, "No trusted Wi-Fi yet",
@@ -196,7 +196,7 @@ internal fun trustedWifiRow(i: TrustedWifiInput): Pair<String, Boolean> = when (
     TrustedWifiKind.LocationOff -> "Location is switched off" to true
     TrustedWifiKind.NeedsLocalNetwork -> "Local network access isn't allowed" to true
     TrustedWifiKind.Paused -> (i.wifiStatus.name?.let { "Paused on $it" } ?: countSummary(i.trusted)) to false
-    TrustedWifiKind.OpenWifi -> if (i.wifiStatus.name in i.trusted) "This Wi-Fi has no password" to true else countSummary(i.trusted) to false
+    TrustedWifiKind.OpenWifi -> if (i.wifiStatus.name in i.trusted) "This Wi-Fi isn't secure enough" to true else countSummary(i.trusted) to false
     TrustedWifiKind.CantVerify -> "Can't verify this Wi-Fi" to true
     TrustedWifiKind.VpnOff, TrustedWifiKind.EmptyList, TrustedWifiKind.OtherWifi,
     TrustedWifiKind.MobileData, TrustedWifiKind.NoNetwork -> countSummary(i.trusted) to false
@@ -210,7 +210,7 @@ internal fun addCurrentWifi(i: TrustedWifiInput): AddCurrentWifi {
         !canRead -> AddCurrentWifi("Add the Wi-Fi I'm on now", reason = "Can't read the Wi-Fi name")
         !i.wifiStatus.wifi -> AddCurrentWifi("Add the Wi-Fi I'm on now", reason = "Not on Wi-Fi")
         name.isNullOrBlank() -> AddCurrentWifi("Add the Wi-Fi I'm on now", reason = "Can't read the Wi-Fi name")
-        !i.wifiStatus.secure -> AddCurrentWifi("Add the Wi-Fi I'm on now", reason = "No password on this Wi-Fi")
+        !i.wifiStatus.secure -> AddCurrentWifi("Add the Wi-Fi I'm on now", reason = "This Wi-Fi isn't secure enough")
         name in i.trusted -> AddCurrentWifi("Add the Wi-Fi I'm on now", reason = "Already trusted")
         else -> AddCurrentWifi("Add the Wi-Fi I'm on now · $name", addName = name)
     }

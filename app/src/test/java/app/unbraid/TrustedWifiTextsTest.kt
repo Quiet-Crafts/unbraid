@@ -136,7 +136,7 @@ class TrustedWifiTextsTest {
         assertEquals(TrustedWifiKind.Paused, older.kind)
     }
 
-    @Test fun vpnOffShowsD13BeforeAnyPermissionProblem() {
+    @Test fun vpnOffShowsD13OnlyAfterPermissionProblemsAreResolved() {
         val c = trustedWifiCard(ready(vpnOn = false, wifiStatus = WifiStatus(paused = false, wifi = true, name = "Office-Guest", secure = true)))
         assertEquals(TrustedWifiKind.VpnOff, c.kind)
         assertEquals("UNBRAID IS OFF", c.label)
@@ -146,16 +146,19 @@ class TrustedWifiTextsTest {
         assertTrue(c.checks.isEmpty())
         assertNull(c.action)
 
-        // While the VPN is off, D13 ("unbraid is off") takes precedence over any missing permission or location state.
-        for (input in listOf(
-            ready(vpnOn = false, fine = false),
-            ready(vpnOn = false, background = false),
-            ready(vpnOn = false, locationOn = false),
-            ready(vpnOn = false, showLocalNetwork = true, localNetwork = false),
+        // A first-time user must be able to complete the permission steps before connecting.
+        for ((input, kind, action) in listOf(
+            Triple(ready(vpnOn = false, fine = false), TrustedWifiKind.NeedsPrecise, TrustedWifiAction.PreciseLocation),
+            Triple(ready(vpnOn = false, trusted = emptyList(), background = false), TrustedWifiKind.NeedsBackgroundSetup, TrustedWifiAction.BackgroundLocation),
+            Triple(ready(vpnOn = false, background = false), TrustedWifiKind.NeedsBackgroundDowngraded, TrustedWifiAction.BackgroundLocation),
+            Triple(ready(vpnOn = false, locationOn = false), TrustedWifiKind.LocationOff, TrustedWifiAction.LocationOn),
+            Triple(ready(vpnOn = false, showLocalNetwork = true, localNetwork = false), TrustedWifiKind.NeedsLocalNetwork, TrustedWifiAction.LocalNetwork),
         )) {
-            assertEquals(TrustedWifiKind.VpnOff, trustedWifiCard(input).kind)
-            assertEquals("On · 2 networks" to false, trustedWifiRow(input))
+            assertEquals(kind, trustedWifiCard(input).kind)
+            assertEquals(action, trustedWifiCard(input).action)
+            assertTrue(trustedWifiRow(input).second)
         }
+        assertEquals("On · 2 networks" to false, trustedWifiRow(ready(vpnOn = false)))
     }
 
     @Test fun emptyTrustedListNamesCurrentWifiWhenKnown() {
@@ -190,34 +193,34 @@ class TrustedWifiTextsTest {
         assertEquals(TrustedWifiKind.OpenWifi, cListed.kind)
         assertEquals("HOME TUNNEL STAYS ON", cListed.label)
         assertEquals(Tone.Warn, cListed.tone)
-        assertEquals("This Wi-Fi has no password", cListed.headline)
-        assertEquals("unbraid pauses only on Wi-Fi that needs a password to join. Another network could copy this one's name.", cListed.body)
+        assertEquals("This Wi-Fi isn't secure enough", cListed.headline)
+        assertEquals("unbraid pauses only on Wi-Fi protected by WPA2 or newer. Another network could copy this one's name.", cListed.body)
         assertTrue(cListed.checks.isEmpty())
         assertNull(cListed.action)
-        assertEquals("This Wi-Fi has no password" to true, trustedWifiRow(listedOpen))
+        assertEquals("This Wi-Fi isn't secure enough" to true, trustedWifiRow(listedOpen))
         val addListed = addCurrentWifi(listedOpen)
         assertFalse(addListed.enabled)
-        assertEquals("No password on this Wi-Fi", addListed.reason)
+        assertEquals("This Wi-Fi isn't secure enough", addListed.reason)
 
         val currentOpen = ready(wifiStatus = WifiStatus(paused = false, wifi = true, name = "Cafe-Free", secure = false))
         val cCurrent = trustedWifiCard(currentOpen)
         assertEquals(TrustedWifiKind.OpenWifi, cCurrent.kind)
-        assertEquals("This Wi-Fi has no password", cCurrent.headline)
+        assertEquals("This Wi-Fi isn't secure enough", cCurrent.headline)
         assertNull(cCurrent.action)
         assertEquals("On · 2 networks" to false, trustedWifiRow(currentOpen))
         val addCurrent = addCurrentWifi(currentOpen)
         assertFalse(addCurrent.enabled)
-        assertEquals("No password on this Wi-Fi", addCurrent.reason)
+        assertEquals("This Wi-Fi isn't secure enough", addCurrent.reason)
 
         val emptyOpen = ready(trusted = emptyList(), wifiStatus = WifiStatus(paused = false, wifi = true, name = "Cafe-Free", secure = false))
         assertEquals(TrustedWifiKind.OpenWifi, trustedWifiCard(emptyOpen).kind)
         assertEquals("On · No trusted Wi-Fi yet" to false, trustedWifiRow(emptyOpen))
-        assertEquals("No password on this Wi-Fi", addCurrentWifi(emptyOpen).reason)
+        assertEquals("This Wi-Fi isn't secure enough", addCurrentWifi(emptyOpen).reason)
 
         val offOpen = ready(vpnOn = false, wifiStatus = WifiStatus(paused = false, wifi = true, name = "Cafe-Free", secure = false))
         assertEquals(TrustedWifiKind.VpnOff, trustedWifiCard(offOpen).kind)
         assertFalse(addCurrentWifi(offOpen).enabled)
-        assertEquals("No password on this Wi-Fi", addCurrentWifi(offOpen).reason)
+        assertEquals("This Wi-Fi isn't secure enough", addCurrentWifi(offOpen).reason)
     }
 
     @Test fun otherWifiMobileDataAndNoNetwork() {
@@ -296,7 +299,7 @@ class TrustedWifiTextsTest {
 
         val openWifi = addCurrentWifi(ready(trusted = emptyList(), wifiStatus = WifiStatus(paused = false, wifi = true, name = "Cafe-Free", secure = false)))
         assertFalse(openWifi.enabled)
-        assertEquals("No password on this Wi-Fi", openWifi.reason)
+        assertEquals("This Wi-Fi isn't secure enough", openWifi.reason)
 
         val noFine = addCurrentWifi(ready(fine = false, wifiStatus = WifiStatus(paused = false, wifi = true, name = "Home-5G", secure = true)))
         assertFalse(noFine.enabled)
@@ -339,7 +342,7 @@ class TrustedWifiTextsTest {
         )
         val openActive = resolvePageWifi(null, activeHandle = 300L, activeIsWifi = true, activeUnknown = false, seen = seen)
         assertEquals(WifiStatus(wifi = true, name = "Cafe-Free", secure = false), openActive)
-        assertEquals("No password on this Wi-Fi", addCurrentWifi(ready(vpnOn = false, wifiStatus = openActive)).reason)
+        assertEquals("This Wi-Fi isn't secure enough", addCurrentWifi(ready(vpnOn = false, wifiStatus = openActive)).reason)
 
         val underOtherVpn = resolvePageWifi(null, activeHandle = 500L, activeIsWifi = false, activeUnknown = true, seen = seen)
         assertEquals(WifiStatus(wifi = true, name = null, secure = false), underOtherVpn)
@@ -358,7 +361,7 @@ class TrustedWifiTextsTest {
         assertEquals("Local network access isn't allowed" to true, trustedWifiRow(ready(showLocalNetwork = true, localNetwork = false)))
         assertEquals("Paused on Home-5G" to false, trustedWifiRow(ready(wifiStatus = WifiStatus(paused = true, wifi = true, name = "Home-5G", secure = true))))
         assertEquals("On · No trusted Wi-Fi yet" to false, trustedWifiRow(ready(trusted = emptyList(), wifiStatus = WifiStatus(paused = false, wifi = true, name = "Home-5G", secure = true))))
-        assertEquals("This Wi-Fi has no password" to true, trustedWifiRow(ready(wifiStatus = WifiStatus(paused = false, wifi = true, name = "Home-5G", secure = false))))
+        assertEquals("This Wi-Fi isn't secure enough" to true, trustedWifiRow(ready(wifiStatus = WifiStatus(paused = false, wifi = true, name = "Home-5G", secure = false))))
         assertEquals("Can't verify this Wi-Fi" to true, trustedWifiRow(ready(wifiStatus = WifiStatus(paused = false, wifi = true, name = null))))
         assertEquals("On · 1 network" to false, trustedWifiRow(ready(trusted = listOf("Home-5G"), wifiStatus = WifiStatus(paused = false, wifi = false), mobile = true)))
         assertEquals("On · 1 network" to false, trustedWifiRow(ready(trusted = listOf("Home-5G"), wifiStatus = WifiStatus(paused = false, wifi = false), mobile = false)))
