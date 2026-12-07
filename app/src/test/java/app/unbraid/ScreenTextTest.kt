@@ -47,6 +47,7 @@ import app.unbraid.ui.toSave
 import app.unbraid.ui.routeWarning
 import app.unbraid.ui.connectedLabel
 import app.unbraid.ui.homeLine
+import app.unbraid.ui.homeRows
 import app.unbraid.ui.missingAppsText
 import app.unbraid.ui.summary
 import app.unbraid.ui.pausedLabel
@@ -411,6 +412,26 @@ class ScreenTextTest {
         // A Tailscale home is never paused by the Wi-Fi: its own lines stay as they are.
         assertEquals("Tailscale · 3 devices ›", homeLine(true, null, false, 3, paused = true, wifiName = "Home-5G"))
         assertEquals("Tailscale · Sign-in needed ›", homeLine(true, null, true, null, paused = true, wifiName = "Home-5G"))
+    }
+
+    /**
+     * One home is one row, both homes are two: Tailscale's row first, then the Home tunnel's, which names the ranges
+     * it reaches instead of the tailnet's LANs. A home alone keeps the single row and title it always had.
+     */
+    @Test fun homeRowsShowEachHomeTheSetupHas() {
+        val tunnel = WgPeer("Home", "private", listOf("10.0.0.2/32"), "peer", endpoint = "home.example.org:51820", allowedIps = listOf("192.168.1.0/24"))
+        // Tailscale alone: the one row it always had, titled with the LANs behind its subnet router or the tailnet.
+        assertEquals(listOf(true to "Your tailnet"), homeRows(Home(tailscale = true)))
+        assertEquals(listOf(true to "192.168.178.0/24"), homeRows(Home(tailscale = true, subnets = listOf("192.168.178.0/24"))))
+        // The Home tunnel alone: its row, titled as it always was (its own ranges don't title it).
+        assertEquals(listOf(false to "Home tunnel"), homeRows(Home(wg = tunnel)))
+        assertEquals(listOf(false to "Home tunnel"), homeRows(Home(wg = tunnel.copy(allowedIps = listOf("0.0.0.0/0"), address = listOf("10.0.0.5/24")))))
+        // Both: two rows, Tailscale first, then the tunnel's own ranges.
+        assertEquals(listOf(true to "Your tailnet", false to "192.168.1.0/24"), homeRows(Home(tailscale = true, wg = tunnel)))
+        // A tunnel with no private range to name falls back to its own name, beside a titled Tailscale row.
+        assertEquals(listOf(true to "192.168.178.0/24", false to "Home tunnel"), homeRows(Home(tailscale = true, subnets = listOf("192.168.178.0/24"), wg = tunnel.copy(allowedIps = listOf("0.0.0.0/0"), address = emptyList()))))
+        // No home set up: no section, no row.
+        assertEquals(emptyList<Pair<Boolean, String>>(), homeRows(Home()))
     }
 
     /** The running notice says the Home tunnel is paused, in the route list's own separator, and never names the Wi-Fi. */

@@ -641,10 +641,14 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                 if (!hideApps && shown.apps.values.all { it == shown.defaultRoute } && sitesBy.isEmpty() && shown.defaultRoute.isNotEmpty()) item(key = "allDefault") {
                     Text("All apps use the default route. Tap + to send some apps through another route.", style = Type.sub, color = Ink.dim, modifier = Modifier.padding(start = 24.dp, end = Gutter, top = 12.dp))
                 }
-                if (setup.home.tailscale || setup.home.wg != null) item(key = "home") {
+                // One home is one row; with both, Tailscale's row and the Home tunnel's are drawn one under the other.
+                val homes = homeRows(setup.home)
+                if (homes.isNotEmpty()) item(key = "home") {
                     SectionLabel("Home network", tall = true)
-                    // A sign-in Tailscale still waits for is what its row opens; otherwise its devices.
-                    HomeRow(setup.home, lit = on, signIn = setup.home.tailscale && tsShownSignIn(tsStored, tsSignIn, on && vpn.tsState == "NeedsLogin") == null, devices = tsDir?.takeIf { on }?.others, approval = on && vpn.tsState == "NeedsMachineAuth", paused = on && wifi.paused, wifiName = wifi.name) { openTailscale(it) }
+                    homes.forEach { (tailscale, title) ->
+                        // A sign-in Tailscale still waits for is what its row opens; otherwise its devices.
+                        HomeRow(setup.home, tailscale = tailscale, title = title, lit = on, signIn = tailscale && tsShownSignIn(tsStored, tsSignIn, on && vpn.tsState == "NeedsLogin") == null, devices = tsDir?.takeIf { on }?.others, approval = on && vpn.tsState == "NeedsMachineAuth", paused = on && wifi.paused, wifiName = wifi.name) { openTailscale(it) }
+                    }
                 }
                 if (setup.activeRoutes.count { !it.imported && it.loc.provider == "nord" } > 6) item(key = "note") {
                     Text(
@@ -1080,12 +1084,29 @@ internal fun homeLine(tailscale: Boolean, wgHost: String?, signIn: Boolean, devi
     else -> "Tailscale ›"
 }
 
+/**
+ * What the Home network section draws, in order: which home each row is ([Pair.first]: Tailscale or the Home tunnel)
+ * and its title. One home keeps the single row it always had; with both, the section draws Tailscale's row and the
+ * Home tunnel's beside it, since one row would hide the other. Empty when no home is set up.
+ */
+internal fun homeRows(home: Home): List<Pair<Boolean, String>> {
+    // Tailscale's title: the LANs behind its subnet router, or the tailnet itself.
+    val tailnet = home.subnets.joinToString(", ").ifEmpty { "Your tailnet" }
+    val wg = home.wg ?: return if (home.tailscale) listOf(true to tailnet) else emptyList()
+    // A Home tunnel alone keeps the title it always had; beside Tailscale's, it names the ranges it reaches instead.
+    val tunnel = (if (home.tailscale) app.unbraid.vpn.Compiler.homeCidrs(wg) else home.subnets).joinToString(", ").ifEmpty { "Home tunnel" }
+    return if (home.tailscale) listOf(true to tailnet, false to tunnel) else listOf(false to tunnel)
+}
+
 /** The home network as one row, in the route rows' shape: every app reaches it, and the row says where it goes. */
 @Composable
-private fun HomeRow(home: Home, lit: Boolean, signIn: Boolean, devices: Int?, approval: Boolean, paused: Boolean = false, wifiName: String? = null, open: (Boolean) -> Unit) {
-    val line = homeLine(home.tailscale, home.wg?.endpoint?.substringBeforeLast(':'), signIn, devices, approval, paused, wifiName)
+private fun HomeRow(
+    home: Home, tailscale: Boolean, title: String, lit: Boolean, signIn: Boolean, devices: Int?, approval: Boolean,
+    paused: Boolean = false, wifiName: String? = null, open: (Boolean) -> Unit,
+) {
+    val line = homeLine(tailscale, home.wg?.endpoint?.substringBeforeLast(':'), signIn, devices, approval, paused, wifiName)
     // Paused on a trusted Wi-Fi the Home tunnel carries nothing: the row is drawn as one that isn't lit.
-    val inUse = lit && !(paused && !home.tailscale)
+    val inUse = lit && !(paused && !tailscale)
     val stacked = LocalDensity.current.fontScale >= 1.5f
     val shape = RoundedCornerShape(24.dp)
     val apps = @Composable {
@@ -1093,7 +1114,7 @@ private fun HomeRow(home: Home, lit: Boolean, signIn: Boolean, devices: Int?, ap
         Text("Every app", style = Type.caption, color = Ink.text, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis)
     }
     val where = @Composable { end: Boolean ->
-        Text(home.subnets.joinToString(", ").ifEmpty { if (home.tailscale) "Your tailnet" else "Home tunnel" },
+        Text(title,
             style = Type.title, color = Ink.text, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null)
         // What a tap opens stands out from the rest of the line: the devices, or the sign-in it waits for.
         val rest = line.removePrefix("Tailscale · ").takeIf { it != line }
@@ -1109,7 +1130,7 @@ private fun HomeRow(home: Home, lit: Boolean, signIn: Boolean, devices: Int?, ap
     Column(
         Modifier.padding(horizontal = Gutter, vertical = 1.dp).fillMaxWidth().heightIn(min = 72.dp).clip(shape).background(Ink.surface)
             .border(1.5.dp, if (inUse) Ink.route(3) else Ink.line, shape)
-            .then(if (home.tailscale) Modifier.tap({ open(!signIn) }, if (signIn) "Open Tailscale settings" else "Show devices", Role.Button) else Modifier).padding(horizontal = 16.dp, vertical = 12.dp),
+            .then(if (tailscale) Modifier.tap({ open(!signIn) }, if (signIn) "Open Tailscale settings" else "Show devices", Role.Button) else Modifier).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(if (stacked) 10.dp else 6.dp, Alignment.CenterVertically),
     ) {
         if (stacked) {
