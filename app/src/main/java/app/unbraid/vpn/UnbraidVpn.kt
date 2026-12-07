@@ -1,6 +1,7 @@
 package app.unbraid.vpn
 
 import app.unbraid.APP
+import android.Manifest
 import android.app.AlarmManager
 import android.app.KeyguardManager
 import android.app.Notification
@@ -9,15 +10,22 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.IpPrefix
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
+import android.net.wifi.WifiInfo
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.os.Process
 import android.provider.Settings
 import android.util.Log
+import androidx.core.content.ContextCompat
 import app.unbraid.MainActivity
 import app.unbraid.R
 import app.unbraid.Unbraid
@@ -54,6 +62,7 @@ import io.nekohasekai.libbox.TailscaleStatusHandler
 import io.nekohasekai.libbox.TailscaleStatusSubscription
 import io.nekohasekai.libbox.TailscaleStatusUpdate
 import io.nekohasekai.libbox.TunOptions
+import io.nekohasekai.libbox.WIFIState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -68,8 +77,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -369,11 +380,23 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private val store get() = Unbraid.store
     private lateinit var cm: ConnectivityManager
     private lateinit var net: NetMonitor
-    private var server: CommandServer? = null
+    @Volatile private var server: CommandServer? = null
     private var tun: ParcelFileDescriptor? = null
     private var watch: Job? = null
     private var ts: TailscaleStatusSubscription? = null
     private var resume: Job? = null
+
+    /** The marker handed to the engine while on a trusted Wi-Fi ([Compiler.TRUSTED_WIFI]), or null. Read on the engine's thread. */
+    @Volatile private var trusted: String? = null
+    /** Guards the Wi-Fi reader's callback/receiver registration, session number, and seen names across threads. */
+    private val wifiLock = Any()
+    private var wifiWatching = false
+    private var wifiSession = 0
+    private var wifiCallback: ConnectivityManager.NetworkCallback? = null
+    private var wifiLocationRegistered = false
+    /** Wi-Fi names last seen per Android network handle; cleared per handle on onLost and in full on unregister or lost location access. */
+    private var wifiSeen: Map<Long, String?> = emptyMap()
+    private var wifiWatch: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -478,12 +501,15 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         return if (intent?.action == ACTION_STOP && !locked) START_NOT_STICKY else START_STICKY
     }
 
-    /** Android's Always-on and Block connections settings, which can change while connected. Caller holds [lock]. */
+    /** Android's Always-on, Block connections, and location/permission state, which can change while connected. Caller holds [lock]. */
     private fun readFlags() {
         state.update { it.copy(alwaysOn = isAlwaysOn, lockdown = isLockdownEnabled) }
         // Lockdown decides which apps and networks the interface excludes, and the name is what the tailnet sees: both
         // need a rebuilt engine, so either change reloads once.
-        if (state.value.phase == VpnState.Phase.On && (lastInput?.lockdown != isLockdownEnabled || lastInput?.tsName != store.tsName)) scope.launch { reload() }
+        if (state.value.phase == VpnState.Phase.On) {
+            refreshWifiTrust(reregisterIfUnknown = true)
+            if (lastInput?.lockdown != isLockdownEnabled || lastInput?.tsName != store.tsName) scope.launch { reload() }
+        }
     }
 
     /** One start command, in arrival order; caller holds [lock]. */
@@ -665,6 +691,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             val built = startingLockdown(lastInput, isLockdownEnabled)
             health = scope.launch { watchHealth(built) }
             pool = scope.launch { watchPool() }
+            startWifiTrust()
             watch = combine(store.setup, store.accounts, store.restores) { s, a, _ -> s to a }.debounce { (s, _) ->
                 // Edits in a row are taken together, but one that moves apps off Direct or turns Disguise on doesn't wait.
                 if (LinkPicker.leavesDirect(applied, s, s.activeRoutes.mapTo(HashSet()) { it.id }, lastInput?.tsSuffix, store.tsSuffix) || LinkPicker.tightensDisguise(applied, s)) 0L else 400L
@@ -891,6 +918,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         builtInstalls = counted
         lastInput = input // also when nothing restarted: a move restarts what is applied now
         tunnelDns = runCatching { Compiler.probeDns(json) }.getOrDefault(emptyMap())
+        syncWifiTrustLocked()
         tags = Compiler.shared(setup, LinkPicker.ported(setup, links, portStep), blocked) + setup.activeRoutes.filter { it.tsExit != null }.associate { it.id to Compiler.TS_TAG }
         val was = running
         running = setup
@@ -1003,6 +1031,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // As a start publishes it: the DNS server each tunnel is checked with is the restored config's own, never the one
         // the failed candidate named, and it is there before the new engine number announces the restart.
         tunnelDns = runCatching { Compiler.probeDns(json) }.getOrDefault(emptyMap())
+        syncWifiTrustLocked()
         starts++
         // The restored engine has now released the failed candidate. Its revoked ports can be freed.
         retireSocksExcept(input.socksBridges.keys - input.unavailableSocks)
@@ -1780,6 +1809,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         watch?.cancel(); watch = null
         health?.cancel(); health = null
         pool?.cancel(); pool = null; exhaustedSaid = false
+        stopWifiTrust()
         state.update { it.copy(notAnswering = emptySet()) }
         generation++
         session++
@@ -1986,6 +2016,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // The local timer goes with the scope. A timed pause keeps its note and alarm, which the cleanup decides on: the
         // tunnel it would have protected is already down ([pause]), and Android ending the service ends neither.
         scope.cancel()
+        stopWifiTrust()
         val before = cleanup
         cleanup = bg.launch {
             before?.join() // an older instance's cleanup first, so it can never undo a newer engine's files
@@ -2000,6 +2031,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 closeSocks()
                 server = null
                 runCatching { tun?.close() }; tun = null
+                stopWifiTrust()
                 net.quit()
                 openTable(false)
                 forgetLookups(this@UnbraidVpn)
@@ -2047,6 +2079,188 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             }
         }
         super.onDestroy()
+    }
+
+    // ---- trusted Wi-Fi reader -------------------------------------------------------------------
+
+    /**
+     * Watches system location being switched on/off while the reader is active. Permission revocation kills the app
+     * process on Android, and grants come from the app's own screen (which sends [ACTION_FLAGS] to refresh).
+     */
+    private val wifiLocationReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context, intent: Intent) {
+            val mine = synchronized(wifiLock) { if (destroyed || !wifiWatching) null else wifiSession } ?: return
+            scope.launch { refreshWifiTrust(reregisterIfUnknown = true, session = mine) }
+        }
+    }
+
+    /**
+     * Watches the "Pause on trusted Wi-Fi" switch, list, home peer, and active underlying network ([AutoSwitch.net])
+     * directly (never waits for the debounced settings watcher). Registers the location-bearing Wi-Fi callback and
+     * location-mode receiver only while the switch is on, so users who leave it off never ask Android for location info.
+     */
+    private fun startWifiTrust() {
+        wifiWatch?.cancel()
+        val mine = synchronized(wifiLock) {
+            if (destroyed) return
+            wifiWatching = true
+            ++wifiSession
+        }
+        wifiWatch = combine(
+            store.setup.map { Triple(it.home.pauseOnWifi, it.home.trustedWifi, it.home.wg?.publicKey) }.distinctUntilChanged(),
+            AutoSwitch.net,
+        ) { _, _ -> }.onEach {
+            refreshWifiTrust(session = mine)
+        }.launchIn(scope)
+    }
+
+    private fun stopWifiTrust() {
+        wifiWatch?.cancel(); wifiWatch = null
+        synchronized(wifiLock) {
+            wifiWatching = false
+            wifiSession++
+            unregisterWifiReader()
+            trusted = null
+        }
+    }
+
+    /** Caller holds [wifiLock]. Registers the location-mode receiver and Wi-Fi callback if not already active. */
+    private fun registerWifiReader() {
+        if (!wifiLocationRegistered) {
+            wifiLocationRegistered = runCatching {
+                registerReceiver(
+                    wifiLocationReceiver,
+                    android.content.IntentFilter(LocationManager.MODE_CHANGED_ACTION),
+                    RECEIVER_NOT_EXPORTED,
+                )
+            }.isSuccess
+        }
+        if (wifiCallback == null) registerWifiCallback()
+    }
+
+    /** Caller holds [wifiLock]. */
+    private fun registerWifiCallback() {
+        val cb = object : ConnectivityManager.NetworkCallback(ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO) {
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                val change = synchronized(wifiLock) {
+                    if (wifiCallback !== this) return
+                    wifiSeen = wifiSeen + (network.networkHandle to WifiTrust.name((caps.transportInfo as? WifiInfo)?.ssid))
+                    recomputeWifiTrust()
+                }
+                if (change != null) pushWifiState(change)
+            }
+
+            override fun onLost(network: Network) {
+                val change = synchronized(wifiLock) {
+                    if (wifiCallback !== this) return
+                    wifiSeen = wifiSeen - network.networkHandle
+                    recomputeWifiTrust()
+                }
+                if (change != null) pushWifiState(change)
+            }
+        }
+        wifiCallback = cb
+        val req = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        if (runCatching { cm.registerNetworkCallback(req, cb) }.isFailure) {
+            wifiCallback = null
+        }
+    }
+
+    /** Caller holds [wifiLock]. */
+    private fun unregisterWifiCallback() {
+        val cb = wifiCallback
+        wifiCallback = null
+        wifiSeen = emptyMap()
+        if (cb != null) runCatching { cm.unregisterNetworkCallback(cb) }
+    }
+
+    /** Caller holds [wifiLock]. */
+    private fun unregisterWifiReader() {
+        unregisterWifiCallback()
+        if (wifiLocationRegistered) {
+            wifiLocationRegistered = false
+            runCatching { unregisterReceiver(wifiLocationReceiver) }
+        }
+    }
+
+    private fun refreshWifiTrust(reregisterIfUnknown: Boolean = false, session: Int? = null) {
+        val change = synchronized(wifiLock) {
+            if (destroyed || !wifiWatching || (session != null && wifiSession != session)) return
+            if (!store.setup.value.home.pauseOnWifi) {
+                unregisterWifiReader()
+            } else {
+                val hadCallback = wifiCallback != null
+                if (wifiCallback == null || !wifiLocationRegistered) registerWifiReader()
+                // If location or permissions were just turned on while already on Wi-Fi, re-register once so Android
+                // delivers a fresh WifiInfo instead of keeping the earlier <unknown ssid>.
+                if (reregisterIfUnknown && hadCallback && wifiCallback != null) {
+                    val current = currentWifi()
+                    if (current != null && wifiSeen[current] == null && canReadWifiName()) {
+                        unregisterWifiCallback()
+                        registerWifiCallback()
+                    }
+                }
+            }
+            recomputeWifiTrust()
+        }
+        if (change != null) pushWifiState(change)
+    }
+
+    private fun currentWifi() = AutoSwitch.net.value?.let { WifiTrust.currentWifi(it.kind, it.id) }
+
+    private fun hasPermission(permission: String) =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun hasLocalNetwork() =
+        android.os.Build.VERSION.SDK_INT < 37 || hasPermission(app.unbraid.ui.LOCAL_NETWORK)
+
+    private fun isLocationEnabled() =
+        runCatching { getSystemService(LocationManager::class.java)?.isLocationEnabled == true }.getOrDefault(false)
+
+    private fun canReadWifiName() =
+        hasPermission(Manifest.permission.ACCESS_FINE_LOCATION) &&
+            hasPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) &&
+            isLocationEnabled()
+
+    private enum class WifiChange { Lost, Gained }
+
+    /** Caller holds [wifiLock]. Updates [trusted] and returns whether trust was lost or gained, or null if unchanged. */
+    private fun recomputeWifiTrust(): WifiChange? {
+        val home = store.setup.value.home
+        val on = home.pauseOnWifi
+        val fine = on && hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+        val background = on && hasPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        val locationOn = on && isLocationEnabled()
+        val lan = on && hasLocalNetwork()
+        val runningKey = lastInput?.setup?.home?.wg?.publicKey
+        val samePeer = runningKey != null && runningKey == home.wg?.publicKey
+        val observing = wifiCallback != null && wifiLocationRegistered
+        // Clear cached names whenever location access is unavailable so a later re-enable needs a fresh read.
+        wifiSeen = WifiTrust.keepSeen(wifiSeen, fine, background, locationOn)
+        val current = currentWifi()
+        val seen = WifiTrust.seenFor(wifiSeen, current)
+        val next = if (!wifiWatching) null else WifiTrust.decide(
+            on, home.trustedWifi, fine, background, locationOn, lan, samePeer, observing, seen, current,
+        )
+        val diff = next != trusted
+        trusted = next
+        return if (!diff) null else if (next == null) WifiChange.Lost else WifiChange.Gained
+    }
+
+    /** Recomputes [trusted] for the newly installed engine and notifies it directly. Caller holds [lock]. */
+    private fun syncWifiTrustLocked() {
+        synchronized(wifiLock) { recomputeWifiTrust() }
+        runCatching { server?.updateWIFIState() }
+    }
+
+    /** Tells the running engine to read [readWIFIState] again under [lock], so it never races engine replacement. */
+    private fun pushWifiState(change: WifiChange) {
+        // Losing trust may not wait for [lock].
+        if (change == WifiChange.Lost) runCatching { server?.updateWIFIState() }
+        scope.launch { lock.withLock { if (!destroyed && lastInput != null) runCatching { server?.updateWIFIState() } } }
     }
 
     // ---- notification -------------------------------------------------------------------------
@@ -2230,7 +2444,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     override fun underNetworkExtension() = false
     override fun includeAllNetworks() = false
     override fun clearDNSCache() {}
-    override fun readWIFIState() = null
+    override fun readWIFIState(): WIFIState? = trusted?.let { WIFIState(it, "") }
     override fun localDNSTransport() = LocalDns(net)
     override fun sendNotification(n: io.nekohasekai.libbox.Notification) {}
     override fun cancelNotification(id: String, type: Int) {}
