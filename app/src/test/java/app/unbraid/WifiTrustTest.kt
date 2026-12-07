@@ -3,12 +3,15 @@ package app.unbraid
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.WifiTrust
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Pure trust decision for "Pause on trusted Wi-Fi": quoting, permissions, location switch, and network changes. */
 class WifiTrustTest {
     private val trusted = listOf("Home Wi-Fi")
+    private val marker = Compiler.TRUSTED_WIFI
 
     private fun decide(
         on: Boolean = true,
@@ -122,5 +125,35 @@ class WifiTrustTest {
         assertNull(decide(seen = WifiTrust.seenFor(byNetwork, unseen), current = unseen))
         val homeWifi = WifiTrust.currentWifi(app.unbraid.data.WIFI, 100L)
         assertEquals(Compiler.TRUSTED_WIFI, decide(seen = WifiTrust.seenFor(byNetwork, homeWifi), current = homeWifi))
+    }
+
+    @Test fun leavingATrustedWifiResets() {
+        assertTrue(WifiTrust.leaving(marker, 100L, null, 200L)) // trust withdrawn, another Wi-Fi on the interface
+        assertTrue(WifiTrust.leaving(marker, 100L, marker, 300L)) // another trusted Wi-Fi on the interface
+    }
+
+    @Test fun leavingOntoMobileDataNeedsNoReset() {
+        assertFalse(WifiTrust.leaving(marker, 100L, null, null)) // no network: the engine resets by itself
+        assertFalse(WifiTrust.leaving(marker, 100L, marker, null)) // mobile data: the engine resets by itself
+    }
+
+    @Test fun arrivingNeedsNoReset() {
+        assertFalse(WifiTrust.leaving(null, null, marker, 100L))
+        assertFalse(WifiTrust.leaving(null, 200L, marker, 100L))
+    }
+
+    @Test fun anotherTrustedNetworkResets() {
+        assertTrue(WifiTrust.leaving(marker, 100L, marker, 200L))
+        assertFalse(WifiTrust.leaving(marker, 100L, marker, 100L))
+    }
+
+    @Test fun untrustedToUntrustedNeedsNoReset() {
+        assertFalse(WifiTrust.leaving(null, null, null, null))
+        assertFalse(WifiTrust.leaving(null, 100L, null, 200L))
+        assertFalse(WifiTrust.leaving(null, null, null, 100L))
+    }
+
+    @Test fun switchingOffWhileTrustedResets() {
+        assertTrue(WifiTrust.leaving(marker, 100L, null, 100L))
     }
 }

@@ -62,4 +62,15 @@ object WifiTrust {
         if (on && fine && background && locationOn && lan && samePeer && observing && seen != null &&
             seen.network == current && !seen.name.isNullOrBlank() && seen.name in names
         ) Compiler.TRUSTED_WIFI else null
+
+    /**
+     * Whether trust [was] held and now ended while the phone is still on a Wi-Fi ([nowNet] non-null): that same Wi-Fi
+     * with trust withdrawn ([now] null), or another Wi-Fi on the same interface ([nowNet] differs from [wasNet]). [was]
+     * and [now] hold [Compiler.TRUSTED_WIFI] or null, the nets the two decisions were made on. The engine opened
+     * connections straight to home devices there, and they stay on the local network unless the caller drops them, so
+     * this is what one reset is owed. Arriving needs none, and neither does leaving onto mobile data or no network at
+     * all: that is an interface change the engine resets for by itself.
+     */
+    fun leaving(was: String?, wasNet: Long?, now: String?, nowNet: Long?): Boolean =
+        was != null && nowNet != null && (now == null || nowNet != wasNet)
 }
