@@ -14,6 +14,7 @@ import app.unbraid.ui.viaLabels
 import app.unbraid.ui.viaEntries
 import app.unbraid.ui.ivpnKeyPending
 import app.unbraid.vpn.VpnState
+import app.unbraid.vpn.runningNoticeText
 import app.unbraid.data.Home
 import app.unbraid.data.Location
 import app.unbraid.data.Prefs
@@ -389,6 +390,35 @@ class ScreenTextTest {
         // Signed in, waiting for the server to approve this phone: no sign-in to offer.
         assertEquals("Tailscale · Waiting for approval ›", homeLine(true, null, true, null, approval = true))
         assertEquals("Tailscale · 5 devices ›", homeLine(true, null, false, 5, approval = true))
+    }
+
+    /** Paused on a trusted Wi-Fi, the home row says where its traffic goes instead, and names the Wi-Fi it is paused on. */
+    @Test fun homeRowSaysWhenTheHomeTunnelIsPaused() {
+        assertEquals(
+            "Home tunnel paused · Direct on Home-5G",
+            homeLine(tailscale = false, wgHost = "home.example.org", signIn = false, devices = null, paused = true, wifiName = "Home-5G"),
+        )
+        // Android didn't let the name be read: the row still says where the traffic goes.
+        assertEquals(
+            "Home tunnel paused · Direct on trusted Wi-Fi",
+            homeLine(tailscale = false, wgHost = "home.example.org", signIn = false, devices = null, paused = true, wifiName = null),
+        )
+        // Not paused, whatever Wi-Fi was last read: the line is the one it always was.
+        assertEquals(
+            "WireGuard · home.example.org",
+            homeLine(tailscale = false, wgHost = "home.example.org", signIn = false, devices = null, paused = false, wifiName = "Home-5G"),
+        )
+        // A Tailscale home is never paused by the Wi-Fi: its own lines stay as they are.
+        assertEquals("Tailscale · 3 devices ›", homeLine(true, null, false, 3, paused = true, wifiName = "Home-5G"))
+        assertEquals("Tailscale · Sign-in needed ›", homeLine(true, null, true, null, paused = true, wifiName = "Home-5G"))
+    }
+
+    /** The running notice says the Home tunnel is paused, in the route list's own separator, and never names the Wi-Fi. */
+    @Test fun runningNoticeSaysOnlyThatTheHomeTunnelIsPaused() {
+        assertEquals("Home  ·  NL default  ·  US 3", runningNoticeText("Home", listOf("NL default", "US 3"), homePaused = false))
+        assertEquals("Home  ·  NL default  ·  US 3  ·  Home tunnel paused", runningNoticeText("Home", listOf("NL default", "US 3"), homePaused = true))
+        assertEquals("Only selected apps", runningNoticeText(null, emptyList(), homePaused = false))
+        assertEquals("Only selected apps  ·  Home tunnel paused", runningNoticeText(null, emptyList(), homePaused = true))
     }
 
     @Test fun usedByRowsSayHowTheTunnelGoes() {

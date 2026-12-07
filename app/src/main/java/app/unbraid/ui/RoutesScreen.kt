@@ -332,6 +332,8 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     val vpn by ui.vpn.collectAsStateWithLifecycle()
     // The tailnet's devices, as the engine last reported them: the home row says how many are reachable from here.
     val tsDir by UnbraidVpn.tsDevices.flow.collectAsStateWithLifecycle()
+    // The trusted Wi-Fi, as the running engine last published it: the home row says when the Home tunnel is paused.
+    val wifi by UnbraidVpn.wifiStatus.collectAsStateWithLifecycle()
     // Whether this phone is signed in to Tailscale, judged as Settings judges it; read again as the engine reports.
     val tsStored by ui.tsStored.collectAsStateWithLifecycle()
     val tsSignIn by ui.tsSignIn.collectAsStateWithLifecycle()
@@ -642,7 +644,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                 if (setup.home.tailscale || setup.home.wg != null) item(key = "home") {
                     SectionLabel("Home network", tall = true)
                     // A sign-in Tailscale still waits for is what its row opens; otherwise its devices.
-                    HomeRow(setup.home, lit = on, signIn = setup.home.tailscale && tsShownSignIn(tsStored, tsSignIn, on && vpn.tsState == "NeedsLogin") == null, devices = tsDir?.takeIf { on }?.others, approval = on && vpn.tsState == "NeedsMachineAuth") { openTailscale(it) }
+                    HomeRow(setup.home, lit = on, signIn = setup.home.tailscale && tsShownSignIn(tsStored, tsSignIn, on && vpn.tsState == "NeedsLogin") == null, devices = tsDir?.takeIf { on }?.others, approval = on && vpn.tsState == "NeedsMachineAuth", paused = on && wifi.paused, wifiName = wifi.name) { openTailscale(it) }
                 }
                 if (setup.activeRoutes.count { !it.imported && it.loc.provider == "nord" } > 6) item(key = "note") {
                     Text(
@@ -1064,9 +1066,12 @@ private fun AppStack(ui: Ui, pkgs: List<String>, labels: Map<String, String>, ed
 
 /**
  * The home network's line: where it goes and, for Tailscale, what a tap opens — the sign-in Settings › Tailscale waits
- * for, the devices it has through this phone, or the tailnet itself. WireGuard has nowhere to tap.
+ * for, the devices it has through this phone, or the tailnet itself. WireGuard has nowhere to tap. [paused] is the
+ * trusted-Wi-Fi pause of the Home tunnel ([wifiName] the Wi-Fi it runs on, when Android let it be read).
  */
-internal fun homeLine(tailscale: Boolean, wgHost: String?, signIn: Boolean, devices: Int?, approval: Boolean = false): String = when {
+internal fun homeLine(tailscale: Boolean, wgHost: String?, signIn: Boolean, devices: Int?, approval: Boolean = false, paused: Boolean = false, wifiName: String? = null): String = when {
+    // Paused on a trusted Wi-Fi, the Home tunnel is not used: the row says where its traffic goes instead.
+    !tailscale && paused -> "Home tunnel paused · Direct on ${wifiName ?: "trusted Wi-Fi"}"
     !tailscale -> "WireGuard · ${wgHost.orEmpty()}"
     // Signed in, the server still has to let this phone in: nothing to sign in to, Settings says so.
     signIn && approval -> "Tailscale · Waiting for approval ›"
@@ -1077,8 +1082,10 @@ internal fun homeLine(tailscale: Boolean, wgHost: String?, signIn: Boolean, devi
 
 /** The home network as one row, in the route rows' shape: every app reaches it, and the row says where it goes. */
 @Composable
-private fun HomeRow(home: Home, lit: Boolean, signIn: Boolean, devices: Int?, approval: Boolean, open: (Boolean) -> Unit) {
-    val line = homeLine(home.tailscale, home.wg?.endpoint?.substringBeforeLast(':'), signIn, devices, approval)
+private fun HomeRow(home: Home, lit: Boolean, signIn: Boolean, devices: Int?, approval: Boolean, paused: Boolean = false, wifiName: String? = null, open: (Boolean) -> Unit) {
+    val line = homeLine(home.tailscale, home.wg?.endpoint?.substringBeforeLast(':'), signIn, devices, approval, paused, wifiName)
+    // Paused on a trusted Wi-Fi the Home tunnel carries nothing: the row is drawn as one that isn't lit.
+    val inUse = lit && !(paused && !home.tailscale)
     val stacked = LocalDensity.current.fontScale >= 1.5f
     val shape = RoundedCornerShape(24.dp)
     val apps = @Composable {
@@ -1101,7 +1108,7 @@ private fun HomeRow(home: Home, lit: Boolean, signIn: Boolean, devices: Int?, ap
     }
     Column(
         Modifier.padding(horizontal = Gutter, vertical = 1.dp).fillMaxWidth().heightIn(min = 72.dp).clip(shape).background(Ink.surface)
-            .border(1.5.dp, if (lit) Ink.route(3) else Ink.line, shape)
+            .border(1.5.dp, if (inUse) Ink.route(3) else Ink.line, shape)
             .then(if (home.tailscale) Modifier.tap({ open(!signIn) }, if (signIn) "Open Tailscale settings" else "Show devices", Role.Button) else Modifier).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(if (stacked) 10.dp else 6.dp, Alignment.CenterVertically),
     ) {
@@ -1109,12 +1116,12 @@ private fun HomeRow(home: Home, lit: Boolean, signIn: Boolean, devices: Int?, ap
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { apps() }
             Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) { where(false) }
-                Slot { RouteMark("HM", if (lit) Ink.route(3) else Ink.dim, Modifier.clearAndSetSemantics {}, hops = 0) }
+                Slot { RouteMark("HM", if (inUse) Ink.route(3) else Ink.dim, Modifier.clearAndSetSemantics {}, hops = 0) }
             }
         } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.width(AppsColumn), verticalArrangement = Arrangement.spacedBy(8.dp)) { apps() }
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) { where(true) }
-            Slot { RouteMark("HM", if (lit) Ink.route(3) else Ink.dim, Modifier.clearAndSetSemantics {}, hops = 0) }
+            Slot { RouteMark("HM", if (inUse) Ink.route(3) else Ink.dim, Modifier.clearAndSetSemantics {}, hops = 0) }
         }
     }
 }

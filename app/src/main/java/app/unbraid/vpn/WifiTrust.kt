@@ -67,13 +67,16 @@ object WifiTrust {
     ): Map<Long, Seen> = if (fine && background && locationOn) byNetwork else emptyMap()
 
     /**
-     * Returns [Compiler.TRUSTED_WIFI] only when the pause is on, both location permissions, system location, and
-     * local-network access are on, the running engine's home peer matches the saved one ([samePeer]), both the Wi-Fi
-     * callback and the location-mode receiver are registered ([observing]), the reader's seen Wi-Fi for [current] is
-     * still [current], it is secured ([Seen.secure]), and its name matches [names] exactly.
+     * Returns [Compiler.TRUSTED_WIFI] only when the pause is on ([on], the saved setting) and the running engine's own
+     * config has it too ([runningPause]), both location permissions, system location, and local-network access are on,
+     * the running engine's home peer matches the saved one ([samePeer]), both the Wi-Fi callback and the location-mode
+     * receiver are registered ([observing]), the reader's seen Wi-Fi for [current] is still [current], it is secured
+     * ([Seen.secure]), and its name matches [names] exactly. Names come from the saved setup even when the running
+     * config has not caught up with an edit: only the pause itself has to be running.
      */
     fun decide(
         on: Boolean,
+        runningPause: Boolean,
         names: List<String>,
         fine: Boolean,
         background: Boolean,
@@ -84,7 +87,7 @@ object WifiTrust {
         seen: Seen?,
         current: Long?,
     ): String? =
-        if (on && fine && background && locationOn && lan && samePeer && observing && seen != null &&
+        if (on && runningPause && fine && background && locationOn && lan && samePeer && observing && seen != null &&
             seen.network == current && seen.secure && !seen.name.isNullOrBlank() && seen.name in names
         ) Compiler.TRUSTED_WIFI else null
 

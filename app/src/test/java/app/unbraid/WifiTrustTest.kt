@@ -18,6 +18,7 @@ class WifiTrustTest {
 
     private fun decide(
         on: Boolean = true,
+        runningPause: Boolean = true,
         names: List<String> = trusted,
         fine: Boolean = true,
         background: Boolean = true,
@@ -27,7 +28,7 @@ class WifiTrustTest {
         observing: Boolean = true,
         seen: WifiTrust.Seen? = seenWifi(100L, "Home Wi-Fi"),
         current: Long? = 100L,
-    ) = WifiTrust.decide(on, names, fine, background, locationOn, lan, samePeer, observing, seen, current)
+    ) = WifiTrust.decide(on, runningPause, names, fine, background, locationOn, lan, samePeer, observing, seen, current)
 
     @Test fun quotedNameMatches() {
         assertEquals("Home Wi-Fi", WifiTrust.name("\"Home Wi-Fi\""))
@@ -70,6 +71,15 @@ class WifiTrustTest {
 
     @Test fun featureOffIsNull() {
         assertNull(decide(on = false))
+    }
+
+    @Test fun runningConfigWithoutThePauseNeverTrusts() {
+        // The switch was turned on and the reload failed: last-good still runs a config with no trusted-Wi-Fi rule, so
+        // its home traffic goes through WireGuard and there is no pause to report, whatever the saved setup says.
+        assertNull(decide(on = true, runningPause = false))
+        // The saved setting off is no pause either, even where a config carrying the rule is the one running.
+        assertNull(decide(on = false, runningPause = true))
+        assertEquals(Compiler.TRUSTED_WIFI, decide(on = true, runningPause = true))
     }
 
     @Test fun noFineOrNoBackgroundIsNull() {

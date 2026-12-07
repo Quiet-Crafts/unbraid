@@ -145,6 +145,14 @@ data class VpnState(
 /** Live Wi-Fi trust state for Settings only: [name] is never logged and never put in notifications. */
 data class WifiStatus(val paused: Boolean = false, val wifi: Boolean = false, val name: String? = null, val secure: Boolean = false)
 
+/**
+ * The running notice's text: the profile in use, its routes by code ([routes]), and the paused Home tunnel. A Wi-Fi name
+ * never goes in it: the notice shows on the lock screen.
+ */
+internal fun runningNoticeText(profile: String?, routes: List<String>, homePaused: Boolean): String =
+    profile?.let { "$it  ·  " }.orEmpty() + routes.joinToString("  ·  ").ifEmpty { "Only selected apps" } +
+        if (homePaused) "  ·  Home tunnel paused" else ""
+
 /** An app gets its own DNS allocation budget only when its OS owner is unambiguous. */
 internal fun individualDnsOwner(isApp: Boolean, uid: Int, serviceUid: Int, names: List<String>, routingNames: List<String>): Boolean =
     isApp && uid != serviceUid && names.size == 1 && names[0].isNotEmpty() && routingNames == names
@@ -2245,10 +2253,11 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /**
      * A change in trust: [lost] when the trusted Wi-Fi ended, [leaving] when that owes the engine a dropped network
-     * ([WifiTrust.leaving]), and [net] the Wi-Fi the phone was on when it was decided, so a later delivery can tell
-     * whether the phone is still there.
+     * ([WifiTrust.leaving]), [net] the Wi-Fi the phone was on when it was decided, so a later delivery can tell
+     * whether the phone is still there, and [flipped] when the pause itself started or ended, rather than the phone
+     * moving between two trusted Wi-Fi networks with the pause kept.
      */
-    private class WifiChange(val lost: Boolean, val leaving: Boolean, val net: Long?)
+    private class WifiChange(val lost: Boolean, val leaving: Boolean, val net: Long?, val flipped: Boolean)
 
     /**
      * Caller holds [wifiLock]. Updates [trusted] and returns whether trust was lost or gained, the trusted network
@@ -2263,13 +2272,16 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val lan = on && hasLocalNetwork()
         val runningKey = lastInput?.setup?.home?.wg?.publicKey
         val samePeer = runningKey != null && runningKey == home.wg?.publicKey
+        // The engine that is running routes by its own config: a switch turned on whose reload failed leaves one that
+        // still sends home traffic through WireGuard, so the saved setting alone decides nothing.
+        val runningPause = lastInput?.setup?.home?.pauseOnWifi == true
         val observing = wifiCallback != null && wifiLocationRegistered
         // Clear cached names whenever location access is unavailable so a later re-enable needs a fresh read.
         wifiSeen = WifiTrust.keepSeen(wifiSeen, fine, background, locationOn)
         val current = currentWifi()
         val seen = WifiTrust.seenFor(wifiSeen, current)
         val next = if (!wifiWatching) null else WifiTrust.decide(
-            on, home.trustedWifi, fine, background, locationOn, lan, samePeer, observing, seen, current,
+            on, runningPause, home.trustedWifi, fine, background, locationOn, lan, samePeer, observing, seen, current,
         )
         val was = trusted
         val leaving = WifiTrust.leaving(was, trustedNet, next, current)
@@ -2285,7 +2297,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 secure = seen?.secure == true,
             )
         }
-        return if (!diff) null else WifiChange(next == null, leaving, current)
+        return if (!diff) null else WifiChange(next == null, leaving, current, flipped = (was != null) != (next != null))
     }
 
     /** Recomputes [trusted] for the installed engine and notifies it directly. Caller holds [lock]. */
@@ -2298,6 +2310,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             runCatching { server?.resetNetwork() }
             if (trusted == null) markerServed = false
         }
+        // A pause that started or ended does not wait for the watcher: a restore or a rotation consumes the change here,
+        // so the running notice is re-posted now, as [pushWifiState] does, in the running setup's own words.
+        if (change?.flipped == true && state.value.phase == VpnState.Phase.On && !holding) notify(lastInput?.setup ?: store.setup.value, keepAlert = true)
     }
 
     /** Tells the running engine to read [readWIFIState] again under [lock], so it never races engine replacement. */
@@ -2315,6 +2330,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                         runCatching { server?.resetNetwork() }
                         if (trusted == null) markerServed = false
                     }
+                    // A pause that started or ended reads in the running notice at once, as the engine was just told, in
+                    // the running setup's own words. Only a running tunnel has one, a hold alert is no pause text, and
+                    // the pause change keeps the problem alert it finds.
+                    if (change.flipped && state.value.phase == VpnState.Phase.On && !holding) notify(lastInput?.setup ?: store.setup.value, keepAlert = true)
                 }
             }
         }
@@ -2343,19 +2362,21 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     private fun alert(text: String) = alert(this, text)
 
-    private fun notify(setup: Setup) {
+    private fun notify(setup: Setup, keepAlert: Boolean = false) {
         // Only websites whose rule applies, by the tailnet domain the running config was compiled with.
         val reported = lastInput?.tsSuffix
         val sites = app.unbraid.data.Sites.applied(setup, reported = reported)
-        // The profile in use first: a switch made by itself ([AutoSwitch]) shows here, without a sound.
-        notice(setup.profile?.let { "$it  ·  " }.orEmpty() + setup.activeRoutes.joinToString("  ·  ") { r ->
+        // The profile in use first: a switch made by itself ([AutoSwitch]) shows here, without a sound. The paused Home
+        // tunnel is said too, never the Wi-Fi it is paused on.
+        val routes = setup.activeRoutes.map { r ->
             if (r.id == setup.defaultRoute) "${r.code} default" else "${r.code} ${setup.apps.count { it.value == r.id } + sites.count { it.value == r.id }}" // its apps and websites
-        }.ifEmpty { "Only selected apps" })
+        }
+        notice(runningNoticeText(setup.profile, routes, homePaused = trusted != null), keepAlert)
     }
 
-    /** The running notice says [text]; a problem alert from before goes. */
-    private fun notice(text: String) {
-        getSystemService(NotificationManager::class.java).cancel(2)
+    /** The running notice says [text]; a problem alert from before goes, unless [keepAlert] says this change is no news. */
+    private fun notice(text: String, keepAlert: Boolean = false) {
+        if (!keepAlert) getSystemService(NotificationManager::class.java).cancel(2)
         getSystemService(NotificationManager::class.java).notify(1, notification(text))
     }
 
