@@ -201,7 +201,23 @@ data class Home(
     val tsSuffixAllowed: String? = null,
     /** The tailnet's own DNS rules as last read from a running Tailscale ([app.unbraid.vpn.TsDns]); null = none read yet. */
     val tsDns: TailnetDns? = null,
-)
+    /**
+     * "Pause on trusted Wi-Fi": on the networks named in [trustedWifi], the ranges of [wg] go straight onto the local
+     * network instead of through its tunnel. Off until the user turns it on.
+     */
+    val pauseOnWifi: Boolean = false,
+    /**
+     * The Wi-Fi networks where the pause applies, named as Android shows them, without quotes. This phone's own, like
+     * the sign-in: never in a backup. Cleared when the home peer is removed or replaced.
+     */
+    val trustedWifi: List<String> = emptyList(),
+) {
+    /**
+     * These settings with the pause kept only while [wg] is the same peer as in [old]: another peer (its public key
+     * changed) can't be trusted where the old one was, while an edited endpoint or name keeps them.
+     */
+    fun trustFollowing(old: Home) = if (wg?.publicKey == old.wg?.publicKey) this else copy(pauseOnWifi = false, trustedWifi = emptyList())
+}
 
 /**
  * A tailnet's split DNS settings and whose they are: the control server, tailnet and user the engine reported them for.

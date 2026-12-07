@@ -781,7 +781,9 @@ private fun Setup.mergeBackup(source: Setup, keepAs: String?, now: Long, keys: B
         routes = backup.routes.map { x -> full[x.own]?.takeIf { x.keyless }?.let { x.copy(wg = it.wg, ovpn = it.ovpn, ss = it.ss, keyless = false) } ?: x },
     )
     val pkgs = b.apps.keys + b.profiles.flatMap { it.apps.keys }
-    var r = b.copy(home = home.copy(wg = if (keys) b.home.wg else home.wg), prefs = b.prefs.copy(stats = prefs.stats), pristine = false, version = VERSION,
+    // Another home peer can't inherit this phone's pause on trusted Wi-Fi: the same rule as Store.acceptedSetup, applied
+    // here so the restore preview and the accepted setup agree.
+    var r = b.copy(home = home.copy(wg = if (keys) b.home.wg else home.wg).trustFollowing(home), prefs = b.prefs.copy(stats = prefs.stats), pristine = false, version = VERSION,
         waiting = pkgs, waitingUntil = if (pkgs.isEmpty()) 0 else now + WAIT_MS, waitingEach = emptyMap(),
         waitOverrides = emptyMap(), profiles = b.profiles.map { it.copy(waitOverrides = emptyMap()) }, testing = emptySet())
     if (keepAs == null || untouched) return r

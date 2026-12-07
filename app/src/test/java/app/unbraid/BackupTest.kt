@@ -18,12 +18,14 @@ import app.unbraid.data.Profile
 import app.unbraid.data.Route
 import app.unbraid.data.Scrypt
 import app.unbraid.data.Setup
+import app.unbraid.data.Store
 import app.unbraid.data.TailnetDns
 import app.unbraid.data.TsDnsRoute
 import app.unbraid.data.TsDnsServer
 import app.unbraid.data.VERSION
 import app.unbraid.data.WAIT_MS
 import app.unbraid.data.WgConf
+import app.unbraid.data.WgPeer
 import app.unbraid.data.newSetup
 import app.unbraid.data.Providers
 import app.unbraid.data.refilled
@@ -42,10 +44,16 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.security.SecureRandom
+import javax.crypto.KeyGenerator
 
 class BackupTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val storeKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+    private fun store() = Store(tmp.newFolder()) { storeKey }
     private val key = "A".repeat(42) + "E="
     private val wgText = "[Interface]\nPrivateKey = $key\nAddress = 10.0.0.2/32\nDNS = 10.0.0.1\n[Peer]\nPublicKey = ${"B".repeat(42)}E=\nEndpoint = 203.0.113.1:51820\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 15\n"
     private val wg = WgConf.parse(wgText, "Home box")
@@ -273,6 +281,80 @@ class BackupTest {
         assertFalse(r.pristine)
         assertEquals(setOf("org.example.a", "org.example.b", "org.example.c"), r.waiting)
         assertEquals(1000 + WAIT_MS, r.waitingUntil)
+    }
+
+    /** This phone's own pause on trusted Wi-Fi, which no backup carries and no other home peer inherits. */
+    private fun trusted(s: Setup) = s.copy(home = s.home.copy(pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi")))
+
+    @Test fun trustedWifiStaysOutOfABackup() {
+        listOf(true, false).forEach { keys ->
+            val file = Backup.export(trusted(full()), "", 0, keys)
+            val text = String(file)
+            assertFalse(text, text.contains("Home Wi-Fi"))
+            val b = Backup.read(file).setup
+            assertFalse(b.home.pauseOnWifi)
+            assertEquals(emptyList<String>(), b.home.trustedWifi)
+        }
+    }
+
+    /** A store holding this phone's own home peer [peer] and the pause on, as the user set it up. */
+    private fun trustedStore(peer: WgPeer): Store {
+        val s = store()
+        assertTrue(s.update { it.copy(home = it.home.copy(wg = peer)) })
+        assertTrue(s.update { trusted(it) })
+        return s
+    }
+
+    @Test fun restoringAnotherHomePeerClearsTrustedWifi() {
+        val s = trustedStore(wg.copy(name = "LAN", allowedIps = listOf("192.168.1.0/24")))
+        val other = trusted(full()).let { x -> x.copy(home = x.home.copy(wg = x.home.wg!!.copy(publicKey = "C".repeat(42) + "E="))) }
+        val b = Backup.read(Backup.export(other, "", 0)).setup
+        val expected = s.setup.value
+        assertTrue(s.restore(expected, expected.restoredFrom(b, null, 0)!!) { assertTrue(it) })
+        val home = s.setup.value.home
+        assertEquals("C".repeat(42) + "E=", home.wg!!.publicKey)
+        assertFalse(home.pauseOnWifi)
+        assertEquals(emptyList<String>(), home.trustedWifi)
+    }
+
+    /** The restore preview's own candidate carries the cleared trust, not only the setup the store then accepts. */
+    @Test fun restorePreviewOfAnotherHomePeerHasNoTrustedWifi() {
+        val mine = wg.copy(name = "LAN", allowedIps = listOf("192.168.1.0/24"))
+        val here = trusted(full()).let { x -> x.copy(home = x.home.copy(wg = mine)) }
+        val other = trusted(full()).let { x -> x.copy(home = x.home.copy(wg = x.home.wg!!.copy(publicKey = "C".repeat(42) + "E="))) }
+        val b = Backup.read(Backup.export(other, "", 0)).setup
+        val candidate = here.restoredFrom(b, null, 0)!!
+        assertEquals("C".repeat(42) + "E=", candidate.home.wg!!.publicKey)
+        assertFalse(candidate.home.pauseOnWifi)
+        assertEquals(emptyList<String>(), candidate.home.trustedWifi)
+    }
+
+    /** Without keys the backup's peer is left out, so this phone's own stays: and with it the trust set for it. */
+    @Test fun restoringWithoutKeysKeepsThisPhonesPeerAndTrustedWifi() {
+        val mine = wg.copy(name = "LAN", allowedIps = listOf("192.168.1.0/24"))
+        val s = trustedStore(mine)
+        val other = trusted(full()).let { x -> x.copy(home = x.home.copy(wg = x.home.wg!!.copy(publicKey = "C".repeat(42) + "E="))) }
+        val b = Backup.read(Backup.export(other, "", 0)).setup
+        val expected = s.setup.value
+        assertTrue(s.restore(expected, expected.restoredFrom(b, null, 0, keys = false)!!) { assertTrue(it) })
+        val home = s.setup.value.home
+        assertEquals(mine, home.wg)
+        assertTrue(home.pauseOnWifi)
+        assertEquals(listOf("Home Wi-Fi"), home.trustedWifi)
+    }
+
+    @Test fun restoringTheSameHomePeerKeepsTrustedWifi() {
+        val mine = wg.copy(name = "LAN", allowedIps = listOf("192.168.1.0/24"))
+        val s = trustedStore(mine)
+        // The backup's home peer is this phone's own, only at another endpoint.
+        val other = trusted(full()).let { x -> x.copy(home = x.home.copy(wg = mine.copy(endpoint = "203.0.113.9:51820"))) }
+        val b = Backup.read(Backup.export(other, "", 0)).setup
+        val expected = s.setup.value
+        assertTrue(s.restore(expected, expected.restoredFrom(b, null, 0)!!) { assertTrue(it) })
+        val home = s.setup.value.home
+        assertEquals("203.0.113.9:51820", home.wg!!.endpoint)
+        assertTrue(home.pauseOnWifi)
+        assertEquals(listOf("Home Wi-Fi"), home.trustedWifi)
     }
 
     @Test fun restoreCanKeepTheSetupInUseAsAProfile() {

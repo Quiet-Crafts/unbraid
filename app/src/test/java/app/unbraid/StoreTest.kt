@@ -1517,6 +1517,77 @@ class StoreTest {
         assertEquals("nl", kept.defaultRoute)
     }
 
+    private fun homePeer(publicKey: String, endpoint: String = "198.51.100.7:51820", name: String = "Home box") =
+        WgPeer(name, "k", listOf("10.0.0.2/32"), publicKey, endpoint = endpoint, allowedIps = listOf("10.20.0.0/16"))
+
+    /** A store for [dir] whose home peer is [peer] and whose pause is on for [names], as the user set it up. */
+    private fun trustedStore(dir: File, peer: String = "p1", names: List<String> = listOf("Home Wi-Fi")): Store {
+        val s = Store(dir) { key }
+        assertTrue(s.update { it.copy(home = it.home.copy(wg = homePeer(peer))) })
+        assertTrue(s.update { it.copy(home = it.home.copy(pauseOnWifi = true, trustedWifi = names)) })
+        assertEquals(names, s.setup.value.home.trustedWifi)
+        return s
+    }
+
+    /** A settings file from before the pause exists reads as off and without networks, keeping what it does hold. */
+    @Test fun anOlderSettingsFileReadsPauseOffAndNoNames() {
+        val dir = tmp.newFolder()
+        File(dir, "setup.bin").writeBytes(sealed("""{"version":2,"defaultRoute":"nl"}"""))
+        val saved = Store(dir) { key }.setup.value
+        assertFalse(saved.home.pauseOnWifi)
+        assertEquals(emptyList<String>(), saved.home.trustedWifi)
+        assertEquals("nl", saved.defaultRoute)
+    }
+
+    /** An older file holding a home peer reads with the peer kept and the pause off: the fields it never wrote stay unset. */
+    @Test fun anOlderFileWithAHomePeerReadsPauseOff() {
+        val dir = tmp.newFolder()
+        val peer = NordApi.json.encodeToString(WgPeer.serializer(), homePeer("p1"))
+        File(dir, "setup.bin").writeBytes(sealed("""{"version":2,"defaultRoute":"nl","home":{"wg":$peer}}"""))
+        val saved = Store(dir) { key }.setup.value
+        val wg = saved.home.wg!!
+        assertEquals("p1", wg.publicKey)
+        assertEquals("Home box", wg.name)
+        assertFalse(saved.home.pauseOnWifi)
+        assertEquals(emptyList<String>(), saved.home.trustedWifi)
+        assertEquals("nl", saved.defaultRoute)
+    }
+
+    /** Another home peer can't be trusted where the old one was: the switch and its networks go. */
+    @Test fun replacingTheHomePeerClearsTrustedWifi() {
+        val dir = tmp.newFolder()
+        val s = trustedStore(dir)
+        assertTrue(s.update { it.copy(home = it.home.copy(wg = homePeer("p2"))) })
+        val after = s.setup.value.home
+        assertEquals("p2", after.wg!!.publicKey)
+        assertFalse(after.pauseOnWifi)
+        assertEquals(emptyList<String>(), after.trustedWifi)
+        assertEquals(after, Store(dir) { key }.setup.value.home) // and as written
+    }
+
+    /** The same peer at another endpoint, or renamed, is the one the networks were trusted for: they stay. */
+    @Test fun keepingTheSameHomePeerKeepsTrustedWifi() {
+        val dir = tmp.newFolder()
+        val s = trustedStore(dir, names = listOf("Home Wi-Fi", "Office"))
+        assertTrue(s.update { it.copy(home = it.home.copy(wg = homePeer("p1", endpoint = "203.0.113.9:51820", name = "Home renamed"))) })
+        val after = s.setup.value.home
+        assertEquals("Home renamed", after.wg!!.name)
+        assertTrue(after.pauseOnWifi)
+        assertEquals(listOf("Home Wi-Fi", "Office"), after.trustedWifi)
+        assertEquals(after, Store(dir) { key }.setup.value.home)
+    }
+
+    /** Removing the home peer takes its trust with it. */
+    @Test fun removingTheHomePeerClearsTrustedWifi() {
+        val dir = tmp.newFolder()
+        val s = trustedStore(dir)
+        assertTrue(s.update { it.copy(home = it.home.copy(wg = null)) })
+        val after = s.setup.value.home
+        assertNull(after.wg)
+        assertFalse(after.pauseOnWifi)
+        assertEquals(emptyList<String>(), after.trustedWifi)
+    }
+
     /** A catalogue counts as fresh for a day; one dated in the future (the clock was ahead) is refreshed. */
     @Test fun catalogueFromTheFutureIsNotFresh() {
         val dir = tmp.newFolder()
