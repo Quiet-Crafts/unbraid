@@ -713,6 +713,15 @@ object RestoreTraffic {
     const val UNKNOWN = "What this restore changes for each app and website couldn't be worked out."
     const val CUT = "This setup is too large to check in full, so not everything that changes may be said here."
 
+    /**
+     * Said when the restored setup sets profiles for Wi-Fi networks by name ([AutoSwitch.WIFI_NAME]): with the count
+     * ([count]) in place of %s, and never a network's name, as no network is walked here ([wifiNote]).
+     */
+    const val WIFI_PROFILES = "This restore sets profiles for %s by name. What changes on those networks isn't checked here."
+
+    /** Said instead when the restored setup stops setting profiles by Wi-Fi name ([wifiNote]). */
+    const val WIFI_OFF = "This restore turns off switching profiles by Wi-Fi name."
+
     /** A sentence of the sheet, with the loss and what it is said for when it comes from the walk. */
     data class Note(val text: String, val loss: Loss? = null, val who: Set<Who> = emptySet())
 
@@ -760,7 +769,8 @@ object RestoreTraffic {
      * What restoring [next] over [current] makes weaker, in a few sentences: settings that are not per connection compared
      * directly (the filter, providers' blocking choices, own servers and the home tunnel by every address they connect
      * to), then what each connection gets ([found]); then the same for every other pair of setups the phone can run
-     * ([pairs]), under the sentence that says when. All of it paid from one [budget].
+     * ([pairs]), under the sentence that says when. Then, when they change, the rules by Wi-Fi name the restore sets or
+     * stops ([wifiNote]): counted, as no network is walked here. All of it paid from one [budget].
      */
     fun check(current: Setup, next: Setup, kin: (String) -> Set<String> = { emptySet() }, budget: Budget = Budget()): List<Note> {
         val out = mutableListOf<Note>()
@@ -777,8 +787,9 @@ object RestoreTraffic {
         }
         exitChanges(current, next).forEach { if (out.none { n -> n.text == it }) out += Note(it) }
         out += ruleChanges(current, next).map(::Note)
+        val wifi = wifiNote(current, next)
         // A new install's placeholder isn't the user's: there is no traffic to compare.
-        if (current.untouched) return listOfNotNull(Note(FILTER_OFF).takeIf { filterOff }) + out
+        if (current.untouched) return listOfNotNull(Note(FILTER_OFF).takeIf { filterOff }) + out + listOfNotNull(wifi)
         val first = found(current, next, kin, budget)
         val others = pairs(current, next).map { (header, a, b) -> Triple(header, a, found(a, b, kin, budget)) }
         // A provider's blocking is said where it answered traffic, in any of the setups compared.
@@ -793,8 +804,27 @@ object RestoreTraffic {
             val said = (f?.let { trafficNotes(it, a, filterOff) } ?: listOf(Note(UNKNOWN))).filter { it.text != FILTER_OFF && it.text != CUT }
             if (said.isNotEmpty()) { out += Note(header); out += said }
         }
+        wifi?.let { out += it }
         if (cut) out += Note(CUT)
         return out
+    }
+
+    /**
+     * What a restore does to the rules by Wi-Fi name: [AutoSwitch.rules] of each setup, only the keys under
+     * [AutoSwitch.WIFI_NAME], so a kind of network's rule is not one. When they differ, the restored count of networks
+     * ([WIFI_PROFILES]) or that they stop ([WIFI_OFF]), said once for the whole sheet and never by a network's name.
+     * Null when they are as they are now.
+     */
+    private fun wifiNote(current: Setup, next: Setup): Note? {
+        val named = { s: Setup -> AutoSwitch.rules(s).filterKeys { it.startsWith(AutoSwitch.WIFI_NAME) } }
+        val was = named(current)
+        val now = named(next)
+        return when {
+            now == was -> null
+            now.isNotEmpty() -> Note(WIFI_PROFILES.format(count(now.size, "Wi-Fi network")))
+            was.isNotEmpty() -> Note(WIFI_OFF)
+            else -> null
+        }
     }
 
     private const val FILTER_OFF = "The DNS filter is turned off."

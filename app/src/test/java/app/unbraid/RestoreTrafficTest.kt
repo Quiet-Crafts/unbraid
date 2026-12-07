@@ -12,6 +12,7 @@ import app.unbraid.data.Location
 import app.unbraid.data.Manual
 import app.unbraid.data.OwnServer
 import app.unbraid.data.Prefs
+import app.unbraid.data.Profile
 import app.unbraid.data.RestoreTraffic
 import app.unbraid.data.RestoreTraffic.Loss
 import app.unbraid.data.RestoreTraffic.Outcome
@@ -906,5 +907,73 @@ class RestoreTrafficTest {
         // Removing the paused home tunnel on a Direct default is reported as the home network, never as the local network.
         val pausedDirect = paused.copy(defaultRoute = DIRECT)
         assertEquals(listOf("Part of the home network goes Direct instead of through the home tunnel."), notes(pausedDirect, pausedDirect.copy(home = Home())))
+    }
+
+    // ---- profiles by Wi-Fi name: counted, never named, and never walked ----
+
+    /** Two profiles the Wi-Fi names' rules can point at, so each rule names a profile the phone could run. */
+    private val wifiProfiles = listOf(Profile("Home", "nl"), Profile("Work", DIRECT))
+    private val SETS_ONE = "This restore sets profiles for 1 Wi-Fi network by name. What changes on those networks isn't checked here."
+    private val SETS_TWO = "This restore sets profiles for 2 Wi-Fi networks by name. What changes on those networks isn't checked here."
+    private val STOPS = "This restore turns off switching profiles by Wi-Fi name."
+
+    /** A setup with the switch by Wi-Fi name on and [names] set, which is what a backup of another phone brings. */
+    private fun byWifi(names: Map<String, String>) = base.copy(profiles = wifiProfiles, perWifi = true, onWifi = names)
+
+    /**
+     * The rules by Wi-Fi name a restore sets are counted and never named: the names are the user's own networks, and the
+     * check walks no network, so it can't say what changes on them. One sentence for the whole sheet, however many rules.
+     */
+    @Test fun restoredWifiRulesAreSaidWithoutNames() {
+        val off = base.copy(profiles = wifiProfiles)
+        val one = byWifi(mapOf("Home-5G" to "Home"))
+        val two = byWifi(mapOf("Home-5G" to "Home", "Cafe Bianco" to "Work"))
+        assertEquals(listOf(SETS_ONE), notes(off, one))
+        assertEquals(listOf(SETS_TWO), notes(off, two))
+        // A restore that moves them from one network to two counts what it sets, and says it once, not once per name.
+        assertEquals(listOf(SETS_TWO), notes(one, two))
+        // Said beside the traffic's own sentences too: still one copy of it, and no network's name anywhere in the sheet.
+        val said = notes(off, two.copy(defaultRoute = DIRECT))
+        assertEquals(1, said.count { it == SETS_TWO })
+        assertEquals(emptyList<String>(), said.filter { it.contains("Home-5G") || it.contains("Cafe Bianco") })
+    }
+
+    /** Rules by Wi-Fi name that the restore leaves as they are are not spoken of at all: the sheet keeps to what changes. */
+    @Test fun identicalWifiRulesSayNothing() {
+        val filter = Prefs(filter = Filter("quad9", routes = true))
+        val here = byWifi(mapOf("Home-5G" to "Home", "Cafe Bianco" to "Work"))
+        // The same names on both sides add nothing: the sheet says what it says for the same change without them.
+        val plain = base.copy(profiles = wifiProfiles)
+        val said = notes(here, here.copy(prefs = filter))
+        assertEquals(notes(plain, plain.copy(prefs = filter)), said)
+        assertEquals(emptyList<String>(), said.filter { it == SETS_ONE || it == SETS_TWO || it == STOPS })
+        // Nothing at all to say when the setups are the same, rules by Wi-Fi name included.
+        assertEquals(emptyList<String>(), notes(here, here.copy()))
+        // A rule kept for later behind the switch off on both sides is no change either.
+        assertEquals(emptyList<String>(), notes(here.copy(perWifi = false), here.copy(perWifi = false)))
+    }
+
+    /** A restore whose rules by Wi-Fi name stop, by the switch going off or by naming no network, says so. */
+    @Test fun restoringWithoutWifiRulesSaysTheyStop() {
+        val here = byWifi(mapOf("Home-5G" to "Home", "Cafe Bianco" to "Work"))
+        // The switch off, its names kept for later: they are not in effect after the restore.
+        assertEquals(listOf(STOPS), notes(here, here.copy(perWifi = false)))
+        // The switch on but no network named: nothing is in effect either.
+        assertEquals(listOf(STOPS), notes(here, here.copy(onWifi = emptyMap())))
+        // Names dropped behind the switch already off are no stop: they were not in effect before the restore either.
+        assertEquals(emptyList<String>(), notes(here.copy(perWifi = false), here.copy(perWifi = false, onWifi = emptyMap())))
+        // And a setup that never had a name doesn't say they stop when the restore has none either.
+        assertEquals(emptyList<String>(), notes(base.copy(profiles = wifiProfiles), base.copy(profiles = wifiProfiles, perWifi = true)))
+    }
+
+    /** A restore with no rules by Wi-Fi name on either side says exactly what the sheet said before there were any. */
+    @Test fun aSetupWithoutWifiRulesSaysWhatItSaidBefore() {
+        val here = base.copy(sites = mapOf("bank.example" to "m1"))
+        val next = here.copy(defaultRoute = DIRECT, sites = mapOf("bank.example" to DIRECT))
+        assertEquals(listOf("The default route goes from Netherlands to Direct.", "1 website goes from a VPN route to Direct."), notes(here, next))
+        // The switch on with no network named on either side is no rule either: the sheet's words don't move.
+        val on = base.copy(profiles = wifiProfiles, perWifi = true)
+        assertEquals(listOf("The default route goes from Netherlands to Direct.", "1 website goes from a VPN route to Direct."),
+            notes(on.copy(sites = here.sites), on.copy(defaultRoute = DIRECT, sites = next.sites)))
     }
 }

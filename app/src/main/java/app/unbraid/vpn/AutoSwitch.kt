@@ -7,6 +7,7 @@ import app.unbraid.data.Limits
 import app.unbraid.data.PREVIOUS
 import app.unbraid.data.Providers
 import app.unbraid.data.Setup
+import app.unbraid.data.WIFI
 import app.unbraid.vpn.VpnState.Phase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +29,30 @@ import kotlinx.coroutines.withContext
 object AutoSwitch {
     /** How long a network must last before a switch, so a handover or a short drop passes without one. */
     const val SETTLE_MS = 5_000L
+
+    // ---- rules by Wi-Fi name ----
+
+    /**
+     * What a rule key for one Wi-Fi network starts with, before its name ([rules]): so a named rule never meets a kind of
+     * network's key ([WIFI], [MOBILE]), whatever the network is called.
+     */
+    const val WIFI_NAME = "wifi:"
+
+    /**
+     * The rules [s] follows, by key: each kind of network's ([Setup.onNet]), and while [Setup.perWifi] is on, each named
+     * Wi-Fi's profile under [WIFI_NAME] and its name ([Setup.onWifi]). With the switch off it is exactly [Setup.onNet],
+     * names kept for later.
+     */
+    fun rules(s: Setup): Map<String, String> =
+        if (!s.perWifi) s.onNet else s.onNet + s.onWifi.mapKeys { (name, _) -> WIFI_NAME + name }
+
+    /**
+     * The key of the rule that applies on the network now: the named one for Wi-Fi [name] when it is [secure] and [rules]
+     * holds it, otherwise [kind]'s own. An open Wi-Fi takes the any-Wi-Fi rule even when a named rule has its name (a
+     * copied name must not pick that profile), and so does one whose name couldn't be read ([name] null).
+     */
+    fun ruleKey(kind: String?, name: String?, secure: Boolean, rules: Map<String, String>): String? =
+        (WIFI_NAME + name).takeIf { kind == WIFI && name != null && secure && it in rules } ?: kind
 
     /**
      * [id] is Android's handle for this connection. Joining another network, or rejoining the same one, gives a new [id].
