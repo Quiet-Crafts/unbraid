@@ -166,6 +166,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val tsDevices = TsDeviceSlot()
         /** Live Wi-Fi trust state for the Trusted Wi-Fi page; kept apart from [state] so Wi-Fi names never reach reports. */
         val wifiStatus = MutableStateFlow(WifiStatus())
+        /**
+         * The Wi-Fi name the phone is on, for profiles by Wi-Fi name ([WifiNames]): a Wi-Fi name, so never logged, never
+         * in a notification and never in the engine config. Null unless that reader is registered, may read, and has the
+         * name of exactly the network in use.
+         */
+        val wifiNow = MutableStateFlow<WifiTrust.Seen?>(null)
         /** Runs [block] under the running service's lifecycle lock, so no engine starts meanwhile; null when none runs. Blocks: never on the main thread nor under that lock. */
         fun <T> underLock(block: () -> T): T? = kotlinx.coroutines.runBlocking { lock.withLock { current?.takeIf { !it.destroyed }?.let { block() } } }
         const val RESTORE_REFUSED = "The restored setup couldn't start. Check your routes."
@@ -416,6 +422,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     /** Wi-Fi name and security last seen per Android network handle; cleared per handle on onLost and in full on unregister or lost location access. */
     private var wifiSeen: Map<Long, WifiTrust.Seen> = emptyMap()
     private var wifiWatch: Job? = null
+    /** Reads the Wi-Fi name for profiles by Wi-Fi name, apart from the trusted Wi-Fi reader above ([WifiNames]). */
+    private val wifiNames by lazy { WifiNames(this, cm, scope) }
 
     override fun onCreate() {
         super.onCreate()
@@ -527,6 +535,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // need a rebuilt engine, so either change reloads once.
         if (state.value.phase == VpnState.Phase.On) {
             refreshWifiTrust(reregisterIfUnknown = true)
+            wifiNames.refresh()
             if (lastInput?.lockdown != isLockdownEnabled || lastInput?.tsName != store.tsName) scope.launch { reload() }
         }
     }
@@ -711,6 +720,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             health = scope.launch { watchHealth(built) }
             pool = scope.launch { watchPool() }
             startWifiTrust()
+            wifiNames.start(store.setup)
             watch = combine(store.setup, store.accounts, store.restores) { s, a, _ -> s to a }.debounce { (s, _) ->
                 // Edits in a row are taken together, but one that moves apps off Direct or turns Disguise on doesn't wait.
                 if (LinkPicker.leavesDirect(applied, s, s.activeRoutes.mapTo(HashSet()) { it.id }, lastInput?.tsSuffix, store.tsSuffix) || LinkPicker.tightensDisguise(applied, s)) 0L else 400L
@@ -1832,6 +1842,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         health?.cancel(); health = null
         pool?.cancel(); pool = null; exhaustedSaid = false
         stopWifiTrust()
+        wifiNames.stop()
         state.update { it.copy(notAnswering = emptySet()) }
         generation++
         session++
@@ -2039,6 +2050,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // tunnel it would have protected is already down ([pause]), and Android ending the service ends neither.
         scope.cancel()
         stopWifiTrust()
+        wifiNames.stop()
         val before = cleanup
         cleanup = bg.launch {
             before?.join() // an older instance's cleanup first, so it can never undo a newer engine's files
@@ -2054,6 +2066,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 server = null
                 runCatching { tun?.close() }; tun = null
                 stopWifiTrust()
+                wifiNames.stop()
                 net.quit()
                 openTable(false)
                 forgetLookups(this@UnbraidVpn)
