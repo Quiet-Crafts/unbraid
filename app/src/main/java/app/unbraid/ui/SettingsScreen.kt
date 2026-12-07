@@ -360,12 +360,16 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         lanCheck++
         if (ui.setup.value.home.pauseOnWifi) UnbraidVpn.refreshFlags(context)
+        else if (ui.setup.value.perWifi) UnbraidVpn.refreshFlags(context)
     }
     val lockdownLan = vpn.lockdown && prefs.lan
     val needsLan = remember(setup, lanCheck, lockdownLan) { context.needsLocalNetwork(setup, lockdownLan) }
     val showLan = android.os.Build.VERSION.SDK_INT >= 37
     val wifiChecks = remember(home.wg != null, home.pauseOnWifi, lanCheck) {
         context.readTrustedWifiChecks(home.wg != null && home.pauseOnWifi)
+    }
+    val wifiProfileChecks = remember(setup.perWifi, lanCheck) {
+        context.readTrustedWifiChecks(setup.perWifi)
     }
     val privateDns = remember(lanCheck) { context.privateDnsHost() }
     val askLan = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -445,6 +449,15 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         Item("Your own server (Headscale)", "Opens Tailscale with your server picked", { go("tailscale"); dialog = "tsserver-own" }).takeIf { home.tsControlUrl == null && tsShown == null },
                     ) + listOf(
                         Item("Local & home access", "Local network ${onOff(prefs.lan)} · ${homeVia?.let { "home via $it" } ?: "no home access"}", { go("local") }, icon = Icons.home, anchor = TourStop.LocalHome) { Chevron() },
+                        wifiProfilesRow(WifiProfilesInput(
+                            on = setup.perWifi,
+                            count = setup.onWifi.size,
+                            fine = wifiProfileChecks.first,
+                            background = wifiProfileChecks.second,
+                            locationOn = wifiProfileChecks.third,
+                        )).let { (sub, problem) ->
+                            Item("Profiles by Wi-Fi", sub, { go("wifiprofiles") }, cta = problem, icon = WifiIcons.wifi) { Chevron() }
+                        },
                     ))
                     group("Safety", rise = play to 3, items = listOf(
                         // Not leak-proof: the one warning left once the reminders are off.
@@ -730,6 +743,14 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     onBack = back,
                 )
             }
+
+            p == "wifiprofiles" -> WifiProfilesPage(
+                ui = ui,
+                perWifi = setup.perWifi,
+                checks = wifiProfileChecks,
+                onRecheck = { lanCheck++; UnbraidVpn.refreshFlags(context) },
+                onBack = back,
+            )
 
             p == "localnames" -> LocalNamesPage(
                 ui, setup, vpn, tsStored, privateDns,

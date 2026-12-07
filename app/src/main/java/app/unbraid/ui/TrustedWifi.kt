@@ -343,20 +343,18 @@ private fun rememberPageWifiStatus(active: Boolean, vpnNet: AutoSwitch.Net?, tic
     return status
 }
 
-/**
- * Settings › Local & home access › Trusted Wi-Fi (frames D2-D13).
- * Opening the page requests nothing; turning the switch on requests precise location, and returning from Android
- * settings re-checks everything via the shared SettingsScreen resume hook.
- */
+/** Shared Android location-permission and location-settings actions for Wi-Fi-name pages. */
+internal class WifiPermissionActions(
+    val onTurnedOn: () -> Unit,
+    val askPrecise: () -> Unit,
+    val askBackground: () -> Unit,
+    val openLocationSettings: () -> Unit,
+)
+
 @Composable
-internal fun TrustedWifiPage(
-    ui: Ui, home: Home, vpnOn: Boolean, vpnNet: AutoSwitch.Net?, wifiStatus: WifiStatus,
-    checks: Triple<Boolean, Boolean, Boolean>, checkTick: Int, showLocalNetwork: Boolean, localNetwork: Boolean,
-    onAskLocalNetwork: () -> Unit, onRecheck: () -> Unit, onBack: () -> Unit,
-) {
+internal fun rememberWifiPermissionActions(onRecheck: () -> Unit): WifiPermissionActions {
     val context = LocalContext.current
     val activity = LocalActivity.current
-    var typing by rememberSaveable { mutableStateOf(false) }
     var openSettingsIfDenied by remember { mutableStateOf(false) }
 
     fun openAppSettings() {
@@ -377,6 +375,43 @@ internal fun TrustedWifiPage(
         val allowed = granted || context.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!allowed && activity?.shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == false) openAppSettings()
     }
+
+    fun askPrecise() {
+        openSettingsIfDenied = true
+        askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+    }
+
+    return WifiPermissionActions(
+        onTurnedOn = {
+            if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                openSettingsIfDenied = false
+                askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            } else onRecheck()
+        },
+        askPrecise = ::askPrecise,
+        // Android only offers background location once precise location is granted; cards offer this action only then.
+        askBackground = {
+            if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
+                askBackground.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+            else askPrecise()
+        },
+        openLocationSettings = { runCatching { context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) } },
+    )
+}
+
+/**
+ * Settings › Local & home access › Trusted Wi-Fi (frames D2-D13).
+ * Opening the page requests nothing; turning the switch on requests precise location, and returning from Android
+ * settings re-checks everything via the shared SettingsScreen resume hook.
+ */
+@Composable
+internal fun TrustedWifiPage(
+    ui: Ui, home: Home, vpnOn: Boolean, vpnNet: AutoSwitch.Net?, wifiStatus: WifiStatus,
+    checks: Triple<Boolean, Boolean, Boolean>, checkTick: Int, showLocalNetwork: Boolean, localNetwork: Boolean,
+    onAskLocalNetwork: () -> Unit, onRecheck: () -> Unit, onBack: () -> Unit,
+) {
+    val permissions = rememberWifiPermissionActions(onRecheck)
+    var typing by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(home.pauseOnWifi) { if (!home.pauseOnWifi) typing = false }
 
@@ -402,26 +437,14 @@ internal fun TrustedWifiPage(
             ui.setHome { it.copy(pauseOnWifi = false) }
         } else {
             ui.setHome { it.copy(pauseOnWifi = true) }
-            if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                openSettingsIfDenied = false
-                askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-            } else onRecheck()
+            permissions.onTurnedOn()
         }
     }
 
-    fun askPrecise() {
-        openSettingsIfDenied = true
-        askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-    }
-
     fun onAction(action: TrustedWifiAction) = when (action) {
-        TrustedWifiAction.PreciseLocation -> askPrecise()
-        // Android only offers background location once precise location is granted; the card offers this action only then.
-        TrustedWifiAction.BackgroundLocation ->
-            if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
-                askBackground.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
-            else askPrecise()
-        TrustedWifiAction.LocationOn -> { runCatching { context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }; Unit }
+        TrustedWifiAction.PreciseLocation -> permissions.askPrecise()
+        TrustedWifiAction.BackgroundLocation -> permissions.askBackground()
+        TrustedWifiAction.LocationOn -> permissions.openLocationSettings()
         TrustedWifiAction.LocalNetwork -> onAskLocalNetwork()
         TrustedWifiAction.CheckAgain -> onRecheck()
     }
@@ -504,31 +527,32 @@ private fun TrustedWifiStatusCard(card: TrustedWifiCard, onAction: (TrustedWifiA
             WarningLine(WifiIcons.warning, TRUSTED_WIFI_COPIED_NOTE)
         }
     }
-    if (card.checks.isNotEmpty()) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            card.checks.forEach { c ->
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
-                    Icon(if (c.done) Icons.checkCircle else WifiIcons.unchecked, null, Modifier.size(22.dp), tint = if (c.done) Ink.good else Ink.accent)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                        Text(c.title, style = Type.sub.copy(fontSize = 15.sp, lineHeight = 22.sp), color = Ink.text)
-                        c.sub?.let { Text(it, style = Type.caption, color = Ink.dim) }
-                    }
-                }
-            }
-        }
-    }
+    if (card.checks.isNotEmpty()) WifiChecklist(card.checks)
     card.action?.let { act ->
         Primary(act.label, { onAction(act) }, Modifier.padding(top = 4.dp), trailing = Icons.external.takeIf { act.external })
     }
 }
 
 @Composable
-private fun WifiTile(tint: Color = Ink.text) = Box(
+internal fun WifiChecklist(checks: List<CheckItem>) = Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    checks.forEach { c ->
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+            Icon(if (c.done) Icons.checkCircle else WifiIcons.unchecked, null, Modifier.size(22.dp), tint = if (c.done) Ink.good else Ink.accent)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(c.title, style = Type.sub.copy(fontSize = 15.sp, lineHeight = 22.sp), color = Ink.text)
+                c.sub?.let { Text(it, style = Type.caption, color = Ink.dim) }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun WifiTile(tint: Color = Ink.text) = Box(
     Modifier.size(40.dp).clip(RoundedCornerShape(14.dp)).background(Ink.surfaceTop), Alignment.Center,
 ) { Icon(WifiIcons.wifi, null, Modifier.size(22.dp), tint = tint) }
 
 @Composable
-private fun WarningLine(icon: ImageVector, text: String) = Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+internal fun WarningLine(icon: ImageVector, text: String) = Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
     Icon(icon, null, Modifier.padding(top = 1.dp).size(20.dp), tint = Ink.dim)
     Text(text, style = Type.sub, color = Ink.text, modifier = Modifier.weight(1f))
 }
