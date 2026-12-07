@@ -371,6 +371,13 @@ internal fun TrustedWifiPage(
         openSettingsIfDenied = false
     }
 
+    // On Android 11+ this request opens the app's own location page with "Allow all the time" on it.
+    val askBackground = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        onRecheck()
+        val allowed = granted || context.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!allowed && activity?.shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == false) openAppSettings()
+    }
+
     LaunchedEffect(home.pauseOnWifi) { if (!home.pauseOnWifi) typing = false }
 
     val (fine, bg, loc) = checks
@@ -402,12 +409,18 @@ internal fun TrustedWifiPage(
         }
     }
 
+    fun askPrecise() {
+        openSettingsIfDenied = true
+        askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+    }
+
     fun onAction(action: TrustedWifiAction) = when (action) {
-        TrustedWifiAction.PreciseLocation -> {
-            openSettingsIfDenied = true
-            askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-        }
-        TrustedWifiAction.BackgroundLocation -> openAppSettings()
+        TrustedWifiAction.PreciseLocation -> askPrecise()
+        // Android only offers background location once precise location is granted; the card offers this action only then.
+        TrustedWifiAction.BackgroundLocation ->
+            if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
+                askBackground.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+            else askPrecise()
         TrustedWifiAction.LocationOn -> { runCatching { context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }; Unit }
         TrustedWifiAction.LocalNetwork -> onAskLocalNetwork()
         TrustedWifiAction.CheckAgain -> onRecheck()
