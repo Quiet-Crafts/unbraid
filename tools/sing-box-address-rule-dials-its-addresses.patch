@@ -1,22 +1,34 @@
-Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
+Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-07:
 a route chosen by a rule's own destination ip_cidr (or ip_is_private) dials only the resolved addresses that rule
 covers. Before, the rule matched when any one address of a name's answer was covered, and its outbound got the whole
 list: one local address in an answer took the name's public addresses out on the local route ("Local network bypasses
 the VPN", the home tunnels) too. A rule that matched otherwise (a domain item, a rule set, an inverted rule, a DNS
-answer) keeps every address.
+answer) keeps every address. A logical rule with mode "and" narrows through one of its sub-rules only when exactly one
+of them constrains the addresses that way (a default rule with destination ip_cidr / ip_is_private items, or a nested
+and rule that does): with two of them the outcome would depend on their order, so neither narrows. A logical rule with
+mode "or" and an inverted logical rule keep every address. A narrowed answer is never left empty either, because the
+dialer reads an empty DestinationAddresses as "resolve the name again" and would dial anything.
 Applied by tools/build-libbox.sh; git apply skips these lines.
 
 Why: one local address in a name's answer used to send the name's public addresses out on the local route too, so
-a rule meant to keep local traffic off the VPN sent some of it around the tunnel instead.
+a rule meant to keep local traffic off the VPN sent some of it around the tunnel instead. The app now writes "names AND
+home ranges AND this Wi-Fi -> direct" as a logical rule, so the narrowing has to reach it too: a name that resolves to
+a home address and a public one must not dial the public one on the local route, and an empty answer must not fall back
+to resolving the name again and dialing anything.
 
-Tests: TestNarrowDestinationAddressesOnAConfiguredRule, TestNarrowDestinationAddressesKeepsWhatTheRuleCovers,
-TestNarrowDestinationAddressesLeavesOtherMatchesAlone (route/route_narrow_test.go, route/rule/rule_narrow_test.go).
+Tests: TestNarrowDestinationAddressesOnAConfiguredRule, TestNarrowDestinationAddressesOnAConfiguredLogicalRule,
+TestNarrowDestinationAddressesNeverEmptiesTheList (route/route_narrow_test.go);
+TestNarrowDestinationAddressesKeepsWhatTheRuleCovers, TestNarrowDestinationAddressesLeavesOtherMatchesAlone,
+TestNarrowDestinationAddressesThroughALogicalAndRule,
+TestNarrowDestinationAddressesSkipsAnAndRuleWithTwoAddressChildren,
+TestNarrowDestinationAddressesThroughANestedAndRule, TestNarrowDestinationAddressesLeavesLogicalOrAndInvertedAlone
+(route/rule/rule_narrow_test.go).
 
 diff --git a/route/route.go b/route/route.go
-index bf25bae..292ab8f 100644
+index 282543f..2a76c2f 100644
 --- a/route/route.go
 +++ b/route/route.go
-@@ -414,6 +414,7 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) a
+@@ -397,6 +397,7 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) a
  			applyRouteOptionsOverride(&metadata, action)
  		case *R.RuleActionRoute:
  			applyRouteOptionsOverride(&metadata, &action.RuleActionRouteOptions)
@@ -24,23 +36,30 @@ index bf25bae..292ab8f 100644
  			return r.preMatchFlow(ctx, &metadata, packetDestination, currentRule, action.Outbound)
  		case *R.RuleActionBypass:
  			applyRouteOptionsOverride(&metadata, &action.RuleActionRouteOptions)
-@@ -459,6 +460,15 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) a
+@@ -442,6 +443,22 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) a
  	return r.preMatchFlow(ctx, &metadata, packetDestination, nil, "")
  }
  
-+// unbraid: a route picked by an address rule dials only the resolved addresses that rule covers.
++// unbraid: a route picked by an address rule dials only the resolved addresses that rule covers. An empty list never
++// leaves here: the dialer reads it as "resolve the name again" and would dial anything.
 +func narrowDestinationAddresses(rule adapter.Rule, metadata *adapter.InboundContext) {
-+	if narrowing, isNarrowing := rule.(interface {
++	narrowing, isNarrowing := rule.(interface {
 +		NarrowDestinationAddresses(*adapter.InboundContext)
-+	}); isNarrowing {
-+		narrowing.NarrowDestinationAddresses(metadata)
++	})
++	if !isNarrowing || len(metadata.DestinationAddresses) == 0 {
++		return
++	}
++	unchanged := metadata.DestinationAddresses
++	narrowing.NarrowDestinationAddresses(metadata)
++	if len(metadata.DestinationAddresses) == 0 {
++		metadata.DestinationAddresses = unchanged
 +	}
 +}
 +
  func applyRouteOptionsOverride(metadata *adapter.InboundContext, routeOptions *R.RuleActionRouteOptions) {
  	if routeOptions.OverrideAddress.IsValid() {
  		metadata.Destination = M.Socksaddr{
-@@ -645,6 +655,7 @@ match:
+@@ -630,6 +647,7 @@ match:
  		switch action := currentRule.Action().(type) {
  		case *R.RuleActionRoute:
  			routeOptions = &action.RuleActionRouteOptions
@@ -50,10 +69,10 @@ index bf25bae..292ab8f 100644
  		case *R.RuleActionBypass:
 diff --git a/route/route_narrow_test.go b/route/route_narrow_test.go
 new file mode 100644
-index 0000000..5f19f40
+index 0000000..92c726a
 --- /dev/null
 +++ b/route/route_narrow_test.go
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,103 @@
 +package route
 +
 +import (
@@ -67,6 +86,7 @@ index 0000000..5f19f40
 +	"github.com/sagernet/sing-box/option"
 +	R "github.com/sagernet/sing-box/route/rule"
 +	M "github.com/sagernet/sing/common/metadata"
++	"github.com/sagernet/sing/service"
 +
 +	"github.com/stretchr/testify/require"
 +)
@@ -90,8 +110,74 @@ index 0000000..5f19f40
 +	narrowDestinationAddresses(rule, &metadata)
 +	require.Equal(t, []netip.Addr{netip.MustParseAddr("192.168.1.10")}, metadata.DestinationAddresses)
 +}
++
++// The app's "names AND home ranges AND this Wi-Fi -> direct", built from options as the app writes it: the one address
++// sub-rule narrows, so the public answer of a mixed answer is never dialled on the local route.
++func TestNarrowDestinationAddressesOnAConfiguredLogicalRule(t *testing.T) {
++	t.Parallel()
++	headless := func(options option.RawDefaultRule) option.Rule {
++		return option.Rule{Type: C.RuleTypeDefault, DefaultOptions: option.DefaultRule{RawDefaultRule: options}}
++	}
++	ctx := service.ContextWith[adapter.NetworkManager](context.Background(), homeWIFI{})
++	rule, err := R.NewRule(ctx, log.StdLogger(), option.Rule{
++		Type: C.RuleTypeLogical,
++		LogicalOptions: option.LogicalRule{
++			RawLogicalRule: option.RawLogicalRule{
++				Mode: C.LogicalTypeAnd,
++				Rules: []option.Rule{
++					headless(option.RawDefaultRule{DomainSuffix: []string{"example"}}),
++					headless(option.RawDefaultRule{IPCIDR: []string{"192.168.0.0/16"}}),
++					headless(option.RawDefaultRule{WIFISSID: []string{"home"}}),
++				},
++			},
++			RuleAction: option.RuleAction{Action: C.RuleActionTypeRoute, RouteOptions: option.RouteActionOptions{Outbound: "direct"}},
++		},
++	}, true)
++	require.NoError(t, err)
++	metadata := adapter.InboundContext{
++		Destination:          M.Socksaddr{Fqdn: "nas.example", Port: 443},
++		DestinationAddresses: []netip.Addr{netip.MustParseAddr("203.0.113.5"), netip.MustParseAddr("192.168.1.10")},
++	}
++	require.True(t, rule.Match(&metadata))
++	narrowDestinationAddresses(rule, &metadata)
++	require.Equal(t, []netip.Addr{netip.MustParseAddr("192.168.1.10")}, metadata.DestinationAddresses)
++}
++
++// homeWIFI reports the Wi-Fi state the rule above asks for; these rules reach no other part of the manager.
++type homeWIFI struct {
++	adapter.NetworkManager
++}
++
++func (homeWIFI) WIFIState() adapter.WIFIState {
++	return adapter.WIFIState{SSID: "home"}
++}
++
++// A rule that narrows to nothing must not hand the dialer an empty list, which it reads as "resolve the name again".
++func TestNarrowDestinationAddressesNeverEmptiesTheList(t *testing.T) {
++	t.Parallel()
++	metadata := adapter.InboundContext{
++		Destination:          M.Socksaddr{Fqdn: "nas.example", Port: 443},
++		DestinationAddresses: []netip.Addr{netip.MustParseAddr("203.0.113.5"), netip.MustParseAddr("192.168.1.10")},
++	}
++	original := metadata.DestinationAddresses
++	narrowDestinationAddresses(emptyingRule{}, &metadata)
++	require.Equal(t, original, metadata.DestinationAddresses)
++}
++
++// emptyingRule is a rule that narrows a matched rule's addresses to nothing.
++type emptyingRule struct{}
++
++func (emptyingRule) Type() string                       { return C.RuleTypeDefault }
++func (emptyingRule) Match(*adapter.InboundContext) bool { return true }
++func (emptyingRule) String() string                     { return "empties" }
++func (emptyingRule) Start() error                       { return nil }
++func (emptyingRule) Close() error                       { return nil }
++func (emptyingRule) Action() adapter.RuleAction         { return nil }
++func (emptyingRule) NarrowDestinationAddresses(metadata *adapter.InboundContext) {
++	metadata.DestinationAddresses = nil
++}
 diff --git a/route/rule/rule_abstract.go b/route/rule/rule_abstract.go
-index cb7d506..abc0d90 100644
+index e2c4287..581c8ee 100644
 --- a/route/rule/rule_abstract.go
 +++ b/route/rule/rule_abstract.go
 @@ -2,6 +2,7 @@ package rule
@@ -102,10 +188,23 @@ index cb7d506..abc0d90 100644
  	"strings"
  
  	"github.com/sagernet/sing-box/adapter"
-@@ -147,6 +148,25 @@ func (r *abstractDefaultRule) evaluateGroups(metadata *adapter.InboundContext) r
+@@ -141,6 +142,38 @@ func (r *abstractDefaultRule) evaluateGroups(metadata *adapter.InboundContext) r
  	return groups
  }
  
++// destinationAddressConstrainer is a rule whose own items narrow the resolved addresses to what they cover, so that
++// narrowing through it means something. A rule matched by a domain item narrows nothing and does not qualify.
++type destinationAddressConstrainer interface {
++	constrainsDestinationAddresses() bool
++	NarrowDestinationAddresses(*adapter.InboundContext)
++}
++
++// constrainsDestinationAddresses reports whether the rule's own destination ip_cidr (or ip_is_private) items decide
++// which addresses it matched on: not inverted, and not reached through a rule set (unbraid).
++func (r *abstractDefaultRule) constrainsDestinationAddresses() bool {
++	return !r.invert && r.ruleSetItem == nil && len(r.destinationIPCIDRItems) > 0
++}
++
 +// NarrowDestinationAddresses keeps only the resolved addresses the rule's own destination ip_cidr (or ip_is_private)
 +// covers, when that is what matched: one local address in a name's answer must not take its public ones along to a
 +// route meant for local ones (unbraid). Called for a matched rule that picks an outbound.
@@ -128,12 +227,50 @@ index cb7d506..abc0d90 100644
  func (r *abstractDefaultRule) Action() adapter.RuleAction {
  	return r.action
  }
+@@ -238,6 +271,37 @@ func (r *abstractLogicalRule) Match(metadata *adapter.InboundContext) bool {
+ 	return matched
+ }
+ 
++// constrainsDestinationAddresses reports whether exactly one sub-rule of a logical and rule constrains the addresses
++// (unbraid). Two of them would narrow in an order that decides the result, and none decides nothing.
++func (r *abstractLogicalRule) constrainsDestinationAddresses() bool {
++	if r.invert || r.mode != C.LogicalTypeAnd {
++		return false
++	}
++	constraining := 0
++	for _, rule := range r.rules {
++		if child, isConstrainer := rule.(destinationAddressConstrainer); isConstrainer && child.constrainsDestinationAddresses() {
++			constraining++
++		}
++	}
++	return constraining == 1
++}
++
++// NarrowDestinationAddresses narrows through the one sub-rule that constrains the addresses, and only when exactly one
++// does: every sub-rule of a matched and rule held, so what that one covers is what the rule dials. It keeps what it
++// matched on, so the answer never empties; with two of them, with an or rule or with an inverted rule, every address
++// stays, as upstream (unbraid).
++func (r *abstractLogicalRule) NarrowDestinationAddresses(metadata *adapter.InboundContext) {
++	if !r.constrainsDestinationAddresses() {
++		return
++	}
++	for _, rule := range r.rules {
++		if child, isConstrainer := rule.(destinationAddressConstrainer); isConstrainer && child.constrainsDestinationAddresses() {
++			child.NarrowDestinationAddresses(metadata)
++			return
++		}
++	}
++}
++
+ func (r *abstractLogicalRule) Action() adapter.RuleAction {
+ 	return r.action
+ }
 diff --git a/route/rule/rule_narrow_test.go b/route/rule/rule_narrow_test.go
 new file mode 100644
-index 0000000..5ab21bd
+index 0000000..c951833
 --- /dev/null
 +++ b/route/rule/rule_narrow_test.go
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,154 @@
 +package rule
 +
 +import (
@@ -141,6 +278,7 @@ index 0000000..5ab21bd
 +	"testing"
 +
 +	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
 +
 +	"github.com/stretchr/testify/require"
 +)
@@ -196,4 +334,94 @@ index 0000000..5ab21bd
 +	metadata.DestinationAddressMatchFromResponse = true
 +	lan.NarrowDestinationAddresses(&metadata)
 +	require.Equal(t, lanAndPublic, metadata.DestinationAddresses)
++}
++
++// The app's "names AND home ranges AND this Wi-Fi -> direct": every sub-rule of an and rule matched, so the address
++// one narrows to is what the rule dials.
++func TestNarrowDestinationAddressesThroughALogicalAndRule(t *testing.T) {
++	t.Parallel()
++	rule := headlessLogicalRule(C.LogicalTypeAnd, false,
++		headlessDefaultRule(t, func(rule *abstractDefaultRule) {
++			addDestinationAddressItem(t, rule, nil, []string{"example"})
++		}),
++		headlessDefaultRule(t, func(rule *abstractDefaultRule) {
++			addDestinationIPCIDRItem(t, rule, []string{"192.168.0.0/16"})
++		}),
++	)
++	local := netip.MustParseAddr("192.168.1.10")
++	for _, addresses := range [][]netip.Addr{
++		{netip.MustParseAddr("203.0.113.5"), local},
++		{local, netip.MustParseAddr("203.0.113.5")},
++	} {
++		metadata := resolvedForTest(addresses...)
++		require.True(t, rule.Match(&metadata))
++		rule.NarrowDestinationAddresses(&metadata)
++		require.Equal(t, []netip.Addr{local}, metadata.DestinationAddresses)
++	}
++}
++
++// Two sub-rules that constrain the addresses and disagree: narrowing through either first would decide the result on
++// its order, and it could empty what neither covers, so neither narrows.
++func TestNarrowDestinationAddressesSkipsAnAndRuleWithTwoAddressChildren(t *testing.T) {
++	t.Parallel()
++	rule := headlessLogicalRule(C.LogicalTypeAnd, false,
++		headlessDefaultRule(t, func(rule *abstractDefaultRule) {
++			addDestinationIPCIDRItem(t, rule, []string{"192.168.0.0/16"})
++		}),
++		headlessDefaultRule(t, func(rule *abstractDefaultRule) {
++			addDestinationIPCIDRItem(t, rule, []string{"10.0.0.0/8"})
++		}),
++	)
++	local, tunneled, public := netip.MustParseAddr("192.168.1.10"), netip.MustParseAddr("10.1.2.3"), netip.MustParseAddr("203.0.113.5")
++	for _, addresses := range [][]netip.Addr{{local, tunneled, public}, {tunneled, local}} {
++		metadata := resolvedForTest(addresses...)
++		require.True(t, rule.Match(&metadata))
++		rule.NarrowDestinationAddresses(&metadata)
++		require.Equal(t, addresses, metadata.DestinationAddresses)
++	}
++}
++
++// An and rule inside an and rule: the inner one constrains through its single address sub-rule, so the outer one
++// narrows through it and the public answer is not dialled on the local route.
++func TestNarrowDestinationAddressesThroughANestedAndRule(t *testing.T) {
++	t.Parallel()
++	rule := headlessLogicalRule(C.LogicalTypeAnd, false,
++		headlessDefaultRule(t, func(rule *abstractDefaultRule) {
++			addDestinationAddressItem(t, rule, nil, []string{"example"})
++		}),
++		headlessLogicalRule(C.LogicalTypeAnd, false,
++			headlessDefaultRule(t, func(rule *abstractDefaultRule) { addDestinationPortItem(rule, []uint16{443}) }),
++			headlessDefaultRule(t, func(rule *abstractDefaultRule) {
++				addDestinationIPCIDRItem(t, rule, []string{"192.168.0.0/16"})
++			}),
++		),
++	)
++	metadata := resolvedForTest(netip.MustParseAddr("203.0.113.5"), netip.MustParseAddr("192.168.1.10"))
++	require.True(t, rule.Match(&metadata))
++	rule.NarrowDestinationAddresses(&metadata)
++	require.Equal(t, []netip.Addr{netip.MustParseAddr("192.168.1.10")}, metadata.DestinationAddresses)
++}
++
++// An or rule matched on one sub-rule, and an inverted and rule matched on what it leaves out: every address stays.
++func TestNarrowDestinationAddressesLeavesLogicalOrAndInvertedAlone(t *testing.T) {
++	t.Parallel()
++	lanSubRule := func() *DefaultHeadlessRule {
++		return headlessDefaultRule(t, func(rule *abstractDefaultRule) {
++			addDestinationIPCIDRItem(t, rule, []string{"192.168.0.0/16"})
++		})
++	}
++	elsewhereSubRule := func() *DefaultHeadlessRule {
++		return headlessDefaultRule(t, func(rule *abstractDefaultRule) {
++			addDestinationAddressItem(t, rule, nil, []string{"elsewhere.example"})
++		})
++	}
++	for _, rule := range []*LogicalHeadlessRule{
++		headlessLogicalRule(C.LogicalTypeOr, false, lanSubRule(), elsewhereSubRule()),
++		headlessLogicalRule(C.LogicalTypeAnd, true, lanSubRule(), elsewhereSubRule()),
++	} {
++		metadata := resolvedForTest(netip.MustParseAddr("203.0.113.5"), netip.MustParseAddr("192.168.1.10"))
++		require.True(t, rule.Match(&metadata))
++		rule.NarrowDestinationAddresses(&metadata)
++		require.Equal(t, []netip.Addr{netip.MustParseAddr("203.0.113.5"), netip.MustParseAddr("192.168.1.10")}, metadata.DestinationAddresses)
++	}
 +}
