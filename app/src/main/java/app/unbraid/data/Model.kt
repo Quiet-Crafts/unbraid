@@ -341,6 +341,23 @@ const val MOBILE = "mobile"
 val NET_KINDS = setOf(WIFI, MOBILE)
 
 const val MAX_PROFILES = 20
+
+/** The most Wi-Fi names one setup may set a profile for ([Setup.onWifi]). */
+const val MAX_WIFI_RULES = 64
+
+/** A Wi-Fi name's longest form: Android's own limit, in bytes of UTF-8. */
+private const val WIFI_NAME_BYTES = 32
+
+/**
+ * A Wi-Fi name as a rule may hold it ([Setup.onWifi]), or null when it can't be one. Kept verbatim: case and spaces stay
+ * as Android shows them and are never trimmed, so a rule matches that network and no other. Null when blank, when it is
+ * the `<unknown ssid>` placeholder Android hands back for a name it can't read, when it holds a control character, or
+ * when it is longer than the 32 bytes a Wi-Fi name can be. The one rule for reading a name, typing one and restoring one.
+ */
+fun wifiRuleName(raw: String): String? = raw.takeIf {
+    it.isNotBlank() && it != "<unknown ssid>" && it.none(Char::isISOControl) && it.toByteArray(Charsets.UTF_8).size <= WIFI_NAME_BYTES
+}
+
 /** The profile a quick-settings tile saves a setup in no profile as before switching, as it can't ask (an older one is replaced). */
 const val PREVIOUS = "Previous"
 /** The profile a restore keeps the setup it replaces as: never [PREVIOUS], which a switch by network saves over. */
@@ -363,8 +380,10 @@ fun String.takeGraphemes(n: Int): String = chars(this).let { b -> var end = 0; r
  * The newest [Setup.version]. 2: every value is written, defaults too (older files left out those equal to a default).
  * 3: website routes or blocked apps, which older builds would not honour; used if no newer format is needed ([Setup.stamped]).
  * 11: local name rules (own or the tailnet's), dropped the same way by a build from before them; only a setup that has one is saved as 11.
+ * 12: profiles by Wi-Fi name ([Setup.perWifi], [Setup.onWifi]), which a build from before them would switch by without;
+ * only a setup with the switch on or a named rule is saved as 12.
  */
-const val VERSION = 11
+const val VERSION = 12
 
 @Serializable
 data class Setup(
@@ -391,6 +410,20 @@ data class Setup(
     @SavedSites val sites: Map<String, String> = emptyMap(),
     /** The profile to switch to by itself on a kind of network ([app.unbraid.vpn.AutoSwitch]): "wifi" or "mobile" → its name. */
     val onNet: Map<String, String> = emptyMap(),
+    /**
+     * "Switch profiles by Wi-Fi name": on the Wi-Fi networks [onWifi] names, the setup switches to the profile set for
+     * that network. Off until the user turns it on, and turning it off keeps [onWifi] for later. Left out of a saved
+     * setup at its default, so a setup that doesn't use it writes the same file as before it existed.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val perWifi: Boolean = false,
+    /**
+     * Each Wi-Fi network's own profile ([perWifi]), whole-setup like [onNet] and never in a [Profile]: the exact Wi-Fi
+     * name ([wifiRuleName]) → a profile's name. One profile can be set for several networks; a network has one profile.
+     * Kept when the switch goes off. Left out of a saved setup while empty, as [perWifi] is.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val onWifi: Map<String, String> = emptyMap(),
     /** The profile in use; its saved copy follows every edit, as [defaultRoute] and [apps] hold it ([saved]). Null = none. */
     val profile: String? = null,
     /**
@@ -487,10 +520,11 @@ data class Setup(
     }
 
     fun rename(old: String, new: String) = copy(profiles = profiles.map { if (it.name == old) it.copy(name = new) else it }, profile = if (profile == old) new else profile,
-        onNet = onNet.mapValues { if (it.value == old) new else it.value })
+        onNet = onNet.mapValues { if (it.value == old) new else it.value }, onWifi = onWifi.mapValues { if (it.value == old) new else it.value })
 
     /** Deletes profile [name]. The current routes stay as they are, even when it was the one in use. */
-    fun forget(name: String) = copy(profiles = profiles.filter { it.name != name }, profile = profile.takeIf { it != name }, onNet = onNet.filterValues { it != name })
+    fun forget(name: String) = copy(profiles = profiles.filter { it.name != name }, profile = profile.takeIf { it != name },
+        onNet = onNet.filterValues { it != name }, onWifi = onWifi.filterValues { it != name })
         .withoutUnlisted(profiles.firstOrNull { it.name == name }?.own.orEmpty())
 
     /**
@@ -673,6 +707,7 @@ data class Setup(
      * server, drop the websites, and take a blocked app for one on a route that is gone.
      */
     val stamped get() = copy(version = when {
+        perWifi || onWifi.isNotEmpty() -> 12
         prefs.dnsRules.isNotEmpty() || home.tsDns?.routes.orEmpty().isNotEmpty() -> 11
         opts.values.any { it[DISGUISE_OPT] == "shadowsocks" } -> 10
         routes.filter { it.socks5 != null }.any { r -> (profiles + live).any { it.defaultRoute == r.id } } -> 9

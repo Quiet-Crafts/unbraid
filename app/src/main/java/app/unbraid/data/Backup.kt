@@ -326,7 +326,7 @@ object Backup {
 
     /**
      * What a backup of [s] holds: routes, app choices, favourites, profiles, own servers, the home WireGuard peer,
-     * preferences and provider page settings. Never sign-ins (they live outside [Setup]), nor anything of Tailscale
+     * preferences, the profiles set for a Wi-Fi name and provider page settings. Never sign-ins (they live outside [Setup]), nor anything of Tailscale
      * (its auth key, server and subnets belong to this phone's sign-in), nor the statistics consent. Without [keys], own
      * servers and the routes through them keep only what isn't secret ([withoutSecrets]), and the home peer is left out.
      */
@@ -388,6 +388,7 @@ object Backup {
         if ((setup.profiles + setup.live).any { it.defaultRoute in proxies }) need(setup.version >= 9, "a proxy default needs the newer setup format")
         if (setup.opts.values.any { it[DISGUISE_OPT] == "shadowsocks" }) need(setup.version >= 10, "Disguise: Shadowsocks needs the newer setup format")
         if (setup.prefs.dnsRules.isNotEmpty()) need(setup.version >= 11, "local name rules need the newer setup format")
+        if (setup.perWifi || setup.onWifi.isNotEmpty()) need(setup.version >= 12, "profiles by Wi-Fi name need the newer setup format")
         if (!c.keys) {
             need(setup.servers.none { it.socks5 != null && !it.keyless } && setup.routes.none { it.socks5 != null && !it.keyless },
                 "a backup without keys holds a local proxy config")
@@ -529,6 +530,10 @@ object Backup {
         need(validPins(s.appSigners, s.apps) && s.profiles.all { validPins(it.appSigners, it.apps) }, "an app signing identity is damaged")
         need(sites(s.sites), "a website's route is damaged")
         need(s.onNet.all { (kind, name) -> kind in NET_KINDS && s.profiles.any { it.name == name } }, "a profile to switch to isn't there")
+        // A Wi-Fi name is checked by the one rule a name has to pass, never shown in the reason: it is this phone's surroundings.
+        need(s.onWifi.size <= MAX_WIFI_RULES, "it holds more Wi-Fi names than unbraid keeps")
+        need(s.onWifi.keys.all { wifiRuleName(it) == it }, "a Wi-Fi name for a profile can't be used")
+        need(s.onWifi.values.all { name -> s.profiles.any { it.name == name } }, "a Wi-Fi name switches to a profile that isn't there")
         s.profiles.forEach { p ->
             need(s.copy(profiles = s.profiles - p).profileName(p.name) == p.name, "a profile has a name unbraid can't use")
             need((p.defaultRoute.isEmpty() || ok(p.defaultRoute)) && p.apps.values.all(ok) && p.added.all(ok) && pkgs(p.apps) && sites(p.sites), "profile ${p.name} names a route that isn't there")

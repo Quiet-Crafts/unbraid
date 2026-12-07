@@ -168,16 +168,17 @@ class DnsRulesTest {
         assertEquals(11, disguise.copy(prefs = Prefs(dnsRules = listOf(rule))).stamped.version)
         val setup = plain.copy(prefs = Prefs(dnsRules = listOf(rule)))
         assertEquals(11, setup.stamped.version)
-        // The newer number costs neither the proxy nor the rule: both come back from the saved setup.
+        // The newer number costs neither the proxy nor the rule: both come back from the saved setup. The file says 11;
+        // a setup read back reports the format this build reads ([VERSION]), as any older one does.
         val dir = tmp.newFolder()
         assertTrue(Store(dir) { key }.update { setup })
         val saved = Store(dir) { key }.setup.value
-        assertEquals(11, saved.version)
+        assertEquals(VERSION, saved.version)
         assertEquals(listOf(rule), saved.prefs.dnsRules)
         assertEquals(proxy, saved.routes.first { it.id == route.id }.socks5)
-        // And from a backup of it: read back as 11, with the same rule and the same proxy.
+        // And from a backup of it: read back whole, with the same rule and the same proxy.
         val back = Backup.read(Backup.export(setup, "3.3.5", 0)).setup
-        assertEquals(11, back.version)
+        assertEquals(VERSION, back.version)
         assertEquals(listOf(rule), back.prefs.dnsRules)
         assertEquals(proxy, back.routes.first { it.id == route.id }.socks5)
     }
