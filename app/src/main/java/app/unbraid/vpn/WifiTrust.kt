@@ -91,24 +91,10 @@ object WifiTrust {
             seen.network == current && seen.secure && !seen.name.isNullOrBlank() && seen.name in names
         ) Compiler.TRUSTED_WIFI else null
 
-    /**
-     * Whether trust [was] held and now ended while the phone is still on a Wi-Fi ([nowNet] non-null): that same Wi-Fi
-     * with trust withdrawn ([now] null), or another Wi-Fi on the same interface ([nowNet] differs from [wasNet]). [was]
-     * and [now] hold [Compiler.TRUSTED_WIFI] or null, the nets the two decisions were made on. The engine opened
-     * connections straight to home devices there, and they stay on the local network unless the caller drops them, so
-     * this is what one reset is owed. Arriving needs none, and neither does leaving onto mobile data or no network at
-     * all: that is an interface change the engine resets for by itself.
-     */
-    fun leaving(was: String?, wasNet: Long?, now: String?, nowNet: Long?): Boolean =
-        was != null && nowNet != null && (now == null || nowNet != wasNet)
+    /** A served marker owes one reset when trust ends or moves to another trusted Wi-Fi; keep any prior obligation. */
+    fun resetDueAfter(was: String?, wasNet: Long?, now: String?, nowNet: Long?, markerServed: Boolean, prior: Boolean): Boolean =
+        prior || (markerServed && was != null && (now == null || (nowNet != null && nowNet != wasNet)))
 
-    /**
-     * Whether that leave owes the running engine one reset: trust is [leaving], the engine received the trusted marker
-     * ([markerServed]) and so opened connections to home devices, the phone is [stillOnThatWifi] the Wi-Fi the decision
-     * was made on, and the engine is [live] (no Stop or revoke on its way, and the phase still On). A Stop or a revoke
-     * takes the engine with it, an engine that never read the marker has nothing old open, and a phone that already
-     * left that Wi-Fi owes nothing: the interface change resets the engine for itself.
-     */
-    fun resetOwed(leaving: Boolean, markerServed: Boolean, stillOnThatWifi: Boolean, live: Boolean): Boolean =
-        leaving && markerServed && stillOnThatWifi && live
+    /** Only the live engine that received the marker can pay the reset, regardless of the network now in use. */
+    fun payReset(due: Boolean, markerServed: Boolean, live: Boolean): Boolean = due && markerServed && live
 }

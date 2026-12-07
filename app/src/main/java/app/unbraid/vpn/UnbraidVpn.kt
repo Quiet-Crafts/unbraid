@@ -401,8 +401,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /** The marker handed to the engine while on a trusted Wi-Fi ([Compiler.TRUSTED_WIFI]), or null. Read on the engine's thread. */
     @Volatile private var trusted: String? = null
-    /** Whether the running engine received a non-null [trusted] marker from [readWIFIState] since the last reset. */
-    @Volatile private var markerServed = false
+    /** Whether the running engine received a non-null [trusted] marker from [readWIFIState]. Guarded by [wifiLock]. */
+    private var markerServed = false
+    /** One reset owed by this engine, kept until paid. Guarded by [wifiLock]. */
+    private var resetDue = false
     /** The network handle the decision behind [trusted] was made on, so a move to another trusted one is a leave. Caller holds [wifiLock]. */
     private var trustedNet: Long? = null
     /** Guards the Wi-Fi reader's callback/receiver registration, session number, and seen names across threads. */
@@ -847,7 +849,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         openTable(true)
         tunPolicy = TunPolicy(null, null) // the unreadable-store hold only refuses traffic
         tsDevices.forget() // a new engine: what the last one reported is gone until it says otherwise
-        markerServed = false
+        synchronized(wifiLock) { markerServed = false; resetDue = false }
         engine("The connection engine couldn't start.") { srv.startOrReloadService(json, OverrideOptions()) }
         starts++
         releaseRetiredSocks()
@@ -918,7 +920,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             tunPolicy = TunPolicy(input, seen)
             requireCurrent(seen)
             tsDevices.forget() // a new engine: what the last one reported is gone until it says otherwise
-            markerServed = false
+            synchronized(wifiLock) { markerServed = false; resetDue = false }
             engine("The connection engine couldn't start.") { srv.startOrReloadService(json, OverrideOptions()) }
             requireCurrent(seen)
             tcpOnly = udpless
@@ -1044,7 +1046,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         tunPolicy = TunPolicy(input, ranRestores)
         requireCurrent(ranRestores)
         tsDevices.forget() // a new engine: what the last one reported is gone until it says otherwise
-        markerServed = false
+        synchronized(wifiLock) { markerServed = false; resetDue = false }
         srv.startOrReloadService(json, OverrideOptions())
         requireCurrent(ranRestores)
         tcpOnly = Compiler.tcpOnly(json)
@@ -2143,6 +2145,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             trusted = null
             trustedNet = null
             markerServed = false
+            resetDue = false
             if (current === null || current === this) wifiStatus.value = WifiStatus()
         }
     }
@@ -2205,6 +2208,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /** Caller holds [wifiLock]. */
     private fun unregisterWifiReader() {
+        // An owed reset outlives the reader stopping; a new engine clears it when it starts.
         unregisterWifiCallback()
         if (wifiLocationRegistered) {
             wifiLocationRegistered = false
@@ -2252,12 +2256,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             isLocationEnabled()
 
     /**
-     * A change in trust: [lost] when the trusted Wi-Fi ended, [leaving] when that owes the engine a dropped network
-     * ([WifiTrust.leaving]), [net] the Wi-Fi the phone was on when it was decided, so a later delivery can tell
-     * whether the phone is still there, and [flipped] when the pause itself started or ended, rather than the phone
-     * moving between two trusted Wi-Fi networks with the pause kept.
+     * A change in trust: [lost] when the trusted Wi-Fi ended, [flipped] when the pause itself started or ended rather
+     * than moving between two trusted Wi-Fi networks with the pause kept.
      */
-    private class WifiChange(val lost: Boolean, val leaving: Boolean, val net: Long?, val flipped: Boolean)
+    private class WifiChange(val lost: Boolean, val flipped: Boolean)
 
     /**
      * Caller holds [wifiLock]. Updates [trusted] and returns whether trust was lost or gained, the trusted network
@@ -2284,9 +2286,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             on, runningPause, home.trustedWifi, fine, background, locationOn, lan, samePeer, observing, seen, current,
         )
         val was = trusted
-        val leaving = WifiTrust.leaving(was, trustedNet, next, current)
-        // A move between two trusted networks keeps [trusted] but still leaves the one the engine's connections went out on.
-        val diff = next != was || leaving
+        resetDue = WifiTrust.resetDueAfter(was, trustedNet, next, current, markerServed, resetDue)
+        val diff = next != was || (next != null && current != trustedNet)
         trusted = next
         trustedNet = current
         if (!destroyed) {
@@ -2297,19 +2298,27 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 secure = seen?.secure == true,
             )
         }
-        return if (!diff) null else WifiChange(next == null, leaving, current, flipped = (was != null) != (next != null))
+        return if (!diff) null else WifiChange(next == null, flipped = (was != null) != (next != null))
+    }
+
+    /** Caller holds [lock]. Never call the engine while holding [wifiLock]. */
+    private fun payWifiResetLocked() {
+        val srv = server ?: return
+        val paid = synchronized(wifiLock) {
+            val live = !destroyed && !stopDelivered && !revokedBySystem && state.value.phase == VpnState.Phase.On
+            // Claim the owed reset before the engine call, so a refresh in between cannot pay it twice.
+            WifiTrust.payReset(resetDue, markerServed, live).also { if (it) resetDue = false }
+        }
+        if (!paid) return
+        if (runCatching { srv.resetNetwork() }.isFailure) synchronized(wifiLock) { resetDue = true }
+        else synchronized(wifiLock) { if (trusted == null && !resetDue) markerServed = false }
     }
 
     /** Recomputes [trusted] for the installed engine and notifies it directly. Caller holds [lock]. */
     private fun syncWifiTrustLocked() {
         val change = synchronized(wifiLock) { recomputeWifiTrust() }
         runCatching { server?.updateWIFIState() }
-        // Only a live On engine that actually received the trusted marker owes the reset, and it is still on that Wi-Fi.
-        val live = !stopDelivered && !revokedBySystem && state.value.phase == VpnState.Phase.On
-        if (WifiTrust.resetOwed(change?.leaving == true, markerServed, stillOnThatWifi = true, live)) {
-            runCatching { server?.resetNetwork() }
-            if (trusted == null) markerServed = false
-        }
+        payWifiResetLocked()
         // A pause that started or ended does not wait for the watcher: a restore or a rotation consumes the change here,
         // so the running notice is re-posted now, as [pushWifiState] does, in the running setup's own words.
         if (change?.flipped == true && state.value.phase == VpnState.Phase.On && !holding) notify(lastInput?.setup ?: store.setup.value, keepAlert = true)
@@ -2323,13 +2332,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             lock.withLock {
                 if (!destroyed && lastInput != null) {
                     runCatching { server?.updateWIFIState() }
-                    // Drop connections opened straight to home devices once trust ends, if this engine received the
-                    // marker, the phone is still on that Wi-Fi, and the VPN is still live On.
-                    val live = !stopDelivered && !revokedBySystem && state.value.phase == VpnState.Phase.On
-                    if (WifiTrust.resetOwed(change.leaving, markerServed, currentWifi() == change.net, live)) {
-                        runCatching { server?.resetNetwork() }
-                        if (trusted == null) markerServed = false
-                    }
+                    payWifiResetLocked()
                     // A pause that started or ended reads in the running notice at once, as the engine was just told, in
                     // the running setup's own words. Only a running tunnel has one, a hold alert is no pause text, and
                     // the pause change keeps the problem alert it finds.
@@ -2522,7 +2525,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     override fun underNetworkExtension() = false
     override fun includeAllNetworks() = false
     override fun clearDNSCache() {}
-    override fun readWIFIState(): WIFIState? = trusted?.let { markerServed = true; WIFIState(it, "") }
+    override fun readWIFIState(): WIFIState? =
+        synchronized(wifiLock) { trusted?.also { markerServed = true } }?.let { WIFIState(it, "") }
     override fun localDNSTransport() = LocalDns(net)
     override fun sendNotification(n: io.nekohasekai.libbox.Notification) {}
     override fun cancelNotification(id: String, type: Int) {}

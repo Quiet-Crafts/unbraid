@@ -141,53 +141,74 @@ class WifiTrustTest {
     }
 
     @Test fun leavingATrustedWifiResets() {
-        assertTrue(WifiTrust.leaving(marker, 100L, null, 200L)) // trust withdrawn, another Wi-Fi on the interface
-        assertTrue(WifiTrust.leaving(marker, 100L, marker, 300L)) // another trusted Wi-Fi on the interface
+        assertTrue(WifiTrust.resetDueAfter(marker, 100L, null, 200L, true, false))
+        assertTrue(WifiTrust.resetDueAfter(marker, 100L, marker, 300L, true, false))
     }
 
-    @Test fun leavingOntoMobileDataNeedsNoReset() {
-        assertFalse(WifiTrust.leaving(marker, 100L, null, null)) // no network: the engine resets by itself
-        assertFalse(WifiTrust.leaving(marker, 100L, marker, null)) // mobile data: the engine resets by itself
+    @Test fun leavingOntoMobileDataNeedsReset() {
+        val mobile = WifiTrust.currentWifi(app.unbraid.data.MOBILE, 200L)
+        assertTrue(WifiTrust.resetDueAfter(marker, 100L, null, mobile, true, false))
+    }
+
+    @Test fun leavingViaNoNetworkStillOwesExactlyOneReset() {
+        val lost = WifiTrust.resetDueAfter(marker, 100L, null, null, true, false)
+        assertTrue(lost)
+        val arrived = WifiTrust.resetDueAfter(null, null, null, 200L, true, lost)
+        assertTrue(WifiTrust.payReset(arrived, markerServed = true, live = true))
+        // After successful payment, further untrusted changes owe nothing.
+        val paid = WifiTrust.resetDueAfter(null, 200L, null, 300L, false, false)
+        assertFalse(paid)
+        assertFalse(WifiTrust.payReset(paid, markerServed = true, live = true))
+    }
+
+    @Test fun trustingAgainBeforeDeliveryDoesNotCancelTheReset() {
+        val due = WifiTrust.resetDueAfter(marker, 100L, null, null, true, false)
+        val returned = WifiTrust.resetDueAfter(null, null, marker, 200L, true, due)
+        assertTrue(WifiTrust.payReset(returned, markerServed = true, live = true))
     }
 
     @Test fun arrivingNeedsNoReset() {
-        assertFalse(WifiTrust.leaving(null, null, marker, 100L))
-        assertFalse(WifiTrust.leaving(null, 200L, marker, 100L))
+        assertFalse(WifiTrust.resetDueAfter(null, null, marker, 100L, true, false))
+        assertFalse(WifiTrust.resetDueAfter(null, 200L, marker, 100L, true, false))
     }
 
     @Test fun anotherTrustedNetworkResets() {
-        assertTrue(WifiTrust.leaving(marker, 100L, marker, 200L))
-        assertFalse(WifiTrust.leaving(marker, 100L, marker, 100L))
+        assertTrue(WifiTrust.resetDueAfter(marker, 100L, marker, 200L, true, false))
+        assertFalse(WifiTrust.resetDueAfter(marker, 100L, marker, 100L, true, false))
     }
 
     @Test fun untrustedToUntrustedNeedsNoReset() {
-        assertFalse(WifiTrust.leaving(null, null, null, null))
-        assertFalse(WifiTrust.leaving(null, 100L, null, 200L))
-        assertFalse(WifiTrust.leaving(null, null, null, 100L))
+        assertFalse(WifiTrust.resetDueAfter(null, null, null, null, true, false))
+        assertFalse(WifiTrust.resetDueAfter(null, 100L, null, 200L, true, false))
+        assertFalse(WifiTrust.resetDueAfter(null, null, null, 100L, true, false))
     }
 
     @Test fun switchingOffWhileTrustedResets() {
-        assertTrue(WifiTrust.leaving(marker, 100L, null, 100L))
+        assertTrue(WifiTrust.resetDueAfter(marker, 100L, null, 100L, true, false))
     }
 
     @Test fun aFreshEngineThatReadTheMarkerIsReset() {
-        // Trust left on the Wi-Fi it was decided on, and the engine read the marker and is still live On.
-        assertTrue(WifiTrust.resetOwed(leaving = true, markerServed = true, stillOnThatWifi = true, live = true))
+        assertTrue(WifiTrust.payReset(due = true, markerServed = true, live = true))
     }
 
     @Test fun anEngineThatNeverReadTheMarkerIsNotReset() {
         // Nothing was opened straight to home, so there is nothing old to drop.
-        assertFalse(WifiTrust.resetOwed(leaving = true, markerServed = false, stillOnThatWifi = true, live = true))
+        assertFalse(WifiTrust.resetDueAfter(marker, 100L, null, 200L, false, false))
+        assertFalse(WifiTrust.payReset(due = true, markerServed = false, live = true))
     }
 
-    @Test fun noResetOnceThePhoneLeftThatWifi() {
-        // The interface change resets the engine for itself.
-        assertFalse(WifiTrust.resetOwed(leaving = true, markerServed = true, stillOnThatWifi = false, live = true))
+    @Test fun aReplacementEngineOwesNoOldReset() {
+        assertTrue(WifiTrust.resetDueAfter(marker, 100L, null, null, true, false))
+        // Replacement clears both flags, even if the new engine later reads a marker.
+        val due = WifiTrust.resetDueAfter(null, null, marker, 200L, false, false)
+        assertFalse(WifiTrust.payReset(due, markerServed = true, live = true))
     }
 
     @Test fun noResetWhileStopping() {
         // A Stop or a revoke on its way takes the engine with it, and a downgraded phase is no engine to reset.
-        assertFalse(WifiTrust.resetOwed(leaving = true, markerServed = true, stillOnThatWifi = true, live = false))
+        val due = WifiTrust.resetDueAfter(marker, 100L, null, null, true, false)
+        assertFalse(WifiTrust.payReset(due, markerServed = true, live = false))
+        assertTrue(WifiTrust.resetDueAfter(null, null, null, null, true, due))
     }
 
     @Test fun anOpenWifiIsNeverTrusted() {
