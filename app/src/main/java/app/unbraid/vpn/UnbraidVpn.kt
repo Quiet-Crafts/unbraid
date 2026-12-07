@@ -396,8 +396,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private var wifiSession = 0
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
     private var wifiLocationRegistered = false
-    /** Wi-Fi names last seen per Android network handle; cleared per handle on onLost and in full on unregister or lost location access. */
-    private var wifiSeen: Map<Long, String?> = emptyMap()
+    /** Wi-Fi name and security last seen per Android network handle; cleared per handle on onLost and in full on unregister or lost location access. */
+    private var wifiSeen: Map<Long, WifiTrust.Seen> = emptyMap()
     private var wifiWatch: Job? = null
 
     override fun onCreate() {
@@ -2147,7 +2147,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 val change = synchronized(wifiLock) {
                     if (wifiCallback !== this) return
-                    wifiSeen = wifiSeen + (network.networkHandle to WifiTrust.name((caps.transportInfo as? WifiInfo)?.ssid))
+                    val info = caps.transportInfo as? WifiInfo
+                    val handle = network.networkHandle
+                    val seen = WifiTrust.Seen(handle, WifiTrust.name(info?.ssid), WifiTrust.secured(info?.currentSecurityType ?: WifiInfo.SECURITY_TYPE_UNKNOWN))
+                    wifiSeen = wifiSeen + (handle to seen)
                     recomputeWifiTrust()
                 }
                 if (change != null) pushWifiState(change)
@@ -2201,7 +2204,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 // delivers a fresh WifiInfo instead of keeping the earlier <unknown ssid>.
                 if (reregisterIfUnknown && hadCallback && wifiCallback != null) {
                     val current = currentWifi()
-                    if (current != null && wifiSeen[current] == null && canReadWifiName()) {
+                    if (current != null && wifiSeen[current]?.name == null && canReadWifiName()) {
                         unregisterWifiCallback()
                         registerWifiCallback()
                     }

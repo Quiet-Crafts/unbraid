@@ -1,5 +1,6 @@
 package app.unbraid
 
+import android.net.wifi.WifiInfo
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.WifiTrust
 import org.junit.Assert.assertEquals
@@ -13,6 +14,8 @@ class WifiTrustTest {
     private val trusted = listOf("Home Wi-Fi")
     private val marker = Compiler.TRUSTED_WIFI
 
+    private fun seenWifi(network: Long, name: String?, secure: Boolean = true) = WifiTrust.Seen(network, name, secure)
+
     private fun decide(
         on: Boolean = true,
         names: List<String> = trusted,
@@ -22,7 +25,7 @@ class WifiTrustTest {
         lan: Boolean = true,
         samePeer: Boolean = true,
         observing: Boolean = true,
-        seen: WifiTrust.Seen? = WifiTrust.Seen(100L, "Home Wi-Fi"),
+        seen: WifiTrust.Seen? = seenWifi(100L, "Home Wi-Fi"),
         current: Long? = 100L,
     ) = WifiTrust.decide(on, names, fine, background, locationOn, lan, samePeer, observing, seen, current)
 
@@ -32,7 +35,7 @@ class WifiTrustTest {
         assertEquals("\"Quoted\"", WifiTrust.name("\"\"Quoted\"\""))
         assertEquals(
             Compiler.TRUSTED_WIFI,
-            decide(seen = WifiTrust.Seen(100L, WifiTrust.name("\"Home Wi-Fi\""))),
+            decide(seen = seenWifi(100L, WifiTrust.name("\"Home Wi-Fi\""))),
         )
     }
 
@@ -42,13 +45,13 @@ class WifiTrustTest {
         assertNull(WifiTrust.name("\"Home"))
         assertNull(WifiTrust.name("Home\""))
         assertNull(WifiTrust.name("\""))
-        assertNull(decide(names = listOf("486f6d65"), seen = WifiTrust.Seen(100L, WifiTrust.name("486f6d65"))))
+        assertNull(decide(names = listOf("486f6d65"), seen = seenWifi(100L, WifiTrust.name("486f6d65"))))
     }
 
     @Test fun unknownSsidIsNotTrusted() {
         assertNull(WifiTrust.name("<unknown ssid>"))
         assertNull(WifiTrust.name("\"<unknown ssid>\""))
-        assertNull(decide(names = listOf("<unknown ssid>"), seen = WifiTrust.Seen(100L, WifiTrust.name("<unknown ssid>"))))
+        assertNull(decide(names = listOf("<unknown ssid>"), seen = seenWifi(100L, WifiTrust.name("<unknown ssid>"))))
     }
 
     @Test fun blankIsNotTrusted() {
@@ -56,13 +59,13 @@ class WifiTrustTest {
         assertNull(WifiTrust.name(""))
         assertNull(WifiTrust.name("\"\""))
         assertNull(WifiTrust.name("\"   \""))
-        assertNull(decide(names = listOf("", "   "), seen = WifiTrust.Seen(100L, "   ")))
+        assertNull(decide(names = listOf("", "   "), seen = seenWifi(100L, "   ")))
     }
 
     @Test fun caseMatters() {
-        assertNull(decide(names = listOf("home wi-fi"), seen = WifiTrust.Seen(100L, "Home Wi-Fi")))
-        assertNull(decide(names = listOf("HOME WI-FI"), seen = WifiTrust.Seen(100L, "Home Wi-Fi")))
-        assertEquals(Compiler.TRUSTED_WIFI, decide(names = listOf("Home Wi-Fi"), seen = WifiTrust.Seen(100L, "Home Wi-Fi")))
+        assertNull(decide(names = listOf("home wi-fi"), seen = seenWifi(100L, "Home Wi-Fi")))
+        assertNull(decide(names = listOf("HOME WI-FI"), seen = seenWifi(100L, "Home Wi-Fi")))
+        assertEquals(Compiler.TRUSTED_WIFI, decide(names = listOf("Home Wi-Fi"), seen = seenWifi(100L, "Home Wi-Fi")))
     }
 
     @Test fun featureOffIsNull() {
@@ -80,8 +83,8 @@ class WifiTrustTest {
     }
 
     @Test fun aNameFromThePreviousNetworkIsNotTrusted() {
-        assertNull(decide(seen = WifiTrust.Seen(100L, "Home Wi-Fi"), current = 200L))
-        assertNull(decide(seen = WifiTrust.Seen(100L, "Home Wi-Fi"), current = null))
+        assertNull(decide(seen = seenWifi(100L, "Home Wi-Fi"), current = 200L))
+        assertNull(decide(seen = seenWifi(100L, "Home Wi-Fi"), current = null))
     }
 
     @Test fun lossClearsAtOnce() {
@@ -106,7 +109,7 @@ class WifiTrustTest {
     }
 
     @Test fun locationUnavailableClearsCachedNames() {
-        val cached = mapOf(100L to "Home Wi-Fi")
+        val cached = mapOf(100L to seenWifi(100L, "Home Wi-Fi"))
         assertEquals(cached, WifiTrust.keepSeen(cached, fine = true, background = true, locationOn = true))
         val afterLocationOff = WifiTrust.keepSeen(cached, fine = true, background = true, locationOn = false)
         assertNull(WifiTrust.seenFor(afterLocationOff, 100L))
@@ -116,7 +119,7 @@ class WifiTrustTest {
     }
 
     @Test fun aNameSeenOnAnotherNetworkThanTheOneInUseIsNotTrusted() {
-        val byNetwork = mapOf(100L to "Home Wi-Fi", 200L to "Guest Wi-Fi")
+        val byNetwork = mapOf(100L to seenWifi(100L, "Home Wi-Fi"), 200L to seenWifi(200L, "Guest Wi-Fi"))
         val otherWifi = WifiTrust.currentWifi(app.unbraid.data.WIFI, 200L)
         assertNull(decide(seen = WifiTrust.seenFor(byNetwork, otherWifi), current = otherWifi))
         val mobile = WifiTrust.currentWifi(app.unbraid.data.MOBILE, 100L)
@@ -155,5 +158,40 @@ class WifiTrustTest {
 
     @Test fun switchingOffWhileTrustedResets() {
         assertTrue(WifiTrust.leaving(marker, 100L, null, 100L))
+    }
+
+    @Test fun anOpenWifiIsNeverTrusted() {
+        assertFalse(WifiTrust.secured(WifiInfo.SECURITY_TYPE_OPEN))
+        assertNull(decide(seen = WifiTrust.Seen(100L, "Home Wi-Fi")))
+        assertNull(decide(seen = WifiTrust.Seen(100L, "Home Wi-Fi", WifiTrust.secured(WifiInfo.SECURITY_TYPE_OPEN))))
+    }
+
+    @Test fun anEnhancedOpenWifiIsNeverTrusted() {
+        assertFalse(WifiTrust.secured(WifiInfo.SECURITY_TYPE_OWE))
+        assertNull(decide(seen = WifiTrust.Seen(100L, "Home Wi-Fi", WifiTrust.secured(WifiInfo.SECURITY_TYPE_OWE))))
+    }
+
+    @Test fun anUnknownSecurityIsNeverTrusted() {
+        assertFalse(WifiTrust.secured(WifiInfo.SECURITY_TYPE_UNKNOWN))
+        assertFalse(WifiTrust.secured(WifiInfo.SECURITY_TYPE_WEP))
+        assertFalse(WifiTrust.secured(WifiInfo.SECURITY_TYPE_OSEN))
+        assertFalse(WifiTrust.secured(999))
+        assertNull(decide(seen = WifiTrust.Seen(100L, "Home Wi-Fi", WifiTrust.secured(WifiInfo.SECURITY_TYPE_UNKNOWN))))
+    }
+
+    @Test fun aPasswordWifiIsTrusted() {
+        for (type in listOf(
+            WifiInfo.SECURITY_TYPE_PSK,
+            WifiInfo.SECURITY_TYPE_SAE,
+            WifiInfo.SECURITY_TYPE_EAP,
+            WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE,
+            WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE_192_BIT,
+            WifiInfo.SECURITY_TYPE_WAPI_PSK,
+            WifiInfo.SECURITY_TYPE_WAPI_CERT,
+            WifiInfo.SECURITY_TYPE_DPP,
+        )) {
+            assertTrue(WifiTrust.secured(type))
+            assertEquals(Compiler.TRUSTED_WIFI, decide(seen = WifiTrust.Seen(100L, "Home Wi-Fi", WifiTrust.secured(type))))
+        }
     }
 }
