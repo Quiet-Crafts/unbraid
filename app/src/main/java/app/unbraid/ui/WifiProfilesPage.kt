@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -55,7 +56,7 @@ import app.unbraid.vpn.WifiTrust
 
 /**
  * Pure helpers and composables for the "Switch by itself" section on the Profiles page when switching by Wi-Fi name
- * ([Setup.perWifi]) is turned on. When [Setup.perWifi] is off, the section stays byte-identical to its two-row form.
+ * ([Setup.perWifi]) is turned on, plus the shared short caption and info dialog.
  */
 
 internal const val ANY_OTHER_WIFI = "Any other Wi-Fi"
@@ -70,6 +71,11 @@ internal const val WIFI_NAME_TOO_LONG = "A Wi-Fi name is at most 32 bytes."
 internal const val WIFI_NAME_CONTROL = "A Wi-Fi name can't have control characters."
 internal const val WIFI_NAME_INVALID = "That isn't a valid Wi-Fi name."
 internal const val NO_READY_PROFILES = "No profile is ready to switch to yet."
+internal const val SWITCH_BY_ITSELF_SHORT_NOTE = "Switches by itself a few seconds after the network changes, never while $APP is open."
+internal const val SWITCH_BY_ITSELF_INFO_TITLE = "Switch by itself"
+internal const val SWITCH_BY_ITSELF_INFO_LABEL = "About switching by itself"
+internal const val SWITCH_BY_ITSELF_INFO_OK = "OK"
+internal const val SWITCH_BY_ITSELF_FOOTER_NOTE = "The first three are also Quick Settings tiles and launcher shortcuts. Removing a route moves its apps to each profile's default route. A profile whose default it is needs a new default first."
 
 internal const val ON_NET_PER_WIFI_NOTE = "Switches while $APP is connected, a few seconds after the phone moves to another network, and not while $APP is open on screen. " +
     "A Wi-Fi with its own profile wins over Any other Wi-Fi. The name must match exactly, and another network can copy a name. " +
@@ -112,6 +118,14 @@ internal data class ReassignPrompt(
 
 /** Result of validating a typed Wi-Fi name against [wifiRuleName] (verbatim, no trimming). */
 internal data class TypedWifiName(val name: String?, val error: String?)
+
+/** Copy for the "Switch by itself" info dialog: [body] is the full switching text, [footer] the second paragraph. */
+internal data class SwitchByItselfInfo(
+    val title: String,
+    val body: String,
+    val footer: String,
+    val confirm: String,
+)
 
 /**
  * Rows of the "Switch by itself" group. When [Setup.perWifi] is off, returns only the existing "On Wi-Fi" and
@@ -160,8 +174,22 @@ internal fun wifiRuleRows(setup: Setup): List<SwitchRuleRow> {
     return named + wifiRow + mobileRow
 }
 
-/** Caption under "Switch by itself": per-Wi-Fi wording when [perWifi] is on, today's [ON_NET_NOTE] when off. */
+/** Short caption shown inline under "Switch by itself" for both per-Wi-Fi on and off. */
+internal fun switchByItselfShortNote(perWifi: Boolean): String = SWITCH_BY_ITSELF_SHORT_NOTE
+
+/** Full explanation shown in the "Switch by itself" info dialog: per-Wi-Fi wording when [perWifi] is on, [ON_NET_NOTE] when off. */
 internal fun switchByItselfNote(perWifi: Boolean): String = if (perWifi) ON_NET_PER_WIFI_NOTE else ON_NET_NOTE
+
+/** Second paragraph of the "Switch by itself" info dialog, the same in both switch states. */
+internal fun switchByItselfFooter(perWifi: Boolean): String = SWITCH_BY_ITSELF_FOOTER_NOTE
+
+/** Dialog copy shown when tapping the info button next to "Switch by itself". */
+internal fun switchByItselfInfo(perWifi: Boolean): SwitchByItselfInfo = SwitchByItselfInfo(
+    title = SWITCH_BY_ITSELF_INFO_TITLE,
+    body = switchByItselfNote(perWifi),
+    footer = switchByItselfFooter(perWifi),
+    confirm = SWITCH_BY_ITSELF_INFO_OK,
+)
 
 /** Title of the picker prompt for a kind of network ([WIFI] or [MOBILE]). */
 internal fun onNetPickerTitle(kind: String, perWifi: Boolean): String = when {
@@ -328,7 +356,7 @@ internal fun LazyListScope.perWifiSwitchSection(
         }
     }
     item(key = "wifiAdd") { AddWifiControls(add, error, onAddCurrent, onTypeName) }
-    item(key = "netNote") { Caption(switchByItselfNote(true)) }
+    item(key = "netNote") { Caption(switchByItselfShortNote(true)) }
 }
 
 /** One named Wi-Fi row in the "Switch by itself" group: tap row to pick profile, tap close to remove. */
@@ -500,4 +528,26 @@ internal fun ReassignWifiDialog(
     Prompt(prompt.title, prompt.confirm, onConfirm, onDismiss) {
         Text(prompt.body, style = Type.sub)
     }
+}
+
+/** Full "Switch by itself" explanation dialog opened from the section's info button. */
+@Composable
+internal fun SwitchByItselfInfoDialog(
+    info: SwitchByItselfInfo,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Ink.surface,
+        titleContentColor = Ink.text,
+        textContentColor = Ink.dim,
+        title = { Text(info.title, style = Type.title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(info.body, style = Type.sub)
+                Text(info.footer, style = Type.sub)
+            }
+        },
+        confirmButton = { Secondary(info.confirm, onDismiss) },
+    )
 }

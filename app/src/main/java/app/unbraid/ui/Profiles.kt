@@ -63,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -72,6 +73,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -394,6 +396,7 @@ fun ProfilesPage(ui: Ui, setup: Setup, onBack: () -> Unit, onAdd: (empty: Boolea
     var rowPx by remember { mutableFloatStateOf(1f) }
     // The kind of network whose profile is being chosen.
     var picking by rememberSaveable { mutableStateOf<String?>(null) }
+    var showSwitchInfo by rememberSaveable { mutableStateOf(false) }
     // Named Wi-Fi picker, typed-name prompt, reassign confirmation, and save error (only while perWifi is on).
     var pickingWifi by rememberSaveable { mutableStateOf<String?>(null) }
     var pickingWifiConfirmReassign by rememberSaveable { mutableStateOf(false) }
@@ -482,93 +485,119 @@ fun ProfilesPage(ui: Ui, setup: Setup, onBack: () -> Unit, onAdd: (empty: Boolea
             onDismiss = { reassignWifi = null; reassignFrom = null; reassignTo = null },
         )
     }
-    Screen(
-        overline = "Routes", title = "Profiles",
-        sub = "${profiles.size} of $MAX_PROFILES · drag to reorder",
-        navigation = { IconTap(Icons.back, "Back", onBack) },
-        bottom = {
-            // At the limit the button greys and the reason sits beside it.
-            Row(Modifier.fillMaxWidth().padding(Gutter), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                if (profiles.size >= MAX_PROFILES) Text("$MAX_PROFILES profiles is the most. Delete one to add another.", style = Type.caption, color = Ink.dim, modifier = Modifier.weight(1f))
+    if (showSwitchInfo) {
+        SwitchByItselfInfoDialog(
+            info = switchByItselfInfo(setup.perWifi),
+            onDismiss = { showSwitchInfo = false },
+        )
+    }
+    Box(Modifier.fillMaxSize()) {
+        Screen(
+            overline = "Routes", title = "Profiles",
+            sub = "${profiles.size} of $MAX_PROFILES · drag to reorder",
+            navigation = { IconTap(Icons.back, "Back", onBack) },
+        ) {
+            itemsIndexed(profiles, key = { _, p -> "profile:" + p.name }) { i, p ->
+                val route = setup.route(p.defaultRoute)
+                val up = CustomAccessibilityAction("Move up") { ui.moveProfile(p.name, -1); true }
+                val down = CustomAccessibilityAction("Move down") { ui.moveProfile(p.name, 1); true }
                 Row(
-                    Modifier.height(56.dp).clip(RoundedCornerShape(28.dp)).background(if (profiles.size < MAX_PROFILES) Ink.accent else Ink.surfaceHigh)
-                        .combinedClickable(role = Role.Button, onLongClick = { onAdd(true) }, onClick = { onAdd(false) })
-                        .semantics { customActions = listOf(CustomAccessibilityAction("New empty profile") { onAdd(true); true }) }.padding(start = 18.dp, end = 22.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    Modifier.padding(horizontal = Gutter, vertical = 1.dp).onSizeChanged { rowPx = it.height.toFloat() }
+                        .graphicsLayer { translationY = if (dragging == p.name) drift else 0f; shadowElevation = if (dragging == p.name) 8f else 0f }
+                        .fillMaxWidth().heightIn(min = 64.dp).clip(groupShape(i, profiles.size)).background(Ink.surface)
+                        .semantics { customActions = listOfNotNull(up.takeIf { i > 0 }, down.takeIf { i < profiles.lastIndex }) }
+                        .padding(end = 4.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val lit = profiles.size < MAX_PROFILES
-                    AddMark(Icons.layers, if (lit) Ink.onAccent else Ink.faint, if (lit) Ink.onAccent else Ink.surfaceHigh, if (lit) Ink.accent else Ink.faint, if (lit) Ink.accent else Ink.surfaceHigh)
-                    Text("Add profile", style = Type.title, color = if (lit) Ink.onAccent else Ink.faint)
-                }
-            }
-        },
-    ) {
-        itemsIndexed(profiles, key = { _, p -> "profile:" + p.name }) { i, p ->
-            val route = setup.route(p.defaultRoute)
-            val up = CustomAccessibilityAction("Move up") { ui.moveProfile(p.name, -1); true }
-            val down = CustomAccessibilityAction("Move down") { ui.moveProfile(p.name, 1); true }
-            Row(
-                Modifier.padding(horizontal = Gutter, vertical = 1.dp).onSizeChanged { rowPx = it.height.toFloat() }
-                    .graphicsLayer { translationY = if (dragging == p.name) drift else 0f; shadowElevation = if (dragging == p.name) 8f else 0f }
-                    .fillMaxWidth().heightIn(min = 64.dp).clip(groupShape(i, profiles.size)).background(Ink.surface)
-                    .semantics { customActions = listOfNotNull(up.takeIf { i > 0 }, down.takeIf { i < profiles.lastIndex }) }
-                    .padding(end = 4.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // The handle: dragging past half a row moves the profile one place, and the drag carries on from there.
-                Box(
-                    Modifier.size(48.dp).pointerInput(p.name) {
-                        detectDragGestures(
-                            onDragStart = { dragging = p.name; drift = 0f },
-                            onDragEnd = { dragging = null; drift = 0f }, onDragCancel = { dragging = null; drift = 0f },
-                        ) { change, d ->
-                            change.consume()
-                            drift += d.y
-                            val now = ui.setup.value.profiles.indexOfFirst { it.name == p.name }
-                            if (drift > rowPx / 2 && now < ui.setup.value.profiles.lastIndex) { ui.moveProfile(p.name, 1); drift -= rowPx }
-                            else if (drift < -rowPx / 2 && now > 0) { ui.moveProfile(p.name, -1); drift += rowPx }
+                    // The handle: dragging past half a row moves the profile one place, and the drag carries on from there.
+                    Box(
+                        Modifier.size(48.dp).pointerInput(p.name) {
+                            detectDragGestures(
+                                onDragStart = { dragging = p.name; drift = 0f },
+                                onDragEnd = { dragging = null; drift = 0f }, onDragCancel = { dragging = null; drift = 0f },
+                            ) { change, d ->
+                                change.consume()
+                                drift += d.y
+                                val now = ui.setup.value.profiles.indexOfFirst { it.name == p.name }
+                                if (drift > rowPx / 2 && now < ui.setup.value.profiles.lastIndex) { ui.moveProfile(p.name, 1); drift -= rowPx }
+                                else if (drift < -rowPx / 2 && now > 0) { ui.moveProfile(p.name, -1); drift += rowPx }
+                            }
+                        },
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Icons.drag, null, Modifier.size(20.dp), tint = Ink.dim) }
+                    RouteMark(route?.code, if (route != null) Ink.route(route.hue) else Ink.direct, Modifier.clearAndSetSemantics {}, direct = route == null, hops = route?.hops ?: 1)
+                    Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(p.name, style = Type.title, color = Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                            if (p.name == setup.profile) Row(
+                                Modifier.height(24.dp).clip(RoundedCornerShape(12.dp)).background(Ink.accentContainer).padding(start = 6.dp, end = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) { Icon(Icons.check, null, Modifier.size(14.dp), tint = Ink.accent); Text("In use", style = Type.caption, color = Ink.accent) }
                         }
-                    },
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.drag, null, Modifier.size(20.dp), tint = Ink.dim) }
-                RouteMark(route?.code, if (route != null) Ink.route(route.hue) else Ink.direct, Modifier.clearAndSetSemantics {}, direct = route == null, hops = route?.hops ?: 1)
-                Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(p.name, style = Type.title, color = Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                        if (p.name == setup.profile) Row(
-                            Modifier.height(24.dp).clip(RoundedCornerShape(12.dp)).background(Ink.accentContainer).padding(start = 6.dp, end = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        ) { Icon(Icons.check, null, Modifier.size(14.dp), tint = Ink.accent); Text("In use", style = Type.caption, color = Ink.accent) }
+                        Text(summary(setup, p, reported), style = Type.caption, color = Ink.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Text(summary(setup, p, reported), style = Type.caption, color = Ink.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    IconTap(Icons.edit, "Edit ${p.name}", { onEdit(p.name) }, tint = Ink.dim)
                 }
-                IconTap(Icons.edit, "Edit ${p.name}", { onEdit(p.name) }, tint = Ink.dim)
             }
-        }
-        // With a profile to switch to: which one each kind of network takes, by itself.
-        if (profiles.isNotEmpty()) {
-            item(key = "netLabel") { SectionLabel("Switch by itself", tall = true) }
-            if (setup.perWifi) {
-                perWifiSwitchSection(
-                    setup = setup,
-                    add = addCurrent,
-                    error = wifiError,
-                    onPickNet = { wifiError = null; picking = it },
-                    onPickWifi = { wifiError = null; pickingWifi = it; pickingWifiConfirmReassign = false },
-                    onRemoveWifi = { wifiError = null; ui.setOnWifi(it, null) },
-                    onAddCurrent = { wifiError = null; pickingWifi = it; pickingWifiConfirmReassign = true },
-                    onTypeName = { wifiError = null; typingWifi = true },
-                )
-            } else {
-                itemsIndexed(NETS, key = { _, n -> "net:" + n.first }) { i, (kind, label) ->
-                    val name = setup.onNet[kind]
-                    GroupRow(i, NETS.size, label, onNetSub(setup, kind), onClick = { picking = kind },
-                        leading = { Box(Modifier.size(40.dp).clip(RoundedCornerShape(14.dp)).background(Ink.surfaceTop), contentAlignment = Alignment.Center) { Icon(if (kind == WIFI) Icons.router else Icons.phone, null, Modifier.size(22.dp), tint = Ink.text) } },
-                        trailing = { Text(name ?: "Don't switch", style = Label, color = if (name == null) Ink.dim else Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis) })
+            // With a profile to switch to: which one each kind of network takes, by itself.
+            if (profiles.isNotEmpty()) {
+                item(key = "netLabel") {
+                    SectionLabel("Switch by itself", tall = true) {
+                        IconTap(Icons.info, SWITCH_BY_ITSELF_INFO_LABEL, { showSwitchInfo = true }, tint = Ink.dim)
+                    }
                 }
-                item(key = "netNote") { Caption(ON_NET_NOTE) }
+                if (setup.perWifi) {
+                    perWifiSwitchSection(
+                        setup = setup,
+                        add = addCurrent,
+                        error = wifiError,
+                        onPickNet = { wifiError = null; picking = it },
+                        onPickWifi = { wifiError = null; pickingWifi = it; pickingWifiConfirmReassign = false },
+                        onRemoveWifi = { wifiError = null; ui.setOnWifi(it, null) },
+                        onAddCurrent = { wifiError = null; pickingWifi = it; pickingWifiConfirmReassign = true },
+                        onTypeName = { wifiError = null; typingWifi = true },
+                    )
+                } else {
+                    itemsIndexed(NETS, key = { _, n -> "net:" + n.first }) { i, (kind, label) ->
+                        val name = setup.onNet[kind]
+                        GroupRow(i, NETS.size, label, onNetSub(setup, kind), onClick = { picking = kind },
+                            leading = { Box(Modifier.size(40.dp).clip(RoundedCornerShape(14.dp)).background(Ink.surfaceTop), contentAlignment = Alignment.Center) { Icon(if (kind == WIFI) Icons.router else Icons.phone, null, Modifier.size(22.dp), tint = Ink.text) } },
+                            trailing = { Text(name ?: "Don't switch", style = Label, color = if (name == null) Ink.dim else Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                    }
+                    item(key = "netNote") { Caption(switchByItselfShortNote(false)) }
+                }
             }
+            item(key = "fabSpace") { Gap(88.dp) }
         }
-        item(key = "note") { Caption("The first three are also Quick Settings tiles and launcher shortcuts. Removing a route moves its apps to each profile's default route. A profile whose default it is needs a new default first.") }
+        // Floating add button over the list; at the limit it greys and the reason sits beside it.
+        val lit = profiles.size < MAX_PROFILES
+        Row(
+            Modifier.align(Alignment.BottomEnd).padding(Gutter),
+            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!lit) Text(
+                "$MAX_PROFILES profiles is the most. Delete one to add another.",
+                style = Type.caption, color = Ink.dim,
+                modifier = Modifier.weight(1f, fill = false)
+                    .shadow(4.dp, RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Ink.surfaceHigh)
+                    .border(1.dp, Ink.line, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            )
+            Box(
+                Modifier.size(56.dp)
+                    .shadow(6.dp, RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (lit) Ink.accent else Ink.surfaceHigh)
+                    .combinedClickable(role = Role.Button, onLongClick = { onAdd(true) }, onClick = { onAdd(false) })
+                    .semantics {
+                        contentDescription = "Add profile"
+                        customActions = listOf(CustomAccessibilityAction("New empty profile") { onAdd(true); true })
+                    },
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.add, null, Modifier.size(24.dp), tint = if (lit) Ink.onAccent else Ink.faint) }
+        }
     }
 }
