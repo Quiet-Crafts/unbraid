@@ -118,6 +118,14 @@ class WifiLineTest {
         assertEquals("Any other Wi-Fi: Don't switch", noDefaultWifi.usualRuleSub)
     }
 
+    /** The note names the two moments a switch can come, and never a switch while the app is on screen. */
+    @Test fun pickerNoteSaysWhenTheSwitchComes() {
+        assertEquals(
+            "Save only records the rule. Nothing switches while unbraid is open on screen: if the phone is on this Wi-Fi, unbraid switches a few seconds after you leave unbraid.",
+            WIFI_PICKER_NO_SWITCH_NOTE,
+        )
+    }
+
     @Test fun unassignedOffersAssign() {
         val setup = sampleSetup(
             perWifi = true,

@@ -140,6 +140,27 @@ class WifiTrustTest {
         assertEquals(Compiler.TRUSTED_WIFI, decide(seen = WifiTrust.seenFor(byNetwork, homeWifi), current = homeWifi))
     }
 
+    @Test fun servedOnTheNetworkItWasDecidedOn() {
+        assertEquals(marker, WifiTrust.served(marker, 100L, 100L))
+    }
+
+    @Test fun servedIsNullOnAnotherNetwork() {
+        // The phone moved on and the reader's refresh has not run yet: the engine reads no stale pause.
+        assertNull(WifiTrust.served(marker, 100L, 200L))
+        assertEquals(marker, WifiTrust.served(marker, 200L, 200L))
+    }
+
+    @Test fun servedIsNullWithoutBothNetworkHandles() {
+        assertNull(WifiTrust.served(marker, null, 100L))
+        assertNull(WifiTrust.served(marker, 100L, null))
+        assertNull(WifiTrust.served(marker, null, null))
+    }
+
+    @Test fun nothingTrustedIsNeverServed() {
+        assertNull(WifiTrust.served(null, 100L, 100L))
+        assertNull(WifiTrust.served(null, null, null))
+    }
+
     @Test fun leavingATrustedWifiResets() {
         assertTrue(WifiTrust.resetDueAfter(marker, 100L, null, 200L, true, false))
         assertTrue(WifiTrust.resetDueAfter(marker, 100L, marker, 300L, true, false))

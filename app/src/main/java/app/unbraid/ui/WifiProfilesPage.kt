@@ -273,7 +273,7 @@ internal fun reassignPrompt(name: String, from: String?, to: String): ReassignPr
         from = from,
         to = to,
         title = "Move $name to $to?",
-        body = "$name is assigned to $from now. From the next time the phone joins it, $APP switches to $to instead of $from.",
+        body = "$name is assigned to $from now. $APP switches to $to instead: a few seconds after you leave $APP if the phone is on it now, otherwise the next time the phone joins it.",
         confirm = "Move to $to",
     )
 }

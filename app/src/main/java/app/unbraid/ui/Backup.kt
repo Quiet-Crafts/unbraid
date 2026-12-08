@@ -591,7 +591,7 @@ fun sharedSitesNote(names: List<String>): String? {
  * never named: null when the setup has no Wi-Fi rule.
  */
 internal fun backupWifiNote(setup: Setup): String? =
-    null
+    setup.onWifi.size.takeIf { it > 0 }?.let { "Includes the profiles of ${count(it, "Wi-Fi network")}, by name." }
 
 /** What happens to this phone's home WireGuard, when it has one: a backup with keys brings its own, or none. */
 fun homeNote(keys: Boolean, backupHas: Boolean) = when {

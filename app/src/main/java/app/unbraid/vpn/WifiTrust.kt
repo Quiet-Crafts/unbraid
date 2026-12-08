@@ -57,7 +57,7 @@ object WifiTrust {
      * refresh that has not run yet can never open home traffic Direct on the new one.
      */
     fun served(trusted: String?, trustedNet: Long?, current: Long?): String? =
-        trusted
+        if (trusted != null && trustedNet != null && trustedNet == current) trusted else null
 
     /** The [Seen] entry recorded for [current] in [byNetwork], or null when [current] is unknown or unseen. */
     fun seenFor(byNetwork: Map<Long, Seen>, current: Long?): Seen? =
