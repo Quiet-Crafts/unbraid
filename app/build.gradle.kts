@@ -22,7 +22,7 @@ android {
         applicationId = "app.unbraid"
         minSdk = 33
         targetSdk = 37
-        versionCode = 107
+        versionCode = 108
         versionName = "3.4.3"
         ndk { abiFilters += "arm64-v8a" }
     }
