@@ -2539,7 +2539,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     override fun includeAllNetworks() = false
     override fun clearDNSCache() {}
     override fun readWIFIState(): WIFIState? =
-        synchronized(wifiLock) { trusted?.also { markerServed = true } }?.let { WIFIState(it, "") }
+        synchronized(wifiLock) { WifiTrust.served(trusted, trustedNet, currentWifi())?.also { markerServed = true } }
+            ?.let { WIFIState(it, "") }
     override fun localDNSTransport() = LocalDns(net)
     override fun sendNotification(n: io.nekohasekai.libbox.Notification) {}
     override fun cancelNotification(id: String, type: Int) {}

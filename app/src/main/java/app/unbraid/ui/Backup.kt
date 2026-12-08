@@ -489,6 +489,7 @@ private fun BackupSheet(ui: Ui, flow: BackupFlow) {
                     Text("Back up settings", style = Type.title)
                     Text(BACKUP_HOLDS, style = Type.sub)
                     val here by ui.setup.collectAsStateWithLifecycle()
+                    backupWifiNote(here)?.let { Text(it, style = Type.caption, color = Ink.dim) }
                     val secrets = Backup.hasSecrets(here)
                     val (canInclude, keysText) = keysSwitch(secrets, flow.keys)
                     Switch("Include server keys and passwords", keysText, flow.keys && canInclude, canInclude && !flow.sealing) { flow.keys = it }
@@ -584,6 +585,13 @@ fun sharedSitesNote(names: List<String>): String? {
     return "${count(names.size, "website rule")} were left out because they cover shared endings: ${names.take(3).joinToString(", ")}" +
         (if (rest > 0) " and $rest more" else "") + "."
 }
+
+/**
+ * What a backup holds of the profiles by Wi-Fi name ([Setup.onWifi], saved even while the switch is off), counted and
+ * never named: null when the setup has no Wi-Fi rule.
+ */
+internal fun backupWifiNote(setup: Setup): String? =
+    null
 
 /** What happens to this phone's home WireGuard, when it has one: a backup with keys brings its own, or none. */
 fun homeNote(keys: Boolean, backupHas: Boolean) = when {

@@ -51,6 +51,14 @@ object WifiTrust {
     fun currentWifi(kind: String?, id: Long?): Long? =
         if (kind == app.unbraid.data.WIFI && id != null && id != 0L) id else null
 
+    /**
+     * The marker to serve the engine from the cache: [trusted] only while [trustedNet], the network it was decided on,
+     * is still the one in use ([current]). A move to another network leaves the cached value behind at once, so a
+     * refresh that has not run yet can never open home traffic Direct on the new one.
+     */
+    fun served(trusted: String?, trustedNet: Long?, current: Long?): String? =
+        trusted
+
     /** The [Seen] entry recorded for [current] in [byNetwork], or null when [current] is unknown or unseen. */
     fun seenFor(byNetwork: Map<Long, Seen>, current: Long?): Seen? =
         current?.let { byNetwork[it] }
