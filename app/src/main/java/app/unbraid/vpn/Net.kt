@@ -134,7 +134,7 @@ internal fun own(active: Boolean, default: Link?, all: List<Link>) = choose(defa
 }
 
 /** Whether the followed network handle changed ([was] → [now]); false when equal, including both null. */
-internal fun networkMoved(was: Long?, now: Long?): Boolean = false
+internal fun networkMoved(was: Long?, now: Long?): Boolean = was != now
 
 /**
  * Whether a push is a move that may fix blocked routes ([NetMonitor.onChange]): another interface the engine was handed

@@ -121,7 +121,7 @@ class WifiLineTest {
     /** The note names the two moments a switch can come, and never a switch while the app is on screen. */
     @Test fun pickerNoteSaysWhenTheSwitchComes() {
         assertEquals(
-            "Save only records the rule. Nothing switches while unbraid is open on screen: if the phone is on this Wi-Fi, unbraid switches a few seconds after you leave unbraid.",
+            "Save only records the rule. Nothing switches while unbraid is open on screen. While unbraid is connected and the phone is on this Wi-Fi, it checks the rule a few seconds after you leave unbraid.",
             WIFI_PICKER_NO_SWITCH_NOTE,
         )
     }

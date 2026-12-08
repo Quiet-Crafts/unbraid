@@ -595,5 +595,14 @@ class NetSequencesTest {
         assertTrue(Regex("""why\?\.let \{ notSwitched\.value = NotSwitched\(to, n\.kind!!, n\.id, it, d\.left\)""").containsMatchIn(watch))
     }
 
+    /** Moving to another handle, losing a handle, or getting one from none is a move; staying on the same handle or none is not. */
+    @Test fun networkMovedReportsOnlyHandleChanges() {
+        assertTrue(app.unbraid.vpn.networkMoved(101L, 102L))
+        assertFalse(app.unbraid.vpn.networkMoved(101L, 101L))
+        assertTrue(app.unbraid.vpn.networkMoved(101L, null))
+        assertTrue(app.unbraid.vpn.networkMoved(null, 101L))
+        assertFalse(app.unbraid.vpn.networkMoved(null, null))
+    }
+
     private fun Random.nextKind() = if (nextBoolean()) WIFI else MOBILE
 }

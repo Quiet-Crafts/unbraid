@@ -245,7 +245,7 @@ class WifiProfilesPageTest {
         assertNotNull(prompt)
         assertEquals("Move Home-5G to Work?", prompt!!.title)
         assertEquals(
-            "Home-5G is assigned to Home now. unbraid switches to Work instead: a few seconds after you leave unbraid if the phone is on it now, otherwise the next time the phone joins it.",
+            "Home-5G is assigned to Home now. While unbraid is connected, it switches to Work instead: a few seconds after you leave unbraid if the phone is on it now, otherwise the next time the phone joins it.",
             prompt.body,
         )
         assertEquals("Move to Work", prompt.confirm)

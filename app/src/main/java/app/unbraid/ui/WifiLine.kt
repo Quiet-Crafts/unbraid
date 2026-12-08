@@ -84,7 +84,7 @@ internal const val WIFI_PICKER_USUAL = "Use the usual Wi-Fi rule"
 internal const val WIFI_PICKER_IN_USE = "In use now"
 internal const val WIFI_PICKER_REMOVE = "Remove"
 internal const val WIFI_PICKER_NO_SWITCH_NOTE =
-    "Save only records the rule. Nothing switches while $APP is open on screen: if the phone is on this Wi-Fi, $APP switches a few seconds after you leave $APP."
+    "Save only records the rule. Nothing switches while $APP is open on screen. While $APP is connected and the phone is on this Wi-Fi, it checks the rule a few seconds after you leave $APP."
 internal const val WIFI_PICKER_COPIED_NOTE =
     "Any network with exactly this name gets this profile, and a name can be copied."
 
