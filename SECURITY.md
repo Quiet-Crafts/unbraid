@@ -4,12 +4,18 @@ unbraid handles VPN credentials and decides where every connection goes, so secu
 
 ## Reporting a problem
 
-Please don't open a public issue for a security problem. Email info@unbraid.app instead, with "Security" in the
-subject line. Describe what you found, which version you tested (Settings, About & support) and, if you can, the
-steps to reproduce it. You'll get a reply within a few days.
+Please don't open a public issue for a security problem. Report it privately instead:
+
+- **On GitHub:** open the [Security tab](https://github.com/quiet-crafts/unbraid/security) and choose *Report a
+  vulnerability* ([direct link](https://github.com/quiet-crafts/unbraid/security/advisories/new)). Only you and the
+  maintainer see the report, and the fix can be discussed there.
+- **By email:** write to info@unbraid.app with "Security" in the subject line.
+
+Describe what you found, which version you tested (Settings, About & support) and, if you can, the steps to
+reproduce it. You'll get a reply within a few days.
 
 Please give a reasonable amount of time for a fix before you publish details. Fixed issues are mentioned in the
-release notes.
+release notes, and with your permission you're credited in the advisory.
 
 ## What counts
 
