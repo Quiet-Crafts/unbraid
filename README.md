@@ -85,8 +85,9 @@ without a VPN. Every app follows the *default route* unless you give it one of i
 - Block ads and trackers per route with the provider's own blocking, where it has some, or use a DNS filter
   instead: AdGuard DNS, AdGuard DNS Family, Cloudflare 1.1.1.2 or 1.1.1.3, NextDNS, Quad9, or a DNS server of your
   own. You choose whether it covers your VPN routes, Direct traffic or single Direct apps.
-- Save setups as profiles and let them switch by themselves on Wi-Fi and on mobile data. There are home-screen
-  widgets, a quick-settings tile, and a pause that reconnects by itself.
+- Save setups as profiles and let them switch by themselves on Wi-Fi and on mobile data. A Wi-Fi with a password
+  can have a profile of its own, by its name. There are home-screen widgets, a quick-settings tile, and a pause
+  that reconnects by itself.
 - Back up your setup to a file locked with a passphrase, and restore it on this phone or a new one. Before a
   restore, unbraid says what the backup changes: the DNS filter it adds (the service, your NextDNS profile or your
   own server's address) or switches to, and a home WireGuard tunnel it adds, with where that tunnel connects.
@@ -232,7 +233,8 @@ and Tailscale SSH are off. Letting them in, as options you turn on, is being wor
 ### Can I reach my home network while I use a VPN?
 
 Yes. With Tailscale, or with your router's WireGuard config added as a home tunnel, apps can reach devices at home
-and still use their VPN exit for everything else.
+and still use their VPN exit for everything else. When you're on your home Wi-Fi itself, *Pause on trusted Wi-Fi*
+reaches home devices directly instead of through the home WireGuard tunnel, while the rest of the VPN stays on.
 
 ### Does it have a kill switch?
 
@@ -377,7 +379,11 @@ sending only the app's name and version; off in Settings, About & support), a se
 tap to ask, and the direct connectivity check when every tunnel checked in a round fails.
 
 unbraid reads the list of installed apps on the phone so you can assign routes, and that list never leaves the
-phone. "Copy a report" in the app's settings only copies text to the clipboard: the phone model, Android version,
+phone. To read the name of the Wi-Fi you're on, for Wi-Fi profiles or *Pause on trusted Wi-Fi*, unbraid needs
+Android's location permission; it uses it only for that name. The Wi-Fi names you give it stay on the phone (Wi-Fi
+profile rules also go into your backup files; trusted Wi-Fi names don't), and unbraid never logs them, shows them
+in its notification or sends them anywhere.
+"Copy a report" in the app's settings only copies text to the clipboard: the phone model, Android version,
 app version, which providers and countries you use, and counts. It holds no keys, accounts, addresses or app names.
 
 App data is left out of Android's own backups. A backup file you save in Settings is locked with your passphrase
