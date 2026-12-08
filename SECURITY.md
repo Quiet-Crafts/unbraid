@@ -4,12 +4,11 @@ unbraid handles VPN credentials and decides where every connection goes, so secu
 
 ## Reporting a problem
 
-Please don't open a public issue for a security problem. Report it privately instead:
-
-- **On GitHub:** open the [Security tab](https://github.com/quiet-crafts/unbraid/security) and choose *Report a
-  vulnerability* ([direct link](https://github.com/quiet-crafts/unbraid/security/advisories/new)). Only you and the
-  maintainer see the report, and the fix can be discussed there.
-- **By email:** write to info@unbraid.app with "Security" in the subject line.
+Please don't put a security problem in a public issue, discussion or pull request. Report it privately on GitHub
+instead: open the [Security tab](https://github.com/quiet-crafts/unbraid/security) and choose *Report a vulnerability*
+([direct link](https://github.com/quiet-crafts/unbraid/security/advisories/new)). You need a free GitHub account.
+Only you and the maintainer can see the report, and the fix is discussed there. It becomes public only if the
+maintainer publishes it as an advisory once the fix is out. Please don't send security reports by email.
 
 Describe what you found, which version you tested (Settings, About & support) and, if you can, the steps to
 reproduce it. You'll get a reply within a few days.
@@ -25,7 +24,7 @@ unencrypted, a way for another app on the phone to read or change unbraid's sett
 files.
 
 Problems in sing-box itself are best reported to the [sing-box project](https://github.com/SagerNet/sing-box). If
-you're not sure where a problem belongs, send it here.
+you're not sure where a problem belongs, report it here.
 
 ## Backup files
 

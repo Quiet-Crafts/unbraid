@@ -385,7 +385,8 @@ App data is left out of Android's own backups. A backup file you save in Setting
 you choose, and provider sign-ins never do. The privacy policy, with every service the app talks to, is at
 [unbraid.app/privacy](https://unbraid.app/privacy).
 
-To report a security problem, see [SECURITY.md](SECURITY.md).
+To report a security problem, use GitHub's private [Report a vulnerability](https://github.com/quiet-crafts/unbraid/security/advisories/new)
+form, as [SECURITY.md](SECURITY.md) describes. Please don't open a public issue for it.
 
 ## Support the project
 
