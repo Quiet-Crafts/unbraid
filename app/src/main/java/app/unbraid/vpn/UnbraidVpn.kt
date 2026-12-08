@@ -429,6 +429,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         super.onCreate()
         cm = getSystemService(ConnectivityManager::class.java)
         net = NetMonitor(cm)
+        // Any move to another network, even on the same interface, makes the engine ask again for the trusted-Wi-Fi marker,
+        // which [readWIFIState] serves only for the network it was decided on. No engine yet: nothing to ask.
+        net.onNetworkMoved = { runCatching { server?.updateWIFIState() } }
         current = this
         registerReceiver(installed, android.content.IntentFilter().apply { addAction(Intent.ACTION_PACKAGE_ADDED); addAction(Intent.ACTION_PACKAGE_REMOVED); addDataScheme("package") }, RECEIVER_NOT_EXPORTED)
         scope.launch {
@@ -2067,6 +2070,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 runCatching { tun?.close() }; tun = null
                 stopWifiTrust()
                 wifiNames.stop()
+                net.onNetworkMoved = null
                 net.quit()
                 openTable(false)
                 forgetLookups(this@UnbraidVpn)

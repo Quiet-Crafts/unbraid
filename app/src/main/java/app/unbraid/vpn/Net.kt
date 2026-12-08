@@ -26,6 +26,8 @@ class NetMonitor(private val cm: ConnectivityManager) : ConnectivityManager.Netw
     @Volatile private var listener: InterfaceUpdateListener? = null
     /** Called when the phone moves to another network (not on the first one the engine gets). */
     @Volatile var onChange: (() -> Unit)? = null
+    /** Called whenever the followed network handle changes (including same-interface hops and loss). */
+    @Volatile var onNetworkMoved: (() -> Unit)? = null
     private val thread = HandlerThread("net").apply { start() }
     private val handler = Handler(thread.looper)
 
@@ -58,7 +60,7 @@ class NetMonitor(private val cm: ConnectivityManager) : ConnectivityManager.Netw
     // Every update the engine sees as a new interface closes all connections, so only real changes go through:
     // a loss waits briefly for the network to come back, and link changes on the same interface are ignored.
     @Volatile private var lost: Network? = null
-    private val lose = Runnable { if (network == lost) { network = null; AutoSwitch.seen(null); push() } }
+    private val lose = Runnable { val was = network; if (was == lost) { network = null; AutoSwitch.seen(null); if (networkMoved(was?.networkHandle, null)) onNetworkMoved?.invoke(); push() } }
     private val pusher = InterfacePush {
         val name = network?.let { cm.getLinkProperties(it)?.interfaceName }
         val index = name?.let { runCatching { NetworkInterface.getByName(it)?.index }.getOrNull() }
@@ -68,7 +70,7 @@ class NetMonitor(private val cm: ConnectivityManager) : ConnectivityManager.Netw
     // The switch by network learns of a new network in the same step as everything else here, so a pick made meanwhile
     // can't be noted for the network the phone just left. Without its capabilities yet, it is this network of a kind not
     // known yet (they follow in onCapabilitiesChanged).
-    override fun onAvailable(n: Network) { handler.removeCallbacks(lose); val was = network; network = n; AutoSwitch.seen(profileNet(n.networkHandle)); push(was = was?.networkHandle, now = n.networkHandle) }
+    override fun onAvailable(n: Network) { handler.removeCallbacks(lose); val was = network; network = n; AutoSwitch.seen(profileNet(n.networkHandle)); if (networkMoved(was?.networkHandle, n.networkHandle)) onNetworkMoved?.invoke(); push(was = was?.networkHandle, now = n.networkHandle) }
     override fun onLinkPropertiesChanged(n: Network, lp: LinkProperties) { if (n == network) push() }
     // Only the engine waits for a lost network to come back; for the switch by network the phone has left it.
     override fun onLost(n: Network) { if (n == network) { lost = n; AutoSwitch.lost(n.networkHandle); handler.postDelayed(lose, 3_000) } }
@@ -130,6 +132,9 @@ fun underlying(cm: ConnectivityManager): Own = runCatching {
 internal fun own(active: Boolean, default: Link?, all: List<Link>) = choose(default, all).let { o ->
     Own(o?.net, active && o == null)
 }
+
+/** Whether the followed network handle changed ([was] → [now]); false when equal, including both null. */
+internal fun networkMoved(was: Long?, now: Long?): Boolean = false
 
 /**
  * Whether a push is a move that may fix blocked routes ([NetMonitor.onChange]): another interface the engine was handed
