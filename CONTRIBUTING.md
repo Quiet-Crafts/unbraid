@@ -14,6 +14,7 @@ You can help in other ways:
 - Tell us when a provider changes something and unbraid stops connecting. These breakages are often the hardest
   to notice.
 - Suggest improvements to the guides on [unbraid.app](https://unbraid.app).
-- Report security problems privately, as described in [SECURITY.md](SECURITY.md).
+- Report security problems privately with GitHub's [Report a vulnerability](https://github.com/quiet-crafts/unbraid/security/advisories/new)
+  form, as described in [SECURITY.md](SECURITY.md), never in a public issue.
 
 If you find unbraid useful, a [donation](https://unbraid.app/donate/) helps keep it going.
