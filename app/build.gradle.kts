@@ -24,6 +24,7 @@ android {
         targetSdk = 37
         versionCode = 114
         versionName = "3.5.3"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += "arm64-v8a" }
     }
     signingConfigs {
@@ -102,4 +103,6 @@ dependencies {
     // Billing pulls Fragment 1.1.0, whose activity-result handling predates the launchers Unbraid uses.
     "playImplementation"("androidx.fragment:fragment:1.9.1")
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
 }

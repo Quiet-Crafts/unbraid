@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Column
@@ -182,6 +183,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     fun placeOf(pkg: String) = openedAs?.takeIf { pkg == open } ?: setup.routeOf(pkg)
     // A closed row that changed exit lands in its new group; follow it there if that is off-screen.
     val list = rememberLazyListState()
+    val scrollControls = LocalConfiguration.current.screenHeightDp < 480
     var land by remember(viewing) { mutableStateOf<String?>(null) }
     // Tapping Apps again closes the open app and the exit filter; the search stays. With neither, it scrolls to the top.
     OnReselect(Tab.Apps) {
@@ -221,27 +223,62 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     LaunchedEffect(shown, land) {
         val key = land ?: return@LaunchedEffect
         val at = shown.indexOfFirst { it.pkg == key }
-        if (at >= 0 && list.layoutInfo.visibleItemsInfo.none { it.key == key }) list.animateScrollToItem(at)
+        if (at >= 0 && list.layoutInfo.visibleItemsInfo.none { it.key == key }) {
+            list.animateScrollToItem(at + if (scrollControls) 1 else 0)
+        }
         // Cleared only now: clearing first would recompose with a new key and cancel the scroll on its way.
         if (land == key) land = null
+    }
+
+    val searchControls = @Composable {
+        if (viewing != null && viewing != setup.profile) Column(Modifier.padding(start = 24.dp, end = Gutter, bottom = 4.dp)) {
+            Text("Editing $viewing · not in use. ${setup.profile?.let { "$it is in use." } ?: "No profile is in use."}", style = Type.caption, color = Ink.dim)
+            if (setup.defaultRoute.isEmpty()) Text("Choose a default route on Routes", style = Type.caption, color = Ink.dim, modifier = Modifier.padding(top = 4.dp))
+            Row {
+                Secondary("Back to ${setup.profile ?: "current setup"}", { ui.view(null) })
+                if (setup.defaultRoute.isNotEmpty()) Secondary("Use $viewing", { switchTo(viewing.orEmpty()) })
+            }
+        }
+        AppsOrSites(sites) { sites = it }
+        if (sites) SearchField(siteQ, { siteQ = it }, "Search websites") else SearchField(q, { q = it }, "Search apps")
+    }
+    val listControls = @Composable {
+        // The same exits filter either list: the one in use is the open list's own.
+        val chosen = if (sites) siteFilter else filter
+        val choose = { id: String? -> if (sites) siteFilter = id else filter = id }
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Gutter, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip("All", Ink.text, chosen == null) { choose(null) }
+            // Two routes with one country code (NordVPN NL, Mullvad NL) are told apart by provider.
+            val filterRoutes = if (sites) siteRoutes else offered
+            filterRoutes.forEach { r ->
+                // Same code and source too (two WireGuard servers): the route's own name.
+                val label = when {
+                    filterRoutes.count { it.code == r.code } == 1 -> r.code
+                    filterRoutes.count { it.code == r.code && it.source == r.source } == 1 -> "${r.code} · ${r.source}"
+                    else -> "${r.code} · ${r.name}"
+                }
+                FilterChip(label, Ink.route(r.hue), chosen == r.id) { choose(r.id) }
+            }
+            if (!sites && setup.defaultRoute.isEmpty()) FilterChip("Not set", null, filter == "") { filter = "" }
+            FilterChip("Direct", Ink.direct, chosen == DIRECT, direct = true) { choose(DIRECT) }
+            FilterChip("Block", Ink.bad, chosen == BLOCK) { choose(BLOCK) }
+        }
+        // Keep the visibility control separate from the route filters.
+        if (!sites && disclosed) systemLine(system, showSystem)?.let { (text, action) ->
+            Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = Gutter), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(if (showSystem) Icons.eye else Icons.eyeOff, null, Modifier.size(18.dp), tint = Ink.dim)
+                Text(text, style = Type.caption, color = Ink.dim, modifier = Modifier.weight(1f))
+                // TalkBack hears "Show system apps", not a bare "Show".
+                Secondary(action, { showSystem = !showSystem }, Modifier.semantics { contentDescription = "$action system apps" })
+            }
+        }
     }
 
     Screen(
         state = list,
         // Before the app list may be read its counts are unknown, not 0.
         overline = if (disclosed) "${apps.size} installed" else "", title = "Apps", sub = listOfNotNull("$routed routed · $direct direct".takeIf { disclosed }, "$blocked blocked".takeIf { disclosed && blocked > 0 }, setup.sites.size.takeIf { it > 0 }?.let { if (it == 1) "1 website" else "$it websites" }).joinToString(" · "),
-        search = {
-            if (viewing != null && viewing != setup.profile) Column(Modifier.padding(start = 24.dp, end = Gutter, bottom = 4.dp)) {
-                Text("Editing $viewing · not in use. ${setup.profile?.let { "$it is in use." } ?: "No profile is in use."}", style = Type.caption, color = Ink.dim)
-                if (setup.defaultRoute.isEmpty()) Text("Choose a default route on Routes", style = Type.caption, color = Ink.dim, modifier = Modifier.padding(top = 4.dp))
-                Row {
-                    Secondary("Back to ${setup.profile ?: "current setup"}", { ui.view(null) })
-                    if (setup.defaultRoute.isNotEmpty()) Secondary("Use $viewing", { switchTo(viewing.orEmpty()) })
-                }
-            }
-            AppsOrSites(sites) { sites = it }
-            if (sites) SearchField(siteQ, { siteQ = it }, "Search websites") else SearchField(q, { q = it }, "Search apps")
-        },
+        search = searchControls.takeUnless { scrollControls },
         // Websites are added from the bar under their list, where Profiles has Add profile.
         bottom = if (!sites) null else { { AddSiteBar(siteRoom(setup)) { addSite = true } } },
         belowSearch = {
@@ -251,37 +288,16 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
                 val (text, action) = refusedSwitch(f)
                 Notice(Icons.error, Ink.bad, text, action, dismiss = { ui.switchFailed.value = null }, live = true) { switchTo(f.to) }
             }
-            // The same exits filter either list: the one in use is the open list's own.
-            val chosen = if (sites) siteFilter else filter
-            val choose = { id: String? -> if (sites) siteFilter = id else filter = id }
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Gutter, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip("All", Ink.text, chosen == null) { choose(null) }
-                // Two routes with one country code (NordVPN NL, Mullvad NL) are told apart by provider.
-                val filterRoutes = if (sites) siteRoutes else offered
-                filterRoutes.forEach { r ->
-                    // Same code and source too (two WireGuard servers): the route's own name.
-                    val label = when {
-                        filterRoutes.count { it.code == r.code } == 1 -> r.code
-                        filterRoutes.count { it.code == r.code && it.source == r.source } == 1 -> "${r.code} · ${r.source}"
-                        else -> "${r.code} · ${r.name}"
-                    }
-                    FilterChip(label, Ink.route(r.hue), chosen == r.id) { choose(r.id) }
-                }
-                if (!sites && setup.defaultRoute.isEmpty()) FilterChip("Not set", null, filter == "") { filter = "" }
-                FilterChip("Direct", Ink.direct, chosen == DIRECT, direct = true) { choose(DIRECT) }
-                FilterChip("Block", Ink.bad, chosen == BLOCK) { choose(BLOCK) }
-            }
-            // System apps: a sentence of its own, not a chip, so it never reads as a route or scrolls off screen.
-            if (!sites && disclosed) systemLine(system, showSystem)?.let { (text, action) ->
-                Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = Gutter), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(if (showSystem) Icons.eye else Icons.eyeOff, null, Modifier.size(18.dp), tint = Ink.dim)
-                    Text(text, style = Type.caption, color = Ink.dim, modifier = Modifier.weight(1f))
-                    // TalkBack hears "Show system apps", not a bare "Show".
-                    Secondary(action, { showSystem = !showSystem }, Modifier.semantics { contentDescription = "$action system apps" })
-                }
-            }
+            if (!scrollControls) listControls()
         },
     ) {
+        // At short heights the controls take up the list's space when they are pinned above it.
+        if (scrollControls) item(key = "apps-controls") {
+            Column {
+                searchControls()
+                listControls()
+            }
+        }
         if (sites) {
             websites(ui, setup, siteRoutes, shownSites(setup, siteQ.trim(), siteFilter), siteQ.trim(), siteFilter, { siteFilter = null }, openSite, { openSite = it }, outside = !lockdown && setup.apps.keys.any(setup::outside))
             return@Screen
