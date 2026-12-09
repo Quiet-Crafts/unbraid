@@ -558,16 +558,20 @@ class NetSequencesTest {
      */
     @Test fun theGlueFeedsTheModelWhereItActs() {
         val net = java.io.File("src/main/java/app/unbraid/vpn/Net.kt").readText()
-        assertTrue(Regex("""override fun onAvailable\(n: Network\) \{[^\n]*network = n;[^\n]*AutoSwitch\.seen\(""").containsMatchIn(net))
-        assertTrue(Regex("""private val lose = Runnable \{[^\n]*AutoSwitch\.seen\(null\)""").containsMatchIn(net))
+        val expiredLoss = net.substringAfter("private val lose = Runnable").substringBefore("private val pusher")
+        val lost = net.substringAfter("override fun onLost").substringBefore("override fun onCapabilitiesChanged")
+        assertTrue(expiredLoss.contains("AutoSwitch.seen(null)"))
         // A loss reaches the model at once, before the engine's wait for the network to come back.
-        assertTrue(Regex("""override fun onLost\(n: Network\) \{ if \(n == network\) \{[^\n]*AutoSwitch\.lost\(n\.networkHandle\);[^\n]*postDelayed\(lose""").containsMatchIn(net))
+        assertTrue(lost.contains("if (n != network || n == lost) return"))
+        assertTrue(lost.indexOf("AutoSwitch.lost(n.networkHandle)") in 0 until lost.indexOf("handler.postDelayed(lose"))
+
         // A network without its capabilities yet is seen as itself, of a kind not known yet, not as no network.
         val available = net.substringAfter("override fun onAvailable").substringBefore("override fun onLinkPropertiesChanged")
-        assertTrue(available.contains("AutoSwitch.seen(profileNet(n.networkHandle))"))
+        val assignment = available.indexOf("network = n")
+        assertTrue(assignment >= 0 && available.indexOf("AutoSwitch.seen(profileNet(n.networkHandle))") > assignment)
         assertFalse(available.contains("getNetworkCapabilities"))
-        val capabilities = net.substringAfter("override fun onCapabilitiesChanged").substringBefore("private fun push")
-        assertTrue(capabilities.substringBefore("AutoSwitch.seen(link(n, caps).net)").contains("if (n != network) return"))
+        val capabilities = net.substringAfter("override fun onCapabilitiesChanged").substringBefore("private fun confirmInterface")
+        assertTrue(capabilities.substringBefore("AutoSwitch.seen(link(n, caps).net)").contains("if (n != network || n == lost) return"))
         assertTrue(capabilities.contains("AutoSwitch.seen(link(n, caps).net)"))
         assertTrue(Regex("""fun stop\(\) \{[^\n]*AutoSwitch\.unwatched\(\)""").containsMatchIn(net))
         assertFalse(net.contains("AutoSwitch.net.value ="))

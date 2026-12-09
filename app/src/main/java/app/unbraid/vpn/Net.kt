@@ -19,6 +19,16 @@ import java.net.NetworkInterface
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 
+/** One Android callback-confirmed interface, also used to answer the engine's inventory refresh. */
+internal data class FollowedInterface(
+    val network: Network,
+    val device: NetworkInterface,
+    val capabilities: NetworkCapabilities,
+)
+
+private fun interfaceNamed(name: String?): NetworkInterface? =
+    name?.let { runCatching { NetworkInterface.getByName(it) }.getOrNull() }?.takeIf { it.index > 0 }
+
 /** Tracks the underlying (non-VPN) default network and tells sing-box which interface to bind to. */
 class NetMonitor(private val cm: ConnectivityManager) : ConnectivityManager.NetworkCallback() {
     @Volatile var network: Network? = null
@@ -32,7 +42,24 @@ class NetMonitor(private val cm: ConnectivityManager) : ConnectivityManager.Netw
     private val handler = Handler(thread.looper)
 
     fun start() {
-        network = cm.activeNetwork
+        handler.removeCallbacks(lose)
+        lost = null
+        pendingCapabilities = null
+        pendingLink = null
+        confirmedInterface = null
+        network = null
+        // Bootstrap an engine that attaches before the callbacks arrive. Only the callback path
+        // selects an interface after registration.
+        val active = cm.activeNetwork
+        val caps = active?.let(cm::getNetworkCapabilities)
+        if (active != null && caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        ) {
+            network = active
+            confirmedInterface = interfaceNamed(cm.getLinkProperties(active)?.interfaceName)
+                ?.let { FollowedInterface(active, it, caps) }
+        }
         cm.registerBestMatchingNetworkCallback(
             NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -57,28 +84,85 @@ class NetMonitor(private val cm: ConnectivityManager) : ConnectivityManager.Netw
         if (l != null) handler.post { push(force = true) }
     }
 
-    // Every update the engine sees as a new interface closes all connections, so only real changes go through:
-    // a loss waits briefly for the network to come back, and link changes on the same interface are ignored.
+    // Network callbacks and the loss timer run on the net thread. The engine can read the
+    // confirmed interface from its own thread, including during listener attachment.
     @Volatile private var lost: Network? = null
-    private val lose = Runnable { val was = network; if (was == lost) { network = null; AutoSwitch.seen(null); if (networkMoved(was?.networkHandle, null)) onNetworkMoved?.invoke(); push() } }
+    private var pendingCapabilities: NetworkCapabilities? = null
+    private var pendingLink: LinkProperties? = null
+    @Volatile private var confirmedInterface: FollowedInterface? = null
+
+    internal val defaultInterface: FollowedInterface?
+        get() = confirmedInterface?.takeIf { it.network == network && it.network != lost }
+
+    private val lose = Runnable {
+        val was = network
+        if (was != null && was == lost) {
+            network = null
+            confirmedInterface = null
+            pendingCapabilities = null
+            pendingLink = null
+            AutoSwitch.seen(null)
+            onNetworkMoved?.invoke()
+            push()
+        }
+    }
     private val pusher = InterfacePush {
-        val name = network?.let { cm.getLinkProperties(it)?.interfaceName }
-        val index = name?.let { runCatching { NetworkInterface.getByName(it)?.index }.getOrNull() }
-        if (name == null || index == null) "" to -1 else name to index
+        defaultInterface?.device?.let { it.name to it.index } ?: ("" to -1)
     }
 
-    // The switch by network learns of a new network in the same step as everything else here, so a pick made meanwhile
-    // can't be noted for the network the phone just left. Without its capabilities yet, it is this network of a kind not
-    // known yet (they follow in onCapabilitiesChanged).
-    override fun onAvailable(n: Network) { handler.removeCallbacks(lose); val was = network; network = n; AutoSwitch.seen(profileNet(n.networkHandle)); if (networkMoved(was?.networkHandle, n.networkHandle)) onNetworkMoved?.invoke(); push(was = was?.networkHandle, now = n.networkHandle) }
-    override fun onLinkPropertiesChanged(n: Network, lp: LinkProperties) { if (n == network) push() }
+    override fun onAvailable(n: Network) {
+        handler.removeCallbacks(lose)
+        val was = network
+        if (n == lost && confirmedInterface?.network == n) confirmedInterface = null
+        lost = null
+        pendingCapabilities = null
+        pendingLink = null
+        network = n
+        // Profiles and trusted Wi-Fi must stop using the previous handle immediately.
+        AutoSwitch.seen(profileNet(n.networkHandle))
+        if (networkMoved(was?.networkHandle, n.networkHandle)) onNetworkMoved?.invoke()
+    }
+
+    override fun onLinkPropertiesChanged(n: Network, lp: LinkProperties) {
+        if (n != network || n == lost) return
+        pendingLink = lp
+        confirmInterface(n)
+    }
+
     // Only the engine waits for a lost network to come back; for the switch by network the phone has left it.
-    override fun onLost(n: Network) { if (n == network) { lost = n; AutoSwitch.lost(n.networkHandle); handler.postDelayed(lose, 3_000) } }
+    override fun onLost(n: Network) {
+        if (n != network || n == lost) return
+        lost = n
+        AutoSwitch.lost(n.networkHandle)
+        handler.postDelayed(lose, 3_000)
+    }
+
     // The VPN itself is never metered (Android would warn about every app); a combined speed test asks first on a metered one.
     override fun onCapabilitiesChanged(n: Network, caps: NetworkCapabilities) {
-        if (n != network) return
+        if (n != network || n == lost) return
         UnbraidVpn.metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
         AutoSwitch.seen(link(n, caps).net)
+        pendingCapabilities = caps
+        confirmInterface(n)
+    }
+
+    private fun confirmInterface(n: Network) {
+        val caps = pendingCapabilities ?: return
+        val link = pendingLink ?: return
+        val device = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) interfaceNamed(link.interfaceName) else null
+        if (device == null) {
+            // A new handle may still be taking shape. A confirmed interface on this handle
+            // has actually gone away if its link callback no longer identifies a usable one.
+            if (confirmedInterface?.network == n) {
+                confirmedInterface = null
+                push()
+            }
+            return
+        }
+        val was = confirmedInterface?.network?.networkHandle
+        // Native delivery can immediately call getInterfaces(), so publish the same row first.
+        confirmedInterface = FollowedInterface(n, device, caps)
+        push(was = was, now = n.networkHandle)
     }
 
     /** Not [force]d: a real move to another network ([was] → [now], by Android's handle, when known), which may fix blocked routes ([onChange]). */
@@ -87,6 +171,21 @@ class NetMonitor(private val cm: ConnectivityManager) : ConnectivityManager.Netw
         val sent = pusher.push(force) { l.updateDefaultInterface(it.first, it.second, false, false) }
         if (!force && netMoved(sent, was, now)) onChange?.invoke()
     }
+}
+
+/** Include the confirmed default even if a synchronous Android inventory has not caught up yet. */
+internal fun physicalInterfaces(cm: ConnectivityManager, selected: FollowedInterface?): List<Pair<NetworkInterface, NetworkCapabilities>> {
+    val devices = NetworkInterface.getNetworkInterfaces().toList().associateBy { it.name }
+    val others = cm.allNetworks.mapNotNull { n ->
+        if (n == selected?.network) return@mapNotNull null
+        val lp = cm.getLinkProperties(n) ?: return@mapNotNull null
+        val caps = cm.getNetworkCapabilities(n) ?: return@mapNotNull null
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return@mapNotNull null
+        val device = devices[lp.interfaceName] ?: return@mapNotNull null
+        if (device.index == selected?.device?.index) return@mapNotNull null
+        device to caps
+    }
+    return listOfNotNull(selected?.let { it.device to it.capabilities }) + others
 }
 
 /** A connection stays identifiable until it is lost, including while it has no matching profile rule. */

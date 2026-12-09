@@ -2565,12 +2565,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     override fun startDefaultInterfaceMonitor(l: InterfaceUpdateListener) = net.listen(l)
     override fun closeDefaultInterfaceMonitor(l: InterfaceUpdateListener) = net.listen(null)
     override fun getInterfaces(): io.nekohasekai.libbox.NetworkInterfaceIterator {
-        val all = java.net.NetworkInterface.getNetworkInterfaces().toList().associateBy { it.name }
-        val list = cm.allNetworks.mapNotNull { n ->
-            val lp = cm.getLinkProperties(n) ?: return@mapNotNull null
-            val caps = cm.getNetworkCapabilities(n) ?: return@mapNotNull null
-            if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return@mapNotNull null
-            val ni = all[lp.interfaceName] ?: return@mapNotNull null
+        val list = physicalInterfaces(cm, net.defaultInterface).map { (ni, caps) ->
             io.nekohasekai.libbox.NetworkInterface().apply {
                 name = ni.name
                 index = ni.index

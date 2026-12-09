@@ -83,10 +83,11 @@ class NetPushTest {
         assertFalse(netMoved(null, was = null, now = 103L))
         network = wlan
         assertTrue(netMoved(pusher.push(force = false) { sent += it }, was = null, now = 103L))
-        // The monitor hands each new network's handle and the one before it.
+        // Once the new interface is usable, the monitor passes its handle and the last confirmed handle.
         val src = java.io.File("src/main/java/app/unbraid/vpn/Net.kt").readText()
-        assertTrue(src.contains("val was = network; network = n;"))
-        assertTrue(src.contains("push(was = was?.networkHandle, now = n.networkHandle)"))
+        val confirmation = src.substringAfter("private fun confirmInterface").substringBefore("private fun push")
+        assertTrue(confirmation.contains("val was = confirmedInterface?.network?.networkHandle"))
+        assertTrue(confirmation.contains("push(was = was, now = n.networkHandle)"))
         assertTrue(src.contains("if (!force && netMoved(sent, was, now)) onChange?.invoke()"))
     }
 }
