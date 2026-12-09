@@ -114,10 +114,20 @@ private fun Choose(ui: Ui, importFor: String, proxy: (() -> Unit)?, onImported: 
 }
 
 @Composable
+internal fun ProtonCatalogueWarning(enable: () -> Unit, dismiss: () -> Unit) {
+    Prompt("Use Gluetun’s server list?", "Use server list", enable, dismiss) {
+        Text("unbraid will trust Gluetun for Proton server addresses and public keys. A wrong entry could send your traffic through a VPN server that Proton doesn’t operate.", style = Type.sub)
+    }
+}
+
+@Composable
 private fun Form(ui: Ui, provider: Provider, onClose: (() -> Unit)?, back: () -> Unit) {
     val accounts by ui.accounts.collectAsStateWithLifecycle()
     val signing by ui.signing.collectAsStateWithLifecycle()
     val busy = provider.id in signing
+    val proton = provider is app.unbraid.data.ProtonVpn
+    var useCatalogue by rememberSaveable(provider.id) { mutableStateOf(false) }
+    var confirmCatalogue by remember(provider.id) { mutableStateOf(false) }
     val error = ui.formError[provider.id]
     val link = ui.formLink[provider.id]
     // A question the provider asked (a two-factor code, a captcha) is one more field, answered and sent with the rest.
@@ -152,7 +162,8 @@ private fun Form(ui: Ui, provider: Provider, onClose: (() -> Unit)?, back: () ->
 
     fun submit() {
         if (busy || !ready) return
-        ui.signIn(provider, fields.associate { it.key to ui.form[key(it)].orEmpty() })
+        val extra = if (proton && useCatalogue) mapOf(app.unbraid.data.PROTON_CATALOGUE to "true") else emptyMap()
+        ui.signIn(provider, fields.associate { it.key to ui.form[key(it)].orEmpty() }, extra)
     }
 
     Screen(
@@ -175,10 +186,11 @@ private fun Form(ui: Ui, provider: Provider, onClose: (() -> Unit)?, back: () ->
                             androidx.compose.foundation.Image(it, "Captcha", Modifier.padding(horizontal = 8.dp).fillMaxWidth().height(96.dp).background(androidx.compose.ui.graphics.Color.White))
                         }
                     }
-                    Text(f.label, style = Type.sub.copy(fontWeight = FontWeight.Medium), color = Ink.text, modifier = Modifier.padding(horizontal = 8.dp))
+                    val label = if (proton && useCatalogue) "WireGuard config or private key" else f.label
+                    Text(label, style = Type.sub.copy(fontWeight = FontWeight.Medium), color = Ink.text, modifier = Modifier.padding(horizontal = 8.dp))
                     PillField(
                         ui.form[key(f)].orEmpty(), { ui.form[key(f)] = it; if (f != asked?.field) { ui.formError.remove(provider.id); ui.formLink.remove(provider.id); ui.challenge.remove(provider.id); ui.slotsFull.remove(provider.id) } },
-                        f.label, placeholder = f.hint.ifBlank { f.label }, secret = f.secret,
+                        label, placeholder = if (proton && useCatalogue) "Paste the .conf or its PrivateKey" else f.hint.ifBlank { label }, secret = f.secret,
                         imeAction = if (i == fields.lastIndex) ImeAction.Done else ImeAction.Next, onDone = ::submit,
                     )
                     if (f.qr) Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -208,13 +220,18 @@ private fun Form(ui: Ui, provider: Provider, onClose: (() -> Unit)?, back: () ->
                         style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp),
                     )
                 }
+                if (proton) GroupRow(0, 1, "Use third-party server list", "Pick Proton servers with one WireGuard key",
+                    onClick = { if (!busy) { if (useCatalogue) useCatalogue = false else confirmCatalogue = true } },
+                    checked = useCatalogue, trailing = { Toggle(useCatalogue, enabled = !busy) })
+                val help = if (proton && useCatalogue) "Load a config from Proton or paste its WireGuard private key." else provider.help
                 Text(
-                    "${provider.help} Stored encrypted on this phone.",
+                    "$help Stored encrypted on this phone.",
                     style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp),
                 )
             }
         }
     }
+    if (confirmCatalogue) ProtonCatalogueWarning({ confirmCatalogue = false; useCatalogue = true }, { confirmCatalogue = false })
     if (confirmFull && full != null) Prompt("Sign out your other ${provider.name} devices?", "Sign out the others", {
         confirmFull = false
         ui.signIn(provider, fields.associate { it.key to ui.form[key(it)].orEmpty() }, full.retry)

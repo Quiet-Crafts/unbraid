@@ -198,17 +198,21 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     val draft = viewing?.takeIf { n -> n != setup.profile && setup.profiles.any { it.name == n } }
     var chosen by rememberSaveable { mutableStateOf<String?>(null) }
     val provider = chosen?.takeIf { c -> signed.any { it.id == c } } ?: current?.provider?.takeIf { c -> signed.any { it.id == c } } ?: signed.firstOrNull()?.id
-    // Older installations may have a full Proton directory cached. Only the current config can name its location.
     val proton = signed.firstOrNull { it.id == provider } as? app.unbraid.data.ProtonVpn
     val protonAccount = proton?.let { accounts[it.id] }
-    val protonCountries = remember(proton, protonAccount) {
-        if (proton != null && protonAccount != null) runCatching { proton.countries(protonAccount) } else null
+    val protonCatalogue = remember(proton, protonAccount) { protonAccount?.let { proton?.usesCatalogue(it) } == true }
+    // Only the imported config can name a location when consent is off, even if a list is already cached.
+    val protonCountries = remember(proton, protonAccount, protonCatalogue) {
+        if (proton != null && protonAccount != null && !protonCatalogue) runCatching { proton.countries(protonAccount) } else null
+    }
+    val hasProtonConfig = remember(proton, protonAccount) {
+        runCatching { protonAccount?.let { proton?.account(it)?.publicKey } != null }.getOrDefault(false)
     }
     val catalog = if (protonCountries != null) protonCountries.getOrNull().orEmpty() else provider?.let { catalogs[it] }.orEmpty()
     var q by rememberSaveable { mutableStateOf("") }
     val opening = nordOpening(current)
     var groupChoice by rememberSaveable { mutableStateOf(opening.first) }
-    val group = groupChoice.takeIf { provider == "nord" }
+    val group = if (protonCatalogue) app.unbraid.data.PROTON_CATALOGUE else groupChoice.takeIf { provider == "nord" }
     // The protocol the route has, as the lists say it (Nord's API names for its defaults read as null).
     val openingProtocol = if (current?.provider == "nord") opening.second else current?.protocol
     var protocolChoice by rememberSaveable { mutableStateOf(openingProtocol) }
@@ -230,7 +234,9 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     }
     val countries = remember(catalog, allowed) { allowed?.let { a -> catalog.filter { it.code in a } } ?: catalog }
     val tint = Ink.route(route?.hue ?: 0)
-    LaunchedEffect(provider, countries.isEmpty(), catalogsRead) { if (proton == null && catalogsRead && provider != null && countries.isEmpty()) ui.refreshCountries(provider) }
+    LaunchedEffect(provider, protonCatalogue, countries.isEmpty(), catalogsRead) {
+        if ((proton == null || protonCatalogue) && catalogsRead && provider != null && countries.isEmpty()) ui.refreshCountries(provider)
+    }
     val hasLoad = Providers.get(provider.orEmpty())?.hasLoad == true
     var closed by remember { mutableStateOf(false) } // a second tap while the picker closes must not run the action again
     fun once(f: () -> Unit) { if (!closed) { closed = true; f() } }
@@ -322,8 +328,17 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     fun LazyListScope.locations() {
         if (provider == null) return
         if (protonCountries?.isFailure == true) {
-            item(key = "configRequired") { Caption(proton!!.reimport, Modifier.padding(horizontal = 24.dp)) }
+            item(key = "configRequired") {
+                Caption("In Settings, turn on the third-party server list or sign in again with a WireGuard config from Proton.", Modifier.padding(horizontal = 24.dp))
+            }
             return
+        }
+        if (protonCatalogue && hasProtonConfig) item(key = "configured") {
+            val fromFile = Location(provider)
+            PickRow({ pick.choose(fromFile) }, pick.on(fromFile), tint, Modifier.padding(horizontal = 8.dp)) {
+                Title("Configured server", "From your Proton WireGuard file")
+                Trailing(pick.on(fromFile), tint)
+            }
         }
         if (countries.isEmpty() && protonCountries == null) {
             if (!catalogsRead) return // the saved list is still being read: nothing to say yet
@@ -342,8 +357,8 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
                 Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(Ink.surfaceTop), Alignment.Center) {
                     Icon(Icons.bolt, null, tint = Ink.accent, modifier = Modifier.size(20.dp))
                 }
-                if (proton != null) Title("Configured server", "The peer in your Proton WireGuard file")
-                else Title(if (hasLoad) "Fastest anywhere" else "Automatic", "Any country, picked on connect")
+                if (proton != null && !protonCatalogue) Title("Configured server", "The peer in your Proton WireGuard file")
+                else Title(if (hasLoad) "Fastest anywhere" else "Automatic", if (protonCatalogue) "Any country from Gluetun’s list" else "Any country, picked on connect")
                 Trailing(pick.on(any), tint)
             }
         }

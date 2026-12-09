@@ -26,7 +26,7 @@ object LinkPicker {
     /** An offline pick's route that needs its provider for a tunnel. */
     open class Waiting : Fail("waiting for a server")
 
-    /** A running tunnel a provider setting now rules out (Mullvad-owned only): its apps wait blocked, not on it. */
+    /** A running tunnel a provider setting now rules out: its apps wait blocked while a replacement is found. */
     class Unsuited : Waiting()
 
     /** A one-tunnel multi-hop whose entry's pinned server is no longer offered ([gone]): remembered for the entry too. */
@@ -168,12 +168,21 @@ object LinkPicker {
                 r.ovpn != null -> OvpnLink(Server(r.ovpn.name, r.ovpn.name, "", "", 0), r.ovpn)
                 r.ss != null -> SsLink(Server(r.ss.name, r.ss.server, r.ss.server, "", 0), r.ss)
                 r.tsExit != null -> TsLink(Server(r.name, r.tsExit, "", "", 0))
-                else -> keep[r.id]?.takeIf {
-                    applied?.route(r.id)?.let { a -> !a.imported && a.loc == r.loc } == true && appliedAccounts[r.loc.provider] == accounts[r.loc.provider] &&
-                        trusted(it, r, accounts, providers) && Addr.usable(it) && app.unbraid.data.AutoProtocol.matches(r, it) && disguised(setup, r, it) && (it as? WgLink)?.hopEntry == null
-                } ?: if (offline) throw if (accounts[r.loc.provider] == null) AuthException("Sign in to ${providers(r.loc.provider)?.name ?: r.loc.provider} for ${r.name}")
-                        else if (keep[r.id]?.let { suits(it, r, providers) } == false) Unsuited() else Waiting()
-                    else fresh(r, accounts, last, used, providers).let { l ->
+                else -> {
+                    val provider = providers(r.loc.provider)
+                    val before = appliedAccounts[r.loc.provider]
+                    val now = accounts[r.loc.provider]
+                    val consentChanged = provider is app.unbraid.data.ProtonVpn && before != null && now != null &&
+                        provider.usesCatalogue(before) != provider.usesCatalogue(now)
+                    val previous = keep[r.id]
+                    previous?.takeIf {
+                        applied?.route(r.id)?.let { a -> !a.imported && a.loc == r.loc } == true && (before == now || consentChanged) &&
+                            trusted(it, r, accounts, providers) && Addr.usable(it) && app.unbraid.data.AutoProtocol.matches(r, it) && disguised(setup, r, it) && (it as? WgLink)?.hopEntry == null
+                    } ?: if (offline) throw when {
+                        now == null -> AuthException("Sign in to ${provider?.name ?: r.loc.provider} for ${r.name}")
+                        previous != null && (!suits(previous, r, providers) || consentChanged && !trusted(previous, r, accounts, providers)) -> Unsuited()
+                        else -> Waiting()
+                    } else fresh(r, accounts, last, used, providers).let { l ->
                         // A pinned server comes without its V2Ray hop while the provider's list can't be read: its last
                         // disguised tunnel stands in, as a cached one does for a route that isn't pinned.
                         if (r.loc.pinned == null || disguised(setup, r, l)) l
@@ -184,6 +193,7 @@ object LinkPicker {
                             (if (setup.disguise(r.loc.provider) == "shadowsocks") "Shadowsocks" else "V2Ray") +
                             " right now. Pick another server, or turn Disguise off on the ${providers(r.loc.provider)?.name} page")
                     }
+                }
             } } catch (e: Exception) { blocked[r.id] = e; continue }
             if (!r.imported) used += "${r.loc.provider}|${serverId(link.server)}"
             out[r.id] = link

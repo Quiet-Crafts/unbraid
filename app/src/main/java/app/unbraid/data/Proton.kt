@@ -4,7 +4,9 @@ import app.unbraid.APP
 import app.unbraid.vpn.Fail
 import java.util.Locale
 
-/** Proton manual WireGuard configs authorize one peer. A directory can suggest an address for an older config. */
+internal const val PROTON_CATALOGUE = "protonCatalogue"
+
+/** Proton uses the peer from the downloaded config unless the account opts in to the Gluetun list. */
 open class ProtonVpn(private val free: Boolean) : KeyProvider() {
     override val id = if (free) "proton-free" else "proton"
     override val name = if (free) "Proton VPN Free" else "Proton VPN"
@@ -33,9 +35,21 @@ open class ProtonVpn(private val free: Boolean) : KeyProvider() {
 
     override fun signIn(input: Map<String, String>): String {
         val text = input["key"].orEmpty().trim()
-        require('[' in text) { "Choose the whole WireGuard .conf from Proton. It contains the server's public key and endpoint." }
-        return super.signIn(input)
+        val catalogue = input[PROTON_CATALOGUE] == "true"
+        require(catalogue || '[' in text) { "Choose the whole WireGuard .conf from Proton. It contains the server's public key and endpoint." }
+        val blob = super.signIn(input)
+        return if (catalogue) withCatalogue(blob, true) else blob
     }
+
+    internal fun usesCatalogue(blob: String) = runCatching { account(blob).protonCatalogue }.getOrDefault(false)
+
+    internal fun initialLocation(blob: String): Location {
+        val a = account(blob)
+        return Location(id, group = PROTON_CATALOGUE.takeIf { a.protonCatalogue && a.publicKey == null })
+    }
+
+    internal fun withCatalogue(blob: String, on: Boolean): String =
+        NordApi.json.encodeToString(Account.serializer(), account(blob).copy(protonCatalogue = on))
 
     override fun fromConf(text: String, p: WgPeer): Account {
         val ip = p.endpoint.substringBeforeLast(':')
@@ -50,12 +64,13 @@ open class ProtonVpn(private val free: Boolean) : KeyProvider() {
 
     private fun key(a: Account) = a.publicKey?.takeIf(::validWgKey) ?: throw Unsupported(reimport)
 
-    // A list is used only to find the address of the authenticated key of an older config on an unrestricted route.
+    // Without consent, the list can only find the address of a key already in an older config.
     override fun entries(a: Account) = filtered(Catalog.fetch("protonvpn", "wireguard"))
     internal fun filtered(all: List<Catalog.Entry>) = all.filter { e ->
         val n = e.serverName.orEmpty()
-        (e.free || !free) && !secureCore.containsMatchIn(n) && !n.endsWith("-TOR")
+        (e.free || !free) && standard(n)
     }
+    private fun standard(name: String) = !secureCore.containsMatchIn(name) && !name.endsWith("-TOR")
     private val secureCore = Regex("^(CH|IS|SE)-[A-Z]{2}#")
 
     private fun configured(a: Account): Server? = a.configIp?.let { ip ->
@@ -67,6 +82,10 @@ open class ProtonVpn(private val free: Boolean) : KeyProvider() {
 
     override fun countries(account: String): List<Country> {
         val a = account(account)
+        return if (a.protonCatalogue) Catalog.countries(listed(entries(a))) else configCountries(a)
+    }
+
+    internal fun configCountries(a: Account): List<Country> {
         key(a)
         val country = configured(a)?.country?.takeIf { it.isNotEmpty() } ?: return emptyList()
         val place = countryName(country)
@@ -75,6 +94,8 @@ open class ProtonVpn(private val free: Boolean) : KeyProvider() {
 
     override fun servers(loc: Location, account: String, limit: Int): List<Server> {
         val a = account(account)
+        if (catalogueRoute(loc, a)) return candidates(loc, entries(a)).take(limit)
+        if (loc.group == PROTON_CATALOGUE) return emptyList()
         key(a)
         return listOfNotNull(configured(a)?.takeIf { matches(loc, it) }).take(limit)
     }
@@ -98,13 +119,60 @@ open class ProtonVpn(private val free: Boolean) : KeyProvider() {
         return pin.host == server.host || server.host == server.ip && server.name != "Configured server"
     }
 
+    private fun catalogueRoute(loc: Location, a: Account): Boolean {
+        if (!a.protonCatalogue) return false
+        val original = configured(a)
+        return loc.group == PROTON_CATALOGUE || !matches(loc, original) || a.publicKey == null ||
+            loc.pinned?.let { original == null || !samePin(it, original) } == true
+    }
+
+    private fun listed(all: List<Catalog.Entry>) = filtered(all).filter { row ->
+        !row.serverName.isNullOrBlank() && row.hostname.isNotBlank() && row.ipv4?.let(Addr::server) == true &&
+            row.wgpubkey?.let(::validWgKey) == true && (!free || "-FREE#" in row.serverName)
+    }
+
+    private fun catalogueMatches(loc: Location, s: Server): Boolean {
+        val place = loc.country ?: s.country.takeIf { it.length == 2 && it.all(Char::isLetter) }?.let(::countryName)
+        return (loc.group == null || loc.group == PROTON_CATALOGUE) &&
+            (loc.countryCode == null || loc.countryCode == s.country) &&
+            (loc.country == null || Catalog.code(loc.country) == s.country) &&
+            (loc.countryId == null || place?.let(::stableId) == loc.countryId) &&
+            (loc.city == null || loc.city == s.city) && (loc.region == null || loc.region == s.city) &&
+            (loc.cityId == null || loc.cityId == stableId(s.city))
+    }
+
+    private fun candidates(loc: Location, all: List<Catalog.Entry>) = Catalog.pick(listed(all), loc)
+        .map { Catalog.server(it) }.filter { catalogueMatches(loc, it) }
+
+    private fun sameCataloguePin(pin: Server, server: Server) = pin.host == server.host && pin.name == server.name &&
+        pin.publicKey == server.publicKey
+
+    private fun catalogueLink(loc: Location, a: Account, entries: () -> List<Catalog.Entry>): WgLink {
+        val pin = loc.pinned
+        if (pin != null && !validWgKey(pin.publicKey)) throw Unsupported("Pick this $name server again to check its identity.")
+        val servers = candidates(loc, entries())
+        val server = if (pin == null) servers.firstOrNull() else {
+            val named = servers.filter { it.name == pin.name && it.host == pin.host }
+            if (named.isEmpty()) throw NoLongerOffered(pin)
+            if (named.any { !sameCataloguePin(pin, it) }) throw Unsupported("This $name server's key changed. Pick the server again to accept its new key.")
+            named.first()
+        }
+        return peer(server ?: throw Unsupported("No $name server for ${loc.label} in the third-party list."), a)
+    }
+
+    private fun cataloguePeer(link: WgLink, a: Account): Boolean = link.server.let { s ->
+        standard(s.name) && (!free || "-FREE#" in s.name) && validWgKey(s.publicKey) && peer(s, a) == link
+    }
+
     override fun trusts(link: Link, account: String): Boolean = runCatching {
         val a = account(account)
-        link is WgLink && verifiedLink(link.server, a) == link
+        link is WgLink && (a.protonCatalogue && cataloguePeer(link, a) || verifiedLink(link.server, a) == link)
     }.getOrDefault(false)
 
     internal fun trustsRoute(link: Link, account: String, loc: Location): Boolean = runCatching {
         val a = account(account)
+        if (catalogueRoute(loc, a)) return@runCatching link is WgLink && cataloguePeer(link, a) &&
+            catalogueMatches(loc, link.server) && loc.pinned?.let { sameCataloguePin(it, link.server) } != false
         val original = configured(a)
         link is WgLink && verifiedLink(link.server, a) == link && matches(loc, original) &&
             (loc.pinned?.let { samePin(it, original ?: link.server) &&
@@ -114,12 +182,18 @@ open class ProtonVpn(private val free: Boolean) : KeyProvider() {
     private fun verifiedLink(s: Server, a: Account): WgLink {
         val trusted = key(a)
         if (s.publicKey != trusted || configured(a)?.let { it != s } == true) throw Unsupported(reimport)
+        return peer(s, a)
+    }
+
+    private fun peer(s: Server, a: Account): WgLink {
         Addr.usable(s)
-        return WgLink(s, WgPeer(s.name, a.privateKey, a.address, trusted, presharedKey = a.presharedKey,
+        return WgLink(s, WgPeer(s.name, a.privateKey, a.address, s.publicKey, presharedKey = a.presharedKey,
             endpoint = "${s.ip}:${a.port}", allowedIps = listOf("0.0.0.0/0"), dns = a.dns, mtu = a.mtu))
     }
 
     override fun link(loc: Location, a: Account, entries: () -> List<Catalog.Entry>): WgLink {
+        if (catalogueRoute(loc, a)) return catalogueLink(loc, a, entries)
+        if (loc.group == PROTON_CATALOGUE) throw Unsupported("The third-party $name list is off. Choose Configured server or turn the list back on.")
         val trusted = key(a)
         val pin = loc.pinned
         val original = configured(a)

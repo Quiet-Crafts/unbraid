@@ -555,7 +555,18 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 val acc = pr?.let { accounts[it.id] }
                 if (pr == null || acc == null) { LaunchedEffect(Unit) { back() }; return@AnimatedContent }
                 val routes = setup.routes.filter { !it.imported && it.loc.provider == pr.id }
+                val proton = pr as? app.unbraid.data.ProtonVpn
+                val useCatalogue = remember(proton, acc) { proton?.usesCatalogue(acc) == true }
+                var confirmCatalogue by remember(acc) { mutableStateOf(false) }
+                if (proton != null && confirmCatalogue) ProtonCatalogueWarning({
+                    confirmCatalogue = false
+                    ui.setProtonCatalogue(proton, acc, true)
+                }, { confirmCatalogue = false })
                 Page(pr.name, back, over = "Providers & servers") {
+                    if (proton != null) group(null, listOf(Item("Use third-party server list",
+                        if (useCatalogue) "From Gluetun · turning this off may block routes that use it" else "Pick Proton servers with one WireGuard key",
+                        { if (useCatalogue) ui.setProtonCatalogue(proton, acc, false) else confirmCatalogue = true },
+                        checked = useCatalogue, icon = Icons.dns) { Toggle(useCatalogue) }))
                     notice(ui, notice)
                     // Providers that count connections, not devices: each separate tunnel to one of its servers is one.
                     val tunnels = if (running) ownTunnels(pr.id) else 0

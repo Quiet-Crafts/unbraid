@@ -2,6 +2,7 @@ package app.unbraid.vpn
 
 import app.unbraid.data.DnsRule
 import app.unbraid.data.DnsRules
+import app.unbraid.data.Link
 import app.unbraid.data.Setup
 
 /**
@@ -91,8 +92,31 @@ object FakePool {
      * ([app.unbraid.data.Store.setup]), the authority for what disguise is required now; the input's own setup, what its
      * links were compiled with, may be older and have had Disguise off.
      */
-    fun blockedPlain(input: Compiler.Input, saved: Setup): Compiler.Input {
-        val drop = LinkPicker.plainRoutes(saved, input.setup, input.links)
+    fun blockedPlain(input: Compiler.Input, saved: Setup): Compiler.Input =
+        blockRoutes(input, LinkPicker.plainRoutes(saved, input.setup, input.links))
+
+    /** Drop list-based Proton links after opt-out. [links] holds the selections before the engine applies MTU and other options. */
+    fun blockedProton(input: Compiler.Input, links: Map<String, Link>, before: Map<String, String>, now: Map<String, String>): Compiler.Input =
+        blockRoutes(input, revokedProtonRoutes(input.setup, links, before, now) intersect input.links.keys)
+
+    internal fun revokedProtonRoutes(setup: Setup, links: Map<String, Link>, before: Map<String, String>, now: Map<String, String>): Set<String> {
+        val revoked = listOf(app.unbraid.data.Proton, app.unbraid.data.ProtonFree).filter { p ->
+            before[p.id]?.let(p::usesCatalogue) == true && now[p.id]?.let(p::usesCatalogue) != true
+        }.associateBy { it.id }
+        if (revoked.isEmpty()) return emptySet()
+        // A provider can supply a Via entry even when no app is assigned to that entry on its own.
+        val exits = setup.routes.filter { r ->
+            val p = revoked[r.loc.provider] ?: return@filter false
+            if (r.imported) return@filter false
+            val account = now[p.id]
+            val link = links[r.id]
+            account == null || link == null || !p.trustsRoute(link, account, r.loc)
+        }.mapTo(HashSet()) { it.id }
+        val dependents = setup.activeRoutes.filter { it.via in exits }.map { it.id }
+        return exits + dependents
+    }
+
+    private fun blockRoutes(input: Compiler.Input, drop: Set<String>): Compiler.Input {
         if (drop.isEmpty()) return input
         return Compiler.Input(input.setup, input.links - drop, input.selfPackage, input.lockdown, input.tsDir, input.cacheFile,
             input.tsSuffix, input.probe, input.fakeBlock, input.blocked + drop, input.tsLoginPending, input.blockedKin, input.socksBridges, tsName = input.tsName)

@@ -31,7 +31,9 @@ data class Location(
     val pinned: Server? = null,
 ) {
     internal val automaticLabel get() = if ((provider == "proton" || provider == "proton-free") && pinned == null &&
-        country == null && countryCode == null && countryId == null && city == null && cityId == null && region == null) "Configured server" else "Fastest"
+        country == null && countryCode == null && countryId == null && city == null && cityId == null && region == null) {
+        if (group == PROTON_CATALOGUE) "Automatic" else "Configured server"
+    } else "Fastest"
     val label get() = pinned?.name ?: city?.let { "$country · $it" } ?: country ?: automaticLabel
     val code get() = countryCode ?: "··"
 }
@@ -611,9 +613,11 @@ data class Setup(
      * and a new install's [untouched] placeholder is pointed at it unless its own provider can carry it. Any other setup
      * stays as it is: a sign-in never rewrites a route the user set up, nor the default.
      */
-    fun signedIn(provider: String, before: Set<String>): Setup = when {
+    fun signedIn(provider: String, before: Set<String>): Setup = signedIn(Location(provider), before)
+
+    internal fun signedIn(location: Location, before: Set<String>): Setup = when {
         !untouched -> this
-        routes.single().loc.provider !in before + provider -> copy(routes = routes.map { it.copy(loc = Location(provider)) }, pristine = false)
+        routes.single().loc.provider !in before + location.provider -> copy(routes = routes.map { it.copy(loc = location) }, pristine = false)
         else -> copy(pristine = false) // in use from now on: a later sign-in elsewhere leaves it where it is
     }
 

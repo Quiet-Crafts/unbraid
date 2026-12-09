@@ -34,6 +34,97 @@ class ProtonLegacyTest {
     /** What a build before the endpoint was kept saved for a Proton account: the peer key, no configIp and no configName. */
     private val legacy = """{"privateKey":"$priv","address":["10.2.0.2/32"],"dns":["10.2.0.1"],"port":51820,"mtu":1420,"publicKey":"$serverKey"}"""
 
+    @Test fun optInAcceptsABareKeyAndFindsASecondServer() {
+        assertTrue(runCatching { Proton.signIn(mapOf("key" to priv)) }.isFailure)
+        for (p in listOf(Proton, ProtonFree)) {
+            val blob = p.signIn(mapOf("key" to priv, "protonCatalogue" to "true"))
+            val a = p.account(blob)
+            val germany = Catalog.Entry(vpn = "wireguard", country = "Germany", city = "Berlin", serverName = "DE-FREE#1",
+                hostname = "vpn.example.com", wgpubkey = serverKey, ips = listOf("1.1.1.1"), free = true)
+            val rows = listOf(germany, germany.copy(country = "Norway", city = "Oslo", serverName = "NO-FREE#1", ips = listOf("1.1.1.2")))
+            val de = Location(p.id, countryCode = "DE", city = "Berlin")
+            val no = Location(p.id, countryCode = "NO")
+            assertEquals("1.1.1.1:51820", p.link(de, a) { rows }.peer.endpoint)
+            val link = p.link(no, a) { rows }
+            assertEquals("1.1.1.2:51820", link.peer.endpoint)
+            assertTrue(p.trustsRoute(link, blob, no))
+            assertTrue(!p.trustsRoute(link, blob, de))
+            val paid = rows.last().copy(free = false, serverName = "NO#1")
+            assertEquals(p === Proton, runCatching { p.link(no, a) { listOf(paid) } }.isSuccess)
+        }
+    }
+
+    @Test fun cataloguePinRefusesAChangedPeerKey() {
+        val p = Proton
+        val a = p.account(p.signIn(mapOf("key" to conf("1.1.1.1:51999", "DE#1"), "protonCatalogue" to "true")))
+        val row = Catalog.Entry(vpn = "wireguard", country = "Norway", serverName = "NO#1", hostname = "vpn.example.com",
+            wgpubkey = serverKey, ips = listOf("1.1.1.2"))
+        val pin = Catalog.server(row)
+        val loc = Location(p.id, countryCode = "NO", pinned = pin)
+        assertEquals(pin.publicKey, p.link(loc, a) { listOf(row) }.peer.publicKey)
+        refusal { p.link(loc, a) { listOf(row.copy(wgpubkey = priv)) } }
+        refusal { p.link(loc.copy(pinned = pin.copy(publicKey = "", ip = "")), a) { listOf(row) } }
+    }
+
+    @Test fun turningOffTheCatalogueDropsTheRunningLinkBeforeNetworkWork() {
+        val p = Proton
+        val config = conf("1.1.1.1:51999", "DE#1")
+        val on = p.signIn(mapOf("key" to config, "protonCatalogue" to "true"))
+        val off = p.signIn(mapOf("key" to config))
+        val route = Route("1", Location(p.id, countryCode = "NO"))
+        val configured = Route("2", Location(p.id))
+        val setup = Setup(routes = listOf(route, configured), defaultRoute = "1", apps = mapOf("app.configured" to "2"))
+        val row = Catalog.Entry(vpn = "wireguard", country = "Norway", serverName = "NO#1", hostname = "vpn.example.com",
+            wgpubkey = serverKey, ips = listOf("1.1.1.2"))
+        val running = p.link(route.loc, p.account(on)) { listOf(row) }
+        val file = p.connect(configured.loc, on)
+        assertTrue(p.trustsRoute(running, on, route.loc))
+        assertTrue(!p.trustsRoute(running, off, route.loc))
+        val result = LinkPicker.pick(setup, mapOf("1" to running, "2" to file), setup,
+            mapOf(p.id to on), mapOf(p.id to off), emptyMap(), offline = true) { if (it == p.id) p else null }
+        assertTrue(result.blocked.getValue("1") is LinkPicker.Unsuited)
+        assertEquals(mapOf("2" to file), result.links)
+    }
+
+    @Test fun freshBareKeySignInGetsAnAutomaticRoute() {
+        val p = ProtonFree
+        val bare = p.signIn(mapOf("key" to priv, "protonCatalogue" to "true"))
+        val file = p.signIn(mapOf("key" to conf("1.1.1.1:51820", "DE-FREE#1"), "protonCatalogue" to "true"))
+        val fresh = Setup(pristine = true)
+        assertEquals("Automatic", fresh.signedIn(p.initialLocation(bare), emptySet()).routes.single().loc.label)
+        assertEquals("Configured server", fresh.signedIn(p.initialLocation(file), emptySet()).routes.single().loc.label)
+        val existing = fresh.copy(pristine = false)
+        assertEquals(existing, existing.signedIn(p.initialLocation(bare), emptySet()))
+    }
+
+    @Test fun recoveryBlocksRevokedProtonAndItsViaExit() {
+        val p = Proton
+        val config = conf("1.1.1.1:51999", "DE#1")
+        val before = p.signIn(mapOf("key" to config, "protonCatalogue" to "true"))
+        val after = p.withCatalogue(before, false)
+        assertEquals(p.signIn(mapOf("key" to config)), after)
+        val entry = Route("entry", Location(p.id, group = "protonCatalogue", countryCode = "DE"))
+        val via = Route("via", Location("nord"), via = entry.id)
+        val configured = Route("configured", Location(p.id))
+        val other = Route("other", Location("nord"), via = configured.id)
+        val setup = Setup(routes = listOf(entry, via, configured, other), defaultRoute = via.id, apps = mapOf("app.other" to other.id))
+        val row = Catalog.Entry(vpn = "wireguard", country = "Germany", serverName = "DE#2", hostname = "vpn.example.com",
+            wgpubkey = serverKey, ips = listOf("1.1.1.2"))
+        val listed = p.link(entry.loc, p.account(before)) { listOf(row) }
+        assertEquals("DE#2", listed.server.name)
+        assertEquals("DE#2", p.link(entry.loc.copy(countryCode = null), p.account(before)) { listOf(row) }.server.name)
+        val file = p.connect(configured.loc, before) as WgLink
+        val links = mapOf(entry.id to listed, via.id to listed, configured.id to file, other.id to file)
+        val tuned = links + (configured.id to file.copy(peer = file.peer.copy(mtu = 1280, junk = 1)))
+        val input = app.unbraid.vpn.Compiler.Input(setup, tuned, "app.unbraid", false, "/tmp/ts", "/tmp/cache.db",
+            null, null, 3, emptySet(), false, emptySet())
+        val kept = app.unbraid.vpn.FakePool.blockedProton(input, links, mapOf(p.id to before), mapOf(p.id to before))
+        assertTrue(kept === input)
+        val restored = app.unbraid.vpn.FakePool.blockedProton(input, links, mapOf(p.id to before), mapOf(p.id to after))
+        assertEquals(setOf(entry.id, via.id), restored.blocked)
+        assertEquals(setOf(configured.id, other.id), restored.links.keys)
+    }
+
     private fun conf(endpoint: String, label: String) = """
         [Interface]
         PrivateKey = $priv

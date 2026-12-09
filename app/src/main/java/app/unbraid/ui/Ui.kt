@@ -504,7 +504,8 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
                 val before = store.accounts.value.keys - id
                 Providers.signedInAt[id] = System.currentTimeMillis()
                 // First provider on a fresh install: its placeholder route goes there. Nothing else moves.
-                store.update { it.signedIn(id, before) }
+                val location = (provider as? app.unbraid.data.ProtonVpn)?.initialLocation(blob) ?: Location(id)
+                store.update { it.signedIn(location, before) }
                 _signedIn.value = true
                 if (saved) input.values.forEach(::clearClipboardIf)
                 refreshCountries(id)
@@ -735,12 +736,22 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         }
     }
 
+    /** Changes consent on this account only. The VPN observes the account update like a sign-in. */
+    fun setProtonCatalogue(provider: app.unbraid.data.ProtonVpn, expect: String, on: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = runCatching { store.replaceAccount(provider.id, expect, provider.withCatalogue(expect, on)) }.getOrDefault(false)
+            if (!saved) warn("Couldn't change the Proton server list setting. Try again.")
+            else if (on) refreshCountries(provider.id)
+        }
+    }
+
     /** Each provider's server-list fetch under way or failed ([Fetch]); the picker says "loading" or why, never both. */
     val fetches = MutableStateFlow<Map<String, Fetch>>(emptyMap())
 
     fun refreshCountries(provider: String = "nord") = viewModelScope.launch(Dispatchers.IO) {
         val p = Providers.get(provider) ?: return@launch
         val acc = store.accounts.value[provider] ?: return@launch
+        if (p is app.unbraid.data.ProtonVpn && !p.usesCatalogue(acc)) return@launch
         var mine = false
         fetches.update { m -> startFetch(m, provider).also { mine = it != null } ?: m }
         if (!mine) return@launch

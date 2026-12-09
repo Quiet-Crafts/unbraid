@@ -1035,7 +1035,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             val restored = FakePool.restoreInput(lastInput ?: error("nothing ran"), block, spent, newProbe(),
                 if (move) null else store.setup.value.home.tsSuffixAllowed, if (move) null else store.tsSuffix, isLockdownEnabled, tsLoginPending, move, ::verifiedSetup, socksEndpoints()) { blockedKin(it) }
             // Local-name rules as saved now: one new or changed since never answers the old way, its names are refused.
-            val input = FakePool.ruled(FakePool.blockedPlain(restored, store.setup.value), store.setup.value)
+            val disguised = FakePool.blockedPlain(restored, store.setup.value)
+            val consent = FakePool.blockedProton(disguised, links, appliedAccounts, store.accounts.value)
+            val input = FakePool.ruled(consent, store.setup.value)
             // [applied] stays the setup it was: the watcher reloads once the disguise that blocked these routes is off,
             // or the rule edit is undone.
             if (input.links.size != restored.links.size) policyRecovery.reduced()
@@ -1071,7 +1073,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // The restored engine has now released the failed candidate. Its revoked ports can be freed.
         retireSocksExcept(input.socksBridges.keys - input.unavailableSocks)
         releaseRetiredSocks()
-        val offline = input.unavailableSocks
+        val revokedProton = FakePool.revokedProtonRoutes(input.setup, links, appliedAccounts, store.accounts.value)
+        val offline = input.unavailableSocks + (input.blocked intersect revokedProton)
         links = links - offline
         tags = tags - offline
         state.update { it.restarted(starts).copy(servers = it.servers - offline) }
@@ -1183,7 +1186,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 ready.blocked.keys.any { id -> setup.route(id)?.via != null && (id in links || applied?.let { LinkPicker.movedOnto(it, setup, id) } == true) } ||
                 ready.blocked.keys.any { id -> applied?.let { LinkPicker.movedOntoDisguised(it, setup, id) } == true } ||
                 links.keys.any { id -> setup.route(id)?.via != applied?.route(id)?.via || plain(setup, id) } ||
-                !LinkPicker.stillSuits(setup, links, Providers::get) // also a running tunnel left out of [keep] by a health move
+                !LinkPicker.stillSuits(setup, links, Providers::get) || // also a running tunnel left out of [keep] by a health move
+                lastInput?.let { FakePool.blockedProton(it, links, appliedAccounts, accounts) !== it } == true
             // So does an app installed into what Android may leave out: applied now, not once the provider answers.
             if (stopNow || installs.get() != builtInstalls || LinkPicker.leavesDirect(applied, setup, setup.activeRoutes.mapTo(HashSet()) { it.id }, lastInput?.tsSuffix, store.tsSuffix)) {
                 if (!retryCurrent()) return
@@ -1251,7 +1255,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // requires a disguise. Recover with the offending routes blocked, exactly as after a failed restart.
         // Likewise a running engine that would answer a saved rule's names the old way: recovered with them refused, once.
         val outcome = FakePool.afterFailure(restarted || LinkPicker.plainRoutes(store.setup.value, lastInput?.setup, lastInput?.links.orEmpty()).isNotEmpty() ||
-            lastInput?.let { FakePool.unruled(it, store.setup.value) } == true,
+            lastInput?.let { FakePool.unruled(it, store.setup.value) || FakePool.blockedProton(it, links, appliedAccounts, store.accounts.value) !== it } == true,
             { ranRestores == store.restoreGeneration }) { restoreLastGood(srv) }
         restarting = false
         if (outcome == FakePool.Outcome.Superseded || ranRestores != store.restoreGeneration) lose(RESTORE_REFUSED)

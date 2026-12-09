@@ -40,6 +40,8 @@ abstract class KeyProvider : Provider {
         val configName: String? = null,
         /** AirVPN saw a replacement key for the pending renewal, even if its config wasn't ready. */
         val renewalKeySeen: Boolean = false,
+        /** Explicit permission for Proton to use a third-party server list. */
+        val protonCatalogue: Boolean = false,
     )
 
     /** Comment lines ("# NetShield = 0") a provider writes into its configs that say how the key was made, to show them. */
