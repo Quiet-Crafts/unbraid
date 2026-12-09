@@ -2,6 +2,8 @@
 
 package app.unbraid.ui
 
+import kotlinx.coroutines.isActive
+
 import androidx.core.content.edit
 import app.unbraid.support.TipJar
 import app.unbraid.support.Tips
@@ -37,6 +39,7 @@ import app.unbraid.data.OwnServer
 import app.unbraid.data.refilled
 import app.unbraid.data.setProxyUdp
 import app.unbraid.data.Socks5Profile
+import app.unbraid.data.asFavourite
 import app.unbraid.data.favKey
 import app.unbraid.data.ident
 import app.unbraid.data.Nord
@@ -282,7 +285,10 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** Store tips (Play build); null in the GitHub build. */
     val tips: TipJar? = Tips.jar(app)
 
-    override fun onCleared() { tips?.close() }
+    override fun onCleared() {
+        protonSetups.values.forEach(ProtonSetupAttempt::close)
+        tips?.close()
+    }
 
     private val uiPrefs = app.getSharedPreferences("unbraid_ui", Context.MODE_PRIVATE)
     /** Play's prominent disclosure: the installed-app list is read only once the user accepted it. */
@@ -347,8 +353,10 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         // While a speed test has Tailscale leave by another exit node, its address isn't the route's: asked once it is back.
         val switched = { app.unbraid.stats.SpeedTest.testing || store.tsTestFrom != null }
         val held = switched()
+        val tsRevision = app.unbraid.stats.SpeedTest.tsSwitchRevision
         val tags = UnbraidVpn.tags.filterKeys { id -> id !in answered && id !in failed && running.activeRoutes.any { it.id == id } }
             .filterValues { !held || it != app.unbraid.vpn.Compiler.TS_TAG }
+            .filter { (id, tag) -> tag != app.unbraid.vpn.Compiler.TS_TAG || id in now.tsRouting?.routes.orEmpty() }
         if (tags.isEmpty()) return@withContext !held
         // A round while a test holds Tailscale's answer back isn't counted: the route is still asked once it ends. The
         // count is kept for the engine and network it was spent on.
@@ -368,7 +376,8 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         val seen = app.unbraid.vpn.ExitCheck.ask(tags.values)
         val at = System.currentTimeMillis()
         // A test that started meanwhile may have switched it during the ask: that answer is dropped too.
-        val late = switched()
+        val late = switched() || tsRevision != app.unbraid.stats.SpeedTest.tsSwitchRevision ||
+            now.tsRouting !== vpn.value.tsRouting
         val reports = tags.filterValues { !late || it != app.unbraid.vpn.Compiler.TS_TAG }.mapValues { (id, t) -> app.unbraid.vpn.ExitReport(seen[t], at, now.engine, now.servers[id], net) }
         // On the main thread, like the clearing above: a restart, a new network or a failure while asking makes these stale.
         withContext(Dispatchers.Main) {
@@ -378,7 +387,10 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
                 // A route that stopped answering, or whose server changed while asking, keeps no answer: neither the one
                 // it had nor the one just taken.
                 exits.value = exits.value.filter { (id, r) -> id !in gone && r.engine == now.engine && r.net == net && r.server == v.servers[id] } +
-                    reports.filter { (id, r) -> id !in gone && r.server == v.servers[id] }
+                    reports.filter { (id, r) ->
+                        id !in gone && r.server == v.servers[id] && (tags[id] != app.unbraid.vpn.Compiler.TS_TAG ||
+                            tsRevision == app.unbraid.stats.SpeedTest.tsSwitchRevision && now.tsRouting === v.tsRouting)
+                    }
             }
         }
         !held && !late && reports.values.all { it.ip != null }
@@ -451,6 +463,22 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** A provider that can free a slot by signing out the account's other devices, once the user agrees, per provider id. */
     val slotsFull = mutableStateMapOf<String, app.unbraid.data.SlotsFull>()
 
+    /** A completed login waiting for its config, in memory across activity recreation only. */
+    private class ProtonSetupAttempt(val session: app.unbraid.data.ProtonAuth.Session) {
+        val transferred = java.util.concurrent.atomic.AtomicBoolean()
+        var job: kotlinx.coroutines.Job? = null
+
+        fun close() {
+            job?.cancel()
+            if (transferred.compareAndSet(false, true)) app.unbraid.data.ProtonDirectory.closeLater(session)
+        }
+    }
+    private val protonSetups = mutableStateMapOf<String, ProtonSetupAttempt>()
+    internal fun needsProtonConfig(id: String) = id in protonSetups
+    internal fun beginProtonSetup(id: String, session: app.unbraid.data.ProtonAuth.Session) {
+        protonSetups.put(id, ProtonSetupAttempt(session))?.close()
+    }
+
     /** Files being read into a form, per provider: closing the form or picking another file makes an older read moot. Main thread. */
     private val reads = HashMap<String, Int>()
     private var qrJob: kotlinx.coroutines.Job? = null
@@ -460,6 +488,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
      * app keeps it, so the user can fetch a key from the browser and come back.
      */
     fun discardForm(id: String) {
+        protonSetups.remove(id)?.close()
         reads.merge(id, 1, Int::plus)
         // A sign-in in flight still finishes (a device slot it registers must be saved), but its form is gone for good.
         if (id in signing.value) dismissed += id
@@ -501,12 +530,8 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
                     if (store.pendingReleases.any { it.provider == id } || unkept.removeAll { it.first == id }) unreleased(listOf(id to null))
                     blob to store.account(id, blob)
                 }
-                val before = store.accounts.value.keys - id
-                Providers.signedInAt[id] = System.currentTimeMillis()
-                // First provider on a fresh install: its placeholder route goes there. Nothing else moves.
                 val location = (provider as? app.unbraid.data.ProtonVpn)?.initialLocation(blob) ?: Location(id)
-                store.update { it.signedIn(location, before) }
-                _signedIn.value = true
+                finishSignIn(location)
                 if (saved) input.values.forEach(::clearClipboardIf)
                 refreshCountries(id)
             }.exceptionOrNull()
@@ -528,6 +553,52 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
                     (failure as? app.unbraid.data.SlotsFull)?.let { slotsFull[id] = it }
                 }
                 _signing.update { it - id }
+            }
+        }
+    }
+
+    private fun finishSignIn(location: Location) {
+        val before = store.accounts.value.keys - location.provider
+        Providers.signedInAt[location.provider] = System.currentTimeMillis()
+        // First provider on a fresh install: its placeholder route goes there. Nothing else moves.
+        store.update { it.signedIn(location, before) }
+        _signedIn.value = true
+    }
+
+    /** A network error keeps the form and session available for another try. */
+    internal fun addDirectProton(provider: app.unbraid.data.ProtonVpn, config: String) {
+        val id = provider.id
+        val attempt = protonSetups[id] ?: return
+        if (id in _signing.value) return
+        formError.remove(id)
+        _signing.update { it + id }
+        attempt.job = viewModelScope.launch {
+            val caller = kotlin.coroutines.coroutineContext
+            var completed = false
+            try {
+                withContext(Dispatchers.IO) {
+                    lock(id).withLock {
+                        val location = app.unbraid.data.ProtonDirectory.connect(store, provider, null, attempt.session, config) {
+                            caller.isActive && attempt.transferred.compareAndSet(false, true)
+                        }
+                        finishSignIn(location)
+                        clearClipboardIf(config)
+                    }
+                }
+                completed = true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (protonSetups[id] === attempt) {
+                    if (e is app.unbraid.data.AuthException || attempt.transferred.get()) protonSetups.remove(id)
+                    formError[id] = Http.explain(e, provider.name)
+                }
+            } finally {
+                _signing.update { it - id }
+                if (completed) {
+                    protonSetups.remove(id)
+                    discardForm(id)
+                }
             }
         }
     }
@@ -742,6 +813,18 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
             val saved = runCatching { store.replaceAccount(provider.id, expect, provider.withCatalogue(expect, on)) }.getOrDefault(false)
             if (!saved) warn("Couldn't change the Proton server list setting. Try again.")
             else if (on) refreshCountries(provider.id)
+        }
+    }
+
+    internal suspend fun refreshDirectProton(provider: app.unbraid.data.ProtonVpn, id: String) = withContext(Dispatchers.IO) {
+        app.unbraid.data.ProtonDirectory.refresh(store, provider, id)
+    }
+
+    fun disconnectProtonDirectory(provider: app.unbraid.data.ProtonVpn, expect: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!app.unbraid.data.ProtonDirectory.disconnect(store, provider, expect)) {
+                warn("Couldn't disconnect Proton's server list. Try again.")
+            }
         }
     }
 
@@ -1479,12 +1562,11 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         refreshCountries(provider)
     }
 
-    fun toggleFavorite(loc: Location) = store.edit { s ->
-        val l = loc.favKey()
-        // Matched by identity, so favourites saved with older ids are found (and dropped) too.
-        val had = s.favorites.filter { it.favKey() == l }
-        // Saved whole (a pinned server keeps its address and key, to connect to it later), matched by identity only.
-        s.copy(favorites = if (had.isNotEmpty()) s.favorites - had.toSet() else s.favorites + loc.copy(group = null, protocol = null))
+    fun setFavorite(loc: Location, on: Boolean) = store.edit { s ->
+        val favorite = if (on) loc.asFavourite() else loc
+        val key = favorite.favKey()
+        val others = s.favorites.filterNot { it.favKey() == key }
+        s.copy(favorites = if (on) others + favorite else others)
     }
 
     // Privacy and protection settings wait for the disk, as setHome does: a restart must never bring back an older one.

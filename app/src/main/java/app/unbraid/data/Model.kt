@@ -30,9 +30,11 @@ data class Location(
     val protocol: String? = null,
     val pinned: Server? = null,
 ) {
-    internal val automaticLabel get() = if ((provider == "proton" || provider == "proton-free") && pinned == null &&
+    internal val isProton get() = provider == "proton" || provider == "proton-free"
+
+    internal val automaticLabel get() = if (isProton && pinned == null &&
         country == null && countryCode == null && countryId == null && city == null && cityId == null && region == null) {
-        if (group == PROTON_CATALOGUE) "Automatic" else "Configured server"
+        if (group == PROTON_CATALOGUE || group == PROTON_DIRECT) "Automatic" else "Configured server"
     } else "Fastest"
     val label get() = pinned?.name ?: city?.let { "$country · $it" } ?: country ?: automaticLabel
     val code get() = countryCode ?: "··"
@@ -789,8 +791,11 @@ fun Location.ident() = copy(
     pinned = pinned?.let { Server(it.name, "", "", "", -1, "", "") },
 )
 
-/** How a location is remembered as a favourite: its [ident], without server type or protocol. */
-fun Location.favKey() = ident().copy(group = null, protocol = null)
+/** Keep the source of a Proton favourite even when two sources offer the same place. */
+internal fun Location.asFavourite() = copy(group = if (isProton) group ?: PROTON_CONFIGURED else null, protocol = null)
+
+/** Keep unmarked favourites from older versions distinct from ones explicitly saved from the config. */
+fun Location.favKey() = ident().copy(group = group.takeIf { isProton }, protocol = null)
 
 /** An id that stays the same when a provider adds or drops places, so saved routes and favourites keep matching. */
 fun stableId(key: String) = key.lowercase().hashCode() and 0x7fffffff

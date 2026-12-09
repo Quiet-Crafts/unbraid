@@ -247,6 +247,24 @@ object Compiler {
     /** Routes [i] compiles with no tunnel, as the compiler refuses them: blocked, missing and Block. */
     fun refused(i: Input) = tunnels(i).let { (s, _, blocked) -> blocked + missing(s) + BLOCK }
 
+    /** The endpoint and routes allowed to use it in the compiled setup. Null means no endpoint. */
+    data class TailscaleRouting(val exit: String?, val routes: Set<String>)
+
+    private fun tailscaleRouting(setup: Setup, active: List<Route>): TailscaleRouting? {
+        val exits = active.filter { it.tsExit != null }
+        require(exits.map { it.tsExit }.distinct().size <= 1) {
+            "Tailscale allows one exit node at a time. Use the same node for every Tailscale route."
+        }
+        if (!setup.home.tailscale && exits.isEmpty()) return null
+        return TailscaleRouting(exits.firstOrNull()?.tsExit, exits.mapTo(linkedSetOf()) { it.id })
+    }
+
+    /** Reuses the compiler's reductions for publication after this input starts. */
+    fun tailscaleRouting(i: Input): TailscaleRouting? {
+        val (setup, _, blocked) = tunnels(i)
+        return tailscaleRouting(setup, setup.activeRoutes.filter { it.id !in blocked })
+    }
+
     fun compile(i: Input): String {
         val (s, socks, blocked) = tunnels(i)
         if (s.defaultMissing) throw MissingDefault()
@@ -265,7 +283,7 @@ object Compiler {
         val defaultBlocked = s.defaultRoute in blocked
         // Its own app is an exception inside the tunnel: what Android can't name the app of may be that app's, and would loop.
         val socksDefault = s.defaultRoute in socksIds
-        require(active.mapNotNull { it.tsExit }.distinct().size <= 1) { "Tailscale allows one exit node at a time. Use the same node for every Tailscale route." }
+        val tailscale = tailscaleRouting(s, active)
         // Tailscale-exit routes have no tunnel of their own: they ride the Tailscale endpoint, whose exit node is set below.
         // Routes that resolve to the same server with the same credentials share one tunnel: two with one key would fight over it.
         val shared = shared(s, i.links, blocked, activeRoutes)
@@ -281,8 +299,8 @@ object Compiler {
         // Direct apps that pass through unbraid for the filter: still straight out, but not left out of the VPN.
         val through = direct.filter(s.prefs.filter::through).toSet()
         val homeWg = s.home.wg
-        val tsExit = activeRoutes.firstNotNullOfOrNull { it.tsExit }
-        val ts = s.home.tailscale || tsExit != null
+        val tsExit = tailscale?.exit
+        val ts = tailscale != null
         val tsControl = s.home.tsControlUrl?.takeIf { ts }?.let {
             requireNotNull(TsLogin.control(it)) { TsLogin.CONTROL_ERROR }
         }
@@ -619,7 +637,9 @@ object Compiler {
                     put("accept_routes", true)
                     s.home.tsAuthKey?.let { put("auth_key", it) }
                     tsControl?.let { put("control_url", it.url) }
-                    tsExit?.let { put("exit_node", it); put("exit_node_allow_lan_access", s.prefs.lan) }
+                    // A speed test can temporarily select an exit on a Home-only endpoint.
+                    put("exit_node_allow_lan_access", s.prefs.lan)
+                    tsExit?.let { put("exit_node", it) }
                 })
             }
             putJsonArray("outbounds") {

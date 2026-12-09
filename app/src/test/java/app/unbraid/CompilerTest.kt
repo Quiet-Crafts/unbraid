@@ -1012,6 +1012,53 @@ class CompilerTest {
         assertFalse(c.endpointTags().contains("r-ts"))
     }
 
+    @Test fun homeOnlyTailscaleKeepsTheLanPreferenceForATemporaryExit() {
+        for (lan in listOf(true, false)) {
+            val setup = Setup(routes = emptyList(), defaultRoute = DIRECT, home = Home(tailscale = true), prefs = Prefs(lan = lan))
+            val endpoint = compile(setup)["endpoints"]!!.jsonArray.map { it.jsonObject }
+                .single { it["tag"]?.jsonPrimitive?.content == Compiler.TS_TAG }
+            assertNull(endpoint["exit_node"])
+            assertEquals(JsonPrimitive(lan), endpoint["exit_node_allow_lan_access"])
+        }
+    }
+
+    @Test fun aBlockedTailscaleRouteCannotChooseTheSharedExit() {
+        val refused = Route("ts-refused", tsExit = "first", via = "nl")
+        val allowed = Route("ts-allowed", tsExit = "second")
+        for (pair in listOf(listOf(refused, allowed), listOf(allowed, refused))) {
+            val setup = example.copy(
+                home = Home(),
+                routes = example.routes + pair,
+                apps = example.apps + mapOf("com.refused" to refused.id, "com.allowed" to allowed.id),
+            )
+            val config = compile(setup, blocked = setOf(refused.id))
+            val endpoint = config["endpoints"]!!.jsonArray.map { it.jsonObject }
+                .single { it["tag"]?.jsonPrimitive?.content == Compiler.TS_TAG }
+            assertEquals("second", endpoint["exit_node"]?.jsonPrimitive?.content)
+            assertTrue(config.rules().any {
+                it["action"]?.jsonPrimitive?.content == "reject" && it["package_name"]?.toString()?.contains("com.refused") == true
+            })
+            assertTrue(config.rules().any {
+                it["outbound"]?.jsonPrimitive?.content == Compiler.TS_TAG && it["package_name"]?.toString()?.contains("com.allowed") == true
+            })
+        }
+    }
+
+    @Test fun aBlockedTailscaleExitDoesNotKeepTheEndpointOrSelectAnExitForHome() {
+        val route = Route("ts-refused", tsExit = "first")
+        for (homeOn in listOf(false, true)) {
+            val setup = example.copy(
+                home = Home(tailscale = homeOn),
+                routes = example.routes + route,
+                defaultRoute = route.id,
+            )
+            val endpoint = compile(setup, blocked = setOf(route.id))["endpoints"]!!.jsonArray
+                .map { it.jsonObject }.singleOrNull { it["tag"]?.jsonPrimitive?.content == Compiler.TS_TAG }
+            assertEquals(homeOn, endpoint != null)
+            assertNull(endpoint?.get("exit_node"))
+        }
+    }
+
     /** Keeping an exit alive must not grant every app the separately controlled home access. */
     @Test fun tailnetAccessToggleIsIndependentOfAnActiveExit() {
         val subnets = listOf("192.168.0.0/16", "10.42.0.0/16")

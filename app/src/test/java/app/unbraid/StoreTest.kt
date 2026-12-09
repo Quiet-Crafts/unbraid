@@ -64,6 +64,79 @@ class StoreTest {
 
     private val installedSigner = AppIdentity("ab".repeat(32), emptySet())
 
+    @Test fun anUnreadableTailscaleTestNoteStillMeansRecoveryIsPending() {
+        val dir = tmp.newFolder()
+        val store = Store(dir) { key }
+        val note = File(dir, "tstest")
+        assertNull(store.tsTestFrom)
+        assertTrue(note.mkdir())
+        note.resolve("fixture").writeText("x")
+        assertEquals("", store.tsTestFrom)
+        assertTrue(note.isDirectory)
+    }
+
+    @Test fun anUnrecognizedTailscaleTestNoteIsNotUsedAsANodeHint() {
+        val dir = tmp.newFolder()
+        val store = Store(dir) { key }
+        val note = File(dir, "tstest")
+        for (contents in listOf("1", "", "unexpected")) {
+            note.writeText(contents)
+            assertEquals("", store.tsTestFrom)
+        }
+        note.writeText("configured-node\nstable-node")
+        assertEquals("configured-node\nstable-node", store.tsTestFrom)
+        assertTrue(note.delete())
+        assertNull(store.tsTestFrom)
+    }
+
+    @Test fun aTailscaleTestCanVerifyOnlyItsOwnSavedNote() {
+        val dir = tmp.newFolder()
+        val store = Store(dir) { key }
+        val record = Store.TsTestNote.Recorded("configured-node\nstable-node")
+        val other = Store.TsTestNote.Recorded("other-node\nother-id")
+        val staging = File(dir, "tstest.tmp")
+        assertTrue(staging.mkdir())
+        staging.resolve("fixture").writeText("x")
+        assertFalse(store.saveTsTestFrom(record))
+        assertNull(store.tsTestFrom)
+        assertTrue(staging.deleteRecursively())
+        assertTrue(store.saveTsTestFrom(record))
+        assertEquals(record, store.tsTestNote())
+        assertFalse(store.saveTsTestFrom(other))
+        assertFalse(store.clearTsTestFrom(other))
+        assertEquals(record, Store(dir) { key }.tsTestNote())
+        assertTrue(store.clearTsTestFrom(record))
+        assertNull(store.tsTestFrom)
+    }
+
+    @Test fun anUnreadableNoteCannotBeMistakenForAVerifiedWriteOrClear() {
+        val dir = tmp.newFolder()
+        val store = Store(dir) { key }
+        val note = File(dir, "tstest")
+        assertTrue(note.mkdir())
+        note.resolve("fixture").writeText("x")
+        assertFalse(store.saveTsTestFrom(Store.TsTestNote.Recorded("")))
+        assertFalse(store.clearTsTestFrom(Store.TsTestNote.Unreadable))
+        assertEquals(Store.TsTestNote.Unreadable, store.tsTestNote())
+    }
+
+    @Test fun aCorruptedRecoveryNoteStaysPendingWhenTheStoreReopens() {
+        val dir = tmp.newFolder()
+        val note = Store.TsTestNote.Recorded("configured-node\nstable-node")
+        assertTrue(Store(dir) { key }.saveTsTestFrom(note))
+        File(dir, "tstest").writeBytes(byteArrayOf(0xc3.toByte(), 0x28)) // Malformed UTF-8.
+
+        val reopened = Store(dir) { key }
+        val pending = reopened.tsTestNote()
+        assertEquals(Store.TsTestNote.Unreadable, pending)
+        assertEquals("", reopened.tsTestFrom)
+        assertFalse(reopened.clearTsTestFrom(note))
+
+        // After restoring the configured exit, recovery can clear the corrupt note it observed.
+        assertTrue(reopened.clearTsTestFrom(pending))
+        assertNull(Store(dir) { key }.tsTestFrom)
+    }
+
     @Test fun accountReplacementIsPublishedOnlyAfterItIsSaved() = runBlocking {
         val dir = tmp.newFolder()
         val store = Store(dir) { key }

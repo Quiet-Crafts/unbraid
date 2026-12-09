@@ -1,0 +1,57 @@
+diff --git a/experimental/libbox/unbraid_proton.go b/experimental/libbox/unbraid_proton.go
+new file mode 100644
+--- /dev/null
++++ b/experimental/libbox/unbraid_proton.go
+@@ -0,0 +1,31 @@
++package libbox
++
++import (
++	"encoding/base64"
++	"errors"
++	"strings"
++
++	srp "github.com/ProtonMail/go-srp"
++)
++
++// ProtonSignInProof verifies the signed SRP modulus and generates a one-time proof.
++// The caller also clears its password bytes after this call.
++func ProtonSignInProof(version int32, username string, password []byte, salt, modulus, ephemeral string) (string, error) {
++	defer clear(password)
++	if version != 3 && version != 4 {
++		return "", errors.New("unsupported Proton authentication version")
++	}
++	auth, err := srp.NewAuth(int(version), username, password, salt, modulus, ephemeral)
++	if err != nil {
++		return "", errors.New("invalid Proton authentication parameters")
++	}
++	proof, err := auth.GenerateProofs(2048)
++	if err != nil {
++		return "", errors.New("could not generate Proton sign-in proof")
++	}
++	return strings.Join([]string{
++		base64.StdEncoding.EncodeToString(proof.ClientEphemeral),
++		base64.StdEncoding.EncodeToString(proof.ClientProof),
++		base64.StdEncoding.EncodeToString(proof.ExpectedServerProof),
++	}, "\n"), nil
++}
+diff --git a/experimental/libbox/unbraid_proton_test.go b/experimental/libbox/unbraid_proton_test.go
+new file mode 100644
+--- /dev/null
++++ b/experimental/libbox/unbraid_proton_test.go
+@@ -0,0 +1,16 @@
++package libbox
++
++import (
++	"bytes"
++	"testing"
++)
++
++func TestProtonSignInProofRejectsUnsignedModulus(t *testing.T) {
++	password := []byte("synthetic test input")
++	if _, err := ProtonSignInProof(4, "", password, "c2FsdA==", "unsigned modulus", "YQ=="); err == nil {
++		t.Fatal("an unsigned modulus was accepted")
++	}
++	if !bytes.Equal(password, make([]byte, len(password))) {
++		t.Fatal("proof input was not cleared after rejection")
++	}
++}

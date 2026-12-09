@@ -3,7 +3,9 @@ package app.unbraid.stats
 import android.os.SystemClock
 import app.unbraid.BuildConfig
 import app.unbraid.data.NordApi
+import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.Probe
+import app.unbraid.vpn.UnbraidVpn
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -44,6 +46,14 @@ object Ndt7 {
         private val dialling = java.util.concurrent.ConcurrentHashMap.newKeySet<java.net.Socket>()
         /** Guards registering a socket against a cancel: a cancel either sees the socket, or the registration refuses it. */
         private val gate = Any()
+
+        @Volatile private var tailscaleProbe: (() -> Pair<Int, String>)? = null
+
+        internal fun bindTailscale(probe: () -> Pair<Int, String>) { tailscaleProbe = probe }
+
+        internal fun proxy(tag: String): Pair<Int, String>? = if (tag == Compiler.TS_TAG)
+            checkNotNull(tailscaleProbe) { "Tailscale connection changed" }.invoke()
+        else UnbraidVpn.probe
 
         fun cancelled() = cancelled
 
@@ -97,7 +107,7 @@ object Ndt7 {
         val raw = run.socket()
         val country = code(wanted)
         val q = CLIENT + (country?.let { "&country=$it" + if (strict) "&strict=true" else "" } ?: "")
-        val body = try { Probe.get(tag, LOCATE, "/v2/nearest/ndt/ndt7?$q", raw = raw) }
+        val body = try { Probe.get(tag, LOCATE, "/v2/nearest/ndt/ndt7?$q", raw = raw, credentials = run.proxy(tag)) }
         catch (e: IllegalStateException) {
             when (status(e.message)) { 204, 429 -> throw Limited(); 500 -> if (country != null && strict) return null }
             throw e
@@ -136,7 +146,7 @@ object Ndt7 {
      */
     private fun handshake(run: Run, tag: String, host: String): Long {
         val raw = run.socket()
-        return try { Probe.handshakeMs(tag, host, raw = raw) } finally { run.forget(raw) }
+        return try { Probe.handshakeMs(tag, host, raw = raw, credentials = run.proxy(tag)) } finally { run.forget(raw) }
     }
 
     private fun JsonObject.str(k: String) = get(k)?.jsonPrimitive?.content.orEmpty()
@@ -230,7 +240,7 @@ object Ndt7 {
         val u = URI(url)
         // The run's own socket, registered before it connects: a cancel during the handshake closes it.
         val raw = run.socket()
-        val c = try { Probe.open(tag, u.host, if (u.port > 0) u.port else 443, 15_000, raw = raw) }
+        val c = try { Probe.open(tag, u.host, if (u.port > 0) u.port else 443, 15_000, raw = raw, credentials = run.proxy(tag)) }
         catch (e: Exception) { run.forget(raw); throw e }
         try {
             // From here a cancel closes the connection, under the same gate that hands sockets out.

@@ -435,7 +435,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     val exitOf = { id: String ->
         val hidden = !lit || hidesExit(id)
         currentExitReport(exits[id], vpn, id, net?.id, hidden)
-            ?: ExitReport(null, 0, vpn.engine, null, net?.id).takeIf { !hidden && (id in vpn.servers || setup.route(id)?.tsExit != null) }
+            ?: ExitReport(null, 0, vpn.engine, null, net?.id).takeIf { !hidden && id in vpn.servers }
     }
     val pendingOf = { r: ExitReport? -> r != null && r.ip == null && asking }
     // A Mullvad route that stopped answering, or one whose location changed and isn't taken yet: said on its card.
@@ -606,7 +606,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                         val tint = displayed?.let { if (lit) Ink.route(it.hue) else Ink.dim }
                         RouteRow(
                             // No icons when the app list can't be trusted, as the card before it showed none then.
-                            ui, displayed, live, if (hideApps || !disclosed) emptyList() else defaultPkgs, labels, lit, RoundedCornerShape(24.dp),
+                            ui, setup, displayed, live, if (hideApps || !disclosed) emptyList() else defaultPkgs, labels, lit, RoundedCornerShape(24.dp),
                             exit = exitOf(shown.defaultRoute)?.takeIf { offlineExit(vpn, route) == null }?.let { it to pendingOf(it) },
                             keyNote = keyNote(route),
                             warning = routeWarning(lit && shown.defaultRoute in vpn.stalled, lit && shown.defaultRoute in vpn.notAnswering, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null) ?: mullvadWarning(shown.defaultRoute),
@@ -638,7 +638,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                 itemsIndexed(exceptions, key = { _, id -> id }) { i, id ->
                     val route = shown.route(id)
                     Rise("routes", i + 1, reveal) { RouteRow(
-                        ui, route?.let(::placeRoute), live, byRoute[id].orEmpty(), labels, lit, groupShape(i, exceptions.size), sites = sitesBy[id].orEmpty(), hideApps = hideApps,
+                        ui, setup, route?.let(::placeRoute), live, byRoute[id].orEmpty(), labels, lit, groupShape(i, exceptions.size), sites = sitesBy[id].orEmpty(), hideApps = hideApps,
                         exit = if (route == null || offlineExit(vpn, route) != null) null else exitOf(id)?.let { it to pendingOf(it) },
                         keyNote = keyNote(route),
                         warning = routeWarning(lit && id in vpn.stalled, lit && id in vpn.notAnswering, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null) ?: mullvadWarning(id), blocked = id == BLOCK,
@@ -1001,7 +1001,7 @@ internal fun appsLabel(pkgs: List<String>, labels: Map<String, String>, sites: L
  */
 @Composable
 private fun RouteRow(
-    ui: Ui, route: Route?, live: Map<String, Server>, pkgs: List<String>, labels: Map<String, String>, lit: Boolean, shape: Shape,
+    ui: Ui, setup: Setup, route: Route?, live: Map<String, Server>, pkgs: List<String>, labels: Map<String, String>, lit: Boolean, shape: Shape,
     exit: Pair<ExitReport, Boolean>? = null, warning: String? = null, keyNote: String? = null, sites: List<String> = emptyList(), blocked: Boolean = false, hideApps: Boolean = false,
     appsLabel: String? = null, meta: String? = null, outline: Color? = null, soft: Color? = null, extra: String? = null,
     shared: String? = route?.id, modifier: Modifier = Modifier, onClick: () -> Unit,
@@ -1028,10 +1028,10 @@ private fun RouteRow(
     }
     val where = @Composable { end: Boolean ->
         Text(route?.name ?: if (blocked) "Block" else "Direct", style = Type.title, color = Ink.text, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null)
-        val routes = ui.setup.value.routes
+        val routes = setup.routes
         PlaceLine(meta ?: (route?.let { place(it, live, routes) } ?: if (blocked) "No traffic" else "Skips the VPN"), route?.let { viaTag(it, routes) }, route?.let { viaSpoken(it, routes) }.orEmpty(), if (stacked) (if (full) Int.MAX_VALUE else 2) else 1, end,
             // A Via the route can't use (its entry changed, say) blocks it: the tag turns red, as for a removed entry.
-            broken = route?.let { ui.setup.value.viaProblem(it) } != null)
+            broken = route?.let { setup.viaProblem(it) } != null)
         // The server it exits through, under the place it reads beside.
         extra?.let { Text(it, style = Type.code, color = Ink.dim, maxLines = if (stacked) Int.MAX_VALUE else 1, textAlign = if (end) TextAlign.End else null, overflow = TextOverflow.Ellipsis) }
         (warning ?: keyNote)?.let { Text(it, style = Type.caption, color = if (warning != null) Ink.bad else Ink.dim, textAlign = if (end) TextAlign.End else null) }

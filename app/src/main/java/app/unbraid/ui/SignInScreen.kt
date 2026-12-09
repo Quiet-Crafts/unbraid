@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.layout.height
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.data.Field
+import app.unbraid.data.ProtonVpn
 import app.unbraid.data.Provider
 import app.unbraid.data.Providers
 
@@ -52,7 +53,12 @@ fun SignInScreen(ui: Ui, importFor: String = "", onImported: (() -> Unit)? = nul
     val provider = Providers.get(step.orEmpty())
     SecureWindow()
     BackHandler(provider != null) { provider?.let { ui.discardForm(it.id) }; step = null }
-    if (provider == null) Choose(ui, importFor, proxy, onImported ?: onClose, onClose) { step = it.id } else Form(ui, provider, onClose, back = { ui.discardForm(provider.id); step = null })
+    val back = { provider?.let { ui.discardForm(it.id) }; step = null }
+    when (provider) {
+        null -> Choose(ui, importFor, proxy, onImported ?: onClose, onClose) { step = it.id }
+        is ProtonVpn -> ProtonSetup(ui, provider, onClose, back)
+        else -> Form(ui, provider, onClose, back = back)
+    }
 }
 
 /**
@@ -69,7 +75,10 @@ private fun Choose(ui: Ui, importFor: String, proxy: (() -> Unit)?, onImported: 
     val accounts by ui.accounts.collectAsStateWithLifecycle()
     val notice by ui.notice.collectAsStateWithLifecycle()
     val setup by ui.setup.collectAsStateWithLifecycle()
-    val providers = Providers.all.filter { it.id !in accounts }
+    val providers = Providers.all.filter { p ->
+        val saved = accounts[p.id]
+        saved == null || p is ProtonVpn && runCatching { p.account(saved).protonDirect == null }.getOrDefault(false)
+    }
     Screen(
         // First run greets with the logo; adding one later is an ordinary page with Close top-leading.
         overline = if (onClose == null) "Sign in" else "Providers & servers", title = if (onClose == null) WORDMARK else "Add provider", sub = "Choose your VPN",
@@ -78,7 +87,10 @@ private fun Choose(ui: Ui, importFor: String, proxy: (() -> Unit)?, onImported: 
         // A sign-out that couldn't finish (e.g. a device slot left registered) lands here after the last provider goes.
         notice?.let { n -> item { Caption(n, Modifier.tap({ ui.dismissNotice() }), color = Ink.bad) } }
         item { Gap(8.dp) }
-        itemsIndexed(providers) { i, p -> GroupRow(i, providers.size, p.name, p.fields.joinToString(" · ") { it.label }, onClick = { pick(p) }, trailing = { Chevron() }) }
+        itemsIndexed(providers) { i, p ->
+            val details = if (p is ProtonVpn) "Proton sign-in or WireGuard config" else p.fields.joinToString(" · ") { it.label }
+            GroupRow(i, providers.size, p.name, details, onClick = { pick(p) }, trailing = { Chevron() })
+        }
         item { SectionLabel("Other") }
         val other = listOfNotNull(
             Other("Import a config file", "WireGuard .conf or OpenVPN .ovpn") { importer.file() },
@@ -121,13 +133,60 @@ internal fun ProtonCatalogueWarning(enable: () -> Unit, dismiss: () -> Unit) {
 }
 
 @Composable
-private fun Form(ui: Ui, provider: Provider, onClose: (() -> Unit)?, back: () -> Unit) {
+private fun ProtonSetup(ui: Ui, provider: ProtonVpn, onClose: (() -> Unit)?, back: () -> Unit) {
+    val accounts by ui.accounts.collectAsStateWithLifecycle()
+    val signing by ui.signing.collectAsStateWithLifecycle()
+    val saved = accounts[provider.id]
+    val busy = provider.id in signing
+    val startedWithoutConfig = rememberSaveable(provider.id) { saved == null }
+    var manual by rememberSaveable(provider.id) { mutableStateOf(false) }
+    var login by remember(provider.id) { mutableStateOf(false) }
+    val pendingConfig = ui.needsProtonConfig(provider.id)
+    val added = startedWithoutConfig && !busy && saved?.let { provider.account(it).protonDirect != null } == true
+    LaunchedEffect(added) { if (added && !manual) onClose?.invoke() }
+    val leaveStep = {
+        if (!busy) {
+            manual = false
+            ui.discardForm(provider.id)
+        }
+    }
+    BackHandler(manual || pendingConfig, onBack = leaveStep)
+
+    when {
+        manual -> Form(ui, provider, onClose, back = leaveStep)
+        pendingConfig -> Form(ui, provider, onClose, back = leaveStep, direct = { ui.addDirectProton(provider, it) })
+        else -> Screen(
+            overline = "Add provider", title = provider.name, sub = "",
+            navigation = { IconTap(Icons.back, "Back", back) },
+        ) {
+            item {
+                Column(Modifier.fillMaxWidth().padding(horizontal = Gutter, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Primary("Sign in to Proton", { ui.formError.remove(provider.id); login = true })
+                    if (saved == null) Secondary("Import WireGuard config", { ui.formError.remove(provider.id); manual = true })
+                    ui.formError[provider.id]?.let { Text(it, style = Type.caption, color = Ink.bad) }
+                }
+            }
+        }
+    }
+    if (login) {
+        if (saved != null) ProtonDirectDialog(provider, saved, connected = { onClose?.invoke() }) { login = false }
+        else ProtonLoginDialog(dismiss = { login = false }) { session, takeSession ->
+            ui.beginProtonSetup(provider.id, session)
+            takeSession()
+        }
+    }
+}
+
+@Composable
+private fun Form(ui: Ui, provider: Provider, onClose: (() -> Unit)?, back: () -> Unit, direct: ((String) -> Unit)? = null) {
     val accounts by ui.accounts.collectAsStateWithLifecycle()
     val signing by ui.signing.collectAsStateWithLifecycle()
     val busy = provider.id in signing
     val proton = provider is app.unbraid.data.ProtonVpn
     var useCatalogue by rememberSaveable(provider.id) { mutableStateOf(false) }
     var confirmCatalogue by remember(provider.id) { mutableStateOf(false) }
+    val acceptsKey = proton && (direct != null || useCatalogue)
     val error = ui.formError[provider.id]
     val link = ui.formLink[provider.id]
     // A question the provider asked (a two-factor code, a captcha) is one more field, answered and sent with the rest.
@@ -157,17 +216,23 @@ private fun Form(ui: Ui, provider: Provider, onClose: (() -> Unit)?, back: () ->
     }
     val ready = fields.all { ui.form[key(it)].orEmpty().isNotBlank() }
     // The sign-in runs in the view model; when it lands, this form is done.
-    val done = provider.id in accounts
+    val done = direct == null && provider.id in accounts
     LaunchedEffect(done) { if (done) onClose?.invoke() }
 
     fun submit() {
         if (busy || !ready) return
+        if (direct != null) {
+            direct(ui.form["${provider.id}:key"].orEmpty())
+            return
+        }
         val extra = if (proton && useCatalogue) mapOf(app.unbraid.data.PROTON_CATALOGUE to "true") else emptyMap()
         ui.signIn(provider, fields.associate { it.key to ui.form[key(it)].orEmpty() }, extra)
     }
 
     Screen(
-        overline = "Sign in", title = provider.name, sub = "Enter your details",
+        overline = if (direct == null) "Sign in" else provider.name,
+        title = if (direct == null) provider.name else "Add your WireGuard key",
+        sub = if (direct == null) "Enter your details" else "Use an existing key from your Proton account.",
         navigation = { IconTap(Icons.back, "Back", back) },
         // The Continue bar is laid out under the form, in the screen's own bottom slot: the room it takes — its height
         // at the text size in use, the keyboard and navigation bar under it — is kept clear of the form's last field.
@@ -186,11 +251,11 @@ private fun Form(ui: Ui, provider: Provider, onClose: (() -> Unit)?, back: () ->
                             androidx.compose.foundation.Image(it, "Captcha", Modifier.padding(horizontal = 8.dp).fillMaxWidth().height(96.dp).background(androidx.compose.ui.graphics.Color.White))
                         }
                     }
-                    val label = if (proton && useCatalogue) "WireGuard config or private key" else f.label
+                    val label = if (acceptsKey) "WireGuard config or private key" else f.label
                     Text(label, style = Type.sub.copy(fontWeight = FontWeight.Medium), color = Ink.text, modifier = Modifier.padding(horizontal = 8.dp))
                     PillField(
                         ui.form[key(f)].orEmpty(), { ui.form[key(f)] = it; if (f != asked?.field) { ui.formError.remove(provider.id); ui.formLink.remove(provider.id); ui.challenge.remove(provider.id); ui.slotsFull.remove(provider.id) } },
-                        label, placeholder = if (proton && useCatalogue) "Paste the .conf or its PrivateKey" else f.hint.ifBlank { label }, secret = f.secret,
+                        label, placeholder = if (acceptsKey) "Paste the .conf or its PrivateKey" else f.hint.ifBlank { label }, secret = f.secret,
                         imeAction = if (i == fields.lastIndex) ImeAction.Done else ImeAction.Next, onDone = ::submit,
                     )
                     if (f.qr) Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -220,10 +285,14 @@ private fun Form(ui: Ui, provider: Provider, onClose: (() -> Unit)?, back: () ->
                         style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp),
                     )
                 }
-                if (proton) GroupRow(0, 1, "Use third-party server list", "Pick Proton servers with one WireGuard key",
+                if (proton && direct == null) GroupRow(0, 1, "Use third-party server list", "Pick Proton servers with one WireGuard key",
                     onClick = { if (!busy) { if (useCatalogue) useCatalogue = false else confirmCatalogue = true } },
                     checked = useCatalogue, trailing = { Toggle(useCatalogue, enabled = !busy) })
-                val help = if (proton && useCatalogue) "Load a config from Proton or paste its WireGuard private key." else provider.help
+                val help = when {
+                    direct != null -> "Load the whole Proton .conf file to keep its settings, or paste its private key to use the defaults."
+                    proton && useCatalogue -> "Load a config from Proton or paste its WireGuard private key."
+                    else -> provider.help
+                }
                 Text(
                     "$help Stored encrypted on this phone.",
                     style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp),

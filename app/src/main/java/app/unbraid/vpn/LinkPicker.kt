@@ -113,7 +113,14 @@ object LinkPicker {
     fun pinKey(provider: String, s: Server) = "$provider|${s.host}" + if (provider in setOf("airvpn", "proton", "proton-free")) "|${s.name}" else ""
 
     /** A pinned server no longer offered, for its protocol: Nord's lists differ by protocol, so one list without it rules out only routes on it. */
-    fun goneKey(l: app.unbraid.data.Location) = l.pinned?.let { pinKey(l.provider, it) + "|" + if (l.provider == "nord") app.unbraid.data.Nord.tech(l) else l.protocol.orEmpty() }
+    fun goneKey(l: app.unbraid.data.Location) = l.pinned?.let {
+        val mode = when {
+            l.provider == "nord" -> app.unbraid.data.Nord.tech(l)
+            l.isProton && l.group == app.unbraid.data.PROTON_DIRECT -> app.unbraid.data.PROTON_DIRECT
+            else -> l.protocol.orEmpty()
+        }
+        pinKey(l.provider, it) + "|" + mode
+    }
 
     /**
      * The route's saved tunnel ([cacheKey]). A pin's is its own server's only ([pinKey]), also under the older 3.1.1 key,
@@ -172,15 +179,15 @@ object LinkPicker {
                     val provider = providers(r.loc.provider)
                     val before = appliedAccounts[r.loc.provider]
                     val now = accounts[r.loc.provider]
-                    val consentChanged = provider is app.unbraid.data.ProtonVpn && before != null && now != null &&
-                        provider.usesCatalogue(before) != provider.usesCatalogue(now)
+                    val sameProtonAccount = provider is app.unbraid.data.ProtonVpn && before != null && now != null &&
+                        provider.sameWireGuardAccount(before, now)
                     val previous = keep[r.id]
                     previous?.takeIf {
-                        applied?.route(r.id)?.let { a -> !a.imported && a.loc == r.loc } == true && (before == now || consentChanged) &&
+                        applied?.route(r.id)?.let { a -> !a.imported && a.loc == r.loc } == true && (before == now || sameProtonAccount) &&
                             trusted(it, r, accounts, providers) && Addr.usable(it) && app.unbraid.data.AutoProtocol.matches(r, it) && disguised(setup, r, it) && (it as? WgLink)?.hopEntry == null
                     } ?: if (offline) throw when {
                         now == null -> AuthException("Sign in to ${provider?.name ?: r.loc.provider} for ${r.name}")
-                        previous != null && (!suits(previous, r, providers) || consentChanged && !trusted(previous, r, accounts, providers)) -> Unsuited()
+                        previous != null && (!suits(previous, r, providers) || sameProtonAccount && !trusted(previous, r, accounts, providers)) -> Unsuited()
                         else -> Waiting()
                     } else fresh(r, accounts, last, used, providers).let { l ->
                         // A pinned server comes without its V2Ray hop while the provider's list can't be read: its last

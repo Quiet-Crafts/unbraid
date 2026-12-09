@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -699,6 +700,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         if (!forgetTsName()) return false
         // The old Tailscale sign-in first: if it stays, nothing else goes and the mark stays.
         if (!File(dir, "tailscale").deleteRecursively()) return false
+        if (!protonSessionFiles().all(File::delete)) return false
         listOf(SETUP, ACCOUNTS, RELEASES, "links.bin", "token.bin", "nlk.bin", "servers.json", "tssuffix", "expiry",
             "setup.bin.bad", "accounts.bin.bad", "links.bin.bad", RELEASES_BAD, SIGN_INS).forEach { File(dir, it).delete() }
         // The domain table only when no engine has it open (one keeping apps offline meanwhile): that engine deletes it
@@ -725,6 +727,13 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     @Synchronized
     fun account(provider: String, blob: String?): Boolean {
         if (_unreadable.value) return false
+        val proton = Providers.get(provider) as? ProtonVpn
+        val previousDirect = proton?.let { p -> _accounts.value[provider]?.let { directId(p, it) } }
+        if (proton != null && previousDirect != null && previousDirect != blob?.let { directId(proton, it) }) {
+            val session = runCatching { loadProtonSession(proton, previousDirect) }.getOrNull()
+            forgetProtonSession(previousDirect)
+            session?.let(ProtonDirectory::closeLater)
+        }
         // Signed in again: an earlier sign-out's release could remove the device this one uses (one adopted by name, say),
         // and the provider can't tell them apart, so it is no longer tried.
         // The time is noted for a list kept aside ([journal]), which can't be changed now: its releases from before stay out.
@@ -743,7 +752,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
      * wins. False, with nothing changed, when it wasn't or the change couldn't be written.
      */
     @Synchronized
-    fun replaceAccount(provider: String, expect: String, blob: String): Boolean {
+    fun replaceAccount(provider: String, expect: String?, blob: String): Boolean {
         val current = _accounts.value
         if (_unreadable.value || current[provider] != expect) return false
         val next = current + (provider to blob)
@@ -751,6 +760,51 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         _accounts.value = next
         return true
     }
+
+    @Serializable
+    private class SavedProtonSession(val id: String, val provider: String, val uid: String, val token: String,
+        val refresh: String, val scope: String)
+
+    /** A local session is a separate sealed file. The portable WireGuard account has only its opaque directory ID. */
+    @Synchronized
+    internal fun saveProtonSession(provider: ProtonVpn, id: String, session: ProtonAuth.Session): Boolean {
+        val name = protonSessionName(id) ?: return false
+        val token = session.token?.takeIf { it.isNotBlank() } ?: return false
+        if (session.pending || session.uid.isBlank() || "vpn" !in session.scope.split(' ')) return false
+        return !_unreadable.value && safely {
+            seal(name, json.encodeToString(SavedProtonSession.serializer(),
+                SavedProtonSession(id, provider.id, session.uid, token, session.refresh, session.scope)))
+        }
+    }
+
+    @Synchronized
+    internal fun loadProtonSession(provider: ProtonVpn, id: String): ProtonAuth.Session? {
+        val name = protonSessionName(id) ?: return null
+        return load(name) { text ->
+            val saved = json.decodeFromString(SavedProtonSession.serializer(), text)
+            saved.takeIf { it.id == id && it.provider == provider.id && it.uid.isNotBlank() &&
+                it.token.isNotBlank() && "vpn" in it.scope.split(' ') }?.let {
+                ProtonAuth.Session(it.uid, it.token, it.refresh, it.scope)
+            }
+        }
+    }
+
+    @Synchronized
+    internal fun forgetProtonSession(id: String): Boolean =
+        protonSessionName(id)?.let { safely { val file = File(dir, it); !file.exists() || file.delete() } } ?: true
+
+    @Synchronized
+    internal fun pruneProtonSessions(used: Set<String>) {
+        if (!_unreadable.value) protonSessionFiles().forEach { file ->
+            val id = file.name.removePrefix(PROTON_SESSION_PREFIX).removeSuffix(".tmp").removeSuffix(".bin")
+            if (file.name.endsWith(".tmp") || id !in used) file.delete()
+        }
+    }
+
+    private fun protonSessionFiles() = dir.listFiles { _, name -> name.startsWith(PROTON_SESSION_PREFIX) }.orEmpty()
+    private fun protonSessionName(id: String) = runCatching { java.util.UUID.fromString(id).toString() }
+        .getOrNull()?.takeIf { it == id }?.let { "$PROTON_SESSION_PREFIX$it.bin" }
+    private fun directId(provider: ProtonVpn, blob: String) = runCatching { provider.account(blob).protonDirect }.getOrNull()
 
     /** Preview builds kept the Nord token and key in their own files. Only while there is no accounts file at all. */
     private fun migrateNord(): Map<String, String> {
@@ -862,13 +916,57 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         get() = read("mlabday")?.split(' ')?.takeIf { it.getOrNull(0) == "${java.time.LocalDate.now().toEpochDay()}" }?.getOrNull(1)?.toIntOrNull() ?: 0
         set(v) { write("mlabday", "${java.time.LocalDate.now().toEpochDay()} $v") }
 
-    /**
-     * A speed test switched Tailscale to another exit node and hasn't switched it back yet: the stable ID of the node in
-     * use before ("" for none); null when nothing is to be undone. Older versions wrote "1", which is no node ID.
-     */
-    var tsTestFrom: String?
-        get() = read("tstest")?.takeIf { it != "1" } ?: if (File(dir, "tstest").exists()) "" else null
-        set(v) { if (v != null) write("tstest", v) else File(dir, "tstest").delete() }
+    /** The recovery note is phone-local. An unreadable note is still pending. */
+    internal sealed interface TsTestNote {
+        data object Missing : TsTestNote
+        data object Unreadable : TsTestNote
+        data class Recorded(val text: String) : TsTestNote {
+            val hint get() = text.takeIf {
+                it.substringBefore('\n').isNotEmpty() &&
+                    it.substringAfter('\n', "").let { id -> id.isNotEmpty() && '\n' !in id }
+            }.orEmpty()
+        }
+    }
+
+    private val tsTestPath get() = File(dir, "tstest").toPath()
+
+    internal fun tsTestNote(): TsTestNote = try {
+        TsTestNote.Recorded(java.nio.file.Files.newBufferedReader(tsTestPath).use { it.readText() })
+    } catch (_: java.nio.file.NoSuchFileException) {
+        TsTestNote.Missing
+    } catch (_: java.io.IOException) {
+        TsTestNote.Unreadable
+    } catch (_: SecurityException) {
+        TsTestNote.Unreadable
+    }
+
+    /** Null when nothing is pending, empty when the saved node is unknown. The former "1" means pending too. */
+    val tsTestFrom: String?
+        get() = when (val note = tsTestNote()) {
+            TsTestNote.Missing -> null
+            TsTestNote.Unreadable -> ""
+            is TsTestNote.Recorded -> note.hint
+        }
+
+    /** SpeedTest's serial queue is the only writer. A failed or unverified write never authorizes switching. */
+    internal fun saveTsTestFrom(note: TsTestNote.Recorded): Boolean = try {
+        tsTestNote() == TsTestNote.Missing && write("tstest", note.text) && tsTestNote() == note
+    } catch (_: java.io.IOException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
+
+    internal fun clearTsTestFrom(note: TsTestNote): Boolean = try {
+        val current = tsTestNote()
+        current == TsTestNote.Missing || current == note &&
+            java.nio.file.Files.isRegularFile(tsTestPath, java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+            (java.nio.file.Files.deleteIfExists(tsTestPath) || tsTestNote() == TsTestNote.Missing)
+    } catch (_: java.io.IOException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
 
     /**
      * Signs out of every account under one lock: each is kept as a pending release before it goes, as [signOut] does, so
@@ -960,6 +1058,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         const val LOCAL_APP_UPGRADE = "local-app-upgrade.done"
         const val LOCAL_APP_BEGUN = "local-app-upgrade.begun"
         const val ACCOUNTS = "accounts.bin"
+        const val PROTON_SESSION_PREFIX = "proton-session-"
         const val RELEASES = "releases.bin"
         const val RELEASES_BAD = "releases.bin.bad"
         /** When each provider was last signed in to (epoch ms): no provider data, only for [journal]. */

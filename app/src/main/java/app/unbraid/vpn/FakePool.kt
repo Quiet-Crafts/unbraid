@@ -103,11 +103,13 @@ object FakePool {
         val revoked = listOf(app.unbraid.data.Proton, app.unbraid.data.ProtonFree).filter { p ->
             before[p.id]?.let(p::usesCatalogue) == true && now[p.id]?.let(p::usesCatalogue) != true
         }.associateBy { it.id }
-        if (revoked.isEmpty()) return emptySet()
         // A provider can supply a Via entry even when no app is assigned to that entry on its own.
         val exits = setup.routes.filter { r ->
-            val p = revoked[r.loc.provider] ?: return@filter false
             if (r.imported) return@filter false
+            val p = if (r.loc.group == app.unbraid.data.PROTON_DIRECT) {
+                app.unbraid.data.Providers.get(r.loc.provider) as? app.unbraid.data.ProtonVpn
+            } else revoked[r.loc.provider]
+            if (p == null) return@filter false
             val account = now[p.id]
             val link = links[r.id]
             account == null || link == null || !p.trustsRoute(link, account, r.loc)

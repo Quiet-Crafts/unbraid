@@ -949,7 +949,7 @@ private fun Speed(ui: Ui, v: View, go: (String?) -> Unit, from: String? = null) 
     val vpn by ui.vpn.collectAsStateWithLifecycle()
     val setup by ui.setup.collectAsStateWithLifecycle()
     // Routed exits by name, then the tailnet's other exit nodes (tested by switching Tailscale to them for the test).
-    val options = remember(vpn.phase, vpn.tsExitNodes, v.exits) {
+    val options = remember(vpn.phase, vpn.tsRouting, vpn.tsExitNodes, vpn.servers, v.exits) {
         // Tests start by route id; the label is that of the route's current history.
         val running = UnbraidVpn.running ?: setup
         UnbraidVpn.tags.keys.filter { it != DIRECT }.map { (v.exits[Stats.idOf(it, running)] ?: Ex(it, "?", it, "", Ink.faint)).copy(id = it) }.sortedBy { it.name } +
@@ -1062,7 +1062,7 @@ private fun Speed(ui: Ui, v: View, go: (String?) -> Unit, from: String? = null) 
                     val begin = { exit?.let { SpeedTest.start(it) }; Unit }
                     // Testing another exit node moves the apps on your Tailscale route to it meanwhile: ask first.
                     var confirmNode by rememberSaveable { mutableStateOf(false) }
-                    val start = { if (node && (setup.tsExit != null || UnbraidVpn.running?.tsExit != null)) confirmNode = true else begin() }
+                    val start = { if (node && (vpn.tsRouting?.exit != null || UnbraidVpn.state.value.tsRouting?.exit != null)) confirmNode = true else begin() }
                     if (asking) MlabConsent({ asking = false }) { asking = false; Unbraid.store.mlabConsent = true; start() }
                     if (confirmNode) Prompt("Test through ${ex?.name}?", "Test", { confirmNode = false; begin() }, { confirmNode = false }) {
                         Text("For about 20 seconds, apps on your Tailscale route leave through ${ex?.name} instead of their usual exit node. Test only through a node you trust with their traffic.", style = Type.sub)
@@ -1082,7 +1082,7 @@ private fun Speed(ui: Ui, v: View, go: (String?) -> Unit, from: String? = null) 
                     Text(
                         when {
                             done -> if (setup.prefs.stats) "Test complete · saved with your statistics" else "Test complete · not saved: statistics are off"
-                            node -> "Tailscale switches to ${ex?.name} for the test, then back." + (if (setup.tsExit != null) " Apps on your Tailscale route use it meanwhile." else "") +
+                            node -> "Tailscale switches to ${ex?.name} for the test, then back." + (if (vpn.tsRouting?.exit != null) " Apps on your Tailscale route use it meanwhile." else "") +
                                 " Tested with M-Lab, about 20 seconds of real data."
                             else -> "Tested with M-Lab on a server in the route's country, or a nearby one: ten seconds each way, real data."
                         },

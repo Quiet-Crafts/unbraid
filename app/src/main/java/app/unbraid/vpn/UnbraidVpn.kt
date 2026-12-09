@@ -109,6 +109,8 @@ data class VpnState(
     val tsAnnounced: String? = null,
     /** Tailnet peers that offer themselves as exit nodes. */
     val tsExitNodes: List<TsNode> = emptyList(),
+    /** The endpoint and routes in the config that actually started. */
+    val tsRouting: Compiler.TailscaleRouting? = null,
     /** While paused: when the connection comes back (epoch ms), 0 = only when resumed by hand. */
     val pausedUntil: Long = 0,
     /** While paused: when the pause began (epoch ms), for the countdown ring. */
@@ -174,6 +176,21 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val wifiNow = MutableStateFlow<WifiTrust.Seen?>(null)
         /** Runs [block] under the running service's lifecycle lock, so no engine starts meanwhile; null when none runs. Blocks: never on the main thread nor under that lock. */
         fun <T> underLock(block: () -> T): T? = kotlinx.coroutines.runBlocking { lock.withLock { current?.takeIf { !it.destroyed }?.let { block() } } }
+        /** A test may have switched the exit even if its RPC failed. Give up that engine if it can't be cleared. */
+        internal fun recoverTailscaleAfterTest(engine: Int, revision: Long, restart: Boolean) {
+            val service = current ?: return
+            service.scope.launch {
+                lock.withLock {
+                    val installed = state.value
+                    if (current !== service || service.destroyed || installed.engine != engine || installed.tsRouting == null ||
+                        SpeedTest.tsSwitchRevision != revision || service.store.tsTestFrom == null) return@withLock
+                    val srv = service.server ?: return@withLock
+                    if (!restart || service.restoreLastGood(srv, gone = false) != FakePool.Outcome.Ran)
+                        service.lose("Tailscale couldn't go back to its exit node.")
+                }
+            }
+        }
+
         const val RESTORE_REFUSED = "The restored setup couldn't start. Check your routes."
         /** Route id → engine tunnel tag of the running setup (speed tests dial through it). */
         @Volatile var tags: Map<String, String> = emptyMap()
@@ -709,12 +726,14 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             ranRestores = seen
             lost = null; losses = 0
             // With the tailnet domain the engine was just compiled with: a reload that changes nothing never sets it again.
-            state.value = VpnState(VpnState.Phase.On, System.currentTimeMillis(), picked.links.mapValues { it.value.server }, blockedText(setup, picked.blocked), tsSuffix = lastInput?.tsSuffix, lockdown = isLockdownEnabled, alwaysOn = isAlwaysOn, stuck = stuck(setup, picked.blocked), engine = starts,
-                applied = if (picked.blocked.values.none { it is LinkPicker.Waiting }) setup.hashCode() else 0)
+            val installed = state.value
+            state.value = VpnState(VpnState.Phase.On, System.currentTimeMillis(), installed.servers, blockedText(setup, picked.blocked), tsSuffix = lastInput?.tsSuffix,
+                lockdown = isLockdownEnabled, alwaysOn = isAlwaysOn, stuck = stuck(setup, picked.blocked), engine = starts,
+                applied = if (picked.blocked.values.none { it is LinkPicker.Waiting }) setup.hashCode() else 0, tsRouting = installed.tsRouting)
             stopWanted = false
             AfterUpdate.on(this)
             notify(setup)
-            if (setup.tailscale) watchTailscale()
+            if (state.value.tsRouting != null) watchTailscale()
             // Anything edited while connecting is picked up here: only the applied setup is skipped.
             // Setup edits and sign-ins/outs both change what the engine must run.
             // From the Block setting the tunnel was built with, not Android's now: one turned on or off during the start
@@ -724,7 +743,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             pool = scope.launch { watchPool() }
             startWifiTrust()
             wifiNames.start(store.setup)
-            watch = combine(store.setup, store.accounts, store.restores) { s, a, _ -> s to a }.debounce { (s, _) ->
+            watch = combine(store.setup, store.accounts, store.restores, app.unbraid.data.ProtonDirectory.revocations) { s, a, _, _ -> s to a }.debounce { (s, _) ->
                 // Edits in a row are taken together, but one that moves apps off Direct or turns Disguise on doesn't wait.
                 if (LinkPicker.leavesDirect(applied, s, s.activeRoutes.mapTo(HashSet()) { it.id }, lastInput?.tsSuffix, store.tsSuffix) || LinkPicker.tightensDisguise(applied, s)) 0L else 400L
             }.onEach { (s, a) ->
@@ -735,7 +754,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     // Moved on from a refused setup (a switch put back): trying that one again later is a fresh attempt.
                     if (rejected != null && rejected?.first != s) { rejected = null; state.update { it.copy(refused = 0) } }
                     // A restore that had to block plain routes is retried once it may run them again; rejected still guards repeat failures.
-                    policyRecovery.reloadNeeded(ranRestores != store.restoreGeneration, s != applied || a != appliedAccounts, (s to a) == rejected)
+                    val revoked = lastInput?.let { input ->
+                        FakePool.revokedProtonRoutes(input.setup, links, appliedAccounts, a).any { it in links }
+                    } == true
+                    revoked || policyRecovery.reloadNeeded(ranRestores != store.restoreGeneration, s != applied || a != appliedAccounts, (s to a) == rejected)
                 }) scope.launch { reload() }
             }.launchIn(scope)
             // A Mullvad list read anywhere (a server picker too) that changes which relays it owns: routes checked again.
@@ -861,6 +883,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         lastBlock = block
         openTable(true)
         tunPolicy = TunPolicy(null, null) // the unreadable-store hold only refuses traffic
+        withdrawTailscale()
         tsDevices.forget() // a new engine: what the last one reported is gone until it says otherwise
         synchronized(wifiLock) { markerServed = false; resetDue = false }
         engine("The connection engine couldn't start.") { srv.startOrReloadService(json, OverrideOptions()) }
@@ -923,6 +946,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             lastBlock = input.fakeBlock; lastNoted = true
             // The point of no return: the old engine's way in goes now, as it may be closed by the time the start fails.
             probe = null
+            withdrawTailscale()
             lastGood = null
             restarting = true
             openTable(true)
@@ -953,13 +977,19 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         lastInput = input // also when nothing restarted: a move restarts what is applied now
         tunnelDns = runCatching { Compiler.probeDns(json) }.getOrDefault(emptyMap())
         syncWifiTrustLocked()
-        tags = Compiler.shared(setup, LinkPicker.ported(setup, links, portStep), blocked) + setup.activeRoutes.filter { it.tsExit != null }.associate { it.id to Compiler.TS_TAG }
+        val tsRouting = Compiler.tailscaleRouting(input)
+        tags = Compiler.shared(setup, LinkPicker.ported(setup, links, portStep), blocked) +
+            tsRouting?.routes.orEmpty().associateWith { Compiler.TS_TAG }
         val was = running
         running = setup
         val eligibleImports = setup.activeRoutes.filter { it.imported && Health.eligible(it) && it.id in links }.map { it.id }.toSet()
         // Published after tags and running: whoever sees this engine number also sees the tunnels it runs. The new
         // engine numbers its connections afresh; stats read the new servers when they first see them.
-        state.update { if (fresh) it.restarted(starts).copy(servers = links.mapValues { l -> l.value.server }) else it.copy(notAnswering = it.notAnswering intersect eligibleImports) }
+        state.update { old ->
+            val next = if (fresh) old.restarted(starts) else old.copy(notAnswering = old.notAnswering intersect eligibleImports)
+            next.copy(servers = links.filter { (id, link) -> link !is app.unbraid.data.TsLink || id in tsRouting?.routes.orEmpty() }
+                .mapValues { it.value.server }, tsRouting = next.tsRouting?.takeIf { it == tsRouting } ?: tsRouting)
+        }
         // After tags and running, which stats label new connections by; also when only the setup changed (a city that
         // resolves to the same server is still another place in the history).
         if (fresh || was != setup) app.unbraid.stats.Stats.post { app.unbraid.stats.Collector.retimeNow() }
@@ -1051,6 +1081,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         lastNoted = true
     }, commit = { input ->
         probe = null // the old engine's way in goes with it
+        withdrawTailscale()
         lastGood = null
         lastBlock = input.fakeBlock; lastNoted = true
         lastInput = input
@@ -1076,10 +1107,15 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val revokedProton = FakePool.revokedProtonRoutes(input.setup, links, appliedAccounts, store.accounts.value)
         val offline = input.unavailableSocks + (input.blocked intersect revokedProton)
         links = links - offline
-        tags = tags - offline
-        state.update { it.restarted(starts).copy(servers = it.servers - offline) }
+        val tsRouting = Compiler.tailscaleRouting(input)
+        val tsIds = input.setup.routes.filter { it.tsExit != null }.map { it.id }.toSet()
+        tags = tags.filterValues { it != Compiler.TS_TAG } - offline +
+            tsRouting?.routes.orEmpty().associateWith { Compiler.TS_TAG }
+        val tsServers = input.links.filterKeys { it in tsRouting?.routes.orEmpty() }.mapValues { it.value.server }
         probe = input.probe
+        state.update { it.restarted(starts).copy(servers = it.servers - offline - tsIds + tsServers, tsRouting = tsRouting) }
         lastGood = json
+        if (tsRouting != null) watchTailscale()
     }
 
     private var pool: Job? = null
@@ -1148,7 +1184,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private suspend fun reload(keep: Map<String, Link>? = null, avoid: Set<String> = emptySet(), keepFrom: Int = generation, forInstall: Boolean = false, timer: Long = 0, forSession: Int = -1, pinRetry: PinRetry? = null) {
         fun retryCurrent() = pinRetry?.isCurrent() != false
         class Ask(val srv: CommandServer, val setup: Setup, val accounts: Map<String, String>, val ready: LinkPicker.Result, val applied: Setup?,
-                  val appliedAccounts: Map<String, String>, val refused: Map<String, Exception>, val last: Map<String, Link>, val generation: Int, val seen: Long)
+                  val appliedAccounts: Map<String, String>, val refused: Map<String, Exception>, val last: Map<String, Link>,
+                  val generation: Int, val seen: Long, val protonVersion: Long)
         val ask = lock.withLock {
             // While the settings won't open, what the store holds are defaults, not the user's setup: nothing to apply.
             // A destroyed instance's phase is the next instance's: never act on that connection.
@@ -1193,7 +1230,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 if (!retryCurrent()) return
                 if (!install(srv, setup, ready, accounts, seen, pinRetry)) return
             }
-            Ask(srv, setup, accounts, ready, applied, appliedAccounts, refusedFor(setup, accounts), store.lastLinks(accounts), generation, seen)
+            Ask(srv, setup, accounts, ready, applied, appliedAccounts, refusedFor(setup, accounts), store.lastLinks(accounts), generation, seen,
+                app.unbraid.data.ProtonDirectory.revocations.value)
         }
         // A route without a tunnel (signed out, refused, unreachable) is blocked; the others keep running. Tunnels come
         // from the offline pass, which already dropped any a changed location or account can't keep.
@@ -1209,7 +1247,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             // Stopped, reloaded or edited during the provider calls: the newer state wins (the watcher reloads an edit).
             if (destroyed || state.value.phase != VpnState.Phase.On || generation != ask.generation || store.setup.value != ask.setup || store.accounts.value != ask.accounts || !retryCurrent()) return
             // A provider list read meanwhile may rule out a server picked from an older one (Mullvad-owned only): picked again.
-            if (store.restoreGeneration != ask.seen || !LinkPicker.stillSuits(ask.setup, picked.links, Providers::get)) { scope.launch { reload() }; return }
+            if (store.restoreGeneration != ask.seen || app.unbraid.data.ProtonDirectory.revocations.value != ask.protonVersion ||
+                !LinkPicker.stillSuits(ask.setup, picked.links, Providers::get)) { scope.launch { reload() }; return }
             noteRefusals(ask.setup, ask.accounts, picked)
             runCatching { store.rememberLinks(picked.remember, ask.accounts) }.onFailure { Log.w(TAG, "last servers not saved") }
             val applied = install(ask.srv, ask.setup, picked, ask.accounts, ask.seen, pinRetry)
@@ -1225,10 +1264,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         apply(srv, setup, picked, accounts, seen, pinRetry)
         requireCurrent(seen)
         ranRestores = seen
-        state.update { it.copy(servers = picked.links.mapValues { l -> l.value.server }, error = blockedText(setup, picked.blocked), stuck = stuck(setup, picked.blocked)) }
+        state.update { it.copy(error = blockedText(setup, picked.blocked), stuck = stuck(setup, picked.blocked)) }
         notify(setup)
-        if (setup.tailscale && ts == null) watchTailscale()
-        if (!setup.tailscale) tsDevices.forget()
+        if (state.value.tsRouting != null && ts == null) watchTailscale()
         if (pinRetry != null && store.restoreGeneration == seen) {
             if (!pinRetry.isCurrent()) {
                 // A change during native start or publish wins. Keep the neighbors and restore just the stale trial.
@@ -1764,8 +1802,17 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         p.online, p.exitNode, p.exitNodeOption, p.shareeNode, p.lastSeen,
     )
 
+    /** Stop exposing the retiring endpoint before native replacement starts. */
+    private fun withdrawTailscale() {
+        state.update { it.copy(tsRouting = null, tsExitNodes = emptyList(), tsLoginUrl = null, tsState = null, tsAnnounced = null) }
+        runCatching { ts?.close() }
+        ts = null
+    }
+
     private fun watchTailscale() {
-        val mine = session // taken when the subscription starts: a late callback of a stopped engine is told apart by it
+        val mine = session
+        val engine = state.value.engine
+        val currentEngine = { session == mine && state.value.engine == engine && state.value.tsRouting != null }
         ts = runCatching {
             Libbox.newStandaloneCommandClient().subscribeTailscaleStatus(object : TailscaleStatusHandler {
                 /** The engine start ([starts]) Tailscale was last seen Running on: a sign-in it then wants puts the tailnet's rules in doubt ([TsDns.lost]). */
@@ -1773,7 +1820,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
                 override fun onError(message: String?) { Log.w(TAG, "tailscale: ${logText(message)}") }
                 override fun onStatusUpdate(u: TailscaleStatusUpdate) {
-                    if (session != mine) return
+                    if (!currentEngine()) return
                     val token = tsDevices.begin() // a clear from here on wins over this status, which may be an old engine's
                     val it = u.endpoints()
                     if (!it.hasNext()) { tsDevices.forget(); return }
@@ -1788,6 +1835,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                         }
                     }
                     val nodes = TsDevices.exitNodes(groups)
+                    if (!currentEngine()) return
                     tsDevices.publish(token, TsDevices.directory(ep.backendState, self, groups, ep.networkName))
                     val suffix = Compiler.tsSuffix(ep.magicDNSSuffix)
                     val reported = if (ep.backendState == "Running") suffix else store.tsSuffix
@@ -1798,7 +1846,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     val now = TsLogin.signIn(ep.backendState, was, tsTry.value, ran != null)
                     if (now != was) store.tsSignIn = now
                     val authUrl = if (ep.backendState == "Running") "" else ep.authURL
-                    state.update { s -> s.copy(tsLoginUrl = authUrl.ifEmpty { null }, tsState = ep.backendState, tsExitNodes = nodes, tsAnnounced = reported) }
+                    state.update { s ->
+                        if (session != mine || s.engine != engine || s.tsRouting == null) s
+                        else s.copy(tsLoginUrl = authUrl.ifEmpty { null }, tsState = ep.backendState, tsExitNodes = nodes, tsAnnounced = reported)
+                    }
                     // Signed in: the key is single-use and no longer needed. Only the key the engine ran with goes: a newer
                     // one saved meanwhile stays.
                     if (ep.backendState == "Running") {
@@ -1810,8 +1861,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     // Compared with what the engine runs, so a reload that failed is tried again on the next status.
                     tsLoginPending = TsLogin.pending(authUrl, ep.backendState, tsLoginPending)
                     val loginChanged = lastInput?.let { it.tsLoginPending != tsLoginPending } == true
-                    // A speed test that was cut off left Tailscale on its test node: put the configured one back.
-                    if (ep.backendState == "Running" && store.tsTestFrom != null && !SpeedTest.testing) SpeedTest.restoreNode()
+                    // Retry pending recovery. The speed-test queue checks whether a test still owns the switch.
+                    if (ep.backendState == "Running" && store.tsTestFrom != null) SpeedTest.restoreNode()
                     // The tailnet's own DNS rules: read (outside the store's lock) only from a Running engine, kept as the
                     // last known copy ([TsDns.publish]), only while this connection runs (checked again under the store's
                     // lock, so a sign-out meanwhile wins). The setup watcher reloads for a changed copy like any other setting.
@@ -1850,7 +1901,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         pool?.cancel(); pool = null; exhaustedSaid = false
         stopWifiTrust()
         wifiNames.stop()
-        state.update { it.copy(notAnswering = emptySet()) }
+        state.update { it.copy(notAnswering = emptySet(), tsRouting = null, tsExitNodes = emptyList()) }
         generation++
         session++
         retry?.cancel(); retry = null; retryTicket++; retries = 0; retrying = emptyMap(); net.onChange = null; refusals = emptyMap(); gone = emptyMap(); failing = emptySet()

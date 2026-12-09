@@ -30,8 +30,8 @@ object Probe {
      * A TLS connection to [host] through the tunnel [tag]; throws if the VPN isn't on or the exit doesn't answer.
      * Closing [raw] from another thread ends a blocked attempt at once.
      */
-    fun open(tag: String, host: String, port: Int = 443, timeoutMs: Int = 10_000, raw: Socket = Socket()): Conn {
-        val (proxyPort, password) = UnbraidVpn.probe ?: error("Connect first")
+    fun open(tag: String, host: String, port: Int = 443, timeoutMs: Int = 10_000, raw: Socket = Socket(), credentials: Pair<Int, String>? = UnbraidVpn.probe): Conn {
+        val (proxyPort, password) = credentials ?: error("Connect first")
         try {
             raw.connect(InetSocketAddress("127.0.0.1", proxyPort), timeoutMs)
             raw.soTimeout = timeoutMs
@@ -57,10 +57,10 @@ object Probe {
     }
 
     /** A small HTTPS GET through [tag]; the body as text, at most [max] bytes (the server is trusted no further). */
-    fun get(tag: String, host: String, path: String, max: Int = 256 * 1024, accept: String = "application/json", raw: Socket = Socket()): String {
+    fun get(tag: String, host: String, path: String, max: Int = 256 * 1024, accept: String = "application/json", raw: Socket = Socket(), credentials: Pair<Int, String>? = UnbraidVpn.probe): String {
         // A control character in the path would end the request line and start a header of its own.
         require(path.none(Char::isISOControl)) { "Bad request path" }
-        val c = open(tag, host, raw = raw)
+        val c = open(tag, host, raw = raw, credentials = credentials)
         try {
             c.output.write("GET $path HTTP/1.0\r\nHost: $host\r\nUser-Agent: unbraid\r\nAccept: $accept\r\n\r\n".toByteArray())
             val status = head(c.input, HEAD_MS, c.socket).firstOrNull().orEmpty()
@@ -76,13 +76,13 @@ object Probe {
      * to the server is up, so the wait is one round trip through the tunnel (Ookla's "ping"). No data, no TLS.
      * Closing [raw] from another thread ends a blocked attempt at once.
      */
-    fun handshakeMs(tag: String, host: String, port: Int = 443, raw: Socket = Socket()): Long {
+    fun handshakeMs(tag: String, host: String, port: Int = 443, raw: Socket = Socket(), credentials: Pair<Int, String>? = UnbraidVpn.probe): Long {
         // The request carries the host name's length in one byte: a longer name would wrap and send a request for
         // another name entirely, so it is refused here instead.
         val h = host.toByteArray()
         raw.use { s ->
             require(h.size in 1..255) { "That server's name is too long to ask the proxy for" }
-            val (proxyPort, password) = UnbraidVpn.probe ?: error("Connect first")
+            val (proxyPort, password) = credentials ?: error("Connect first")
             s.tcpNoDelay = true
             s.connect(InetSocketAddress("127.0.0.1", proxyPort), 5_000); s.soTimeout = 5_000
             val o = s.outputStream; val i = java.io.DataInputStream(s.inputStream)

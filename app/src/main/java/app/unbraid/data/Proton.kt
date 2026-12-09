@@ -5,6 +5,9 @@ import app.unbraid.vpn.Fail
 import java.util.Locale
 
 internal const val PROTON_CATALOGUE = "protonCatalogue"
+internal const val PROTON_DIRECT = "protonDirect"
+/** Favourite provenance only. A route to the file's server still has no group. */
+internal const val PROTON_CONFIGURED = "protonConfigured"
 
 /** Proton uses the peer from the downloaded config unless the account opts in to the Gluetun list. */
 open class ProtonVpn(private val free: Boolean) : KeyProvider() {
@@ -41,15 +44,39 @@ open class ProtonVpn(private val free: Boolean) : KeyProvider() {
         return if (catalogue) withCatalogue(blob, true) else blob
     }
 
+    /** First-time Direct setup only. Publication still needs this session's server list from Proton. */
+    internal fun directCredential(input: String, session: ProtonAuth.Session): String {
+        require(!session.pending && session.token != null && "vpn" in session.scope.split(' ')) { "Finish signing in to Proton first." }
+        return super.signIn(mapOf("key" to input))
+    }
+
     internal fun usesCatalogue(blob: String) = runCatching { account(blob).protonCatalogue }.getOrDefault(false)
 
     internal fun initialLocation(blob: String): Location {
         val a = account(blob)
-        return Location(id, group = PROTON_CATALOGUE.takeIf { a.protonCatalogue && a.publicKey == null })
+        return Location(id, group = when {
+            a.protonDirect != null -> PROTON_DIRECT
+            a.protonCatalogue && a.publicKey == null -> PROTON_CATALOGUE
+            else -> null
+        })
     }
 
     internal fun withCatalogue(blob: String, on: Boolean): String =
         NordApi.json.encodeToString(Account.serializer(), account(blob).copy(protonCatalogue = on))
+
+    internal fun withDirect(blob: String, catalogue: String?): String =
+        NordApi.json.encodeToString(Account.serializer(), account(blob).copy(protonDirect = catalogue))
+
+    internal fun sameWireGuardAccount(before: String, after: String): Boolean = runCatching {
+        account(before).copy(protonDirect = null, protonCatalogue = false) ==
+            account(after).copy(protonDirect = null, protonCatalogue = false)
+    }.getOrDefault(false)
+
+    internal fun directCountries(a: Account): List<Country>? =
+        ProtonDirectory.entries(a.protonDirect)?.let { Catalog.countries(listed(it)) }
+
+    private fun directEntries(a: Account): List<Catalog.Entry> =
+        ProtonDirectory.entries(a.protonDirect) ?: throw Unsupported("Sign in to Proton in Settings to use this server list.")
 
     override fun fromConf(text: String, p: WgPeer): Account {
         val ip = p.endpoint.substringBeforeLast(':')
@@ -94,6 +121,7 @@ open class ProtonVpn(private val free: Boolean) : KeyProvider() {
 
     override fun servers(loc: Location, account: String, limit: Int): List<Server> {
         val a = account(account)
+        if (loc.group == PROTON_DIRECT) return candidates(loc, directEntries(a)).take(limit)
         if (catalogueRoute(loc, a)) return candidates(loc, entries(a)).take(limit)
         if (loc.group == PROTON_CATALOGUE) return emptyList()
         key(a)
@@ -119,8 +147,21 @@ open class ProtonVpn(private val free: Boolean) : KeyProvider() {
         return pin.host == server.host || server.host == server.ip && server.name != "Configured server"
     }
 
+    /** The picker can check a favourite without asking either server list for data. */
+    internal fun favouriteAvailable(loc: Location, a: Account, browsingGroup: String? = loc.group): Boolean = runCatching {
+        if ((browsingGroup == PROTON_DIRECT) != (loc.group == PROTON_DIRECT)) return@runCatching false
+        if (loc.group == PROTON_DIRECT) return@runCatching currentDirectPick(loc, a) != null
+        if (a.protonCatalogue && loc.group != PROTON_CONFIGURED) return@runCatching true
+        val configuredPlace = if (loc.group == PROTON_CONFIGURED) loc.copy(group = null) else loc
+        val trusted = key(a)
+        val original = configured(a)
+        matches(configuredPlace, original) && (loc.pinned?.let {
+            if (original != null) samePin(it, original) else it.publicKey == trusted && Addr.server(it.ip)
+        } ?: true)
+    }.getOrDefault(false)
+
     private fun catalogueRoute(loc: Location, a: Account): Boolean {
-        if (!a.protonCatalogue) return false
+        if (!a.protonCatalogue || loc.group == PROTON_DIRECT) return false
         val original = configured(a)
         return loc.group == PROTON_CATALOGUE || !matches(loc, original) || a.publicKey == null ||
             loc.pinned?.let { original == null || !samePin(it, original) } == true
@@ -133,7 +174,7 @@ open class ProtonVpn(private val free: Boolean) : KeyProvider() {
 
     private fun catalogueMatches(loc: Location, s: Server): Boolean {
         val place = loc.country ?: s.country.takeIf { it.length == 2 && it.all(Char::isLetter) }?.let(::countryName)
-        return (loc.group == null || loc.group == PROTON_CATALOGUE) &&
+        return (loc.group == null || loc.group == PROTON_CATALOGUE || loc.group == PROTON_DIRECT) &&
             (loc.countryCode == null || loc.countryCode == s.country) &&
             (loc.country == null || Catalog.code(loc.country) == s.country) &&
             (loc.countryId == null || place?.let(::stableId) == loc.countryId) &&
@@ -157,8 +198,20 @@ open class ProtonVpn(private val free: Boolean) : KeyProvider() {
             if (named.any { !sameCataloguePin(pin, it) }) throw Unsupported("This $name server's key changed. Pick the server again to accept its new key.")
             named.first()
         }
-        return peer(server ?: throw Unsupported("No $name server for ${loc.label} in the third-party list."), a)
+        val list = if (loc.group == PROTON_DIRECT) "Proton's list" else "the third-party list"
+        return peer(server ?: throw Unsupported("No $name server for ${loc.label} in $list."), a)
     }
+
+    /** Check the current directory at the point of selection, including a pin's host, name and key. */
+    internal fun currentDirectPick(loc: Location, a: Account): Location? = runCatching {
+        require(loc.group == PROTON_DIRECT)
+        val rows = directEntries(a)
+        val pin = loc.pinned
+        val server = catalogueLink(loc, a) {
+            if (pin == null) rows else rows.filter { it.hostname == pin.host && it.serverName == pin.name }
+        }.server
+        if (pin == null) loc else loc.copy(pinned = server)
+    }.getOrNull()
 
     private fun cataloguePeer(link: WgLink, a: Account): Boolean = link.server.let { s ->
         standard(s.name) && (!free || "-FREE#" in s.name) && validWgKey(s.publicKey) && peer(s, a) == link
@@ -171,6 +224,11 @@ open class ProtonVpn(private val free: Boolean) : KeyProvider() {
 
     internal fun trustsRoute(link: Link, account: String, loc: Location): Boolean = runCatching {
         val a = account(account)
+        if (loc.group == PROTON_DIRECT) return@runCatching link is WgLink && cataloguePeer(link, a) &&
+            catalogueMatches(loc, link.server) && loc.pinned?.let { sameCataloguePin(it, link.server) } != false &&
+            directEntries(a).any { row -> row.hostname == link.server.host && row.serverName == link.server.name &&
+                row.wgpubkey == link.server.publicKey && row.ipv4 == link.server.ip &&
+                catalogueMatches(loc, Catalog.server(row)) }
         if (catalogueRoute(loc, a)) return@runCatching link is WgLink && cataloguePeer(link, a) &&
             catalogueMatches(loc, link.server) && loc.pinned?.let { sameCataloguePin(it, link.server) } != false
         val original = configured(a)
@@ -192,6 +250,7 @@ open class ProtonVpn(private val free: Boolean) : KeyProvider() {
     }
 
     override fun link(loc: Location, a: Account, entries: () -> List<Catalog.Entry>): WgLink {
+        if (loc.group == PROTON_DIRECT) return catalogueLink(loc, a) { directEntries(a) }
         if (catalogueRoute(loc, a)) return catalogueLink(loc, a, entries)
         if (loc.group == PROTON_CATALOGUE) throw Unsupported("The third-party $name list is off. Choose Configured server or turn the list back on.")
         val trusted = key(a)

@@ -27,6 +27,10 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedVisibility
+import app.unbraid.data.KeyProvider
+import app.unbraid.data.PROTON_CONFIGURED
+import app.unbraid.data.PROTON_CATALOGUE
+import app.unbraid.data.PROTON_DIRECT
 import app.unbraid.data.OwnServer
 import app.unbraid.data.disguise
 import androidx.compose.ui.unit.sp
@@ -62,6 +66,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -120,6 +125,25 @@ internal fun ticked(current: Location?, l: Location) = current != null && !stale
  */
 internal fun toSave(picked: Location) =
     picked.copy(pinned = picked.pinned?.takeIf { picked.provider != "nord" || picked.protocol != null || it.publicKey.isNotEmpty() || it.ip.isEmpty() })
+
+internal fun favouriteForPicker(saved: Location, group: String?, protocol: String?): Location {
+    val source = when {
+        !saved.isProton -> group
+        saved.group == PROTON_CONFIGURED -> null
+        saved.group == null -> group.takeIf { it == PROTON_CATALOGUE }
+        else -> saved.group
+    }
+    return saved.copy(group = source, protocol = protocol)
+}
+
+/** A saved Direct choice keeps its identity while Proton reloads its list or needs a new sign-in. */
+internal fun KeyProvider.Account.pickerGroup(choice: String?): String? = when {
+    choice == PROTON_DIRECT -> PROTON_DIRECT
+    choice == PROTON_CATALOGUE && protonCatalogue -> PROTON_CATALOGUE
+    protonDirect != null -> PROTON_DIRECT
+    protonCatalogue -> PROTON_CATALOGUE
+    else -> null
+}
 
 private class Pick(
     val provider: String, val current: Location?, val group: String?, val protocol: String?, val tint: Color, val hasLoad: Boolean, val choose: (Location) -> Unit,
@@ -189,6 +213,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     val catalogsRead by ui.catalogsRead.collectAsStateWithLifecycle()
     val fetches by ui.fetches.collectAsStateWithLifecycle()
     val accounts by ui.accounts.collectAsStateWithLifecycle()
+    val protonUpdates by app.unbraid.data.ProtonDirectory.revocations.collectAsStateWithLifecycle()
     val vpn by ui.vpn.collectAsStateWithLifecycle()
     val route = setup.route(target)
     val current = route?.takeIf { !it.imported }?.loc
@@ -196,23 +221,54 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     val viewing by ui.viewing.collectAsStateWithLifecycle()
     // A profile shown but not in use: its default is saved only. Otherwise the default in use changes.
     val draft = viewing?.takeIf { n -> n != setup.profile && setup.profiles.any { it.name == n } }
+    val shownSetup = setup.viewAs(draft)
+    val existingLocation = current ?: when {
+        target == "default" -> shownSetup.route(shownSetup.defaultRoute)
+        target.startsWith("app:") -> shownSetup.route(shownSetup.apps[target.removePrefix("app:")])
+        else -> null
+    }?.takeUnless { it.imported }?.loc?.takeIf { it.isProton }
     var chosen by rememberSaveable { mutableStateOf<String?>(null) }
-    val provider = chosen?.takeIf { c -> signed.any { it.id == c } } ?: current?.provider?.takeIf { c -> signed.any { it.id == c } } ?: signed.firstOrNull()?.id
+    val provider = chosen?.takeIf { c -> signed.any { it.id == c } } ?: existingLocation?.provider?.takeIf { c -> signed.any { it.id == c } } ?: signed.firstOrNull()?.id
     val proton = signed.firstOrNull { it.id == provider } as? app.unbraid.data.ProtonVpn
     val protonAccount = proton?.let { accounts[it.id] }
     val protonCatalogue = remember(proton, protonAccount) { protonAccount?.let { proton?.usesCatalogue(it) } == true }
+    val protonSettings = remember(proton, protonAccount) {
+        runCatching { protonAccount?.let { proton?.account(it) } }.getOrNull()
+    }
+    var listChoice by rememberSaveable(provider, target) {
+        val existingGroup = existingLocation?.takeIf { it.provider == provider }?.group
+        mutableStateOf(protonSettings?.pickerGroup(existingGroup))
+    }
+    val protonGroup = protonSettings?.pickerGroup(listChoice)
+    val browsingDirect = protonGroup == PROTON_DIRECT
+    val directId = protonSettings?.protonDirect
+    var retryDirect by remember(provider) { mutableStateOf(0) }
+    var loadingDirect by remember(directId, browsingDirect, retryDirect) { mutableStateOf(true) }
+    val directCountries = remember(protonSettings, browsingDirect, protonUpdates, loadingDirect, retryDirect) {
+        if (browsingDirect) protonSettings?.let { proton?.directCountries(it) } else null
+    }
+    val directUnavailable = browsingDirect && directCountries.isNullOrEmpty()
+    LaunchedEffect(proton, directId, directUnavailable, retryDirect) {
+        if (proton != null && directId != null && directUnavailable) {
+            loadingDirect = true
+            try { ui.refreshDirectProton(proton, directId) }
+            finally { loadingDirect = false }
+        }
+    }
     // Only the imported config can name a location when consent is off, even if a list is already cached.
-    val protonCountries = remember(proton, protonAccount, protonCatalogue) {
-        if (proton != null && protonAccount != null && !protonCatalogue) runCatching { proton.countries(protonAccount) } else null
+    val protonCountries = remember(proton, protonAccount, protonCatalogue, browsingDirect) {
+        if (proton != null && protonAccount != null && !protonCatalogue && !browsingDirect) runCatching { proton.countries(protonAccount) } else null
     }
-    val hasProtonConfig = remember(proton, protonAccount) {
-        runCatching { protonAccount?.let { proton?.account(it)?.publicKey } != null }.getOrDefault(false)
+    val hasProtonConfig = protonSettings?.publicKey != null
+    val catalog = when {
+        browsingDirect -> directCountries.orEmpty()
+        protonCountries != null -> protonCountries.getOrNull().orEmpty()
+        else -> provider?.let { catalogs[it] }.orEmpty()
     }
-    val catalog = if (protonCountries != null) protonCountries.getOrNull().orEmpty() else provider?.let { catalogs[it] }.orEmpty()
     var q by rememberSaveable { mutableStateOf("") }
     val opening = nordOpening(current)
     var groupChoice by rememberSaveable { mutableStateOf(opening.first) }
-    val group = if (protonCatalogue) app.unbraid.data.PROTON_CATALOGUE else groupChoice.takeIf { provider == "nord" }
+    val group = protonGroup ?: groupChoice.takeIf { provider == "nord" }
     // The protocol the route has, as the lists say it (Nord's API names for its defaults read as null).
     val openingProtocol = if (current?.provider == "nord") opening.second else current?.protocol
     var protocolChoice by rememberSaveable { mutableStateOf(openingProtocol) }
@@ -234,28 +290,46 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     }
     val countries = remember(catalog, allowed) { allowed?.let { a -> catalog.filter { it.code in a } } ?: catalog }
     val tint = Ink.route(route?.hue ?: 0)
-    LaunchedEffect(provider, protonCatalogue, countries.isEmpty(), catalogsRead) {
-        if ((proton == null || protonCatalogue) && catalogsRead && provider != null && countries.isEmpty()) ui.refreshCountries(provider)
+    LaunchedEffect(provider, protonCatalogue, browsingDirect, countries.isEmpty(), catalogsRead) {
+        if (!browsingDirect && (proton == null || protonCatalogue) && catalogsRead && provider != null && countries.isEmpty()) ui.refreshCountries(provider)
     }
-    val hasLoad = Providers.get(provider.orEmpty())?.hasLoad == true
+    val hasLoad = browsingDirect || Providers.get(provider.orEmpty())?.hasLoad == true
     var closed by remember { mutableStateOf(false) } // a second tap while the picker closes must not run the action again
     fun once(f: () -> Unit) { if (!closed) { closed = true; f() } }
-    val pick = Pick(provider.orEmpty(), current, group, protocol, tint, hasLoad) { picked -> once {
-        val loc = toSave(picked)
-        when {
-            target.isEmpty() -> ui.addRoute(loc)
-            target == "default" -> if (draft != null) ui.chooseDefault(loc) else ui.setDefault(ui.addRoute(loc))
-            target.startsWith("app:") -> ui.addRouteFor(target.removePrefix("app:"), loc)
-            else -> {
-                // One change with the location: a No to the connection-limit question drops both.
-                ui.setLocation(target, loc, route?.let { blockingFor(it, loc, blockChoice, setup.protects(it)) })
-            }
+    var directChanged by remember(provider, listChoice) { mutableStateOf(false) }
+    val pick = Pick(provider.orEmpty(), current, group, protocol, tint, hasLoad) { picked ->
+        val selection = if (picked.group == PROTON_DIRECT && proton != null) {
+            val saved = ui.accounts.value[proton.id]
+            saved?.let { runCatching { proton.account(it) }.getOrNull() }?.let { proton.currentDirectPick(picked, it) }
+        } else picked
+        if (selection == null) {
+            retryDirect++
+            directChanged = true
+            sheet = null
+            return@Pick
         }
-        close()
-    } }
+        once {
+            val loc = toSave(selection)
+            when {
+                target.isEmpty() -> ui.addRoute(loc)
+                target == "default" -> if (draft != null) ui.chooseDefault(loc) else ui.setDefault(ui.addRoute(loc))
+                target.startsWith("app:") -> ui.addRouteFor(target.removePrefix("app:"), loc)
+                else -> {
+                    // One change with the location: a No to the connection-limit question drops both.
+                    ui.setLocation(target, loc, route?.let { blockingFor(it, loc, blockChoice, setup.protects(it)) })
+                }
+            }
+            close()
+        }
+    }
     val query = q.trim()
     fun hit(s: String) = query.isEmpty() || s.contains(query, ignoreCase = true)
-    val ownFavs = setup.favorites.filter { it.provider == provider && !stale(it) }.distinctBy { it.favKey() }
+    val ownFavs = remember(setup.favorites, provider, protonSettings, protonGroup, protonUpdates, directCountries) {
+        setup.favorites.filter {
+            it.provider == provider && !stale(it) && (proton == null ||
+                protonSettings?.let { account -> proton.favouriteAvailable(it, account, protonGroup) } == true)
+        }.distinctBy { it.favKey() }
+    }
     val nodes = vpn.tsExitNodes.sortedByDescending { it.online }
     var tsNote by remember { mutableStateOf<String?>(null) }
     val exitRoute = setup.routes.firstOrNull { it.tsExit != null }
@@ -302,12 +376,16 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         if (list.isEmpty()) return
         item(key = "favorites") { SectionLabel("Favourites") }
         items(list, key = { "f:${it.favKey().hashCode()}" }) { f ->
-            val l = f.copy(group = group, protocol = protocol)
+            val l = favouriteForPicker(f, group, protocol)
             PickRow({ pick.choose(l) }, pick.on(l), tint, Modifier.padding(horizontal = 8.dp)) {
                 Box(Modifier.width(36.dp), Alignment.Center) { Code(f.code, Ink.dim, filled = false) }
-                Title(f.label)
+                Title(f.label, if (!f.isProton) null else when (l.group) {
+                    PROTON_CATALOGUE -> "Gluetun’s server list"
+                    PROTON_DIRECT -> "Proton’s server list"
+                    else -> "Configured server"
+                })
                 Trailing(pick.on(l), tint)
-                Star(true) { ui.toggleFavorite(f) }
+                Star(true) { ui.setFavorite(f, false) }
             }
         }
     }
@@ -333,12 +411,38 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
             }
             return
         }
-        if (protonCatalogue && hasProtonConfig) item(key = "configured") {
+        if ((directId != null || browsingDirect) && protonCatalogue) item(key = "protonListSource") {
+            PickRow({
+                listChoice = if (browsingDirect) PROTON_CATALOGUE else PROTON_DIRECT
+            }, false, tint, Modifier.padding(horizontal = 8.dp)) {
+                Title(if (browsingDirect) "Proton's server list" else "Gluetun's server list",
+                    if (browsingDirect) "Tap to browse Gluetun instead" else "Tap to browse Proton instead")
+                Chevron()
+            }
+        }
+        if ((protonCatalogue || browsingDirect) && hasProtonConfig) item(key = "configured") {
             val fromFile = Location(provider)
             PickRow({ pick.choose(fromFile) }, pick.on(fromFile), tint, Modifier.padding(horizontal = 8.dp)) {
                 Title("Configured server", "From your Proton WireGuard file")
                 Trailing(pick.on(fromFile), tint)
             }
+        }
+        if (directUnavailable) {
+            item(key = "directUnavailable") {
+                Column(Modifier.padding(horizontal = 24.dp, vertical = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+                    Text(when {
+                        directId == null -> "Sign in to Proton in Settings to use its server list."
+                        loadingDirect -> "Loading Proton’s server list…"
+                        else -> "Proton’s server list is unavailable."
+                    }, style = Type.sub, color = Ink.dim)
+                    if (directId == null) Secondary("Open Settings", settings, Modifier.padding(top = 8.dp))
+                    else if (!loadingDirect) Secondary("Retry", { retryDirect++ }, Modifier.padding(top = 8.dp))
+                }
+            }
+            return
+        }
+        if (directChanged && browsingDirect) item(key = "directChanged") {
+            Caption("Proton’s server list changed. Choose a location from the updated list.", Modifier.padding(horizontal = 24.dp))
         }
         if (countries.isEmpty() && protonCountries == null) {
             if (!catalogsRead) return // the saved list is still being read: nothing to say yet
@@ -357,8 +461,12 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
                 Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(Ink.surfaceTop), Alignment.Center) {
                     Icon(Icons.bolt, null, tint = Ink.accent, modifier = Modifier.size(20.dp))
                 }
-                if (proton != null && !protonCatalogue) Title("Configured server", "The peer in your Proton WireGuard file")
-                else Title(if (hasLoad) "Fastest anywhere" else "Automatic", if (protonCatalogue) "Any country from Gluetun’s list" else "Any country, picked on connect")
+                if (proton != null && !protonCatalogue && !browsingDirect) Title("Configured server", "The peer in your Proton WireGuard file")
+                else Title(if (hasLoad) "Fastest anywhere" else "Automatic", when {
+                    browsingDirect -> "Any country from Proton's list"
+                    protonCatalogue -> "Any country from Gluetun’s list"
+                    else -> "Any country, picked on connect"
+                })
                 Trailing(pick.on(any), tint)
             }
         }
@@ -554,6 +662,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     ) {
         if (query.isEmpty()) direct()
         when {
+            !mine && directUnavailable -> locations()
             query.isNotEmpty() -> results()
             mine -> myServers()
             provider == null -> noProvider()
@@ -562,6 +671,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     }
 
     // Open in full (its list scrolls), so nothing in it starts below the screen's edge.
+    LaunchedEffect(directUnavailable) { if (directUnavailable && sheet?.startsWith("c:") == true) sheet = null }
     if (sheet != null) ModalBottomSheet({ sheet = null }, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text) {
         val s = sheet.orEmpty()
         // A country's servers load on request. Held here, so each one is a row of the sheet's lazy list: a long list
@@ -570,9 +680,11 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         val all = country?.let { c -> Location(pick.provider, c.id, c.code, c.name, group = group, protocol = protocol) }
         var serversOpen by rememberSaveable(country?.id) { mutableStateOf(false) }
         // Paired with its notes: servers compare equal without them, and a changed note must still show.
-        val listed by produceState<Pair<Result<List<Server>>, List<String>>?>(null, serversOpen, all) {
-            if (serversOpen && all != null) value = serverList(ui, all).map { l -> l.sortedWith(compareBy({ it.flagged }, { if (it.load < 0) Int.MAX_VALUE else it.load })) }
-                .let { r -> r to r.getOrNull().orEmpty().map { it.note } }
+        val listed by key(directId, if (browsingDirect) protonUpdates else 0L, retryDirect, all) {
+            produceState<Pair<Result<List<Server>>, List<String>>?>(null, serversOpen) {
+                if (serversOpen && all != null) value = serverList(ui, all).map { l -> l.sortedWith(compareBy({ it.flagged }, { if (it.load < 0) Int.MAX_VALUE else it.load })) }
+                    .let { r -> r to r.getOrNull().orEmpty().map { it.note } }
+            }
         }
         val servers = listed?.first
         LazyColumn(Modifier.padding(bottom = 16.dp)) {
@@ -642,7 +754,8 @@ private fun FavoriteLocationRow(ui: Ui, l: Location, p: Pick, favs: List<Locatio
     PickRow({ p.choose(l) }, p.on(l), p.tint, Modifier.padding(horizontal = 8.dp), radius = radius) {
         Title(title, sub)
         Trailing(p.on(l), p.tint)
-        Star(favs.any { f -> f.favKey() == l.favKey() }) { ui.toggleFavorite(l) }
+        val saved = favs.firstOrNull { f -> favouriteForPicker(f, p.group, p.protocol).favKey() == l.favKey() }
+        Star(saved != null) { ui.setFavorite(saved ?: l, saved == null) }
     }
 }
 

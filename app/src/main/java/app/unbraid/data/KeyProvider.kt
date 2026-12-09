@@ -42,6 +42,8 @@ abstract class KeyProvider : Provider {
         val renewalKeySeen: Boolean = false,
         /** Explicit permission for Proton to use a third-party server list. */
         val protonCatalogue: Boolean = false,
+        /** Identifies an authenticated Proton catalogue held in memory on this device. */
+        val protonDirect: String? = null,
     )
 
     /** Comment lines ("# NetShield = 0") a provider writes into its configs that say how the key was made, to show them. */

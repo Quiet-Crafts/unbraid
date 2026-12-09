@@ -1,7 +1,9 @@
 package app.unbraid
 
 import app.unbraid.stats.SpeedTest
+import app.unbraid.vpn.Compiler
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -11,6 +13,17 @@ import org.junit.Test
 class CombinedSpeedTest {
     private fun leg(start: Long, end: Long, bytesPerMs: Long, step: Long = 20) =
         (start..end step step).map { it to (it - start) * bytesPerMs }
+
+    @Test fun aPublishedTagAloneDoesNotMakeATailscaleLegReady() {
+        val tag = Compiler.TS_TAG
+        val route = "selected"
+        val wanted = "test-node"
+        assertFalse(SpeedTest.combinedRouteReady(route, wanted, tag, null))
+        assertFalse(SpeedTest.combinedRouteReady(route, wanted, tag, Compiler.TailscaleRouting(wanted, setOf("other"))))
+        assertFalse(SpeedTest.combinedRouteReady(route, wanted, tag, Compiler.TailscaleRouting("other-node", setOf(route))))
+        assertTrue(SpeedTest.combinedRouteReady(route, wanted, tag, Compiler.TailscaleRouting(wanted, setOf(route))))
+        assertTrue(SpeedTest.combinedRouteReady("wireguard", null, "r-wireguard", null))
+    }
 
     /** A sample is returned as is, a time between two samples is interpolated, and outside the samples the nearest one holds. */
     @Test fun bytesAreInterpolatedAndClampedAtTheEnds() {

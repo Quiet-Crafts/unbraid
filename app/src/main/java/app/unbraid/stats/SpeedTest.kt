@@ -2,6 +2,7 @@ package app.unbraid.stats
 
 import android.os.SystemClock
 import app.unbraid.Unbraid
+import app.unbraid.data.Store.TsTestNote
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.TsNode
 import app.unbraid.vpn.UnbraidVpn
@@ -76,13 +77,66 @@ object SpeedTest {
     private val tsq = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     private fun client() = Libbox.newStandaloneCommandClient()
+    private val tsSwitches = java.util.concurrent.atomic.AtomicLong()
+    internal val tsSwitchRevision get() = tsSwitches.get()
+
+    // Owned by tsq. The note outlives this process; ownership only keeps old tasks from clearing a later test.
+    private var switchOwner: Int? = null
+    private data class RestoredExit(val engine: Int, val exit: String?, val note: TsTestNote)
+    private var restoredExit: RestoredExit? = null
+    private var heldExitEngine: Int? = null
+    private val recoveryReset = RecoveryReset()
+
+    /** Confined to tsq. Coalesce resets for the same recovery note and installed engine. */
+    internal class RecoveryReset {
+        private var note: TsTestNote? = null
+        private var engine = 0
+
+        fun waitingFor(note: TsTestNote, engine: Int) = this.note == note && this.engine == engine
+
+        enum class Action { Restart, Hold }
+
+        fun request(note: TsTestNote, engine: Int): Action? {
+            if (waitingFor(note, engine)) return null
+            // One immediate restart per note. A replacement engine that still cannot recover uses the VPN's retry policy.
+            val action = if (this.note == note) Action.Hold else Action.Restart
+            this.note = note
+            this.engine = engine
+            return action
+        }
+
+        fun clear() { note = null }
+    }
+
+    /** A Tailscale tag is ready only after the actual exit and route eligibility have been published. */
+    internal fun combinedRouteReady(route: String, expectedExit: String?, tag: String?, routing: Compiler.TailscaleRouting?): Boolean =
+        if (expectedExit == null) tag != null && tag != Compiler.TS_TAG
+        else tag == Compiler.TS_TAG && routing != null && routing.exit == expectedExit && route in routing.routes
+
+    /** Called under the VPN lifecycle lock. Invalidate observers even for an RPC with an uncertain result. */
+    private fun switchExit(node: String): Boolean {
+        tsSwitches.incrementAndGet()
+        return runCatching { client().setTailscaleExitNode(Compiler.TS_TAG, node) }.isSuccess
+    }
+
+    private fun bindTailscale(ndt: Ndt7.Run, engine: Int, routing: Compiler.TailscaleRouting?): (() -> Boolean)? {
+        val credentials = UnbraidVpn.probe ?: return null
+        val revision = tsSwitchRevision
+        val current = {
+            val state = UnbraidVpn.state.value
+            routing != null && state.tsRouting === routing && state.engine == engine &&
+                UnbraidVpn.probe == credentials && tsSwitchRevision == revision
+        }
+        if (!current()) return null
+        ndt.bindTailscale { if (current()) credentials else throw Moved() }
+        return current
+    }
 
     /** Tailscale exit nodes the test can switch to: online, and not already carrying a route (those test as the route). */
     fun nodes(): List<TsNode> {
         val s = UnbraidVpn.state.value
-        if (Compiler.TS_TAG !in UnbraidVpn.tags.values && !Unbraid.store.setup.value.tailscale) return emptyList()
-        val routed = (UnbraidVpn.running ?: Unbraid.store.setup.value).tsExit
-        return s.tsExitNodes.filter { it.online && it.id.isNotEmpty() && it.ip != routed }
+        val routed = (s.tsRouting ?: return emptyList()).exit
+        return s.tsExitNodes.filter { it.online && it.id.isNotBlank() && it.ip != routed }
     }
 
     /** Counts [n] tests against M-Lab's daily allowance, unless a newer test took over or they don't fit. Called once data flows. */
@@ -112,12 +166,20 @@ object SpeedTest {
         val country = home?.takeIf { !anywhere }
         val epoch = Stats.epoch
         // An engine restart (a reload, or a move to new fake IPs) puts Tailscale back on its configured exit node.
-        val engine = UnbraidVpn.state.value.engine
+        val vpn = UnbraidVpn.state.value
+        val engine = vpn.engine
+        val routing = vpn.tsRouting
+        if (tag == Compiler.TS_TAG && (routing == null || node == null && (exit !in routing.routes || route?.tsExit != routing.exit))) {
+            _run.value = Run(exit, Phase.Failed, error = "The Tailscale connection changed. Try again.")
+            return false
+        }
+        var bound: (() -> Boolean)? = null
         val recordAs = Stats.note(exit, setup)
         val mine = synchronized(lock) { this.ndt = ndt; _run.value = Run(exit); ++attempt }
         val stop = { attempt != mine }
         // A tested node after an engine restart: what goes through Tailscale since leaves by the configured node.
-        val moved = { node != null && UnbraidVpn.state.value.engine != engine }
+        val moved = { tag == Compiler.TS_TAG && (bound?.invoke() == false ||
+            UnbraidVpn.state.value.let { it.engine != engine || it.tsRouting !== routing }) }
         val halt = { stop() || moved() }
         val set = { f: (Run) -> Run -> synchronized(lock) { if (!stop()) _run.value?.let { _run.value = f(it) } } }
         var flowed = false // data has come from the test server: only then does the test use up one of the day's
@@ -161,24 +223,76 @@ object SpeedTest {
             } catch (e: Exception) {
                 set { it.copy(phase = Phase.Failed, error = failText(flowed)) }
             } finally {
-                if (node != null) restoreNode()
+                if (node != null) queueRestore(mine)
             }
         }
-        // A test through Tailscale's routed node first switches back from a tested node, so it never measures that one.
-        if (node == null) { if (tag == Compiler.TS_TAG) tsq.execute { if (stop()) return@execute; if (Unbraid.store.tsTestFrom != null && !switchBack { !stop() }) { set { it.copy(phase = Phase.Failed, error = "Tailscale couldn't go back to its exit node. Try again.") }; return@execute }; if (stop()) return@execute; Thread(test, "speedtest").start() } else Thread(test, "speedtest").start() }
-        else tsq.execute {
-            if (stop()) return@execute // cancelled before its turn: switch nothing
-            if (moved()) { set { it.copy(phase = Phase.Failed, error = "The connection changed during the test. Try again.") }; return@execute }
-            // Switching is a blocking call; give Tailscale a moment to reach the new node before measuring.
-            // The routed node's stable ID (the switch back needs one), noted with the route's setting it belongs to.
-            if (Unbraid.store.tsTestFrom == null) Unbraid.store.tsTestFrom = (UnbraidVpn.running ?: Unbraid.store.setup.value).tsExit?.let { r -> restoreTo(r, null, UnbraidVpn.state.value.tsExitNodes)?.let { "$r\n$it" } }.orEmpty()
-            val ok = runCatching { client().setTailscaleExitNode(Compiler.TS_TAG, node.id) }.isSuccess
-            // A restart during the switch may have switched its new engine: switched back at once, never counted there.
-            if (ok && moved()) { set { it.copy(phase = Phase.Failed, error = "The connection changed during the test. Try again.") }; restoreNode(); return@execute }
-            // Its traffic counts to the node from here, on the engine switched ([nodeExit]).
-            if (ok) { set { it.copy(engine = engine) }; Thread.sleep(1500) }
+        val changed = { set { it.copy(phase = Phase.Failed, error = "The connection changed during the test. Try again.") } }
+        if (tag != Compiler.TS_TAG) Thread(test, "speedtest").start()
+        else if (node == null) tsq.execute {
             if (stop()) return@execute
-            if (ok) Thread(test, "speedtest").start() else { set { it.copy(phase = Phase.Failed, error = "Tailscale couldn't switch to ${node.name}.") }; restoreNode() }
+            if (moved()) { changed(); return@execute }
+            if (Unbraid.store.tsTestFrom != null && !switchBack { !stop() && !moved() }) {
+                val error = recoveryError()
+                set { it.copy(phase = Phase.Failed, error = error) }
+                return@execute
+            }
+            if (stop()) return@execute
+            bound = bindTailscale(ndt, engine, routing)
+            if (bound == null) changed() else Thread(test, "speedtest").start()
+        } else tsq.execute {
+            if (stop()) return@execute
+            fun fail(reason: String) = set { it.copy(phase = Phase.Failed, error = reason) }
+            val store = Unbraid.store
+            if (store.tsTestNote() != TsTestNote.Missing && !switchBack { !stop() && !moved() }) {
+                fail(recoveryError())
+                return@execute
+            }
+            val note = UnbraidVpn.underLock {
+                if (stop() || moved()) return@underLock null
+                val vpnNow = UnbraidVpn.state.value
+                if (vpnNow.tsState != "Running" || vpnNow.tsExitNodes.none { it.online && it.id == node.id && it.ip == node.ip })
+                    return@underLock null
+                val exitBefore = routing?.exit
+                if (exitBefore == null) TsTestNote.Recorded("")
+                else restoreTo(exitBefore, null, vpnNow.tsExitNodes)?.let { TsTestNote.Recorded("$exitBefore\n$it") }
+            }
+            if (note == null) {
+                if (!stop()) fail("Tailscale couldn't confirm the exit to go back to. Try again.")
+                return@execute
+            }
+            if (!store.saveTsTestFrom(note)) {
+                // A failed read-back can follow a completed write. Remove only our exact note.
+                store.clearTsTestFrom(note)
+                fail("Couldn’t save the Tailscale recovery note. The exit node was left as it was.")
+                return@execute
+            }
+            val ok = UnbraidVpn.underLock {
+                if (stop() || moved() || UnbraidVpn.state.value.tsState != "Running") return@underLock null
+                switchOwner = mine
+                restoredExit = null
+                heldExitEngine = null
+                recoveryReset.clear()
+                switchExit(node.id).also { switched -> if (switched) bound = bindTailscale(ndt, engine, routing) }
+            }
+            if (ok == null) {
+                store.clearTsTestFrom(note) // this attempt did not send a switch
+                if (!stop()) changed()
+                return@execute
+            }
+            if (!ok || bound == null) {
+                fail("Tailscale couldn't switch to ${node.name}.")
+                queueRestore(mine)
+                return@execute
+            }
+            set { it.copy(engine = engine) }
+            // Let the test node settle without delaying cancellation or recovery on tsq.
+            Thread({
+                Thread.sleep(1500)
+                if (stop() || moved()) {
+                    if (!stop()) changed()
+                    queueRestore(mine)
+                } else test.run()
+            }, "speedtest").start()
         }
         return true
     }
@@ -244,7 +358,13 @@ object SpeedTest {
         val stop = { attempt != mine }
         val set = { f: (All) -> All -> synchronized(lock) { if (!stop()) _all.value?.let { _all.value = f(it) } } }
         val leg = { exit: String, f: (Leg) -> Leg -> set { a -> a.legs.map { if (it.exit == exit) f(it) else it }.let { l -> a.copy(legs = l, now = l.sumOf { it.now }) } } }
-        val tag = { exit: String -> UnbraidVpn.tags[exit] ?: error("The route isn't connected") }
+        val tsLegs = legs.filter { setup.route(it)?.tsExit != null }.toSet()
+        var tsBound: (() -> Boolean)? = null
+        val tag = { exit: String ->
+            val t = UnbraidVpn.tags[exit] ?: error("The route isn't connected")
+            if ((t == Compiler.TS_TAG) != (exit in tsLegs) || exit in tsLegs && tsBound?.invoke() != true) throw Moved()
+            t
+        }
         val failed = { why: String -> set { it.copy(phase = Phase.Failed, now = 0, error = why) } }
         val armed = { f: (Set<String>) -> Unit -> synchronized(lock) { if (!stop()) proceed = mine to f } }
         /** Starts the measuring on its own thread, never on the caller's (a tap on the sheet). Set below. */
@@ -269,6 +389,8 @@ object SpeedTest {
         fun measure(nearest: Set<String>) {
             // The network turned metered after GO: the person hasn't agreed to that yet.
             if (UnbraidVpn.metered && _all.value?.metered == false) { set { it.copy(metered = true, phase = Phase.Deciding) }; armed(start); return }
+            if (tsBound?.invoke() != true)
+                tsLegs.forEach { e -> leg(e) { it.copy(error = "The Tailscale connection changed during the test.") } }
             val going = _all.value?.legs.orEmpty().filter { it.usable && (!it.missing || it.exit in nearest) }
             if (going.size < 2) return failed("At least two routes need a test server to run together.")
             if (!fits(Unbraid.store.testsToday, going.size)) return failed("M-Lab allows $PER_DAY tests a day; this run needs ${going.size} of them. Try fewer routes, or tomorrow.")
@@ -295,7 +417,10 @@ object SpeedTest {
             if (stop()) return
             // An exit moved to another provider or server meanwhile: its numbers belong to neither.
             val running = UnbraidVpn.running ?: setup
-            set { a -> a.copy(legs = a.legs.map { if (it.error == null && Stats.idOf(it.exit, running) != recordAs[it.exit]) it.copy(error = "The route changed during the test. Not counted.") else it }) }
+            set { a -> a.copy(legs = a.legs.map {
+                if (it.error == null && (Stats.idOf(it.exit, running) != recordAs[it.exit] || it.exit in tsLegs && tsBound?.invoke() != true))
+                    it.copy(error = "The route changed during the test. Not counted.") else it
+            }) }
             // Both totals over the exits that made it through both phases, so the run adds up to the rows it lists.
             val last = ok()
             val d = combined(last.map { down.getValue(it) }); val u = combined(last.map { up.getValue(it) })
@@ -319,8 +444,9 @@ object SpeedTest {
                 legs.filter { e -> setup.activeRoutes.none { it.id == e } }.forEach { e ->
                     val r = setup.route(e)!!
                     val over = app.unbraid.data.Limits.over(setup.copy(testing = up), setup.copy(testing = up + e), { app.unbraid.data.Limits.others(it, acc[it]) }, limit)
-                    val ts = setup.copy(testing = up).tsExit
+                    val ts = UnbraidVpn.state.value.tsRouting?.exit ?: setup.routes.firstOrNull { it.id in up && it.tsExit != null }?.tsExit
                     when {
+                        r.tsExit != null && setup.viaProblem(r) != null -> leg(e) { it.copy(error = "The route can't be used for the test.") }
                         r.tsExit != null && ts != null && ts != r.tsExit -> leg(e) { it.copy(error = "Tailscale has one exit node at a time, and another route uses it.") }
                         over != null -> leg(e) { it.copy(error = "${app.unbraid.data.Providers.get(over.provider)?.name ?: over.provider} allows ${app.unbraid.data.Limits.units(over.limit, over.unit)}, all in use.") }
                         else -> up = up + e
@@ -330,13 +456,22 @@ object SpeedTest {
                     // With the attempt check, so a cancel either comes first (nothing goes up) or takes them down again.
                     if (!synchronized(lock) { !stop() && Unbraid.store.update { it.copy(testing = up) }.let { true } }) return@Thread
                     val until = SystemClock.elapsedRealtime() + 30_000
-                    while (!stop() && up.any { UnbraidVpn.tags[it] == null } && SystemClock.elapsedRealtime() < until) Thread.sleep(250)
-                    up.filter { UnbraidVpn.tags[it] == null }.forEach { e -> leg(e) { it.copy(error = "It didn't connect for the test.") } }
+                    fun ready(id: String) = combinedRouteReady(id, setup.route(id)?.tsExit, UnbraidVpn.tags[id], UnbraidVpn.state.value.tsRouting)
+                    while (!stop() && up.any { !ready(it) } && SystemClock.elapsedRealtime() < until) Thread.sleep(250)
+                    up.filter { !ready(it) }.forEach { e -> leg(e) { it.copy(error = "It didn't connect for the test.") } }
                 }
-                // A cut-off test of another node may have left Tailscale on it: the routed node first, as for a single test.
-                if (Unbraid.store.tsTestFrom != null && legs.any { UnbraidVpn.tags[it] == Compiler.TS_TAG } && runCatching { tsq.submit<Boolean> { !stop() && switchBack { !stop() } }.get() }.getOrDefault(false) != true)
-                    legs.filter { UnbraidVpn.tags[it] == Compiler.TS_TAG }.forEach { e -> leg(e) { it.copy(error = "Tailscale couldn't go back to its exit node.") } }
-                if (stop()) return@Thread // cancelled while it waited to switch back: nothing is asked of M-Lab
+                val vpn = UnbraidVpn.state.value
+                val routing = vpn.tsRouting
+                val usableTs = tsLegs.filter { it in routing?.routes.orEmpty() && setup.route(it)?.tsExit == routing?.exit }
+                (tsLegs - usableTs.toSet()).forEach { e -> leg(e) { it.copy(error = "It didn't connect to its Tailscale exit.") } }
+                if (usableTs.isNotEmpty()) {
+                    val ready = Unbraid.store.tsTestFrom == null || runCatching {
+                        tsq.submit<Boolean> { !stop() && switchBack { !stop() && UnbraidVpn.state.value.engine == vpn.engine } }.get()
+                    }.getOrDefault(false)
+                    if (ready && !stop()) tsBound = bindTailscale(ndt, vpn.engine, routing)
+                    if (tsBound == null) usableTs.forEach { e -> leg(e) { it.copy(error = "Tailscale couldn't go back to its exit node.") } }
+                }
+                if (stop()) return@Thread
                 parallel(_all.value?.legs.orEmpty().filter { it.error == null }.map { it.exit }) { e ->
                     val country = setup.route(e)?.takeIf { !it.imported && it.tsExit == null }?.loc?.countryCode?.uppercase()
                     try {
@@ -409,31 +544,58 @@ object SpeedTest {
     /** A test is under way (Tailscale may be on its test node on purpose). */
     val testing get() = _run.value?.phase.busy || _all.value?.phase.busy
 
-    /**
-     * Puts Tailscale back on the exit node the routes use (or none). Safe to call any time; runs off the caller's thread.
-     * The node in use before the test comes back by its stable ID; failing that, the routed node by address or name. If
-     * neither is known yet Tailscale is left with no exit (apps on its route wait, never using the tested node) and
-     * the next Tailscale status tries again.
-     */
-    fun restoreNode() = tsq.execute {
-        if (synchronized(lock) { testing && _run.value?.exit?.startsWith(NODE) == true }) return@execute // that test switches back when it ends
+    /** A status update may retry pending recovery. A running node test still owns its switch. */
+    fun restoreNode() = queueRestore(null)
+
+    private fun queueRestore(owner: Int?) = tsq.execute {
+        if (owner != null && switchOwner != owner) return@execute
+        if (owner == null && synchronized(lock) { switchOwner == attempt && testing && _run.value?.exit?.startsWith(NODE) == true })
+            return@execute
         switchBack()
     }
 
-    /** On [tsq] only. */
-    /**
-     * Puts Tailscale back on the node the running engine routes to. Under the VPN's own lock, so no engine starts while it
-     * is chosen and set. True when that node (or no exit, when none is routed) was set; the note stays otherwise, and a
-     * routed test doesn't start on an unknown node. Never on the main thread.
-     */
+    /** On tsq, keep a confirmed restore distinct from a storage error clearing its note. */
+    private fun recoveryError(): String {
+        val vpn = UnbraidVpn.state.value
+        return if (restoredExit == RestoredExit(vpn.engine, vpn.tsRouting?.exit, Unbraid.store.tsTestNote()))
+            "Tailscale returned to its exit node, but unbraid couldn't remove the recovery note. Try again."
+        else "Tailscale couldn't finish recovering its exit node. Try again."
+    }
+
+    /** Reads the note and chooses the current engine's configured exit under the same lifecycle lock as the RPC. */
     private fun switchBack(alive: () -> Boolean = { true }): Boolean = UnbraidVpn.underLock {
-        if (!alive()) return@underLock false // cancelled while it waited for the lock
-        // A node Tailscale won't take back (gone, no longer an exit) is no reason to stay on the tested one: no exit then.
-        val set = { id: String -> runCatching { client().setTailscaleExitNode(Compiler.TS_TAG, id) }.isSuccess }
-        val want = restoreTo((UnbraidVpn.running ?: Unbraid.store.setup.value).tsExit, Unbraid.store.tsTestFrom, UnbraidVpn.state.value.tsExitNodes)
-        val ok = set(want.orEmpty()) && want != null
-        if (ok) Unbraid.store.tsTestFrom = null else if (want != "") set("")
-        ok
+        if (!alive()) return@underLock false
+        val store = Unbraid.store
+        val note = store.tsTestNote()
+        if (note == TsTestNote.Missing) {
+            switchOwner = null
+            restoredExit = null
+            heldExitEngine = null
+            recoveryReset.clear()
+            return@underLock true
+        }
+        val vpn = UnbraidVpn.state.value
+        val routing = vpn.tsRouting ?: return@underLock false
+        if (vpn.tsState != "Running" || recoveryReset.waitingFor(note, vpn.engine)) return@underLock false
+
+        val recovery = RestoredExit(vpn.engine, routing.exit, note)
+        // The disk hint may come from an older tailnet. Only a node identified by this engine is safe to use.
+        val want = restoreTo(routing.exit, null, vpn.tsExitNodes)
+        if (restoredExit != recovery) {
+            if (want == null || !switchExit(want)) {
+                if (heldExitEngine != vpn.engine) {
+                    if (want != "" && switchExit("")) heldExitEngine = vpn.engine
+                    else recoveryReset.request(note, vpn.engine)?.let { action ->
+                        UnbraidVpn.recoverTailscaleAfterTest(vpn.engine, tsSwitchRevision, restart = action == RecoveryReset.Action.Restart)
+                    }
+                }
+                return@underLock false
+            }
+            restoredExit = recovery
+            switchOwner = null
+        }
+        // A failed deletion must not repeat a successful RPC on this same engine.
+        store.clearTsTestFrom(note)
     } ?: false
 
     /**
@@ -444,23 +606,25 @@ object SpeedTest {
     internal fun restoreTo(routed: String?, hint: String?, nodes: List<app.unbraid.vpn.TsNode>): String? {
         if (routed == null) return ""
         val r = routed.trimEnd('.')
-        nodes.firstOrNull { it.ip == r || it.id == r }?.let { return it.id }
+        nodes.firstOrNull { it.ip == r || it.id == r }?.let { return it.id.takeIf { id -> id.isNotBlank() } }
         val named = nodes.filter { it.name.equals(r, true) || it.name.equals(r.substringBefore('.'), true) }
         if (named.size > 1) return null // two nodes by that name: neither is surely the one
-        named.singleOrNull()?.let { return it.id }
-        return hint?.takeIf { it.substringBefore('\n') == routed }?.substringAfter('\n')?.ifEmpty { null }
+        named.singleOrNull()?.let { return it.id.takeIf { id -> id.isNotBlank() } }
+        return hint?.takeIf { '\n' in it && it.substringBefore('\n') == routed }
+            ?.substringAfter('\n')?.takeIf { it.isNotBlank() && '\n' !in it }
     }
 
     /** Stops a running test or combined run (or one waiting for a decision); its sockets close as soon as they notice. */
     fun cancel() = synchronized(lock) {
         val wasNode = _run.value?.exit?.startsWith(NODE) == true
+        val ending = attempt
         attempt++
         proceed = null
         if (testing || _all.value?.phase == Phase.Deciding) {
             ndt?.abort()
             if (_run.value?.phase.busy) _run.value = null
             _all.value = null
-            if (wasNode) restoreNode()
+            if (wasNode) queueRestore(ending)
         }
         release()
     }

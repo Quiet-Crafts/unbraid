@@ -1,6 +1,8 @@
 package app.unbraid
 
 import android.app.Application
+import app.unbraid.data.ProtonDirectory
+import app.unbraid.data.ProtonRefresh
 import app.unbraid.data.Store
 import app.unbraid.stats.Stats
 import app.unbraid.vpn.VpnState.Phase
@@ -70,6 +72,18 @@ class Unbraid : Application() {
         if (!java.io.File(filesDir, "box/Taildrop").deleteRecursively()) android.util.Log.w("Unbraid", "old received files not deleted")
         app.unbraid.data.Snapshot.dir = filesDir
         val scope = MainScope()
+        scope.launch(Dispatchers.IO) {
+            combine(store.accounts, store.unreadable) { _, unreadable -> unreadable }.collect { unreadable ->
+                if (!unreadable) {
+                    ProtonDirectory.prune(store)
+                    ProtonRefresh.schedule(this@Unbraid, ProtonDirectory.hasSavedSession(store))
+                }
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            store.unreadable.first { !it }
+            if (ProtonDirectory.hasSavedSession(store)) ProtonRefresh.request(this@Unbraid)
+        }
         scope.launch(Dispatchers.IO) {
             store.unreadable.first { !it }
             // Waits out a moment when the disk or the dates are not there; the next start tries again after that.

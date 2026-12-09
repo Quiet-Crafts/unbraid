@@ -18,6 +18,10 @@ git apply "$ROOT"/tools/sing-box-*.patch
 BIN="$WORK/bin"
 rm -rf "$BIN" && mkdir -p "$BIN"
 export GOTOOLCHAIN=go1.26.11 GOBIN="$BIN" PATH="$BIN:$PATH"
+# Use Proton's SRP implementation for the Android sign-in proof.
+go mod edit -require github.com/ProtonMail/go-srp@v0.0.7
+go mod download github.com/ProtonMail/go-srp@v0.0.7
+export GOFLAGS=-mod=mod
 # Patch dependencies of this checkout only. Apply from the repository root so
 # git cannot silently skip module-relative paths in a nested working directory.
 patch_dependency() {

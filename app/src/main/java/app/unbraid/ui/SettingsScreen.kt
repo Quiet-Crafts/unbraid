@@ -296,6 +296,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     val tsLogin = rememberTsLogin(setup.home.tsControlUrl)
     val vpn by ui.vpn.collectAsStateWithLifecycle()
     val accounts by ui.accounts.collectAsStateWithLifecycle()
+    val protonUpdates by app.unbraid.data.ProtonDirectory.revocations.collectAsStateWithLifecycle()
     val notice by ui.notice.collectAsStateWithLifecycle()
     val refreshed by ui.refreshed.collectAsStateWithLifecycle()
     val signedIn = Providers.all.filter { it.id in accounts }
@@ -557,12 +558,26 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 val routes = setup.routes.filter { !it.imported && it.loc.provider == pr.id }
                 val proton = pr as? app.unbraid.data.ProtonVpn
                 val useCatalogue = remember(proton, acc) { proton?.usesCatalogue(acc) == true }
+                val savedDirect = remember(proton, acc) { proton?.account(acc)?.protonDirect != null }
+                val direct = remember(proton, acc, protonUpdates) { proton?.account(acc)?.let { proton.directCountries(it) != null } == true }
                 var confirmCatalogue by remember(acc) { mutableStateOf(false) }
+                var protonLogin by remember(acc) { mutableStateOf(false) }
+                if (proton != null && protonLogin) ProtonDirectDialog(proton, acc) { protonLogin = false }
                 if (proton != null && confirmCatalogue) ProtonCatalogueWarning({
                     confirmCatalogue = false
                     ui.setProtonCatalogue(proton, acc, true)
                 }, { confirmCatalogue = false })
                 Page(pr.name, back, over = "Providers & servers") {
+                    if (proton != null) group(null, listOf(Item(
+                        if (savedDirect) "Disconnect Proton server list" else "Sign in for Proton's server list",
+                        when {
+                            direct -> "Refreshes automatically, including after a restart"
+                            savedDirect -> "Waiting for Proton's server list"
+                            else -> "Pick servers from Proton with your imported key"
+                        },
+                        { if (savedDirect) ui.disconnectProtonDirectory(proton, acc) else protonLogin = true },
+                        icon = Icons.dns,
+                    ) { Chevron() }))
                     if (proton != null) group(null, listOf(Item("Use third-party server list",
                         if (useCatalogue) "From Gluetun · turning this off may block routes that use it" else "Pick Proton servers with one WireGuard key",
                         { if (useCatalogue) ui.setProtonCatalogue(proton, acc, false) else confirmCatalogue = true },

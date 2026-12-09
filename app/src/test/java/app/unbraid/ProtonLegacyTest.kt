@@ -1,5 +1,6 @@
 package app.unbraid
 
+import app.unbraid.data.Backup
 import app.unbraid.data.Catalog
 import app.unbraid.data.Location
 import app.unbraid.data.Proton
@@ -9,11 +10,20 @@ import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
 import app.unbraid.data.Unsupported
+import app.unbraid.data.PROTON_CONFIGURED
+import app.unbraid.data.PROTON_CATALOGUE
+import app.unbraid.data.PROTON_DIRECT
+import app.unbraid.data.asFavourite
+import app.unbraid.data.favKey
+import app.unbraid.ui.favouriteForPicker
+import app.unbraid.ui.pickerGroup
 import app.unbraid.data.WgLink
 import app.unbraid.data.WgPeer
 import app.unbraid.vpn.LinkPicker
 import app.unbraid.vpn.blockedText
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
@@ -52,6 +62,114 @@ class ProtonLegacyTest {
             val paid = rows.last().copy(free = false, serverName = "NO#1")
             assertEquals(p === Proton, runCatching { p.link(no, a) { listOf(paid) } }.isSuccess)
         }
+    }
+
+    @Test fun configuredAndCatalogueFavouritesKeepSeparateIdentities() {
+        for (provider in listOf(Proton, ProtonFree)) {
+            val configured = Location(provider.id, countryCode = "DE", country = "Germany")
+            val listed = configured.copy(group = PROTON_CATALOGUE)
+            assertNotEquals(configured.favKey(), listed.favKey())
+        }
+    }
+
+    @Test fun directPickerKeepsItsSourceWhileTheAuthenticatedListIsMissing() {
+        for (provider in listOf(Proton, ProtonFree)) {
+            val both = provider.account(legacy).copy(protonCatalogue = true, protonDirect = "cold-session")
+            assertEquals(null, provider.directCountries(both))
+            assertEquals(PROTON_DIRECT, both.pickerGroup(PROTON_DIRECT))
+            assertEquals(PROTON_DIRECT, both.pickerGroup(null))
+            assertEquals(PROTON_CATALOGUE, both.pickerGroup(PROTON_CATALOGUE))
+            val signedOut = both.copy(protonDirect = null)
+            assertEquals(PROTON_DIRECT, signedOut.pickerGroup(PROTON_DIRECT))
+            assertEquals(PROTON_CATALOGUE, signedOut.pickerGroup(null))
+            assertEquals(null, signedOut.copy(protonCatalogue = false).pickerGroup(null))
+        }
+    }
+
+    @Test fun restoredDirectRouteAndFavouritesKeepTheirSourceWithoutALiveSession() {
+        val direct = Location(Proton.id, countryCode = "DE", country = "Germany", group = PROTON_DIRECT)
+        val thirdParty = direct.copy(group = PROTON_CATALOGUE)
+        val configured = direct.copy(group = null)
+        val setup = Setup(routes = listOf(Route("nl", direct)), defaultRoute = "nl",
+            favorites = listOf(direct, thirdParty, configured).map { it.asFavourite() })
+        val account = Proton.account(legacy).copy(protonCatalogue = true)
+        for (keys in listOf(false, true)) {
+            val restored = Backup.read(Backup.export(setup, "3.5.3", 1, keys)).setup
+            val group = account.pickerGroup(restored.route(restored.defaultRoute)?.loc?.group)
+            assertEquals(PROTON_DIRECT, group)
+            assertEquals(listOf(PROTON_DIRECT, PROTON_CATALOGUE, PROTON_CONFIGURED), restored.favorites.map { it.group })
+            assertTrue(restored.favorites.none { Proton.favouriteAvailable(it, account, group) })
+            assertTrue(Proton.favouriteAvailable(thirdParty, account, PROTON_CATALOGUE))
+        }
+    }
+
+    @Test fun anUntaggedFavouriteFrom352UsesTheOpenGluetunListEvenInTheFilesCountry() {
+        val file = conf("1.1.1.1:51820", "DE#1")
+        val enabled = Proton.account(Proton.signIn(mapOf("key" to file, PROTON_CATALOGUE to "true")))
+        val old = Location(Proton.id, countryCode = "DE", country = "Germany")
+        val listed = Catalog.Entry(vpn = "wireguard", country = "Germany", serverName = "DE#2",
+            hostname = "vpn.example.com", wgpubkey = serverKey, ips = listOf("1.1.1.2"))
+        val picked = favouriteForPicker(old, PROTON_CATALOGUE, null)
+        assertEquals(PROTON_CATALOGUE, picked.group)
+        assertEquals("DE#2", Proton.link(picked, enabled) { listOf(listed) }.server.name)
+        assertFalse(Proton.favouriteAvailable(old, enabled, PROTON_DIRECT))
+        val configured = old.asFavourite()
+        assertNotEquals(old.favKey(), configured.favKey())
+        val fromFile = favouriteForPicker(configured, PROTON_CATALOGUE, null)
+        assertEquals("DE#1", Proton.link(fromFile, enabled) { error("Configured favourite requested a list") }.server.name)
+        val off = enabled.copy(protonCatalogue = false)
+        val beforeConsent = favouriteForPicker(old, null, null)
+        assertTrue(Proton.favouriteAvailable(old, off, null))
+        assertEquals("DE#1", Proton.link(beforeConsent, off) { error("Legacy favourite requested a list") }.server.name)
+    }
+
+    @Test fun signingOutOfTheDirectListDoesNotFallBackToGluetun() {
+        val p = Proton
+        val before = p.signIn(mapOf("key" to conf("1.1.1.1:51820", "DE#1"), PROTON_CATALOGUE to "true"))
+        val row = Catalog.Entry(vpn = "wireguard", country = "Germany", serverName = "DE#2",
+            hostname = "vpn.example.com", wgpubkey = serverKey, ips = listOf("1.1.1.2"))
+        val thirdParty = Location(p.id, countryCode = "DE", group = PROTON_CATALOGUE, pinned = Catalog.server(row))
+        val direct = thirdParty.copy(group = PROTON_DIRECT)
+        val file = Location(p.id)
+        val listed = p.link(thirdParty, p.account(before)) { listOf(row) }
+        val pinned = p.connect(file, before)
+
+        assertNotEquals(thirdParty.favKey(), direct.favKey())
+        assertNotEquals(LinkPicker.goneKey(thirdParty), LinkPicker.goneKey(direct))
+        assertEquals(direct, favouriteForPicker(direct.asFavourite(), PROTON_CATALOGUE, null))
+        assertFalse(p.favouriteAvailable(direct, p.account(before)))
+        assertTrue(p.trustsRoute(listed, before, thirdParty))
+        assertFalse(p.trustsRoute(listed, before, direct))
+        assertTrue(runCatching { p.link(direct, p.account(before)) { error("Direct may not request the third-party list") } }
+            .exceptionOrNull() is Unsupported)
+        val setup = Setup(routes = listOf(Route("direct", direct), Route("configured", file), Route("listed", thirdParty)),
+            defaultRoute = "direct", apps = mapOf("app.configured" to "configured", "app.listed" to "listed"))
+        assertEquals(setOf("direct"), app.unbraid.vpn.FakePool.revokedProtonRoutes(setup,
+            mapOf("direct" to listed, "configured" to pinned), mapOf(p.id to before), mapOf(p.id to before)))
+        val kept = mapOf("configured" to pinned, "listed" to listed)
+        val accounts = mapOf(p.id to before)
+        val picked = LinkPicker.pick(setup, kept, setup, accounts, accounts, emptyMap()) { if (it == p.id) p else null }
+        assertEquals(kept, picked.links)
+        assertTrue(picked.blocked["direct"] is Unsupported)
+    }
+
+    @Test fun enablingTheListDoesNotChangeTheConfiguredFavourite() {
+        val config = conf("1.1.1.1:51999", "DE#1")
+        val on = Proton.account(Proton.signIn(mapOf("key" to config, PROTON_CATALOGUE to "true")))
+        val off = Proton.account(Proton.signIn(mapOf("key" to config)))
+        val configured = Location(Proton.id, countryCode = "DE", country = "Germany")
+        val listed = configured.copy(group = PROTON_CATALOGUE)
+        val server = Proton.link(configured, off) { error("The configured server needs no catalogue") }.server
+        for (favourite in listOf(configured, configured.copy(pinned = server))) {
+            val picked = favouriteForPicker(favourite.asFavourite(), PROTON_CATALOGUE, null)
+            assertEquals(favourite, picked)
+            assertEquals("1.1.1.1:51999", Proton.link(picked, on) { error("A configured favourite needs no catalogue") }.peer.endpoint)
+            assertTrue(Proton.favouriteAvailable(favourite, off))
+        }
+        assertEquals(listed, favouriteForPicker(listed.asFavourite(), null, null))
+        assertFalse(Proton.favouriteAvailable(listed, off))
+        assertTrue(Proton.favouriteAvailable(listed, on))
+        assertFalse(Proton.favouriteAvailable(configured.copy(countryCode = "NO", country = "Norway"), off))
     }
 
     @Test fun cataloguePinRefusesAChangedPeerKey() {
