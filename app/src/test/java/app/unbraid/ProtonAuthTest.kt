@@ -5,6 +5,7 @@ import app.unbraid.data.Proton
 import app.unbraid.data.ProtonAuth
 import app.unbraid.data.ProtonDirectory
 import app.unbraid.data.ProtonFree
+import app.unbraid.data.ProtonRefresh
 import app.unbraid.data.Store
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -155,6 +156,49 @@ class ProtonAuthTest {
         }
         assertTrue(ProtonDirectory.disconnect(store, Proton, saved))
         assertTrue(runCatching { Proton.connect(initial, store.accounts.value.getValue(Proton.id)) }.isFailure)
+    }
+
+    @Test fun startupRestoresTheDirectListWithoutWaitingForAJob() {
+        val path = tmp.newFolder()
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val original = Store(path) { key }
+        val id = UUID.randomUUID().toString()
+        val blob = Proton.withDirect("""{"privateKey":"test-wireguard","address":[],"dns":[],"port":51820,"mtu":1280}""", id)
+        assertTrue(original.account(Proton.id, blob))
+        assertTrue(original.saveProtonSession(Proton, id, issued()))
+        val catalogue = "/vpn/v1/logicals?WithIpV6=1"
+        val row = logical("NL#1", 0, listOf(peer("one", "8.8.8.8", KEY_A, "nl-1.proton.invalid")))
+        answer("/vpn/v2", """{"Code":503}""", 503)
+        answer("/vpn/v2", """{"Code":1000,"VPN":{"MaxTier":2}}""")
+        answer(catalogue, """{"Code":1000,"LogicalServers":[$row]}""")
+        answer("/auth/v4", """{"Code":1000}""")
+        serve()
+
+        val reopened = Store(path) { key }
+        val retries = mutableListOf<Boolean>()
+        ProtonRefresh.onStartup(reopened, retries::add)
+        assertEquals(listOf("/vpn/v2"), seen)
+        assertEquals(listOf(true), retries)
+        assertNull(ProtonDirectory.entries(id))
+        assertEquals(id, Proton.account(reopened.accounts.value.getValue(Proton.id)).protonDirect)
+
+        ProtonRefresh.onStartup(reopened, retries::add)
+        val current = reopened.accounts.value.getValue(Proton.id)
+        val restored = requireNotNull(Proton.account(current).protonDirect)
+        assertEquals("nl-1.proton.invalid", ProtonDirectory.entries(restored)?.single()?.hostname)
+        assertEquals(listOf("/vpn/v2", "/vpn/v2", catalogue), seen)
+        assertEquals(listOf(true, false), retries)
+        assertTrue(ProtonDirectory.disconnect(reopened, Proton, current))
+        seen.clear()
+        ProtonRefresh.onStartup(reopened, retries::add)
+        assertTrue(seen.isEmpty())
+        assertFalse(retries.last())
+    }
+
+    @Test fun refreshJobsReplaceTheOldNetworkConstraintAndPreserveCurrentJobs() {
+        assertTrue("Install a missing job", ProtonRefresh.needsScheduling(null))
+        assertTrue("Replace the previous version's network constraint", ProtonRefresh.needsScheduling(true))
+        assertFalse("Keep Android's backoff and periodic window", ProtonRefresh.needsScheduling(false))
     }
 
     @Test fun aColdStartRenewsTheSavedSessionAndDisconnectErasesIt() {

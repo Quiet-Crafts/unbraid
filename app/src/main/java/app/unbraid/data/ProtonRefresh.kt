@@ -16,7 +16,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Network-constrained refresh work runs independently of the activity and the VPN. */
+/** Android schedules periodic refreshes and backs off failed attempts independently of the activity. */
 internal class ProtonRefresh : JobService() {
     private val scope = MainScope()
     private val running = mutableMapOf<Int, Job>()
@@ -52,23 +52,31 @@ internal class ProtonRefresh : JobService() {
         private const val PERIODIC = 220
         private const val SOON = 221
 
-        fun schedule(context: Context, enabled: Boolean) {
+        /** Runs once off the main thread. The directory uses only sessions still attached to a saved account. */
+        fun onStartup(store: Store, setRetry: (Boolean) -> Unit) {
+            setRetry(!ProtonDirectory.refresh(store))
+        }
+
+        fun schedule(context: Context, enabled: Boolean) = update(context, PERIODIC, enabled)
+
+        fun request(context: Context, needed: Boolean = true) = update(context, SOON, needed)
+
+        // A VPN can leave Android's job network constraint unsatisfied even when the ordinary Proton request works.
+        // Null means the job is missing. Keep an existing unconstrained job, including its retry backoff.
+        fun needsScheduling(requiresNetwork: Boolean?) = requiresNetwork != false
+
+        @Synchronized
+        private fun update(context: Context, id: Int, enabled: Boolean) {
             val scheduler = context.getSystemService(JobScheduler::class.java)
             if (!enabled) {
-                scheduler.cancel(PERIODIC)
+                scheduler.cancel(id)
                 return
             }
-            if (scheduler.getPendingJob(PERIODIC) == null) {
-                scheduler.schedule(job(context, PERIODIC).setPeriodic(ProtonDirectory.REFRESH_MS).setPersisted(true).build())
-            }
+            val pending = scheduler.getPendingJob(id)
+            if (!needsScheduling(pending?.let { it.requiredNetwork != null })) return
+            val job = JobInfo.Builder(id, ComponentName(context, ProtonRefresh::class.java))
+            if (id == PERIODIC) job.setPeriodic(ProtonDirectory.REFRESH_MS).setPersisted(true)
+            scheduler.schedule(job.build())
         }
-
-        fun request(context: Context) {
-            val scheduler = context.getSystemService(JobScheduler::class.java)
-            if (scheduler.getPendingJob(SOON) == null) scheduler.schedule(job(context, SOON).build())
-        }
-
-        private fun job(context: Context, id: Int) = JobInfo.Builder(id, ComponentName(context, ProtonRefresh::class.java))
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
     }
 }

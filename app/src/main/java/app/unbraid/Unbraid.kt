@@ -82,7 +82,7 @@ class Unbraid : Application() {
         }
         scope.launch(Dispatchers.IO) {
             store.unreadable.first { !it }
-            if (ProtonDirectory.hasSavedSession(store)) ProtonRefresh.request(this@Unbraid)
+            ProtonRefresh.onStartup(store) { needed -> ProtonRefresh.request(this@Unbraid, needed) }
         }
         scope.launch(Dispatchers.IO) {
             store.unreadable.first { !it }
