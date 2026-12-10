@@ -386,6 +386,42 @@ class ProtonLegacyTest {
         }
     }
 
+    /**
+     * Issue 15: a place route saved before Proton sign-in existed (3.2.2 saved Proton cities with no list) is not on
+     * Proton's list after signing in. Its refusal says to pick the place again from that list, not to import a file,
+     * whether the account's key came from a whole .conf or from an older build that kept no location.
+     */
+    @Test fun anOldPlaceRouteAfterProtonSignInIsToldToPickItAgainFromProtonsList() {
+        for (p in listOf(Proton, ProtonFree)) {
+            val milan = Location(p.id, countryCode = "IT", country = "Italy", city = "Milan", cityId = 3, region = "it-milan")
+            val germany = Location(p.id, countryCode = "DE", country = "Germany")
+            val far = Location(p.id, countryCode = "BA", country = "Bosnia and Herzegovina", city = "Sarajevo", cityId = 9)
+            for (key in listOf(p.signIn(mapOf("key" to conf("1.1.1.1:51820", "IT#12"))), legacy)) {
+                val a = p.account(p.withDirect(key, "session"))
+                for (loc in listOf(milan, germany, far)) {
+                    val e = refusal { p.link(loc, a) { emptyList() } }
+                    assertEquals(pickAgain, e.message)
+                    assertFits(p, loc, e)
+                }
+            }
+        }
+    }
+
+    /** Keep: signed in to Proton, the file's own server still connects, and without sign-in the old words stay. */
+    @Test fun afterProtonSignInTheConfiguredServerStillConnectsAndUnsignedRefusalsKeepTheirWords() {
+        for (p in listOf(Proton, ProtonFree)) {
+            val blob = p.signIn(mapOf("key" to conf("1.1.1.1:51820", "IT#12")))
+            val signedIn = p.account(p.withDirect(blob, "session"))
+            assertEquals("1.1.1.1:51820", p.link(Location(p.id), signedIn) { emptyList() }.peer.endpoint)
+            assertEquals("1.1.1.1:51820", p.link(Location(p.id, countryCode = "IT", country = "Italy"), signedIn) { emptyList() }.peer.endpoint)
+            val milan = Location(p.id, countryCode = "IT", country = "Italy", city = "Milan")
+            assertEquals(cannotVerify(p, milan), refusal { p.link(milan, p.account(blob)) { emptyList() } }.message)
+            assertEquals(olderPlace(p), refusal { p.link(milan, p.account(legacy)) { emptyList() } }.message)
+        }
+    }
+
+    private val pickAgain = "This route was made by an older version. Edit it and pick its place again from Proton's list, or delete it and add it again."
+
     /** Routes keeps 160 characters of a refusal: every one of them must fit, or an action the user needs is cut off. */
     @Test fun everyRefusalFitsTheLineRoutesShows() {
         for (p in listOf(Proton, ProtonFree)) {

@@ -267,6 +267,10 @@ open class ProtonVpn(private val free: Boolean) : KeyProvider() {
                 .firstOrNull { it.wgpubkey == trusted && it.ipv4?.let(Addr::server) == true }
             if (row != null) return verifiedLink(Server("Configured server", row.ipv4!!, row.ipv4!!, trusted, -1), a)
         }
+        // Signed in to Proton: a place route saved before sign-in existed (3.2.2 kept Proton cities with no list) is
+        // not on Proton's list. Picking the place again there, or a new route, gives it that list (issue 15).
+        if (a.protonDirect != null) throw Unsupported("This route was made by an older version. " +
+            "Edit it and pick its place again from Proton's list, or delete it and add it again.")
         // An account saved before its config's endpoint was kept has no place to check against: say how to give it one.
         // The imported file identifies a country at best, so a city, region or group route must change its place as well.
         // Both texts fit the 160 characters Routes keeps of a message, so neither action is ever cut off.
