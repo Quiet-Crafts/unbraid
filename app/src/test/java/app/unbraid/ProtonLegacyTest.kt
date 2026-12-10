@@ -44,6 +44,9 @@ class ProtonLegacyTest {
     /** What a build before the endpoint was kept saved for a Proton account: the peer key, no configIp and no configName. */
     private val legacy = """{"privateKey":"$priv","address":["10.2.0.2/32"],"dns":["10.2.0.1"],"port":51820,"mtu":1420,"publicKey":"$serverKey"}"""
 
+    /** What a bare key saved: no peer key and no endpoint either, as [app.unbraid.data.KeyProvider.signIn] writes one. */
+    private val bare = """{"privateKey":"$priv","address":["10.2.0.2/32"],"dns":["10.2.0.1"],"port":51820,"mtu":1420}"""
+
     @Test fun optInAcceptsABareKeyAndFindsASecondServer() {
         assertTrue(runCatching { Proton.signIn(mapOf("key" to priv)) }.isFailure)
         for (p in listOf(Proton, ProtonFree)) {
@@ -388,15 +391,18 @@ class ProtonLegacyTest {
 
     /**
      * Issue 15: a place route saved before Proton sign-in existed (3.2.2 saved Proton cities with no list) is not on
-     * Proton's list after signing in. Its refusal says to pick the place again from that list, not to import a file,
-     * whether the account's key came from a whole .conf or from an older build that kept no location.
+     * Proton's list after signing in. Its refusal says to pick the location again from that list, not to import a file
+     * and not to delete the route, whether the account's key came from a whole .conf, from an older build that kept no
+     * location, or from a bare key with no server of its own at all.
      */
     @Test fun anOldPlaceRouteAfterProtonSignInIsToldToPickItAgainFromProtonsList() {
         for (p in listOf(Proton, ProtonFree)) {
+            // A bare key alone can't name a server, so signing in with one is refused: only a saved account remains.
+            assertTrue("${p.name}: a bare key signed in", runCatching { p.signIn(mapOf("key" to priv)) }.isFailure)
             val milan = Location(p.id, countryCode = "IT", country = "Italy", city = "Milan", cityId = 3, region = "it-milan")
             val germany = Location(p.id, countryCode = "DE", country = "Germany")
             val far = Location(p.id, countryCode = "BA", country = "Bosnia and Herzegovina", city = "Sarajevo", cityId = 9)
-            for (key in listOf(p.signIn(mapOf("key" to conf("1.1.1.1:51820", "IT#12"))), legacy)) {
+            for (key in listOf(p.signIn(mapOf("key" to conf("1.1.1.1:51820", "IT#12"))), legacy, bare)) {
                 val a = p.account(p.withDirect(key, "session"))
                 for (loc in listOf(milan, germany, far)) {
                     val e = refusal { p.link(loc, a) { emptyList() } }
@@ -417,10 +423,37 @@ class ProtonLegacyTest {
             val milan = Location(p.id, countryCode = "IT", country = "Italy", city = "Milan")
             assertEquals(cannotVerify(p, milan), refusal { p.link(milan, p.account(blob)) { emptyList() } }.message)
             assertEquals(olderPlace(p), refusal { p.link(milan, p.account(legacy)) { emptyList() } }.message)
+            // A route that names no place is not an older place route: on Configured server, with the list read and no row
+            // of this key, even a signed-in account keeps the ordinary refusal. Its place is its own server.
+            val row = Catalog.Entry(vpn = "protonvpn", serverName = "IT#12", hostname = "it.protonvpn.net",
+                wgpubkey = otherKey, ips = listOf("1.1.1.9"), free = true)
+            var looked = 0
+            val e = refusal { p.link(Location(p.id), p.account(p.withDirect(legacy, "session"))) { looked++; listOf(row) } }
+            assertEquals(cannotVerify(p, Location(p.id)), e.message)
+            assertEquals(1, looked)
+            assertFits(p, Location(p.id), e)
+            // The same route with a row of this key still links, as it did before sign-in.
+            val mine = row.copy(wgpubkey = serverKey, ips = listOf("1.1.1.10"))
+            assertEquals("1.1.1.10:51820", p.link(Location(p.id), p.account(p.withDirect(legacy, "session"))) { listOf(mine) }.peer.endpoint)
         }
     }
 
-    private val pickAgain = "This route was made by an older version. Edit it and pick its place again from Proton's list, or delete it and add it again."
+    private val pickAgain = "This route was made by an older version. Open it, tap Change location and pick a location from Proton's list."
+
+    /** The third-party list off, on one of its own routes: what the route reads without a Proton sign-in, and with one. */
+    @Test fun aCatalogueRouteWithTheListOffSendsASignedInAccountToProtonsList() {
+        for (p in listOf(Proton, ProtonFree)) {
+            val blob = p.signIn(mapOf("key" to conf("1.1.1.1:51820", "IT#12")))
+            val loc = Location(p.id, countryCode = "IT", country = "Italy", group = PROTON_CATALOGUE)
+            val unsigned = refusal { p.link(loc, p.account(blob)) { error("a route with the list off may not read it") } }
+            assertEquals("The third-party ${p.name} list is off. Choose Configured server or turn the list back on.", unsigned.message)
+            assertFits(p, loc, unsigned)
+            val signedIn = refusal { p.link(loc, p.account(p.withDirect(blob, "session"))) { error("a route with the list off may not read it") } }
+            assertEquals("The third-party ${p.name} list is off. " +
+                "Tap Change location and pick a location from Proton's list, or turn the list back on.", signedIn.message)
+            assertFits(p, loc, signedIn)
+        }
+    }
 
     /** Routes keeps 160 characters of a refusal: every one of them must fit, or an action the user needs is cut off. */
     @Test fun everyRefusalFitsTheLineRoutesShows() {

@@ -17,6 +17,8 @@ open class ProtonVpn(private val free: Boolean) : KeyProvider() {
     override val help = "At account.protonvpn.com, open Downloads, WireGuard configuration. Select the server you want and download its .conf file. " +
         "Paste or open the whole file. This account uses the server in that file. For extra servers, import their configs under Your own servers."
     internal val reimport = "Sign out of $name in Settings, then sign in with the whole WireGuard .conf downloaded from Proton for this server"
+    /** Signed in to Proton, a route it saved before that list existed has to take a location from it (issue 15). */
+    private val olderRoute = "This route was made by an older version. Open it, tap Change location and pick a location from Proton's list."
     override val blockingNote = if (free) "None on the Free plan. Use $APP's Protection filter instead"
         else "NetShield is chosen when you make a config at Proton. Or use $APP's Protection filter instead"
 
@@ -249,10 +251,20 @@ open class ProtonVpn(private val free: Boolean) : KeyProvider() {
             endpoint = "${s.ip}:${a.port}", allowedIps = listOf("0.0.0.0/0"), dns = a.dns, mtu = a.mtu))
     }
 
+    /** A route that names a place of its own, rather than only the server of the config (as [Location.automaticLabel]). */
+    private fun namesPlace(loc: Location) = loc.country != null || loc.countryCode != null || loc.countryId != null ||
+        loc.city != null || loc.cityId != null || loc.region != null
+
     override fun link(loc: Location, a: Account, entries: () -> List<Catalog.Entry>): WgLink {
         if (loc.group == PROTON_DIRECT) return catalogueLink(loc, a) { directEntries(a) }
         if (catalogueRoute(loc, a)) return catalogueLink(loc, a, entries)
-        if (loc.group == PROTON_CATALOGUE) throw Unsupported("The third-party $name list is off. Choose Configured server or turn the list back on.")
+        if (loc.group == PROTON_CATALOGUE) throw Unsupported("The third-party $name list is off. " +
+            if (a.protonDirect != null) "Tap Change location and pick a location from Proton's list, or turn the list back on."
+            else "Choose Configured server or turn the list back on.")
+        // Signed in to Proton, a place route saved before sign-in existed (3.2.2 kept Proton cities with no list) is not
+        // on Proton's list, and picking the location again there gives it that list (issue 15). An account that kept no
+        // endpoint has no server of its own to check, so its refusal comes before the file's key is asked for.
+        if (a.protonDirect != null && a.configIp == null && namesPlace(loc)) throw Unsupported(olderRoute)
         val trusted = key(a)
         val pin = loc.pinned
         val original = configured(a)
@@ -267,10 +279,8 @@ open class ProtonVpn(private val free: Boolean) : KeyProvider() {
                 .firstOrNull { it.wgpubkey == trusted && it.ipv4?.let(Addr::server) == true }
             if (row != null) return verifiedLink(Server("Configured server", row.ipv4!!, row.ipv4!!, trusted, -1), a)
         }
-        // Signed in to Proton: a place route saved before sign-in existed (3.2.2 kept Proton cities with no list) is
-        // not on Proton's list. Picking the place again there, or a new route, gives it that list (issue 15).
-        if (a.protonDirect != null) throw Unsupported("This route was made by an older version. " +
-            "Edit it and pick its place again from Proton's list, or delete it and add it again.")
+        // The same place in an account that does know its server: only Proton's list can name it for this route.
+        if (a.protonDirect != null && namesPlace(loc)) throw Unsupported(olderRoute)
         // An account saved before its config's endpoint was kept has no place to check against: say how to give it one.
         // The imported file identifies a country at best, so a city, region or group route must change its place as well.
         // Both texts fit the 160 characters Routes keeps of a message, so neither action is ever cut off.
