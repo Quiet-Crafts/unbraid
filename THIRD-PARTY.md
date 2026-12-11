@@ -12,6 +12,7 @@ app in `app/src/main/assets/notices.txt`. `tools/notices.sh` regenerates that fi
 | [wireguard-go](https://github.com/sagernet/wireguard-go) (SagerNet fork) | WireGuard inside libbox | MIT, Copyright WireGuard LLC |
 | Go standard library and runtime | Part of libbox | BSD-3-Clause |
 | [sagernet/gomobile](https://github.com/sagernet/gomobile) | Java bindings for libbox | BSD-3-Clause |
+| [go-srp](https://github.com/ProtonMail/go-srp) | The sign-in proof for *Sign in to Proton*, inside libbox | MIT, Copyright Proton Technologies AG |
 | Go modules linked into libbox | Protocols, crypto and networking in sing-box | Each module's own licence, listed with its full text in `notices.txt` |
 | AndroidX, Jetpack Compose, Material 3, Material Symbols | User interface | Apache-2.0 |
 | Kotlin standard library, kotlinx.coroutines, kotlinx.serialization | Language runtime | Apache-2.0 |

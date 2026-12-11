@@ -105,7 +105,11 @@ AirVPN without an API key) you paste one WireGuard config from their website. Af
 your plan includes.
 
 For Proton VPN, the Free plan included, you add the whole WireGuard config file of the server you want, and unbraid
-checks the server against that file. For more Proton servers, import their config files under *Own servers*.
+checks the server against that file. For more Proton servers, import their config files under *Own servers*, or try
+one of two experimental options that reuse one key for the servers on your plan (Secure Core and Tor servers
+excluded): *Sign in to Proton* shows Proton's own server list, and *Use third-party server list* (off by default)
+trusts the list from gluetun-servers. Your Proton password and codes are used only to sign in; the session is kept
+in encrypted storage on the phone.
 
 You can also import your own WireGuard or OpenVPN config, paste a Shadowsocks key, add a SOCKS5 proxy that another
 app runs on the phone, or join a Tailscale network (a self-hosted Headscale works as well).
