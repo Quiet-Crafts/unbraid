@@ -366,8 +366,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
         if (ui.setup.value.home.pauseOnWifi) UnbraidVpn.refreshFlags(context)
         else if (ui.setup.value.perWifi) UnbraidVpn.refreshFlags(context)
     }
-    val lockdownLan = vpn.lockdown && prefs.lan
-    val needsLan = remember(setup, lanCheck, lockdownLan) { context.needsLocalNetwork(setup, lockdownLan) }
+    val needsLan = remember(setup, lanCheck, vpn.lockdown) { context.needsLocalNetwork(setup, vpn.lockdown, settings = true) }
     val showLan = android.os.Build.VERSION.SDK_INT >= 37
     val wifiChecks = remember(home.wg != null, home.pauseOnWifi, lanCheck) {
         context.readTrustedWifiChecks(home.wg != null && home.pauseOnWifi)
@@ -734,7 +733,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         Item(BLOCK_LAN, blockLanSub(prefs.blockLan), { ui.setPrefs { it.copy(blockLan = !it.blockLan) } }, checked = prefs.blockLan, icon = Icons.block) { Toggle(prefs.blockLan) }.takeIf { prefs.lan },
                         Item(
                             "Allow Nearby devices",
-                            nearbyReason(setup, lockdownLan),
+                            nearbyReason(setup, vpn.lockdown, settings = true),
                             { askLan.launch(LOCAL_NETWORK) }, cta = true,
                         ) { Chevron() }.takeIf { needsLan },
                     ))

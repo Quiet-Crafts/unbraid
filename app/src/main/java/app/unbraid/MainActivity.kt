@@ -137,11 +137,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun proceed() {
-        // Other apps' LAN bypasses the tunnel at OS level; Unbraid's own Tailscale and home tunnel need the permission.
+        // Traffic that reaches the local network through unbraid's own sockets needs the permission.
         val ask = listOfNotNull(
             Manifest.permission.POST_NOTIFICATIONS.takeIf { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED },
-            // Under "Block connections without VPN", LAN traffic runs through Unbraid's own sockets too.
-            LOCAL_NETWORK.takeIf { needsLocalNetwork(ui.setup.value, UnbraidVpn.state.value.lockdown && ui.setup.value.prefs.lan) },
+            LOCAL_NETWORK.takeIf { needsLocalNetwork(ui.setup.value, UnbraidVpn.state.value.lockdown) },
         )
         if (ask.isNotEmpty()) permissions.launch(ask.toTypedArray())
         // While unbraid is off it can't know Block connections without VPN: asked once the connect is up, if needed then.
@@ -272,7 +271,7 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(vpn.phase, vpn.lockdown, liveSetup, tour, sheet) {
                     val on = vpn.phase == VpnState.Phase.On
-                    when (nearbyAfterConnect(nearbyAfter, on, on && needsLocalNetwork(liveSetup, vpn.lockdown && liveSetup.prefs.lan), tour < 0 && sheet == null)) {
+                    when (nearbyAfterConnect(nearbyAfter, on, on && needsLocalNetwork(liveSetup, vpn.lockdown), tour < 0 && sheet == null)) {
                         true -> { nearbyAfter = false; sheet = "nearby" }
                         false -> nearbyAfter = false
                         null -> Unit
@@ -378,7 +377,7 @@ class MainActivity : ComponentActivity() {
                     )
                     // Declined: nothing else changes; Settings, Local & home access keeps offering it.
                     "nearby" -> Prompt("Allow Nearby devices?", "Continue", { sheet = null; nearby.launch(LOCAL_NETWORK) }, { sheet = null }) {
-                        Text(nearbyReason(liveSetup, vpn.lockdown && liveSetup.prefs.lan), style = Type.body)
+                        Text(nearbyReason(liveSetup, vpn.lockdown), style = Type.body)
                     }
                     "apps" -> AppsDisclosure(agree = { ui.acceptDisclosure(); sheet = null }, dismiss = { sheet = null })
                     "leak" -> {

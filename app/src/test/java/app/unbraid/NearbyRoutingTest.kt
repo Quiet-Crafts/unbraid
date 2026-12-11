@@ -1,0 +1,100 @@
+package app.unbraid
+
+import app.unbraid.data.BLOCK
+import app.unbraid.data.DIRECT
+import app.unbraid.data.DnsRule
+import app.unbraid.data.Filter
+import app.unbraid.data.Home
+import app.unbraid.data.Prefs
+import app.unbraid.data.Profile
+import app.unbraid.data.Route
+import app.unbraid.data.Setup
+import app.unbraid.data.Socks5Profile
+import app.unbraid.data.WIFI
+import app.unbraid.data.WgPeer
+import app.unbraid.ui.localNetworkReason
+import app.unbraid.ui.nearbyReason
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class NearbyRoutingTest {
+    private val base = Setup(routes = listOf(Route("a"), Route("b")), defaultRoute = "a", prefs = Prefs(lan = false))
+    private val directReason = "Lets apps reach printers, network drives and other devices on this network through unbraid."
+
+    @Test fun directDefaultInWifiProfileWithUnusedRoutes() {
+        val before = base.copy(profiles = listOf(Profile("Wi-Fi", DIRECT)))
+        assertNull(localNetworkReason(before))
+        val after = before.use("Wi-Fi")
+        assertEquals(emptyList<Route>(), after.activeRoutes)
+        assertEquals(directReason, localNetworkReason(after))
+        assertEquals(directReason, nearbyReason(after, lockdown = false))
+    }
+
+    @Test fun lanBypassOffersPermissionOnlyInSettings() {
+        val s = base.copy(prefs = Prefs(lan = true))
+        assertNull(localNetworkReason(s))
+        assertNotNull(localNetworkReason(s, settings = true))
+    }
+
+    @Test fun blockingLanForAnAppKeepsLanTrafficInTheTunnel() {
+        val s = base.copy(prefs = Prefs(lan = true, blockLan = true), apps = mapOf("org.example.app" to BLOCK))
+        assertEquals(directReason, localNetworkReason(s))
+        assertEquals(directReason, localNetworkReason(s, settings = true))
+        assertNull(localNetworkReason(s.copy(apps = emptyMap())))
+        assertNull(localNetworkReason(s.copy(prefs = s.prefs.copy(blockLan = false))))
+        assertNull(localNetworkReason(s.copy(prefs = s.prefs.copy(lan = false)), lockdown = true))
+    }
+
+    @Test fun connectConsidersProfilesFromEnabledWifiRules() {
+        val s = base.copy(profiles = listOf(Profile("Wi-Fi", DIRECT)), perWifi = true, onWifi = mapOf("Example Wi-Fi" to "Wi-Fi"))
+        assertEquals(directReason, localNetworkReason(s))
+        assertNull(localNetworkReason(s, settings = true))
+        val off = s.copy(perWifi = false)
+        assertNull(localNetworkReason(off))
+        assertEquals(directReason, localNetworkReason(off.copy(onNet = mapOf(WIFI to "Wi-Fi"))))
+        assertNull(localNetworkReason(s.copy(onWifi = mapOf("Example Wi-Fi" to "Missing"))))
+        assertNull(localNetworkReason(s.copy(profiles = listOf(Profile("Wi-Fi", "", sites = mapOf("example.com" to DIRECT))))))
+    }
+
+    @Test fun directAppsNeedPermissionOnlyWhenKeptInside() {
+        val s = base.copy(apps = mapOf("org.example.app" to DIRECT))
+        assertNull(localNetworkReason(s))
+        assertEquals(directReason, localNetworkReason(s, lockdown = true))
+        val filtered = s.copy(prefs = s.prefs.copy(filter = Filter(id = "quad9", directApps = true)))
+        assertEquals(directReason, localNetworkReason(filtered))
+        assertNull(localNetworkReason(filtered.copy(prefs = filtered.prefs.copy(filter = Filter(id = "quad9", directApps = true, apps = mapOf("org.example.app" to false))))))
+        assertNull(localNetworkReason(s.copy(prefs = s.prefs.copy(filter = Filter(directApps = true)))))
+    }
+
+    @Test fun directWebsiteOnlyWhenItsRuleApplies() {
+        val s = base.copy(sites = mapOf("example.com" to DIRECT))
+        assertEquals(directReason, localNetworkReason(s))
+        assertNull(localNetworkReason(s.copy(sites = mapOf("example.com" to "b"))))
+        assertNull(localNetworkReason(s.copy(prefs = s.prefs.copy(dnsRules = listOf(DnsRule("example.com", "192.0.2.53", "wg"))))))
+    }
+
+    @Test fun localProxyCompanionPassesThroughEvenWithoutTheFilter() {
+        val proxy = Route("proxy", socks5 = Socks5Profile("Proxy", "127.0.0.1", 1080, "org.example.proxy", "a".repeat(64)))
+        val s = base.copy(routes = base.routes + proxy, apps = mapOf("org.example.proxy" to DIRECT))
+        assertNull(localNetworkReason(s)) // The proxy route is unused.
+        val used = s.copy(apps = s.apps + ("org.example.app" to "proxy"))
+        assertEquals(directReason, localNetworkReason(used))
+        assertNull(localNetworkReason(used.copy(apps = mapOf("org.example.app" to "proxy")))) // Companion isn't Direct.
+    }
+
+    @Test fun vpnDefaultWithoutAnyLocalTrafficDoesNotNeedPermission() {
+        assertNull(localNetworkReason(base))
+        assertNull(localNetworkReason(base, lockdown = true))
+    }
+
+    @Test fun existingReasonsTakePrecedence() {
+        val peer = WgPeer("Home", "private", listOf("192.0.2.1/32"), "public", endpoint = "192.168.1.1:51820", allowedIps = listOf("192.168.1.0/24"))
+        val s = base.copy(prefs = Prefs(lan = true))
+        assertEquals("Printers, casting and network drives need it while Block connections without VPN is on.", nearbyReason(s, lockdown = true))
+        assertEquals("Needed to reach a home tunnel on this network.", nearbyReason(s.copy(home = Home(wg = peer)), lockdown = true))
+        assertEquals("Lets Tailscale reach devices on this network directly, not through a slower relay.", nearbyReason(s.copy(home = Home(tailscale = true, wg = peer)), lockdown = true))
+        assertEquals("Needed to reach your own server on this network.", localNetworkReason(base.copy(routes = listOf(Route("a", wg = peer)))))
+    }
+}

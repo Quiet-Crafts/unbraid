@@ -52,19 +52,51 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.compose.ui.unit.sp
+import app.unbraid.data.BLOCK
+import app.unbraid.data.DIRECT
+import app.unbraid.data.PREVIOUS
+import app.unbraid.data.Setup
+import app.unbraid.data.Sites
+import app.unbraid.vpn.AutoSwitch
+import app.unbraid.vpn.Compiler
 
-/** Android 17 blocks Unbraid's own LAN traffic without it, so Tailscale would only reach home through a slow relay. */
+/** Android 17 blocks unbraid's own LAN sockets without it, including app traffic sent straight onto the network. */
 const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
 
-fun Context.needsLocalNetwork(setup: app.unbraid.data.Setup, lockdownLan: Boolean = false) = (setup.tailscale || setup.home.wg != null || lockdownLan || setup.routes.any { it.onLan() }) &&
-    android.os.Build.VERSION.SDK_INT >= 37 && checkSelfPermission(LOCAL_NETWORK) != android.content.pm.PackageManager.PERMISSION_GRANTED
+private const val LAN_SERVER_REASON = "Needed to reach your own server on this network."
+
+fun Context.needsLocalNetwork(setup: Setup, lockdown: Boolean = false, settings: Boolean = false) =
+    android.os.Build.VERSION.SDK_INT >= 37 && checkSelfPermission(LOCAL_NETWORK) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+        localNetworkReason(setup, lockdown, settings) != null
 
 /** Why [LOCAL_NETWORK] is needed, for the setting that offers it and the question asked after a connect. */
-fun nearbyReason(setup: app.unbraid.data.Setup, lockdownLan: Boolean) = when {
+fun nearbyReason(setup: Setup, lockdown: Boolean, settings: Boolean = false) =
+    localNetworkReason(setup, lockdown, settings) ?: LAN_SERVER_REASON
+
+internal fun localNetworkReason(setup: Setup, lockdown: Boolean = false, settings: Boolean = false): String? =
+    liveLocalNetworkReason(setup, lockdown) ?: if (settings) {
+        // Even with LAN bypass, a name resolved inside the tunnel can send traffic to a local address.
+        "Can help apps reach devices on this network by name.".takeIf { setup.prefs.lan }
+    } else {
+        AutoSwitch.rules(setup).values.firstNotNullOfOrNull { name ->
+            val next = setup.use(name, PREVIOUS)
+            if (next.profile == name) liveLocalNetworkReason(next, lockdown) else null
+        }
+    }
+
+/** Plain Direct apps stay outside the tunnel, except under lockdown or when they pass through for the filter or a proxy. */
+private fun liveLocalNetworkReason(setup: Setup, lockdown: Boolean): String? = when {
     setup.tailscale -> "Lets Tailscale reach devices on this network directly, not through a slower relay."
     setup.home.wg != null -> "Needed to reach a home tunnel on this network."
-    lockdownLan -> "Printers, casting and network drives need it while Block connections without VPN is on."
-    else -> "Needed to reach your own server on this network."
+    lockdown && setup.prefs.lan -> "Printers, casting and network drives need it while Block connections without VPN is on."
+    setup.routes.any { it.onLan() } -> LAN_SERVER_REASON
+    // As with lockdown above, Compiler keeps LAN traffic in the tunnel when it has to block it for an app.
+    setup.defaultRoute == DIRECT || (setup.prefs.lan && setup.prefs.blockLan && BLOCK in setup.apps.values) ||
+        setup.apps.any { (pkg, id) -> id == DIRECT && (lockdown || !setup.outside(pkg)) } ||
+        Sites.applied(setup).containsValue(DIRECT) ||
+        setup.activeRoutes.any { it.socks5 != null && Compiler.socksRouteProblem(setup, it) == null } ->
+        "Lets apps reach printers, network drives and other devices on this network through unbraid."
+    else -> null
 }
 
 /**
