@@ -28,7 +28,11 @@ data class WidgetRoute(val code: String, val name: String, val hue: Int, val app
     /** Websites with this route as their own: a count only, never an address. */
     val sites: Int = 0, val working: Boolean = false,
     /** Failing because it has no tunnel at all: nothing could be checked. */
-    val missing: Boolean = false)
+    val missing: Boolean = false,
+    /** Listed in the live profile but not in use, even when the VPN is on. */
+    val savedOnly: Boolean = false) {
+    internal fun uses(short: Boolean = false) = if (savedOnly) "" else usesLabel(apps, sites, short)
+}
 
 /**
  * What the home-screen widgets show, worked out from the connection and the setup alone: nothing is measured for them.
@@ -48,7 +52,7 @@ data class Glance(
     val default: WidgetRoute? = null,
     /** Tailscale runs against the user's own control server (Headscale or another), not Tailscale's: the tag says HS. */
     val hs: Boolean = false,
-    /** The other routes in use: failing ones first (never hidden below the fold), then exits A to Z, Direct last. */
+    /** Other active and saved routes: failing ones first, then exits A to Z, Direct last. */
     val others: List<WidgetRoute> = emptyList(),
     /** VPN routes in use not known to work or fail: not checked yet on this network, or never (their check is off). */
     val unchecked: Int = 0,
@@ -117,21 +121,25 @@ fun glance(vpn: VpnState, setup: Setup, net: Long? = null, held: Boolean = false
         setup.route(id)?.takeIf { it.tsExit != null }?.let { tsDown || exit(it) == false } == true)
     // Only websites whose rule applies count, as in the engine.
     val applied = app.unbraid.data.Sites.applied(setup, reported = vpn.tsSuffix)
+    val active = setup.activeRoutes.map { it.id }.toSet()
     fun row(id: String): WidgetRoute? {
         val apps = setup.apps.count { it.value == id }
         val sites = applied.count { it.value == id }
         val r = setup.route(id) ?: return if (id == DIRECT) WidgetRoute("", "Direct", 0, apps, direct = true, live = on, failing = false, sites = sites) else null
         // The name of an own server or a Tailscale device is the user's own: only its kind shows on a home screen.
+        val name = if (r.imported) r.source else r.name
+        if (id !in active) return WidgetRoute(r.code, name, r.hue, apps, direct = false, live = false, failing = false, savedOnly = true)
         val f = failing(id)
-        return WidgetRoute(r.code, if (r.imported) r.source else r.name, r.hue, apps, direct = false, live = on, failing = f, sites = sites, working = !f && working(r), missing = missing(id))
+        return WidgetRoute(r.code, name, r.hue, apps, direct = false, live = on, failing = f, sites = sites, working = !f && working(r), missing = missing(id))
     }
     val default = row(setup.defaultRoute)
     // A route is in use through its apps, through saved websites alone (applied or not), as another route's Via entry or
     // for a speed test: [Setup.activeRoutes] is all of them, and its tunnel is open either way. Direct is no route of it,
     // but its apps and websites still get their row. Only the per-row website count is of applied ones.
-    @OptIn(app.unbraid.data.SavedSites::class) val others = (setup.activeRoutes.map { it.id }.toSet() + setup.apps.values + setup.sites.values - setup.defaultRoute)
+    // Routes offers every saved route until there are profiles, then only the live profile's own.
+    @OptIn(app.unbraid.data.SavedSites::class) val others = (active + setup.apps.values + setup.sites.values + setup.offered(null).map { it.id } - setup.defaultRoute)
         .mapNotNull(::row).sortedWith(compareBy({ !it.failing }, { it.direct }, { it.name.lowercase() }))
-    val tunnels = (listOfNotNull(default) + others).filter { !it.direct }
+    val tunnels = (listOfNotNull(default) + others).filter { !it.direct && !it.savedOnly }
     val known = tunnels.filter { it.failing || it.working }
     return Glance(
         vpn.phase, !setup.directOnly, known.count { it.working }, known.size, setup.profile,
@@ -202,6 +210,7 @@ object Widgets {
     private fun RemoteViews.show(id: Int, on: Boolean) = setViewVisibility(id, if (on) View.VISIBLE else View.GONE)
 
     private fun open(ctx: Context) = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+    private fun routesIntent(ctx: Context) = Intent(ctx, MainActivity::class.java).setAction(app.unbraid.WIDGET_ROUTES)
 
     /** The button: what it says ([short] on the 1x1), its icon and colours, and what it sends ([does] null = it opens the app). */
     private class Act(val label: String, val short: String, val icon: Int, val fill: Int, val ink: Int, val does: String?)
@@ -228,6 +237,7 @@ object Widgets {
     private fun status(ctx: Context, g: Glance, short: Boolean): Pair<String, Int> = when (g.phase) {
         Phase.On -> when {
             g.held -> "Settings won't open" to BAD
+            g.all == 0 && g.others.any { it.savedOnly } -> ctx.getString(R.string.widget_none_active) to DIM
             g.all == 0 -> "No VPN routes" to DIM
             // Nothing known yet: no count, rather than one that calls unchecked routes OK.
             else -> (g.count(short) ?: if (short) "Not checked" else "Routes not checked") to ink(g)
@@ -299,10 +309,11 @@ object Widgets {
     }
 
     /** A route's name, chip and whether it works, into the views every route layout names alike. [word] spells the working state out. */
-    private fun RemoteViews.route(g: Glance, r: WidgetRoute, word: Boolean) {
+    private fun RemoteViews.route(ctx: Context, g: Glance, r: WidgetRoute, word: Boolean) {
         chip(r)
         setTextViewText(R.id.name, r.name)
         val (text, color) = when {
+            r.savedOnly -> ctx.getString(R.string.widget_saved) to DIM
             r.missing -> "Not connected" to BAD
             r.failing -> "Not answering" to BAD
             !r.live -> (when (g.phase) { Phase.Paused -> "Paused"; Phase.Connecting -> "Starting"; else -> "Off" }) to DIM
@@ -313,10 +324,9 @@ object Widgets {
         setTextViewText(R.id.health, text)
         setTextColor(R.id.health, color)
         // Green only on evidence: a route not checked keeps the hollow ring.
+        show(R.id.dot, !r.savedOnly)
         dot(R.id.dot, when { r.failing -> BAD; r.working -> GOOD; else -> null })
     }
-
-    private fun uses(r: WidgetRoute) = usesLabel(r.apps, r.sites)
 
     private fun small(ctx: Context, g: Glance, @Suppress("UNUSED_PARAMETER") height: Int) = RemoteViews(ctx.packageName, R.layout.widget_status).apply {
         val a = act(g)
@@ -344,32 +354,34 @@ object Widgets {
         val items = RemoteViews.RemoteCollectionItems.Builder().setHasStableIds(true).setViewTypeCount(1)
         all.forEachIndexed { i, r ->
             items.addItem(i.toLong(), RemoteViews(ctx.packageName, R.layout.widget_tile).apply {
-                route(g, r, word = true)
+                route(ctx, g, r, word = true)
                 val default = i == 0 && g.default != null
-                setTextViewText(R.id.label, if (default) "Default" else usesLabel(r.apps, r.sites, short = true))
+                setTextViewText(R.id.label, if (default) "Default" else r.uses(short = true))
                 setInt(R.id.tile, "setBackgroundResource", when { default -> R.drawable.widget_seg_hero; i % 3 == 0 -> R.drawable.widget_seg_l; i % 3 == 2 || i == all.lastIndex -> R.drawable.widget_seg_r; else -> R.drawable.widget_seg_m })
                 setViewLayoutHeight(R.id.tile, tile.toFloat(), android.util.TypedValue.COMPLEX_UNIT_DIP)
                 setOnClickFillInIntent(R.id.cell, Intent())
             })
         }
         setRemoteAdapter(R.id.tiles, items.build())
-        setPendingIntentTemplate(R.id.tiles, PendingIntent.getActivity(ctx, 2, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+        setPendingIntentTemplate(R.id.tiles, PendingIntent.getActivity(ctx, 2, routesIntent(ctx), PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
     }
 
     private fun board(ctx: Context, g: Glance, @Suppress("UNUSED_PARAMETER") height: Int) = RemoteViews(ctx.packageName, R.layout.widget_board).apply {
         head(ctx, g, act(g), short = false, tag = false)
-        route(g, g.default ?: WidgetRoute("", "Not set", 0, 0, direct = true, live = false, failing = false), word = false)
+        route(ctx, g, g.default ?: WidgetRoute("", "Not set", 0, 0, direct = true, live = false, failing = false), word = false)
         val items = RemoteViews.RemoteCollectionItems.Builder().setHasStableIds(true).setViewTypeCount(1)
         g.others.forEachIndexed { i, r ->
             items.addItem(i.toLong(), RemoteViews(ctx.packageName, R.layout.widget_row).apply {
-                route(g, r, word = false)
-                setTextViewText(R.id.label, uses(r))
+                route(ctx, g, r, word = false)
+                setTextViewText(R.id.label, r.uses())
                 setOnClickFillInIntent(R.id.row, Intent())
             })
         }
         setRemoteAdapter(R.id.list, items.build())
-        setPendingIntentTemplate(R.id.list, PendingIntent.getActivity(ctx, 1, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+        setPendingIntentTemplate(R.id.list, PendingIntent.getActivity(ctx, 1, routesIntent(ctx), PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
         setTextViewText(R.id.profileName, g.profile ?: "None")
+        setOnClickPendingIntent(R.id.defaultRow, PendingIntent.getActivity(ctx, 4, routesIntent(ctx), PendingIntent.FLAG_IMMUTABLE))
+        setOnClickPendingIntent(R.id.profileRow, PendingIntent.getActivity(ctx, 3, routesIntent(ctx), PendingIntent.FLAG_IMMUTABLE))
         val off = g.phase == Phase.Off || g.profile == null
         bg(R.id.profileRow, if (off) SURFACE else TINT)
         setTextColor(R.id.profileName, if (off) TEXT else ACCENT)

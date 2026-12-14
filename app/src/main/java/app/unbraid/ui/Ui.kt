@@ -1419,8 +1419,8 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     // ---- profiles ----
 
-    /** Set by a profile shortcut: the activity on screen shows Routes (where the profile is shown, to be used). */
-    val routesWanted = MutableStateFlow(false)
+    /** The activity checks open forms before acting on a widget request. */
+    internal val routesWanted = MutableStateFlow<app.unbraid.RoutesRequest?>(null)
     val switching = Profiles.switching
     val switchFailed = Profiles.refused
 

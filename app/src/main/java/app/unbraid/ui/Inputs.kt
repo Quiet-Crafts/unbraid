@@ -156,12 +156,23 @@ fun Chevron(value: String? = null) = Row(verticalAlignment = Alignment.CenterVer
     Icon(Icons.chevron, null, Modifier.size(16.dp), tint = Ink.faint)
 }
 
+/** A widget must leave local edits (e.g. a server rename) in place. Never retain the field contents. */
+@Composable
+private fun keepFormOpen() {
+    val activity = LocalActivity.current as? app.unbraid.MainActivity ?: return
+    DisposableEffect(activity) {
+        activity.formFields++
+        onDispose { activity.formFields-- }
+    }
+}
+
 /** Pill text field. Secret fields are monospace with a show/hide eye. */
 @Composable
 fun PillField(
     value: String, onChange: (String) -> Unit, label: String, modifier: Modifier = Modifier, placeholder: String = label, secret: Boolean = false,
-    imeAction: ImeAction = ImeAction.Done, onDone: () -> Unit = {}, numeric: Boolean = false,
+    imeAction: ImeAction = ImeAction.Done, onDone: () -> Unit = {}, numeric: Boolean = false, form: Boolean = true,
 ) {
+    if (form && value.isNotEmpty()) keepFormOpen()
     var focused by remember { mutableStateOf(false) }
     var visible by remember { mutableStateOf(false) }
     val pill = RoundedCornerShape(28.dp)
@@ -185,6 +196,7 @@ fun PillField(
     }
 }
 
+// All outlined editors share this call, including those in dialogs and sheets outside the import flow.
 @Composable
 fun inkFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedTextColor = Ink.text, unfocusedTextColor = Ink.text, errorTextColor = Ink.text, cursorColor = Ink.accent, errorCursorColor = Ink.bad,
@@ -192,7 +204,7 @@ fun inkFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedLabelColor = Ink.accent, unfocusedLabelColor = Ink.dim, errorLabelColor = Ink.bad,
     focusedPlaceholderColor = Ink.faint, unfocusedPlaceholderColor = Ink.faint,
     focusedSupportingTextColor = Ink.dim, unfocusedSupportingTextColor = Ink.dim, errorSupportingTextColor = Ink.bad,
-)
+).also { keepFormOpen() }
 
 /** Dialog text field. Secret fields are masked, with a show/hide eye. */
 @Composable

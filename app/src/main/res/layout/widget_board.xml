@@ -12,6 +12,7 @@
     <include layout="@layout/widget_head" />
 
     <LinearLayout
+        android:id="@+id/defaultRow"
         android:layout_width="match_parent"
         android:layout_height="46dp"
         android:layout_marginTop="10dp"

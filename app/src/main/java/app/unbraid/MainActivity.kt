@@ -105,8 +105,26 @@ fun unreadableText(newer: Boolean) =
     if (newer) "These settings were saved by a newer $APP. Update $APP, or start fresh."
     else "The phone's secure storage didn't open them. Trying again often helps. Until then nothing is changed or removed."
 
+internal const val WIDGET_ROUTES = "app.unbraid.WIDGET_ROUTES"
+
+/** A null profile opens the live setup. No request leaves the current tab and draft alone. */
+internal data class RoutesRequest(val profile: String?) {
+    // A widget can bring the app forward, but only a profile shortcut can replace an open form.
+    fun canOpen(adding: Boolean, picker: String?, pickerAfter: String?, draft: app.unbraid.ui.ImportDraft, formOpen: Boolean) =
+        profile != null || (!formOpen && !adding && picker == null && pickerAfter == null &&
+            !draft.socksOpen && draft.wg == null && draft.ovpn == null && draft.link == null)
+}
+
+internal fun routesRequest(action: String?, name: String?, profiles: List<app.unbraid.data.Profile>, flags: Int = 0): RoutesRequest? =
+    when (action) {
+        WIDGET_ROUTES -> if (flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) RoutesRequest(null) else null
+        app.unbraid.vpn.Profiles.ACTION -> name?.takeIf { n -> profiles.any { it.name == n } }?.let(::RoutesRequest)
+        else -> null
+    }
+
 class MainActivity : ComponentActivity() {
     private val ui: Ui by viewModels()
+    internal var formFields = 0
 
     private val vpnConsent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         // Still unprepared: refused, or another VPN app holds Always-on (Routes then says so). Restarted on settings that
@@ -160,10 +178,11 @@ class MainActivity : ComponentActivity() {
     // A profile shortcut (or a tile that needed the app) opens Routes on that profile: it switches only on Use, so an
     // intent from anywhere (a launcher fires shortcuts by itself) never changes routes on its own.
     private fun showProfile(intent: Intent) {
-        if (intent.action != app.unbraid.vpn.Profiles.ACTION || Unbraid.store.unreadable.value) return
-        val name = intent.getStringExtra("name")?.takeIf { n -> ui.setup.value.profiles.any { it.name == n } } ?: return
-        ui.view(name)
-        ui.routesWanted.value = true
+        if (Unbraid.store.unreadable.value) return
+        val name = if (intent.action == app.unbraid.vpn.Profiles.ACTION) intent.getStringExtra("name") else null
+        val request = routesRequest(intent.action, name, ui.setup.value.profiles, intent.flags) ?: return
+        request.profile?.let(ui::view)
+        ui.routesWanted.value = request
     }
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); showProfile(intent); reconnectAfterUpdate(intent) }
@@ -242,11 +261,15 @@ class MainActivity : ComponentActivity() {
                 val disclosed by ui.disclosed.collectAsStateWithLifecycle()
                 val routesWanted by ui.routesWanted.collectAsStateWithLifecycle()
                 LaunchedEffect(routesWanted) {
-                    if (!routesWanted) return@LaunchedEffect
-                    ui.routesWanted.value = false
-                    if (adding) ui.discardForced()
-                    ui.importDraft.clear()
-                    picker = null; adding = false; pickerAfter = null; tab = Tab.Routes
+                    val request = routesWanted ?: return@LaunchedEffect
+                    ui.routesWanted.value = null
+                    if (!request.canOpen(adding, picker, pickerAfter, ui.importDraft, formFields > 0)) return@LaunchedEffect
+                    if (request.profile == null) ui.view(null) else {
+                        if (adding) ui.discardForced()
+                        ui.importDraft.clear()
+                        picker = null; adding = false; pickerAfter = null
+                    }
+                    tab = Tab.Routes
                 }
 
                 // The tour: a stop index, -1 = off. A new install gets it once it is set up; Settings replays it.

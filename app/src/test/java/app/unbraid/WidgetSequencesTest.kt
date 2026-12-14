@@ -24,6 +24,76 @@ import kotlin.random.Random
  * Each property is stated on its own, not as a copy of the code.
  */
 class WidgetSequencesTest {
+    @Test fun widgetLeavesFormsAndPickersAloneButShortcutStillOpens() {
+        val profiles = listOf(app.unbraid.data.Profile("Away", "us"))
+        val widget = routesRequest(WIDGET_ROUTES, null, profiles)!!
+        val shortcut = routesRequest(app.unbraid.vpn.Profiles.ACTION, "Away", profiles)!!
+        val draft = app.unbraid.ui.ImportDraft()
+        fun allowed(adding: Boolean = false, picker: String? = null, after: String? = null) =
+            widget.canOpen(adding, picker, after, draft, formOpen = false)
+        assertTrue(allowed())
+        assertFalse(widget.canOpen(false, null, null, draft, formOpen = true))
+        assertFalse(allowed(adding = true))
+        assertFalse(allowed(picker = "")) // new route
+        assertFalse(allowed(after = "default")) // Settings opened from a picker
+        draft.socksOpen = true
+        assertFalse(allowed())
+        draft.clear(); draft.link = ""
+        assertFalse(allowed())
+        draft.clear(); draft.wg = "pending"
+        assertFalse(allowed())
+        draft.clear(); draft.ovpn = "pending" to "test"
+        assertFalse(allowed())
+        assertTrue(shortcut.canOpen(true, "default", null, draft, formOpen = true))
+        draft.clear()
+        assertTrue(allowed())
+    }
+
+    @Test fun recentsDoesNotReplayAWidgetTap() {
+        val profiles = listOf(app.unbraid.data.Profile("Away", "us"))
+        val history = android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY or android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+        assertNull(routesRequest(WIDGET_ROUTES, null, profiles, history))
+        assertEquals(RoutesRequest(null), routesRequest(WIDGET_ROUTES, null, profiles, android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        assertEquals(RoutesRequest("Away"), routesRequest(app.unbraid.vpn.Profiles.ACTION, "Away", profiles, history))
+    }
+
+    // Host Android stubs don't render RemoteViews. Check the bindings here and exercise taps on the launcher.
+    @Test fun routeClicksShareTheExplicitActionAndBackgroundStaysPlain() {
+        val src = File("src/main/java/app/unbraid/vpn/Widgets.kt").readText()
+        assertTrue(src.contains("Intent(ctx, MainActivity::class.java).setAction(app.unbraid.WIDGET_ROUTES)"))
+        for ((view, code) in listOf("list" to 1, "tiles" to 2)) {
+            val template = src.lines().single { it.contains("setPendingIntentTemplate(R.id.$view,") }
+            assertTrue(template.contains("getActivity(ctx, $code, routesIntent(ctx), PendingIntent.FLAG_MUTABLE"))
+        }
+        for (item in listOf("row", "cell")) assertTrue(src.contains("setOnClickFillInIntent(R.id.$item, Intent())"))
+        for ((view, code) in listOf("profileRow" to 3, "defaultRow" to 4)) {
+            assertTrue(src.contains("setOnClickPendingIntent(R.id.$view, PendingIntent.getActivity(ctx, $code, routesIntent(ctx), PendingIntent.FLAG_IMMUTABLE)"))
+        }
+        assertTrue(src.contains("getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)"))
+        assertTrue(src.contains("setOnClickPendingIntent(android.R.id.background, open)"))
+        assertFalse(src.contains("setOnClickPendingIntent(R.id.profile,"))
+    }
+
+    @Test fun savedRowsResetDotVisibilityAndUseTheNoActiveStatus() {
+        val src = File("src/main/java/app/unbraid/vpn/Widgets.kt").readText()
+        val route = src.substringAfter("private fun RemoteViews.route(").substringBefore("\n    }")
+        assertTrue(route.contains("\n        show(R.id.dot, !r.savedOnly)"))
+        assertTrue(src.contains("setViewVisibility(id, if (on) View.VISIBLE else View.GONE)"))
+        assertTrue(src.contains("g.all == 0 && g.others.any { it.savedOnly } -> ctx.getString(R.string.widget_none_active)"))
+        assertTrue(File("src/main/res/values/strings.xml").readText().contains("name=\"widget_none_active\">No active VPN routes</string>"))
+    }
+
+    @Test fun switchRequestsLiveRoutes() {
+        val profiles = listOf(app.unbraid.data.Profile("Away", "us"))
+        val shortcut = app.unbraid.vpn.Profiles.ACTION
+        assertNull(routesRequest(null, "Away", profiles))
+        assertNull(routesRequest(shortcut, "Gone", profiles))
+        assertNull(routesRequest(shortcut, null, profiles))
+        assertEquals(RoutesRequest("Away"), routesRequest(shortcut, "Away", profiles))
+        assertEquals(RoutesRequest(null), routesRequest("app.unbraid.WIDGET_ROUTES", null, profiles))
+        assertEquals(RoutesRequest(null), routesRequest("app.unbraid.WIDGET_ROUTES", "Away", profiles))
+    }
+
     private val srv = Server("s", "h", "1.1.1.1", "k", 1)
     private fun nord(id: String, n: Int, code: String, country: String) = Route(id, Location("nord", n, code, country))
     private val setup = Setup(

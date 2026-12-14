@@ -16,6 +16,8 @@
     <string name="widget_all_other">All other apps</string>
     <string name="widget_profile">Profile</string>
     <string name="widget_switch">Switch</string>
+    <string name="widget_saved">Saved</string>
+    <string name="widget_none_active">No active VPN routes</string>
     <!-- Placeholder until the widget gets its live state. -->
     <string name="widget_connect">Connect</string>
 </resources>

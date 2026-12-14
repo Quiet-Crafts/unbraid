@@ -77,7 +77,7 @@ fun LazyListScope.devicesPage(
         item("devices-self") { DeviceRow(d, "This phone", 0, 1, online = deviceDot(d, self = true)) { open(d) } }
     }
     item("devices-search") {
-        PillField(query, onQuery, "Search devices", Modifier.padding(horizontal = Gutter, vertical = 8.dp), placeholder = "Search name or address")
+        PillField(query, onQuery, "Search devices", Modifier.padding(horizontal = Gutter, vertical = 8.dp), placeholder = "Search name or address", form = false)
     }
     val owners = dir.owners.map { o -> o to o.devices.filter { TsDevices.matches(it, query) } }.filter { it.second.isNotEmpty() }
     if (owners.isEmpty()) item("devices-none") {

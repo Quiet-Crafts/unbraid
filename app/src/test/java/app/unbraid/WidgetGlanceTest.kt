@@ -27,6 +27,7 @@ class WidgetGlanceTest {
     private val setup = Setup(
         routes = listOf(r("nl", "NL", "Netherlands"), r("us", "US", "United States"), r("it", "IT", "Italy"), r("br", "BR", "Brazil", "mullvad"), r("idle", "SE", "Sweden")),
         defaultRoute = "nl", apps = mapOf("a" to "us", "b" to "us", "c" to "it", "d" to DIRECT, "e" to "br"), profile = "Home",
+        profiles = listOf(app.unbraid.data.Profile("Home", "nl")),
     )
     private val servers = mapOf("nl" to srv, "us" to srv, "it" to srv, "br" to srv)
 
@@ -45,6 +46,80 @@ class WidgetGlanceTest {
         assertEquals(listOf(1, 1, 2, 1), g.others.map { it.apps })
         assertEquals("Home", g.profile)
         assertTrue(g.protects)
+    }
+
+    @Test fun withoutProfilesAnUnassignedRouteStaysOnTheWidget() {
+        val s = Setup(routes = listOf(r("idle", "SE", "Sweden")), defaultRoute = DIRECT)
+        assertTrue(s.profiles.isEmpty() && s.added.isEmpty())
+        val g = glance(VpnState(Phase.On), s)
+        assertEquals(listOf("Sweden"), g.others.map { it.name })
+        assertEquals(0, g.all)
+    }
+
+    @Test fun savedRowsAndTilesLeaveTheUsageLabelBlank() {
+        val s = Setup(routes = listOf(r("idle", "SE", "Sweden")), defaultRoute = DIRECT)
+        val saved = glance(VpnState(Phase.On), s).others.single()
+        assertTrue(saved.savedOnly)
+        val active = glance(VpnState(Phase.On), s.copy(apps = mapOf("a" to "idle"))).others.single()
+        assertFalse(active.savedOnly)
+        for (short in listOf(false, true)) {
+            assertEquals("", saved.uses(short))
+            assertEquals("1 app", active.uses(short))
+        }
+    }
+
+    @Test fun savedWireGuardRoutesStayNeutral() {
+        fun wg(id: String) = Route(id, wg = WgPeer(id, "", emptyList(), "", endpoint = "", allowedIps = emptyList()), checkInternet = true)
+        val s = setup.copy(routes = setup.routes + wg("first") + wg("second"), added = listOf("first", "second"))
+        // Even old evidence for a route that just stopped being used must not colour its row.
+        val v = VpnState(Phase.On, servers = servers + ("first" to srv), stalled = setOf("second"),
+            passed = passed(s, "nl", "us", "it", "br", "first"))
+        val g = glance(v, s, NET)
+        val saved = g.others.filter { it.code == "WG" }
+        assertEquals(listOf("WireGuard", "WireGuard"), saved.map { it.name })
+        assertTrue(saved.none { it.live || it.working || it.failing || it.missing })
+        assertTrue(g.others.last().direct)
+        assertEquals(4 to 4, g.ok to g.total)
+        assertEquals(0 to 0, g.unchecked to g.missing)
+        assertEquals("4/4 routes OK", g.count(false))
+        assertEquals(setup.activeRoutes, s.activeRoutes)
+        val direct = glance(v, s.copy(defaultRoute = DIRECT, apps = emptyMap()), NET)
+        assertEquals(2, direct.others.size)
+        assertEquals(0, direct.all)
+        assertEquals("", direct.spoken)
+        assertFalse(direct.protects)
+    }
+
+    @Test fun addedRoutesFollowTheLiveProfile() {
+        val home = app.unbraid.data.Profile("Home", "nl", added = listOf("it"))
+        val away = app.unbraid.data.Profile("Away", "nl", added = listOf("us"))
+        val s = setup.copy(profiles = listOf(home, away), apps = emptyMap(), added = home.added)
+        fun names(current: Setup) = glance(VpnState(Phase.On), current).others.map { it.name }
+        assertEquals(listOf("Italy"), names(s))
+        assertEquals(listOf("United States"), names(s.use("Away")))
+    }
+
+    @Test fun aSavedRouteBecomesActiveOnce() {
+        val s = setup.copy(added = listOf("idle", "nl"), apps = emptyMap())
+        val v = VpnState(Phase.On, servers = servers, passed = all)
+        assertEquals(listOf("Sweden"), glance(v, s, NET).others.map { it.name })
+        val active = glance(v, s.copy(apps = mapOf("a" to "idle")), NET)
+        val row = active.others.single()
+        assertEquals("Sweden", row.name)
+        assertTrue(row.live && row.failing && row.missing)
+        assertEquals(1 to 2, active.ok to active.total)
+        assertEquals(1, active.missing)
+    }
+
+    @Test fun savedRoutesStayVisibleWhenNotConnected() {
+        val s = setup.copy(added = listOf("idle"))
+        for (phase in listOf(Phase.Paused, Phase.Off, Phase.Connecting)) {
+            val g = glance(VpnState(phase, servers = servers, passed = all, stalled = setOf("idle")), s, NET)
+            assertTrue(g.others.any { it.name == "Sweden" })
+            assertTrue(g.others.none { it.live || it.working || it.failing || it.missing })
+            assertEquals(0 to 0, g.all to g.missing)
+            assertNull(g.count(false))
+        }
     }
 
     /**
@@ -96,7 +171,8 @@ class WidgetGlanceTest {
     @Test fun directDefaultAndMissingRoutes() {
         val g = glance(VpnState(Phase.On, servers = servers), Setup(routes = listOf(r("us", "US", "United States")), defaultRoute = DIRECT, apps = mapOf("a" to "gone", "b" to DIRECT)))
         assertTrue(g.default!!.direct)
-        assertTrue(g.others.isEmpty()) // a route that no longer exists is left out; Direct is already the default
+        assertEquals(listOf("United States"), g.others.map { it.name }) // only the saved route, never "gone" or Direct twice
+        assertTrue(g.others.single().savedOnly)
         assertEquals(0, g.total)
         assertNull(g.profile)
         // Only when every app goes Direct does running protect nothing.
