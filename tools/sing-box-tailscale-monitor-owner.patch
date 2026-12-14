@@ -1,0 +1,315 @@
+Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-14:
+gives the active platform monitor sole ownership of the default route. A network update that
+finishes after the monitor retires cannot overwrite the next monitor's route. The platform can
+compare listeners by their Go identity and detach only the one that is closing.
+
+diff --git a/experimental/libbox/monitor.go b/experimental/libbox/monitor.go
+index 1fe21d7..bfa0fed 100644
+--- a/experimental/libbox/monitor.go
++++ b/experimental/libbox/monitor.go
+@@ -1,6 +1,9 @@
+ package libbox
+ 
+ import (
++	"sync"
++
++	"github.com/sagernet/sing-box/adapter"
+ 	"github.com/sagernet/sing-box/service/powerreport"
+ 	tun "github.com/sagernet/sing-tun"
+ 	"github.com/sagernet/sing/common/control"
+@@ -16,6 +19,8 @@ var (
+ 
+ type platformDefaultInterfaceMonitor struct {
+ 	*platformInterfaceWrapper
++	detach                      func() error
++	manager                     adapter.NetworkManager
+ 	logger                      logger.Logger
+ 	callbacks                   list.List[tun.DefaultInterfaceUpdateCallback]
+ 	myInterfaces                []string
+@@ -24,16 +29,45 @@ type platformDefaultInterfaceMonitor struct {
+ }
+ 
+ func (m *platformDefaultInterfaceMonitor) Start() error {
+-	return m.iif.StartDefaultInterfaceMonitor(m)
++	m.detach = sync.OnceValue(func() error {
++		m.defaultInterfaceAccess.Lock()
++		if m.activeMonitor == m {
++			m.activeMonitor, m.defaultInterface = nil, nil
++			m.isExpensive, m.isConstrained = false, false
++		}
++		m.defaultInterfaceAccess.Unlock()
++		return m.iif.CloseDefaultInterfaceMonitor(m)
++	})
++	// The platform can deliver the first update synchronously during Start.
++	m.defaultInterfaceAccess.Lock()
++	m.manager = m.networkManager
++	m.activeMonitor, m.defaultInterface = m, nil
++	m.isExpensive, m.isConstrained = false, false
++	m.defaultInterfaceAccess.Unlock()
++	if err := m.iif.StartDefaultInterfaceMonitor(m); err != nil {
++		_ = m.Close()
++		return err
++	}
++	return nil
+ }
+ 
+ func (m *platformDefaultInterfaceMonitor) Close() error {
+-	return m.iif.CloseDefaultInterfaceMonitor(m)
++	return m.detach()
++}
++
++func (m *platformDefaultInterfaceMonitor) Retire() { _ = m.Close() }
++
++// Gomobile creates a new Java proxy on every call, even for the same monitor.
++func SameInterfaceUpdateListener(a, b InterfaceUpdateListener) bool {
++	return a == b
+ }
+ 
+ func (m *platformDefaultInterfaceMonitor) DefaultInterface() *control.Interface {
+ 	m.defaultInterfaceAccess.Lock()
+ 	defer m.defaultInterfaceAccess.Unlock()
++	if m.activeMonitor != m {
++		return nil
++	}
+ 	return m.defaultInterface
+ }
+ 
+@@ -86,6 +120,14 @@ func (m *platformDefaultInterfaceMonitor) UpdateDefaultInterface(interfaceName s
+ }
+ 
+ func (m *platformDefaultInterfaceMonitor) updateDefaultInterface(interfaceName string, interfaceIndex32 int32, isExpensive bool, isConstrained bool) {
++	m.defaultInterfaceAccess.Lock()
++	if m.activeMonitor != m {
++		m.defaultInterfaceAccess.Unlock()
++		return
++	}
++	m.isExpensive, m.isConstrained = isExpensive, isConstrained
++	m.defaultInterfaceAccess.Unlock()
++
+ 	var recorder *powerreport.Recorder
+ 	if m.powerManager != nil {
+ 		recorder = m.powerManager.Recorder()
+@@ -104,32 +146,27 @@ func (m *platformDefaultInterfaceMonitor) updateDefaultInterface(interfaceName s
+ 		}
+ 		recorder.UpdateNetworkType(networkType)
+ 	}
+-	m.isExpensive = isExpensive
+-	m.isConstrained = isConstrained
+-	err := m.networkManager.UpdateInterfaces()
+-	if err != nil {
++	if err := m.manager.UpdateInterfaces(); err != nil {
+ 		m.logger.Error(E.Cause(err, "update interfaces"))
+ 	}
+-	m.defaultInterfaceAccess.Lock()
+-	if interfaceIndex32 == -1 {
+-		m.defaultInterface = nil
+-		m.defaultInterfaceInitialized = true
+-		callbacks := m.callbacks.Array()
+-		m.defaultInterfaceAccess.Unlock()
+-		for _, callback := range callbacks {
+-			callback(nil, 0)
++	var newInterface *control.Interface
++	if interfaceIndex32 != -1 {
++		var err error
++		newInterface, err = m.manager.InterfaceFinder().ByIndex(int(interfaceIndex32))
++		if err != nil {
++			m.logger.Error(E.Cause(err, "find updated interface: ", interfaceName))
++			return
+ 		}
+-		return
+ 	}
+-	oldInterface := m.defaultInterface
+-	newInterface, err := m.networkManager.InterfaceFinder().ByIndex(int(interfaceIndex32))
+-	if err != nil {
++	// A replacement may have taken over while inventory was in progress.
++	m.defaultInterfaceAccess.Lock()
++	if m.activeMonitor != m {
+ 		m.defaultInterfaceAccess.Unlock()
+-		m.logger.Error(E.Cause(err, "find updated interface: ", interfaceName))
+ 		return
+ 	}
++	oldInterface := m.defaultInterface
+ 	m.defaultInterface = newInterface
+-	if m.defaultInterfaceInitialized && oldInterface != nil && oldInterface.Name == m.defaultInterface.Name && oldInterface.Index == m.defaultInterface.Index {
++	if newInterface != nil && m.defaultInterfaceInitialized && oldInterface != nil && oldInterface.Name == newInterface.Name && oldInterface.Index == newInterface.Index {
+ 		m.defaultInterfaceAccess.Unlock()
+ 		return
+ 	}
+diff --git a/experimental/libbox/monitor_owner_test.go b/experimental/libbox/monitor_owner_test.go
+new file mode 100644
+index 0000000..b14f70f
+--- /dev/null
++++ b/experimental/libbox/monitor_owner_test.go
+@@ -0,0 +1,118 @@
++package libbox
++
++import (
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing/common/control"
++)
++
++type monitorPlatform struct {
++	PlatformInterface
++	current InterfaceUpdateListener
++	closed  int
++}
++
++func (p *monitorPlatform) StartDefaultInterfaceMonitor(listener InterfaceUpdateListener) error {
++	p.current = listener
++	return nil
++}
++func (p *monitorPlatform) CloseDefaultInterfaceMonitor(listener InterfaceUpdateListener) error {
++	p.closed++
++	if SameInterfaceUpdateListener(p.current, listener) {
++		p.current = nil
++	}
++	return nil
++}
++
++func TestMonitorRetiresOnce(t *testing.T) {
++	p := new(monitorPlatform)
++	wrapper := &platformInterfaceWrapper{iif: p}
++	old := wrapper.CreateDefaultInterfaceMonitor(nil).(*platformDefaultInterfaceMonitor)
++	next := wrapper.CreateDefaultInterfaceMonitor(nil).(*platformDefaultInterfaceMonitor)
++	if err := old.Start(); err != nil {
++		t.Fatal(err)
++	}
++	if err := next.Start(); err != nil {
++		t.Fatal(err)
++	}
++	old.Retire()
++	old.Close()
++	if p.closed != 1 || p.current != next {
++		t.Fatal("late close disturbed the new listener")
++	}
++	next.Close()
++	if p.closed != 2 || p.current != nil {
++		t.Fatal("current listener was not detached once")
++	}
++}
++
++type monitorInventory struct {
++	adapter.NetworkManager
++	finder control.DefaultInterfaceFinder
++	update func()
++}
++
++func (n *monitorInventory) InterfaceFinder() control.InterfaceFinder { return &n.finder }
++func (n *monitorInventory) UpdateInterfaces() error {
++	if n.update != nil {
++		n.update()
++	}
++	return nil
++}
++
++func TestMonitorLossDuringReplacement(t *testing.T) {
++	p := new(monitorPlatform)
++	wrapper := &platformInterfaceWrapper{iif: p}
++	start := func(n *monitorInventory) *platformDefaultInterfaceMonitor {
++		t.Helper()
++		m := wrapper.CreateDefaultInterfaceMonitor(nil).(*platformDefaultInterfaceMonitor)
++		if err := wrapper.Initialize(n); err != nil {
++			t.Fatal(err)
++		}
++		if err := m.Start(); err != nil {
++			t.Fatal(err)
++		}
++		t.Cleanup(func() { _ = m.Close() })
++		return m
++	}
++	entered, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
++	old := start(&monitorInventory{update: func() { close(entered); <-resume }})
++	callbacks := 0
++	old.RegisterCallback(func(*control.Interface, int) { callbacks++ })
++	go func() {
++		defer close(done)
++		old.UpdateDefaultInterface("", -1, false, false)
++	}()
++	select {
++	case <-entered:
++	case <-time.After(5 * time.Second):
++		close(resume)
++		t.Fatal("old loss did not reach inventory")
++	}
++	old.Retire()
++	inventory := new(monitorInventory)
++	inventory.finder.UpdateInterfaces([]control.Interface{{Name: "next-test", Index: 2}})
++	next := start(inventory)
++	next.UpdateDefaultInterface("next-test", 2, true, true)
++	before := next.DefaultInterface()
++	close(resume)
++	<-done
++	if before == nil || before.Name != "next-test" {
++		t.Fatal("replacement never acquired its route")
++	}
++	if got := next.DefaultInterface(); got != before {
++		t.Errorf("old loss changed replacement route to %v", got)
++	}
++	if callbacks != 0 {
++		t.Error("retired monitor delivered a stale loss")
++	}
++	if old.DefaultInterface() != nil {
++		t.Error("retired monitor returned replacement route")
++	}
++	old.UpdateDefaultInterface("", -1, false, false)
++	if next.DefaultInterface() != before || !wrapper.isExpensive || !wrapper.isConstrained {
++		t.Error("late loss changed replacement route or flags")
++	}
++}
+diff --git a/experimental/libbox/service.go b/experimental/libbox/service.go
+index ee7f132..36c0d79 100644
+--- a/experimental/libbox/service.go
++++ b/experimental/libbox/service.go
+@@ -32,13 +32,16 @@ type platformInterfaceWrapper struct {
+ 	myTunName              string
+ 	myTunAddress           []netip.Addr
+ 	defaultInterfaceAccess sync.Mutex
++	activeMonitor          *platformDefaultInterfaceMonitor
+ 	defaultInterface       *control.Interface
+ 	isExpensive            bool
+ 	isConstrained          bool
+ }
+ 
+ func (w *platformInterfaceWrapper) Initialize(networkManager adapter.NetworkManager) error {
++	w.defaultInterfaceAccess.Lock()
+ 	w.networkManager = networkManager
++	w.defaultInterfaceAccess.Unlock()
+ 	return nil
+ }
+ 
+@@ -79,7 +82,9 @@ func (w *platformInterfaceWrapper) OpenInterface(options *tun.Options, platformO
+ 		return nil, E.Cause(err, "dup tun file descriptor")
+ 	}
+ 	options.FileDescriptor = dupFd
++	w.defaultInterfaceAccess.Lock()
+ 	w.myTunName = options.Name
++	w.defaultInterfaceAccess.Unlock()
+ 	w.myTunAddress = myTunAddress(options)
+ 	w.iif.RegisterMyInterface(options.Name)
+ 	return tun.New(*options)
+@@ -127,10 +132,8 @@ func (w *platformInterfaceWrapper) NetworkInterfaces() ([]adapter.NetworkInterfa
+ 	var interfaces []adapter.NetworkInterface
+ 	for _, netInterface := range iteratorToArray[*NetworkInterface](interfaceIterator) {
+ 		w.defaultInterfaceAccess.Lock()
+-		// (GOOS=windows) SA4006: this value of `isDefault` is never used
+-		// Why not used?
+-		//nolint:staticcheck
+ 		isDefault := netInterface.Name != w.myTunName && w.defaultInterface != nil && int(netInterface.Index) == w.defaultInterface.Index
++		expensive, constrained := isDefault && w.isExpensive, isDefault && w.isConstrained
+ 		w.defaultInterfaceAccess.Unlock()
+ 		interfaces = append(interfaces, adapter.NetworkInterface{
+ 			Interface: control.Interface{
+@@ -146,8 +149,8 @@ func (w *platformInterfaceWrapper) NetworkInterfaces() ([]adapter.NetworkInterfa
+ 				gateway, _ := netip.ParseAddr(it)
+ 				return gateway.Unmap().WithZone("")
+ 			}), netip.Addr.IsValid),
+-			Expensive:   netInterface.Metered || isDefault && w.isExpensive,
+-			Constrained: isDefault && w.isConstrained,
++			Expensive:   netInterface.Metered || expensive,
++			Constrained: constrained,
+ 		})
+ 	}
+ 	interfaces = common.UniqBy(interfaces, func(it adapter.NetworkInterface) string {

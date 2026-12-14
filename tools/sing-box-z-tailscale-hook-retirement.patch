@@ -1,0 +1,325 @@
+Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-14:
+detaches the platform monitor when a call holds the old engine past the stop or reload timeout.
+The old engine keeps socket protection until the replacement registers or the old engine closes.
+This patch follows sing-box-teardown.patch, which adds the wait for outstanding calls.
+
+diff --git a/daemon/started_service.go b/daemon/started_service.go
+index 8cc5e45..091ea01 100644
+--- a/daemon/started_service.go
++++ b/daemon/started_service.go
+@@ -315,6 +315,13 @@ func (s *StartedService) retireInstance(instance *Instance, leases *instanceLeas
+ 		case <-leases.idle:
+ 		case <-timer.C:
+ 			s.WriteMessage(log.LevelWarn, "a call still uses the stopped instance: it is closed when that call ends")
++			// Detach the listener now. Keep socket protection until the
++			// replacement takes over or the last lease lets this engine close.
++			if instance != nil {
++				if monitor, ok := service.FromContext[adapter.NetworkManager](instance.ctx).InterfaceMonitor().(interface{ Retire() }); ok {
++					monitor.Retire()
++				}
++			}
+ 			go func() {
+ 				<-leases.idle
+ 				if instance != nil {
+diff --git a/daemon/tailscale_hooks_test.go b/daemon/tailscale_hooks_test.go
+new file mode 100644
+index 0000000..d3b4b3e
+--- /dev/null
++++ b/daemon/tailscale_hooks_test.go
+@@ -0,0 +1,296 @@
++//go:build with_gvisor
++
++package daemon
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"path/filepath"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	box "github.com/sagernet/sing-box"
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/adapter/certificate"
++	"github.com/sagernet/sing-box/adapter/endpoint"
++	"github.com/sagernet/sing-box/adapter/inbound"
++	"github.com/sagernet/sing-box/adapter/outbound"
++	services "github.com/sagernet/sing-box/adapter/service"
++	"github.com/sagernet/sing-box/dns"
++	"github.com/sagernet/sing-box/dns/transport/local"
++	"github.com/sagernet/sing-box/protocol/direct"
++	"github.com/sagernet/sing-box/protocol/tailscale"
++	tun "github.com/sagernet/sing-tun"
++	"github.com/sagernet/sing/common/control"
++	"github.com/sagernet/sing/common/logger"
++	"github.com/sagernet/sing/common/x/list"
++	"github.com/sagernet/sing/service"
++	"github.com/sagernet/tailscale/net/netmon"
++	"github.com/sagernet/tailscale/net/netns"
++)
++
++// Only the platform is simulated. PreStart runs the actual endpoint start and
++// cleanup scopes, stopping before tsnet tries to log in.
++type hookPlatform struct {
++	adapter.PlatformInterface
++	current       atomic.Pointer[hookMonitor]
++	created       *hookMonitor
++	failAt, calls int
++	atFailure     string
++	controls      int
++}
++
++type hookMonitor struct {
++	tun.DefaultInterfaceMonitor
++	platform *hookPlatform
++	route    control.Interface
++	closed   chan struct{}
++}
++
++func (p *hookPlatform) Initialize(adapter.NetworkManager) error   { return nil }
++func (*hookPlatform) UsePlatformDefaultInterfaceMonitor() bool    { return true }
++func (*hookPlatform) UsePlatformNetworkInterfaces() bool          { return true }
++func (*hookPlatform) UsePlatformAutoDetectInterfaceControl() bool { return true }
++func (p *hookPlatform) AutoDetectInterfaceControl(int) error      { p.controls++; return nil }
++func (*hookPlatform) UsePlatformInterface() bool                  { return true }
++func (*hookPlatform) UsePlatformConnectionOwnerFinder() bool      { return false }
++func (*hookPlatform) UsePlatformNeighborResolver() bool           { return false }
++func (*hookPlatform) UnderNetworkExtension() bool                 { return false }
++func (*hookPlatform) DisableColors() bool                         { return true }
++func (p *hookPlatform) NetworkInterfaces() ([]adapter.NetworkInterface, error) {
++	p.calls++
++	if p.calls == p.failAt {
++		route, _ := netmon.DefaultRoute()
++		p.atFailure = route.InterfaceName
++		return nil, errors.New("inventory unavailable")
++	}
++	return nil, nil
++}
++func (p *hookPlatform) CreateDefaultInterfaceMonitor(logger.Logger) tun.DefaultInterfaceMonitor {
++	p.created = &hookMonitor{platform: p, closed: make(chan struct{})}
++	return p.created
++}
++func (m *hookMonitor) Start() error                         { m.platform.current.Store(m); return nil }
++func (m *hookMonitor) Retire()                              { m.platform.current.CompareAndSwap(m, nil) }
++func (m *hookMonitor) Close() error                         { m.Retire(); close(m.closed); return nil }
++func (m *hookMonitor) DefaultInterface() *control.Interface { return &m.route }
++func (*hookMonitor) RegisterCallback(tun.DefaultInterfaceUpdateCallback) *list.Element[tun.DefaultInterfaceUpdateCallback] {
++	return nil
++}
++func (*hookMonitor) UnregisterCallback(*list.Element[tun.DefaultInterfaceUpdateCallback]) {}
++
++func hookService(t *testing.T) (*StartedService, *hookPlatform) {
++	out := outbound.NewRegistry()
++	direct.RegisterOutbound(out)
++	transports := dns.NewTransportRegistry()
++	local.RegisterTransport(transports)
++	endpoints := endpoint.NewRegistry()
++	tailscale.RegisterEndpoint(endpoints)
++	ctx := box.Context(context.Background(), inbound.NewRegistry(), out, endpoints, transports, services.NewRegistry(), certificate.NewRegistry())
++	platform := new(hookPlatform)
++	service.MustRegister[adapter.PlatformInterface](ctx, platform)
++	s := NewStartedService(ServiceOptions{Context: ctx, LogMaxLines: 16})
++	t.Cleanup(s.Close)
++	return s, platform
++}
++
++func hookInstance(t *testing.T, s *StartedService) *Instance {
++	t.Helper()
++	var endpoints []any
++	for _, tag := range []string{"first", "second"} {
++		dir := t.TempDir()
++		endpoints = append(endpoints, map[string]any{"type": "tailscale", "tag": tag, "hostname": tag, "state_directory": dir, "taildrop_directory": filepath.Join(dir, "inbox")})
++	}
++	config, err := json.Marshal(map[string]any{
++		"experimental": map[string]any{"cache_file": map[string]string{"path": filepath.Join(t.TempDir(), "cache.db")}},
++		"log":          map[string]bool{"disabled": true},
++		"outbounds":    []any{map[string]string{"type": "direct", "tag": "direct"}},
++		"endpoints":    endpoints,
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	i, err := s.newInstance(s.ctx, string(config), nil, false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(i.endpointManager.Endpoints()) != 2 {
++		t.Fatal("missing endpoints")
++	}
++	return i
++}
++
++type hookFD struct{}
++
++func (hookFD) Control(f func(uintptr)) error  { f(0); return nil }
++func (hookFD) Read(func(uintptr) bool) error  { return nil }
++func (hookFD) Write(func(uintptr) bool) error { return nil }
++
++func checkHooks(t *testing.T, p *hookPlatform, m *hookMonitor) {
++	t.Helper()
++	before := p.controls
++	if err := netns.Listener(nil, new(netmon.Monitor)).Control("udp", "localhost", hookFD{}); err != nil || p.controls != before+1 {
++		t.Fatalf("socket control missed platform: %v", err)
++	}
++	route, err := netmon.DefaultRoute()
++	if route.InterfaceName != m.route.Name || err != nil {
++		t.Fatalf("route %q, %v, want %q", route.InterfaceName, err, m.route.Name)
++	}
++	if netns.ListenPacketFunc() != nil {
++		t.Fatal("platform inherited a packet listener")
++	}
++}
++func checkDetached(t *testing.T, p *hookPlatform) {
++	t.Helper()
++	if p.current.Load() != nil {
++		t.Fatal("retired listener still attached")
++	}
++	if route, _ := netmon.DefaultRoute(); route.InterfaceName == "old-test" || route.InterfaceName == "next-test" {
++		t.Fatalf("retired manager answered: %s", route.InterfaceName)
++	}
++}
++
++func TestTailscaleSharedHooks(t *testing.T) {
++	for _, first := range []int{0, 1} {
++		t.Run(fmt.Sprint(first), func(t *testing.T) {
++			s, p := hookService(t)
++			i := hookInstance(t, s)
++			defer i.Close()
++			m := p.created
++			m.route.Name = "old-test"
++			scopes := []*adapter.Scope{}
++			for _, ep := range i.endpointManager.Endpoints() {
++				scope := adapter.NewScope(i.ctx, i.logFactory.Logger())
++				defer scope.Close()
++				scopes = append(scopes, scope)
++				for _, stage := range []adapter.StartStage{adapter.StartStateInitialize, adapter.StartStateStart} {
++					if err := ep.Start(stage, scope); err != nil {
++						t.Fatal(err)
++					}
++				}
++			}
++			checkHooks(t, p, m)
++			scopes[first].Close()
++			scopes[first].Close()
++			checkHooks(t, p, m)
++			scopes[1-first].Close()
++			checkDetached(t, p)
++		})
++	}
++}
++
++func TestTailscaleHeldReplacement(t *testing.T) {
++	for _, failure := range []string{"none", "before", "after", "stop"} {
++		t.Run(failure, func(t *testing.T) {
++			s, p := hookService(t)
++			old := hookInstance(t, s)
++			previous := p.created
++			previous.route.Name = "old-test"
++			if err := old.instance.PreStart(); err != nil {
++				old.Close()
++				t.Fatal(err)
++			}
++			checkHooks(t, p, previous)
++			leases := newInstanceLeases()
++			leases.take()
++			limit := instanceUseLimit
++			instanceUseLimit = time.Millisecond
++			s.retireInstance(old, leases)
++			instanceUseLimit = limit
++			defer func() {
++				if leases != nil {
++					leases.give()
++					waitFor(t, previous.closed, "old monitor close")
++				}
++			}()
++			select {
++			case <-previous.closed:
++				t.Fatal("lease did not hold instance")
++			default:
++			}
++			if p.current.Load() != nil {
++				t.Fatal("held engine still receives handoffs")
++			}
++			checkHooks(t, p, previous)
++			if failure == "stop" {
++				leases.give()
++				leases = nil
++				waitFor(t, previous.closed, "old monitor close")
++				checkDetached(t, p)
++				return
++			}
++			next := hookInstance(t, s)
++			current := p.created
++			current.route.Name = "next-test"
++			p.calls = 0
++			p.failAt = map[string]int{"before": 1, "after": 2}[failure]
++			err := next.instance.PreStart()
++			p.failAt = 0
++			if failure != "none" {
++				next.Close()
++				if err == nil || !strings.Contains(err.Error(), "inventory unavailable") {
++					t.Fatalf("expected inventory failure, got %v", err)
++				}
++				if failure == "after" && p.atFailure != "next-test" {
++					t.Fatalf("first endpoint had not registered before second failed: %s", p.atFailure)
++				}
++				if failure == "before" {
++					if p.current.Load() != nil {
++						t.Fatal("failed replacement left a listener")
++					}
++					checkHooks(t, p, previous)
++				} else {
++					checkDetached(t, p)
++				}
++				next = hookInstance(t, s)
++				current = p.created
++				current.route.Name = "next-test"
++				err = next.instance.PreStart()
++			}
++			defer next.Close()
++			if err != nil {
++				t.Fatal(err)
++			}
++			checkHooks(t, p, current)
++			leases.give()
++			leases = nil
++			waitFor(t, previous.closed, "old monitor close")
++			if p.current.Load() != current {
++				t.Fatal("handoff addressed to wrong listener")
++			}
++			p.current.Load().route.Name = "handoff-test"
++			checkHooks(t, p, current)
++			if previous.route.Name != "old-test" {
++				t.Fatal("retired listener received handoff")
++			}
++		})
++	}
++}
++
++// A replacement outside the daemon may also overlap an older scope.
++func TestTailscaleHookTransfer(t *testing.T) {
++	s, p := hookService(t)
++	old := hookInstance(t, s)
++	defer old.Close()
++	p.created.route.Name = "old-test"
++	if err := old.instance.PreStart(); err != nil {
++		t.Fatal(err)
++	}
++	checkHooks(t, p, p.created)
++	next := hookInstance(t, s)
++	defer next.Close()
++	current := p.created
++	current.route.Name = "next-test"
++	if err := next.instance.PreStart(); err != nil {
++		t.Fatal(err)
++	}
++	checkHooks(t, p, current)
++	old.Close()
++	checkHooks(t, p, current)
++	next.Close()
++	checkDetached(t, p)
++}

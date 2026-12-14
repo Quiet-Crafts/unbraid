@@ -14,10 +14,12 @@ import app.unbraid.data.MOBILE
 import app.unbraid.data.WIFI
 import io.nekohasekai.libbox.ExchangeContext
 import io.nekohasekai.libbox.InterfaceUpdateListener
+import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.LocalDNSTransport
 import java.net.NetworkInterface
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 /** One Android callback-confirmed interface, also used to answer the engine's inventory refresh. */
 internal data class FollowedInterface(
@@ -29,11 +31,18 @@ internal data class FollowedInterface(
 private fun interfaceNamed(name: String?): NetworkInterface? =
     name?.let { runCatching { NetworkInterface.getByName(it) }.getOrNull() }?.takeIf { it.index > 0 }
 
+internal fun AtomicReference<InterfaceUpdateListener?>.detach(
+    closing: InterfaceUpdateListener, same: (InterfaceUpdateListener, InterfaceUpdateListener) -> Boolean,
+) {
+    val current = get() ?: return
+    if (current === closing || same(current, closing)) compareAndSet(current, null)
+}
+
 /** Tracks the underlying (non-VPN) default network and tells sing-box which interface to bind to. */
 class NetMonitor(private val cm: ConnectivityManager) : ConnectivityManager.NetworkCallback() {
     @Volatile var network: Network? = null
         private set
-    @Volatile private var listener: InterfaceUpdateListener? = null
+    private val listener = AtomicReference<InterfaceUpdateListener?>()
     /** Called when the phone moves to another network (not on the first one the engine gets). */
     @Volatile var onChange: (() -> Unit)? = null
     /** Called whenever the followed network handle changes (including same-interface hops and loss). */
@@ -74,14 +83,16 @@ class NetMonitor(private val cm: ConnectivityManager) : ConnectivityManager.Netw
 
     fun quit() { stop(); thread.quitSafely() }
 
-    fun listen(l: InterfaceUpdateListener?) {
-        listener = l
+    fun detach(l: InterfaceUpdateListener) = listener.detach(l, Libbox::sameInterfaceUpdateListener)
+
+    fun listen(l: InterfaceUpdateListener) {
+        listener.set(l)
         push(force = true) // a new engine has no interface yet
         // The engine's thread runs this while network callbacks push on the net thread: one of them may have delivered a
         // newer network before this delivery, and noted it as sent. Sent again on the net thread, after any such
         // callback and whatever was noted, so the engine ends on the current network (it ignores a repeat of the one it
         // has). Nothing is held across the engine call, so the two threads can't wait on each other.
-        if (l != null) handler.post { push(force = true) }
+        handler.post { push(force = true) }
     }
 
     // Network callbacks and the loss timer run on the net thread. The engine can read the
@@ -167,7 +178,7 @@ class NetMonitor(private val cm: ConnectivityManager) : ConnectivityManager.Netw
 
     /** Not [force]d: a real move to another network ([was] → [now], by Android's handle, when known), which may fix blocked routes ([onChange]). */
     private fun push(force: Boolean = false, was: Long? = null, now: Long? = null) {
-        val l = listener ?: return
+        val l = listener.get() ?: return
         val sent = pusher.push(force) { l.updateDefaultInterface(it.first, it.second, false, false) }
         if (!force && netMoved(sent, was, now)) onChange?.invoke()
     }
