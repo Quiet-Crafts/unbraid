@@ -58,6 +58,7 @@ import io.nekohasekai.libbox.RoutePrefix
 import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.TailscalePingHandler
 import io.nekohasekai.libbox.TailscalePingResult
+import io.nekohasekai.libbox.TailscaleEndpointStatus
 import io.nekohasekai.libbox.TailscaleStatusHandler
 import io.nekohasekai.libbox.TailscaleStatusSubscription
 import io.nekohasekai.libbox.TailscaleStatusUpdate
@@ -163,7 +164,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     companion object {
         val state = MutableStateFlow(VpnState())
         /** The way to sign in to Tailscale the user just chose ([TsLogin.KEY] or BROWSER): kept until the node runs. */
-        val tsTry = MutableStateFlow<String?>(null)
+        val tsTry get() = Unbraid.store.homeAttempt
         /** The tailnet's devices, kept apart from [state] on purpose: device names and addresses never reach reports or anything else built from it. */
         val tsDevices = TsDeviceSlot()
         /** Live Wi-Fi trust state for the Trusted Wi-Fi page; kept apart from [state] so Wi-Fi names never reach reports. */
@@ -1812,7 +1813,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private fun watchTailscale() {
         val mine = session
         val engine = state.value.engine
-        val currentEngine = { session == mine && state.value.engine == engine && state.value.tsRouting != null }
+        val writer = store.tsWriter(Compiler.TS_TAG)
+        val currentEngine = { session == mine && state.value.engine == engine && state.value.tsRouting != null &&
+            writer > 0 && writer == store.tsWriter(Compiler.TS_TAG) }
         ts = runCatching {
             Libbox.newStandaloneCommandClient().subscribeTailscaleStatus(object : TailscaleStatusHandler {
                 /** The engine start ([starts]) Tailscale was last seen Running on: a sign-in it then wants puts the tailnet's rules in doubt ([TsDns.lost]). */
@@ -1823,8 +1826,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     if (!currentEngine()) return
                     val token = tsDevices.begin() // a clear from here on wins over this status, which may be an old engine's
                     val it = u.endpoints()
-                    if (!it.hasNext()) { tsDevices.forget(); return }
+                    if (!it.hasNext()) { synchronized(store) { if (currentEngine()) tsDevices.forget() }; return }
                     val ep = it.next()
+                    if (ep.endpointTag != Compiler.TS_TAG) return
                     val self = ep.self?.let(::peer)
                     val groups = buildList {
                         val gs = ep.userGroups()
@@ -1835,9 +1839,16 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                         }
                     }
                     val nodes = TsDevices.exitNodes(groups)
-                    if (!currentEngine()) return
-                    tsDevices.publish(token, TsDevices.directory(ep.backendState, self, groups, ep.networkName))
                     val suffix = Compiler.tsSuffix(ep.magicDNSSuffix)
+                    val directory = TsDevices.directory(ep.backendState, self, groups, ep.networkName)
+                    val loginChanged = recordLogin(ep, token, directory, nodes, suffix) ?: return
+                    updateDns(ep, suffix, loginChanged)
+                }
+
+                private fun recordLogin(ep: TailscaleEndpointStatus, token: Int, directory: TsDirectory?,
+                    nodes: List<TsNode>, suffix: String?): Boolean? = synchronized(store) {
+                    if (!currentEngine()) return null
+                    tsDevices.publish(token, directory)
                     val reported = if (ep.backendState == "Running") suffix else store.tsSuffix
                     // How this phone signed in is decided before the screen hears the status, and before the key is erased
                     // (a key the engine ran with is the fallback answer). The label is written first so the screen finds it.
@@ -1860,7 +1871,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     // restarted engine reports no link at first, which must not close it (each reload restarts Tailscale).
                     // Compared with what the engine runs, so a reload that failed is tried again on the next status.
                     tsLoginPending = TsLogin.pending(authUrl, ep.backendState, tsLoginPending)
-                    val loginChanged = lastInput?.let { it.tsLoginPending != tsLoginPending } == true
+                    lastInput?.let { it.tsLoginPending != tsLoginPending } == true
+                }
+
+                private fun updateDns(ep: TailscaleEndpointStatus, suffix: String?, loginChanged: Boolean) {
                     // Retry pending recovery. The speed-test queue checks whether a test still owns the switch.
                     if (ep.backendState == "Running" && store.tsTestFrom != null) SpeedTest.restoreNode()
                     // The tailnet's own DNS rules: read (outside the store's lock) only from a Running engine, kept as the
@@ -1870,13 +1884,17 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     // never those of the status object that brought the news, and that engine answers "available": false
                     // unless its Tailscale is Running: a late status of an earlier engine can't confirm a copy.
                     val rules = if (ep.backendState == "Running") TsDns.parse(runCatching { server?.tailscaleDNSConfig(Compiler.TS_TAG) }.getOrNull()) else null
-                    val lost = TsDns.lost(ranOn, starts, ep.backendState)
-                    if (ep.backendState == "Running") ranOn = starts
-                    if (store.setup.value.let { TsDns.publish(it, rules, ep.backendState, true, lost) !== it }) store.update { st -> TsDns.publish(st, rules, ep.backendState, session == mine, lost) }
-                    // The tailnet's own domain is only known once signed in: reload so DNS routes it to Tailscale. Rules and
-                    // domain are saved first, so one restart takes the sign-in, the domain and the rules together.
-                    val suffixChanged = ep.backendState == "Running" && suffix != store.tsSuffix
-                    if (suffixChanged) store.tsSuffix = suffix
+                    val suffixChanged = synchronized(store) {
+                        if (!currentEngine()) return
+                        val lost = TsDns.lost(ranOn, starts, ep.backendState)
+                        if (ep.backendState == "Running") ranOn = starts
+                        if (store.setup.value.let { TsDns.publish(it, rules, ep.backendState, true, lost) !== it }) store.update { st -> TsDns.publish(st, rules, ep.backendState, session == mine, lost) }
+                        // The tailnet's own domain is only known once signed in: reload so DNS routes it to Tailscale. Rules and
+                        // domain are saved first, so one restart takes the sign-in, the domain and the rules together.
+                        val suffixChanged = ep.backendState == "Running" && suffix != store.tsSuffix
+                        if (suffixChanged) store.tsSuffix = suffix
+                        suffixChanged
+                    }
                     if (loginChanged || suffixChanged) scope.launch { reload() }
                 }
             })
@@ -2608,8 +2626,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     override fun lookupSFTPServer() = error("unsupported")
     override fun readSystemSSHHostKey() = error("unsupported")
     override fun tailscaleHostname(): String = Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) ?: "unbraid"
-    override fun readTailscaleState() = store.tsState
-    override fun writeTailscaleState(state: String) { store.tsState = state }
+    override fun readTailscaleState(tag: String, generation: Long) = store.openTs(tag, generation)
+    override fun writeTailscaleState(tag: String, generation: Long, state: String) = store.writeTs(tag, generation, state)
     override fun usePlatformBridge() = false
     override fun createBridge(o: io.nekohasekai.libbox.BridgeOptions?) = error("unsupported")
 

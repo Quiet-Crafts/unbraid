@@ -1,0 +1,231 @@
+Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-14:
+Give each sealed Tailscale store its endpoint tag and a generation fixed at startup.
+
+diff --git a/experimental/libbox/platform.go b/experimental/libbox/platform.go
+index d21daf2..a92dd68 100644
+--- a/experimental/libbox/platform.go
++++ b/experimental/libbox/platform.go
+@@ -27,8 +27,8 @@ type PlatformInterface interface {
+ 	LookupSFTPServer() (string, error)
+ 	ReadSystemSSHHostKey() (string, error)
+ 	TailscaleHostname() string
+-	ReadTailscaleState() (string, error)
+-	WriteTailscaleState(state string) error
++	ReadTailscaleState(tag string, generation int64) (string, error)
++	WriteTailscaleState(tag string, generation int64, state string) error
+ 	UsePlatformBridge() bool
+ 	CreateBridge(options *BridgeOptions) (BridgeSession, error)
+ }
+diff --git a/experimental/libbox/service.go b/experimental/libbox/service.go
+index 36c0d79..7832144 100644
+--- a/experimental/libbox/service.go
++++ b/experimental/libbox/service.go
+@@ -275,12 +275,12 @@ func (w *platformInterfaceWrapper) TailscaleHostname() string {
+ 	return w.iif.TailscaleHostname()
+ }
+ 
+-func (w *platformInterfaceWrapper) ReadTailscaleState() (string, error) {
+-	return w.iif.ReadTailscaleState()
++func (w *platformInterfaceWrapper) ReadTailscaleState(tag string, generation int64) (string, error) {
++	return w.iif.ReadTailscaleState(tag, generation)
+ }
+ 
+-func (w *platformInterfaceWrapper) WriteTailscaleState(state string) error {
+-	return w.iif.WriteTailscaleState(state)
++func (w *platformInterfaceWrapper) WriteTailscaleState(tag string, generation int64, state string) error {
++	return w.iif.WriteTailscaleState(tag, generation, state)
+ }
+ 
+ func (w *platformInterfaceWrapper) UsePlatformBridge() bool {
+diff --git a/protocol/tailscale/endpoint.go b/protocol/tailscale/endpoint.go
+index 85438c6..8d7987e 100644
+--- a/protocol/tailscale/endpoint.go
++++ b/protocol/tailscale/endpoint.go
+@@ -188,10 +188,6 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
+ 	}
+ 	taildropDirectory = filemanager.BasePath(ctx, os.ExpandEnv(taildropDirectory))
+ 	taildropDirectory, _ = filepath.Abs(taildropDirectory)
+-	stateStore, err := newPlatformStore(platformInterface)
+-	if err != nil {
+-		return nil, err
+-	}
+ 	return &Endpoint{
+ 		Adapter:           endpoint.NewAdapter(C.TypeTailscale, tag, []string{N.NetworkTCP, N.NetworkUDP, N.NetworkICMP}, nil),
+ 		ctx:               ctx,
+@@ -204,7 +200,6 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
+ 		detour:            options.Detour,
+ 		server: &tsnet.Server{
+ 			Dir:      stateDirectory,
+-			Store:    stateStore,
+ 			Hostname: hostname,
+ 			Logf: func(format string, args ...any) {
+ 				logger.Trace(fmt.Sprintf(format, args...))
+@@ -264,6 +259,12 @@ func (t *Endpoint) References() ([]string, []string) {
+ func (t *Endpoint) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+ 	switch stage {
+ 	case adapter.StartStateInitialize:
++		// Config checks construct endpoints without starting them. Only a live open replaces a writer.
++		store, err := newPlatformStore(t.platformInterface, t.Tag())
++		if err != nil {
++			return err
++		}
++		t.server.Store = store
+ 		mkdirErr := filemanager.MkdirAll(t.ctx, t.server.Dir, 0o700)
+ 		if mkdirErr != nil {
+ 			return E.Cause(mkdirErr, "create state directory")
+diff --git a/protocol/tailscale/platform_store.go b/protocol/tailscale/platform_store.go
+index 8ddb989..baa52c2 100644
+--- a/protocol/tailscale/platform_store.go
++++ b/protocol/tailscale/platform_store.go
+@@ -3,8 +3,11 @@ package tailscale
+ import (
+ 	"bytes"
+ 	"encoding/json"
++	"errors"
+ 	"maps"
++	"runtime"
+ 	"sync"
++	"sync/atomic"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
+ 	"github.com/sagernet/tailscale/ipn"
+@@ -13,26 +16,34 @@ import (
+ // Unbraid: tsnet's FileStore writes the node and machine keys in plaintext. This store keeps the
+ // state in memory and hands every change, in FileStore's JSON format, to the platform to seal.
+ type platformStateStore interface {
+-	ReadTailscaleState() (string, error)
+-	WriteTailscaleState(state string) error
++	ReadTailscaleState(tag string, generation int64) (string, error)
++	WriteTailscaleState(tag string, generation int64, state string) error
+ }
+ 
++var writerGeneration atomic.Int64
++
+ type platformStore struct {
+-	access   sync.Mutex
+-	platform platformStateStore
+-	state    map[ipn.StateKey][]byte
++	tag        string
++	generation int64
++	access     sync.Mutex
++	platform   platformStateStore
++	state      map[ipn.StateKey][]byte
+ }
+ 
+-func newPlatformStore(platformInterface adapter.PlatformInterface) (ipn.StateStore, error) {
++func newPlatformStore(platformInterface adapter.PlatformInterface, tag string) (ipn.StateStore, error) {
+ 	platform, loaded := platformInterface.(platformStateStore)
+ 	if !loaded {
++		if runtime.GOOS == "android" {
++			return nil, errors.New("sealed Tailscale storage unavailable")
++		}
+ 		return nil, nil
+ 	}
+-	content, err := platform.ReadTailscaleState()
++	generation := writerGeneration.Add(1)
++	content, err := platform.ReadTailscaleState(tag, generation)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	store := &platformStore{platform: platform, state: make(map[ipn.StateKey][]byte)}
++	store := &platformStore{tag: tag, generation: generation, platform: platform, state: make(map[ipn.StateKey][]byte)}
+ 	if content != "" {
+ 		err = json.Unmarshal([]byte(content), &store.state)
+ 		if err != nil {
+@@ -69,7 +80,7 @@ func (s *platformStore) WriteState(id ipn.StateKey, state []byte) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	err = s.platform.WriteTailscaleState(string(content))
++	err = s.platform.WriteTailscaleState(s.tag, s.generation, string(content))
+ 	if err != nil {
+ 		return err
+ 	}
+diff --git a/protocol/tailscale/platform_store_test.go b/protocol/tailscale/platform_store_test.go
+new file mode 100644
+index 0000000..845c54a
+--- /dev/null
++++ b/protocol/tailscale/platform_store_test.go
+@@ -0,0 +1,82 @@
++package tailscale
++
++import (
++	"errors"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/tailscale/ipn"
++)
++
++type sealedTestPlatform struct {
++	adapter.PlatformInterface
++	writers map[string]int64
++	blobs   map[string]string
++	fail    bool
++}
++
++func (p *sealedTestPlatform) ReadTailscaleState(tag string, generation int64) (string, error) {
++	if previous, ok := p.writers[tag]; !ok || generation <= previous {
++		return "", errors.New("unknown account or retired generation")
++	}
++	p.writers[tag] = generation
++	return p.blobs[tag], nil
++}
++
++func (p *sealedTestPlatform) WriteTailscaleState(tag string, generation int64, state string) error {
++	if p.fail || generation != p.writers[tag] {
++		return errors.New("write rejected")
++	}
++	p.blobs[tag] = state
++	return nil
++}
++
++func TestSealedAccountWriters(t *testing.T) {
++	const home, other = "home-ts", "ts-b"
++	p := &sealedTestPlatform{writers: map[string]int64{home: 0, other: 0}, blobs: map[string]string{}}
++	open := func(tag string) ipn.StateStore {
++		t.Helper()
++		s, err := newPlatformStore(p, tag)
++		if err != nil || s == nil {
++			t.Fatalf("open: %v", err)
++		}
++		return s
++	}
++	write := func(s ipn.StateStore, value string) {
++		t.Helper()
++		if err := s.WriteState("node", []byte(value)); err != nil {
++			t.Fatal(err)
++		}
++	}
++	check := func(s ipn.StateStore, want string) {
++		t.Helper()
++		if got, err := s.ReadState("node"); err != nil || string(got) != want {
++			t.Fatal("wrong node state")
++		}
++	}
++	a, b := open(home), open(other)
++	if _, err := a.ReadState("node"); !errors.Is(err, ipn.ErrStateNotExist) {
++		t.Fatal("empty store must report missing state")
++	}
++	write(a, "first")
++	write(b, "second")
++	replacement := open(home)
++	check(replacement, "first")
++	write(replacement, "new")
++	if err := a.WriteState("node", []byte("late")); err == nil {
++		t.Fatal("accepted retired writer")
++	}
++	check(a, "first")
++	check(open(home), "new")
++	p.fail = true
++	if err := b.WriteState("node", []byte("retry")); err == nil {
++		t.Fatal("lost save error")
++	}
++	check(b, "second")
++	p.fail = false
++	write(b, "retry")
++	check(open(other), "retry")
++	if _, err := newPlatformStore(p, "ts-unknown"); err == nil {
++		t.Fatal("unknown account accepted")
++	}
++}

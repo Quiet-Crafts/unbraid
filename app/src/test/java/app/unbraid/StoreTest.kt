@@ -1366,8 +1366,9 @@ class StoreTest {
         assertTrue(dir.renameTo(aside))
         try {
             dir.writeText("not a directory") // no staging file can be made for any of these writes
-            // Compared whole: the prepatch build's Unit result still compiles here, and every pair is checked at once.
-            assertEquals(listOf("airvpn" to "blob-a", "nord" to "blob-n"), s.signOutAll())
+            val result = s.signOutAll()
+            assertFalse(result.cleanup == app.unbraid.data.TsChange.Done)
+            assertEquals(listOf("airvpn" to "blob-a", "nord" to "blob-n"), result.now)
             assertTrue(s.accounts.value.isEmpty())
             assertTrue(s.unsaved.value)
         } finally {

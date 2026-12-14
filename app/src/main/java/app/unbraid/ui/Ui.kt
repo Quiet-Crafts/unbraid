@@ -50,6 +50,8 @@ import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Limits
 import app.unbraid.data.Setup
+import app.unbraid.data.TsChange
+import app.unbraid.data.TS_DELETE_FAILED
 import app.unbraid.data.MAX_PROFILES
 import app.unbraid.vpn.Profiles
 import app.unbraid.data.WgConf
@@ -57,7 +59,6 @@ import app.unbraid.vpn.UnbraidVpn
 import app.unbraid.vpn.AutoSwitch
 import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.TsLogin
-import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -77,6 +78,10 @@ import kotlinx.coroutines.withContext
 
 /** Where unbraid's website lists VPN providers, for people without an account (foss build only). */
 const val PROVIDERS_URL = "https://unbraid.app/providers/#need-a-vpn"
+
+internal fun staySignedInAfterSignOut(cleanup: TsChange) = cleanup == TsChange.DeleteFailed
+
+internal fun canStartTsBrowser(cleanupPending: Boolean, keyPresent: Boolean) = !cleanupPending && !keyPresent
 
 /**
  * A state read from disk or returned by a check [read], published over what the screen holds now [held]: an answer or a
@@ -230,7 +235,14 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** A Tailscale node is kept on this phone ([app.unbraid.data.Store.tsStored]); refreshed by [checkTailscale]. */
     private val _tsStored = MutableStateFlow(false)
     val tsStored = _tsStored.asStateFlow()
-    fun checkTailscale() = viewModelScope.launch(Dispatchers.IO) { _tsStored.value = store.tsStored; _tsSignIn.value = store.tsSignIn; _tsName.value = store.tsName }
+    private val _homeCleanupPending = MutableStateFlow(store.homeCleanupPending)
+    val homeCleanupPending = _homeCleanupPending.asStateFlow()
+    fun checkTailscale() = viewModelScope.launch(Dispatchers.IO) {
+        _homeCleanupPending.value = store.homeCleanupPending
+        _tsStored.value = store.tsStored
+        _tsSignIn.value = store.tsSignIn
+        _tsName.value = store.tsName
+    }
     /** How the kept node signed in ([TsLogin.KEY] or BROWSER), or null: not signed in, or not known yet. */
     private val _tsSignIn = MutableStateFlow<String?>(null)
     val tsSignIn = _tsSignIn.asStateFlow()
@@ -258,11 +270,23 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     }
 
     /** Browser sign-in instead of a saved key: the key goes, or the engine would keep signing in with it. */
-    fun forgetTsKey() { UnbraidVpn.tsTry.value = TsLogin.BROWSER; if (setup.value.home.tsAuthKey != null) setHome { it.copy(tsAuthKey = null) } }
+    suspend fun forgetTsKey(): Boolean = withContext(Dispatchers.IO) {
+        synchronized(store) {
+            val pending = store.homeCleanupPending
+            if (!pending && setup.value.home.tsAuthKey != null) setHome { it.copy(tsAuthKey = null) }
+            // A failed save retries automatically. What matters here is the key the engine sees now.
+            if (!canStartTsBrowser(pending, setup.value.home.tsAuthKey != null)) {
+                if (pending) completed(TsChange.DeleteFailed)
+                return@synchronized false
+            }
+            store.homeAttempt.value = TsLogin.BROWSER
+            true
+        }
+    }
     /** Signed-in provider accounts, keyed by provider id. */
     val accounts = store.accounts
     // A running VPN keeps its controls, also after its last provider signed out (its routes' apps wait blocked).
-    private val _signedIn = MutableStateFlow(store.accounts.value.isNotEmpty() || store.setup.value.routes.any { it.imported } || store.setup.value.servers.isNotEmpty() || store.setup.value.home.tailscale || vpn.value.phase != VpnState.Phase.Off)
+    private val _signedIn = MutableStateFlow(store.accounts.value.isNotEmpty() || store.setup.value.routes.any { it.imported } || store.setup.value.servers.isNotEmpty() || store.setup.value.home.tailscale || store.tsCleanupPending || vpn.value.phase != VpnState.Phase.Off)
     val signedIn = _signedIn.asStateFlow()
     private val _countries = MutableStateFlow<Map<String, List<app.unbraid.data.Country>>>(emptyMap())
     /** Server catalog per provider id. */
@@ -450,7 +474,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     fun setCheckInternet(id: String, on: Boolean) = store.edit { s -> s.copy(routes = s.routes.map { if (it.id == id) it.copy(checkInternet = on) else it }) }
 
     /** An action failure or sign-out notice for the user; shown in Settings and sign-in, cleared via [dismissNotice]. */
-    val notice = MutableStateFlow<String?>(null)
+    val notice = MutableStateFlow(TS_DELETE_FAILED.takeIf { store.tsCleanupPending })
 
     /** Sign-in form text, "provider:field" → value. In memory only (it holds secrets), so it survives rotation but not the process. */
     val form = mutableStateMapOf<String, String>()
@@ -704,8 +728,18 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     }
 
     /** Runs [f] while the VPN is off and can't start, as deleting the engine's files needs; else asks the user to try [what] again. */
-    private suspend fun whileStopped(what: String, f: () -> Unit) =
-        (UnbraidVpn.whileStopped(f) != null).also { if (!it) notice.value = "Couldn't stop the VPN to $what. Try again." }
+    private suspend fun <T : Any> whileStopped(what: String, f: () -> T): T? =
+        UnbraidVpn.whileStopped(f).also { if (it == null) notice.value = "Couldn't stop the VPN to $what. Try again." }
+
+    private fun completed(result: TsChange): Boolean {
+        if (result == TsChange.Changed) return false
+        checkTailscale()
+        notice.update { old ->
+            val other = old?.lines().orEmpty().filterNot { it == TS_DELETE_FAILED || it == TsChange.SaveFailed.error }
+            (listOfNotNull(result.error) + other).joinToString("\n").ifEmpty { null }
+        }
+        return result == TsChange.Done
+    }
 
     private fun tailscaleLeft(loggedOut: Boolean?) {
         if (loggedOut == false) warn("Couldn't log this phone out of Tailscale. Remove it in your tailnet's admin console.")
@@ -732,28 +766,20 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     }
 
     private suspend fun switchTailscaleServer(url: String?, authKey: String?, drops: Boolean) {
-        if (authKey == null && url == store.setup.value.home.tsControlUrl) return // nothing changed: keep the sign-in
-        if (authKey == null) UnbraidVpn.tsTry.value = null // a new server: no key is being tried on it
-        // Tailscale not in use: nothing runs on the old server, so nothing is stopped or restarted.
-        if (!store.setup.value.tailscale) {
-            store.update { it.let { s -> if (drops) s.without(s.tsRoutes) else s }.let { it.copy(home = it.home.copy(tsControlUrl = url, tsAuthKey = authKey ?: it.home.tsAuthKey.takeIf { _ -> url == it.home.tsControlUrl }, tsSuffixAllowed = null, tsDns = null)) } }
-            File(getApplication<Application>().filesDir, "tailscale").deleteRecursively(); store.tsSuffix = null
-            authKey?.let(::clearClipboardIf); checkTailscale(); return
+        if (authKey == null && url == store.setup.value.home.tsControlUrl && !store.homeCleanupPending) return
+        val active = store.setup.value.tailscale
+        fun switch() = store.switchTs(active, authKey?.let { TsLogin.KEY }) { old ->
+            val s = if (drops) old.without(old.tsRoutes) else old
+            s.copy(home = s.home.copy(tsControlUrl = url, tsAuthKey = authKey ?: s.home.tsAuthKey.takeIf { url == s.home.tsControlUrl }, tsSuffixAllowed = null, tsDns = null))
         }
         val wasOn = vpn.value.phase == VpnState.Phase.On || vpn.value.phase == VpnState.Phase.Connecting
-        // Logs the old node out while the engine runs; on this path it is not signed in, so no warning.
-        stopVpn(vpn.value.phase == VpnState.Phase.On && store.tsStored)
-        var saved = false
-        // The new server is saved before the lock opens: a connect waiting for it starts with the new node, never the old one.
-        if (!whileStopped("switch servers") {
-            File(getApplication<Application>().filesDir, "tailscale").deleteRecursively()
-            store.tsSuffix = null
-            saved = store.update { it.let { s -> if (drops) s.without(s.tsRoutes) else s }.let { it.copy(home = it.home.copy(tsControlUrl = url, tsAuthKey = authKey ?: it.home.tsAuthKey.takeIf { _ -> url == it.home.tsControlUrl }, tsSuffixAllowed = null, tsDns = null)) } }
-        }) return
-        if (saved) authKey?.let(::clearClipboardIf)
-        checkTailscale()
-        // A VPN that ran before comes back with the new server or key, so the key signs in straight away.
-        if (saved && wasOn) UnbraidVpn.start(getApplication())
+        val result = if (active) {
+            stopVpn(vpn.value.phase == VpnState.Phase.On && store.tsStored)
+            whileStopped("switch servers", ::switch) ?: return
+        } else switch() // Tailscale is off, so leave a running VPN alone.
+        if (!completed(result)) return
+        authKey?.let(::clearClipboardIf)
+        if (active && wasOn) UnbraidVpn.start(getApplication())
     }
 
     private val Setup.tsRoutes get() = routes.filter { it.tsExit != null }.map { it.id }.toSet()
@@ -771,19 +797,15 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         val gone = { s: Setup -> s.tsRoutes }
         store.reserve(gone, "Tailscale")?.let { return it }
         val had = setup.value.tailscale
-        UnbraidVpn.tsTry.value = null // signed out: no sign-in is being tried
         viewModelScope.launch(Dispatchers.IO) {
             val loggedOut = stopVpn(had)
-            if (!whileStopped("turn Tailscale off") {
-                store.forgetTsName() // signed out: an explicit new identity next time, never this name
-                store.update { s -> s.without(s.tsRoutes).copy(home = s.home.copy(tailscale = false, tsAuthKey = null, tsDns = null)) }
-                File(getApplication<Application>().filesDir, "tailscale").deleteRecursively()
-                store.tsSuffix = null
-            }) return@launch
+            val result = whileStopped("turn Tailscale off") {
+                store.signOutTs { s -> s.without(s.tsRoutes).copy(home = s.home.copy(tailscale = false, tsAuthKey = null, tsDns = null)) }
+            } ?: return@launch
+            val done = completed(result)
             // Off already (only a node left behind): the engine isn't running, so the tailnet still lists this phone.
             tailscaleLeft(if (had) loggedOut else false)
-            checkTailscale()
-            resetIfEmpty()
+            if (done) resetIfEmpty()
         }.invokeOnCompletion { store.unreserve(gone) } // also when cancelled before it started
         return null
     }
@@ -794,16 +816,14 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
             val loggedOut = stopVpn(tailscale)
             // Each account is kept as a pending release before it goes, under one store lock, so a sign-in racing this
             // can't slip in between and be signed out without its release.
-            var now = emptyList<Pair<String, String>>()
-            if (!whileStopped("sign out") {
-                now = store.signOutAll()
-            }) return@launch
+            val result = whileStopped("sign out", store::signOutAll) ?: return@launch
             form.clear(); formError.clear(); importDraft.clear()
-            _signedIn.value = false
+            completed(result.cleanup)
+            if (!staySignedInAfterSignOut(result.cleanup)) _signedIn.value = false
             tailscaleLeft(loggedOut)
             // Released only now: a running tunnel would lose its key while still carrying traffic.
             releasePending()
-            now.forEach { (p, blob) -> releaseNow(p, blob) }
+            result.now.forEach { (p, blob) -> releaseNow(p, blob) }
         }
     }
 

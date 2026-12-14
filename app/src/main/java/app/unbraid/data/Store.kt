@@ -19,6 +19,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -188,6 +189,13 @@ class SignedOut(val blob: String, val kept: Boolean) {
     override fun toString() = "SignedOut($kept)"
 }
 
+internal const val TS_DELETE_FAILED = "Couldn't remove the old Tailscale sign-in from this phone. Try again."
+internal const val TS_CLEANUP_PENDING = "Sign out of Tailscale in Settings to remove the old sign-in."
+internal enum class TsChange(val error: String?) {
+    Done(null), Changed(null), DeleteFailed(TS_DELETE_FAILED), SaveFailed("Couldn't save the settings on this phone. Try again.")
+}
+internal class SignOutResult(val cleanup: TsChange, val now: List<Pair<String, String>>)
+
 /**
  * Everything Unbraid persists. Plain JSON files in private storage; secrets AES-GCM sealed by the Keystore. [dir] and
  * [keyOf] can be swapped for tests.
@@ -209,8 +217,14 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     @Volatile private var cachedKey: SecretKey? = null
     private val key: SecretKey
         get() = cachedKey ?: synchronized(keyLock) {
-            cachedKey ?: keyOf(listOf(SETUP, ACCOUNTS, TS_STATE, RELEASES, RELEASES_BAD).none { File(dir, it).exists() }).also { cachedKey = it }
+            cachedKey ?: keyOf(canCreateKey()).also { cachedKey = it }
         }
+
+    private fun canCreateKey(): Boolean {
+        val more = File(dir, TS_MORE)
+        return listOf(SETUP, ACCOUNTS, TS_STATE, RELEASES, RELEASES_BAD).all { Files.notExists(File(dir, it).toPath()) } &&
+            (Files.notExists(more.toPath()) || more.listFiles()?.all { Files.notExists(it.resolve("state.bin").toPath()) } == true)
+    }
 
     /**
      * True while the saved settings or sign-ins exist but won't open. Nothing changes them then, in memory or on disk,
@@ -219,7 +233,14 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     private val _unreadable = MutableStateFlow(false)
     val unreadable: StateFlow<Boolean> = _unreadable.asStateFlow()
     private val bad = mutableSetOf<String>()
-    @Volatile private var tsBad = false
+    private val tsAccounts = mutableMapOf(HOME_TS to TsAccount("tailscale"))
+    internal val homeAttempt = tsAccounts.getValue(HOME_TS).attempt
+    // The engine counter lasts for this process, even when a removed tag is registered again.
+    private val retiredTs = mutableMapOf<String, Long>()
+    private val deletingTs = java.util.concurrent.ConcurrentHashMap.newKeySet<String>().apply {
+        addAll(dir.list { _, name -> name.startsWith("tailscale") && name.endsWith(".deleting") }.orEmpty())
+    }
+    private var droppedWrites = 0L
     /** A list of pending releases kept aside was tried this start ([journal]). Declared before the reads at construction. */
     @Volatile private var asideTried = false
 
@@ -696,10 +717,8 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     @Synchronized
     fun startFresh(): Boolean = synchronized(changing) {
         if (!_unreadable.value) return true // they opened meanwhile (a VPN start reopens them): nothing to reset
-        // The name goes with the identity it named, first.
-        if (!forgetTsName()) return false
         // The old Tailscale sign-in first: if it stays, nothing else goes and the mark stays.
-        if (!File(dir, "tailscale").deleteRecursively()) return false
+        if (!deleteAllTs()) return false
         if (!protonSessionFiles().all(File::delete)) return false
         listOf(SETUP, ACCOUNTS, RELEASES, "links.bin", "token.bin", "nlk.bin", "servers.json", "tssuffix", "expiry",
             "setup.bin.bad", "accounts.bin.bad", "links.bin.bad", RELEASES_BAD, SIGN_INS).forEach { File(dir, it).delete() }
@@ -831,30 +850,149 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         get() = read("tssuffix")
         set(v) { if (v == null) File(dir, "tssuffix").delete() else write("tssuffix", v) }
 
-    /**
-     * Tailscale's node state (node and machine keys, tailnet profile), which tsnet would keep in plaintext. Sealed
-     * inside its directory, so every reset that deletes that directory drops it too.
-     */
-    var tsState: String
-        // What older versions left in plaintext goes once the sealed copy reads back. A sealed copy that won't open throws
-        // and isn't written over, so the engine can't replace the node; signing out of Tailscale removes it.
-        @Synchronized get() {
-            val v = runCatching { load(TS_STATE) { it } }.getOrElse { tsBad = true; error(TS_UNREADABLE) }
-            tsBad = false
-            return v?.also { dropPlainTs() } ?: migrateTs()
-        }
-        @Synchronized set(v) {
-            check(!tsBad || !File(dir, TS_STATE).exists()) { TS_UNREADABLE }
-            check(seal(TS_STATE, v)) { "Tailscale state not saved" }; File(dir, TS_PLAIN).delete()
-        }
+    private class TsAccount(val path: String) {
+        val attempt = MutableStateFlow<String?>(null)
+        val state = "$path/state.bin"
+        val method = "$path/signin"
+        var bad = false
+        var writer = 0L
+    }
 
-    /**
-     * How the kept Tailscale node signed in ([app.unbraid.vpn.TsLogin.KEY] or BROWSER), once it ran; null when not
-     * known. Inside the node's directory, so every reset of the node forgets it too.
-     */
+    // Only the account list may register a tag. Neither engine callbacks nor orphan folders grant access.
+    @Synchronized internal fun registerTs(tag: String) {
+        require(tag.matches(Regex("ts-[a-z0-9]{1,32}")))
+        tsAccounts.getOrPut(tag) { TsAccount("$TS_MORE/${tag.substring(3)}").apply { writer = retiredTs[tag] ?: 0L } }
+    }
+
+    private fun account(tag: String) = requireNotNull(tsAccounts[tag]) { "Unknown Tailscale account" }
+    @Synchronized internal fun tsAttempt(tag: String) = account(tag).attempt
+    @Synchronized internal fun tsWriter(tag: String) = account(tag).writer
+    @Synchronized internal fun tsMethod(tag: String) = account(tag).takeUnless { pending(it) }?.let { read(it.method) }
+    @Synchronized internal fun setTsMethod(tag: String, value: String?) {
+        val node = account(tag)
+        check(!pending(node)) { TS_DELETE_FAILED }
+        val path = node.method
+        if (value == null) File(dir, path).delete() else if (File(dir, path).parentFile?.isDirectory == true) check(write(path, value))
+    }
+
+    @Synchronized internal fun openTs(tag: String, generation: Long): String {
+        val node = account(tag)
+        check(generation > kotlin.math.abs(node.writer))
+        node.writer = -generation // retire the previous writer even if the new read fails
+        return readTs(node).also { node.writer = generation }
+    }
+
+    @Synchronized internal fun writeTs(tag: String, generation: Long, state: String) {
+        val node = account(tag)
+        if (generation <= 0 || node.writer != generation) {
+            Log.w("Unbraid", "store: dropped Tailscale writes=${++droppedWrites}")
+            error("Retired Tailscale writer")
+        }
+        saveTs(node, state)
+    }
+
+    private fun readTs(node: TsAccount): String {
+        check(!pending(node)) { TS_CLEANUP_PENDING }
+        val v = runCatching { load(node.state) { it } }.getOrElse { node.bad = true; error(TS_UNREADABLE) }
+        node.bad = false
+        if (node.state != TS_STATE) return v.orEmpty()
+        return v?.also { dropPlainTs() } ?: migrateTs()
+    }
+
+    private fun saveTs(node: TsAccount, value: String) {
+        check(!pending(node)) { TS_CLEANUP_PENDING }
+        check(!node.bad || !File(dir, node.state).exists()) { TS_UNREADABLE }
+        val parent = File(dir, node.path)
+        check(parent.isDirectory || parent.mkdirs()) { "Tailscale directory unavailable" }
+        check(seal(node.state, value)) { "Tailscale state not saved" }
+        if (node.state == TS_STATE) File(dir, TS_PLAIN).delete()
+    }
+
+    // Keep markers at the app root: even the parent of an extra account may be read-only.
+    private fun markerName(path: String) = path.replace('/', '-') + ".deleting"
+    private fun deleting(path: String) = markerName(path).let { it in deletingTs || !Files.notExists(File(dir, it).toPath()) }
+    private fun pending(node: TsAccount) = deleting(node.path) || (node.state != TS_STATE && deleting(TS_MORE))
+    val tsCleanupPending get() = deletingTs.isNotEmpty()
+    internal val homeCleanupPending get() = markerName("tailscale") in deletingTs
+
+    private fun clearMarker(name: String): Boolean {
+        val marker = File(dir, name)
+        if (!Files.notExists(marker.toPath()) && !marker.delete()) return false
+        deletingTs -= name
+        return true
+    }
+
+    // Only a complete retry may lift the block.
+    private fun removeTree(path: String, forgetName: Boolean = false): Boolean = safely {
+        val tree = File(dir, path)
+        val name = markerName(path)
+        deletingTs += name
+        val suffix = File(dir, "tssuffix")
+        val hasFiles = !Files.notExists(tree.toPath()) || (path == "tailscale" && suffix.exists()) || (forgetName && File(dir, TS_NAME).exists())
+        if (hasFiles && !File(dir, name).exists() && !write(name, "")) return@safely false
+        if (forgetName && !forgetTsName()) return@safely false
+        if (path == "tailscale" && suffix.exists() && !suffix.delete()) return@safely false
+        if (hasFiles && (!tree.deleteRecursively() || !Files.notExists(tree.toPath()))) return@safely false
+        clearMarker(name)
+    }
+
+    @Synchronized internal fun deleteTs(tag: String, expected: Long = tsWriter(tag), forgetName: Boolean = false): Boolean {
+        val node = account(tag)
+        if (node.writer != expected) return false
+        node.writer = -kotlin.math.abs(node.writer)
+        if (!removeTree(node.path, tag == HOME_TS && forgetName)) return false
+        node.attempt.value = null
+        if (tag != HOME_TS) {
+            retiredTs[tag] = node.writer
+            tsAccounts.remove(tag)
+        }
+        return true
+    }
+
+    private fun deleteAllTs(): Boolean {
+        val homeGone = deleteTs(HOME_TS, forgetName = true)
+        val extras = tsAccounts.keys.filter { it != HOME_TS }
+        var gone = true
+        for (tag in extras) if (!deleteTs(tag)) gone = false
+        // Also remove orphan folders and markers for accounts no longer registered.
+        if (!gone || !removeTree(TS_MORE)) return false
+        return deletingTs.filter { it.startsWith("$TS_MORE-") }.all(::clearMarker) && homeGone
+    }
+
+    // Unlike ordinary edits, a failed server save must not publish the new settings or queue them for a later retry.
+    private fun saveTsSetup(edit: (Setup) -> Setup): TsChange = synchronized(changing) {
+        val old = _setup.value
+        val next = acceptedSetup(old, edit(old)) ?: return TsChange.Changed
+        if (!safely { seal(SETUP, explicit.encodeToString(Setup.serializer(), next.stamped)) }) return TsChange.SaveFailed
+        _setup.value = next
+        failed(setup = false)
+        TsChange.Done
+    }
+
+    @Synchronized internal fun switchTs(active: Boolean, attempt: String?, edit: (Setup) -> Setup): TsChange {
+        if (unreadable.value || active != setup.value.tailscale) return TsChange.Changed
+        // A crash between deletion and saving still needs a durable two-step switch.
+        if (active && !deleteTs(HOME_TS)) return TsChange.DeleteFailed
+        val saved = saveTsSetup(edit)
+        if (saved != TsChange.Done) return saved
+        if (!active && !deleteTs(HOME_TS)) return TsChange.DeleteFailed
+        homeAttempt.value = attempt
+        return TsChange.Done
+    }
+
+    @Synchronized internal fun signOutTs(edit: (Setup) -> Setup): TsChange {
+        val saved = saveTsSetup(edit)
+        if (saved != TsChange.Done) return saved
+        return if (deleteTs(HOME_TS, forgetName = true)) TsChange.Done else TsChange.DeleteFailed
+    }
+
+    var tsState: String
+        @Synchronized get() = readTs(account(HOME_TS))
+        @Synchronized set(v) = saveTs(account(HOME_TS), v)
+
     var tsSignIn: String?
-        get() = read(TS_SIGNIN)
-        set(v) { if (v == null) File(dir, TS_SIGNIN).delete() else if (File(dir, TS_STATE).parentFile?.isDirectory == true) write(TS_SIGNIN, v) }
+        get() = tsMethod(HOME_TS)
+        set(v) = setTsMethod(HOME_TS, v)
 
     /**
      * The name this phone gives its Tailscale node ([app.unbraid.vpn.Compiler.Input.tsName]); null = "unbraid". This
@@ -886,7 +1024,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     }
 
     /** A Tailscale node is kept on this phone (sealed or from an older version), signed in or not. No decryption. */
-    val tsStored get() = File(dir, TS_STATE).exists() || File(dir, TS_PLAIN).exists()
+    val tsStored get() = deleting("tailscale") || File(dir, TS_STATE).exists() || File(dir, TS_PLAIN).exists()
 
     /** Older versions left the state, and a cache of the tailnet map, in plaintext: sealed, and deleted only once sealed. */
     private fun migrateTs(): String {
@@ -974,19 +1112,18 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
      * kept ([SignedOut.kept] false), which the caller must try now.
      */
     @Synchronized
-    fun signOutAll(): List<Pair<String, String>> {
-        if (_unreadable.value) return emptyList()
+    internal fun signOutAll(): SignOutResult {
+        if (_unreadable.value) return SignOutResult(TsChange.Changed, emptyList())
         val now = _accounts.value.keys.toList().mapNotNull { p -> signOut(p)?.takeIf { !it.kept }?.let { p to it.blob } }
         // Written once more: a removal above whose save failed must not bring that account back after a restart.
-        _accounts.value = emptyMap(); saveAccounts()
+        _accounts.value = emptyMap()
+        saveAccounts()
         update { it.copy(home = it.home.copy(tsAuthKey = null, tsDns = null)) }
         File(dir, "expiry").delete() // left by older versions
-        tsSuffix = null
-        forgetTsName()
         // Copies older versions kept of files that failed to open hold accounts and keys too.
         listOf("links.bin", "cache.db", "setup.bin.bad", "accounts.bin.bad", "links.bin.bad").forEach { File(dir, it).delete() }
-        File(dir, "tailscale").deleteRecursively()
-        return now
+        val cleanup = if (deleteAllTs()) TsChange.Done else TsChange.DeleteFailed
+        return SignOutResult(cleanup, now)
     }
 
     private fun read(name: String) = File(dir, name).takeIf { it.exists() }?.readText()
@@ -1066,7 +1203,8 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         const val TS_UNREADABLE = "Couldn't open the saved Tailscale sign-in. Try again. If it keeps failing, sign out of Tailscale in Settings and sign in again."
         const val TS_STATE = "tailscale/state.bin"
         const val TS_PLAIN = "tailscale/tailscaled.state"
-        const val TS_SIGNIN = "tailscale/signin"
+        const val HOME_TS = app.unbraid.vpn.Compiler.TS_TAG
+        const val TS_MORE = "tailscale-more"
         const val TS_NAME = "tsname"
         val countriesSer = ListSerializer(Country.serializer())
         /** Inside a cached link's own JSON object: the [fingerprint] of the account that selected it. Older readers ignore it. */

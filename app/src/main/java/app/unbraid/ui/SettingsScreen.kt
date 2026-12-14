@@ -142,6 +142,9 @@ internal fun tsBrowserSub(controlUrl: String?, off: Boolean, waiting: Boolean) =
 internal fun tsShownSignIn(stored: Boolean, saved: String?, asksNow: Boolean) =
     if (!stored || asksNow || saved == app.unbraid.vpn.TsLogin.NONE) null else saved ?: ""
 
+internal fun tsCleanupRow(pending: Boolean) =
+    if (pending) "Old sign-in not removed" to "Sign out of Tailscale to try again." else null
+
 /** The signed-in row: how (when known), and where. */
 internal fun tsSignedIn(method: String, controlUrl: String?) = when (method) {
     app.unbraid.vpn.TsLogin.KEY -> "Signed in with an auth key"
@@ -304,6 +307,8 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     val home = setup.home
     var stack by rememberSaveable { mutableStateOf(path) } // survives the app being killed behind a file picker
     val tsStored by ui.tsStored.collectAsStateWithLifecycle()
+    val cleanupPending by ui.homeCleanupPending.collectAsStateWithLifecycle()
+    val cleanupRow = tsCleanupRow(cleanupPending)
     val tsDirLast by UnbraidVpn.tsDevices.flow.collectAsStateWithLifecycle()
     val wifiStatus by UnbraidVpn.wifiStatus.collectAsStateWithLifecycle()
     val net by app.unbraid.vpn.AutoSwitch.net.collectAsStateWithLifecycle()
@@ -656,6 +661,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 group(null, listOfNotNull(
                     Item("Reach your tailnet", if (home.tailscale) tsStatus else if (setup.tsExit != null) "Off · Tailscale still runs for your exit-node route" else "From apps routed through unbraid", { setTailscale(!home.tailscale) }, checked = home.tailscale, icon = Icons.hub) { Toggle(home.tailscale) },
                 ) + when {
+                    cleanupRow != null -> listOf(Item(cleanupRow.first, cleanupRow.second, icon = Icons.vpnKey))
                     !setup.tailscale -> emptyList()
                     // Signed in: one row says how and where. Changing either is a sign-out first (its caption says so).
                     tsShown != null -> tsSignedIn(tsShown, home.tsControlUrl).let { (t, sub) -> listOf(
@@ -674,8 +680,10 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                                 val url = vpn.tsLoginUrl
                                 // With a saved key just forgotten, the engine brings a fresh link: wait for that one.
                                 tsOldLink = url.takeIf { home.tsAuthKey != null }
-                                ui.forgetTsKey()
-                                if (url != null && tsOldLink == null) tsLogin(url) else { tsWant = true; if (vpn.phase == Phase.Off || vpn.phase == Phase.Paused) connect() }
+                                scope.launch {
+                                    if (!ui.forgetTsKey()) return@launch
+                                    if (url != null && tsOldLink == null) tsLogin(url) else { tsWant = true; if (vpn.phase == Phase.Off || vpn.phase == Phase.Paused) connect() }
+                                }
                             }) { Icon(Icons.external, null, Modifier.size(20.dp), tint = Ink.dim) },
                         Item("Sign in with an auth key", if (home.tsAuthKey != null && vpn.phase != Phase.On) "Key saved · tap to use another one" else "No browser: paste a key",
                             { tsKeyOpened = true; dialog = "tskey" }, icon = Icons.vpnKey) { Chevron() },
@@ -703,7 +711,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     },
                 ))
                 // Whatever the sign-in's state, and also with Tailscale off while its node is still kept on the phone.
-                if (setup.tailscale || tsStored) group(null, listOf(ui.signOutTailscaleRefused().let { no -> Item("Sign out of Tailscale", no?.text ?: "Its exit routes are removed; their apps follow the default route. Sign out to change the server or how you sign in.", { dialog = "tsout" }.takeIf { no == null }, danger = true) }))
+                if (setup.tailscale || tsStored || cleanupPending) group(null, listOf(ui.signOutTailscaleRefused().let { no -> Item("Sign out of Tailscale", no?.text ?: "Its exit routes are removed; their apps follow the default route. Sign out to change the server or how you sign in.", { dialog = "tsout" }.takeIf { no == null }, danger = true) }))
             }
 
             p == "tsdevices" -> Page("Devices", back, over = "Tailscale") {
@@ -992,7 +1000,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             val off = vpn.phase != Phase.On
             val validServer = home.tsControlUrl?.let { app.unbraid.vpn.TsLogin.control(it) != null } ?: true
             Prompt("Sign in with an auth key", if (off) "Save key" else "Sign in", {
-                dialog = null; UnbraidVpn.tsTry.value = app.unbraid.vpn.TsLogin.KEY; tsWaited = false; ui.setTailscaleServer(home.tsControlUrl, key.trim())
+                dialog = null; tsWaited = false; ui.setTailscaleServer(home.tsControlUrl, key.trim())
             }, { dialog = null }, enabled = key.isNotBlank() && validServer, secure = true) {
                 if (!validServer) Text(app.unbraid.vpn.TsLogin.CONTROL_ERROR, style = Type.sub, color = Ink.bad)
                 Text("Signs in to ${tsServerName(home.tsControlUrl)}." + if (off) " $APP is off, so the key is saved and used when it connects." else "", style = Type.sub)

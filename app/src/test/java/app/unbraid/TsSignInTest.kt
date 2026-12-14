@@ -1,6 +1,11 @@
 package app.unbraid
 
 import app.unbraid.data.Store
+import app.unbraid.data.TS_CLEANUP_PENDING
+import app.unbraid.data.TsChange
+import app.unbraid.ui.canStartTsBrowser
+import app.unbraid.ui.staySignedInAfterSignOut
+import app.unbraid.ui.tsCleanupRow
 import app.unbraid.ui.tailscaleSub
 import app.unbraid.ui.tsBrowserSub
 import app.unbraid.ui.tsKeySlow
@@ -65,6 +70,25 @@ class TsSignInTest {
      * Review finding 1: a phone signed in on an older version has a node but no saved method. It shows as signed in (how
      * unknown), never as signed out: the sign-in rows there would delete a node that works.
      */
+    @Test fun pendingCleanupPointsToTheSignOutAction() {
+        assertEquals("Sign out of Tailscale in Settings to remove the old sign-in.", TS_CLEANUP_PENDING)
+        assertEquals("Couldn't remove the old Tailscale sign-in from this phone. Try again.", TsChange.DeleteFailed.error)
+        assertEquals("Old sign-in not removed" to "Sign out of Tailscale to try again.", tsCleanupRow(true))
+        assertNull(tsCleanupRow(false))
+    }
+
+    @Test fun onlyFailedDeletionKeepsTheUserSignedIn() {
+        assertEquals(listOf(TsChange.DeleteFailed), TsChange.entries.filter(::staySignedInAfterSignOut))
+        assertNull(TsChange.Changed.error)
+        assertEquals("Couldn't save the settings on this phone. Try again.", TsChange.SaveFailed.error)
+    }
+
+    @Test fun browserSignInNeedsNoPendingCleanupOrKeyInMemory() {
+        assertEquals(true, canStartTsBrowser(cleanupPending = false, keyPresent = false))
+        assertEquals(false, canStartTsBrowser(cleanupPending = false, keyPresent = true))
+        assertEquals(false, canStartTsBrowser(cleanupPending = true, keyPresent = false))
+    }
+
     @Test fun anOlderSignInShowsAsSignedIn() {
         assertEquals("", tsShownSignIn(stored = true, saved = null, asksNow = false))
         assertEquals("Signed in" to "Tailscale", tsSignedIn("", null))
