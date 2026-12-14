@@ -213,7 +213,8 @@ object Stats {
             r.wg != null -> listOf("wg", r.wg.endpoint, r.wg.publicKey)
             r.ovpn != null -> listOf("ovpn") + app.unbraid.data.Manual.ovpnServers(r.ovpn)
             r.ss != null -> listOf("ss", r.ss.server, "${r.ss.port}")
-            r.tsExit != null -> listOf("ts", r.tsExit)
+            r.tsTailnet != null -> listOf("ts", r.tsTailnet, r.tsExit)
+            r.firstAccountExit -> listOf("ts", r.tsExit)
             r.socks5 != null -> listOf("socks", r.socks5.packageName, r.socks5.identity, r.socks5.host, "${r.socks5.port}")
             else -> listOf(l.provider, l.countryCode, l.countryId, l.cityId, l.city, l.region, l.group, l.protocol, l.pinned?.host).map { "$it" }
         }

@@ -221,9 +221,10 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         }
 
     private fun canCreateKey(): Boolean {
-        val more = File(dir, TS_MORE)
-        return listOf(SETUP, ACCOUNTS, TS_STATE, RELEASES, RELEASES_BAD).all { Files.notExists(File(dir, it).toPath()) } &&
-            (Files.notExists(more.toPath()) || more.listFiles()?.all { Files.notExists(it.resolve("state.bin").toPath()) } == true)
+        // A reset by an older build can leave extra account folders behind. Only registered nodes
+        // can still use their state. The saved setup itself also protects every account it names.
+        return listOf(SETUP, ACCOUNTS, RELEASES, RELEASES_BAD).all { Files.notExists(File(dir, it).toPath()) } &&
+            tsAccounts.values.all { Files.notExists(File(dir, it.state).toPath()) }
     }
 
     /**
@@ -233,7 +234,8 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     private val _unreadable = MutableStateFlow(false)
     val unreadable: StateFlow<Boolean> = _unreadable.asStateFlow()
     private val bad = mutableSetOf<String>()
-    private val tsAccounts = mutableMapOf(HOME_TS to TsAccount("tailscale"))
+    // Key lookup can run outside the store lock.
+    private val tsAccounts = java.util.concurrent.ConcurrentHashMap(mapOf(HOME_TS to TsAccount("tailscale")))
     internal val homeAttempt = tsAccounts.getValue(HOME_TS).attempt
     // The engine counter lasts for this process, even when a removed tag is registered again.
     private val retiredTs = mutableMapOf<String, Long>()
@@ -262,11 +264,22 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
 
     // Sealed: it can hold imported WireGuard private keys and a Tailscale auth key.
     @Volatile private var localChoices: LocalAppChoices? = null
+    @Volatile internal var tailnetReadProblem = false
+        private set
     private val _setup = MutableStateFlow(readSetup() ?: newSetup())
     val setup: StateFlow<Setup> = _setup.asStateFlow()
     private fun readSetup(): Setup? {
         newer = false
-        val local = marked(SETUP) { explicit.decodeFromString(Setup.serializer(), it).also { s -> newer = s.version > VERSION; check(!newer) { "newer format" } } }
+        tailnetReadProblem = false
+        val local = marked(SETUP) { text ->
+            explicit.readLocalSetup(text) {
+                tailnetReadProblem = true
+                Log.w("Unbraid", "store: invalid Tailscale account or address reserved")
+            }.also { s ->
+                newer = s.version > VERSION
+                check(!newer)
+            }
+        }
         val setup = local?.migrated()
         val claimed = File(dir, LOCAL_APP_UPGRADE)
         if (local != null && local.version in 0..4 && setup != null && !claimed.exists()) {
@@ -332,7 +345,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
             if (next == before) return true
             var changed = false
             val saved = safely {
-                val bytes = encrypted(explicit.encodeToString(Setup.serializer(), next.stamped))
+                val bytes = encrypted(encodedSetup(next))
                 val tmp = File.createTempFile("setup-upgrade-", ".tmp", dir)
                 try {
                     FileOutputStream(tmp).use { it.write(bytes); it.fd.sync() }
@@ -393,7 +406,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     internal fun restore(expected: Setup, target: Setup, taken: (Boolean) -> Unit): Boolean {
         var migrating = false
         val accepted = synchronized(changing) {
-            if (_unreadable.value || _setup.value !== expected) return@synchronized false
+            if (_unreadable.value || _setup.value !== expected || expected.missingTailnet(target)) return@synchronized false
             val next = acceptedSetup(expected, target) ?: return@synchronized false
             if (next != expected) synchronized(publishingRestore) {
                 _restores.value++
@@ -430,7 +443,11 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     // False while [unreadable]: nothing changes then. A change that makes a [reserve]d route a default is dropped.
     private fun change(f: (Setup) -> Setup) = synchronized(changing) {
         if (_unreadable.value) false else {
-            _setup.update { old -> acceptedSetup(old, f(old)) ?: old }
+            val old = _setup.value
+            val new = f(old)
+            // Keep the existing no-op for a reserved default, but report a rejected account edit.
+            val next = acceptedSetup(old, new) ?: return@synchronized new.validTailnets()
+            _setup.value = next
             true
         }
     }
@@ -439,7 +456,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     private fun acceptedSetup(old: Setup, new: Setup): Setup? =
         new.copy(home = new.home.trustFollowing(old.home)).tidy(old.routes.map { it.id }.toSet() - new.routes.map { it.id }.toSet())
             .after(old).tidyAppSigners()
-            .takeIf { next -> next.supportsSocks5Assignments() && reserved.none { g -> next.refusesRemoving(g(next), "") != null } }
+            .takeIf { next -> next.validTailnets() && next.supportsSocks5Assignments() && reserved.none { g -> next.refusesRemoving(g(next), "") != null } }
 
     /** Routes about to be removed, each set as [reserve] named it: no change makes one of them a default meanwhile. */
     private val reserved = java.util.concurrent.CopyOnWriteArrayList<(Setup) -> Set<String>>()
@@ -454,8 +471,13 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
 
     fun unreserve(gone: (Setup) -> Set<String>) { synchronized(changing) { reserved -= gone } }
 
+    private fun encodedSetup(s: Setup): String {
+        require(s.validTailnets())
+        return explicit.encodeToString(Setup.serializer(), s.stamped)
+    }
+
     // A Keystore hiccup must not crash a tap: the change stays in memory, the banner says so, and a retry writes it.
-    private fun saveSetup() = safely { seal("setup.bin", explicit.encodeToString(Setup.serializer(), _setup.value.stamped)) }
+    private fun saveSetup() = safely { seal("setup.bin", encodedSetup(_setup.value)) }
         .also { if (!it) Log.e("Unbraid", "store: setup not saved"); failed(setup = !it) }
     private fun saveAccounts(accounts: Map<String, String> = _accounts.value) = safely { seal("accounts.bin", json.encodeToString(accountsSer, accounts)) }
         .also { if (!it) Log.e("Unbraid", "store: accounts not saved"); failed(accounts = !it); if (it) settled() }
@@ -731,6 +753,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         synchronized(keyLock) { cachedKey = null }
         // Memory as a new install whatever comes next, so nothing read before the reset comes back with a later reopen.
         localChoices = null
+        tailnetReadProblem = false
         _setup.value = newSetup(); _accounts.value = emptyMap(); failed(false, false, false); asideTried = false; newer = false
         // No key that works: the screen stays, and the next try asks the Keystore again.
         if (!sealWorks()) { synchronized(keyLock) { cachedKey = null }; return false }
@@ -858,9 +881,23 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         var writer = 0L
     }
 
+    // Adding is distinct from reopening a saved account. Never adopt a folder left by an older build.
+    @Synchronized internal fun addTailnet(label: String, controlUrl: String? = null,
+        uuid: java.util.UUID = java.util.UUID.randomUUID()): TailnetAccount? = synchronized(changing) {
+        val id = uuid.toString().replace("-", "")
+        val old = _setup.value
+        val tag = "ts-$id"
+        if (_unreadable.value || old.home.tailnets.isNotEmpty() || old.routes.any { it.tsTailnet == id } ||
+            label.isBlank() || tsAccounts.containsKey(tag) || deleting(TS_MORE) || !removeTree("$TS_MORE/$id")) return null
+        val added = TailnetAccount(id, label, controlUrl)
+        if (saveTsSetup { it.copy(home = it.home.copy(tailnets = listOf(added))) } != TsChange.Done) return null
+        registerTs(tag)
+        added
+    }
+
     // Only the account list may register a tag. Neither engine callbacks nor orphan folders grant access.
     @Synchronized internal fun registerTs(tag: String) {
-        require(tag.matches(Regex("ts-[a-z0-9]{1,32}")))
+        require(tag.startsWith("ts-") && tailnetId.matches(tag.substring(3)))
         tsAccounts.getOrPut(tag) { TsAccount("$TS_MORE/${tag.substring(3)}").apply { writer = retiredTs[tag] ?: 0L } }
     }
 
@@ -963,7 +1000,11 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     private fun saveTsSetup(edit: (Setup) -> Setup): TsChange = synchronized(changing) {
         val old = _setup.value
         val next = acceptedSetup(old, edit(old)) ?: return TsChange.Changed
-        if (!safely { seal(SETUP, explicit.encodeToString(Setup.serializer(), next.stamped)) }) return TsChange.SaveFailed
+        val saved = safely {
+            val text = encodedSetup(next)
+            seal(SETUP, text) && (next.home.tailnets.isEmpty() || open(SETUP) == text)
+        }
+        if (!saved) return TsChange.SaveFailed
         _setup.value = next
         failed(setup = false)
         TsChange.Done
@@ -978,6 +1019,23 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         if (!active && !deleteTs(HOME_TS)) return TsChange.DeleteFailed
         homeAttempt.value = attempt
         return TsChange.Done
+    }
+
+    private fun blockTailnets(id: String? = null) = saveTsSetup { s ->
+        val accounts = s.home.tailnets.map {
+            if (id == null || it.id == id) it.copy(state = TailnetState.SignedOutBlocked) else it
+        }
+        val home = if (id == null) s.home.copy(tsAuthKey = null, tsDns = null) else s.home
+        s.copy(home = home.copy(tailnets = accounts))
+    }
+
+    @Synchronized internal fun signOutTailnet(id: String): TsChange = synchronized(changing) {
+        if (_unreadable.value || _setup.value.home.tailnets.none { it.id == id }) return TsChange.Changed
+        val saved = blockTailnets(id)
+        if (saved != TsChange.Done) return saved
+        val tag = "ts-$id"
+        registerTs(tag)
+        if (deleteTs(tag)) TsChange.Done else TsChange.DeleteFailed
     }
 
     @Synchronized internal fun signOutTs(edit: (Setup) -> Setup): TsChange {
@@ -1114,11 +1172,19 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     @Synchronized
     internal fun signOutAll(): SignOutResult {
         if (_unreadable.value) return SignOutResult(TsChange.Changed, emptyList())
+        if (_setup.value.home.tailnets.isEmpty()) return finishSignOutAll(false)
+        return synchronized(changing) {
+            if (blockTailnets() != TsChange.Done) return SignOutResult(TsChange.SaveFailed, emptyList())
+            finishSignOutAll(true)
+        }
+    }
+
+    private fun finishSignOutAll(setupSaved: Boolean): SignOutResult {
         val now = _accounts.value.keys.toList().mapNotNull { p -> signOut(p)?.takeIf { !it.kept }?.let { p to it.blob } }
         // Written once more: a removal above whose save failed must not bring that account back after a restart.
         _accounts.value = emptyMap()
         saveAccounts()
-        update { it.copy(home = it.home.copy(tsAuthKey = null, tsDns = null)) }
+        if (!setupSaved) update { it.copy(home = it.home.copy(tsAuthKey = null, tsDns = null)) }
         File(dir, "expiry").delete() // left by older versions
         // Copies older versions kept of files that failed to open hold accounts and keys too.
         listOf("links.bin", "cache.db", "setup.bin.bad", "accounts.bin.bad", "links.bin.bad").forEach { File(dir, it).delete() }

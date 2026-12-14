@@ -445,6 +445,8 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 OnReselect(Tab.Settings) { hub.animateScrollToItem(0) }
                 Screen(state = hub, overline = "Version ${BuildConfig.VERSION_NAME}", title = "Settings", sub = "", action = { Wordmark() }) {
                     notice(ui, notice)
+                    if (app.unbraid.Unbraid.store.tailnetReadProblem)
+                        caption("We reset some damaged Tailscale account details. Check your second account.")
                     val names = signedIn.map { it.name.removeSuffix(" VPN") }
                     group("Connections", rise = play to 0, items = listOf(
                         Item("Providers & servers", listOfNotNull(
@@ -697,7 +699,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 ))
                 if (setup.tailscale && tsShown == null && vpn.tsState != "NeedsMachineAuth") caption("Using Headscale? Change the server first. Both ways to sign in work with Tailscale and with your own server.")
                 if (setup.tailscale && vpn.tsExitNodes.isNotEmpty()) group("Exit nodes", vpn.tsExitNodes.sortedByDescending { it.online }.map { n ->
-                    val used = setup.routes.count { it.tsExit == n.ip }
+                    val used = setup.routes.count { it.exitsThrough(n.ip) }
                     Item(n.name, "${if (n.online) "Online" else "Offline"} · ${if (used == 0) "not used" else "used by $used ${if (used == 1) "route" else "routes"}"}")
                 })
                 if (setup.tailscale) caption("Pick an exit node for a route in Routes. Reaching your home network through Tailscale is under Local & home access.")
@@ -992,7 +994,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     Text(if (url.isBlank() || ok) "The full https:// address. Ask whoever runs the server." else "Use a full https:// address", style = Type.caption, color = if (url.isBlank() || ok) Ink.dim else Ink.bad)
                 }
                 if (home.tsAuthKey != null && (if (own) url.trim() else null) != home.tsControlUrl) Text("Changing the server forgets the key you saved.", style = Type.caption, color = Ink.accent)
-                if (tsServerDropsRoutes(url.trim().takeIf { own }, home.tsControlUrl, setup.routes.filter { it.tsExit != null }.mapTo(HashSet()) { it.id })) Text("Routes through the old server's exit nodes are removed; their apps follow the default route.", style = Type.caption, color = Ink.accent)
+                if (tsServerDropsRoutes(url.trim().takeIf { own }, home.tsControlUrl, setup.tsRoutes)) Text("Routes through the old server's exit nodes are removed; their apps follow the default route.", style = Type.caption, color = Ink.accent)
             }
         }
         "tskey" -> if (!tsKeyOpened) LaunchedEffect(Unit) { dialog = null } else {

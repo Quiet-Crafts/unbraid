@@ -174,7 +174,12 @@ data class Route(
     /** Backup wire form only. [Backup.read] converts it to a blocked peer before restoring. */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val wgIdentity: WgIdentity? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val socks5: Socks5Profile? = null,
+    /** Opaque account id for [tsExit]. Null keeps the original account. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val tsTailnet: String? = null,
 ) {
+    val firstAccountExit get() = tsExit != null && tsTailnet == null
+    fun exitsThrough(ip: String) = firstAccountExit && tsExit == ip
+
     val name get() = wg?.name ?: ovpn?.name ?: ss?.name ?: socks5?.name ?: tsName ?: tsExit ?: loc.country ?: loc.automaticLabel
     val code get() = when { wg != null -> "WG"; ovpn != null -> "OV"; ss != null -> "SS"; socks5 != null -> "S5"; tsExit != null -> "TS"; else -> loc.code }
     /** Slashes on the route's chip: two when it goes through another route first, so a Via route reads at a glance. */
@@ -215,6 +220,10 @@ data class Home(
      * the sign-in: never in a backup. Cleared when the home peer is removed or replaced.
      */
     val trustedWifi: List<String> = emptyList(),
+    /** Additional accounts only. The first account keeps its original fields and storage. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val tailnets: List<TailnetAccount> = emptyList(),
+    /** Confirmed device addresses for the first account while both accounts are in use. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val tsDualList: List<String> = emptyList(),
 ) {
     /**
      * These settings with the pause kept only while [wg] is the same peer as in [old]: another peer (its public key
@@ -386,8 +395,9 @@ fun String.takeGraphemes(n: Int): String = chars(this).let { b -> var end = 0; r
  * 11: local name rules (own or the tailnet's), dropped the same way by a build from before them; only a setup that has one is saved as 11.
  * 12: profiles by Wi-Fi name ([Setup.perWifi], [Setup.onWifi]), which a build from before them would switch by without;
  * only a setup with the switch on or a named rule is saved as 12.
+ * 13: another Tailscale account, reserved addresses or an exit that names an account.
  */
-const val VERSION = 12
+const val VERSION = 13
 
 @Serializable
 data class Setup(
@@ -695,7 +705,7 @@ data class Setup(
         }
     }
     /** The Tailscale exit node in use, if any active route goes out through one (Tailscale allows one at a time). */
-    val tsExit get() = activeRoutes.firstNotNullOfOrNull { it.tsExit }
+    val tsExit get() = activeRoutes.firstOrNull { it.firstAccountExit }?.tsExit
     /** Tailscale runs for home access or for an exit-node route. */
     val tailscale get() = home.tailscale || tsExit != null
     /** Nothing goes through a VPN (Direct default, no app on a route, no home tunnel): running protects nothing. */
@@ -713,6 +723,7 @@ data class Setup(
      * server, drop the websites, and take a blocked app for one on a route that is gone.
      */
     val stamped get() = copy(version = when {
+        needsTailnetFormat -> 13
         perWifi || onWifi.isNotEmpty() -> 12
         prefs.dnsRules.isNotEmpty() || home.tsDns?.routes.orEmpty().isNotEmpty() -> 11
         opts.values.any { it[DISGUISE_OPT] == "shadowsocks" } -> 10

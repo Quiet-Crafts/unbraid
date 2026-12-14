@@ -873,7 +873,7 @@ private fun SheetAction(text: String, color: Color = Ink.text, onClick: () -> Un
  * The Tailscale exit device route [r] goes through now, when Tailscale is running and says that device is offline: its
  * apps get no internet (nothing leaks) until it is back or the route gets another exit. Null otherwise.
  */
-internal fun offlineExit(vpn: VpnState, r: Route?) = r?.tsExit?.takeIf { vpn.tsState == "Running" && vpn.servers[r.id]?.host == it }
+internal fun offlineExit(vpn: VpnState, r: Route?) = r?.takeIf { it.firstAccountExit }?.tsExit?.takeIf { vpn.tsState == "Running" && vpn.servers[r.id]?.host == it }
     ?.let { ip -> vpn.tsExitNodes.firstOrNull { it.ip == ip } }?.takeIf { !it.online }
 
 /** The header line while connected: how long, or how many routes wait for their exit device ([waiting]). */

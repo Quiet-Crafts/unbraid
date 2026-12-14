@@ -184,7 +184,9 @@ internal fun tailnetEmptyText(setup: Setup) = if (tailnetCopy(setup) != null) "Y
 internal fun tailnetCompiledApplies(rule: DnsRule, setup: Setup, vpn: VpnState): Boolean = when {
     vpn.phase != VpnState.Phase.On -> false
     rule.via == DnsRules.VIA_TAILNET -> answering("ts", setup, vpn)
-    rule.via == DnsRules.VIA_EXIT -> setup.route(setup.defaultRoute)?.tsExit == null || vpn.tsState == "Running"
+    rule.via == DnsRules.VIA_EXIT -> setup.route(setup.defaultRoute)?.let {
+        it.tsExit == null || it.firstAccountExit && vpn.tsState == "Running"
+    } ?: true
     else -> false
 }
 

@@ -357,7 +357,9 @@ object Backup {
     fun hasSecrets(s: Setup) = s.servers.isNotEmpty() || s.home.wg != null || s.routes.any { it.imported && it.tsExit == null }
 
     fun export(s: Setup, app: String, now: Long, keys: Boolean = true): ByteArray {
-        val setup = contents(s, keys).stamped
+        // Keep the downgrade guard even when removing the account details removes the last claim.
+        val contents = contents(s, keys)
+        val setup = if (s.needsTailnetFormat) contents.copy(version = 13) else contents.stamped
         val compact = setup.servers.any { it.keyless && it.wg != null } || setup.routes.any { it.keyless && it.wg != null }
         val saved = if (!compact) setup else setup.copy(
             servers = setup.servers.map { if (it.keyless && it.wg != null) it.copy(wg = null, wgIdentity = it.wg.identity()) else it },
@@ -378,6 +380,8 @@ object Backup {
         if (c.format > WG_LABELS || c.setup.version > VERSION) fail(Reason.Newer)
         need(c.format >= CONTENTS, "its backup format is invalid")
         val setup = expandWgLabels(c)
+        need(setup.home.tailnets.isEmpty() && setup.home.tsDualList.isEmpty(), "a backup contains Tailscale account settings")
+        need(setup.version >= 13 || !setup.needsTailnetFormat, "a Tailscale account needs the newer setup format")
         if (setup.servers.any { it.socks5 != null } || setup.routes.any { it.socks5 != null }) {
             need(setup.version >= 7, "a local proxy needs the newer setup format")
         }
@@ -488,6 +492,7 @@ object Backup {
      * reference names something that exists, profiles follow their rules, and the engine can build it. Throws [Failed].
      */
     fun valid(s: Setup): Setup {
+        need(s.home.validTailnets(), "a Tailscale account is damaged")
         // As many app choices as the file holds: the restore sheet checks as many as it can ([MAX_APPS]) and says so.
         need(s.routes.size <= MAX_EACH && s.servers.size <= MAX_EACH && s.favorites.size <= 2000 && s.profiles.size <= MAX_PROFILES, "it holds more than unbraid keeps")
         val routeIds = s.routes.mapTo(HashSet()) { it.id }
@@ -504,6 +509,7 @@ object Backup {
             if (n == 0) need(Providers.get(r.loc.provider) != null, "a route uses a provider this unbraid doesn't know")
             // Its node's name and its place are never refused, as older versions kept them unchecked; what is only shown is cleaned ([shown]).
             r.tsExit?.let { need(tsAddress(it), "a Tailscale route is damaged") }
+            need(r.validTailnetSource(), "a Tailscale account route is damaged")
             // A route saved without keys gets them back only through its own server, which must be saved without them too.
             val own = r.own?.let(serverById::get)
             need(r.keyless == (own?.keyless == true) && (!r.keyless || (n == 1 && r.tsExit == null)), "a route and its own server don't match")
@@ -746,7 +752,7 @@ internal fun Setup.clearAppWait(name: String?, pkg: String): Setup {
  * This phone's setup replaced by backup [b] ([Backup.valid]). Tailscale and the statistics consent stay as they are
  * here. Apps in it wait for [WAIT_MS] to be installed. With [keepAs] (and something set up here), the setup in use is
  * kept as a profile of that name (or that name and a number), with its routes and own servers: a route or server
- * whose name the backup uses for something else gets a new one. Null when there is no room for that profile, or the two
+ * whose name the backup uses for something else gets a new one. Null for a missing Tailscale account, no room for that profile, or when the two
  * together hold more routes or own servers than a setup may ([Backup.MAX_EACH]).
  */
 fun Setup.restoredFrom(backup: Setup, keepAs: String?, now: Long, keys: Boolean = true, installedAt: (String) -> Long? = { null }): Setup? =
@@ -754,6 +760,7 @@ fun Setup.restoredFrom(backup: Setup, keepAs: String?, now: Long, keys: Boolean 
 
 internal fun Setup.restoredWithInstalls(backup: Setup, keepAs: String?, now: Long, keys: Boolean = true,
                                         installed: (String) -> InstallState): Setup? {
+    if (missingTailnet(backup)) return null
     val snapshot = HashMap<String, InstallState>()
     val read = { pkg: String -> snapshot.getOrPut(pkg) { installed(pkg) } }
     val kept = resolveWaiting(now, read)

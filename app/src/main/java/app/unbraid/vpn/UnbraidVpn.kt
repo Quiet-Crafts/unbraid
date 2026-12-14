@@ -1109,7 +1109,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val offline = input.unavailableSocks + (input.blocked intersect revokedProton)
         links = links - offline
         val tsRouting = Compiler.tailscaleRouting(input)
-        val tsIds = input.setup.routes.filter { it.tsExit != null }.map { it.id }.toSet()
+        val tsIds = input.setup.routes.filter { it.firstAccountExit }.map { it.id }.toSet()
         tags = tags.filterValues { it != Compiler.TS_TAG } - offline +
             tsRouting?.routes.orEmpty().associateWith { Compiler.TS_TAG }
         val tsServers = input.links.filterKeys { it in tsRouting?.routes.orEmpty() }.mapValues { it.value.server }

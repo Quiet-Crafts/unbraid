@@ -332,7 +332,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     }
     val nodes = vpn.tsExitNodes.sortedByDescending { it.online }
     var tsNote by remember { mutableStateOf<String?>(null) }
-    val exitRoute = setup.routes.firstOrNull { it.tsExit != null }
+    val exitRoute = setup.routes.firstOrNull { it.firstAccountExit }
     val exitNode = exitRoute?.let { it.tsName ?: it.tsExit }
     fun exit(ip: String, name: String) {
         ui.tsLock(ip)?.let { r ->
@@ -342,7 +342,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         once {
             ui.addTsExit(target, ip, name)
             // The setup in use: the exit route through that node becomes its default (a profile not in use does that itself).
-            if (target == "default" && draft == null) ui.setup.value.routes.firstOrNull { it.tsExit == ip }?.let { ui.setDefault(it.id) }
+            if (target == "default" && draft == null) ui.setup.value.tsExitAt(ip)?.let { ui.setDefault(it.id) }
             close()
         }
     }
@@ -495,7 +495,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
             GroupRow(
                 i, list.size, n.name, "${n.ip} · ${if (n.online) "online" else "offline"}", if (n.online) Ink.text else Ink.dim, { exit(n.ip, n.name) },
                 leading = { Box(Modifier.size(8.dp).clip(CircleShape).background(if (n.online) Ink.good else Ink.faint)) },
-                trailing = { if (route?.tsExit == n.ip) Icon(Icons.checkCircle, "Selected", tint = tint, modifier = Modifier.size(22.dp)) },
+                trailing = { if (route?.exitsThrough(n.ip) == true) Icon(Icons.checkCircle, "Selected", tint = tint, modifier = Modifier.size(22.dp)) },
             )
         }
         // A device the tailnet hasn't listed yet (not connected, or just added) can still be named.

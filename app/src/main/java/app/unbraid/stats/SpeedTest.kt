@@ -169,7 +169,7 @@ object SpeedTest {
         val vpn = UnbraidVpn.state.value
         val engine = vpn.engine
         val routing = vpn.tsRouting
-        if (tag == Compiler.TS_TAG && (routing == null || node == null && (exit !in routing.routes || route?.tsExit != routing.exit))) {
+        if (tag == Compiler.TS_TAG && (routing == null || node == null && (exit !in routing.routes || route?.firstAccountExit != true || route.tsExit != routing.exit))) {
             _run.value = Run(exit, Phase.Failed, error = "The Tailscale connection changed. Try again.")
             return false
         }
@@ -347,7 +347,7 @@ object SpeedTest {
      */
     fun startAll(exits: List<String>, metered: Boolean): Boolean {
         val setup = Unbraid.store.setup.value
-        val legs = togetherRun(exits.filter { setup.route(it) != null })
+        val legs = togetherRun(exits.filter { setup.route(it)?.let { r -> r.tsTailnet == null } == true })
         if (legs.size < 2 || UnbraidVpn.probe == null) return false
         cancel()
         val ndt = ndt7Run() // this run's own cancel: the one above stays cancelled, and this one starts alive
@@ -358,7 +358,7 @@ object SpeedTest {
         val stop = { attempt != mine }
         val set = { f: (All) -> All -> synchronized(lock) { if (!stop()) _all.value?.let { _all.value = f(it) } } }
         val leg = { exit: String, f: (Leg) -> Leg -> set { a -> a.legs.map { if (it.exit == exit) f(it) else it }.let { l -> a.copy(legs = l, now = l.sumOf { it.now }) } } }
-        val tsLegs = legs.filter { setup.route(it)?.tsExit != null }.toSet()
+        val tsLegs = legs.filter { setup.route(it)?.firstAccountExit == true }.toSet()
         var tsBound: (() -> Boolean)? = null
         val tag = { exit: String ->
             val t = UnbraidVpn.tags[exit] ?: error("The route isn't connected")
@@ -444,10 +444,10 @@ object SpeedTest {
                 legs.filter { e -> setup.activeRoutes.none { it.id == e } }.forEach { e ->
                     val r = setup.route(e)!!
                     val over = app.unbraid.data.Limits.over(setup.copy(testing = up), setup.copy(testing = up + e), { app.unbraid.data.Limits.others(it, acc[it]) }, limit)
-                    val ts = UnbraidVpn.state.value.tsRouting?.exit ?: setup.routes.firstOrNull { it.id in up && it.tsExit != null }?.tsExit
+                    val ts = UnbraidVpn.state.value.tsRouting?.exit ?: setup.routes.firstOrNull { it.id in up && it.firstAccountExit }?.tsExit
                     when {
                         r.tsExit != null && setup.viaProblem(r) != null -> leg(e) { it.copy(error = "The route can't be used for the test.") }
-                        r.tsExit != null && ts != null && ts != r.tsExit -> leg(e) { it.copy(error = "Tailscale has one exit node at a time, and another route uses it.") }
+                        r.firstAccountExit && ts != null && ts != r.tsExit -> leg(e) { it.copy(error = "Tailscale has one exit node at a time, and another route uses it.") }
                         over != null -> leg(e) { it.copy(error = "${app.unbraid.data.Providers.get(over.provider)?.name ?: over.provider} allows ${app.unbraid.data.Limits.units(over.limit, over.unit)}, all in use.") }
                         else -> up = up + e
                     }

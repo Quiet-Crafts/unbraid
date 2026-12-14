@@ -1,0 +1,175 @@
+package app.unbraid.data
+
+import app.unbraid.vpn.Compiler
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+
+internal val tailnetId = Regex("[a-z0-9]{1,32}")
+
+@Serializable
+enum class TailnetState { Pending, Confirmed, SignedOutBlocked }
+
+/** The server, network and self identifier from the account's own status. */
+@Serializable
+data class TailnetIdentity(val server: String, val network: String, val user: String)
+
+@Serializable
+data class TailnetAccount(
+    val id: String,
+    val label: String,
+    val controlUrl: String? = null,
+    val state: TailnetState = TailnetState.Pending,
+    val identity: TailnetIdentity? = null,
+    val confirmed: List<String> = emptyList(),
+    /** Shared by both accounts. Neither may claim these addresses. */
+    val disputed: List<String> = emptyList(),
+    /** Addresses reported before the combined review. Reserved even though access hasn't been granted. */
+    val reserved: List<String> = emptyList(),
+    val suffix: String? = null,
+    val splitDns: List<TsDnsRoute> = emptyList(),
+    val searchDomains: List<String> = emptyList(),
+)
+
+internal val Setup.needsTailnetFormat get() =
+    home.tailnets.isNotEmpty() || home.tsDualList.isNotEmpty() || routes.any { it.tsTailnet != null }
+
+internal fun Route.validTailnetSource() = tsTailnet == null ||
+    tailnetId.matches(tsTailnet) && tsExit != null && own == null && via == null && !keyless &&
+        wg == null && ovpn == null && ss == null && socks5 == null && wgIdentity == null
+
+internal fun Setup.missingTailnet(backup: Setup) = backup.routes.any { r ->
+    r.tsTailnet != null && home.tailnets.none { it.id == r.tsTailnet }
+}
+
+private fun TailnetIdentity.complete() = server.isNotBlank() && network.isNotBlank() && user.isNotBlank()
+
+internal fun Home.validTailnets(): Boolean {
+    if (tailnets.size > 1 || !tsDualList.all(TailnetClaims::device)) return false
+    val other = tailnets.singleOrNull() ?: return true
+    val identity = other.identity
+    if (identity == null && (other.state == TailnetState.Confirmed || other.confirmed.isNotEmpty())) return false
+    if (identity != null && !identity.complete()) return false
+    return tailnetId.matches(other.id) && other.label.isNotBlank() &&
+        (other.confirmed + other.disputed + other.reserved).all(TailnetClaims::device) &&
+        TailnetClaims.disputed(tsDualList, other.confirmed).all(other.disputed.toSet()::contains)
+}
+
+internal fun Setup.validTailnets() = home.validTailnets() && routes.all { it.validTailnetSource() }
+
+// Only local reads may recover an unknown state or a damaged entry. Keep the original file and
+// reserve whatever addresses we can read. A malformed record must never acquire a new identity.
+private fun Json.recoverTailnets(text: String): Setup {
+    val root = parseToJsonElement(text).jsonObject
+    val home = root["home"]?.jsonObject ?: JsonObject(emptyMap())
+    fun JsonElement?.entries() = (this as? JsonArray)?.toList() ?: listOfNotNull(this)
+    fun JsonElement?.string() = (this as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+    val accounts = home["tailnets"].entries().map { entry ->
+        val fields = entry as? JsonObject ?: JsonObject(emptyMap())
+        val blocked = JsonObject(fields + ("state" to JsonPrimitive(TailnetState.SignedOutBlocked.name)))
+        runCatching { decodeFromJsonElement(TailnetAccount.serializer(), blocked) }.getOrElse {
+            val addresses = listOf("confirmed", "disputed", "reserved").flatMap { fields[it].entries() }
+            TailnetAccount(fields["id"].string(), fields["label"].string(), state = TailnetState.SignedOutBlocked,
+                reserved = addresses.map { it.string() })
+        }
+    }
+    val base = root.toMutableMap()
+    base["home"] = JsonObject(home - "tailnets" - "tsDualList")
+    // An unreadable account reference must never turn into null (the first account).
+    (root["routes"] as? JsonArray)?.let { routes ->
+        base["routes"] = JsonArray(routes.map { route ->
+            val id = route.jsonObject["tsTailnet"]
+            if (id == null || id == JsonNull || id is JsonPrimitive && id.isString) route
+            else JsonObject(route.jsonObject + ("tsTailnet" to JsonPrimitive("")))
+        })
+    }
+    val setup = decodeFromJsonElement(Setup.serializer(), JsonObject(base))
+    return setup.copy(home = setup.home.copy(tailnets = accounts, tsDualList = home["tsDualList"].entries().map { it.string() }))
+}
+
+// There is room for one extra account. If several records are damaged, keep their combined
+// reservations without assigning any of their identities or existing routes to the placeholder.
+private fun Setup.blockDamagedTailnets(): Home {
+    val accounts = home.tailnets
+    val other = accounts.singleOrNull() ?: TailnetAccount("", "")
+    val id = other.id.takeIf(tailnetId::matches) ?: run {
+        val referenced = routes.mapNotNullTo(mutableSetOf()) { it.tsTailnet }
+        generateSequence(0) { it + 1 }.map { "recovered$it" }.first { it !in referenced }
+    }
+    val reserved = accounts.flatMap { it.reserved + it.confirmed } + home.tsDualList
+    val blocked = other.copy(id = id, label = other.label.ifBlank { "Second account" },
+        state = TailnetState.SignedOutBlocked, identity = other.identity?.takeIf { it.complete() },
+        confirmed = emptyList(), reserved = reserved.filter(TailnetClaims::device).distinct(),
+        disputed = accounts.flatMap { it.disputed }.filter(TailnetClaims::device).distinct())
+    return home.copy(tailnets = listOf(blocked), tsDualList = emptyList())
+}
+
+internal fun Json.readLocalSetup(text: String, report: () -> Unit): Setup {
+    var recovered = false
+    val setup = try {
+        decodeFromString(Setup.serializer(), text)
+    } catch (e: IllegalArgumentException) {
+        if ("tailnets" !in text && "tsDualList" !in text && "tsTailnet" !in text) throw e
+        recovered = true
+        recoverTailnets(text)
+    }
+    val h = setup.home
+    if (!recovered && setup.validTailnets()) return setup
+    report()
+    val home = if (!h.validTailnets() || recovered && (h.tailnets.isNotEmpty() || h.tsDualList.isNotEmpty()))
+        setup.blockDamagedTailnets() else h
+    val missing = if (home.tailnets.singleOrNull()?.id == "missing") "missing1" else "missing"
+    val routes = setup.routes.map { route ->
+        if (route.validTailnetSource()) return@map route
+        // Early lab builds marked named exits as keyless. Keep an otherwise intact reference.
+        val named = route.copy(keyless = false)
+        if (named.validTailnetSource()) named else named.copy(
+            tsTailnet = missing, tsExit = named.tsExit.orEmpty(), own = null, via = null, viaNative = false,
+            wg = null, wgIdentity = null, ovpn = null, ss = null, socks5 = null)
+    }
+    return setup.copy(home = home, routes = routes)
+}
+
+object TailnetClaims {
+    enum class Reason { InvalidAddress, OutsideTailnet, Resolver, Self, Fake, Tunnel, WireGuard, Disputed }
+
+    private fun host(value: String): String? =
+        value.takeIf { it == it.trim() && Compiler.ipv4(it)?.second == 32 }?.removeSuffix("/32")
+
+    private fun contains(ip: Long, cidr: String): Boolean {
+        val (base, bits) = Compiler.ipv4(cidr) ?: return false
+        return (ip xor base) shr (32 - bits) == 0L
+    }
+
+    /** Stored claims use a single spelling. Raw status may supply a bare address. */
+    internal fun device(cidr: String) = cidr.endsWith("/32") && reason(cidr) == null
+
+    /** Compare every raw address, including secondary addresses and devices hidden in the device list. */
+    fun disputed(first: Iterable<String>, second: Iterable<String>): Set<String> {
+        val other = second.mapNotNullTo(HashSet(), ::host)
+        return first.mapNotNullTo(linkedSetOf()) { raw ->
+            host(raw)?.takeIf { it in other }?.let { "$it/32" }?.takeIf(::device)
+        }
+    }
+
+    fun reason(address: String, self: Set<String> = emptySet(), home: WgPeer? = null,
+               disputed: Set<String> = emptySet()): Reason? {
+        val host = host(address) ?: return Reason.InvalidAddress
+        val ip = Compiler.ipv4(host)!!.first
+        return when {
+            host == DnsRules.TAILNET_DNS -> Reason.Resolver
+            Compiler.FAKE_RANGES.any { contains(ip, it) } -> Reason.Fake
+            contains(ip, "${Compiler.TUN_ADDR}/${Compiler.TUN_PREFIX}") -> Reason.Tunnel
+            !contains(ip, "100.64.0.0/10") -> Reason.OutsideTailnet
+            host in self || "$host/32" in self -> Reason.Self
+            home != null && Compiler.homeCidrs(home).any { contains(ip, it) } -> Reason.WireGuard
+            "$host/32" in disputed -> Reason.Disputed
+            else -> null
+        }
+    }
+}

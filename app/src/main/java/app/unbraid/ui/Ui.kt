@@ -176,6 +176,22 @@ internal fun Setup.allowsLocalProxy(target: String?, proxyPackage: String? = nul
         (profiles + live).none { target in it.sites.values }
 }
 
+internal val Setup.hasLocalSources get() = routes.any { it.imported } || servers.isNotEmpty() || home.tailscale ||
+    home.tailnets.any { it.state != app.unbraid.data.TailnetState.SignedOutBlocked }
+
+internal val Setup.tsRoutes get() = routes.filter { it.firstAccountExit }.mapTo(mutableSetOf()) { it.id }
+internal fun Setup.withoutTsExits() = without(tsRoutes)
+internal fun Setup.retargetTsExits(ip: String, name: String?) = copy(routes = routes.map {
+    if (it.firstAccountExit) it.copy(tsExit = ip, tsName = name) else it
+})
+
+internal fun Setup.tsExitAt(ip: String) = routes.firstOrNull { it.exitsThrough(ip) }
+internal fun Setup.otherActiveExit(ip: String) = activeRoutes.firstOrNull { it.firstAccountExit && it.tsExit != ip }
+internal fun Setup.draftExits(own: Set<String>) = routes.filter { it.firstAccountExit && it.id in own }
+
+internal fun Route.clearSource(loc: Location = Location()) = copy(loc = loc, wg = null, ovpn = null, ss = null,
+    socks5 = null, tsExit = null, tsTailnet = null, tsName = null, own = null, keyless = false)
+
 /** Removed routes' apps follow the default. The default itself never moves: check [Setup.refusesRemoving] first. */
 private fun Setup.without(gone: Set<String>) = copy(routes = routes.filter { it.id !in gone }, apps = apps.filterValues { it !in gone })
 
@@ -286,7 +302,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** Signed-in provider accounts, keyed by provider id. */
     val accounts = store.accounts
     // A running VPN keeps its controls, also after its last provider signed out (its routes' apps wait blocked).
-    private val _signedIn = MutableStateFlow(store.accounts.value.isNotEmpty() || store.setup.value.routes.any { it.imported } || store.setup.value.servers.isNotEmpty() || store.setup.value.home.tailscale || store.tsCleanupPending || vpn.value.phase != VpnState.Phase.Off)
+    private val _signedIn = MutableStateFlow(store.accounts.value.isNotEmpty() || store.setup.value.hasLocalSources || store.tsCleanupPending || vpn.value.phase != VpnState.Phase.Off)
     val signedIn = _signedIn.asStateFlow()
     private val _countries = MutableStateFlow<Map<String, List<app.unbraid.data.Country>>>(emptyMap())
     /** Server catalog per provider id. */
@@ -747,7 +763,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     /** Nothing left to route through: back to the first-run screen, but never by stopping a running VPN (its apps stay blocked). */
     private fun resetIfEmpty() {
-        if (vpn.value.phase == VpnState.Phase.Off && store.accounts.value.isEmpty() && store.setup.value.routes.none { it.imported } && store.setup.value.servers.isEmpty() && !store.setup.value.home.tailscale) signOut()
+        if (vpn.value.phase == VpnState.Phase.Off && store.accounts.value.isEmpty() && !store.setup.value.hasLocalSources) signOut()
     }
 
     /** A new control server or auth key means a new node: drop the old Tailscale state and reconnect fresh. */
@@ -769,7 +785,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         if (authKey == null && url == store.setup.value.home.tsControlUrl && !store.homeCleanupPending) return
         val active = store.setup.value.tailscale
         fun switch() = store.switchTs(active, authKey?.let { TsLogin.KEY }) { old ->
-            val s = if (drops) old.without(old.tsRoutes) else old
+            val s = if (drops) old.withoutTsExits() else old
             s.copy(home = s.home.copy(tsControlUrl = url, tsAuthKey = authKey ?: s.home.tsAuthKey.takeIf { url == s.home.tsControlUrl }, tsSuffixAllowed = null, tsDns = null))
         }
         val wasOn = vpn.value.phase == VpnState.Phase.On || vpn.value.phase == VpnState.Phase.Connecting
@@ -781,8 +797,6 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         authKey?.let(::clearClipboardIf)
         if (active && wasOn) UnbraidVpn.start(getApplication())
     }
-
-    private val Setup.tsRoutes get() = routes.filter { it.tsExit != null }.map { it.id }.toSet()
 
     /** Why Tailscale can't be signed out of now (an exit route of it is a default), or null. */
     fun signOutTailscaleRefused() = setup.value.let { s -> s.refusesRemoving(s.tsRoutes, "Tailscale") }
@@ -800,7 +814,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         viewModelScope.launch(Dispatchers.IO) {
             val loggedOut = stopVpn(had)
             val result = whileStopped("turn Tailscale off") {
-                store.signOutTs { s -> s.without(s.tsRoutes).copy(home = s.home.copy(tailscale = false, tsAuthKey = null, tsDns = null)) }
+                store.signOutTs { s -> s.withoutTsExits().copy(home = s.home.copy(tailscale = false, tsAuthKey = null, tsDns = null)) }
             } ?: return@launch
             val done = completed(result)
             // Off already (only a node left behind): the engine isn't running, so the tailnet still lists this phone.
@@ -817,8 +831,9 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
             // Each account is kept as a pending release before it goes, under one store lock, so a sign-in racing this
             // can't slip in between and be signed out without its release.
             val result = whileStopped("sign out", store::signOutAll) ?: return@launch
-            form.clear(); formError.clear(); importDraft.clear()
             completed(result.cleanup)
+            if (result.cleanup == TsChange.SaveFailed || result.cleanup == TsChange.Changed) return@launch
+            form.clear(); formError.clear(); importDraft.clear()
             if (!staySignedInAfterSignOut(result.cleanup)) _signedIn.value = false
             tailscaleLeft(loggedOut)
             // Released only now: a running tunnel would lose its key while still carrying traffic.
@@ -986,7 +1001,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
      */
     fun setLocation(id: String, loc: Location, blocking: Boolean? = null) = guarded { s ->
         // A route's blocking choice belongs to its provider: another provider starts from its own page.
-        s.copy(routes = s.routes.map { if (it.id == id) it.copy(loc = loc, wg = null, ovpn = null, ss = null, socks5 = null, tsExit = null, tsName = null, own = null, keyless = false, filter = it.filter.takeIf { _ -> it.loc.provider == loc.provider && !it.imported }) else it })
+        s.copy(routes = s.routes.map { if (it.id == id) it.clearSource(loc).copy(filter = it.filter.takeIf { _ -> it.loc.provider == loc.provider && !it.imported }) else it })
             .let { n -> if (blocking == null) n else n.blocking(id, blocking) }
     }
 
@@ -1238,7 +1253,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         val id = target.takeIf { setup.value.route(it) != null } ?: newId()
         var refused = false
         store.edit { s ->
-            val blank = s.route(id)?.copy(loc = Location(), wg = null, ovpn = null, ss = null, socks5 = null, tsExit = null, tsName = null, own = null, keyless = false) ?: Route(id, hue = nextHue(s))
+            val blank = s.route(id)?.clearSource() ?: Route(id, hue = nextHue(s))
             val made = source(s, blank)
             val next = made?.let { s.imported(id, it, alone = store.accounts.value.isEmpty() && draft == null) }?.takeIf { !strands(s, it) }
             refused = next == null
@@ -1260,11 +1275,11 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     fun addTsExit(target: String, ip: String, name: String? = null): Boolean {
         if (tsLock(ip) != null) return false
         draft?.let { d -> draftTsExit(d, target, ip, name); return true }
-        val old = setup.value.routes.firstOrNull { it.tsExit != null }
-        store.edit { s -> s.copy(routes = s.routes.map { if (it.tsExit != null) it.copy(tsExit = ip, tsName = name) else it }) }
+        val old = setup.value.routes.firstOrNull { it.firstAccountExit }
+        store.edit { it.retargetTsExits(ip, name) }
         val t = setup.value.route(target)
         when {
-            t != null && t.tsExit == null -> addImported(target) { it.copy(tsExit = ip, tsName = name) }
+            t != null && !t.firstAccountExit -> addImported(target) { it.copy(tsExit = ip, tsName = name) }
             old != null -> if (target.startsWith("app:")) assign(target.removePrefix("app:"), old.id) else if (target.isEmpty()) keep(old.id)
             else -> addImported(target) { it.copy(tsExit = ip, tsName = name) }
         }
@@ -1411,13 +1426,13 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         // Replaces the route's whole source (a saved server's config goes), in place.
         val via = { id: String -> addImported(id) { it.copy(tsExit = ip, tsName = name) } }
         val id = s.route(target)?.id?.also { via(it) }
-            ?: s.routes.firstOrNull { it.tsExit == ip }?.id
-            ?: s.routes.firstOrNull { it.tsExit != null && it.id in own }?.id?.let(::ownRoute)?.also { via(it) }
+            ?: s.tsExitAt(ip)?.id
+            ?: s.draftExits(own).firstOrNull()?.id?.let(::ownRoute)?.also { via(it) }
             ?: addImported(target) { it.copy(tsExit = ip, tsName = name) }
         // Read again: a route copied above is the profile's now, the original no longer.
         val now = setup.value
         val mine = now.profiles.firstOrNull { it.name == d }?.own.orEmpty()
-        now.routes.filter { it.tsExit != null && it.tsExit != ip && it.id in mine && it.id != id }.forEach { via(ownRoute(it.id)) }
+        now.draftExits(mine).filter { it.tsExit != ip && it.id != id }.forEach { via(ownRoute(it.id)) }
         when {
             target.startsWith("app:") -> assign(target.removePrefix("app:"), id)
             target == "default" -> setDefault(id)
@@ -1429,7 +1444,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
      * While a profile not in use is edited: the live route through another Tailscale exit node, which keeps [ip] from
      * being chosen (Tailscale uses one exit node at a time, and the live one must not change before Use).
      */
-    fun tsLock(ip: String) = if (draft == null) null else setup.value.activeRoutes.firstOrNull { it.tsExit != null && it.tsExit != ip }
+    fun tsLock(ip: String) = if (draft == null) null else setup.value.otherActiveExit(ip)
 
     /** Shows profile [name] without using it: nothing reconnects until [useProfile]. */
     fun view(name: String?) { viewing.value = name?.takeIf { it != setup.value.profile } }

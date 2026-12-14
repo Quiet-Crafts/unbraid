@@ -50,6 +50,7 @@ import app.unbraid.data.checkedApps
 import app.unbraid.data.Providers
 import app.unbraid.data.RestoreTraffic
 import app.unbraid.data.Setup
+import app.unbraid.data.missingTailnet
 import app.unbraid.data.restoredWithInstalls
 import app.unbraid.vpn.AutoSwitch
 import app.unbraid.vpn.Profiles
@@ -112,6 +113,8 @@ fun saveInto(sealed: ByteArray, empty: () -> Boolean, open: () -> java.io.Output
 /** The keys switch for a setup: whether it can be turned on (only with something to include), and its caption. */
 fun keysSwitch(secrets: Boolean, on: Boolean): Pair<Boolean, String> = secrets to when { !secrets -> KEYS_NONE; on -> KEYS_ON; else -> KEYS_OFF }
 
+private const val MISSING_TAILNET = "This backup uses a second Tailscale account, which this test build can't restore. Nothing was changed."
+
 /**
  * When Restore may be tapped, apart from Android so it can be tested: a check counts only for the very backup it was
  * made for, the setup here and the keep choice; weak servers are accepted for one backup only. A newer check, another
@@ -161,6 +164,7 @@ class RestoreGate {
 
     fun ready(here: Setup, keep: Boolean): Boolean {
         val r = result ?: return false
+        if (here.missingTailnet(backup?.setup ?: return false)) return false
         return asked?.let { it.here == here && it.backup === backup && it.keep == keep } == true && (r.weak.isEmpty() || acceptWeak)
     }
 
@@ -176,6 +180,8 @@ class RestoreGate {
                            installedAt: (String) -> Long? = { null }, identity: ((String) -> AppIdentity?)? = null,
                            installed: ((String) -> InstallState)? = null, now: Long = System.currentTimeMillis()): Result {
             val c = a.backup
+            if (a.here.missingTailnet(c.setup)) return Result(listOf(MISSING_TAILNET), emptyList(), false, 0,
+                null, emptyMap(), emptyMap(), now, null)
             // As of now, as Restore works it out: a wait over by then only keeps less, so what can be kept here still can be.
             val observations = mutableMapOf<String, InstallState>()
             fun seen(pkg: String) = observations.getOrPut(pkg) {
@@ -532,6 +538,11 @@ private fun Confirm(ui: Ui, flow: BackupFlow) {
     val apps by ui.apps.collectAsStateWithLifecycle()
     val disclosed by ui.disclosed.collectAsStateWithLifecycle()
     val b = c.setup
+    if (here.missingTailnet(b)) {
+        Text(MISSING_TAILNET, style = Type.sub, color = Ink.bad)
+        Buttons(flow, "Restore", enabled = false) {}
+        return
+    }
     val date = java.time.Instant.ofEpochMilli(c.created).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
         .format(java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", java.util.Locale.UK))
     val canKeep = flow.keepable == true

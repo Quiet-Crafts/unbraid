@@ -110,7 +110,7 @@ fun glance(vpn: VpnState, setup: Setup, net: Long? = null, held: Boolean = false
     // A Tailscale exit as Tailscale reports it: true when its device is the exit in use and online, false when it is
     // offline, null while it says nothing of it: the engine still runs another exit for this route than the one saved (an
     // edit not applied yet, or refused), or Tailscale uses another device (a speed test, or not switched yet).
-    fun exit(r: app.unbraid.data.Route) = vpn.servers[r.id]?.host?.takeIf { it == r.tsExit }
+    fun exit(r: app.unbraid.data.Route) = vpn.servers[r.id]?.host?.takeIf { r.exitsThrough(it) }
         ?.let { ip -> vpn.tsExitNodes.firstOrNull { it.ip == ip } }?.takeIf { vpn.tsState == "Running" }?.let { if (!it.online) false else if (it.inUse) true else null }
     // Answered as saved now: a route saved since with another server or with its check off is not known to work.
     fun working(r: app.unbraid.data.Route) = on && if (r.tsExit != null) net != null && exit(r) == true else passed?.let { Health.answered(it, r) } == true
@@ -118,7 +118,7 @@ fun glance(vpn: VpnState, setup: Setup, net: Long? = null, held: Boolean = false
     fun missing(id: String) = on && id !in vpn.servers
     // No tunnel, a failed check, or a Tailscale exit without Tailscale or whose device is offline.
     fun failing(id: String) = on && (missing(id) || id in vpn.stalled || id in vpn.notAnswering || id in vpn.dropping ||
-        setup.route(id)?.takeIf { it.tsExit != null }?.let { tsDown || exit(it) == false } == true)
+        setup.route(id)?.takeIf { it.firstAccountExit }?.let { tsDown || exit(it) == false } == true)
     // Only websites whose rule applies count, as in the engine.
     val applied = app.unbraid.data.Sites.applied(setup, reported = vpn.tsSuffix)
     val active = setup.activeRoutes.map { it.id }.toSet()

@@ -162,6 +162,8 @@ object LinkPicker {
         val blocked = linkedMapOf<String, Exception>()
         for (r in setup.activeRoutes) {
             refused[r.id]?.let { blocked[r.id] = it; continue }
+            // A second account cannot serve as an exit in this build, even at the same address.
+            if (r.tsTailnet != null) { blocked[r.id] = Fail("This build can't use an exit node from a second Tailscale account."); continue }
             // Also a route given a server still waiting for its config, however it got there.
             if (r.keyless || setup.servers.any { it.id == r.own && it.keyless }) { blocked[r.id] = KeyLeftOut(r.name); continue }
             if (!r.imported && r.loc.provider == Ivpn.id && providers(Ivpn.id) === Ivpn) {
@@ -174,7 +176,7 @@ object LinkPicker {
                 r.wg != null -> WgLink(Server(r.wg.name, r.wg.endpoint.substringBeforeLast(':'), "", r.wg.publicKey, 0), r.wg)
                 r.ovpn != null -> OvpnLink(Server(r.ovpn.name, r.ovpn.name, "", "", 0), r.ovpn)
                 r.ss != null -> SsLink(Server(r.ss.name, r.ss.server, r.ss.server, "", 0), r.ss)
-                r.tsExit != null -> TsLink(Server(r.name, r.tsExit, "", "", 0))
+                r.firstAccountExit -> TsLink(Server(r.name, requireNotNull(r.tsExit), "", "", 0))
                 else -> {
                     val provider = providers(r.loc.provider)
                     val before = appliedAccounts[r.loc.provider]
