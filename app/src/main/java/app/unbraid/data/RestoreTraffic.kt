@@ -201,8 +201,14 @@ object RestoreTraffic {
         fun atoms(key: String): List<Set<String>> = (dnsRules + rules).flatMap { all(it, key) }.map(::set)
         private fun all(r: JsonObject, key: String): List<JsonElement> = listOfNotNull(r[key]) + (r["rules"] as? JsonArray).orEmpty().flatMap { all(it as? JsonObject ?: return@flatMap emptyList(), key) }
 
-        /** The ranges an address rule sends through a home tunnel, and those it lets go to the local network straight. */
-        val home = rules.filter { it.str("outbound") == "home-wg" || it.str("outbound") == Compiler.TS_TAG }.flatMapTo(HashSet()) { strings(it["ip_cidr"]) }
+        /** Keep every owner of a range. The walk decides which rule wins, including refusals. */
+        val home: Map<String, Set<String>> = buildMap<String, MutableSet<String>> {
+            for (rule in rules) {
+                val tag = rule.str("outbound") ?: continue
+                if (tag == "home-wg" || Compiler.isTailscaleTag(tag))
+                    for (cidr in strings(rule["ip_cidr"])) getOrPut(cidr) { mutableSetOf() } += tag
+            }
+        }
         val local = (excluded + rules.filter { it.str("outbound") == DIRECT_TAG && "ip_cidr" in it && "wifi_ssid" !in it }.flatMap { strings(it["ip_cidr"]) }).toHashSet()
     }
 
@@ -426,7 +432,7 @@ object RestoreTraffic {
     // ---- what gets weaker ----
 
     /** How a connection protects less after the restore, the worst first. */
-    enum class Loss { Unblocked, ToDirect, Lookups, Filter, ProviderBlocking, Blocking, Udp }
+    enum class Loss { Unblocked, ToDirect, TailnetOwner, Lookups, Filter, ProviderBlocking, Blocking, Udp }
 
     /** Losses that what chose the resolver decides, not what chose the exit. */
     private val ANSWERED = setOf(Loss.Lookups, Loss.Filter, Loss.ProviderBlocking, Loss.Blocking)
@@ -444,6 +450,9 @@ object RestoreTraffic {
         if (was.exit == HELD || now.exit == HELD) return emptySet()
         if (was.exit == EMPTY || now.exit == EMPTY) return if (was.exit == EMPTY && now.exit == DIRECT_TAG) setOf(Loss.Lookups) else emptySet()
         val out = HashSet<Loss>()
+        // Equal protection levels can still send the same address to a different account.
+        if (was.exit != now.exit && Compiler.isTailscaleTag(was.exit) && Compiler.isTailscaleTag(now.exit))
+            out += Loss.TailnetOwner
         if (level(now) < level(was)) out += when {
             was.exit == TCP_ONLY && level(now) == 1 -> Loss.Udp
             was.exit == REJECT || was.exit == TCP_ONLY -> Loss.Unblocked
@@ -564,11 +573,11 @@ object RestoreTraffic {
 
             // Range lists once each, tested by binary search: one address between every two boundaries, those alike everywhere walked once.
             val parse = { l: Collection<String> -> l.mapNotNull(Compiler::ipv4) }
-            val homeRanges = Ranges(parse(all.flatMapTo(HashSet()) { it.home }))
+            val homeRanges = Ranges(parse(all.flatMapTo(HashSet()) { it.home.keys }))
             val localRanges = Ranges(parse(all.flatMapTo(HashSet()) { it.local }))
             val cidrLists = all.flatMap { c -> c.atoms("ip_cidr") + listOf(c.included.toSet(), c.excluded.toSet()) }.distinct().map(parse)
             val pool = Compiler.FAKE_RANGES.mapNotNull(Compiler::ipv4)
-            val bounds = (cidrLists.flatten().distinct() + parse(all.flatMap { it.home + it.local }.distinct()) + pool).flatMap { (a, l) -> val lo = if (l == 0) 0L else a and (0xFFFFFFFFL shl (32 - l)) and 0xFFFFFFFFL; listOf(lo, lo + (1L shl (32 - l))) }
+            val bounds = (cidrLists.flatten().distinct() + parse(all.flatMap { it.home.keys + it.local }.distinct()) + pool).flatMap { (a, l) -> val lo = if (l == 0) 0L else a and (0xFFFFFFFFL shl (32 - l)) and 0xFFFFFFFFL; listOf(lo, lo + (1L shl (32 - l))) }
                 .plus(listOf(0L, 1L shl 32, ip(PUBLIC), ip(PUBLIC) + 1)).toSortedSet().toList()
             val lists = cidrLists.map(::Ranges)
             val poolRanges = Ranges(pool)
@@ -667,7 +676,7 @@ object RestoreTraffic {
 
     /** Whether [a] goes as [b] does, for loss [l]: by its exits for a lower exit, by the way its questions go out for those, by its whole outcomes for what answered. */
     private fun alike(a: Duo, b: Duo, l: Loss?): Boolean {
-        val part = { o: Outcome -> when (l) { Loss.Unblocked, Loss.ToDirect, Loss.Udp -> o.exit; Loss.Lookups -> o.via ?: o.exit; else -> o } }
+        val part = { o: Outcome -> when (l) { Loss.Unblocked, Loss.ToDirect, Loss.TailnetOwner, Loss.Udp -> o.exit; Loss.Lookups -> o.via ?: o.exit; else -> o } }
         return part(a.was.out) == part(b.was.out) && part(a.now.out) == part(b.now.out)
     }
 
@@ -1026,6 +1035,11 @@ object RestoreTraffic {
             val p = parts(w).takeIf { it.isNotEmpty() } ?: return
             out += Note((before + list(p.map { it.first })).replaceFirstChar(Char::uppercase) + " " + verb(p.size > 1 || p[0].second) + ".", l, w)
         }
+        // The single-account restore sheet cannot describe a transfer between accounts.
+        val changed = (found.losses.keys + found.later.keys).filterTo(HashSet()) {
+            Loss.TailnetOwner in found.losses[it].orEmpty() || Loss.TailnetOwner in found.later[it].orEmpty()
+        }
+        if (changed.isNotEmpty()) out += Note(UNKNOWN, Loss.TailnetOwner, changed)
         val direct = with(Loss.ToDirect)
         if (Who.Default in direct) out += Note("The default route goes from ${Backup.label(current.route(current.defaultRoute)?.name, "a VPN")} to Direct.", Loss.ToDirect, setOf(Who.Default))
         say(direct.filterTo(HashSet()) { it is Who.App || it is Who.Site || it is Who.Rule || it == Who.NoApp }, Loss.ToDirect)

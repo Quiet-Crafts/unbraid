@@ -104,9 +104,7 @@ class EngineConfigMatrixTest {
         return JsonObject(o + (name to edited)).toString()
     }
 
-    @Test fun everyShapeTheCompilerProducesIsAcceptedByTheEngine() {
-        assumeTrue("SING_BOX not set", box != null)
-        val dir = kotlin.io.path.createTempDirectory("engine-matrix").toFile()
+    private fun cases(dir: File): Map<String, () -> String> {
         val cases = linkedMapOf<String, () -> String>(
             // 1. Direct as the default, nothing routed.
             "direct-default" to { compiled(dir, Setup(defaultRoute = DIRECT, home = Home())) },
@@ -228,6 +226,51 @@ class EngineConfigMatrixTest {
                     prefs = Prefs(filter = Filter(Filters.OWN, "192.168.178.53", routes = true, directApps = true))))
             },
         )
+        return cases
+    }
+
+    private fun goldenCases(): Map<String, () -> String> {
+        val dir = File("matrix")
+        val configs = cases(dir).toMutableMap()
+        val saved = javaClass.getResource("/tailnet-3.5.5-cases.jsonl")!!.readText().lines().filter { it.isNotBlank() } +
+            javaClass.getResource("/tailnet-3.5.5.json")!!.readText()
+        saved.forEachIndexed { index, text ->
+            configs["saved-$index"] = {
+                val setup = Json.decodeFromString(Setup.serializer(), text)
+                // One saved peer has no keys or endpoint. Check the refusal, then supply the matrix peer's details.
+                val peer = setup.home.wg
+                val ready = if (peer != null && peer.privateKey.isEmpty()) {
+                    val error = runCatching { compiled(dir, setup) }.exceptionOrNull()
+                    assertTrue(error is IllegalArgumentException && error.message.orEmpty().startsWith("Invalid WireGuard key"))
+                    val fixture = wg(1)
+                    setup.copy(home = setup.home.copy(wg = peer.copy(privateKey = fixture.privateKey,
+                        publicKey = fixture.publicKey, endpoint = fixture.endpoint)))
+                } else setup
+                compiled(dir, ready, ready.home.tsSuffixAllowed)
+            }
+        }
+        return configs
+    }
+
+    /** Exact compiler output from 0d3e3724. The OpenVPN test key stays in its original fixture. */
+    @Test fun singleAccountConfigsMatch355ByteForByte() {
+        val tls = javaClass.getResource("/ovpn/expressvpn.ovpn")!!.readText()
+            .substringAfter("<tls-auth>").substringBefore("</tls-auth>").lineSequence()
+            .filter { it.isNotBlank() && !it.startsWith("#") }.joinToString("\n")
+        val expected = javaClass.getResource("/compiler-3.5.5.jsonl")!!.readText()
+            .replace("\"<tls-auth>\"", JsonPrimitive(tls).toString()).lines().filter { it.isNotBlank() }
+        val cases = goldenCases().toSortedMap()
+        assertEquals(expected.size, cases.size)
+        cases.entries.forEachIndexed { index, (name, make) ->
+            // Keep the entire config out of assertion failure logs.
+            assertTrue("Compiler output changed for $name", expected[index] == "{\"$name\":${make()}}")
+        }
+    }
+
+    @Test fun everyShapeTheCompilerProducesIsAcceptedByTheEngine() {
+        assumeTrue("SING_BOX not set", box != null)
+        val dir = kotlin.io.path.createTempDirectory("engine-matrix").toFile()
+        val cases = cases(dir)
         val failures = mutableListOf<String>()
         fun report(name: String, out: String, ok: Boolean) {
             val first = out.lineSequence().firstOrNull { it.isNotBlank() }?.replace(ansi, "")?.trim().orEmpty()

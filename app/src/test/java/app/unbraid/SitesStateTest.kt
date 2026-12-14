@@ -59,7 +59,7 @@ class SitesStateTest {
 
     @Test fun answeredByTheTailnet() =
         cell(base.copy(home = Home(tailscale = true), sites = mapOf("nas.tail1.ts.net" to "it")), "nas.tail1.ts.net",
-            "Not applied: Tailscale answers ts.net names while Reach your tailnet is on", false, "home-ts", "reject")
+            "Not applied: Tailscale answers ts.net names while Reach your tailnet is on", false, Compiler.TS_TAG, "reject")
 
     /**
      * On Headscale only once Tailscale reports the domain the user allowed; before, the website applies.
@@ -86,7 +86,7 @@ class SitesStateTest {
 
     @Test fun answeredByAHeadscaleTailnet() {
         val s = base.copy(home = Home(tailscale = true, tsControlUrl = "https://hs.example.org", tsSuffixAllowed = "corp.example"), sites = mapOf("box.corp.example" to "it"))
-        cell(s, "box.corp.example", "Not applied: your tailnet answers this name while Reach your tailnet is on", false, "home-ts", "reject", reported = "corp.example")
+        cell(s, "box.corp.example", "Not applied: your tailnet answers this name while Reach your tailnet is on", false, Compiler.TS_TAG, "reject", reported = "corp.example")
         cell(s, "box.corp.example", "Italy", true, "r-it", "r-it")
         cell(s, "box.corp.example", "Italy", true, "r-it", "r-it", reported = "other.example")
         assertEquals("Direct · no apps elsewhere · 1 website, 1 not applied", summary(s, Profile("P", DIRECT, sites = s.sites), "corp.example"))

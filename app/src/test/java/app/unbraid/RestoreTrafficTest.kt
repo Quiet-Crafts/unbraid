@@ -26,6 +26,7 @@ import app.unbraid.data.WgConf
 import app.unbraid.data.WgPeer
 import app.unbraid.data.restoredFrom
 import app.unbraid.data.withoutSecrets
+import app.unbraid.vpn.Compiler
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -278,6 +279,30 @@ class RestoreTrafficTest {
             notes(here, here.copy(apps = mapOf("org.a" to DIRECT), sites = mapOf("example.com" to DIRECT))))
         val def = base.copy(defaultRoute = "k1")
         assertEquals(listOf("The default route can't connect now, because its route waits for a server's config. After the restore its traffic goes out."), notes(def, def.copy(defaultRoute = "nl")))
+    }
+
+    @Test fun identicalAddressesOnDifferentTailnetsChangeOwnerInEitherDirection() {
+        val cidr = "100.64.1.1/32"
+        fun config(action: String) = RestoreTraffic.Config(
+            """{"inbounds":[{"type":"tun"}],"route":{"rules":[{"ip_cidr":["$cidr"],$action}]}}""", base)
+        fun routed(tag: String) = config("\"outbound\":\"$tag\"")
+        fun walk(c: RestoreTraffic.Config) = RestoreTraffic.connect(c, setOf(OTHER), null, cidr.substringBefore('/'))!!
+        val first = routed(Compiler.TS_TAG)
+        val second = routed("ts-b2")
+        val refused = walk(config("\"action\":\"reject\""))
+        assertEquals(Outcome(REJECT), refused)
+        assertEquals(Outcome(Compiler.TS_TAG), walk(first))
+        assertEquals(Outcome("ts-b2"), walk(second))
+        for ((a, b) in listOf(first to second, second to first)) {
+            assertEquals(setOf(walk(a).exit), a.home[cidr])
+            val losses = RestoreTraffic.losses(walk(a), walk(b))
+            assertEquals(setOf(Loss.TailnetOwner), losses)
+            val found = RestoreTraffic.Found(mapOf(RestoreTraffic.Who.Home to losses))
+            assertEquals(Loss.TailnetOwner, RestoreTraffic.trafficNotes(found, base, false).single().loss)
+            assertTrue(RestoreTraffic.losses(walk(a), walk(a)).isEmpty())
+            assertEquals(setOf(Loss.Unblocked), RestoreTraffic.losses(refused, walk(a)))
+            assertTrue(RestoreTraffic.losses(walk(a), refused).isEmpty())
+        }
     }
 
     @Test fun aNarrowerHomeRangeIsSaidAtEitherEnd() {
@@ -544,9 +569,9 @@ class RestoreTrafficTest {
         val rule = DnsRule("lan", "192.168.178.10", "ts")
         val here = base.copy(home = Home(tailscale = true, subnets = listOf("192.168.178.0/24")), prefs = Prefs(dnsRules = listOf(rule)))
         val c = RestoreTraffic.compile(here, { emptySet() })!!
-        assertEquals(Outcome("home-ts", Resolver.Rule, "home-ts"), RestoreTraffic.connect(c, setOf(OTHER), "printer.lan"))
+        assertEquals(Outcome(Compiler.TS_TAG, Resolver.Rule, Compiler.TS_TAG), RestoreTraffic.connect(c, setOf(OTHER), "printer.lan"))
         // Its app's route does not decide it: the US route's app goes the same way.
-        assertEquals("home-ts", RestoreTraffic.connect(c, setOf("org.a"), "printer.lan")!!.exit)
+        assertEquals(Compiler.TS_TAG, RestoreTraffic.connect(c, setOf("org.a"), "printer.lan")!!.exit)
         // A rule whose tunnel can't reach its server refuses its names, at the lookup and at the connection.
         val unreachable = here.copy(home = here.home.copy(subnets = emptyList()))
         val off = RestoreTraffic.compile(unreachable, { emptySet() })!!

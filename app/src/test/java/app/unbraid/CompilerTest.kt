@@ -72,6 +72,32 @@ class CompilerTest {
         return Json.parseToJsonElement(out).jsonObject.also { assertRefusesOtherBlocks(it) }
     }
 
+    @Test fun inboundDenialIncludesEveryTailnetInEndpointOrder() {
+        val tags = listOf(Compiler.TS_TAG, "ts-b2", "ts-" + "0".repeat(32))
+        for (order in listOf(tags, tags.reversed())) {
+            val endpoints = JsonArray(order.map { tag ->
+                JsonObject(mapOf("type" to JsonPrimitive("tailscale"), "tag" to JsonPrimitive(tag)))
+            })
+            assertEquals(order, Compiler.inboundTags(endpoints).map { it.content })
+        }
+        for (other in listOf("", "ts", "ts-", "ts-X", "ts-a/b", "ts-a-b", "ts-" + "a".repeat(33),
+            "r-ts-b2", "home-wg", Compiler.TS_TAG + "2")) assertFalse(other, Compiler.isTailscaleTag(other))
+    }
+
+    @Test fun onlyCompilerDeclaresTheFirstTailnetTag() {
+        val root = File("src")
+        val declaration = "main/java/app/unbraid/vpn/Compiler.kt"
+        val literal = "\"${Compiler.TS_TAG}\""
+        val sources = root.walkTopDown().filter { it.extension in setOf("kt", "java", "kts") }
+        val uses = sources.flatMap { file ->
+            file.readLines().mapIndexedNotNull { index, line ->
+                if (literal !in line) null else if (file == root.resolve(declaration) && line.trim() == "const val TS_TAG = $literal")
+                    declaration else "${file.relativeTo(root)}:${index + 1}"
+            }
+        }.toList()
+        assertEquals(listOf(declaration), uses)
+    }
+
     private fun JsonObject.rules() = this["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
     private fun JsonObject.endpointTags() = this["endpoints"]!!.jsonArray.map { it.jsonObject["tag"]!!.jsonPrimitive.content }
     private fun JsonObject.excluded() = this["inbounds"]!!.jsonArray[0].jsonObject["exclude_package"]!!.jsonArray.map { it.jsonPrimitive.content }
@@ -384,7 +410,7 @@ class CompilerTest {
 
     @Test fun exampleRoutesEachAppToItsExit() {
         val c = compile(example)
-        assertEquals(listOf("r-nl", "r-us", "r-it", "home-ts"), c.endpointTags())
+        assertEquals(listOf("r-nl", "r-us", "r-it", Compiler.TS_TAG), c.endpointTags())
         assertEquals("r-nl", c["route"]!!.jsonObject["final"]!!.jsonPrimitive.content)
         val routed = c.rules().filter { it["outbound"] != null && it["package_name"] != null }
             .associate { it["outbound"]!!.jsonPrimitive.content to it["package_name"]!!.jsonArray.map { p -> p.jsonPrimitive.content } }
@@ -394,7 +420,7 @@ class CompilerTest {
 
     @Test fun homeBeatsLanAndAppRules() {
         val rules = compile(example).rules()
-        val home = rules.indexOfFirst { it["outbound"]?.jsonPrimitive?.content == "home-ts" }
+        val home = rules.indexOfFirst { it["outbound"]?.jsonPrimitive?.content == Compiler.TS_TAG }
         val lan = rules.indexOfFirst { it["outbound"]?.jsonPrimitive?.content == "direct" && it["ip_cidr"] != null }
         val app = rules.indexOfFirst { it["package_name"] != null }
         assertTrue(home in 0 until lan && lan < app)
@@ -410,7 +436,7 @@ class CompilerTest {
         val routes = listOf("dns-r-nl", "dns-r-us", "dns-r-it")
         // A tailnet address, or one in a home subnet behind Tailscale: every route and Direct ask through Tailscale, over UDP.
         for (ip in listOf("100.101.1.2", "192.168.178.5")) own(ip).let { d ->
-            for (t in routes + "dns-filter") { assertEquals("$ip $t", "home-ts", d[t]!!.str("detour")); assertEquals(ip, d[t]!!.str("server")); assertEquals("udp", d[t]!!.str("type")) }
+            for (t in routes + "dns-filter") { assertEquals("$ip $t", Compiler.TS_TAG, d[t]!!.str("detour")); assertEquals(ip, d[t]!!.str("server")); assertEquals("udp", d[t]!!.str("type")) }
             assertTrue(d.keys.none { it.startsWith("boot-") })
         }
         // Not at home: each route's own tunnel and straight out, as before. So is a tailnet address while the tailnet is off.
@@ -422,15 +448,15 @@ class CompilerTest {
         for (ip in listOf("192.168.1.5", "100.101.1.2")) own(ip, example.copy(home = wg)).let { d -> for (t in routes + "dns-filter") assertEquals("$ip $t", "home-wg", d[t]!!.str("detour")) }
         // A name the tailnet's DNS answers is looked up there and reached through Tailscale; any other name through the route.
         own("tls://box.tail1234.ts.net", suffix = "tail1234.ts.net").let { d ->
-            for (t in routes + "dns-filter") { assertEquals("home-ts", d[t]!!.str("detour")); assertEquals("dns-tailnet", d[t]!!.str("domain_resolver")) }
+            for (t in routes + "dns-filter") { assertEquals(Compiler.TS_TAG, d[t]!!.str("detour")); assertEquals("dns-tailnet", d[t]!!.str("domain_resolver")) }
             assertTrue(d.keys.none { it.startsWith("boot-") }); assertTrue("dns-tailnet" in d)
         }
         own("tls://dns.example.org").let { d -> assertEquals("r-nl", d["dns-r-nl"]!!.str("detour")); assertEquals("boot-r-nl", d["dns-r-nl"]!!.str("domain_resolver")) }
         // On another control server only the suffix the user allowed counts, never ts.net.
         val hs = example.copy(home = example.home.copy(tsControlUrl = "https://hs.example.org", tsSuffixAllowed = "hs.example.org"))
         assertEquals("r-nl", own("tls://box.tail1234.ts.net", hs, "hs.example.org")["dns-r-nl"]!!.str("detour"))
-        assertEquals("home-ts", own("tls://box.hs.example.org", hs, "hs.example.org")["dns-r-nl"]!!.str("detour"))
-        assertEquals("home-ts", own("100.101.1.2", hs)["dns-r-nl"]!!.str("detour"))
+        assertEquals(Compiler.TS_TAG, own("tls://box.hs.example.org", hs, "hs.example.org")["dns-r-nl"]!!.str("detour"))
+        assertEquals(Compiler.TS_TAG, own("100.101.1.2", hs)["dns-r-nl"]!!.str("detour"))
         // A suffix made of digits never turns a public address into a tailnet name.
         val digits = example.copy(home = example.home.copy(tsControlUrl = "https://hs.example.org", tsSuffixAllowed = "1.1"))
         assertEquals("r-nl", own("1.1.1.1", digits, "1.1")["dns-r-nl"]!!.str("detour"))
@@ -510,7 +536,7 @@ class CompilerTest {
         val tun = c["inbounds"]!!.jsonArray[0].jsonObject
         assertEquals(listOf("0.0.0.0/0", "192.168.0.0/16"), tun["route_address"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertFalse(tun["route_exclude_address"]!!.jsonArray.any { it.jsonPrimitive.content == "192.168.0.0/16" })
-        assertEquals(listOf("100.64.0.0/10", "192.168.0.0/16"), c.rules().first { it["outbound"]?.jsonPrimitive?.content == "home-ts" }["ip_cidr"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("100.64.0.0/10", "192.168.0.0/16"), c.rules().first { it["outbound"]?.jsonPrimitive?.content == Compiler.TS_TAG }["ip_cidr"]!!.jsonArray.map { it.jsonPrimitive.content })
         // A home WireGuard tunnel's ranges too, and its interface's own subnet when it lists no private ranges.
         val fritz = WgConf.parse(FRITZ, "Home")
         val wg = compile(example.copy(home = Home(wg = fritz.copy(allowedIps = listOf("192.168.1.0/16", "10.0.0.1/33")))))
@@ -555,13 +581,13 @@ class CompilerTest {
         val c = Json.parseToJsonElement(raw).jsonObject
         val refused = c.rules().first()["inbound"]!!.jsonArray.map { it.jsonPrimitive.content }
         assertEquals(c.endpointTags(), refused)
-        assertEquals(listOf("r-nl", "r-us", "r-it", "r-o1", "home-ts"), refused)
+        assertEquals(listOf("r-nl", "r-us", "r-it", "r-o1", Compiler.TS_TAG), refused)
     }
 
     /** A route without a tunnel refuses its apps' connections and lookups; the other routes keep running. */
     @Test fun aBlockedRouteRefusesItsAppsOnly() = listOf(false, true).forEach { lockdown ->
         val c = compile(example, lockdown, blocked = setOf("us"))
-        assertEquals(listOf("r-nl", "r-it", "home-ts"), c.endpointTags())
+        assertEquals(listOf("r-nl", "r-it", Compiler.TS_TAG), c.endpointTags())
         assertFalse(c.toString().contains("r-us"))
         val refused = c.rules().single { it["package_name"]?.jsonArray?.map { p -> p.jsonPrimitive.content } == listOf("com.a") }
         assertEquals("reject", refused["action"]!!.jsonPrimitive.content)
@@ -576,7 +602,7 @@ class CompilerTest {
         val c = compile(example, lockdown, blocked = setOf("nl"))
         val rules = c.rules()
         assertEquals(mapOf("action" to "reject", "no_drop" to "true"), rules.last().mapValues { it.value.jsonPrimitive.content })
-        assertTrue(rules.indexOfFirst { it["outbound"]?.jsonPrimitive?.content == "home-ts" } < rules.size - 1)
+        assertTrue(rules.indexOfFirst { it["outbound"]?.jsonPrimitive?.content == Compiler.TS_TAG } < rules.size - 1)
         assertTrue(rules.any { it["outbound"]?.jsonPrimitive?.content == "r-us" } && rules.any { it["outbound"]?.jsonPrimitive?.content == "r-it" })
         assertEquals(lockdown, rules.any { it["outbound"]?.jsonPrimitive?.content == "direct" && it["package_name"] != null })
         assertEquals("reject", c["dns"]!!.jsonObject["rules"]!!.jsonArray.last().jsonObject["action"]!!.jsonPrimitive.content)
@@ -640,7 +666,7 @@ class CompilerTest {
 
     @Test fun unusedRoutesDoNotConnect() {
         val c = compile(example.copy(apps = mapOf("com.a" to "us")))
-        assertEquals(listOf("r-nl", "r-us", "home-ts"), c.endpointTags())
+        assertEquals(listOf("r-nl", "r-us", Compiler.TS_TAG), c.endpointTags())
     }
 
     @Test fun directDefaultTunnelsOnlyAssignedApps() {
@@ -1008,7 +1034,7 @@ class CompilerTest {
         val c = compile(s)
         val ts = c["endpoints"]!!.jsonArray.map { it.jsonObject }.single { it["type"]!!.jsonPrimitive.content == "tailscale" }
         assertEquals("nas", ts["exit_node"]!!.jsonPrimitive.content)
-        assertTrue(c.rules().any { it["outbound"]?.jsonPrimitive?.content == "home-ts" && it["package_name"]?.jsonArray?.any { p -> p.jsonPrimitive.content == "com.n" } == true })
+        assertTrue(c.rules().any { it["outbound"]?.jsonPrimitive?.content == Compiler.TS_TAG && it["package_name"]?.jsonArray?.any { p -> p.jsonPrimitive.content == "com.n" } == true })
         assertFalse(c.endpointTags().contains("r-ts"))
     }
 
@@ -1073,7 +1099,7 @@ class CompilerTest {
                 )
                 val c = compile(s, lockdown, tsSuffix = "tail1234.ts.net")
                 val context = "home=$homeAccess default=$default lan=$lan lockdown=$lockdown"
-                val homeRules = c.rules().filter { it["outbound"]?.jsonPrimitive?.content == "home-ts" && it["ip_cidr"] != null }
+                val homeRules = c.rules().filter { it["outbound"]?.jsonPrimitive?.content == Compiler.TS_TAG && it["ip_cidr"] != null }
                 assertEquals(context, homeAccess, homeRules.isNotEmpty())
                 homeRules.forEach { rule ->
                     assertEquals(context, listOf("100.64.0.0/10") + subnets, rule["ip_cidr"]!!.jsonArray.map { it.jsonPrimitive.content })
@@ -1090,9 +1116,9 @@ class CompilerTest {
                 }
                 val ts = c["endpoints"]!!.jsonArray.map { it.jsonObject }.single { it["type"]!!.jsonPrimitive.content == "tailscale" }
                 assertEquals(context, "100.101.102.103", ts["exit_node"]!!.jsonPrimitive.content)
-                assertEquals(context, "home-ts", c.dnsServer("dns-r-ts")["detour"]!!.jsonPrimitive.content)
-                assertEquals(context, when (default) { DIRECT -> "direct"; "ts" -> "home-ts"; else -> "r-nl" }, c["route"]!!.jsonObject["final"]!!.jsonPrimitive.content)
-                if (default != "ts") assertTrue(context, c.rules().any { it["outbound"]?.jsonPrimitive?.content == "home-ts" && it["package_name"]?.jsonArray?.any { p -> p.jsonPrimitive.content == "com.n" } == true })
+                assertEquals(context, Compiler.TS_TAG, c.dnsServer("dns-r-ts")["detour"]!!.jsonPrimitive.content)
+                assertEquals(context, when (default) { DIRECT -> "direct"; "ts" -> Compiler.TS_TAG; else -> "r-nl" }, c["route"]!!.jsonObject["final"]!!.jsonPrimitive.content)
+                if (default != "ts") assertTrue(context, c.rules().any { it["outbound"]?.jsonPrimitive?.content == Compiler.TS_TAG && it["package_name"]?.jsonArray?.any { p -> p.jsonPrimitive.content == "com.n" } == true })
                 assertTrue(context, c.rules().any { it["outbound"]?.jsonPrimitive?.content == "r-us" && it["package_name"]?.jsonArray?.any { p -> p.jsonPrimitive.content == "com.a" } == true })
             }
         }
@@ -1190,7 +1216,7 @@ class CompilerTest {
     @Test fun homeAndLanRulesFollowEveryResolve() {
         val rules = compile(example).rules()
         rules.withIndex().filter { it.value["action"]?.jsonPrimitive?.content == "resolve" }.forEach { (i, _) ->
-            assertEquals("home-ts", rules[i + 1]["outbound"]!!.jsonPrimitive.content)
+            assertEquals(Compiler.TS_TAG, rules[i + 1]["outbound"]!!.jsonPrimitive.content)
         }
         // A rule of your own: its own resolve is followed at once by its own tunnel, never by an address rule.
         val own = compile(ruled(DnsRule("lan", "192.168.1.1", "ts"), DnsRule("corp.example", "192.168.1.2", "wg"))).rules()

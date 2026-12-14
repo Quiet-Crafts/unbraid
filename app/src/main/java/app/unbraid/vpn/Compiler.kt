@@ -13,6 +13,7 @@ import app.unbraid.data.Manual
 import app.unbraid.data.OvpnLink
 import app.unbraid.data.Socks5Link
 import app.unbraid.data.SsLink
+import app.unbraid.data.tailnetId
 import app.unbraid.data.TsLink
 import app.unbraid.data.validWgKey
 import app.unbraid.data.WgLink
@@ -44,7 +45,19 @@ import kotlinx.serialization.json.putJsonObject
 object Compiler {
     const val NORD_DNS = "103.86.96.100"
     const val NORD_TP = "103.86.96.108"
+    /** The first account only. Account operations always use the exact endpoint tag. */
     const val TS_TAG = "home-ts"
+
+    internal fun isTailscaleTag(tag: String) = tag == TS_TAG || tag.startsWith("ts-") && tailnetId.matches(tag.substring(3))
+
+    /** Deny inbound connections on every endpoint, including accounts with no exit route. */
+    internal fun inboundTags(endpoints: JsonArray) = endpoints.map { entry ->
+        val endpoint = entry.jsonObject
+        val tag = endpoint.getValue("tag") as JsonPrimitive
+        check(isTailscaleTag(tag.content) == (endpoint["type"] == JsonPrimitive("tailscale")))
+        tag
+    }
+
     /** Marker the app hands the engine only on a trusted Wi-Fi; real network names never enter the config. */
     const val TRUSTED_WIFI = "unbraid-trusted"
     /** The tunnel's own address and prefix, as [UnbraidVpn] gives them to Android. */
@@ -619,7 +632,7 @@ object Compiler {
                     })
                 }
             }
-            putJsonArray("endpoints") {
+            val endpoints = buildJsonArray {
                 active.filter { shared[it.id] == "r-${it.id}" }.forEach { r ->
                     when (val l = i.links.getValue(r.id)) {
                         // The provider's own multi-hop is one ordinary tunnel to the entry's server: no detour.
@@ -642,6 +655,7 @@ object Compiler {
                     tsExit?.let { put("exit_node", it) }
                 })
             }
+            put("endpoints", endpoints)
             putJsonArray("outbounds") {
                 add(obj("type" to "direct", "tag" to "direct"))
                 active.filter { shared[it.id] == "r-${it.id}" }.forEach { r -> (i.links[r.id] as? WgLink)?.peer?.vmess?.let { add(vmess(tag(r.id), it)) } }
@@ -664,9 +678,8 @@ object Compiler {
                 putJsonArray("rules") {
                     // The tunnels carry the phone's own connections and their replies, never new ones a server or peer
                     // opens: those would reach the phone, its network and the home network through another route.
-                    val tunnels = active.filter { shared[it.id] == "r-${it.id}" && (i.links[it.id] is WgLink || i.links[it.id] is OvpnLink) }.map { tag(it.id) } +
-                        listOfNotNull("home-wg".takeIf { homeWg != null }, TS_TAG.takeIf { ts })
-                    if (tunnels.isNotEmpty()) add(obj("inbound" to JsonArray(tunnels.map(::JsonPrimitive)), "action" to "reject"))
+                    val tunnels = inboundTags(endpoints)
+                    if (tunnels.isNotEmpty()) add(obj("inbound" to JsonArray(tunnels), "action" to "reject"))
                     // An app on Block gets nothing, on any route: before its lookups are taken over, the home network, the LAN, a
                     // website's route and its own.
                     if (deniedOwners.isNotEmpty()) add(obj("package_name" to deniedOwners, "action" to "reject", "no_drop" to true))

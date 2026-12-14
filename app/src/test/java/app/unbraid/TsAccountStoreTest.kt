@@ -4,6 +4,7 @@ import app.unbraid.data.Store
 import app.unbraid.data.TS_CLEANUP_PENDING
 import app.unbraid.data.TsChange
 import app.unbraid.ui.canStartTsBrowser
+import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.Redact
 import app.unbraid.vpn.TsLogin
 import org.junit.Assert.*
@@ -20,7 +21,7 @@ class TsAccountStoreTest {
     private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
     private val dir by lazy { tmp.newFolder() }
     private val store by lazy { Store(dir) { key } }
-    private val a = "home-ts"
+    private val a = Compiler.TS_TAG
     private val b = "ts-b"
     private fun both() {
         store.registerTs(b)

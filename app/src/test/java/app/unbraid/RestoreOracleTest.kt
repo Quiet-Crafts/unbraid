@@ -201,6 +201,14 @@ class RestoreOracleTest {
     private fun height(exit: String) = if (exit == REJECT || exit == RestoreTraffic.TCP_ONLY || exit == RestoreTraffic.EMPTY) 2 else if (exit == "direct") 0 else 1
     private fun guard(r: Resolver?) = if (r == Resolver.Filter) 2 else if (r == Resolver.Provider) 1 else 0
 
+    private val tailnetOwners = setOf(Compiler.TS_TAG, "ts-b2", "ts-c3")
+
+    @Test fun changingTailnetOwnerAndLiftingARefusalAreDifferent() {
+        val outcomes = (tailnetOwners + REJECT).map { Outcome(it) }
+        for (before in outcomes) for (after in outcomes)
+            assertEquals(weaker(before, after, false), RestoreTraffic.losses(before, after))
+    }
+
     private fun weaker(a: Outcome, b: Outcome, lookup: Boolean): Set<Loss> {
         // A hold keeps traffic off Direct: lifted to Direct, it is a refusal lifted, and Direct.
         if (a.exit == RestoreTraffic.HELD && b.exit == "direct") return setOf(Loss.Unblocked, Loss.ToDirect)
@@ -208,6 +216,7 @@ class RestoreOracleTest {
         // A question answered on the phone loses only by being sent out Direct.
         if (RestoreTraffic.EMPTY in listOf(a.exit, b.exit)) return if (a.exit == RestoreTraffic.EMPTY && b.exit == "direct") setOf(Loss.Lookups) else emptySet()
         val l = mutableSetOf<Loss>()
+        if (a.exit in tailnetOwners && b.exit in tailnetOwners && a.exit != b.exit) l += Loss.TailnetOwner
         if (height(b.exit) < height(a.exit)) l += if (a.exit == RestoreTraffic.TCP_ONLY) { if (b.exit == "direct") Loss.Unblocked else Loss.Udp }
             else if (a.exit == REJECT) Loss.Unblocked else if (lookup) Loss.Lookups else Loss.ToDirect
         // Refused before, out on the phone's own connection after: Direct too.
@@ -232,7 +241,7 @@ class RestoreOracleTest {
 
     // The spec of what a loss is said for, as the restore sheet's model states it.
     private fun alike(a: Duo, b: Duo, l: Loss?) = when (l) {
-        Loss.Unblocked, Loss.ToDirect, Loss.Udp -> a.was.out.exit == b.was.out.exit && a.now.out.exit == b.now.out.exit
+        Loss.Unblocked, Loss.ToDirect, Loss.TailnetOwner, Loss.Udp -> a.was.out.exit == b.was.out.exit && a.now.out.exit == b.now.out.exit
         Loss.Lookups -> (a.was.out.via ?: a.was.out.exit) == (b.was.out.via ?: b.was.out.exit) && (a.now.out.via ?: a.now.out.exit) == (b.now.out.via ?: b.now.out.exit)
         else -> a.was.out == b.was.out && a.now.out == b.now.out
     }
