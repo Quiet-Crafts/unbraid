@@ -73,7 +73,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -138,6 +137,8 @@ data class VpnState(
     val applied: Int = 0,
     /** [Setup.hashCode] of the last setup the engine refused (the one before it still runs): a profile switch is undone. */
     val refused: Int = 0,
+    /** Status keyed by the exact endpoint tag, for this engine start only. */
+    val tsAccounts: Map<String, TsAccountStatus> = emptyMap(),
 ) {
     enum class Phase { Off, Connecting, On, Paused }
 
@@ -362,36 +363,53 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         }
 
         /** Logs this device out of its tailnet, which needs the engine running. False if it isn't, or the control server didn't confirm. */
-        suspend fun tailscaleLogout(): Boolean {
-            if (state.value.phase != VpnState.Phase.On) return false
-            val call = bg.async { runCatching { Libbox.newStandaloneCommandClient().tailscaleLogout(Compiler.TS_TAG) }.isSuccess }
-            return withTimeoutOrNull(8_000) { call.await() } == true
+        suspend fun tailscaleLogout(tag: String = Compiler.TS_TAG): Boolean = commands.logout(bg, tag) { binding ->
+            if (!validRequest(binding)) return@logout null
+            val client = runCatching { Libbox.newStandaloneCommandClient() }.getOrNull() ?: return@logout null
+            TsCommands.LogoutCall({ runCatching { client.tailscaleLogout(tag) }.isSuccess }, client::disconnect) {
+                synchronized(Unbraid.store) {
+                    if (tag == Compiler.TS_TAG && state.value.tsAccounts[tag]?.binding === binding) tsDevices.forget()
+                    state.update { it.loggedOut(binding) }
+                    commands.retireMissing()
+                }
+            }
         }
 
         /** The ping attempt the Devices sheet shows; kept apart from [state], which it changes every second. */
         val pinger = Pinger()
-        /** The engine's pings, one session at a time: [PingRunner] does every open and close on its own thread. */
-        private val pingRunner by lazy {
-            PingRunner(pinger, PingOpener { ip, onReply, onEnd ->
-                val session = runCatching {
-                    Libbox.newStandaloneCommandClient().startTailscalePing(Compiler.TS_TAG, ip, object : TailscalePingHandler {
-                        override fun onPingResult(r: TailscalePingResult) {
-                            val path = pingPath(r.isDirect, r.peerRelay.orEmpty(), r.derpRegionCode.orEmpty())
-                            onReply(PingReply(r.latencyMs, path, r.error?.ifEmpty { null }))
-                        }
-                        // The engine's own failure ends the attempt: its receive loop returns after this.
-                        override fun onError(message: String?) = onEnd(message?.ifEmpty { null } ?: "the ping stopped")
-                    })
-                }.onFailure { Log.w(TAG, "ping: ${logLine(it)}") }.getOrThrow()
-                PingSession { session.close() }
-            }, PingThread())
+        private fun validRequest(binding: TsBinding): Boolean {
+            val writer = runCatching { Unbraid.store.tsWriter(binding.tag) }.getOrNull() ?: return false
+            return state.value.accepts(binding, writer, Unbraid.store.setup.value.home)
+        }
+
+        private val commands by lazy {
+            TsCommands(lock, { tag -> state.value.takeIf { it.phase == VpnState.Phase.On }?.tsAccounts?.get(tag) },
+                PingRunner(pinger, pingOpener(Compiler.TS_TAG), PingThread()), ::pingOpener) { status, ip ->
+                validRequest(status.binding) && status.permitsPing(ip, Unbraid.store.setup.value.home)
+            }
+        }
+
+        private fun pingOpener(tag: String) = PingOpener { ip, onReply, onEnd ->
+            val session = runCatching {
+                Libbox.newStandaloneCommandClient().startTailscalePing(tag, ip, object : TailscalePingHandler {
+                    override fun onPingResult(r: TailscalePingResult) {
+                        val path = pingPath(r.isDirect, r.peerRelay.orEmpty(), r.derpRegionCode.orEmpty())
+                        onReply(PingReply(r.latencyMs, path, r.error?.ifEmpty { null }))
+                    }
+                    // The engine's own failure ends the attempt: its receive loop returns after this.
+                    override fun onError(message: String?) = onEnd(message?.ifEmpty { null } ?: "the ping stopped")
+                })
+            }.onFailure { Log.w(TAG, "ping: ${logLine(it)}") }.getOrThrow()
+            PingSession { session.close() }
         }
 
         /** Pings [ip], the address of [peerId], through Tailscale: five replies or ten seconds, one attempt at a time. */
-        fun ping(peerId: String, ip: String) = pingRunner.ping(peerId, ip)
+        fun ping(peerId: String, ip: String, tag: String = Compiler.TS_TAG) {
+            commands.ping(peerId, ip, tag)
+        }
 
         /** Ends the running attempt: its replies stop with it and its session closes on the ping's own thread. */
-        fun stopPing() = pingRunner.stop()
+        fun stopPing() = commands.stop()
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -730,11 +748,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             val installed = state.value
             state.value = VpnState(VpnState.Phase.On, System.currentTimeMillis(), installed.servers, blockedText(setup, picked.blocked), tsSuffix = lastInput?.tsSuffix,
                 lockdown = isLockdownEnabled, alwaysOn = isAlwaysOn, stuck = stuck(setup, picked.blocked), engine = starts,
-                applied = if (picked.blocked.values.none { it is LinkPicker.Waiting }) setup.hashCode() else 0, tsRouting = installed.tsRouting)
+                applied = if (picked.blocked.values.none { it is LinkPicker.Waiting }) setup.hashCode() else 0, tsRouting = installed.tsRouting,
+                tsAccounts = installed.tsAccounts)
             stopWanted = false
             AfterUpdate.on(this)
             notify(setup)
-            if (state.value.tsRouting != null) watchTailscale()
+            if (state.value.tsAccounts.isNotEmpty()) watchTailscale()
             // Anything edited while connecting is picked up here: only the applied setup is skipped.
             // Setup edits and sign-ins/outs both change what the engine must run.
             // From the Block setting the tunnel was built with, not Android's now: one turned on or off during the start
@@ -746,7 +765,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             wifiNames.start(store.setup)
             watch = combine(store.setup, store.accounts, store.restores, app.unbraid.data.ProtonDirectory.revocations) { s, a, _, _ -> s to a }.debounce { (s, _) ->
                 // Edits in a row are taken together, but one that moves apps off Direct or turns Disguise on doesn't wait.
-                if (LinkPicker.leavesDirect(applied, s, s.activeRoutes.mapTo(HashSet()) { it.id }, lastInput?.tsSuffix, store.tsSuffix) || LinkPicker.tightensDisguise(applied, s)) 0L else 400L
+                if (tailnetRefusal(s) || LinkPicker.leavesDirect(applied, s, s.activeRoutes.mapTo(HashSet()) { it.id }, lastInput?.tsSuffix, store.tsSuffix) || LinkPicker.tightensDisguise(applied, s)) 0L else 400L
             }.onEach { (s, a) ->
                 val allowed = s.activeRoutes.filter { it.imported && Health.eligible(it) }.map { it.id }.toSet()
                 state.update { it.copy(notAnswering = it.notAnswering intersect allowed) }
@@ -758,7 +777,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     val revoked = lastInput?.let { input ->
                         FakePool.revokedProtonRoutes(input.setup, links, appliedAccounts, a).any { it in links }
                     } == true
-                    revoked || policyRecovery.reloadNeeded(ranRestores != store.restoreGeneration, s != applied || a != appliedAccounts, (s to a) == rejected)
+                    revoked || tailnetRefusal(s) || policyRecovery.reloadNeeded(ranRestores != store.restoreGeneration, s != applied || a != appliedAccounts, (s to a) == rejected)
                 }) scope.launch { reload() }
             }.launchIn(scope)
             // A Mullvad list read anywhere (a server picker too) that changes which relays it owns: routes checked again.
@@ -809,13 +828,14 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             leftOut.filter { it == packageName || it in direct && it !in unsure && knownIds[it] == uidOf(it) }.ifEmpty { listOf(packageName) }
         }
         fun put(out: List<String>): Boolean = blockingTun(out)?.let { b -> runCatching { tun?.close() }; tun = b; leftOut = out; blocks = true; true } ?: false
-        return runCatching {
+        return ensureBlockingTunnel(replace = {
             if (blocks && tun != null && may() == leftOut) true // the one there already does
             // Checked again with it up: an app changed meanwhile comes inside.
             else put(may()) && (may() == leftOut || put(may()))
-        }.onFailure { Log.e(TAG, "block: ${logLine(it)}") }.getOrNull()
-            ?: runCatching { put(listOf(packageName)) }.getOrNull()
-            ?: (tun != null && runCatching { prepare(this) == null }.getOrDefault(false)) // the one there stays, with nothing behind it
+        }, fallback = {
+            Log.e(TAG, "block: ${logLine(it)}")
+            put(listOf(packageName))
+        }, existing = { tun != null && runCatching { prepare(this) == null }.getOrDefault(false) })
     }
 
     /**
@@ -959,7 +979,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             requireCurrent(seen)
             tsDevices.forget() // a new engine: what the last one reported is gone until it says otherwise
             synchronized(wifiLock) { markerServed = false; resetDue = false }
-            engine("The connection engine couldn't start.") { srv.startOrReloadService(json, OverrideOptions()) }
+            startWithGrants(input.setup, { store.setup.value.home }) {
+                engine("The connection engine couldn't start.") { srv.startOrReloadService(json, OverrideOptions()) }
+            }
             requireCurrent(seen)
             tcpOnly = udpless
             restarting = false
@@ -986,11 +1008,13 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val eligibleImports = setup.activeRoutes.filter { it.imported && Health.eligible(it) && it.id in links }.map { it.id }.toSet()
         // Published after tags and running: whoever sees this engine number also sees the tunnels it runs. The new
         // engine numbers its connections afresh; stats read the new servers when they first see them.
-        state.update { old ->
+        synchronized(store) { state.update { old ->
             val next = if (fresh) old.restarted(starts) else old.copy(notAnswering = old.notAnswering intersect eligibleImports)
-            next.copy(servers = links.filter { (id, link) -> link !is app.unbraid.data.TsLink || id in tsRouting?.routes.orEmpty() }
-                .mapValues { it.value.server }, tsRouting = next.tsRouting?.takeIf { it == tsRouting } ?: tsRouting)
-        }
+            next.installed(input.setup.home, tsRouting, json, fresh, ::writer).copy(
+                servers = links.filter { (id, link) -> link !is app.unbraid.data.TsLink || id in tsRouting?.routes.orEmpty() }
+                .mapValues { it.value.server })
+        } }
+        commands.retireMissing()
         // After tags and running, which stats label new connections by; also when only the setup changed (a city that
         // resolves to the same server is still another place in the history).
         if (fresh || was != setup) app.unbraid.stats.Stats.post { app.unbraid.stats.Collector.retimeNow() }
@@ -1094,7 +1118,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         requireCurrent(ranRestores)
         tsDevices.forget() // a new engine: what the last one reported is gone until it says otherwise
         synchronized(wifiLock) { markerServed = false; resetDue = false }
-        srv.startOrReloadService(json, OverrideOptions())
+        startWithGrants(input.setup, { store.setup.value.home }) {
+            srv.startOrReloadService(json, OverrideOptions())
+        }
         requireCurrent(ranRestores)
         tcpOnly = Compiler.tcpOnly(json)
         // As a start publishes it: the DNS server each tunnel is checked with is the restored config's own, never the one
@@ -1114,9 +1140,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             tsRouting?.routes.orEmpty().associateWith { Compiler.TS_TAG }
         val tsServers = input.links.filterKeys { it in tsRouting?.routes.orEmpty() }.mapValues { it.value.server }
         probe = input.probe
-        state.update { it.restarted(starts).copy(servers = it.servers - offline - tsIds + tsServers, tsRouting = tsRouting) }
+        state.update { it.restarted(starts).installed(input.setup.home, tsRouting, json, writer = ::writer)
+            .copy(servers = it.servers - offline - tsIds + tsServers) }
         lastGood = json
-        if (tsRouting != null) watchTailscale()
+        if (state.value.tsAccounts.isNotEmpty()) watchTailscale()
     }
 
     private var pool: Job? = null
@@ -1144,13 +1171,16 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 when (step) {
                     FakePool.Step.Nothing, FakePool.Step.Wait -> {}
                     FakePool.Step.Exhausted -> if (!exhaustedSaid) { exhaustedSaid = true; Log.w(TAG, "fake IPs: block used up before the next move is due, new lookups fail until then") }
-                    FakePool.Step.Rotate -> when (FakePool.move { gone -> restoreLastGood(srv, Compiler.nextBlock(last, false).takeIf { !gone }, gone, move = true) }) {
-                        FakePool.Outcome.Ran -> if (ranRestores != store.restoreGeneration) lose(RESTORE_REFUSED) else {
-                            exhaustedSaid = false; Log.i(TAG, "fake IPs: moved to the next block"); retime()
+                    FakePool.Step.Rotate -> {
+                        val outcome = FakePool.move { gone ->
+                            restoreLastGood(srv, Compiler.nextBlock(last, false).takeIf { !gone }, gone, move = true)
                         }
-                        FakePool.Outcome.Kept -> Log.w(TAG, "fake IPs: move not started, tried again at the next check")
-                        FakePool.Outcome.Failed -> lose("Connection lost")
-                        FakePool.Outcome.Superseded -> lose(RESTORE_REFUSED)
+                        when {
+                            outcome == FakePool.Outcome.Superseded || outcome == FakePool.Outcome.Ran && ranRestores != store.restoreGeneration -> lose(RESTORE_REFUSED)
+                            outcome.mustHoldTraffic(lastInput?.setup, store.setup.value.home) -> lose("Connection lost")
+                            outcome == FakePool.Outcome.Kept -> Log.w(TAG, "fake IPs: move not started, tried again at the next check")
+                            else -> { exhaustedSaid = false; Log.i(TAG, "fake IPs: moved to the next block"); retime() }
+                        }
                     }
                 }
             }
@@ -1220,7 +1250,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             // And a running tunnel without the disguise its provider now asks for: never plain while a disguised one is fetched.
             val socksChanged = setup.activeRoutes.any { r -> r.socks5 != null && r != applied?.route(r.id) } ||
                 localExits.keys.any { it !in ready.links }
-            val stopNow = socksChanged || ready.blocked.any { (id, e) -> (e is AuthException || e is LinkPicker.Unsuited) && id in links } ||
+            val stopNow = tailnetRefusal(setup) || socksChanged || ready.blocked.any { (id, e) -> (e is AuthException || e is LinkPicker.Unsuited) && id in links } ||
                 ready.blocked.keys.any { id -> setup.route(id)?.via != null && (id in links || applied?.let { LinkPicker.movedOnto(it, setup, id) } == true) } ||
                 ready.blocked.keys.any { id -> applied?.let { LinkPicker.movedOntoDisguised(it, setup, id) } == true } ||
                 links.keys.any { id -> setup.route(id)?.via != applied?.route(id)?.via || plain(setup, id) } ||
@@ -1267,7 +1297,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         ranRestores = seen
         state.update { it.copy(error = blockedText(setup, picked.blocked), stuck = stuck(setup, picked.blocked)) }
         notify(setup)
-        if (state.value.tsRouting != null && ts == null) watchTailscale()
+        if (state.value.tsAccounts.isNotEmpty() && ts == null) watchTailscale()
         if (pinRetry != null && store.restoreGeneration == seen) {
             if (!pinRetry.isCurrent()) {
                 // A change during native start or publish wins. Keep the neighbors and restore just the stale trial.
@@ -1294,11 +1324,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // requires a disguise. Recover with the offending routes blocked, exactly as after a failed restart.
         // Likewise a running engine that would answer a saved rule's names the old way: recovered with them refused, once.
         val outcome = FakePool.afterFailure(restarted || LinkPicker.plainRoutes(store.setup.value, lastInput?.setup, lastInput?.links.orEmpty()).isNotEmpty() ||
+            tailnetRefusal(store.setup.value) ||
             lastInput?.let { FakePool.unruled(it, store.setup.value) || FakePool.blockedProton(it, links, appliedAccounts, store.accounts.value) !== it } == true,
             { ranRestores == store.restoreGeneration }) { restoreLastGood(srv) }
         restarting = false
         if (outcome == FakePool.Outcome.Superseded || ranRestores != store.restoreGeneration) lose(RESTORE_REFUSED)
-        else if (outcome == FakePool.Outcome.Failed) lose(Redact.message(e, "Connection lost"))
+        else if (outcome.mustHoldTraffic(lastInput?.setup, store.setup.value.home)) lose(Redact.message(e, "Connection lost"))
         else {
             // A retry of the running setup that failed before any engine restart is tried again later; one that restarted
             // every tunnel isn't, so a failing server never takes all apps offline every few minutes (a network change
@@ -1755,10 +1786,13 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     private fun installation(pkg: String) = InstallState.read(packageManager, pkg, includeArchived = true)
 
+    private fun tailnetRefusal(saved: Setup) = tailnetRefusal(lastInput?.setup, saved.home)
+
     private fun verifiedSetup(setup: Setup): Setup {
         val observed = HashMap<String, InstallState>()
         val resolved = setup.resolveWaiting(System.currentTimeMillis(), { pkg -> installation(pkg).also { observed[pkg] = it } }, effective = true)
-        return resolved.checkedApps { pkg -> verifiedIdentity(setup, pkg, observed[pkg]) }
+        val checked = resolved.checkedApps { pkg -> verifiedIdentity(setup, pkg, observed[pkg]) }
+        return verifiedSetup(lastInput?.setup, checked, store.setup.value.home)
     }
 
     private fun packagesSharing(pkg: String): Set<String>? =
@@ -1803,105 +1837,79 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         p.online, p.exitNode, p.exitNodeOption, p.shareeNode, p.lastSeen,
     )
 
-    /** Stop exposing the retiring endpoint before native replacement starts. */
+    private fun writer(tag: String) = runCatching { store.tsWriter(tag) }.getOrDefault(0L)
+
+    /** Invalidate the binding under the same lock as publication, before waiting for native callbacks. */
     private fun withdrawTailscale() {
-        state.update { it.copy(tsRouting = null, tsExitNodes = emptyList(), tsLoginUrl = null, tsState = null, tsAnnounced = null) }
+        synchronized(store) { state.update { it.withAccounts(emptyMap()) } }
+        commands.retireMissing()
         runCatching { ts?.close() }
         ts = null
+    }
+
+    private fun status(ep: TailscaleEndpointStatus, binding: TsBinding): TsAccountStatus {
+        val groups = buildList {
+            val gs = ep.userGroups()
+            while (gs.hasNext()) {
+                val g = gs.next()
+                val peers = g.peers()
+                add(TsGroup(g.loginName, g.displayName, buildList { while (peers.hasNext()) add(peer(peers.next())) }))
+            }
+        }
+        return TsAccountStatus(binding, ep.backendState, ep.authURL.ifEmpty { null }, ep.self?.let(::peer),
+            groups, ep.networkName, Compiler.tsSuffix(ep.magicDNSSuffix))
     }
 
     private fun watchTailscale() {
         val mine = session
         val engine = state.value.engine
-        val writer = store.tsWriter(Compiler.TS_TAG)
-        val currentEngine = { session == mine && state.value.engine == engine && state.value.tsRouting != null &&
-            writer > 0 && writer == store.tsWriter(Compiler.TS_TAG) }
         ts = runCatching {
             Libbox.newStandaloneCommandClient().subscribeTailscaleStatus(object : TailscaleStatusHandler {
-                /** The engine start ([starts]) Tailscale was last seen Running on: a sign-in it then wants puts the tailnet's rules in doubt ([TsDns.lost]). */
-                private var ranOn: Int? = null
-
                 override fun onError(message: String?) { Log.w(TAG, "tailscale: ${logText(message)}") }
                 override fun onStatusUpdate(u: TailscaleStatusUpdate) {
-                    if (!currentEngine()) return
-                    val token = tsDevices.begin() // a clear from here on wins over this status, which may be an old engine's
-                    val it = u.endpoints()
-                    if (!it.hasNext()) { synchronized(store) { if (currentEngine()) tsDevices.forget() }; return }
-                    val ep = it.next()
-                    if (ep.endpointTag != Compiler.TS_TAG) return
-                    val self = ep.self?.let(::peer)
-                    val groups = buildList {
-                        val gs = ep.userGroups()
-                        while (gs.hasNext()) {
-                            val g = gs.next()
-                            val peers = g.peers()
-                            add(TsGroup(g.loginName, g.displayName, buildList { while (peers.hasNext()) add(peer(peers.next())) }))
+                    val snapshot = state.value
+                    if (session != mine || snapshot.engine != engine) return
+                    val installed = snapshot.tsAccounts
+                    val stream = TsStatusStream(installed)
+                    val token = tsDevices.begin()
+                    val endpoints = u.endpoints()
+                    if (!endpoints.hasNext()) {
+                        val first = installed[Compiler.TS_TAG]?.binding ?: return
+                        synchronized(store) {
+                            if (session == mine && state.value.accepts(first, writer(first.tag), store.setup.value.home)) tsDevices.forget()
+                        }
+                        return
+                    }
+                    // DNS can block. Read it outside the lock and check the binding again before any side effect.
+                    val all = generateSequence { if (endpoints.hasNext()) endpoints.next() else null }
+                    stream.read(all.iterator(), { it.endpointTag }, ::status, { server?.tailscaleDNSConfig(it) }) { report ->
+                        synchronized(store) {
+                            if (session == mine) publishStatus(report, token)
                         }
                     }
-                    val nodes = TsDevices.exitNodes(groups)
-                    val suffix = Compiler.tsSuffix(ep.magicDNSSuffix)
-                    val directory = TsDevices.directory(ep.backendState, self, groups, ep.networkName)
-                    val loginChanged = recordLogin(ep, token, directory, nodes, suffix) ?: return
-                    updateDns(ep, suffix, loginChanged)
-                }
-
-                private fun recordLogin(ep: TailscaleEndpointStatus, token: Int, directory: TsDirectory?,
-                    nodes: List<TsNode>, suffix: String?): Boolean? = synchronized(store) {
-                    if (!currentEngine()) return null
-                    tsDevices.publish(token, directory)
-                    val reported = if (ep.backendState == "Running") suffix else store.tsSuffix
-                    // How this phone signed in is decided before the screen hears the status, and before the key is erased
-                    // (a key the engine ran with is the fallback answer). The label is written first so the screen finds it.
-                    val ran = lastInput?.setup?.home?.tsAuthKey
-                    val was = store.tsSignIn
-                    val now = TsLogin.signIn(ep.backendState, was, tsTry.value, ran != null)
-                    if (now != was) store.tsSignIn = now
-                    val authUrl = if (ep.backendState == "Running") "" else ep.authURL
-                    state.update { s ->
-                        if (session != mine || s.engine != engine || s.tsRouting == null) s
-                        else s.copy(tsLoginUrl = authUrl.ifEmpty { null }, tsState = ep.backendState, tsExitNodes = nodes, tsAnnounced = reported)
-                    }
-                    // Signed in: the key is single-use and no longer needed. Only the key the engine ran with goes: a newer
-                    // one saved meanwhile stays.
-                    if (ep.backendState == "Running") {
-                        tsTry.value = null
-                        if (ran != null) store.update { st -> if (st.home.tsAuthKey == ran) st.copy(home = st.home.copy(tsAuthKey = null)) else st }
-                    }
-                    // The sign-in pages' way around the exit opens with a sign-in link and closes only once signed in: a
-                    // restarted engine reports no link at first, which must not close it (each reload restarts Tailscale).
-                    // Compared with what the engine runs, so a reload that failed is tried again on the next status.
-                    tsLoginPending = TsLogin.pending(authUrl, ep.backendState, tsLoginPending)
-                    lastInput?.let { it.tsLoginPending != tsLoginPending } == true
-                }
-
-                private fun updateDns(ep: TailscaleEndpointStatus, suffix: String?, loginChanged: Boolean) {
-                    // Retry pending recovery. The speed-test queue checks whether a test still owns the switch.
-                    if (ep.backendState == "Running" && store.tsTestFrom != null) SpeedTest.restoreNode()
-                    // The tailnet's own DNS rules: read (outside the store's lock) only from a Running engine, kept as the
-                    // last known copy ([TsDns.publish]), only while this connection runs (checked again under the store's
-                    // lock, so a sign-out meanwhile wins). The setup watcher reloads for a changed copy like any other setting.
-                    // The rules are the live tailnet settings of the engine running now (the command server's own instance),
-                    // never those of the status object that brought the news, and that engine answers "available": false
-                    // unless its Tailscale is Running: a late status of an earlier engine can't confirm a copy.
-                    val rules = if (ep.backendState == "Running") TsDns.parse(runCatching { server?.tailscaleDNSConfig(Compiler.TS_TAG) }.getOrNull()) else null
-                    val suffixChanged = synchronized(store) {
-                        if (!currentEngine()) return
-                        val lost = TsDns.lost(ranOn, starts, ep.backendState)
-                        if (ep.backendState == "Running") ranOn = starts
-                        if (store.setup.value.let { TsDns.publish(it, rules, ep.backendState, true, lost) !== it }) store.update { st -> TsDns.publish(st, rules, ep.backendState, session == mine, lost) }
-                        // The tailnet's own domain is only known once signed in: reload so DNS routes it to Tailscale. Rules and
-                        // domain are saved first, so one restart takes the sign-in, the domain and the rules together.
-                        val suffixChanged = ep.backendState == "Running" && suffix != store.tsSuffix
-                        if (suffixChanged) store.tsSuffix = suffix
-                        suffixChanged
-                    }
-                    if (loginChanged || suffixChanged) scope.launch { reload() }
                 }
             })
         }.onFailure { Log.w(TAG, "tailscale status: ${logLine(it)}") }.getOrNull()
     }
 
-    /** Counts connections ended ([stopEngine]): a stop from outside applies only to the one it was sent for. */
+    private fun publishStatus(report: TsAccountStatus, token: Int) {
+        val tag = report.binding.tag
+        val effects = state.value.publishStatus(report, writer(tag), store.setup.value, store.tsSuffix,
+            if (tag == Compiler.TS_TAG && !report.dnsReady) store.tsSignIn else null,
+            tsTry.value, lastInput, tsLoginPending) ?: return
+        state.publishTs(effects, { store.update(it) }) {
+            tsDevices.publish(token, effects.status.directory)
+            effects.signIn?.let { store.tsSignIn = it }
+        }
+        if (effects.retired != null) commands.retireMissing()
+        if (effects.recover && store.tsTestFrom != null) SpeedTest.restoreNode()
+        if (effects.clearAttempt) tsTry.value = null
+        effects.eraseKey?.let { store.update(it) }
+        effects.loginPending?.let { tsLoginPending = it }
+        if (effects.saveSuffix) store.tsSuffix = effects.status.suffix
+        if (effects.reload) scope.launch { reload() }
+    }
+
     @Volatile private var session = 0
     /** Android or the engine ended the connection: said, like a failed connect, unless that one had already ended. */
     private fun stoppedOutside(why: String, revoked: Boolean = false) {
@@ -1919,7 +1927,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         pool?.cancel(); pool = null; exhaustedSaid = false
         stopWifiTrust()
         wifiNames.stop()
-        state.update { it.copy(notAnswering = emptySet(), tsRouting = null, tsExitNodes = emptyList()) }
+        synchronized(store) { state.update { it.withAccounts(emptyMap()).copy(notAnswering = emptySet()) } }
         generation++
         session++
         retry?.cancel(); retry = null; retryTicket++; retries = 0; retrying = emptyMap(); net.onChange = null; refusals = emptyMap(); gone = emptyMap(); failing = emptySet()
@@ -2134,7 +2142,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 // Whatever this instance still had waiting (provider answers, a stop from outside) is about its own connection.
                 generation++
                 session++
-                runCatching { ts?.close() }; ts = null; tsDevices.forget() // killed without stopEngine: no list outlives its engine
+                withdrawTailscale(); tsDevices.forget() // killed without stopEngine: no list outlives its engine
                 // Closing the command server alone leaves a running engine (and its own copy of the tunnel) alive.
                 runCatching { server?.closeService() }
                 runCatching { server?.close() }
@@ -2726,3 +2734,7 @@ internal fun logLine(e: Throwable, debug: Boolean = app.unbraid.BuildConfig.DEBU
 
 /** Engine text for logcat: cleaned in debug builds, left out in release ones (see [logLine]). */
 internal fun logText(text: String?, debug: Boolean = app.unbraid.BuildConfig.DEBUG): String = if (debug) Redact.clean(text) else "(not logged)"
+
+/** Android can return no replacement without throwing. Keep a still-authorized tunnel with no engine behind it. */
+internal inline fun ensureBlockingTunnel(replace: () -> Boolean, fallback: (Throwable) -> Boolean, existing: () -> Boolean): Boolean =
+    runCatching(replace).getOrElse { failure -> runCatching { fallback(failure) }.getOrDefault(false) } || existing()

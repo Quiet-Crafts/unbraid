@@ -1,0 +1,310 @@
+package app.unbraid.vpn
+
+import app.unbraid.data.Home
+import app.unbraid.data.TailnetAccount
+import app.unbraid.data.TailnetRefusals
+import app.unbraid.data.TsDnsRoute
+import app.unbraid.data.Setup
+import app.unbraid.data.TailnetIdentity
+import app.unbraid.data.TailnetState
+import app.unbraid.data.TailnetDns
+import app.unbraid.data.complete
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+/** Created only after a start succeeds. A replacement gets a new binding even if it uses the same tag. */
+class TsBinding(val tag: String, val engine: Int, val writer: Long, val routing: Compiler.TailscaleRouting?,
+                val identity: TailnetIdentity?, val grants: Set<String>?)
+
+/** The unfiltered status. Only the directory drops hidden peers and secondary addresses. */
+data class TsAccountStatus(
+    val binding: TsBinding,
+    val backendState: String? = null,
+    val loginUrl: String? = null,
+    val self: TsPeer? = null,
+    val groups: List<TsGroup> = emptyList(),
+    val network: String? = null,
+    val suffix: String? = null,
+    val dns: TsDns.Live? = null,
+    val ran: Boolean = false,
+    val sequence: Long = 0,
+    val dnsReady: Boolean = false,
+) {
+    val exitNodes by lazy { TsDevices.exitNodes(groups) }
+    val directory by lazy { TsDevices.directory(backendState, self, groups, network) }
+    val running get() = backendState == "Running"
+}
+
+internal fun VpnState.withAccounts(accounts: Map<String, TsAccountStatus>): VpnState {
+    val first = accounts[Compiler.TS_TAG]
+    return copy(tsAccounts = accounts, tsRouting = first?.binding?.routing, tsState = first?.backendState,
+        tsLoginUrl = first?.loginUrl, tsExitNodes = first?.exitNodes.orEmpty(), tsAnnounced = first?.suffix)
+}
+
+internal fun VpnState.installed(home: Home, routing: Compiler.TailscaleRouting?, config: String,
+                               fresh: Boolean = true, writer: (String) -> Long): VpnState {
+    val accounts = buildMap<String, TsAccountStatus> {
+        fun bind(tag: String, routes: Compiler.TailscaleRouting?, identity: TailnetIdentity?, grants: Set<String>?) {
+            val prior = if (fresh) null else tsAccounts[tag] ?: return
+            val old = prior?.binding
+            val generation = writer(tag)
+            if (old != null && (generation <= 0 || generation != old.writer)) return
+            if (old != null && old.routing == routes && old.grants == grants && (grants == null || old.identity == identity)) {
+                put(tag, prior)
+                return
+            }
+            val binding = TsBinding(tag, engine, generation, routes, identity, grants)
+            put(tag, prior?.copy(binding = binding) ?: TsAccountStatus(binding))
+        }
+        if (routing != null) {
+            val identity = home.confirmedFirst()
+            bind(Compiler.TS_TAG, routing, identity, when {
+                home.tailnets.isEmpty() && home.tsDualList.isEmpty() -> null
+                identity == null || !home.tailscale -> emptySet()
+                else -> home.tsDualList.toSet()
+            })
+        }
+        // Saved accounts may be reserved or absent from the config that actually started.
+        if (home.tailnets.isNotEmpty()) {
+            val tags = Json.parseToJsonElement(config).jsonObject["endpoints"]?.jsonArray.orEmpty()
+                .map { it.jsonObject }.filter { it["type"]?.jsonPrimitive?.content == "tailscale" }
+                .map { it.getValue("tag").jsonPrimitive.content }
+            for (account in home.tailnets) {
+                val tag = "ts-${account.id}"
+                if (account.state != TailnetState.SignedOutBlocked && tag in tags)
+                    bind(tag, null, account.identity, if (account.state == TailnetState.Confirmed && account.identity?.complete() == true) account.confirmed.toSet() else emptySet())
+            }
+        }
+    }
+    return withAccounts(accounts)
+}
+
+internal fun VpnState.accepts(binding: TsBinding, writer: Long, saved: Home): Boolean =
+    engine == binding.engine && tsAccounts[binding.tag]?.binding === binding && writer > 0 && binding.writer == writer &&
+        (if (binding.tag == Compiler.TS_TAG) {
+            if (binding.grants == null) saved.tailnets.isEmpty() && saved.tsDualList.isEmpty()
+            else binding.identity == saved.confirmedFirst() && (binding.grants.isEmpty() ||
+                saved.tailscale && saved.tsDualList.containsAll(binding.grants))
+        } else saved.tailnets.any {
+            "ts-${it.id}" == binding.tag && it.state != TailnetState.SignedOutBlocked && it.identity == binding.identity &&
+                (binding.grants.isNullOrEmpty() || it.state == TailnetState.Confirmed && it.confirmed.containsAll(binding.grants))
+        })
+
+internal fun VpnState.withdraw(binding: TsBinding): VpnState =
+    if (tsAccounts[binding.tag]?.binding !== binding) this else withAccounts(tsAccounts - binding.tag)
+
+/** Invalidate in-flight commands and DNS, but keep listening if the requested stop fails. */
+internal fun VpnState.loggedOut(binding: TsBinding): VpnState {
+    if (binding.tag != Compiler.TS_TAG) return withdraw(binding)
+    val old = tsAccounts[binding.tag]?.takeIf { it.binding === binding } ?: return this
+    val next = TsBinding(binding.tag, engine, binding.writer, binding.routing, binding.identity, binding.grants?.let { emptySet() })
+    val status = if (old.backendState == "NeedsLogin") old.copy(binding = next)
+        else TsAccountStatus(next, ran = old.ran, sequence = old.sequence)
+    return withAccounts(tsAccounts + (binding.tag to status))
+}
+
+/** Each subscription captures the installed bindings before reading any native objects. */
+internal class TsStatusStream(private val installed: Map<String, TsAccountStatus>) {
+    fun <T> read(endpoints: Iterator<T>, tag: (T) -> String, convert: (T, TsBinding) -> TsAccountStatus,
+                 dns: (String) -> String?, publish: (TsAccountStatus) -> Unit) {
+        val sequence = reports.incrementAndGet()
+        val running = mutableListOf<TsAccountStatus>()
+        for (endpoint in endpoints) {
+            val binding = installed[tag(endpoint)]?.binding ?: continue
+            val status = convert(endpoint, binding)
+            val report = status.copy(sequence = sequence, loginUrl = status.loginUrl.takeUnless { status.running })
+            publish(report)
+            if (report.running) running += report
+        }
+        for (report in running) {
+            val answer = TsDns.report(runCatching { dns(report.binding.tag) }.getOrNull())
+            publish(report.copy(dns = answer, dnsReady = true))
+        }
+    }
+
+    private companion object { val reports = AtomicLong() }
+}
+
+/** Effects decided from a single snapshot. Only the first account can change the login or the exit. */
+internal class TsPublication(
+    val status: TsAccountStatus,
+    val retired: TsAccountStatus?,
+    val save: ((Setup) -> Setup)?,
+    val publishDevices: Boolean = false,
+    val signIn: String? = null,
+    val clearAttempt: Boolean = false,
+    val eraseKey: ((Setup) -> Setup)? = null,
+    val loginPending: Boolean? = null,
+    val saveSuffix: Boolean = false,
+    val reload: Boolean = false,
+    val recover: Boolean = false,
+)
+
+/** A late DNS read cannot change a newer report, even on the same engine. */
+internal fun VpnState.publishStatus(report: TsAccountStatus, writer: Long, saved: Setup,
+    suffix: String?, signIn: String?, attempt: String?, input: Compiler.Input?, loginPending: Boolean): TsPublication? {
+    val binding = report.binding
+    val tag = binding.tag
+    if (!accepts(binding, writer, saved.home)) return null
+    val previous = tsAccounts.getValue(tag)
+    val home = tag == Compiler.TS_TAG
+    val backend = report.backendState ?: return null
+    if (report.dnsReady && previous.sequence != report.sequence) return null
+    if (!report.dnsReady && previous.sequence >= report.sequence) return null
+    val status = if (report.dnsReady) previous.copy(dns = report.dns, dnsReady = true)
+        else report.copy(suffix = if (report.running) report.suffix else if (home) suffix else previous.suffix,
+            ran = previous.ran || report.running)
+    fun next(s: Setup): Setup {
+        if (home) return TsDns.publish(s, status.dns?.rules, backend, true,
+            TsDns.lost(binding.engine.takeIf { previous.ran }, binding.engine, backend))
+        val other = s.home.tailnets.singleOrNull() ?: return s
+        if (other.state != TailnetState.Confirmed || tag != "ts-${other.id}") return s
+        if (status.running && other.identity?.complete() == true && status.dns?.rules?.identity() == other.identity &&
+            TsDns.sameServer(other.controlUrl, other.identity.server)) return s
+        if (!status.running && backend != "NeedsLogin" && backend != "NeedsMachineAuth") return s
+        val pending = other.copy(state = TailnetState.Pending, identity = null, confirmed = emptyList(),
+            reserved = (other.reserved + other.confirmed).distinct())
+        return s.copy(home = s.home.copy(tailnets = listOf(pending)))
+    }
+    val checked = if (report.dnsReady || !report.running) next(saved) else saved
+    val retired = if (accepts(binding, writer, checked.home)) null else {
+        val pending = TsBinding(tag, binding.engine, writer, binding.routing, null, emptySet())
+        previous.copy(binding = pending, dns = null)
+    }
+    val published = if (retired == null) status else status.copy(binding = retired.binding)
+    val save = if (checked !== saved) ::next else null
+    if (!home) return TsPublication(published, retired, save)
+
+    val key = input?.setup?.home?.tsAuthKey
+    val initial = !report.dnsReady
+    val running = initial && status.running
+    val method = if (initial) TsLogin.signIn(backend, signIn, attempt, key != null) else signIn
+    val pending = if (initial) TsLogin.pending(status.loginUrl.orEmpty(), backend, loginPending) else loginPending
+    val suffixChanged = report.dnsReady && status.suffix != suffix
+    // Keep the suffix and the DNS rules in one reload, even when the answer takes a while.
+    return TsPublication(published, retired, save, publishDevices = initial, signIn = method.takeIf { it != signIn },
+        clearAttempt = running, eraseKey = if (!running || key == null) null else { s ->
+            if (s.home.tsAuthKey == key) s.copy(home = s.home.copy(tsAuthKey = null)) else s
+        }, loginPending = pending.takeIf { initial }, saveSuffix = suffixChanged,
+        reload = !running && (suffixChanged || input != null && pending != input.tsLoginPending),
+        recover = running)
+}
+
+/** Under the store lock, retire grants before a potentially slow save and sign in before showing Running. */
+internal fun MutableStateFlow<VpnState>.publishTs(effects: TsPublication, save: ((Setup) -> Setup) -> Unit,
+                                                before: () -> Unit) {
+    fun put(status: TsAccountStatus) = update { it.withAccounts(it.tsAccounts + (status.binding.tag to status)) }
+    effects.retired?.let { put(it) }
+    effects.save?.let(save)
+    if (effects.publishDevices) before()
+    put(effects.status)
+}
+
+private fun TailnetDns.identity() = TailnetIdentity(controlUrl, tailnet, user)
+
+internal fun Home.confirmedFirst(live: TailnetDns? = tsDns): TailnetIdentity? =
+    tailnets.singleOrNull()?.homeIdentity?.takeIf {
+        it.complete() && TsDns.sameServer(tsControlUrl, it.server) && tsDns?.confirmed == true &&
+            tsDns.identity() == it && live?.confirmed == true && live.identity() == it
+    }
+
+internal fun TsAccountStatus.permitsPing(ip: String, saved: Home): Boolean {
+    val grants = binding.grants ?: return saved.tailnets.isEmpty() && saved.tsDualList.isEmpty()
+    val cidr = if (':' in ip) "$ip/128" else "$ip/32"
+    val live = dns?.rules ?: return false
+    if (saved.tailnets.size != 1) return false
+    val account = saved.tailnets.first()
+    if (!running || cidr !in grants || cidr in account.reserved || cidr in account.disputed ||
+        binding.identity != live.identity()) return false
+    return if (binding.tag == Compiler.TS_TAG) saved.tailscale && saved.tsDns?.confirmed == true &&
+        binding.identity == saved.confirmedFirst() && cidr in saved.tsDualList
+    else binding.tag == "ts-${account.id}" && account.state == TailnetState.Confirmed &&
+        binding.identity == account.identity && cidr in account.confirmed
+}
+
+/** Keep the installed server, even on a server change. Both controls remain reserved and neither earns grants.
+ * A superseded suffix is also a refused domain, with no resolvers. */
+private fun TailnetAccount.mergeRefusals(saved: TailnetAccount?): TailnetAccount {
+    if (saved == null) return this
+    val controls = (lastRefusals?.controlUrls ?: setOf(controlUrl)) +
+        (saved.lastRefusals?.controlUrls ?: setOf(saved.controlUrl))
+    val source = saved.lastRefusals?.copy(controlUrls = controls)
+        ?: TailnetRefusals(saved.controlUrl, saved.suffix, saved.splitDns, saved.searchDomains, controls)
+    val nextSuffix = saved.suffix ?: suffix
+    val extra = suffix?.takeIf { it != nextSuffix }?.let { TsDnsRoute(it, emptyList()) }
+    val routes = (splitDns + saved.splitDns + listOfNotNull(extra)).distinct()
+    val search = (searchDomains + saved.searchDomains).distinct()
+    val merged = TailnetRefusals(controlUrl, nextSuffix, routes, search, setOf(controlUrl))
+    return copy(suffix = nextSuffix, splitDns = routes, searchDomains = search,
+        lastRefusals = source.takeUnless { it == merged })
+}
+
+/** A hot reload or a restore may remove grants. Only a fresh connection can start with a larger list. */
+internal fun Setup.restrictTailnets(saved: Home): Setup {
+    if (home.tailnets.size > 1 || saved.tailnets.size > 1) {
+        // Unsupported account count. Keep the refusals, but grant neither account any shared address.
+        val all = home.tailnets + saved.tailnets
+        val reserved = (all.flatMap { it.reserved + it.confirmed } + home.tsDualList + saved.tsDualList).distinct()
+        val disputed = all.flatMap { it.disputed }.distinct()
+        val blocked = all.distinctBy { it.id }.map {
+            it.copy(state = TailnetState.SignedOutBlocked, homeIdentity = null, confirmed = emptyList(),
+                reserved = reserved, disputed = disputed)
+        }
+        val reduced = home.copy(tailscale = home.tailscale && saved.tailscale, tsDualList = emptyList(), tailnets = blocked)
+        return if (reduced == home) this else copy(home = reduced)
+    }
+    val old = home.tailnets.firstOrNull()
+    val now = saved.tailnets.firstOrNull()
+    val access = home.tailscale && saved.tailscale
+    if (old == null && now == null && home.tsDualList.isEmpty() && saved.tsDualList.isEmpty())
+        return if (access == home.tailscale) this else copy(home = home.copy(tailscale = access))
+    val sameFirst = home.tsControlUrl == saved.tsControlUrl &&
+        home.confirmedFirst() != null && home.confirmedFirst() == saved.confirmedFirst()
+    val sameOther = old != null && now != null && old.id == now.id && old.controlUrl == now.controlUrl &&
+        old.identity == now.identity && old.state == now.state
+    val disputed = (old?.disputed.orEmpty() + now?.disputed.orEmpty()).distinct()
+    val reserved = (old?.reserved.orEmpty() + now?.reserved.orEmpty()).toMutableSet()
+    val first = if (access && sameFirst) home.tsDualList.intersect(saved.tsDualList.toSet()) else emptySet()
+    val other = if (sameOther && old.state == TailnetState.Confirmed && old.identity?.complete() == true &&
+        TsDns.sameServer(old.controlUrl, old.identity.server)) old.confirmed.intersect(now.confirmed.toSet()) else emptySet()
+    reserved += (home.tsDualList + saved.tsDualList) - first - disputed.toSet()
+    reserved += (old?.confirmed.orEmpty() + now?.confirmed.orEmpty()) - other - disputed.toSet()
+    val blocked = reserved + disputed
+    val account = (old?.mergeRefusals(now) ?: now)?.let {
+        it.copy(homeIdentity = it.homeIdentity.takeIf { sameFirst }, state = if (sameOther) it.state else TailnetState.SignedOutBlocked,
+            confirmed = (other - blocked).toList(), disputed = disputed, reserved = reserved.toList())
+    }
+    val reduced = home.copy(tailscale = access, tsDualList = (first - blocked).toList(), tailnets = listOfNotNull(account))
+    return if (reduced == home) this else copy(home = reduced)
+}
+
+/** A requested single-account switch can turn on. A restore starts from the old switch instead. */
+internal fun verifiedSetup(previous: Setup?, checkedSetup: Setup, saved: Home): Setup {
+    val checked = checkedSetup.restrictTailnets(saved)
+    if (previous == null) return checked
+    val allowed = previous.restrictTailnets(checked.home).home
+    return checked.copy(home = checked.home.copy(tsDualList = allowed.tsDualList, tailnets = allowed.tailnets))
+}
+
+internal fun tailnetRefusal(installed: Setup?, saved: Home) =
+    installed != null && installed.restrictTailnets(saved) !== installed
+
+internal fun requireGrants(setup: Setup, saved: Home) {
+    check(!tailnetRefusal(setup, saved)) { "Tailscale permissions changed" }
+}
+
+/** Consent can change while the native start is running. Read it again before publishing that engine. */
+internal inline fun startWithGrants(setup: Setup, saved: () -> Home, start: () -> Unit) {
+    requireGrants(setup, saved())
+    start()
+    requireGrants(setup, saved())
+}
+
+/** Even a running engine must give way to the blocking tunnel if it still grants access that was withdrawn. */
+internal fun FakePool.Outcome.mustHoldTraffic(installed: Setup?, saved: Home): Boolean =
+    this == FakePool.Outcome.Failed || this == FakePool.Outcome.Superseded || tailnetRefusal(installed, saved)

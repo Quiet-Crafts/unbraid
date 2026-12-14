@@ -1,0 +1,66 @@
+package app.unbraid
+
+import java.io.File
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** The Android service cannot run on the JVM. Check its calls separately from the decisions in TsStatusTest. */
+class TsConsentWiringTest {
+    private val source = File("src/main/java/app/unbraid/vpn/UnbraidVpn.kt").readText()
+        .replace(Regex("//[^\\n]*"), "").replace(Regex("\\s+"), "")
+
+    private fun body(name: String) = source.substringAfter("fun$name(", "").substringBefore("privatefun")
+        .substringBefore("privatesuspendfun").also { check(it.isNotBlank()) { "Missing $name" } }
+
+    private fun guardedStart(name: String) {
+        val text = body(name)
+        val guard = "startWithGrants(input.setup,{store.setup.value.home}){"
+        val start = "srv.startOrReloadService(json,OverrideOptions())"
+        assertTrue("$name must check the current grants around the native start",
+            text.contains(guard) && text.substringAfter(guard).substringBefore('}').contains(start))
+    }
+
+    @Test fun applyGuardsNativeStart() = guardedStart("apply")
+
+    @Test fun restoreGuardsNativeStart() = guardedStart("restoreLastGood")
+
+    @Test fun failedInstallChecksRunningGrantsBeforeKeepingTraffic() {
+        val failure = body("install").substringAfter("FakePool.afterFailure(", "")
+        assertTrue(failure.contains("if(outcome.mustHoldTraffic(lastInput?.setup,store.setup.value.home))lose("))
+    }
+
+    @Test fun watcherSkipsDelayAndReloadsEvenAfterARejectedEdit() {
+        val watch = body("connect").substringAfter(".debounce{(s,_)->", "")
+        assertTrue(watch.substringBefore(".onEach").contains("if(tailnetRefusal(s)||"))
+        assertTrue(watch.substringAfter(".onEach", "").contains("revoked||tailnetRefusal(s)||"))
+        assertTrue(body("reload").contains("valstopNow=tailnetRefusal(setup)||"))
+        assertTrue(source.contains("funtailnetRefusal(saved:Setup)=tailnetRefusal(lastInput?.setup,saved.home)"))
+    }
+
+    @Test fun refusalForcesRecoveryEvenBeforeTheEngineWasReplaced() {
+        val condition = body("install").substringAfter("FakePool.afterFailure(", "").substringBefore(",{ranRestores")
+        assertTrue(condition.contains("||tailnetRefusal(store.setup.value)||"))
+    }
+
+    @Test fun verifiedSetupCutsAgainstTheInstalledAndLatestSavedGrants() {
+        assertTrue(body("verifiedSetup").contains("returnverifiedSetup(lastInput?.setup,checked,store.setup.value.home)"))
+        assertTrue(body("restoreLastGood").contains("::verifiedSetup"))
+    }
+
+    @Test fun rotationAndRecoveryKeepTheTunnelWhileStoppingTheEngine() {
+        val rotation = body("watchPool").substringAfter("FakePool.move", "")
+        assertTrue(rotation.contains("outcome.mustHoldTraffic(lastInput?.setup,store.setup.value.home)->lose("))
+        val loss = body("lose")
+        assertTrue(loss.contains("if(destroyed||!block())"))
+        assertTrue(loss.substringAfter("!block()", "").contains("stopEngine(keepTun=true)"))
+        assertTrue(body("block").contains("ensureBlockingTunnel("))
+        assertTrue(body("stopEngine").contains("if(!keepTun){runCatching{tun?.close()}"))
+    }
+
+    @Test fun nativeLogoutProvidesDisconnectForTheSameClient() {
+        val logout = body("tailscaleLogout")
+        assertTrue(logout.contains("valclient=runCatching{Libbox.newStandaloneCommandClient()}"))
+        assertTrue(logout.contains("client.tailscaleLogout(tag)"))
+        assertTrue(logout.contains("client::disconnect"))
+    }
+}

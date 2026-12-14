@@ -5,6 +5,15 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** One answer to a ping: how long it took and how it travelled, or the error that came instead of an answer. */
 data class PingReply(val ms: Double?, val path: String?, val error: String?)
@@ -139,9 +148,9 @@ class PingRunner(
     private var deadline: (() -> Unit)? = null
 
     /** Pings [ip], the address of [peerId]: [pinger] starts the attempt, and [worker] takes over the session before it. */
-    fun ping(peerId: String, ip: String) {
+    fun ping(peerId: String, ip: String, via: PingOpener = opener, remaining: () -> Long = { limitMs }) {
         val token = pinger.start(peerId, ip)
-        worker.execute { run(token, ip) }
+        worker.execute { run(token, ip, via, remaining) }
     }
 
     /** Ends the running attempt: its replies stop landing, and its session closes on [worker]. */
@@ -151,11 +160,11 @@ class PingRunner(
     }
 
     /** Attempt [token]'s turn: what an earlier attempt left open closes, then [ip] opens if it still runs. */
-    private fun run(token: Int, ip: String) {
+    private fun run(token: Int, ip: String, via: PingOpener, remaining: () -> Long) {
         closeCurrent()
         if (!pinger.isCurrent(token)) return // a newer ping or a stop took over: nothing to open
         val s = runCatching {
-            opener.open(
+            via.open(
                 ip,
                 { r -> if (pinger.reply(token, r)) worker.execute { closeIf(token) } }, // the fifth reply: end it
                 { why -> if (pinger.fail(token, why)) worker.execute { closeIf(token) } }, // the engine's own failure
@@ -171,7 +180,7 @@ class PingRunner(
         }
         session = s
         sessionToken = token
-        deadline = worker.schedule(limitMs) { if (pinger.timeout(token)) closeIf(token) }
+        deadline = worker.schedule(remaining().coerceAtLeast(0)) { if (pinger.timeout(token)) closeIf(token) }
     }
 
     /** Closes attempt [token]'s session, and only that one: the close of a replaced attempt closes nothing of the new. */
@@ -185,5 +194,76 @@ class PingRunner(
         val s = session
         session = null
         if (s != null) runCatching { s.close() } // a close that fails changes nothing the page shows
+    }
+}
+
+/** Native commands take a tag only. Hold the engine lifecycle lock through dispatch. */
+internal class TsCommands(private val lock: Mutex, private val current: (String) -> TsAccountStatus?,
+                          private val runner: PingRunner, private val open: (String) -> PingOpener,
+                          private val allowed: (TsAccountStatus, String) -> Boolean) {
+    private class Request(val binding: TsBinding)
+    @Volatile private var active: Request? = null
+
+    class LogoutCall(val send: () -> Boolean, val disconnect: () -> Unit, val confirmed: () -> Unit = {})
+
+    suspend fun logout(scope: CoroutineScope, tag: String, timeout: Long = 8_000, prepare: (TsBinding) -> LogoutCall?): Boolean {
+        val binding = current(tag)?.binding ?: return false
+        val started = System.nanoTime()
+        return withTimeoutOrNull(timeout) {
+            withContext(Dispatchers.IO) {
+                // The waiter owns the lock. A native call can outlive coroutine cancellation.
+                lock.withLock {
+                    if (current(tag)?.binding !== binding) return@withLock false
+                    val client = prepare(binding) ?: return@withLock false
+                    try {
+                        ensureActive()
+                        val call = scope.async(Dispatchers.IO) {
+                            ensureActive()
+                            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < timeout && client.send()
+                        }
+                        try {
+                            call.await().also { if (it) client.confirmed() }
+                        } finally { call.cancel() }
+                    } finally { runCatching { client.disconnect() } }
+                }
+            }
+        } == true
+    }
+
+    @Synchronized fun ping(peer: String, ip: String, tag: String) {
+        val binding = current(tag)?.binding ?: run {
+            stop()
+            runner.pinger.fail(runner.pinger.start(peer, ip), "the ping didn't start")
+            return
+        }
+        val request = Request(binding)
+        active = request
+        val started = System.nanoTime()
+        fun remaining() = 10_000L - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+        fun live() = active === request && current(tag)?.binding === binding && remaining() > 0
+        runner.ping(peer, ip, PingOpener { address, reply, end ->
+            // Only the ping worker waits for the lifecycle lock. Never block a native callback on it.
+            runBlocking {
+                var session: PingSession? = null
+                withTimeoutOrNull(remaining()) {
+                    lock.withLock {
+                        val status = checkNotNull(current(tag))
+                        check(live() && allowed(status, address))
+                        session = open(tag).open(address, { if (live()) reply(it) }, { if (live()) end(it) })
+                    }
+                }
+                checkNotNull(session)
+            }
+        }, ::remaining)
+    }
+
+    @Synchronized fun retireMissing() {
+        val binding = active?.binding ?: return
+        if (current(binding.tag)?.binding !== binding) stop()
+    }
+
+    @Synchronized fun stop() {
+        active = null
+        runner.stop()
     }
 }

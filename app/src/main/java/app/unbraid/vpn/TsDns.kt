@@ -4,6 +4,7 @@ import app.unbraid.data.DnsRules
 import app.unbraid.data.Setup
 import app.unbraid.data.Sites
 import app.unbraid.data.TailnetDns
+import app.unbraid.data.reserveFirst
 import app.unbraid.data.TsDnsRoute
 import app.unbraid.data.TsDnsServer
 import kotlinx.serialization.Serializable
@@ -31,7 +32,8 @@ object TsDns {
     private val json = Json { ignoreUnknownKeys = true }
 
     @Serializable private class Report(val available: Boolean, val controlURL: String = "", val tailnet: String = "", val selfUser: String = "",
-                                       val magicDNSSuffix: String = "", val routes: List<Route>? = null)
+                                       val magicDNSSuffix: String = "", val routes: List<Route>? = null,
+                                       val searchDomains: List<String>? = null)
     @Serializable private class Route(val domain: String, val resolvers: List<Resolver> = emptyList())
     @Serializable private class Resolver(val addr: String = "", val tailnet: Boolean = false, val useWithExitNode: Boolean = false)
 
@@ -46,12 +48,20 @@ object TsDns {
      * it never displaces an ordinary route. Resolvers keep the admin's order; a damaged or oversized one stays as "" so its
      * route can't be used, rather than quietly falling to the next.
      */
-    fun parse(text: String?): TailnetDns? {
+    fun parse(text: String?): TailnetDns? = report(text)?.rules
+
+    /** Live details kept apart from the saved DNS rules used by the single-account compiler. */
+    data class Live(val rules: TailnetDns, val suffix: String?, val searchDomains: List<String>,
+                    val splitDomains: Set<String>)
+
+    fun report(text: String?): Live? {
         val r = text?.let { runCatching { json.decodeFromString<Report>(it) }.getOrNull() } ?: return null
         val routes = r.routes?.takeIf { r.available && r.controlURL.isNotBlank() } ?: return null
         val magic = Compiler.tsSuffix(r.magicDNSSuffix)
+        val domains = linkedSetOf<String>()
         val kept = routes.mapNotNull { route ->
             val names = (if (route.domain.trim() == ".") "." else DnsRules.canonical(route.domain)) ?: return@mapNotNull null
+            domains += names
             // Auto-generated reverse lookups (no resolvers) are dropped before the cap, so Headscale's own can't crowd out
             // the admin's. An explicit one (with resolvers) is kept as not applying so its names are refused.
             if (isReverse(names) && route.resolvers.isEmpty()) return@mapNotNull null
@@ -63,7 +73,8 @@ object TsDns {
         // An explicit reverse lookup is capped apart and listed after the ordinary routes, so it can never take one of
         // their [MAX_ROUTES] places.
         val (reverse, ordinary) = sorted.partition { isReverse(it.names) }
-        return TailnetDns(r.controlURL.trim(), r.tailnet, r.selfUser, ordinary.take(MAX_ROUTES) + reverse.take(MAX_ROUTES))
+        val rules = TailnetDns(r.controlURL.trim(), r.tailnet, r.selfUser, ordinary.take(MAX_ROUTES) + reverse.take(MAX_ROUTES))
+        return Live(rules, magic, r.searchDomains.orEmpty().mapNotNull { DnsRules.canonical(it) }.distinct(), domains)
     }
 
     /**
@@ -77,15 +88,18 @@ object TsDns {
      * app is set to (null = Tailscale's) replaces it, and an answer that can't tell (null) never clears it.
      */
     fun publish(setup: Setup, parsed: TailnetDns?, backendState: String, live: Boolean, lost: Boolean = false): Setup {
+        if (!live) return setup
         val h = setup.home
+        val login = lost || backendState == "NeedsLogin" || backendState == "NeedsMachineAuth"
+        val answer = parsed?.takeIf { backendState == "Running" && sameServer(h.tsControlUrl, it.controlUrl) }
+        val checked = if (login || backendState == "Running" && h.confirmedFirst(answer) == null)
+            h.reserveFirst() else h
         val next = when {
-            !live -> return setup
-            lost || backendState == "NeedsLogin" || backendState == "NeedsMachineAuth" ->
-                h.tsDns?.takeIf { it.confirmed }?.let { it.copy(confirmed = false) } ?: return setup
-            else -> parsed?.takeIf { backendState == "Running" && sameServer(h.tsControlUrl, it.controlUrl) }
-                ?.let { sticky(h.tsDns, it) } ?: return setup
+            login -> h.tsDns?.copy(confirmed = false)
+            answer != null -> sticky(h.tsDns, answer)
+            else -> h.tsDns
         }
-        return if (next == h.tsDns) setup else setup.copy(home = h.copy(tsDns = next))
+        return if (checked === h && next == h.tsDns) setup else setup.copy(home = checked.copy(tsDns = next))
     }
 
     /**

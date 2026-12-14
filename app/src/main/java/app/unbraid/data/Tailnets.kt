@@ -2,6 +2,7 @@ package app.unbraid.data
 
 import app.unbraid.vpn.Compiler
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -34,6 +35,15 @@ data class TailnetAccount(
     val suffix: String? = null,
     val splitDns: List<TsDnsRoute> = emptyList(),
     val searchDomains: List<String> = emptyList(),
+    /** First account identity at the combined address review. Never learned from a later DNS report. */
+    val homeIdentity: TailnetIdentity? = null,
+    /** Running input only. A removal must trigger one restriction even when the union stays unchanged. */
+    @Transient val lastRefusals: TailnetRefusals? = null,
+)
+
+data class TailnetRefusals(
+    val controlUrl: String?, val suffix: String?, val splitDns: List<TsDnsRoute>, val searchDomains: List<String>,
+    val controlUrls: Set<String?>,
 )
 
 internal val Setup.needsTailnetFormat get() =
@@ -47,7 +57,15 @@ internal fun Setup.missingTailnet(backup: Setup) = backup.routes.any { r ->
     r.tsTailnet != null && home.tailnets.none { it.id == r.tsTailnet }
 }
 
-private fun TailnetIdentity.complete() = server.isNotBlank() && network.isNotBlank() && user.isNotBlank()
+internal fun TailnetIdentity.complete() = server.isNotBlank() && network.isNotBlank() && user.isNotBlank()
+
+/** Keep claims across a change of login. Only a new address review may assign them again. */
+internal fun Home.reserveFirst(): Home {
+    val other = tailnets.singleOrNull() ?: return this
+    if (tsDualList.isEmpty() && other.homeIdentity == null) return this
+    return copy(tsDualList = emptyList(), tailnets = listOf(other.copy(homeIdentity = null,
+        reserved = (other.reserved + tsDualList).distinct())))
+}
 
 internal fun Home.validTailnets(): Boolean {
     if (tailnets.size > 1 || !tsDualList.all(TailnetClaims::device)) return false
@@ -103,7 +121,7 @@ private fun Setup.blockDamagedTailnets(): Home {
     }
     val reserved = accounts.flatMap { it.reserved + it.confirmed } + home.tsDualList
     val blocked = other.copy(id = id, label = other.label.ifBlank { "Second account" },
-        state = TailnetState.SignedOutBlocked, identity = other.identity?.takeIf { it.complete() },
+        state = TailnetState.SignedOutBlocked, homeIdentity = null, identity = other.identity?.takeIf { it.complete() },
         confirmed = emptyList(), reserved = reserved.filter(TailnetClaims::device).distinct(),
         disputed = accounts.flatMap { it.disputed }.filter(TailnetClaims::device).distinct())
     return home.copy(tailnets = listOf(blocked), tsDualList = emptyList())

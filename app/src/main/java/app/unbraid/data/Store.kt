@@ -1012,9 +1012,13 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
 
     @Synchronized internal fun switchTs(active: Boolean, attempt: String?, edit: (Setup) -> Setup): TsChange {
         if (unreadable.value || active != setup.value.tailscale) return TsChange.Changed
-        // A crash between deletion and saving still needs a durable two-step switch.
+        // A crash after credential deletion must not let a new login inherit confirmed addresses.
+        if (active && setup.value.home.tailnets.singleOrNull()?.homeIdentity != null) {
+            val reserved = saveTsSetup { it.copy(home = it.home.reserveFirst()) }
+            if (reserved != TsChange.Done) return reserved
+        }
         if (active && !deleteTs(HOME_TS)) return TsChange.DeleteFailed
-        val saved = saveTsSetup(edit)
+        val saved = saveTsSetup { edit(it).let { next -> next.copy(home = next.home.reserveFirst()) } }
         if (saved != TsChange.Done) return saved
         if (!active && !deleteTs(HOME_TS)) return TsChange.DeleteFailed
         homeAttempt.value = attempt
@@ -1025,8 +1029,8 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         val accounts = s.home.tailnets.map {
             if (id == null || it.id == id) it.copy(state = TailnetState.SignedOutBlocked) else it
         }
-        val home = if (id == null) s.home.copy(tsAuthKey = null, tsDns = null) else s.home
-        s.copy(home = home.copy(tailnets = accounts))
+        val home = s.home.copy(tailnets = accounts)
+        s.copy(home = if (id == null) home.signedOutFirst().copy(tsAuthKey = null, tsDns = null) else home)
     }
 
     @Synchronized internal fun signOutTailnet(id: String): TsChange = synchronized(changing) {
@@ -1038,8 +1042,11 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         if (deleteTs(tag)) TsChange.Done else TsChange.DeleteFailed
     }
 
+    // Older lists without a confirmed identity are already reservations only.
+    private fun Home.signedOutFirst() = if (tailnets.singleOrNull()?.homeIdentity == null) this else reserveFirst()
+
     @Synchronized internal fun signOutTs(edit: (Setup) -> Setup): TsChange {
-        val saved = saveTsSetup(edit)
+        val saved = saveTsSetup { edit(it).let { next -> next.copy(home = next.home.signedOutFirst()) } }
         if (saved != TsChange.Done) return saved
         return if (deleteTs(HOME_TS, forgetName = true)) TsChange.Done else TsChange.DeleteFailed
     }
