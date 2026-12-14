@@ -1,0 +1,281 @@
+Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-14:
+shares the network hooks between Tailscale endpoints in one engine. The next engine to register
+takes over. A late close can release only its own registration. Saved fallback socket callbacks
+return a closed error once their registration ends.
+
+diff --git a/protocol/tailscale/endpoint.go b/protocol/tailscale/endpoint.go
+index 20afa98..85438c6 100644
+--- a/protocol/tailscale/endpoint.go
++++ b/protocol/tailscale/endpoint.go
+@@ -290,9 +290,73 @@ func (t *Endpoint) start(scope *adapter.Scope) error {
+ 			return err
+ 		}
+ 	}
++	if err := t.startSystemInterface(scope); err != nil {
++		return err
++	}
++	hooks.Lock()
++	defer hooks.Unlock()
++	if hooks.owner == nil || hooks.owner.network != t.network {
++		clearHooks()
++		hooks.owner = &hookRegistration{network: t.network}
++		t.installHooks()
++	}
++	owner := hooks.owner
++	owner.users++
++	scope.Add(sync.OnceValue(func() error {
++		hooks.Lock()
++		defer hooks.Unlock()
++		if hooks.owner == owner {
++			owner.users--
++			if owner.users == 0 {
++				clearHooks()
++			}
++		}
++		return nil
++	}))
++	return nil
++}
++
++// The most recently started engine owns the hooks. The daemon serializes
++// engine starts. Each endpoint releases only the registration it joined.
++type hookRegistration struct {
++	network adapter.NetworkManager
++	users   int
++	retired atomic.Bool
++}
++
++var hooks struct {
++	sync.Mutex
++	owner      *hookRegistration
++	interfaces atomic.Pointer[func() ([]netmon.Interface, error)]
++}
++
++// netmon reads its getter without synchronization. Register once, then swap
++// only its target. With no override, mirror netmon's native interface list.
++func init() {
++	netmon.RegisterInterfaceGetter(func() ([]netmon.Interface, error) {
++		if get := hooks.interfaces.Load(); get != nil {
++			return (*get)()
++		}
++		items, err := net.Interfaces()
++		return common.Map(items, func(i net.Interface) netmon.Interface { return netmon.Interface{Interface: &i} }), err
++	})
++}
++
++func clearHooks() {
++	if hooks.owner != nil {
++		hooks.owner.retired.Store(true)
++		hooks.owner = nil
++	}
++	hooks.interfaces.Store(nil)
++	netmon.SetDefaultRouteFunc(nil)
++	netns.SetControlFunc(nil)
++	netns.SetListenPacketFunc(nil)
++}
++
++func (t *Endpoint) installHooks() {
+ 	if interfaceMonitor := t.network.InterfaceMonitor(); interfaceMonitor != nil {
+ 		interfaceFinder := t.network.InterfaceFinder()
+-		netmon.RegisterInterfaceGetter(func() ([]netmon.Interface, error) {
++		getInterfaces := func() ([]netmon.Interface, error) {
+ 			return common.Map(interfaceFinder.Interfaces(), func(it control.Interface) netmon.Interface {
+ 				return netmon.Interface{
+ 					Interface: &net.Interface{
+@@ -310,11 +374,8 @@ func (t *Endpoint) start(scope *adapter.Scope) error {
+ 					}),
+ 				}
+ 			}), nil
+-		})
+-		scope.Add(func() error {
+-			netmon.RegisterInterfaceGetter(nil)
+-			return nil
+-		})
++		}
++		hooks.interfaces.Store(&getInterfaces)
+ 		netmon.SetDefaultRouteFunc(func() (netmon.DefaultRouteDetails, error) {
+ 			defaultInterface := interfaceMonitor.DefaultInterface()
+ 			if defaultInterface == nil {
+@@ -325,11 +386,11 @@ func (t *Endpoint) start(scope *adapter.Scope) error {
+ 				InterfaceIndex: defaultInterface.Index,
+ 			}, nil
+ 		})
+-		scope.Add(func() error {
+-			netmon.SetDefaultRouteFunc(nil)
+-			return nil
+-		})
+ 	}
++	t.installSocketHooks()
++}
++
++func (t *Endpoint) startSystemInterface(scope *adapter.Scope) error {
+ 	if t.systemInterface {
+ 		mtu := t.systemInterfaceMTU
+ 		if mtu == 0 {
+@@ -374,12 +435,12 @@ func (t *Endpoint) start(scope *adapter.Scope) error {
+ 		t.systemDialer = systemDialer
+ 		t.server.Tun = wgTunDevice
+ 	}
++	return nil
++}
++
++func (t *Endpoint) installSocketHooks() {
+ 	if t.network.AutoRedirectOutputMark() != 0 {
+ 		netns.SetControlFunc(t.network.AutoRedirectOutputMarkFunc())
+-		scope.Add(func() error {
+-			netns.SetControlFunc(nil)
+-			return nil
+-		})
+ 	} else if t.platformInterface != nil && t.platformInterface.UsePlatformNetworkInterfaces() {
+ 		if t.platformInterface.UsePlatformAutoDetectInterfaceControl() {
+ 			netns.SetControlFunc(func(network, address string, conn syscall.RawConn) error {
+@@ -387,10 +448,6 @@ func (t *Endpoint) start(scope *adapter.Scope) error {
+ 					return t.platformInterface.AutoDetectInterfaceControl(int(fileDescriptor))
+ 				})
+ 			})
+-			scope.Add(func() error {
+-				netns.SetControlFunc(nil)
+-				return nil
+-			})
+ 		} else {
+ 			// NEPacketTunnelProvider sockets are excluded from tunnel routes by
+ 			// NECP; the empty override only suppresses tailscale's own
+@@ -398,24 +455,26 @@ func (t *Endpoint) start(scope *adapter.Scope) error {
+ 			netns.SetControlFunc(func(string, string, syscall.RawConn) error {
+ 				return nil
+ 			})
+-			scope.Add(func() error {
+-				netns.SetControlFunc(nil)
+-				return nil
+-			})
+ 		}
+ 	} else {
+ 		bindFunc := t.network.AutoDetectInterfaceFunc()
+ 		if bindFunc != nil {
+-			netns.SetControlFunc(bindFunc)
+-			netns.SetListenPacketFunc(t.listenPacket)
+-			scope.Add(func() error {
+-				netns.SetControlFunc(nil)
+-				netns.SetListenPacketFunc(nil)
+-				return nil
++			// Tailscale may keep a listener after the global hooks change.
++			owner := hooks.owner
++			netns.SetControlFunc(func(network, address string, conn syscall.RawConn) error {
++				if owner.retired.Load() {
++					return net.ErrClosed
++				}
++				return bindFunc(network, address, conn)
++			})
++			netns.SetListenPacketFunc(func(ctx context.Context, network, address string) (nettype.PacketConn, error) {
++				if owner.retired.Load() {
++					return nil, net.ErrClosed
++				}
++				return t.listenPacket(ctx, network, address)
+ 			})
+ 		}
+ 	}
+-	return nil
+ }
+ 
+ func (t *Endpoint) listenPacket(ctx context.Context, network string, address string) (nettype.PacketConn, error) {
+diff --git a/protocol/tailscale/hook_owner_test.go b/protocol/tailscale/hook_owner_test.go
+new file mode 100644
+index 0000000..314b7ec
+--- /dev/null
++++ b/protocol/tailscale/hook_owner_test.go
+@@ -0,0 +1,95 @@
++//go:build with_gvisor
++
++package tailscale
++
++import (
++	"context"
++	"errors"
++	"net"
++	"syscall"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	tun "github.com/sagernet/sing-tun"
++	"github.com/sagernet/sing/common/control"
++	"github.com/sagernet/tailscale/net/netmon"
++	"github.com/sagernet/tailscale/net/netns"
++)
++
++type hookNetwork struct {
++	adapter.NetworkManager
++	finder  control.DefaultInterfaceFinder
++	bound   bool
++	lookups int
++}
++
++func (n *hookNetwork) InterfaceFinder() control.InterfaceFinder    { return &n.finder }
++func (*hookNetwork) InterfaceMonitor() tun.DefaultInterfaceMonitor { return new(hookRoute) }
++func (*hookNetwork) AutoRedirectOutputMark() uint32                { return 0 }
++func (*hookNetwork) UpdateInterfaces() error                       { return nil }
++func (n *hookNetwork) AutoDetectInterfaceFunc() control.Func {
++	n.lookups++
++	return func(string, string, syscall.RawConn) error { n.bound = true; return nil }
++}
++
++type hookRoute struct{ tun.DefaultInterfaceMonitor }
++
++func (*hookRoute) DefaultInterface() *control.Interface { return nil }
++
++type emptyOverride struct{ adapter.PlatformInterface }
++
++func (emptyOverride) UsePlatformNetworkInterfaces() bool          { return true }
++func (emptyOverride) UsePlatformAutoDetectInterfaceControl() bool { return false }
++
++func TestHookFinderAndSocketTransfer(t *testing.T) {
++	start := func(name string, platform adapter.PlatformInterface) (*hookNetwork, *adapter.Scope) {
++		n := new(hookNetwork)
++		n.finder.UpdateInterfaces([]control.Interface{{Name: name, Index: 1}})
++		ep := &Endpoint{network: n, platformInterface: platform}
++		scope := adapter.NewScope(context.Background(), nil)
++		t.Cleanup(func() { _ = scope.Close() })
++		if err := ep.start(scope); err != nil {
++			t.Fatal(err)
++		}
++		return n, scope
++	}
++	check := func(name string, packet bool) {
++		t.Helper()
++		got, err := netmon.GetInterfaceList()
++		if err != nil || len(got) != 1 || got[0].Name != name {
++			t.Fatalf("wrong finder for %q: %v, %v", name, got, err)
++		}
++		if (netns.ListenPacketFunc() != nil) != packet {
++			t.Fatalf("wrong packet override for %q", name)
++		}
++		if err := netns.Listener(nil, new(netmon.Monitor)).Control("udp", "", nil); err != nil {
++			t.Fatal(err)
++		}
++	}
++	old, first := start("fallback-test", nil)
++	check("fallback-test", true)
++	if !old.bound {
++		t.Fatal("missing fallback control")
++	}
++	old.bound = false
++	saved := netns.Listener(nil, new(netmon.Monitor))
++	packet := netns.ListenPacketFunc()
++	lookups := old.lookups
++	current, _ := start("extension-test", emptyOverride{})
++	check("extension-test", false)
++	if err := saved.Control("udp", "", nil); !errors.Is(err, net.ErrClosed) {
++		t.Errorf("retired listener returned %v, want closed", err)
++	}
++	// An invalid network keeps even an unguarded callback from opening a socket.
++	if _, err := packet(context.Background(), "invalid", ""); !errors.Is(err, net.ErrClosed) {
++		t.Errorf("retired packet callback returned %v, want closed", err)
++	}
++	if old.lookups != lookups || old.bound {
++		t.Error("saved callbacks reached retired manager")
++	}
++	first.Close()
++	check("extension-test", false)
++	if old.bound || current.bound {
++		t.Fatal("empty override used fallback control")
++	}
++}

@@ -2563,7 +2563,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     }
 
     override fun startDefaultInterfaceMonitor(l: InterfaceUpdateListener) = net.listen(l)
-    override fun closeDefaultInterfaceMonitor(l: InterfaceUpdateListener) = net.listen(null)
+    override fun closeDefaultInterfaceMonitor(l: InterfaceUpdateListener) = net.detach(l)
     override fun getInterfaces(): io.nekohasekai.libbox.NetworkInterfaceIterator {
         val list = physicalInterfaces(cm, net.defaultInterface).map { (ni, caps) ->
             io.nekohasekai.libbox.NetworkInterface().apply {
