@@ -1,0 +1,221 @@
+package app.unbraid.ui.tailnets
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import app.unbraid.data.TailnetIdentity
+import app.unbraid.ui.Caption
+import app.unbraid.ui.Chevron
+import app.unbraid.ui.DialogField
+import app.unbraid.ui.Gap
+import app.unbraid.ui.GroupRow
+import app.unbraid.ui.Gutter
+import app.unbraid.ui.Icons
+import app.unbraid.ui.Ink
+import app.unbraid.ui.Page
+import app.unbraid.ui.Primary
+import app.unbraid.ui.Prompt
+import app.unbraid.ui.Secondary
+import app.unbraid.ui.SectionLabel
+import app.unbraid.ui.SecureWindow
+import app.unbraid.ui.Toggle
+import app.unbraid.ui.Type
+
+@Composable
+private fun AccountItem(row: AccountRow, i: Int, n: Int, click: (AccountAction) -> Unit) {
+    val action = row.action
+    val danger = action == AccountAction.SignOut || action == AccountAction.Forget
+    val icon = when (action) {
+        AccountAction.SignOut -> Icons.logout
+        AccountAction.Forget -> Icons.deleteForever
+        AccountAction.AddAccount, AccountAction.ShowExits -> Icons.add
+        AccountAction.Addresses -> Icons.layers
+        AccountAction.Devices -> Icons.phone
+        AccountAction.PhoneName -> Icons.edit
+        AccountAction.Names -> Icons.lan
+        AccountAction.Subnets -> Icons.router
+        else -> null
+    }
+    GroupRow(i, n, row.title, row.sub, titleColor = when {
+        danger -> Ink.bad
+        action == AccountAction.AddAccount -> Ink.accent
+        else -> Ink.text
+    }, onClick = action?.let { { click(it) } }, leading = {
+        if (action == AccountAction.Open || action == AccountAction.Rename) {
+            Box(Modifier.size(40.dp).background(Ink.surfaceTop, RoundedCornerShape(14.dp)), Alignment.Center) {
+                Text((if (action == AccountAction.Open) row.title else row.sub.orEmpty()).take(1).uppercase(),
+                    style = Type.title, color = Ink.accent)
+            }
+        } else if (icon != null) Icon(icon, null, tint = if (danger) Ink.bad else Ink.dim)
+    }, trailing = {
+        if (action == AccountAction.Rename) Icon(Icons.edit, null, tint = Ink.dim)
+        else if (action != null && !danger) Chevron()
+    })
+}
+
+@Composable
+private fun AccountNotice(notice: Notice, click: (AccountAction) -> Unit) {
+    Column(Modifier.padding(horizontal = Gutter, vertical = 12.dp).fillMaxWidth()
+        .background(Ink.accentContainer, RoundedCornerShape(20.dp)).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(notice.text, style = Type.sub, color = Ink.text)
+        Primary(notice.button, { click(notice.action) })
+        notice.remove?.let { Secondary(it, { click(AccountAction.Remove) }) }
+    }
+}
+
+@Composable
+private fun Confirm(text: Confirmation, cancel: () -> Unit, danger: Boolean = false, proceed: () -> Unit) {
+    Prompt(text.title, text.confirm, proceed, cancel, danger = danger) {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            text.paragraphs.forEach { Text(it, style = Type.sub, color = Ink.text) }
+        }
+    }
+}
+
+/** Slot 0 is the original account. Slot 1 is the added account or the free slot. */
+@Composable
+internal fun AccountsSection(
+    input: AccountsUi, onAction: (Int, AccountAction) -> Unit, onReach: (Boolean) -> Unit, openRoutes: () -> Unit,
+) {
+    val screen = input.accountsText()
+    var showExits by remember(input.exits, input.second != null) { mutableStateOf(false) }
+    Column {
+        screen.reach?.let {
+            GroupRow(0, 1, it.title, it.sub, checked = input.reach, onClick = { onReach(!input.reach) },
+                leading = { Icon(Icons.hub, null, tint = Ink.dim) }, trailing = { Toggle(input.reach) })
+        }
+        SectionLabel(screen.heading) { Text(screen.capacity, style = Type.small, color = Ink.dim) }
+        val rows = screen.rows + listOfNotNull(screen.add)
+        rows.forEachIndexed { index, row ->
+            AccountItem(row, index, rows.size) {
+                if (it == AccountAction.ShowExits) showExits = true else onAction(index, it)
+            }
+        }
+        screen.notices.forEachIndexed { i, notice -> notice?.let { AccountNotice(it) { action -> onAction(i, action) } } }
+        if (screen.addresses != null && screen.names != null) {
+            Gap(16.dp)
+            AccountItem(screen.addresses, 0, 2) { onAction(0, it) }
+            AccountItem(screen.names, 1, 2) { onAction(0, it) }
+            screen.caption?.let { Caption(it) }
+            Caption(EXITS_OFF)
+        }
+    }
+    if (showExits && screen.blocked != null) Confirm(screen.blocked, { showExits = false }) {
+        showExits = false
+        openRoutes()
+    }
+}
+
+@Composable
+internal fun AddAccount(
+    input: AccountsUi, back: () -> Unit, busy: Boolean,
+    signIn: (label: String, controlUrl: String?, authKey: String) -> Unit,
+) {
+    SecureWindow()
+    var label by remember { mutableStateOf("") }
+    var server by remember { mutableStateOf("") }
+    var key by remember(server) { mutableStateOf("") }
+    val screen = input.addText(label, server, key.isNotBlank(), busy)
+    Page(screen.title, back, "Tailscale") {
+        item {
+            Column(Modifier.padding(horizontal = Gutter), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                DialogField(label, { label = it }, screen.label)
+                Text(screen.hint, style = Type.caption, color = Ink.dim)
+                DialogField(server, { server = it }, screen.server, screen.defaultServer)
+                DialogField(key, { key = it }, screen.key, secret = true)
+                Text(screen.keyHint, style = Type.caption, color = Ink.dim)
+                screen.error?.let { Text(it, style = Type.caption, color = Ink.bad) }
+                Primary(screen.submit, {
+                    val submitted = key.trim()
+                    key = ""
+                    signIn(label.trim(), screen.controlUrl, submitted)
+                }, enabled = screen.enabled, busy = busy)
+                Gap(4.dp)
+            }
+        }
+        item {
+            GroupRow(0, 1, screen.browser.title, screen.browser.sub, titleColor = Ink.dim,
+                leading = { Icon(Icons.external, null, tint = Ink.faint) })
+            Caption(screen.caption)
+        }
+    }
+}
+
+@Composable
+internal fun IdentityCard(
+    other: AccountUi, candidate: AccountUi, expected: TailnetIdentity? = null,
+    onAction: (IdentityAction) -> Unit,
+) {
+    val screen = identityText(other, candidate, expected)
+    AlertDialog(onDismissRequest = { onAction(IdentityAction.Cancel) }, containerColor = Ink.surface,
+        title = { Text(screen.title, style = Type.title, color = Ink.text) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                screen.intro?.let { Text(it, style = Type.sub, color = Ink.dim) }
+                screen.rows.forEach {
+                    Column {
+                        Text(it.title, style = Type.caption, color = Ink.dim)
+                        Text(it.sub.orEmpty(), style = Type.body, color = Ink.text)
+                    }
+                }
+                Text(screen.message, style = Type.sub, color = Ink.text)
+            }
+        },
+        confirmButton = { Secondary(screen.confirm, { onAction(screen.primary) }) },
+        dismissButton = { Secondary(screen.dismiss, { onAction(screen.secondary) }, color = Ink.dim) })
+}
+
+/** Only for a pair. The existing single account page owns its original sign-out flow. */
+@Composable
+internal fun AccountPage(
+    input: AccountsUi, index: Int, impact: ForgetImpact, back: () -> Unit, onAction: (AccountAction) -> Unit,
+) {
+    val screen = input.accountText(index)
+    var confirm by remember(index, input.accounts.map { it.identity }, screen.title, impact, screen.actions) {
+        mutableStateOf<AccountAction?>(null)
+    }
+    Page(screen.title, back, "Tailscale") {
+        screen.notice?.let { item { AccountNotice(it, onAction) } }
+        item { screen.identity.forEachIndexed { i, row -> AccountItem(row, i, screen.identity.size, onAction) } }
+        item {
+            if (screen.kept != null) SectionLabel(screen.kept) else Gap(16.dp)
+            screen.settings.forEachIndexed { i, row -> AccountItem(row, i, screen.settings.size, onAction) }
+            screen.exits?.let { Caption(it) }
+        }
+        if (screen.limits.isNotEmpty()) item {
+            SectionLabel(screen.limitsTitle)
+            screen.limits.forEach { Caption(it) }
+        }
+        item {
+            Gap(16.dp)
+            screen.actions.forEachIndexed { i, row -> AccountItem(row, i, screen.actions.size) { confirm = it } }
+        }
+    }
+    confirm?.let { action ->
+        val text = if (action == AccountAction.SignOut) signOutText(screen.title)
+            else impact.forgetText(screen.title, input.accounts[1 - index].label)
+        Confirm(text, { confirm = null }, danger = true) {
+            confirm = null
+            onAction(action)
+        }
+    }
+}
