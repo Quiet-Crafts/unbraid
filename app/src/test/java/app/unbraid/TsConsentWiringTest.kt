@@ -15,7 +15,7 @@ class TsConsentWiringTest {
     private fun guardedStart(name: String) {
         val text = body(name)
         val guard = "startWithGrants(input.setup,{store.setup.value.home}){"
-        val start = "srv.startOrReloadService(json,OverrideOptions())"
+        val start = "srv.startOrReloadService(json.forEngineStart(),OverrideOptions())"
         assertTrue("$name must check the current grants around the native start",
             text.contains(guard) && text.substringAfter(guard).substringBefore('}').contains(start))
     }
@@ -23,6 +23,19 @@ class TsConsentWiringTest {
     @Test fun applyGuardsNativeStart() = guardedStart("apply")
 
     @Test fun restoreGuardsNativeStart() = guardedStart("restoreLastGood")
+
+    @Test fun pendingStartsAndCollisionPublicationWaitForTheBlockingTunnel() {
+        for (name in listOf("apply", "restoreLastGood")) {
+            val guard = body(name).substringAfter("startWithGrants(", "").substringBefore("srv.startOrReloadService")
+            assertTrue(guard.contains("if(input.setup.home.tailnets.isNotEmpty()&&!input.setup.home.reviewedPair())holdForTailnetChange()"))
+        }
+        val publish = body("publishStatus").substringBefore("state.publishTs(")
+        assertTrue(publish.contains("effects.status.saveRefusals(store,::hold)"))
+        assertTrue(publish.contains("funhold(){runCatching{holdForTailnetChange()}"))
+        val hold = body("holdForTailnetChange")
+        assertTrue(hold.contains("blockingTun(out)") && hold.contains("tun=safe") && hold.contains("blocks=true"))
+        assertTrue(body("apply").contains("valfresh=blocks||"))
+    }
 
     @Test fun failedInstallChecksRunningGrantsBeforeKeepingTraffic() {
         val failure = body("install").substringAfter("FakePool.afterFailure(", "")
@@ -43,7 +56,7 @@ class TsConsentWiringTest {
     }
 
     @Test fun verifiedSetupCutsAgainstTheInstalledAndLatestSavedGrants() {
-        assertTrue(body("verifiedSetup").contains("returnverifiedSetup(lastInput?.setup,checked,store.setup.value.home)"))
+        assertTrue(body("verifiedSetup").contains("returnverifiedSetup(lastInput?.setup,checked,saved)"))
         assertTrue(body("restoreLastGood").contains("::verifiedSetup"))
     }
 

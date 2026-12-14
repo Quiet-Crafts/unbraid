@@ -27,6 +27,10 @@ import app.unbraid.data.TsLink
 import app.unbraid.data.WgConf
 import app.unbraid.data.WgLink
 import app.unbraid.vpn.Compiler
+import app.unbraid.vpn.engineConfig
+import app.unbraid.vpn.forEngineStart
+import app.unbraid.vpn.FakePool
+import app.unbraid.vpn.verifiedSetup
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -73,9 +77,26 @@ class EngineConfigMatrixTest {
     }
 
     private fun compiled(dir: File, s: Setup, ts: String? = null, probe: Pair<Int, String>? = null, blocked: Set<String> = emptySet(),
-        socksBridges: Map<String, Compiler.SocksBridge> = emptyMap(), lockdown: Boolean = false): String =
-        Compiler.compile(Compiler.Input(s, links(s), "app.unbraid", lockdown, File(dir, "ts").path, File(dir, "cache.db").path,
-            ts, probe, 0, blocked, socksBridges = socksBridges))
+        socksBridges: Map<String, Compiler.SocksBridge> = emptyMap(), lockdown: Boolean = false): String {
+        val input = Compiler.Input(s, links(s), "app.unbraid", lockdown, File(dir, "ts").path, File(dir, "cache.db").path,
+            ts, probe, 0, blocked, socksBridges = socksBridges)
+        val config = input.engineConfig()
+        if (s.home.tailnets.isEmpty()) {
+            // With unchanged permission, rules and probe, recovery must produce the same bytes as startup.
+            val same = FakePool.ruled(input, s)
+            assertTrue("Recovery changed the single-account config", same.engineConfig().forEngineStart() == config)
+            val fixedProbe = probe ?: (12345 to "fixture")
+            val original = Compiler.Input(s, input.links, input.selfPackage, lockdown, input.tsDir, input.cacheFile,
+                ts, fixedProbe, 0, blocked, socksBridges = socksBridges)
+            for (move in listOf(false, true)) {
+                val restored = FakePool.restoreInput(original, 0, 0, fixedProbe, s.home.tsSuffixAllowed, ts, lockdown,
+                    false, move, { verifiedSetup(s, it, s.home) }, socksBridges) { emptySet() }
+                assertTrue("Restore or rotation changed the single-account config",
+                    FakePool.ruled(restored, s).engineConfig().forEngineStart() == original.engineConfig())
+            }
+        }
+        return config
+    }
 
     private fun run(vararg args: String): String {
         val p = ProcessBuilder(box!!.path, *args).redirectErrorStream(true).start()
@@ -263,14 +284,62 @@ class EngineConfigMatrixTest {
         assertEquals(expected.size, cases.size)
         cases.entries.forEachIndexed { index, (name, make) ->
             // Keep the entire config out of assertion failure logs.
-            assertTrue("Compiler output changed for $name", expected[index] == "{\"$name\":${make()}}")
+            val config = make()
+            assertTrue("Compiler output changed for $name", expected[index] == "{\"$name\":$config}")
+            assertTrue("Engine start changed for $name", config == config.forEngineStart())
         }
     }
 
     @Test fun everyShapeTheCompilerProducesIsAcceptedByTheEngine() {
         assumeTrue("SING_BOX not set", box != null)
         val dir = kotlin.io.path.createTempDirectory("engine-matrix").toFile()
-        val cases = cases(dir)
+        val cases = cases(dir) + mapOf(
+            "dual-unsafe-filter" to {
+                val extra = app.unbraid.data.TailnetAccount("b", "Second", suffix = "extra.example")
+                compiled(dir, Setup(routes = listOf(nl()), defaultRoute = DIRECT, apps = mapOf("com.example" to "nl"),
+                    home = Home(tailscale = true, tailnets = listOf(extra)),
+                    prefs = Prefs(filter = Filter(Filters.OWN, "tls://dns.extra.example", routes = true, direct = true)),
+                    sites = mapOf("parent.one.ts.net" to BLOCK, "yes.parent.one.ts.net" to DIRECT)),
+                    "one.ts.net", 12345 to "fixture")
+            },
+            "dual-reviewed" to {
+                val control = "https://control.example"
+                val first = app.unbraid.data.TailnetIdentity(control, "first", "a")
+                val extra = app.unbraid.data.TailnetAccount("b", "Second", control, app.unbraid.data.TailnetState.Confirmed,
+                    app.unbraid.data.TailnetIdentity(control, "second", "b"), homeIdentity = first)
+                val s = Setup(defaultRoute = DIRECT, home = Home(tailscale = true, tsControlUrl = control,
+                    tsDns = TailnetDns(control, "first", "a", emptyList()), tsDualList = listOf("100.72.0.8/32"), tailnets = listOf(extra.copy(confirmed = listOf("100.72.0.9/32")))))
+                Compiler.Input(s, links(s), "app.unbraid", false, File(dir, "ts").path, File(dir, "cache.db").path)
+                    .engineConfig()
+            },
+            "dual-openvpn-unverified-dns" to {
+                val extra = app.unbraid.data.TailnetAccount("b", "Second")
+                val profile = Manual.parseOvpn(javaClass.getResource("/ovpn/expressvpn.ovpn")!!.readText(), "x", "u", "pw")
+                val s = Setup(routes = listOf(Route("x", ovpn = profile)), defaultRoute = "x",
+                    home = Home(tailscale = true, tailnets = listOf(extra)))
+                compiled(dir, s).also { raw ->
+                    assertTrue("dns-ovpn-" !in raw && "fallback_server" !in raw)
+                    val rules = Json.parseToJsonElement(raw).jsonObject.getValue("dns").jsonObject.getValue("rules").jsonArray
+                    assertEquals("reject", rules.last().jsonObject["action"]?.jsonPrimitive?.content)
+                }
+            },
+            "dual-imported-wg-closed-dns" to {
+                val extra = app.unbraid.data.TailnetAccount("b", "Second")
+                val route = Route("w", wg = wg(1).copy(dns = listOf("100.72.0.9", "192.0.2.1")))
+                val s = Setup(routes = listOf(route), defaultRoute = route.id,
+                    home = Home(tailscale = true, tailnets = listOf(extra)))
+                compiled(dir, s, probe = 12345 to "fixture").also { raw ->
+                    val dns = Json.parseToJsonElement(raw).jsonObject.getValue("dns").jsonObject
+                    assertTrue("100.72.0.9" !in raw && "dns-r-w" !in raw)
+                    assertEquals("reject", dns.getValue("rules").jsonArray.last().jsonObject["action"]?.jsonPrimitive?.content)
+                }
+            },
+            "dual-pending" to {
+                val extra = app.unbraid.data.TailnetAccount("b", "Second", "https://control.example",
+                    suffix = "extra.example")
+                compiled(dir, Setup(defaultRoute = DIRECT, home = Home(tailscale = true, tailnets = listOf(extra))), "one.ts.net")
+            },
+        )
         val failures = mutableListOf<String>()
         fun report(name: String, out: String, ok: Boolean) {
             val first = out.lineSequence().firstOrNull { it.isNotBlank() }?.replace(ansi, "")?.trim().orEmpty()

@@ -127,7 +127,7 @@ class TailnetModelTest {
     }
 
     @Test fun pendingAndSignedOutKeepTheirReservationsAcrossRestart() {
-        val pending = TailnetAccount("b2", "Second", reserved = listOf("100.67.1.1/32"))
+        val pending = TailnetAccount("b2", "Second", suffixHistory = listOf("office.example"))
         for (account in listOf(pending, extra.copy(state = TailnetState.SignedOutBlocked))) {
             val s = dual.copy(home = Home(tailnets = listOf(account)))
             assertTrue(store().update { s })
@@ -139,9 +139,11 @@ class TailnetModelTest {
         assertEquals(2, newSetup().stamped.version)
     }
 
-    @Test fun savingAccountMetadataDoesNotChangeTheEngineConfig() {
+    @Test fun renamingTheExtraAccountDoesNotChangeTheEngineConfig() {
         fun config(s: Setup) = Compiler.compile(Compiler.Input(s, emptyMap(), "org.example.app", false, "", ""))
-        assertEquals(config(dual.copy(home = single.home)), config(dual))
+        assertNotEquals(config(dual.copy(home = single.home)), config(dual))
+        val renamed = dual.copy(home = dual.home.copy(tailnets = listOf(extra.copy(label = "Renamed"))))
+        assertEquals(config(dual), config(renamed))
     }
 
     @Test fun backupsDropPhoneSettingsAndKeepOnlyTheReference() {

@@ -7,7 +7,10 @@ import android.util.Log
 import app.unbraid.data.Nord
 import app.unbraid.data.NordApi
 import app.unbraid.data.Setup
+import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.UnbraidVpn
+import app.unbraid.vpn.TailnetLab
+import app.unbraid.vpn.newAddressCount
 import kotlin.concurrent.thread
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -22,6 +25,8 @@ class DebugHooks : BroadcastReceiver() {
             val s = Unbraid.store
             val out = runCatching {
                 when (i.getStringExtra("cmd")) {
+                    "seed-tailnet" -> if (BuildConfig.DEBUG && TailnetLab.seed(ctx.filesDir, s, i.getStringExtra("arg")))
+                        "account pending" else "seed failed"
                     "signin" -> { s.account("nord", Nord.signIn(mapOf("token" to i.getStringExtra("arg")!!))); "signed in" }
                     "setup" -> { s.update { NordApi.json.decodeFromString(Setup.serializer(), i.getStringExtra("arg")!!) }; "setup ok" }
                     "start" -> { UnbraidVpn.start(ctx); "starting" }
@@ -44,7 +49,7 @@ class DebugHooks : BroadcastReceiver() {
                         c.close(); "dl $t ${n * 8_000 / ((System.nanoTime() - t0) / 1_000_000).coerceAtLeast(1) / 1_000_000}Mbps" }
                     "test" -> { app.unbraid.stats.SpeedTest.start(i.getStringExtra("arg")!!); "test started" }
                     "run" -> app.unbraid.stats.SpeedTest.run.value.toString()
-                    "dump" -> NordApi.json.encodeToString(Setup.serializer(), s.setup.value) + " accounts=" + s.accounts.value.keys + " tags=" + UnbraidVpn.tags
+                    "dump" -> debugDump(s.setup.value)
                     "all" -> { app.unbraid.stats.SpeedTest.startAll(i.getStringExtra("arg")!!.split(','), UnbraidVpn.metered); "all started" }
                     "allstate" -> app.unbraid.stats.SpeedTest.all.value?.let { a -> "${a.phase} down=${a.down} up=${a.up} window=${a.windowMs} metered=${a.metered} now=${a.now} error=${a.error} | " +
                         a.legs.joinToString(" | ") { "${it.exit} ${it.server?.city}${if (it.missing) "(nearest)" else ""} limited=${it.limited} ping=${it.ping?.median} down=${it.down} up=${it.up} now=${it.now} err=${it.error}" } }.toString()
@@ -60,11 +65,20 @@ class DebugHooks : BroadcastReceiver() {
                             passed = app.unbraid.vpn.AutoSwitch.net.value?.id?.let { n -> app.unbraid.vpn.Health.Passed(0, n, s.setup.value.routes.filter { it.id !in a.drop(2) }.associate { it.id to app.unbraid.vpn.Health.checkedAs(it) }) })
                         "fake ${a[0]}" }
                     "keys" -> app.unbraid.data.WgKeys.generate().let { "keys ok sdk=${android.os.Build.VERSION.SDK_INT} priv=${it.private.length} pub=${it.public.length}" }
-                    else -> UnbraidVpn.state.value.toString() + UnbraidVpn.asked.value.let { a -> if (a == null) " asked=none" else " asked=${a.n}:${a.on}" }
+                    else -> debugState(UnbraidVpn.state.value, s.setup.value)
                 }
             }.getOrElse { "error ${it.message}" }
             Log.i("UNBRAID_DEBUG", out)
             r.finish()
         }
     }
+}
+
+// Never include identifiers, error text or raw backend strings in diagnostics.
+internal fun debugDump(setup: Setup) =
+    "routes=${setup.routes.size} apps=${setup.apps.size} extraAccounts=${setup.home.tailnets.size}"
+
+internal fun debugState(state: VpnState, setup: Setup) = with(state.tsAccounts.values) {
+    "phase=${state.phase} accounts=$size running=${count { it.running }}" +
+        " ignoredDomains=${sumOf { it.dns?.ignoredDomains ?: 0 }} new=${sumOf { it.newAddressCount(setup.home) }}"
 }

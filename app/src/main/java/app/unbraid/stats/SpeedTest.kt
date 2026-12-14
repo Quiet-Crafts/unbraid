@@ -110,7 +110,7 @@ object SpeedTest {
 
     /** A Tailscale tag is ready only after the actual exit and route eligibility have been published. */
     internal fun combinedRouteReady(route: String, expectedExit: String?, tag: String?, routing: Compiler.TailscaleRouting?): Boolean =
-        if (expectedExit == null) tag != null && tag != Compiler.TS_TAG
+        if (expectedExit == null) tag != null && !Compiler.isTailscaleTag(tag)
         else tag == Compiler.TS_TAG && routing != null && routing.exit == expectedExit && route in routing.routes
 
     /** Called under the VPN lifecycle lock. Invalidate observers even for an RPC with an uncertain result. */
@@ -148,10 +148,16 @@ object SpeedTest {
     private fun <T> anyOf(s: Ndt7.Server, f: (Ndt7.Server) -> T): Pair<Ndt7.Server, T> =
         try { s to f(s) } catch (e: Ndt7.Refused) { anyOf(s.others.firstOrNull()?.copy(others = s.others.drop(1)) ?: throw e, f) }
 
+    internal fun checkLegTag(tag: String, first: Boolean, bound: () -> Boolean) {
+        if (Compiler.isTailscaleTag(tag) && tag != Compiler.TS_TAG) throw Moved()
+        if ((tag == Compiler.TS_TAG) != first || first && !bound()) throw Moved()
+    }
+
     /** Tests [exit]; [anywhere] = with the nearest M-Lab server even outside the exit's country. */
     fun start(exit: String, anywhere: Boolean = false): Boolean {
         val node = if (exit.startsWith(NODE)) nodes().firstOrNull { NODE + it.ip == exit } ?: return false else null
         val tag = if (node != null) Compiler.TS_TAG else UnbraidVpn.tags[exit] ?: return false
+        if (Compiler.isTailscaleTag(tag) && tag != Compiler.TS_TAG) return false
         cancel()
         val ndt = ndt7Run() // this run's own cancel: the one above stays cancelled, and this one starts alive
         if (Unbraid.store.testsToday >= PER_DAY) { _run.value = Run(exit, Phase.Failed, error = DAY_LIMIT); return false }
@@ -362,7 +368,7 @@ object SpeedTest {
         var tsBound: (() -> Boolean)? = null
         val tag = { exit: String ->
             val t = UnbraidVpn.tags[exit] ?: error("The route isn't connected")
-            if ((t == Compiler.TS_TAG) != (exit in tsLegs) || exit in tsLegs && tsBound?.invoke() != true) throw Moved()
+            checkLegTag(t, exit in tsLegs) { tsBound?.invoke() == true }
             t
         }
         val failed = { why: String -> set { it.copy(phase = Phase.Failed, now = 0, error = why) } }

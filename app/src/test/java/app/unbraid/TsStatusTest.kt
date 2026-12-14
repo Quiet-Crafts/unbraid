@@ -323,9 +323,10 @@ class TsStatusTest {
         assertEquals(VpnState(engine = 1, tsSuffix = "installed.example", tsRouting = routing, tsState = "Running",
             tsAnnounced = "$a.example", tsExitNodes = TsDevices.exitNodes(groups)), f.state.copy(tsAccounts = emptyMap()))
         assertSame(routing, f.state.tsRouting)
-        val real = Compiler.compile(Compiler.Input(Setup(home = home, routes = emptyList(), defaultRoute = DIRECT),
+        fun real(h: Home) = Compiler.compile(Compiler.Input(Setup(home = h, routes = emptyList(), defaultRoute = DIRECT),
             emptyMap(), "app.example", false, "ts", "cache"))
-        assertEquals(setOf(a), VpnState().installed(home, routing, real) { 1L }.tsAccounts.keys)
+        assertEquals(setOf(a), VpnState().installed(home, routing, real(single)) { 1L }.tsAccounts.keys)
+        assertEquals(setOf(a, b), VpnState().installed(home, routing, real(home)) { 1L }.tsAccounts.keys)
     }
 
     @Test fun failedReloadAndRotationKeepBothReductionsAndProtonOptOut() {
@@ -408,7 +409,11 @@ class TsStatusTest {
             assertFalse(routes.any { it["outbound"]?.jsonPrimitive?.content == a && "ip_cidr" in it })
             assertFalse(compiled.getValue("dns").toString().contains("dns-tailnet"))
             assertNull(Compiler.searchDomain(restored))
-            assertEquals("100.64.1.9", compiled.getValue("endpoints").jsonArray.single().jsonObject["exit_node"]!!.jsonPrimitive.content)
+            val endpoints = compiled.getValue("endpoints").jsonArray.map { it.jsonObject }
+            assertEquals(1 + h.tailnets.size, endpoints.size)
+            val exitEndpoint = endpoints.single { "exit_node" in it }
+            assertEquals(a, exitEndpoint.getValue("tag").jsonPrimitive.content)
+            assertEquals("100.64.1.9", exitEndpoint.getValue("exit_node").jsonPrimitive.content)
             assertFalse(restored.setup.home.tailscale)
         }
     }

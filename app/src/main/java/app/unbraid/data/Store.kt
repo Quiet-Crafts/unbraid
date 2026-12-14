@@ -1010,6 +1010,12 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         TsChange.Done
     }
 
+    /** Publish the two grants together, only after the sealed setup has been read back. */
+    @Synchronized internal fun confirmTailnets(expected: Home, reviewed: Home): TsChange {
+        if (unreadable.value || setup.value.home != expected) return TsChange.Changed
+        return saveTsSetup { it.copy(home = reviewed) }
+    }
+
     @Synchronized internal fun switchTs(active: Boolean, attempt: String?, edit: (Setup) -> Setup): TsChange {
         if (unreadable.value || active != setup.value.tailscale) return TsChange.Changed
         // A crash after credential deletion must not let a new login inherit confirmed addresses.

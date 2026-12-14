@@ -110,6 +110,79 @@ class CompilerTest {
             lockdown, "/tmp/ts", "/tmp/cache.db", socksBridges = if (bridge)
                 mapOf(socks.id to Compiler.SocksBridge(22331, "bridge-user", "bridge-password", bridgeUdp)) else emptyMap())
 
+    @Test fun dualFiltersNeverBootstrapPrivateNamesOrDialReservedAnswers() {
+        val account = app.unbraid.data.TailnetAccount("b", "Second", suffix = "extra.example",
+            firstDomains = listOf("search.example"))
+        for (routed in listOf(false, true)) {
+            val tag = if (routed) "dns-r-nl" else "dns-filter"
+            fun checkFilter(value: String, answer: String? = null, usable: Boolean = false) {
+                val s = example.copy(defaultRoute = if (routed) "nl" else DIRECT, apps = emptyMap(),
+                    home = Home(tailscale = true, tailnets = listOf(account)),
+                    prefs = Prefs(filter = Filter(Filters.OWN, value, routes = routed, direct = !routed)))
+                val calls = mutableListOf<Pair<String, String>>()
+                val i = Compiler.Input(s, links(s), "app.example", false, "state/ts", "cache", "one.ts.net")
+                val c = Json.parseToJsonElement(Compiler.forEngine(i) { via, host ->
+                    calls += via to host
+                    listOfNotNull(answer)
+                }).jsonObject
+                val dns = c.getValue("dns").jsonObject
+                val server = dns.getValue("servers").jsonArray.map { it.jsonObject }.singleOrNull { it.str("tag") == tag }
+                if (answer == null) assertTrue(calls.isEmpty())
+                else assertEquals(listOf((if (routed) "r-nl" else "direct") to "public.example"), calls)
+                if (usable) {
+                    assertEquals(answer ?: value, server!!.str("server"))
+                    assertNull(server["domain_resolver"])
+                    if (answer != null) assertEquals("public.example", server.getValue("tls").jsonObject.str("server_name"))
+                    assertEquals(tag, dns.str("final"))
+                } else {
+                    assertTrue("unsafe filter emitted", server == null)
+                    assertTrue(c.rules().none { it.str("server") == tag })
+                    for (type in listOf("A", "AAAA", "TXT", "HTTPS")) {
+                        val flow = Flow(listOf("com.example"), "udp", null, 53, type)
+                        val first = c.dnsRules().first { takes(it, flow, resolved = false, dns = true) }
+                        assertTrue(first.refuses())
+                        assertNull(first["server"])
+                    }
+                    val last = dns.getValue("rules").jsonArray.last().jsonObject
+                    assertEquals("reject", last.str("action"))
+                    assertEquals(setOf("action"), last.keys)
+                }
+            }
+            for (host in listOf("host.extra.example", "unknown.ts.net", "host.search.example", "one.ts.net"))
+                checkFilter("tls://$host")
+            checkFilter("100.72.0.9")
+            checkFilter("https://100.72.0.9/dns-query")
+            checkFilter("https://public.example/dns-query", "100.72.0.9")
+            checkFilter("https://public.example/dns-query", "192.0.2.3", true)
+            checkFilter("192.0.2.4", usable = true)
+        }
+    }
+
+    @Test fun dualRefusalComesBeforeTheCompanionFilterAndSiteRules() {
+        val account = app.unbraid.data.TailnetAccount("b", "Second", suffix = "private.example",
+            firstDomains = listOf("private.local"))
+        val setup = Setup(routes = listOf(socks), defaultRoute = DIRECT,
+            apps = mapOf("com.target" to socks.id, "com.proxy" to DIRECT),
+            home = Home(tailscale = true, tailnets = listOf(account)),
+            prefs = Prefs(filter = Filter("quad9", routes = true)),
+            sites = mapOf("private.example" to DIRECT))
+        val config = Json.parseToJsonElement(Compiler.forEngine(socksInput(setup))).jsonObject
+        val dns = config.getValue("dns").jsonObject
+        val rules = dns.getValue("rules").jsonArray.map { it.jsonObject }
+        val companion = rules.indexOfFirst { it["server"] == JsonPrimitive("local") && "package_name" in it }
+        assertTrue(companion > 0)
+        val refused = rules.take(companion).filter { it["action"] == JsonPrimitive("reject") }
+            .flatMap { it["domain_suffix"]?.jsonArray.orEmpty() }
+        for (domain in listOf("ts.net", "private.example", "private.local")) assertTrue(JsonPrimitive(domain) in refused)
+        assertTrue(rules.take(companion).none { it.containsKey("server") })
+        assertTrue(rules.drop(companion).any { it["server"] == JsonPrimitive("fake") })
+        val route = config.rules()
+        val resolve = route.indexOfFirst { it["action"] == JsonPrimitive("resolve") }
+        assertTrue(resolve > 0)
+        assertEquals(JsonPrimitive("reject"), route[resolve + 1]["action"])
+        assertTrue(JsonPrimitive("100.64.0.0/10") in route[resolve + 1].getValue("ip_cidr").jsonArray)
+    }
+
     @Test fun socksUsesOnlyTheTcpBridgeAndGivesItsCompanionPriority() {
         val setup = Setup(routes = listOf(socks), defaultRoute = DIRECT,
             apps = mapOf("com.target" to socks.id, "com.proxy" to DIRECT), sites = mapOf("upstream.example" to DIRECT))

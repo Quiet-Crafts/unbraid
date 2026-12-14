@@ -136,10 +136,18 @@ object FakePool {
      */
     fun ruled(input: Compiler.Input, saved: Setup): Compiler.Input {
         val rules = rules(input, saved)
+        // A failed edit or table move may have an older DNS snapshot. Keep new private
+        // names as refusals only. They must never turn into user rules on a later move.
+        val home = input.setup.home
+        val learned = if (home.tailnets.isEmpty()) emptyList() else
+            saved.home.tsDns?.routes.orEmpty().mapNotNull { TsDns.reservation(it.names) }
+        val restricted = if (learned.isEmpty()) home else home.copy(tailnets = home.tailnets.map {
+            it.copy(firstDomains = (it.firstDomains + learned).distinct())
+        })
         // A copy or switch of the tailnet's that differs is held too, though it gives the same rules now: it may not later.
         val held = !input.setup.prefs.tailnetDns || input.setup.home.tsDns == saved.home.tsDns && saved.prefs.tailnetDns
-        if (held && rules == running(input)) return input
-        return Compiler.Input(input.setup.copy(prefs = input.setup.prefs.copy(dnsRules = rules, tailnetDns = false)), input.links, input.selfPackage, input.lockdown, input.tsDir,
+        if (held && rules == running(input) && restricted == home) return input
+        return Compiler.Input(input.setup.copy(home = restricted, prefs = input.setup.prefs.copy(dnsRules = rules, tailnetDns = false)), input.links, input.selfPackage, input.lockdown, input.tsDir,
             input.cacheFile, input.tsSuffix, input.probe, input.fakeBlock, input.blocked, input.tsLoginPending, input.blockedKin, input.socksBridges, tsName = input.tsName)
     }
 
@@ -147,12 +155,13 @@ object FakePool {
     fun unruled(input: Compiler.Input, saved: Setup) = rules(input, saved) != running(input)
 
     /** The rules [input] runs, read with the routes its config has no tunnel for, as the compiler reads them. */
-    private fun running(input: Compiler.Input) = DnsRules.all(input.setup, input.tsSuffix, Compiler.refused(input))
+    private fun running(input: Compiler.Input) = Compiler.selectedDnsRules(input.setup, input.tsSuffix, Compiler.refused(input))
 
     private fun rules(input: Compiler.Input, saved: Setup): List<DnsRule> {
         val ran = input.setup
         val running = running(input)
-        return DnsRules.all(saved, input.tsSuffix, Compiler.refused(input)).map { r ->
+        val dual = ran.home.tailnets.isNotEmpty() || saved.home.tailnets.isNotEmpty()
+        return Compiler.selectedDnsRules(saved, input.tsSuffix, Compiler.refused(input), dual).map { r ->
             if (r in running && sameTunnel(r.via, ran, saved) && DnsRules.placeable(r, ran) && DnsRules.placeable(r, saved)) r else r.copy(via = "")
         }
     }

@@ -29,6 +29,11 @@ object TsDns {
     /** Whether [names] is under a reverse-lookup ending (in-addr.arpa or ip6.arpa). */
     fun isReverse(names: String) = REVERSE.any { Sites.under(names, it) }
 
+    /** A learned refusal must never cover unrelated registrants or a whole reverse namespace. */
+    internal fun reservation(raw: String) = DnsRules.canonical(raw)?.takeIf {
+        '.' in it && it !in REVERSE && !Sites.sharedEnding(it)
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
 
     @Serializable private class Report(val available: Boolean, val controlURL: String = "", val tailnet: String = "", val selfUser: String = "",
@@ -52,7 +57,7 @@ object TsDns {
 
     /** Live details kept apart from the saved DNS rules used by the single-account compiler. */
     data class Live(val rules: TailnetDns, val suffix: String?, val searchDomains: List<String>,
-                    val splitDomains: Set<String>)
+                    val splitDomains: Set<String>, val ignoredDomains: Int = 0)
 
     fun report(text: String?): Live? {
         val r = text?.let { runCatching { json.decodeFromString<Report>(it) }.getOrNull() } ?: return null
@@ -74,7 +79,9 @@ object TsDns {
         // their [MAX_ROUTES] places.
         val (reverse, ordinary) = sorted.partition { isReverse(it.names) }
         val rules = TailnetDns(r.controlURL.trim(), r.tailnet, r.selfUser, ordinary.take(MAX_ROUTES) + reverse.take(MAX_ROUTES))
-        return Live(rules, magic, r.searchDomains.orEmpty().mapNotNull { DnsRules.canonical(it) }.distinct(), domains)
+        val search = r.searchDomains.orEmpty().mapNotNull(DnsRules::canonical).distinct()
+        val learned = domains + search + listOfNotNull(r.magicDNSSuffix.takeIf { it.isNotBlank() })
+        return Live(rules, magic, search, domains, learned.count { reservation(it) == null })
     }
 
     /**

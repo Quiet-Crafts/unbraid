@@ -201,7 +201,7 @@ object RestoreTraffic {
         fun atoms(key: String): List<Set<String>> = (dnsRules + rules).flatMap { all(it, key) }.map(::set)
         private fun all(r: JsonObject, key: String): List<JsonElement> = listOfNotNull(r[key]) + (r["rules"] as? JsonArray).orEmpty().flatMap { all(it as? JsonObject ?: return@flatMap emptyList(), key) }
 
-        /** Keep every owner of a range. The walk decides which rule wins, including refusals. */
+        /** Collect the home tunnel tags named by address rules. The rule walk handles order and refusals. */
         val home: Map<String, Set<String>> = buildMap<String, MutableSet<String>> {
             for (rule in rules) {
                 val tag = rule.str("outbound") ?: continue

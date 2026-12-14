@@ -30,16 +30,25 @@ data class TailnetAccount(
     val confirmed: List<String> = emptyList(),
     /** Shared by both accounts. Neither may claim these addresses. */
     val disputed: List<String> = emptyList(),
-    /** Addresses reported before the combined review. Reserved even though access hasn't been granted. */
+    /** Previously granted addresses withdrawn on sign-out, damage or recovery. Never populated from pending peers. */
     val reserved: List<String> = emptyList(),
     val suffix: String? = null,
     val splitDns: List<TsDnsRoute> = emptyList(),
     val searchDomains: List<String> = emptyList(),
+    /** All private suffixes seen on either status channel, independent of split DNS and login state. */
+    val suffixHistory: List<String> = emptyList(),
     /** First account identity at the combined address review. Never learned from a later DNS report. */
     val homeIdentity: TailnetIdentity? = null,
+    /** Full first-account DNS reservations while this extra account exists, independent of displayed routes. */
+    val firstDomains: List<String> = emptyList(),
+    /** Remember a prior review after a change of login clears the identity. Never a grant. */
+    val previouslyConfirmed: Boolean = false,
     /** Running input only. A removal must trigger one restriction even when the union stays unchanged. */
     @Transient val lastRefusals: TailnetRefusals? = null,
-)
+) {
+    internal val reviewed get() = previouslyConfirmed || state == TailnetState.Confirmed ||
+        state == TailnetState.SignedOutBlocked && identity != null
+}
 
 data class TailnetRefusals(
     val controlUrl: String?, val suffix: String?, val splitDns: List<TsDnsRoute>, val searchDomains: List<String>,

@@ -604,6 +604,7 @@ internal object Collector {
      * [node]: the exit a speed test puts it on (a Tailscale node carries all but a rule's names: they stay the home's).
      */
     internal fun exitOf(tag: String?, own: String, tags: Map<String, String>, byAddress: Boolean = false, ruled: Boolean = false, node: String? = null): String {
+        if (tag != null && Compiler.isTailscaleTag(tag) && tag != Compiler.TS_TAG) return tag
         if (node != null && !ruled) return node
         if (tag == null || tag == "direct") return DIRECT
         // The home network over Tailscale shares its tunnel with a Tailscale exit: the rule that carried it tells them apart,
