@@ -500,7 +500,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             else -> Unit
         }
     }
-    val pairedStatus = home.accountStatus(vpn)
+    val pairedStatus = if (pair.reconnecting) AccountState.Reconnecting.text else home.accountStatus(vpn)
     val tsStatus = pairedStatus ?: tailscaleSub(home.tailscale, vpn.phase == Phase.On, vpn.tsState, keySaved = home.tsAuthKey != null && tsShown == null)
     val homeVia = listOfNotNull("Tailscale".takeIf { home.tailscale || extra?.confirmedExtra() == true }, "WireGuard".takeIf { home.wg != null }).joinToString(" and ").ifEmpty { null }
 
@@ -762,8 +762,12 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 val adding = browser && pair.second?.canCancel == true
                 fun cancelBrowser(retry: Boolean) {
                     if (adding) abandon(retry) else {
-                        BrowserLogin.shared.cancel(extra.id)
-                        finishSetup(if (retry) "tssignin" else null)
+                        val close = setup.cancelBrowserReturn(live)
+                        fun finish() = finishSetup(if (retry) "tssignin" else null)
+                        if (close != null) ui.removeTailnet(close, ::finish) else {
+                            BrowserLogin.shared.cancel(extra.id)
+                            finish()
+                        }
                     }
                 }
                 var stopping by rememberSaveable(extra.id) { mutableStateOf(false) }

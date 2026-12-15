@@ -8,10 +8,12 @@ import app.unbraid.data.TailnetClaims
 import app.unbraid.data.TailnetAccount
 import app.unbraid.data.TailnetIdentity
 import app.unbraid.data.TailnetProblem
+import app.unbraid.data.TailnetRemoval
 import app.unbraid.data.TailnetState
 import app.unbraid.data.addTailnetProblem
 import app.unbraid.data.canCancelTailnetSetup
 import app.unbraid.ui.tsServerName
+import app.unbraid.vpn.BrowserLogin
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.TailnetChoice
 import app.unbraid.vpn.TailnetReview
@@ -35,6 +37,13 @@ internal suspend fun cancelSetup(
     ExtraLogin.cancel(id)
     if (connected) logoutAttempt(id, logout = logout)
     return remove()
+}
+
+/** A return sign-in reopens the saved slot. Cancel must close it again without forgetting its choices. */
+internal fun Setup.cancelBrowserReturn(attempt: BrowserLogin.Attempt?): TailnetRemoval? {
+    val account = home.tailnets.singleOrNull() ?: return null
+    if (attempt?.owner == null || !attempt.matches(account) || attempt.phase == BrowserLogin.Phase.Running) return null
+    return TailnetRemoval(this, first = false, forget = false)
 }
 
 /** Never let a failed or slow control server prevent local cleanup. */
@@ -188,8 +197,11 @@ internal fun Setup.accountFlow(vpn: VpnState, method: String?, phone: String?, p
         return rows.values.toList()
     }
 
+    val reconnecting = on && vpn.tailnetReconnect != null && home.reviewedPair() &&
+        listOf(a, b).all { it?.backendState in listOf(null, "NoState", "Starting", "Running") }
     fun TsAccountStatus?.state() = when {
         !on -> AccountState.SignedIn
+        reconnecting && (this?.running != true || !dnsReady) -> AccountState.Reconnecting
         this?.running == true -> AccountState.Connected
         this?.backendState == "NeedsMachineAuth" -> AccountState.Approval
         this?.backendState == "NeedsLogin" -> AccountState.Expired

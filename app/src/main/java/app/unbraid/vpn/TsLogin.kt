@@ -66,6 +66,11 @@ object TsLogin {
 
     internal fun control(url: String) = https(url, control = true)
 
+    internal fun controlHosts(url: String?): Set<String> {
+        val host = url?.let(::control)?.host
+        return if (host == null || host in TAILSCALE_CONTROL) TAILSCALE_CONTROL else setOf(host)
+    }
+
     private fun https(url: String, control: Boolean): HttpsEndpoint? {
         val text = url.trim()
         val uri = runCatching { URI(text) }.getOrNull() ?: return null

@@ -64,6 +64,25 @@ class TsStatusTest {
         }
     }
 
+    @Test fun onlyDnsConfigSuppliesTheSuffixInEitherOrder() {
+        for (tag in listOf(a, b)) {
+            val state = start()
+            val report = TsAccountStatus(state.tsAccounts.getValue(tag).binding, "Running",
+                network = "control.example", suffix = "control.example", sequence = 1)
+            val saved = Setup(home = home)
+            val initial = state.publishStatus(report, 10, saved, null, null, null, null, false)!!.status
+            assertNull(initial.suffix)
+            val next = state.withAccounts(state.tsAccounts + (tag to initial))
+            for (name in listOf("devices.example", "one.ts.net", null)) {
+                val answer = TsDns.report(dns(tag))!!.copy(suffix = name)
+                val ready = next.publishStatus(report.copy(dnsReady = true, dns = answer), 10, saved,
+                    null, null, null, null, false)!!.status
+                assertEquals(name, ready.suffix)
+                assertEquals("control.example", ready.network)
+            }
+        }
+    }
+
     @Test fun bothOrdersKeepRawPeersAndDnsSeparate() {
         for (order in listOf(listOf(b, a), listOf(a, b))) {
             val f = Feed()
@@ -332,7 +351,7 @@ class TsStatusTest {
         f.send(b to "Running", a to "Running")
         assertEquals(setOf(a), f.state.tsAccounts.keys)
         assertEquals(VpnState(engine = 1, tsSuffix = "installed.example", tsRouting = routing, tsState = "Running",
-            tsAnnounced = "$a.example", tsExitNodes = TsDevices.exitNodes(groups)), f.state.copy(tsAccounts = emptyMap()))
+            tsAnnounced = "a.example", tsExitNodes = TsDevices.exitNodes(groups)), f.state.copy(tsAccounts = emptyMap()))
         assertSame(routing, f.state.tsRouting)
         fun real(h: Home) = Compiler.compile(Compiler.Input(Setup(home = h, routes = emptyList(), defaultRoute = DIRECT),
             emptyMap(), "app.example", false, "ts", "cache"))

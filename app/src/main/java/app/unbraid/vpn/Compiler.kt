@@ -477,6 +477,23 @@ object Compiler {
             tsSuffix(i.tsSuffix)?.takeIf { !s.home.tailscale || it !in tsDomains }?.let { add(it) }
         }.mapNotNull(TsDns::reservation).distinct()
         val refusedNames = closedNames + firstHistory
+        // Older builds saved Headscale's login host as a suffix. Either account can
+        // also advertise a parent as split DNS. Exempt only the exact login names
+        // and their parents, even when signed out. Sibling devices stay private.
+        val controlNames = if (!dual) emptySet() else buildSet {
+            val domains = (refusedNames + tsDomains + "ts.net").toSet()
+            val hosts = TsLogin.controlHosts(s.home.tsControlUrl) + s.home.tailnets.flatMap { TsLogin.controlHosts(it.controlUrl) }
+            for (host in hosts) {
+                val names = generateSequence(host) { it.substringAfter('.', "").ifEmpty { null } }.toList()
+                if (names.any { it in domains }) addAll(names)
+            }
+        }
+        fun exceptControls(rule: JsonObject): JsonObject {
+            if (controlNames.isEmpty()) return rule
+            val match = rule.filterKeys { it in MATCH || it == "type" || it == "mode" || it == "rules" }
+            val except = obj("domain" to arr(*controlNames.toTypedArray()), "invert" to true)
+            return JsonObject(both(JsonObject(match), except) + (rule - match.keys))
+        }
         // OpenVPN routes use the DNS their server pushes, except NordVPN's own routes: those keep Nord's
         // (Threat Protection) resolvers through the tunnel.
         // unbraid's filter, when set: on VPN routes (through each route's tunnel) it replaces their own DNS and blocking.
@@ -801,18 +818,18 @@ object Compiler {
                     // name under it with a route of its own, which its own rule below answers.
                     if (deniedOwners.isNotEmpty()) add(obj("package_name" to deniedOwners, "action" to "reject"))
                     if (dual) {
-                        if (closedNames.isNotEmpty()) add(obj("domain_suffix" to arr(*closedNames.toTypedArray()), "action" to "reject"))
-                        historyRules(firstHistory, tsDomains).forEach { add(it) }
+                        if (closedNames.isNotEmpty()) add(exceptControls(obj("domain_suffix" to arr(*closedNames.toTypedArray()), "action" to "reject")))
+                        historyRules(firstHistory, tsDomains).forEach { add(exceptControls(it)) }
                         val official = tsDomains.filter { Sites.under(it, "ts.net") }
-                        if (official.isEmpty()) add(obj("domain_suffix" to arr("ts.net"), "action" to "reject"))
-                        else add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(
+                        if (official.isEmpty()) add(exceptControls(obj("domain_suffix" to arr("ts.net"), "action" to "reject")))
+                        else add(exceptControls(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(
                             obj("domain_suffix" to arr("ts.net")),
                             obj("domain_suffix" to arr(*official.toTypedArray()), "invert" to true)
-                        )), "action" to "reject"))
+                        )), "action" to "reject")))
                         // A permitted child may itself contain a blocked site. Its exception belongs
                         // only to its ancestors, never to another blocked name in the same run.
                         for ((id, names) in runs) if (id == BLOCK) for (name in names) add(banned(listOf(name)))
-                        tailnetLookups().forEach { add(it) }
+                        tailnetLookups().forEach { add(exceptControls(it)) }
                     }
                     // A proxy companion's own lookups go to the phone's resolver, but never a rule's names: those are the
                     // rule's server's own to answer, so this comes before the `local` rule for the companion.
@@ -1006,8 +1023,8 @@ object Compiler {
                     if (tunnels.isNotEmpty()) add(obj("inbound" to JsonArray(tunnels), "action" to "reject"))
                     refuseAddress?.let { add(it) }
                     // Old stand-ins must not trigger an explicit resolve past the DNS refusals.
-                    if (dual) add(obj("domain_suffix" to arr(*(refusedNames + tsDomains + "ts.net").distinct().toTypedArray()),
-                        "action" to "reject", "no_drop" to true))
+                    if (dual) add(exceptControls(obj("domain_suffix" to arr(*(refusedNames + tsDomains + "ts.net").distinct().toTypedArray()),
+                        "action" to "reject", "no_drop" to true)))
                     // An app on Block gets nothing, on any route: before its lookups are taken over, the home network, the LAN, a
                     // website's route and its own.
                     if (deniedOwners.isNotEmpty()) add(obj("package_name" to deniedOwners, "action" to "reject", "no_drop" to true))
@@ -1086,7 +1103,7 @@ object Compiler {
                     // stand-in an app kept for one is refused, so the app looks the name up again instead of reaching it
                     // through a rule's tunnel (a Headscale suffix under a rule for the name above it).
                     if (ruled && homeTs && tsDomains.isNotEmpty())
-                        add(obj("domain_suffix" to arr(*tsDomains.toTypedArray()), "action" to "reject", "no_drop" to true))
+                        add(exceptControls(obj("domain_suffix" to arr(*tsDomains.toTypedArray()), "action" to "reject", "no_drop" to true)))
                     // A name you gave a rule is resolved again at that rule's own server and sent only into its own tunnel:
                     // never the route of its app or of a website, the home network by address or the LAN straight out. A
                     // rule that can't run refuses its names here, never leaving them to another resolver. An answer its

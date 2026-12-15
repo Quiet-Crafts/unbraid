@@ -6,6 +6,7 @@ import app.unbraid.vpn.TsLogin
 
 internal enum class AccountState(val text: String) {
     Connected("Connected"), SignedIn("Signed in"), Ready("Ready"),
+    Reconnecting("Reconnecting…"),
     Pending("Setup not finished"), Review("Choose addresses"),
     Approval("Waiting for your administrator to approve this phone"),
     Expired("Sign-in expired"), Unreachable("Server not reachable"), SignedOut("Signed out"),
@@ -48,6 +49,7 @@ internal data class AccountsUi(
         second?.state == AccountState.Approval
     val reviewCaption get() = reviewStatus ?: "Tailnet devices are paused until you confirm both accounts."
     val accounts get() = listOfNotNull(first, second)
+    val reconnecting get() = accounts.any { it.state == AccountState.Reconnecting }
     val canAdd get() = second == null && exits.isEmpty() && addBlock == null
 }
 
@@ -136,6 +138,7 @@ internal fun AccountsUi.accountsText(): AccountsText {
     val waiting = unfinished && reviewStatus == null
     val switch = when {
         !reach -> "Off"
+        reconnecting -> AccountState.Reconnecting.text
         waiting -> "On · Devices paused"
         accounts.none { it.active } -> "On · Both accounts blocked"
         !first.active -> "On · ${first.label} blocked"
@@ -148,14 +151,15 @@ internal fun AccountsUi.accountsText(): AccountsText {
             else -> "${a.label} ${book.added(i)}"
         }
     }
-    val summary = if (waiting) "Devices paused · Tap to review" else (totals + listOfNotNull(book.sharedText, book.newCount.takeIf { it > 0 && !unfinished }?.let {
+    val summary = if (reconnecting) AccountState.Reconnecting.text
+    else if (waiting) "Devices paused · Tap to review" else (totals + listOfNotNull(book.sharedText, book.newCount.takeIf { it > 0 && !unfinished }?.let {
         "$it new, tap to add"
     })).joinToString(" · ")
     return AccountsText(rows, reach = AccountRow("Reach your tailnet", switch),
         notices = listOf(firstLoginProblem?.let { Notice(it, "Open First account", AccountAction.Open) }
             ?: first.notice(second.label, reviewStatus), second.notice(first.label, reviewStatus)),
         addresses = AccountRow("Addresses", summary, AccountAction.Addresses),
-        names = AccountRow("Local names", if (!reach || !first.active || waiting || reviewFirst)
+        names = AccountRow("Local names", if (reconnecting) AccountState.Reconnecting.text else if (!reach || !first.active || waiting || reviewFirst)
             "Tailnet names blocked · $ownNames of yours" else "${first.label}'s names only · $ownNames of yours", AccountAction.Names),
         caption = if (unfinished) reviewCaption
             else "Apps routed through unbraid reach the devices listed under Addresses, in either account. " +

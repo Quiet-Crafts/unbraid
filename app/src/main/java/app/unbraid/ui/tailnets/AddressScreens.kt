@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +32,7 @@ import app.unbraid.ui.Primary
 import app.unbraid.ui.Secondary
 import app.unbraid.ui.SectionLabel
 import app.unbraid.ui.Type
+import kotlinx.coroutines.delay
 
 private fun LazyListScope.addressRows(groups: List<AddressGroup>, add: String? = null, click: (AddressRow) -> Unit) {
     groups.forEach { group ->
@@ -82,6 +84,15 @@ internal fun AccountReview(
     }
 
     val off = vpn.phase == VpnState.Phase.Off || vpn.phase == VpnState.Phase.Paused
+    // NeedsLogin is also reported while the engine is still exchanging the key.
+    val waitingForKey = !browser && !off && status?.backendState == "NeedsLogin"
+    var timedOut by remember(account.id, vpn.engine, waitingForKey) { mutableStateOf(false) }
+    LaunchedEffect(account.id, vpn.engine, waitingForKey) {
+        if (waitingForKey) {
+            delay(60_000)
+            timedOut = true
+        }
+    }
     var lastChecked by remember(account.id) { mutableStateOf<Long?>(null) }
     val identityReady = second?.running == true && second.dnsReady &&
         first?.running == true && first.dnsReady && second.sequence == first.sequence
@@ -94,7 +105,7 @@ internal fun AccountReview(
         item {
             error?.let { Caption(it, color = Ink.bad) }
             val starting = first?.backendState == "Starting" || second?.backendState == "Starting"
-            Caption(reviewProgress(off, if (starting && status?.backendState != "NeedsLogin") "Starting" else status?.backendState, browser))
+            Caption(reviewProgress(off, if (starting && status?.backendState != "NeedsLogin") "Starting" else status?.backendState, browser, timedOut))
             Caption(input.reviewCaption)
             if (off) Primary("Connect", connect, Modifier.padding(horizontal = Gutter))
             if (!account.reviewed || flow.expected != null) {

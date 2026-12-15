@@ -146,6 +146,51 @@ class DualTailnetTest {
         return s.copy(home = s.home.copy(tsDns = dns, tailnets = listOf(account)))
     }
 
+    @Test fun browserCanReachEitherControlServerThroughOldAndCurrentNameClaims() {
+        val host = "login.lab.example"
+        val server = "https://$host:8443/path"
+        val lab = TailnetIdentity(server, host, "lab")
+        val official = TailnetIdentity(firstServer, "team", "member")
+        val stale = listOf("LAB.EXAMPLE.", host, "tailscale.com", "private.example")
+        for (labFirst in listOf(false, true)) for (state in TailnetState.entries) {
+            val (one, two) = if (labFirst) lab to official else official to lab
+            val account = reviewed.copy(controlUrl = two.server, identity = two, homeIdentity = one,
+                state = if (labFirst) TailnetState.Confirmed else state,
+                firstSignedOut = labFirst && state == TailnetState.SignedOutBlocked,
+                firstReviewPending = labFirst && state == TailnetState.Pending,
+                suffix = if (labFirst) "team.ts.net" else host, suffixHistory = stale,
+                firstDomains = stale, firstDns = stale, searchDomains = stale,
+                splitDns = stale.map { TsDnsRoute(it, emptyList()) })
+            val s = input(account).setup
+            val h = s.home.copy(tsControlUrl = one.server, tailscale = !account.firstSignedOut,
+                tsDns = TailnetDns(one.server, one.network, one.user, emptyList()))
+            val setup = s.copy(home = h, prefs = Prefs(tailnetDns = true))
+            val suffix = if (labFirst) host else "team.ts.net"
+            val c = live(setup, suffix)
+            val (dns, routes) = RoutingProbe.compiled(setup.copy(routes = listOf(Route("provider")),
+                defaultRoute = "provider"), suffix)
+            for (name in listOf(host, "lab.example", "controlplane.tailscale.com", "login.tailscale.com")) {
+                assertEquals("$labFirst $state $name", listOf("local"), lookups(c, name, "TXT"))
+                assertTrue(lookups(c, name).isNotEmpty())
+                // A browser may still be using a cached fake address after sign-out.
+                assertEquals("fake", RoutingProbe.lookup(dns, "app.browser", name, "A"))
+                assertEquals("r-provider", RoutingProbe.dial(routes, dns, "app.browser", name, kept = "fake", port = 8443).first)
+            }
+            assertTrue(lookups(c, "device.lab.example").isEmpty())
+            assertEquals("reject", RoutingProbe.dial(routes, dns, "app.browser", "device.lab.example", kept = "fake").first)
+            assertTrue(lookups(c, "device.private.example").isEmpty())
+            assertTrue(lookups(c, "device.other.ts.net").isEmpty())
+        }
+    }
+
+    @Test fun customControlUnderTsNetDoesNotOpenAnyOtherTsNetName() {
+        val name = "login.private.ts.net"
+        val c = live(input(other.copy(controlUrl = "https://$name")).setup)
+        assertTrue(lookups(c, name).isNotEmpty())
+        assertTrue(lookups(c, "private.ts.net").isNotEmpty())
+        assertTrue(lookups(c, "device.private.ts.net").isEmpty())
+    }
+
     @Test fun publicEndingsAndReverseRootsNeverEnterDualRefusals() {
         for (account in listOf(other, reviewed)) {
             val a = account.copy(suffix = "CO.UK.", searchDomains = unsafe + "legit.example",

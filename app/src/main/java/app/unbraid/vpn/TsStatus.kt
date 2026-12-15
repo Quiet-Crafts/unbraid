@@ -321,6 +321,7 @@ internal fun TsAccountStatus.reserveIn(setup: Setup): Setup {
 internal fun VpnState.withAccounts(accounts: Map<String, TsAccountStatus>): VpnState {
     val first = accounts[Compiler.TS_TAG]
     return copy(tsAccounts = accounts, tsRouting = first?.binding?.routing, tsState = first?.backendState,
+        tailnetReconnect = tailnetReconnect?.takeUnless { accounts.size == 2 && accounts.values.all { it.running && it.dnsReady } },
         tsLoginUrl = first?.loginUrl, tsExitNodes = first?.exitNodes.orEmpty(), tsAnnounced = first?.suffix)
 }
 
@@ -435,8 +436,11 @@ internal fun VpnState.publishStatus(report: TsAccountStatus, writer: Long, saved
     val backend = report.backendState ?: return null
     if (report.dnsReady && previous.sequence != report.sequence) return null
     if (!report.dnsReady && previous.sequence >= report.sequence) return null
-    val status = if (report.dnsReady) previous.copy(dns = report.dns, dnsReady = true)
-        else report.copy(suffix = if (report.running) report.suffix else if (home) suffix else previous.suffix,
+    // The endpoint status can echo Headscale's network identity (the login host).
+    // Only the matching DNS configuration says which names belong to this network.
+    val status = if (report.dnsReady) previous.copy(dns = report.dns, dnsReady = true,
+        suffix = report.dns?.suffix?.let { if (home) Compiler.tsSuffix(it) else TsDns.reservation(it) })
+        else report.copy(suffix = if (home && !report.running) suffix else previous.suffix,
             ran = previous.ran || report.running)
     fun next(s: Setup): Setup {
         if (home) return TsDns.publish(s, status.dns?.rules, backend, true,
@@ -473,7 +477,7 @@ internal fun VpnState.publishStatus(report: TsAccountStatus, writer: Long, saved
     val running = initial && status.running
     val method = if (initial) TsLogin.signIn(backend, signIn, attempt, key != null) else signIn
     val pending = if (initial) TsLogin.pending(status.loginUrl.orEmpty(), backend, loginPending) else loginPending
-    val suffixChanged = report.dnsReady && status.suffix != suffix
+    val suffixChanged = report.dnsReady && report.dns != null && status.suffix != suffix
     // Keep the suffix and the DNS rules in one reload, even when the answer takes a while.
     return TsPublication(published, retired, save, publishDevices = initial, signIn = method.takeIf { it != signIn },
         clearAttempt = running, eraseKey = if (!running || key == null) null else { s ->

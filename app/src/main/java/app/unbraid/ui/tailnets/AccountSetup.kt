@@ -37,13 +37,14 @@ internal fun BrowserLogin.Offer?.action(active: Boolean, tapped: Boolean) = when
     else -> LinkAction.Open // take() also handles refused destinations without launching.
 }
 
-internal fun reviewProgress(off: Boolean, backend: String?, browser: Boolean = false) = when {
+internal fun reviewProgress(off: Boolean, backend: String?, browser: Boolean = false, timedOut: Boolean = false) = when {
     browser && off -> "Connect to check both accounts."
     browser && backend == "NeedsLogin" -> "Sign-in didn't finish. Try signing in again with your browser."
     browser -> browserProgress(Phase.Running)
     off -> "Connect to check both accounts. If sign-in failed, enter the key again."
     backend == "Starting" || backend == null -> "Tailscale is starting. The review will open when both accounts are ready."
-    backend == "NeedsLogin" -> "Sign-in didn't finish. Check the server and enter the key again."
+    backend == "NeedsLogin" && timedOut -> "Sign-in timed out. Check the server and enter the key again."
+    backend == "NeedsLogin" -> "Signing in…"
     else -> "Waiting for both accounts to report their devices."
 }
 

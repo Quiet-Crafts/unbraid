@@ -145,6 +145,8 @@ data class VpnState(
     val refused: Int = 0,
     /** Status keyed by the exact endpoint tag, for this engine start only. */
     val tsAccounts: Map<String, TsAccountStatus> = emptyMap(),
+    /** Engine being replaced after Use these or Add, until both reports arrive or the wait expires. */
+    val tailnetReconnect: Int? = null,
     /** Direct apps outside the installed Android tunnel cannot reach either account. */
     val tailnetExclusions: List<String> = emptyList(),
     val directFilterUnavailable: Boolean = false,
@@ -1965,7 +1967,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /** Invalidate the binding under the same lock as publication, before waiting for native callbacks. */
     private fun withdrawTailscale() {
-        synchronized(store) { state.update { it.withAccounts(emptyMap()) } }
+        val reconnect = starts.takeIf { reviewedHome != null }
+        synchronized(store) { state.update { it.withAccounts(emptyMap()).copy(tailnetReconnect = reconnect) } }
+        if (reconnect != null) scope.launch {
+            kotlinx.coroutines.delay(15_000)
+            state.update { if (it.tailnetReconnect == reconnect) it.copy(tailnetReconnect = null) else it }
+        }
         commands.retireMissing()
         runCatching { ts?.close() }
         ts = null
@@ -1981,8 +1988,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             }
         }
         return TsAccountStatus(binding, ep.backendState, ep.authURL.ifEmpty { null }, ep.self?.let(::peer),
-            groups, ep.networkName, if (binding.tag == Compiler.TS_TAG) Compiler.tsSuffix(ep.magicDNSSuffix)
-                else TsDns.reservation(ep.magicDNSSuffix), phoneName = lastInput?.tsName ?: "unbraid")
+            groups, ep.networkName, phoneName = lastInput?.tsName ?: "unbraid")
     }
 
     private fun watchTailscale() {

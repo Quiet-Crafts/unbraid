@@ -488,6 +488,11 @@ class EngineConfigMatrixTest {
         val cases = cases(dir) + mapOf(
             "dual-provider-default" to { compiled(dir, phone(false), tsSuffix, 12345 to "fixture") },
             "dual-provider-switched" to { compiled(dir, phone(true, true).use("Mobile"), "lab.example", 12345 to "fixture") },
+            "dual-control-overlap" to {
+                val s = phone(false, block = true)
+                val account = s.home.tailnets.single().copy(suffixHistory = listOf("control.example", "tailscale.com"))
+                compiled(dir, s.copy(home = s.home.copy(tailnets = listOf(account))), tsSuffix)
+            },
             "dual-unsafe-filter" to {
                 val extra = app.unbraid.data.TailnetAccount("b", "Second", suffix = "extra.example")
                 compiled(dir, Setup(routes = listOf(nl()), defaultRoute = DIRECT, apps = mapOf("com.example" to "nl"),

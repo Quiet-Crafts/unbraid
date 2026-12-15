@@ -324,9 +324,48 @@ class AccountFlowTest {
         }
     }
 
+    @Test fun keySignInWaitsForTheServerBeforeOfferingARetry() {
+        assertEquals("Signing in…", reviewProgress(false, "NeedsLogin"))
+    }
+
+    @Test fun plannedRestartWaitsWithoutRetryOrBlockedWarnings() {
+        val saved = flow().review!!.applyChoice(home)!!
+        for (state in listOf(VpnState(phase = VpnState.Phase.On),
+            vpn(right = b.copy(backendState = "Starting", dnsReady = false)))) {
+            val input = flow(saved, state.copy(tailnetReconnect = 1)).input
+            val hub = input.accountsText()
+            assertEquals("Reconnecting…", hub.reach?.sub)
+            assertTrue(hub.notices.all { it == null })
+            assertEquals("Reconnecting…", hub.addresses?.sub)
+            assertEquals("Reconnecting…", input.addressText().intro)
+            assertFalse(input.addressBook().canChoose)
+            assertFalse(flow(saved, state).input.reconnecting)
+        }
+        val stopped = vpn(right = b.copy(backendState = "Stopped")).copy(tailnetReconnect = 1)
+        assertEquals(AccountAction.Retry, flow(saved, stopped).input.accountsText().notices.last()?.action)
+        assertNull(stopped.withAccounts(vpn().tsAccounts).tailnetReconnect)
+    }
+
+    @Test fun cancellingBrowserReturnKeepsTheAccountSignedOut() = withStore { store, reopen ->
+        val saved = flow().review!!.applyChoice(home)!!
+        val blocked = saved.tailnets.single().copy(state = TailnetState.SignedOutBlocked, browserSignIn = true)
+        assertTrue(store.update { Setup(home = saved.copy(tailnets = listOf(blocked))) })
+        assertEquals(TsChange.Done, ExtraLogin.signIn(store, blocked, null))
+        val waiting = vpn(right = b.copy(backendState = "NeedsLogin", dns = null, dnsReady = false))
+        val close = store.setup.value.cancelBrowserReturn(BrowserLogin.shared.current())!!
+        val restart = TailnetRestart(true, { true }, {}, {})
+        assertEquals(TsChange.Done, runBlocking { restart.remove(store, close, { true }, { fail(it) }) })
+        assertNull(BrowserLogin.shared.current())
+        val after = reopen().setup.value.home
+        assertEquals(AccountState.SignedOut, flow(after, waiting).input.second!!.state)
+        assertEquals(blocked.identity, after.tailnets.single().identity)
+        assertEquals(blocked.confirmed, after.tailnets.single().confirmed)
+    }
+
     @Test fun failedStartOrLoginExplainsHowToRetry() {
         assertTrue(reviewProgress(true, null).contains("enter the key again"))
-        assertTrue(reviewProgress(false, "NeedsLogin").contains("enter the key again"))
+        assertTrue(reviewProgress(false, "NeedsLogin", timedOut = true).contains("enter the key again"))
+        assertFalse(reviewProgress(false, "Running", timedOut = true).contains("timed out"))
     }
 
     @Test fun abandonTriesOnlyTheNewNodeAndSurvivesFailureOrTimeout() = runBlocking {

@@ -75,6 +75,8 @@ internal data class AddressText(
 
 /** A null selection prefills the initial snapshot. A later refresh must not tick a new arrival. */
 internal fun AccountsUi.addressText(selection: Set<AddressKey>? = null): AddressText {
+    if (reconnecting) return AddressText(AccountState.Reconnecting.text, emptyList(),
+        "Your address choices are saved.", null, null, false)
     val book = addressBook()
     val review = reviewing
     val groups = mutableListOf<AddressGroup>()
