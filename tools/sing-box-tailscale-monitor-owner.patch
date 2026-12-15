@@ -5,7 +5,7 @@ compare listeners by their Go identity and detach only the one that is closing.
 Detach releases the closed engine even while Java still holds its listener.
 
 diff --git a/experimental/libbox/monitor.go b/experimental/libbox/monitor.go
-index 1fe21d7..e802866 100644
+index 1fe21d7..ce8a976 100644
 --- a/experimental/libbox/monitor.go
 +++ b/experimental/libbox/monitor.go
 @@ -1,6 +1,9 @@
@@ -27,7 +27,7 @@ index 1fe21d7..e802866 100644
  	logger                      logger.Logger
  	callbacks                   list.List[tun.DefaultInterfaceUpdateCallback]
  	myInterfaces                []string
-@@ -24,16 +29,55 @@ type platformDefaultInterfaceMonitor struct {
+@@ -24,16 +29,57 @@ type platformDefaultInterfaceMonitor struct {
  }
  
  func (m *platformDefaultInterfaceMonitor) Start() error {
@@ -45,6 +45,8 @@ index 1fe21d7..e802866 100644
 +		// Java can retain the listener long after the engine closes. Unlink each
 +		// callback so a delayed engine close can still unregister it safely.
 +		m.manager = nil
++		// The engine logger also holds the manager through its context.
++		m.logger = logger.NOP()
 +		for m.callbacks.Len() > 0 {
 +			m.callbacks.Remove(m.callbacks.Front())
 +		}
@@ -85,7 +87,24 @@ index 1fe21d7..e802866 100644
  	return m.defaultInterface
  }
  
-@@ -86,6 +130,15 @@ func (m *platformDefaultInterfaceMonitor) UpdateDefaultInterface(interfaceName s
+@@ -58,9 +104,13 @@ func (m *platformDefaultInterfaceMonitor) UnregisterCallback(element *list.Eleme
+ }
+ 
+ func (m *platformDefaultInterfaceMonitor) UpdateNetworkPath(networkPath string) {
+-	if networkPath != m.lastNetworkPath {
+-		m.lastNetworkPath = networkPath
+-		m.logger.Debug("updated network path: ", networkPath)
++	m.defaultInterfaceAccess.Lock()
++	changed := networkPath != m.lastNetworkPath
++	m.lastNetworkPath = networkPath
++	log := m.logger
++	m.defaultInterfaceAccess.Unlock()
++	if changed {
++		log.Debug("updated network path: ", networkPath)
+ 	}
+ 	if m.powerManager == nil {
+ 		return
+@@ -86,6 +136,15 @@ func (m *platformDefaultInterfaceMonitor) UpdateDefaultInterface(interfaceName s
  }
  
  func (m *platformDefaultInterfaceMonitor) updateDefaultInterface(interfaceName string, interfaceIndex32 int32, isExpensive bool, isConstrained bool) {
@@ -95,13 +114,13 @@ index 1fe21d7..e802866 100644
 +		return
 +	}
 +	m.isExpensive, m.isConstrained = isExpensive, isConstrained
-+	manager := m.manager
++	manager, log := m.manager, m.logger
 +	m.defaultInterfaceAccess.Unlock()
 +
  	var recorder *powerreport.Recorder
  	if m.powerManager != nil {
  		recorder = m.powerManager.Recorder()
-@@ -104,32 +157,27 @@ func (m *platformDefaultInterfaceMonitor) updateDefaultInterface(interfaceName s
+@@ -104,32 +163,27 @@ func (m *platformDefaultInterfaceMonitor) updateDefaultInterface(interfaceName s
  		}
  		recorder.UpdateNetworkType(networkType)
  	}
@@ -109,8 +128,9 @@ index 1fe21d7..e802866 100644
 -	m.isConstrained = isConstrained
 -	err := m.networkManager.UpdateInterfaces()
 -	if err != nil {
+-		m.logger.Error(E.Cause(err, "update interfaces"))
 +	if err := manager.UpdateInterfaces(); err != nil {
- 		m.logger.Error(E.Cause(err, "update interfaces"))
++		log.Error(E.Cause(err, "update interfaces"))
  	}
 -	m.defaultInterfaceAccess.Lock()
 -	if interfaceIndex32 == -1 {
@@ -125,7 +145,7 @@ index 1fe21d7..e802866 100644
 +		var err error
 +		newInterface, err = manager.InterfaceFinder().ByIndex(int(interfaceIndex32))
 +		if err != nil {
-+			m.logger.Error(E.Cause(err, "find updated interface: ", interfaceName))
++			log.Error(E.Cause(err, "find updated interface: ", interfaceName))
 +			return
  		}
 -		return
@@ -149,15 +169,17 @@ index 1fe21d7..e802866 100644
  	}
 diff --git a/experimental/libbox/monitor_owner_test.go b/experimental/libbox/monitor_owner_test.go
 new file mode 100644
-index 0000000..3bf8aa2
+index 0000000..a1b2353
 --- /dev/null
 +++ b/experimental/libbox/monitor_owner_test.go
-@@ -0,0 +1,206 @@
+@@ -0,0 +1,260 @@
 +package libbox
 +
 +import (
 +	"os"
 +	"runtime"
++	"strconv"
++	"strings"
 +	"testing"
 +	"time"
 +	"weak"
@@ -279,7 +301,8 @@ index 0000000..3bf8aa2
 +func TestMonitorDetachDuringInitialize(t *testing.T) {
 +	wrapper := &platformInterfaceWrapper{iif: new(monitorPlatform)}
 +	old := wrapper.CreateDefaultInterfaceMonitor(nil).(*platformDefaultInterfaceMonitor)
-+	if err := wrapper.Initialize(new(monitorInventory)); err != nil {
++	previous := new(monitorInventory)
++	if err := wrapper.Initialize(previous); err != nil {
 +		t.Fatal(err)
 +	}
 +	if err := old.Start(); err != nil {
@@ -297,6 +320,11 @@ index 0000000..3bf8aa2
 +	if old.callbacks.Len() != 0 {
 +		t.Error("retired monitor retained its callbacks")
 +	}
++	wrapper.ReleaseNetworkManager(previous)
++	if wrapper.networkManager != next {
++		t.Error("late engine cleanup cleared the replacement manager")
++	}
++	old.UpdateNetworkPath("retired")
 +	// A leased engine can unregister its callbacks long after retirement.
 +	old.UnregisterCallback(callback)
 +	if old.callbacks.Len() != 0 {
@@ -318,21 +346,54 @@ index 0000000..3bf8aa2
 +}
 +func (p *retainingPlatform) CloseDefaultInterfaceMonitor(InterfaceUpdateListener) error { return nil }
 +
-+func TestMonitorReleasesReloadedEngines(t *testing.T) {
++func newRetainingServer(t *testing.T) (*CommandServer, *retainingPlatform) {
++	t.Helper()
 +	path, uid, gid := sWorkingPath, sUserID, sGroupID
 +	sWorkingPath, sUserID, sGroupID = t.TempDir(), os.Getuid(), os.Getgid()
-+	defer func() { sWorkingPath, sUserID, sGroupID = path, uid, gid }()
++	t.Cleanup(func() { sWorkingPath, sUserID, sGroupID = path, uid, gid })
 +	platform := new(retainingPlatform)
 +	server, err := NewCommandServer(nil, platform)
 +	if err != nil {
 +		t.Fatal(err)
 +	}
-+	defer server.Close()
-+	defer server.CloseService()
++	t.Cleanup(func() {
++		_ = server.CloseService()
++		server.Close()
++	})
++	return server, platform
++}
++
++func TestMonitorReleasesFailedEngines(t *testing.T) {
++	server, platform := newRetainingServer(t)
++	for _, tc := range []struct{ name, config, want string }{
++		{"construction", `{"route":{"auto_detect_interface":true,"final":"missing"}}`, "default outbound not found"},
++		{"startup", `{"log":{"output":` + strconv.Quote(t.TempDir()) + `},"route":{"auto_detect_interface":true}}`, "start logger"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			err := server.StartOrReloadService(tc.config, &OverrideOptions{})
++			if err == nil || !strings.Contains(err.Error(), tc.want) {
++				t.Fatalf("want %q, got %v", tc.want, err)
++			}
++			if err := server.CloseService(); err != nil {
++				t.Fatal(err)
++			}
++			if len(platform.listeners) != 0 {
++				t.Fatal("monitor started before expected failure")
++			}
++			if server.platformWrapper.networkManager != nil {
++				t.Error("failed engine left its manager on the live server")
++			}
++		})
++	}
++	runtime.KeepAlive(server)
++}
++
++func TestMonitorReleasesReloadedEngines(t *testing.T) {
++	server, platform := newRetainingServer(t)
 +
 +	var managers [20]weak.Pointer[route.NetworkManager]
 +	for i := range managers {
-+		if err := server.StartOrReloadService(`{"log":{"disabled":true},"outbounds":[{"type":"direct"}],"route":{"auto_detect_interface":true}}`, &OverrideOptions{}); err != nil {
++		if err := server.StartOrReloadService(`{"log":{"level":"warn","timestamp":false},"outbounds":[{"type":"direct"}],"route":{"auto_detect_interface":true}}`, &OverrideOptions{}); err != nil {
 +			t.Fatal(err)
 +		}
 +		if len(platform.listeners) != i+1 {
@@ -344,8 +405,21 @@ index 0000000..3bf8aa2
 +	if err := server.CloseService(); err != nil {
 +		t.Fatal(err)
 +	}
-+	for range 4 {
++	// Let background work finish without assuming a fixed number of collections.
++	deadline := time.Now().Add(2 * time.Second)
++	for {
 +		runtime.GC()
++		alive := false
++		for _, manager := range managers {
++			if manager.Value() != nil {
++				alive = true
++				break
++			}
++		}
++		if !alive || time.Now().After(deadline) {
++			break
++		}
++		time.Sleep(40 * time.Millisecond)
 +	}
 +	last := len(managers) - 1
 +	for i, manager := range managers[:last] {
@@ -360,10 +434,10 @@ index 0000000..3bf8aa2
 +	runtime.KeepAlive(server)
 +}
 diff --git a/experimental/libbox/service.go b/experimental/libbox/service.go
-index ee7f132..36c0d79 100644
+index ee7f132..1563196 100644
 --- a/experimental/libbox/service.go
 +++ b/experimental/libbox/service.go
-@@ -32,13 +32,16 @@ type platformInterfaceWrapper struct {
+@@ -32,16 +32,28 @@ type platformInterfaceWrapper struct {
  	myTunName              string
  	myTunAddress           []netip.Addr
  	defaultInterfaceAccess sync.Mutex
@@ -380,7 +454,19 @@ index ee7f132..36c0d79 100644
  	return nil
  }
  
-@@ -79,7 +82,9 @@ func (w *platformInterfaceWrapper) OpenInterface(options *tun.Options, platformO
++// ReleaseNetworkManager also runs when startup fails before the monitor starts.
++func (w *platformInterfaceWrapper) ReleaseNetworkManager(manager adapter.NetworkManager) {
++	w.defaultInterfaceAccess.Lock()
++	defer w.defaultInterfaceAccess.Unlock()
++	if w.networkManager == manager {
++		w.networkManager = nil
++	}
++}
++
+ func (w *platformInterfaceWrapper) UsePlatformAutoDetectInterfaceControl() bool {
+ 	return w.iif.UsePlatformAutoDetectInterfaceControl()
+ }
+@@ -79,7 +91,9 @@ func (w *platformInterfaceWrapper) OpenInterface(options *tun.Options, platformO
  		return nil, E.Cause(err, "dup tun file descriptor")
  	}
  	options.FileDescriptor = dupFd
@@ -390,7 +476,7 @@ index ee7f132..36c0d79 100644
  	w.myTunAddress = myTunAddress(options)
  	w.iif.RegisterMyInterface(options.Name)
  	return tun.New(*options)
-@@ -127,10 +132,8 @@ func (w *platformInterfaceWrapper) NetworkInterfaces() ([]adapter.NetworkInterfa
+@@ -127,10 +141,8 @@ func (w *platformInterfaceWrapper) NetworkInterfaces() ([]adapter.NetworkInterfa
  	var interfaces []adapter.NetworkInterface
  	for _, netInterface := range iteratorToArray[*NetworkInterface](interfaceIterator) {
  		w.defaultInterfaceAccess.Lock()
@@ -402,7 +488,7 @@ index ee7f132..36c0d79 100644
  		w.defaultInterfaceAccess.Unlock()
  		interfaces = append(interfaces, adapter.NetworkInterface{
  			Interface: control.Interface{
-@@ -146,8 +149,8 @@ func (w *platformInterfaceWrapper) NetworkInterfaces() ([]adapter.NetworkInterfa
+@@ -146,8 +158,8 @@ func (w *platformInterfaceWrapper) NetworkInterfaces() ([]adapter.NetworkInterfa
  				gateway, _ := netip.ParseAddr(it)
  				return gateway.Unmap().WithZone("")
  			}), netip.Addr.IsValid),
