@@ -480,12 +480,12 @@ object Compiler {
         // OpenVPN routes use the DNS their server pushes, except NordVPN's own routes: those keep Nord's
         // (Threat Protection) resolvers through the tunnel.
         // unbraid's filter, when set: on VPN routes (through each route's tunnel) it replaces their own DNS and blocking.
-        val filter = s.prefs.filter.server()
+        val filter = s.prefs.filter.server(dual)
         val filterRoutes = filter != null && s.prefs.filter.routes
         val pushedDns = { r: app.unbraid.data.Route -> !filterRoutes && (r.imported || r.loc.provider != "nord") }
         val direct = s.apps.filterValues { it == DIRECT }.keys.sorted()
         // Direct apps that pass through unbraid for the filter: still straight out, but not left out of the VPN.
-        val through = direct.filter(s.prefs.filter::through).toSet()
+        val through = direct.filter { s.prefs.filter.through(it, dual) }.toSet()
         val homeWg = s.home.wg
         val tsExit = tailscale?.exit
         val ts = tailscale != null
@@ -512,7 +512,7 @@ object Compiler {
         val directFiltered = filter != null && s.prefs.filter.direct && s.defaultRoute == DIRECT
         // Direct websites are looked up with the filter when Direct traffic passing through is: also when the only filtered
         // Direct app lost its rule above, kept inside for another app of its user id.
-        val directSitesFiltered = directFiltered || through.isNotEmpty() || i.setup.apps.any { (p, r) -> r == DIRECT && s.prefs.filter.through(p) }
+        val directSitesFiltered = directFiltered || through.isNotEmpty() || i.setup.apps.any { (p, r) -> r == DIRECT && s.prefs.filter.through(p, dual) }
         // A transport's explicit bootstrap bypasses both DNS and connection rules.
         // Pin Direct addresses and keep provider bootstraps inside their original tunnel.
         val unavailable = mutableSetOf<String>()
@@ -520,6 +520,8 @@ object Compiler {
         fun checkedFilter(d: Filters.Dns, via: String, server: String): Filters.Dns? {
             if (!dual) return d
             if (via !in pins) pins[via] = when {
+                // A user's filter belongs to the confirmed device even on a provider route.
+                tailnetFilter(d) && grants.owner(d.ip) != via -> null
                 (refusedNames + tsDomains + "ts.net").any { name ->
                     Sites.under(d.ip, name) || d.tls?.let { Sites.under(it, name) } == true
                 } -> null
@@ -879,7 +881,7 @@ object Compiler {
                     // protocol parameters and Encrypted Client Hello keys. Other types (TXT…) go to the website's exit, else
                     // to the asking app's own, never the ISP.
                     for ((id, names) in sites) if (id != BLOCK) {
-                        if (id !in refused) add(obj(*names, "query_type" to arr("HTTPS", "SVCB"), "action" to "predefined", "rcode" to "NOERROR"))
+                        if (id !in refused && siteDns(id) !in unavailable) add(obj(*names, "query_type" to arr("HTTPS", "SVCB"), "action" to "predefined", "rcode" to "NOERROR"))
                         if (id in refused) add(obj(*names, "action" to "reject")) else byWifi(obj(*names, "server" to siteDns(id)), siteDns(id)).forEach { add(it) }
                     }
                     for ((id, pkgs) in perApp) {
@@ -1243,8 +1245,11 @@ object Compiler {
     fun homeVia(s: Setup, d: Filters.Dns, tsDomains: List<String> = listOfNotNull(if (officialTs(s.home)) "ts.net" else s.home.tsSuffixAllowed)): String? =
         homeVia(s, d, tsDomains, TailnetGrants(s.home))
 
+    internal fun tailnetFilter(d: Filters.Dns) = within(d.ip, TAILNET) ||
+        d.ip.startsWith("fd7a:115c:a1e0:", ignoreCase = true)
+
     private fun homeVia(s: Setup, d: Filters.Dns, tsDomains: List<String>, grants: TailnetGrants): String? = when {
-        s.home.tailnets.isNotEmpty() && within(d.ip, TAILNET) -> grants.owner(d.ip)
+        s.home.tailnets.isNotEmpty() && tailnetFilter(d) -> grants.owner(d.ip)
         s.home.wg?.let(::homeCidrs).orEmpty().any { within(d.ip, it) } -> "home-wg"
         !s.home.tailscale -> null
         (homeSubnets(s) + TAILNET).any { within(d.ip, it) } || Filters.byName(d) && tsDomains.any { d.ip.endsWith(".$it") } -> TS_TAG

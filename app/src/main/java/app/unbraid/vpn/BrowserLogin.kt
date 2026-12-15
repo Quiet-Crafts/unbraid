@@ -23,6 +23,13 @@ internal class BrowserLogin(private val clock: () -> Long = { SystemClock.elapse
         fun accepts(status: TsAccountStatus) = status.binding.tag == "ts-$id" && status.binding.controlUrl == server &&
             status.binding.identity == owner
         val finished get() = phase == Phase.Running || phase == Phase.Failed
+
+        /** The pending registration lives in this engine until the server answers. */
+        fun holdsEndpoint(account: TailnetAccount?, vpn: VpnState): Boolean {
+            if (finished || phase == Phase.TimedOut || !matches(account)) return false
+            val installed = vpn.tsAccounts["ts-$id"] ?: return false
+            return installed.binding.engine == vpn.engine && accepts(installed) && !installed.running
+        }
     }
 
     private val active = MutableStateFlow<Attempt?>(null)
@@ -81,7 +88,7 @@ internal class BrowserLogin(private val clock: () -> Long = { SystemClock.elapse
         val required = if (reopen) Phase.Browser else Phase.Waiting
         if (current() !== a || a.phase != required || !a.matches(account) || vpn.phase != VpnState.Phase.On) return null
         val status = vpn.tsAccounts["ts-${a.id}"] ?: return null
-        if (status.binding.engine != vpn.engine || !a.accepts(status) || status.backendState != "NeedsLogin") return null
+        if (!status.loginStateSaved || status.binding.engine != vpn.engine || !a.accepts(status) || status.backendState != "NeedsLogin") return null
         val url = status.loginUrl?.takeIf { it.isNotBlank() } ?: return null
         linkReceived()
         return Offer(status.binding, TsLogin.check(url, a.server), reopen)

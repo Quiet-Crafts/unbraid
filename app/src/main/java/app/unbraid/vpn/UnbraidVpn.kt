@@ -48,6 +48,7 @@ import app.unbraid.data.Store
 import app.unbraid.data.Home
 import app.unbraid.data.TsChange
 import app.unbraid.data.TailnetState
+import app.unbraid.data.TailnetAccount
 import app.unbraid.data.TailnetRemoval
 import app.unbraid.data.disguise
 import app.unbraid.stats.SpeedTest
@@ -388,6 +389,17 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         internal suspend fun signInFirst(expected: Setup, key: String): TsChange =
             changeTailnet(expected) { signInFirst(Unbraid.store, expected, key) }
 
+        internal suspend fun signInAgain(expected: Setup, account: TailnetAccount, key: String?): TsChange =
+            changeTailnet(expected) { signInAgain(Unbraid.store, account, key) }
+
+        internal suspend fun cancelAccount(expected: Setup, id: String): TsChange =
+            changeTailnet(expected) { cancelAccount(Unbraid.store, id) }
+
+        internal suspend fun switchTailscaleServer(expected: Setup, save: () -> TsChange): TsChange =
+            changeTailnet(expected, expected) {
+                switchServer({ if (Unbraid.store.tsStored) tailscaleLogout(Compiler.TS_TAG, null, expected) }, save)
+            }
+
         /** The live service instance, whose waiting commands a reset must not run ahead of. */
         @Volatile private var current: UnbraidVpn? = null
         /** The last destroyed instance's cleanup: a new instance handles nothing before it is done. */
@@ -421,8 +433,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
         // The saved block has withdrawn this grant. Validate the installed writer against the
         // pre-block setup while the same removal still owns the lifecycle lock.
-        private suspend fun tailscaleLogout(tag: String, removal: TailnetRemoval?): Boolean =
-            commands.logout(bg, tag, timeout = if (removal == null) 8_000 else 1_500, owner = removal) { binding ->
+        private suspend fun tailscaleLogout(tag: String, removal: TailnetRemoval?, owner: Any? = removal): Boolean =
+            commands.logout(bg, tag, timeout = if (owner == null) 8_000 else 1_500, owner = owner) { binding ->
                 if (!validRequest(binding, removal?.expected?.home ?: Unbraid.store.setup.value.home)) return@logout null
                 val client = runCatching { Libbox.newStandaloneCommandClient() }.getOrNull() ?: return@logout null
                 TsCommands.LogoutCall({ runCatching { client.tailscaleLogout(tag) }.isSuccess }, client::disconnect) {
@@ -1252,6 +1264,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     FakePool.Step.Nothing, FakePool.Step.Wait -> {}
                     FakePool.Step.Exhausted -> if (!exhaustedSaid) { exhaustedSaid = true; Log.w(TAG, "fake IPs: block used up before the next move is due, new lookups fail until then") }
                     FakePool.Step.Rotate -> {
+                        if (loginInProgress()) return@withLock
                         val outcome = FakePool.move { gone ->
                             restoreLastGood(srv, Compiler.nextBlock(last, false).takeIf { !gone }, gone, move = true)
                         }
@@ -1287,6 +1300,33 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         mode != null && (links[id] as? app.unbraid.data.WgLink)?.let { !it.offers(mode) || applied?.disguise(p) != mode } == true
     } == true
 
+    private var afterLogin: Job? = null
+
+    private fun loginInProgress() = BrowserLogin.shared.current()
+        ?.holdsEndpoint(store.setup.value.home.tailnets.singleOrNull(), state.value) == true
+
+    // The control client keeps its pending node key in memory. An engine reload
+    // would invalidate the link already open in the browser. Coalesce queued
+    // work until registration ends. A new restriction must still block at once.
+    private fun deferForLogin(setup: Setup, accounts: Map<String, String>, seen: Long): Boolean {
+        if (!loginInProgress()) return false
+        val mustBlock = tailnetRefusal(setup) || setup != applied || accounts != appliedAccounts || seen != ranRestores ||
+            installs.get() != builtInstalls || lastInput?.lockdown != isLockdownEnabled ||
+            lastInput?.let { FakePool.revokedProtonRoutes(it.setup, links, appliedAccounts, accounts).any(links::containsKey) } == true
+        if (mustBlock && !block(requireReplacement = true)) {
+            lose("Couldn't keep apps offline during sign-in.")
+            return true
+        }
+        if (afterLogin?.isActive != true) {
+            val mine = session
+            afterLogin = scope.launch {
+                BrowserLogin.shared.state.first { !loginInProgress() }
+                reload(forSession = mine)
+            }
+        }
+        return true
+    }
+
     /**
      * Applies the newest setup without dropping the tunnel; routes whose location is unchanged keep their server. Takes
      * [lock] itself and lets go of it while providers are asked for servers, so a newer change (one that must block an
@@ -1312,6 +1352,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             store.refreshWaiting(System.currentTimeMillis(), ::installation)
             val (setup, seen) = store.policySnapshot()
             val accounts = store.accounts.value
+            if (deferForLogin(setup, accounts, seen)) return
             // [keep] was taken without the lock: only valid if nothing was installed since ([keepFrom]).
             val ready = pickLinks(setup, keep?.takeIf { keepFrom == generation } ?: links, accounts, avoid, offline = true)
             // Without a default route the install is refused at once (the running engine stays and the error says why),
@@ -1357,6 +1398,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         lock.withLock {
             // Stopped, reloaded or edited during the provider calls: the newer state wins (the watcher reloads an edit).
             if (destroyed || state.value.phase != VpnState.Phase.On || generation != ask.generation || store.setup.value != ask.setup || store.accounts.value != ask.accounts || !retryCurrent()) return
+            if (deferForLogin(ask.setup, ask.accounts, ask.seen)) return
             // A provider list read meanwhile may rule out a server picked from an older one (Mullvad-owned only): picked again.
             if (store.restoreGeneration != ask.seen || app.unbraid.data.ProtonDirectory.revocations.value != ask.protonVersion ||
                 !LinkPicker.stillSuits(ask.setup, picked.links, Providers::get)) { scope.launch { reload() }; return }
@@ -2005,7 +2047,11 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     private fun publishStatus(report: TsAccountStatus, token: Int) {
         val tag = report.binding.tag
-        val effects = state.value.publishStatus(report, writer(tag), store.setup.value, store.tsSuffix,
+        // A link may race the first sealed write. Never offer it until this
+        // endpoint's own store has state, even if the other account is ready.
+        val checked = if (tag != Compiler.TS_TAG && !report.loginUrl.isNullOrBlank())
+            report.copy(loginStateSaved = store.tsStateSaved(tag, report.binding.writer)) else report
+        val effects = state.value.publishStatus(checked, writer(tag), store.setup.value, store.tsSuffix,
             if (tag == Compiler.TS_TAG && !report.dnsReady) store.tsSignIn else null,
             tsTry.value, lastInput, tsLoginPending) ?: return
         // If Android revokes permission, still record the refusal for the next start.
@@ -2041,6 +2087,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /** Stops the engine and the tunnel; the service itself stays. Caller holds [lock]. */
     private fun stopEngine(keepTun: Boolean = false) {
+        afterLogin?.cancel(); afterLogin = null
         if (lost != null && !keepTun) getSystemService(NotificationManager::class.java).cancel(2) // its alert is over too
         lost = null; losses = 0
         watch?.cancel(); watch = null
@@ -2760,7 +2807,14 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     override fun readTailscaleState(tag: String, generation: Long): String = synchronized(store) {
         store.setup.value.home.readAccountState(tag, generation, store::registerTs, store::openTs)
     }
-    override fun writeTailscaleState(tag: String, generation: Long, state: String) = store.writeTs(tag, generation, state)
+    override fun writeTailscaleState(tag: String, generation: Long, state: String) = synchronized(store) {
+        store.writeTs(tag, generation, state)
+        UnbraidVpn.state.update { vpn ->
+            val pending = vpn.tsAccounts[tag]
+            if (pending == null || pending.loginStateSaved || pending.binding.writer != generation) vpn
+            else vpn.withAccounts(vpn.tsAccounts + (tag to pending.copy(loginStateSaved = true)))
+        }
+    }
     override fun usePlatformBridge() = false
     override fun createBridge(o: io.nekohasekai.libbox.BridgeOptions?) = error("unsupported")
 
@@ -2923,6 +2977,18 @@ internal class TailnetRestart(
 
     suspend fun signInFirst(store: Store, expected: Setup, key: String): TsChange =
         change { store.signInFirst(expected, key) }
+
+    suspend fun signInAgain(store: Store, account: TailnetAccount, key: String?): TsChange =
+        change { ExtraLogin.signIn(store, account, key) }
+
+    suspend fun cancelAccount(store: Store, id: String): TsChange =
+        change { store.cancelTailnetSetup(id) }
+
+    suspend fun switchServer(logout: suspend () -> Unit, save: () -> TsChange): TsChange =
+        change(beforeStop = {
+            if (active) runCatching { logout() }
+            TsChange.Done
+        }, save)
 }
 
 internal fun applyingSetup(previous: Setup?, checked: Setup, saved: Home, reviewed: Home?): Setup {

@@ -191,9 +191,14 @@ internal fun filterChosen(f: app.unbraid.data.Filter, id: String, value: String 
  * else that a plain address isn't encrypted.
  */
 internal fun ownDnsSub(s: app.unbraid.data.Setup): String {
-    val d = s.prefs.filter.server()
+    val dual = s.home.tailnets.isNotEmpty()
+    val d = s.prefs.filter.server(dual)
     val via = d?.let { app.unbraid.vpn.Compiler.homeVia(s, it) }
     return s.prefs.filter.value + when {
+        dual && d != null && app.unbraid.vpn.Compiler.tailnetFilter(d) && via == null ->
+            " · Neither account has confirmed this address. DNS lookups for apps using this filter are blocked."
+        dual && via != null && app.unbraid.vpn.Compiler.isTailscaleTag(via) ->
+            " · through " + if (via == app.unbraid.vpn.Compiler.TS_TAG) "First account" else s.home.tailnets.single().label
         via == app.unbraid.vpn.Compiler.TS_TAG -> " · through Tailscale"
         via != null -> " · through your home tunnel"
         d != null && app.unbraid.vpn.Compiler.homeVia(s.copy(home = s.home.copy(tailscale = true)), d) != null -> " · needs Reach your tailnet on, under Tailscale"
@@ -417,7 +422,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     LifecycleResumeEffect(page) { if (page == "about") ui.tips?.refresh(); onPauseOrDispose {} }
 
     val filter = prefs.filter
-    val filterDns = filter.server()
+    val filterDns = filter.server(home.tailnets.isNotEmpty())
     // unbraid's filter on VPN routes replaces each provider's own blocking: those switches show off, their choice kept.
     val silentProxies by rememberSilentProxies(ui, setup.servers.filter { page == "providers" || page == "proxy:${it.id}" })
     val customDns = filterDns != null && filter.routes
@@ -459,8 +464,11 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
         stack = listOfNotNull("tailscale", next)
         path = stack
     }
+    var retryDraft by remember { mutableStateOf<AccountDraft?>(null) }
+    LaunchedEffect(page) { if (page != "tsadd") retryDraft = null }
     fun abandon(retry: Boolean) {
         extra?.let { ui.cancelAccount(it.id) {
+            retryDraft = if (retry) it.retryDraft() else null
             finishSetup(if (retry) "tsadd" else null)
         } }
     }
@@ -724,7 +732,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
 
             p == "tsadd" -> {
                 val addScope = rememberCoroutineScope()
-                AddAccount(pair, back, busy, accountError) { label, server, key ->
+                AddAccount(pair, back, busy, accountError, retryDraft) { label, server, key ->
                     ui.addAccount(label, server, key) {
                         if (!canFinishAdd(stack.lastOrNull(), addScope.isActive) ||
                             activity?.isChangingConfigurations == true || activity?.isFinishing == true) return@addAccount
@@ -1012,7 +1020,8 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                             { setFilter { it.copy(directApps = true) } }, selected = filter.directApps) { Radio(filter.directApps) },
                     ))
                     caption(listOfNotNull(
-                        "On VPN routes the filter is asked inside each route's own tunnel.".takeIf { filter.routes },
+                        "On VPN routes the filter is asked inside each route's own tunnel.".takeIf {
+                            filter.routes && !(extra != null && app.unbraid.vpn.Compiler.tailnetFilter(filterDns)) },
                         "Apps that pass through can see a VPN is on, which some banking and streaming apps refuse.".takeIf { filter.directApps },
                         if (vpn.lockdown && running) "Block connections without VPN is on, so every app passes through $APP: apps kept outside use the phone's DNS until it is off." else "Each Direct app can be set on its own in Apps.",
                     ).joinToString(" "))

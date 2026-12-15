@@ -1,6 +1,8 @@
 package app.unbraid.data
 
 import app.unbraid.support.NudgeState
+import app.unbraid.vpn.TsAccountStatus
+import app.unbraid.vpn.reserveIn
 import android.content.Context
 import android.util.Log
 import android.security.keystore.KeyGenParameterSpec
@@ -893,17 +895,24 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
 
     // Adding is distinct from reopening a saved account. Never adopt a folder left by an older build.
     @Synchronized internal fun addTailnet(label: String, controlUrl: String? = null,
-        uuid: java.util.UUID = java.util.UUID.randomUUID(), browserSignIn: Boolean = false): TailnetAccount? = synchronized(changing) {
+        uuid: java.util.UUID = java.util.UUID.randomUUID(), browserSignIn: Boolean = false,
+        first: TsAccountStatus? = null): TailnetAccount? = synchronized(changing) {
         val id = uuid.toString().replace("-", "")
         val old = _setup.value
         val tag = "ts-$id"
         if (_unreadable.value || old.home.tailnets.isNotEmpty() || addTailnetProblem() != null ||
             old.routes.any { it.tsTailnet == id } ||
             label.isBlank() || tsAccounts.containsKey(tag) || deleting(TS_MORE) || !removeTree("$TS_MORE/$id")) return null
-        val added = TailnetAccount(id, label, controlUrl, browserSignIn = browserSignIn)
-        if (saveTsSetup { it.copy(home = it.home.copy(tailnets = listOf(added))) } != TsChange.Done) return null
+        // Include known refusals in the first dual config. Relearning them after
+        // the browser opens would swap the tunnel and retire the login's node.
+        val added = TailnetAccount(id, label, controlUrl, browserSignIn = browserSignIn,
+            firstDomains = listOfNotNull(tsSuffix?.let(app.unbraid.vpn.TsDns::reservation)))
+        val dual = old.copy(home = old.home.copy(tailnets = listOf(added)))
+        val seeded = first?.takeIf { it.binding.tag == HOME_TS && it.binding.writer == tsWriter(HOME_TS) }
+            ?.reserveIn(dual) ?: dual
+        if (saveTsSetup { seeded } != TsChange.Done) return null
         registerTs(tag)
-        added
+        seeded.home.tailnets.single()
     }
 
     @Synchronized internal fun canCancelTailnetSetup(id: String) =
@@ -928,6 +937,10 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     private fun account(tag: String) = requireNotNull(tsAccounts[tag]) { "Unknown Tailscale account" }
     @Synchronized internal fun tsAttempt(tag: String) = account(tag).attempt
     @Synchronized internal fun tsWriter(tag: String) = account(tag).writer
+    @Synchronized internal fun tsStateSaved(tag: String, generation: Long): Boolean {
+        val node = tsAccounts[tag] ?: return false
+        return generation > 0 && node.writer == generation && !node.bad && !pending(node) && File(dir, node.state).isFile
+    }
     @Synchronized internal fun tsMethod(tag: String) = account(tag).takeUnless { pending(it) }?.let { read(it.method) }
     @Synchronized internal fun setTsMethod(tag: String, value: String?) {
         val node = account(tag)

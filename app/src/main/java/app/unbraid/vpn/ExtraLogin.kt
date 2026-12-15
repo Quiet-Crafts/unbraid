@@ -14,10 +14,11 @@ internal object ExtraLogin {
     private fun valid(key: String) = key.isNotBlank() && key.none(Char::isWhitespace) && key.length <= 4096
 
     // Hold the same lock as consume while publishing setup, so a fast reload cannot miss the key.
-    @Synchronized fun begin(store: Store, label: String, server: String?, key: String?): Boolean = synchronized(store) {
+    @Synchronized fun begin(store: Store, label: String, server: String?, key: String?,
+                            first: TsAccountStatus? = null): Boolean = synchronized(store) {
         if (key != null && !valid(key)) return false
         val control = if (server == null) null else TsLogin.control(server)?.url ?: return false
-        val account = store.addTailnet(label.trim(), control, browserSignIn = key == null) ?: return false
+        val account = store.addTailnet(label.trim(), control, browserSignIn = key == null, first = first) ?: return false
         if (key == null) BrowserLogin.shared.begin(account) else stage("ts-${account.id}", control, key)
         true
     }

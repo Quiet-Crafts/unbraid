@@ -95,6 +95,10 @@ internal fun accountPage(page: String?, extra: TailnetAccount?): String? {
 
 internal fun canFinishAdd(page: String?, active: Boolean) = active && page == "tsadd"
 
+/** Retry starts a fresh registration. Only these two non-secret fields follow it. */
+internal data class AccountDraft(val label: String, val server: String)
+internal fun TailnetAccount.retryDraft() = AccountDraft(label, controlUrl.orEmpty())
+
 internal data class ReviewSelection(val checked: CheckedAccounts, val keys: Set<AddressKey>)
 
 internal data class AccountFlow(val input: AccountsUi, val review: TailnetReview?, val unfinished: Boolean,

@@ -138,11 +138,12 @@ internal fun AccountsSection(
 @Composable
 internal fun AddAccount(
     input: AccountsUi, back: () -> Unit, busy: Boolean, error: String?,
+    draft: AccountDraft? = null,
     signIn: (label: String, controlUrl: String?, authKey: String?) -> Unit,
 ) {
     SecureWindow()
-    var label by remember { mutableStateOf("") }
-    var server by remember { mutableStateOf("") }
+    var label by remember(draft) { mutableStateOf(draft?.label.orEmpty()) }
+    var server by remember(draft) { mutableStateOf(draft?.server.orEmpty()) }
     var key by remember(server) { mutableStateOf("") }
     val screen = input.addText(label, server, key.isNotBlank(), busy)
     Page(screen.title, back, "Tailscale") {

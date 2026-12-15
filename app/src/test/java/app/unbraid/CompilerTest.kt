@@ -157,11 +157,74 @@ class CompilerTest {
             }
             for (host in listOf("host.extra.example", "unknown.ts.net", "host.search.example", "one.ts.net"))
                 checkFilter("tls://$host")
-            checkFilter("100.72.0.9", usable = routed)
-            checkFilter("https://100.72.0.9/dns-query", usable = routed)
+            checkFilter("100.72.0.9")
+            checkFilter("https://100.72.0.9/dns-query")
             checkFilter("https://public.example/dns-query", "100.72.0.9")
             checkFilter("https://public.example/dns-query", "192.0.2.3", true)
             checkFilter("192.0.2.4", usable = true)
+        }
+    }
+
+    @Test fun singleAccountKeepsTheOwnFilterOnTheProviderWhenTailscaleIsOff() {
+        for (value in listOf(RIGHT, "https://$RIGHT/dns-query")) {
+            val s = example.copy(home = Home(), prefs = Prefs(filter = Filter(Filters.OWN, value, routes = true)))
+            val servers = compile(s).getValue("dns").jsonObject.getValue("servers").jsonArray.map { it.jsonObject }
+            assertEquals("r-nl", servers.single { it.str("tag") == "dns-r-nl" }.str("detour"))
+        }
+    }
+
+    @Test fun dualOwnFilterNeedsAnOwnerInEitherAccountOrder() {
+        for ((left, right) in listOf(LEFT to RIGHT, RIGHT to LEFT)) {
+            val home = reviewedHome(left, right)
+            val account = home.tailnets.single()
+            fun check(h: Home, ip: String, owner: String? = null) {
+                for (value in listOf(ip, "tls://$ip", "https://$ip/dns-query")) {
+                    val s = example.copy(home = h, prefs = Prefs(filter = Filter(Filters.OWN, value, routes = true, directApps = true)))
+                    val dns = RoutingProbe.compiled(s, null, given = links(s)).first
+                    val servers = dns.getValue("servers").jsonArray.map { it.jsonObject }.filter { it.str("server") == ip }
+                    if (owner == null) {
+                        assertTrue("unowned $ip", servers.isEmpty())
+                        for (pkg in listOf("com.a", "com.x", "com.default")) for (q in listOf("A", "AAAA", "TXT", "HTTPS"))
+                            assertEquals("reject", RoutingProbe.lookup(dns, pkg, "public.example", q, trustedWifi = true))
+                        assertTrue(app.unbraid.ui.ownDnsSub(s).contains("blocked"))
+                    } else {
+                        assertEquals(setOf("dns-filter", "dns-r-nl", "dns-r-us", "dns-r-it"), servers.map { it.str("tag") }.toSet())
+                        assertTrue(servers.all { it.str("detour") == owner })
+                    }
+                }
+            }
+            check(home, left, Compiler.TS_TAG)
+            check(home, right, SECOND)
+            check(Home(tailscale = true, tailnets = listOf(app.unbraid.data.TailnetAccount("b", "Second"))), left)
+            check(home.copy(tsDualList = emptyList(), tailnets = listOf(account.copy(firstSkipped = listOf("$left/32")))), left)
+            check(home.copy(tailnets = listOf(account.copy(confirmed = emptyList(), skipped = listOf("$right/32")))), right)
+            check(home, SHARED)
+            check(home, UNKNOWN)
+            for (first in listOf(true, false)) check(app.unbraid.data.TailnetRemoval(example.copy(home = home), first, false).blocked.home,
+                if (first) left else right)
+        }
+    }
+
+    @Test fun dualUnownedFilterRefusesOnlyAffectedAppsAndSites() {
+        val s = example.copy(defaultRoute = DIRECT, sites = mapOf("filtered.example" to "nl"), home = reviewedHome(),
+            prefs = Prefs(filter = Filter(Filters.OWN, UNKNOWN, routes = true)))
+        val dns = RoutingProbe.compiled(s, null, given = links(s)).first
+        for (type in listOf("A", "AAAA", "TXT", "HTTPS", "SVCB")) {
+            assertEquals("reject", RoutingProbe.lookup(dns, "com.a", "public.example", type))
+            assertEquals("reject", RoutingProbe.lookup(dns, "com.default", "filtered.example", type))
+            assertNotEquals("reject", RoutingProbe.lookup(dns, "com.default", "public.example", type))
+        }
+    }
+
+    @Test fun dualOwnIpv6FilterCannotFallBackToOrdinaryDns() {
+        val ip = "FD7A:115C:A1E0::1"
+        for (value in listOf(ip, "tls://[$ip]", "https://[$ip]/dns-query")) {
+            val s = example.copy(home = reviewedHome(), prefs = Prefs(filter = Filter(Filters.OWN, value, routes = true, directApps = true)))
+            val dns = RoutingProbe.compiled(s, null, given = links(s)).first
+            for (pkg in listOf("com.a", "com.x", "com.default"))
+                assertEquals("reject", RoutingProbe.lookup(dns, pkg, "public.example", "A"))
+            assertFalse(s.outside("com.x"))
+            assertTrue(app.unbraid.ui.ownDnsSub(s).contains("blocked"))
         }
     }
 

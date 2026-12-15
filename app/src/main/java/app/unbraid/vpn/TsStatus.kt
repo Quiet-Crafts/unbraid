@@ -54,6 +54,7 @@ data class TsAccountStatus(
     val sequence: Long = 0,
     val dnsReady: Boolean = false,
     val phoneName: String = "unbraid",
+    val loginStateSaved: Boolean = true,
 ) {
     val exitNodes by lazy { TsDevices.exitNodes(groups) }
     val directory by lazy { TsDevices.directory(backendState, self, groups, network) }

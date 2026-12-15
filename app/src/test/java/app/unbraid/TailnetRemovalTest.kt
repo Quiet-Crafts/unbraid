@@ -288,8 +288,76 @@ class TailnetRemovalTest {
         assertEquals(pair.home, reopen().setup.value.home)
     }
 
-    @Test fun directDefaultCountsButEmptyDraftDoesNot() {
-        val impact = pair.copy(profiles = listOf(Profile("Home", DIRECT), Profile("Empty", ""))).forgetImpact(first = true)
+    @Test fun forgetNamesTheSurvivorOnlyForRulesThroughTailscale() {
+        for (first in listOf(true, false)) {
+            val survivor = if (first) "Second" else "First account"
+            fun preview(prefs: Prefs) = pair.copy(prefs = prefs).forgetImpact(first).forgetText("Removed", survivor).paragraphs
+            val rule = DnsRule("internal.example", LEFT, "ts")
+            val message = "Rules that used Tailscale now use $survivor."
+            assertTrue(message in preview(Prefs(dnsRules = listOf(rule))))
+            assertTrue(message in preview(Prefs(filter = Filter(Filters.OWN, RIGHT, direct = true))))
+            assertFalse(message in preview(Prefs(dnsRules = listOf(rule.copy(via = "wg")))))
+            assertFalse(message in preview(Prefs(filter = Filter(Filters.OWN, RIGHT))))
+        }
+    }
+
+    @Test fun directDefaultAloneDoesNotCountAsASavedTailnetRoute() {
+        for (first in listOf(true, false)) {
+            assertTrue(pair.forgetImpact(first).routes.isEmpty())
+            val empty = pair.copy(home = pair.home.copy(tsDualList = emptyList(), tailnets = listOf(
+                pair.home.tailnets.single().copy(confirmed = emptyList()))), profiles = listOf(Profile("Home", DIRECT)))
+            assertTrue(empty.forgetImpact(first).routes.isEmpty())
+            assertTrue(empty.forgetImpact(first).profiles.isEmpty())
+        }
+    }
+
+    @Test fun accountChangesUseTheProtectedRestart() {
+        val ui = File("src/main/java/app/unbraid/ui/Ui.kt").readText()
+        val service = File("src/main/java/app/unbraid/vpn/UnbraidVpn.kt").readText()
+        for (name in listOf("signInAgain", "cancelAccount", "switchTailscaleServer")) {
+            val body = ui.substringAfter("fun $name(").substringBefore("\n    }")
+            assertFalse(name, "stopVpn(" in body || "whileStopped(" in body || "UnbraidVpn.stop(" in body)
+            assertTrue(name, "UnbraidVpn.$name(" in body)
+            assertTrue(name, "changeTailnet(expected" in service.substringAfter("suspend fun $name(").substringBefore("\n\n"))
+        }
+    }
+
+    @Test fun keyRetryCancelAndServerSwitchKeepTheTunnelUntilRestart() = runBlocking {
+        val events = mutableListOf<String>()
+        val restart = TailnetRestart(true, { events += "block"; true }, { events += "stop" }, { events += "start" })
+        val store = seed()
+        assertEquals(TsChange.Done, store.remove(false))
+        val account = store.setup.value.home.tailnets.single()
+        try {
+            assertEquals(TsChange.Done, restart.signInAgain(store, account, java.util.UUID.randomUUID().toString()))
+            assertEquals(listOf("block", "stop", "start"), events)
+            assertEquals(TailnetState.Pending, reopen().setup.value.home.tailnets.single().state)
+        } finally { ExtraLogin.cancel(account.id) }
+
+        events.clear()
+        val fresh = Store(tmp.newFolder()) { key }
+        assertTrue(fresh.update { Setup(home = Home(tailscale = true)) })
+        val pending = fresh.addTailnet("Second")!!
+        assertEquals(TsChange.Done, restart.cancelAccount(fresh, pending.id))
+        assertEquals(listOf("block", "stop", "start"), events)
+        assertTrue(fresh.setup.value.home.tailnets.isEmpty())
+
+        events.clear()
+        assertEquals(TsChange.Done, restart.switchServer({ events += "logout" }) {
+            events += "save"
+            fresh.switchTs(true, null) { it.copy(home = it.home.copy(tsControlUrl = "https://new.example")) }
+        })
+        assertEquals(listOf("block", "logout", "stop", "save", "start"), events)
+        assertEquals("https://new.example", fresh.setup.value.home.tsControlUrl)
+        val refused = TailnetRestart(true, { false }, { fail() }, { fail() })
+        assertEquals(TsChange.Changed, refused.switchServer({ fail() }) { error("saved without a block") })
+    }
+
+    @Test fun directDefaultCountsOnlyForItsFiltersOwnerAndEmptyDraftDoesNot() {
+        val filtered = pair.copy(profiles = listOf(Profile("Home", DIRECT), Profile("Empty", "")),
+            prefs = Prefs(filter = Filter(Filters.OWN, LEFT, direct = true)))
+        val impact = filtered.forgetImpact(first = true)
+        assertTrue(filtered.forgetImpact(first = false).routes.isEmpty())
         assertEquals(listOf("Direct (default route)"), impact.routes)
         assertEquals(listOf("Home"), impact.profiles)
         val off = pair.copy(home = pair.home.blockFirst()).forgetImpact(first = true)

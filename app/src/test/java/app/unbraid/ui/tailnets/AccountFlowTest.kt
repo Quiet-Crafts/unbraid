@@ -646,6 +646,93 @@ class AccountFlowTest {
         } finally { login.cancel(extra.id) }
     }
 
+    @Test fun retryKeepsNameAndServerButCreatesANewAccount() = withStore { store, _ ->
+        assertTrue(store.update { Setup(home = Home(tailscale = true)) })
+        val previous = store.addTailnet(extra.label, extra.controlUrl, browserSignIn = true)!!
+        val draft = previous.retryDraft()
+        assertEquals(TsChange.Done, store.cancelTailnetSetup(previous.id))
+        assertEquals(AccountDraft(extra.label, extra.controlUrl!!), draft)
+        assertEquals("", previous.copy(controlUrl = null).retryDraft().server)
+        val fresh = store.addTailnet(draft.label, draft.server, browserSignIn = true)!!
+        assertNotEquals(previous.id, fresh.id)
+        assertEquals(previous.label, fresh.label)
+        assertEquals(previous.controlUrl, fresh.controlUrl)
+    }
+
+    @Test fun loginLinkAndFirstAccountReportDoNotReplaceThePendingEndpoint() = withStore { store, _ ->
+        assertTrue(store.update { Setup(home = Home(tailscale = true, tsDns = first)) })
+        store.tsSuffix = first.tailnet
+        assertTrue(ExtraLogin.begin(store, "Second", null, null))
+        val saved = store.setup.value
+        val account = saved.home.tailnets.single()
+        val tag = "ts-${account.id}"
+        try {
+            val waiting = TsAccountStatus(TsBinding(tag, 1, 2, null, null, emptySet()))
+            val live = VpnState(engine = 1).withAccounts(mapOf(tag to waiting, Compiler.TS_TAG to a))
+            val link = waiting.copy(backendState = "NeedsLogin", loginUrl = "https://login.tailscale.com/second", sequence = 1)
+            val effects = live.publishStatus(link, 2, saved, store.tsSuffix, null, null, null, false)!!
+            assertFalse(effects.reload)
+            assertNull(effects.save)
+            val attempt = BrowserLogin.shared.current()!!
+            assertTrue(attempt.holdsEndpoint(account, live))
+            assertFalse(attempt.holdsEndpoint(account, live.copy(engine = 2)))
+            assertFalse(attempt.holdsEndpoint(account.copy(id = "different"), live))
+            val running = a.copy(suffix = first.tailnet)
+            assertTrue(running.saveRefusals(store) { fail("first report replaced the tunnel after the link") })
+            assertFalse(tailnetRefusal(saved, store.setup.value.home))
+            assertEquals(saved, store.setup.value)
+            val late = running.copy(suffix = "changed.example").reserveIn(saved)
+            assertTrue(tailnetRefusal(saved, late.home))
+            assertTrue(attempt.holdsEndpoint(late.home.tailnets.single(), live))
+            BrowserLogin.shared.observe(account, link.copy(backendState = "Running", loginUrl = null))
+            assertFalse(BrowserLogin.shared.current()!!.holdsEndpoint(account, live))
+        } finally { ExtraLogin.cancel(account.id) }
+    }
+
+    @Test fun existingFirstDnsReservationsAreInstalledBeforeTheBrowserOpens() = withStore { store, _ ->
+        assertTrue(store.update { Setup(home = Home(tailscale = true, tsDns = first)) })
+        store.openTs(Compiler.TS_TAG, 1)
+        val live = a.copy(suffix = first.tailnet, dns = TsDns.Live(first, first.tailnet, listOf("search.example"),
+            setOf("split.example"), peerDomains = setOf("peer.example")))
+        assertTrue(ExtraLogin.begin(store, "Second", null, null, live))
+        val saved = store.setup.value
+        val account = saved.home.tailnets.single()
+        try {
+            assertTrue(account.firstDomains.containsAll(listOf(first.tailnet, "search.example", "split.example")))
+            assertTrue("peer.example" in account.firstPeerDns)
+            for (report in listOf(live.copy(dns = null, dnsReady = false), live)) {
+                assertSame(saved, report.reserveIn(saved))
+                assertTrue(report.saveRefusals(store) { fail("unexpected tunnel replacement") })
+            }
+        } finally { ExtraLogin.cancel(account.id) }
+    }
+
+    @Test fun loginOffersWaitForTheRightWriterAndReopenOnlyTheLatestLink() = withStore { store, reopen ->
+        val tag = "ts-b"
+        store.registerTs(tag)
+        store.openTs(Compiler.TS_TAG, 1)
+        store.writeTs(Compiler.TS_TAG, 1, "first")
+        store.openTs(tag, 2)
+        val login = BrowserLogin { 0L }
+        login.begin(extra)
+        val attempt = login.current()!!
+        val binding = TsBinding(tag, 1, 2, null, null, emptySet(), extra.controlUrl)
+        fun report(path: String) = VpnState(phase = VpnState.Phase.On, engine = 1).withAccounts(mapOf(
+            tag to TsAccountStatus(binding, "NeedsLogin", "${extra.controlUrl}/$path", loginStateSaved = store.tsStateSaved(tag, 2))))
+        assertNull(login.offer(attempt, extra, report("first")))
+        store.writeTs(tag, 2, "second")
+        assertFalse(store.tsStateSaved(tag, 1))
+        assertEquals("second", reopen().run { registerTs(tag); openTs(tag, 3) })
+        val initial = report("first")
+        assertNotNull(login.take(attempt, extra, initial, login.offer(attempt, extra, initial)!!, false))
+        val shown = login.current()!!
+        val stale = login.offer(shown, extra, initial, reopen = true)!!
+        val latest = report("latest")
+        assertNull(login.take(shown, extra, latest, stale, true))
+        val current = login.offer(shown, extra, latest, reopen = true)!!
+        assertEquals("${extra.controlUrl}/latest", login.take(shown, extra, latest, current, false))
+    }
+
     @Test fun cancelRetiresLinkBeforeLogoutAndFailedRemoval() = withStore { store, _ ->
         assertTrue(store.update { Setup(home = Home(tailscale = true)) })
         assertTrue(ExtraLogin.begin(store, "Second", null, null))

@@ -21,12 +21,12 @@ data class Filter(
     val apps: Map<String, Boolean> = emptyMap(),
 ) {
     /** Whether Direct app [pkg] passes through unbraid for the filter. */
-    fun through(pkg: String) = server() != null && (apps[pkg] ?: directApps)
+    fun through(pkg: String, dual: Boolean = false) = server(dual) != null && (apps[pkg] ?: directApps)
 
     /** The resolver to ask, or null when none is set or it can't be used. */
-    fun server(): Filters.Dns? = when (id) {
+    fun server(dual: Boolean = false): Filters.Dns? = when (id) {
         null -> null
-        Filters.OWN -> Filters.own(value)
+        Filters.OWN -> Filters.own(value) ?: if (dual) Filters.reservedV6(value) else null
         "nextdns" -> value.trim().takeIf { it.matches(Regex("[A-Za-z0-9]{1,32}")) }?.let { p -> Filters.get(id)?.let { it.copy(path = "/$p", privateDns = "$p.dns.nextdns.io") } }
         else -> Filters.get(id)
     }
@@ -35,6 +35,14 @@ data class Filter(
 /** Public filtering resolvers, alphabetical, each reached by its address with its TLS name, so no lookup is needed to find it. */
 object Filters {
     const val OWN = "own"
+
+    // IPv6 filters are not offered. A saved tailnet literal must still select the
+    // refusal path in dual mode, otherwise its apps silently get ordinary DNS.
+    internal fun reservedV6(text: String): Dns? {
+        val host = text.trim().substringAfter("://").substringBefore('/').removePrefix("[").substringBefore(']')
+        if (!host.startsWith("fd7a:115c:a1e0:", ignoreCase = true)) return null
+        return Dns(OWN, text, "", host, null, null)
+    }
 
     /** [ip] port [port]; [path] null = DNS over TLS, else over HTTPS; [tls] null with no path = plain DNS. [privateDns]: Android's Private DNS name. */
     data class Dns(

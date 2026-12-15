@@ -159,7 +159,7 @@ internal fun Setup.proxyDirect(profileName: String?, app: AppInfo, sharedUid: Bo
     if (route != null && (deadline(p, app.pkg) != null || !app.identity.accepts(p.appSigners[app.pkg])))
         return ProxyDirect.Refuse("its saved route is waiting for your choice in Apps")
     if (sharedUid) return ProxyDirect.Refuse("it shares its Android user ID with another app")
-    val filterChanges = prefs.filter.through(app.pkg)
+    val filterChanges = prefs.filter.through(app.pkg, home.tailnets.isNotEmpty())
     if (filterChanges && others.any { it.apps[app.pkg] == DIRECT })
         return ProxyDirect.Refuse("another profile has it on Direct with the DNS filter")
     return if (route == DIRECT && !filterChanges) ProxyDirect.Already else ProxyDirect.Grant(filterChanges, route ?: p.defaultRoute)
@@ -167,7 +167,7 @@ internal fun Setup.proxyDirect(profileName: String?, app: AppInfo, sharedUid: Bo
 
 /** App [pkg] on Direct outside the filter, as [proxyDirect] allowed. */
 internal fun Setup.goingDirect(profileName: String?, pkg: String, identity: AppIdentity): Setup {
-    val filtered = prefs.filter.through(pkg)
+    val filtered = prefs.filter.through(pkg, home.tailnets.isNotEmpty())
     return chooseAppRoute(profileName, pkg, DIRECT, identity)
         .let { if (!filtered) it else it.copy(prefs = it.prefs.copy(filter = it.prefs.filter.copy(apps = it.prefs.filter.apps + (pkg to false)))) }
 }
@@ -787,7 +787,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
                     when {
                         !store.setup.value.home.tailscale -> "Turn on Reach your tailnet first."
                         store.setup.value.home.tailnets.isNotEmpty() -> "Two accounts at most."
-                        ExtraLogin.begin(store, label, server, key) -> null
+                        ExtraLogin.begin(store, label, server, key, vpn.value.tsAccounts[app.unbraid.vpn.Compiler.TS_TAG]) -> null
                         else -> store.addTailnetProblem()?.message() ?: if (key == null) "Could not add the account. Check the server."
                             else "Could not add the account. Check the key and server."
                     }
@@ -806,10 +806,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
                 val restart = vpn.value.phase in listOf(VpnState.Phase.On, VpnState.Phase.Connecting)
                 val result = withContext(Dispatchers.IO) {
                     ExtraLogin.ifEligible(store, account, key) {
-                        if (vpn.value.phase != VpnState.Phase.Off) stopVpn(false)
-                        val changed = whileStopped("sign in again") { ExtraLogin.signIn(store, account, key) }
-                        if (restart && changed != null) UnbraidVpn.start(getApplication())
-                        changed
+                        UnbraidVpn.signInAgain(store.setup.value, account, key)
                     }
                 }
                 if (result == TsChange.Done) {
@@ -858,12 +855,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
                 val result = withContext(Dispatchers.IO) {
                     val restart = vpn.value.phase in listOf(VpnState.Phase.On, VpnState.Phase.Connecting)
                     cancelSetup(store, id, restart, UnbraidVpn.Companion::tailscaleLogout) {
-                        if (vpn.value.phase != VpnState.Phase.Off) stopVpn(false)
-                        val changed = whileStopped("remove the unfinished account") {
-                            store.cancelTailnetSetup(id)
-                        }
-                        if (restart && changed != null) UnbraidVpn.start(getApplication())
-                        changed
+                        UnbraidVpn.cancelAccount(store.setup.value, id)
                     }
                 }
                 if (result != null && completed(result)) {
@@ -916,14 +908,10 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
             val s = if (drops) old.withoutTsExits() else old
             s.copy(home = s.home.copy(tsControlUrl = url, tsAuthKey = authKey ?: s.home.tsAuthKey.takeIf { url == s.home.tsControlUrl }, tsSuffixAllowed = null, tsDns = null))
         }
-        val wasOn = vpn.value.phase == VpnState.Phase.On || vpn.value.phase == VpnState.Phase.Connecting
-        val result = if (active) {
-            stopVpn(vpn.value.phase == VpnState.Phase.On && store.tsStored)
-            whileStopped("switch servers", ::switch) ?: return
-        } else switch() // Tailscale is off, so leave a running VPN alone.
+        val result = if (active) UnbraidVpn.switchTailscaleServer(expected, ::switch) else switch()
+        if (result == TsChange.Changed) notice.value = "Check the first account and try again."
         if (!completed(result)) return
         authKey?.let(::clearClipboardIf)
-        if (active && wasOn) UnbraidVpn.start(getApplication())
     }
 
     /** Why Tailscale can't be signed out of now (an exit route of it is a default), or null. */

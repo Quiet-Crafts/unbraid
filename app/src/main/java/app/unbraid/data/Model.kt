@@ -668,7 +668,7 @@ data class Setup(
      * App [pkg] chose Direct itself and doesn't pass through for the filter: Android leaves it outside unbraid (no filter,
      * no home network), unless lockdown keeps every app in. An app that only follows a Direct default passes through.
      */
-    fun outside(pkg: String) = apps[pkg] == DIRECT && !prefs.filter.through(pkg)
+    fun outside(pkg: String) = apps[pkg] == DIRECT && !prefs.filter.through(pkg, home.tailnets.isNotEmpty())
     /** How many of [installed] follow the default: the apps a new default would move. */
     fun followers(installed: Collection<String>) = installed.count(::follows)
     /**

@@ -1,6 +1,8 @@
 package app.unbraid.ui.tailnets
 
 import app.unbraid.data.DIRECT
+import app.unbraid.data.DnsRules
+import app.unbraid.vpn.Compiler
 import app.unbraid.data.Home
 import app.unbraid.ui.tsSignedIn
 import app.unbraid.data.Setup
@@ -86,7 +88,8 @@ internal fun AccountsUi.accountText(index: Int): AccountText {
 }
 
 /** The caller supplies all affected entries, including drafts and Wi-Fi profiles, before Forget is offered. */
-internal data class ForgetImpact(val routes: List<String>, val profiles: List<String>, val savedRoutes: Boolean = false)
+internal data class ForgetImpact(val routes: List<String>, val profiles: List<String>, val savedRoutes: Boolean = false,
+                                 val throughTailscale: Boolean = false)
 
 /** Reach applies across profiles. Include their listed routes, even in unfinished profiles.
  * Exit labels can be peer names, so never use Route.name for a Tailscale exit. */
@@ -94,15 +97,25 @@ internal fun Setup.forgetImpact(first: Boolean): ForgetImpact {
     val extra = home.tailnets.single()
     val reach = if (first) home.tailscale && !extra.firstSignedOut
         else extra.state == TailnetState.Confirmed
+    val filter = prefs.filter
+    val via = filter.server()?.let { Compiler.homeVia(this, it) }
+    val filtered = via != null && Compiler.isTailscaleTag(via)
+    // Direct is a built-in fallback, not a saved route. It depends on this
+    // account only when its default lookups use a filter there.
+    val direct = filter.direct && via == (if (first) Compiler.TS_TAG else "ts-${extra.id}")
+    val through = prefs.dnsRules.any { it.via == "ts" || it.via == DnsRules.VIA_TAILNET } ||
+        filtered && (filter.routes || (saved + live).any { p ->
+            filter.direct && p.defaultRoute == DIRECT || p.apps.any { (pkg, id) -> id == DIRECT && filter.through(pkg) }
+        })
     val removed = TailnetRemoval(this, first, forget = true).exits
     val affected = routes.filter { if (it.tsExit == null) reach else it.id in removed }
     val ids = affected.mapTo(mutableSetOf()) { it.id }
     val using = saved.filter { profile ->
-        reach && profile.defaultRoute == DIRECT || profile.own.any { it in ids }
+        direct && profile.defaultRoute == DIRECT || profile.own.any { it in ids }
     }
     val used = (using + live).flatMapTo(mutableSetOf()) { it.own }
     val names = buildList {
-        if (reach && (using + live).any { it.defaultRoute == DIRECT }) add("Direct (default route)")
+        if (direct && (using + live).any { it.defaultRoute == DIRECT }) add("Direct (default route)")
         for (route in affected) if (route.id in used) add(when {
             route.id == defaultRoute -> "Default route"
             route.tsExit != null -> "Tailscale exit route"
@@ -113,7 +126,7 @@ internal fun Setup.forgetImpact(first: Boolean): ForgetImpact {
     return ForgetImpact(names, using.map { profile ->
         val kind = listOfNotNull("WiFi".takeIf { profile.name in wifi }, "draft".takeUnless { profile.ready })
         if (kind.isEmpty()) profile.name else profile.name + kind.joinToString(prefix = " (", postfix = ")")
-    }, savedRoutes = true)
+    }, savedRoutes = true, throughTailscale = through)
 }
 
 private fun List<String>.names() = when (size) {
@@ -145,6 +158,7 @@ internal fun ForgetImpact.forgetText(label: String, remaining: String?): Confirm
     return Confirmation("Forget $label?", listOfNotNull(
         "This removes $label and its list of addresses from this phone.",
         affectedRoutes, affectedProfiles,
+        remaining?.takeIf { throughTailscale }?.let { "Rules that used Tailscale now use $it." },
         if (remaining == null) "This releases $label's addresses. Apps may still reach them another way."
         else "This releases $label's addresses. An app using one of them may now reach a device in $remaining.",
         remaining?.let { "You can use $it on its own again, exit nodes included." },
