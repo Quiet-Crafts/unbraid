@@ -1,4 +1,4 @@
-"""Tests for the helper selection in build-libbox.sh, with stub go, git and helpers (no real build):
+"""Tests for build-libbox.sh and the installed libbox.aar (no rebuild):
 python3 tools/hooks/test_build_libbox.py"""
 import os
 import shutil
@@ -6,9 +6,25 @@ import stat
 import subprocess
 import tempfile
 import unittest
+import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCRIPT = os.path.join(ROOT, "tools/build-libbox.sh")
+GO_DEFAULTS = "multipathtcp=0,tlssha1=1,madvdontneed=1"
+
+
+class GoDefaults(unittest.TestCase):
+    def test_linker_defaults(self):
+        with open(SCRIPT) as script:
+            flags = next(line for line in script if line.lstrip().startswith("-ldflags "))
+        self.assertIn("-X runtime.godebugDefault=" + GO_DEFAULTS + " ", flags)
+
+    def test_installed_defaults(self):
+        with zipfile.ZipFile(os.path.join(ROOT, "app/libs/libbox.aar")) as aar:
+            native = aar.read("jni/arm64-v8a/libbox.so")
+        # Match the standalone Go string, not a copy of the linker command in build metadata.
+        self.assertTrue(b"\0" + GO_DEFAULTS.encode() + b"\0" in native,
+                        "Rebuild libbox.aar with Go defaults " + GO_DEFAULTS)
 
 
 def exe(path, body):
