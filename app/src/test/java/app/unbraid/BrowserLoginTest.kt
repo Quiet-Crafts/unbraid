@@ -8,6 +8,7 @@ import app.unbraid.data.Setup
 import app.unbraid.ui.tailnets.browserProgress
 import app.unbraid.ui.tailnets.LinkAction
 import app.unbraid.ui.tailnets.action
+import app.unbraid.ui.tailnets.openSecondLogin
 import app.unbraid.vpn.BrowserLogin
 import app.unbraid.vpn.BrowserLogin.Phase
 import app.unbraid.vpn.Compiler
@@ -137,6 +138,26 @@ class BrowserLoginTest {
         assertEquals(Phase.TimedOut, login.current()!!.phase)
         login.observe(extra, pending.copy(backendState = "Running"))
         assertEquals(Phase.Running, login.current()!!.phase)
+    }
+
+    @Test fun secondLoginUsesOnlyTheBrowserThatSupportsPrivateTabs() {
+        val launches = mutableListOf<String>()
+        openSecondLogin({ "browser" }, { it == "browser" }, { launches.add(it) }, { launches.add("default") })
+        assertEquals(listOf("browser"), launches)
+    }
+
+    @Test fun secondLoginFallsBackWhenPrivateTabsAreUnavailable() {
+        var defaults = 0
+        openSecondLogin({ "browser" }, { false }, { fail() }, { defaults++ })
+        openSecondLogin({ null }, { fail(); false }, { fail() }, { defaults++ })
+        openSecondLogin({ "browser" }, { true }, { error("Browser disappeared") }, { defaults++ })
+        assertEquals(3, defaults)
+    }
+
+    @Test fun waitingScreenExplainsHowToSwitchAccountsDuringBrowserLogin() {
+        val hint = "If the login page shows the wrong account, choose to sign in with a different account."
+        assertEquals(hint, browserProgress(Phase.Browser).lines().last())
+        for (phase in Phase.entries - Phase.Browser) assertFalse(hint in browserProgress(phase))
     }
 
     @Test fun waitingScreenOpensOnceAndOnlyPromptsAgainOnTap() {

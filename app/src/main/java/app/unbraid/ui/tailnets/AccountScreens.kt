@@ -1,6 +1,8 @@
 package app.unbraid.ui.tailnets
 
 import android.content.Intent
+import androidx.browser.customtabs.CustomTabsClient
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -207,7 +209,17 @@ internal fun BrowserWait(
         if (ui.tailnetBusy.value) return
         val saved = ui.setup.value.home.tailnets.singleOrNull()
         login.open(attempt, saved, ui.vpn.value, offer, confirmed) { url ->
-            context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+            val uri = url.toUri()
+            openSecondLogin(
+                provider = { CustomTabsClient.getPackageName(context, null) },
+                supportsPrivate = { CustomTabsClient.isEphemeralBrowsingSupported(context, it) },
+                openPrivate = { browser ->
+                    val tab = CustomTabsIntent.Builder().setEphemeralBrowsingEnabled(true).build()
+                    tab.intent.setPackage(browser)
+                    tab.launchUrl(context, uri)
+                },
+                openDefault = { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) },
+            )
         }
     }
     if (action == LinkAction.Ask) {

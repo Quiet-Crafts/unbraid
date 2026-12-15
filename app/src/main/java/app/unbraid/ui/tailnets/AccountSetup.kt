@@ -7,11 +7,25 @@ import app.unbraid.vpn.TsLogin
 
 internal fun browserProgress(phase: Phase) = when (phase) {
     Phase.Waiting -> "Waiting for the server to send a link."
-    Phase.Browser -> "Finish signing in with your browser, then come back here."
+    Phase.Browser -> "Finish signing in with your browser, then come back here.\n" +
+        "If the login page shows the wrong account, choose to sign in with a different account."
     Phase.Approval -> "Waiting for your administrator to approve this phone. They may need to register it first."
     Phase.Running -> "Checking both accounts."
     Phase.TimedOut -> "Still waiting for the server to confirm your sign-in."
     Phase.Failed -> "Couldn't open the link. Check the server and try again."
+}
+
+internal fun openSecondLogin(
+    provider: () -> String?, supportsPrivate: (String) -> Boolean,
+    openPrivate: (String) -> Unit, openDefault: () -> Unit,
+) {
+    try {
+        val browser = provider()
+        if (browser != null && supportsPrivate(browser)) return openPrivate(browser)
+    } catch (_: RuntimeException) {
+        // The browser may disappear between the support check and launch.
+    }
+    openDefault()
 }
 
 internal enum class LinkAction { None, Reopen, Ask, Open }
