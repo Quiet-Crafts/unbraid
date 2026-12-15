@@ -19,6 +19,7 @@ internal fun AccountsUi.addText(label: String, server: String, hasKey: Boolean, 
     val error = when {
         second != null -> "Two accounts at most."
         exits.isNotEmpty() -> "Move ${count(exits.size, "route")} first"
+        addBlock != null -> addBlock
         server.isNotBlank() && url == null -> "Use a full https:// address"
         else -> null
     }
@@ -68,7 +69,7 @@ internal fun identityText(other: AccountUi, candidate: AccountUi, expected: Tail
     }
     if (id.sameNetwork(peer)) {
         return IdentityText("Already here as $existing", details + AccountRow("Same as", existing),
-            "This key was made in $existing's network. Nothing was added and $existing is unchanged. " +
+            "This key belongs to the same network. Devices stay paused until you cancel or use another account. " +
                 "Make a key in the other account and try again.",
             "Use another key", IdentityAction.AnotherKey, "Cancel", IdentityAction.Cancel)
     }

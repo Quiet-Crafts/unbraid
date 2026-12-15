@@ -1,0 +1,140 @@
+package app.unbraid.ui.tailnets
+
+import app.unbraid.data.Setup
+import app.unbraid.data.TailnetClaims
+import app.unbraid.data.TailnetIdentity
+import app.unbraid.data.TailnetProblem
+import app.unbraid.data.TailnetState
+import app.unbraid.data.addTailnetProblem
+import app.unbraid.ui.tsServerName
+import app.unbraid.vpn.Compiler
+import app.unbraid.vpn.TailnetChoice
+import app.unbraid.vpn.TailnetReview
+import app.unbraid.vpn.TsAccountStatus
+import app.unbraid.vpn.TsLogin
+import app.unbraid.vpn.VpnState
+import app.unbraid.vpn.reviewedPair
+import app.unbraid.vpn.tailnetReview
+
+internal fun TailnetProblem.message() = when (this) {
+    TailnetProblem.SpeedTest -> "Finish the speed test and restore the usual exit first."
+    TailnetProblem.WireGuard -> "The home tunnel uses Tailscale addresses. Change its address range first."
+    TailnetProblem.TooManyDevices -> "There are too many addresses for two accounts."
+    else -> "Move the Tailscale exit routes first."
+}
+
+/** The original Devices screen remains the destination inside the first account. */
+internal fun accountDestination(index: Int, action: AccountAction): String? = when (action) {
+    AccountAction.Open, AccountAction.SignIn -> if (index == 0) "tsfirst" else "tssecond"
+    AccountAction.AddAccount -> "tsadd"
+    AccountAction.Addresses, AccountAction.Check -> "tsaddresses"
+    AccountAction.Devices -> if (index == 0) "tsdevices" else "tsotherdevices"
+    AccountAction.Names -> "localnames"
+    else -> null
+}
+
+internal fun tailscalePath(devices: Boolean, pair: Boolean) = when {
+    !devices -> listOf("tailscale")
+    pair -> listOf("tailscale", "tsaddresses")
+    else -> listOf("tailscale", "tsdevices")
+}
+
+internal data class CheckedAccounts(val id: String, val first: TailnetIdentity, val second: TailnetIdentity)
+internal val TailnetReview.accounts get() = CheckedAccounts(id, first, second)
+
+internal data class AccountFlow(val input: AccountsUi, val review: TailnetReview?, val unfinished: Boolean) {
+    fun check(): CheckedAccounts? {
+        val candidate = input.second ?: return null
+        return review?.accounts?.takeIf { identityText(input.first, candidate).primary == IdentityAction.Use }
+    }
+
+    fun use(checked: CheckedAccounts?, first: List<String>, second: List<String>): TailnetReview? {
+        if (!unfinished || checked == null || checked != check() || !input.addressBook().canChoose ||
+            first.isEmpty() && second.isEmpty()) return null
+        return review?.copy(choice = TailnetChoice(first, second))
+    }
+
+    fun add(key: AddressKey): TailnetReview? {
+        if (unfinished || input.addressText().groups.none { group ->
+            group.rows.any { it.key == key && it.action == AddressAction.Add }
+        }) return null
+        return review?.copy(choice = TailnetChoice(listOfNotNull(key.cidr.takeIf { key.account == 0 }),
+            listOfNotNull(key.cidr.takeIf { key.account == 1 }), add = true))
+    }
+}
+
+/** Build both pages from one report. Never infer identity from the owner of a group of peers. */
+internal fun Setup.accountFlow(vpn: VpnState, method: String?, phone: String?, problem: TailnetProblem?,
+                               now: Long = System.currentTimeMillis() / 1000): AccountFlow {
+    val extra = home.tailnets.singleOrNull()
+    val on = vpn.phase == VpnState.Phase.On
+    val live = vpn.tsAccounts.takeIf { on }.orEmpty()
+    val a = live[Compiler.TS_TAG]
+    val b = extra?.let { live["ts-${it.id}"] }
+    val review = if (on) vpn.tailnetReview(home)?.review else null
+    val unfinished = extra != null && extra.state != TailnetState.SignedOutBlocked && !home.reviewedPair()
+    val self = (a?.self?.ips.orEmpty() + b?.self?.ips.orEmpty()).mapTo(hashSetOf()) { it.removeSuffix("/32") }
+    val disputed = extra?.disputed.orEmpty().toSet()
+    val reserved = extra?.reserved.orEmpty().toSet()
+
+    fun devices(status: TsAccountStatus?, saved: List<String>): List<DeviceUi> {
+        if (extra == null) return emptyList()
+        val known = saved.toSet()
+        val rows = linkedMapOf<String, DeviceUi>()
+        for (group in status?.groups.orEmpty()) for (peer in group.peers) for (raw in peer.ips) {
+            val ip = raw.removeSuffix("/32")
+            if (ip in self || ':' in ip) continue
+            val cidr = "$ip/32"
+            val claim = when (cidr) {
+                in disputed -> Claim.Disputed
+                in reserved -> Claim.Reserved
+                in known -> Claim.Added
+                else -> Claim.New
+            }
+            val name = peer.hostName.ifBlank { peer.dnsName.trimEnd('.').ifBlank { ip } }
+            rows[ip] = DeviceUi(ip, name, peer.online, claim, peer.lastSeen.takeIf { it > 0 }?.let { now - it },
+                TailnetClaims.reason(ip, self, home.wg))
+        }
+        for (cidr in saved) {
+            val ip = cidr.removeSuffix("/32")
+            if (ip !in self && ip !in rows) rows[ip] = DeviceUi(ip, ip, false, Claim.Added)
+        }
+        return rows.values.toList()
+    }
+
+    fun TsAccountStatus?.state() = when {
+        !on -> AccountState.SignedIn
+        this?.running == true -> AccountState.Connected
+        this?.backendState == "NeedsMachineAuth" -> AccountState.Approval
+        this?.backendState == "NeedsLogin" -> AccountState.Expired
+        else -> AccountState.Unreachable
+    }
+    fun TsAccountStatus?.reported() = this?.takeIf { it.running && it.dnsReady }?.dns?.rules?.let {
+        TailnetIdentity(it.controlUrl, it.tailnet, it.user)
+    }
+    val first = AccountUi("First account", a.state(), tsServerName(home.tsControlUrl),
+        a.reported() ?: extra?.homeIdentity.takeUnless { unfinished }, devices(a, home.tsDualList),
+        phoneName = phone, browser = method == TsLogin.BROWSER)
+    val second = extra?.let {
+        val state = when {
+            it.state == TailnetState.SignedOutBlocked -> AccountState.SignedOut
+            !unfinished -> b.state()
+            b?.backendState == "NeedsMachineAuth" -> AccountState.Approval
+            review != null && first.identity.complete() && review.second.complete() &&
+                !review.first.sameNetwork(review.second) -> AccountState.Review
+            else -> AccountState.Pending
+        }
+        AccountUi(it.label, state, tsServerName(it.controlUrl), b.reported() ?: it.identity.takeUnless { unfinished },
+            devices(b, it.confirmed), phoneName = phone ?: "unbraid")
+    }
+    val exits = routes.mapNotNull { r -> r.tsExit?.let { ExitRoute(if (r.id == defaultRoute) "Default route" else r.name, r.tsName ?: it) } }
+    val refusal = problem ?: addTailnetProblem()
+    val block = when {
+        exits.isNotEmpty() -> null
+        refusal != null -> refusal.message()
+        !home.tailscale -> "Turn on Reach your tailnet first."
+        else -> null
+    }
+    return AccountFlow(AccountsUi(first, second, home.tailscale, exits, prefs.dnsRules.size,
+        home.tsDns?.routes.orEmpty().size, home.subnets, block, review != null), review, unfinished)
+}

@@ -59,6 +59,9 @@ import app.unbraid.vpn.UnbraidVpn
 import app.unbraid.vpn.AutoSwitch
 import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.TsLogin
+import app.unbraid.vpn.ExtraLogin
+import app.unbraid.vpn.TailnetReview
+import app.unbraid.ui.tailnets.message
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -253,7 +256,13 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     val tsStored = _tsStored.asStateFlow()
     private val _homeCleanupPending = MutableStateFlow(store.homeCleanupPending)
     val homeCleanupPending = _homeCleanupPending.asStateFlow()
+    internal val addProblem = MutableStateFlow<app.unbraid.data.TailnetProblem?>(null)
+    internal val checkedAccounts = MutableStateFlow<app.unbraid.ui.tailnets.CheckedAccounts?>(null)
+    internal val accountError = MutableStateFlow<String?>(null)
+    internal val tailnetBusy = MutableStateFlow(false)
+
     fun checkTailscale() = viewModelScope.launch(Dispatchers.IO) {
+        addProblem.value = store.addTailnetProblem()
         _homeCleanupPending.value = store.homeCleanupPending
         _tsStored.value = store.tsStored
         _tsSignIn.value = store.tsSignIn
@@ -767,6 +776,57 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     }
 
     /** A new control server or auth key means a new node: drop the old Tailscale state and reconnect fresh. */
+    internal fun addAccount(label: String, server: String?, key: String, added: () -> Unit) {
+        if (!tailnetBusy.compareAndSet(false, true)) return
+        accountError.value = null
+        clearClipboardIf(key)
+        viewModelScope.launch {
+            try {
+                val error = withContext(Dispatchers.IO) {
+                    when {
+                        !store.setup.value.home.tailscale -> "Turn on Reach your tailnet first."
+                        store.setup.value.home.tailnets.isNotEmpty() -> "Two accounts at most."
+                        ExtraLogin.begin(store, label, server, key) -> null
+                        else -> store.addTailnetProblem()?.message() ?: "Could not add the account. Check the key and server."
+                    }
+                }
+                if (error == null) added() else accountError.value = error
+            } finally { tailnetBusy.value = false }
+        }
+    }
+
+    internal fun cancelAccount(id: String, removed: () -> Unit) {
+        if (!tailnetBusy.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val restart = vpn.value.phase in listOf(VpnState.Phase.On, VpnState.Phase.Connecting)
+                    if (vpn.value.phase != VpnState.Phase.Off) stopVpn(false)
+                    val changed = whileStopped("remove the unfinished account") {
+                        ExtraLogin.cancel(id)
+                        store.cancelTailnetSetup(id)
+                    }
+                    if (restart && changed != null) UnbraidVpn.start(getApplication())
+                    changed
+                }
+                if (result != null && completed(result)) removed()
+                else if (result == TsChange.Changed) notice.value = "This account has changed. Check it again."
+            } finally { tailnetBusy.value = false }
+        }
+    }
+
+    internal fun useAddresses(review: TailnetReview?, saved: () -> Unit) {
+        if (!tailnetBusy.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                accountError.value = null
+                val result = withContext(Dispatchers.IO) { review?.let { UnbraidVpn.useThese(it) } }
+                if (result == TsChange.Done) saved()
+                else accountError.value = result?.error ?: "The device list changed. Check the addresses and try again."
+            } finally { tailnetBusy.value = false }
+        }
+    }
+
     /** Switches control server: the engine must be fully down before its Tailscale state is deleted. */
     fun setTailscaleServer(url: String?, authKey: String?): app.unbraid.data.CarriesDefault? {
         if (url != null && app.unbraid.vpn.TsLogin.control(url) == null) {

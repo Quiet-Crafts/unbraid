@@ -35,9 +35,12 @@ internal data class AccountsUi(
     val first: AccountUi, val second: AccountUi? = null,
     val reach: Boolean = true, val exits: List<ExitRoute> = emptyList(),
     val ownNames: Int = 0, val learnedNames: Int = 0, val homeSubnets: List<String> = emptyList(),
+    val addBlock: String? = null, val ready: Boolean = true,
 ) {
+    val unfinished get() = second?.state == AccountState.Pending || second?.state == AccountState.Review ||
+        second?.state == AccountState.Approval
     val accounts get() = listOfNotNull(first, second)
-    val canAdd get() = second == null && exits.isEmpty()
+    val canAdd get() = second == null && exits.isEmpty() && addBlock == null
 }
 
 internal fun count(n: Int, noun: String) = "$n $noun" + if (n == 1) "" else "s"
@@ -66,10 +69,10 @@ internal data class Confirmation(val title: String, val paragraphs: List<String>
 
 internal fun AccountUi.notice(other: String): Notice? = when (state) {
     AccountState.Pending -> Notice(
-        "$label is signed in but not in use. $server did not say which network or user this is, so unbraid " +
-            "cannot be sure it is not $other again. Nothing is sent to $label until that is clear.",
+        "Setup for $label is not finished. Check which network and user $server reports. " +
+            "Devices in both accounts stay paused.",
         "Check again", AccountAction.Check, "Remove $label")
-    AccountState.Review -> Notice("Choose which devices apps may reach before using $label.",
+    AccountState.Review -> Notice("Tailnet devices are paused until you confirm both accounts.",
         "Choose addresses", AccountAction.Addresses)
     AccountState.Expired -> Notice(
         "$label's sign-in has expired. $label's addresses are blocked until you sign in again. " +
@@ -107,36 +110,34 @@ internal fun AccountsUi.accountsText(): AccountsText {
                 exits.map { "${it.route} ${if (it.multipleApps) "go" else "goes"} out through ${it.exit}." } +
                 "Pick another exit for ${if (exits.size == 1) "that route" else "those routes"} in Routes, then add the account. Nothing has changed.",
             "Open Routes")
-        return AccountsText(rows, AccountRow("Add a second account", blocked?.title ?:
-            "Reach a second Tailscale account at the same time. This one stays as it is. Exit nodes are off while two are on.",
-            if (canAdd) AccountAction.AddAccount else AccountAction.ShowExits), blocked)
+        return AccountsText(rows, AccountRow("Add a second account", blocked?.title ?: addBlock ?:
+            "Both accounts pause until you confirm their devices. Exit nodes are off while two are on.",
+            when { canAdd -> AccountAction.AddAccount; blocked != null -> AccountAction.ShowExits; else -> null }), blocked)
     }
     val book = addressBook()
-    val waiting = second.state == AccountState.Pending || second.state == AccountState.Review
+    val waiting = unfinished
     val switch = when {
         !reach -> "Off"
+        waiting -> "On · Devices paused"
         accounts.none { it.active } -> "On · Both accounts blocked"
-        waiting -> "On · ${first.label} only"
         !first.active -> "On · ${first.label} blocked"
         !second.active -> "On · ${second.label} blocked"
         else -> "On · ${first.label} and ${second.label}"
     }
     val totals = accounts.mapIndexed { i, a ->
         when {
-            i == 1 && waiting -> "${a.label} not in use"
             !a.active -> "${a.label} ${book.added(i)} blocked"
-            i == 0 && waiting -> "${a.label} ${book.entries.count { it.key.account == 0 && it.blocked == null }}"
             else -> "${a.label} ${book.added(i)}"
         }
     }
-    val summary = (totals + listOfNotNull(book.sharedText, book.newCount.takeIf { it > 0 && !waiting }?.let {
+    val summary = if (waiting) "Devices paused · Tap to review" else (totals + listOfNotNull(book.sharedText, book.newCount.takeIf { it > 0 && !waiting }?.let {
         "$it new, tap to add"
     })).joinToString(" · ")
     return AccountsText(rows, reach = AccountRow("Reach your tailnet", switch),
         notices = listOf(first.notice(second.label), second.notice(first.label)),
         addresses = AccountRow("Addresses", summary, AccountAction.Addresses),
         names = AccountRow("Local names", "${first.label}'s names only · $ownNames of yours", AccountAction.Names),
-        caption = if (waiting) "${first.label} keeps its usual access except for addresses reported by ${second.label}."
+        caption = if (waiting) "Tailnet devices are paused until you confirm both accounts."
             else "Apps routed through unbraid reach the devices listed under Addresses, in either account. " +
                 "Every other tailnet address is blocked. Two accounts at most.")
 }

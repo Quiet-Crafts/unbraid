@@ -900,6 +900,18 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         added
     }
 
+    /** Only an abandoned first attempt, never a previously used account. Called with the engine stopped. */
+    @Synchronized internal fun cancelTailnetSetup(id: String): TsChange = synchronized(changing) {
+        val home = setup.value.home
+        val a = home.tailnets.singleOrNull() ?: return TsChange.Changed
+        if (unreadable.value || a.id != id || a.state != TailnetState.Pending || a.reviewed ||
+            a.identity != null || a.homeIdentity != null || home.claimCount() != 0L) return TsChange.Changed
+        val tag = "ts-$id"
+        registerTs(tag)
+        if (!deleteTs(tag)) return TsChange.DeleteFailed
+        saveTsSetup { it.copy(home = home.copy(tailnets = emptyList())) }
+    }
+
     // Only the account list may register a tag. Neither engine callbacks nor orphan folders grant access.
     @Synchronized internal fun registerTs(tag: String) {
         require(tag.startsWith("ts-") && tailnetId.matches(tag.substring(3)))

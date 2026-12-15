@@ -2,6 +2,8 @@
 
 package app.unbraid.ui
 
+import app.unbraid.vpn.accountStatus
+
 import app.unbraid.APP
 
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -1129,7 +1131,8 @@ private fun HomeRow(
     home: Home, tailscale: Boolean, title: String, lit: Boolean, signIn: Boolean, devices: Int?, approval: Boolean,
     paused: Boolean = false, wifiName: String? = null, open: (Boolean) -> Unit,
 ) {
-    val line = homeLine(tailscale, home.wg?.endpoint?.substringBeforeLast(':'), signIn, devices, approval, paused, wifiName)
+    val pair = if (tailscale) home.accountStatus() else null
+    val line = pair ?: homeLine(tailscale, home.wg?.endpoint?.substringBeforeLast(':'), signIn, devices, approval, paused, wifiName)
     // Paused on a trusted Wi-Fi the Home tunnel carries nothing: the row is drawn as one that isn't lit.
     val inUse = lit && !(paused && !tailscale)
     val stacked = LocalDensity.current.fontScale >= 1.5f
@@ -1139,7 +1142,7 @@ private fun HomeRow(
         Text("Every app", style = Type.caption, color = Ink.text, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis)
     }
     val where = @Composable { end: Boolean ->
-        Text(title,
+        Text(if (pair != null) "Tailscale" else title,
             style = Type.title, color = Ink.text, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null)
         // What a tap opens stands out from the rest of the line: the devices, or the sign-in it waits for.
         val rest = line.removePrefix("Tailscale · ").takeIf { it != line }
@@ -1150,12 +1153,12 @@ private fun HomeRow(
                 withStyle(androidx.compose.ui.text.SpanStyle(color = if (signIn) Ink.accent else Ink.route(3), fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)) { append(rest) }
             }
         }
-        Text(text, style = Type.caption, color = Ink.dim, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null)
+        Text(text, style = Type.caption, color = Ink.dim, maxLines = if (pair != null) 4 else 2, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null)
     }
     Column(
         Modifier.padding(horizontal = Gutter, vertical = 1.dp).fillMaxWidth().heightIn(min = 72.dp).clip(shape).background(Ink.surface)
             .border(1.5.dp, if (inUse) Ink.route(3) else Ink.line, shape)
-            .then(if (tailscale) Modifier.tap({ open(!signIn) }, if (signIn) "Open Tailscale settings" else "Show devices", Role.Button) else Modifier).padding(horizontal = 16.dp, vertical = 12.dp),
+            .then(if (tailscale) Modifier.tap({ open(pair != null || !signIn) }, if (pair != null) "Review addresses" else if (signIn) "Open Tailscale settings" else "Show devices", Role.Button) else Modifier).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(if (stacked) 10.dp else 6.dp, Alignment.CenterVertically),
     ) {
         if (stacked) {

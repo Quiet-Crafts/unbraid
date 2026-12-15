@@ -49,12 +49,14 @@ internal fun AccountsUi.accountText(index: Int): AccountText {
                 AccountAction.PhoneName))
         }
     }
-    val limits = if (index == 1 && account.active) {
+    val limits = if (index == 1 && !signedOut) {
         val example = peers.firstOrNull { it.claim == Claim.Added }?.address?.let { ", like $it" }.orEmpty()
         listOf("Subnets. Only $label's own devices are reached, not the networks behind them.",
             "Device names. Reach $label's devices by their address$example.",
             "Exit nodes. No route can use a Tailscale exit node while two accounts are on.",
-            "Ping. Ping does not reach tailnet devices. Apps that connect still do.")
+            "Ping. You cannot ping devices in this account.",
+            "OpenVPN. With two accounts, routes cannot use DNS settings sent by an OpenVPN server.",
+            "Split DNS. With two accounts, tailnet devices cannot answer DNS queries for specific domains.")
     } else emptyList()
     val actions = buildList {
         if (!signedOut) add(AccountRow("Sign out of $label",

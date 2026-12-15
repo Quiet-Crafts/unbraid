@@ -36,7 +36,7 @@ internal fun AccountsUi.addressBook(): AddressBook {
         devices.groupBy { it.address.removeSuffix("/32") }.map { (ip, reports) ->
             val key = AddressKey(index, "$ip/32")
             val device = reports.firstOrNull { it.claim == Claim.Added } ?: reports.first()
-            val both = key.cidr in disputed || reports.any { it.claim == Claim.Disputed || it.reason == Reason.Disputed }
+            val both = ip !in self && (key.cidr in disputed || reports.any { it.claim == Claim.Disputed || it.reason == Reason.Disputed })
             val reason = reports.firstNotNullOfOrNull { it.reason ?: TailnetClaims.reason(it.address, self) }
             val blocked = when {
                 both -> {
@@ -53,7 +53,7 @@ internal fun AccountsUi.addressBook(): AddressBook {
     }
     val a = first.identity
     val b = second?.identity
-    val canChoose = a != null && b != null && a.complete() && b.complete() && !a.sameNetwork(b) &&
+    val canChoose = ready && reach && a != null && b != null && a.complete() && b.complete() && !a.sameNetwork(b) &&
         first.active && (second.active || second.state == AccountState.Review) && exits.isEmpty()
     return AddressBook(entries, shared, canChoose)
 }
@@ -77,12 +77,11 @@ internal data class AddressText(
 internal fun AccountsUi.addressText(selection: Set<AddressKey>? = null): AddressText {
     val book = addressBook()
     val review = second?.state == AccountState.Review
-    val pending = second?.state == AccountState.Pending
     val groups = mutableListOf<AddressGroup>()
     val owners = accounts
-    val entries = book.entries.filterNot { it.device.thisPhone || it.device.claim == Claim.Disputed }
+    val entries = book.entries.filterNot { it.device.thisPhone || it.device.reason == Reason.Self || it.device.claim == Claim.Disputed }
     val eligible = entries.filter { it.blocked == null }
-    fun AddressEntry.inUse() = owners[key.account].active && (added || pending && key.account == 0)
+    fun AddressEntry.inUse() = !unfinished && owners[key.account].active && added
     fun AddressEntry.row(action: AddressAction?, status: String) = AddressRow(device.name, "${device.address} · $status",
         key, action, action == AddressAction.Tick && (selection == null || key in selection))
     if (review) {

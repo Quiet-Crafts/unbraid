@@ -1,0 +1,55 @@
+package app.unbraid.vpn
+
+import app.unbraid.data.Store
+import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
+
+/** Only the engine's sealed node state survives. The one use key never enters setup, recovery or a saved form. */
+internal object ExtraLogin {
+    private class Login(val tag: String, val control: String?, val key: String, val ticket: Any)
+    private var login: Login? = null
+
+    // Hold the same lock as consume while publishing setup, so a fast reload cannot miss the key.
+    @Synchronized fun begin(store: Store, label: String, server: String?, key: String): Boolean {
+        if (key.isBlank() || key.any(Char::isWhitespace) || key.length > 4096) return false
+        val control = if (server == null) null else TsLogin.control(server)?.url ?: return false
+        val account = store.addTailnet(label.trim(), control) ?: return false
+        stage("ts-${account.id}", control, key)
+        return true
+    }
+
+    @Synchronized fun stage(tag: String, control: String?, key: String) {
+        val ticket = Any()
+        login = Login(tag, control, key, ticket)
+        expire(ticket)
+    }
+
+    @Synchronized fun cancel(id: String) {
+        if (login?.tag == "ts-$id") login = null
+    }
+
+    // The timer retains only a ticket, never the credential.
+    private fun expire(ticket: Any) {
+        CoroutineScope(Dispatchers.Default).launch {
+            delay(300_000)
+            synchronized(ExtraLogin) { if (login?.ticket === ticket) login = null }
+        }
+    }
+
+    /** Inject once at the native call boundary. Config comparison and recovery keep only the clean JSON. */
+    @Synchronized fun consume(config: String): String {
+        val attempt = login ?: return config
+        val root = Json.parseToJsonElement(config).jsonObject.toMutableMap()
+        val endpoints = root["endpoints"]?.jsonArray ?: return config
+        root["endpoints"] = JsonArray(endpoints.map { endpoint ->
+            val fields = endpoint.jsonObject
+            if (fields["tag"] == JsonPrimitive(attempt.tag) && fields["control_url"] == attempt.control?.let(::JsonPrimitive)) {
+                login = null
+                JsonObject(fields + ("auth_key" to JsonPrimitive(attempt.key)))
+            } else fields
+        })
+        return JsonObject(root).toString()
+    }
+}
+
+internal fun String.forEngineStart() = ExtraLogin.consume(this)

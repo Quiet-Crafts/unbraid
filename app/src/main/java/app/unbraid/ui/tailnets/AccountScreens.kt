@@ -127,7 +127,7 @@ internal fun AccountsSection(
 
 @Composable
 internal fun AddAccount(
-    input: AccountsUi, back: () -> Unit, busy: Boolean,
+    input: AccountsUi, back: () -> Unit, busy: Boolean, error: String?,
     signIn: (label: String, controlUrl: String?, authKey: String) -> Unit,
 ) {
     SecureWindow()
@@ -143,7 +143,7 @@ internal fun AddAccount(
                 DialogField(server, { server = it }, screen.server, screen.defaultServer)
                 DialogField(key, { key = it }, screen.key, secret = true)
                 Text(screen.keyHint, style = Type.caption, color = Ink.dim)
-                screen.error?.let { Text(it, style = Type.caption, color = Ink.bad) }
+                (screen.error ?: error)?.let { Text(it, style = Type.caption, color = Ink.bad) }
                 Primary(screen.submit, {
                     val submitted = key.trim()
                     key = ""
@@ -187,9 +187,12 @@ internal fun IdentityCard(
 /** Only for a pair. The existing single account page owns its original sign-out flow. */
 @Composable
 internal fun AccountPage(
-    input: AccountsUi, index: Int, impact: ForgetImpact, back: () -> Unit, onAction: (AccountAction) -> Unit,
+    input: AccountsUi, index: Int, impact: ForgetImpact?, back: () -> Unit, onAction: (AccountAction) -> Unit,
 ) {
-    val screen = input.accountText(index)
+    val page = input.accountText(index)
+    val screen = if (impact != null) page else page.copy(
+        notice = page.notice?.takeUnless { it.action == AccountAction.SignIn },
+    )
     var confirm by remember(index, input.accounts.map { it.identity }, screen.title, impact, screen.actions) {
         mutableStateOf<AccountAction?>(null)
     }
@@ -205,12 +208,12 @@ internal fun AccountPage(
             SectionLabel(screen.limitsTitle)
             screen.limits.forEach { Caption(it) }
         }
-        item {
+        if (impact != null) item {
             Gap(16.dp)
             screen.actions.forEachIndexed { i, row -> AccountItem(row, i, screen.actions.size) { confirm = it } }
         }
     }
-    confirm?.let { action ->
+    if (impact != null) confirm?.let { action ->
         val text = if (action == AccountAction.SignOut) signOutText(screen.title)
             else impact.forgetText(screen.title, input.accounts[1 - index].label)
         Confirm(text, { confirm = null }, danger = true) {

@@ -99,9 +99,9 @@ class AccountScreenTextTest {
             assertEquals(IdentityAction.Check, card.primary)
             assertEquals(IdentityAction.Remove, card.secondary)
             val screen = pair.copy(second = pending).accountsText()
-            assertEquals("On · Work only", screen.reach?.sub)
+            assertEquals("On · Devices paused", screen.reach?.sub)
             assertTrue(screen.rows.last().sub!!.contains("Setup not finished"))
-            assertTrue(screen.addresses!!.sub!!.contains("Home not in use"))
+            assertEquals("Devices paused · Tap to review", screen.addresses?.sub)
             assertEquals("Check again", screen.notices.last()?.button)
             assertEquals("Remove Home", screen.notices.last()?.remove)
             assertNull(screen.add)
@@ -147,7 +147,7 @@ class AccountScreenTextTest {
         assertEquals("2 of Home's devices · 1 in both: blocked", screen.settings[1].sub)
         assertEquals(listOf(AccountAction.Devices, AccountAction.Addresses, AccountAction.PhoneName), screen.settings.map { it.action })
         assertEquals("Not in this test build yet", screen.limitsTitle)
-        assertEquals(listOf("Subnets", "Device names", "Exit nodes", "Ping"), screen.limits.map { it.substringBefore('.') })
+        assertEquals(listOf("Subnets", "Device names", "Exit nodes", "Ping", "OpenVPN", "Split DNS"), screen.limits.map { it.substringBefore('.') })
         assertEquals(listOf(AccountAction.SignOut, AccountAction.Forget), screen.actions.map { it.action })
     }
 
@@ -271,14 +271,14 @@ class AccountScreenTextTest {
         assertNull(page.notice)
     }
 
-    @Test fun pendingKeepsOriginalAccessExceptForTheOtherAccountsAddresses() {
+    @Test fun pendingPausesBothAccounts() {
         val input = pair.copy(first = first.copy(devices = first.devices.map { it.copy(claim = Claim.New) }),
             second = second.copy(state = AccountState.Pending, identity = null))
         val screen = input.addressText()
-        assertEquals("In use · 1", screen.groups.first().title)
-        assertEquals("Device 1", screen.groups.first().rows.single().title)
+        assertEquals("Blocked", screen.groups.first().title)
+        assertTrue(screen.groups.none { it.title.startsWith("In use") })
         assertTrue(screen.groups.flatMap { it.rows }.none { it.action != null })
-        assertTrue(input.accountsText().addresses!!.sub!!.startsWith("Work 1 · Home not in use"))
+        assertEquals("Devices paused · Tap to review", input.accountsText().addresses?.sub)
     }
 
     @Test fun forgetPreviewsRoutesProfilesAndRelease() {

@@ -1,5 +1,8 @@
 package app.unbraid.ui
 
+import app.unbraid.ui.tailnets.*
+import app.unbraid.vpn.accountStatus
+
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import app.unbraid.WORDMARK
@@ -285,7 +288,9 @@ fun settingsProviders() { path = listOf("providers") }
 fun settingsProxy(id: String) { path = listOf("providers", "proxy:$id") }
 
 /** The next time Settings opens, it opens on Tailscale, or on its Devices page. */
-fun settingsTailscale(devices: Boolean) { path = if (devices) listOf("tailscale", "tsdevices") else listOf("tailscale") }
+fun settingsTailscale(devices: Boolean) {
+    path = tailscalePath(devices, app.unbraid.Unbraid.store.setup.value.home.tailnets.isNotEmpty())
+}
 
 /** The next time Settings opens, it opens on Profiles by Wi-Fi. */
 fun settingsWifiProfiles() { path = listOf("wifiprofiles") }
@@ -330,7 +335,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     var tsWaited by remember { mutableStateOf(false) }
     LaunchedEffect(tsKeyStuck) { tsSlow = false; if (tsKeyStuck) { delay(20_000); tsSlow = true } }
     LaunchedEffect(tsWant) { if (tsWant) { delay(45_000); tsWant = false } } // a start that never brings a link ends here
-    LaunchedEffect(stack, setup.tailscale) { ui.checkTailscale() } // a node left behind can be signed out of
+    LaunchedEffect(stack, setup.tailscale, setup.routes, vpn.phase) { ui.checkTailscale() } // a node left behind can be signed out of
     val page = stack.lastOrNull()
     val go = { p: String -> stack = stack + p; path = stack }
     val back = { stack = stack.dropLast(1); path = stack }
@@ -430,7 +435,35 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     LaunchedEffect(prefs.stats, dialog, page) { statsSize = Stats.size(); delay(800); statsSize = Stats.size() }
     val running = vpn.phase == Phase.On || vpn.phase == Phase.Paused
     val onOff = { b: Boolean -> if (b) "on" else "off" }
-    val tsStatus = tailscaleSub(home.tailscale, vpn.phase == Phase.On, vpn.tsState, keySaved = home.tsAuthKey != null && tsShown == null)
+    val addProblem by ui.addProblem.collectAsStateWithLifecycle()
+    val busy by ui.tailnetBusy.collectAsStateWithLifecycle()
+    val accountError by ui.accountError.collectAsStateWithLifecycle()
+    LaunchedEffect(page) { ui.accountError.value = null }
+    val checked by ui.checkedAccounts.collectAsStateWithLifecycle()
+    val extra = home.tailnets.singleOrNull()
+    val flow = remember(setup, vpn, tsShown, tsName, addProblem) { setup.accountFlow(vpn, tsShown, tsName, addProblem) }
+    val pair = flow.input
+    fun finishSetup(next: String? = null) {
+        stack = listOfNotNull("tailscale", next)
+        path = stack
+    }
+    fun abandon(retry: Boolean) {
+        extra?.let { ui.cancelAccount(it.id) {
+            ui.checkedAccounts.value = null
+            finishSetup(if (retry) "tsadd" else null)
+        } }
+    }
+    fun accountAction(index: Int, action: AccountAction) {
+        accountDestination(index, action)?.let { go(it); return }
+        when (action) {
+            AccountAction.PhoneName -> dialog = "tsname"
+            AccountAction.Rename -> dialog = "tslabel"
+            AccountAction.Remove -> abandon(false)
+            AccountAction.Retry -> if (!running) connect() else UnbraidVpn.refreshFlags(context)
+            else -> Unit // Exit preview belongs to AccountsSection. Sign out and Forget have no impact preview yet.
+        }
+    }
+    val tsStatus = home.accountStatus() ?: tailscaleSub(home.tailscale, vpn.phase == Phase.On, vpn.tsState, keySaved = home.tsAuthKey != null && tsShown == null)
     val homeVia = listOfNotNull("Tailscale".takeIf { home.tailscale }, "WireGuard".takeIf { home.wg != null }).joinToString(" and ").ifEmpty { null }
 
     // A key's setup minute ends while Providers & servers may stay open.
@@ -453,7 +486,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                             (names.take(2).joinToString(", ") + if (names.size > 2) " +${names.size - 2}" else "").ifEmpty { "No provider yet" },
                             setup.servers.size.takeIf { it > 0 }?.let { "$it ${if (it == 1) "server" else "servers"}" },
                         ).joinToString(" · "), { go("providers") }, icon = Icons.vpnKey, anchor = TourStop.Connections) { Chevron() },
-                        Item("Tailscale", tailscaleHubSub(home.tailscale, setup.tsExit != null, if (home.tailscale) tsStatus else tailscaleSub(true, vpn.phase == Phase.On, vpn.tsState)), { go("tailscale") }, icon = Icons.hub) { Chevron() },
+                        Item("Tailscale", home.accountStatus() ?: tailscaleHubSub(home.tailscale, setup.tsExit != null, if (home.tailscale) tsStatus else tailscaleSub(true, vpn.phase == Phase.On, vpn.tsState)), { if (flow.unfinished) finishSetup("tsaddresses") else go("tailscale") }, icon = Icons.hub) { Chevron() },
                     ) + listOfNotNull(
                         // Your own server, found without knowing Tailscale's page: until a server is chosen or the phone is signed in.
                         Item("Your own server (Headscale)", "Opens Tailscale with your server picked", { go("tailscale"); dialog = "tsserver-own" }).takeIf { home.tsControlUrl == null && tsShown == null },
@@ -652,7 +685,38 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 }
             }
 
-            p == "tailscale" -> Page("Tailscale", back) {
+            p == "tsadd" -> AddAccount(pair, back, busy, accountError) { label, server, key ->
+                ui.addAccount(label, server, key) {
+                    if (stack.lastOrNull() == "tsadd") finishSetup("tsaddresses")
+                    if (ui.vpn.value.phase in listOf(Phase.Off, Phase.Paused)) connect()
+                    else if (context.needsLocalNetwork(ui.setup.value)) askLan.launch(LOCAL_NETWORK)
+                }
+            }
+
+            p == "tsaddresses" && extra != null -> {
+                AccountReview(flow, checked, vpn, extra, accountError, back, connect,
+                    check = { ui.checkedAccounts.value = it }, abandon = ::abandon,
+                    use = { review, done -> ui.useAddresses(review) { if (stack.lastOrNull() == "tsaddresses") done() } })
+            }
+
+            p == "tssecond" && extra != null -> AccountPage(pair, 1, null, back) { accountAction(1, it) }
+            p == "tsotherdevices" && extra != null -> AccountDevices(pair, back) {
+                context.getSystemService(android.content.ClipboardManager::class.java)
+                    ?.setPrimaryClip(android.content.ClipData.newPlainText("Device address", it))
+            }
+
+            p == "tailscale" && (extra != null || tsShown != null && !cleanupPending) -> Page("Tailscale", back) {
+                notice(ui, notice)
+                if (extra == null) group(null, listOf(
+                    Item("Reach your tailnet", tsStatus, { setTailscale(!home.tailscale) }, checked = home.tailscale, icon = Icons.hub) { Toggle(home.tailscale) }
+                ))
+                item { AccountsSection(pair, ::accountAction, ::setTailscale) {
+                    ui.routesWanted.value = app.unbraid.RoutesRequest(null)
+                } }
+            }
+
+            p == "tailscale" || p == "tsfirst" -> Page(if (p == "tsfirst") "First account" else "Tailscale", back) {
+                if (extra != null) caption(if (flow.unfinished) "Tailnet devices are paused until you confirm both accounts." else "Two accounts are on. Exit nodes are off.")
                 notice(ui, notice)
                 if (tsSlow && tsKeyStuck && !tsWaited) item(key = "tsslow") {
                     Column(Modifier.padding(start = 24.dp, end = Gutter, top = 8.dp)) {
@@ -698,11 +762,11 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         .takeIf { setup.tailscale && tsShown == null },
                 ))
                 if (setup.tailscale && tsShown == null && vpn.tsState != "NeedsMachineAuth") caption("Using Headscale? Change the server first. Both ways to sign in work with Tailscale and with your own server.")
-                if (setup.tailscale && vpn.tsExitNodes.isNotEmpty()) group("Exit nodes", vpn.tsExitNodes.sortedByDescending { it.online }.map { n ->
+                if (extra == null && setup.tailscale && vpn.tsExitNodes.isNotEmpty()) group("Exit nodes", vpn.tsExitNodes.sortedByDescending { it.online }.map { n ->
                     val used = setup.routes.count { it.exitsThrough(n.ip) }
                     Item(n.name, "${if (n.online) "Online" else "Offline"} · ${if (used == 0) "not used" else "used by $used ${if (used == 1) "route" else "routes"}"}")
                 })
-                if (setup.tailscale) caption("Pick an exit node for a route in Routes. Reaching your home network through Tailscale is under Local & home access.")
+                if (extra == null && setup.tailscale) caption("Pick an exit node for a route in Routes. Reaching your home network through Tailscale is under Local & home access.")
                 // A Headscale server can name any domain: its devices' names answer apps only once the user allows that suffix.
                 val sfx = vpn.tsAnnounced?.takeIf { home.tailscale && !app.unbraid.vpn.Compiler.officialTs(home) }
                 if (sfx != null) advanced(advOpen, { advOpen = !advOpen }, "Device names under $sfx", listOfNotNull(
@@ -793,7 +857,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             p == "localnames" -> LocalNamesPage(
                 ui, setup, vpn, tsStored, privateDns,
                 // Back goes where the page was opened from: Protection, or Tailscale.
-                over = if (stack.getOrNull(stack.size - 2) == "tailscale") "Tailscale" else "Protection",
+                over = if (stack.getOrNull(stack.size - 2) in listOf("tailscale", "tsfirst")) "Tailscale" else "Protection",
                 onBack = back, onHome = { go("local") },
             )
 
@@ -970,6 +1034,15 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
         }
         "wgremove" -> Prompt("Remove the home tunnel?", "Remove", { dialog = null; wgError = null; ui.setHome { it.copy(wg = null) } }, { dialog = null }, danger = true) {
             Text("$APP forgets this tunnel's config and key. To use it again you need your router's .conf file.", style = Type.sub)
+        }
+        "tslabel" -> if (extra != null) {
+            var label by remember(extra.id) { mutableStateOf(extra.label) }
+            Prompt("Name on this phone", "Save", {
+                ui.setHome { h -> h.copy(tailnets = h.tailnets.map { if (it.id == extra.id) it.copy(label = label.trim()) else it }) }
+                dialog = null
+            }, { dialog = null }, enabled = label.isNotBlank()) {
+                DialogField(label, { label = it }, "Name on this phone")
+            }
         }
         "tsout" -> Prompt("Sign out of Tailscale?", "Sign out", { dialog = null; ui.signOutTailscale()?.let { ui.notice.value = it.text } }, { dialog = null }, danger = true) {
             Text("Tailscale exit routes are removed. Their apps follow the default route.", style = Type.sub)

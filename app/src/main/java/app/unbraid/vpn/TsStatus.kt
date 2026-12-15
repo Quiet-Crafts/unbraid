@@ -65,9 +65,22 @@ internal fun TailnetAccount.confirmedExtra() = state == TailnetState.Confirmed &
 /** Review readiness is joint. A later sign-out only withdraws that account's grants. */
 internal fun Home.reviewedPair() = confirmedFirst() != null && tailnets.singleOrNull()?.confirmedExtra() == true
 
+/** Safe on the lock screen. Never include a profile, account label, server or device identifier. */
+internal fun Home.accountStatus(): String? {
+    val extra = tailnets.singleOrNull() ?: return null
+    if (extra.state == TailnetState.SignedOutBlocked) return "Second account signed out"
+    if (!reviewedPair()) return "Tailnet devices are paused until you confirm"
+    if (!tailscale) return "Two accounts · Off"
+    val count = tsDualList.size + extra.confirmed.size
+    return "Two tailnets · $count " + if (count == 1) "device" else "devices"
+}
+
+internal data class TailnetChoice(val first: List<String>, val second: List<String>, val add: Boolean = false)
+
 internal data class TailnetReview(
     val id: String, val first: TailnetIdentity, val second: TailnetIdentity,
     val homeDevices: List<String>, val extraDevices: List<String>, val disputed: List<String>,
+    val choice: TailnetChoice? = null,
 )
 
 internal data class TailnetReviewState(val notFinished: Boolean, val review: TailnetReview?, val forgetId: String)
@@ -87,24 +100,44 @@ internal fun VpnState.tailnetReview(home: Home): TailnetReviewState? {
             first.network == second.network && TsDns.sameServer(first.server, second.server)) return null
         val left = a.addresses().toSet()
         val right = b.addresses().toSet()
-        val disputed = left intersect right
-        val self = (a.self?.ips.orEmpty() + b.self?.ips.orEmpty()).toSet()
+        val self = (a.self?.ips.orEmpty() + b.self?.ips.orEmpty()).mapTo(hashSetOf()) { it.removeSuffix("/32") }
+        val disputed = (left intersect right).filterNot { it.removeSuffix("/32") in self }.toSet()
         fun devices(raw: Set<String>) = (raw - disputed).filter { TailnetClaims.reason(it, self, home.wg) == null }
         return TailnetReview(account.id, first, second, devices(left), devices(right), disputed.toList())
     }
     return TailnetReviewState(!home.reviewedPair(), review(), account.id)
 }
 
+/** Keep the complete snapshot for stale checks. A later Add can only append one live, unclaimed address. */
+internal fun TailnetReview.applyChoice(home: Home): Home? {
+    val old = home.tailnets.singleOrNull()?.takeIf { it.id == id } ?: return null
+    val selected = choice ?: TailnetChoice(homeDevices, extraDevices)
+    if (selected.add != home.reviewedPair()) return null
+    val kept = (old.disputed + old.reserved + disputed).toSet()
+    val requested = selected.first + selected.second
+    if (requested.distinct().size != requested.size || requested.any { it in kept } ||
+        !homeDevices.toSet().containsAll(selected.first) || !extraDevices.toSet().containsAll(selected.second)) return null
+    val account = if (selected.add) {
+        if (requested.size != 1 || requested.single() in home.tsDualList || requested.single() in old.confirmed ||
+            first != old.homeIdentity || second != old.identity) return null
+        old.copy(confirmed = old.confirmed + selected.second)
+    } else {
+        old.copy(state = TailnetState.Confirmed, identity = second, homeIdentity = first,
+            confirmed = selected.second, disputed = (old.disputed + disputed).distinct())
+    }
+    val grants = if (selected.add) home.tsDualList + selected.first else selected.first
+    return home.copy(tsDualList = grants, tailnets = listOf(account))
+}
+
 /** The service reads this live state and validates both bindings under the store lock. */
 internal fun VpnState.confirmReview(store: Store, shown: TailnetReview): TsChange {
     val setup = store.setup.value
     val home = setup.home
-    if (tailnetReview(home)?.review != shown) return TsChange.Changed
-    val account = home.tailnets.single().copy(state = TailnetState.Confirmed, identity = shown.second,
-        homeIdentity = shown.first, confirmed = shown.extraDevices, disputed = shown.disputed, reserved = emptyList())
+    if (tailnetReview(home)?.review != shown.copy(choice = null)) return TsChange.Changed
+    val next = shown.applyChoice(home) ?: return TsChange.Changed
     // The pending binding expires at this write. Include its current names before opening either grant.
-    val reviewed = setup.copy(home = home.copy(tsDualList = shown.homeDevices, tailnets = listOf(account)))
-    val extra = tsAccounts.getValue("ts-${account.id}")
+    val reviewed = setup.copy(home = next)
+    val extra = tsAccounts.getValue("ts-${shown.id}")
     return store.confirmTailnets(home, extra.reserveIn(reviewed).home)
 }
 
