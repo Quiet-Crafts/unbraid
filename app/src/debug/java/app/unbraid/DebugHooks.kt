@@ -10,6 +10,7 @@ import app.unbraid.data.Setup
 import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.UnbraidVpn
 import app.unbraid.vpn.TailnetLab
+import app.unbraid.vpn.tailnetReview
 import app.unbraid.vpn.newAddressCount
 import kotlin.concurrent.thread
 import kotlinx.serialization.json.jsonObject
@@ -25,6 +26,15 @@ class DebugHooks : BroadcastReceiver() {
             val s = Unbraid.store
             val out = runCatching {
                 when (i.getStringExtra("cmd")) {
+                    "review" -> debugReview(UnbraidVpn.state.value, s.setup.value)
+                    "use-these" -> kotlinx.coroutines.runBlocking {
+                        val review = UnbraidVpn.state.value.tailnetReview(s.setup.value.home)?.review
+                            ?: return@runBlocking "no review"
+                        "use-these ${UnbraidVpn.useThese(review)}"
+                    }
+                    "signout-tailnet" -> s.setup.value.home.tailnets.singleOrNull()?.let {
+                        "signout-tailnet ${s.signOutTailnet(it.id)}"
+                    } ?: "no extra account"
                     "seed-tailnet" -> if (BuildConfig.DEBUG && TailnetLab.seed(ctx.filesDir, s, i.getStringExtra("arg")))
                         "account pending" else "seed failed"
                     "signin" -> { s.account("nord", Nord.signIn(mapOf("token" to i.getStringExtra("arg")!!))); "signed in" }
@@ -67,7 +77,7 @@ class DebugHooks : BroadcastReceiver() {
                     "keys" -> app.unbraid.data.WgKeys.generate().let { "keys ok sdk=${android.os.Build.VERSION.SDK_INT} priv=${it.private.length} pub=${it.public.length}" }
                     else -> debugState(UnbraidVpn.state.value, s.setup.value)
                 }
-            }.getOrElse { "error ${it.message}" }
+            }.getOrElse { "error" }
             Log.i("UNBRAID_DEBUG", out)
             r.finish()
         }
@@ -78,7 +88,17 @@ class DebugHooks : BroadcastReceiver() {
 internal fun debugDump(setup: Setup) =
     "routes=${setup.routes.size} apps=${setup.apps.size} extraAccounts=${setup.home.tailnets.size}"
 
+internal fun debugReview(state: VpnState, setup: Setup) = state.tailnetReview(setup.home)?.let { r ->
+    "notFinished=${r.notFinished} review=" + (r.review?.let {
+        "home=${it.homeDevices.size} extra=${it.extraDevices.size} disputed=${it.disputed.size}"
+    } ?: "none")
+} ?: "no extra account"
+
 internal fun debugState(state: VpnState, setup: Setup) = with(state.tsAccounts.values) {
     "phase=${state.phase} accounts=$size running=${count { it.running }}" +
-        " ignoredDomains=${sumOf { it.dns?.ignoredDomains ?: 0 }} new=${sumOf { it.newAddressCount(setup.home) }}"
+        " ignoredDomains=${sumOf { it.dns?.ignoredDomains ?: 0 }} new=${sumOf { it.newAddressCount(setup.home) }}" +
+        setup.home.tailnets.joinToString("") {
+            " tsDualList=${setup.home.tsDualList.size} state=${it.state} confirmed=${it.confirmed.size}" +
+                " disputed=${it.disputed.size} reserved=${it.reserved.size}"
+        }
 }

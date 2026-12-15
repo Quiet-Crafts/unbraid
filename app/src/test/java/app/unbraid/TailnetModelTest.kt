@@ -516,6 +516,39 @@ class TailnetModelTest {
         }
     }
 
+    @Test fun addRefusesEvenAnUnusedExitBeforeWritingAnyAccount() {
+        val store = store()
+        assertTrue(store.update { single.copy(defaultRoute = DIRECT) })
+        val before = file.readBytes()
+        assertNull(store.addTailnet("Other"))
+        assertArrayEquals(before, file.readBytes())
+        assertTrue(store.setup.value.home.tailnets.isEmpty())
+    }
+
+    @Test fun addReportsOverlappingHomeWireGuardBeforeCreatingAnAccount() {
+        val store = store()
+        val peer = WgPeer("Home", "", listOf("10.8.0.2/24"), "", endpoint = "", allowedIps = listOf("100.72.0.0/24"))
+        assertTrue(store.update { Setup(routes = emptyList(), defaultRoute = DIRECT, home = Home(wg = peer)) })
+        assertEquals(TailnetProblem.WireGuard, store.addTailnetProblem())
+        assertNull(store.addTailnet("Other"))
+        assertTrue(store.setup.value.home.tailnets.isEmpty())
+        assertTrue(store.update { it.copy(home = Home(wg = peer.copy(allowedIps = listOf("0.0.0.0/0")))) })
+        assertNull(store.addTailnetProblem())
+    }
+
+    @Test fun aTemporaryExitAndAddExcludeEachOtherInEitherOrder() {
+        val store = store()
+        val note = Store.TsTestNote.Recorded("")
+        assertTrue(store.saveTsTestFrom(note))
+        assertEquals(TailnetProblem.SpeedTest, store.addTailnetProblem())
+        assertNull(store.addTailnet("Other"))
+        assertTrue(store.clearTsTestFrom(note))
+        assertNull(store.addTailnetProblem())
+        assertNotNull(store.addTailnet("Other"))
+        assertFalse(store.saveTsTestFrom(note))
+        assertNull(store.tsTestFrom)
+    }
+
     @Test fun rawAddressesAndClaimReasons() {
         val disputed = TailnetClaims.disputed(listOf("100.65.1.1", "100.66.1.1", "::1"),
             listOf("100.65.1.2", "100.66.1.1/32", "::1"))

@@ -128,6 +128,8 @@ object RestoreTraffic {
         /** What the fake resolver hands out: an address in the range this config's lookups get, wherever the pool stands. */
         val fake = servers["fake"]?.str("inet4_range")?.let(Compiler::ipv4)?.first?.plus(5) ?: 0xC6120005L
         val rules = o.obj("route").list("rules")
+        val ruleSets = o.obj("route").list("rule_set").associate { it.str("tag") to it.list("rules") }
+        val dual = setup.home.tailnets.isNotEmpty()
         val final = o.obj("route").str("final") ?: DIRECT_TAG
         val resolver = o.obj("route").str("default_domain_resolver") ?: "local"
         private val tun = o.list("inbounds").first { it.str("type") == "tun" }
@@ -236,7 +238,7 @@ object RestoreTraffic {
         val first = list.indexOfFirst { r -> keys(r).any { it in setOf("domain", "domain_suffix", "ip_cidr", "network", "port", "protocol", "query_type") } }.let { if (it < 0) Int.MAX_VALUE else it }
         return list.mapIndexed { i, r -> keys(r).let { k -> when {
             "domain" in k || "domain_suffix" in k -> By.Name
-            "ip_cidr" in k -> By.Address
+            "ip_cidr" in k || "rule_set" in k -> By.Address
             "package_name" in k || "package_name_regex" in k -> if (i < first) By.AppFirst else By.App
             "network" in k -> By.Address
             else -> By.None
@@ -272,7 +274,12 @@ object RestoreTraffic {
         val paused = if (homeWg > 0 && s.home.pauseOnWifi) homeWg + 2 else 0
         val ranges = homeWg + paused + s.home.subnets.size + 12
         val sites = Sites.applied(s).size
-        return (s.apps.values.toSet().size + sites + 3L) * (ranges + 6) + s.apps.size + sites * 8L + s.routes.size * 8L + s.prefs.dnsRules.size
+        val groups = s.apps.values.toSet().size + sites + 3L
+        // Every device can add a host route, repeated ownership checks and up to 32
+        // complement prefixes per resolver. Charge before building any of them.
+        val claims = s.home.claimCount()
+        val devices = claims * (groups + 36L + 34L * (s.prefs.dnsRules.size + 1))
+        return groups * (ranges + 6) + s.apps.size + sites * 8L + s.routes.size * 8L + s.prefs.dnsRules.size + devices
     }
 
     /**
@@ -314,6 +321,15 @@ object RestoreTraffic {
                 r?.str("action") == "reject" -> return Step(Outcome(if (c.heldDns[i]) HELD else REJECT), c.dnsBy[i], c.dnsBy[i])
                 // A rule's own server answered the name: the connection carries it on as a stand-in does, and the route side
                 // below resolves it again at that server and sends it only into that rule's tunnel (or refuses it there).
+                c.dual && r?.str("action") == "evaluate" && (server == "dns-tailnet" || server == "local") &&
+                    c.dnsRules.getOrNull(i + 2)?.str("action") == "respond" -> {
+                    val refusal = c.dnsRules[i + 1]
+                    if (match(c, refusal, pkgs, name, address, true, "A", net, touch) ?: return null)
+                        return Step(Outcome(REJECT), By.Address, By.Address)
+                    resolver = server
+                    host = null
+                    rby = c.dnsBy[i]
+                }
                 r?.str("action") == "evaluate" || r?.str("action") == "respond" -> { ip = c.fake; real = false; resolver = r.str("server") ?: resolver }
                 server == "fake" -> { ip = c.fake; real = false }
                 server != null -> { resolver = server; host = null; rby = i?.let(c.dnsBy::get) ?: By.None }
@@ -330,8 +346,14 @@ object RestoreTraffic {
             r.str("outbound")?.let { if (host != null && !real) rby = d; return Step(outcome(it), d, rby, answered()) }
             when (r.str("action")) {
                 "reject" -> return Step(Outcome(if (c.held[i]) HELD else REJECT), d, d)
-                // A rule's own server is taken to answer with an address its tunnel carries, as its own is (the rest is refused).
-                "resolve" -> if (host != null && !real) { resolver = r.str("server") ?: c.resolver; rby = d; ip = ruled(c, resolver) ?: address; real = true }
+                // In dual mode the reply can belong to another account. Walk the actual
+                // address under test, even when the resolver itself belongs to the first.
+                "resolve" -> if (host != null && !real) {
+                    resolver = r.str("server") ?: c.resolver
+                    rby = d
+                    ip = if (c.dual) address else ruled(c, resolver) ?: address
+                    real = true
+                }
                 "sniff", "route-options" -> Unit
                 else -> return null
             }
@@ -393,7 +415,17 @@ object RestoreTraffic {
             // Ports appear only on the lookups taken over at port 53: no connection walked here goes there.
             "port" -> hit = false
             "query_type" -> hit = hit && dns != null && dns in strings(v)
-            "ip_cidr" -> { if (dns != null || ip == null) return null; if (real) touch?.hit = true; hit = hit && c.ranges(v).has(ip) }
+            "ip_cidr" -> {
+                if (dns != null && "match_response" !in r) return null
+                if (real) touch?.hit = true
+                hit = hit && ip != null && c.ranges(v).has(ip)
+            }
+            "rule_set" -> hit = hit && strings(v).any { tag ->
+                (c.ruleSets[tag] ?: return null).any { rule ->
+                    match(c, rule, pkgs, host, ip, real, dns, net, touch) ?: return null
+                }
+            }
+            "domain_regex" -> hit = hit && host != null && c.regexes(v).any { it.containsMatchIn(host) }
             "package_name" -> hit = hit && pkgs.any { it in c.set(v) }
             "package_name_regex" -> hit = hit && pkgs.any { p -> c.regexes(v).any { it.containsMatchIn(p) } }
             // The preview can't know which Wi-Fi the phone is on, so a Wi-Fi-gated rule never matches here.
@@ -521,7 +553,9 @@ object RestoreTraffic {
         val waiting = listOf(current, next).any { s -> s.routes.any { it.keyless } || s.servers.any { it.keyless } }
         val sits = situations(current, next)
         // Too large to hold and walk, or more app choices than are checked: said so before anything is built.
-        if (maxOf(size(current), size(next)) > MAX_ENTRIES || listOf(current, next).any { it.apps.size > Backup.MAX_APPS || it.prefs.filter.apps.size > Backup.MAX_APPS })
+        val beforeSize = size(current)
+        val afterSize = size(next)
+        if (maxOf(beforeSize, afterSize) > MAX_ENTRIES || listOf(current, next).any { it.apps.size > Backup.MAX_APPS || it.prefs.filter.apps.size > Backup.MAX_APPS })
             return Found(emptyMap(), cut = true)
         class Side(val was: Config, val now: Config, val wasGiven: Config?, val nowGiven: Config?) { val all = listOfNotNull(was, now, wasGiven, nowGiven) }
         val keys = (current.apps.keys + next.apps.keys + current.prefs.filter.apps.keys + next.prefs.filter.apps.keys).toSortedSet()
@@ -538,7 +572,7 @@ object RestoreTraffic {
         var cut = false
         // One situation at a time, so only its configs are held.
         sides@ for (x in sits) {
-            if (!budget.take((if (waiting) 2L else 1L) * (size(current) + size(next)))) { cut = true; break }
+            if (!budget.take((if (waiting) 2L else 1L) * (beforeSize + afterSize))) { cut = true; break }
             val side = Side(compile(current, kin, at = x) ?: return null, compile(next, kin, at = x) ?: return null,
                 if (waiting) compile(current, kin, true, x) ?: return null else null, if (waiting) compile(next, kin, true, x) ?: return null else null)
             val all = side.all

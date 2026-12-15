@@ -142,6 +142,9 @@ data class VpnState(
     val refused: Int = 0,
     /** Status keyed by the exact endpoint tag, for this engine start only. */
     val tsAccounts: Map<String, TsAccountStatus> = emptyMap(),
+    /** Direct apps outside the installed Android tunnel cannot reach either account. */
+    val tailnetExclusions: List<String> = emptyList(),
+    val directFilterUnavailable: Boolean = false,
 ) {
     enum class Phase { Off, Connecting, On, Paused }
 
@@ -452,6 +455,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private lateinit var cm: ConnectivityManager
     private lateinit var net: NetMonitor
     @Volatile private var server: CommandServer? = null
+    // A status callback already owns the store monitor. Never wait for the lifecycle mutex here.
+    private val tunnelLock = Any()
     private var tun: ParcelFileDescriptor? = null
     private var watch: Job? = null
     private var ts: TailscaleStatusSubscription? = null
@@ -483,7 +488,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         net = NetMonitor(cm)
         // Any move to another network, even on the same interface, makes the engine ask again for the trusted-Wi-Fi marker,
         // which [readWIFIState] serves only for the network it was decided on. No engine yet: nothing to ask.
-        net.onNetworkMoved = { runCatching { server?.updateWIFIState() } }
+        net.onNetworkMoved = {
+            runCatching { server?.updateWIFIState() }
+            if (filterRetry.pending && net.network != null) scope.launch { reload() }
+        }
         current = this
         registerReceiver(installed, android.content.IntentFilter().apply { addAction(Intent.ACTION_PACKAGE_ADDED); addAction(Intent.ACTION_PACKAGE_REMOVED); addDataScheme("package") }, RECEIVER_NOT_EXPORTED)
         scope.launch {
@@ -766,7 +774,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             state.value = VpnState(VpnState.Phase.On, System.currentTimeMillis(), installed.servers, blockedText(setup, picked.blocked), tsSuffix = lastInput?.tsSuffix,
                 lockdown = isLockdownEnabled, alwaysOn = isAlwaysOn, stuck = stuck(setup, picked.blocked), engine = starts,
                 applied = if (picked.blocked.values.none { it is LinkPicker.Waiting }) setup.hashCode() else 0, tsRouting = installed.tsRouting,
-                tsAccounts = installed.tsAccounts)
+                tsAccounts = installed.tsAccounts, tailnetExclusions = installed.tailnetExclusions,
+                directFilterUnavailable = installed.directFilterUnavailable)
             stopWanted = false
             AfterUpdate.on(this)
             notify(setup)
@@ -839,20 +848,19 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         .also { b -> out.forEach { runCatching { b.addDisallowedApplication(it) } } }.establish()
 
     /** Puts the blocking tunnel in place, leaving out those left out before that still may be. False: Android lets no tunnel block any more. */
-    private fun block(): Boolean {
+    private fun block(requireReplacement: Boolean = false): Boolean = synchronized(tunnelLock) {
         fun may(): List<String> = store.setup.value.let { s ->
             val direct = Compiler.mayStayOut(verifiedSetup(s), isLockdownEnabled, ::packagesSharing) { verifiedIdentity(s, it) }
             leftOut.filter { it == packageName || it in direct && it !in unsure && knownIds[it] == uidOf(it) }.ifEmpty { listOf(packageName) }
         }
         fun put(out: List<String>): Boolean = blockingTun(out)?.let { b -> runCatching { tun?.close() }; tun = b; leftOut = out; blocks = true; true } ?: false
-        return ensureBlockingTunnel(replace = {
+        ensureBlockingTunnel(replace = {
             if (blocks && tun != null && may() == leftOut) true // the one there already does
-            // Checked again with it up: an app changed meanwhile comes inside.
-            else put(may()) && (may() == leftOut || put(may()))
+            else swapBlockingTunnel(packageName, { leftOut }, ::may, ::put)
         }, fallback = {
             Log.e(TAG, "block: ${logLine(it)}")
             put(listOf(packageName))
-        }, existing = { tun != null && runCatching { prepare(this) == null }.getOrDefault(false) })
+        }, existing = { !requireReplacement && tun != null && runCatching { prepare(this) == null }.getOrDefault(false) })
     }
 
     /**
@@ -1013,7 +1021,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             tunPolicy = TunPolicy(input, seen)
         }
         lastGood = json
-        if (input.setup.home == reviewedHome) reviewedHome = null
+        reviewedHome = null
         releaseRetiredSocks()
         builtInstalls = counted
         lastInput = input // also when nothing restarted: a move restarts what is applied now
@@ -1030,6 +1038,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         synchronized(store) { state.update { old ->
             val next = if (fresh) old.restarted(starts) else old.copy(notAnswering = old.notAnswering intersect eligibleImports)
             next.installed(input.setup.home, tsRouting, json, fresh, ::writer).copy(
+                tailnetExclusions = input.tailnetExclusions(leftOut), directFilterUnavailable = filterRetry.pending,
                 servers = links.filter { (id, link) -> link !is app.unbraid.data.TsLink || id in tsRouting?.routes.orEmpty() }
                 .mapValues { it.value.server })
         } }
@@ -1161,7 +1170,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val tsServers = input.links.filterKeys { it in tsRouting?.routes.orEmpty() }.mapValues { it.value.server }
         probe = input.probe
         state.update { it.restarted(starts).installed(input.setup.home, tsRouting, json, writer = ::writer)
-            .copy(servers = it.servers - offline - tsIds + tsServers) }
+            .copy(servers = it.servers - offline - tsIds + tsServers,
+                tailnetExclusions = input.tailnetExclusions(leftOut), directFilterUnavailable = filterRetry.pending) }
         lastGood = json
         if (state.value.tsAccounts.isNotEmpty()) watchTailscale()
     }
@@ -1813,12 +1823,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val resolved = setup.resolveWaiting(System.currentTimeMillis(), { pkg -> installation(pkg).also { observed[pkg] = it } }, effective = true)
         val checked = resolved.checkedApps { pkg -> verifiedIdentity(setup, pkg, observed[pkg]) }
         val saved = store.setup.value.home
-        if (applying && checked.home == saved) {
-            // Adding or reauthenticating a pending endpoint grants no shared address.
-            val pending = saved.tailnets.singleOrNull()?.state == TailnetState.Pending
-            val forgetting = saved.tailnets.isEmpty() && saved.tsDualList.isEmpty()
-            if (pending || forgetting || saved == reviewedHome) return checked.restrictTailnets(saved)
-        }
+        if (applying) return applyingSetup(lastInput?.setup, checked, saved, reviewedHome)
         return verifiedSetup(lastInput?.setup, checked, saved)
     }
 
@@ -1884,7 +1889,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             }
         }
         return TsAccountStatus(binding, ep.backendState, ep.authURL.ifEmpty { null }, ep.self?.let(::peer),
-            groups, ep.networkName, Compiler.tsSuffix(ep.magicDNSSuffix))
+            groups, ep.networkName, if (binding.tag == Compiler.TS_TAG) Compiler.tsSuffix(ep.magicDNSSuffix)
+                else TsDns.reservation(ep.magicDNSSuffix))
     }
 
     private fun watchTailscale() {
@@ -1919,26 +1925,32 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         }.onFailure { Log.w(TAG, "tailscale status: ${logLine(it)}") }.getOrNull()
     }
 
+    private val filterRetry = DirectFilterRetry(scope) { scope.launch { reload() } }
+
     private fun engineConfigFor(input: Compiler.Input): String {
-        return input.engineConfig { via, host ->
-            // No routed resolver exists before its tunnel starts. Never bootstrap it on the phone.
-            if (via != "direct") emptyList() else try {
-                net.network?.getAllByName("$host.").orEmpty().mapNotNull { it.hostAddress }
-            } catch (_: java.io.IOException) { emptyList() }
+        var failed = false
+        val config = input.engineConfig { via, host ->
+            if (via != "direct") emptyList() else {
+                val network = net.network
+                val answers = runCatching {
+                    val lookup = java.util.concurrent.CompletableFuture.supplyAsync {
+                        network?.getAllByName("$host.").orEmpty().mapNotNull { it.hostAddress }
+                    }
+                    lookup.get(2, java.util.concurrent.TimeUnit.SECONDS)
+                }.getOrDefault(emptyList())
+                failed = answers.none { app.unbraid.data.Filters.IPV4.matches(it) }
+                answers
+            }
         }
+        filterRetry.result(failed)
+        return config
     }
 
     // A native start retires all status bindings under the store lock before opening
     // another tunnel. An accepted callback therefore owns this handoff even if a
     // provider or compiler is holding the lifecycle mutex. Never wait for it here.
     private fun holdForTailnetChange() {
-        if (blocks) return
-        val out = listOf(packageName)
-        val safe = blockingTun(out) ?: error("VPN permission revoked")
-        runCatching { tun?.close() }
-        tun = safe
-        leftOut = out
-        blocks = true
+        check(block(requireReplacement = true)) { "VPN permission revoked" }
     }
 
     private fun publishStatus(report: TsAccountStatus, token: Int) {
@@ -1951,7 +1963,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             runCatching { holdForTailnetChange() }.onFailure { Log.e(TAG, "tailnet hold: ${logLine(it)}") }
         }
         // A changed identity loses its old split/search authority before we learn names.
-        if (effects.retired != null && store.setup.value.home.reviewedPair()) hold()
+        if (effects.retired != null && store.setup.value.home.tailnets.isNotEmpty()) hold()
         if (effects.retired == null) effects.status.saveRefusals(store, ::hold)
         state.publishTs(effects, { store.update(it) }) {
             tsDevices.publish(token, effects.status.directory)
@@ -1997,10 +2009,11 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         holding = false
         tunPolicy = null
         reviewedHome = null
+        filterRetry.result(false)
         restarting = false
         runCatching { server?.closeService() }
         closeSocks()
-        if (!keepTun) { runCatching { tun?.close() }; tun = null; blocks = false }
+        if (!keepTun) synchronized(tunnelLock) { runCatching { tun?.close() }; tun = null; blocks = false }
         openTable(false)
         forgetLookups(this)
         net.stop()
@@ -2208,7 +2221,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 runCatching { server?.close() }
                 closeSocks()
                 server = null
-                runCatching { tun?.close() }; tun = null
+                synchronized(tunnelLock) { runCatching { tun?.close() }; tun = null; blocks = false }
                 stopWifiTrust()
                 wifiNames.stop()
                 net.onNetworkMoved = null
@@ -2543,7 +2556,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     // ---- PlatformInterface ----------------------------------------------------------------------
 
-    override fun openTun(o: TunOptions): Int {
+    override fun openTun(o: TunOptions): Int = synchronized(tunnelLock) {
         if (prepare(this) != null) error("VPN permission missing")
         val policy = tunPolicy ?: error("VPN service is stopping")
         fun checkPolicy() {
@@ -2620,7 +2633,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         if (changed.isNotEmpty()) installs.incrementAndGet().also { scope.launch { reload() } }
         if (interim != null) Log.i(TAG, "tunnel built again: user ids of apps left out changed")
         checkPolicy()
-        return pfd.fd
+        pfd.fd
     }
     private fun uidOf(pkg: String) = runCatching { packageManager.getPackageUid(pkg, 0) }.getOrDefault(-1)
     /** The user id each app left out had when a tunnel was last built with it installed. */
@@ -2796,6 +2809,58 @@ internal fun logLine(e: Throwable, debug: Boolean = app.unbraid.BuildConfig.DEBU
 
 /** Engine text for logcat: cleaned in debug builds, left out in release ones (see [logLine]). */
 internal fun logText(text: String?, debug: Boolean = app.unbraid.BuildConfig.DEBUG): String = if (debug) Redact.clean(text) else "(not logged)"
+
+/** Use the exclusions Android actually accepted, including when restoring an older setup. */
+internal fun Compiler.Input.tailnetExclusions(out: List<String>) =
+    if (setup.home.tailnets.isEmpty()) emptyList() else out - selfPackage
+
+/** A failed Direct bootstrap must not require a settings edit to try again. */
+internal class DirectFilterRetry(private val scope: kotlinx.coroutines.CoroutineScope,
+                                private val waitMs: Long = 30_000, private val reload: suspend () -> Unit) {
+    @Volatile var pending = false
+        private set
+    private var retry: Job? = null
+
+    fun result(failed: Boolean) {
+        pending = failed
+        if (!failed) {
+            retry?.cancel()
+            retry = null
+        } else if (retry?.isActive != true) {
+            retry = scope.launch {
+                while (pending) {
+                    kotlinx.coroutines.delay(waitMs)
+                    if (pending) reload()
+                }
+            }
+        }
+    }
+}
+
+internal fun applyingSetup(previous: Setup?, checked: Setup, saved: Home, reviewed: Home?): Setup {
+    // A report may reserve names or withdraw a device while provider selection is in flight.
+    // Use the durable review as the ceiling for this install, even if the request predates it.
+    if (reviewed != null && reviewed.tailnets.size == 1 && reviewed.tailnets.single().id == saved.tailnets.singleOrNull()?.id) {
+        val latest = checked.copy(home = saved)
+        if (saved.tailnets.single().state == TailnetState.Pending) return latest.restrictTailnets(saved)
+        return latest.restrictTailnets(reviewed).restrictTailnets(saved)
+    }
+    if (checked.home == saved) {
+        val pending = saved.tailnets.singleOrNull()?.state == TailnetState.Pending
+        val forgetting = saved.tailnets.isEmpty() && saved.tsDualList.isEmpty()
+        if (pending || forgetting) return checked.restrictTailnets(saved)
+    }
+    return verifiedSetup(previous, checked, saved)
+}
+
+internal fun swapBlockingTunnel(self: String, current: () -> List<String>, may: () -> List<String>,
+                                put: (List<String>) -> Boolean): Boolean {
+    fun eligible() = may().ifEmpty { listOf(self) }
+    if (!put(eligible())) return false
+    // Recheck with the replacement up so a changed installation comes inside.
+    val checked = eligible()
+    return checked == current() || put(checked)
+}
 
 /** Android can return no replacement without throwing. Keep a still-authorized tunnel with no engine behind it. */
 internal inline fun ensureBlockingTunnel(replace: () -> Boolean, fallback: (Throwable) -> Boolean, existing: () -> Boolean): Boolean =

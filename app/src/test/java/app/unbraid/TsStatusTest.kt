@@ -218,6 +218,16 @@ class TsStatusTest {
         assertFalse(status.permitsPing(ips.first(), h))
     }
 
+    @Test fun aClaimThatBecomesASelfAddressIsWithdrawnOnEitherAccount() {
+        for ((tag, claims) in listOf(a to first, b to second)) {
+            val status = start().tsAccounts.getValue(tag).copy(backendState = "Running",
+                self = self.copy(ips = self.ips + claims.first().removeSuffix("/32")))
+            val saved = status.reserveIn(Setup(home = home)).home
+            assertEquals(listOf(claims.first()), saved.tailnets.single().disputed)
+            assertEquals(claims.drop(1), if (tag == a) saved.tsDualList else saved.tailnets.single().confirmed)
+        }
+    }
+
     @Test fun multipleExtraAccountsCannotBypassRestrictions() {
         val invalid = home.copy(tailnets = listOf(other, other.copy(id = "c", confirmed = listOf("100.64.0.5/32"))))
         val single = Home(tailscale = true)
@@ -410,10 +420,15 @@ class TsStatusTest {
             assertFalse(compiled.getValue("dns").toString().contains("dns-tailnet"))
             assertNull(Compiler.searchDomain(restored))
             val endpoints = compiled.getValue("endpoints").jsonArray.map { it.jsonObject }
-            assertEquals(1 + h.tailnets.size, endpoints.size)
-            val exitEndpoint = endpoints.single { "exit_node" in it }
-            assertEquals(a, exitEndpoint.getValue("tag").jsonPrimitive.content)
-            assertEquals("100.64.1.9", exitEndpoint.getValue("exit_node").jsonPrimitive.content)
+            if (h.tailnets.isEmpty()) {
+                val exitEndpoint = endpoints.single()
+                assertEquals(a, exitEndpoint.getValue("tag").jsonPrimitive.content)
+                assertEquals("100.64.1.9", exitEndpoint.getValue("exit_node").jsonPrimitive.content)
+            } else {
+                assertEquals(b, endpoints.single().getValue("tag").jsonPrimitive.content)
+                assertTrue(endpoints.none { "exit_node" in it })
+                assertTrue(exit.id in Compiler.refused(restored))
+            }
             assertFalse(restored.setup.home.tailscale)
         }
     }
@@ -565,6 +580,25 @@ class TsStatusTest {
         }
         assertTrue(verifiedSetup(installed.copy(home = saved), installed, installed.home).home.tailscale)
         assertFalse(installed.copy(home = saved).restrictTailnets(installed.home).home.tailscale)
+    }
+
+    @Test fun failedDirectFilterLookupRetriesUntilSuccess() = runBlocking {
+        var attempts = 0
+        lateinit var retry: DirectFilterRetry
+        retry = DirectFilterRetry(this, 1) { retry.result(++attempts < 2) }
+        retry.result(true)
+        retry.result(true)
+        withTimeout(2_000) { while (retry.pending) delay(1) }
+        assertEquals(2, attempts)
+    }
+
+    @Test fun firstSelfCollisionStillWithdrawsAfterExtraSignsOut() {
+        val down = home.copy(tailnets = listOf(other.copy(state = TailnetState.SignedOutBlocked)))
+        val status = start(h = down).tsAccounts.getValue(a).copy(backendState = "Running",
+            self = self.copy(ips = listOf(first.first().removeSuffix("/32"))))
+        val next = status.reserveIn(Setup(home = down)).home
+        assertTrue(first.first() in next.tailnets.single().disputed)
+        assertFalse(first.first() in next.tsDualList)
     }
 
     @Test fun failedBlockingReplacementKeepsTheAuthorizedTunnel() {

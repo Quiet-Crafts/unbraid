@@ -3,6 +3,7 @@ package app.unbraid.stats
 import android.os.SystemClock
 import app.unbraid.Unbraid
 import app.unbraid.data.Store.TsTestNote
+import app.unbraid.data.tailnetExitProblem
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.TsNode
 import app.unbraid.vpn.UnbraidVpn
@@ -113,8 +114,12 @@ object SpeedTest {
         if (expectedExit == null) tag != null && !Compiler.isTailscaleTag(tag)
         else tag == Compiler.TS_TAG && routing != null && routing.exit == expectedExit && route in routing.routes
 
+    private fun canSwitchNode() = UnbraidVpn.running?.home?.tailnets.isNullOrEmpty() &&
+        Unbraid.store.setup.value.home.tailnets.isEmpty()
+
     /** Called under the VPN lifecycle lock. Invalidate observers even for an RPC with an uncertain result. */
     private fun switchExit(node: String): Boolean {
+        if (!canSwitchNode()) return false
         tsSwitches.incrementAndGet()
         return runCatching { client().setTailscaleExitNode(Compiler.TS_TAG, node) }.isSuccess
     }
@@ -136,6 +141,7 @@ object SpeedTest {
     fun nodes(): List<TsNode> {
         val s = UnbraidVpn.state.value
         val routed = (s.tsRouting ?: return emptyList()).exit
+        if (!canSwitchNode()) return emptyList()
         return s.tsExitNodes.filter { it.online && it.id.isNotBlank() && it.ip != routed }
     }
 
@@ -157,7 +163,7 @@ object SpeedTest {
     fun start(exit: String, anywhere: Boolean = false): Boolean {
         val node = if (exit.startsWith(NODE)) nodes().firstOrNull { NODE + it.ip == exit } ?: return false else null
         val tag = if (node != null) Compiler.TS_TAG else UnbraidVpn.tags[exit] ?: return false
-        if (Compiler.isTailscaleTag(tag) && tag != Compiler.TS_TAG) return false
+        if (Compiler.isTailscaleTag(tag) && (tag != Compiler.TS_TAG || !canSwitchNode())) return false
         cancel()
         val ndt = ndt7Run() // this run's own cancel: the one above stays cancelled, and this one starts alive
         if (Unbraid.store.testsToday >= PER_DAY) { _run.value = Run(exit, Phase.Failed, error = DAY_LIMIT); return false }
@@ -273,7 +279,7 @@ object SpeedTest {
                 return@execute
             }
             val ok = UnbraidVpn.underLock {
-                if (stop() || moved() || UnbraidVpn.state.value.tsState != "Running") return@underLock null
+                if (stop() || moved() || !canSwitchNode() || UnbraidVpn.state.value.tsState != "Running") return@underLock null
                 switchOwner = mine
                 restoredExit = null
                 heldExitEngine = null
@@ -353,7 +359,7 @@ object SpeedTest {
      */
     fun startAll(exits: List<String>, metered: Boolean): Boolean {
         val setup = Unbraid.store.setup.value
-        val legs = togetherRun(exits.filter { setup.route(it)?.let { r -> r.tsTailnet == null } == true })
+        val legs = togetherRun(exits.filter { setup.route(it)?.let { r -> setup.tailnetExitProblem(r) == null } == true })
         if (legs.size < 2 || UnbraidVpn.probe == null) return false
         cancel()
         val ndt = ndt7Run() // this run's own cancel: the one above stays cancelled, and this one starts alive
@@ -581,6 +587,7 @@ object SpeedTest {
             return@underLock true
         }
         val vpn = UnbraidVpn.state.value
+        if (!canSwitchNode()) return@underLock false
         val routing = vpn.tsRouting ?: return@underLock false
         if (vpn.tsState != "Running" || recoveryReset.waitingFor(note, vpn.engine)) return@underLock false
 

@@ -881,13 +881,18 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         var writer = 0L
     }
 
+    /** Also checked under the same lock as the write, including an interrupted exit test. */
+    @Synchronized internal fun addTailnetProblem(): TailnetProblem? =
+        _setup.value.addTailnetProblem() ?: TailnetProblem.SpeedTest.takeIf { tsTestNote() != TsTestNote.Missing }
+
     // Adding is distinct from reopening a saved account. Never adopt a folder left by an older build.
     @Synchronized internal fun addTailnet(label: String, controlUrl: String? = null,
         uuid: java.util.UUID = java.util.UUID.randomUUID()): TailnetAccount? = synchronized(changing) {
         val id = uuid.toString().replace("-", "")
         val old = _setup.value
         val tag = "ts-$id"
-        if (_unreadable.value || old.home.tailnets.isNotEmpty() || old.routes.any { it.tsTailnet == id } ||
+        if (_unreadable.value || old.home.tailnets.isNotEmpty() || addTailnetProblem() != null ||
+            old.routes.any { it.tsTailnet == id } ||
             label.isBlank() || tsAccounts.containsKey(tag) || deleting(TS_MORE) || !removeTree("$TS_MORE/$id")) return null
         val added = TailnetAccount(id, label, controlUrl)
         if (saveTsSetup { it.copy(home = it.home.copy(tailnets = listOf(added))) } != TsChange.Done) return null
@@ -1157,9 +1162,10 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
             is TsTestNote.Recorded -> note.hint
         }
 
-    /** SpeedTest's serial queue is the only writer. A failed or unverified write never authorizes switching. */
-    internal fun saveTsTestFrom(note: TsTestNote.Recorded): Boolean = try {
-        tsTestNote() == TsTestNote.Missing && write("tstest", note.text) && tsTestNote() == note
+    /** Serialize with Add. A temporary exit keeps its reservation until the switch back is verified. */
+    @Synchronized internal fun saveTsTestFrom(note: TsTestNote.Recorded): Boolean = try {
+        _setup.value.home.tailnets.isEmpty() && tsTestNote() == TsTestNote.Missing &&
+            write("tstest", note.text) && tsTestNote() == note
     } catch (_: java.io.IOException) {
         false
     } catch (_: SecurityException) {

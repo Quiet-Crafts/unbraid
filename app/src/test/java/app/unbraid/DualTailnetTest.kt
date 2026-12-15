@@ -135,7 +135,7 @@ class DualTailnetTest {
         }
     }
 
-    private val unsafe = listOf("com", "net", "org", "lan", "co.uk", "arpa", "in-addr.arpa", "ip6.arpa")
+    private val unsafe = listOf("com", "net", "org", "dev", "co.uk", "arpa", "in-addr.arpa", "ip6.arpa")
     private val reviewed = other.copy(state = TailnetState.Confirmed, reserved = listOf(address),
         identity = TailnetIdentity(other.controlUrl!!, "network", "user"))
 
@@ -329,13 +329,112 @@ class DualTailnetTest {
                 for (id in listOf(a, b)) {
                     for (n in (0..TsDns.MAX_ROUTES).map { "split$it.$id.example" } +
                         listOf("rev.$id.in-addr.arpa", "search.$id.example"))
-                        assertEquals(n, emptyList<String>(), lookups(c, "host.$n", "TXT"))
+                        assertEquals(n, if (!off && id == a && !TsDns.isReverse(n)) listOf("dns-tailnet") else emptyList(),
+                            lookups(c, "host.$n", "TXT"))
                 }
                 assertEquals(if (off) emptyList() else listOf("dns-tailnet"), lookups(c, "host.$a.ts.net"))
                 assertTrue(lookups(c, "host.$b.ts.net").isEmpty())
                 assertEquals(listOf("local"), lookups(c, "public.example", "TXT"))
             }
         }
+    }
+
+    @Test fun peerResolversAreRefusedRegardlessOfOwnership() {
+        for (home in listOf(reviewedHome(), reviewedHome(RIGHT, LEFT))) {
+            val resolvers = listOf(LEFT, RIGHT, UNKNOWN, SHARED, "fd7a:115c:a1e0::3", "[FD7A:115C:A1E0::4]:53", "$LEFT:53")
+            val routes = resolvers.mapIndexed { n, ip -> TsDnsRoute("peer$n.example", listOf(TsDnsServer(ip, false, false))) } +
+                TsDnsRoute("lan.example", listOf(TsDnsServer("192.168.1.53", true, false))) +
+                TsDnsRoute("public.example", listOf(TsDnsServer("203.0.113.53", false, false))) +
+                TsDnsRoute("home.example", listOf(TsDnsServer(DnsRules.TAILNET_DNS, true, false)))
+            val account = home.tailnets.single().copy(firstDns = routes.map { it.names })
+            val s = input().setup.copy(home = home.copy(tsSuffixAllowed = "home.example", tailnets = listOf(account),
+                tsDns = home.tsDns!!.copy(routes = routes)))
+            val c = live(s, "home.example")
+            for (name in listOf("lan", "public", "home"))
+                assertEquals(listOf("dns-tailnet"), lookups(c, "host.$name.example", "TXT"))
+            for (n in resolvers.indices) assertTrue(resolvers[n], lookups(c, "host.peer$n.example", "TXT").isEmpty())
+        }
+    }
+
+    @Test fun livePeerResolverChangeClosesEvenBeyondBothDisplayCaps() = withStore { store, reopen, _ ->
+        val s = pair(input(reviewed).setup)
+        assertTrue(store.update { s })
+        val otherRoutes = (1..TsDns.MAX_ROUTES).joinToString { """{"domain":"a$it.example"}""" }
+        val lan = """{"addr":"192.168.1.53","tailnet":true}"""
+        val servers = List(TsDns.MAX_SERVERS) { lan }.joinToString()
+        fun update(last: String): Boolean {
+            val dns = TsDns.report("""{"available":true,"controlURL":"$firstServer","tailnet":"first","selfUser":"a",
+                "routes":[$otherRoutes,{"domain":"a.example","resolvers":[$servers,{"addr":"$last"}]},
+                {"domain":"z.example","resolvers":[$lan,{"addr":"$last"}]}],"searchDomains":["z.example"]}""")!!
+            assertEquals(TsDns.MAX_SERVERS, dns.rules.routes.single { it.names == "a.example" }.servers.size)
+            assertTrue(dns.rules.routes.none { it.names == "z.example" })
+            val status = report(emptyList()).copy(binding = TsBinding(Compiler.TS_TAG, 1, 1, null, null, emptySet()), dns = dns)
+            var held = false
+            assertTrue(status.saveRefusals(store) { held = true })
+            assertTrue(store.update { TsDns.publish(it, dns.rules, "Running", true) })
+            return held
+        }
+        for (ip in listOf("192.168.1.54", LEFT, "192.168.1.54")) {
+            assertTrue("hold while changing to $ip", update(ip))
+            val c = live(reopen().setup.value)
+            for (name in listOf("a.example", "z.example"))
+                assertEquals(if (ip == LEFT) emptyList() else listOf("dns-tailnet"), lookups(c, "host.$name", "TXT"))
+        }
+    }
+
+    @Test fun confirmedRulesSwitchAndRecoveryKeepOnlyApprovedMagicWhenOff() {
+        val s = pair(input(reviewed.copy(firstDns = listOf("search.example.org"), searchDomains = emptyList())).setup)
+        val rules = s.home.tsDns!!.copy(routes = listOf(TsDnsRoute("split.example", emptyList())))
+        val on = s.copy(home = s.home.copy(tsDns = rules))
+        val off = on.copy(prefs = on.prefs.copy(tailnetDns = false))
+        val running = Compiler.Input(on, emptyMap(), "app.example", false, "state/ts", "cache", "one.ts.net")
+        val recovered = FakePool.ruled(running, off)
+        assertFalse(recovered.setup.prefs.tailnetDns)
+        for (setup in listOf(on, off, recovered.setup, on)) {
+            val c = live(setup)
+            assertEquals(listOf("dns-tailnet"), lookups(c, "nas.one.ts.net", "TXT"))
+            for (name in listOf("split.example", "search.example.org"))
+                assertEquals(name, if (setup.prefs.tailnetDns) listOf("dns-tailnet") else emptyList(),
+                    lookups(c, "host.$name", "TXT"))
+        }
+    }
+
+    @Test fun approvedChildOverridesOnlyItsOwnRetiredParent() {
+        for (home in listOf(reviewedHome(), reviewedHome(RIGHT, LEFT))) {
+            val parent = "dept.example"
+            val child = "sub.$parent"
+            val account = home.tailnets.single().copy(firstDomains = listOf(parent, child, "old.$child"), firstDns = listOf(child))
+            for (conflict in listOf(null, parent, child, "extra.$child")) {
+                val extra = account.copy(searchDomains = listOfNotNull(conflict))
+                val c = live(input().setup.copy(home = home.copy(tailnets = listOf(extra))))
+                for (name in listOf(parent, "other.$parent", "old.$child") + listOfNotNull(conflict))
+                    assertTrue(name, lookups(c, "host.$name", "TXT").isEmpty())
+                val blocked = conflict != null && Sites.under(child, conflict)
+                assertEquals(if (blocked) emptyList() else listOf("dns-tailnet"), lookups(c, "host.$child", "TXT"))
+            }
+        }
+    }
+
+    @Test fun firstSplitAndSearchUseHomeUnlessAlsoClaimedByExtra() {
+        val s = pair(input(reviewed.copy(searchDomains = listOf("both.example", "sub.first.example"))).setup)
+        val rules = s.home.tsDns!!.copy(routes = listOf("first.example", "both.example", "other.ts.net").map { TsDnsRoute(it, emptyList()) })
+        val status = report(emptyList()).copy(binding = TsBinding(Compiler.TS_TAG, 1, 1, null, null, emptySet()),
+            dns = TsDns.Live(rules, "one.ts.net", listOf("search.first.example", "home.example"), rules.routes.map { it.names }.toSet()))
+        val saved = status.reserveIn(s.copy(home = s.home.copy(tsDns = rules)))
+        val c = live(saved)
+        for (domain in listOf("first.example", "home.example", "one.ts.net"))
+            assertEquals(listOf("dns-tailnet"), lookups(c, "host.$domain"))
+        for (domain in listOf("both.example", "sub.first.example", "other.ts.net", "extra.example"))
+            assertTrue(lookups(c, "host.$domain").isEmpty())
+    }
+
+    @Test fun damagedAccountRetainsItsLearnedNameRefusals() {
+        val saved = Json.readLocalSetup("""{"home":{"tailnets":[{"id":"b","label":"Other","identity":false,
+            "suffix":"extra.example","suffixHistory":["previous.example"],"firstDomains":["first.example"],
+            "searchDomains":["search.example"],"splitDns":[{"names":"split.example"}]}]}}""") {}
+        val c = live(saved.copy(routes = emptyList(), defaultRoute = DIRECT))
+        for (name in listOf("extra", "previous", "first", "search", "split"))
+            assertTrue(name, lookups(c, "host.$name.example", "TXT").isEmpty())
     }
 
     @Test fun reverseOfReservedAddressesNeverNeedsDnsStatus() {
@@ -405,6 +504,96 @@ class DualTailnetTest {
             assertTrue(rules.any { it.str("outbound") == tag && it.list("ip_cidr") == ips })
         }
         assertTrue(rules.none { it.str("outbound") != null && address in it.list("ip_cidr") })
+    }
+
+    @Test fun firstInstallAlreadyRefusesNamesFromTheReview() = withStore { store, reopen, _ ->
+        val dns = TailnetDns(firstServer, "first", "a", listOf(TsDnsRoute("both.example", emptyList())))
+        val pending = input(other.copy(suffix = null, splitDns = emptyList(), searchDomains = emptyList())).setup.let {
+            it.copy(home = it.home.copy(tsDns = dns))
+        }
+        assertTrue(store.update { pending })
+        val first = report(listOf(LEFT)).copy(binding = TsBinding(Compiler.TS_TAG, 1, 1, null, null, emptySet()),
+            dnsReady = true, dns = TsDns.Live(dns, null, emptyList(), setOf("both.example")))
+        val liveDns = TsDns.Live(TailnetDns(other.controlUrl!!, "second", "b", emptyList()), "extra.example",
+            listOf("search.example"), setOf("work.example", "both.example"))
+        val extra = report(listOf(RIGHT)).copy(dnsReady = true, dns = liveDns, suffix = "status.example")
+        fun state(b: TsAccountStatus) = VpnState(engine = 1).withAccounts(mapOf(Compiler.TS_TAG to first, "ts-b" to b))
+        val shown = state(extra.copy(dns = liveDns.copy(searchDomains = emptyList()))).tailnetReview(pending.home)!!.review!!
+        assertNotNull(state(extra).publishStatus(extra, 1, pending, null, null, null, null, false))
+        val changed = extra.copy(dns = liveDns.copy(rules = liveDns.rules.copy(user = "replacement")))
+        assertEquals(TsChange.Changed, state(changed).confirmReview(store, shown))
+        assertEquals(pending, store.setup.value)
+        assertEquals(TsChange.Done, state(extra).confirmReview(store, shown))
+        val saved = reopen().setup.value
+        val applied = applyingSetup(pending, pending, saved.home, store.setup.value.home)
+        requireGrants(applied, saved.home)
+        val config = live(applied)
+        for ((tag, ip) in listOf(Compiler.TS_TAG to LEFT, "ts-b" to RIGHT))
+            assertTrue(config.rules("route").any { it.str("outbound") == tag && "$ip/32" in it.list("ip_cidr") })
+        for (name in listOf("both", "work", "search", "extra", "status"))
+            assertTrue(name, lookups(config, "host.$name.example", "TXT").isEmpty())
+        assertNull(state(extra).publishStatus(extra, 1, saved, null, null, null, null, false))
+    }
+
+    @Test fun serviceAppliesTheReviewEvenWhenDnsArrivesBeforeReload() = withStore { store, reopen, _ ->
+        val dns = TailnetDns(firstServer, "first", "a", emptyList())
+        val pending = input(other.copy(splitDns = emptyList(), searchDomains = emptyList())).setup.let {
+            it.copy(home = it.home.copy(tsDns = dns))
+        }
+        assertTrue(store.update { pending })
+        val first = report(listOf(LEFT)).copy(binding = TsBinding(Compiler.TS_TAG, 1, 1, null, null, emptySet()),
+            dnsReady = true, dns = TsDns.Live(dns, null, emptyList(), emptySet()))
+        val extra = report(listOf(RIGHT)).copy(dnsReady = true,
+            dns = TsDns.Live(TailnetDns(other.controlUrl!!, "second", "b", emptyList()), null, emptyList(), emptySet()))
+        val state = VpnState().withAccounts(mapOf(Compiler.TS_TAG to first, "ts-b" to extra))
+        assertEquals(TsChange.Done, state.confirmReview(store, state.tailnetReview(pending.home)!!.review!!))
+        val reviewed = store.setup.value
+        val update = extra.copy(dns = extra.dns!!.copy(splitDomains = setOf("work.example"), searchDomains = listOf("private.example")))
+        var held = false
+        assertTrue(update.saveRefusals(store) { held = true })
+        assertTrue(held)
+        val saved = reopen().setup.value
+        for (request in listOf(reviewed, saved)) {
+            val applied = applyingSetup(pending, request, saved.home, reviewed.home)
+            requireGrants(applied, saved.home)
+            val config = live(applied)
+            for ((tag, ip) in listOf(Compiler.TS_TAG to LEFT, "ts-b" to RIGHT))
+                assertTrue(config.rules("route").any { it.str("outbound") == tag && "$ip/32" in it.list("ip_cidr") })
+            assertTrue(lookups(config, "host.work.example").isEmpty())
+            assertTrue(lookups(config, "host.private.example").isEmpty())
+        }
+        val renamed = saved.home.copy(tailnets = listOf(saved.home.tailnets.single().copy(label = "Changed")))
+        val updated = applyingSetup(pending, saved, renamed, reviewed.home)
+        assertEquals("Changed", updated.home.tailnets.single().label)
+        val collision = report(listOf(LEFT)).reserveIn(saved)
+        val restricted = applyingSetup(pending, reviewed, collision.home, reviewed.home)
+        assertTrue(restricted.home.tsDualList.isEmpty())
+        assertEquals(listOf("$RIGHT/32"), restricted.home.tailnets.single().confirmed)
+    }
+
+    @Test fun blockingSwapKeepsExactlyTheEligibleExclusionsAndRechecksAfterEstablish() {
+        val original = listOf("app.direct", "app.self")
+        var current = original
+        val swaps = mutableListOf<List<String>>()
+        fun swap(may: () -> List<String>) = swapBlockingTunnel("app.self", { current }, may) {
+            swaps += it
+            current = it
+            true
+        }
+        assertTrue(swap { original })
+        assertEquals(listOf(original), swaps)
+        assertTrue(swap { if (swaps.size == 1) original else listOf("app.self") })
+        assertEquals(listOf(original, original, listOf("app.self")), swaps)
+    }
+
+    @Test fun privateSingleLabelSuffixIsReservedButPublicEndingsAreIgnored() {
+        fun answer(end: String): List<String> {
+            val dns = TsDns.report("""{"available":true,"controlURL":"https://control.example","magicDNSSuffix":"$end","routes":[]}""")
+            val s = report(emptyList()).copy(dns = dns).reserveIn(input().setup)
+            return lookups(live(s), "host.$end", "TXT")
+        }
+        assertTrue(answer("corp").isEmpty())
+        for (end in listOf("com", "dev", "nl", "co.uk")) assertEquals(listOf("local"), answer(end))
     }
 
     @Test fun collisionHoldsTrafficBeforeSaveWhileLifecycleIsBusyInEitherOrder() {

@@ -202,7 +202,7 @@ class SitesAdversarialTest {
     }
 
     /**
-     * The shipped endings are exactly the Public Suffix List's ICANN rules of two labels or more (exact, "*." and "!"
+     * The shipped endings are exactly the Public Suffix List's ICANN rules (exact, "*." and "!"
      * rules), nothing left out and nothing added, under the list's own notice and counted on the last line; and its "*."
      * and "!" rules work: a rule for a level of shared endings ("kawasaki.jp") or for one of them is refused, a name the
      * list takes back out ("city.kawasaki.jp") is not. Platforms from the list's private section (github.io) can be added.
@@ -210,7 +210,7 @@ class SitesAdversarialTest {
     @Test fun sharedEndingsAreTheIcannSection() {
         val psl = java.util.zip.GZIPInputStream(javaClass.classLoader!!.getResourceAsStream("public_suffix_list.dat.gz")!!).bufferedReader().readText()
         val icann = psl.substringAfter("// ===BEGIN ICANN DOMAINS===").substringBefore("// ===END ICANN DOMAINS===")
-        val rules = icann.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("//") && '.' in it }
+        val rules = icann.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("//") }
             .map { r -> Regex("^(\\*\\.|!)?(.*)$").find(r)!!.groupValues.let { it[1] + java.net.IDN.toASCII(it[2], java.net.IDN.ALLOW_UNASSIGNED).lowercase() } }.toSet()
         val text = javaClass.getResource("/shared_suffixes.txt")!!.readText()
         assertEquals(rules, text.lines().filter { it.isNotBlank() && !it.startsWith("//") }.toSet())

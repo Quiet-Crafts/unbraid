@@ -13,6 +13,7 @@ import app.unbraid.data.Provider
 import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
+import app.unbraid.data.tailnetExitProblem
 import app.unbraid.data.Sites
 import app.unbraid.data.Socks5Link
 import app.unbraid.data.SsHop
@@ -162,8 +163,11 @@ object LinkPicker {
         val blocked = linkedMapOf<String, Exception>()
         for (r in setup.activeRoutes) {
             refused[r.id]?.let { blocked[r.id] = it; continue }
-            // A second account cannot serve as an exit in this build, even at the same address.
-            if (r.tsTailnet != null) { blocked[r.id] = Fail("This build can't use an exit node from a second Tailscale account."); continue }
+            if (setup.tailnetExitProblem(r) != null) {
+                blocked[r.id] = Fail(if (r.tsTailnet != null) "This build can't use an exit node from a second Tailscale account."
+                    else "Tailscale exit nodes need a single account.")
+                continue
+            }
             // Also a route given a server still waiting for its config, however it got there.
             if (r.keyless || setup.servers.any { it.id == r.own && it.keyless }) { blocked[r.id] = KeyLeftOut(r.name); continue }
             if (!r.imported && r.loc.provider == Ivpn.id && providers(Ivpn.id) === Ivpn) {

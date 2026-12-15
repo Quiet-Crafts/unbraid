@@ -24,8 +24,10 @@ class DebugTailnetTest {
             self = peer, network = "private-network", suffix = account.suffix)
         val state = VpnState(tsAccounts = mapOf("ts-b" to report), tsState = "private-backend")
         for (text in listOf(debugDump(setup), debugState(state, setup))) assertFalse("private-" in text)
+        assertEquals("notFinished=true review=none", debugReview(state, setup))
+        assertEquals("no extra account", debugReview(state, Setup()))
         assertEquals("routes=0 apps=0 extraAccounts=1", debugDump(setup))
-        assertEquals("phase=Off accounts=1 running=1 ignoredDomains=0 new=0", debugState(state, setup))
+        assertEquals("phase=Off accounts=1 running=1 ignoredDomains=0 new=0 tsDualList=0 state=Pending confirmed=0 disputed=0 reserved=0", debugState(state, setup))
     }
 
     @Test fun publicSuffixWarningsContainCountsOnly() {
@@ -38,7 +40,7 @@ class DebugTailnetTest {
 
     @Test fun seedingAndPrivateTrustAreAbsentFromReleaseSources() {
         val src = File("src")
-        val markers = listOf("seed-tailnet", "TailnetLab", "tailnet.key", "tailnet-ca.crt", "DebugHooks")
+        val markers = listOf("seed-tailnet", "TailnetLab", "tailnet.key", "tailnet-ca.crt", "DebugHooks", "use-these", "signout-tailnet", "\"review\" ->")
         val debug = src.resolve("debug").walkTopDown().filter { it.isFile }.joinToString { it.readText() }
         assertTrue(markers.all { it in debug })
         assertTrue("BuildConfig.DEBUG && TailnetLab.seed" in debug)

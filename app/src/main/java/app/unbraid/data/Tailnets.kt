@@ -41,6 +41,10 @@ data class TailnetAccount(
     val homeIdentity: TailnetIdentity? = null,
     /** Full first-account DNS reservations while this extra account exists, independent of displayed routes. */
     val firstDomains: List<String> = emptyList(),
+    /** Current split and search names, separate from the history held only for refusal. */
+    val firstDns: List<String> = emptyList(),
+    /** Current split routes with a peer resolver, including those beyond the saved DNS display limits. */
+    val firstPeerDns: List<String> = emptyList(),
     /** Remember a prior review after a change of login clears the identity. Never a grant. */
     val previouslyConfirmed: Boolean = false,
     /** Running input only. A removal must trigger one restriction even when the union stays unchanged. */
@@ -76,8 +80,22 @@ internal fun Home.reserveFirst(): Home {
         reserved = (other.reserved + tsDualList).distinct())))
 }
 
+// One combined limit also bounds the lists after withdrawal moves grants into reservations.
+internal const val MAX_TAILNET_HOSTS = 4096
+internal fun Home.claimCount() = tsDualList.size.toLong() + tailnets.sumOf {
+    it.confirmed.size.toLong() + it.disputed.size + it.reserved.size
+}
+
+internal fun Home.tailnetProblem(): TailnetProblem? {
+    if (claimCount() > MAX_TAILNET_HOSTS) return TailnetProblem.TooManyDevices
+    if (wg != null && (tsDualList + tailnets.flatMap { it.confirmed }).any {
+            TailnetClaims.reason(it, home = wg) == TailnetClaims.Reason.WireGuard
+        }) return TailnetProblem.WireGuard
+    return null
+}
+
 internal fun Home.validTailnets(): Boolean {
-    if (tailnets.size > 1 || !tsDualList.all(TailnetClaims::device)) return false
+    if (tailnets.size > 1 || tailnetProblem() != null || !tsDualList.all(TailnetClaims::device)) return false
     val other = tailnets.singleOrNull() ?: return true
     val identity = other.identity
     if (identity == null && (other.state == TailnetState.Confirmed || other.confirmed.isNotEmpty())) return false
@@ -88,6 +106,24 @@ internal fun Home.validTailnets(): Boolean {
 }
 
 internal fun Setup.validTailnets() = home.validTailnets() && routes.all { it.validTailnetSource() }
+
+/** Existing, imported exits remain readable, but cannot run while an account is reserved. */
+internal enum class TailnetProblem { ExitConfigured, DualExit, SpeedTest, WireGuard, TooManyDevices }
+
+internal fun Setup.addTailnetProblem() = when {
+    routes.any { it.tsExit != null } -> TailnetProblem.ExitConfigured
+    home.wg?.let(Compiler::overlapsTailnet) == true -> TailnetProblem.WireGuard
+    else -> home.tailnetProblem()
+}
+
+internal fun Setup.tailnetExitProblem(route: Route) = TailnetProblem.DualExit.takeIf {
+    route.tsTailnet != null || home.tailnets.isNotEmpty() && route.tsExit != null
+}
+
+/** Keep Android routes even for a withdrawn address. The compiler decides whether to refuse it. */
+internal fun Home.tailnetHosts() = if (tailnets.isEmpty()) emptySet() else
+    (tsDualList + tailnets.flatMap { it.confirmed + it.reserved + it.disputed })
+        .filterTo(linkedSetOf(), TailnetClaims::device)
 
 // Only local reads may recover an unknown state or a damaged entry. Keep the original file and
 // reserve whatever addresses we can read. A malformed record must never acquire a new identity.
@@ -102,7 +138,10 @@ private fun Json.recoverTailnets(text: String): Setup {
         runCatching { decodeFromJsonElement(TailnetAccount.serializer(), blocked) }.getOrElse {
             val addresses = listOf("confirmed", "disputed", "reserved").flatMap { fields[it].entries() }
             TailnetAccount(fields["id"].string(), fields["label"].string(), state = TailnetState.SignedOutBlocked,
-                reserved = addresses.map { it.string() })
+                reserved = addresses.map { it.string() }, suffix = fields["suffix"].string().ifBlank { null },
+                suffixHistory = listOf("suffixHistory", "firstDomains", "firstDns", "firstPeerDns", "searchDomains").flatMap { key ->
+                    fields[key].entries().map { it.string() }
+                } + fields["splitDns"].entries().map { (it as? JsonObject)?.get("names").string() })
         }
     }
     val base = root.toMutableMap()
@@ -129,10 +168,15 @@ private fun Setup.blockDamagedTailnets(): Home {
         generateSequence(0) { it + 1 }.map { "recovered$it" }.first { it !in referenced }
     }
     val reserved = accounts.flatMap { it.reserved + it.confirmed } + home.tsDualList
+    val names = accounts.flatMap { a ->
+        listOfNotNull(a.suffix) + a.suffixHistory + a.firstDomains + a.firstDns + a.firstPeerDns + a.searchDomains + a.splitDns.map { it.names }
+    }.mapNotNull(app.unbraid.vpn.TsDns::reservation).distinct()
+    // On overflow the whole shared range remains closed, including every omitted address.
+    val disputes = accounts.flatMap { it.disputed }.filter(TailnetClaims::device).distinct().take(MAX_TAILNET_HOSTS)
     val blocked = other.copy(id = id, label = other.label.ifBlank { "Second account" },
         state = TailnetState.SignedOutBlocked, homeIdentity = null, identity = other.identity?.takeIf { it.complete() },
-        confirmed = emptyList(), reserved = reserved.filter(TailnetClaims::device).distinct(),
-        disputed = accounts.flatMap { it.disputed }.filter(TailnetClaims::device).distinct())
+        confirmed = emptyList(), reserved = reserved.filter(TailnetClaims::device).distinct().take(MAX_TAILNET_HOSTS - disputes.size),
+        disputed = disputes, suffixHistory = names, firstDns = emptyList(), firstPeerDns = emptyList())
     return home.copy(tailnets = listOf(blocked), tsDualList = emptyList())
 }
 

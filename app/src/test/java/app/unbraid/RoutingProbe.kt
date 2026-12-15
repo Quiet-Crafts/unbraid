@@ -40,7 +40,10 @@ object RoutingProbe {
         return dns to route
     }
 
-    private fun JsonObject.list(k: String) = this[k]?.jsonArray?.map { it.jsonPrimitive.content }
+    private fun JsonObject.list(k: String) = this[k]?.let { value ->
+        if (value is kotlinx.serialization.json.JsonArray) value.map { it.jsonPrimitive.content }
+        else listOf(value.jsonPrimitive.content)
+    }
     private fun JsonObject.text(k: String) = this[k]?.jsonPrimitive?.content
 
     private fun named(r: JsonObject, name: String?): Boolean? {
@@ -67,20 +70,23 @@ object RoutingProbe {
         type: String,
         inbound: String = "tun",
         trustedWifi: Boolean = false,
+        addresses: List<String> = emptyList(),
         answer: (server: String, name: String, type: String) -> Answer = { _, _, _ -> Answer.Address },
     ): String {
         var evaluated: Answer? = null
+        var evaluatedServer: String? = null
         fun match(r: JsonObject): Boolean {
             if (r.text("type") == "logical") {
                 val all = r["rules"]!!.jsonArray.map { match(it.jsonObject) }
                 return (if (r.text("mode") == "and") all.all { it } else all.any { it }) != (r.text("invert") == "true")
             }
             val unknown = r.keys - setOf("domain", "domain_suffix", "package_name", "package_name_regex", "invert", "inbound", "query_type",
-                "wifi_ssid", "server", "action", "rcode", "rewrite_ttl", "match_response", "ip_accept_any", "disable_cache", "disable_optimistic_cache")
+                "wifi_ssid", "server", "action", "rcode", "rewrite_ttl", "match_response", "ip_accept_any", "ip_cidr", "disable_cache", "disable_optimistic_cache")
             check(unknown.isEmpty()) { "DNS rule field the probe can't read: $unknown" }
             if (r.text("match_response") == "true" && (evaluated == null || evaluated == Answer.Timeout)) return r.text("invert") == "true"
             // As in sing-box, a rule's names and its address condition are one group: either matching is enough.
-            val any = if (r.text("ip_accept_any") == "true") evaluated == Answer.Address else null
+            val any = if (r.text("ip_accept_any") == "true") evaluated == Answer.Address else
+                r.list("ip_cidr")?.let { ranges -> evaluated == Answer.Address && addresses.any { ip -> ranges.any { inCidr(ip, it) } } }
             val checks = listOfNotNull(
                 listOfNotNull(named(r, name), any).takeIf { it.isNotEmpty() }?.any { it },
                 r.list("package_name")?.contains(app),
@@ -94,12 +100,17 @@ object RoutingProbe {
         for (r in dns["rules"]!!.jsonArray.map { it.jsonObject }) {
             if (!match(r)) continue
             when (r.text("action")) {
-                "evaluate" -> { evaluated = answer(r.text("server")!!, name, type); continue }
+                "evaluate" -> {
+                    evaluatedServer = r.text("server")!!
+                    evaluated = answer(evaluatedServer, name, type)
+                    continue
+                }
                 "respond" -> return when (evaluated) {
                     Answer.Nxdomain -> "nxdomain"
                     Answer.Empty -> "empty"
                     // A rule's name is the rule's to answer: an app must never get a real address for one.
-                    Answer.Address -> error("respond with an address answer for $name: a rule's name never gets one")
+                    Answer.Address -> evaluatedServer?.takeIf { it == "local" || it == "dns-tailnet" }
+                        ?: error("respond with an address answer for $name: a rule's name never gets one")
                     null, Answer.Timeout -> error("respond with no evaluated response")
                 }
                 null, "route" -> return r.text("server")!!
@@ -112,7 +123,14 @@ object RoutingProbe {
 
     private fun ipv4(a: String) = a.split('.').fold(0L) { n, o -> n shl 8 or o.toLong() }
     private fun inCidr(ip: String, cidr: String): Boolean {
-        if (':' in cidr) return false // the probe's addresses are IPv4
+        if (':' in ip || ':' in cidr) {
+            if (':' !in ip || ':' !in cidr) return false
+            val a = java.net.InetAddress.getByName(ip).address
+            val b = java.net.InetAddress.getByName(cidr.substringBefore('/')).address
+            return (0 until cidr.substringAfter('/').toInt()).all {
+                (a[it / 8].toInt() xor b[it / 8].toInt()) and (128 shr (it % 8)) == 0
+            }
+        }
         val (net, len) = cidr.split('/').let { it[0] to it[1].toInt() }
         return len == 0 || (ipv4(ip) xor ipv4(net)) shr (32 - len) == 0L
     }
@@ -144,28 +162,32 @@ object RoutingProbe {
      * (tools/sing-box-address-rule-dials-its-addresses.patch); other rules dial all.
      */
     fun dial(route: JsonObject, dns: JsonObject, app: String, name: String, kept: String? = null, answer: List<String>? = null,
-        resolved: MutableList<String>? = null, down: Set<String> = emptySet(), trustedWifi: Boolean = false): Pair<String, List<String>> {
-        val a = kept ?: lookup(dns, app, name, "A", trustedWifi = trustedWifi)
+        resolved: MutableList<String>? = null, down: Set<String> = emptySet(), trustedWifi: Boolean = false,
+        raw: String? = null, network: String = "tcp", probe: String? = null, port: Int = 443): Pair<String, List<String>> {
+        val a = raw ?: kept ?: lookup(dns, app, name, "A", trustedWifi = trustedWifi)
         if (a == "reject" || a == "empty" || a == "nxdomain") return "none" to emptyList()
         // A stand-in address carries the name; any other answer is a plain address.
         var domain: String? = if (a == "fake") name else null
-        var ips = listOf(if (a == "fake") "198.18.0.5" else address(a, name))
+        var ips = listOf(raw ?: if (a == "fake") "198.18.0.5" else address(a, name))
+        val sets = route["rule_set"]?.jsonArray.orEmpty().associate { it.jsonObject.text("tag")!! to it.jsonObject["rules"]!!.jsonArray }
         fun match(r: JsonObject): Boolean {
             if (r.text("type") == "logical") {
                 val all = r["rules"]!!.jsonArray.map { match(it.jsonObject) }
                 return (if (r.text("mode") == "and") all.all { it } else all.any { it }) != (r["invert"]?.jsonPrimitive?.content == "true")
             }
-            val unknown = r.keys - setOf("domain", "domain_suffix", "package_name", "package_name_regex", "invert", "inbound", "auth_user", "protocol", "port", "network", "ip_cidr", "wifi_ssid", "outbound", "action", "server", "no_drop", "strategy", "disable_optimistic_cache")
+            val unknown = r.keys - setOf("domain", "domain_suffix", "domain_regex", "rule_set", "package_name", "package_name_regex", "invert", "inbound", "auth_user", "protocol", "port", "network", "ip_cidr", "wifi_ssid", "outbound", "action", "server", "no_drop", "strategy", "disable_optimistic_cache")
             check(unknown.isEmpty()) { "Route rule field the probe can't read: $unknown" }
             val checks = listOfNotNull(
                 named(r, domain),
                 r.list("package_name")?.contains(app),
                 r.list("package_name_regex")?.let { re -> app.isNotEmpty() && re.any { Regex(it).containsMatchIn(app) } },
-                r.list("inbound")?.contains("tun"),
-                r["auth_user"]?.let { false },
+                r.list("inbound")?.contains(if (probe == null) "tun" else Compiler.PROBE),
+                r.list("auth_user")?.contains(probe),
+                r.list("rule_set")?.any { tag -> sets.getValue(tag).any { match(it.jsonObject) } },
+                r.list("domain_regex")?.any { domain != null && Regex(it).containsMatchIn(domain) },
                 r["protocol"]?.let { false }, // TLS, not DNS
-                r["port"]?.jsonPrimitive?.content?.let { it == "443" },
-                r.text("network")?.let { it == "tcp" },
+                r["port"]?.jsonPrimitive?.content?.let { it == port.toString() },
+                r.text("network")?.let { it == network },
                 r.list("ip_cidr")?.let { c -> ips.any { ip -> c.any { inCidr(ip, it) } } },
                 r.list("wifi_ssid")?.let { trustedWifi && Compiler.TRUSTED_WIFI in it },
             )
@@ -179,6 +201,7 @@ object RoutingProbe {
                     val own = cidr != null && r.text("type") != "logical" && domain != null && named(r, domain) != true && r.text("invert") != "true"
                     return r.text("outbound")!! to if (own) ips.filter { ip -> cidr!!.any { inCidr(ip, it) } } else ips
                 }
+                "hijack-dns" -> return "hijack-dns" to emptyList()
                 "reject" -> return "reject" to emptyList()
                 "resolve" -> if (domain != null) {
                     val server = r.text("server")!!

@@ -38,6 +38,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -61,6 +62,49 @@ class EngineConfigMatrixTest {
 
     private fun sv(id: String) = Server("$id #1", "$id.nordvpn.com", "10.9.${id.hashCode() and 0xff}.${id.hashCode() shr 8 and 0xff}",
         "5p4RkybdRU5uaDi90eu4KZPTFif0lKCg4Qp6t1c4F30=", 10)
+
+    @Test fun providerDnsStaysInItsOwnTunnelAndAnswersStillPassThroughOwnershipChecks() {
+        val route = Route("w", wg = wg(1).copy(dns = listOf("100.64.0.7")))
+        for (home in listOf(Home(), reviewedHome())) {
+            val s = Setup(routes = listOf(route), defaultRoute = route.id, home = home)
+            val (dns, routes) = RoutingProbe.compiled(s, null, given = links(s))
+            val server = dns.getValue("servers").jsonArray.map { it.jsonObject }.singleOrNull { it["tag"] == JsonPrimitive("dns-r-w") }
+            assertEquals(JsonPrimitive("100.64.0.7"), server?.get("server"))
+            assertEquals(JsonPrimitive("r-w"), server?.get("detour"))
+            if (home.tailnets.isNotEmpty()) for ((ip, tag) in listOf(LEFT to Compiler.TS_TAG, RIGHT to SECOND, UNKNOWN to "reject"))
+                assertEquals(tag, RoutingProbe.dial(routes, dns, "app.test", "host.example", answer = listOf(ip)).first)
+        }
+    }
+
+    @Test fun namedFilterBootstrapsThroughItsRouteEvenWhenDirectIsUnavailable() {
+        val s = Setup(routes = listOf(nl()), defaultRoute = DIRECT, apps = mapOf("app.test" to "nl"), home = reviewedHome(),
+            prefs = Prefs(filter = Filter(Filters.OWN, "tls://filter.example", routes = true, direct = true)))
+        val (dns, _) = RoutingProbe.compiled(s, null, given = links(s))
+        val servers = dns.getValue("servers").jsonArray.map { it.jsonObject }.associateBy { it.getValue("tag").jsonPrimitive.content }
+        assertEquals(JsonPrimitive("boot-r-nl"), servers["dns-r-nl"]?.get("domain_resolver"))
+        assertEquals(JsonPrimitive("r-nl"), servers["boot-r-nl"]?.get("detour"))
+        assertEquals("dns-r-nl", RoutingProbe.lookup(dns, "app.test", "public.example", "TXT"))
+        assertEquals("reject", RoutingProbe.lookup(dns, "other.test", "public.example", "TXT"))
+        assertNull(servers["dns-filter"])
+    }
+
+    @Test fun homeWireGuardAndItsLanTwinCannotAskAReservedServer() {
+        val wg = wg(1, "100.72.0.0/24")
+        val s = Setup(routes = emptyList(), defaultRoute = DIRECT, home = reviewedHome().copy(wg = wg, pauseOnWifi = true),
+            prefs = Prefs(dnsRules = listOf(DnsRule("zone.example", UNKNOWN, "wg"))))
+        val dns = RoutingProbe.compiled(s, null).first
+        for (trusted in listOf(true, false))
+            assertEquals("reject", RoutingProbe.lookup(dns, "app.test", "nas.zone.example", "TXT", trustedWifi = trusted))
+        assertTrue(dns.getValue("servers").jsonArray.none { it.jsonObject["server"] == JsonPrimitive(UNKNOWN) })
+    }
+
+    @Test fun pushedOpenVpnDnsIsUnavailableInDualMode() {
+        val profile = Manual.parseOvpn(javaClass.getResource("/ovpn/expressvpn.ovpn")!!.readText(), "x", "u", "pw")
+        val s = Setup(routes = listOf(Route("x", ovpn = profile)), defaultRoute = "x", home = reviewedHome())
+        val dns = RoutingProbe.compiled(s, null, given = links(s)).first
+        assertTrue(dns.getValue("servers").jsonArray.none { it.jsonObject["type"] == JsonPrimitive("openvpn") })
+        assertEquals("reject", RoutingProbe.lookup(dns, "app.test", "public.example", "TXT"))
+    }
 
     private fun nl() = Route("nl", Location("nord", 153, "NL", "Netherlands"))
 
@@ -312,6 +356,26 @@ class EngineConfigMatrixTest {
                 Compiler.Input(s, links(s), "app.unbraid", false, File(dir, "ts").path, File(dir, "cache.db").path)
                     .engineConfig()
             },
+            "dual-reviewed-split-history" to {
+                val home = reviewedHome()
+                val extra = home.tailnets.single().copy(firstDomains = listOf("dept.example"),
+                    firstDns = listOf("sub.dept.example"), searchDomains = listOf("extra.sub.dept.example"))
+                val peer = TsDnsRoute("peer.example", listOf(TsDnsServer(LEFT, true, false)))
+                compiled(dir, Setup(defaultRoute = DIRECT, home = home.copy(tailnets = listOf(extra),
+                    tsDns = home.tsDns!!.copy(routes = listOf(peer)))))
+            },
+            "dual-reviewed-local-and-app" to {
+                val s = Setup(routes = listOf(nl()), defaultRoute = DIRECT, apps = mapOf("org.example.app" to "nl"),
+                    home = reviewedHome().copy(tsSuffixAllowed = "home.example"),
+                    prefs = Prefs(dnsRules = listOf(DnsRule("zone.example", LEFT, "ts")),
+                        filter = Filter(Filters.OWN, RIGHT, direct = true)))
+                compiled(dir, s, ts = "home.example", probe = 12345 to "fixture")
+            },
+            "dual-withdrawn" to {
+                val h = reviewedHome(RIGHT, LEFT)
+                val signedOut = h.tailnets.single().copy(state = app.unbraid.data.TailnetState.SignedOutBlocked)
+                compiled(dir, Setup(defaultRoute = DIRECT, home = h.copy(tailnets = listOf(signedOut)), prefs = Prefs(lan = false)))
+            },
             "dual-openvpn-unverified-dns" to {
                 val extra = app.unbraid.data.TailnetAccount("b", "Second")
                 val profile = Manual.parseOvpn(javaClass.getResource("/ovpn/expressvpn.ovpn")!!.readText(), "x", "u", "pw")
@@ -323,15 +387,19 @@ class EngineConfigMatrixTest {
                     assertEquals("reject", rules.last().jsonObject["action"]?.jsonPrimitive?.content)
                 }
             },
-            "dual-imported-wg-closed-dns" to {
+            "dual-named-filter" to {
+                compiled(dir, Setup(routes = listOf(nl()), defaultRoute = "nl", home = reviewedHome(),
+                    prefs = Prefs(filter = Filter(Filters.OWN, "tls://filter.example", routes = true))))
+            },
+            "dual-imported-wg-provider-dns" to {
                 val extra = app.unbraid.data.TailnetAccount("b", "Second")
                 val route = Route("w", wg = wg(1).copy(dns = listOf("100.72.0.9", "192.0.2.1")))
                 val s = Setup(routes = listOf(route), defaultRoute = route.id,
                     home = Home(tailscale = true, tailnets = listOf(extra)))
                 compiled(dir, s, probe = 12345 to "fixture").also { raw ->
                     val dns = Json.parseToJsonElement(raw).jsonObject.getValue("dns").jsonObject
-                    assertTrue("100.72.0.9" !in raw && "dns-r-w" !in raw)
-                    assertEquals("reject", dns.getValue("rules").jsonArray.last().jsonObject["action"]?.jsonPrimitive?.content)
+                    assertTrue("100.72.0.9" in raw)
+                    assertEquals("dns-r-w", dns.getValue("final").jsonPrimitive.content)
                 }
             },
             "dual-pending" to {

@@ -32,8 +32,7 @@ class TsConsentWiringTest {
         val publish = body("publishStatus").substringBefore("state.publishTs(")
         assertTrue(publish.contains("effects.status.saveRefusals(store,::hold)"))
         assertTrue(publish.contains("funhold(){runCatching{holdForTailnetChange()}"))
-        val hold = body("holdForTailnetChange")
-        assertTrue(hold.contains("blockingTun(out)") && hold.contains("tun=safe") && hold.contains("blocks=true"))
+        assertTrue(body("holdForTailnetChange").contains("block(requireReplacement=true)"))
         assertTrue(body("apply").contains("valfresh=blocks||"))
     }
 
@@ -56,6 +55,7 @@ class TsConsentWiringTest {
     }
 
     @Test fun verifiedSetupCutsAgainstTheInstalledAndLatestSavedGrants() {
+        assertTrue(body("verifiedSetup").contains("if(applying)returnapplyingSetup(lastInput?.setup,checked,saved,reviewedHome)"))
         assertTrue(body("verifiedSetup").contains("returnverifiedSetup(lastInput?.setup,checked,saved)"))
         assertTrue(body("restoreLastGood").contains("::verifiedSetup"))
     }
@@ -67,7 +67,7 @@ class TsConsentWiringTest {
         assertTrue(loss.contains("if(destroyed||!block())"))
         assertTrue(loss.substringAfter("!block()", "").contains("stopEngine(keepTun=true)"))
         assertTrue(body("block").contains("ensureBlockingTunnel("))
-        assertTrue(body("stopEngine").contains("if(!keepTun){runCatching{tun?.close()}"))
+        assertTrue(body("stopEngine").contains("if(!keepTun)synchronized(tunnelLock){runCatching{tun?.close()}"))
     }
 
     @Test fun nativeLogoutProvidesDisconnectForTheSameClient() {

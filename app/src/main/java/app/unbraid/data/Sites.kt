@@ -29,7 +29,7 @@ object Sites {
     private const val LETTERS = "unbraid can't spell this name's letters the way browsers do. Use the form that starts with xn-- instead"
 
     /**
-     * The Public Suffix List's ICANN section, its rules of two labels or more in ASCII form: endings registries hand out to
+     * The Public Suffix List's ICANN section, its rules in ASCII form: endings registries hand out to
      * unrelated owners ("co.uk", "gov.au"); "*.x" makes every name one label under x such an ending, "!y" takes y back out
      * of a "*." rule. Its last line gives the number of rules: a file that is missing, cut short or damaged reads as null,
      * and then no new website is accepted ([refusal]).
@@ -63,7 +63,10 @@ object Sites {
     }
 
     /** Whether a saved website is an ending many websites share, using the same list as [refusal]. */
-    internal fun sharedEnding(name: String) = SHARED?.let { shared(name, it) } == true
+    internal fun sharedEnding(name: String) = '.' in name && publicSuffix(name)
+
+    /** DNS can also name a single label. A website must have at least two. */
+    internal fun publicSuffix(name: String) = SHARED?.let { shared(name, it) } ?: ('.' !in name)
 
     /** What [name] is when no website rule can ever work for it: no connection is ever made to it by name. */
     private fun never(name: String) = when {

@@ -281,6 +281,34 @@ class RestoreTrafficTest {
         assertEquals(listOf("The default route can't connect now, because its route waits for a server's config. After the restore its traffic goes out."), notes(def, def.copy(defaultRoute = "nl")))
     }
 
+    @Test fun theWalkRefusesPrivateTrafficBeforeCompanionDirectInEitherOrder() {
+        val proxy = Route("proxy", socks5 = app.unbraid.data.Socks5Profile("Proxy", "127.0.0.1", 1080, OTHER, "a".repeat(64)))
+        for (h in listOf(reviewedHome(), reviewedHome(RIGHT, LEFT))) {
+            val s = Setup(routes = listOf(proxy), defaultRoute = DIRECT, home = h,
+                apps = mapOf(OTHER to DIRECT, "org.example.client" to proxy.id))
+            val config = requireNotNull(RestoreTraffic.compile(s, { emptySet() }))
+            assertFalse(OTHER in config.left)
+            for (name in listOf(null, "host.example")) {
+                for (ip in listOf(LEFT, RIGHT, UNKNOWN, SHARED))
+                    assertEquals(REJECT, RestoreTraffic.connect(config, setOf(OTHER), name, ip)?.exit)
+                assertEquals("direct", RestoreTraffic.connect(config, setOf(OTHER), name, "203.0.113.1")?.exit)
+            }
+        }
+    }
+
+    @Test fun theWalkChecksTheReplyToAPinnedNameInBothOrders() {
+        for ((own, other) in listOf(LEFT to RIGHT, RIGHT to LEFT)) {
+            val s = base.copy(home = reviewedHome(own, other), prefs = Prefs(
+                dnsRules = listOf(DnsRule("zone.example", own, "ts"))))
+            val config = requireNotNull(RestoreTraffic.compile(s, { emptySet() }))
+            for (ip in listOf(own, other, SHARED, UNKNOWN)) {
+                val outcome = RestoreTraffic.connect(config, setOf(OTHER), "host.zone.example", ip)
+                assertEquals(ip, if (ip == own) Compiler.TS_TAG else REJECT, outcome?.exit)
+            }
+            assertEquals(SECOND, RestoreTraffic.connect(config, setOf(OTHER), null, other)?.exit)
+        }
+    }
+
     @Test fun identicalAddressesOnDifferentTailnetsChangeOwnerInEitherDirection() {
         val cidr = "100.64.1.1/32"
         fun config(action: String) = RestoreTraffic.Config(

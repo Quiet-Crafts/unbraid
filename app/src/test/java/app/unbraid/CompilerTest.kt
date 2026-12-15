@@ -127,10 +127,17 @@ class CompilerTest {
                 }).jsonObject
                 val dns = c.getValue("dns").jsonObject
                 val server = dns.getValue("servers").jsonArray.map { it.jsonObject }.singleOrNull { it.str("tag") == tag }
+                if (routed && answer != null) {
+                    assertTrue(calls.isEmpty())
+                    assertEquals("public.example", server!!.str("server"))
+                    assertEquals("boot-r-nl", server.str("domain_resolver"))
+                    assertEquals("r-nl", server.str("detour"))
+                    return
+                }
                 if (answer == null) assertTrue(calls.isEmpty())
-                else assertEquals(listOf((if (routed) "r-nl" else "direct") to "public.example"), calls)
+                else assertEquals(listOf("direct" to "public.example"), calls)
                 if (usable) {
-                    assertEquals(answer ?: value, server!!.str("server"))
+                    assertEquals(answer ?: Filters.own(value)!!.ip, server!!.str("server"))
                     assertNull(server["domain_resolver"])
                     if (answer != null) assertEquals("public.example", server.getValue("tls").jsonObject.str("server_name"))
                     assertEquals(tag, dns.str("final"))
@@ -150,8 +157,8 @@ class CompilerTest {
             }
             for (host in listOf("host.extra.example", "unknown.ts.net", "host.search.example", "one.ts.net"))
                 checkFilter("tls://$host")
-            checkFilter("100.72.0.9")
-            checkFilter("https://100.72.0.9/dns-query")
+            checkFilter("100.72.0.9", usable = routed)
+            checkFilter("https://100.72.0.9/dns-query", usable = routed)
             checkFilter("https://public.example/dns-query", "100.72.0.9")
             checkFilter("https://public.example/dns-query", "192.0.2.3", true)
             checkFilter("192.0.2.4", usable = true)
@@ -329,6 +336,7 @@ class CompilerTest {
                 "port" -> "${f.port}" in texts(k)
                 "protocol" -> texts(k) == listOf("dns") && f.port == 53
                 "query_type" -> dns && f.type in texts(k)
+                "match_response" -> false // This ordinary name hasn't asked a local resolver.
                 "domain", "domain_suffix" -> false // an ordinary name: a saved website's or a home network's rule comes first by the user's choice
                 "auth_user" -> false
                 // A public address; a looked-up name has none until it is resolved.

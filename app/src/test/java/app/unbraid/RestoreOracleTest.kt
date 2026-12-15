@@ -121,6 +121,17 @@ class RestoreOracleTest {
 
         /** The address rules in front of every website and app: the home ranges, then the local network. */
         fun network(ip: String): String? = when {
+            s.home.tailnets.isNotEmpty() && within(ip, "100.64.0.0/10") -> {
+                val other = s.home.tailnets.single()
+                val host = "$ip/32"
+                when {
+                    host in other.disputed || host in other.reserved -> REJECT
+                    (host in s.home.tsDualList) == (host in other.confirmed) -> REJECT
+                    host in other.confirmed -> "ts-${other.id}"
+                    s.home.tailscale -> Compiler.TS_TAG
+                    else -> REJECT
+                }
+            }
             home.any { within(ip, it) } -> "home-wg"
             s.prefs.lan && lan.any { within(ip, it) } -> "direct"
             else -> null
@@ -202,6 +213,20 @@ class RestoreOracleTest {
     private fun guard(r: Resolver?) = if (r == Resolver.Filter) 2 else if (r == Resolver.Provider) 1 else 0
 
     private val tailnetOwners = setOf(Compiler.TS_TAG, "ts-b2", "ts-c3")
+
+    @Test fun reviewedOwnersPrecedeAppSiteAndDefaultForEitherAssignment() {
+        for (h in listOf(reviewedHome(), reviewedHome(RIGHT, LEFT))) {
+            val setup = base.copy(home = h, apps = mapOf(appKeys[1] to "m1", appKeys[2] to BLOCK),
+                sites = mapOf("site.example" to "w"))
+            val expected = Model(setup, false)
+            val c = requireNotNull(RestoreTraffic.compile(setup, kin))
+            for (p in listOf(OTHER, appKeys[1], appKeys[2])) for (name in listOf(null, "host.example", "site.example"))
+                for (ip in listOf(LEFT, RIGHT, UNKNOWN, SHARED)) for (net in listOf("tcp", "udp")) {
+                    val actual = RestoreTraffic.connect(c, setOf(p), name, ip, net)
+                    assertEquals("$p $name $ip $net", expected.connect(p, name, ip, net).out.exit, actual?.exit)
+                }
+        }
+    }
 
     @Test fun changingTailnetOwnerAndLiftingARefusalAreDifferent() {
         val outcomes = (tailnetOwners + REJECT).map { Outcome(it) }
