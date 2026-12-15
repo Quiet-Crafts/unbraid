@@ -1,6 +1,8 @@
 package app.unbraid.vpn
 
 import app.unbraid.data.Store
+import app.unbraid.data.TailnetAccount
+import app.unbraid.data.TsChange
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 
@@ -9,13 +11,23 @@ internal object ExtraLogin {
     private class Login(val tag: String, val control: String?, val key: String, val ticket: Any)
     private var login: Login? = null
 
+    private fun valid(key: String) = key.isNotBlank() && key.none(Char::isWhitespace) && key.length <= 4096
+
     // Hold the same lock as consume while publishing setup, so a fast reload cannot miss the key.
     @Synchronized fun begin(store: Store, label: String, server: String?, key: String): Boolean {
-        if (key.isBlank() || key.any(Char::isWhitespace) || key.length > 4096) return false
+        if (!valid(key)) return false
         val control = if (server == null) null else TsLogin.control(server)?.url ?: return false
         val account = store.addTailnet(label.trim(), control) ?: return false
         stage("ts-${account.id}", control, key)
         return true
+    }
+
+    /** Called with the engine stopped. A returning account must pass the live identity check again. */
+    @Synchronized fun signIn(store: Store, expected: TailnetAccount, key: String): TsChange {
+        if (!valid(key)) return TsChange.Changed
+        return store.reopenTailnet(expected).also {
+            if (it == TsChange.Done) stage("ts-${expected.id}", expected.controlUrl, key)
+        }
     }
 
     @Synchronized fun stage(tag: String, control: String?, key: String) {

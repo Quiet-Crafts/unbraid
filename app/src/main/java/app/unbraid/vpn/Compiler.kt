@@ -26,7 +26,10 @@ import app.unbraid.data.SavedSites
 import app.unbraid.data.Setup
 import app.unbraid.data.Sites
 import app.unbraid.data.WgPeer
+import app.unbraid.data.WgConf
 import java.io.File
+import java.net.InetAddress
+import java.net.URI
 import java.security.MessageDigest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -297,11 +300,35 @@ object Compiler {
     internal fun selectedDnsRules(s: Setup, suffix: String?, refused: Set<String>, dual: Boolean = s.home.tailnets.isNotEmpty()) =
         if (dual) s.prefs.dnsRules else DnsRules.all(s, suffix, refused)
 
-    /** The engine chooses peers by live reachability, outside the app's device grants. */
+    /** Never resolve a name here. Only a literal outside the shared ranges can be used without a grant. */
     internal fun peerResolver(address: String, magic: Boolean): Boolean {
-        val host = address.trim().removePrefix("[").substringBefore(']')
-        if (host.startsWith("fd7a:115c:a1e0:", ignoreCase = true)) return true
-        val ip = host.substringBefore(':')
+        val raw = address.trim()
+        val host = if (WgConf.ipv6(raw)) raw else {
+            val url = "://" in raw
+            val uri = runCatching { URI(if (url) raw else "//$raw") }.getOrNull() ?: return true
+            if (url && uri.scheme == null) return true
+            if (!url && (!uri.rawPath.isNullOrEmpty() || uri.rawQuery != null || uri.rawFragment != null)) return true
+            if (uri.rawUserInfo != null || uri.rawAuthority?.endsWith(':') != false ||
+                uri.port != -1 && uri.port !in 1..65535) return true
+            uri.host?.removeSurrounding("[", "]") ?: return true
+        }
+        val ip = if (':' !in host) {
+            if (ipv4(host) == null) return true
+            host
+        } else {
+            // Validate before calling InetAddress so it can only decode a numeric literal.
+            if (!WgConf.ipv6(host)) return true
+            // All three prefix groups have four nonzero-leading digits, so none can be abbreviated.
+            if (host.startsWith(TAILNET6.substringBefore("::") + ":", ignoreCase = true)) return true
+            val bytes = runCatching { InetAddress.getByName(host).address }.getOrNull() ?: return true
+            // Some runtimes return four bytes for mapped addresses. Others keep the ::ffff: prefix.
+            if (bytes.size == 16) {
+                if ((0..9).any { bytes[it].toInt() != 0 }) return false
+                val prefix = (bytes[10].toInt() and 255) * 256 + (bytes[11].toInt() and 255)
+                if (prefix != 0 && prefix != 0xffff) return false
+            }
+            bytes.takeLast(4).joinToString(".") { (it.toInt() and 255).toString() }
+        }
         return within(ip, TAILNET) && !(magic && ip == DnsRules.TAILNET_DNS)
     }
 

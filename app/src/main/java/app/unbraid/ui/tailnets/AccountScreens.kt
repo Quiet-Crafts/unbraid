@@ -103,11 +103,11 @@ internal fun AccountsSection(
             GroupRow(0, 1, it.title, it.sub, checked = input.reach, onClick = { onReach(!input.reach) },
                 leading = { Icon(Icons.hub, null, tint = Ink.dim) }, trailing = { Toggle(input.reach) })
         }
-        SectionLabel(screen.heading) { Text(screen.capacity, style = Type.small, color = Ink.dim) }
-        val rows = screen.rows + listOfNotNull(screen.add)
+        if (input.second != null) SectionLabel(screen.heading) { Text(screen.capacity, style = Type.small, color = Ink.dim) }
+        val rows = screen.visibleRows
         rows.forEachIndexed { index, row ->
             AccountItem(row, index, rows.size) {
-                if (it == AccountAction.ShowExits) showExits = true else onAction(index, it)
+                if (it == AccountAction.ShowExits) showExits = true else onAction(if (input.second == null) 1 else index, it)
             }
         }
         screen.notices.forEachIndexed { i, notice -> notice?.let { AccountNotice(it) { action -> onAction(i, action) } } }
@@ -161,6 +161,28 @@ internal fun AddAccount(
 }
 
 @Composable
+internal fun SignInAgain(account: AccountUi, back: () -> Unit, busy: Boolean, error: String?, reach: Boolean, submit: (String) -> Unit) {
+    SecureWindow()
+    var key by remember(account.identity) { mutableStateOf("") }
+    Page("Sign in to ${account.label}", back, "Tailscale") {
+        item {
+            Column(Modifier.padding(horizontal = Gutter), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(account.server, style = Type.sub, color = Ink.text)
+                Text("Use an auth key for the same account. You'll check its devices again before apps can reach them.",
+                    style = Type.caption, color = Ink.dim)
+                DialogField(key, { key = it }, "Auth key", secret = true)
+                (if (reach) error else "Turn on Reach your tailnet first.")?.let { Text(it, style = Type.caption, color = Ink.bad) }
+                Primary("Sign in", {
+                    val submitted = key.trim()
+                    key = ""
+                    submit(submitted)
+                }, enabled = !busy && key.isNotBlank() && reach, busy = busy)
+            }
+        }
+    }
+}
+
+@Composable
 internal fun IdentityCard(
     other: AccountUi, candidate: AccountUi, expected: TailnetIdentity? = null,
     onAction: (IdentityAction) -> Unit,
@@ -189,10 +211,7 @@ internal fun IdentityCard(
 internal fun AccountPage(
     input: AccountsUi, index: Int, impact: ForgetImpact?, back: () -> Unit, onAction: (AccountAction) -> Unit,
 ) {
-    val page = input.accountText(index)
-    val screen = if (impact != null) page else page.copy(
-        notice = page.notice?.takeUnless { it.action == AccountAction.SignIn },
-    )
+    val screen = input.accountText(index)
     var confirm by remember(index, input.accounts.map { it.identity }, screen.title, impact, screen.actions) {
         mutableStateOf<AccountAction?>(null)
     }

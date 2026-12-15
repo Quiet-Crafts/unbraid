@@ -55,18 +55,20 @@ private fun LazyListScope.addressRows(groups: List<AddressGroup>, add: String? =
 
 @Composable
 internal fun AccountReview(
-    flow: AccountFlow, checked: CheckedAccounts?, vpn: VpnState, account: TailnetAccount,
-    error: String?, back: () -> Unit, connect: () -> Unit, check: (CheckedAccounts) -> Unit,
-    abandon: (Boolean) -> Unit, use: (TailnetReview?, () -> Unit) -> Unit,
+    flow: AccountFlow, selection: ReviewSelection?, vpn: VpnState, account: TailnetAccount,
+    error: String?, back: () -> Unit, connect: () -> Unit, choose: (ReviewSelection) -> Unit,
+    abandon: (Boolean) -> Unit, signIn: () -> Unit, use: (TailnetReview?, () -> Unit) -> Unit,
 ) {
     val input = flow.input
     val second = requireNotNull(input.second)
     val status = vpn.tsAccounts["ts-${account.id}"]
     val current = flow.check()
-    var selected by remember(checked) { mutableStateOf<Set<AddressKey>?>(null) }
-    if (!flow.unfinished || current != null && current == checked) {
-        UseAddresses(input, back, { a, b -> use(flow.use(checked, a, b), back) },
-            { use(flow.add(it)) {} }, error, selected) { selected = it }
+    val selected = selection?.takeIf { it.checked == current }
+    if (!flow.unfinished || selected != null) {
+        UseAddresses(input, back, { a, b -> use(flow.use(selected?.checked, a, b), back) },
+            { use(flow.add(it)) {} }, error, selected?.keys.orEmpty()) { keys ->
+            if (selected != null) choose(selected.copy(keys = keys))
+        }
         return
     }
 
@@ -75,29 +77,29 @@ internal fun AccountReview(
     val first = vpn.tsAccounts[app.unbraid.vpn.Compiler.TS_TAG]
     val identityReady = status?.running == true && status.dnsReady &&
         first?.dnsReady == true && status.sequence == first.sequence
-    val card = identityText(input.first, second)
+    val card = identityText(input.first, second, flow.expected)
+    fun anotherKey() = if (flow.expected != null) signIn() else abandon(true)
     Page("Add account", back, "Tailscale") {
         item {
             error?.let { Caption(it, color = Ink.bad) }
-            Caption(when {
-                off -> "Connect to check both accounts."
-                status?.backendState == "NeedsLogin" -> "Sign in has not finished. Check the key and server."
-                else -> "Waiting for both accounts to report their devices."
-            })
+            Caption(reviewProgress(off, status?.backendState))
             Caption("Tailnet devices are paused until you confirm both accounts.")
             if (off) Primary("Connect", connect, Modifier.padding(horizontal = Gutter))
-            if (!account.reviewed) Secondary("Try another account", { abandon(true) }, Modifier.padding(horizontal = Gutter))
+            if (!account.reviewed || flow.expected != null) {
+                Secondary("Enter the key again", ::anotherKey, Modifier.padding(horizontal = Gutter))
+            }
+            if (!account.reviewed) Secondary("Cancel setup", { abandon(false) }, Modifier.padding(horizontal = Gutter))
         }
     }
     if (!off && (current != null || lastChecked != status?.sequence) &&
         (identityReady || second.state == AccountState.Approval) &&
         (current != null || card.primary != IdentityAction.Use)) {
-        IdentityCard(input.first, second) { action ->
+        IdentityCard(input.first, second, flow.expected) { action ->
             when (action) {
-                IdentityAction.Use -> current?.let(check)
-                IdentityAction.TryAnother, IdentityAction.AnotherKey -> abandon(true)
+                IdentityAction.Use -> flow.select(selection)?.let(choose)
+                IdentityAction.TryAnother, IdentityAction.AnotherKey -> anotherKey()
                 IdentityAction.Remove -> abandon(false)
-                IdentityAction.Cancel -> if (card.primary == IdentityAction.AnotherKey) abandon(false) else back()
+                IdentityAction.Cancel -> if (card.primary == IdentityAction.AnotherKey && !account.reviewed) abandon(false) else back()
                 IdentityAction.Check -> lastChecked = status?.sequence
             }
         }
@@ -107,10 +109,8 @@ internal fun AccountReview(
 @Composable
 internal fun UseAddresses(
     input: AccountsUi, back: () -> Unit, use: (first: List<String>, second: List<String>) -> Unit,
-    add: (AddressKey) -> Unit, error: String?, selection: Set<AddressKey>?, choose: (Set<AddressKey>) -> Unit,
+    add: (AddressKey) -> Unit, error: String?, selected: Set<AddressKey>, choose: (Set<AddressKey>) -> Unit,
 ) {
-    val selected = remember(selection) { selection ?: input.addressText().selected.toSet() }
-    androidx.compose.runtime.LaunchedEffect(selected) { if (selection == null) choose(selected) }
     val screen = remember(input, selected) { input.addressText(selected) }
     Page(screen.title, back, "Tailscale") {
         error?.let { item { Caption(it, color = Ink.bad) } }

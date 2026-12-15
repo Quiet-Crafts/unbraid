@@ -72,6 +72,9 @@ internal fun Setup.missingTailnet(backup: Setup) = backup.routes.any { r ->
 
 internal fun TailnetIdentity.complete() = server.isNotBlank() && network.isNotBlank() && user.isNotBlank()
 
+internal fun TailnetIdentity.sameNetwork(other: TailnetIdentity) =
+    network.trim().trimEnd('.').equals(other.network.trim().trimEnd('.'), ignoreCase = true)
+
 /** Keep claims across a change of login. Only a new address review may assign them again. */
 internal fun Home.reserveFirst(): Home {
     val other = tailnets.singleOrNull() ?: return this

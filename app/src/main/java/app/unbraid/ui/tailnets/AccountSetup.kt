@@ -1,7 +1,14 @@
 package app.unbraid.ui.tailnets
 
 import app.unbraid.data.TailnetIdentity
+import app.unbraid.data.sameNetwork
 import app.unbraid.vpn.TsLogin
+
+internal fun reviewProgress(off: Boolean, backend: String?) = when {
+    off -> "Connect to check both accounts. If sign-in failed, enter the key again."
+    backend == "NeedsLogin" -> "Sign-in didn't finish. Check the server and enter the key again."
+    else -> "Waiting for both accounts to report their devices."
+}
 
 internal data class AddText(
     val controlUrl: String?, val error: String?, val enabled: Boolean,
@@ -36,9 +43,6 @@ internal data class IdentityText(
 private fun String.known() = trim().lowercase() !in setOf("", "-", "unknown", "null", "<nil>", "undefined")
 
 internal fun TailnetIdentity?.complete() = this != null && server.known() && network.known() && user.known()
-
-internal fun TailnetIdentity.sameNetwork(other: TailnetIdentity) =
-    network.trim().trimEnd('.').equals(other.network.trim().trimEnd('.'), ignoreCase = true)
 
 /** For a return sign-in, supply the saved identity separately from the fresh self report. */
 internal fun identityText(other: AccountUi, candidate: AccountUi, expected: TailnetIdentity? = null): IdentityText {

@@ -97,6 +97,9 @@ internal data class AccountsText(
     val heading: String = "Accounts", val capacity: String = "${rows.size} of 2",
 )
 
+/** On the original Tailscale page the only additional row is Add. */
+internal val AccountsText.visibleRows get() = if (add == null) rows else listOf(add)
+
 internal fun AccountsUi.accountsText(): AccountsText {
     val rows = accounts.map { account ->
         val user = account.identity?.user?.takeIf { it.isNotBlank() } ?: account.server

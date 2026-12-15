@@ -3,6 +3,8 @@ package app.unbraid.ui.tailnets
 import app.unbraid.data.*
 import app.unbraid.vpn.*
 import app.unbraid.vpn.Compiler
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import kotlin.io.path.createTempDirectory
@@ -43,6 +45,83 @@ class AccountFlowTest {
         assertNull(accountDestination(1, AccountAction.SignOut))
     }
 
+    @Test fun singleKeepsTheOriginalPageAndOnlyAddsOneRow() {
+        val single = flow(home.copy(tailnets = emptyList())).input
+        assertEquals("tailscale", accountPage("tailscale", false))
+        assertEquals("Add a second account", single.accountsText().visibleRows.single().title)
+        assertEquals(AccountAction.ShowExits, single.copy(exits = listOf(ExitRoute("Route", "Exit")))
+            .accountsText().visibleRows.single().action)
+        assertEquals("tshub", accountPage("tailscale", true))
+        assertEquals(listOf("First account", "Other"), flow().input.accountsText().visibleRows.map { it.title })
+    }
+
+    @Test fun removedAccountPagesReturnToTailscale() {
+        for (page in listOf("tsaddresses", "tsfirst", "tssecond", "tsotherdevices", "tssignin")) {
+            assertEquals("tailscale", accountPage(page, false))
+            assertEquals(page, accountPage(page, true))
+        }
+        assertEquals("tsdevices", accountPage("tsdevices", false))
+    }
+
+    @Test fun lateAddCannotConnectFromADisposedOrPoppedPage() {
+        assertTrue(canFinishAdd("tsadd", true))
+        assertFalse(canFinishAdd("tsadd", false))
+        assertFalse(canFinishAdd("tailscale", true))
+        assertFalse(canFinishAdd(null, true))
+    }
+
+    @Test fun reviewRecreationKeepsUntickedRowsAndNeverTicksLateArrivals() {
+        val initial = flow().select(null)!!
+        assertEquals(4, initial.keys.size)
+        val chosen = initial.copy(keys = initial.keys - AddressKey(0, address(1)))
+        val later = flow(state = vpn(left = status(Compiler.TS_TAG, first, 1, 2, 5, 6)))
+        for (stored in listOf(chosen, chosen.copy(keys = emptySet()))) {
+            val recreated = later.select(stored)!!
+            val screen = later.input.addressText(recreated.keys)
+            assertEquals(stored.keys, screen.selected.toSet())
+            assertFalse(address(6) in screen.claims(0))
+            assertEquals(stored.keys.isNotEmpty(), screen.enabled)
+        }
+        val other = flow(state = vpn(right = status("ts-b", second.copy(user = "different"), 7)))
+        assertNotEquals(initial.checked, other.select(chosen)!!.checked)
+        assertNull(other.use(chosen.checked, listOf(address(1)), emptyList()))
+    }
+
+    @Test fun addReenablesOnNoteRemovalWithoutAnySetupChange() = withStore { store, reopen ->
+        val single = home.copy(tailnets = emptyList())
+        assertTrue(store.update { Setup(home = single) })
+        fun action() = flow(single, problem = TailnetProblem.SpeedTest.takeIf { store.tsTestPending.value })
+            .input.accountsText().visibleRows.single().action
+        val note = Store.TsTestNote.Recorded("exit\nroute")
+        assertTrue(store.saveTsTestFrom(note))
+        assertTrue(reopen().tsTestPending.value)
+        assertNull(action())
+        assertFalse(store.clearTsTestFrom(Store.TsTestNote.Recorded("different")))
+        assertNull(action())
+        assertTrue(store.clearTsTestFrom(note))
+        assertEquals(AccountAction.AddAccount, action())
+        assertEquals(single, store.setup.value.home)
+    }
+
+    @Test fun offKeepsRoutesInTheNotificationEvenWhenReviewIsPending() {
+        assertNotNull(home.runningAccountStatus())
+        for (state in TailnetState.entries) {
+            assertNull(home.copy(tailscale = false, tailnets = listOf(extra.copy(state = state))).runningAccountStatus())
+        }
+    }
+
+    @Test fun failedStartOrLoginExplainsHowToRetry() {
+        assertTrue(reviewProgress(true, null).contains("enter the key again"))
+        assertTrue(reviewProgress(false, "NeedsLogin").contains("enter the key again"))
+    }
+
+    @Test fun abandonTriesOnlyTheNewNodeAndSurvivesFailureOrTimeout() = runBlocking {
+        val called = mutableListOf<String>()
+        logoutAttempt("b") { called += it; error("offline") }
+        logoutAttempt("b", timeout = 50) { called += it; delay(Long.MAX_VALUE); true }
+        assertEquals(listOf("ts-b", "ts-b"), called)
+    }
+
     @Test fun addRequiresAFreeSlotAndNoExitOrSpeedTest() {
         val single = home.copy(tailnets = emptyList())
         val ready = flow(single).input
@@ -70,6 +149,81 @@ class AccountFlowTest {
             assertNull(state.use(ready.check(), listOf(address(1)), emptyList()))
             assertFalse(state.input.addressText().enabled)
         }
+    }
+
+    @Test fun duplicateNetworksAreRefusedByTheWritePathAcrossServers() = withStore { store, _ ->
+        for (server in listOf(first.controlUrl, second.controlUrl)) {
+            val copy = second.copy(controlUrl = server, tailnet = " FIRST.EXAMPLE. ")
+            val h = home.copy(tailnets = listOf(extra.copy(controlUrl = server)))
+            val state = vpn(right = status("ts-b", copy, 3))
+            assertNull(state.tailnetReview(h)!!.review)
+            assertNull(flow(h, state).check())
+            assertTrue(store.update { Setup(home = h) })
+            val duplicate = flow().review!!.copy(second = TailnetIdentity(server, copy.tailnet, copy.user))
+            assertEquals(TsChange.Changed, store.confirmTailnets(h, duplicate.applyChoice(h)!!))
+        }
+    }
+
+    @Test fun savedDisputesAndReservationsBlockBothUseAndAddAtSaveTime() = withStore { store, reopen ->
+        for (blocked in listOf(extra.copy(disputed = listOf(address(1))), extra.copy(reserved = listOf(address(1))))) {
+            val h = home.copy(tailnets = listOf(blocked))
+            assertTrue(store.update { Setup(home = h) })
+            val shown = vpn().tailnetReview(h)!!.review!!
+            assertTrue(address(1) in shown.homeDevices && address(1) !in shown.disputed)
+            val request = TailnetChoice(listOf(address(1)), emptyList())
+            assertEquals(TsChange.Changed, vpn().confirmReview(store, shown.copy(choice = request)))
+            assertEquals(h, reopen().setup.value.home)
+            assertEquals(TsChange.Done, vpn().confirmReview(store, shown.copy(choice = TailnetChoice(listOf(address(2)), emptyList()))))
+            val saved = store.setup.value.home
+            assertEquals(TsChange.Changed, vpn().confirmReview(store, shown.copy(choice = request.copy(add = true))))
+            assertEquals(saved, reopen().setup.value.home)
+        }
+    }
+
+    @Test fun hubSignInOpensASeparateKeyFormForTheSecondAccount() {
+        assertEquals("tsfirst", accountDestination(0, AccountAction.SignIn))
+        assertEquals("tssignin", accountDestination(1, AccountAction.SignIn))
+    }
+
+    @Test fun expiryOffersSignInWithoutLosingTheExpectedIdentity() {
+        val saved = flow().review!!.applyChoice(home)!!
+        val account = saved.tailnets.single()
+        val bound = TsBinding("ts-b", 1, 1, null, account.identity, account.confirmed.toSet())
+        val report = b.copy(binding = bound, backendState = "NeedsLogin", sequence = 2, dns = null, dnsReady = false)
+        val live = vpn(right = b.copy(binding = bound)).copy(engine = 1)
+        val setup = Setup(home = saved)
+        val effects = live.publishStatus(report, 1, setup, null, null, null, null, false)!!
+        val expired = effects.save!!(setup).home
+        assertEquals(account.identity, expired.tailnets.single().identity)
+        assertFalse(expired.tailnets.single().confirmedExtra())
+        assertEquals(AccountAction.SignIn, flow(expired, vpn(right = report)).input.accountsText().notices.last()?.action)
+    }
+
+    @Test fun signInKeepsTheSlotBlockedUntilTheSameAccountIsReviewed() = withStore { store, reopen ->
+        assertTrue(store.update { Setup(home = home) })
+        val selected = flow().use(flow().check(), listOf(address(1)), listOf(address(3)))!!
+        assertEquals(TsChange.Done, vpn().confirmReview(store, selected))
+        val active = store.setup.value.home.tailnets.single()
+        val value = java.util.UUID.randomUUID().toString()
+        assertEquals(TsChange.Changed, ExtraLogin.signIn(store, active, value))
+        assertEquals(TsChange.Done, store.signOutTailnet(extra.id))
+        val blocked = store.setup.value.home.tailnets.single()
+        val notice = flow(store.setup.value.home).input.accountsText().notices.last()!!
+        assertEquals("tssignin", accountDestination(1, notice.action))
+        assertEquals(TsChange.Changed, ExtraLogin.signIn(store, active, value))
+        assertEquals(TsChange.Done, ExtraLogin.signIn(store, blocked, value))
+        val pending = reopen().setup.value.home
+        assertEquals(active.identity, pending.tailnets.single().identity)
+        assertFalse(pending.reviewedPair())
+        assertFalse(store.canCancelTailnetSetup(extra.id))
+        val config = """{"endpoints":[{"tag":"ts-b","control_url":"${second.controlUrl}"}]}"""
+        assertTrue(config.forEngineStart().contains(value))
+        assertFalse(config.forEngineStart().contains(value))
+        val wrong = vpn(right = status("ts-b", second.copy(user = "other"), 3))
+        assertNull(flow(pending, wrong).check())
+        assertEquals(TsChange.Changed, wrong.confirmReview(store, selected))
+        assertEquals(TsChange.Done, vpn().confirmReview(store, selected))
+        assertTrue(reopen().setup.value.home.reviewedPair())
     }
 
     @Test fun reviewUsesAllPeerAddressesAndExcludesThePhoneOnBothSides() {

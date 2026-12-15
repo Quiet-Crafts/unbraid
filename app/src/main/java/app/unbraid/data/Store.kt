@@ -900,12 +900,17 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         added
     }
 
+    @Synchronized internal fun canCancelTailnetSetup(id: String): Boolean {
+        val home = setup.value.home
+        val a = home.tailnets.singleOrNull() ?: return false
+        return !unreadable.value && a.id == id && a.state == TailnetState.Pending && !a.reviewed &&
+            a.identity == null && a.homeIdentity == null && home.claimCount() == 0L
+    }
+
     /** Only an abandoned first attempt, never a previously used account. Called with the engine stopped. */
     @Synchronized internal fun cancelTailnetSetup(id: String): TsChange = synchronized(changing) {
+        if (!canCancelTailnetSetup(id)) return TsChange.Changed
         val home = setup.value.home
-        val a = home.tailnets.singleOrNull() ?: return TsChange.Changed
-        if (unreadable.value || a.id != id || a.state != TailnetState.Pending || a.reviewed ||
-            a.identity != null || a.homeIdentity != null || home.claimCount() != 0L) return TsChange.Changed
         val tag = "ts-$id"
         registerTs(tag)
         if (!deleteTs(tag)) return TsChange.DeleteFailed
@@ -1030,6 +1035,9 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     /** Publish the two grants together, only after the sealed setup has been read back. */
     @Synchronized internal fun confirmTailnets(expected: Home, reviewed: Home): TsChange {
         if (unreadable.value || setup.value.home != expected) return TsChange.Changed
+        val account = reviewed.tailnets.singleOrNull() ?: return TsChange.Changed
+        val first = account.homeIdentity ?: return TsChange.Changed
+        if (account.identity == null || first.sameNetwork(account.identity)) return TsChange.Changed
         return saveTsSetup { it.copy(home = reviewed) }
     }
 
@@ -1054,6 +1062,17 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         }
         val home = s.home.copy(tailnets = accounts)
         s.copy(home = if (id == null) home.signedOutFirst().copy(tsAuthKey = null, tsDns = null) else home)
+    }
+
+    /** While stopped, retire the previous writer before letting the same account try a fresh key. */
+    @Synchronized internal fun reopenTailnet(expected: TailnetAccount): TsChange = synchronized(changing) {
+        val home = setup.value.home
+        if (!home.tailscale || home.tailnets.singleOrNull() != expected ||
+            expected.state == TailnetState.Confirmed || expected.identity == null) return TsChange.Changed
+        val blocked = signOutTailnet(expected.id)
+        if (blocked != TsChange.Done) return blocked
+        val pending = expected.copy(state = TailnetState.Pending, previouslyConfirmed = true)
+        saveTsSetup { it.copy(home = home.copy(tailnets = listOf(pending))) }
     }
 
     @Synchronized internal fun signOutTailnet(id: String): TsChange = synchronized(changing) {
@@ -1155,6 +1174,8 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     }
 
     private val tsTestPath get() = File(dir, "tstest").toPath()
+    private val _tsTestPending = MutableStateFlow(tsTestNote() != TsTestNote.Missing)
+    internal val tsTestPending = _tsTestPending.asStateFlow()
 
     internal fun tsTestNote(): TsTestNote = try {
         TsTestNote.Recorded(java.nio.file.Files.newBufferedReader(tsTestPath).use { it.readText() })
@@ -1182,9 +1203,11 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         false
     } catch (_: SecurityException) {
         false
+    } finally {
+        _tsTestPending.value = tsTestNote() != TsTestNote.Missing
     }
 
-    internal fun clearTsTestFrom(note: TsTestNote): Boolean = try {
+    @Synchronized internal fun clearTsTestFrom(note: TsTestNote): Boolean = try {
         val current = tsTestNote()
         current == TsTestNote.Missing || current == note &&
             java.nio.file.Files.isRegularFile(tsTestPath, java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
@@ -1193,6 +1216,8 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         false
     } catch (_: SecurityException) {
         false
+    } finally {
+        _tsTestPending.value = tsTestNote() != TsTestNote.Missing
     }
 
     /**

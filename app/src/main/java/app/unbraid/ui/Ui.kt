@@ -62,6 +62,7 @@ import app.unbraid.vpn.TsLogin
 import app.unbraid.vpn.ExtraLogin
 import app.unbraid.vpn.TailnetReview
 import app.unbraid.ui.tailnets.message
+import app.unbraid.ui.tailnets.logoutAttempt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -256,13 +257,12 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     val tsStored = _tsStored.asStateFlow()
     private val _homeCleanupPending = MutableStateFlow(store.homeCleanupPending)
     val homeCleanupPending = _homeCleanupPending.asStateFlow()
-    internal val addProblem = MutableStateFlow<app.unbraid.data.TailnetProblem?>(null)
-    internal val checkedAccounts = MutableStateFlow<app.unbraid.ui.tailnets.CheckedAccounts?>(null)
+    internal val tsTestPending = store.tsTestPending
+    internal val reviewSelection = MutableStateFlow<app.unbraid.ui.tailnets.ReviewSelection?>(null)
     internal val accountError = MutableStateFlow<String?>(null)
     internal val tailnetBusy = MutableStateFlow(false)
 
     fun checkTailscale() = viewModelScope.launch(Dispatchers.IO) {
-        addProblem.value = store.addTailnetProblem()
         _homeCleanupPending.value = store.homeCleanupPending
         _tsStored.value = store.tsStored
         _tsSignIn.value = store.tsSignIn
@@ -775,7 +775,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         if (vpn.value.phase == VpnState.Phase.Off && store.accounts.value.isEmpty() && !store.setup.value.hasLocalSources) signOut()
     }
 
-    /** A new control server or auth key means a new node: drop the old Tailscale state and reconnect fresh. */
+    /** The submitted key is staged only after the new account is durable. */
     internal fun addAccount(label: String, server: String?, key: String, added: () -> Unit) {
         if (!tailnetBusy.compareAndSet(false, true)) return
         accountError.value = null
@@ -795,12 +795,35 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         }
     }
 
+    internal fun signInAgain(account: app.unbraid.data.TailnetAccount, key: String, added: (Boolean) -> Unit) {
+        if (!tailnetBusy.compareAndSet(false, true)) return
+        accountError.value = null
+        clearClipboardIf(key)
+        viewModelScope.launch {
+            try {
+                val restart = vpn.value.phase in listOf(VpnState.Phase.On, VpnState.Phase.Connecting)
+                val result = withContext(Dispatchers.IO) {
+                    if (vpn.value.phase != VpnState.Phase.Off) stopVpn(false)
+                    val changed = whileStopped("sign in again") { ExtraLogin.signIn(store, account, key) }
+                    if (restart && changed != null) UnbraidVpn.start(getApplication())
+                    changed
+                }
+                if (result == TsChange.Done) {
+                    reviewSelection.value = null
+                    added(restart)
+                } else accountError.value = result?.error ?: "Couldn't sign in. Check the account and enter the key again."
+            } finally { tailnetBusy.value = false }
+        }
+    }
+
     internal fun cancelAccount(id: String, removed: () -> Unit) {
         if (!tailnetBusy.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
+                    if (!store.canCancelTailnetSetup(id)) return@withContext TsChange.Changed
                     val restart = vpn.value.phase in listOf(VpnState.Phase.On, VpnState.Phase.Connecting)
+                    if (restart) logoutAttempt(id, logout = UnbraidVpn.Companion::tailscaleLogout)
                     if (vpn.value.phase != VpnState.Phase.Off) stopVpn(false)
                     val changed = whileStopped("remove the unfinished account") {
                         ExtraLogin.cancel(id)
@@ -809,8 +832,10 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
                     if (restart && changed != null) UnbraidVpn.start(getApplication())
                     changed
                 }
-                if (result != null && completed(result)) removed()
-                else if (result == TsChange.Changed) notice.value = "This account has changed. Check it again."
+                if (result != null && completed(result)) {
+                    reviewSelection.value = null
+                    removed()
+                } else if (result == TsChange.Changed) notice.value = "This account has changed. Check it again."
             } finally { tailnetBusy.value = false }
         }
     }
@@ -821,8 +846,10 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
             try {
                 accountError.value = null
                 val result = withContext(Dispatchers.IO) { review?.let { UnbraidVpn.useThese(it) } }
-                if (result == TsChange.Done) saved()
-                else accountError.value = result?.error ?: "The device list changed. Check the addresses and try again."
+                if (result == TsChange.Done) {
+                    reviewSelection.value = null
+                    saved()
+                } else accountError.value = result?.error ?: "The device list changed. Check the addresses and try again."
             } finally { tailnetBusy.value = false }
         }
     }

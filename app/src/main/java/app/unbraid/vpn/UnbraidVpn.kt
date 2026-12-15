@@ -2545,7 +2545,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val routes = setup.activeRoutes.map { r ->
             if (r.id == setup.defaultRoute) "${r.code} default" else "${r.code} ${setup.apps.count { it.value == r.id } + sites.count { it.value == r.id }}" // its apps and websites
         }
-        notice(setup.home.accountStatus() ?: runningNoticeText(setup.profile, routes, homePaused = trusted != null), keepAlert)
+        notice(setup.home.runningAccountStatus() ?: runningNoticeText(setup.profile, routes, homePaused = trusted != null), keepAlert)
     }
 
     /** The running notice says [text]; a problem alert from before goes, unless [keepAlert] says this change is no news. */

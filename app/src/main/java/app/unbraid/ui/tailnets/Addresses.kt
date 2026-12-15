@@ -2,6 +2,7 @@ package app.unbraid.ui.tailnets
 
 import app.unbraid.data.TailnetClaims
 import app.unbraid.data.TailnetClaims.Reason
+import app.unbraid.data.sameNetwork
 
 internal data class AddressKey(val account: Int, val cidr: String)
 internal data class AddressEntry(val key: AddressKey, val device: DeviceUi, val blocked: String?) {

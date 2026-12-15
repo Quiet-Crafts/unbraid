@@ -12,6 +12,7 @@ import app.unbraid.data.TailnetIdentity
 import app.unbraid.data.TailnetState
 import app.unbraid.data.TailnetDns
 import app.unbraid.data.complete
+import app.unbraid.data.sameNetwork
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicLong
@@ -65,6 +66,8 @@ internal fun TailnetAccount.confirmedExtra() = state == TailnetState.Confirmed &
 /** Review readiness is joint. A later sign-out only withdraws that account's grants. */
 internal fun Home.reviewedPair() = confirmedFirst() != null && tailnets.singleOrNull()?.confirmedExtra() == true
 
+internal fun Home.runningAccountStatus() = if (tailscale) accountStatus() else null
+
 /** Safe on the lock screen. Never include a profile, account label, server or device identifier. */
 internal fun Home.accountStatus(): String? {
     val extra = tailnets.singleOrNull() ?: return null
@@ -97,7 +100,8 @@ internal fun VpnState.tailnetReview(home: Home): TailnetReviewState? {
         val second = b.dns?.rules?.identity() ?: return null
         if (!first.complete() || !second.complete() || home.tsDns?.identity() != first || !home.tsDns.confirmed ||
             !TsDns.sameServer(home.tsControlUrl, first.server) || !TsDns.sameServer(account.controlUrl, second.server) ||
-            first.network == second.network && TsDns.sameServer(first.server, second.server)) return null
+            first.sameNetwork(second) || account.state == TailnetState.Pending &&
+            account.identity != null && account.identity != second) return null
         val left = a.addresses().toSet()
         val right = b.addresses().toSet()
         val self = (a.self?.ips.orEmpty() + b.self?.ips.orEmpty()).mapTo(hashSetOf()) { it.removeSuffix("/32") }
@@ -327,13 +331,17 @@ internal fun VpnState.publishStatus(report: TsAccountStatus, writer: Long, saved
         if (status.running && other.identity?.complete() == true && status.dns?.rules?.identity() == other.identity &&
             TsDns.sameServer(other.controlUrl, other.identity.server)) return s
         if (!status.running && backend != "NeedsLogin" && backend != "NeedsMachineAuth") return s
+        // Expiry keeps the expected identity, but no grants. Keep listening for approval or a fresh login.
+        if (backend == "NeedsLogin") return s.copy(home = s.home.copy(
+            tailnets = listOf(other.copy(state = TailnetState.Pending, previouslyConfirmed = true))))
         val pending = other.copy(state = TailnetState.Pending, identity = null, confirmed = emptyList(), previouslyConfirmed = true,
             reserved = (other.reserved + other.confirmed).distinct())
         return s.copy(home = s.home.copy(tailnets = listOf(pending)))
     }
     val checked = if (report.dnsReady || !report.running) next(saved) else saved
     val retired = if (accepts(binding, writer, checked.home)) null else {
-        val pending = TsBinding(tag, binding.engine, writer, binding.routing, null, emptySet())
+        val expected = if (home) null else checked.home.tailnets.singleOrNull()?.identity
+        val pending = TsBinding(tag, binding.engine, writer, binding.routing, expected, emptySet())
         previous.copy(binding = pending, dns = null)
     }
     val published = if (retired == null) status else status.copy(binding = retired.binding)

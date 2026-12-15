@@ -339,6 +339,63 @@ class DualTailnetTest {
         }
     }
 
+    private val resolverCases = listOf(
+        LEFT, "$RIGHT:53", "fd7a:115c:a1e0::3", "[FD7A:115C:A1E0::4]:53",
+        "https://$LEFT/dns-query", "tls://$RIGHT:853", "quic://[FD7A:115C:A1E0::5]:853", "http://$LEFT:80/dns-query",
+        "::ffff:$LEFT", "::$RIGHT", "[::ffff:6448:8]:53", "https://[::6448:9]/dns-query",
+        "https://[::ffff:$RIGHT]:443/dns-query", "tls://[fd7a:115c:a1e0::3]", "https://$LEFT/dns-query?dns=x",
+        "0:0:0:0:0:ffff:6448:8", "100.64.0.0", "100.127.255.255", DnsRules.TAILNET_DNS,
+        "resolver.example", "https://resolver.example/dns-query", "", "?", "bad:53", "https://",
+        "192.0.2.1:bad", "192.0.2.1:65536", "192.0.2.1/32", "[2001:db8::1]junk", "https://192.0.2.1:",
+        "https://192.0.2.1@resolver.example/query", "192.0.2.999", "2001:db8:::1", "192.0.2.001",
+    ).associateWith { true } + listOf(
+        "100.63.255.255", "100.128.0.0:53", "192.168.1.53", "2001:db8::1", "[2001:db8::1]:53",
+        "https://[2001:db8::1]:443/dns-query", "tls://192.0.2.1:853", "quic://192.0.2.1",
+        "http://192.0.2.1/dns-query", "::ffff:192.0.2.1", "[::192.0.2.1]:53", "fd7a:115c:a1e1::1",
+    ).associateWith { false }
+
+    @Test fun liveResolverFormsAreCheckedBeforeSavingInEitherOrder() {
+        for (home in listOf(reviewedHome(), reviewedHome(RIGHT, LEFT))) {
+            val routes = resolverCases.keys.mapIndexed { i, addr ->
+                """{"domain":"d$i.example","resolvers":[{"addr":"$addr"}]}"""
+            } + """{"domain":"home.example","resolvers":[{"addr":"https://[::ffff:100.100.100.100]/dns-query"}]}"""
+            val dns = TsDns.report("""{"available":true,"controlURL":"${home.tsControlUrl}","magicDNSSuffix":"home.example",
+                "routes":[${routes.joinToString()}]}""")!!
+            val saved = TsAccountStatus(TsBinding(Compiler.TS_TAG, 1, 1, null, null, emptySet()), "Running", dns = dns)
+                .reserveIn(Setup(home = home.copy(tsSuffixAllowed = "home.example"))).home.tailnets.single()
+            resolverCases.entries.forEachIndexed { i, (addr, blocked) ->
+                assertEquals(addr, blocked, "d$i.example" in saved.firstPeerDns)
+            }
+            assertFalse("home.example" in saved.firstPeerDns)
+            // Compile just the live reservations, without any of the displayed resolver rows.
+            val setup = input().setup.copy(home = home.copy(tailnets = listOf(saved), tsSuffixAllowed = "home.example"))
+            val config = live(setup, "home.example")
+            resolverCases.entries.forEachIndexed { i, (addr, blocked) ->
+                assertEquals(addr, if (blocked) emptyList() else listOf("dns-tailnet"), lookups(config, "x.d$i.example", "TXT"))
+            }
+            assertEquals(listOf("dns-tailnet"), lookups(config, "x.home.example", "TXT"))
+            assertTrue(lookups(live(setup.copy(home = setup.home.copy(tsSuffixAllowed = null)), "home.example"),
+                "x.home.example", "TXT").isEmpty())
+        }
+    }
+
+    @Test fun savedResolverFormsAreCheckedAtCompileInEitherOrder() {
+        for (home in listOf(reviewedHome(), reviewedHome(RIGHT, LEFT))) {
+            val routes = resolverCases.keys.mapIndexed { i, addr ->
+                TsDnsRoute("d$i.example", listOf(TsDnsServer(addr, false, false)))
+            } + TsDnsRoute("home.example", listOf(TsDnsServer("[::ffff:100.100.100.100]:53", false, false)))
+            val s = input().setup.copy(home = home.copy(tsSuffixAllowed = "home.example",
+                tsDns = home.tsDns!!.copy(routes = routes)))
+            val config = live(s, "home.example")
+            resolverCases.entries.forEachIndexed { i, (addr, blocked) ->
+                assertEquals(addr, if (blocked) emptyList() else listOf("dns-tailnet"), lookups(config, "x.d$i.example", "TXT"))
+            }
+            assertEquals(listOf("dns-tailnet"), lookups(config, "x.home.example", "TXT"))
+            assertTrue(lookups(live(s.copy(home = s.home.copy(tsSuffixAllowed = null)), "home.example"),
+                "x.home.example", "TXT").isEmpty())
+        }
+    }
+
     @Test fun peerResolversAreRefusedRegardlessOfOwnership() {
         for (home in listOf(reviewedHome(), reviewedHome(RIGHT, LEFT))) {
             val resolvers = listOf(LEFT, RIGHT, UNKNOWN, SHARED, "fd7a:115c:a1e0::3", "[FD7A:115C:A1E0::4]:53", "$LEFT:53")
