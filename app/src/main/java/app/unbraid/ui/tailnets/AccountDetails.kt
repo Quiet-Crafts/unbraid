@@ -1,5 +1,8 @@
 package app.unbraid.ui.tailnets
 
+import app.unbraid.data.Setup
+import app.unbraid.data.WIFI
+
 internal data class AccountText(
     val title: String, val notice: Notice?, val identity: List<AccountRow>, val settings: List<AccountRow>,
     val kept: String?, val exits: String?, val limits: List<String>, val actions: List<AccountRow>,
@@ -68,7 +71,25 @@ internal fun AccountsUi.accountText(index: Int): AccountText {
 }
 
 /** The caller supplies all affected entries, including drafts and Wi-Fi profiles, before Forget is offered. */
-internal data class ForgetImpact(val routes: List<String>, val profiles: List<String>)
+internal data class ForgetImpact(val routes: List<String>, val profiles: List<String>, val savedRoutes: Boolean = false)
+
+/** Reach applies across profiles. Include their listed routes, even in unfinished profiles.
+ * Exit labels can be peer names, so never use Route.name for a Tailscale exit. */
+internal fun Setup.forgetImpact(): ForgetImpact {
+    val used = (profiles + live).flatMapTo(mutableSetOf()) { it.own }
+    val names = routes.filter { it.id in used }.map {
+        when {
+            it.id == defaultRoute -> "Default route"
+            it.tsExit != null -> "Tailscale exit route"
+            else -> it.name
+        }
+    }
+    val wifi = onWifi.values.toSet() + listOfNotNull(onNet[WIFI])
+    return ForgetImpact(names, profiles.map { profile ->
+        val kind = listOfNotNull("WiFi".takeIf { profile.name in wifi }, "draft".takeUnless { profile.ready })
+        if (kind.isEmpty()) profile.name else profile.name + kind.joinToString(prefix = " (", postfix = ")")
+    }, savedRoutes = true)
+}
 
 private fun List<String>.names() = when (size) {
     0 -> ""
@@ -77,27 +98,29 @@ private fun List<String>.names() = when (size) {
 }
 
 internal fun signOutText(label: String) = Confirmation("Sign out of $label?", listOf(
-    "This removes $label's sign-in from this phone.",
+    "This signs you out of $label on this phone.",
     "$label's addresses stay blocked until you sign in to the same account again, also after a restart.",
     "Its list of addresses is kept.",
     "To stop using $label for good, use Forget instead.",
 ), "Sign out")
 
 internal fun ForgetImpact.forgetText(label: String, remaining: String?): Confirmation {
-    val affectedRoutes = when (routes.size) {
+    val affectedRoutes = if (savedRoutes) {
+        if (routes.isEmpty()) "No saved routes." else count(routes.size, "route") + " across your current setup and profiles\n" + routes.joinToString("\n")
+    } else when (routes.size) {
         0 -> "No routes reach $label's devices now."
         1 -> "1 route reaches $label's devices now: ${routes.single()}."
         else -> "${routes.size} routes reach $label's devices now: ${routes.names()}."
     }
     val affectedProfiles = when (profiles.size) {
         0 -> "No profiles include $label."
-        1 -> "1 profile includes $label: ${profiles.single()}. Loaded later, its $label part stays blocked."
-        else -> "${profiles.size} profiles include $label: ${profiles.names()}. Loaded later, their $label part stays blocked."
+        1 -> "1 profile includes $label: ${profiles.single()}."
+        else -> "${profiles.size} profiles include $label: ${profiles.names()}."
     }
     return Confirmation("Forget $label?", listOfNotNull(
-        "This removes $label from this phone, with its sign-in and its list of addresses.",
+        "This removes $label and its list of addresses from this phone.",
         affectedRoutes, affectedProfiles,
-        "$label's addresses are no longer kept for $label. Apps may still reach them another way, for example over Wi-Fi.",
-        remaining?.let { "$it goes back to working as it does today, exit nodes included." },
+        "This releases $label's addresses. Apps may still reach them another way.",
+        remaining?.let { "You can use $it on its own again, exit nodes included." },
     ), "Forget $label")
 }

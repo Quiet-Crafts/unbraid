@@ -22,6 +22,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.unbraid.data.TailnetIdentity
+import app.unbraid.data.Setup
+import app.unbraid.data.TailnetState
 import app.unbraid.ui.Caption
 import app.unbraid.ui.Chevron
 import app.unbraid.ui.DialogField
@@ -100,7 +102,8 @@ internal fun AccountsSection(
     var showExits by remember(input.exits, input.second != null) { mutableStateOf(false) }
     Column {
         screen.reach?.let {
-            GroupRow(0, 1, it.title, it.sub, checked = input.reach, onClick = { onReach(!input.reach) },
+            if (input.first.state == AccountState.SignedOut) AccountItem(it, 0, 1) {}
+            else GroupRow(0, 1, it.title, it.sub, checked = input.reach, onClick = { onReach(!input.reach) },
                 leading = { Icon(Icons.hub, null, tint = Ink.dim) }, trailing = { Toggle(input.reach) })
         }
         if (input.second != null) SectionLabel(screen.heading) { Text(screen.capacity, style = Type.small, color = Ink.dim) }
@@ -206,17 +209,47 @@ internal fun IdentityCard(
         dismissButton = { Secondary(screen.dismiss, { onAction(screen.secondary) }, color = Ink.dim) })
 }
 
-/** Only for a pair. The existing single account page owns its original sign-out flow. */
+/** Keep the same confirmation on both account pages. A changed setup invalidates the preview. */
 @Composable
-internal fun AccountPage(
-    input: AccountsUi, index: Int, impact: ForgetImpact?, back: () -> Unit, onAction: (AccountAction) -> Unit,
-) {
+internal fun AccountRemoval(input: AccountsUi, index: Int, setup: Setup, retry: Boolean, onAction: (AccountAction) -> Unit) {
     val screen = input.accountText(index)
-    var confirm by remember(index, input.accounts.map { it.identity }, screen.title, impact, screen.actions) {
+    val extra = setup.home.tailnets.single()
+    val other = input.accounts[1 - index]
+    val impact = remember(setup) { setup.forgetImpact() }
+    var confirm by remember(setup, index, input.accounts.map { it.identity }, screen.actions) {
         mutableStateOf<AccountAction?>(null)
     }
+    val pending = index == 0 && extra.state == TailnetState.Pending
+    val actions = screen.actions.filterNot { pending && it.action == AccountAction.Forget }
+    Gap(16.dp)
+    if (retry && actions.none { it.action == AccountAction.SignOut } && !extra.promoting)
+        Secondary("Retry sign out", { confirm = AccountAction.SignOut })
+    actions.forEachIndexed { i, row -> AccountItem(row, i, actions.size) { confirm = it } }
+    if (pending) Caption("Finish setting up the second account or remove it before you forget the first.")
+    confirm?.let { action ->
+        val text = if (action == AccountAction.SignOut) signOutText(screen.title)
+            else impact.forgetText(screen.title, other.label.takeUnless { extra.soleBlocked || other.state == AccountState.SignedOut })
+        Confirm(text, { confirm = null }, danger = true) {
+            confirm = null
+            onAction(action)
+        }
+    }
+}
+
+@Composable
+internal fun AccountPage(
+    input: AccountsUi, index: Int, setup: Setup, retry: Boolean, error: String?, back: () -> Unit, onAction: (AccountAction) -> Unit,
+) {
+    val screen = input.accountText(index)
     Page(screen.title, back, "Tailscale") {
-        screen.notice?.let { item { AccountNotice(it, onAction) } }
+        error?.let { item { Caption(it) } }
+        val extra = setup.home.tailnets.single()
+        when {
+            extra.promoting -> item { Caption("Tap Forget again to finish moving the remaining account.") }
+            extra.soleBlocked -> item { Caption("Signed out. These addresses stay blocked until you forget this account.") }
+            retry -> item { Caption("The old account is still on this phone. Retry sign out to finish removing it.") }
+            else -> screen.notice?.let { item { AccountNotice(it, onAction) } }
+        }
         item { screen.identity.forEachIndexed { i, row -> AccountItem(row, i, screen.identity.size, onAction) } }
         item {
             if (screen.kept != null) SectionLabel(screen.kept) else Gap(16.dp)
@@ -227,17 +260,6 @@ internal fun AccountPage(
             SectionLabel(screen.limitsTitle)
             screen.limits.forEach { Caption(it) }
         }
-        if (impact != null) item {
-            Gap(16.dp)
-            screen.actions.forEachIndexed { i, row -> AccountItem(row, i, screen.actions.size) { confirm = it } }
-        }
-    }
-    if (impact != null) confirm?.let { action ->
-        val text = if (action == AccountAction.SignOut) signOutText(screen.title)
-            else impact.forgetText(screen.title, input.accounts[1 - index].label)
-        Confirm(text, { confirm = null }, danger = true) {
-            confirm = null
-            onAction(action)
-        }
+        item { AccountRemoval(input, index, setup, retry, onAction) }
     }
 }

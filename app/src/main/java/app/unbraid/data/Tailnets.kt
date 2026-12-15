@@ -47,6 +47,12 @@ data class TailnetAccount(
     val firstPeerDns: List<String> = emptyList(),
     /** Remember a prior review after a change of login clears the identity. Never a grant. */
     val previouslyConfirmed: Boolean = false,
+    /** A disabled switch alone does not mean the user signed out. */
+    val firstSignedOut: Boolean = false,
+    /** First node deleted. Only the surviving directory may occupy its place now. */
+    val promoting: Boolean = false,
+    /** The last account is signed out. Keep its reservations until its own Forget. */
+    val soleBlocked: Boolean = false,
     /** Running input only. A removal must trigger one restriction even when the union stays unchanged. */
     @Transient val lastRefusals: TailnetRefusals? = null,
 ) {
@@ -78,9 +84,37 @@ internal fun TailnetIdentity.sameNetwork(other: TailnetIdentity) =
 /** Keep claims across a change of login. Only a new address review may assign them again. */
 internal fun Home.reserveFirst(): Home {
     val other = tailnets.singleOrNull() ?: return this
+    if (other.firstSignedOut) return this
     if (tsDualList.isEmpty() && other.homeIdentity == null) return this
     return copy(tsDualList = emptyList(), tailnets = listOf(other.copy(homeIdentity = null,
         reserved = (other.reserved + tsDualList).distinct())))
+}
+
+/** Snapshot at confirmation. Verify it under the setup lock before deleting anything. */
+internal class TailnetRemoval(val expected: Setup, val first: Boolean, val forget: Boolean)
+
+internal fun Home.blockFirst(): Home {
+    val extra = tailnets.single()
+    return copy(tailscale = false, tsAuthKey = null, tsDns = null,
+        tailnets = listOf(extra.copy(firstSignedOut = true)))
+}
+
+internal fun Home.forgetting(first: Boolean): Home {
+    val other = tailnets.single()
+    val single = copy(tailnets = emptyList(), tsDualList = emptyList())
+    if (other.soleBlocked) return single.copy(tailscale = false, tsAuthKey = null, tsDns = null,
+        tsControlUrl = null, tsSuffixAllowed = null, subnets = emptyList())
+    if (!first && !other.firstSignedOut) return single
+    val clean = single.copy(tsAuthKey = null, tsDns = null, tsSuffixAllowed = null, subnets = emptyList())
+    if (first && other.state != TailnetState.SignedOutBlocked)
+        return clean.copy(tailscale = true, tsControlUrl = other.controlUrl)
+    // Neither account is live. Retain only the survivor's identity and claims.
+    val kept = if (first) other.copy(homeIdentity = null, firstDomains = emptyList(), firstDns = emptyList(),
+        firstPeerDns = emptyList(), firstSignedOut = false, soleBlocked = true)
+    else TailnetAccount(other.id, "First account", tsControlUrl, TailnetState.SignedOutBlocked,
+        identity = other.homeIdentity, reserved = (tsDualList + other.reserved).distinct(),
+        disputed = other.disputed, suffixHistory = other.firstDomains, soleBlocked = true)
+    return clean.copy(tailscale = false, tsControlUrl = null, tailnets = listOf(kept))
 }
 
 // One combined limit also bounds the lists after withdrawal moves grants into reservations.

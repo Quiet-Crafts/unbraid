@@ -455,13 +455,28 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
         } }
     }
     fun accountAction(index: Int, action: AccountAction) {
+        if (index == 0 && action == AccountAction.SignIn && extra?.firstSignedOut == true && !home.tailscale) {
+            if (cleanupPending || extra.promoting) {
+                ui.notice.value = "Finish removing the old account first."
+                return
+            }
+            setTailscale(true)
+            if (page != "tsfirst") go("tsfirst")
+            return
+        }
         accountDestination(index, action)?.let { go(it); return }
         when (action) {
+            AccountAction.SignOut, AccountAction.Forget -> {
+                val request = app.unbraid.data.TailnetRemoval(setup, index == 0, action == AccountAction.Forget)
+                ui.removeTailnet(request) {
+                    if (request.forget && stack.lastOrNull() == page) finishSetup()
+                }
+            }
             AccountAction.PhoneName -> dialog = "tsname"
             AccountAction.Rename -> dialog = "tslabel"
             AccountAction.Remove -> abandon(false)
             AccountAction.Retry -> if (!running) connect() else UnbraidVpn.refreshFlags(context)
-            else -> Unit // Exit preview belongs to AccountsSection. Sign out and Forget have no impact preview yet.
+            else -> Unit
         }
     }
     val tsStatus = home.accountStatus() ?: tailscaleSub(home.tailscale, vpn.phase == Phase.On, vpn.tsState, keySaved = home.tsAuthKey != null && tsShown == null)
@@ -724,7 +739,12 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     use = { review, done -> ui.useAddresses(review) { if (stack.lastOrNull() == "tsaddresses") done() } })
             }
 
-            p == "tssecond" && extra != null -> AccountPage(pair, 1, null, back) { accountAction(1, it) }
+            extra?.promoting == true && p in listOf("tshub", "tsfirst", "tssecond") ->
+                AccountPage(pair, 0, setup, false, notice, back) { accountAction(0, it) }
+            extra != null && (p == "tssecond" || extra.soleBlocked && p == "tshub") ->
+                AccountPage(pair, 1, setup, ui.cleanupPending(extra.id), notice, back) { accountAction(1, it) }
+            p == "tsfirst" && extra?.firstSignedOut == true && !home.tailscale ->
+                AccountPage(pair, 0, setup, cleanupPending, notice, back) { accountAction(0, it) }
             p == "tsotherdevices" && extra != null -> AccountDevices(pair, back) {
                 context.getSystemService(android.content.ClipboardManager::class.java)
                     ?.setPrimaryClip(android.content.ClipData.newPlainText("Device address", it))
@@ -799,7 +819,8 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     },
                 ))
                 // Whatever the sign-in's state, and also with Tailscale off while its node is still kept on the phone.
-                if (setup.tailscale || tsStored || cleanupPending) group(null, listOf(ui.signOutTailscaleRefused().let { no -> Item("Sign out of Tailscale", no?.text ?: "Its exit routes are removed; their apps follow the default route. Sign out to change the server or how you sign in.", { dialog = "tsout" }.takeIf { no == null }, danger = true) }))
+                if (extra != null) item { AccountRemoval(pair, 0, setup, cleanupPending) { accountAction(0, it) } }
+                else if (setup.tailscale || tsStored || cleanupPending) group(null, listOf(ui.signOutTailscaleRefused().let { no -> Item("Sign out of Tailscale", no?.text ?: "Its exit routes are removed; their apps follow the default route. Sign out to change the server or how you sign in.", { dialog = "tsout" }.takeIf { no == null }, danger = true) }))
                 if (extra == null && tsShown != null && !cleanupPending) item {
                     AccountsSection(pair, ::accountAction, ::setTailscale) { ui.routesWanted.value = app.unbraid.RoutesRequest(null) }
                 }

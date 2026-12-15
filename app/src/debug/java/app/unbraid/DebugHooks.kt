@@ -7,6 +7,7 @@ import android.util.Log
 import app.unbraid.data.Nord
 import app.unbraid.data.NordApi
 import app.unbraid.data.Setup
+import app.unbraid.data.TailnetRemoval
 import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.UnbraidVpn
 import app.unbraid.vpn.TailnetLab
@@ -32,9 +33,14 @@ class DebugHooks : BroadcastReceiver() {
                             ?: return@runBlocking "no review"
                         "use-these ${UnbraidVpn.useThese(review)}"
                     }
-                    "signout-tailnet" -> s.setup.value.home.tailnets.singleOrNull()?.let {
-                        "signout-tailnet ${s.signOutTailnet(it.id)}"
-                    } ?: "no extra account"
+                    "signout-tailnet", "forget-tailnet" -> kotlinx.coroutines.runBlocking {
+                        val setup = s.setup.value
+                        if (setup.home.tailnets.size != 1) return@runBlocking "no extra account"
+                        val cmd = i.getStringExtra("cmd")
+                        val first = i.getStringExtra("arg") == "first"
+                        val request = TailnetRemoval(setup, first, cmd == "forget-tailnet")
+                        "$cmd ${UnbraidVpn.removeTailnet(request)}"
+                    }
                     "seed-tailnet" -> if (BuildConfig.DEBUG && TailnetLab.seed(ctx.filesDir, s, i.getStringExtra("arg")))
                         "account pending" else "seed failed"
                     "signin" -> { s.account("nord", Nord.signIn(mapOf("token" to i.getStringExtra("arg")!!))); "signed in" }

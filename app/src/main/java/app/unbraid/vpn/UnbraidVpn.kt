@@ -47,6 +47,7 @@ import app.unbraid.data.Setup
 import app.unbraid.data.Home
 import app.unbraid.data.TsChange
 import app.unbraid.data.TailnetState
+import app.unbraid.data.TailnetRemoval
 import app.unbraid.data.disguise
 import app.unbraid.stats.SpeedTest
 import io.nekohasekai.libbox.CommandServer
@@ -348,6 +349,44 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     if (it == TsChange.Done) service.reviewedHome = service.store.setup.value.home
                 }
             }
+        }
+
+        /** Keep the lifecycle lock through the entire handoff. No queued start can see a half removed account. */
+        internal suspend fun removeTailnet(request: TailnetRemoval): TsChange = lock.withLock {
+            val store = Unbraid.store
+            val service = current
+            if (store.setup.value != request.expected || service?.destroyed == true ||
+                service?.stopDelivered == true || service?.revokedBySystem == true) return@withLock TsChange.Changed
+            val active = state.value.phase == VpnState.Phase.On
+            if (active && service == null || state.value.phase == VpnState.Phase.Connecting) return@withLock TsChange.Changed
+            protectedTailnetChange(active, stop = {
+                requireNotNull(service).run {
+                    if (!block()) false else {
+                        stopEngine(keepTun = true)
+                        true
+                    }
+                }
+            }, save = {
+                store.removeTailnet(request).also {
+                    if (!request.first && it != TsChange.Changed && it != TsChange.SaveFailed)
+                        ExtraLogin.cancel(request.expected.home.tailnets.single().id)
+                }
+            }, hold = { failure ->
+                requireNotNull(service).run {
+                    holding = true
+                    lost = failure.error ?: "Check the account and try again."
+                    state.value = VpnState(VpnState.Phase.On, System.currentTimeMillis(), error = heldNotice,
+                        lockdown = isLockdownEnabled, alwaysOn = isAlwaysOn, engine = starts)
+                    notice(heldNotice)
+                }
+            }, start = {
+                requireNotNull(service).run {
+                    // Enter the normal protected recovery path if the new engine fails.
+                    lost = "Reconnecting after an account change."
+                    state.value = VpnState(VpnState.Phase.Connecting)
+                    connect()
+                }
+            })
         }
 
         /** The live service instance, whose waiting commands a reset must not run ahead of. */
@@ -738,6 +777,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             // Saved settings that won't open would start on defaults, another routing policy: the app offers to recover
             // them. Meanwhile no app goes online at all, rather than on the normal connection.
             if (store.unreadable.value && !store.reopen()) { hold(); return }
+            if (store.setup.value.home.tailnets.singleOrNull()?.promoting == true) {
+                lose("Try Forget again to finish moving the remaining account.")
+                return
+            }
             store.refreshWaiting(System.currentTimeMillis(), ::installation)
             store.refreshAppSigners(::identity)
             var (setup, seen) = store.policySnapshot()
@@ -2835,6 +2878,16 @@ internal class DirectFilterRetry(private val scope: kotlinx.coroutines.Coroutine
             }
         }
     }
+}
+
+internal fun protectedTailnetChange(active: Boolean, stop: () -> Boolean, save: () -> TsChange,
+                                    hold: (TsChange) -> Unit, start: () -> Unit): TsChange {
+    if (active && !stop()) return TsChange.Changed
+    val result = runCatching(save).getOrDefault(TsChange.SaveFailed)
+    if (active) {
+        if (result == TsChange.Done) start() else hold(result)
+    }
+    return result
 }
 
 internal fun applyingSetup(previous: Setup?, checked: Setup, saved: Home, reviewed: Home?): Setup {

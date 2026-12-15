@@ -51,6 +51,7 @@ import app.unbraid.data.Server
 import app.unbraid.data.Limits
 import app.unbraid.data.Setup
 import app.unbraid.data.TsChange
+import app.unbraid.data.TailnetRemoval
 import app.unbraid.data.TS_DELETE_FAILED
 import app.unbraid.data.MAX_PROFILES
 import app.unbraid.vpn.Profiles
@@ -181,7 +182,7 @@ internal fun Setup.allowsLocalProxy(target: String?, proxyPackage: String? = nul
 }
 
 internal val Setup.hasLocalSources get() = routes.any { it.imported } || servers.isNotEmpty() || home.tailscale ||
-    home.tailnets.any { it.state != app.unbraid.data.TailnetState.SignedOutBlocked }
+    home.tailnets.any { it.firstSignedOut || it.soleBlocked || it.state != app.unbraid.data.TailnetState.SignedOutBlocked }
 
 internal val Setup.tsRoutes get() = routes.filter { it.firstAccountExit }.mapTo(mutableSetOf()) { it.id }
 internal fun Setup.withoutTsExits() = without(tsRoutes)
@@ -760,7 +761,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         if (result == TsChange.Changed) return false
         checkTailscale()
         notice.update { old ->
-            val other = old?.lines().orEmpty().filterNot { it == TS_DELETE_FAILED || it == TsChange.SaveFailed.error }
+            val other = old?.lines().orEmpty().filterNot { it == TS_DELETE_FAILED || it == TsChange.SaveFailed.error || it == TsChange.MoveFailed.error }
             (listOfNotNull(result.error) + other).joinToString("\n").ifEmpty { null }
         }
         return result == TsChange.Done
@@ -815,6 +816,21 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
             } finally { tailnetBusy.value = false }
         }
     }
+
+    internal fun removeTailnet(request: TailnetRemoval, removed: () -> Unit) {
+        if (!tailnetBusy.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { UnbraidVpn.removeTailnet(request) }
+                if (completed(result)) {
+                    reviewSelection.value = null
+                    removed()
+                } else if (result == TsChange.Changed) notice.value = "Check the account and try again."
+            } finally { tailnetBusy.value = false }
+        }
+    }
+
+    internal fun cleanupPending(id: String) = store.extraCleanupPending(id)
 
     internal fun cancelAccount(id: String, removed: () -> Unit) {
         if (!tailnetBusy.compareAndSet(false, true)) return
@@ -893,6 +909,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
      * Refused, changing nothing, while one of those routes is a default ([signOutTailscaleRefused]).
      */
     fun signOutTailscale(): app.unbraid.data.CarriesDefault? {
+        if (setup.value.home.tailnets.isNotEmpty()) return null
         // Checked before anything that can't be undone (the log-out, the stop), and held: until the routes are gone, no
         // edit can make one of them a default.
         val gone = { s: Setup -> s.tsRoutes }

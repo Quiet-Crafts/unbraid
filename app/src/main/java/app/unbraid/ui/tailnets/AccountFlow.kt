@@ -107,7 +107,8 @@ internal fun Setup.accountFlow(vpn: VpnState, method: String?, phone: String?, p
     val a = live[Compiler.TS_TAG]
     val b = extra?.let { live["ts-${it.id}"] }
     val review = if (on) vpn.tailnetReview(home)?.review else null
-    val unfinished = extra != null && extra.state != TailnetState.SignedOutBlocked && !home.reviewedPair()
+    val signedOut = extra?.firstSignedOut == true && !home.tailscale
+    val unfinished = extra != null && !signedOut && extra.state != TailnetState.SignedOutBlocked && !home.reviewedPair()
     val self = (a?.self?.ips.orEmpty() + b?.self?.ips.orEmpty()).mapTo(hashSetOf()) { it.removeSuffix("/32") }
     val disputed = extra?.disputed.orEmpty().toSet()
     val reserved = extra?.reserved.orEmpty().toSet()
@@ -147,7 +148,7 @@ internal fun Setup.accountFlow(vpn: VpnState, method: String?, phone: String?, p
     fun TsAccountStatus?.reported() = this?.takeIf { it.running && it.dnsReady }?.dns?.rules?.let {
         TailnetIdentity(it.controlUrl, it.tailnet, it.user)
     }
-    val first = AccountUi("First account", a.state(), tsServerName(home.tsControlUrl),
+    val first = AccountUi("First account", if (signedOut) AccountState.SignedOut else a.state(), tsServerName(home.tsControlUrl),
         a.reported() ?: extra?.homeIdentity.takeUnless { unfinished }, devices(a, home.tsDualList),
         phoneName = phone, browser = method == TsLogin.BROWSER)
     val second = extra?.let {
@@ -171,7 +172,7 @@ internal fun Setup.accountFlow(vpn: VpnState, method: String?, phone: String?, p
         !home.tailscale -> "Turn on Reach your tailnet first."
         else -> null
     }
-    return AccountFlow(AccountsUi(first, second, home.tailscale, exits, prefs.dnsRules.size,
+    return AccountFlow(AccountsUi(first, second, home.tailscale || signedOut && second?.active == true, exits, prefs.dnsRules.size,
         home.tsDns?.routes.orEmpty().size, home.subnets, block, review != null), review, unfinished,
         extra?.identity?.takeIf { extra.state == TailnetState.Pending })
 }

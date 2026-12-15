@@ -25,6 +25,9 @@ internal fun Map<String, String>.withoutTailnetTags() = filterValues { !Compiler
 
 internal fun Home.readAccountState(tag: String, generation: Long, register: (String) -> Unit,
                                    open: (String, Long) -> String): String {
+    val other = tailnets.singleOrNull()
+    check(other?.promoting != true && other?.soleBlocked != true)
+    if (tag == Compiler.TS_TAG) check(other?.firstSignedOut != true || tailscale)
     if (tag != Compiler.TS_TAG) {
         check(tailnets.any { "ts-${it.id}" == tag && it.state != TailnetState.SignedOutBlocked })
         register(tag)
@@ -66,11 +69,15 @@ internal fun TailnetAccount.confirmedExtra() = state == TailnetState.Confirmed &
 /** Review readiness is joint. A later sign-out only withdraws that account's grants. */
 internal fun Home.reviewedPair() = confirmedFirst() != null && tailnets.singleOrNull()?.confirmedExtra() == true
 
-internal fun Home.runningAccountStatus() = if (tailscale) accountStatus() else null
+internal fun Home.runningAccountStatus() =
+    if (tailscale || tailnets.singleOrNull()?.firstSignedOut == true) accountStatus() else null
 
 /** Safe on the lock screen. Never include a profile, account label, server or device identifier. */
 internal fun Home.accountStatus(): String? {
     val extra = tailnets.singleOrNull() ?: return null
+    if (extra.soleBlocked) return "Account signed out"
+    if (extra.firstSignedOut && !tailscale)
+        return if (extra.state == TailnetState.SignedOutBlocked) "Both accounts signed out" else "First account signed out"
     if (extra.state == TailnetState.SignedOutBlocked) return "Second account signed out"
     if (!reviewedPair()) return "Tailnet devices are paused until you confirm"
     if (!tailscale) return "Two accounts · Off"
@@ -98,6 +105,7 @@ internal fun VpnState.tailnetReview(home: Home): TailnetReviewState? {
         if (!a.running || !b.running || !a.dnsReady || !b.dnsReady || a.sequence != b.sequence) return null
         val first = a.dns?.rules?.identity() ?: return null
         val second = b.dns?.rules?.identity() ?: return null
+        if (account.firstSignedOut && account.homeIdentity != null && first != account.homeIdentity) return null
         if (!first.complete() || !second.complete() || home.tsDns?.identity() != first || !home.tsDns.confirmed ||
             !TsDns.sameServer(home.tsControlUrl, first.server) || !TsDns.sameServer(account.controlUrl, second.server) ||
             first.sameNetwork(second) || account.state == TailnetState.Pending &&
@@ -126,7 +134,7 @@ internal fun TailnetReview.applyChoice(home: Home): Home? {
             first != old.homeIdentity || second != old.identity) return null
         old.copy(confirmed = old.confirmed + selected.second)
     } else {
-        old.copy(state = TailnetState.Confirmed, identity = second, homeIdentity = first,
+        old.copy(state = TailnetState.Confirmed, identity = second, homeIdentity = first, firstSignedOut = false,
             confirmed = selected.second, disputed = (old.disputed + disputed).distinct())
     }
     val grants = if (selected.add) home.tsDualList + selected.first else selected.first
@@ -376,7 +384,7 @@ internal fun MutableStateFlow<VpnState>.publishTs(effects: TsPublication, save: 
 private fun TailnetDns.identity() = TailnetIdentity(controlUrl, tailnet, user)
 
 internal fun Home.confirmedFirst(live: TailnetDns? = tsDns): TailnetIdentity? =
-    tailnets.singleOrNull()?.homeIdentity?.takeIf {
+    tailnets.singleOrNull()?.takeUnless { it.firstSignedOut }?.homeIdentity?.takeIf {
         it.complete() && TsDns.sameServer(tsControlUrl, it.server) && tsDns?.confirmed == true &&
             tsDns.identity() == it && live?.confirmed == true && live.identity() == it
     }
