@@ -1,5 +1,6 @@
 package app.unbraid.ui.tailnets
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -37,8 +38,11 @@ import kotlinx.coroutines.delay
 private fun LazyListScope.addressRows(groups: List<AddressGroup>, add: String? = null, click: (AddressRow) -> Unit) {
     groups.forEach { group ->
         item {
-            SectionLabel(group.title) {
-                group.user?.let { Text(it, style = Type.small, color = Ink.dim) }
+            Column {
+                SectionLabel(group.title)
+                group.user?.let {
+                    Text(it, Modifier.padding(start = 24.dp, end = Gutter, bottom = 8.dp), style = Type.small, color = Ink.dim)
+                }
             }
         }
         itemsIndexed(group.rows) { i, row ->

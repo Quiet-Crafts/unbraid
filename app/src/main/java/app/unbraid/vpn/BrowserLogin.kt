@@ -34,12 +34,19 @@ internal class BrowserLogin(private val clock: () -> Long = { SystemClock.elapse
 
     private val active = MutableStateFlow<Attempt?>(null)
     val state = active.asStateFlow()
-    private var deadline: Long? = null
+    private var deadline = 0L
 
     @Synchronized fun begin(account: TailnetAccount) {
         if (active.value?.id == account.id) return
-        deadline = null
+        // Even getting the link can depend on a working provider route. A late
+        // or replacement link never extends the hold. Old timers only recheck
+        // the current attempt's own deadline.
+        deadline = clock() + TIMEOUT
         active.value = Attempt(account.id, account.controlUrl, Phase.Waiting, account.identity)
+        if (this === shared) CoroutineScope(Dispatchers.Default).launch {
+            delay(TIMEOUT)
+            current()
+        }
     }
 
     @Synchronized fun cancel(id: String) {
@@ -52,19 +59,8 @@ internal class BrowserLogin(private val clock: () -> Long = { SystemClock.elapse
 
     @Synchronized fun current(): Attempt? {
         val a = active.value ?: return null
-        if (!a.finished && deadline?.let { clock() >= it } == true) change(a, Phase.TimedOut)
+        if (!a.finished && clock() >= deadline) change(a, Phase.TimedOut)
         return active.value
-    }
-
-    // Permission prompts and engine startup don't use up the link's lifetime. Replacements
-    // share the first deadline. An old timer can only check the current attempt's own clock.
-    private fun linkReceived() {
-        if (deadline != null) return
-        deadline = clock() + TIMEOUT
-        if (this === shared) CoroutineScope(Dispatchers.Default).launch {
-            delay(TIMEOUT)
-            current()
-        }
     }
 
     /** Called only for accepted reports, even while the browser covers the app. */
@@ -75,10 +71,8 @@ internal class BrowserLogin(private val clock: () -> Long = { SystemClock.elapse
             status.running -> change(a, Phase.Running)
             a.phase == Phase.TimedOut -> return
             status.backendState == "NeedsMachineAuth" -> change(a, Phase.Approval)
-            status.backendState == "NeedsLogin" && !status.loginUrl.isNullOrBlank() -> {
-                linkReceived()
-                if (a.phase == Phase.Approval) change(a, Phase.Browser)
-            }
+            a.phase == Phase.Approval && status.backendState == "NeedsLogin" && !status.loginUrl.isNullOrBlank() ->
+                change(a, Phase.Browser)
         }
     }
 
@@ -90,7 +84,6 @@ internal class BrowserLogin(private val clock: () -> Long = { SystemClock.elapse
         val status = vpn.tsAccounts["ts-${a.id}"] ?: return null
         if (!status.loginStateSaved || status.binding.engine != vpn.engine || !a.accepts(status) || status.backendState != "NeedsLogin") return null
         val url = status.loginUrl?.takeIf { it.isNotBlank() } ?: return null
-        linkReceived()
         return Offer(status.binding, TsLogin.check(url, a.server), reopen)
     }
 

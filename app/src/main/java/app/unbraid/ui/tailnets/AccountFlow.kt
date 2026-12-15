@@ -164,6 +164,9 @@ internal fun Setup.accountFlow(vpn: VpnState, method: String?, phone: String?, p
     val unfinished = extra != null && !signedOut && extra.state != TailnetState.SignedOutBlocked && !home.reviewedPair()
     val reviewFirst = unfinished && extra.confirmedExtra()
     val reviewStatus = if (unfinished) home.reviewStatus() else null
+    // Show a mismatched login on the identity card without mixing its peers into Addresses.
+    val secondDevices = b.takeUnless { extra?.state == TailnetState.Pending && review == null }
+    // The other registration can also appear in the first account's peer list.
     val self = a?.phoneAddresses().orEmpty() + b?.phoneAddresses().orEmpty()
     val disputed = extra?.disputed.orEmpty().toSet()
     val reserved = extra?.reserved.orEmpty().toSet()
@@ -235,7 +238,7 @@ internal fun Setup.accountFlow(vpn: VpnState, method: String?, phone: String?, p
         }
         val cancellable = home.canCancelTailnetSetup(it.id)
         AccountUi(it.label, state, tsServerName(it.controlUrl, true), b.reported() ?: it.identity.takeUnless { unfinished && state != AccountState.Expired },
-            devices(b, it.confirmed, it.skipped, home.tsDualList), phoneName = phone ?: "unbraid", method = it.method,
+            devices(secondDevices, it.confirmed, it.skipped, home.tsDualList), phoneName = phone ?: "unbraid", method = it.method,
             canCancel = cancellable, missingOwner = it.identity == null && !cancellable,
             fixedLabel = it.soleBlocked || it.soleReview)
     }

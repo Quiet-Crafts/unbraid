@@ -238,9 +238,20 @@ class TsStatusTest {
         assertFalse(status.permitsPing(ips.first(), h))
     }
 
+    @Test fun firstReportNeedsLiveProofEvenWhenTheSavedAccountIsConfirmed() {
+        val saved = Setup(home = home)
+        val report = start().tsAccounts.getValue(a).copy(backendState = "Running", groups = groups)
+        assertSame(saved, report.reserveIn(saved))
+        assertSame(saved, report.copy(dns = TsDns.report(dns(b))).reserveIn(saved))
+        val verified = report.copy(dns = TsDns.report(dns(a)))
+        val pending = saved.copy(home = home.copy(tailnets = listOf(other.copy(firstReviewPending = true))))
+        assertSame(pending, verified.reserveIn(pending))
+        assertTrue(verified.reserveIn(saved).home.tailnets.single().confirmed.isEmpty())
+    }
+
     @Test fun aClaimThatBecomesASelfAddressIsWithdrawnOnEitherAccount() {
         for ((tag, claims) in listOf(a to first, b to second)) {
-            val status = start().tsAccounts.getValue(tag).copy(backendState = "Running",
+            val status = start().tsAccounts.getValue(tag).copy(backendState = "Running", dns = TsDns.report(dns(tag)),
                 self = self.copy(ips = self.ips + claims.first().removeSuffix("/32")))
             val saved = status.reserveIn(Setup(home = home)).home
             assertEquals(listOf(claims.first()), saved.tailnets.single().disputed)
@@ -624,7 +635,7 @@ class TsStatusTest {
 
     @Test fun firstSelfCollisionStillWithdrawsAfterExtraSignsOut() {
         val down = home.copy(tailnets = listOf(other.copy(state = TailnetState.SignedOutBlocked)))
-        val status = start(h = down).tsAccounts.getValue(a).copy(backendState = "Running",
+        val status = start(h = down).tsAccounts.getValue(a).copy(backendState = "Running", dns = TsDns.report(dns(a)),
             self = self.copy(ips = listOf(first.first().removeSuffix("/32"))))
         val next = status.reserveIn(Setup(home = down)).home
         assertTrue(first.first() in next.tailnets.single().disputed)

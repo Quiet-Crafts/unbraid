@@ -364,11 +364,11 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             val active = state.value.phase == VpnState.Phase.On
             if (active && service == null || state.value.phase == VpnState.Phase.Connecting) return@withLock TsChange.Changed
             val restart = TailnetRestart(active, block = { requireNotNull(service).block() },
-                stop = { requireNotNull(service).stopEngine(keepTun = true) }, start = {
+                stop = { requireNotNull(service).stopEngine(keepTun = true) }, start = { start ->
                     requireNotNull(service).run {
                         lost = "Reconnecting after an account change."
                         state.value = VpnState(VpnState.Phase.Connecting)
-                        connect()
+                        connect(start = start)
                     }
                 })
             withContext(kotlinx.coroutines.NonCancellable) { restart.action() }
@@ -775,7 +775,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private val tunInput get() = tunPolicy?.input
 
     @OptIn(FlowPreview::class)
-    private fun connect(updated: Boolean = false) {
+    private fun connect(updated: Boolean = false, start: EngineStart = if (lost != null) EngineStart.Recovery else EngineStart.Normal) {
         val startList = app.unbraid.data.Mullvad.listVersion // before any server is picked
         if (state.value.phase == VpnState.Phase.On) { // a repeated start (Always-on, tile)
             readFlags()
@@ -812,7 +812,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             if (setup.tailscale && store.tsStored) store.tsState
             // Due keys are replaced before any tunnel is built with them.
             // Not after a lost engine: no provider is asked then, so an edit, Pause or Disconnect never waits for one; [reload] asks right after.
-            var again = lost != null
+            var again = start.offline
             if (!again) Rotation.run(setup, { store.accounts.value }, store::replaceAccount)
             var accounts = store.accounts.value
             // The app's own tests get a fresh way in with each engine start (see apply); none until it runs.
@@ -837,7 +837,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             val installed = state.value
             state.value = VpnState(VpnState.Phase.On, System.currentTimeMillis(), installed.servers, blockedText(setup, picked.blocked), tsSuffix = lastInput?.tsSuffix,
                 lockdown = isLockdownEnabled, alwaysOn = isAlwaysOn, stuck = stuck(setup, picked.blocked), engine = starts,
-                applied = if (picked.blocked.values.none { it is LinkPicker.Waiting }) setup.hashCode() else 0, tsRouting = installed.tsRouting,
+                applied = if (!picked.needsProvider) setup.hashCode() else 0, tsRouting = installed.tsRouting,
                 tsAccounts = installed.tsAccounts, tailnetExclusions = installed.tailnetExclusions,
                 directFilterUnavailable = installed.directFilterUnavailable)
             stopWanted = false
@@ -1113,7 +1113,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         applied = setup
         appliedAccounts = accounts
         // A refusal is over once a setup runs again: a retry of the same one is judged afresh.
-        state.update { it.copy(applied = if (picked.blocked.values.none { it is LinkPicker.Waiting }) setup.hashCode() else it.applied, refused = 0) }
+        state.update { it.copy(applied = if (!picked.needsProvider) setup.hashCode() else it.applied, refused = 0) }
         rejected = null
         policyRecovery.applied()
         this.links = links
@@ -1308,8 +1308,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         ?.holdsEndpoint(store.setup.value.home.tailnets.singleOrNull(), state.value) == true
 
     // The control client keeps its pending node key in memory. An engine reload
-    // would invalidate the link already open in the browser. Coalesce queued
-    // work until registration ends. A new restriction must still block at once.
+    // would invalidate the link already open in the browser. Defer only work
+    // that needs no provider lookup. New restrictions still block at once.
     private fun deferForLogin(setup: Setup, accounts: Map<String, String>, seen: Long): Boolean {
         if (!loginInProgress()) return false
         val mustBlock = tailnetRefusal(setup) || setup != applied || accounts != appliedAccounts || seen != ranRestores ||
@@ -1354,12 +1354,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             store.refreshWaiting(System.currentTimeMillis(), ::installation)
             val (setup, seen) = store.policySnapshot()
             val accounts = store.accounts.value
-            if (deferForLogin(setup, accounts, seen)) return
             // [keep] was taken without the lock: only valid if nothing was installed since ([keepFrom]).
             val ready = pickLinks(setup, keep?.takeIf { keepFrom == generation } ?: links, accounts, avoid, offline = true)
             // Without a default route the install is refused at once (the running engine stays and the error says why),
             // before any provider is asked.
-            if (ready.blocked.values.none { it is LinkPicker.Waiting } || setup.defaultMissing) {
+            if (!ready.needsProvider || setup.defaultMissing) {
+                if (deferForLogin(setup, accounts, seen)) return
                 if (!retryCurrent()) return
                 install(srv, setup, ready, accounts, seen, pinRetry)
                 return
@@ -1400,7 +1400,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         lock.withLock {
             // Stopped, reloaded or edited during the provider calls: the newer state wins (the watcher reloads an edit).
             if (destroyed || state.value.phase != VpnState.Phase.On || generation != ask.generation || store.setup.value != ask.setup || store.accounts.value != ask.accounts || !retryCurrent()) return
-            if (deferForLogin(ask.setup, ask.accounts, ask.seen)) return
+            // A provider lookup can be what gets the browser online. Apply its
+            // result even during sign-in, including a failure that blocks the route.
             // A provider list read meanwhile may rule out a server picked from an older one (Mullvad-owned only): picked again.
             if (store.restoreGeneration != ask.seen || app.unbraid.data.ProtonDirectory.revocations.value != ask.protonVersion ||
                 !LinkPicker.stillSuits(ask.setup, picked.links, Providers::get)) { scope.launch { reload() }; return }
@@ -2947,10 +2948,12 @@ internal class DirectFilterRetry(private val scope: kotlinx.coroutines.Coroutine
     }
 }
 
+internal enum class EngineStart(val offline: Boolean) { Normal(false), Recovery(true) }
+
 /** Never release the Android tunnel between blocking the apps and starting from the saved setup. */
 internal class TailnetRestart(
     private val active: Boolean, private val block: () -> Boolean,
-    private val stop: () -> Unit, private val start: () -> Unit,
+    private val stop: () -> Unit, private val start: (EngineStart) -> Unit,
 ) {
     private suspend fun change(beforeStop: suspend () -> TsChange = { TsChange.Done }, save: () -> TsChange): TsChange {
         if (active && !block()) return TsChange.Changed
@@ -2960,7 +2963,9 @@ internal class TailnetRestart(
             return if (prepared != TsChange.Done) prepared else runCatching(save).getOrDefault(TsChange.SaveFailed)
         } finally {
             // Every intermediate save is restartable, including a verified block or a pending move.
-            if (active) start()
+            // Pick servers before starting registration so its link can survive.
+            // A failed start still keeps the blocking tunnel.
+            if (active) start(EngineStart.Normal)
         }
     }
 

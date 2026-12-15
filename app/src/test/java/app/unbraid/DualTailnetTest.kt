@@ -208,17 +208,17 @@ class DualTailnetTest {
     private fun report(ips: List<String>) = TsAccountStatus(binding, "Running",
         groups = listOf(TsGroup("", "", ips.map { TsPeer(it, "", "", "", listOf(it), true, false, false, false, 0) })))
 
-    @Test fun neverConfirmedReservesOnlyItsOwnSafeSuffixEvenAfterSignOut() {
-        val dns = TsDns.Live(TailnetDns(other.controlUrl!!, "", "", emptyList()), "own.example",
+    @Test fun pendingLoginCannotLearnNamesOrErasePriorReservations() {
+        val dns = TsDns.Live(TailnetDns(other.controlUrl!!, "network", "user", emptyList()), "new.example",
             unsafe + "search.example", setOf("split.example", "co.uk"))
-        val status = report(emptyList()).copy(suffix = "status.example", dns = dns)
-        val saved = status.reserveIn(input().setup)
-        val account = saved.home.tailnets.single()
-        assertEquals("own.example", account.suffix)
-        assertTrue(account.splitDns.isEmpty() && account.searchDomains.isEmpty())
-        assertSame(saved, status.copy(dns = null).reserveIn(saved))
+        val status = report(emptyList()).copy(suffix = "new-status.example", dns = dns, dnsReady = true)
+        val account = other.copy(suffix = "own.example", suffixHistory = listOf("status.example"),
+            splitDns = emptyList(), searchDomains = emptyList())
         for (state in listOf(TailnetState.Pending, TailnetState.SignedOutBlocked)) {
-            val c = live(input(account.copy(state = state)).setup)
+            val saved = input(account.copy(state = state)).setup
+            assertSame(saved, status.copy(dns = null, dnsReady = false).reserveIn(saved))
+            assertSame(saved, status.reserveIn(saved))
+            val c = live(saved)
             assertTrue(lookups(c, "host.own.example").isEmpty())
             assertTrue(lookups(c, "host.status.example").isEmpty())
             for (name in listOf("search.example", "split.example", "bbc.co.uk", "www.google.com"))
@@ -363,10 +363,9 @@ class DualTailnetTest {
                 val dns = TsDns.report("""{"available":true,"controlURL":"$control","tailnet":"$id","selfUser":"self","magicDNSSuffix":"$id.ts.net",
                     "routes":[$routes],"searchDomains":["search.$id.example","$id.ts.net"]}""")!!
                 assertEquals(TsDns.MAX_ROUTES, dns.rules.routes.size)
-                if (id == a) s = TsDns.publish(s, dns.rules, "Running", true)
+                if (id == a) s = pair(TsDns.publish(s, dns.rules, "Running", true))
                 s = TsAccountStatus(TsBinding(tag, 1, 1, null, null, emptySet()), "Running", dns = dns).reserveIn(s)
             }
-            s = pair(s)
             for (off in listOf(false, true)) {
                 val h = if (!off) s.home else s.home.copy(tsDns = null, tailscale = false,
                     tailnets = s.home.tailnets.map { it.copy(state = TailnetState.SignedOutBlocked) })
@@ -404,7 +403,7 @@ class DualTailnetTest {
 
     private fun magicResolver(address: String, approved: Boolean): Setup {
         val h = reviewedHome().copy(tsSuffixAllowed = "home.example".takeIf { approved })
-        val dns = TsDns.report("""{"available":true,"controlURL":"${h.tsControlUrl}","magicDNSSuffix":"home.example",
+        val dns = TsDns.report("""{"available":true,"controlURL":"${h.tsControlUrl}","tailnet":"first","selfUser":"a","magicDNSSuffix":"home.example",
             "routes":[{"domain":"home.example","resolvers":[{"addr":"$address"}]}]}""")!!
         return TsAccountStatus(TsBinding(Compiler.TS_TAG, 1, 1, null, null, emptySet()), "Running", dns = dns)
             .reserveIn(input().setup.copy(home = h.copy(tsDns = h.tsDns!!.copy(routes = dns.rules.routes))))
@@ -431,7 +430,7 @@ class DualTailnetTest {
             val routes = resolverCases.keys.mapIndexed { i, addr ->
                 """{"domain":"d$i.example","resolvers":[{"addr":"$addr"}]}"""
             } + """{"domain":"home.example","resolvers":[{"addr":"https://[::ffff:100.100.100.100]/dns-query"}]}"""
-            val dns = TsDns.report("""{"available":true,"controlURL":"${home.tsControlUrl}","magicDNSSuffix":"home.example",
+            val dns = TsDns.report("""{"available":true,"controlURL":"${home.tsControlUrl}","tailnet":"first","selfUser":"a","magicDNSSuffix":"home.example",
                 "routes":[${routes.joinToString()}]}""")!!
             val saved = TsAccountStatus(TsBinding(Compiler.TS_TAG, 1, 1, null, null, emptySet()), "Running", dns = dns)
                 .reserveIn(Setup(home = home.copy(tsSuffixAllowed = "home.example"))).home.tailnets.single()
@@ -718,7 +717,7 @@ class DualTailnetTest {
     @Test fun privateSingleLabelSuffixIsReservedButPublicEndingsAreIgnored() {
         fun answer(end: String): List<String> {
             val dns = TsDns.report("""{"available":true,"controlURL":"https://control.example","magicDNSSuffix":"$end","routes":[]}""")
-            val s = report(emptyList()).copy(dns = dns).reserveIn(input().setup)
+            val s = report(emptyList()).copy(dns = dns).reserveIn(input(reviewed).setup)
             return lookups(live(s), "host.$end", "TXT")
         }
         assertTrue(answer("corp").isEmpty())
@@ -734,7 +733,8 @@ class DualTailnetTest {
             val old = live(s)
             val ip = if (first) address else own
             val tag = if (first) Compiler.TS_TAG else "ts-b"
-            val status = report(listOf(ip.substringBefore('/'))).copy(binding = TsBinding(tag, 1, 1, null, null, emptySet()))
+            val status = report(listOf(ip.substringBefore('/'))).copy(binding = TsBinding(tag, 1, 1, null, null, emptySet()),
+                dns = if (first) TsDns.Live(s.home.tsDns!!, null, emptyList(), emptySet()) else null)
             assertTrue(old.rules("route").any { it["outbound"] != null && ip in it.list("ip_cidr") })
             var held = false
             // Hold the service's real lifecycle mutex. No install or provider callback can run.
@@ -760,7 +760,7 @@ class DualTailnetTest {
     }
 
     @Test fun suffixRotationSurvivesSignOutFailedWriteRestartAndFilterBootstrap() = withStore { store, reopen, dir ->
-        val s = input().setup
+        val s = input(reviewed).setup
         assertTrue(store.update { s })
         fun changed(status: String, dns: String) = report(emptyList()).copy(suffix = status,
             dns = TsDns.Live(TailnetDns(other.controlUrl!!, "", "", emptyList()), dns, emptyList(), emptySet()))

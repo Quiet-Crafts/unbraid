@@ -106,14 +106,21 @@ class BrowserLoginTest {
         assertFalse(a.matches(extra.copy(state = TailnetState.SignedOutBlocked)))
     }
 
-    @Test fun onlyTheFirstBoundLinkStartsTheFiveMinutes() {
-        begin()
+    @Test fun missingLinkCannotHoldTheEndpointForever() {
+        val waiting = vpn(pending.copy(loginUrl = null))
+        assertTrue(begin().holdsEndpoint(extra, waiting))
         login.observe(extra, first)
         login.observe(extra, pending.copy(loginUrl = " "))
-        now += 600_000
-        assertEquals(Phase.Waiting, login.current()!!.phase)
+        now += 300_000
+        assertEquals(Phase.TimedOut, login.current()!!.phase)
+        assertFalse(login.current()!!.holdsEndpoint(extra, waiting))
+    }
+
+    @Test fun receivingOrReplacingALinkDoesNotExtendTheFiveMinutes() {
+        begin()
+        now += 120_000
         login.observe(extra, pending)
-        now += 299_999
+        now += 179_999
         login.observe(extra, pending.copy(loginUrl = "https://control.example/new"))
         val a = login.current()!!
         val shown = login.offer(a, extra, vpn(pending))!!

@@ -37,7 +37,9 @@ object LinkPicker {
     class KeyLeftOut(name: String) : AuthException("Add the config for $name again in Settings, Providers & servers")
 
     /** [blocked]: routes that got no tunnel, with why; their apps are blocked until one is found ([Compiler.Input.blocked]). */
-    class Result(val links: Map<String, Link>, val remember: Map<String, Link>, val blocked: Map<String, Exception> = emptyMap())
+    class Result(val links: Map<String, Link>, val remember: Map<String, Link>, val blocked: Map<String, Exception> = emptyMap()) {
+        val needsProvider get() = blocked.values.any { it is Waiting }
+    }
 
     /**
      * A tunnel's server identity, provider and server address: whether routes share its server ([alone]), the port steps of

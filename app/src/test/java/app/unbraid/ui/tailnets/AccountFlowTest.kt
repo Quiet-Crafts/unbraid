@@ -346,6 +346,134 @@ class AccountFlowTest {
         assertNull(stopped.withAccounts(vpn().tsAccounts).tailnetReconnect)
     }
 
+    @Test fun browserReturnPicksFastestServersBeforeTheLoginCanDeferReloads() = withStore { store, _ ->
+        val saved = flow().review!!.applyChoice(home)!!
+        val blocked = saved.tailnets.single().copy(state = TailnetState.SignedOutBlocked, browserSignIn = true)
+        val routes = listOf(Route("default", Location()), Route("browser", Location(countryCode = "NL")))
+        assertTrue(store.update { Setup(home = saved.copy(tailnets = listOf(blocked)), routes = routes,
+            defaultRoute = routes.first().id, apps = mapOf("example.browser" to routes.last().id)) })
+        val provider = object : Provider by Nord {
+            override fun connect(loc: Location, account: String): WgLink {
+                assertEquals("Fastest", loc.label)
+                val host = if (loc.countryCode == null) "192.0.2.1" else "192.0.2.2"
+                val server = Server("Test", "server.example", host, "", 0)
+                return WgLink(server, WgPeer("Test", "", emptyList(), "", endpoint = host, allowedIps = emptyList()))
+            }
+        }
+        var picked: LinkPicker.Result? = null
+        val restart = TailnetRestart(true, { true }, {}, { start ->
+            val setup = store.setup.value
+            assertTrue(BrowserLogin.shared.current()!!.matches(setup.home.tailnets.single()))
+            picked = LinkPicker.pick(setup, emptyMap(), null, emptyMap(), mapOf(Nord.id to "fixture"),
+                emptyMap(), offline = start.offline) { provider }
+        })
+        try {
+            assertEquals(TsChange.Done, runBlocking { restart.signInAgain(store, blocked, null) })
+            assertEquals(routes.map { it.id }.toSet(), picked!!.links.keys)
+            assertTrue(picked!!.blocked.isEmpty())
+        } finally { ExtraLogin.cancel(blocked.id) }
+    }
+
+    @Test fun refusedFirstReturnCannotClaimSecondDevicesBeforeIdentityCheck() = refusedFirstReturn(true)
+    @Test fun refusedFirstReturnCannotClaimSecondDevicesAfterIdentityCheck() = refusedFirstReturn(false)
+
+    private fun refusedFirstReturn(peersFirst: Boolean) = withStore { store, reopen ->
+        val left = status(Compiler.TS_TAG, first, 1, 2)
+        val right = status("ts-b", second.copy(controlUrl = first.controlUrl), 3, 4)
+        val original = home.copy(tailnets = listOf(extra.copy(controlUrl = null)))
+        val saved = flow(original, vpn(left, right)).review!!.applyChoice(original)!!
+        val pending = saved.blockFirst().copy(tailscale = true)
+        assertTrue(store.update { Setup(home = pending) })
+        val state = kotlinx.coroutines.flow.MutableStateFlow(vpn(TsAccountStatus(left.binding), right).copy(engine = 1))
+        fun publish(report: TsAccountStatus) {
+            val effects = state.value.publishStatus(report, 1, store.setup.value, null, null, null, null, false)!!
+            assertTrue(effects.status.saveRefusals(store) {})
+            state.publishTs(effects, { assertTrue(store.update(it)) }, {})
+        }
+        val wrong = right.copy(binding = left.binding, dns = right.dns!!.copy(suffix = "wrong.example",
+            searchDomains = listOf("search.wrong.example"), splitDomains = setOf("split.wrong.example")))
+        val peers = wrong.copy(dns = null, dnsReady = false)
+        publish(if (peersFirst) peers else peers.copy(groups = emptyList()))
+        publish(wrong)
+        val refused = flow(store.setup.value.home, state.value)
+        assertNotNull(refused.input.firstLoginProblem)
+        assertNull(refused.check())
+        if (!peersFirst) publish(peers.copy(sequence = 2))
+        val after = reopen().setup.value.home
+        assertEquals(listOf(address(3), address(4)), after.tailnets.single().confirmed)
+        assertEquals(pending.tailnets, after.tailnets)
+        assertEquals(saved.tsDualList, after.tsDualList)
+        assertTrue(Compiler.TailnetGrants(after).first.isEmpty())
+
+        val correct = left.copy(sequence = 3, dns = left.dns!!.copy(suffix = "accepted.example"))
+        publish(correct.copy(dns = null, dnsReady = false))
+        publish(correct)
+        val live = vpn(correct, right.copy(sequence = 3))
+        val ready = flow(store.setup.value.home, live)
+        assertEquals(TsChange.Done, live.confirmReview(store, ready.review!!))
+        val confirmed = reopen().setup.value.home
+        assertTrue("accepted.example" in confirmed.tailnets.single().firstDomains)
+        assertTrue(confirmed.tailnets.single().disputed.isEmpty())
+        assertEquals(Compiler.TailnetGrants(saved).second, Compiler.TailnetGrants(confirmed).second)
+    }
+
+    @Test fun refusedLoginStillHidesThisPhonesOtherNodeFromFirstDevices() {
+        val left = status(Compiler.TS_TAG, first, 1, 8)
+        val wrong = status("ts-b", first, 1).copy(self = peer(8).copy(hostName = "other-node"))
+        val input = flow(home, vpn(left, wrong)).input
+        assertTrue(input.second!!.devices.isEmpty())
+        assertEquals(listOf(ip(1)), input.first.devices.map { it.address })
+    }
+
+    @Test fun refusedReturnCannotClaimFirstDevicesBeforeIdentityCheck() = refusedReturn(true)
+    @Test fun refusedReturnCannotClaimFirstDevicesAfterIdentityCheck() = refusedReturn(false)
+
+    private fun refusedReturn(peersFirst: Boolean) = withStore { store, reopen ->
+        val left = status(Compiler.TS_TAG, first, 1, 2)
+        val right = status("ts-b", second.copy(controlUrl = first.controlUrl), 3, 4)
+        val original = home.copy(tailnets = listOf(extra.copy(controlUrl = null, browserSignIn = true)))
+        val saved = flow(original, vpn(left, right)).review!!.applyChoice(original)!!
+        val blocked = saved.tailnets.single().copy(state = TailnetState.SignedOutBlocked)
+        assertTrue(store.update { Setup(home = saved.copy(tailnets = listOf(blocked))) })
+        try {
+            assertEquals(TsChange.Done, ExtraLogin.signIn(store, blocked, null))
+            val pending = store.setup.value.home
+            val binding = TsBinding("ts-b", 1, 1, null, blocked.identity, emptySet())
+            val wrong = left.copy(binding = binding, dns = TsDns.Live(first, "wrong.example",
+                listOf("search.wrong.example"), setOf("split.wrong.example")))
+            val waiting = vpn(left, TsAccountStatus(binding)).copy(engine = 1)
+            val state = kotlinx.coroutines.flow.MutableStateFlow(waiting)
+            fun publish(report: TsAccountStatus) {
+                val effects = state.value.publishStatus(report, 1, store.setup.value, null, null, null, null, false)!!
+                assertTrue(effects.status.saveRefusals(store) {})
+                state.publishTs(effects, { assertTrue(store.update(it)) }, {})
+            }
+            val peers = wrong.copy(dns = null, dnsReady = false)
+            publish(if (peersFirst) peers else peers.copy(groups = emptyList()))
+            publish(wrong)
+            val refused = flow(store.setup.value.home, state.value)
+            assertNull(refused.check())
+            assertEquals(IdentityAction.AnotherKey, refused.card(true).primary)
+            assertTrue(refused.input.addressBook().shared.isEmpty())
+            assertTrue(refused.input.second!!.devices.isEmpty())
+            if (!peersFirst) publish(peers.copy(sequence = 2))
+            val after = reopen().setup.value.home
+            assertEquals(saved.tsDualList, after.tsDualList)
+            assertEquals(pending, after)
+            assertEquals(TsChange.Done, ExtraLogin.signIn(store, after.tailnets.single(), null))
+            val live = vpn(left, right)
+            val ready = flow(store.setup.value.home, live)
+            assertNotNull(ready.check())
+            assertEquals(saved.tsDualList, ready.input.addressText().claims(0))
+            assertEquals(blocked.confirmed, ready.input.addressText().claims(1))
+            assertTrue(ready.input.addressBook().shared.isEmpty())
+            assertEquals(TsChange.Done, live.confirmReview(store, ready.review!!))
+            val confirmed = reopen().setup.value.home
+            assertTrue(confirmed.tailnets.single().disputed.isEmpty())
+            assertEquals(saved.tsDualList.toSet(), Compiler.TailnetGrants(confirmed).first)
+        } finally { ExtraLogin.cancel(blocked.id) }
+    }
+
     @Test fun cancellingBrowserReturnKeepsTheAccountSignedOut() = withStore { store, reopen ->
         val saved = flow().review!!.applyChoice(home)!!
         val blocked = saved.tailnets.single().copy(state = TailnetState.SignedOutBlocked, browserSignIn = true)
@@ -353,6 +481,9 @@ class AccountFlowTest {
         assertEquals(TsChange.Done, ExtraLogin.signIn(store, blocked, null))
         val waiting = vpn(right = b.copy(backendState = "NeedsLogin", dns = null, dnsReady = false))
         val close = store.setup.value.cancelBrowserReturn(BrowserLogin.shared.current())!!
+        // A report may already be queued when the user cancels, even for the right identity.
+        val late = status("ts-b", second, 1, 2).copy(suffix = "cancelled.example")
+        assertTrue(late.saveRefusals(store) { fail("cancelled report changed the tunnel") })
         val restart = TailnetRestart(true, { true }, {}, {})
         assertEquals(TsChange.Done, runBlocking { restart.remove(store, close, { true }, { fail(it) }) })
         assertNull(BrowserLogin.shared.current())
@@ -360,6 +491,9 @@ class AccountFlowTest {
         assertEquals(AccountState.SignedOut, flow(after, waiting).input.second!!.state)
         assertEquals(blocked.identity, after.tailnets.single().identity)
         assertEquals(blocked.confirmed, after.tailnets.single().confirmed)
+        assertEquals(saved.tsDualList, after.tsDualList)
+        assertEquals(blocked.disputed, after.tailnets.single().disputed)
+        assertEquals(blocked.suffix, after.tailnets.single().suffix)
     }
 
     @Test fun failedStartOrLoginExplainsHowToRetry() {

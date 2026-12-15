@@ -12,6 +12,7 @@ import app.unbraid.data.TailnetIdentity
 import app.unbraid.data.TailnetState
 import app.unbraid.data.TailnetDns
 import app.unbraid.data.MAX_TAILNET_HOSTS
+import app.unbraid.data.canCancelTailnetSetup
 import app.unbraid.data.complete
 import app.unbraid.data.verifiedSoleOwner
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -244,8 +245,8 @@ internal fun VpnState.confirmReview(store: Store, shown: TailnetReview): TsChang
     val home = setup.home
     if (tailnetReview(home)?.review != shown.copy(choice = null)) return TsChange.Changed
     val next = shown.applyChoice(home) ?: return TsChange.Changed
-    // The pending binding expires at this write. Include its current names before opening either grant.
-    val reviewed = setup.copy(home = next)
+    // Either binding may have been pending. Reserve both verified snapshots in the same write.
+    val reviewed = tsAccounts.getValue(Compiler.TS_TAG).reserveIn(setup.copy(home = next))
     val extra = tsAccounts.getValue("ts-${shown.id}")
     return store.confirmTailnets(home, extra.reserveIn(reviewed).home).also {
         if (it == TsChange.Done) BrowserLogin.shared.cancel(shown.id)
@@ -265,21 +266,29 @@ internal fun TsAccountStatus.newAddressCount(home: Home): Int {
     return addresses().distinct().count { it !in known && it.removeSuffix("/32") !in self }
 }
 
-/** Only an account's own suffix can reserve names before review. Never trust a new login
- * to extend the old login's split or search domains. */
+/** Before the first joint review the existing single login can already supply
+ * names. It has no grants to dispute and must match its saved DNS identity. */
+private fun Home.verifiedFirstReport(account: TailnetAccount, live: TailnetDns?): Boolean {
+    if (confirmedFirst(live) != null) return true
+    if (!canCancelTailnetSetup(account.id) || !tailscale || account.firstSignedOut || account.firstReviewPending) return false
+    val owner = tsDns?.takeIf { it.confirmed }?.identity() ?: return false
+    return owner.complete() && TsDns.sameServer(tsControlUrl, owner.server) && live?.confirmed == true && live.identity() == owner
+}
+
+/** A pending node can report another account's entire directory before its identity
+ * arrives. Keep it live for review only. confirmReview reserves the accepted snapshot. */
 internal fun TsAccountStatus.reserveIn(setup: Setup): Setup {
     val account = setup.home.tailnets.singleOrNull() ?: return setup
     if (!running) return setup
     val first = binding.tag == Compiler.TS_TAG
-    if (!first && (binding.tag != "ts-${account.id}" || account.state == TailnetState.SignedOutBlocked)) return setup
-    val confirmed = account.state == TailnetState.Confirmed
+    if (first) {
+        if (!setup.home.verifiedFirstReport(account, dns?.rules)) return setup
+    } else if (binding.tag != "ts-${account.id}" || !account.confirmedExtra()) return setup
     val granted = if (first) account.confirmed else setup.home.tsDualList
     // A formerly remote address can also become this phone's own on the same account.
-    val collisions = if (confirmed || setup.home.confirmedFirst() != null) {
-        val own = if (first) setup.home.tsDualList else account.confirmed
-        val shared = if (granted.isEmpty()) emptySet() else TailnetClaims.disputed(addresses().asIterable(), granted)
-        shared + TailnetClaims.disputed(self?.ips.orEmpty(), own)
-    } else emptySet()
+    val own = if (first) setup.home.tsDualList else account.confirmed
+    val shared = if (granted.isEmpty()) emptySet() else TailnetClaims.disputed(addresses().asIterable(), granted)
+    val collisions = shared + TailnetClaims.disputed(self?.ips.orEmpty(), own)
     val restricted = if (collisions.isEmpty()) account else account.copy(
         disputed = (account.disputed + collisions).distinct(), confirmed = account.confirmed - collisions)
     fun withAccount(next: TailnetAccount): Setup {
@@ -305,16 +314,14 @@ internal fun TsAccountStatus.reserveIn(setup: Setup): Setup {
     }
     // Status and DNS arrive separately. A status-only callback must not undo the DNS answer.
     val suffixes = listOfNotNull(dns?.suffix, account.suffix, suffix).mapNotNull(TsDns::reservation).distinct()
-    val routes = account.splitDns.filter { account.reviewed && TsDns.reservation(it.names) != null }.toMutableList()
+    val routes = account.splitDns.filter { TsDns.reservation(it.names) != null }.toMutableList()
     val names = routes.mapTo(mutableSetOf()) { it.names }
-    val split = if (confirmed) dns?.splitDomains.orEmpty() else emptySet()
-    if (account.reviewed) for (name in split.mapNotNull(TsDns::reservation)) {
+    for (name in dns?.splitDomains.orEmpty().mapNotNull(TsDns::reservation)) {
         if (names.add(name)) routes += TsDnsRoute(name, emptyList(), applies = false)
     }
-    val search = if (confirmed) dns?.searchDomains.orEmpty() else emptyList()
     val history = (account.suffixHistory + suffixes.drop(1)).mapNotNull(TsDns::reservation).distinct()
     val next = restricted.copy(suffix = suffixes.firstOrNull(), suffixHistory = history, splitDns = routes,
-        searchDomains = if (account.reviewed) (account.searchDomains + search).mapNotNull(TsDns::reservation).distinct() else emptyList())
+        searchDomains = (account.searchDomains + dns?.searchDomains.orEmpty()).mapNotNull(TsDns::reservation).distinct())
     return withAccount(next)
 }
 

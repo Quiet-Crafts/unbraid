@@ -9,6 +9,7 @@ import app.unbraid.data.Link
 import app.unbraid.data.Location
 import app.unbraid.data.NordApi
 import app.unbraid.data.Provider
+import app.unbraid.data.Profile
 import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
@@ -62,6 +63,35 @@ class LinkPickerTest {
     private val b = server("bb", "203.0.113.9")
     /** Server [a]'s tunnel, as Automatic's port steps count it ([LinkPicker.serverKey]). */
     private val ka = "fake|${a.ip}"
+
+    @Test fun loginReloadNeedsProviderForEditsProfileSwitchesRetriesAndDeadServers() {
+        val provider = Fake(listOf(a, b))
+        val accounts = mapOf(provider.id to "acc")
+        val route = Route("browser", Location(provider.id))
+        val other = Route("wifi", Location(provider.id, countryCode = "NL"))
+        val saved = setup(route).copy(routes = listOf(route, other), profiles = listOf(Profile("Wi-Fi", other.id)))
+        val current = pick(saved, provider).links
+        assertEquals(setOf(route.id), current.keys)
+        fun offline(s: Setup, keep: Map<String, Link>) =
+            LinkPicker.pick(s, keep, saved, accounts, accounts, emptyMap(), offline = true) { provider }
+        assertFalse(offline(saved, current).needsProvider)
+        val edit = saved.copy(routes = listOf(route.copy(loc = other.loc)))
+        val wifi = saved.use("Wi-Fi")
+        for ((s, keep) in listOf(edit to current, wifi to current, saved to emptyMap())) {
+            val ready = offline(s, keep)
+            assertTrue(ready.needsProvider)
+            assertEquals(setOf(s.defaultRoute), ready.blocked.keys)
+            assertTrue(ready.links.isEmpty())
+        }
+        provider.online = false
+        val failed = pick(saved, provider)
+        assertTrue(failed.links.isEmpty())
+        assertEquals(setOf(route.id), failed.blocked.keys)
+        assertTrue(offline(saved, failed.links).needsProvider)
+        provider.online = true
+        val moved = LinkPicker.pick(saved, emptyMap(), saved, accounts, accounts, emptyMap(), avoid = setOf(ka)) { provider }
+        assertEquals(b, moved.links.getValue(route.id).server)
+    }
 
     @Test fun unpinnedCollisionMovesToAnotherServerByIpNotHostname() {
         val p = Fake(listOf(a, b))

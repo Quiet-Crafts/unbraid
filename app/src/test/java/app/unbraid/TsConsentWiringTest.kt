@@ -24,6 +24,22 @@ class TsConsentWiringTest {
 
     @Test fun restoreGuardsNativeStart() = guardedStart("restoreLastGood")
 
+    @Test fun plannedRestartPassesItsStartModeThroughToTheFirstServerPick() {
+        val restart = body("changeTailnet").substringAfter("start={start->", "").substringBefore("withContext(")
+        assertTrue(restart.contains("lost=") && restart.contains("connect(start=start)"))
+        val connect = body("connect").substringBefore("while(!destroyed")
+        assertTrue(connect.contains("varagain=start.offline"))
+        assertTrue(connect.contains("pickLinks(setup,emptyMap(),accounts,offline=again)"))
+    }
+
+    @Test fun browserLoginCanDeferOnlyReloadsThatNeedNoProviderCall() {
+        val reload = body("reload")
+        assertTrue(reload.contains("if(!ready.needsProvider||setup.defaultMissing){if(deferForLogin(setup,accounts,seen))return"))
+        assertTrue(reload.indexOf("deferForLogin(") == reload.lastIndexOf("deferForLogin("))
+        assertTrue(reload.contains("pickLinks(setup,keep?.takeIf{keepFrom==generation}?:links,accounts,avoid,offline=true)"))
+        assertTrue(reload.contains("install(ask.srv,ask.setup,picked,ask.accounts,ask.seen,pinRetry)"))
+    }
+
     @Test fun pendingStartsAndCollisionPublicationWaitForTheBlockingTunnel() {
         for (name in listOf("apply", "restoreLastGood")) {
             val guard = body(name).substringAfter("startWithGrants(", "").substringBefore("srv.startOrReloadService")
