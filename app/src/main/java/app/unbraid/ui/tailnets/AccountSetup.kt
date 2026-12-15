@@ -1,0 +1,78 @@
+package app.unbraid.ui.tailnets
+
+import app.unbraid.data.TailnetIdentity
+import app.unbraid.vpn.TsLogin
+
+internal data class AddText(
+    val controlUrl: String?, val error: String?, val enabled: Boolean,
+    val title: String = "Add account", val label: String = "Name on this phone", val hint: String = "Only you see this name.",
+    val server: String = "Server", val defaultServer: String = "Tailscale", val key: String = "Auth key",
+    val keyHint: String = "Make it in the other account: admin console › Settings › Keys. unbraid erases it after sign-in.",
+    val submit: String = "Sign in",
+    val browser: AccountRow = AccountRow("Sign in with your browser", "Not in this test build yet · use an auth key"),
+    val caption: String = "Using Headscale? Change the server first. After you sign in, unbraid shows which account " +
+        "the server reports and asks before using it.",
+)
+
+internal fun AccountsUi.addText(label: String, server: String, hasKey: Boolean, busy: Boolean): AddText {
+    val url = server.takeIf { it.isNotBlank() }?.let { TsLogin.control(it)?.url }
+    val error = when {
+        second != null -> "Two accounts at most."
+        exits.isNotEmpty() -> "Move ${count(exits.size, "route")} first"
+        server.isNotBlank() && url == null -> "Use a full https:// address"
+        else -> null
+    }
+    return AddText(url, error, !busy && label.isNotBlank() && hasKey && error == null)
+}
+
+internal enum class IdentityAction { Use, AnotherKey, Check, TryAnother, Cancel, Remove }
+internal data class IdentityText(
+    val title: String, val rows: List<AccountRow>, val message: String,
+    val confirm: String, val primary: IdentityAction, val dismiss: String, val secondary: IdentityAction,
+    val intro: String? = "The server reports this sign-in:",
+)
+
+private fun String.known() = trim().lowercase() !in setOf("", "-", "unknown", "null", "<nil>", "undefined")
+
+internal fun TailnetIdentity?.complete() = this != null && server.known() && network.known() && user.known()
+
+internal fun TailnetIdentity.sameNetwork(other: TailnetIdentity) =
+    network.trim().trimEnd('.').equals(other.network.trim().trimEnd('.'), ignoreCase = true)
+
+/** For a return sign-in, supply the saved identity separately from the fresh self report. */
+internal fun identityText(other: AccountUi, candidate: AccountUi, expected: TailnetIdentity? = null): IdentityText {
+    val label = candidate.label
+    val existing = other.label
+    val id = candidate.identity
+    val peer = other.identity
+    if (candidate.state == AccountState.Approval) {
+        return IdentityText("Waiting for approval", emptyList(), candidate.state.text,
+            "Check again", IdentityAction.Check, "Cancel", IdentityAction.Cancel, intro = null)
+    }
+    if (id == null || !id.complete() || peer == null || !peer.complete()) {
+        if (expected != null || id.complete()) {
+            val missing = if (!id.complete()) label else existing
+            return IdentityText(AccountState.Pending.text, emptyList(),
+                "unbraid cannot verify the network and user for $missing yet. Nothing is sent to $label.",
+                "Check again", IdentityAction.Check, "Cancel", IdentityAction.Cancel, intro = null)
+        }
+        val pending = candidate.copy(state = AccountState.Pending).notice(existing)!!
+        return IdentityText(AccountState.Pending.text, emptyList(), pending.text, pending.button, IdentityAction.Check,
+            pending.remove!!, IdentityAction.Remove, intro = null)
+    }
+    val details = listOf(AccountRow("Server", id.server), AccountRow("Network", id.network), AccountRow("Signed in as", id.user))
+    if (expected != null && id != expected) {
+        return IdentityText("This is a different account", details,
+            "Only ${expected.user} on ${expected.network} brings $label back. Its addresses stay blocked.",
+            "Use another key", IdentityAction.AnotherKey, "Cancel", IdentityAction.Cancel)
+    }
+    if (id.sameNetwork(peer)) {
+        return IdentityText("Already here as $existing", details + AccountRow("Same as", existing),
+            "This key was made in $existing's network. Nothing was added and $existing is unchanged. " +
+                "Make a key in the other account and try again.",
+            "Use another key", IdentityAction.AnotherKey, "Cancel", IdentityAction.Cancel)
+    }
+    return IdentityText("Is this the right account?", listOf(AccountRow("Your name", label)) + details,
+        "Nothing reaches $label until you confirm. Next you choose which of its devices apps may reach.",
+        "Use this account", IdentityAction.Use, "Try another account", IdentityAction.TryAnother)
+}
