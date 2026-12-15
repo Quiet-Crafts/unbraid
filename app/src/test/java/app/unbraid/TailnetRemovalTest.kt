@@ -543,19 +543,38 @@ class TailnetRemovalTest {
         assertEquals("added", disk.openTs(SECOND, 3))
     }
 
+    @Test fun providerRoutesAndWifiProfilesDependOnlyOnTheirFiltersOwner() {
+        val s = pair.copy(defaultRoute = "a", routes = listOf(Route("a"), Route("b", Location(country = "Music"))),
+            profiles = listOf(Profile("Home", "a"), Profile("Mobile", "b"), Profile("Test", DIRECT)),
+            onWifi = mapOf("example" to "Home"))
+        for (first in listOf(false, true)) {
+            assertTrue(s.forgetImpact(first).profiles.isEmpty())
+            assertTrue(s.forgetImpact(first).routes.isEmpty())
+        }
+        val filtered = s.copy(prefs = Prefs(filter = Filter(Filters.OWN, RIGHT, routes = true)))
+        assertTrue(filtered.forgetImpact(true).routes.isEmpty())
+        assertEquals(listOf("Default route", "Music"), filtered.forgetImpact(false).routes)
+        assertEquals(listOf("Home (WiFi)", "Mobile"), filtered.forgetImpact(false).profiles)
+        val directApp = s.copy(profiles = s.profiles + Profile("Work", "b", mapOf("app.mail" to DIRECT)),
+            prefs = Prefs(filter = Filter(Filters.OWN, LEFT, apps = mapOf("app.mail" to true))))
+        assertEquals(listOf("Work"), directApp.forgetImpact(true).profiles)
+        assertTrue(directApp.forgetImpact(true).routes.isEmpty())
+        assertTrue(directApp.forgetImpact(false).profiles.isEmpty())
+    }
+
     @Test fun previewCoversSavedRoutesWifiAndDraftsWithoutPeerNamesAndRejectsStaleConfirmation() {
         val s = pair.copy(defaultRoute = "a", routes = listOf(Route("a"), Route("b", Location(country = "Music")),
             Route("c", tsName = "private device", tsExit = LEFT)),
             profiles = listOf(Profile("Weekend", "a"), Profile("Home", "b"), Profile("New", "", added = listOf("c"))),
             onWifi = mapOf("private network" to "Home"))
         val impact = s.forgetImpact(first = true)
-        assertEquals(listOf("Default route", "Music", "Tailscale exit route"), impact.routes)
-        assertEquals(listOf("Weekend", "Home (WiFi)", "New (draft)"), impact.profiles)
+        assertEquals(listOf("Tailscale exit route"), impact.routes)
+        assertEquals(listOf("New (draft)"), impact.profiles)
         val second = s.forgetImpact(first = false)
-        assertEquals(listOf("Weekend", "Home (WiFi)"), second.profiles)
-        assertEquals(listOf("Default route", "Music"), second.routes)
+        assertTrue(second.profiles.isEmpty())
+        assertTrue(second.routes.isEmpty())
         val text = impact.forgetText("First account", "Second").paragraphs.joinToString()
-        assertTrue("3 routes" in text && "3 profiles" in text && "private" !in text)
+        assertTrue("1 route" in text && "1 profile" in text && "private" !in text)
         assertTrue("a device in Second" in text)
         assertTrue(signOutText("Second").paragraphs.any { "stay blocked" in it })
         val store = seed()

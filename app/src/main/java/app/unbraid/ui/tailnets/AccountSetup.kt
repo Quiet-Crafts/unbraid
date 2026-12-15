@@ -81,7 +81,7 @@ internal data class IdentityText(
 
 private fun String.known() = trim().lowercase() !in setOf("", "-", "unknown", "null", "<nil>", "undefined")
 
-private val userId = Regex("userid:[0-9]+", RegexOption.IGNORE_CASE)
+private val userId = Regex("(?:userid:)?[0-9]+", RegexOption.IGNORE_CASE)
 internal val TailnetIdentity.loginText get() = listOfNotNull(login, user).map { it.trim() }
     .firstOrNull { it.known() && !userId.matches(it) } ?: "this account"
 

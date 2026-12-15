@@ -1,5 +1,6 @@
 package app.unbraid
 
+import app.unbraid.data.AppIdentity
 import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
 import app.unbraid.data.DnsRule
@@ -12,6 +13,7 @@ import app.unbraid.data.Manual
 import app.unbraid.data.Nord
 import app.unbraid.data.OvpnLink
 import app.unbraid.data.Prefs
+import app.unbraid.data.Profile
 import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
@@ -20,17 +22,36 @@ import app.unbraid.data.Socks5Profile
 import app.unbraid.data.SsHop
 import app.unbraid.data.SsLink
 import app.unbraid.data.SsProfile
+import app.unbraid.data.TailnetAccount
 import app.unbraid.data.TailnetDns
 import app.unbraid.data.TsDnsRoute
 import app.unbraid.data.TsDnsServer
 import app.unbraid.data.TsLink
 import app.unbraid.data.WgConf
 import app.unbraid.data.WgLink
+import app.unbraid.data.checkedApps
+import app.unbraid.vpn.AutoSwitch
 import app.unbraid.vpn.Compiler
+import app.unbraid.vpn.FakePool
+import app.unbraid.vpn.TsAccountStatus
+import app.unbraid.vpn.TsBinding
+import app.unbraid.vpn.TsDns
+import app.unbraid.vpn.TsGroup
+import app.unbraid.vpn.TsPeer
+import app.unbraid.vpn.VpnState
+import app.unbraid.vpn.applyChoice
+import app.unbraid.vpn.applyingSetup
 import app.unbraid.vpn.engineConfig
 import app.unbraid.vpn.forEngineStart
-import app.unbraid.vpn.FakePool
+import app.unbraid.vpn.tailnetReview
 import app.unbraid.vpn.verifiedSetup
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -38,12 +59,11 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
-import java.io.File
 
 /**
  * Every shape [Compiler.compile] produces, handed to a real sing-box binary (`check -c`) exactly as compiled: nothing is
@@ -107,6 +127,134 @@ class EngineConfigMatrixTest {
     }
 
     private fun nl() = Route("nl", Location("nord", 153, "NL", "Netherlands"))
+
+    private val lab = "100.64.0.1"
+    private val peers = listOf("100.75.1.9", "100.120.2.17")
+    private val conflict = "100.73.3.68"
+    private val v6 = "fd7a:115c:a1e0::1"
+
+    private fun phone(reverse: Boolean, block: Boolean = false): Setup {
+        val official = TailnetDns("https://controlplane.tailscale.com", tsSuffix, "userid:1", emptyList())
+        val hosted = TailnetDns("https://control.example:8443", "lab.example", "userid:2", emptyList())
+        val first = if (reverse) hosted else official
+        val second = if (reverse) official else hosted
+        fun report(tag: String, rules: TailnetDns): TsAccountStatus {
+            val ips = if (rules == hosted) listOf(lab) else peers
+            val devices = (ips + conflict).mapIndexed { i, ip ->
+                val addresses = if (rules == hosted) listOf(ip) else listOf(ip, "fd7a:115c:a1e0::${i + 1}")
+                TsPeer("node$i", "node$i", "", "", addresses, ip !in peers, false, false, false, 0)
+            }
+            return TsAccountStatus(TsBinding(tag, 1, 1, null, null, emptySet()), "Running",
+                groups = listOf(TsGroup("", "", devices)), dnsReady = true, dns = TsDns.Live(rules, null, emptyList(), emptySet()))
+        }
+        val pending = Home(tailscale = true, tsControlUrl = first.controlUrl.takeIf { reverse }, tsDns = first,
+            tailnets = listOf(TailnetAccount("b2", "Second", second.controlUrl.takeUnless { reverse }, browserSignIn = true)))
+        val state = VpnState(tsAccounts = mapOf(Compiler.TS_TAG to report(Compiler.TS_TAG, first), SECOND to report(SECOND, second)))
+        val home = state.tailnetReview(pending)!!.review!!.applyChoice(pending)!!
+        assertEquals(listOf("$conflict/32"), home.tailnets.single().disputed)
+        val apps = mapOf("app.video" to "al", "app.news" to "it", "app.reader" to "it",
+            "app.direct" to DIRECT, "app.mail" to DIRECT, "app.music" to DIRECT) +
+            if (block) mapOf("app.blocked" to BLOCK) else emptyMap()
+        val sites = (1..4).associate { "site$it.example" to "it" }
+        val wifi = Profile("Home", "nl", apps, sites = sites, appSigners = apps.mapValues { "fixture" })
+        val before = Setup(routes = listOf(nl(), Route("it", Location("nord", 106, "IT", "Italy")),
+            Route("al", Location("nord", 2, "AL", "Albania"))), home = pending, prefs = Prefs(lan = true),
+            profiles = listOf(wifi, wifi.copy(name = "Mobile", defaultRoute = "al"), wifi.copy(name = "Test", defaultRoute = DIRECT)),
+            perWifi = true, onWifi = mapOf("example" to wifi.name), onNet = mapOf("mobile" to "Mobile")).use(wifi.name)
+        return applyingSetup(before, before, home, home)
+    }
+
+    @Test fun providerDefaultAndExceptionsReachTheConfirmedOwnerAfterWifiSwitches() {
+        for (reverse in listOf(false, true)) for (block in listOf(false, true)) {
+            var s = phone(reverse, block)
+            val rules = AutoSwitch.rules(s)
+            val wifi = rules.getValue(AutoSwitch.ruleKey("wifi", "example", true, rules)!!)
+            for (p in listOf(wifi, rules.getValue("mobile"), "Test", wifi)) {
+                val next = s.use(p).checkedApps { AppIdentity("fixture", emptySet()) }
+                s = applyingSetup(s, next, next.home, null)
+                assertEquals(p, s.profile)
+                // Explicit Direct apps only enter the VPN with lockdown or filtering.
+                for (lockdown in listOf(false, true)) {
+                    val config = Json.parseToJsonElement(compiled(File("state"), s, s.home.tsDns?.tailnet,
+                        12345 to "fixture", lockdown = lockdown)).jsonObject
+                    val route = config.getValue("route").jsonObject
+                    val dns = config.getValue("dns").jsonObject
+                    val excluded = config.getValue("inbounds").jsonArray.first().jsonObject.getValue("exclude_package").jsonArray
+                    assertEquals(!lockdown, JsonPrimitive("app.direct") in excluded)
+                    fun check(app: String, ip: String, expected: String, site: Boolean = false) {
+                        for (network in listOf("tcp", "udp")) {
+                            val result = RoutingProbe.dial(route, dns, app, "site1.example", kept = "fake", answer = listOf(ip),
+                                raw = ip.takeUnless { site }, network = network, port = 8080)
+                            assertEquals("$p $app $ip $network site=$site reverse=$reverse block=$block", expected, result.first)
+                        }
+                    }
+                    for (ip in peers + listOf(lab, conflict, "100.64.0.99", v6)) {
+                        val owner = when {
+                            ip !in peers && ip != lab -> "reject"
+                            (ip == lab) == reverse -> Compiler.TS_TAG
+                            else -> SECOND
+                        }
+                        for (app in listOf("app.browser", "app.news", "app.video", "app.direct")) {
+                            if (JsonPrimitive(app) in excluded) continue
+                            check(app, ip, owner)
+                            check(app, ip, owner, site = true)
+                        }
+                        check("", ip, if (block) "reject" else owner)
+                        if (block) check("app.blocked", ip, "reject")
+                    }
+                }
+            }
+        }
+    }
+
+    /** Exercise the real matcher without Android or live accounts. Keep the route tree intact.
+     * A loopback SOCKS listener stands in for the TUN, and every outbound ends at a local sink. */
+    @Test fun cliSelectsTheDeviceBeforeTheProviderDefault() {
+        val cli = System.getenv("SING_BOX_CLI")?.let(::File)
+        assumeTrue("SING_BOX_CLI not set", cli?.canExecute() == true)
+        val loopback = InetAddress.getByName("127.0.0.1")
+        ServerSocket(0, 8, loopback).use { sink ->
+            val port = ServerSocket(0, 1, loopback).use { it.localPort }
+            val s = phone(false)
+            val config = Json.parseToJsonElement(compiled(File("state"), s, tsSuffix, 12345 to "fixture")).jsonObject
+            val dns = config.getValue("dns").jsonObject.getValue("servers").jsonArray.joinToString {
+                """{"type":"local","tag":${it.jsonObject.getValue("tag")}}"""
+            }
+            val out = (config.getValue("endpoints").jsonArray + config.getValue("outbounds").jsonArray).joinToString {
+                """{"type":"socks","tag":${it.jsonObject.getValue("tag")},"server":"127.0.0.1","server_port":${sink.localPort}}"""
+            }
+            val local = """{"log":{"level":"debug"},"dns":{"servers":[$dns]},
+                "inbounds":[{"type":"socks","tag":"tun","listen":"127.0.0.1","listen_port":$port}],
+                "outbounds":[$out],"route":${config.getValue("route")}}"""
+            val process = ProcessBuilder(cli!!.path, "run", "-c", "stdin").redirectErrorStream(true).start()
+            try {
+                val decisions = LinkedBlockingQueue<String>()
+                thread(isDaemon = true) {
+                    process.inputStream.bufferedReader().useLines { lines ->
+                        lines.filter { "sing-box started" in it || "router: match[" in it }.forEach { decisions.add(it) }
+                    }
+                }
+                process.outputStream.bufferedWriter().use { it.write(local) }
+                assertTrue("CLI startup", decisions.poll(5, TimeUnit.SECONDS)?.contains("sing-box started") == true)
+                fun check(ip: String, action: String) = Socket(loopback, port).use { socket ->
+                    socket.soTimeout = 3000
+                    val output = socket.getOutputStream()
+                    output.write(byteArrayOf(5, 1, 0))
+                    assertTrue(socket.getInputStream().readNBytes(2).contentEquals(byteArrayOf(5, 0)))
+                    output.write(byteArrayOf(5, 1, 0, 1) + InetAddress.getByName(ip).address + byteArrayOf(0x1f, 0x90.toByte())) // 8080
+                    val match = decisions.poll(3, TimeUnit.SECONDS)
+                    assertTrue("$ip: $match", match != null && action in match)
+                }
+                check(lab, "route($SECOND)")
+                check(peers.first(), "route(${Compiler.TS_TAG})")
+                check(conflict, "tailnet-reserved => reject")
+                check("100.64.0.99", "tailnet-reserved => reject")
+            } finally {
+                process.destroy()
+                if (!process.waitFor(3, TimeUnit.SECONDS)) process.destroyForcibly()
+            }
+        }
+    }
 
     /** The links the app builds for [s]: one per active route, of the kind the route is. */
     private fun links(s: Setup): Map<String, Link> = s.activeRoutes.associate { r ->
@@ -338,6 +486,8 @@ class EngineConfigMatrixTest {
         assumeTrue("SING_BOX not set", box != null)
         val dir = kotlin.io.path.createTempDirectory("engine-matrix").toFile()
         val cases = cases(dir) + mapOf(
+            "dual-provider-default" to { compiled(dir, phone(false), tsSuffix, 12345 to "fixture") },
+            "dual-provider-switched" to { compiled(dir, phone(true, true).use("Mobile"), "lab.example", 12345 to "fixture") },
             "dual-unsafe-filter" to {
                 val extra = app.unbraid.data.TailnetAccount("b", "Second", suffix = "extra.example")
                 compiled(dir, Setup(routes = listOf(nl()), defaultRoute = DIRECT, apps = mapOf("com.example" to "nl"),

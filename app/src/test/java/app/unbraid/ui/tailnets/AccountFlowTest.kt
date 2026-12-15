@@ -418,6 +418,17 @@ class AccountFlowTest {
         assertFalse("userid:" in listOf(input.accountsText(), input.accountText(1), input.devicesText(1)).toString())
     }
 
+    @Test fun numericLoginUsesTheSelfDisplayNameOrNoName() {
+        val rules = second.copy(user = "userid:2")
+        fun card(login: String, display: String) = flow(state = vpn(right = status("ts-b", rules).copy(
+            groups = listOf(TsGroup("other", "", listOf(peer(3)), 1), TsGroup(login, display, emptyList(), 2)))))
+            .card().rows.single { it.title == "Signed in as" }.sub
+        assertEquals("phone", card("2", "phone"))
+        assertEquals("phone", card("phone", "2"))
+        assertEquals("this account", card("2", "userid:2"))
+        assertEquals("this account", TailnetIdentity(second.controlUrl, "example", "2").loginText)
+    }
+
     @Test fun onlyTheSelfProfileSuppliesTheLoginAndRenamingItDoesNotChangeOwnership() {
         val rules = second.copy(user = "userid:2")
         val other = TsGroup("other", "", listOf(peer(3)), 1)

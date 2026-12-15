@@ -66,7 +66,7 @@ internal fun TsAccountStatus.reportedIdentity(): TailnetIdentity? {
     val id = dns?.rules?.identity() ?: return null
     val profile = groups.firstOrNull { it.userId != null && "userid:${it.userId}" == id.user }
     val login = profile?.let { listOf(it.login, it.display).map(String::trim)
-        .firstOrNull { name -> name.isNotEmpty() && !name.startsWith("userid:", ignoreCase = true) } }
+        .firstOrNull { name -> !name.all(Char::isDigit) && !name.startsWith("userid:", ignoreCase = true) } }
     return id.copy(login = login)
 }
 

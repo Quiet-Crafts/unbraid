@@ -1,0 +1,112 @@
+Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, 2026-12-15.
+Keep the self user profile when none of the other devices belong to it. Refresh on profile updates.
+The Android identity card matches the self ID against these groups. An empty group adds no device.
+
+diff --git a/protocol/tailscale/status.go b/protocol/tailscale/status.go
+--- a/protocol/tailscale/status.go
++++ b/protocol/tailscale/status.go
+@@ -10,6 +10,7 @@
+ 	"github.com/sagernet/sing-box/adapter"
+ 	"github.com/sagernet/tailscale/ipn"
+ 	"github.com/sagernet/tailscale/ipn/ipnstate"
++	"github.com/sagernet/tailscale/tailcfg"
+ )
+ 
+ var _ adapter.TailscaleEndpoint = (*Endpoint)(nil)
+@@ -76,7 +77,7 @@
+ 				busError = *roNotify.ErrMessage
+ 				return false
+ 			}
+-			if roNotify.State != nil || roNotify.SelfChange != nil ||
++			if roNotify.State != nil || roNotify.SelfChange != nil || len(roNotify.UserProfiles) > 0 ||
+ 				len(roNotify.PeersChanged) > 0 || len(roNotify.PeersRemoved) > 0 || len(roNotify.PeerChangedPatch) > 0 ||
+ 				roNotify.BrowseToURL != nil || roNotify.Prefs != nil {
+ 				scheduleUpdate()
+@@ -113,23 +114,30 @@
+ 		result.Self = convertTailscalePeer(status.Self)
+ 	}
+ 	groupIndex := make(map[int64]*adapter.TailscaleUserGroup)
++	groupFor := func(id tailcfg.UserID) *adapter.TailscaleUserGroup {
++		if group := groupIndex[int64(id)]; group != nil {
++			return group
++		}
++		group := &adapter.TailscaleUserGroup{UserID: int64(id)}
++		if profile, ok := status.User[id]; ok {
++			group.LoginName = profile.LoginName
++			group.DisplayName = profile.DisplayName
++			group.ProfilePicURL = profile.ProfilePicURL
++		}
++		groupIndex[int64(id)] = group
++		result.UserGroups = append(result.UserGroups, group)
++		return group
++	}
+ 	for _, peerKey := range status.Peers() {
+ 		peer := status.Peer[peerKey]
+-		userID := int64(peer.UserID)
+-		group, loaded := groupIndex[userID]
+-		if !loaded {
+-			group = &adapter.TailscaleUserGroup{
+-				UserID: userID,
+-			}
+-			if profile, hasProfile := status.User[peer.UserID]; hasProfile {
+-				group.LoginName = profile.LoginName
+-				group.DisplayName = profile.DisplayName
+-				group.ProfilePicURL = profile.ProfilePicURL
+-			}
+-			groupIndex[userID] = group
+-			result.UserGroups = append(result.UserGroups, group)
+-		}
++		group := groupFor(peer.UserID)
+ 		group.Peers = append(group.Peers, convertTailscalePeer(peer))
++	}
++	// The signed-in user may own only this phone. Keep its profile without adding a peer.
++	if status.Self != nil && status.Self.UserID != 0 {
++		if _, ok := status.User[status.Self.UserID]; ok {
++			groupFor(status.Self.UserID)
++		}
+ 	}
+ 	for _, group := range result.UserGroups {
+ 		slices.SortStableFunc(group.Peers, func(a, b *adapter.TailscalePeer) int {
+diff --git a/protocol/tailscale/self_profile_test.go b/protocol/tailscale/self_profile_test.go
+new file mode 100644
+--- /dev/null
++++ b/protocol/tailscale/self_profile_test.go
+@@ -0,0 +1,38 @@
++//go:build with_gvisor
++
++package tailscale
++
++import (
++	"testing"
++
++	"github.com/sagernet/tailscale/ipn/ipnstate"
++	"github.com/sagernet/tailscale/tailcfg"
++	"github.com/sagernet/tailscale/types/key"
++)
++
++func TestSelfProfileWithoutPeersOfItsOwn(t *testing.T) {
++	status := &ipnstate.Status{
++		Self: &ipnstate.PeerStatus{UserID: 2},
++		User: map[tailcfg.UserID]tailcfg.UserProfile{
++			1: {LoginName: "other"},
++			2: {LoginName: "phone", DisplayName: "Phone"},
++		},
++		Peer: map[key.NodePublic]*ipnstate.PeerStatus{{}: {UserID: 1}},
++	}
++	for _, owner := range []tailcfg.UserID{1, 2} {
++		status.Peer[key.NodePublic{}].UserID = owner
++		got := convertTailscaleStatus(status)
++		count := 0
++		for _, group := range got.UserGroups {
++			if group.UserID == 2 {
++				count++
++				if group.LoginName != "phone" || group.DisplayName != "Phone" || (len(group.Peers) > 0) != (owner == 2) {
++					t.Fatal("wrong self profile or peer membership")
++				}
++			}
++		}
++		if count != 1 {
++			t.Fatalf("got %d self profiles, want one", count)
++		}
++	}
++}

@@ -2,12 +2,12 @@ package app.unbraid.ui.tailnets
 
 import app.unbraid.data.DIRECT
 import app.unbraid.data.DnsRules
+import app.unbraid.data.Profile
 import app.unbraid.vpn.Compiler
 import app.unbraid.data.Home
 import app.unbraid.ui.tsSignedIn
 import app.unbraid.data.Setup
 import app.unbraid.data.TailnetRemoval
-import app.unbraid.data.TailnetState
 import app.unbraid.data.WIFI
 
 internal data class AccountText(
@@ -91,27 +91,27 @@ internal fun AccountsUi.accountText(index: Int): AccountText {
 internal data class ForgetImpact(val routes: List<String>, val profiles: List<String>, val savedRoutes: Boolean = false,
                                  val throughTailscale: Boolean = false)
 
-/** Reach applies across profiles. Include their listed routes, even in unfinished profiles.
+/** Shared device access does not make an internet route depend on either account.
+ * Count removed exits and lookups pinned to this account, including in drafts.
  * Exit labels can be peer names, so never use Route.name for a Tailscale exit. */
 internal fun Setup.forgetImpact(first: Boolean): ForgetImpact {
     val extra = home.tailnets.single()
-    val reach = if (first) home.tailscale && !extra.firstSignedOut
-        else extra.state == TailnetState.Confirmed
     val filter = prefs.filter
-    val via = filter.server()?.let { Compiler.homeVia(this, it) }
+    val via = filter.server(dual = true)?.let { Compiler.homeVia(this, it) }
     val filtered = via != null && Compiler.isTailscaleTag(via)
+    val ownsFilter = via == (if (first) Compiler.TS_TAG else "ts-${extra.id}")
     // Direct is a built-in fallback, not a saved route. It depends on this
     // account only when its default lookups use a filter there.
-    val direct = filter.direct && via == (if (first) Compiler.TS_TAG else "ts-${extra.id}")
+    val direct = filter.direct && ownsFilter
+    fun usesDirectFilter(p: Profile) = filter.direct && p.defaultRoute == DIRECT ||
+        p.apps.any { (pkg, id) -> id == DIRECT && filter.through(pkg, dual = true) }
     val through = prefs.dnsRules.any { it.via == "ts" || it.via == DnsRules.VIA_TAILNET } ||
-        filtered && (filter.routes || (saved + live).any { p ->
-            filter.direct && p.defaultRoute == DIRECT || p.apps.any { (pkg, id) -> id == DIRECT && filter.through(pkg) }
-        })
+        filtered && (filter.routes || (saved + live).any(::usesDirectFilter))
     val removed = TailnetRemoval(this, first, forget = true).exits
-    val affected = routes.filter { if (it.tsExit == null) reach else it.id in removed }
+    val affected = routes.filter { it.id in removed || it.tsExit == null && filter.routes && ownsFilter }
     val ids = affected.mapTo(mutableSetOf()) { it.id }
     val using = saved.filter { profile ->
-        direct && profile.defaultRoute == DIRECT || profile.own.any { it in ids }
+        ownsFilter && usesDirectFilter(profile) || profile.own.any { it in ids }
     }
     val used = (using + live).flatMapTo(mutableSetOf()) { it.own }
     val names = buildList {
