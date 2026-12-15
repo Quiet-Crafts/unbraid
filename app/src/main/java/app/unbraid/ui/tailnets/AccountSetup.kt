@@ -95,8 +95,10 @@ internal fun identityText(other: AccountUi, candidate: AccountUi, expected: Tail
                 "Check again", IdentityAction.Check, "Cancel", IdentityAction.Cancel, intro = null)
         }
         val pending = candidate.copy(state = AccountState.Pending).notice(existing, reviewStatus)!!
+        if (pending.remove == null) return IdentityText(AccountState.Pending.text, emptyList(), pending.text,
+            "Check again", IdentityAction.Check, "Cancel", IdentityAction.Cancel, intro = null)
         return IdentityText(AccountState.Pending.text, emptyList(), pending.text, pending.button, IdentityAction.Check,
-            pending.remove!!, IdentityAction.Remove, intro = null)
+            pending.remove, IdentityAction.Remove, intro = null)
     }
     val details = listOf(AccountRow("Server", id.server), AccountRow("Network", id.networkText), AccountRow("Signed in as", id.loginText))
     if (expected != null && id != expected) {

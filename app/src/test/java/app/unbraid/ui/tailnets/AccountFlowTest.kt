@@ -82,6 +82,156 @@ class AccountFlowTest {
     private fun flow(h: Home = home, state: VpnState = vpn(), problem: TailnetProblem? = null) =
         Setup(home = h).accountFlow(state, TsLogin.BROWSER, null, problem, 200)
 
+    @Test fun reportLossFirstRecoversOnlyForItsOwner() = reportLoss(true)
+    @Test fun reportLossSecondRecoversOnlyForItsOwner() = reportLoss(false)
+
+    private fun reportLoss(left: Boolean) {
+        for (backend in listOf("Running", "NeedsLogin", "NeedsMachineAuth")) withStore { store, reopen ->
+            val saved = flow().review!!.applyChoice(home)!!
+            val account = saved.tailnets.single()
+            val old = if (left) a else b
+            val tag = old.binding.tag
+            val devices = if (left) saved.tsDualList else account.confirmed
+            val bound = TsBinding(tag, 1, 1, null, old.reportedIdentity(), devices.toSet())
+            val before = old.copy(binding = bound)
+            val live = vpn().withAccounts(vpn().tsAccounts + (tag to before)).copy(engine = 1)
+            val report = before.copy(dns = null, backendState = backend, dnsReady = backend == "Running",
+                sequence = if (backend == "Running") 1 else 2)
+            val setup = Setup(home = saved)
+            val changes = live.publishStatus(report, 1, setup, null, null, null, null, false)!!
+            assertTrue(store.update { changes.save!!(setup) })
+            val disk = reopen()
+            val paused = disk.setup.value.home
+            assertNull(Compiler.TailnetGrants(paused).owner(if (left) ip(1) else ip(3)))
+            assertTrue(paused.tailnetHosts().containsAll(devices))
+            assertTrue(paused.tailnets.single().reserved.none { it in devices })
+            val wrong = if (left) vpn(left = status(tag, first.copy(user = "different"), 1, 2))
+                else vpn(right = status(tag, second.copy(user = "different"), 3, 4))
+            if (left) assertTrue(disk.update { TsDns.publish(it, first.copy(user = "different"), "Running", true) })
+            assertNull(flow(disk.setup.value.home, wrong).check())
+            if (left) assertTrue(disk.update { TsDns.publish(it, first, "Running", true) })
+            val back = disk.setup.value.home
+            val ready = flow(back)
+            assertNull(Compiler.TailnetGrants(back).owner(if (left) ip(1) else ip(3)))
+            assertEquals(4, ready.select(null)!!.keys.size)
+            val use = ready.use(ready.check(), saved.tsDualList, account.confirmed)!!
+            assertEquals(TsChange.Done, vpn().confirmReview(disk, use))
+            val restored = Compiler.TailnetGrants(reopen().setup.value.home)
+            assertEquals(Compiler.TS_TAG, restored.owner(ip(1)))
+            assertEquals("ts-b", restored.owner(ip(3)))
+            assertNull(restored.owner(ip(5)))
+        }
+    }
+
+    @Test fun failedReadsOnBothAccountsKeepSelectionsAndRejectTransfers() = withStore { store, reopen ->
+        val original = flow().review!!.copy(choice = TailnetChoice(listOf(address(1)), listOf(address(3))))
+        val saved = original.applyChoice(home)!!
+        assertTrue(store.update { Setup(home = saved) })
+        val config = """{"endpoints":[{"type":"tailscale","tag":"ts-b","control_url":"${second.controlUrl}"}]}"""
+        val state = kotlinx.coroutines.flow.MutableStateFlow(VpnState(phase = VpnState.Phase.On, engine = 1)
+            .installed(saved, Compiler.TailscaleRouting(null, emptySet()), config) { 1L })
+        TsStatusStream(state.value.tsAccounts).read(listOf(a, b).iterator(), { it.binding.tag },
+            { row, binding -> row.copy(binding = binding, dns = null, dnsReady = false) },
+            { error("read failed") }) { report ->
+            val changes = state.value.publishStatus(report, 1, store.setup.value, null, null, null, null, false)!!
+            state.publishTs(changes, { assertTrue(store.update(it)) }, {})
+        }
+        val disk = reopen()
+        val h = disk.setup.value.home
+        assertTrue(Compiler.TailnetGrants(h).first.isEmpty())
+        assertTrue(Compiler.TailnetGrants(h).second.isEmpty())
+        val ready = flow(h)
+        assertEquals(setOf(AddressKey(0, address(1)), AddressKey(1, address(3))), ready.select(null)!!.keys)
+        val moved = vpn(status(Compiler.TS_TAG, first, 3), status("ts-b", second, 1))
+        assertTrue(flow(h, moved).input.addressText().selected.isEmpty())
+        assertNull(flow(h, moved).review!!.applyChoice(h))
+        assertEquals(TsChange.Done, vpn().confirmReview(disk, ready.use(ready.check(), saved.tsDualList,
+            saved.tailnets.single().confirmed)!!))
+        assertTrue(reopen().setup.value.home.reviewedPair())
+    }
+
+    @Test fun unconfirmedSetupCanOnlyBeCancelledAndAnOrphanExplainsForget() {
+        for (browser in listOf(false, true)) {
+            val adding = home.copy(tailnets = listOf(extra.copy(browserSignIn = browser)))
+            for (state in listOf(vpn(), VpnState(), vpn(right = b.copy(backendState = "NeedsLogin", dns = null)))) {
+                val screen = flow(adding, state).input.accountText(1)
+                assertNotEquals(AccountAction.SignIn, screen.notice?.action)
+                assertFalse(screen.actions.any { it.action == AccountAction.SignOut })
+                assertTrue(screen.actions.any { it.action == AccountAction.Remove })
+            }
+        }
+        val orphan = home.copy(tailnets = listOf(extra.copy(state = TailnetState.SignedOutBlocked)))
+        assertEquals("tssecond", accountPage("tssignin", orphan.tailnets.single()))
+        val notice = flow(orphan).input.accountsText().notices.last()!!
+        assertNotEquals(AccountAction.SignIn, notice.action)
+        assertTrue("Forget" in notice.text)
+    }
+
+    @Test fun firstLabelIsFixedEvenWhenSignedOut() {
+        val input = flow(flow().review!!.applyChoice(home)!!.blockFirst()).input
+        assertNull(input.accountText(0).identity.first().action)
+        assertEquals(AccountAction.Rename, input.accountText(1).identity.first().action)
+        val replaced = home.copy(tailnets = listOf(extra.copy(id = "replacement")))
+        assertSame(replaced, replaced.renameSecond(extra.id, "Changed"))
+        assertEquals("Changed", home.renameSecond(extra.id, " Changed ").tailnets.single().label)
+    }
+
+    @Test fun invalidReturnNeverCallsStop() = withStore { store, _ ->
+        val orphan = extra.copy(state = TailnetState.SignedOutBlocked)
+        assertTrue(store.update { Setup(home = home.copy(tailnets = listOf(orphan))) })
+        val value = java.util.UUID.randomUUID().toString()
+        assertEquals(TsChange.Changed, ExtraLogin.ifEligible(store, orphan, value) { error("stopped") })
+        val active = flow().review!!.applyChoice(home)!!
+        assertTrue(store.update { Setup(home = active) })
+        val account = active.tailnets.single()
+        assertEquals(TsChange.Changed, ExtraLogin.ifEligible(store, account, value) { error("stopped") })
+        assertEquals(TsChange.Done, store.signOutTailnet(extra.id))
+        val blocked = store.setup.value.home.tailnets.single()
+        assertEquals(TsChange.Changed, ExtraLogin.ifEligible(store, blocked, " ") { error("stopped") })
+        assertEquals(TsChange.Changed, ExtraLogin.ifEligible(store, orphan, value) { error("stopped") })
+        assertEquals(TsChange.Done, ExtraLogin.ifEligible(store, blocked, value) { TsChange.Done })
+    }
+
+    @Test fun returningBrowserAccountChecksTheSavedOwnerAndKeepsTheMethod() = withStore { store, reopen ->
+        val initial = home.copy(tailnets = listOf(extra.copy(browserSignIn = true)))
+        assertTrue(store.update { Setup(home = initial) })
+        store.registerTs("ts-b")
+        store.openTs("ts-b", 1)
+        store.writeTs("ts-b", 1, "node")
+        assertEquals(TsChange.Done, vpn().confirmReview(store, flow(initial).review!!))
+        val disk = reopen()
+        disk.registerTs("ts-b")
+        assertEquals(TsLogin.BROWSER, disk.tsMethod("ts-b"))
+        assertEquals(TsChange.Done, disk.signOutTailnet(extra.id))
+        val blocked = disk.setup.value.home
+        assertTrue(flow(blocked).input.second!!.browser)
+        assertEquals(TsChange.Done, ExtraLogin.signIn(disk, blocked.tailnets.single(), null))
+        try {
+            val pending = disk.setup.value.home.tailnets.single()
+            val attempt = BrowserLogin.shared.current()!!
+            assertTrue(attempt.matches(pending))
+            assertFalse(attempt.matches(pending.copy(identity = pending.identity!!.copy(user = "different"))))
+            val binding = TsBinding("ts-b", 1, 1, null, pending.identity, emptySet(), pending.controlUrl)
+            val login = BrowserLogin { 0L }
+            login.begin(pending)
+            val link = TsAccountStatus(binding, "NeedsLogin", "https://control.example/start")
+            assertNotNull(login.offer(login.current()!!, pending, vpn(right = link).copy(engine = 1)))
+            assertFalse(attempt.accepts(b))
+            assertTrue(attempt.accepts(b.copy(binding = binding)))
+            val wrong = vpn(right = status("ts-b", second.copy(user = "different"), 3))
+            val review = flow(disk.setup.value.home).review!!
+            assertEquals(TsChange.Changed, wrong.confirmReview(disk, review))
+            assertEquals(TsChange.Done, vpn().confirmReview(disk, review))
+            assertNull(BrowserLogin.shared.current())
+            assertTrue(flow(reopen().setup.value.home).input.second!!.browser)
+        } finally { ExtraLogin.cancel(extra.id) }
+    }
+
+    @Test fun unknownMethodDoesNotClaimAKey() {
+        val saved = flow().review!!.applyChoice(home)!!
+        assertEquals("Signed in", flow(saved).input.accountText(1).identity.last().title)
+    }
+
     @Test fun differentFirstLoginExplainsHowToReturnAndCannotBeConfirmed() {
         val saved = home.copy(tailnets = listOf(extra.copy(firstSignedOut = true,
             homeIdentity = TailnetIdentity(first.controlUrl, first.tailnet, first.user))))

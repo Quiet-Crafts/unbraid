@@ -74,6 +74,10 @@ data class TailnetAccount(
     val previouslyConfirmed: Boolean = false,
     /** A disabled switch alone does not mean the user signed out. */
     val firstSignedOut: Boolean = false,
+    /** The owner and choices still belong to the first account, but confer no access. */
+    val firstReviewPending: Boolean = false,
+    /** The second node was forgotten while the first still needed confirmation. */
+    val soleReview: Boolean = false,
     /** Inactive while signed out. Restore only after the same login reports again. */
     val firstNames: TailnetNameConsent? = null,
     /** Reviewed but unticked. These affect the "new" count only and never grant or reserve addresses. */
@@ -83,11 +87,16 @@ data class TailnetAccount(
     val promoting: Boolean = false,
     /** The last account is signed out. Keep its reservations until its own Forget. */
     val soleBlocked: Boolean = false,
-    /** Display only. The link and permission to open it never survive a restart. */
-    val browserSignIn: Boolean = false,
+    /** Browser, auth key, or unknown on older records. No link or permission to open it survives a restart. */
+    val browserSignIn: Boolean? = null,
     /** Running input only. A removal must trigger one restriction even when the union stays unchanged. */
     @Transient val lastRefusals: TailnetRefusals? = null,
 ) {
+    internal val method get() = when (browserSignIn) {
+        true -> TsLogin.BROWSER
+        false -> TsLogin.KEY
+        null -> null
+    }
     internal val reviewed get() = previouslyConfirmed || state == TailnetState.Confirmed ||
         state == TailnetState.SignedOutBlocked && identity != null
 }
@@ -113,7 +122,7 @@ internal fun TailnetIdentity.complete() = server.isNotBlank() && network.isNotBl
 /** Keep claims across a change of login. Only a new address review may assign them again. */
 internal fun Home.reserveFirst(): Home {
     val other = tailnets.singleOrNull() ?: return this
-    if (other.firstSignedOut) return this
+    if (other.firstSignedOut || other.firstReviewPending) return this
     if (tsDualList.isEmpty() && other.homeIdentity == null) return this
     return copy(tsDualList = emptyList(), tailnets = listOf(other.copy(homeIdentity = null, firstSkipped = emptyList(),
         reserved = (other.reserved + tsDualList).distinct())))
@@ -158,11 +167,35 @@ internal fun Home.blockFirst(): Home {
         tailnets = listOf(extra.copy(firstSignedOut = true, firstNames = firstNameConsent(), firstDomains = domains.distinct())))
 }
 
+internal fun Home.canCancelTailnetSetup(id: String): Boolean {
+    val a = tailnets.singleOrNull() ?: return false
+    return a.id == id && a.state == TailnetState.Pending && !a.reviewed &&
+        a.identity == null && a.homeIdentity == null && claimCount() == 0L
+}
+
+internal fun Home.verifiedSoleOwner(): TailnetIdentity? {
+    val account = tailnets.singleOrNull() ?: return null
+    if (!tailscale || !account.soleReview || account.firstSignedOut || !account.firstReviewPending ||
+        account.state != TailnetState.SignedOutBlocked || tsDns?.confirmed != true) return null
+    return account.homeIdentity?.takeIf { it.complete() && it == tsDns.identity() &&
+        app.unbraid.vpn.TsDns.sameServer(tsControlUrl, it.server) }
+}
+
 internal fun Home.forgetting(first: Boolean): Home {
     val other = tailnets.single()
     val single = copy(tailnets = emptyList(), tsDualList = emptyList())
-    if (other.soleBlocked) return single.copy(tailscale = false, tsAuthKey = null, tsDns = null,
+    if (other.soleBlocked || other.soleReview) return single.copy(tailscale = false, tsAuthKey = null, tsDns = null,
         tsControlUrl = null, tsSuffixAllowed = null, subnets = emptyList())
+    val awaitingReview = if (other.firstSignedOut) tailscale else other.firstReviewPending
+    if (!first && other.homeIdentity != null && awaitingReview) {
+        // Keep the first account under dual-mode restrictions until the user accepts single-account access.
+        val pending = TailnetAccount(other.id, "First account", state = TailnetState.SignedOutBlocked,
+            homeIdentity = other.homeIdentity, firstSignedOut = other.firstSignedOut, firstReviewPending = true, soleReview = true,
+            firstDomains = other.firstDomains, firstDns = other.firstDns, firstPeerDns = other.firstPeerDns,
+            firstNames = other.firstNames, firstSkipped = other.firstSkipped, disputed = other.disputed,
+            reserved = other.reserved)
+        return copy(tailnets = listOf(pending))
+    }
     if (!first && !other.firstSignedOut) return single
     val clean = single.copy(tsAuthKey = null, tsDns = null, tsSuffixAllowed = null, subnets = emptyList())
     if (first && other.state != TailnetState.SignedOutBlocked)

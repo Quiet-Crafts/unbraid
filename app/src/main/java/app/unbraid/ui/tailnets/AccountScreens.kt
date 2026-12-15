@@ -186,16 +186,17 @@ internal fun BrowserWait(
     val offer = if (active) login.offer(attempt, account, vpn, reopen) else null
     var tapped by remember(attempt, offer?.binding, offer?.link?.url) { mutableStateOf(false) }
     val action = offer.action(active, tapped)
-    Page("Add account", back, "Tailscale") {
+    Page(if (account.reviewed) "Sign in to ${account.label}" else "Add account", back, "Tailscale") {
         item {
             Caption(browserProgress(attempt.phase))
-            Caption("Devices in both accounts stay paused until you choose which addresses to use.")
+            Caption(if (account.reviewed) "You'll confirm this account's devices before apps can reach them."
+                else "Devices in both accounts stay paused until you choose which addresses to use.")
             if (off && !attempt.finished) Primary("Connect", connect, Modifier.padding(horizontal = Gutter))
             if (action == LinkAction.Reopen)
                 Primary("Open the link again", { tapped = true }, Modifier.padding(horizontal = Gutter))
             if (attempt.phase == BrowserLogin.Phase.Failed || attempt.phase == BrowserLogin.Phase.TimedOut)
                 Primary("Try again", { abandon(true) }, Modifier.padding(horizontal = Gutter))
-            Secondary("Cancel setup", { abandon(false) }, Modifier.padding(horizontal = Gutter))
+            Secondary(if (account.reviewed) "Cancel sign-in" else "Cancel setup", { abandon(false) }, Modifier.padding(horizontal = Gutter))
         }
     }
 
@@ -231,18 +232,20 @@ internal fun StopAddingAccount(stop: () -> Unit, keepWaiting: () -> Unit) {
 }
 
 @Composable
-internal fun SignInAgain(account: AccountUi, back: () -> Unit, busy: Boolean, error: String?, reach: Boolean, submit: (String) -> Unit) {
+internal fun SignInAgain(account: AccountUi, back: () -> Unit, busy: Boolean, error: String?, reach: Boolean, submit: (String?) -> Unit) {
     SecureWindow()
     var key by remember(account.identity) { mutableStateOf("") }
     Page("Sign in to ${account.label}", back, "Tailscale") {
         item {
             Column(Modifier.padding(horizontal = Gutter), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(account.server, style = Type.sub, color = Ink.text)
-                Text("Use an auth key for the same account. You'll check its devices again before apps can reach them.",
+                Text("Sign in to the same account. You'll check its devices again before apps can reach them.",
                     style = Type.caption, color = Ink.dim)
+                if (account.browser) Primary("Sign in with your browser", { key = ""; submit(null) },
+                    enabled = !busy && reach)
                 DialogField(key, { key = it }, "Auth key", secret = true)
                 (if (reach) error else "Turn on Reach your tailnet first.")?.let { Text(it, style = Type.caption, color = Ink.bad) }
-                Primary("Sign in", {
+                Primary("Sign in with an auth key", {
                     val submitted = key.trim()
                     key = ""
                     submit(submitted)
@@ -288,13 +291,17 @@ internal fun AccountRemoval(input: AccountsUi, index: Int, setup: Setup, retry: 
     val pending = index == 0 && extra.state == TailnetState.Pending
     val actions = screen.actions.filterNot { pending && it.action == AccountAction.Forget }
     Gap(16.dp)
-    if (retry && actions.none { it.action == AccountAction.SignOut } && !extra.promoting)
+    if (retry && actions.none { it.action == AccountAction.SignOut } && !extra.promoting &&
+        (index == 0 || extra.identity != null))
         Secondary("Retry sign out", { confirm = AccountAction.SignOut })
-    actions.forEachIndexed { i, row -> AccountItem(row, i, actions.size) { confirm = it } }
+    actions.forEachIndexed { i, row ->
+        AccountItem(row, i, actions.size) { if (it == AccountAction.Remove) onAction(it) else confirm = it }
+    }
     if (pending) Caption("Finish setting up the second account or remove it before you forget the first.")
     confirm?.let { action ->
         val text = if (action == AccountAction.SignOut) signOutText(screen.title)
-            else impact.forgetText(screen.title, other.label.takeUnless { extra.soleBlocked || other.state == AccountState.SignedOut })
+            else impact.forgetText(screen.title, other.label.takeUnless {
+                extra.soleBlocked || extra.soleReview || other.state == AccountState.SignedOut })
         Confirm(text, { confirm = null }, danger = true) {
             confirm = null
             onAction(action)
@@ -313,6 +320,7 @@ internal fun AccountPage(
         when {
             extra.promoting -> item { Caption("Tap Forget again to finish moving the remaining account.") }
             extra.soleBlocked -> item { Caption("Signed out. These addresses stay blocked until you forget this account.") }
+            input.accounts[index].missingOwner -> item { Caption(requireNotNull(screen.notice).text) }
             retry -> item { Caption("The old account is still on this phone. Retry sign out to finish removing it.") }
             else -> screen.notice?.let { item { AccountNotice(it, onAction) } }
         }

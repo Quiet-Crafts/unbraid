@@ -2,6 +2,7 @@ package app.unbraid.ui.tailnets
 
 import app.unbraid.data.TailnetClaims
 import app.unbraid.data.TailnetIdentity
+import app.unbraid.vpn.TsLogin
 
 internal enum class AccountState(val text: String) {
     Connected("Connected"), SignedIn("Signed in"), Ready("Ready"),
@@ -23,8 +24,10 @@ internal data class DeviceUi(
 internal data class AccountUi(
     val label: String, val state: AccountState, val server: String, val identity: TailnetIdentity?,
     val devices: List<DeviceUi> = emptyList(), val lastConnectedSecondsAgo: Long? = null,
-    val phoneName: String? = null, val browser: Boolean = false,
+    val phoneName: String? = null, val method: String? = null,
+    val canCancel: Boolean = false, val missingOwner: Boolean = false, val fixedLabel: Boolean = false,
 ) {
+    val browser get() = method == TsLogin.BROWSER
     val active get() = state == AccountState.Connected || state == AccountState.Ready || state == AccountState.SignedIn
     val age get() = lastConnectedSecondsAgo?.let(::ageText)
 }
@@ -72,11 +75,18 @@ internal data class AccountRow(val title: String, val sub: String?, val action: 
 internal data class Notice(val text: String, val button: String, val action: AccountAction, val remove: String? = null)
 internal data class Confirmation(val title: String, val paragraphs: List<String>, val confirm: String)
 
-internal fun AccountUi.notice(other: String, reviewStatus: String? = null): Notice? = when (state) {
+internal fun AccountUi.notice(other: String, reviewStatus: String? = null): Notice? {
+    if (missingOwner) return Notice(
+        "This phone can't verify who signed in. Choose Forget $label, then add the account again.",
+        "Open $label", AccountAction.Open)
+    return stateNotice(other, reviewStatus)
+}
+
+private fun AccountUi.stateNotice(other: String, reviewStatus: String?): Notice? = when (state) {
     AccountState.Pending -> Notice(
         "Setup for $label is not finished. Check which network and user $server reports. " +
             (reviewStatus ?: "Devices in both accounts stay paused."),
-        "Check again", AccountAction.Check, "Remove $label")
+        "Check again", AccountAction.Check, "Remove $label".takeIf { canCancel })
     AccountState.Review -> Notice(reviewStatus ?: "Tailnet devices are paused until you confirm both accounts.",
         "Choose addresses", AccountAction.Addresses)
     AccountState.Expired -> Notice(

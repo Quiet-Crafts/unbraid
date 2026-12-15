@@ -186,7 +186,8 @@ class TsStatusTest {
             f.send(a to "NeedsLogin")
             assertEquals("NeedsLogin", f.state.tsState)
             assertFalse(f.saved.tsDns!!.confirmed)
-            assertTrue(f.saved.tsDualList.isEmpty())
+            assertEquals(h.tsDualList, f.saved.tsDualList)
+            assertFalse(Compiler.TailnetGrants(f.saved).firstOpen)
         }
     }
 
@@ -450,16 +451,26 @@ class TsStatusTest {
             assertTrue(store.update { Setup(home = home, routes = emptyList(), defaultRoute = DIRECT) })
             assertTrue(store.update { TsDns.publish(it, report, "Running", true) })
             val saved = open().setup.value
-            assertNull(saved.home.tailnets.single().homeIdentity)
-            assertTrue(saved.home.tsDualList.isEmpty())
+            val replaced = report == changed
+            val account = saved.home.tailnets.single()
+            if (replaced) {
+                assertNull(account.homeIdentity)
+                assertTrue(saved.home.tsDualList.isEmpty())
+                assertTrue(account.reserved.containsAll(first))
+            } else {
+                assertEquals(other.homeIdentity, account.homeIdentity)
+                assertEquals(first, saved.home.tsDualList)
+                assertTrue(account.firstReviewPending)
+                assertTrue(account.reserved.isEmpty())
+            }
             val fresh = verifiedSetup(null, saved, saved.home).home
             val restarted = start(h = fresh).tsAccounts.getValue(a).copy(backendState = "Running", dns = TsDns.report(dns(a)))
             assertFalse(restarted.permitsPing(first.first().substringBefore('/'), fresh))
             assertTrue(fresh.tsDualList.isEmpty())
-            assertTrue(fresh.tailnets.single().reserved.containsAll(first))
+            assertTrue(fresh.tailnetHosts().containsAll(first))
             assertEquals(second, fresh.tailnets.single().confirmed)
             assertFalse(installed.accepts(old, 10L, fresh))
-            assertTrue(TsDns.publish(saved, home.tsDns, "Running", true).home.tsDualList.isEmpty())
+            assertNull(TsDns.publish(saved, home.tsDns, "Running", true).home.confirmedFirst())
         }
     }
 

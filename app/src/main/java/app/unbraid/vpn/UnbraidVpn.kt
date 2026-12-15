@@ -376,6 +376,15 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 remove(Unbraid.store, request, { tag -> tailscaleLogout(tag, request) }, warn)
             }
 
+        internal suspend fun confirmSoleAccount(expected: Setup): TsChange =
+            changeTailnet(expected) {
+                val live = state.value
+                val first = live.tsAccounts[Compiler.TS_TAG]
+                if (first == null || !validRequest(first.binding) || !live.canConfirmSole(expected.home))
+                    TsChange.Changed
+                else confirmSole(Unbraid.store, expected)
+            }
+
         internal suspend fun signInFirst(expected: Setup, key: String): TsChange =
             changeTailnet(expected) { signInFirst(Unbraid.store, expected, key) }
 
@@ -2908,6 +2917,9 @@ internal class TailnetRestart(
             }
             saved
         }) { store.finishRemoval(request) }
+
+    suspend fun confirmSole(store: Store, expected: Setup): TsChange =
+        change { store.confirmSoleAccount(expected) }
 
     suspend fun signInFirst(store: Store, expected: Setup, key: String): TsChange =
         change { store.signInFirst(expected, key) }

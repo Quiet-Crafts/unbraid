@@ -5,16 +5,17 @@ import app.unbraid.data.Store
 import app.unbraid.data.TsChange
 import app.unbraid.vpn.ExtraLogin
 import app.unbraid.data.TailnetClaims
+import app.unbraid.data.TailnetAccount
 import app.unbraid.data.TailnetIdentity
 import app.unbraid.data.TailnetProblem
 import app.unbraid.data.TailnetState
 import app.unbraid.data.addTailnetProblem
+import app.unbraid.data.canCancelTailnetSetup
 import app.unbraid.ui.tsServerName
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.TailnetChoice
 import app.unbraid.vpn.TailnetReview
 import app.unbraid.vpn.TsAccountStatus
-import app.unbraid.vpn.TsLogin
 import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.confirmedExtra
 import app.unbraid.vpn.phoneAddresses
@@ -83,6 +84,15 @@ internal fun accountPage(page: String?, pair: Boolean): String? = when (page) {
     else -> page
 }
 
+internal fun accountPage(page: String?, extra: TailnetAccount?): String? {
+    val requested = accountPage(page, extra != null)
+    return when {
+        extra?.soleReview == true && requested in listOf("tshub", "tsaddresses", "tssecond", "tsotherdevices", "tssignin") -> "tsfirst"
+        requested == "tssignin" && extra?.identity == null -> "tssecond"
+        else -> requested
+    }
+}
+
 internal fun canFinishAdd(page: String?, active: Boolean) = active && page == "tsadd"
 
 internal data class ReviewSelection(val checked: CheckedAccounts, val keys: Set<AddressKey>)
@@ -99,6 +109,8 @@ internal data class AccountFlow(val input: AccountsUi, val review: TailnetReview
         val second = requireNotNull(input.second)
         val card = if (input.reviewFirst) identityText(second, input.first, expected, input.reviewStatus)
             else identityText(input.first, second, expected, input.reviewStatus)
+        if (browser && card.primary == IdentityAction.AnotherKey && expected != null)
+            return card.copy(confirm = "Sign in again")
         if (browser && card.primary == IdentityAction.AnotherKey && expected == null)
             return card.copy(message = "You signed in to the same network. Choose a different account in your browser.",
                 confirm = "Try another account")
@@ -137,15 +149,16 @@ internal fun Setup.accountFlow(vpn: VpnState, method: String?, phone: String?, p
     val signedOut = extra?.firstSignedOut == true && (!home.tailscale || a?.backendState == "NeedsLogin" ||
         method == null && a?.running != true && a?.backendState != "NeedsMachineAuth")
     val unfinished = extra != null && !signedOut && extra.state != TailnetState.SignedOutBlocked && !home.reviewedPair()
-    val reviewFirst = unfinished && extra?.confirmedExtra() == true
+    val reviewFirst = unfinished && extra.confirmedExtra()
     val reviewStatus = if (unfinished) home.reviewStatus() else null
     val self = a?.phoneAddresses().orEmpty() + b?.phoneAddresses().orEmpty()
     val disputed = extra?.disputed.orEmpty().toSet()
     val reserved = extra?.reserved.orEmpty().toSet()
 
-    fun devices(status: TsAccountStatus?, saved: List<String>, skipped: List<String>): List<DeviceUi> {
+    fun devices(status: TsAccountStatus?, saved: List<String>, skipped: List<String>, other: List<String>): List<DeviceUi> {
         if (extra == null) return emptyList()
         val known = saved.toSet()
+        val claimed = other.toSet()
         val declined = skipped.toSet()
         val rows = linkedMapOf<String, DeviceUi>()
         for (group in status?.groups.orEmpty()) for (peer in group.peers) for (raw in peer.ips) {
@@ -154,7 +167,7 @@ internal fun Setup.accountFlow(vpn: VpnState, method: String?, phone: String?, p
             val cidr = "$ip/32"
             val claim = when (cidr) {
                 in disputed -> Claim.Disputed
-                in reserved -> Claim.Reserved
+                in reserved, in claimed -> Claim.Reserved
                 in known -> Claim.Added
                 in declined -> Claim.Skipped
                 else -> Claim.New
@@ -179,31 +192,36 @@ internal fun Setup.accountFlow(vpn: VpnState, method: String?, phone: String?, p
         else -> AccountState.Unreachable
     }
     fun TsAccountStatus?.reported() = this?.takeIf { it.running && it.dnsReady }?.reportedIdentity()
-    val firstLoginProblem = if (extra?.firstSignedOut == true && home.tailscale && extra.homeIdentity != null &&
+    val firstLoginProblem = if (extra != null && (extra.firstSignedOut || extra.firstReviewPending) &&
+        home.tailscale && extra.homeIdentity != null &&
         a.reported()?.let { it.complete() && it != extra.homeIdentity } == true)
         "This login doesn't match First account. Choose Sign out, then sign in with the original account. " +
             "To use a different account, choose Forget first." else null
     val firstState = when {
         signedOut -> AccountState.SignedOut
-        reviewFirst && review != null -> AccountState.Review
+        extra?.soleReview == true || reviewFirst && review != null -> AccountState.Review
+        extra?.firstReviewPending == true && a?.running == true && review == null -> AccountState.Pending
         else -> a.state()
     }
     val first = AccountUi("First account", firstState, tsServerName(home.tsControlUrl, extra != null),
         a.reported()?.takeUnless { signedOut } ?: extra?.homeIdentity.takeUnless { unfinished },
-        devices(a, home.tsDualList, extra?.firstSkipped.orEmpty()),
-        phoneName = phone, browser = method == TsLogin.BROWSER)
+        devices(a, home.tsDualList, extra?.firstSkipped.orEmpty(), extra?.confirmed.orEmpty()),
+        phoneName = phone, method = method)
     val second = extra?.let {
         val state = when {
             it.state == TailnetState.SignedOutBlocked -> AccountState.SignedOut
-            it.identity != null && b?.backendState == "NeedsLogin" -> AccountState.Expired
+            b?.backendState == "NeedsLogin" -> if (it.identity != null) AccountState.Expired else AccountState.Pending
             !unfinished || reviewFirst -> b.state()
             b?.backendState == "NeedsMachineAuth" -> AccountState.Approval
             review != null && first.identity.complete() && review.second.complete() &&
                 !review.first.sameNetwork(review.second) -> AccountState.Review
             else -> AccountState.Pending
         }
+        val cancellable = home.canCancelTailnetSetup(it.id)
         AccountUi(it.label, state, tsServerName(it.controlUrl, true), b.reported() ?: it.identity.takeUnless { unfinished && state != AccountState.Expired },
-            devices(b, it.confirmed, it.skipped), phoneName = phone ?: "unbraid", browser = it.browserSignIn)
+            devices(b, it.confirmed, it.skipped, home.tsDualList), phoneName = phone ?: "unbraid", method = it.method,
+            canCancel = cancellable, missingOwner = it.identity == null && !cancellable,
+            fixedLabel = it.soleBlocked || it.soleReview)
     }
     val exits = routes.mapNotNull { r -> r.tsExit?.let { ExitRoute(if (r.id == defaultRoute) "Default route" else r.name, r.tsName ?: it) } }
     val refusal = problem ?: addTailnetProblem()
@@ -216,5 +234,5 @@ internal fun Setup.accountFlow(vpn: VpnState, method: String?, phone: String?, p
     return AccountFlow(AccountsUi(first, second, home.tailscale || signedOut && second?.active == true, exits, prefs.dnsRules.size,
         home.tsDns?.routes.orEmpty().size, home.subnets, block, review != null, firstLoginProblem,
         reviewFirst, extra?.reviewed == true, reviewStatus), review, unfinished,
-        if (reviewFirst) extra?.homeIdentity else extra?.identity?.takeIf { extra.state == TailnetState.Pending })
+        if (reviewFirst) extra.homeIdentity else extra?.identity?.takeIf { extra.state == TailnetState.Pending })
 }

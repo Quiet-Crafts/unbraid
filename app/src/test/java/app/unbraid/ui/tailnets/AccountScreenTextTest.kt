@@ -2,6 +2,7 @@ package app.unbraid.ui.tailnets
 
 import app.unbraid.data.TailnetClaims
 import app.unbraid.data.TailnetIdentity
+import app.unbraid.vpn.TsLogin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -13,12 +14,12 @@ class AccountScreenTextTest {
     private fun added(n: Int) = DeviceUi(ip(n), "Device $n", true, Claim.Added)
     private val first = AccountUi("Work", AccountState.Connected, "Tailscale",
         TailnetIdentity("Tailscale", "first.example", "user@example.com"),
-        listOf(added(1), added(2).copy(name = "Storage")), browser = true)
+        listOf(added(1), added(2).copy(name = "Storage")), method = TsLogin.BROWSER)
     private val second = AccountUi("Home", AccountState.Connected, "Tailscale",
         TailnetIdentity("Tailscale", "second.example", "identifier"),
         listOf(added(3), added(4).copy(online = false, seenSecondsAgo = 10800),
             added(2).copy(address = "${ip(2)}/32", name = "Disk"), added(5).copy(thisPhone = true)),
-        phoneName = "Phone")
+        phoneName = "Phone", method = TsLogin.KEY)
     private val pair = AccountsUi(first, second, ownNames = 2, learnedNames = 3)
     private val single = AccountsUi(first)
 
@@ -98,7 +99,7 @@ class AccountScreenTextTest {
     @Test fun pendingCannotGrantAndDoesNotAdvertiseTwoActiveAccounts() {
         val id = second.identity!!
         for (missing in listOf(null, id.copy(server = " "), id.copy(network = ""), id.copy(user = "unknown"))) {
-            val pending = second.copy(identity = missing, state = AccountState.Pending)
+            val pending = second.copy(identity = missing, state = AccountState.Pending, canCancel = true)
             val card = identityText(first, pending)
             assertEquals(IdentityAction.Check, card.primary)
             assertEquals(IdentityAction.Remove, card.secondary)

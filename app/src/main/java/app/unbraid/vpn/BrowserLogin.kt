@@ -3,6 +3,7 @@ package app.unbraid.vpn
 import android.os.SystemClock
 import app.unbraid.data.TailnetAccount
 import app.unbraid.data.TailnetState
+import app.unbraid.data.TailnetIdentity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -14,11 +15,13 @@ import kotlinx.coroutines.launch
 internal class BrowserLogin(private val clock: () -> Long = { SystemClock.elapsedRealtime() }) {
     enum class Phase { Waiting, Browser, Approval, Running, TimedOut, Failed }
 
-    class Attempt(val id: String, val server: String?, val phase: Phase) {
+    class Attempt(val id: String, val server: String?, val phase: Phase, val owner: TailnetIdentity? = null) {
         fun matches(account: TailnetAccount?) = account != null && id == account.id && server == account.controlUrl &&
-            account.state == TailnetState.Pending && !account.reviewed && account.identity == null
+            account.state == TailnetState.Pending && account.identity == owner &&
+            (if (owner == null) !account.reviewed else account.reviewed && account.browserSignIn == true)
 
-        fun accepts(status: TsAccountStatus) = status.binding.tag == "ts-$id" && status.binding.controlUrl == server
+        fun accepts(status: TsAccountStatus) = status.binding.tag == "ts-$id" && status.binding.controlUrl == server &&
+            status.binding.identity == owner
         val finished get() = phase == Phase.Running || phase == Phase.Failed
     }
 
@@ -29,7 +32,7 @@ internal class BrowserLogin(private val clock: () -> Long = { SystemClock.elapse
     @Synchronized fun begin(account: TailnetAccount) {
         if (active.value?.id == account.id) return
         deadline = null
-        active.value = Attempt(account.id, account.controlUrl, Phase.Waiting)
+        active.value = Attempt(account.id, account.controlUrl, Phase.Waiting, account.identity)
     }
 
     @Synchronized fun cancel(id: String) {
@@ -37,7 +40,7 @@ internal class BrowserLogin(private val clock: () -> Long = { SystemClock.elapse
     }
 
     private fun change(a: Attempt, phase: Phase) {
-        if (phase != a.phase) active.value = Attempt(a.id, a.server, phase)
+        if (phase != a.phase) active.value = Attempt(a.id, a.server, phase, a.owner)
     }
 
     @Synchronized fun current(): Attempt? {
@@ -111,7 +114,7 @@ internal class BrowserLogin(private val clock: () -> Long = { SystemClock.elapse
             TsLogin.Verdict.OPEN -> Unit
         }
         // Consume even a manual reopen. A second tap on the same offer must be stale.
-        active.value = Attempt(a.id, a.server, Phase.Browser)
+        active.value = Attempt(a.id, a.server, Phase.Browser, a.owner)
         return live.link.url
     }
 

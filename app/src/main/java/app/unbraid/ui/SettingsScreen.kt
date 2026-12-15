@@ -4,6 +4,7 @@ import app.unbraid.ui.tailnets.*
 import app.unbraid.vpn.accountStatus
 import app.unbraid.vpn.BrowserLogin
 import app.unbraid.vpn.confirmedExtra
+import app.unbraid.vpn.canConfirmSole
 
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -349,6 +350,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     val go = { p: String -> stack = stack + p; path = stack }
     val back = { stack = stack.dropLast(1); path = stack }
     var dialog by rememberSaveable { mutableStateOf<String?>(null) }
+    var renameId by rememberSaveable { mutableStateOf<String?>(null) }
     // The default picker for whichever setup carries the default a removal needs changed (the one in use or a saved profile).
     val pickDefault = { r: app.unbraid.data.CarriesDefault -> ui.view(defaultHolder(r)); chooseDefault() }
     // Each page's Advanced settings start closed.
@@ -481,8 +483,11 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 }
             }
             AccountAction.PhoneName -> dialog = "tsname"
-            AccountAction.Rename -> dialog = "tslabel"
-            AccountAction.Remove -> abandon(false)
+            AccountAction.Rename -> if (index == 1 && extra != null && !extra.soleBlocked && !extra.soleReview) {
+                renameId = extra.id
+                dialog = "tslabel"
+            }
+            AccountAction.Remove -> if (index == 1) abandon(true)
             AccountAction.Retry -> if (!running) connect() else UnbraidVpn.refreshFlags(context)
             else -> Unit
         }
@@ -501,7 +506,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
         if (!busy && extra != null && page == "tsadd") finishSetup("tsaddresses")
     }
     AnimatedContent(page, transitionSpec = { fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) }, label = "settings") { destination ->
-        val p = accountPage(destination, extra != null)
+        val p = accountPage(destination, extra)
         when {
             p == null -> {
                 val hub = rememberLazyListState()
@@ -745,21 +750,31 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             p == "tsaddresses" && extra != null -> {
                 val attempt by BrowserLogin.shared.state.collectAsStateWithLifecycle()
                 val live = attempt?.takeIf { it.matches(extra) }
-                val browser = extra.browserSignIn && !extra.reviewed
+                val browser = extra.browserSignIn == true && extra.state == app.unbraid.data.TailnetState.Pending
+                val adding = browser && pair.second?.canCancel == true
+                fun cancelBrowser(retry: Boolean) {
+                    if (adding) abandon(retry) else {
+                        BrowserLogin.shared.cancel(extra.id)
+                        finishSetup(if (retry) "tssignin" else null)
+                    }
+                }
                 var stopping by rememberSaveable(extra.id) { mutableStateOf(false) }
-                val leave = { if (!browser) back() else if (!busy) stopping = true }
-                BackHandler(enabled = page == p && browser, onBack = leave)
-                val confirmStop = stopping && browser && page == p && !busy
+                val leave = {
+                    if (adding) { if (!busy) stopping = true }
+                    else if (live != null) cancelBrowser(false) else back()
+                }
+                BackHandler(enabled = page == p && (adding || live != null), onBack = leave)
+                val confirmStop = stopping && adding && page == p && !busy
                 if (confirmStop) StopAddingAccount(
                     stop = { stopping = false; abandon(false) }, keepWaiting = { stopping = false })
                 if (live != null && live.phase != BrowserLogin.Phase.Running) {
-                    BrowserWait(ui, live, extra, vpn, page == p && !busy && !confirmStop, connect, leave, ::abandon)
+                    BrowserWait(ui, live, extra, vpn, page == p && !busy && !confirmStop, connect, leave, ::cancelBrowser)
                 } else AccountReview(flow, selection, vpn, extra, accountError, leave, connect, browser, confirmStop,
                     choose = { ui.reviewSelection.value = it }, abandon = ::abandon,
                     signIn = { go(if (pair.reviewFirst) "tsfirst" else "tssignin") },
                     use = { review, done -> ui.useAddresses(review) {
                         if (stack.lastOrNull() == "tsaddresses") {
-                            if (browser) back() else done()
+                            if (adding) back() else done()
                         }
                     } })
             }
@@ -768,7 +783,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 AccountPage(pair, 0, setup, false, notice, back) { accountAction(0, it) }
             extra != null && (p == "tssecond" || extra.soleBlocked && p == "tshub") ->
                 AccountPage(pair, 1, setup, ui.cleanupPending(extra.id), notice, back) { accountAction(1, it) }
-            p == "tsfirst" && extra?.firstSignedOut == true && !home.tailscale ->
+            p == "tsfirst" && extra?.firstSignedOut == true && !home.tailscale && !extra.soleReview ->
                 AccountPage(pair, 0, setup, cleanupPending, notice, back) { accountAction(0, it) }
             p == "tsotherdevices" && extra != null -> AccountDevices(pair, back) {
                 context.getSystemService(android.content.ClipboardManager::class.java)
@@ -783,6 +798,17 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             }
 
             p == "tailscale" || p == "tsfirst" -> Page(if (p == "tsfirst") "First account" else "Tailscale", back) {
+                if (extra?.soleReview == true) {
+                    val ready = vpn.canConfirmSole(home)
+                    val owner = extra.homeIdentity
+                    caption("Devices stay blocked until you confirm First account. Once you confirm, apps can reach the whole tailnet again.")
+                    if (ready && owner != null) group(null, listOf(
+                        Item("Use First account on its own", "${owner.loginText} · ${owner.networkText}",
+                            { ui.confirmSoleAccount(setup) { finishSetup() } }, cta = true)))
+                    else if (vpn.phase in listOf(Phase.Off, Phase.Paused) && home.tailscale) group(null, listOf(
+                        Item("Connect to check First account", null, connect, cta = true)))
+                    accountError?.let { caption(it) }
+                }
                 if (pair.firstLoginProblem != null) caption(pair.firstLoginProblem)
                 else if (flow.unfinished && (tsShown != null || flow.review != null)) group(null, listOf(
                     Item("Addresses", pair.reviewCaption, { go("tsaddresses") }, icon = Icons.layers) { Chevron() },
@@ -809,7 +835,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         Item(t, pair.first.identity?.takeIf { extra != null }?.let { "${it.loginText} · ${it.networkText}" } ?: sub, icon = Icons.vpnKey),
                         // Read-only: the tailnet's own list, so a device can be found or its address copied.
                         Item("Devices", devicesSub(tsDir, vpn.phase == Phase.On), { go("tsdevices") }, icon = Icons.phone) { Chevron() },
-                        if (extra != null && !flow.unfinished) Item("Addresses", pair.accountsText().addresses?.sub,
+                        if (extra != null && !extra.soleReview && !flow.unfinished) Item("Addresses", pair.accountsText().addresses?.sub,
                             { go("tsaddresses") }, icon = Icons.layers) { Chevron() } else null,
                         // The names the user's own tunnels answer: the same page Protection opens.
                         Item("Local names", localNamesSummary(setup, vpn), { go("localnames") }, icon = Icons.lan) { Chevron() },
@@ -1117,10 +1143,11 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
         "wgremove" -> Prompt("Remove the home tunnel?", "Remove", { dialog = null; wgError = null; ui.setHome { it.copy(wg = null) } }, { dialog = null }, danger = true) {
             Text("$APP forgets this tunnel's config and key. To use it again you need your router's .conf file.", style = Type.sub)
         }
-        "tslabel" -> if (extra != null) {
-            var label by remember(extra.id) { mutableStateOf(extra.label) }
+        "tslabel" -> if (extra != null && extra.id == renameId && !extra.soleReview && !extra.soleBlocked) {
+            val target = extra.id
+            var label by remember(target) { mutableStateOf(extra.label) }
             Prompt("Name on this phone", "Save", {
-                ui.setHome { h -> h.copy(tailnets = h.tailnets.map { if (it.id == extra.id) it.copy(label = label.trim()) else it }) }
+                ui.setHome { it.renameSecond(target, label) }
                 dialog = null
             }, { dialog = null }, enabled = label.isNotBlank()) {
                 DialogField(label, { label = it }, "Name on this phone")

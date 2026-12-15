@@ -1,6 +1,8 @@
 package app.unbraid.ui.tailnets
 
 import app.unbraid.data.DIRECT
+import app.unbraid.data.Home
+import app.unbraid.ui.tsSignedIn
 import app.unbraid.data.Setup
 import app.unbraid.data.TailnetRemoval
 import app.unbraid.data.TailnetState
@@ -12,6 +14,12 @@ internal data class AccountText(
     val limitsTitle: String = "Not in this test build yet",
 )
 
+internal fun Home.renameSecond(id: String, label: String): Home {
+    val target = tailnets.singleOrNull() ?: return this
+    if (target.id != id || target.soleReview || target.soleBlocked || target.promoting || label.isBlank()) return this
+    return copy(tailnets = listOf(target.copy(label = label.trim())))
+}
+
 internal fun AccountsUi.accountText(index: Int): AccountText {
     val account = accounts[index]
     val other = accounts[1 - index]
@@ -19,12 +27,12 @@ internal fun AccountsUi.accountText(index: Int): AccountText {
     val signedOut = account.state == AccountState.SignedOut
     val book = addressBook()
     val identity = buildList {
-        add(AccountRow("Name on this phone", label, AccountAction.Rename))
+        add(AccountRow("Name on this phone", label, AccountAction.Rename.takeIf { index == 1 && !account.fixedLabel }))
         account.identity?.let {
             val source = if (signedOut) "Signed out" else "as ${account.server} reports it"
             add(AccountRow(it.loginText, "${it.networkText} · $source"))
         }
-        if (!signedOut) add(AccountRow(if (account.browser) "Signed in with your browser" else "Signed in with an auth key",
+        if (!signedOut && !account.missingOwner) add(AccountRow(tsSignedIn(account.method.orEmpty(), null).first,
             "${account.server} · ${account.state.text}"))
     }
     val peers = book.entries.filter { it.key.account == index && !it.device.thisPhone }.map { it.device }
@@ -65,7 +73,11 @@ internal fun AccountsUi.accountText(index: Int): AccountText {
             "Split DNS. With two accounts, tailnet devices cannot answer DNS queries for specific domains.")
     } else emptyList()
     val actions = buildList {
-        if (!signedOut) add(AccountRow("Sign out of $label",
+        if (account.canCancel) {
+            add(AccountRow("Cancel setup and add again", "Removes the unfinished sign-in for $label.", AccountAction.Remove))
+            return@buildList
+        }
+        if (!signedOut && !account.missingOwner) add(AccountRow("Sign out of $label",
             "$label's addresses stay blocked until you sign in to it again.", AccountAction.SignOut))
         add(AccountRow("Forget $label", "Removes the account and its addresses. Shows what is affected first.", AccountAction.Forget))
     }

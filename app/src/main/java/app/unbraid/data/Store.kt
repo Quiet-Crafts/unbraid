@@ -906,12 +906,8 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         added
     }
 
-    @Synchronized internal fun canCancelTailnetSetup(id: String): Boolean {
-        val home = setup.value.home
-        val a = home.tailnets.singleOrNull() ?: return false
-        return !unreadable.value && a.id == id && a.state == TailnetState.Pending && !a.reviewed &&
-            a.identity == null && a.homeIdentity == null && home.claimCount() == 0L
-    }
+    @Synchronized internal fun canCancelTailnetSetup(id: String) =
+        !unreadable.value && setup.value.home.canCancelTailnetSetup(id)
 
     /** Only an abandoned first attempt, never a previously used account. Called with the engine stopped. */
     @Synchronized internal fun cancelTailnetSetup(id: String): TsChange = synchronized(changing) {
@@ -1056,7 +1052,22 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         val account = reviewed.tailnets.singleOrNull() ?: return TsChange.Changed
         val first = account.homeIdentity ?: return TsChange.Changed
         if (account.identity == null || first.sameNetwork(account.identity)) return TsChange.Changed
+        if (expected.tailnets.singleOrNull()?.state == TailnetState.Pending && account.method != null) {
+            val tag = "ts-${account.id}"
+            registerTs(tag)
+            if (!safely {
+                setTsMethod(tag, account.method)
+                true
+            }) return TsChange.SaveFailed
+        }
         return saveTsSetup { it.copy(home = reviewed) }
+    }
+
+    /** Called after checking the live first node and stopping the engine. */
+    @Synchronized internal fun confirmSoleAccount(expected: Setup): TsChange = synchronized(changing) {
+        if (unreadable.value || setup.value != expected || expected.home.verifiedSoleOwner() == null ||
+            homeCleanupPending) return TsChange.Changed
+        saveTsSetup { it.copy(home = it.home.copy(tailnets = emptyList(), tsDualList = emptyList())) }
     }
 
     /** A key entered for the first account must still belong to the same setup after stopping. */
@@ -1092,14 +1103,20 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         s.copy(home = if (id == null) home.signedOutFirst().copy(tsAuthKey = null, tsDns = null) else home)
     }
 
-    /** While stopped, retire the previous writer before letting the same account try a fresh key. */
-    @Synchronized internal fun reopenTailnet(expected: TailnetAccount): TsChange = synchronized(changing) {
+    @Synchronized internal fun canReopenTailnet(expected: TailnetAccount): Boolean {
         val home = setup.value.home
-        if (!home.tailscale || home.tailnets.singleOrNull() != expected ||
-            expected.state == TailnetState.Confirmed || expected.identity == null) return TsChange.Changed
+        return !unreadable.value && home.tailscale && home.tailnets.singleOrNull() == expected &&
+            !expected.promoting && !expected.soleBlocked && !expected.soleReview &&
+            expected.state != TailnetState.Confirmed && expected.identity?.complete() == true
+    }
+
+    /** While stopped, retire the previous writer before letting the same account try again. */
+    @Synchronized internal fun reopenTailnet(expected: TailnetAccount, browser: Boolean): TsChange = synchronized(changing) {
+        if (!canReopenTailnet(expected)) return TsChange.Changed
+        val home = setup.value.home
         val blocked = signOutTailnet(expected.id)
         if (blocked != TsChange.Done) return blocked
-        val pending = expected.copy(state = TailnetState.Pending, previouslyConfirmed = true, browserSignIn = false)
+        val pending = expected.copy(state = TailnetState.Pending, previouslyConfirmed = true, browserSignIn = browser)
         saveTsSetup { it.copy(home = home.copy(tailnets = listOf(pending))) }
     }
 
@@ -1118,7 +1135,8 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         val extra = old.home.tailnets.singleOrNull() ?: return TsChange.Changed
         if (unreadable.value || old != request.expected ||
             extra.promoting && !(request.first && request.forget) ||
-            extra.soleBlocked && (request.first || !request.forget)) return TsChange.Changed
+            extra.soleBlocked && (request.first || !request.forget) ||
+            !request.first && (extra.soleReview || !request.forget && extra.identity == null)) return TsChange.Changed
         val promote = request.promote
         if (request.forget && old.refusesRemoving(request.exits, "Tailscale") != null) return TsChange.ExitDefault
         // A pending login must never acquire the original account's unrestricted access.
@@ -1168,6 +1186,8 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         val target = File(dir, "tailscale")
         if (source.exists() && (target.exists() || !source.renameTo(target))) return@safely false
         if (open(TS_STATE).isNullOrEmpty()) return@safely false
+        // This is also run on a retry after the directory has already moved.
+        setup.value.home.tailnets.single().method?.let { tsSignIn = it }
         retiredTs[tag] = node.writer
         tsAccounts.remove(tag)
         true

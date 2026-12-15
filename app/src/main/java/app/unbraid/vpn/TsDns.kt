@@ -5,6 +5,7 @@ import app.unbraid.data.Setup
 import app.unbraid.data.Sites
 import app.unbraid.data.TailnetDns
 import app.unbraid.data.firstNameConsent
+import app.unbraid.data.complete
 import app.unbraid.data.reserveFirst
 import app.unbraid.data.TsDnsRoute
 import app.unbraid.data.TsDnsServer
@@ -107,8 +108,18 @@ object TsDns {
         val h = setup.home
         val login = lost || backendState == "NeedsLogin" || backendState == "NeedsMachineAuth"
         val answer = parsed?.takeIf { backendState == "Running" && sameServer(h.tsControlUrl, it.controlUrl) }
-        val checked = if (login || backendState == "Running" && h.confirmedFirst(answer) == null)
-            h.reserveFirst() else h
+        val account = h.tailnets.singleOrNull()
+        val owner = account?.homeIdentity
+        val verified = !login && h.tailscale && answer?.confirmed == true && answer.identity() == owner
+        val checked = when {
+            account == null || owner == null || !login && backendState != "Running" -> h
+            account.firstSignedOut && verified -> h.copy(tailnets = listOf(
+                account.copy(firstSignedOut = false, firstReviewPending = true)))
+            account.firstSignedOut || account.firstReviewPending || verified -> h
+            // A positive replacement is different from an absent or incomplete answer.
+            !login && answer?.confirmed == true && answer.identity().complete() && answer.identity() != owner -> h.reserveFirst()
+            else -> h.copy(tailnets = listOf(account.copy(firstReviewPending = true)))
+        }
         val next = when {
             login -> h.tsDns?.copy(confirmed = false)
             answer != null -> sticky(h.tsDns, answer)
@@ -117,7 +128,7 @@ object TsDns {
         val extra = checked.tailnets.singleOrNull()
         // A second sign-in can replace the first report before the address review finishes.
         // Store consent again on a mismatch so only the original login can use it.
-        if (extra?.firstSignedOut == true && (login || backendState == "Running" && parsed != null)) {
+        if (extra != null && (extra.firstSignedOut || extra.firstReviewPending) && (login || backendState == "Running")) {
             val consent = h.firstNameConsent()
             val matches = h.tailscale && !login && answer?.confirmed == true && answer.identity() == consent?.owner
             val active = consent?.suffix.takeIf { matches }

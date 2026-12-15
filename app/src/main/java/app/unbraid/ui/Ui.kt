@@ -182,7 +182,7 @@ internal fun Setup.allowsLocalProxy(target: String?, proxyPackage: String? = nul
 }
 
 internal val Setup.hasLocalSources get() = routes.any { it.imported } || servers.isNotEmpty() || home.tailscale ||
-    home.tailnets.any { it.firstSignedOut || it.soleBlocked || it.state != app.unbraid.data.TailnetState.SignedOutBlocked }
+    home.tailnets.any { it.firstSignedOut || it.soleBlocked || it.soleReview || it.state != app.unbraid.data.TailnetState.SignedOutBlocked }
 
 internal val Setup.tsRoutes get() = routes.filter { it.firstAccountExit }.mapTo(mutableSetOf()) { it.id }
 internal fun Setup.withoutTsExits() = without(tsRoutes)
@@ -797,23 +797,38 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         }
     }
 
-    internal fun signInAgain(account: app.unbraid.data.TailnetAccount, key: String, added: (Boolean) -> Unit) {
+    internal fun signInAgain(account: app.unbraid.data.TailnetAccount, key: String?, added: (Boolean) -> Unit) {
         if (!tailnetBusy.compareAndSet(false, true)) return
         accountError.value = null
-        clearClipboardIf(key)
+        if (key != null) clearClipboardIf(key)
         viewModelScope.launch {
             try {
                 val restart = vpn.value.phase in listOf(VpnState.Phase.On, VpnState.Phase.Connecting)
                 val result = withContext(Dispatchers.IO) {
-                    if (vpn.value.phase != VpnState.Phase.Off) stopVpn(false)
-                    val changed = whileStopped("sign in again") { ExtraLogin.signIn(store, account, key) }
-                    if (restart && changed != null) UnbraidVpn.start(getApplication())
-                    changed
+                    ExtraLogin.ifEligible(store, account, key) {
+                        if (vpn.value.phase != VpnState.Phase.Off) stopVpn(false)
+                        val changed = whileStopped("sign in again") { ExtraLogin.signIn(store, account, key) }
+                        if (restart && changed != null) UnbraidVpn.start(getApplication())
+                        changed
+                    }
                 }
                 if (result == TsChange.Done) {
                     reviewSelection.value = null
                     added(restart)
-                } else accountError.value = result?.error ?: "Couldn't sign in. Check the account and enter the key again."
+                } else accountError.value = result?.error ?: "Couldn't sign in. Check the account and try again."
+            } finally { tailnetBusy.value = false }
+        }
+    }
+
+    internal fun confirmSoleAccount(expected: Setup, confirmed: () -> Unit) {
+        if (!tailnetBusy.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { UnbraidVpn.confirmSoleAccount(expected) }
+                if (completed(result)) {
+                    reviewSelection.value = null
+                    confirmed()
+                } else accountError.value = result.error ?: "Check the account and try again."
             } finally { tailnetBusy.value = false }
         }
     }

@@ -46,6 +46,65 @@ class TailnetRemovalTest {
         assertEquals(if (first) SECOND else Compiler.TS_TAG, dial(if (first) RIGHT else LEFT))
     }
 
+    @Test fun verifiedReturnAfterSigningOutFirstThenSecond() = verifiedReturn(true)
+    @Test fun verifiedReturnAfterSigningOutSecondThenFirst() = verifiedReturn(false)
+
+    private fun verifiedReturn(first: Boolean) {
+        val store = seed()
+        val original = pair.home
+        assertTrue(store.update { it.copy(home = original.copy(subnets = listOf("192.0.2.0/24"))) })
+        for (left in listOf(first, !first)) assertEquals(TsChange.Done, store.remove(left))
+        assertTrue(store.update { it.copy(home = it.home.copy(tailscale = true)) })
+        store.tsState = "returned"
+        assertTrue(store.update { TsDns.publish(it, original.tsDns, "Running", true) })
+        assertEquals(TsChange.Done, reopen().remove(false, true))
+        val disk = reopen()
+        val h = disk.setup.value.home
+        assertTrue(h.tailscale)
+        assertEquals(original.tsControlUrl, h.tsControlUrl)
+        assertEquals(listOf("192.0.2.0/24"), h.subnets)
+        assertEquals("returned", disk.tsState)
+        assertFalse(h.tailnets.single().soleBlocked)
+        assertNull(Compiler.TailnetGrants(h).owner(LEFT))
+        assertEquals("Review first account ›", h.accountStatus())
+        for (page in listOf("tailscale", "tsaddresses", "tssecond", "tssignin"))
+            assertEquals("tsfirst", accountPage(page, h.tailnets.single()))
+        assertFalse("$RIGHT/32" in h.tailnetHosts())
+        val binding = TsBinding(Compiler.TS_TAG, 1, 1, null, null, emptySet())
+        fun live(dns: TailnetDns?) = VpnState(phase = VpnState.Phase.On).withAccounts(mapOf(
+            Compiler.TS_TAG to TsAccountStatus(binding, "Running", dnsReady = true,
+                dns = dns?.let { TsDns.Live(it, null, emptyList(), emptySet()) })))
+        assertFalse(live(null).canConfirmSole(h))
+        assertFalse(live(original.tsDns!!.copy(user = "different")).canConfirmSole(h))
+        assertTrue(live(original.tsDns).canConfirmSole(h))
+        val expected = disk.setup.value
+        val events = mutableListOf<String>()
+        val restart = TailnetRestart(true, { events += "block"; true }, { events += "stop" }, { events += "start" })
+        assertEquals(TsChange.Done, runBlocking { restart.confirmSole(disk, expected) })
+        assertEquals(listOf("block", "stop", "start"), events)
+        val single = reopen().setup.value.home
+        assertTrue(single.tailnets.isEmpty() && single.tsDualList.isEmpty())
+        assertEquals(h.subnets, single.subnets)
+        assertEquals(original.tsControlUrl, single.tsControlUrl)
+        assertEquals(TsChange.Changed, disk.confirmSoleAccount(expected))
+    }
+
+    @Test fun methodFollowsBrowserNodeOnPromotion() = methodFollows(true)
+    @Test fun methodFollowsKeyNodeOnPromotion() = methodFollows(false)
+
+    private fun methodFollows(browser: Boolean) {
+        val store = seed()
+        val account = pair.home.tailnets.single().copy(browserSignIn = browser)
+        val home = pair.home.copy(tailnets = listOf(account))
+        assertTrue(store.update { pair.copy(home = home) })
+        val disk = reopen()
+        val details = disk.setup.value.accountFlow(VpnState(), null, null, null).input.accountText(1)
+        val method = if (browser) TsLogin.BROWSER else TsLogin.KEY
+        assertEquals(app.unbraid.ui.tsSignedIn(method, account.controlUrl).first, details.identity.last().title)
+        assertEquals(TsChange.Done, disk.remove(true, true))
+        assertEquals(method, reopen().tsSignIn)
+    }
+
     @Test fun firstSignOutRestartsWithOnlyTheSecondAccountAndSurvivesReopen() {
         val store = seed()
         val events = mutableListOf<String>()

@@ -13,6 +13,7 @@ import app.unbraid.data.TailnetState
 import app.unbraid.data.TailnetDns
 import app.unbraid.data.MAX_TAILNET_HOSTS
 import app.unbraid.data.complete
+import app.unbraid.data.verifiedSoleOwner
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicLong
@@ -108,7 +109,7 @@ internal fun Home.reviewStatus(): String? {
  * endpoint does not give apps a connection. Ignore stale reports for signed-out accounts. */
 data class TailnetCounts(val total: Int, val connected: Int, val signedOut: Int, val pending: Int, val failed: Int) {
     val fraction get() = "$connected/$total"
-    val spoken get() = if (total == 1) "Tailscale account signed out" else "$connected of $total Tailscale accounts connected"
+    val spoken get() = if (total == 1 && signedOut == 1) "Tailscale account signed out" else "$connected of $total Tailscale accounts connected"
 }
 
 internal fun Home.tailnetCounts(vpn: VpnState): TailnetCounts? {
@@ -130,6 +131,7 @@ internal fun Home.tailnetCounts(vpn: VpnState): TailnetCounts? {
         }
     }
     count(Compiler.TS_TAG, extra.firstSignedOut && !tailscale, tailscale, confirmedFirst() != null)
+    if (extra.soleReview) return TailnetCounts(1, connected, signedOut, pending, failed)
     count("ts-${extra.id}", extra.state == TailnetState.SignedOutBlocked, true, extra.confirmedExtra())
     return TailnetCounts(2, connected, signedOut, pending, failed)
 }
@@ -137,6 +139,7 @@ internal fun Home.tailnetCounts(vpn: VpnState): TailnetCounts? {
 /** Safe on the lock screen. Never include a profile, account label, server or device identifier. */
 internal fun Home.accountStatus(vpn: VpnState? = null): String? {
     val extra = tailnets.singleOrNull() ?: return null
+    if (extra.soleReview) return "Review first account ›"
     if (extra.soleBlocked) return "Account signed out"
     if (extra.firstSignedOut && !tailscale)
         return if (extra.state == TailnetState.SignedOutBlocked) "Both accounts signed out" else "First account signed out"
@@ -167,6 +170,14 @@ internal data class TailnetReview(
 
 internal data class TailnetReviewState(val notFinished: Boolean, val review: TailnetReview?, val forgetId: String)
 
+/** Never let a cached DNS answer alone authorize the transition back to one account. */
+internal fun VpnState.canConfirmSole(home: Home): Boolean {
+    val owner = home.verifiedSoleOwner() ?: return false
+    val first = tsAccounts[Compiler.TS_TAG] ?: return false
+    return phase == VpnState.Phase.On && first.running && first.dnsReady &&
+        first.dns?.rules?.confirmed == true && first.reportedIdentity() == owner
+}
+
 /** UI snapshot. Both lists come from the same live update, never a saved pending map. */
 internal fun VpnState.tailnetReview(home: Home): TailnetReviewState? {
     val account = home.tailnets.singleOrNull() ?: return null
@@ -177,8 +188,9 @@ internal fun VpnState.tailnetReview(home: Home): TailnetReviewState? {
         if (!a.running || !b.running || !a.dnsReady || !b.dnsReady || a.sequence != b.sequence) return null
         val first = a.reportedIdentity() ?: return null
         val second = b.reportedIdentity() ?: return null
-        if (account.firstSignedOut && account.homeIdentity != null && first != account.homeIdentity) return null
+        if (account.homeIdentity != null && first != account.homeIdentity) return null
         if (!first.complete() || !second.complete() || home.tsDns?.identity() != first || !home.tsDns.confirmed ||
+            a.dns?.rules?.confirmed != true || b.dns?.rules?.confirmed != true ||
             !TsDns.sameServer(home.tsControlUrl, first.server) || !TsDns.sameServer(account.controlUrl, second.server) ||
             first.sameNetwork(second) || account.state == TailnetState.Pending &&
             account.identity != null && account.identity != second) return null
@@ -195,11 +207,14 @@ internal fun VpnState.tailnetReview(home: Home): TailnetReviewState? {
 /** Keep the complete snapshot for stale checks. A later Add can only append one live, unclaimed address. */
 internal fun TailnetReview.applyChoice(home: Home): Home? {
     val old = home.tailnets.singleOrNull()?.takeIf { it.id == id } ?: return null
+    if (old.homeIdentity != null && old.homeIdentity != first || old.identity != null && old.identity != second ||
+        old.state == TailnetState.SignedOutBlocked) return null
     val selected = choice ?: TailnetChoice(homeDevices, extraDevices)
     if (selected.add != home.reviewedPair()) return null
     val kept = (old.disputed + old.reserved + disputed).toSet()
     val requested = selected.first + selected.second
-    if (requested.distinct().size != requested.size || requested.any { it in kept } ||
+    if (selected.first.any(old.confirmed.toSet()::contains) || selected.second.any(home.tsDualList.toSet()::contains) ||
+        requested.distinct().size != requested.size || requested.any { it in kept } ||
         !homeDevices.toSet().containsAll(selected.first) || !extraDevices.toSet().containsAll(selected.second)) return null
     val account = if (selected.add) {
         if (requested.size != 1 || requested.single() in home.tsDualList || requested.single() in old.confirmed ||
@@ -213,7 +228,7 @@ internal fun TailnetReview.applyChoice(home: Home): Home? {
             return (devices.asSequence() + previous).filterNot { it in excluded }.distinct().take(MAX_TAILNET_HOSTS).toList()
         }
         old.copy(state = TailnetState.Confirmed, identity = second, homeIdentity = first, firstSignedOut = false,
-            firstNames = null,
+            firstReviewPending = false, firstNames = null,
             firstSkipped = skipped(homeDevices, selected.first, old.firstSkipped.takeIf { first == old.homeIdentity }.orEmpty()),
             skipped = skipped(extraDevices, selected.second, old.skipped.takeIf { second == old.identity }.orEmpty()),
             confirmed = selected.second, disputed = (old.disputed + disputed).distinct())
@@ -427,11 +442,13 @@ internal fun VpnState.publishStatus(report: TsAccountStatus, writer: Long, saved
             TsDns.lost(binding.engine.takeIf { previous.ran }, binding.engine, backend))
         val other = s.home.tailnets.singleOrNull() ?: return s
         if (other.state != TailnetState.Confirmed || tag != "ts-${other.id}") return s
-        if (status.running && other.identity?.complete() == true && status.dns?.rules?.identity() == other.identity &&
-            TsDns.sameServer(other.controlUrl, other.identity.server)) return s
+        val answer = status.dns?.rules
+        if (status.running && other.identity?.complete() == true && answer?.confirmed == true &&
+            answer.identity() == other.identity && TsDns.sameServer(other.controlUrl, other.identity.server)) return s
         if (!status.running && backend != "NeedsLogin" && backend != "NeedsMachineAuth") return s
-        // Expiry keeps the expected identity, but no grants. Keep listening for approval or a fresh login.
-        if (backend == "NeedsLogin") return s.copy(home = s.home.copy(
+        // Keep the expected owner and choices through missing reports, expiry and approval.
+        if (!status.running || answer?.confirmed != true || !answer.identity().complete() ||
+            !TsDns.sameServer(other.controlUrl, answer.controlUrl)) return s.copy(home = s.home.copy(
             tailnets = listOf(other.copy(state = TailnetState.Pending, previouslyConfirmed = true))))
         val pending = other.copy(state = TailnetState.Pending, identity = null, confirmed = emptyList(), skipped = emptyList(), previouslyConfirmed = true,
             reserved = (other.reserved + other.confirmed).distinct())
@@ -478,7 +495,7 @@ internal fun MutableStateFlow<VpnState>.publishTs(effects: TsPublication, save: 
 internal fun TailnetDns.identity() = TailnetIdentity(controlUrl, tailnet, user)
 
 internal fun Home.confirmedFirst(live: TailnetDns? = tsDns): TailnetIdentity? =
-    tailnets.singleOrNull()?.takeUnless { it.firstSignedOut }?.homeIdentity?.takeIf {
+    tailnets.singleOrNull()?.takeUnless { it.firstSignedOut || it.firstReviewPending }?.homeIdentity?.takeIf {
         it.complete() && TsDns.sameServer(tsControlUrl, it.server) && tsDns?.confirmed == true &&
             tsDns.identity() == it && live?.confirmed == true && live.identity() == it
     }

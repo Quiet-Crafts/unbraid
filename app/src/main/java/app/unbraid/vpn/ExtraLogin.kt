@@ -22,12 +22,21 @@ internal object ExtraLogin {
         true
     }
 
+    inline fun ifEligible(store: Store, expected: TailnetAccount, key: String?, stopAndSignIn: () -> TsChange?): TsChange? =
+        if (eligible(store, expected, key)) stopAndSignIn() else TsChange.Changed
+
+    private fun eligible(store: Store, expected: TailnetAccount, key: String?) =
+        (if (key == null) expected.browserSignIn == true else valid(key)) && store.canReopenTailnet(expected)
+
     /** Called with the engine stopped. A returning account must pass the live identity check again. */
-    @Synchronized fun signIn(store: Store, expected: TailnetAccount, key: String): TsChange {
-        if (!valid(key)) return TsChange.Changed
-        return store.reopenTailnet(expected).also {
-            if (it == TsChange.Done) stage("ts-${expected.id}", expected.controlUrl, key)
-        }
+    @Synchronized fun signIn(store: Store, expected: TailnetAccount, key: String?): TsChange {
+        if (!eligible(store, expected, key)) return TsChange.Changed
+        val result = store.reopenTailnet(expected, browser = key == null)
+        if (result != TsChange.Done) return result
+        cancel(expected.id)
+        if (key == null) BrowserLogin.shared.begin(expected)
+        else stage("ts-${expected.id}", expected.controlUrl, key)
+        return result
     }
 
     @Synchronized fun stage(tag: String, control: String?, key: String) {
