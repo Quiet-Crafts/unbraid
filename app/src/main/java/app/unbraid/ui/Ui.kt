@@ -761,7 +761,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         if (result == TsChange.Changed) return false
         checkTailscale()
         notice.update { old ->
-            val other = old?.lines().orEmpty().filterNot { it == TS_DELETE_FAILED || it == TsChange.SaveFailed.error || it == TsChange.MoveFailed.error }
+            val other = old?.lines().orEmpty().filterNot { line -> TsChange.entries.any { it.error == line } }
             (listOfNotNull(result.error) + other).joinToString("\n").ifEmpty { null }
         }
         return result == TsChange.Done
@@ -821,11 +821,14 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         if (!tailnetBusy.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
-                val result = withContext(Dispatchers.IO) { UnbraidVpn.removeTailnet(request) }
+                val result = withContext(Dispatchers.IO) { UnbraidVpn.removeTailnet(request, ::warn) }
                 if (completed(result)) {
                     reviewSelection.value = null
                     removed()
-                } else if (result == TsChange.Changed) notice.value = "Check the account and try again."
+                } else if (result == TsChange.Changed) {
+                    checkTailscale()
+                    warn("Check the account and try again.")
+                }
             } finally { tailnetBusy.value = false }
         }
     }
@@ -886,7 +889,14 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     private suspend fun switchTailscaleServer(url: String?, authKey: String?, drops: Boolean) {
         if (authKey == null && url == store.setup.value.home.tsControlUrl && !store.homeCleanupPending) return
-        val active = store.setup.value.tailscale
+        val expected = store.setup.value
+        if (authKey != null && url == expected.home.tsControlUrl && expected.home.tailnets.isNotEmpty()) {
+            val result = UnbraidVpn.signInFirst(expected, authKey)
+            if (completed(result)) clearClipboardIf(authKey)
+            else if (result == TsChange.Changed) notice.value = "Check the first account and enter the key again."
+            return
+        }
+        val active = expected.tailscale
         fun switch() = store.switchTs(active, authKey?.let { TsLogin.KEY }) { old ->
             val s = if (drops) old.withoutTsExits() else old
             s.copy(home = s.home.copy(tsControlUrl = url, tsAuthKey = authKey ?: s.home.tsAuthKey.takeIf { url == s.home.tsControlUrl }, tsSuffixAllowed = null, tsDns = null))

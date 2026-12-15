@@ -318,9 +318,11 @@ object Compiler {
         } else {
             // Validate before calling InetAddress so it can only decode a numeric literal.
             if (!WgConf.ipv6(host)) return true
-            // All three prefix groups have four nonzero-leading digits, so none can be abbreviated.
-            if (host.startsWith(TAILNET6.substringBefore("::") + ":", ignoreCase = true)) return true
             val bytes = runCatching { InetAddress.getByName(host).address }.getOrNull() ?: return true
+            if (host.startsWith(TAILNET6.substringBefore("::") + ":", ignoreCase = true)) {
+                // Compare the decoded address so expanded and compressed spellings agree.
+                return !magic || bytes.size != 16 || (6..14).any { bytes[it].toInt() != 0 } || bytes[15].toInt() != 0x53
+            }
             // Some runtimes return four bytes for mapped addresses. Others keep the ::ffff: prefix.
             if (bytes.size == 16) {
                 if ((0..9).any { bytes[it].toInt() != 0 }) return false
@@ -435,7 +437,8 @@ object Compiler {
         val peerDomains = if (!dual) emptySet() else buildSet {
             s.home.tailnets.forEach { addAll(it.firstPeerDns) }
             // Also cover a saved snapshot from before the second account was added.
-            for (route in firstRoutes) if (route.servers.any { peerResolver(it.addr, route.names in magic) }) add(route.names)
+            val approved = trustedSuffix(i.tsSuffix, s.home)
+            for (route in firstRoutes) if (route.servers.any { peerResolver(it.addr, route.names == approved) }) add(route.names)
         }
         val tsDomains = when {
             !dual -> magic

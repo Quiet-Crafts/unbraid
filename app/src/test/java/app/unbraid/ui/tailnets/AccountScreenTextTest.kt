@@ -286,12 +286,12 @@ class AccountScreenTextTest {
         assertEquals("Forget Home?", dialog.title)
         assertEquals("Forget Home", dialog.confirm)
         assertTrue(dialog.paragraphs[1].contains("2 routes reach Home's devices now: Default route and Music."))
-        assertTrue(dialog.paragraphs[2].contains("2 profiles include Home: Draft and Wi-Fi profile."))
-        assertTrue(dialog.paragraphs[3].contains("Apps may still reach them another way"))
+        assertEquals("2 profiles use Home\nDraft\nWi-Fi profile", dialog.paragraphs[2])
+        assertTrue(dialog.paragraphs[3].contains("a device in Work"))
         assertTrue(dialog.paragraphs.last().contains("exit nodes included"))
         val one = ForgetImpact(listOf("Music"), listOf("Draft")).forgetText("Home", null)
         assertTrue(one.paragraphs[1].startsWith("1 route reaches"))
-        assertTrue(one.paragraphs[2].startsWith("1 profile includes"))
+        assertTrue(one.paragraphs[2].startsWith("1 profile uses"))
         assertFalse(one.paragraphs.any { it.contains("exit nodes") })
     }
 }

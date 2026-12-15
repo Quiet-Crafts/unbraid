@@ -193,6 +193,7 @@ internal const val TS_DELETE_FAILED = "Couldn't remove the old Tailscale sign-in
 internal const val TS_CLEANUP_PENDING = "Sign out of Tailscale in Settings to remove the old sign-in."
 internal enum class TsChange(val error: String?) {
     Done(null), Changed(null), DeleteFailed(TS_DELETE_FAILED), SaveFailed("Couldn't save the settings on this phone. Try again."),
+    ExitDefault("Choose another default route for this account's exit routes, then try Forget again."),
     MoveFailed("Couldn't open the remaining account. Try Forget again.")
 }
 internal class SignOutResult(val cleanup: TsChange, val now: List<Pair<String, String>>)
@@ -622,7 +623,11 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     private val _accounts = MutableStateFlow(readAccounts() ?: if (ACCOUNTS in bad) emptyMap() else migrateNord())
     val accounts: StateFlow<Map<String, String>> = _accounts.asStateFlow()
     private fun readAccounts() = marked(ACCOUNTS) { json.decodeFromString(accountsSer, it) }
-    init { _unreadable.value = bad.isNotEmpty(); finishSignOuts() }
+    init {
+        _unreadable.value = bad.isNotEmpty()
+        finishSignOuts()
+        checkInterruptedRemoval()
+    }
 
     /**
      * Sign-outs whose device slot the provider hasn't released yet ([signOut]): kept sealed, retried until [released] or
@@ -976,6 +981,17 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     internal val homeCleanupPending get() = markerName("tailscale") in deletingTs
     internal fun extraCleanupPending(id: String) = markerName("$TS_MORE/$id") in deletingTs
 
+    // A restart or a concurrent edit can interrupt removal between the durable block and
+    // deletion. Offer the same retry as a failed delete. Never retire a promoted survivor.
+    private fun checkInterruptedRemoval() {
+        val home = setup.value.home
+        val extra = home.tailnets.singleOrNull() ?: return
+        if (extra.promoting) return
+        if (extra.firstSignedOut && !home.tailscale && tsStored) deletingTs += markerName("tailscale")
+        val path = "$TS_MORE/${extra.id}"
+        if (extra.state == TailnetState.SignedOutBlocked && File(dir, path).exists()) deletingTs += markerName(path)
+    }
+
     private fun clearMarker(name: String): Boolean {
         val marker = File(dir, name)
         if (!Files.notExists(marker.toPath()) && !marker.delete()) return false
@@ -1043,6 +1059,16 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         return saveTsSetup { it.copy(home = reviewed) }
     }
 
+    /** A key entered for the first account must still belong to the same setup after stopping. */
+    @Synchronized internal fun signInFirst(expected: Setup, key: String): TsChange = synchronized(changing) {
+        val extra = expected.home.tailnets.singleOrNull() ?: return TsChange.Changed
+        if (_setup.value != expected || !expected.home.tailscale || extra.promoting || extra.soleBlocked ||
+            homeCleanupPending) return TsChange.Changed
+        switchTs(true, app.unbraid.vpn.TsLogin.KEY) {
+            it.copy(home = it.home.copy(tsAuthKey = key, tsSuffixAllowed = null, tsDns = null))
+        }
+    }
+
     @Synchronized internal fun switchTs(active: Boolean, attempt: String?, edit: (Setup) -> Setup): TsChange {
         if (unreadable.value || active != setup.value.tailscale) return TsChange.Changed
         // A crash after credential deletion must not let a new login inherit confirmed addresses.
@@ -1086,27 +1112,37 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         if (deleteTs(tag)) TsChange.Done else TsChange.DeleteFailed
     }
 
-    /** Called with the engine stopped. A failed cleanup leaves the verified block in place. */
-    @Synchronized internal fun removeTailnet(request: TailnetRemoval): TsChange = synchronized(changing) {
+    /** Save and read back the block before asking the still-running node to log out. */
+    @Synchronized internal fun prepareRemoval(request: TailnetRemoval): TsChange = synchronized(changing) {
         val old = _setup.value
         val extra = old.home.tailnets.singleOrNull() ?: return TsChange.Changed
         if (unreadable.value || old != request.expected ||
             extra.promoting && !(request.first && request.forget) ||
             extra.soleBlocked && (request.first || !request.forget)) return TsChange.Changed
-        val promote = request.first && request.forget && extra.state != TailnetState.SignedOutBlocked
+        val promote = request.promote
+        if (request.forget && old.refusesRemoving(request.exits, "Tailscale") != null) return TsChange.ExitDefault
         // A pending login must never acquire the original account's unrestricted access.
         if (promote && extra.state != TailnetState.Confirmed) return TsChange.Changed
         if (request.forget && (if (request.first) extraCleanupPending(extra.id) else homeCleanupPending))
             return TsChange.DeleteFailed
+        if (extra.promoting) return TsChange.Done
+        if (promote && !safely { !open("$TS_MORE/${extra.id}/state.bin").isNullOrEmpty() })
+            return TsChange.MoveFailed
+        saveTsSetup { request.blocked }
+    }
+
+    /** The engine has stopped. Recheck the snapshot after the network round trip. */
+    @Synchronized internal fun finishRemoval(request: TailnetRemoval): TsChange = synchronized(changing) {
+        if (unreadable.value || _setup.value != request.blocked) {
+            checkInterruptedRemoval()
+            return TsChange.Changed
+        }
+        val extra = _setup.value.home.tailnets.single()
+        val promote = request.promote
         if (!extra.promoting) {
-            if (promote && !safely { !open("$TS_MORE/${extra.id}/state.bin").isNullOrEmpty() })
-                return TsChange.MoveFailed
-            val result = if (request.first) {
-                val saved = saveTsSetup { it.copy(home = it.home.blockFirst()) }
-                if (saved != TsChange.Done) return saved
-                if (deleteTs(HOME_TS, forgetName = true)) TsChange.Done else TsChange.DeleteFailed
-            } else signOutTailnet(extra.id)
-            if (result != TsChange.Done || !request.forget) return result
+            val tag = if (request.first) HOME_TS else "ts-${extra.id}".also(::registerTs)
+            if (!deleteTs(tag, forgetName = request.first)) return TsChange.DeleteFailed
+            if (!request.forget) return TsChange.Done
             if (promote) {
                 // Journal the handoff before the atomic rename. After a crash a retry must
                 // never delete the survivor as if it were the old first account.
@@ -1117,11 +1153,8 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         }
         if (promote && !promoteTailnet(extra.id)) return TsChange.MoveFailed
         saveTsSetup { s ->
-            // Legacy first-account exits must never silently attach to the promoted node.
-            val routes = if (!request.first) s.routes else s.routes.map {
-                if (it.firstAccountExit) it.copy(tsTailnet = "forgotten", tsName = null) else it
-            }
-            s.copy(home = s.home.forgetting(request.first), routes = routes)
+            val gone = request.exits
+            s.copy(home = s.home.forgetting(request.first), routes = s.routes.filterNot { it.id in gone })
         }
     }
 

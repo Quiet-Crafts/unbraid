@@ -28,6 +28,16 @@ class AccountFlowTest {
     private fun flow(h: Home = home, state: VpnState = vpn(), problem: TailnetProblem? = null) =
         Setup(home = h).accountFlow(state, TsLogin.BROWSER, null, problem, 200)
 
+    @Test fun differentFirstLoginExplainsHowToReturnAndCannotBeConfirmed() {
+        val saved = home.copy(tailnets = listOf(extra.copy(firstSignedOut = true,
+            homeIdentity = TailnetIdentity(first.controlUrl, first.tailnet, first.user))))
+        val wrong = flow(saved, vpn(left = status(Compiler.TS_TAG, first.copy(user = "different"), 1)))
+        assertNull(wrong.check())
+        val message = wrong.input.accountsText().notices.firstOrNull()?.text.orEmpty()
+        assertTrue("Sign out" in message && "First account" in message && "Forget" in message)
+        assertNull(flow(saved).input.accountsText().notices.first())
+    }
+
     @Test fun hubAndHomeOpenTheRightAccountAndReview() {
         assertEquals(listOf("tailscale"), tailscalePath(false, false))
         assertEquals(listOf("tailscale", "tsdevices"), tailscalePath(true, false))

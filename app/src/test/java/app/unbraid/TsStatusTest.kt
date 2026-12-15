@@ -643,6 +643,21 @@ class TsStatusTest {
         fun drain() { while (queue.isNotEmpty()) queue.removeFirst()() }
     }
 
+    @Test fun removalLogoutUsesOnlyItsOwnLifecycleLockAndTimesOut() = runBlocking {
+        val c = Commands()
+        val owner = Any()
+        var sends = 0
+        c.lock.withLock(owner) {
+            assertFalse(c.commands.logout(this, b, 300, Any()) { error("wrong owner") })
+            assertTrue(c.commands.logout(this, b, 300, owner) {
+                TsCommands.LogoutCall({ sends++; c.lock.holdsLock(owner) }, {})
+            })
+            assertFalse(c.commands.logout(this, b, 0, owner) { error("expired") })
+            assertTrue(c.lock.holdsLock(owner))
+        }
+        assertEquals(1, sends)
+    }
+
     @Test fun queuedLogoutCannotReachSameTagReplacement() = runBlocking {
         val c = Commands()
         c.lock.lock()

@@ -36,6 +36,7 @@ internal data class AccountsUi(
     val reach: Boolean = true, val exits: List<ExitRoute> = emptyList(),
     val ownNames: Int = 0, val learnedNames: Int = 0, val homeSubnets: List<String> = emptyList(),
     val addBlock: String? = null, val ready: Boolean = true,
+    val firstLoginProblem: String? = null,
 ) {
     val unfinished get() = second?.state == AccountState.Pending || second?.state == AccountState.Review ||
         second?.state == AccountState.Approval
@@ -137,7 +138,8 @@ internal fun AccountsUi.accountsText(): AccountsText {
         "$it new, tap to add"
     })).joinToString(" · ")
     return AccountsText(rows, reach = AccountRow("Reach your tailnet", switch),
-        notices = listOf(first.notice(second.label), second.notice(first.label)),
+        notices = listOf(firstLoginProblem?.let { Notice(it, "Open First account", AccountAction.Open) }
+            ?: first.notice(second.label), second.notice(first.label)),
         addresses = AccountRow("Addresses", summary, AccountAction.Addresses),
         names = AccountRow("Local names", "${first.label}'s names only · $ownNames of yours", AccountAction.Names),
         caption = if (waiting) "Tailnet devices are paused until you confirm both accounts."

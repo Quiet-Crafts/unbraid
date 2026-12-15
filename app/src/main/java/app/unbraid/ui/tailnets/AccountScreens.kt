@@ -215,7 +215,7 @@ internal fun AccountRemoval(input: AccountsUi, index: Int, setup: Setup, retry: 
     val screen = input.accountText(index)
     val extra = setup.home.tailnets.single()
     val other = input.accounts[1 - index]
-    val impact = remember(setup) { setup.forgetImpact() }
+    val impact = remember(setup, index) { setup.forgetImpact(first = index == 0) }
     var confirm by remember(setup, index, input.accounts.map { it.identity }, screen.actions) {
         mutableStateOf<AccountAction?>(null)
     }

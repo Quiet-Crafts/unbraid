@@ -1,6 +1,9 @@
 package app.unbraid.ui.tailnets
 
+import app.unbraid.data.DIRECT
 import app.unbraid.data.Setup
+import app.unbraid.data.TailnetRemoval
+import app.unbraid.data.TailnetState
 import app.unbraid.data.WIFI
 
 internal data class AccountText(
@@ -75,17 +78,27 @@ internal data class ForgetImpact(val routes: List<String>, val profiles: List<St
 
 /** Reach applies across profiles. Include their listed routes, even in unfinished profiles.
  * Exit labels can be peer names, so never use Route.name for a Tailscale exit. */
-internal fun Setup.forgetImpact(): ForgetImpact {
-    val used = (profiles + live).flatMapTo(mutableSetOf()) { it.own }
-    val names = routes.filter { it.id in used }.map {
-        when {
-            it.id == defaultRoute -> "Default route"
-            it.tsExit != null -> "Tailscale exit route"
-            else -> it.name
-        }
+internal fun Setup.forgetImpact(first: Boolean): ForgetImpact {
+    val extra = home.tailnets.single()
+    val reach = if (first) home.tailscale && !extra.firstSignedOut
+        else extra.state == TailnetState.Confirmed
+    val removed = TailnetRemoval(this, first, forget = true).exits
+    val affected = routes.filter { if (it.tsExit == null) reach else it.id in removed }
+    val ids = affected.mapTo(mutableSetOf()) { it.id }
+    val using = saved.filter { profile ->
+        reach && profile.defaultRoute == DIRECT || profile.own.any { it in ids }
+    }
+    val used = (using + live).flatMapTo(mutableSetOf()) { it.own }
+    val names = buildList {
+        if (reach && (using + live).any { it.defaultRoute == DIRECT }) add("Direct (default route)")
+        for (route in affected) if (route.id in used) add(when {
+            route.id == defaultRoute -> "Default route"
+            route.tsExit != null -> "Tailscale exit route"
+            else -> route.name
+        })
     }
     val wifi = onWifi.values.toSet() + listOfNotNull(onNet[WIFI])
-    return ForgetImpact(names, profiles.map { profile ->
+    return ForgetImpact(names, using.map { profile ->
         val kind = listOfNotNull("WiFi".takeIf { profile.name in wifi }, "draft".takeUnless { profile.ready })
         if (kind.isEmpty()) profile.name else profile.name + kind.joinToString(prefix = " (", postfix = ")")
     }, savedRoutes = true)
@@ -106,21 +119,22 @@ internal fun signOutText(label: String) = Confirmation("Sign out of $label?", li
 
 internal fun ForgetImpact.forgetText(label: String, remaining: String?): Confirmation {
     val affectedRoutes = if (savedRoutes) {
-        if (routes.isEmpty()) "No saved routes." else count(routes.size, "route") + " across your current setup and profiles\n" + routes.joinToString("\n")
+        if (routes.isEmpty()) "No saved routes use $label." else count(routes.size, "route") + " across your current setup and profiles\n" + routes.joinToString("\n")
     } else when (routes.size) {
         0 -> "No routes reach $label's devices now."
         1 -> "1 route reaches $label's devices now: ${routes.single()}."
         else -> "${routes.size} routes reach $label's devices now: ${routes.names()}."
     }
     val affectedProfiles = when (profiles.size) {
-        0 -> "No profiles include $label."
-        1 -> "1 profile includes $label: ${profiles.single()}."
-        else -> "${profiles.size} profiles include $label: ${profiles.names()}."
+        0 -> "No profiles use $label."
+        1 -> "1 profile uses $label\n${profiles.single()}"
+        else -> "${profiles.size} profiles use $label\n${profiles.joinToString("\n")}"
     }
     return Confirmation("Forget $label?", listOfNotNull(
         "This removes $label and its list of addresses from this phone.",
         affectedRoutes, affectedProfiles,
-        "This releases $label's addresses. Apps may still reach them another way.",
+        if (remaining == null) "This releases $label's addresses. Apps may still reach them another way."
+        else "This releases $label's addresses. An app using one of them may now reach a device in $remaining.",
         remaining?.let { "You can use $it on its own again, exit nodes included." },
     ), "Forget $label")
 }

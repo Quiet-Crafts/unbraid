@@ -206,15 +206,16 @@ internal class TsCommands(private val lock: Mutex, private val current: (String)
 
     class LogoutCall(val send: () -> Boolean, val disconnect: () -> Unit, val confirmed: () -> Unit = {})
 
-    suspend fun logout(scope: CoroutineScope, tag: String, timeout: Long = 8_000, prepare: (TsBinding) -> LogoutCall?): Boolean {
+    suspend fun logout(scope: CoroutineScope, tag: String, timeout: Long = 8_000,
+                       owner: Any? = null, prepare: (TsBinding) -> LogoutCall?): Boolean {
         val binding = current(tag)?.binding ?: return false
         val started = System.nanoTime()
         return withTimeoutOrNull(timeout) {
             withContext(Dispatchers.IO) {
                 // The waiter owns the lock. A native call can outlive coroutine cancellation.
-                lock.withLock {
-                    if (current(tag)?.binding !== binding) return@withLock false
-                    val client = prepare(binding) ?: return@withLock false
+                suspend fun send(): Boolean {
+                    if (current(tag)?.binding !== binding) return false
+                    val client = prepare(binding) ?: return false
                     try {
                         ensureActive()
                         val call = scope.async(Dispatchers.IO) {
@@ -222,10 +223,12 @@ internal class TsCommands(private val lock: Mutex, private val current: (String)
                             TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < timeout && client.send()
                         }
                         try {
-                            call.await().also { if (it) client.confirmed() }
+                            return call.await().also { if (it) client.confirmed() }
                         } finally { call.cancel() }
                     } finally { runCatching { client.disconnect() } }
                 }
+                // During removal the caller already owns this non-reentrant lifecycle lock.
+                if (owner == null) lock.withLock { send() } else lock.holdsLock(owner) && send()
             }
         } == true
     }

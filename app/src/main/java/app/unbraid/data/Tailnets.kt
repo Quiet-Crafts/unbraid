@@ -91,7 +91,25 @@ internal fun Home.reserveFirst(): Home {
 }
 
 /** Snapshot at confirmation. Verify it under the setup lock before deleting anything. */
-internal class TailnetRemoval(val expected: Setup, val first: Boolean, val forget: Boolean)
+internal class TailnetRemoval(val expected: Setup, val first: Boolean, val forget: Boolean) {
+    private val extra get() = expected.home.tailnets.single()
+    val promote get() = first && forget && extra.state != TailnetState.SignedOutBlocked
+    val logoutTag get() = when {
+        extra.promoting || extra.soleBlocked -> null
+        first -> Compiler.TS_TAG.takeUnless { extra.firstSignedOut && !expected.home.tailscale }
+        extra.state == TailnetState.SignedOutBlocked -> null
+        else -> "ts-${extra.id}"
+    }
+    val blocked get() = expected.copy(home = when {
+        first -> expected.home.blockFirst()
+        else -> expected.home.copy(tailnets = listOf(extra.copy(state = TailnetState.SignedOutBlocked)))
+    }).after(expected)
+
+    // Promotion also retires the second account's id. Never activate an old exit on a new node.
+    val exits get() = expected.routes.filter {
+        (first || extra.soleBlocked) && it.firstAccountExit || it.tsTailnet == extra.id && (!first || promote)
+    }.mapTo(mutableSetOf()) { it.id }
+}
 
 internal fun Home.blockFirst(): Home {
     val extra = tailnets.single()

@@ -57,7 +57,8 @@ object TsDns {
 
     /** Live details kept apart from the saved DNS rules used by the single-account compiler. */
     data class Live(val rules: TailnetDns, val suffix: String?, val searchDomains: List<String>,
-                    val splitDomains: Set<String>, val ignoredDomains: Int = 0, val peerDomains: Set<String> = emptySet())
+                    val splitDomains: Set<String>, val ignoredDomains: Int = 0, val peerDomains: Set<String> = emptySet(),
+                    val magicResolvers: List<String> = emptyList())
 
     fun report(text: String?): Live? {
         val r = text?.let { runCatching { json.decodeFromString<Report>(it) }.getOrNull() } ?: return null
@@ -65,11 +66,14 @@ object TsDns {
         val magic = Compiler.tsSuffix(r.magicDNSSuffix)
         val domains = linkedSetOf<String>()
         val peerDomains = linkedSetOf<String>()
+        val magicResolvers = mutableListOf<String>()
         val kept = routes.mapNotNull { route ->
             val names = (if (route.domain.trim() == ".") "." else DnsRules.canonical(route.domain)) ?: return@mapNotNull null
             domains += names
             // The endpoint may choose any resolver. Check the entire report before either display cap.
-            if (route.resolvers.any { Compiler.peerResolver(it.addr, names == magic) }) peerDomains += names
+            // Only the saved Home can tell whether this reported suffix is approved.
+            if (names == magic) route.resolvers.mapTo(magicResolvers) { it.addr }
+            else if (route.resolvers.any { Compiler.peerResolver(it.addr, false) }) peerDomains += names
             // Auto-generated reverse lookups (no resolvers) are dropped before the cap, so Headscale's own can't crowd out
             // the admin's. An explicit one (with resolvers) is kept as not applying so its names are refused.
             if (isReverse(names) && route.resolvers.isEmpty()) return@mapNotNull null
@@ -84,7 +88,7 @@ object TsDns {
         val rules = TailnetDns(r.controlURL.trim(), r.tailnet, r.selfUser, ordinary.take(MAX_ROUTES) + reverse.take(MAX_ROUTES))
         val search = r.searchDomains.orEmpty().mapNotNull(DnsRules::canonical).distinct()
         val learned = domains + search + listOfNotNull(r.magicDNSSuffix.takeIf { it.isNotBlank() })
-        return Live(rules, magic ?: reservation(r.magicDNSSuffix), search, domains, learned.count { reservation(it) == null }, peerDomains)
+        return Live(rules, magic ?: reservation(r.magicDNSSuffix), search, domains, learned.count { reservation(it) == null }, peerDomains, magicResolvers)
     }
 
     /**

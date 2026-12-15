@@ -194,7 +194,13 @@ internal fun TsAccountStatus.reserveIn(setup: Setup): Setup {
             (live.splitDomains + live.searchDomains).mapNotNull(TsDns::reservation)
                 .filterNot { TsDns.isReverse(it) || it == live.suffix || it == suffix }
         } ?: account.firstDns
-        val peers = dns?.peerDomains?.mapNotNull(TsDns::reservation) ?: account.firstPeerDns
+        val peers = dns?.let { live ->
+            val approved = Compiler.trustedSuffix(live.suffix, setup.home)
+            val blocked = live.suffix?.takeIf { name ->
+                live.magicResolvers.any { Compiler.peerResolver(it, name == approved) }
+            }
+            (live.peerDomains + listOfNotNull(blocked)).mapNotNull(TsDns::reservation)
+        } ?: account.firstPeerDns
         return withAccount(restricted.copy(firstDomains = domains, firstDns = active, firstPeerDns = peers))
     }
     // Status and DNS arrive separately. A status-only callback must not undo the DNS answer.

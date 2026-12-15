@@ -758,7 +758,8 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             }
 
             p == "tailscale" || p == "tsfirst" -> Page(if (p == "tsfirst") "First account" else "Tailscale", back) {
-                if (extra != null) caption(if (flow.unfinished) "Tailnet devices are paused until you confirm both accounts." else "Two accounts are on. Exit nodes are off.")
+                if (pair.firstLoginProblem != null) caption(pair.firstLoginProblem)
+                else if (extra != null) caption(if (flow.unfinished) "Tailnet devices are paused until you confirm both accounts." else "Two accounts are on. Exit nodes are off.")
                 notice(ui, notice)
                 if (tsSlow && tsKeyStuck && !tsWaited) item(key = "tsslow") {
                     Column(Modifier.padding(start = 24.dp, end = Gutter, top = 8.dp)) {

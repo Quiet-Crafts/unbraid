@@ -44,6 +44,7 @@ import app.unbraid.data.Providers
 import app.unbraid.data.WgLink
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
+import app.unbraid.data.Store
 import app.unbraid.data.Home
 import app.unbraid.data.TsChange
 import app.unbraid.data.TailnetState
@@ -352,42 +353,31 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         }
 
         /** Keep the lifecycle lock through the entire handoff. No queued start can see a half removed account. */
-        internal suspend fun removeTailnet(request: TailnetRemoval): TsChange = lock.withLock {
-            val store = Unbraid.store
+        private suspend fun changeTailnet(expected: Setup, owner: Any? = null,
+                                          action: suspend TailnetRestart.() -> TsChange): TsChange = lock.withLock(owner) {
             val service = current
-            if (store.setup.value != request.expected || service?.destroyed == true ||
+            if (Unbraid.store.setup.value != expected || service?.destroyed == true ||
                 service?.stopDelivered == true || service?.revokedBySystem == true) return@withLock TsChange.Changed
             val active = state.value.phase == VpnState.Phase.On
             if (active && service == null || state.value.phase == VpnState.Phase.Connecting) return@withLock TsChange.Changed
-            protectedTailnetChange(active, stop = {
-                requireNotNull(service).run {
-                    if (!block()) false else {
-                        stopEngine(keepTun = true)
-                        true
+            val restart = TailnetRestart(active, block = { requireNotNull(service).block() },
+                stop = { requireNotNull(service).stopEngine(keepTun = true) }, start = {
+                    requireNotNull(service).run {
+                        lost = "Reconnecting after an account change."
+                        state.value = VpnState(VpnState.Phase.Connecting)
+                        connect()
                     }
-                }
-            }, save = {
-                store.removeTailnet(request).also {
-                    if (!request.first && it != TsChange.Changed && it != TsChange.SaveFailed)
-                        ExtraLogin.cancel(request.expected.home.tailnets.single().id)
-                }
-            }, hold = { failure ->
-                requireNotNull(service).run {
-                    holding = true
-                    lost = failure.error ?: "Check the account and try again."
-                    state.value = VpnState(VpnState.Phase.On, System.currentTimeMillis(), error = heldNotice,
-                        lockdown = isLockdownEnabled, alwaysOn = isAlwaysOn, engine = starts)
-                    notice(heldNotice)
-                }
-            }, start = {
-                requireNotNull(service).run {
-                    // Enter the normal protected recovery path if the new engine fails.
-                    lost = "Reconnecting after an account change."
-                    state.value = VpnState(VpnState.Phase.Connecting)
-                    connect()
-                }
-            })
+                })
+            withContext(kotlinx.coroutines.NonCancellable) { restart.action() }
         }
+
+        internal suspend fun removeTailnet(request: TailnetRemoval, warn: (String) -> Unit = {}): TsChange =
+            changeTailnet(request.expected, request) {
+                remove(Unbraid.store, request, { tag -> tailscaleLogout(tag, request) }, warn)
+            }
+
+        internal suspend fun signInFirst(expected: Setup, key: String): TsChange =
+            changeTailnet(expected) { signInFirst(Unbraid.store, expected, key) }
 
         /** The live service instance, whose waiting commands a reset must not run ahead of. */
         @Volatile private var current: UnbraidVpn? = null
@@ -420,24 +410,29 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             engineReady = true
         }
 
-        /** Logs this device out of its tailnet, which needs the engine running. False if it isn't, or the control server didn't confirm. */
-        suspend fun tailscaleLogout(tag: String = Compiler.TS_TAG): Boolean = commands.logout(bg, tag) { binding ->
-            if (!validRequest(binding)) return@logout null
-            val client = runCatching { Libbox.newStandaloneCommandClient() }.getOrNull() ?: return@logout null
-            TsCommands.LogoutCall({ runCatching { client.tailscaleLogout(tag) }.isSuccess }, client::disconnect) {
-                synchronized(Unbraid.store) {
-                    if (tag == Compiler.TS_TAG && state.value.tsAccounts[tag]?.binding === binding) tsDevices.forget()
-                    state.update { it.loggedOut(binding) }
-                    commands.retireMissing()
+        // The saved block has withdrawn this grant. Validate the installed writer against the
+        // pre-block setup while the same removal still owns the lifecycle lock.
+        private suspend fun tailscaleLogout(tag: String, removal: TailnetRemoval?): Boolean =
+            commands.logout(bg, tag, timeout = if (removal == null) 8_000 else 1_500, owner = removal) { binding ->
+                if (!validRequest(binding, removal?.expected?.home ?: Unbraid.store.setup.value.home)) return@logout null
+                val client = runCatching { Libbox.newStandaloneCommandClient() }.getOrNull() ?: return@logout null
+                TsCommands.LogoutCall({ runCatching { client.tailscaleLogout(tag) }.isSuccess }, client::disconnect) {
+                    synchronized(Unbraid.store) {
+                        if (tag == Compiler.TS_TAG && state.value.tsAccounts[tag]?.binding === binding) tsDevices.forget()
+                        state.update { it.loggedOut(binding) }
+                        commands.retireMissing()
+                    }
                 }
             }
-        }
+
+        /** Logs this device out of its tailnet, which needs the engine running. False if it isn't, or the control server didn't confirm. */
+        suspend fun tailscaleLogout(tag: String = Compiler.TS_TAG): Boolean = tailscaleLogout(tag, null)
 
         /** The ping attempt the Devices sheet shows; kept apart from [state], which it changes every second. */
         val pinger = Pinger()
-        private fun validRequest(binding: TsBinding): Boolean {
+        private fun validRequest(binding: TsBinding, home: Home = Unbraid.store.setup.value.home): Boolean {
             val writer = runCatching { Unbraid.store.tsWriter(binding.tag) }.getOrNull() ?: return false
-            return state.value.accepts(binding, writer, Unbraid.store.setup.value.home)
+            return state.value.accepts(binding, writer, home)
         }
 
         private val commands by lazy {
@@ -776,7 +771,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             net.start()
             // Saved settings that won't open would start on defaults, another routing policy: the app offers to recover
             // them. Meanwhile no app goes online at all, rather than on the normal connection.
-            if (store.unreadable.value && !store.reopen()) { hold(); return }
+            if (store.unreadable.value && !store.reopen()) {
+                if (lost != null) lose("Couldn't read the settings. Trying again.") else hold()
+                return
+            }
             if (store.setup.value.home.tailnets.singleOrNull()?.promoting == true) {
                 lose("Try Forget again to finish moving the remaining account.")
                 return
@@ -2880,14 +2878,39 @@ internal class DirectFilterRetry(private val scope: kotlinx.coroutines.Coroutine
     }
 }
 
-internal fun protectedTailnetChange(active: Boolean, stop: () -> Boolean, save: () -> TsChange,
-                                    hold: (TsChange) -> Unit, start: () -> Unit): TsChange {
-    if (active && !stop()) return TsChange.Changed
-    val result = runCatching(save).getOrDefault(TsChange.SaveFailed)
-    if (active) {
-        if (result == TsChange.Done) start() else hold(result)
+/** Never release the Android tunnel between blocking the apps and starting from the saved setup. */
+internal class TailnetRestart(
+    private val active: Boolean, private val block: () -> Boolean,
+    private val stop: () -> Unit, private val start: () -> Unit,
+) {
+    private suspend fun change(beforeStop: suspend () -> TsChange = { TsChange.Done }, save: () -> TsChange): TsChange {
+        if (active && !block()) return TsChange.Changed
+        try {
+            val prepared = runCatching { beforeStop() }.getOrDefault(TsChange.SaveFailed)
+            if (active) stop()
+            return if (prepared != TsChange.Done) prepared else runCatching(save).getOrDefault(TsChange.SaveFailed)
+        } finally {
+            // Every intermediate save is restartable, including a verified block or a pending move.
+            if (active) start()
+        }
     }
-    return result
+
+    suspend fun remove(store: Store, request: TailnetRemoval,
+                       logout: suspend (String) -> Boolean, warn: (String) -> Unit): TsChange =
+        change(beforeStop = {
+            val saved = store.prepareRemoval(request)
+            if (saved == TsChange.Done) {
+                request.logoutTag?.let { tag ->
+                    if (!active || !runCatching { logout(tag) }.getOrDefault(false))
+                        warn("Couldn't confirm sign-out. This phone may still be listed on that tailnet's admin page.")
+                }
+                if (!request.first) ExtraLogin.cancel(request.expected.home.tailnets.single().id)
+            }
+            saved
+        }) { store.finishRemoval(request) }
+
+    suspend fun signInFirst(store: Store, expected: Setup, key: String): TsChange =
+        change { store.signInFirst(expected, key) }
 }
 
 internal fun applyingSetup(previous: Setup?, checked: Setup, saved: Home, reviewed: Home?): Setup {

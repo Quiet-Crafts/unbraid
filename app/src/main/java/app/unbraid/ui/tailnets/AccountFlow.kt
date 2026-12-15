@@ -148,6 +148,10 @@ internal fun Setup.accountFlow(vpn: VpnState, method: String?, phone: String?, p
     fun TsAccountStatus?.reported() = this?.takeIf { it.running && it.dnsReady }?.dns?.rules?.let {
         TailnetIdentity(it.controlUrl, it.tailnet, it.user)
     }
+    val firstLoginProblem = if (extra?.firstSignedOut == true && home.tailscale && extra.homeIdentity != null &&
+        a.reported()?.let { it.complete() && it != extra.homeIdentity } == true)
+        "This login doesn't match First account. Choose Sign out, then sign in with the original account. " +
+            "To use a different account, choose Forget first." else null
     val first = AccountUi("First account", if (signedOut) AccountState.SignedOut else a.state(), tsServerName(home.tsControlUrl),
         a.reported() ?: extra?.homeIdentity.takeUnless { unfinished }, devices(a, home.tsDualList),
         phoneName = phone, browser = method == TsLogin.BROWSER)
@@ -173,6 +177,6 @@ internal fun Setup.accountFlow(vpn: VpnState, method: String?, phone: String?, p
         else -> null
     }
     return AccountFlow(AccountsUi(first, second, home.tailscale || signedOut && second?.active == true, exits, prefs.dnsRules.size,
-        home.tsDns?.routes.orEmpty().size, home.subnets, block, review != null), review, unfinished,
+        home.tsDns?.routes.orEmpty().size, home.subnets, block, review != null, firstLoginProblem), review, unfinished,
         extra?.identity?.takeIf { extra.state == TailnetState.Pending })
 }

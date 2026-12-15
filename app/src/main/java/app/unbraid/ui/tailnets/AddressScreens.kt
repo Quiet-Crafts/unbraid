@@ -64,6 +64,12 @@ internal fun AccountReview(
     val status = vpn.tsAccounts["ts-${account.id}"]
     val current = flow.check()
     val selected = selection?.takeIf { it.checked == current }
+    if (input.firstLoginProblem != null) {
+        Page("Addresses", back, "Tailscale") {
+            item { Caption(input.firstLoginProblem, color = Ink.bad) }
+        }
+        return
+    }
     if (!flow.unfinished || selected != null) {
         UseAddresses(input, back, { a, b -> use(flow.use(selected?.checked, a, b), back) },
             { use(flow.add(it)) {} }, error, selected?.keys.orEmpty()) { keys ->

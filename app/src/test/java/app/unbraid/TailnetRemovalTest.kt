@@ -5,6 +5,7 @@ import app.unbraid.ui.tailnets.*
 import app.unbraid.vpn.*
 import app.unbraid.vpn.Compiler
 import java.io.File
+import kotlinx.coroutines.runBlocking
 import javax.crypto.KeyGenerator
 import org.junit.Assert.*
 import org.junit.Rule
@@ -27,6 +28,11 @@ class TailnetRemovalTest {
         writeTs(SECOND, 2, "added")
     }
 
+    private fun Store.removeTailnet(request: TailnetRemoval) = runBlocking {
+        TailnetRestart(false, { error("blocked") }, { error("stopped") }, { error("started") })
+            .remove(this@removeTailnet, request, { error("offline") }, {})
+    }
+
     private fun Store.remove(first: Boolean, forget: Boolean = false) =
         removeTailnet(TailnetRemoval(setup.value, first, forget))
 
@@ -44,21 +50,23 @@ class TailnetRemovalTest {
         val store = seed()
         val events = mutableListOf<String>()
         var running = true
-        val result = protectedTailnetChange(true, stop = {
-            events += "block and stop"
+        val restart = TailnetRestart(true, { events += "block"; true }, {
+            events += "stop"
             running = false
-            true
-        }, save = {
+        }, {
             assertFalse(running)
-            events += "save"
-            store.remove(first = true)
-        }, hold = { fail() }, start = {
             events += "start"
             checkRoutes(store.setup.value, true)
             running = true
         })
+        val result = runBlocking {
+            restart.remove(store, TailnetRemoval(store.setup.value, true, false), { tag ->
+                events += tag
+                true
+            }, { fail(it) })
+        }
         assertEquals(TsChange.Done, result)
-        assertEquals(listOf("block and stop", "save", "start"), events)
+        assertEquals(listOf("block", Compiler.TS_TAG, "stop", "start"), events)
         assertTrue(running)
         val disk = reopen()
         checkRoutes(disk.setup.value, true)
@@ -132,9 +140,25 @@ class TailnetRemovalTest {
         assertTrue(store.update { it.copy(routes = listOf(Route("exit", tsExit = LEFT, tsName = "private device"))) })
         assertEquals(TsChange.Done, store.remove(true, true))
         val saved = reopen().setup.value
-        assertFalse(saved.routes.single().firstAccountExit)
-        assertEquals(TailnetProblem.DualExit, saved.tailnetExitProblem(saved.routes.single()))
-        assertEquals(13, saved.stamped.version)
+        assertTrue(saved.routes.isEmpty())
+        assertRestores(saved)
+    }
+
+    private fun assertRestores(saved: Setup) {
+        assertEquals(12, saved.stamped.version)
+        val backup = Backup.read(Backup.export(saved, "1", 0)).setup
+        assertNotNull(newSetup().restoredFrom(backup, null, 1000))
+    }
+
+    @Test fun forgettingSecondRemovesItsExitAndReferencesFromBackups() {
+        val store = seed()
+        assertTrue(store.update { it.copy(routes = listOf(Route("exit", tsExit = RIGHT, tsTailnet = "b2")),
+            profiles = listOf(Profile("Home", DIRECT, added = listOf("exit")))) })
+        assertEquals(TsChange.Done, store.remove(false, true))
+        val saved = reopen().setup.value
+        assertTrue(saved.routes.isEmpty())
+        assertTrue(saved.profiles.single().added.isEmpty())
+        assertRestores(saved)
     }
 
     @Test fun interruptedMoveNeverDeletesTheSurvivingNodeOnRetry() {
@@ -150,36 +174,103 @@ class TailnetRemovalTest {
         assertFalse(reopen().setup.value.needsTailnetFormat)
     }
 
-    @Test fun failedSaveAndDeleteHoldTrafficAndAllowRetry() {
+    @Test fun changedWhileStoppingRestartsFromTheSavedSetup() {
         val store = seed()
-        fun attempt(expected: TsChange) {
-            var held = false
-            val result = protectedTailnetChange(true, { true }, { store.remove(true, true) },
-                { held = true }, { fail("unexpected restart") })
+        val request = TailnetRemoval(store.setup.value, false, false)
+        var started = false
+        val restart = TailnetRestart(true, { true }, {
+            store.update { it.copy(profiles = listOf(Profile("New", DIRECT))) }
+        }, {
+            started = true
+            assertEquals("New", reopen().setup.value.profiles.single().name)
+        })
+        val result = runBlocking { restart.remove(store, request, { true }, { fail(it) }) }
+        assertEquals(TsChange.Changed, result)
+        assertTrue(started)
+        assertTrue(reopen().extraCleanupPending("b2"))
+        assertTrue(store.extraCleanupPending("b2"))
+        assertEquals(TsChange.Done, store.remove(false))
+        assertFalse(store.extraCleanupPending("b2"))
+    }
+
+    @Test fun unreadableSettingsRestartAndAllowAnotherAttempt() = runBlocking {
+        seed()
+        val damaged = File(dir, "accounts.bin").apply { writeText("damaged") }
+        val store = reopen()
+        assertTrue(store.unreadable.value)
+        val events = mutableListOf<String>()
+        val restart = TailnetRestart(true, { true }, { events += "stop" }, { events += "start" })
+        val result = restart.remove(store, TailnetRemoval(store.setup.value, true, false), { error("logout") }, { fail(it) })
+        assertEquals(TsChange.Changed, result)
+        assertEquals(listOf("stop", "start"), events)
+        assertTrue(damaged.delete())
+        assertTrue(store.reopen())
+        assertEquals(TsChange.Done, store.remove(true))
+    }
+
+    @Test fun unreadableSecondRestartsWithoutLoggingOutTheFirst() = runBlocking {
+        val store = seed()
+        File(dir, "tailscale-more/b2/state.bin").writeText("damaged")
+        val events = mutableListOf<String>()
+        val restart = TailnetRestart(true, { true }, { events += "stop" }, { events += "start" })
+        val result = restart.remove(store, TailnetRemoval(store.setup.value, true, true), { error("logout") }, { fail(it) })
+        assertEquals(TsChange.MoveFailed, result)
+        assertEquals(listOf("stop", "start"), events)
+        assertEquals("original", reopen().tsState)
+        assertEquals(pair.home, reopen().setup.value.home)
+    }
+
+    @Test fun forgetRefusesADefaultExitBeforeAnyLogout() {
+        val store = seed()
+        assertTrue(store.update { it.copy(routes = listOf(Route("exit", tsExit = LEFT)),
+            profiles = listOf(Profile("Home", "exit"))) })
+        assertEquals(TsChange.ExitDefault, store.remove(true, true))
+        assertEquals("original", reopen().tsState)
+        assertEquals(pair.home, reopen().setup.value.home)
+    }
+
+    @Test fun directDefaultCountsButEmptyDraftDoesNot() {
+        val impact = pair.copy(profiles = listOf(Profile("Home", DIRECT), Profile("Empty", ""))).forgetImpact(first = true)
+        assertEquals(listOf("Direct (default route)"), impact.routes)
+        assertEquals(listOf("Home"), impact.profiles)
+        val off = pair.copy(home = pair.home.blockFirst()).forgetImpact(first = true)
+        assertTrue(off.routes.isEmpty())
+        assertTrue(off.forgetText("First account", "Second").paragraphs[1].contains("use First account"))
+    }
+
+    @Test fun failedSaveAndDeleteRestartFromDiskAndAllowRetry() {
+        val store = seed()
+        fun attempt(expected: TsChange, filename: String) {
+            // A nonempty directory at the staging path fails the write even for root.
+            val obstacle = File(dir, filename).apply { mkdir(); resolve("block").createNewFile() }
+            val events = mutableListOf<String>()
+            val restart = TailnetRestart(true, { events += "block"; true }, { events += "stop" }, {
+                events += "start"
+                val disk = reopen().setup.value
+                if (expected == TsChange.DeleteFailed) checkRoutes(disk, true) else assertEquals(pair.home, disk.home)
+            })
+            val result = runBlocking {
+                restart.remove(store, TailnetRemoval(store.setup.value, true, true), { events += "logout"; true }, { fail(it) })
+            }
             assertEquals(expected, result)
-            assertTrue(held)
+            assertEquals(listOfNotNull("block", "logout".takeIf { expected == TsChange.DeleteFailed }, "stop", "start"), events)
             assertTrue(File(dir, "tailscale/state.bin").isFile)
             assertTrue(File(dir, "tailscale-more/b2/state.bin").isFile)
+            assertTrue(obstacle.deleteRecursively())
         }
-        val tmp = File(dir, "setup.bin.tmp").apply { mkdir(); resolve("block").createNewFile() }
-        attempt(TsChange.SaveFailed)
-        assertEquals(pair.home, reopen().setup.value.home)
-        assertTrue(tmp.deleteRecursively())
-        val folder = File(dir, "tailscale")
-        assertTrue(folder.setWritable(false))
-        try {
-            attempt(TsChange.DeleteFailed)
-            assertTrue(reopen().setup.value.home.firstBlockedForTest())
-        } finally { assertTrue(folder.setWritable(true)) }
+        attempt(TsChange.SaveFailed, "setup.bin.tmp")
+        attempt(TsChange.DeleteFailed, "tailscale.deleting.tmp")
         assertEquals(TsChange.Done, reopen().remove(true, true))
         assertEquals("added", reopen().tsState)
     }
 
-    @Test fun failedStopNeverSavesAndOfflineRemovalNeverConnects() {
+    @Test fun failedBlockNeverSavesAndOfflineRemovalNeverConnects() {
         val store = seed()
-        assertEquals(TsChange.Changed, protectedTailnetChange(true, { false }, { error("saved") }, { fail() }, { fail() }))
-        assertEquals(TsChange.Done, protectedTailnetChange(false, { error("stopped") }, { store.remove(false) },
-            { fail() }, { fail() }))
+        val request = TailnetRemoval(store.setup.value, false, false)
+        val restart = TailnetRestart(true, { false }, { fail() }, { fail() })
+        assertEquals(TsChange.Changed, runBlocking { restart.remove(store, request, { error("logout") }, { fail() }) })
+        assertEquals(pair.home, reopen().setup.value.home)
+        assertEquals(TsChange.Done, store.removeTailnet(request))
     }
 
     @Test fun signedOutSurvivorKeepsReservationsUntilItsOwnForget() {
@@ -194,6 +285,16 @@ class TailnetRemovalTest {
         assertFalse(reopen().setup.value.needsTailnetFormat)
     }
 
+    @Test fun lastForgetAlsoDropsTheOriginalExitWhenTheFirstAccountWasKeptBlocked() {
+        val store = seed()
+        assertTrue(store.update { it.copy(routes = listOf(Route("exit", tsExit = LEFT))) })
+        assertEquals(TsChange.Done, store.remove(true))
+        assertEquals(TsChange.Done, store.remove(false, true))
+        assertTrue(store.setup.value.home.tailnets.single().soleBlocked)
+        assertEquals(TsChange.Done, store.remove(false, true))
+        assertTrue(reopen().setup.value.routes.isEmpty())
+    }
+
     @Test fun forgettingFirstCannotReleaseTheSignedOutSecondAccount() {
         val store = seed()
         assertEquals(TsChange.Done, store.remove(false))
@@ -206,23 +307,69 @@ class TailnetRemovalTest {
         assertFalse(reopen().setup.value.needsTailnetFormat)
     }
 
-    @Test fun bothPagesUseTheLockedServiceRestartAndSingleKeepsItsOriginalPrompt() {
-        val base = File("src/main/java/app/unbraid")
-        val settings = base.resolve("ui/SettingsScreen.kt").readText()
-        assertTrue("AccountRemoval(pair, 0, setup" in settings)
-        assertTrue("AccountPage(pair, 1, setup" in settings)
-        assertTrue("TailnetRemoval(setup, index == 0, action == AccountAction.Forget)" in settings)
-        assertTrue("ui.removeTailnet(request)" in settings)
-        assertTrue("Prompt(\"Sign out of Tailscale?\", \"Sign out\"" in settings)
-        val ui = base.resolve("ui/Ui.kt").readText().substringAfter("fun removeTailnet(").substringBefore("fun cleanupPending")
-        assertTrue("UnbraidVpn.removeTailnet(request)" in ui && "stopVpn(" !in ui)
-        val service = base.resolve("vpn/UnbraidVpn.kt").readText().substringAfter("fun removeTailnet(")
-            .substringBefore("private var current:")
-        assertTrue("lock.withLock" in service && "protectedTailnetChange(active" in service)
-        assertTrue("if (!block())" in service && "stopEngine(keepTun = true)" in service)
-        assertTrue("store.removeTailnet(request)" in service)
-        assertTrue("connect()" in service.substringAfter("start = {", ""))
-        assertFalse("teardown(" in service)
+    @Test fun signOutAndForgetLogOutOnlyAfterTheBlockIsDurable() = runBlocking {
+        for (first in listOf(false, true)) for (forget in listOf(false, true)) {
+            val store = seed()
+            val events = mutableListOf<String>()
+            var durable = false
+            val restart = TailnetRestart(true, { events += "block"; true }, { events += "stop" }, { events += "start" })
+            val result = restart.remove(store, TailnetRemoval(store.setup.value, first, forget), { tag ->
+                val home = reopen().setup.value.home
+                durable = if (first) home.firstBlockedForTest() else home.tailnets.single().state == TailnetState.SignedOutBlocked
+                events += tag
+                true
+            }, { events += it })
+            assertEquals(TsChange.Done, result)
+            assertTrue(durable)
+            assertEquals(listOf("block", if (first) Compiler.TS_TAG else SECOND, "stop", "start"), events)
+        }
+    }
+
+    @Test fun logoutFailureWarnsButCleanupAndRestartStillFinish() = runBlocking {
+        for (forget in listOf(false, true)) {
+            val store = seed()
+            val events = mutableListOf<String>()
+            val restart = TailnetRestart(true, { true }, { events += "stop" }, { events += "start" })
+            val result = restart.remove(store, TailnetRemoval(store.setup.value, false, forget), { tag ->
+                events += tag
+                if (forget) error("unavailable") else false
+            }, { events += it })
+            assertEquals(TsChange.Done, result)
+            assertEquals(SECOND, events.first())
+            assertTrue(events[1].contains("admin page"))
+            assertEquals(listOf("stop", "start"), events.takeLast(2))
+            assertFalse(File(dir, "tailscale-more/b2").exists())
+        }
+    }
+
+    @Test fun firstKeyIsRejectedIfTheSetupChangesDuringTheProtectedStop() = runBlocking {
+        val store = seed()
+        val expected = store.setup.value
+        var restarted = false
+        val restart = TailnetRestart(true, { true }, {
+            store.update { it.copy(profiles = listOf(Profile("New", DIRECT))) }
+        }, { restarted = true })
+        assertEquals(TsChange.Changed, restart.signInFirst(store, expected, "fixture"))
+        assertTrue(restarted)
+        assertNull(reopen().setup.value.home.tsAuthKey)
+        assertEquals("original", reopen().tsState)
+    }
+
+    @Test fun returningFirstKeyUsesProtectedRestartAndKeepsSecond() = runBlocking {
+        val store = seed()
+        assertEquals(TsChange.Done, store.remove(true))
+        assertTrue(store.update { it.copy(home = it.home.copy(tailscale = true)) })
+        val events = mutableListOf<String>()
+        val restart = TailnetRestart(true, { events += "block"; true }, { events += "stop" }, {
+            events += "start"
+            checkRoutes(reopen().setup.value, true)
+        })
+        assertEquals(TsChange.Done, restart.signInFirst(store, store.setup.value, "fixture"))
+        assertEquals(listOf("block", "stop", "start"), events)
+        val disk = reopen()
+        assertNotNull(disk.setup.value.home.tsAuthKey)
+        disk.registerTs(SECOND)
+        assertEquals("added", disk.openTs(SECOND, 3))
     }
 
     @Test fun previewCoversSavedRoutesWifiAndDraftsWithoutPeerNamesAndRejectsStaleConfirmation() {
@@ -230,12 +377,15 @@ class TailnetRemovalTest {
             Route("c", tsName = "private device", tsExit = LEFT)),
             profiles = listOf(Profile("Weekend", "a"), Profile("Home", "b"), Profile("New", "", added = listOf("c"))),
             onWifi = mapOf("private network" to "Home"))
-        val impact = s.forgetImpact()
+        val impact = s.forgetImpact(first = true)
         assertEquals(listOf("Default route", "Music", "Tailscale exit route"), impact.routes)
         assertEquals(listOf("Weekend", "Home (WiFi)", "New (draft)"), impact.profiles)
-        val text = impact.forgetText("Second", "First account").paragraphs.joinToString()
+        val second = s.forgetImpact(first = false)
+        assertEquals(listOf("Weekend", "Home (WiFi)"), second.profiles)
+        assertEquals(listOf("Default route", "Music"), second.routes)
+        val text = impact.forgetText("First account", "Second").paragraphs.joinToString()
         assertTrue("3 routes" in text && "3 profiles" in text && "private" !in text)
-        assertTrue("may still reach" in text)
+        assertTrue("a device in Second" in text)
         assertTrue(signOutText("Second").paragraphs.any { "stay blocked" in it })
         val store = seed()
         val old = TailnetRemoval(store.setup.value, first = false, forget = true)
