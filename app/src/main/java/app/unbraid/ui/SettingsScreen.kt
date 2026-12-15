@@ -2,6 +2,7 @@ package app.unbraid.ui
 
 import app.unbraid.ui.tailnets.*
 import app.unbraid.vpn.accountStatus
+import app.unbraid.vpn.confirmedExtra
 
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -121,7 +122,13 @@ private class Item(
 private const val IDLE = "Reach your tailnet from every app"
 
 /** The server a Tailscale sign-in goes to, as the rows name it: Tailscale, or the own server's host. */
-internal fun tsServerName(controlUrl: String?) = controlUrl?.let { runCatching { java.net.URI(it.trim()).host }.getOrNull() ?: it } ?: "Tailscale"
+internal fun tsServerName(controlUrl: String?, showPort: Boolean = false): String {
+    if (controlUrl == null) return "Tailscale"
+    if (showPort) app.unbraid.vpn.TsLogin.control(controlUrl)?.let {
+        return "${it.host}:${it.port}"
+    }
+    return runCatching { java.net.URI(controlUrl.trim()).host }.getOrNull() ?: controlUrl
+}
 
 /** The Devices row's line: what the last status knew, or why nothing is known yet. */
 private fun devicesSub(dir: app.unbraid.vpn.TsDirectory?, on: Boolean) = when {
@@ -132,11 +139,11 @@ private fun devicesSub(dir: app.unbraid.vpn.TsDirectory?, on: Boolean) = when {
 }
 
 /** The browser sign-in row's line: what a tap does now. */
-internal fun tsBrowserSub(controlUrl: String?, off: Boolean, waiting: Boolean) = when {
+internal fun tsBrowserSub(controlUrl: String?, off: Boolean, waiting: Boolean, showPort: Boolean = false) = when {
     waiting -> "Getting the sign-in page…"
     off -> "Turns on $APP, then opens the sign-in page"
     controlUrl == null -> "Opens the sign-in page of Tailscale"
-    else -> "Follow the steps on ${tsServerName(controlUrl)}. Whoever runs it may need to finish it."
+    else -> "Follow the steps on ${tsServerName(controlUrl, showPort)}. Whoever runs it may need to finish it."
 }
 
 /**
@@ -479,8 +486,9 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             else -> Unit
         }
     }
-    val tsStatus = home.accountStatus() ?: tailscaleSub(home.tailscale, vpn.phase == Phase.On, vpn.tsState, keySaved = home.tsAuthKey != null && tsShown == null)
-    val homeVia = listOfNotNull("Tailscale".takeIf { home.tailscale }, "WireGuard".takeIf { home.wg != null }).joinToString(" and ").ifEmpty { null }
+    val pairedStatus = home.accountStatus(vpn)
+    val tsStatus = pairedStatus ?: tailscaleSub(home.tailscale, vpn.phase == Phase.On, vpn.tsState, keySaved = home.tsAuthKey != null && tsShown == null)
+    val homeVia = listOfNotNull("Tailscale".takeIf { home.tailscale || extra?.confirmedExtra() == true }, "WireGuard".takeIf { home.wg != null }).joinToString(" and ").ifEmpty { null }
 
     // A key's setup minute ends while Providers & servers may stay open.
     var tick by remember { mutableStateOf(0) }
@@ -507,7 +515,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                             (names.take(2).joinToString(", ") + if (names.size > 2) " +${names.size - 2}" else "").ifEmpty { "No provider yet" },
                             setup.servers.size.takeIf { it > 0 }?.let { "$it ${if (it == 1) "server" else "servers"}" },
                         ).joinToString(" · "), { go("providers") }, icon = Icons.vpnKey, anchor = TourStop.Connections) { Chevron() },
-                        Item("Tailscale", home.accountStatus() ?: tailscaleHubSub(home.tailscale, setup.tsExit != null, if (home.tailscale) tsStatus else tailscaleSub(true, vpn.phase == Phase.On, vpn.tsState)), {
+                        Item("Tailscale", pairedStatus ?: tailscaleHubSub(home.tailscale, setup.tsExit != null, if (home.tailscale) tsStatus else tailscaleSub(true, vpn.phase == Phase.On, vpn.tsState)), {
                             if (flow.unfinished && pair.second?.state != AccountState.Expired) finishSetup("tsaddresses") else go("tailscale")
                         }, icon = Icons.hub) { Chevron() },
                     ) + listOfNotNull(
@@ -728,6 +736,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         if (!signInScope.isActive || stack.lastOrNull() != "tssignin") return@signInAgain
                         finishSetup("tsaddresses")
                         if (!restarted) connect()
+                        else if (context.needsLocalNetwork(ui.setup.value)) askLan.launch(LOCAL_NETWORK)
                     }
                 }
             }
@@ -759,7 +768,9 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
 
             p == "tailscale" || p == "tsfirst" -> Page(if (p == "tsfirst") "First account" else "Tailscale", back) {
                 if (pair.firstLoginProblem != null) caption(pair.firstLoginProblem)
-                else if (extra != null) caption(if (flow.unfinished) pair.reviewCaption else tsStatus)
+                else if (flow.unfinished && (tsShown != null || flow.review != null)) group(null, listOf(
+                    Item("Addresses", pair.reviewCaption, { go("tsaddresses") }, icon = Icons.layers) { Chevron() },
+                ))
                 notice(ui, notice)
                 if (tsSlow && tsKeyStuck && !tsWaited) item(key = "tsslow") {
                     Column(Modifier.padding(start = 24.dp, end = Gutter, top = 8.dp)) {
@@ -768,7 +779,12 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     }
                 }
                 group(null, listOfNotNull(
-                    Item("Reach your tailnet", if (home.tailscale) tsStatus else if (setup.tsExit != null) "Off · Tailscale still runs for your exit-node route" else "From apps routed through unbraid", { setTailscale(!home.tailscale) }, checked = home.tailscale, icon = Icons.hub) { Toggle(home.tailscale) },
+                    Item("Reach your tailnet", when {
+                        home.tailscale && extra != null -> pair.first.state.text
+                        home.tailscale -> tsStatus
+                        setup.tsExit != null -> "Off · Tailscale still runs for your exit-node route"
+                        else -> "From apps routed through unbraid"
+                    }, { setTailscale(!home.tailscale) }, checked = home.tailscale, icon = Icons.hub) { Toggle(home.tailscale) },
                 ) + when {
                     cleanupRow != null -> listOf(Item(cleanupRow.first, cleanupRow.second, icon = Icons.vpnKey))
                     !setup.tailscale -> emptyList()
@@ -777,7 +793,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         Item(t, pair.first.identity?.takeIf { extra != null }?.let { "${it.loginText} · ${it.networkText}" } ?: sub, icon = Icons.vpnKey),
                         // Read-only: the tailnet's own list, so a device can be found or its address copied.
                         Item("Devices", devicesSub(tsDir, vpn.phase == Phase.On), { go("tsdevices") }, icon = Icons.phone) { Chevron() },
-                        if (extra != null) Item("Addresses", pair.accountsText().addresses?.sub,
+                        if (extra != null && !flow.unfinished) Item("Addresses", pair.accountsText().addresses?.sub,
                             { go("tsaddresses") }, icon = Icons.layers) { Chevron() } else null,
                         // The names the user's own tunnels answer: the same page Protection opens.
                         Item("Local names", localNamesSummary(setup, vpn), { go("localnames") }, icon = Icons.lan) { Chevron() },
@@ -785,9 +801,9 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     // Signed in, waiting for the server's approval: nothing to do on the phone.
                     vpn.phase == Phase.On && vpn.tsState == "NeedsMachineAuth" -> emptyList()
                     else -> listOf(
-                        Item("Server", tsServerName(home.tsControlUrl), { dialog = "tsserver" }, icon = Icons.dns) { Chevron() },
+                        Item("Server", pair.first.server, { dialog = "tsserver" }, icon = Icons.dns) { Chevron() },
                         Item(if (home.tsControlUrl == null) "Sign in with your browser" else "Open registration page",
-                            tsBrowserSub(home.tsControlUrl, vpn.phase != Phase.On, tsWant), cta = true, onClick = {
+                            tsBrowserSub(home.tsControlUrl, vpn.phase != Phase.On, tsWant, extra != null), cta = true, onClick = {
                                 val url = vpn.tsLoginUrl
                                 // With a saved key just forgotten, the engine brings a fresh link: wait for that one.
                                 tsOldLink = url.takeIf { home.tsAuthKey != null }
@@ -861,7 +877,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         ) { Chevron() }.takeIf { needsLan },
                     ))
                     group("Home, from anywhere", listOfNotNull(
-                        Item("Through Tailscale", if (home.tailscale) tsStatus else "Off", { go("tailscale") }, icon = Icons.hub) { Chevron() },
+                        Item("Through Tailscale", if (extra != null || home.tailscale) tsStatus else "Off", { go(if (flow.unfinished) "tsaddresses" else "tailscale") }, icon = Icons.hub) { Chevron() },
                         Item("Home WireGuard tunnel", home.wg?.let { "${it.name} · ${it.endpoint}" } ?: "Not set up · import your router's .conf", { pickConfig.launch(arrayOf("*/*")) }, icon = Icons.tunnel) {
                             if (home.wg != null) Secondary("Remove", { dialog = "wgremove" }, color = Ink.bad) else Chevron()
                         },
@@ -871,8 +887,9 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     ))
                     wgError?.let { e -> item { Text(e, style = Type.caption, color = Ink.bad, modifier = Modifier.padding(start = 24.dp, end = Gutter, top = 8.dp)) } }
                     caption("Reach home from anywhere through Tailscale, or a WireGuard tunnel to your router (e.g. a FRITZ!Box).")
-                    advanced(advOpen, { advOpen = !advOpen }, "Home subnets through Tailscale: ${home.subnets.joinToString(", ").ifEmpty { "none" }}", listOf(
-                        Item("Home subnets through Tailscale", home.subnets.joinToString(", ").ifEmpty { "None" } + " · a WireGuard tunnel uses its own config's ranges", { dialog = "subnets" }, icon = Icons.router) { Chevron() },
+                    val ranges = if (extra != null) count(home.subnets.size, "subnet") else home.subnets.joinToString(", ")
+                    advanced(advOpen, { advOpen = !advOpen }, "Home subnets through Tailscale: ${ranges.ifEmpty { "none" }}", listOf(
+                        Item("Home subnets through Tailscale", ranges.ifEmpty { "None" } + " · a WireGuard tunnel uses its own config's ranges", { dialog = "subnets" }, icon = Icons.router) { Chevron() },
                     ))
                 }
             }
@@ -1127,7 +1144,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 dialog = null; tsWaited = false; ui.setTailscaleServer(home.tsControlUrl, key.trim())
             }, { dialog = null }, enabled = key.isNotBlank() && validServer, secure = true) {
                 if (!validServer) Text(app.unbraid.vpn.TsLogin.CONTROL_ERROR, style = Type.sub, color = Ink.bad)
-                Text("Signs in to ${tsServerName(home.tsControlUrl)}." + if (off) " $APP is off, so the key is saved and used when it connects." else "", style = Type.sub)
+                Text("Signs in to ${pair.first.server}." + if (off) " $APP is off, so the key is saved and used when it connects." else "", style = Type.sub)
                 DialogField(key, { key = it }, "Auth key", "Paste the key", secret = true)
                 Text("Where to get one: Tailscale admin console › Settings › Keys. On your own server, ask whoever runs it. A single-use key is enough.", style = Type.caption, color = Ink.dim)
                 Text("For a personal phone, use a key without a tag, and not Ephemeral. A tagged key can limit which devices and exit nodes this phone can use. An ephemeral one is removed whenever the phone goes offline.", style = Type.caption, color = Ink.accent)

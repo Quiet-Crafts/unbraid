@@ -52,6 +52,7 @@ import app.unbraid.data.Sites
 import app.unbraid.data.TailnetDns
 import app.unbraid.data.TsDnsRoute
 import app.unbraid.vpn.Compiler
+import app.unbraid.vpn.confirmedFirst
 import app.unbraid.vpn.TsDns
 import app.unbraid.vpn.VpnState
 
@@ -163,7 +164,7 @@ internal fun tailnetCopy(setup: Setup): TailnetDns? =
 
 /** Whether Tailscale is set up on this phone: active, kept signed in, or holding this server's tailnet rules. */
 internal fun tailnetSetUp(setup: Setup, tsStored: Boolean): Boolean =
-    setup.tailscale || tsStored || tailnetCopy(setup) != null
+    setup.tailscale || setup.home.tailnets.isNotEmpty() || tsStored || tailnetCopy(setup) != null
 
 /**
  * The tailnet routes shown under "From your tailnet": every route of [tailnetCopy], without auto-generated
@@ -173,9 +174,11 @@ internal fun tailnetRoutes(setup: Setup): List<TsDnsRoute> =
     tailnetCopy(setup)?.routes.orEmpty().filterNot { r -> TsDns.isReverse(r.names) && r.servers.isEmpty() }
 
 /** The "Use your tailnet's rules" switch sub line: where the rules live, or why the switch is held off. */
-internal fun tailnetSwitchSub(setup: Setup): String =
-    if (setup.home.tailscale) "Set by your tailnet's admin. Read here, changed in Tailscale"
-    else "Off while Reach your tailnet is off"
+internal fun tailnetSwitchSub(setup: Setup): String = when {
+    setup.home.tailnets.isNotEmpty() -> "Only the first account can answer names."
+    setup.home.tailscale -> "Set by your tailnet's admin. Read here, changed in Tailscale"
+    else -> "Off while Reach your tailnet is off"
+}
 
 /** What "From your tailnet" says when it has no rows: the tailnet set none, or its rules haven't been read yet. */
 internal fun tailnetEmptyText(setup: Setup) = if (tailnetCopy(setup) != null) "Your tailnet hasn't set any." else "Not read from Tailscale yet."
@@ -242,6 +245,15 @@ internal fun tailnetSummary(
     setup: Setup, vpn: VpnState,
     reported: String? = vpn.tsSuffix, unusable: Set<String> = unusableRoutes(setup, vpn),
 ): String? {
+    if (setup.home.tailnets.isNotEmpty()) {
+        if (!setup.home.tailscale || setup.home.confirmedFirst() == null) return "Tailnet names blocked"
+        val n = tailnetRoutes(setup).size
+        return when {
+            !setup.prefs.tailnetDns -> "Tailnet rules off"
+            n == 1 -> "1 rule from the first account"
+            else -> "$n rules from the first account"
+        }
+    }
     if (!setup.home.tailscale || !setup.prefs.tailnetDns) return null
     val routes = tailnetRoutes(setup)
     if (routes.isEmpty()) return null
@@ -287,6 +299,8 @@ private fun compiledLine(route: TsDnsRoute, setup: Setup, vpn: VpnState, unusabl
 internal fun deleteTakeoverNote(
     rule: DnsRule, setup: Setup, reported: String? = null, unusable: Set<String> = emptySet(),
 ): String? {
+    // Paired accounts use the first endpoint directly, not the single-account resolver list.
+    if (setup.home.tailnets.isNotEmpty()) return null
     val after = setup.copy(prefs = setup.prefs.copy(dnsRules = setup.prefs.dnsRules - rule))
     if (after.home.tailscale && Compiler.tsDomains(after.home, reported).any { Sites.under(rule.names, it) }) return null
     val allAfter = DnsRules.all(after, reported, unusable)
@@ -494,8 +508,9 @@ private fun LazyListScope.localNames(
     }
     if (showTailnet) {
         item("tailnet-label") { SectionLabel("From your tailnet") }
-        val tsRoutes = tailnetRoutes(setup)
-        val signIn = tailnetSignInDue(setup, vpn, unusable)
+        val paired = setup.home.tailnets.isNotEmpty()
+        val tsRoutes = if (paired) emptyList() else tailnetRoutes(setup)
+        val signIn = !paired && tailnetSignInDue(setup, vpn, unusable)
         tailnetSummary(setup, vpn, unusable = unusable)?.let { summary ->
             item("tailnet-summary") {
                 Text(
@@ -525,7 +540,7 @@ private fun LazyListScope.localNames(
                 style = Type.sub, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
             )
         }
-        if (tsRoutes.isEmpty() && !signIn) item("tailnet-empty") {
+        if (!paired && tsRoutes.isEmpty() && !signIn) item("tailnet-empty") {
             Text(
                 tailnetEmptyText(setup),
                 style = Type.sub, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),

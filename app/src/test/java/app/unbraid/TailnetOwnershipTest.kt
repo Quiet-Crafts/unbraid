@@ -25,6 +25,37 @@ internal fun reviewedHome(left: String = LEFT, right: String = RIGHT): Home {
 }
 
 class TailnetOwnershipTest {
+    @Test fun dualDeviceAnswersExpirePromptlyAndOldSignedOutRecordsStayBlocked() {
+        val saved = h.copy(tsSuffixAllowed = "home.example")
+        val dns = RoutingProbe.compiled(base.copy(home = saved), "home.example").first
+        val evaluate = dns.getValue("rules").jsonArray.map { it.jsonObject }.first {
+            it["server"]?.jsonPrimitive?.content == "dns-tailnet" && it["action"]?.jsonPrimitive?.content == "evaluate"
+        }
+        assertEquals(1, evaluate["rewrite_ttl"]?.jsonPrimitive?.int)
+        val old = saved.blockFirst().let { it.copy(tailnets = listOf(it.tailnets.single().copy(firstDomains = emptyList()))) }
+        val blocked = RoutingProbe.compiled(base.copy(home = old), null).first
+        assertEquals("reject", RoutingProbe.lookup(blocked, "app.test", "device.home.example", "A"))
+    }
+
+    @Test fun signOutRefusesDeviceNamesInEitherOrderWithoutALiveSuffix() {
+        val saved = h.copy(tsSuffixAllowed = "home.example", tailnets = listOf(b.copy(suffix = "other.example")))
+        for (first in listOf(true, false)) {
+            var setup = base.copy(home = saved)
+            for (left in listOf(first, !first)) {
+                setup = TailnetRemoval(setup, left, false).blocked
+                val dns = RoutingProbe.compiled(setup, null).first
+                fun lookup(name: String) = RoutingProbe.lookup(dns, "app.test", name, "A")
+                assertEquals("reject", lookup("device.other.example"))
+                if (setup.home.tailnets.single().firstSignedOut) {
+                    assertEquals("reject", lookup("device.home.example"))
+                } else {
+                    val live = RoutingProbe.compiled(setup, "home.example").first
+                    assertEquals("dns-tailnet", RoutingProbe.lookup(live, "app.test", "device.home.example", "A", addresses = listOf(LEFT)))
+                }
+            }
+        }
+    }
+
     private val h = reviewedHome()
     private val b = h.tailnets.single()
     private val base = Setup(routes = emptyList(), defaultRoute = DIRECT, home = h)

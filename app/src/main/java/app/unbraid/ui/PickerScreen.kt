@@ -94,6 +94,7 @@ import app.unbraid.data.ident
 import app.unbraid.data.Nord
 import app.unbraid.data.Providers
 import app.unbraid.data.Server
+import app.unbraid.data.Setup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -182,6 +183,8 @@ internal fun pendingNote(protocol: String?, blocking: Pair<String, Boolean>?): S
     val parts = listOfNotNull(protocol, blocking?.let { (name, on) -> "$name blocking ${if (on) "on" else "off"}" })
     return if (parts.isEmpty()) null else "${parts.joinToString(" and ")}: tap a location to use ${if (parts.size == 1) "it" else "them"}. Close keeps the route as it is."
 }
+
+internal val Setup.offersTailnetExits get() = tailscale && home.tailnets.isEmpty()
 
 private val nodeName = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
 private val dotted = Regex("[0-9.]+")
@@ -330,11 +333,12 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
                 protonSettings?.let { account -> proton.favouriteAvailable(it, account, protonGroup) } == true)
         }.distinctBy { it.favKey() }
     }
-    val nodes = vpn.tsExitNodes.sortedByDescending { it.online }
-    var tsNote by remember { mutableStateOf<String?>(null) }
+    val nodes = if (setup.offersTailnetExits) vpn.tsExitNodes.sortedByDescending { it.online } else emptyList()
+    var tsNote by remember(setup.offersTailnetExits) { mutableStateOf<String?>(null) }
     val exitRoute = setup.routes.firstOrNull { it.firstAccountExit }
     val exitNode = exitRoute?.let { it.tsName ?: it.tsExit }
     fun exit(ip: String, name: String) {
+        if (!ui.setup.value.offersTailnetExits) return
         ui.tsLock(ip)?.let { r ->
             tsNote = "${setup.profile ?: "The setup in use"} uses the Tailscale exit node ${r.tsName ?: r.tsExit}. Tailscale uses one exit node at a time: pick that one here, or this one once this profile is in use."
             return
@@ -484,7 +488,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     }
 
     fun LazyListScope.tailscale(list: List<app.unbraid.vpn.TsNode>, searching: Boolean = false, typed: String? = null) {
-        if (!setup.tailscale) return
+        if (!setup.offersTailnetExits) return
         item(key = "tsLabel") { SectionLabel("Tailscale exit node") }
         val note = listOfNotNull(
             "Connect and sign in to Tailscale to see your devices.".takeIf { vpn.tsExitNodes.isEmpty() },
@@ -548,11 +552,12 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     }
 
     fun LazyListScope.myServers() {
+        if (setup.home.tailnets.isNotEmpty()) item(key = "tsDisabled") { Caption(app.unbraid.ui.tailnets.EXITS_OFF) }
         tsNote?.let { item(key = "tsLockNote") { Caption(it, color = Ink.text) } }
         proxies(proxies, add = true)
         tailscale(nodes)
         saved(savedServers)
-        settingsNote(empty = !setup.tailscale && setup.servers.isEmpty())
+        settingsNote(empty = !setup.tailscale && setup.home.tailnets.isEmpty() && setup.servers.isEmpty())
     }
 
     fun LazyListScope.noProvider() = item(key = "noProvider") {
@@ -568,7 +573,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
             val devices = nodes.filter { hit(it.name) || hit(it.ip) }
             val own = savedServers.filter { hit(it.name) || hit(it.kind) }
             val proxy = proxies.filter { hit(it.name) || hit(it.kind) }
-            val typed = query.takeIf { setup.tailscale && validNode(it) && vpn.tsExitNodes.none { n -> n.ip == it || n.name.equals(it, true) } }
+            val typed = query.takeIf { setup.offersTailnetExits && validNode(it) && vpn.tsExitNodes.none { n -> n.ip == it || n.name.equals(it, true) } }
             if (devices.isEmpty() && own.isEmpty() && proxy.isEmpty() && typed == null) item(key = "noMatches") { Text("No matches", style = Type.sub, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)) }
             proxies(proxy, add = false)
             if (devices.isNotEmpty() || typed != null) tailscale(devices, searching = true, typed = typed)

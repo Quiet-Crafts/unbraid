@@ -20,6 +20,13 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class NearbyRoutingTest {
+    @Test fun secondEndpointNeedsNearbyEvenWhenFirstHasSignedOut() {
+        val setup = app.unbraid.data.TailnetRemoval(base.copy(home = reviewedHome()), true, false).blocked
+        assertNotNull(localNetworkReason(setup))
+        assertNotNull(localNetworkReason(setup, settings = true))
+        assertNull(localNetworkReason(app.unbraid.data.TailnetRemoval(setup, false, false).blocked))
+    }
+
     private val base = Setup(routes = listOf(Route("a"), Route("b")), defaultRoute = "a", prefs = Prefs(lan = false))
     private val directReason = "Lets apps reach printers, network drives and other devices on this network through unbraid."
 

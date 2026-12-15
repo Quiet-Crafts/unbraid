@@ -7,7 +7,9 @@ import app.unbraid.data.Providers
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.data.Sites
+import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.VpnState
+import app.unbraid.vpn.tailnetCounts
 
 /**
  * The plain-text report people can paste into a bug report. Built only from fixed labels, counts, yes/no answers and
@@ -64,7 +66,18 @@ object Report {
             "Protection filter: $filterKind" + if (filter.id == null) "" else " (VPN routes ${on(filter.routes)}, Direct ${on(filter.direct)})",
             "Block connections without VPN: ${on(vpn.lockdown)}",
             "Always-on VPN: ${on(vpn.alwaysOn)}",
-            "Tailscale: ${on(s.tailscale)}" + vpn.tsState?.takeIf { it in tailscale }?.let { " ($it)" }.orEmpty(),
+            s.home.tailnetCounts(vpn)?.let { counts ->
+                val grants = Compiler.TailnetGrants(s.home)
+                val devices = grants.first.size + grants.second.size
+                listOfNotNull(
+                    "Tailscale: ${counts.total} " + if (counts.total == 1) "account" else "accounts",
+                    "${counts.connected} connected",
+                    "${counts.signedOut} signed out".takeIf { counts.signedOut > 0 },
+                    "${counts.pending} pending".takeIf { counts.pending > 0 },
+                    "${counts.failed} failed".takeIf { counts.failed > 0 },
+                    "$devices " + if (devices == 1) "device" else "devices",
+                ).joinToString(", ")
+            } ?: ("Tailscale: ${on(s.tailscale)}" + vpn.tsState?.takeIf { it in tailscale }?.let { " ($it)" }.orEmpty()),
             "Home WireGuard: ${on(s.home.wg != null)}",
             "Profiles: ${s.profiles.size}",
             "Local name rules: ${s.prefs.dnsRules.size}", // a count only, never a name, a server or a tunnel

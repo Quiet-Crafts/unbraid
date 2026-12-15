@@ -98,20 +98,59 @@ internal fun Home.runningAccountStatus() =
 internal fun Home.reviewStatus(): String? {
     val grants = Compiler.TailnetGrants(this)
     return when {
-        grants.second.isNotEmpty() -> "The second account still allows access to its confirmed devices. Review First account."
-        grants.first.isNotEmpty() -> "First account still allows access to its confirmed devices. Review the second account."
+        grants.second.isNotEmpty() -> "You can still reach devices in the second account. Review the first account under Addresses."
+        grants.first.isNotEmpty() -> "You can still reach devices in the first account. Review the second account under Addresses."
         else -> null
     }
 }
 
+/** Only counts cross into reports, widgets and Quick Settings. A running but unreviewed
+ * endpoint does not give apps a connection. Ignore stale reports for signed-out accounts. */
+data class TailnetCounts(val total: Int, val connected: Int, val signedOut: Int, val pending: Int, val failed: Int) {
+    val fraction get() = "$connected/$total"
+    val spoken get() = if (total == 1) "Tailscale account signed out" else "$connected of $total Tailscale accounts connected"
+}
+
+internal fun Home.tailnetCounts(vpn: VpnState): TailnetCounts? {
+    val extra = tailnets.singleOrNull() ?: return null
+    if (extra.soleBlocked) return TailnetCounts(1, 0, 1, 0, 0)
+    var connected = 0
+    var signedOut = 0
+    var pending = 0
+    var failed = 0
+    fun count(tag: String, blocked: Boolean, enabled: Boolean, reviewed: Boolean) {
+        val status = vpn.tsAccounts[tag]
+        when {
+            blocked -> signedOut++
+            !enabled -> return
+            !reviewed -> pending++
+            vpn.phase != VpnState.Phase.On -> return
+            status?.running == true -> connected++
+            status?.backendState in setOf("NeedsLogin", "NeedsMachineAuth", "Stopped", "InUseOtherUser") -> failed++
+        }
+    }
+    count(Compiler.TS_TAG, extra.firstSignedOut && !tailscale, tailscale, confirmedFirst() != null)
+    count("ts-${extra.id}", extra.state == TailnetState.SignedOutBlocked, true, extra.confirmedExtra())
+    return TailnetCounts(2, connected, signedOut, pending, failed)
+}
+
 /** Safe on the lock screen. Never include a profile, account label, server or device identifier. */
-internal fun Home.accountStatus(): String? {
+internal fun Home.accountStatus(vpn: VpnState? = null): String? {
     val extra = tailnets.singleOrNull() ?: return null
     if (extra.soleBlocked) return "Account signed out"
     if (extra.firstSignedOut && !tailscale)
         return if (extra.state == TailnetState.SignedOutBlocked) "Both accounts signed out" else "First account signed out"
     if (extra.state == TailnetState.SignedOutBlocked) return "Second account signed out"
-    if (!reviewedPair()) return reviewStatus() ?: "Tailnet devices are paused until you confirm"
+    if (!reviewedPair()) return when {
+        extra.firstSignedOut || extra.confirmedExtra() -> "Review first account ›"
+        confirmedFirst() != null -> "Review second account ›"
+        else -> "Tailnet devices are paused until you confirm"
+    }
+    if (vpn?.phase == VpnState.Phase.On) {
+        tailnetCounts(vpn)?.let {
+            if (it.connected < it.total) return "${it.connected} of ${it.total} connected"
+        }
+    }
     if (!tailscale) return "Two accounts · Off"
     val grants = Compiler.TailnetGrants(this)
     val count = grants.first.size + grants.second.size

@@ -83,8 +83,12 @@ internal data class AccountFlow(val input: AccountsUi, val review: TailnetReview
 
     fun card(): IdentityText {
         val second = requireNotNull(input.second)
-        return if (input.reviewFirst) identityText(second, input.first, expected, input.reviewStatus)
+        val card = if (input.reviewFirst) identityText(second, input.first, expected, input.reviewStatus)
             else identityText(input.first, second, expected, input.reviewStatus)
+        // The two reports can arrive in separate updates during a start.
+        return if (review == null && card.primary == IdentityAction.Use)
+            card.copy(message = reviewProgress(false, "Starting"), confirm = "Check again", primary = IdentityAction.Check)
+        else card
     }
 
     fun check() = review?.accounts?.takeIf { card().primary == IdentityAction.Use }
@@ -167,7 +171,7 @@ internal fun Setup.accountFlow(vpn: VpnState, method: String?, phone: String?, p
         reviewFirst && review != null -> AccountState.Review
         else -> a.state()
     }
-    val first = AccountUi("First account", firstState, tsServerName(home.tsControlUrl),
+    val first = AccountUi("First account", firstState, tsServerName(home.tsControlUrl, extra != null),
         a.reported()?.takeUnless { signedOut } ?: extra?.homeIdentity.takeUnless { unfinished },
         devices(a, home.tsDualList, extra?.firstSkipped.orEmpty()),
         phoneName = phone, browser = method == TsLogin.BROWSER)
@@ -181,7 +185,7 @@ internal fun Setup.accountFlow(vpn: VpnState, method: String?, phone: String?, p
                 !review.first.sameNetwork(review.second) -> AccountState.Review
             else -> AccountState.Pending
         }
-        AccountUi(it.label, state, tsServerName(it.controlUrl), b.reported() ?: it.identity.takeUnless { unfinished && state != AccountState.Expired },
+        AccountUi(it.label, state, tsServerName(it.controlUrl, true), b.reported() ?: it.identity.takeUnless { unfinished && state != AccountState.Expired },
             devices(b, it.confirmed, it.skipped), phoneName = phone ?: "unbraid")
     }
     val exits = routes.mapNotNull { r -> r.tsExit?.let { ExitRoute(if (r.id == defaultRoute) "Default route" else r.name, r.tsName ?: it) } }

@@ -60,6 +60,7 @@ data class Glance(
     val held: Boolean = false,
     /** Of the failing routes, those with no tunnel at all ([WidgetRoute.missing]). */
     val missing: Int = 0,
+    val tailnets: TailnetCounts? = null,
 ) {
     /** Tailscale as the tag shows it; [None] = not set up, no tag. */
     enum class Ts { None, Up, Down, Idle }
@@ -104,6 +105,7 @@ fun glance(vpn: VpnState, setup: Setup, net: Long? = null, held: Boolean = false
     // What the store holds then are defaults, not the user's setup: none of it shows.
     if (held) return Glance(vpn.phase, until = if (vpn.phase == Phase.Paused) vpn.pausedUntil else 0, held = vpn.phase == Phase.On)
     val on = vpn.phase == Phase.On
+    val pair = setup.home.tailnetCounts(vpn)
     val tsDown = vpn.tsState in setOf("NeedsLogin", "NeedsMachineAuth", "InUseOtherUser", "Stopped")
     // Evidence holds only for the engine running now, on the network the phone is on now (none: nothing works).
     val passed = vpn.passed?.takeIf { net != null && net != 0L && it.engine == vpn.engine && it.net == net }
@@ -144,6 +146,12 @@ fun glance(vpn: VpnState, setup: Setup, net: Long? = null, held: Boolean = false
     return Glance(
         vpn.phase, !setup.directOnly, known.count { it.working }, known.size, setup.profile,
         when {
+            pair != null -> when {
+                !on -> Glance.Ts.Idle
+                pair.connected == pair.total -> Glance.Ts.Up
+                pair.signedOut + pair.failed > 0 -> Glance.Ts.Down
+                else -> Glance.Ts.Idle
+            }
             !setup.tailscale -> Glance.Ts.None
             !on -> Glance.Ts.Idle
             vpn.tsState == "Running" -> Glance.Ts.Up
@@ -151,7 +159,7 @@ fun glance(vpn: VpnState, setup: Setup, net: Long? = null, held: Boolean = false
             else -> Glance.Ts.Idle
         },
         if (vpn.phase == Phase.Paused) vpn.pausedUntil else 0, default, setup.home.tsControlUrl != null, others, if (on) tunnels.size - known.size else 0,
-        missing = known.count { it.missing },
+        missing = known.count { it.missing }, tailnets = pair,
     )
 }
 
@@ -261,10 +269,11 @@ object Widgets {
         show(R.id.ts, g.ts != Glance.Ts.None)
         dot(R.id.tsDot, when (g.ts) { Glance.Ts.Up -> GOOD; Glance.Ts.Down -> BAD; else -> null })
         setTextColor(R.id.tsText, when (g.ts) { Glance.Ts.Up -> TEXT; Glance.Ts.Down -> BAD; else -> DIM })
-        val net = if (g.hs) "Headscale" else "Tailscale"
+        val net = if (g.hs && g.tailnets == null) "Headscale" else "Tailscale"
         // Spelled out where the tag has a line of its own; short where it shares one with the profile and the count.
-        setTextViewText(R.id.tsText, if (spelled) net else if (g.hs) "HS" else "TS")
-        val ts = when (g.ts) { Glance.Ts.Up -> ", $net connected"; Glance.Ts.Down -> ", $net not connected"; else -> "" }
+        val label = if (spelled) net else if (g.hs && g.tailnets == null) "HS" else "TS"
+        setTextViewText(R.id.tsText, g.tailnets?.let { "$label ${it.fraction}" } ?: label)
+        val ts = g.tailnets?.let { ", ${it.spoken}" } ?: when (g.ts) { Glance.Ts.Up -> ", $net connected"; Glance.Ts.Down -> ", $net not connected"; else -> "" }
         val routes = if (g.phase != Phase.On || g.held) "" else g.spoken
         setContentDescription(android.R.id.background, "$APP: ${headline(g).lowercase()}$routes${g.profile?.let { ", profile $it" }.orEmpty()}$ts. Open $APP")
         val open = open(ctx)

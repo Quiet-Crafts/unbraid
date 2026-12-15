@@ -659,7 +659,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                     SectionLabel("Home network", tall = true)
                     homes.forEach { (tailscale, title) ->
                         // A sign-in Tailscale still waits for is what its row opens; otherwise its devices.
-                        HomeRow(setup.home, tailscale = tailscale, title = title, lit = on, signIn = tailscale && tsShownSignIn(tsStored, tsSignIn, on && vpn.tsState == "NeedsLogin") == null, devices = tsDir?.takeIf { on }?.others, approval = on && vpn.tsState == "NeedsMachineAuth", paused = on && wifi.paused, wifiName = wifi.name) { openTailscale(it) }
+                        HomeRow(setup.home, vpn, tailscale = tailscale, title = title, lit = on, signIn = tailscale && tsShownSignIn(tsStored, tsSignIn, on && vpn.tsState == "NeedsLogin") == null, devices = tsDir?.takeIf { on }?.others, approval = on && vpn.tsState == "NeedsMachineAuth", paused = on && wifi.paused, wifiName = wifi.name) { openTailscale(it) }
                     }
                 }
                 if (setup.activeRoutes.count { !it.imported && it.loc.provider == "nord" } > 6) item(key = "note") {
@@ -1118,7 +1118,7 @@ internal fun homeLine(tailscale: Boolean, wgHost: String?, signIn: Boolean, devi
  */
 internal fun homeRows(home: Home): List<Pair<Boolean, String>> {
     // Tailscale's title: the LANs behind its subnet router, or the tailnet itself.
-    val tailnet = home.subnets.joinToString(", ").ifEmpty { "Your tailnet" }
+    val tailnet = if (home.tailnets.isNotEmpty()) "Tailscale" else home.subnets.joinToString(", ").ifEmpty { "Your tailnet" }
     val showTailnet = home.tailscale || home.tailnets.singleOrNull()?.firstSignedOut == true
     val wg = home.wg ?: return if (showTailnet) listOf(true to tailnet) else emptyList()
     // A Home tunnel alone keeps the title it always had; beside Tailscale's, it names the ranges it reaches instead.
@@ -1129,10 +1129,10 @@ internal fun homeRows(home: Home): List<Pair<Boolean, String>> {
 /** The home network as one row, in the route rows' shape: every app reaches it, and the row says where it goes. */
 @Composable
 private fun HomeRow(
-    home: Home, tailscale: Boolean, title: String, lit: Boolean, signIn: Boolean, devices: Int?, approval: Boolean,
+    home: Home, vpn: VpnState, tailscale: Boolean, title: String, lit: Boolean, signIn: Boolean, devices: Int?, approval: Boolean,
     paused: Boolean = false, wifiName: String? = null, open: (Boolean) -> Unit,
 ) {
-    val pair = if (tailscale) home.accountStatus() else null
+    val pair = if (tailscale) home.accountStatus(vpn) else null
     val line = pair ?: homeLine(tailscale, home.wg?.endpoint?.substringBeforeLast(':'), signIn, devices, approval, paused, wifiName)
     // Paused on a trusted Wi-Fi the Home tunnel carries nothing: the row is drawn as one that isn't lit.
     val inUse = lit && !(paused && !tailscale)
@@ -1143,7 +1143,7 @@ private fun HomeRow(
         Text("Every app", style = Type.caption, color = Ink.text, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis)
     }
     val where = @Composable { end: Boolean ->
-        Text(if (pair != null) "Tailscale" else title,
+        Text(title,
             style = Type.title, color = Ink.text, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null)
         // What a tap opens stands out from the rest of the line: the devices, or the sign-in it waits for.
         val rest = line.removePrefix("Tailscale · ").takeIf { it != line }
@@ -1154,7 +1154,7 @@ private fun HomeRow(
                 withStyle(androidx.compose.ui.text.SpanStyle(color = if (signIn) Ink.accent else Ink.route(3), fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)) { append(rest) }
             }
         }
-        Text(text, style = Type.caption, color = Ink.dim, maxLines = if (pair != null) 4 else 2, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null)
+        Text(text, style = Type.caption, color = Ink.dim, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null)
     }
     Column(
         Modifier.padding(horizontal = Gutter, vertical = 1.dp).fillMaxWidth().heightIn(min = 72.dp).clip(shape).background(Ink.surface)

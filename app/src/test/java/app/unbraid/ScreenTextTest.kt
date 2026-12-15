@@ -48,6 +48,8 @@ import app.unbraid.ui.routeWarning
 import app.unbraid.ui.connectedLabel
 import app.unbraid.ui.homeLine
 import app.unbraid.ui.homeRows
+import app.unbraid.ui.offersTailnetExits
+import app.unbraid.vpn.accountStatus
 import app.unbraid.ui.missingAppsText
 import app.unbraid.ui.summary
 import app.unbraid.ui.pausedLabel
@@ -78,6 +80,35 @@ import org.junit.Test
 
 /** What the main screens say and tick, from the setup alone. */
 class ScreenTextTest {
+    @Test fun localNamesShowsOnlyTheFirstAccountsRuleCount() {
+        val home = reviewedHome()
+        val rule = app.unbraid.data.TsDnsRoute("private.example", emptyList())
+        val s = Setup(home = home.copy(tsDns = home.tsDns!!.copy(routes = listOf(rule))), prefs = Prefs(tailnetDns = true))
+        assertEquals("1 rule from the first account", tailnetSummary(s, VpnState()))
+        val blocked = app.unbraid.data.TailnetRemoval(s, true, false).blocked
+        assertEquals("Tailnet names blocked", tailnetSummary(blocked, VpnState()))
+    }
+
+    @Test fun pairedExitDevicesAreNeverOfferedForBrowsingOrSearch() {
+        val pair = Setup(home = reviewedHome())
+        assertEquals(false, pair.offersTailnetExits)
+        assertEquals(false, app.unbraid.data.TailnetRemoval(pair, false, false).blocked.offersTailnetExits)
+        assertEquals(true, Setup(home = Home(tailscale = true)).offersTailnetExits)
+    }
+
+    @Test fun dualHomeStatusCountsOnlyLiveConnections() {
+        val second = app.unbraid.vpn.TsAccountStatus(app.unbraid.vpn.TsBinding(SECOND, 1, 1, null, null, null),
+            backendState = "Running")
+        val vpn = VpnState(VpnState.Phase.On, tsAccounts = mapOf(SECOND to second))
+        assertEquals("1 of 2 connected", reviewedHome().accountStatus(vpn))
+        assertEquals("0 of 2 connected", reviewedHome().accountStatus(vpn.copy(tsAccounts = emptyMap())))
+    }
+
+    @Test fun dualHomeRowNeverIncludesSubnetAddresses() {
+        val home = reviewedHome().copy(subnets = listOf("192.0.2.0/24"))
+        assertEquals(listOf(true to "Tailscale"), homeRows(home))
+    }
+
     private val nl = Route("nl", Location("nord", 153, "NL", "Netherlands"))
     private val us = Route("us", Location("nord", 228, "US", "United States"))
     private val setup = Setup(routes = listOf(nl, us), defaultRoute = "nl", apps = mapOf("chose.nl" to "nl", "chose.us" to "us", "chose.direct" to DIRECT))

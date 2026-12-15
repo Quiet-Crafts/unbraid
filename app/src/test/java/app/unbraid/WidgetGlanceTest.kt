@@ -7,6 +7,11 @@ import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
 import app.unbraid.data.WgPeer
+import app.unbraid.vpn.Ask
+import app.unbraid.vpn.Compiler
+import app.unbraid.vpn.TsAccountStatus
+import app.unbraid.vpn.TsBinding
+import app.unbraid.vpn.tileSubtitle
 import app.unbraid.vpn.Glance
 import app.unbraid.vpn.Health
 import app.unbraid.vpn.VpnState
@@ -22,6 +27,44 @@ import org.junit.Test
 private const val NET = 7L
 
 class WidgetGlanceTest {
+    @Test fun widgetAndTileCountOnlyCurrentReviewedAccounts() {
+        val pair = setup.copy(home = reviewedHome())
+        val first = Compiler.TS_TAG
+        fun status(tag: String) = TsAccountStatus(TsBinding(tag, 1, 1, null, null, null),
+            backendState = "Running", phoneName = "private phone")
+        val vpn = VpnState(Phase.On, tsAccounts = mapOf(first to status(first), SECOND to status(SECOND)))
+        for (blocked in listOf(true, false)) {
+            val one = app.unbraid.data.TailnetRemoval(pair, blocked, false).blocked
+            val widget = glance(vpn, one)
+            assertEquals("1/2", widget.tailnets?.fraction)
+            assertEquals("1 of 2 Tailscale accounts connected", widget.tailnets?.spoken)
+            assertEquals(Glance.Ts.Down, widget.ts)
+            assertEquals("On · TS 1/2", tileSubtitle(vpn, null, one.home))
+            val both = app.unbraid.data.TailnetRemoval(one, !blocked, false).blocked
+            assertEquals("On · TS 0/2", tileSubtitle(vpn, null, both.home))
+        }
+        assertEquals(Glance.Ts.Up, glance(vpn, pair).ts)
+        assertEquals("On · TS 2/2", tileSubtitle(vpn, null, pair.home))
+        assertEquals("On", tileSubtitle(vpn, null, Home(tailscale = true)))
+        assertEquals("Disconnecting", tileSubtitle(vpn, Ask(1, false), pair.home))
+        assertEquals("Paused", tileSubtitle(vpn.copy(phase = Phase.Paused), null, pair.home))
+        val pending = pair.copy(home = pair.home.copy(tailnets = listOf(app.unbraid.data.TailnetAccount("b2", "private label"))))
+        assertEquals("On · TS 0/2", tileSubtitle(vpn, null, pending.home))
+        assertEquals(Glance.Ts.Idle, glance(vpn, pending).ts)
+        val expired = vpn.copy(tsAccounts = vpn.tsAccounts + (SECOND to status(SECOND).copy(backendState = "NeedsLogin")))
+        assertEquals("On · TS 1/2", tileSubtitle(expired, null, pair.home))
+        assertEquals(Glance.Ts.Down, glance(expired, pair).ts)
+        assertFalse("private" in glance(vpn, pending).toString())
+    }
+
+    @Test fun staleFirstCannotMakeAPairGreen() {
+        val pair = setup.copy(home = reviewedHome())
+        val blocked = app.unbraid.data.TailnetRemoval(pair, true, false).blocked
+        val state = VpnState(Phase.On, tsState = "Running")
+        assertEquals(Glance.Ts.Down, glance(state, blocked).ts)
+        assertEquals(Glance.Ts.Idle, glance(state.copy(phase = Phase.Paused), blocked).ts)
+    }
+
     private fun r(id: String, code: String, country: String, provider: String = "nord") = Route(id, Location(provider, 1, code, country))
     private val srv = Server("s", "h", "1.1.1.1", "k", 1)
     private val setup = Setup(

@@ -86,11 +86,15 @@ internal fun AccountReview(
     val identityReady = second?.running == true && second.dnsReady &&
         first?.running == true && first.dnsReady && second.sequence == first.sequence
     val card = flow.card()
+    // Capture the choice shown on this card. If a restart interrupts the tap, the selection
+    // stays in the view model and reopens only for the same two verified identities.
+    val choice = remember(flow, selection) { flow.select(selection) }
     fun anotherKey() = if (flow.expected != null || input.reviewFirst) signIn() else abandon(true)
     Page("Add account", back, "Tailscale") {
         item {
             error?.let { Caption(it, color = Ink.bad) }
-            Caption(reviewProgress(off, status?.backendState))
+            val starting = first?.backendState == "Starting" || second?.backendState == "Starting"
+            Caption(reviewProgress(off, if (starting && status?.backendState != "NeedsLogin") "Starting" else status?.backendState))
             Caption(input.reviewCaption)
             if (off) Primary("Connect", connect, Modifier.padding(horizontal = Gutter))
             if (!account.reviewed || flow.expected != null) {
@@ -101,10 +105,10 @@ internal fun AccountReview(
     }
     if (!off && (current != null || lastChecked != status?.sequence) &&
         (identityReady || candidate.state == AccountState.Approval) &&
-        (current != null || card.primary != IdentityAction.Use)) {
+        (choice != null || card.primary != IdentityAction.Use)) {
         IdentityCard(card) { action ->
             when (action) {
-                IdentityAction.Use -> flow.select(selection)?.let(choose)
+                IdentityAction.Use -> choose(requireNotNull(choice))
                 IdentityAction.TryAnother, IdentityAction.AnotherKey -> anotherKey()
                 IdentityAction.Remove -> abandon(false)
                 IdentityAction.Cancel -> if (card.primary == IdentityAction.AnotherKey && !account.reviewed) abandon(false) else back()

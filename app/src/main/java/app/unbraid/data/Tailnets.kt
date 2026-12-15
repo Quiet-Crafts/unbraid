@@ -23,6 +23,10 @@ enum class TailnetState { Pending, Confirmed, SignedOutBlocked }
 data class TailnetIdentity(val server: String, val network: String, val user: String, val login: String? = null) {
     // Login is display metadata. A rename must not change who owns an address.
     private val origin get() = TsLogin.control(server)?.let { "https://${it.host}:${it.port}" } ?: server.trim()
+    // Control URLs are HTTPS only. Keep the raw path case and escapes, including encoded slashes.
+    private val control get() = TsLogin.control(server)?.let {
+        "https://${it.host}:${it.port}" + java.net.URI(it.url).rawPath.orEmpty().trimEnd('/')
+    } ?: server.trim()
     private val domain get() = network.trim().trimEnd('.').lowercase()
 
     internal fun sameNetwork(other: TailnetIdentity): Boolean {
@@ -32,9 +36,9 @@ data class TailnetIdentity(val server: String, val network: String, val user: St
     }
 
     override fun equals(other: Any?) = other is TailnetIdentity && user == other.user &&
-        domain == other.domain && origin == other.origin
+        domain == other.domain && control == other.control
 
-    override fun hashCode() = 31 * (31 * origin.hashCode() + domain.hashCode()) + user.hashCode()
+    override fun hashCode() = 31 * (31 * control.hashCode() + domain.hashCode()) + user.hashCode()
 }
 
 /** A name preference may predate the first address review. It never authorizes devices. */
@@ -145,8 +149,11 @@ internal fun Home.firstNameConsent(): TailnetNameConsent? {
 
 internal fun Home.blockFirst(): Home {
     val extra = tailnets.single()
+    // A restart drops the live suffix and DNS snapshot. Reserve their names before clearing either.
+    val domains = extra.firstDomains + listOfNotNull(tsSuffixAllowed, extra.firstNames?.suffix) +
+        tsDns?.routes.orEmpty().map { it.names }
     return copy(tailscale = false, tsAuthKey = null, tsDns = null, tsSuffixAllowed = null,
-        tailnets = listOf(extra.copy(firstSignedOut = true, firstNames = firstNameConsent())))
+        tailnets = listOf(extra.copy(firstSignedOut = true, firstNames = firstNameConsent(), firstDomains = domains.distinct())))
 }
 
 internal fun Home.forgetting(first: Boolean): Home {

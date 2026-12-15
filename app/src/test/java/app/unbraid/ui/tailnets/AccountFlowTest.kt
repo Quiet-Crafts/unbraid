@@ -10,6 +10,60 @@ import org.junit.Test
 import kotlin.io.path.createTempDirectory
 
 class AccountFlowTest {
+    @Test fun onlyDuplicateRefusalIgnoresTheControlPath() {
+        val owner = TailnetIdentity("HTTPS://CONTROL.EXAMPLE.:443/team/A/", "same", "one")
+        val normalized = owner.copy(server = "https://control.example/team/A")
+        assertEquals(owner, normalized)
+        assertEquals(owner.hashCode(), normalized.hashCode())
+        val changed = normalized.copy(server = "https://control.example/team/a")
+        assertTrue(owner.sameNetwork(changed))
+        assertNotEquals(owner, changed)
+        assertNotEquals(owner, normalized.copy(server = "https://control.example/team%2FA"))
+        assertNotEquals(owner, normalized.copy(server = "https://control.example:8443/team/A"))
+        assertNotEquals(owner, normalized.copy(server = "http://control.example/team/A"))
+        val saved = flow().review!!.applyChoice(home)!!.blockFirst().copy(tailscale = true)
+        val moved = first.copy(controlUrl = first.controlUrl + "/different")
+        assertNotNull(flow(saved, vpn(left = status(Compiler.TS_TAG, moved))).input.firstLoginProblem)
+    }
+
+    @Test fun blockedFirstStopsAdvertisingLocalNames() {
+        val saved = flow().review!!.applyChoice(home)!!
+        assertEquals("Tailnet names blocked · 0 of yours", flow(saved.blockFirst()).input.accountsText().names?.sub)
+        val blockedSecond = saved.copy(tailnets = listOf(saved.tailnets.single().copy(state = TailnetState.SignedOutBlocked)))
+        assertEquals("First account's names only · 0 of yours", flow(blockedSecond).input.accountsText().names?.sub)
+    }
+
+    @Test fun returningFirstHasAShortReviewLink() {
+        val saved = flow().review!!.applyChoice(home)!!.blockFirst()
+        val returning = saved.copy(tailscale = true, tsDns = first)
+        assertEquals("Review first account ›", returning.accountStatus())
+        assertTrue(flow(returning).input.reviewCaption.contains("Addresses"))
+        assertEquals("tsaddresses", accountDestination(0, flow(returning).input.accountsText().notices.first()!!.action))
+    }
+
+    @Test fun firstSignInShowsTheCustomServerPort() {
+        val saved = flow().review!!.applyChoice(home)!!.blockFirst()
+        val server = "https://control.example:8443/path"
+        assertEquals("control.example:8443", flow(saved.copy(tsControlUrl = server, tailscale = true)).input.first.server)
+        assertTrue("control.example:8443" in app.unbraid.ui.tsBrowserSub(server, false, false, true))
+    }
+
+    @Test fun startingExplainsTheWaitAndAllowsTheSameChoiceOnceReady() {
+        val waiting = flow(state = vpn(right = b.copy(sequence = 2)))
+        assertNull(waiting.select(null))
+        assertTrue(reviewProgress(false, "Starting").contains("starting"))
+        assertNotEquals(IdentityAction.Use, waiting.card().primary)
+        val ready = flow(state = vpn(a.copy(sequence = 2), b.copy(sequence = 2)))
+        assertEquals(IdentityAction.Use, ready.card().primary)
+        val choice = ready.select(null)!!
+        val restarting = flow(state = vpn(right = b.copy(backendState = "Starting")))
+        assertNull(restarting.check())
+        assertEquals(choice, ready.select(choice))
+        assertEquals(choice.checked, ready.check())
+        val changed = flow(state = vpn(right = status("ts-b", second.copy(user = "different"), 4)))
+        assertNotEquals(choice.checked, changed.check())
+    }
+
     private val first = TailnetDns("https://controlplane.tailscale.com", "first.example", "self1", emptyList())
     private val second = TailnetDns("https://control.example", "second.example", "self2", emptyList())
     private val extra = TailnetAccount("b", "Other", second.controlUrl)

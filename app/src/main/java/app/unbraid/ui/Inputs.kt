@@ -86,7 +86,8 @@ internal fun localNetworkReason(setup: Setup, lockdown: Boolean = false, setting
 
 /** Plain Direct apps stay outside the tunnel, except under lockdown or when they pass through for the filter or a proxy. */
 private fun liveLocalNetworkReason(setup: Setup, lockdown: Boolean): String? = when {
-    setup.tailscale -> "Lets Tailscale reach devices on this network directly, not through a slower relay."
+    setup.tailscale || setup.home.tailnets.any { it.state != app.unbraid.data.TailnetState.SignedOutBlocked } ->
+        "Lets Tailscale reach devices on this network directly, not through a slower relay."
     setup.home.wg != null -> "Needed to reach a home tunnel on this network."
     lockdown && setup.prefs.lan -> "Printers, casting and network drives need it while Block connections without VPN is on."
     setup.routes.any { it.onLan() } -> LAN_SERVER_REASON

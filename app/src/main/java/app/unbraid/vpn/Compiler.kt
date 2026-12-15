@@ -456,6 +456,7 @@ object Compiler {
         val firstHistory = if (!dual) emptySet() else buildSet {
             for (account in s.home.tailnets) {
                 addAll(account.firstDomains)
+                account.firstNames?.suffix?.let { add(it) }
                 addAll(account.firstDns)
             }
             firstRoutes.forEach { add(it.names) }
@@ -706,7 +707,9 @@ object Compiler {
             if (dual) {
                 if (server == "dns-tailnet") add(obj(match, "query_type" to arr("AAAA"), "action" to "predefined", "rcode" to "NOERROR"))
                 val types = "query_type" to arr("A", "AAAA")
-                add(obj(match, types, "action" to "evaluate", "server" to server, "disable_optimistic_cache" to true))
+                // Keep Android's cached device answers short across sign-out and account changes.
+                val evaluate = obj(match, types, "action" to "evaluate", "server" to server, "disable_optimistic_cache" to true)
+                add(if (server == "dns-tailnet") JsonObject(evaluate + obj("rewrite_ttl" to 1)) else evaluate)
                 val conflict = if (server == "dns-tailnet") wrongFirstReply else protectedReply
                 add(JsonObject(both(obj(match, types), conflict) + obj("action" to "reject")))
                 add(obj(match, types, "match_response" to true, "action" to "respond"))

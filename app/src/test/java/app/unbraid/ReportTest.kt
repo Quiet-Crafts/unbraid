@@ -21,6 +21,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReportTest {
+    @Test fun twoAccountsReportOnlyCountsEvenWhenTheFirstSignsOut() {
+        val home = reviewedHome()
+        val other = home.tailnets.single().copy(label = "private label")
+        val pair = Setup(home = home.copy(tailnets = listOf(other)))
+        val blocked = app.unbraid.data.TailnetRemoval(pair, true, false).blocked
+        val state = VpnState(VpnState.Phase.On, tsState = "Running", tsAccounts = mapOf(SECOND to
+            app.unbraid.vpn.TsAccountStatus(app.unbraid.vpn.TsBinding(SECOND, 1, 1, null, null, null),
+                backendState = "Running", phoneName = "private phone")))
+        val text = Report.build("1", "foss", "17", "Phone", blocked, state, blocked, 20)
+        assertTrue(text.lines().contains("Tailscale: 2 accounts, 1 connected, 1 signed out, 1 device"))
+        for (privateText in listOf(other.label, "private phone", LEFT, RIGHT, "control.example", SECOND))
+            assertFalse(text.contains(privateText))
+    }
+
     private val secrets = listOf(
         "SECRET-NAME", "wgPRIVATEkey", "wgPUBLICkey", "10.66.66.2", "vpn.secret-host.example", "51820", "OVPN-PASS", "ovpn-user", "ss-passw0rd", "ss.secret-host.example",
         "com.secret.app", "100.64.1.9", "tailnet-secret.ts.net", "TS-AUTH-KEY", "1.2.3.4", "dns.secret.example", "headscale.secret.example", "Home-WiFi", "SECRET-ERROR",

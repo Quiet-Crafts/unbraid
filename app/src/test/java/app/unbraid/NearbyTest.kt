@@ -9,6 +9,11 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class NearbyTest {
+    @Test fun secondAloneExplainsLocalAccess() {
+        val setup = app.unbraid.data.TailnetRemoval(Setup(home = reviewedHome()), true, false).blocked
+        assertEquals(nearbyReason(Setup(home = Home(tailscale = true)), false), nearbyReason(setup, false))
+    }
+
     /** A first connect under Block connections without VPN asks for Nearby devices once the VPN says Block is on. */
     @Test fun askedOnceTheConnectIsUp() {
         // Still connecting: wait.

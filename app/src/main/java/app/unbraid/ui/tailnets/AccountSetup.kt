@@ -5,6 +5,7 @@ import app.unbraid.vpn.TsLogin
 
 internal fun reviewProgress(off: Boolean, backend: String?) = when {
     off -> "Connect to check both accounts. If sign-in failed, enter the key again."
+    backend == "Starting" || backend == null -> "Tailscale is starting. The review will open when both accounts are ready."
     backend == "NeedsLogin" -> "Sign-in didn't finish. Check the server and enter the key again."
     else -> "Waiting for both accounts to report their devices."
 }

@@ -145,7 +145,8 @@ internal fun AccountsUi.accountsText(): AccountsText {
         notices = listOf(firstLoginProblem?.let { Notice(it, "Open First account", AccountAction.Open) }
             ?: first.notice(second.label, reviewStatus), second.notice(first.label, reviewStatus)),
         addresses = AccountRow("Addresses", summary, AccountAction.Addresses),
-        names = AccountRow("Local names", "${first.label}'s names only · $ownNames of yours", AccountAction.Names),
+        names = AccountRow("Local names", if (!reach || !first.active || waiting || reviewFirst)
+            "Tailnet names blocked · $ownNames of yours" else "${first.label}'s names only · $ownNames of yours", AccountAction.Names),
         caption = if (unfinished) reviewCaption
             else "Apps routed through unbraid reach the devices listed under Addresses, in either account. " +
                 "Every other tailnet address is blocked. Two accounts at most.")
