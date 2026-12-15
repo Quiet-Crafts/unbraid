@@ -1,3 +1,41 @@
+diff --git a/box.go b/box.go
+index 42c2ddf..948643f 100644
+--- a/box.go
++++ b/box.go
+@@ -206,15 +206,14 @@ func New(options Options) (_ *Box, resultErr error) {
+ 	internalServices = append(internalServices, netnsManager)
+ 	dnsOptions := common.PtrValueOrDefault(options.DNS)
+ 	endpointManager := endpoint.NewManager(endpointRegistry)
+-	// Unbraid: endpoints built before a later step fails are released here; see Manager.CloseConstructed.
++	// Register endpoint cleanup first so it runs last, even if construction fails.
++	scope := adapter.NewScope(ctx, logFactory.Logger())
++	scope.Add(endpointManager.CloseConstructed)
+ 	defer func() {
+ 		if resultErr != nil {
+-			_ = endpointManager.CloseConstructed()
++			_ = scope.Close()
+ 		}
+ 	}()
+-	// Unbraid: created before any endpoint exists and before every later step of New that can fail, and added first so it runs last on Close, after the endpoints' own cleanup (then a no-op).
+-	scope := adapter.NewScope(ctx, logFactory.Logger())
+-	scope.Add(endpointManager.CloseConstructed)
+ 	inboundManager := inbound.NewManager(inboundRegistry, endpointManager)
+ 	outboundManager := outbound.NewManager(outboundRegistry, endpointManager, routeOptions.Final)
+ 	dnsTransportManager := dns.NewTransportManager(dnsTransportRegistry, outboundManager, dnsOptions.Final)
+@@ -402,6 +401,13 @@ func New(options Options) (_ *Box, resultErr error) {
+ 		return httpclient.NewTransport(ctx, logFactory.NewLogger("httpclient"), "", httpClientOptions)
+ 	})
+ 	if platformInterface != nil {
++		// The platform can hold this manager before the monitor has a close hook.
++		if owner, ok := platformInterface.(interface{ ReleaseNetworkManager(adapter.NetworkManager) }); ok {
++			scope.Add(func() error {
++				owner.ReleaseNetworkManager(networkManager)
++				return nil
++			})
++		}
+ 		err = platformInterface.Initialize(networkManager)
+ 		if err != nil {
+ 			return nil, E.Cause(err, "initialize platform interface")
 diff --git a/daemon/instance.go b/daemon/instance.go
 index f1250e8..5f07b83 100644
 --- a/daemon/instance.go
