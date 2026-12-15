@@ -27,6 +27,8 @@ class DebugHooks : BroadcastReceiver() {
             val s = Unbraid.store
             val out = runCatching {
                 when (i.getStringExtra("cmd")) {
+                    "browser-login" -> app.unbraid.vpn.BrowserLogin.shared.current()
+                        ?.takeIf { it.matches(s.setup.value.home.tailnets.singleOrNull()) }?.phase?.name ?: "Idle"
                     "review" -> debugReview(UnbraidVpn.state.value, s.setup.value)
                     "use-these" -> kotlinx.coroutines.runBlocking {
                         val review = UnbraidVpn.state.value.tailnetReview(s.setup.value.home)?.review

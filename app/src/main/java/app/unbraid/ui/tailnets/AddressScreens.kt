@@ -57,7 +57,7 @@ private fun LazyListScope.addressRows(groups: List<AddressGroup>, add: String? =
 @Composable
 internal fun AccountReview(
     flow: AccountFlow, selection: ReviewSelection?, vpn: VpnState, account: TailnetAccount,
-    error: String?, back: () -> Unit, connect: () -> Unit, choose: (ReviewSelection) -> Unit,
+    error: String?, back: () -> Unit, connect: () -> Unit, browser: Boolean, stopping: Boolean, choose: (ReviewSelection) -> Unit,
     abandon: (Boolean) -> Unit, signIn: () -> Unit, use: (TailnetReview?, () -> Unit) -> Unit,
 ) {
     val input = flow.input
@@ -85,7 +85,7 @@ internal fun AccountReview(
     var lastChecked by remember(account.id) { mutableStateOf<Long?>(null) }
     val identityReady = second?.running == true && second.dnsReady &&
         first?.running == true && first.dnsReady && second.sequence == first.sequence
-    val card = flow.card()
+    val card = flow.card(browser)
     // Capture the choice shown on this card. If a restart interrupts the tap, the selection
     // stays in the view model and reopens only for the same two verified identities.
     val choice = remember(flow, selection) { flow.select(selection) }
@@ -94,16 +94,16 @@ internal fun AccountReview(
         item {
             error?.let { Caption(it, color = Ink.bad) }
             val starting = first?.backendState == "Starting" || second?.backendState == "Starting"
-            Caption(reviewProgress(off, if (starting && status?.backendState != "NeedsLogin") "Starting" else status?.backendState))
+            Caption(reviewProgress(off, if (starting && status?.backendState != "NeedsLogin") "Starting" else status?.backendState, browser))
             Caption(input.reviewCaption)
             if (off) Primary("Connect", connect, Modifier.padding(horizontal = Gutter))
             if (!account.reviewed || flow.expected != null) {
-                Secondary("Enter the key again", ::anotherKey, Modifier.padding(horizontal = Gutter))
+                Secondary(if (browser) "Try again" else "Enter the key again", ::anotherKey, Modifier.padding(horizontal = Gutter))
             }
             if (!account.reviewed) Secondary("Cancel setup", { abandon(false) }, Modifier.padding(horizontal = Gutter))
         }
     }
-    if (!off && (current != null || lastChecked != status?.sequence) &&
+    if (!stopping && !off && (current != null || lastChecked != status?.sequence) &&
         (identityReady || candidate.state == AccountState.Approval) &&
         (choice != null || card.primary != IdentityAction.Use)) {
         IdentityCard(card) { action ->
@@ -111,7 +111,7 @@ internal fun AccountReview(
                 IdentityAction.Use -> choose(requireNotNull(choice))
                 IdentityAction.TryAnother, IdentityAction.AnotherKey -> anotherKey()
                 IdentityAction.Remove -> abandon(false)
-                IdentityAction.Cancel -> if (card.primary == IdentityAction.AnotherKey && !account.reviewed) abandon(false) else back()
+                IdentityAction.Cancel -> if (!browser && card.primary == IdentityAction.AnotherKey && !account.reviewed) abandon(false) else back()
                 IdentityAction.Check -> lastChecked = status?.sequence
             }
         }

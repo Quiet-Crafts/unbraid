@@ -2,6 +2,7 @@ package app.unbraid.ui
 
 import app.unbraid.ui.tailnets.*
 import app.unbraid.vpn.accountStatus
+import app.unbraid.vpn.BrowserLogin
 import app.unbraid.vpn.confirmedExtra
 
 import androidx.compose.foundation.selection.selectable
@@ -742,10 +743,25 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             }
 
             p == "tsaddresses" && extra != null -> {
-                AccountReview(flow, selection, vpn, extra, accountError, back, connect,
+                val attempt by BrowserLogin.shared.state.collectAsStateWithLifecycle()
+                val live = attempt?.takeIf { it.matches(extra) }
+                val browser = extra.browserSignIn && !extra.reviewed
+                var stopping by rememberSaveable(extra.id) { mutableStateOf(false) }
+                val leave = { if (!browser) back() else if (!busy) stopping = true }
+                BackHandler(enabled = page == p && browser, onBack = leave)
+                val confirmStop = stopping && browser && page == p && !busy
+                if (confirmStop) StopAddingAccount(
+                    stop = { stopping = false; abandon(false) }, keepWaiting = { stopping = false })
+                if (live != null && live.phase != BrowserLogin.Phase.Running) {
+                    BrowserWait(ui, live, extra, vpn, page == p && !busy && !confirmStop, connect, leave, ::abandon)
+                } else AccountReview(flow, selection, vpn, extra, accountError, leave, connect, browser, confirmStop,
                     choose = { ui.reviewSelection.value = it }, abandon = ::abandon,
                     signIn = { go(if (pair.reviewFirst) "tsfirst" else "tssignin") },
-                    use = { review, done -> ui.useAddresses(review) { if (stack.lastOrNull() == "tsaddresses") done() } })
+                    use = { review, done -> ui.useAddresses(review) {
+                        if (stack.lastOrNull() == "tsaddresses") {
+                            if (browser) back() else done()
+                        }
+                    } })
             }
 
             extra?.promoting == true && p in listOf("tshub", "tsfirst", "tssecond") ->

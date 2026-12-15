@@ -63,7 +63,7 @@ import app.unbraid.vpn.TsLogin
 import app.unbraid.vpn.ExtraLogin
 import app.unbraid.vpn.TailnetReview
 import app.unbraid.ui.tailnets.message
-import app.unbraid.ui.tailnets.logoutAttempt
+import app.unbraid.ui.tailnets.cancelSetup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -776,11 +776,11 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         if (vpn.value.phase == VpnState.Phase.Off && store.accounts.value.isEmpty() && !store.setup.value.hasLocalSources) signOut()
     }
 
-    /** The submitted key is staged only after the new account is durable. */
-    internal fun addAccount(label: String, server: String?, key: String, added: () -> Unit) {
+    /** A null key explicitly selects the browser. */
+    internal fun addAccount(label: String, server: String?, key: String?, added: () -> Unit) {
         if (!tailnetBusy.compareAndSet(false, true)) return
         accountError.value = null
-        clearClipboardIf(key)
+        if (key != null) clearClipboardIf(key)
         viewModelScope.launch {
             try {
                 val error = withContext(Dispatchers.IO) {
@@ -788,7 +788,8 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
                         !store.setup.value.home.tailscale -> "Turn on Reach your tailnet first."
                         store.setup.value.home.tailnets.isNotEmpty() -> "Two accounts at most."
                         ExtraLogin.begin(store, label, server, key) -> null
-                        else -> store.addTailnetProblem()?.message() ?: "Could not add the account. Check the key and server."
+                        else -> store.addTailnetProblem()?.message() ?: if (key == null) "Could not add the account. Check the server."
+                            else "Could not add the account. Check the key and server."
                     }
                 }
                 if (error == null) added() else accountError.value = error
@@ -840,16 +841,15 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         viewModelScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    if (!store.canCancelTailnetSetup(id)) return@withContext TsChange.Changed
                     val restart = vpn.value.phase in listOf(VpnState.Phase.On, VpnState.Phase.Connecting)
-                    if (restart) logoutAttempt(id, logout = UnbraidVpn.Companion::tailscaleLogout)
-                    if (vpn.value.phase != VpnState.Phase.Off) stopVpn(false)
-                    val changed = whileStopped("remove the unfinished account") {
-                        ExtraLogin.cancel(id)
-                        store.cancelTailnetSetup(id)
+                    cancelSetup(store, id, restart, UnbraidVpn.Companion::tailscaleLogout) {
+                        if (vpn.value.phase != VpnState.Phase.Off) stopVpn(false)
+                        val changed = whileStopped("remove the unfinished account") {
+                            store.cancelTailnetSetup(id)
+                        }
+                        if (restart && changed != null) UnbraidVpn.start(getApplication())
+                        changed
                     }
-                    if (restart && changed != null) UnbraidVpn.start(getApplication())
-                    changed
                 }
                 if (result != null && completed(result)) {
                     reviewSelection.value = null

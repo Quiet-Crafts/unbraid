@@ -1,9 +1,32 @@
 package app.unbraid.ui.tailnets
 
 import app.unbraid.data.TailnetIdentity
+import app.unbraid.vpn.BrowserLogin
+import app.unbraid.vpn.BrowserLogin.Phase
 import app.unbraid.vpn.TsLogin
 
-internal fun reviewProgress(off: Boolean, backend: String?) = when {
+internal fun browserProgress(phase: Phase) = when (phase) {
+    Phase.Waiting -> "Waiting for the server to send a link."
+    Phase.Browser -> "Finish signing in with your browser, then come back here."
+    Phase.Approval -> "Waiting for your administrator to approve this phone. They may need to register it first."
+    Phase.Running -> "Checking both accounts."
+    Phase.TimedOut -> "Still waiting for the server to confirm your sign-in."
+    Phase.Failed -> "Couldn't open the link. Check the server and try again."
+}
+
+internal enum class LinkAction { None, Reopen, Ask, Open }
+
+internal fun BrowserLogin.Offer?.action(active: Boolean, tapped: Boolean) = when {
+    !active || this == null -> LinkAction.None
+    reopen && !tapped -> LinkAction.Reopen
+    link.verdict == TsLogin.Verdict.ASK -> LinkAction.Ask
+    else -> LinkAction.Open // take() also handles refused destinations without launching.
+}
+
+internal fun reviewProgress(off: Boolean, backend: String?, browser: Boolean = false) = when {
+    browser && off -> "Connect to check both accounts."
+    browser && backend == "NeedsLogin" -> "Sign-in didn't finish. Try signing in again with your browser."
+    browser -> browserProgress(Phase.Running)
     off -> "Connect to check both accounts. If sign-in failed, enter the key again."
     backend == "Starting" || backend == null -> "Tailscale is starting. The review will open when both accounts are ready."
     backend == "NeedsLogin" -> "Sign-in didn't finish. Check the server and enter the key again."
@@ -16,7 +39,7 @@ internal data class AddText(
     val server: String = "Server", val defaultServer: String = "Tailscale", val key: String = "Auth key",
     val keyHint: String = "Make it in the other account: admin console › Settings › Keys. unbraid erases it after sign-in.",
     val submit: String = "Sign in",
-    val browser: AccountRow = AccountRow("Sign in with your browser", "Not in this test build yet · use an auth key"),
+    val browser: AccountRow,
     val caption: String = "Using Headscale? Change the server first. After you sign in, unbraid shows which account " +
         "the server reports and asks before using it.",
 )
@@ -30,7 +53,9 @@ internal fun AccountsUi.addText(label: String, server: String, hasKey: Boolean, 
         server.isNotBlank() && url == null -> "Use a full https:// address"
         else -> null
     }
-    return AddText(url, error, !busy && label.isNotBlank() && hasKey && error == null)
+    val ready = !busy && label.isNotBlank() && error == null
+    return AddText(url, error, ready && hasKey, browser = AccountRow("Sign in with your browser",
+        "Choose the other account in your browser", AccountAction.SignIn.takeIf { ready }))
 }
 
 internal enum class IdentityAction { Use, AnotherKey, Check, TryAnother, Cancel, Remove }

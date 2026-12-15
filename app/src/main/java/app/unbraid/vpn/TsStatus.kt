@@ -37,7 +37,7 @@ internal fun Home.readAccountState(tag: String, generation: Long, register: (Str
 
 /** Created only after a start succeeds. A replacement gets a new binding even if it uses the same tag. */
 class TsBinding(val tag: String, val engine: Int, val writer: Long, val routing: Compiler.TailscaleRouting?,
-                val identity: TailnetIdentity?, val grants: Set<String>?)
+                val identity: TailnetIdentity?, val grants: Set<String>?, val controlUrl: String? = null)
 
 /** The unfiltered status. Only the directory drops hidden peers and secondary addresses. */
 data class TsAccountStatus(
@@ -231,7 +231,9 @@ internal fun VpnState.confirmReview(store: Store, shown: TailnetReview): TsChang
     // The pending binding expires at this write. Include its current names before opening either grant.
     val reviewed = setup.copy(home = next)
     val extra = tsAccounts.getValue("ts-${shown.id}")
-    return store.confirmTailnets(home, extra.reserveIn(reviewed).home)
+    return store.confirmTailnets(home, extra.reserveIn(reviewed).home).also {
+        if (it == TsChange.Done) BrowserLogin.shared.cancel(shown.id)
+    }
 }
 
 /** Counts stay in the live status. Only a collision changes an existing grant. */
@@ -309,16 +311,17 @@ internal fun VpnState.withAccounts(accounts: Map<String, TsAccountStatus>): VpnS
 internal fun VpnState.installed(home: Home, routing: Compiler.TailscaleRouting?, config: String,
                                fresh: Boolean = true, writer: (String) -> Long): VpnState {
     val accounts = buildMap<String, TsAccountStatus> {
-        fun bind(tag: String, routes: Compiler.TailscaleRouting?, identity: TailnetIdentity?, grants: Set<String>?) {
+        fun bind(tag: String, routes: Compiler.TailscaleRouting?, identity: TailnetIdentity?, grants: Set<String>?,
+                 controlUrl: String? = null) {
             val prior = if (fresh) null else tsAccounts[tag] ?: return
             val old = prior?.binding
             val generation = writer(tag)
-            if (old != null && (generation <= 0 || generation != old.writer)) return
+            if (old != null && (generation <= 0 || generation != old.writer || controlUrl != old.controlUrl)) return
             if (old != null && old.routing == routes && old.grants == grants && (grants == null || old.identity == identity)) {
                 put(tag, prior)
                 return
             }
-            val binding = TsBinding(tag, engine, generation, routes, identity, grants)
+            val binding = TsBinding(tag, engine, generation, routes, identity, grants, controlUrl)
             put(tag, prior?.copy(binding = binding) ?: TsAccountStatus(binding))
         }
         if (routing != null) {
@@ -333,11 +336,11 @@ internal fun VpnState.installed(home: Home, routing: Compiler.TailscaleRouting?,
         if (home.tailnets.isNotEmpty()) {
             val tags = Json.parseToJsonElement(config).jsonObject["endpoints"]?.jsonArray.orEmpty()
                 .map { it.jsonObject }.filter { it["type"]?.jsonPrimitive?.content == "tailscale" }
-                .map { it.getValue("tag").jsonPrimitive.content }
+                .associate { it.getValue("tag").jsonPrimitive.content to it["control_url"]?.jsonPrimitive?.content }
             for (account in home.tailnets) {
                 val tag = "ts-${account.id}"
                 if (account.state != TailnetState.SignedOutBlocked && tag in tags)
-                    bind(tag, null, account.identity, if (account.confirmedExtra()) account.confirmed.toSet() else emptySet())
+                    bind(tag, null, account.identity, if (account.confirmedExtra()) account.confirmed.toSet() else emptySet(), tags[tag])
             }
         }
     }
@@ -437,12 +440,15 @@ internal fun VpnState.publishStatus(report: TsAccountStatus, writer: Long, saved
     val checked = if (report.dnsReady || !report.running) next(saved) else saved
     val retired = if (accepts(binding, writer, checked.home)) null else {
         val expected = if (home) null else checked.home.tailnets.singleOrNull()?.identity
-        val pending = TsBinding(tag, binding.engine, writer, binding.routing, expected, emptySet())
+        val pending = TsBinding(tag, binding.engine, writer, binding.routing, expected, emptySet(), binding.controlUrl)
         previous.copy(binding = pending, dns = null)
     }
     val published = if (retired == null) status else status.copy(binding = retired.binding)
     val save = if (checked !== saved) ::next else null
-    if (!home) return TsPublication(published, retired, save)
+    if (!home) {
+        BrowserLogin.shared.observe(saved.home.tailnets.singleOrNull(), published)
+        return TsPublication(published, retired, save)
+    }
 
     val key = input?.setup?.home?.tsAuthKey
     val initial = !report.dnsReady

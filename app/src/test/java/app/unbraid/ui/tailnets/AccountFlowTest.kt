@@ -482,6 +482,101 @@ class AccountFlowTest {
         assertEquals(TsChange.Changed, store.cancelTailnetSetup("b"))
     }
 
+    @Test fun onlySuccessfulUseTheseRetiresBrowserAttempt() = withStore { store, _ ->
+        assertTrue(store.update { Setup(home = home) })
+        val selected = flow().use(flow().check(), listOf(address(1)), listOf(address(3)))!!
+        val login = BrowserLogin.shared
+        login.begin(extra)
+        try {
+            login.observe(extra, b.copy(binding = TsBinding("ts-b", 1, 1, null, null, emptySet(), extra.controlUrl)))
+            assertEquals(TsChange.Changed, vpn(right = status("ts-b", second, 3)).confirmReview(store, selected))
+            assertEquals(BrowserLogin.Phase.Running, login.current()!!.phase)
+            assertEquals(TsChange.Done, vpn().confirmReview(store, selected))
+            assertNull(login.current())
+        } finally { login.cancel(extra.id) }
+    }
+
+    @Test fun cancelRetiresLinkBeforeLogoutAndFailedRemoval() = withStore { store, _ ->
+        assertTrue(store.update { Setup(home = Home(tailscale = true)) })
+        assertTrue(ExtraLogin.begin(store, "Second", null, null))
+        val account = store.setup.value.home.tailnets.single()
+        val events = mutableListOf<String>()
+        try {
+            runBlocking {
+                assertEquals(TsChange.Changed, cancelSetup(store, "wrong", true, { error("logout") }) { error("remove") })
+                assertTrue(BrowserLogin.shared.current()!!.matches(account))
+                val result = cancelSetup(store, account.id, true, { tag ->
+                    assertNull(BrowserLogin.shared.current())
+                    events += tag
+                    false
+                }) {
+                    assertNull(BrowserLogin.shared.current())
+                    events += "remove"
+                    TsChange.DeleteFailed
+                }
+                assertEquals(TsChange.DeleteFailed, result)
+            }
+            assertEquals(listOf("ts-${account.id}", "remove"), events)
+            assertTrue(flow(store.setup.value.home, VpnState()).input.second!!.browser)
+        } finally { ExtraLogin.cancel(account.id) }
+    }
+
+    @Test fun browserWordingSurvivesLostAttemptAndRestart() = withStore { store, reopen ->
+        assertTrue(store.update { Setup(home = Home(tailscale = true)) })
+        assertTrue(ExtraLogin.begin(store, "Second", second.controlUrl, null))
+        val saved = store.setup.value.home
+        ExtraLogin.cancel(saved.tailnets.single().id)
+        for (h in listOf(saved, reopen().setup.value.home)) {
+            val input = flow(h, VpnState()).input
+            assertTrue(input.second!!.browser)
+            assertFalse(input.accountText(1).identity.any { "key" in it.title })
+            assertFalse("key" in reviewProgress(true, null, input.second.browser))
+            assertTrue("browser" in reviewProgress(false, "NeedsLogin", input.second.browser))
+        }
+    }
+
+    @Test fun browserAddAndAbandonUseFreshNodesWithoutStagingAKey() = withStore { store, reopen ->
+        assertTrue(store.update { Setup(home = Home(tailscale = true)) })
+        val ids = mutableSetOf<String>()
+        repeat(2) {
+            assertTrue(ExtraLogin.begin(store, "Second", second.controlUrl, null))
+            val account = reopen().setup.value.home.tailnets.single()
+            try {
+                assertTrue(ids.add(account.id))
+                assertTrue(BrowserLogin.shared.current()!!.matches(account))
+                assertFalse(ExtraLogin.begin(store, "Third", null, null))
+                val config = """{"endpoints":[{"tag":"ts-${account.id}","control_url":"${second.controlUrl}"}]}"""
+                assertEquals(config, config.forEngineStart())
+                assertTrue(account.confirmed.isEmpty())
+            } finally { ExtraLogin.cancel(account.id) }
+            assertNull(BrowserLogin.shared.current())
+            assertEquals(TsChange.Done, store.cancelTailnetSetup(account.id))
+            assertTrue(reopen().setup.value.home.tailnets.isEmpty())
+        }
+    }
+
+    @Test fun browserApprovalLeadsToIdentityAndStillRequiresAddressConfirmation() {
+        val login = BrowserLogin { 0L }
+        login.begin(extra)
+        val report = b.copy(binding = TsBinding("ts-b", 1, 1, null, null, emptySet(), extra.controlUrl))
+        val approval = report.copy(backendState = "NeedsMachineAuth")
+        login.observe(extra, approval)
+        assertEquals(BrowserLogin.Phase.Approval, login.current()!!.phase)
+        assertNull(flow(state = vpn(right = approval)).select(null))
+        login.observe(extra, report)
+        assertEquals(BrowserLogin.Phase.Running, login.current()!!.phase)
+        val ready = flow(state = vpn(right = report))
+        val card = ready.card(browser = true)
+        assertEquals(IdentityAction.Use, card.primary)
+        assertEquals(second.user, card.rows.last().sub)
+        assertNull(ready.use(null, listOf(address(1)), emptyList()))
+        assertNotNull(ready.use(ready.select(null)!!.checked, listOf(address(1)), emptyList()))
+        val duplicate = flow(state = vpn(right = status("ts-b", first, 3)))
+        assertNull(duplicate.check())
+        assertEquals("Try another account", duplicate.card(browser = true).confirm)
+        assertFalse("key" in duplicate.card(browser = true).message)
+    }
+
     @Test fun keyGoesOnceToTheRightServerAndAttemptCanBeAbandoned() = withStore { store, reopen ->
         val value = java.util.UUID.randomUUID().toString()
         assertTrue(store.update { Setup(home = Home(tailscale = true)) })

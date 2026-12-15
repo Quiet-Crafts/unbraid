@@ -1,6 +1,9 @@
 package app.unbraid.ui.tailnets
 
 import app.unbraid.data.Setup
+import app.unbraid.data.Store
+import app.unbraid.data.TsChange
+import app.unbraid.vpn.ExtraLogin
 import app.unbraid.data.TailnetClaims
 import app.unbraid.data.TailnetIdentity
 import app.unbraid.data.TailnetProblem
@@ -21,6 +24,17 @@ import app.unbraid.vpn.reviewedPair
 import app.unbraid.vpn.tailnetReview
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
+
+/** Invalidate pending links before waiting for the server or stopping the engine. */
+internal suspend fun cancelSetup(
+    store: Store, id: String, connected: Boolean, logout: suspend (String) -> Boolean,
+    remove: suspend () -> TsChange?,
+): TsChange? {
+    if (!store.canCancelTailnetSetup(id)) return TsChange.Changed
+    ExtraLogin.cancel(id)
+    if (connected) logoutAttempt(id, logout = logout)
+    return remove()
+}
 
 /** Never let a failed or slow control server prevent local cleanup. */
 internal suspend fun logoutAttempt(id: String, timeout: Long = 1_500, logout: suspend (String) -> Boolean) {
@@ -81,10 +95,13 @@ internal data class AccountFlow(val input: AccountsUi, val review: TailnetReview
         return previous?.takeIf { it.checked == checked } ?: ReviewSelection(checked, input.addressText().selected.toSet())
     }
 
-    fun card(): IdentityText {
+    fun card(browser: Boolean = false): IdentityText {
         val second = requireNotNull(input.second)
         val card = if (input.reviewFirst) identityText(second, input.first, expected, input.reviewStatus)
             else identityText(input.first, second, expected, input.reviewStatus)
+        if (browser && card.primary == IdentityAction.AnotherKey && expected == null)
+            return card.copy(message = "You signed in to the same network. Choose a different account in your browser.",
+                confirm = "Try another account")
         // The two reports can arrive in separate updates during a start.
         return if (review == null && card.primary == IdentityAction.Use)
             card.copy(message = reviewProgress(false, "Starting"), confirm = "Check again", primary = IdentityAction.Check)
@@ -186,7 +203,7 @@ internal fun Setup.accountFlow(vpn: VpnState, method: String?, phone: String?, p
             else -> AccountState.Pending
         }
         AccountUi(it.label, state, tsServerName(it.controlUrl, true), b.reported() ?: it.identity.takeUnless { unfinished && state != AccountState.Expired },
-            devices(b, it.confirmed, it.skipped), phoneName = phone ?: "unbraid")
+            devices(b, it.confirmed, it.skipped), phoneName = phone ?: "unbraid", browser = it.browserSignIn)
     }
     val exits = routes.mapNotNull { r -> r.tsExit?.let { ExitRoute(if (r.id == defaultRoute) "Default route" else r.name, r.tsName ?: it) } }
     val refusal = problem ?: addTailnetProblem()

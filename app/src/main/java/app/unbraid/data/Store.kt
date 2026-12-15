@@ -893,14 +893,14 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
 
     // Adding is distinct from reopening a saved account. Never adopt a folder left by an older build.
     @Synchronized internal fun addTailnet(label: String, controlUrl: String? = null,
-        uuid: java.util.UUID = java.util.UUID.randomUUID()): TailnetAccount? = synchronized(changing) {
+        uuid: java.util.UUID = java.util.UUID.randomUUID(), browserSignIn: Boolean = false): TailnetAccount? = synchronized(changing) {
         val id = uuid.toString().replace("-", "")
         val old = _setup.value
         val tag = "ts-$id"
         if (_unreadable.value || old.home.tailnets.isNotEmpty() || addTailnetProblem() != null ||
             old.routes.any { it.tsTailnet == id } ||
             label.isBlank() || tsAccounts.containsKey(tag) || deleting(TS_MORE) || !removeTree("$TS_MORE/$id")) return null
-        val added = TailnetAccount(id, label, controlUrl)
+        val added = TailnetAccount(id, label, controlUrl, browserSignIn = browserSignIn)
         if (saveTsSetup { it.copy(home = it.home.copy(tailnets = listOf(added))) } != TsChange.Done) return null
         registerTs(tag)
         added
@@ -1099,7 +1099,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
             expected.state == TailnetState.Confirmed || expected.identity == null) return TsChange.Changed
         val blocked = signOutTailnet(expected.id)
         if (blocked != TsChange.Done) return blocked
-        val pending = expected.copy(state = TailnetState.Pending, previouslyConfirmed = true)
+        val pending = expected.copy(state = TailnetState.Pending, previouslyConfirmed = true, browserSignIn = false)
         saveTsSetup { it.copy(home = home.copy(tailnets = listOf(pending))) }
     }
 

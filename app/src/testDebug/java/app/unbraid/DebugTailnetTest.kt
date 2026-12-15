@@ -40,7 +40,7 @@ class DebugTailnetTest {
 
     @Test fun seedingAndPrivateTrustAreAbsentFromReleaseSources() {
         val src = File("src")
-        val markers = listOf("seed-tailnet", "TailnetLab", "tailnet.key", "tailnet-ca.crt", "DebugHooks", "use-these", "signout-tailnet", "forget-tailnet", "\"review\" ->")
+        val markers = listOf("seed-tailnet", "TailnetLab", "tailnet.key", "tailnet-ca.crt", "DebugHooks", "use-these", "signout-tailnet", "forget-tailnet", "browser-login", "\"review\" ->")
         val debug = src.resolve("debug").walkTopDown().filter { it.isFile }.joinToString { it.readText() }
         assertTrue(markers.all { it in debug })
         assertTrue("BuildConfig.DEBUG && TailnetLab.seed" in debug)

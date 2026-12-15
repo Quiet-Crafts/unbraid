@@ -1,5 +1,6 @@
 package app.unbraid.ui.tailnets
 
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,8 +21,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.unbraid.data.Setup
+import app.unbraid.data.TailnetAccount
 import app.unbraid.data.TailnetState
 import app.unbraid.ui.Caption
 import app.unbraid.ui.Chevron
@@ -39,6 +44,9 @@ import app.unbraid.ui.SectionLabel
 import app.unbraid.ui.SecureWindow
 import app.unbraid.ui.Toggle
 import app.unbraid.ui.Type
+import app.unbraid.ui.Ui
+import app.unbraid.vpn.BrowserLogin
+import app.unbraid.vpn.VpnState
 
 @Composable
 private fun AccountItem(row: AccountRow, i: Int, n: Int, click: (AccountAction) -> Unit) {
@@ -130,7 +138,7 @@ internal fun AccountsSection(
 @Composable
 internal fun AddAccount(
     input: AccountsUi, back: () -> Unit, busy: Boolean, error: String?,
-    signIn: (label: String, controlUrl: String?, authKey: String) -> Unit,
+    signIn: (label: String, controlUrl: String?, authKey: String?) -> Unit,
 ) {
     SecureWindow()
     var label by remember { mutableStateOf("") }
@@ -155,11 +163,71 @@ internal fun AddAccount(
             }
         }
         item {
-            GroupRow(0, 1, screen.browser.title, screen.browser.sub, titleColor = Ink.dim,
-                leading = { Icon(Icons.external, null, tint = Ink.faint) })
+            GroupRow(0, 1, screen.browser.title, screen.browser.sub,
+                titleColor = if (screen.browser.action == null) Ink.dim else Ink.accent,
+                onClick = screen.browser.action?.let { {
+                    key = ""
+                    signIn(label.trim(), screen.controlUrl, null)
+                } }, leading = { Icon(Icons.external, null, tint = Ink.dim) })
             Caption(screen.caption)
         }
     }
+}
+
+@Composable
+internal fun BrowserWait(
+    ui: Ui, attempt: BrowserLogin.Attempt, account: TailnetAccount, vpn: VpnState, active: Boolean,
+    connect: () -> Unit, back: () -> Unit, abandon: (Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    val login = BrowserLogin.shared
+    val off = vpn.phase == VpnState.Phase.Off || vpn.phase == VpnState.Phase.Paused
+    val reopen = attempt.phase == BrowserLogin.Phase.Browser
+    val offer = if (active) login.offer(attempt, account, vpn, reopen) else null
+    var tapped by remember(attempt, offer?.binding, offer?.link?.url) { mutableStateOf(false) }
+    val action = offer.action(active, tapped)
+    Page("Add account", back, "Tailscale") {
+        item {
+            Caption(browserProgress(attempt.phase))
+            Caption("Devices in both accounts stay paused until you choose which addresses to use.")
+            if (off && !attempt.finished) Primary("Connect", connect, Modifier.padding(horizontal = Gutter))
+            if (action == LinkAction.Reopen)
+                Primary("Open the link again", { tapped = true }, Modifier.padding(horizontal = Gutter))
+            if (attempt.phase == BrowserLogin.Phase.Failed || attempt.phase == BrowserLogin.Phase.TimedOut)
+                Primary("Try again", { abandon(true) }, Modifier.padding(horizontal = Gutter))
+            Secondary("Cancel setup", { abandon(false) }, Modifier.padding(horizontal = Gutter))
+        }
+    }
+
+    if (offer == null) return
+    fun open(confirmed: Boolean) {
+        tapped = false
+        if (ui.tailnetBusy.value) return
+        val saved = ui.setup.value.home.tailnets.singleOrNull()
+        login.open(attempt, saved, ui.vpn.value, offer, confirmed) { url ->
+            context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+        }
+    }
+    if (action == LinkAction.Ask) {
+        Prompt("Open this link?", "Open", { open(true) }, back) {
+            Text("Your server sent a link to ${offer.link.destination}. Open it only if you trust that address.")
+        }
+    } else if (action == LinkAction.Open) {
+        LifecycleResumeEffect(attempt, offer.binding, offer.link.url) {
+            open(false)
+            onPauseOrDispose {}
+        }
+    }
+}
+
+@Composable
+internal fun StopAddingAccount(stop: () -> Unit, keepWaiting: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = keepWaiting, containerColor = Ink.surface,
+        title = { Text("Stop adding this account?", style = Type.title, color = Ink.text) },
+        confirmButton = { Secondary("Stop", stop, color = Ink.bad) },
+        dismissButton = { Secondary("Keep waiting", keepWaiting, color = Ink.dim) },
+    )
 }
 
 @Composable

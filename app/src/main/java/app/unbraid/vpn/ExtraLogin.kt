@@ -14,12 +14,12 @@ internal object ExtraLogin {
     private fun valid(key: String) = key.isNotBlank() && key.none(Char::isWhitespace) && key.length <= 4096
 
     // Hold the same lock as consume while publishing setup, so a fast reload cannot miss the key.
-    @Synchronized fun begin(store: Store, label: String, server: String?, key: String): Boolean {
-        if (!valid(key)) return false
+    @Synchronized fun begin(store: Store, label: String, server: String?, key: String?): Boolean = synchronized(store) {
+        if (key != null && !valid(key)) return false
         val control = if (server == null) null else TsLogin.control(server)?.url ?: return false
-        val account = store.addTailnet(label.trim(), control) ?: return false
-        stage("ts-${account.id}", control, key)
-        return true
+        val account = store.addTailnet(label.trim(), control, browserSignIn = key == null) ?: return false
+        if (key == null) BrowserLogin.shared.begin(account) else stage("ts-${account.id}", control, key)
+        true
     }
 
     /** Called with the engine stopped. A returning account must pass the live identity check again. */
@@ -37,6 +37,7 @@ internal object ExtraLogin {
     }
 
     @Synchronized fun cancel(id: String) {
+        BrowserLogin.shared.cancel(id)
         if (login?.tag == "ts-$id") login = null
     }
 

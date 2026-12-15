@@ -83,6 +83,8 @@ data class TailnetAccount(
     val promoting: Boolean = false,
     /** The last account is signed out. Keep its reservations until its own Forget. */
     val soleBlocked: Boolean = false,
+    /** Display only. The link and permission to open it never survive a restart. */
+    val browserSignIn: Boolean = false,
     /** Running input only. A removal must trigger one restriction even when the union stays unchanged. */
     @Transient val lastRefusals: TailnetRefusals? = null,
 ) {
