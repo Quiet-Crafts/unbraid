@@ -1,0 +1,382 @@
+diff --git a/daemon/instance.go b/daemon/instance.go
+index f1250e8..5f07b83 100644
+--- a/daemon/instance.go
++++ b/daemon/instance.go
+@@ -37,6 +37,7 @@ type Instance struct {
+ 	outboundManager       adapter.OutboundManager
+ 	endpointManager       adapter.EndpointManager
+ 	logFactory            log.Factory
++	releaseStdLogger      func()
+ }
+ 
+ func (s *StartedService) CheckConfig(ctx context.Context, configContent string) error {
+@@ -143,7 +144,7 @@ func (s *StartedService) newInstance(ctx context.Context, profileContent string,
+ 	i.outboundManager = service.FromContext[adapter.OutboundManager](ctx)
+ 	i.endpointManager = service.FromContext[adapter.EndpointManager](ctx)
+ 	i.logFactory = boxInstance.LogFactory()
+-	log.SetStdLogger(boxInstance.LogFactory().Logger())
++	i.releaseStdLogger = log.InstallStdLogger(i.logFactory.Logger())
+ 	return i, nil
+ }
+ 
+@@ -167,6 +168,7 @@ func (i *Instance) Start() error {
+ }
+ 
+ func (i *Instance) Close() error {
++	defer i.releaseStdLogger()
+ 	i.cancel()
+ 	if i.pauseCallback != nil {
+ 		i.pauseManager.UnregisterCallback(i.pauseCallback)
+diff --git a/experimental/libbox/command_server.go b/experimental/libbox/command_server.go
+index 823920a..310075d 100644
+--- a/experimental/libbox/command_server.go
++++ b/experimental/libbox/command_server.go
+@@ -52,6 +52,18 @@ type CommandServerHandler interface {
+ 	ConnectSSHAgent() (int32, error)
+ }
+ 
++// Recorders outlive individual engines. Resolve the logger on every call
++// so a new command server cannot retain its predecessor through the logger.
++type reportLogger struct{}
++
++func (reportLogger) Trace(args ...any) { log.Trace(args...) }
++func (reportLogger) Debug(args ...any) { log.Debug(args...) }
++func (reportLogger) Info(args ...any)  { log.Info(args...) }
++func (reportLogger) Warn(args ...any)  { log.Warn(args...) }
++func (reportLogger) Error(args ...any) { log.Error(args...) }
++func (reportLogger) Fatal(args ...any) { log.Fatal(args...) }
++func (reportLogger) Panic(args ...any) { log.Panic(args...) }
++
+ func NewCommandServer(handler CommandServerHandler, platformInterface PlatformInterface) (*CommandServer, error) {
+ 	ctx := baseContext(platformInterface)
+ 	powerManager := powerreport.NewManager()
+diff --git a/experimental/libbox/oom_report.go b/experimental/libbox/oom_report.go
+index d7bfcf5..eb7dd87 100644
+--- a/experimental/libbox/oom_report.go
++++ b/experimental/libbox/oom_report.go
+@@ -40,7 +40,7 @@ type oomReportMetadata struct {
+ func OOMRecorderOptions(startedService *daemon.StartedService) oomkiller.RecorderOptions {
+ 	return oomkiller.RecorderOptions{
+ 		BasePath:    sWorkingPath,
+-		Logger:      log.StdLogger(),
++		Logger:      reportLogger{},
+ 		AcceptDraft: acceptOOMDraft,
+ 		MetadataCallback: func(status oomkiller.ReportStatus) any {
+ 			metadata := oomReportMetadata{
+diff --git a/experimental/libbox/power_report.go b/experimental/libbox/power_report.go
+index 2d90c62..431d56c 100644
+--- a/experimental/libbox/power_report.go
++++ b/experimental/libbox/power_report.go
+@@ -7,7 +7,6 @@ import (
+ 	"time"
+ 
+ 	"github.com/sagernet/sing-box/daemon"
+-	"github.com/sagernet/sing-box/log"
+ 	"github.com/sagernet/sing-box/service/powerreport"
+ )
+ 
+@@ -23,7 +22,7 @@ func PowerReportOptions(startedService *daemon.StartedService) powerreport.Optio
+ 	}
+ 	return powerreport.Options{
+ 		BasePath:      sWorkingPath,
+-		Logger:        log.StdLogger(),
++		Logger:        reportLogger{},
+ 		Metadata:      metadata,
+ 		OwnerCallback: chownReport,
+ 		LogCallback: func() []byte {
+diff --git a/log/export.go b/log/export.go
+index a585081..b684eb1 100644
+--- a/log/export.go
++++ b/log/export.go
+@@ -3,12 +3,13 @@ package log
+ import (
+ 	"context"
+ 	"os"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/sagernet/sing/common"
+ )
+ 
+-var std ContextLogger
++var std atomic.Pointer[ContextLogger]
+ 
+ func init() {
+ 	factory := NewDefaultFactory(
+@@ -20,69 +21,79 @@ func init() {
+ 		false,
+ 	)
+ 	common.Must(factory.Start())
+-	std = factory.Logger()
++	SetStdLogger(factory.Logger())
+ }
+ 
+ func StdLogger() ContextLogger {
+-	return std
++	return *std.Load()
+ }
+ 
+ func SetStdLogger(logger ContextLogger) {
+-	std = logger
++	std.Store(&logger)
++}
++
++// InstallStdLogger returns a release function for this installation only.
++// A delayed close must not displace a newer instance's logger.
++func InstallStdLogger(logger ContextLogger) func() {
++	std.Store(&logger)
++	return func() {
++		nop := NewNOPFactory().Logger()
++		std.CompareAndSwap(&logger, &nop)
++	}
+ }
+ 
+ func Trace(args ...any) {
+-	std.Trace(args...)
++	StdLogger().Trace(args...)
+ }
+ 
+ func Debug(args ...any) {
+-	std.Debug(args...)
++	StdLogger().Debug(args...)
+ }
+ 
+ func Info(args ...any) {
+-	std.Info(args...)
++	StdLogger().Info(args...)
+ }
+ 
+ func Warn(args ...any) {
+-	std.Warn(args...)
++	StdLogger().Warn(args...)
+ }
+ 
+ func Error(args ...any) {
+-	std.Error(args...)
++	StdLogger().Error(args...)
+ }
+ 
+ func Fatal(args ...any) {
+-	std.Fatal(args...)
++	StdLogger().Fatal(args...)
+ }
+ 
+ func Panic(args ...any) {
+-	std.Panic(args...)
++	StdLogger().Panic(args...)
+ }
+ 
+ func TraceContext(ctx context.Context, args ...any) {
+-	std.TraceContext(ctx, args...)
++	StdLogger().TraceContext(ctx, args...)
+ }
+ 
+ func DebugContext(ctx context.Context, args ...any) {
+-	std.DebugContext(ctx, args...)
++	StdLogger().DebugContext(ctx, args...)
+ }
+ 
+ func InfoContext(ctx context.Context, args ...any) {
+-	std.InfoContext(ctx, args...)
++	StdLogger().InfoContext(ctx, args...)
+ }
+ 
+ func WarnContext(ctx context.Context, args ...any) {
+-	std.WarnContext(ctx, args...)
++	StdLogger().WarnContext(ctx, args...)
+ }
+ 
+ func ErrorContext(ctx context.Context, args ...any) {
+-	std.ErrorContext(ctx, args...)
++	StdLogger().ErrorContext(ctx, args...)
+ }
+ 
+ func FatalContext(ctx context.Context, args ...any) {
+-	std.FatalContext(ctx, args...)
++	StdLogger().FatalContext(ctx, args...)
+ }
+ 
+ func PanicContext(ctx context.Context, args ...any) {
+-	std.PanicContext(ctx, args...)
++	StdLogger().PanicContext(ctx, args...)
+ }
+diff --git a/experimental/libbox/logger_release_test.go b/experimental/libbox/logger_release_test.go
+new file mode 100644
+index 0000000..c47c78f
+--- /dev/null
++++ b/experimental/libbox/logger_release_test.go
+@@ -0,0 +1,174 @@
++//go:build with_gvisor && with_tailscale && (darwin || linux || windows)
++
++package libbox
++
++import (
++	"encoding/json"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"runtime"
++	"runtime/debug"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/log"
++)
++
++type restartPlatform struct {
++	retainingPlatform
++	loopback net.Interface
++}
++
++func (p *restartPlatform) StartDefaultInterfaceMonitor(listener InterfaceUpdateListener) error {
++	go listener.UpdateDefaultInterface(p.loopback.Name, int32(p.loopback.Index), false, false)
++	return nil
++}
++
++func (p *restartPlatform) GetInterfaces() (NetworkInterfaceIterator, error) {
++	addrs, err := p.loopback.Addrs()
++	if err != nil {
++		return nil, err
++	}
++	var addresses []string
++	for _, addr := range addrs {
++		addresses = append(addresses, addr.String())
++	}
++	return newIterator([]*NetworkInterface{{
++		Name: p.loopback.Name, Index: int32(p.loopback.Index), MTU: int32(p.loopback.MTU),
++		Flags: int32(p.loopback.Flags), Type: InterfaceTypeWIFI, Addresses: newIterator(addresses),
++		DNSServer: newIterator([]string{}), Gateway: newIterator([]string{}),
++	}}), nil
++}
++
++func (*restartPlatform) AutoDetectInterfaceControl(int32) error            { return nil }
++func (*restartPlatform) UnderNetworkExtension() bool                       { return false }
++func (*restartPlatform) IncludeAllNetworks() bool                          { return false }
++func (*restartPlatform) ReadWIFIState() *WIFIState                         { return nil }
++func (*restartPlatform) ClearDNSCache()                                    {}
++func (*restartPlatform) SendNotification(*Notification) error              { return nil }
++func (*restartPlatform) CancelNotification(string, int32) error            { return nil }
++func (*restartPlatform) StartNeighborMonitor(NeighborUpdateListener) error { return nil }
++func (*restartPlatform) CloseNeighborMonitor(NeighborUpdateListener) error { return nil }
++func (*restartPlatform) RegisterMyInterface(string)                        {}
++func (*restartPlatform) UsePlatformShell() bool                            { return false }
++func (*restartPlatform) UsePlatformBridge() bool                           { return false }
++func (*restartPlatform) TailscaleHostname() string                         { return "test" }
++func (*restartPlatform) ReadTailscaleState(string, int64) (string, error)  { return "", nil }
++func (*restartPlatform) WriteTailscaleState(string, int64, string) error   { return nil }
++
++// Each VPN service creates a new command server. Keep logging enabled: a NOP
++// logger would hide references from report recorders to the preceding engine.
++func TestCommandServerReleasesEngines(t *testing.T) {
++	defer log.SetStdLogger(log.StdLogger())
++	// Bound per-processor heap caches so the measurement is stable on large hosts.
++	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(2))
++	base, work, temp, uid, gid := sBasePath, sWorkingPath, sTempPath, sUserID, sGroupID
++	defer func() { sBasePath, sWorkingPath, sTempPath, sUserID, sGroupID = base, work, temp, uid, gid }()
++	sBasePath, sWorkingPath, sTempPath = t.TempDir(), t.TempDir(), t.TempDir()
++	sUserID, sGroupID = os.Getuid(), os.Getgid()
++	t.Chdir(sWorkingPath)
++
++	interfaces, err := net.Interfaces()
++	if err != nil {
++		t.Fatal(err)
++	}
++	var loopback net.Interface
++	for _, iface := range interfaces {
++		if iface.Flags&net.FlagLoopback != 0 {
++			loopback = iface
++			break
++		}
++	}
++	if loopback.Index == 0 {
++		t.Skip("no loopback interface")
++	}
++	control := httptest.NewServer(http.NotFoundHandler())
++	defer control.Close()
++	var endpoints []map[string]string
++	for _, tag := range []string{"ts0", "ts1"} {
++		dir := filepath.Join(sWorkingPath, tag)
++		endpoints = append(endpoints, map[string]string{
++			"type": "tailscale", "tag": tag, "hostname": tag, "control_url": control.URL,
++			"state_directory": dir, "taildrop_directory": filepath.Join(dir, "inbox"),
++		})
++	}
++	config, err := json.Marshal(map[string]any{
++		"endpoints": endpoints, "outbounds": []map[string]string{{"type": "direct"}},
++		"route": map[string]bool{"auto_detect_interface": true},
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	round := func() {
++		t.Helper()
++		server, err := NewCommandServer(nil, &restartPlatform{loopback: loopback})
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer server.Close()
++		if err := server.StartOrReloadService(string(config), &OverrideOptions{}); err != nil {
++			t.Fatal(err)
++		}
++		time.Sleep(500 * time.Millisecond)
++		if err := server.CloseService(); err != nil {
++			t.Fatal(err)
++		}
++	}
++	var first, last uint64
++	for n := 1; n <= 20; n++ {
++		round()
++		if n != 1 && n%5 != 0 {
++			continue
++		}
++		for range 4 {
++			runtime.GC()
++			time.Sleep(100 * time.Millisecond)
++		}
++		debug.FreeOSMemory()
++		var stats runtime.MemStats
++		runtime.ReadMemStats(&stats)
++		last = stats.HeapInuse
++		t.Logf("server %d: heap in use %.3f MB, %d objects", n, float64(last)/1e6, stats.HeapObjects)
++		if n == 1 {
++			first = last
++		}
++	}
++	if log.StdLogger() != log.NewNOPFactory().Logger() {
++		t.Error("closed engine still owns the standard logger")
++	}
++	if last > first+(1<<20) {
++		t.Errorf("heap grew by %.3f MB across command server restarts", float64(last-first)/1e6)
++	}
++}
++
++type countingLogger struct {
++	log.ContextLogger
++	errors int
++}
++
++func (l *countingLogger) Error(...any) { l.errors++ }
++
++func TestReportLoggersFollowCurrentEngine(t *testing.T) {
++	defer log.SetStdLogger(log.StdLogger())
++	old, current := new(countingLogger), new(countingLogger)
++	releaseOld := log.InstallStdLogger(old)
++	oom := OOMRecorderOptions(nil).Logger
++	power := PowerReportOptions(nil).Logger
++	releaseCurrent := log.InstallStdLogger(current)
++	// A leased call can defer the old engine's close until after replacement.
++	releaseOld()
++	oom.Error("oom")
++	power.Error("power")
++	if old.errors != 0 || current.errors != 2 {
++		t.Fatalf("report errors: old logger %d, current logger %d", old.errors, current.errors)
++	}
++	releaseCurrent()
++	oom.Error("closed")
++	power.Error("closed")
++	if old.errors != 0 || current.errors != 2 {
++		t.Fatal("reports still use a retired logger")
++	}
++}

@@ -1,10 +1,11 @@
-Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-14:
+Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-15:
 gives the active platform monitor sole ownership of the default route. A network update that
 finishes after the monitor retires cannot overwrite the next monitor's route. The platform can
 compare listeners by their Go identity and detach only the one that is closing.
+Detach releases the closed engine even while Java still holds its listener.
 
 diff --git a/experimental/libbox/monitor.go b/experimental/libbox/monitor.go
-index 1fe21d7..bfa0fed 100644
+index 1fe21d7..e802866 100644
 --- a/experimental/libbox/monitor.go
 +++ b/experimental/libbox/monitor.go
 @@ -1,6 +1,9 @@
@@ -26,7 +27,7 @@ index 1fe21d7..bfa0fed 100644
  	logger                      logger.Logger
  	callbacks                   list.List[tun.DefaultInterfaceUpdateCallback]
  	myInterfaces                []string
-@@ -24,16 +29,45 @@ type platformDefaultInterfaceMonitor struct {
+@@ -24,16 +29,55 @@ type platformDefaultInterfaceMonitor struct {
  }
  
  func (m *platformDefaultInterfaceMonitor) Start() error {
@@ -34,8 +35,18 @@ index 1fe21d7..bfa0fed 100644
 +	m.detach = sync.OnceValue(func() error {
 +		m.defaultInterfaceAccess.Lock()
 +		if m.activeMonitor == m {
++			// Initialize may already have installed the next engine's manager.
++			if m.networkManager == m.manager {
++				m.networkManager = nil
++			}
 +			m.activeMonitor, m.defaultInterface = nil, nil
 +			m.isExpensive, m.isConstrained = false, false
++		}
++		// Java can retain the listener long after the engine closes. Unlink each
++		// callback so a delayed engine close can still unregister it safely.
++		m.manager = nil
++		for m.callbacks.Len() > 0 {
++			m.callbacks.Remove(m.callbacks.Front())
 +		}
 +		m.defaultInterfaceAccess.Unlock()
 +		return m.iif.CloseDefaultInterfaceMonitor(m)
@@ -74,7 +85,7 @@ index 1fe21d7..bfa0fed 100644
  	return m.defaultInterface
  }
  
-@@ -86,6 +120,14 @@ func (m *platformDefaultInterfaceMonitor) UpdateDefaultInterface(interfaceName s
+@@ -86,6 +130,15 @@ func (m *platformDefaultInterfaceMonitor) UpdateDefaultInterface(interfaceName s
  }
  
  func (m *platformDefaultInterfaceMonitor) updateDefaultInterface(interfaceName string, interfaceIndex32 int32, isExpensive bool, isConstrained bool) {
@@ -84,12 +95,13 @@ index 1fe21d7..bfa0fed 100644
 +		return
 +	}
 +	m.isExpensive, m.isConstrained = isExpensive, isConstrained
++	manager := m.manager
 +	m.defaultInterfaceAccess.Unlock()
 +
  	var recorder *powerreport.Recorder
  	if m.powerManager != nil {
  		recorder = m.powerManager.Recorder()
-@@ -104,32 +146,27 @@ func (m *platformDefaultInterfaceMonitor) updateDefaultInterface(interfaceName s
+@@ -104,32 +157,27 @@ func (m *platformDefaultInterfaceMonitor) updateDefaultInterface(interfaceName s
  		}
  		recorder.UpdateNetworkType(networkType)
  	}
@@ -97,7 +109,7 @@ index 1fe21d7..bfa0fed 100644
 -	m.isConstrained = isConstrained
 -	err := m.networkManager.UpdateInterfaces()
 -	if err != nil {
-+	if err := m.manager.UpdateInterfaces(); err != nil {
++	if err := manager.UpdateInterfaces(); err != nil {
  		m.logger.Error(E.Cause(err, "update interfaces"))
  	}
 -	m.defaultInterfaceAccess.Lock()
@@ -111,7 +123,7 @@ index 1fe21d7..bfa0fed 100644
 +	var newInterface *control.Interface
 +	if interfaceIndex32 != -1 {
 +		var err error
-+		newInterface, err = m.manager.InterfaceFinder().ByIndex(int(interfaceIndex32))
++		newInterface, err = manager.InterfaceFinder().ByIndex(int(interfaceIndex32))
 +		if err != nil {
 +			m.logger.Error(E.Cause(err, "find updated interface: ", interfaceName))
 +			return
@@ -137,17 +149,21 @@ index 1fe21d7..bfa0fed 100644
  	}
 diff --git a/experimental/libbox/monitor_owner_test.go b/experimental/libbox/monitor_owner_test.go
 new file mode 100644
-index 0000000..b14f70f
+index 0000000..3bf8aa2
 --- /dev/null
 +++ b/experimental/libbox/monitor_owner_test.go
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,206 @@
 +package libbox
 +
 +import (
++	"os"
++	"runtime"
 +	"testing"
 +	"time"
++	"weak"
 +
 +	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/route"
 +	"github.com/sagernet/sing/common/control"
 +)
 +
@@ -258,6 +274,90 @@ index 0000000..b14f70f
 +	if next.DefaultInterface() != before || !wrapper.isExpensive || !wrapper.isConstrained {
 +		t.Error("late loss changed replacement route or flags")
 +	}
++}
++
++func TestMonitorDetachDuringInitialize(t *testing.T) {
++	wrapper := &platformInterfaceWrapper{iif: new(monitorPlatform)}
++	old := wrapper.CreateDefaultInterfaceMonitor(nil).(*platformDefaultInterfaceMonitor)
++	if err := wrapper.Initialize(new(monitorInventory)); err != nil {
++		t.Fatal(err)
++	}
++	if err := old.Start(); err != nil {
++		t.Fatal(err)
++	}
++	callback := old.RegisterCallback(func(*control.Interface, int) {})
++	next := new(monitorInventory)
++	if err := wrapper.Initialize(next); err != nil {
++		t.Fatal(err)
++	}
++	old.Retire()
++	if wrapper.networkManager != next {
++		t.Error("detach cleared the replacement manager before its monitor started")
++	}
++	if old.callbacks.Len() != 0 {
++		t.Error("retired monitor retained its callbacks")
++	}
++	// A leased engine can unregister its callbacks long after retirement.
++	old.UnregisterCallback(callback)
++	if old.callbacks.Len() != 0 {
++		t.Error("late unregister corrupted the callback list")
++	}
++}
++
++type retainingPlatform struct {
++	PlatformInterface
++	listeners []InterfaceUpdateListener
++}
++
++func (p *retainingPlatform) LocalDNSTransport() LocalDNSTransport        { return nil }
++func (p *retainingPlatform) UsePlatformAutoDetectInterfaceControl() bool { return true }
++func (p *retainingPlatform) StartDefaultInterfaceMonitor(l InterfaceUpdateListener) error {
++	// Model Java retaining every proxy until a later collection.
++	p.listeners = append(p.listeners, l)
++	return nil
++}
++func (p *retainingPlatform) CloseDefaultInterfaceMonitor(InterfaceUpdateListener) error { return nil }
++
++func TestMonitorReleasesReloadedEngines(t *testing.T) {
++	path, uid, gid := sWorkingPath, sUserID, sGroupID
++	sWorkingPath, sUserID, sGroupID = t.TempDir(), os.Getuid(), os.Getgid()
++	defer func() { sWorkingPath, sUserID, sGroupID = path, uid, gid }()
++	platform := new(retainingPlatform)
++	server, err := NewCommandServer(nil, platform)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer server.Close()
++	defer server.CloseService()
++
++	var managers [20]weak.Pointer[route.NetworkManager]
++	for i := range managers {
++		if err := server.StartOrReloadService(`{"log":{"disabled":true},"outbounds":[{"type":"direct"}],"route":{"auto_detect_interface":true}}`, &OverrideOptions{}); err != nil {
++			t.Fatal(err)
++		}
++		if len(platform.listeners) != i+1 {
++			t.Fatalf("engine %d: got %d listeners", i+1, len(platform.listeners))
++		}
++		manager := server.platformWrapper.networkManager.(*route.NetworkManager)
++		managers[i] = weak.Make(manager)
++	}
++	if err := server.CloseService(); err != nil {
++		t.Fatal(err)
++	}
++	for range 4 {
++		runtime.GC()
++	}
++	last := len(managers) - 1
++	for i, manager := range managers[:last] {
++		if manager.Value() != nil {
++			t.Errorf("listener still holds engine %d after reload", i+1)
++		}
++	}
++	if managers[last].Value() != nil {
++		t.Error("last engine still held after disconnect")
++	}
++	runtime.KeepAlive(platform.listeners)
++	runtime.KeepAlive(server)
 +}
 diff --git a/experimental/libbox/service.go b/experimental/libbox/service.go
 index ee7f132..36c0d79 100644
