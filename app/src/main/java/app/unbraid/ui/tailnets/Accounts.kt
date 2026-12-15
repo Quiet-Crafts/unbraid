@@ -10,7 +10,7 @@ internal enum class AccountState(val text: String) {
     Expired("Sign-in expired"), Unreachable("Server not reachable"), SignedOut("Signed out"),
 }
 
-internal enum class Claim { New, Added, Disputed, Reserved }
+internal enum class Claim { New, Skipped, Added, Disputed, Reserved }
 
 /** One row per raw address, including secondary addresses and saved claims absent from the latest report. */
 internal data class DeviceUi(
@@ -37,9 +37,13 @@ internal data class AccountsUi(
     val ownNames: Int = 0, val learnedNames: Int = 0, val homeSubnets: List<String> = emptyList(),
     val addBlock: String? = null, val ready: Boolean = true,
     val firstLoginProblem: String? = null,
+    val reviewFirst: Boolean = false, val previouslyReviewed: Boolean = false,
+    val reviewStatus: String? = null,
 ) {
-    val unfinished get() = second?.state == AccountState.Pending || second?.state == AccountState.Review ||
+    val reviewing get() = first.state == AccountState.Review || second?.state == AccountState.Review
+    val unfinished get() = reviewFirst || second?.state == AccountState.Pending || reviewing ||
         second?.state == AccountState.Approval
+    val reviewCaption get() = reviewStatus ?: "Tailnet devices are paused until you confirm both accounts."
     val accounts get() = listOfNotNull(first, second)
     val canAdd get() = second == null && exits.isEmpty() && addBlock == null
 }
@@ -68,12 +72,12 @@ internal data class AccountRow(val title: String, val sub: String?, val action: 
 internal data class Notice(val text: String, val button: String, val action: AccountAction, val remove: String? = null)
 internal data class Confirmation(val title: String, val paragraphs: List<String>, val confirm: String)
 
-internal fun AccountUi.notice(other: String): Notice? = when (state) {
+internal fun AccountUi.notice(other: String, reviewStatus: String? = null): Notice? = when (state) {
     AccountState.Pending -> Notice(
         "Setup for $label is not finished. Check which network and user $server reports. " +
-            "Devices in both accounts stay paused.",
+            (reviewStatus ?: "Devices in both accounts stay paused."),
         "Check again", AccountAction.Check, "Remove $label")
-    AccountState.Review -> Notice("Tailnet devices are paused until you confirm both accounts.",
+    AccountState.Review -> Notice(reviewStatus ?: "Tailnet devices are paused until you confirm both accounts.",
         "Choose addresses", AccountAction.Addresses)
     AccountState.Expired -> Notice(
         "$label's sign-in has expired. $label's addresses are blocked until you sign in again. " +
@@ -84,7 +88,7 @@ internal fun AccountUi.notice(other: String): Notice? = when (state) {
         "Retry", AccountAction.Retry)
     AccountState.SignedOut -> Notice(
         "$label is signed out. Its addresses stay blocked. " +
-            (identity?.let { "Only ${it.user} on ${it.network} brings $label back. " } ?: "Sign in to the same account again. ") +
+            (identity?.let { "Sign in again as ${it.loginText} on ${it.networkText}. " } ?: "Sign in to the same account again. ") +
             "A different account is refused here. Add it as a new account instead.", "Sign in to $label", AccountAction.SignIn)
     else -> null
 }
@@ -103,7 +107,7 @@ internal val AccountsText.visibleRows get() = if (add == null) rows else listOf(
 
 internal fun AccountsUi.accountsText(): AccountsText {
     val rows = accounts.map { account ->
-        val user = account.identity?.user?.takeIf { it.isNotBlank() } ?: account.server
+        val user = account.identity?.loginText ?: account.server
         val last = account.age?.takeIf { !account.active }?.let { " · last connected $it" }.orEmpty()
         val kept = if (account.state == AccountState.SignedOut) " · addresses kept" else ""
         AccountRow(account.label, "$user · ${account.state.text}$kept$last", AccountAction.Open)
@@ -119,7 +123,7 @@ internal fun AccountsUi.accountsText(): AccountsText {
             when { canAdd -> AccountAction.AddAccount; blocked != null -> AccountAction.ShowExits; else -> null }), blocked)
     }
     val book = addressBook()
-    val waiting = unfinished
+    val waiting = unfinished && reviewStatus == null
     val switch = when {
         !reach -> "Off"
         waiting -> "On · Devices paused"
@@ -134,15 +138,15 @@ internal fun AccountsUi.accountsText(): AccountsText {
             else -> "${a.label} ${book.added(i)}"
         }
     }
-    val summary = if (waiting) "Devices paused · Tap to review" else (totals + listOfNotNull(book.sharedText, book.newCount.takeIf { it > 0 && !waiting }?.let {
+    val summary = if (waiting) "Devices paused · Tap to review" else (totals + listOfNotNull(book.sharedText, book.newCount.takeIf { it > 0 && !unfinished }?.let {
         "$it new, tap to add"
     })).joinToString(" · ")
     return AccountsText(rows, reach = AccountRow("Reach your tailnet", switch),
         notices = listOf(firstLoginProblem?.let { Notice(it, "Open First account", AccountAction.Open) }
-            ?: first.notice(second.label), second.notice(first.label)),
+            ?: first.notice(second.label, reviewStatus), second.notice(first.label, reviewStatus)),
         addresses = AccountRow("Addresses", summary, AccountAction.Addresses),
         names = AccountRow("Local names", "${first.label}'s names only · $ownNames of yours", AccountAction.Names),
-        caption = if (waiting) "Tailnet devices are paused until you confirm both accounts."
+        caption = if (unfinished) reviewCaption
             else "Apps routed through unbraid reach the devices listed under Addresses, in either account. " +
                 "Every other tailnet address is blocked. Two accounts at most.")
 }

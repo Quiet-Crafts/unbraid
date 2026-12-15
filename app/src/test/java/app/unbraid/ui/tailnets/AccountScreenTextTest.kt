@@ -172,7 +172,7 @@ class AccountScreenTextTest {
         assertEquals(listOf("Work · 1 device", "Home · 2 devices", "In both accounts · blocked"), screen.groups.map { it.title })
         assertEquals(listOf("${ip(1)}/32"), screen.claims(0))
         assertEquals(listOf("${ip(3)}/32", "${ip(4)}/32"), screen.claims(1))
-        assertTrue(screen.groups[1].rows.last().sub.contains("Offline · seen 3 hours ago · unconfirmed"))
+        assertTrue(screen.groups[1].rows.last().sub.endsWith("Offline · seen 3 hours ago"))
         assertNull(screen.groups.last().rows.single().action)
         assertTrue(screen.groups.last().rows.single().sub.startsWith("Storage in Work and Disk in Home."))
         val checked = screen.selected.dropLast(1).toSet()

@@ -22,7 +22,7 @@ internal fun AccountsUi.accountText(index: Int): AccountText {
         add(AccountRow("Name on this phone", label, AccountAction.Rename))
         account.identity?.let {
             val source = if (signedOut) "Signed out" else "as ${account.server} reports it"
-            add(AccountRow(it.user, "${it.network} · $source"))
+            add(AccountRow(it.loginText, "${it.networkText} · $source"))
         }
         if (!signedOut) add(AccountRow(if (account.browser) "Signed in with your browser" else "Signed in with an auth key",
             "${account.server} · ${account.state.text}"))
@@ -42,7 +42,7 @@ internal fun AccountsUi.accountText(index: Int): AccountText {
         }
         val added = book.added(index)
         val new = book.entries.count { it.key.account == index && it.device.claim == Claim.New && it.blocked == null }
-        val note = if (new > 0 && book.canChoose && second?.state != AccountState.Review) "$new new, tap to add" else null
+        val note = if (new > 0 && book.canChoose && !reviewing) "$new new, tap to add" else null
         add(AccountRow("Addresses", listOfNotNull("$added of $label's devices", suffix, note).joinToString(" · "),
             AccountAction.Addresses))
         if (account.active && index == 0) {
@@ -69,7 +69,7 @@ internal fun AccountsUi.accountText(index: Int): AccountText {
             "$label's addresses stay blocked until you sign in to it again.", AccountAction.SignOut))
         add(AccountRow("Forget $label", "Removes the account and its addresses. Shows what is affected first.", AccountAction.Forget))
     }
-    return AccountText(label, account.notice(other.label), identity, settings,
+    return AccountText(label, account.notice(other.label, reviewStatus), identity, settings,
         if (signedOut) "Kept for when you are back" else null, EXITS_OFF.takeIf { account.active }, limits, actions)
 }
 

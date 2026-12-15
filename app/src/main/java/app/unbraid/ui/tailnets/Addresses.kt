@@ -2,7 +2,6 @@ package app.unbraid.ui.tailnets
 
 import app.unbraid.data.TailnetClaims
 import app.unbraid.data.TailnetClaims.Reason
-import app.unbraid.data.sameNetwork
 
 internal data class AddressKey(val account: Int, val cidr: String)
 internal data class AddressEntry(val key: AddressKey, val device: DeviceUi, val blocked: String?) {
@@ -55,7 +54,7 @@ internal fun AccountsUi.addressBook(): AddressBook {
     val a = first.identity
     val b = second?.identity
     val canChoose = ready && reach && a != null && b != null && a.complete() && b.complete() && !a.sameNetwork(b) &&
-        first.active && (second.active || second.state == AccountState.Review) && exits.isEmpty()
+        (first.active || first.state == AccountState.Review) && (second.active || second.state == AccountState.Review) && exits.isEmpty()
     return AddressBook(entries, shared, canChoose)
 }
 
@@ -77,26 +76,30 @@ internal data class AddressText(
 /** A null selection prefills the initial snapshot. A later refresh must not tick a new arrival. */
 internal fun AccountsUi.addressText(selection: Set<AddressKey>? = null): AddressText {
     val book = addressBook()
-    val review = second?.state == AccountState.Review
+    val review = reviewing
     val groups = mutableListOf<AddressGroup>()
     val owners = accounts
     val entries = book.entries.filterNot { it.device.thisPhone || it.device.reason == Reason.Self || it.device.claim == Claim.Disputed }
     val eligible = entries.filter { it.blocked == null }
-    fun AddressEntry.inUse() = !unfinished && owners[key.account].active && added
+    fun AddressEntry.inUse() = (!unfinished || reviewStatus != null) && owners[key.account].active && added
     fun AddressEntry.row(action: AddressAction?, status: String) = AddressRow(device.name, "${device.address} · $status",
-        key, action, action == AddressAction.Tick && (selection == null || key in selection))
+        key, action, action == AddressAction.Tick && (selection?.contains(key) ?: (!previouslyReviewed || added)))
     if (review) {
         accounts.forEachIndexed { index, a ->
             val rows = eligible.filter { it.key.account == index }.map {
-                it.row(if (book.canChoose) AddressAction.Tick else null, it.device.presence() + " · unconfirmed")
+                it.row(if (book.canChoose) AddressAction.Tick else null, it.device.presence())
             }
-            groups += AddressGroup("${a.label} · ${count(rows.size, "device")}", rows, a.identity?.user)
+            groups += AddressGroup("${a.label} · ${count(rows.size, "device")}", rows, a.identity?.loginText)
         }
     } else {
-        val fresh = eligible.filter { !it.added && book.canChoose }
-        if (fresh.isNotEmpty()) groups += AddressGroup("New · ${fresh.size}", fresh.map {
-            it.row(AddressAction.Add, "${owners[it.key.account].label} · ${it.device.presence().lowercase()} · blocked")
-        })
+        fun offer(title: String, claim: Claim) {
+            val rows = eligible.filter { it.device.claim == claim && book.canChoose }
+            if (rows.isNotEmpty()) groups += AddressGroup("$title · ${rows.size}", rows.map {
+                it.row(AddressAction.Add, "${owners[it.key.account].label} · ${it.device.presence().lowercase()} · blocked")
+            })
+        }
+        offer("New", Claim.New)
+        offer("Not added", Claim.Skipped)
         val used = eligible.filter { it.inUse() }
         if (used.isNotEmpty()) groups += AddressGroup("In use · ${used.size}", used.map {
             it.row(null, "${owners[it.key.account].label} · ${it.device.presence().lowercase()}")
@@ -120,7 +123,7 @@ internal fun AccountsUi.addressText(selection: Set<AddressKey>? = null): Address
     }
     return if (review) AddressText(intro, groups,
         "unbraid reconnects for a moment to apply this. Any other tailnet address stays blocked.",
-        "Use these", "Not now", book.canChoose && eligible.any { selection == null || it.key in selection })
+        "Use these", "Not now", book.canChoose && groups.any { group -> group.rows.any { it.checked } })
     else AddressText(intro, groups,
         "Adding reconnects for a moment. A device that moves to an address in both accounts is blocked again.",
         null, null, false)
@@ -140,6 +143,7 @@ internal fun AccountsUi.devicesText(index: Int, query: String = ""): DevicesText
             blocked != null -> "${device.presence()} · $blocked"
             !a.active -> "${a.state.text} · blocked"
             added -> "${device.presence()} · added"
+            device.claim == Claim.Skipped -> "${device.presence()} · not added"
             else -> "${device.presence()} · new: blocked until you add it"
         }
         return AddressRow(device.name, "${device.address} · $state", key, AddressAction.Copy)
@@ -149,6 +153,6 @@ internal fun AccountsUi.devicesText(index: Int, query: String = ""): DevicesText
         it.device.address.contains(query)) }.map { it.row() }
     return DevicesText(buildList {
         if (phone.isNotEmpty()) add(AddressGroup("This phone", phone))
-        add(AddressGroup("${a.identity?.user ?: a.label} · ${peers.size}", peers))
+        add(AddressGroup("${a.identity?.loginText ?: a.label} · ${peers.size}", peers))
     })
 }

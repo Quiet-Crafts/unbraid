@@ -1119,10 +1119,11 @@ internal fun homeLine(tailscale: Boolean, wgHost: String?, signIn: Boolean, devi
 internal fun homeRows(home: Home): List<Pair<Boolean, String>> {
     // Tailscale's title: the LANs behind its subnet router, or the tailnet itself.
     val tailnet = home.subnets.joinToString(", ").ifEmpty { "Your tailnet" }
-    val wg = home.wg ?: return if (home.tailscale) listOf(true to tailnet) else emptyList()
+    val showTailnet = home.tailscale || home.tailnets.singleOrNull()?.firstSignedOut == true
+    val wg = home.wg ?: return if (showTailnet) listOf(true to tailnet) else emptyList()
     // A Home tunnel alone keeps the title it always had; beside Tailscale's, it names the ranges it reaches instead.
-    val tunnel = (if (home.tailscale) app.unbraid.vpn.Compiler.homeCidrs(wg) else home.subnets).joinToString(", ").ifEmpty { "Home tunnel" }
-    return if (home.tailscale) listOf(true to tailnet, false to tunnel) else listOf(false to tunnel)
+    val tunnel = (if (showTailnet) app.unbraid.vpn.Compiler.homeCidrs(wg) else home.subnets).joinToString(", ").ifEmpty { "Home tunnel" }
+    return if (showTailnet) listOf(true to tailnet, false to tunnel) else listOf(false to tunnel)
 }
 
 /** The home network as one row, in the route rows' shape: every app reaches it, and the row says where it goes. */

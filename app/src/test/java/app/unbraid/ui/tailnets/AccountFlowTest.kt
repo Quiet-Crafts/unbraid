@@ -18,7 +18,7 @@ class AccountFlowTest {
     private fun address(n: Int) = "${ip(n)}/32"
     private fun peer(vararg hosts: Int) = TsPeer("", "Device", "", "", hosts.map(::ip), false, false, false, true, 100)
     private fun status(tag: String, rules: TailnetDns, vararg hosts: Int) = TsAccountStatus(
-        TsBinding(tag, 1, 1, null, null, emptySet()), backendState = "Running", self = peer(9, 10),
+        TsBinding(tag, 1, 1, null, null, emptySet()), backendState = "Running", self = peer(9, 10).copy(hostName = "unbraid"),
         groups = listOf(TsGroup("not the user", "", listOf(peer(*hosts)))),
         dns = TsDns.Live(rules, null, emptyList(), emptySet()), dnsReady = true, sequence = 1)
     private val a = status(Compiler.TS_TAG, first, 1, 2, 5, 9)
@@ -153,7 +153,7 @@ class AccountFlowTest {
         assertNull(ready.use(ready.check()!!.copy(id = "changed"), listOf(address(1)), emptyList()))
         for (blocked in listOf(b.copy(dns = null), b.copy(sequence = 2), b.copy(dnsReady = false),
             b.copy(backendState = "NeedsMachineAuth"), status("ts-b", second.copy(user = "unknown"), 2),
-            status("ts-b", second.copy(tailnet = "FIRST.EXAMPLE."), 2))) {
+            status("ts-b", second.copy(controlUrl = first.controlUrl, tailnet = "FIRST.EXAMPLE."), 2))) {
             val state = flow(state = vpn(right = blocked))
             assertNull(state.check())
             assertNull(state.use(ready.check(), listOf(address(1)), emptyList()))
@@ -161,8 +161,8 @@ class AccountFlowTest {
         }
     }
 
-    @Test fun duplicateNetworksAreRefusedByTheWritePathAcrossServers() = withStore { store, _ ->
-        for (server in listOf(first.controlUrl, second.controlUrl)) {
+    @Test fun officialAliasesRefuseTheSameNetworkByName() = withStore { store, _ ->
+        for (server in listOf(first.controlUrl, "https://login.tailscale.com")) {
             val copy = second.copy(controlUrl = server, tailnet = " FIRST.EXAMPLE. ")
             val h = home.copy(tailnets = listOf(extra.copy(controlUrl = server)))
             val state = vpn(right = status("ts-b", copy, 3))
@@ -172,6 +172,151 @@ class AccountFlowTest {
             val duplicate = flow().review!!.copy(second = TailnetIdentity(server, copy.tailnet, copy.user))
             assertEquals(TsChange.Changed, store.confirmTailnets(h, duplicate.applyChoice(h)!!))
         }
+    }
+
+    @Test fun sameHostDifferentPortsAllowTheSameNetworkAndUserInScreenAndStore() = withStore { store, reopen ->
+        val left = second.copy(controlUrl = "https://control.example:8443")
+        val right = second.copy(controlUrl = "https://control.example:8444")
+        val h = home.copy(tsControlUrl = left.controlUrl, tsDns = left, tailnets = listOf(extra.copy(controlUrl = right.controlUrl)))
+        val state = vpn(status(Compiler.TS_TAG, left, 1), status("ts-b", right, 2))
+        val screen = flow(h, state)
+        assertNotNull(screen.check())
+        assertNotEquals(screen.review!!.first, screen.review.second)
+        assertEquals("control.example:8444", screen.card().rows.single { it.title == "Network" }.sub)
+        assertTrue(store.update { Setup(home = h) })
+        assertEquals(TsChange.Done, state.confirmReview(store, screen.review))
+        assertTrue(reopen().setup.value.home.reviewedPair())
+    }
+
+    @Test fun normalizedControlAndNetworkRefuseAnotherUserOnTheSameServer() = withStore { store, _ ->
+        val left = TailnetIdentity(second.controlUrl, "same", "one")
+        val right = TailnetIdentity("HTTPS://CONTROL.EXAMPLE.:443/", " SAME. ", "two")
+        assertTrue(left.sameNetwork(right))
+        assertEquals(left, right.copy(user = left.user, network = left.network))
+        assertFalse(left.sameNetwork(right.copy(network = "other")))
+        val same = second.copy(controlUrl = right.server, tailnet = right.network, user = right.user)
+        val h = home.copy(tsControlUrl = left.server, tsDns = second.copy(tailnet = left.network, user = left.user))
+        val screen = flow(h, vpn(status(Compiler.TS_TAG, h.tsDns!!, 1), status("ts-b", same, 2)))
+        assertNull(screen.check())
+        assertEquals(IdentityAction.AnotherKey, screen.card().primary)
+        val duplicate = flow().review!!.copy(first = left, second = right)
+        assertTrue(store.update { Setup(home = home) })
+        assertEquals(TsChange.Changed, store.confirmTailnets(home, duplicate.applyChoice(home)!!))
+    }
+
+    @Test fun numericSelfIdNeverAppearsAsALoginAndNetworkIncludesThePort() {
+        val rules = second.copy(user = "userid:2", controlUrl = "https://control.example:8443")
+        val h = home.copy(tailnets = listOf(extra.copy(controlUrl = rules.controlUrl)))
+        val input = flow(h, vpn(right = status("ts-b", rules, 3))).input
+        val card = identityText(input.first, input.second!!)
+        assertEquals("this account", card.rows.single { it.title == "Signed in as" }.sub)
+        assertEquals("control.example:8443", card.rows.single { it.title == "Network" }.sub)
+        assertFalse("userid:" in listOf(input.accountsText(), input.accountText(1), input.devicesText(1)).toString())
+    }
+
+    @Test fun onlyTheSelfProfileSuppliesTheLoginAndRenamingItDoesNotChangeOwnership() {
+        val rules = second.copy(user = "userid:2")
+        val other = TsGroup("other", "", listOf(peer(3)), 1)
+        fun report(login: String) = status("ts-b", rules).copy(groups = listOf(other,
+            TsGroup(login, "Display", emptyList(), 2)))
+        val screen = flow(state = vpn(right = report("user@example.com")))
+        assertEquals("user@example.com", screen.card().rows.last().sub)
+        assertEquals("user@example.com", screen.input.addressText().groups[1].user)
+        val saved = screen.review!!.applyChoice(home)!!
+        val signedOut = saved.copy(tailnets = listOf(saved.tailnets.single().copy(state = TailnetState.SignedOutBlocked)))
+        assertTrue("user@example.com" in flow(signedOut, VpnState()).input.accountsText().notices.last()!!.text)
+        for (login in listOf("", "userid:2")) {
+            val fresh = report(login).reportedIdentity()!!
+            assertEquals("Display", fresh.loginText)
+            assertEquals(saved.tailnets.single().identity, fresh)
+            assertEquals(saved.tailnets.single().identity.hashCode(), fresh.hashCode())
+        }
+        assertEquals("this account", report("").copy(groups = listOf(other)).reportedIdentity()!!.loginText)
+    }
+
+    @Test fun firstSignOutKeepsTheHomeRow() {
+        val blocked = flow().review!!.applyChoice(home)!!.blockFirst()
+        assertTrue(app.unbraid.ui.homeRows(blocked).any { it.first })
+        assertEquals("First account signed out", blocked.accountStatus())
+        assertEquals("ts-b", Compiler.TailnetGrants(blocked).owner(ip(3)))
+    }
+
+    @Test fun returningFormHasNoSignOut() {
+        val blocked = flow().review!!.applyChoice(home)!!.blockFirst()
+        for (backend in listOf(null, "Starting", "NeedsLogin")) {
+            val form = Setup(home = blocked.copy(tailscale = true)).accountFlow(
+                vpn(left = a.copy(backendState = backend)), null, null, null)
+            assertFalse(form.input.accountText(0).actions.any { it.action == AccountAction.SignOut })
+        }
+    }
+
+    @Test fun returningFirstKeepsSecondRoutingAndOnlyInitialReviewSaysBothPaused() {
+        val saved = flow().review!!.applyChoice(home)!!
+        val returning = saved.blockFirst().copy(tailscale = true, tsDns = first)
+        val screen = flow(returning)
+        assertTrue(screen.unfinished)
+        assertNotNull(screen.check())
+        assertFalse("paused" in returning.accountStatus().orEmpty())
+        assertFalse("paused" in screen.input.accountsText().toString())
+        assertEquals(AccountState.Connected, screen.input.second!!.state)
+        assertEquals("First account", screen.card().rows.first().sub)
+        assertFalse("Nothing reaches" in screen.card().message)
+        assertEquals("ts-b", Compiler.TailnetGrants(returning).owner(ip(3)))
+        assertNull(Compiler.TailnetGrants(returning).owner(ip(1)))
+        val other = saved.tailnets.single().copy(state = TailnetState.Pending, previouslyConfirmed = true)
+        val secondBack = saved.copy(tailnets = listOf(other))
+        assertEquals(Compiler.TS_TAG, Compiler.TailnetGrants(secondBack).owner(ip(1)))
+        assertFalse("paused" in flow(secondBack).input.accountsText().toString())
+        assertFalse("Nothing reaches" in flow(secondBack).card().message)
+        val paused = returning.copy(tailnets = listOf(returning.tailnets.single().copy(confirmed = emptyList())))
+        assertTrue("paused" in flow(paused).input.accountsText().caption!!)
+        assertTrue("paused" in flow(paused).card().message)
+        assertTrue("paused" in flow().input.accountsText().caption!!)
+        assertTrue("paused" in home.accountStatus()!!)
+    }
+
+    @Test fun skippedDeviceMissingDuringSignInStaysSkippedWhenItReturns() {
+        val saved = flow().review!!.copy(choice = TailnetChoice(listOf(address(1)), emptyList())).applyChoice(home)!!
+        val pending = saved.blockFirst().copy(tailscale = true, tsDns = first)
+        val review = flow(pending, vpn(right = status("ts-b", second, 4, 5)))
+        val back = review.use(review.check(), listOf(address(1)), emptyList())!!.applyChoice(pending)!!
+        assertEquals(0, flow(back).input.addressBook().newCount)
+        assertEquals(0, b.newAddressCount(back))
+        assertNull(Compiler.TailnetGrants(back).owner(ip(3)))
+        assertNotNull(flow(back).add(AddressKey(1, address(3))))
+    }
+
+    @Test fun eitherReturnRestoresOnlyPreviouslyTickedAddresses() {
+        val saved = flow().review!!.copy(choice = TailnetChoice(listOf(address(1)), emptyList())).applyChoice(home)!!
+        val pending = saved.tailnets.single().copy(state = TailnetState.Pending, previouslyConfirmed = true)
+        for (h in listOf(saved.copy(tailnets = listOf(pending)), saved.blockFirst().copy(tailscale = true, tsDns = first))) {
+            assertEquals(setOf(AddressKey(0, address(1))), flow(h).select(null)!!.keys)
+        }
+    }
+
+    @Test fun oldPhoneCopiesAreNeitherChoicesNorDisputesEvenIfPreviouslySaved() {
+        val old = peer(6).copy(hostName = "unbraid")
+        val reports = listOf(TsGroup("", "", listOf(old, peer(7).copy(hostName = "remote"))))
+        val state = vpn(a.copy(groups = reports), b.copy(groups = listOf(TsGroup("", "", listOf(old)))))
+        val h = home.copy(tsDualList = listOf(address(6)), tailnets = listOf(extra.copy(disputed = listOf(address(6)))))
+        val screen = flow(h, state)
+        assertTrue(screen.review!!.disputed.isEmpty())
+        assertNull(screen.input.addressBook().sharedText)
+        assertEquals(listOf(address(7)), screen.input.addressText().claims(0))
+        assertTrue(screen.input.addressBook().entries.none { it.key.cidr == address(6) })
+    }
+
+    @Test fun sharedSelfAddressDoesNotInflateTheConfirmedHubCount() {
+        val current = peer(9).copy(id = "current", hostName = "phone")
+        val prior = peer(8).copy(id = "previous", hostName = "PHONE")
+        val group = TsGroup("", "", listOf(current, prior, peer(1, 5)))
+        val state = vpn(a.copy(self = current, groups = listOf(group)),
+            b.copy(self = current, groups = listOf(group.copy(peers = listOf(current, prior, peer(3, 5))))))
+        val saved = flow(home, state).review!!.applyChoice(home)!!
+        val input = flow(saved, state).input
+        assertEquals(setOf(ip(5)), input.addressBook().shared.keys)
+        assertTrue(input.accountsText().addresses!!.sub!!.endsWith("1 in both: blocked"))
+        assertEquals(0, state.tsAccounts.getValue("ts-b").newAddressCount(saved))
     }
 
     @Test fun savedDisputesAndReservationsBlockBothUseAndAddAtSaveTime() = withStore { store, reopen ->
@@ -244,7 +389,7 @@ class AccountFlowTest {
         assertEquals(listOf(address(5)), ready.review!!.disputed)
         assertEquals(setOf(ip(5)), ready.input.addressBook().shared.keys)
         assertTrue(screen.groups.flatMap { it.rows }.none { it.key.cidr in listOf(address(9), address(10)) })
-        assertTrue(screen.groups.first().rows.first().sub.endsWith("Offline · seen 1 minute ago · unconfirmed"))
+        assertTrue(screen.groups.first().rows.first().sub.endsWith("Offline · seen 1 minute ago"))
         assertEquals("Tailnet devices are paused until you confirm", home.accountStatus())
         assertNull(ready.add(AddressKey(0, address(1))))
     }
@@ -259,9 +404,11 @@ class AccountFlowTest {
         assertEquals("Two tailnets · 2 devices", saved.accountStatus())
         assertEquals(listOf(address(1)), saved.tsDualList)
         assertEquals(listOf(address(3)), saved.tailnets.single().confirmed)
-        assertTrue(flow(saved).input.accountsText().addresses!!.sub!!.endsWith("2 new, tap to add"))
+        assertEquals(0, flow(saved).input.addressBook().newCount)
+        assertFalse("new" in flow(saved).input.accountsText().addresses!!.sub!!)
         val changed = vpn(left = status(Compiler.TS_TAG, first, 2, 5, 6))
         val later = flow(saved, changed)
+        assertEquals(1, later.input.addressBook().newCount)
         assertNull(later.add(AddressKey(1, address(5))))
         assertNull(later.add(AddressKey(0, address(3))))
         assertNull(later.add(AddressKey(1, address(3))))

@@ -355,6 +355,50 @@ class TailnetRemovalTest {
         assertEquals("original", reopen().tsState)
     }
 
+    @Test fun deviceNameConsentBeforeTheFirstReviewDoesNotGrantAddresses() {
+        val original = pair.home.tsDns!!
+        val pending = TailnetAccount("b2", "Second", original.controlUrl)
+        val home = pair.home.copy(tsSuffixAllowed = "first.example", tsDualList = emptyList(), tailnets = listOf(pending))
+        val signingIn = pair.copy(home = home.blockFirst().copy(tailscale = true))
+        val different = TsDns.publish(signingIn, original.copy(user = "different"), "Running", true)
+        assertNull(different.home.tsSuffixAllowed)
+        val back = TsDns.publish(different, original, "Running", true)
+        assertEquals("first.example", back.home.tsSuffixAllowed)
+        assertNull(back.home.tailnets.single().homeIdentity)
+        assertFalse(Compiler.TailnetGrants(back.home).firstOpen)
+    }
+
+    @Test fun deviceNameConsentReturnsOnlyForTheOriginalFirstLogin() {
+        val store = seed()
+        val suffix = "first.example"
+        assertTrue(store.update { it.copy(home = it.home.copy(tsSuffixAllowed = suffix)) })
+        assertEquals(TsChange.Done, store.remove(true))
+        assertNull(reopen().setup.value.home.tsSuffixAllowed)
+        assertTrue(store.update { it.copy(home = it.home.copy(tailscale = true)) })
+        assertEquals(TsChange.Done, store.signInFirst(store.setup.value, "fixture"))
+        val pending = reopen().setup.value
+        val same = pair.home.tsDns!!
+        assertNull(TsDns.publish(pending, same.copy(user = "different"), "Running", true).home.tsSuffixAllowed)
+        assertNull(TsDns.publish(pending, same.copy(tailnet = "other"), "Running", true).home.tsSuffixAllowed)
+        val back = TsDns.publish(pending, same, "Running", true)
+        assertEquals(suffix, Compiler.trustedSuffix(suffix, back.home))
+        assertNull(Compiler.trustedSuffix("other.example", back.home))
+        val wrongServer = TsDns.publish(back, same.copy(controlUrl = "https://other.example"), "Running", true)
+        assertNull(wrongServer.home.tsSuffixAllowed)
+        assertEquals(suffix, TsDns.publish(wrongServer, same, "Running", true).home.tsSuffixAllowed)
+        val changed = TsDns.publish(back, same.copy(user = "different"), "Running", true)
+        assertNull(Compiler.trustedSuffix(suffix, changed.home))
+        assertEquals(suffix, TsDns.publish(changed, same, "Running", true).home.tsSuffixAllowed)
+        assertNull(back.home.confirmedFirst())
+        val other = back.home.tailnets.single()
+        val review = TailnetReview(other.id, other.homeIdentity!!, other.identity!!,
+            back.home.tsDualList, other.confirmed, other.disputed)
+        assertTrue(store.update { back })
+        assertEquals(TsChange.Done, store.confirmTailnets(back.home, review.applyChoice(back.home)!!))
+        assertEquals(TsChange.Done, store.remove(false, forget = true))
+        assertEquals(suffix, Compiler.trustedSuffix(suffix, reopen().setup.value.home))
+    }
+
     @Test fun returningFirstKeyUsesProtectedRestartAndKeepsSecond() = runBlocking {
         val store = seed()
         assertEquals(TsChange.Done, store.remove(true))

@@ -735,7 +735,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             p == "tsaddresses" && extra != null -> {
                 AccountReview(flow, selection, vpn, extra, accountError, back, connect,
                     choose = { ui.reviewSelection.value = it }, abandon = ::abandon,
-                    signIn = { go("tssignin") },
+                    signIn = { go(if (pair.reviewFirst) "tsfirst" else "tssignin") },
                     use = { review, done -> ui.useAddresses(review) { if (stack.lastOrNull() == "tsaddresses") done() } })
             }
 
@@ -759,7 +759,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
 
             p == "tailscale" || p == "tsfirst" -> Page(if (p == "tsfirst") "First account" else "Tailscale", back) {
                 if (pair.firstLoginProblem != null) caption(pair.firstLoginProblem)
-                else if (extra != null) caption(if (flow.unfinished) "Tailnet devices are paused until you confirm both accounts." else "Two accounts are on. Exit nodes are off.")
+                else if (extra != null) caption(if (flow.unfinished) pair.reviewCaption else tsStatus)
                 notice(ui, notice)
                 if (tsSlow && tsKeyStuck && !tsWaited) item(key = "tsslow") {
                     Column(Modifier.padding(start = 24.dp, end = Gutter, top = 8.dp)) {
@@ -773,10 +773,12 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     cleanupRow != null -> listOf(Item(cleanupRow.first, cleanupRow.second, icon = Icons.vpnKey))
                     !setup.tailscale -> emptyList()
                     // Signed in: one row says how and where. Changing either is a sign-out first (its caption says so).
-                    tsShown != null -> tsSignedIn(tsShown, home.tsControlUrl).let { (t, sub) -> listOf(
-                        Item(t, sub, icon = Icons.vpnKey),
+                    tsShown != null -> tsSignedIn(tsShown, home.tsControlUrl).let { (t, sub) -> listOfNotNull(
+                        Item(t, pair.first.identity?.takeIf { extra != null }?.let { "${it.loginText} · ${it.networkText}" } ?: sub, icon = Icons.vpnKey),
                         // Read-only: the tailnet's own list, so a device can be found or its address copied.
                         Item("Devices", devicesSub(tsDir, vpn.phase == Phase.On), { go("tsdevices") }, icon = Icons.phone) { Chevron() },
+                        if (extra != null) Item("Addresses", pair.accountsText().addresses?.sub,
+                            { go("tsaddresses") }, icon = Icons.layers) { Chevron() } else null,
                         // The names the user's own tunnels answer: the same page Protection opens.
                         Item("Local names", localNamesSummary(setup, vpn), { go("localnames") }, icon = Icons.lan) { Chevron() },
                     ) }

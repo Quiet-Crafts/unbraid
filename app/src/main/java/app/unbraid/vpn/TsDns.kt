@@ -4,6 +4,7 @@ import app.unbraid.data.DnsRules
 import app.unbraid.data.Setup
 import app.unbraid.data.Sites
 import app.unbraid.data.TailnetDns
+import app.unbraid.data.firstNameConsent
 import app.unbraid.data.reserveFirst
 import app.unbraid.data.TsDnsRoute
 import app.unbraid.data.TsDnsServer
@@ -112,6 +113,18 @@ object TsDns {
             login -> h.tsDns?.copy(confirmed = false)
             answer != null -> sticky(h.tsDns, answer)
             else -> h.tsDns
+        }
+        val extra = checked.tailnets.singleOrNull()
+        // A second sign-in can replace the first report before the address review finishes.
+        // Store consent again on a mismatch so only the original login can use it.
+        if (extra?.firstSignedOut == true && (login || backendState == "Running" && parsed != null)) {
+            val consent = h.firstNameConsent()
+            val matches = h.tailscale && !login && answer?.confirmed == true && answer.identity() == consent?.owner
+            val active = consent?.suffix.takeIf { matches }
+            val stored = consent.takeUnless { matches }
+            if (active != h.tsSuffixAllowed || stored != extra.firstNames)
+                return setup.copy(home = checked.copy(tsDns = next, tsSuffixAllowed = active,
+                    tailnets = listOf(extra.copy(firstNames = stored))))
         }
         return if (checked === h && next == h.tsDns) setup else setup.copy(home = checked.copy(tsDns = next))
     }

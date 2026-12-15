@@ -11,7 +11,7 @@ data class TsPeer(
 )
 
 /** The peers of one tailnet member (a login), as libbox groups them. */
-data class TsGroup(val login: String, val display: String, val peers: List<TsPeer>)
+data class TsGroup(val login: String, val display: String, val peers: List<TsPeer>, val userId: Long? = null)
 
 /** One device as the page shows it: [dns] without its trailing dot, [ipv4]/[ipv6] null when it has none. */
 data class TsDevice(

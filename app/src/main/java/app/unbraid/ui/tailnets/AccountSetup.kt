@@ -1,7 +1,6 @@
 package app.unbraid.ui.tailnets
 
 import app.unbraid.data.TailnetIdentity
-import app.unbraid.data.sameNetwork
 import app.unbraid.vpn.TsLogin
 
 internal fun reviewProgress(off: Boolean, backend: String?) = when {
@@ -42,10 +41,18 @@ internal data class IdentityText(
 
 private fun String.known() = trim().lowercase() !in setOf("", "-", "unknown", "null", "<nil>", "undefined")
 
+private val userId = Regex("userid:[0-9]+", RegexOption.IGNORE_CASE)
+internal val TailnetIdentity.loginText get() = listOfNotNull(login, user).map { it.trim() }
+    .firstOrNull { it.known() && !userId.matches(it) } ?: "this account"
+
+internal val TailnetIdentity.networkText get() = TsLogin.control(server)?.takeUnless { TsLogin.tailscaleHost(it.host) }
+    ?.let { "${it.host}:${it.port}" } ?: network
+
 internal fun TailnetIdentity?.complete() = this != null && server.known() && network.known() && user.known()
 
 /** For a return sign-in, supply the saved identity separately from the fresh self report. */
-internal fun identityText(other: AccountUi, candidate: AccountUi, expected: TailnetIdentity? = null): IdentityText {
+internal fun identityText(other: AccountUi, candidate: AccountUi, expected: TailnetIdentity? = null,
+                          reviewStatus: String? = null): IdentityText {
     val label = candidate.label
     val existing = other.label
     val id = candidate.identity
@@ -61,23 +68,24 @@ internal fun identityText(other: AccountUi, candidate: AccountUi, expected: Tail
                 "unbraid cannot verify the network and user for $missing yet. Nothing is sent to $label.",
                 "Check again", IdentityAction.Check, "Cancel", IdentityAction.Cancel, intro = null)
         }
-        val pending = candidate.copy(state = AccountState.Pending).notice(existing)!!
+        val pending = candidate.copy(state = AccountState.Pending).notice(existing, reviewStatus)!!
         return IdentityText(AccountState.Pending.text, emptyList(), pending.text, pending.button, IdentityAction.Check,
             pending.remove!!, IdentityAction.Remove, intro = null)
     }
-    val details = listOf(AccountRow("Server", id.server), AccountRow("Network", id.network), AccountRow("Signed in as", id.user))
+    val details = listOf(AccountRow("Server", id.server), AccountRow("Network", id.networkText), AccountRow("Signed in as", id.loginText))
     if (expected != null && id != expected) {
         return IdentityText("This is a different account", details,
-            "Only ${expected.user} on ${expected.network} brings $label back. Its addresses stay blocked.",
+            "Sign in again as ${expected.loginText} on ${expected.networkText}. $label's addresses stay blocked.",
             "Use another key", IdentityAction.AnotherKey, "Cancel", IdentityAction.Cancel)
     }
     if (id.sameNetwork(peer)) {
         return IdentityText("Already here as $existing", details + AccountRow("Same as", existing),
-            "This key belongs to the same network. Devices stay paused until you cancel or use another account. " +
+            "This key belongs to the same network. " +
                 "Make a key in the other account and try again.",
             "Use another key", IdentityAction.AnotherKey, "Cancel", IdentityAction.Cancel)
     }
     return IdentityText("Is this the right account?", listOf(AccountRow("Your name", label)) + details,
-        "Nothing reaches $label until you confirm. Next you choose which of its devices apps may reach.",
+        reviewStatus ?: if (expected != null) "Devices are paused until you confirm the saved list for $label."
+        else "Nothing reaches $label until you confirm. Next you choose which of its devices apps may reach.",
         "Use this account", IdentityAction.Use, "Try another account", IdentityAction.TryAnother)
 }

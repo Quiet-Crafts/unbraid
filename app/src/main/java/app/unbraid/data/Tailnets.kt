@@ -1,6 +1,8 @@
 package app.unbraid.data
 
 import app.unbraid.vpn.Compiler
+import app.unbraid.vpn.TsLogin
+import app.unbraid.vpn.identity
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
@@ -18,7 +20,26 @@ enum class TailnetState { Pending, Confirmed, SignedOutBlocked }
 
 /** The server, network and self identifier from the account's own status. */
 @Serializable
-data class TailnetIdentity(val server: String, val network: String, val user: String)
+data class TailnetIdentity(val server: String, val network: String, val user: String, val login: String? = null) {
+    // Login is display metadata. A rename must not change who owns an address.
+    private val origin get() = TsLogin.control(server)?.let { "https://${it.host}:${it.port}" } ?: server.trim()
+    private val domain get() = network.trim().trimEnd('.').lowercase()
+
+    internal fun sameNetwork(other: TailnetIdentity): Boolean {
+        if (domain != other.domain) return false
+        fun official(url: String) = TsLogin.control(url)?.let { TsLogin.tailscaleHost(it.host) } == true
+        return origin == other.origin || official(server) && official(other.server)
+    }
+
+    override fun equals(other: Any?) = other is TailnetIdentity && user == other.user &&
+        domain == other.domain && origin == other.origin
+
+    override fun hashCode() = 31 * (31 * origin.hashCode() + domain.hashCode()) + user.hashCode()
+}
+
+/** A name preference may predate the first address review. It never authorizes devices. */
+@Serializable
+data class TailnetNameConsent(val owner: TailnetIdentity, val suffix: String)
 
 @Serializable
 data class TailnetAccount(
@@ -49,6 +70,11 @@ data class TailnetAccount(
     val previouslyConfirmed: Boolean = false,
     /** A disabled switch alone does not mean the user signed out. */
     val firstSignedOut: Boolean = false,
+    /** Inactive while signed out. Restore only after the same login reports again. */
+    val firstNames: TailnetNameConsent? = null,
+    /** Reviewed but unticked. These affect the "new" count only and never grant or reserve addresses. */
+    val firstSkipped: List<String> = emptyList(),
+    val skipped: List<String> = emptyList(),
     /** First node deleted. Only the surviving directory may occupy its place now. */
     val promoting: Boolean = false,
     /** The last account is signed out. Keep its reservations until its own Forget. */
@@ -78,15 +104,12 @@ internal fun Setup.missingTailnet(backup: Setup) = backup.routes.any { r ->
 
 internal fun TailnetIdentity.complete() = server.isNotBlank() && network.isNotBlank() && user.isNotBlank()
 
-internal fun TailnetIdentity.sameNetwork(other: TailnetIdentity) =
-    network.trim().trimEnd('.').equals(other.network.trim().trimEnd('.'), ignoreCase = true)
-
 /** Keep claims across a change of login. Only a new address review may assign them again. */
 internal fun Home.reserveFirst(): Home {
     val other = tailnets.singleOrNull() ?: return this
     if (other.firstSignedOut) return this
     if (tsDualList.isEmpty() && other.homeIdentity == null) return this
-    return copy(tsDualList = emptyList(), tailnets = listOf(other.copy(homeIdentity = null,
+    return copy(tsDualList = emptyList(), tailnets = listOf(other.copy(homeIdentity = null, firstSkipped = emptyList(),
         reserved = (other.reserved + tsDualList).distinct())))
 }
 
@@ -111,10 +134,19 @@ internal class TailnetRemoval(val expected: Setup, val first: Boolean, val forge
     }.mapTo(mutableSetOf()) { it.id }
 }
 
+internal fun Home.firstNameConsent(): TailnetNameConsent? {
+    val extra = tailnets.single()
+    extra.firstNames?.let { return it }
+    val suffix = tsSuffixAllowed ?: return null
+    val owner = tsDns?.takeIf { it.confirmed }?.identity() ?: return null
+    if (!owner.complete() || extra.homeIdentity != null && owner != extra.homeIdentity) return null
+    return TailnetNameConsent(owner, suffix)
+}
+
 internal fun Home.blockFirst(): Home {
     val extra = tailnets.single()
-    return copy(tailscale = false, tsAuthKey = null, tsDns = null,
-        tailnets = listOf(extra.copy(firstSignedOut = true)))
+    return copy(tailscale = false, tsAuthKey = null, tsDns = null, tsSuffixAllowed = null,
+        tailnets = listOf(extra.copy(firstSignedOut = true, firstNames = firstNameConsent())))
 }
 
 internal fun Home.forgetting(first: Boolean): Home {
@@ -128,7 +160,8 @@ internal fun Home.forgetting(first: Boolean): Home {
         return clean.copy(tailscale = true, tsControlUrl = other.controlUrl)
     // Neither account is live. Retain only the survivor's identity and claims.
     val kept = if (first) other.copy(homeIdentity = null, firstDomains = emptyList(), firstDns = emptyList(),
-        firstPeerDns = emptyList(), firstSignedOut = false, soleBlocked = true)
+        firstPeerDns = emptyList(), firstSignedOut = false, firstNames = null, firstSkipped = emptyList(),
+        soleBlocked = true)
     else TailnetAccount(other.id, "First account", tsControlUrl, TailnetState.SignedOutBlocked,
         identity = other.homeIdentity, reserved = (tsDualList + other.reserved).distinct(),
         disputed = other.disputed, suffixHistory = other.firstDomains, soleBlocked = true)

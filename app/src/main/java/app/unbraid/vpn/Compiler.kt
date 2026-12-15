@@ -354,7 +354,7 @@ object Compiler {
     }
 
     /** One owner table for ordinary traffic and resolvers that dial through a fixed tunnel. */
-    private class TailnetGrants(home: Home) {
+    internal class TailnetGrants(home: Home) {
         private val other = home.tailnets.singleOrNull()
         val firstOpen = home.tailscale && home.confirmedFirst() != null
         private val excluded = other?.let { it.reserved.toSet() + it.disputed }.orEmpty()

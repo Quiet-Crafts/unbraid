@@ -21,7 +21,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import app.unbraid.data.TailnetIdentity
 import app.unbraid.data.Setup
 import app.unbraid.data.TailnetState
 import app.unbraid.ui.Caption
@@ -187,10 +186,9 @@ internal fun SignInAgain(account: AccountUi, back: () -> Unit, busy: Boolean, er
 
 @Composable
 internal fun IdentityCard(
-    other: AccountUi, candidate: AccountUi, expected: TailnetIdentity? = null,
+    screen: IdentityText,
     onAction: (IdentityAction) -> Unit,
 ) {
-    val screen = identityText(other, candidate, expected)
     AlertDialog(onDismissRequest = { onAction(IdentityAction.Cancel) }, containerColor = Ink.surface,
         title = { Text(screen.title, style = Type.title, color = Ink.text) },
         text = {

@@ -1926,12 +1926,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             while (gs.hasNext()) {
                 val g = gs.next()
                 val peers = g.peers()
-                add(TsGroup(g.loginName, g.displayName, buildList { while (peers.hasNext()) add(peer(peers.next())) }))
+                add(TsGroup(g.loginName, g.displayName, buildList { while (peers.hasNext()) add(peer(peers.next())) }, g.userID))
             }
         }
         return TsAccountStatus(binding, ep.backendState, ep.authURL.ifEmpty { null }, ep.self?.let(::peer),
             groups, ep.networkName, if (binding.tag == Compiler.TS_TAG) Compiler.tsSuffix(ep.magicDNSSuffix)
-                else TsDns.reservation(ep.magicDNSSuffix))
+                else TsDns.reservation(ep.magicDNSSuffix), phoneName = lastInput?.tsName ?: "unbraid")
     }
 
     private fun watchTailscale() {

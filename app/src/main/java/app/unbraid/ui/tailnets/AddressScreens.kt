@@ -35,8 +35,9 @@ import app.unbraid.ui.Type
 private fun LazyListScope.addressRows(groups: List<AddressGroup>, add: String? = null, click: (AddressRow) -> Unit) {
     groups.forEach { group ->
         item {
-            SectionLabel(group.title)
-            group.user?.let { Text(it, style = Type.small, color = Ink.dim, modifier = Modifier.padding(horizontal = Gutter)) }
+            SectionLabel(group.title) {
+                group.user?.let { Text(it, style = Type.small, color = Ink.dim) }
+            }
         }
         itemsIndexed(group.rows) { i, row ->
             val tick = row.action == AddressAction.Tick
@@ -60,8 +61,10 @@ internal fun AccountReview(
     abandon: (Boolean) -> Unit, signIn: () -> Unit, use: (TailnetReview?, () -> Unit) -> Unit,
 ) {
     val input = flow.input
-    val second = requireNotNull(input.second)
-    val status = vpn.tsAccounts["ts-${account.id}"]
+    val candidate = if (input.reviewFirst) input.first else requireNotNull(input.second)
+    val second = vpn.tsAccounts["ts-${account.id}"]
+    val first = vpn.tsAccounts[app.unbraid.vpn.Compiler.TS_TAG]
+    val status = if (input.reviewFirst) first else second
     val current = flow.check()
     val selected = selection?.takeIf { it.checked == current }
     if (input.firstLoginProblem != null) {
@@ -80,16 +83,15 @@ internal fun AccountReview(
 
     val off = vpn.phase == VpnState.Phase.Off || vpn.phase == VpnState.Phase.Paused
     var lastChecked by remember(account.id) { mutableStateOf<Long?>(null) }
-    val first = vpn.tsAccounts[app.unbraid.vpn.Compiler.TS_TAG]
-    val identityReady = status?.running == true && status.dnsReady &&
-        first?.dnsReady == true && status.sequence == first.sequence
-    val card = identityText(input.first, second, flow.expected)
-    fun anotherKey() = if (flow.expected != null) signIn() else abandon(true)
+    val identityReady = second?.running == true && second.dnsReady &&
+        first?.running == true && first.dnsReady && second.sequence == first.sequence
+    val card = flow.card()
+    fun anotherKey() = if (flow.expected != null || input.reviewFirst) signIn() else abandon(true)
     Page("Add account", back, "Tailscale") {
         item {
             error?.let { Caption(it, color = Ink.bad) }
             Caption(reviewProgress(off, status?.backendState))
-            Caption("Tailnet devices are paused until you confirm both accounts.")
+            Caption(input.reviewCaption)
             if (off) Primary("Connect", connect, Modifier.padding(horizontal = Gutter))
             if (!account.reviewed || flow.expected != null) {
                 Secondary("Enter the key again", ::anotherKey, Modifier.padding(horizontal = Gutter))
@@ -98,9 +100,9 @@ internal fun AccountReview(
         }
     }
     if (!off && (current != null || lastChecked != status?.sequence) &&
-        (identityReady || second.state == AccountState.Approval) &&
+        (identityReady || candidate.state == AccountState.Approval) &&
         (current != null || card.primary != IdentityAction.Use)) {
-        IdentityCard(input.first, second, flow.expected) { action ->
+        IdentityCard(card) { action ->
             when (action) {
                 IdentityAction.Use -> flow.select(selection)?.let(choose)
                 IdentityAction.TryAnother, IdentityAction.AnotherKey -> anotherKey()
