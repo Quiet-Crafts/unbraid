@@ -420,5 +420,5 @@ Tailscale or SagerNet. Product names belong to their owners.
 
 ## About this repository
 
-unbraid is published by Quiet Crafts. Parts of the code and of the text in this repository were written with the
+unbraid is published by [Quiet Crafts](https://quietcrafts.nl/). Parts of the code and of the text in this repository were written with the
 help of AI tools. The developer reviews and tests every change before it is released.
