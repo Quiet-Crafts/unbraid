@@ -270,9 +270,11 @@ internal class InterfacePush(private val current: () -> Pair<String, Int>) {
     }
 }
 
+/** One pool for every [LocalDns] (the engine asks for a transport again per resolver): daemon threads, shared process-wide. */
+private val dnsPool = Executors.newCachedThreadPool { Thread(it, "local-dns").apply { isDaemon = true } }
+
 /** sing-box "local" DNS: the system resolver, pinned to the underlying network so it never loops into the VPN. */
 class LocalDns(private val net: NetMonitor) : LocalDNSTransport {
-    private val exec = Executors.newCachedThreadPool()
 
     override fun raw() = true
 
@@ -281,7 +283,7 @@ class LocalDns(private val net: NetMonitor) : LocalDNSTransport {
         val done = CountDownLatch(1)
         val signal = CancellationSignal()
         ctx.onCancel { signal.cancel(); done.countDown() }
-        DnsResolver.getInstance().rawQuery(n, message, DnsResolver.FLAG_NO_RETRY, exec, signal, object : DnsResolver.Callback<ByteArray> {
+        DnsResolver.getInstance().rawQuery(n, message, DnsResolver.FLAG_NO_RETRY, dnsPool, signal, object : DnsResolver.Callback<ByteArray> {
             override fun onAnswer(answer: ByteArray, rcode: Int) {
                 if (rcode == 0) ctx.rawSuccess(answer) else ctx.errorCode(rcode)
                 done.countDown()

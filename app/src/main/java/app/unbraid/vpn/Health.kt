@@ -301,11 +301,16 @@ object Health {
         }
         // Opened and closed in one context, so a cancelled check can't lose a session it already has.
         return withContext(Dispatchers.IO) {
+            // A standalone client holds a Go context until Disconnect: it goes with the session, wherever that closes.
+            val client = Libbox.newStandaloneCommandClient()
             val session = runCatching {
-                this@Health.stun.start(tag, { it in UnbraidVpn.tcpOnly }, heard, { Libbox.newStandaloneCommandClient().startSTUNTest(server, tag, handler) }) { answer.complete(false); it.close() }
-            }.getOrNull() ?: return@withContext false
+                this@Health.stun.start(tag, { it in UnbraidVpn.tcpOnly }, heard, { client.startSTUNTest(server, tag, handler) }) {
+                    answer.complete(false); try { it.close() } finally { runCatching { client.disconnect() } }
+                }
+            }.getOrNull()
+            if (session == null) { runCatching { client.disconnect() }; return@withContext false }
             try { withTimeoutOrNull(BUDGET) { answer.await() } ?: false }
-            finally { withContext(NonCancellable) { this@Health.stun.done(session); runCatching { session.close() } } }
+            finally { withContext(NonCancellable) { this@Health.stun.done(session); runCatching { session.close() }; runCatching { client.disconnect() } } }
         }
     }
 }

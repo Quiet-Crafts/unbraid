@@ -1,0 +1,142 @@
+Changes to sing-box v1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-18:
+Close the command server's observers and recorders if its listener cannot start. Serialize start and
+close so repeated cleanup is safe. Expose ReleaseMemory for Android to request unused Go heap pages.
+
+Why: A failed listener never serves clients, but the observers already exist. After a speed test,
+Android can reclaim the unused heap immediately without imposing a memory limit.
+
+Tests: TestCommandStartFailureClosesService and the ReleaseMemory mobile binding check.
+
+diff --git a/experimental/libbox/command_server.go b/experimental/libbox/command_server.go
+--- a/experimental/libbox/command_server.go
++++ b/experimental/libbox/command_server.go
+@@ -38,6 +38,8 @@
+ 	platformWrapper   *platformInterfaceWrapper
+ 	powerManager      *powerreport.Manager
+ 	oomRecorder       *oomkiller.Recorder
++	commandAccess     sync.Mutex
++	commandClosed     bool
+ 	grpcServer        *grpc.Server
+ 	listener          net.Listener
+ }
+@@ -149,7 +151,20 @@
+ 	return handler(srv, ss)
+ }
+ 
+-func (s *CommandServer) Start() error {
++func (s *CommandServer) Start() (startErr error) {
++	s.commandAccess.Lock()
++	defer s.commandAccess.Unlock()
++	if s.commandClosed {
++		return os.ErrClosed
++	}
++	if s.grpcServer != nil {
++		return os.ErrExist
++	}
++	defer func() {
++		if startErr != nil {
++			s.closeCommandServer()
++		}
++	}()
+ 	var (
+ 		listener net.Listener
+ 		err      error
+@@ -195,6 +210,15 @@
+ }
+ 
+ func (s *CommandServer) Close() {
++	s.commandAccess.Lock()
++	defer s.commandAccess.Unlock()
++	if !s.commandClosed {
++		s.closeCommandServer()
++	}
++}
++
++func (s *CommandServer) closeCommandServer() {
++	s.commandClosed = true
+ 	if s.grpcServer != nil {
+ 		s.grpcServer.Stop()
+ 	}
+diff --git a/experimental/libbox/command_start_test.go b/experimental/libbox/command_start_test.go
+new file mode 100644
+--- /dev/null
++++ b/experimental/libbox/command_start_test.go
+@@ -0,0 +1,65 @@
++package libbox
++
++import (
++	"context"
++	"errors"
++	"net"
++	"os"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/daemon"
++	"google.golang.org/grpc"
++)
++
++// The initial status is delivered after the observer has registered this stream.
++type startupStatusStream struct {
++	grpc.ServerStreamingServer[daemon.ServiceStatus]
++	ctx   context.Context
++	ready chan struct{}
++}
++
++func (s *startupStatusStream) Context() context.Context { return s.ctx }
++func (s *startupStatusStream) Send(*daemon.ServiceStatus) error {
++	close(s.ready)
++	return nil
++}
++
++func TestCommandStartFailureClosesService(t *testing.T) {
++	listener, err := net.Listen("tcp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer listener.Close()
++	old := sCommandServerListenPort
++	sCommandServerListenPort = uint16(listener.Addr().(*net.TCPAddr).Port)
++	defer func() { sCommandServerListenPort = old }()
++	s, err := NewCommandServer(nil, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer s.Close()
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++	defer cancel()
++	stream := &startupStatusStream{ctx: ctx, ready: make(chan struct{})}
++	done := make(chan error, 1)
++	go func() { done <- s.SubscribeServiceStatus(nil, stream) }()
++	select {
++	case <-stream.ready:
++	case <-ctx.Done():
++		t.Fatal("status observer did not subscribe")
++	}
++	if err := s.Start(); err == nil {
++		t.Fatal("start succeeded on an occupied port")
++	}
++	if err := <-done; err != nil {
++		t.Fatalf("status observer did not close on start failure: %v", err)
++	}
++	if err := s.StartedService.StartOrReloadService(s.ctx, "", nil); !errors.Is(err, os.ErrClosed) {
++		t.Fatalf("service after failed start: %v", err)
++	}
++	s.Close()
++	if err := s.Start(); !errors.Is(err, os.ErrClosed) {
++		t.Fatalf("start after close: %v", err)
++	}
++}
+diff --git a/experimental/libbox/release_memory.go b/experimental/libbox/release_memory.go
+new file mode 100644
+--- /dev/null
++++ b/experimental/libbox/release_memory.go
+@@ -0,0 +1,8 @@
++package libbox
++
++import "runtime/debug"
++
++// ReleaseMemory asks the runtime to return unused heap pages to the OS.
++func ReleaseMemory() {
++	debug.FreeOSMemory()
++}

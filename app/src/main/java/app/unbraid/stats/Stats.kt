@@ -368,6 +368,15 @@ object Stats {
 }
 
 /**
+ * One daemon thread runs every engine client's connect and disconnect, in submission order: a client retired while its
+ * connect still runs is disconnected after that connect returns, never connected after its disconnect.
+ */
+internal class ClientWorker {
+    private val thread = Executors.newSingleThreadExecutor { Thread(it, "stats-client").apply { isDaemon = true } }
+    fun submit(f: () -> Unit) = thread.execute(f)
+}
+
+/**
  * The engine's status and connection streams, reconciled per connection into [Stats]. Callbacks copy what they need
  * and queue it to the worker; the fields below are touched on the worker only.
  */
@@ -380,6 +389,8 @@ internal object Collector {
         val byAddress: Boolean = false)
 
     private var client: CommandClient? = null
+    /** Every client's connect and disconnect, ordered on one thread ([ClientWorker]). */
+    private val clients = ClientWorker()
     /**
      * What the engine ran when this subscription began (the service resubscribes after each engine start): events
      * still queued from the engine before are labelled by its setup, not the next one's.
@@ -427,7 +438,7 @@ internal object Collector {
         })
         client = c
         val g = Stats.gen
-        Thread { runCatching { c.connect() }.onFailure { Log.w("Unbraid", "stats: no engine connection"); Stats.post { retry(g) } } }.start()
+        clients.submit { runCatching { c.connect() }.onFailure { Log.w("Unbraid", "stats: no engine connection"); Stats.post { retry(g) } } }
     }
 
     /** A subscription the engine dropped (not one we stopped) comes back after a growing pause, the ledger kept. Worker only: [retries] is its own. */
@@ -439,7 +450,7 @@ internal object Collector {
     }
 
     private fun stopClient() {
-        client?.let { c -> client = null; Thread { runCatching { c.disconnect() } }.start() }
+        client?.let { c -> client = null; clients.submit { runCatching { c.disconnect() } } }
         Stats.gen++
         lastTick = 0; heard = 0; window.clear(); windowUp = 0; closing.clear(); closingUp = 0
         Stats._live.value = Stats.Live()

@@ -116,7 +116,10 @@ object SpeedTest {
     /** Called under the VPN lifecycle lock. Invalidate observers even for an RPC with an uncertain result. */
     private fun switchExit(node: String): Boolean {
         tsSwitches.incrementAndGet()
-        return runCatching { client().setTailscaleExitNode(Compiler.TS_TAG, node) }.isSuccess
+        // A standalone client holds a Go context until Disconnect: one call, then it goes.
+        val c = client()
+        return try { runCatching { c.setTailscaleExitNode(Compiler.TS_TAG, node) }.isSuccess }
+        finally { runCatching { c.disconnect() } }
     }
 
     private fun bindTailscale(ndt: Ndt7.Run, engine: Int, routing: Compiler.TailscaleRouting?): (() -> Boolean)? {
@@ -224,6 +227,7 @@ object SpeedTest {
                 set { it.copy(phase = Phase.Failed, error = failText(flowed)) }
             } finally {
                 if (node != null) queueRestore(mine)
+                freeSoon()
             }
         }
         val changed = { set { it.copy(phase = Phase.Failed, error = "The connection changed during the test. Try again.") } }
@@ -336,6 +340,18 @@ object SpeedTest {
     /** Runs [f] for every exit at once and waits for all of them. */
     private fun parallel(exits: List<String>, f: (String) -> Unit) =
         exits.map { e -> Thread({ runCatching { f(e) } }, "speedtest").apply { start() } }.forEach { it.join() }
+
+    /**
+     * A test leaves the engine holding the memory its transfers used (hundreds of MB): handed back to Android once the
+     * engine has closed the test's connections (a few seconds; 3 s was measured too early), again later in case one
+     * lingered, instead of over minutes. Nothing is stopped.
+     */
+    private fun freeSoon() {
+        Thread({
+            for (wait in longArrayOf(10_000, 20_000)) { Thread.sleep(wait); runCatching { Libbox.releaseMemory() } }
+            if (app.unbraid.BuildConfig.DEBUG) android.util.Log.d("Unbraid", "speedtest: memory handed back")
+        }, "speedtest-free").apply { isDaemon = true }.start()
+    }
 
     /** Routes connected only for a combined run go down again (the engine reloads without them). */
     private fun release() { if (Unbraid.store.setup.value.testing.isNotEmpty()) Unbraid.store.update { it.copy(testing = emptySet()) } }
@@ -486,7 +502,7 @@ object SpeedTest {
                 }
                 val a = _all.value
                 if (stop() || a == null) return@Thread
-                start = { nearest -> Thread({ try { measure(nearest) } catch (x: Exception) { failed("The test couldn't finish. Check the connection and try again.") } finally { if (_all.value?.phase != Phase.Deciding) done(mine) } }, "speedtest").start() }
+                start = { nearest -> Thread({ try { measure(nearest) } catch (x: Exception) { failed("The test couldn't finish. Check the connection and try again.") } finally { if (_all.value?.phase != Phase.Deciding) done(mine); freeSoon() } }, "speedtest").start() }
                 if (metered || UnbraidVpn.metered || a.legs.any { it.missing || !it.usable }) { set { it.copy(metered = metered || UnbraidVpn.metered, phase = Phase.Deciding) }; armed(start) }
                 else start(emptySet())
             } catch (x: Exception) { failed("The test couldn't start. Check the connection and try again."); done(mine) }

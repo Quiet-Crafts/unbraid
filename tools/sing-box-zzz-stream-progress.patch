@@ -1,0 +1,332 @@
+Changes to sing-box v1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-18:
+Send STUN, network quality and Tailscale ping updates through a bounded progress queue. A full queue
+can skip intermediate updates. The sole writer finishes queued updates before the final result.
+
+Why: A stalled client must not keep an engine alive after its last socket operation finishes.
+Release the engine after the measurement and its cleanup, before waiting for the progress writer.
+
+Tests: TestBlockedProgressDoesNotHoldEngine and TestSTUNInFlightIsCutShort (stop and reload).
+
+diff --git a/daemon/started_service.go b/daemon/started_service.go
+--- a/daemon/started_service.go
++++ b/daemon/started_service.go
+@@ -249,9 +249,8 @@
+ }
+ 
+ // Unbraid: how long a reload or stop waits for the calls still using the instance it takes away. Their contexts end
+-// first and everything they wait on ends with them, so they return within milliseconds. Past this limit (only a
+-// client that stops reading its stream can hold a call that long) the reload or stop goes on, and the instance is
+-// closed by the last of those calls when it ends: never while one still uses it.
++// first. If engine work is still unwinding at the limit, the reload or stop goes on and the instance closes
++// once the last call releases its lease.
+ var instanceUseLimit = 2 * time.Second
+ 
+ // instanceLeases counts the calls using one started instance.
+@@ -1627,23 +1626,54 @@
+ 	}
+ }
+ 
++// streamProgress lets a slow client miss intermediate updates. Engine work, including
++// its deferred cleanup, finishes before we wait for the writer or send the final result.
++func streamProgress[T any](send func(*T) error, work func(func(*T)) (*T, error)) error {
++	progress := make(chan *T, 8)
++	drained := make(chan struct{})
++	go func() {
++		defer close(drained)
++		for update := range progress {
++			_ = send(update)
++		}
++	}()
++	final, err := work(func(update *T) {
++		select {
++		case progress <- update:
++		default:
++		}
++	})
++	close(progress)
++	<-drained
++	if err != nil || final == nil {
++		return err
++	}
++	return send(final)
++}
++
+ func (s *StartedService) StartNetworkQualityTest(
+ 	request *NetworkQualityTestRequest,
+ 	server grpc.ServerStreamingServer[NetworkQualityTestProgress],
+ ) error {
+-	err := s.waitForStarted(server.Context())
+-	if err != nil {
+-		return err
+-	}
+-	boxService, ctx, release, err := s.leaseInstance(server.Context())
+-	if err != nil {
+-		return err
++	return streamProgress(server.Send, func(report func(*NetworkQualityTestProgress)) (*NetworkQualityTestProgress, error) {
++		return s.runNetworkQualityTest(server.Context(), request, report)
++	})
++}
++
++func (s *StartedService) runNetworkQualityTest(callCtx context.Context, request *NetworkQualityTestRequest, report func(*NetworkQualityTestProgress)) (*NetworkQualityTestProgress, error) {
++	err := s.waitForStarted(callCtx)
++	if err != nil {
++		return nil, err
++	}
++	boxService, ctx, release, err := s.leaseInstance(callCtx)
++	if err != nil {
++		return nil, err
+ 	}
+ 	defer release()
+ 
+ 	outbound, err := resolveOutbound(boxService, request.OutboundTag)
+ 	if err != nil {
+-		return err
++		return nil, err
+ 	}
+ 
+ 	resolvedDialer := dialer.NewResolveDialer(boxService.ctx, outbound, true, "", adapter.DNSQueryOptions{}, 0)
+@@ -1652,7 +1682,7 @@
+ 
+ 	measurementClientFactory, err := networkquality.NewOptionalHTTP3Factory(resolvedDialer, request.Http3)
+ 	if err != nil {
+-		return err
++		return nil, err
+ 	}
+ 
+ 	result, nqErr := networkquality.Run(networkquality.Options{
+@@ -1663,43 +1693,47 @@
+ 		MaxRuntime:           time.Duration(request.MaxRuntimeSeconds) * time.Second,
+ 		Context:              ctx,
+ 		OnProgress: func(p networkquality.Progress) {
+-			_ = server.Send(NewNetworkQualityTestProgress(p))
++			report(NewNetworkQualityTestProgress(p))
+ 		},
+ 	})
+-	httpClient.CloseIdleConnections()
+-	release()
+ 	if nqErr != nil {
+-		return server.Send(&NetworkQualityTestProgress{
++		return &NetworkQualityTestProgress{
+ 			IsFinal: true,
+ 			Error:   nqErr.Error(),
+-		})
+-	}
+-	return server.Send(NewNetworkQualityTestResult(result))
++		}, nil
++	}
++	return NewNetworkQualityTestResult(result), nil
+ }
+ 
+ func (s *StartedService) StartSTUNTest(
+ 	request *STUNTestRequest,
+ 	server grpc.ServerStreamingServer[STUNTestProgress],
+ ) error {
+-	err := s.waitForStarted(server.Context())
+-	if err != nil {
+-		return err
+-	}
+-	boxService, ctx, release, err := s.leaseInstance(server.Context())
+-	if err != nil {
+-		return err
++	return streamProgress(server.Send, func(report func(*STUNTestProgress)) (*STUNTestProgress, error) {
++		return s.runSTUNTest(server.Context(), request, report)
++	})
++}
++
++func (s *StartedService) runSTUNTest(callCtx context.Context, request *STUNTestRequest, report func(*STUNTestProgress)) (*STUNTestProgress, error) {
++	err := s.waitForStarted(callCtx)
++	if err != nil {
++		return nil, err
++	}
++	boxService, ctx, release, err := s.leaseInstance(callCtx)
++	if err != nil {
++		return nil, err
+ 	}
+ 	defer release()
+ 
+ 	outbound, err := resolveOutbound(boxService, request.OutboundTag)
+ 	if err != nil {
+-		return err
++		return nil, err
+ 	}
+ 	// Unbraid: the test sends UDP through the outbound, so refuse one that carries TCP only (a Shadowsocks route
+ 	// with a plugin): its UDP would go to the server past the plugin. This reads the instance the call holds, so a
+ 	// test that outlived a reload still sees the outbound as the new configuration defines it.
+ 	if !common.Contains(outbound.Network(), N.NetworkUDP) {
+-		return status.Error(codes.FailedPrecondition, "outbound carries no UDP: "+outbound.Tag())
++		return nil, status.Error(codes.FailedPrecondition, "outbound carries no UDP: "+outbound.Tag())
+ 	}
+ 
+ 	dnsServer, stunServer := splitSTUNServer(request.Server)
+@@ -1710,17 +1744,16 @@
+ 		Dialer:  resolvedDialer,
+ 		Context: ctx,
+ 		OnProgress: func(p stun.Progress) {
+-			_ = server.Send(NewSTUNTestProgress(p))
++			report(NewSTUNTestProgress(p))
+ 		},
+ 	})
+-	release()
+ 	if stunErr != nil {
+-		return server.Send(&STUNTestProgress{
++		return &STUNTestProgress{
+ 			IsFinal: true,
+ 			Error:   stunErr.Error(),
+-		})
+-	}
+-	return server.Send(NewSTUNTestResult(result))
++		}, nil
++	}
++	return NewSTUNTestResult(result), nil
+ }
+ 
+ func (s *StartedService) SubscribeTailscaleStatus(
+@@ -1842,23 +1875,29 @@
+ 	request *TailscalePingRequest,
+ 	server grpc.ServerStreamingServer[TailscalePingResponse],
+ ) error {
+-	err := s.waitForStarted(server.Context())
+-	if err != nil {
+-		return err
+-	}
+-	boxService, ctx, release, err := s.leaseInstance(server.Context())
+-	if err != nil {
+-		return err
++	return streamProgress(server.Send, func(report func(*TailscalePingResponse)) (*TailscalePingResponse, error) {
++		return s.runTailscalePing(server.Context(), request, report)
++	})
++}
++
++func (s *StartedService) runTailscalePing(callCtx context.Context, request *TailscalePingRequest, report func(*TailscalePingResponse)) (*TailscalePingResponse, error) {
++	err := s.waitForStarted(callCtx)
++	if err != nil {
++		return nil, err
++	}
++	boxService, ctx, release, err := s.leaseInstance(callCtx)
++	if err != nil {
++		return nil, err
+ 	}
+ 	defer release()
+ 
+ 	provider, _, err := resolveTailscaleProvider(boxService, request.EndpointTag)
+ 	if err != nil {
+-		return err
+-	}
+-
+-	return provider.StartTailscalePing(ctx, request.PeerIP, func(result *adapter.TailscalePingResult) {
+-		_ = server.Send(&TailscalePingResponse{
++		return nil, err
++	}
++
++	return nil, provider.StartTailscalePing(ctx, request.PeerIP, func(result *adapter.TailscalePingResult) {
++		report(&TailscalePingResponse{
+ 			LatencyMs:      result.LatencyMs,
+ 			IsDirect:       result.IsDirect,
+ 			Endpoint:       result.Endpoint,
+diff --git a/daemon/instance_inflight_test.go b/daemon/instance_inflight_test.go
+--- a/daemon/instance_inflight_test.go
++++ b/daemon/instance_inflight_test.go
+@@ -237,77 +237,40 @@
+ 	}
+ }
+ 
+-// A call held past the limit by a client that does not read: the stop goes on at the limit, and the instance stays
+-// open until that call ends, then closes. A reload cannot start the next instance before that (it needs the cache
+-// file the old one holds), and finishes once the call ended.
+-func TestCallPastTheLimitClosesLate(t *testing.T) {
+-	saved := instanceUseLimit
+-	instanceUseLimit = 300 * time.Millisecond
+-	t.Cleanup(func() { instanceUseLimit = saved })
++// A blocked progress write can outlive the retired engine. Its socket read must still
++// unwind before close, and both stop and reload must finish with the client stalled.
++func TestBlockedProgressDoesNotHoldEngine(t *testing.T) {
+ 	for _, closer := range closers {
+ 		t.Run(closer.name, func(t *testing.T) {
+ 			resetProbes(t)
+ 			s, config := startTestService(t)
+-			server, requests := silentSTUNServer(t)
+-			callCtx, cancelCall := context.WithCancel(context.Background())
+-			defer cancelCall()
+-			client := &stuckStream[STUNTestProgress]{testStream: stream[STUNTestProgress](callCtx), entered: make(chan struct{})}
+-			callDone := make(chan error, 1)
++			server, _ := silentSTUNServer(t)
++			ctx, cancel := context.WithCancel(context.Background())
++			defer cancel()
++			client := &stuckStream[STUNTestProgress]{testStream: stream[STUNTestProgress](ctx), entered: make(chan struct{})}
++			done := make(chan struct{})
+ 			go func() {
+-				callDone <- s.StartSTUNTest(&STUNTestRequest{OutboundTag: "probe", Server: server}, client)
++				defer close(done)
++				_ = s.StartSTUNTest(&STUNTestRequest{OutboundTag: "probe", Server: server}, client)
+ 			}()
+-			waitFor(t, client.entered, "the STUN test never reported progress")
+-
+-			start := time.Now()
+-			closerDone := make(chan error, 1)
+-			go func() { closerDone <- closer.run(s, config) }()
+-			if closer.name == "Stop" {
+-				select {
+-				case err := <-closerDone:
+-					if err != nil {
+-						t.Fatal(err)
+-					}
+-				case <-time.After(waitLimit):
+-					t.Fatal("the stop did not go on at the limit")
++			waitFor(t, client.entered, "progress writer did not block")
++			waitFor(t, probeReading, "socket read never started")
++			closed := make(chan error, 1)
++			go func() { closed <- closer.run(s, config) }()
++			select {
++			case err := <-closed:
++				if err != nil {
++					t.Fatal(err)
+ 				}
+-				elapsed := time.Since(start)
+-				t.Logf("stop took %v with a limit of %v", elapsed, instanceUseLimit)
+-				if elapsed < instanceUseLimit || elapsed > instanceUseLimit+time.Second {
+-					t.Fatalf("stop took %v, want the limit %v", elapsed, instanceUseLimit)
+-				}
+-			} else {
+-				time.Sleep(instanceUseLimit + 500*time.Millisecond)
+-			}
+-			if probeSaw(1, "engine closed") >= 0 {
+-				t.Fatal("the instance was closed while a call still held it")
+-			}
+-
+-			cancelCall()
+-			select {
+-			case <-callDone:
+ 			case <-time.After(waitLimit):
+-				t.Fatal("the call did not return after its client left")
+-			}
+-			deadline := time.Now().Add(waitLimit)
+-			for probeSaw(1, "engine closed") < 0 && time.Now().Before(deadline) {
+-				time.Sleep(10 * time.Millisecond)
+-			}
+-			if probeSaw(1, "engine closed") < 0 {
+-				t.Fatal("the instance was never closed after the call ended")
+-			}
+-			if closer.name == "Reload" {
+-				select {
+-				case err := <-closerDone:
+-					if err != nil {
+-						t.Fatal(err)
+-					}
+-				case <-time.After(waitLimit):
+-					t.Fatal("the reload did not finish")
+-				}
+-			}
+-			if n := requests.Load(); n != 0 {
+-				t.Fatalf("%d requests sent by a call whose instance was stopping", n)
+-			}
++				t.Fatal("stalled progress blocked teardown")
++			}
++			read, engine := probeSaw(1, "read returned"), probeSaw(1, "engine closed")
++			if read < 0 || engine <= read {
++				t.Fatalf("read returned at %d, engine closed at %d", read, engine)
++			}
++			cancel()
++			waitFor(t, done, "writer did not exit after client left")
+ 		})
+ 	}
+ }

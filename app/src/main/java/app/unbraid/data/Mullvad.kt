@@ -753,6 +753,11 @@ object Mullvad : Provider {
     /** Told when a list read changes which relays Mullvad owns, wherever it was read: the VPN checks its routes again. */
     @Volatile var listChanged: (() -> Unit)? = null
 
+    /** Nulls [listChanged] only where it still is [hook] (the same lambda object): a newer owner's stays. */
+    internal fun clearListChanged(hook: (() -> Unit)?) {
+        if (listChanged === hook) listChanged = null
+    }
+
     internal fun parse(body: String) = Http.parsed("Mullvad") { NordApi.json.decodeFromString(RelayList.serializer(), body) }
 
     internal fun countries(l: RelayList, ownedOnly: Boolean = ownedOnly()): List<Country> {

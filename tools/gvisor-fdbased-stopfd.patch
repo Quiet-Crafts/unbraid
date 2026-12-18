@@ -1,0 +1,294 @@
+Changes to github.com/sagernet/gvisor (Apache-2.0), made by the unbraid authors on 2026-12-18:
+Detach takes ownership of each reader's stop descriptor, signals the reader, waits for it to exit and
+then closes the descriptor. Release unused readers when setup fails or an unused endpoint closes.
+Construct only the selected dispatcher so socket modes do not discard an unused read dispatcher.
+
+Why: Each tunnel restart otherwise leaves eventfds open. Closing before the last stop write could
+signal another owner after Linux reuses the descriptor number.
+
+Tests: TestStopFDLifetime and TestStopFDConstructionFailure (Linux).
+
+diff --git a/pkg/tcpip/link/fdbased/endpoint.go b/pkg/tcpip/link/fdbased/endpoint.go
+--- a/pkg/tcpip/link/fdbased/endpoint.go
++++ b/pkg/tcpip/link/fdbased/endpoint.go
+@@ -57,6 +57,7 @@
+ // linkDispatcher reads packets from the link FD and dispatches them to the
+ // NetworkDispatcher.
+ type linkDispatcher interface {
++	CloseStopFD()
+ 	Stop()
+ 	dispatch() (bool, tcpip.Error)
+ 	release()
+@@ -257,7 +258,7 @@
+ // Makes fd non-blocking, but does not take ownership of fd, which must remain
+ // open for the lifetime of the returned endpoint (until after the endpoint has
+ // stopped being using and Wait returns).
+-func New(opts *Options) (stack.LinkEndpoint, error) {
++func New(opts *Options) (ep stack.LinkEndpoint, err error) {
+ 	caps := stack.LinkEndpointCapabilities(0)
+ 	if opts.RXChecksumOffload {
+ 		caps |= stack.CapabilityRXChecksumOffload
+@@ -306,6 +307,11 @@
+ 	// FD has allocated an id yet; 0 is a valid fanout id.
+ 	fid := int32(-1)
+ 
++	defer func() {
++		if err != nil {
++			e.Close()
++		}
++	}()
+ 	// Create per channel dispatchers.
+ 	for i, fd := range opts.FDs {
+ 		if err := unix.SetNonblock(fd, true); err != nil {
+@@ -367,34 +373,18 @@
+ }
+ 
+ func createInboundDispatcher(e *endpoint, fd int, isSocket bool, opts *Options) (linkDispatcher, error) {
+-	// By default use the readv() dispatcher as it works with all kinds of
+-	// FDs (tap/tun/unix domain sockets and af_packet).
+-	inboundDispatcher, err := newReadVDispatcher(fd, e, opts)
+-	if err != nil {
+-		return nil, fmt.Errorf("newReadVDispatcher(%d, %+v) = %v", fd, e, err)
+-	}
+-
+ 	if isSocket {
+ 		switch e.packetDispatchMode {
+ 		case PacketMMap:
+-			inboundDispatcher, err = newPacketMMapDispatcher(fd, e, opts)
+-			if err != nil {
+-				return nil, fmt.Errorf("newPacketMMapDispatcher(%d, %+v) = %v", fd, e, err)
+-			}
++			return newPacketMMapDispatcher(fd, e, opts)
+ 		case RecvMMsg:
+-			// If the provided FD is a socket then we optimize
+-			// packet reads by using recvmmsg() instead of read() to
+-			// read packets in a batch.
+-			inboundDispatcher, err = newRecvMMsgDispatcher(fd, e, opts)
+-			if err != nil {
+-				return nil, fmt.Errorf("newRecvMMsgDispatcher(%d, %+v) = %v", fd, e, err)
+-			}
++			return newRecvMMsgDispatcher(fd, e, opts)
+ 		case Readv:
+ 		default:
+ 			return nil, fmt.Errorf("unknown dispatch mode %d", e.packetDispatchMode)
+ 		}
+ 	}
+-	return inboundDispatcher, nil
++	return newReadVDispatcher(fd, e, opts)
+ }
+ 
+ // IsPacketSocket checks if the FD is an AF_PACKET socket.
+@@ -489,28 +479,34 @@
+ 	e.mu.Lock()
+ 
+ 	// nil means the NIC is being removed.
+-	if dispatcher == nil && e.dispatcher != nil {
+-		for _, dispatcher := range e.inboundDispatchers {
+-			dispatcher.Stop()
+-		}
++	if dispatcher == nil {
++		if e.dispatcher == nil {
++			e.closeUnusedDispatchersLocked()
++			e.mu.Unlock()
++			return
++		}
++		dispatchers := e.inboundDispatchers
++		e.inboundDispatchers = nil // Claim teardown and prevent a later Attach from restarting stopped readers.
+ 		e.dispatcher = nil
+-		// NOTE(gvisor.dev/issue/11456): Unlock e.mu before e.Wait().
++		for _, d := range dispatchers {
++			d.Stop()
++		}
+ 		e.mu.Unlock()
+ 		e.Wait()
++		for _, d := range dispatchers {
++			d.CloseStopFD()
++		}
+ 		return
+ 	}
+ 	defer e.mu.Unlock()
+-	if dispatcher != nil && e.dispatcher == nil {
++	if e.dispatcher == nil && len(e.inboundDispatchers) != 0 {
+ 		e.dispatcher = dispatcher
+-		// Link endpoints are not savable. When transportation endpoints are
+-		// saved, they stop sending outgoing packets and all incoming packets
+-		// are rejected.
+-		for i := range e.inboundDispatchers {
++		for _, d := range e.inboundDispatchers {
+ 			e.wg.Add(1)
+-			go func(i int) { // S/R-SAFE: See above.
+-				e.dispatchLoop(e.inboundDispatchers[i])
+-				e.wg.Done()
+-			}(i)
++			go func() { // S/R-SAFE: See above.
++				defer e.wg.Done()
++				e.dispatchLoop(d)
++			}()
+ 		}
+ 	}
+ }
+@@ -918,7 +914,22 @@
+ }
+ 
+ // Close implements stack.LinkEndpoint.
+-func (e *endpoint) Close() {}
++func (e *endpoint) Close() {
++	e.mu.Lock()
++	defer e.mu.Unlock()
++	if e.dispatcher == nil {
++		e.closeUnusedDispatchersLocked()
++	}
++}
++
++// No dispatchLoop has taken ownership of these readers.
++func (e *endpoint) closeUnusedDispatchersLocked() {
++	for _, d := range e.inboundDispatchers {
++		d.release()
++		d.CloseStopFD()
++	}
++	e.inboundDispatchers = nil
++}
+ 
+ // SetOnCloseAction implements stack.LinkEndpoint.
+ func (*endpoint) SetOnCloseAction(func()) {}
+diff --git a/pkg/tcpip/link/fdbased/mmap_nonlinux.go b/pkg/tcpip/link/fdbased/mmap_nonlinux.go
+--- a/pkg/tcpip/link/fdbased/mmap_nonlinux.go
++++ b/pkg/tcpip/link/fdbased/mmap_nonlinux.go
+@@ -17,8 +17,10 @@
+ 
+ package fdbased
+ 
++import "errors"
++
+ // Stubbed out version for non-linux/non-amd64/non-arm64 platforms.
+ 
+ func newPacketMMapDispatcher(fd int, e *endpoint, opts *Options) (linkDispatcher, error) {
+-	return nil, nil
++	return nil, errors.New("packet mmap is unsupported on this architecture")
+ }
+diff --git a/pkg/tcpip/link/fdbased/mmap_unsafe.go b/pkg/tcpip/link/fdbased/mmap_unsafe.go
+--- a/pkg/tcpip/link/fdbased/mmap_unsafe.go
++++ b/pkg/tcpip/link/fdbased/mmap_unsafe.go
+@@ -47,11 +47,16 @@
+ 	(*atomicbitops.Uint32)(statusPtr).Store(status)
+ }
+ 
+-func newPacketMMapDispatcher(fd int, e *endpoint, opts *Options) (linkDispatcher, error) {
++func newPacketMMapDispatcher(fd int, e *endpoint, opts *Options) (dispatcher linkDispatcher, err error) {
+ 	stopFD, err := stopfd.New()
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	defer func() {
++		if err != nil {
++			stopFD.CloseStopFD()
++		}
++	}()
+ 	d := &packetMMapDispatcher{
+ 		StopFD: stopFD,
+ 		fd:     fd,
+diff --git a/pkg/tcpip/link/fdbased/stopfd_linux_test.go b/pkg/tcpip/link/fdbased/stopfd_linux_test.go
+new file mode 100644
+--- /dev/null
++++ b/pkg/tcpip/link/fdbased/stopfd_linux_test.go
+@@ -0,0 +1,88 @@
++//go:build linux
++
++package fdbased
++
++import (
++	"os"
++	"path/filepath"
++	"testing"
++
++	"github.com/sagernet/gvisor/pkg/tcpip/stack"
++	"golang.org/x/sys/unix"
++)
++
++type idleNetworkDispatcher struct{ stack.NetworkDispatcher }
++
++func TestStopFDLifetime(t *testing.T) {
++	for _, attached := range []bool{true, false} {
++		pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer unix.Close(pair[0])
++		defer unix.Close(pair[1])
++		ep, err := New(&Options{FDs: []int{pair[0]}, MTU: 1500, ProcessorsPerChannel: 1})
++		if err != nil {
++			t.Fatal(err)
++		}
++		fd := ep.(*endpoint).inboundDispatchers[0].(*readVDispatcher).EFD
++		if attached {
++			ep.Attach(idleNetworkDispatcher{})
++			ep.Attach(nil)
++		} else {
++			ep.Close()
++		}
++		if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err != unix.EBADF {
++			t.Fatalf("attached=%t: stop fd still open, F_GETFD error = %v", attached, err)
++		}
++		// Reuse the number and repeat teardown. The replacement must stay open and untouched.
++		if err := unix.Dup3(pair[0], fd, 0); err != nil {
++			t.Fatal(err)
++		}
++		defer unix.Close(fd)
++		ep.Attach(nil)
++		ep.Close()
++		var data [8]byte
++		if _, _, err := unix.Recvfrom(pair[1], data[:], unix.MSG_DONTWAIT); err != unix.EAGAIN {
++			t.Fatalf("unexpected write to replacement fd: %v", err)
++		}
++		if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err != nil {
++			t.Fatal(err)
++		}
++	}
++}
++
++func TestStopFDConstructionFailure(t *testing.T) {
++	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer unix.Close(pair[0])
++	defer unix.Close(pair[1])
++	count := func() int {
++		files, err := os.ReadDir("/proc/self/fd")
++		if err != nil {
++			t.Fatal(err)
++		}
++		n := 0
++		for _, f := range files {
++			target, _ := os.Readlink(filepath.Join("/proc/self/fd", f.Name()))
++			if target == "anon_inode:[eventfd]" {
++				n++
++			}
++		}
++		return n
++	}
++	for _, mode := range []PacketDispatchMode{Readv, RecvMMsg, PacketMMap} {
++		before := count()
++		// The invalid second fd fails after the first dispatcher was built.
++		// PacketMMap fails earlier, when the Unix socket refuses PACKET_RX_RING.
++		_, err := New(&Options{FDs: []int{pair[0], -1}, PacketDispatchMode: mode, ProcessorsPerChannel: 2})
++		if err == nil {
++			t.Fatal("invalid endpoint succeeded")
++		}
++		if after := count(); after != before {
++			t.Fatalf("mode %d: eventfds went from %d to %d", mode, before, after)
++		}
++	}
++}
+diff --git a/pkg/tcpip/link/stopfd/stopfd.go b/pkg/tcpip/link/stopfd/stopfd.go
+--- a/pkg/tcpip/link/stopfd/stopfd.go
++++ b/pkg/tcpip/link/stopfd/stopfd.go
+@@ -52,3 +52,8 @@
+ 		panic(fmt.Sprintf("write(EFD) = (%d, %s), want (%d, nil)", n, err, len(increment)))
+ 	}
+ }
++
++// CloseStopFD releases the eventfd after the reader and the last Stop have finished.
++func (sf *StopFD) CloseStopFD() {
++	_ = unix.Close(sf.EFD)
++}

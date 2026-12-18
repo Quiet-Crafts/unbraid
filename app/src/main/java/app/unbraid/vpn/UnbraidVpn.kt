@@ -46,6 +46,7 @@ import app.unbraid.data.Server
 import app.unbraid.data.Setup
 import app.unbraid.data.disguise
 import app.unbraid.stats.SpeedTest
+import io.nekohasekai.libbox.CommandClient
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.ConnectionOwner
@@ -363,7 +364,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         /** Logs this device out of its tailnet, which needs the engine running. False if it isn't, or the control server didn't confirm. */
         suspend fun tailscaleLogout(): Boolean {
             if (state.value.phase != VpnState.Phase.On) return false
-            val call = bg.async { runCatching { Libbox.newStandaloneCommandClient().tailscaleLogout(Compiler.TS_TAG) }.isSuccess }
+            val call = bg.async {
+                val client = Libbox.newStandaloneCommandClient()
+                try { runCatching { client.tailscaleLogout(Compiler.TS_TAG) }.isSuccess }
+                // A standalone client holds a Go context until Disconnect: one call, then it goes.
+                finally { runCatching { client.disconnect() } }
+            }
             return withTimeoutOrNull(8_000) { call.await() } == true
         }
 
@@ -372,8 +378,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         /** The engine's pings, one session at a time: [PingRunner] does every open and close on its own thread. */
         private val pingRunner by lazy {
             PingRunner(pinger, PingOpener { ip, onReply, onEnd ->
+                val client = Libbox.newStandaloneCommandClient()
                 val session = runCatching {
-                    Libbox.newStandaloneCommandClient().startTailscalePing(Compiler.TS_TAG, ip, object : TailscalePingHandler {
+                    client.startTailscalePing(Compiler.TS_TAG, ip, object : TailscalePingHandler {
                         override fun onPingResult(r: TailscalePingResult) {
                             val path = pingPath(r.isDirect, r.peerRelay.orEmpty(), r.derpRegionCode.orEmpty())
                             onReply(PingReply(r.latencyMs, path, r.error?.ifEmpty { null }))
@@ -381,8 +388,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                         // The engine's own failure ends the attempt: its receive loop returns after this.
                         override fun onError(message: String?) = onEnd(message?.ifEmpty { null } ?: "the ping stopped")
                     })
-                }.onFailure { Log.w(TAG, "ping: ${logLine(it)}") }.getOrThrow()
-                PingSession { session.close() }
+                }.onFailure { Log.w(TAG, "ping: ${logLine(it)}"); runCatching { client.disconnect() } }.getOrThrow()
+                // The standalone client holds a Go context until Disconnect: it goes with the session.
+                PingSession { try { session.close() } finally { runCatching { client.disconnect() } } }
             }, PingThread())
         }
 
@@ -420,6 +428,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private var tun: ParcelFileDescriptor? = null
     private var watch: Job? = null
     private var ts: TailscaleStatusSubscription? = null
+    /** The standalone client [ts] was opened on: it holds a Go context until Disconnect, so it goes with the subscription. */
+    private var tsClient: CommandClient? = null
+    /** The Mullvad list hook this instance set; [clearMullvadHook] drops it only where it still is the process-wide one. */
+    private var mullvadHook: (() -> Unit)? = null
     private var resume: Job? = null
 
     /** The marker handed to the engine while on a trusted Wi-Fi ([Compiler.TRUSTED_WIFI]), or null. Read on the engine's thread. */
@@ -720,7 +732,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             }
             if (destroyed) return // the service went away during the provider calls: start no engine for it
             forgetLookups(this)
-            val srv = server ?: CommandServer(this, this).also { it.start(); server = it }
+            val srv = commandServer()
             apply(srv, setup, picked, accounts, seen)
             requireCurrent(seen)
             ranRestores = seen
@@ -761,7 +773,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 }) scope.launch { reload() }
             }.launchIn(scope)
             // A Mullvad list read anywhere (a server picker too) that changes which relays it owns: routes checked again.
-            app.unbraid.data.Mullvad.listChanged = { if (!destroyed) scope.launch { reload() } }
+            mullvadHook = { if (!destroyed) scope.launch { reload() } }
+            app.unbraid.data.Mullvad.listChanged = mullvadHook
             // One that came while this was starting (before the hook was set) is checked now.
             if (app.unbraid.data.Mullvad.listVersion != startList) scope.launch { reload() }
             // An app installed while this was starting, or the Tailscale name: judged now, with the VPN on.
@@ -870,7 +883,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private fun hold() {
         retireSocksExcept(emptySet())
         forgetLookups(this)
-        val srv = server ?: CommandServer(this, this).also { it.start(); server = it }
+        val srv = commandServer()
         generation++
         val block = fakeBlock()
         // A block that couldn't be noted down is no reason to leave apps out: the hold still starts, offline, but answers no
@@ -1802,19 +1815,36 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         p.online, p.exitNode, p.exitNodeOption, p.shareeNode, p.lastSeen,
     )
 
+    /** The command server, started and kept where none runs yet; a start that fails releases the new one, as the teardown would, before it propagates. */
+    private fun commandServer() = server ?: CommandServer(this, this).also {
+        try { it.start(); server = it } catch (e: Exception) { runCatching { it.closeService() }; runCatching { it.close() }; throw e }
+    }
+
+    /** Closes the Tailscale status subscription and the standalone client it came from ([tsClient]). */
+    private fun closeTs() {
+        runCatching { ts?.close() }; ts = null
+        runCatching { tsClient?.disconnect() }; tsClient = null
+    }
+
+    /** Drops this instance's Mullvad list hook where [app.unbraid.data.Mullvad.listChanged] still is it; a newer instance's stays. */
+    private fun clearMullvadHook() {
+        app.unbraid.data.Mullvad.clearListChanged(mullvadHook)
+        mullvadHook = null
+    }
+
     /** Stop exposing the retiring endpoint before native replacement starts. */
     private fun withdrawTailscale() {
         state.update { it.copy(tsRouting = null, tsExitNodes = emptyList(), tsLoginUrl = null, tsState = null, tsAnnounced = null) }
-        runCatching { ts?.close() }
-        ts = null
+        closeTs()
     }
 
     private fun watchTailscale() {
         val mine = session
         val engine = state.value.engine
         val currentEngine = { session == mine && state.value.engine == engine && state.value.tsRouting != null }
+        val client = Libbox.newStandaloneCommandClient()
         ts = runCatching {
-            Libbox.newStandaloneCommandClient().subscribeTailscaleStatus(object : TailscaleStatusHandler {
+            client.subscribeTailscaleStatus(object : TailscaleStatusHandler {
                 /** The engine start ([starts]) Tailscale was last seen Running on: a sign-in it then wants puts the tailnet's rules in doubt ([TsDns.lost]). */
                 private var ranOn: Int? = null
 
@@ -1880,7 +1910,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     if (loginChanged || suffixChanged) scope.launch { reload() }
                 }
             })
-        }.onFailure { Log.w(TAG, "tailscale status: ${logLine(it)}") }.getOrNull()
+        }.onFailure { Log.w(TAG, "tailscale status: ${logLine(it)}"); runCatching { client.disconnect() } }.getOrNull()
+        // The standalone client holds a Go context until Disconnect: it is closed with the subscription ([closeTs]).
+        tsClient = ts?.let { client }
     }
 
     /** Counts connections ended ([stopEngine]): a stop from outside applies only to the one it was sent for. */
@@ -1905,7 +1937,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         generation++
         session++
         retry?.cancel(); retry = null; retryTicket++; retries = 0; retrying = emptyMap(); net.onChange = null; refusals = emptyMap(); gone = emptyMap(); failing = emptySet()
-        runCatching { ts?.close() }; ts = null
+        closeTs()
         tsDevices.forget()
         stopPing() // the engine that answers a ping goes with it
         tsLoginPending = false
@@ -1919,7 +1951,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         forgetLookups(this)
         net.stop()
         installRetry?.cancel(); installRetry = null
-        app.unbraid.data.Mullvad.listChanged = null
+        clearMullvadHook()
         applied = null; rejected = null; lastGood = null; builtInstalls = -1; lastInput = null; probe = null; links = emptyMap(); appliedAccounts = emptyMap()
         running = null; tags = emptyMap(); tunnelDns = emptyMap(); tcpOnly = emptySet()
     }
@@ -2116,7 +2148,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 // Whatever this instance still had waiting (provider answers, a stop from outside) is about its own connection.
                 generation++
                 session++
-                runCatching { ts?.close() }; ts = null; tsDevices.forget() // killed without stopEngine: no list outlives its engine
+                closeTs(); tsDevices.forget() // killed without stopEngine: no list outlives its engine
                 // Closing the command server alone leaves a running engine (and its own copy of the tunnel) alive.
                 runCatching { server?.closeService() }
                 runCatching { server?.close() }
@@ -2126,6 +2158,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 stopWifiTrust()
                 wifiNames.stop()
                 net.onNetworkMoved = null
+                clearMullvadHook()
                 net.quit()
                 openTable(false)
                 forgetLookups(this@UnbraidVpn)
