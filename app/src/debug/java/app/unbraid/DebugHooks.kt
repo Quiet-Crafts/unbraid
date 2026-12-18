@@ -1,3 +1,5 @@
+@file:OptIn(app.unbraid.data.SavedSites::class)
+
 package app.unbraid
 
 import android.content.BroadcastReceiver
@@ -59,6 +61,15 @@ class DebugHooks : BroadcastReceiver() {
                             // Every route not named failing answered its check on this network, so the widgets say it works.
                             passed = app.unbraid.vpn.AutoSwitch.net.value?.id?.let { n -> app.unbraid.vpn.Health.Passed(0, n, s.setup.value.routes.filter { it.id !in a.drop(2) }.associate { it.id to app.unbraid.vpn.Health.checkedAs(it) }) })
                         "fake ${a[0]}" }
+                    // Stress: replaces this profile's websites with N made-up ones (example.com first) on route R, past Sites.MAX.
+                    "sites" -> { val (n, r) = i.getStringExtra("arg")!!.split(','); val names = listOf("example.com") + (1 until n.toInt()).map { "stress$it.com" }
+                        val t = System.nanoTime(); val ok = s.update { it.copy(sites = names.associateWith { r }) }
+                        "sites ${names.size} on $r saved=$ok in ${(System.nanoTime() - t) / 1_000_000} ms" }
+                    // Stress: P saved profiles named stressK, each holding N made-up websites (distinct per profile) on route R.
+                    "profiles" -> { val (p, n, r) = i.getStringExtra("arg")!!.split(','); val t = System.nanoTime()
+                        val ok = s.update { st -> st.copy(profiles = (1..p.toInt()).map { k -> app.unbraid.data.Profile("stress$k", st.defaultRoute,
+                            sites = (0 until n.toInt()).associate { "p$k-site$it.com" to r }) }) }
+                        "profiles $p x $n saved=$ok in ${(System.nanoTime() - t) / 1_000_000} ms" }
                     "free" -> { io.nekohasekai.libbox.Libbox.releaseMemory(); "freed" }
                     "keys" -> app.unbraid.data.WgKeys.generate().let { "keys ok sdk=${android.os.Build.VERSION.SDK_INT} priv=${it.private.length} pub=${it.public.length}" }
                     else -> UnbraidVpn.state.value.toString() + UnbraidVpn.asked.value.let { a -> if (a == null) " asked=none" else " asked=${a.n}:${a.on}" }
