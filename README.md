@@ -59,6 +59,8 @@ without a VPN. Every app follows the *default route* unless you give it one of i
   Direct. Several exits stay connected at once.
 - Give a website its own route too, in the apps that go through unbraid. A website's route wins over the app's.
 - Block an app or a website. A blocked app gets no internet connection while unbraid is connected.
+- Block a whole list of websites at once: paste it or open a text file (one website per line, or a hosts file),
+  check what will be blocked, then confirm. *Undo* takes it back for a few seconds. A profile holds up to 5,000 websites.
 - Use the VPN accounts you already have, and mix them: one route can go through Mullvad while another uses NordVPN.
 - Send apps through a proxy app on the same phone, such as v2RayTun, which helps where VPNs are blocked. unbraid
   works with any app that offers a SOCKS5 proxy (a common, simple way for apps to hand traffic to each other), for
@@ -171,7 +173,8 @@ same place. unbraid lets you choose an exit for each app, and those exits can co
 
 Yes. On the Apps tab, the Websites list gives an address its own route, Direct or Block, and that beats the route
 of the app that opens it. A rule covers the address and everything under it (example.com and www.example.com); a
-service that uses other addresses needs each one added.
+service that uses other addresses needs each one added. *Import list* adds a whole block list in one go, up to 5,000
+websites in a profile.
 
 unbraid knows a website by the name the app looks up, so the rule does not reach apps that Android keeps outside the
 VPN, such as apps set to Direct, or a browser that uses its own secure DNS, which keeps its app's route.
