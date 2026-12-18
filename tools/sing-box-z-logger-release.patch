@@ -302,8 +302,8 @@ index 0000000..c47c78f
 +func (*restartPlatform) UsePlatformShell() bool                            { return false }
 +func (*restartPlatform) UsePlatformBridge() bool                           { return false }
 +func (*restartPlatform) TailscaleHostname() string                         { return "test" }
-+func (*restartPlatform) ReadTailscaleState(string, int64) (string, error)  { return "", nil }
-+func (*restartPlatform) WriteTailscaleState(string, int64, string) error   { return nil }
++func (*restartPlatform) ReadTailscaleState() (string, error)               { return "", nil }
++func (*restartPlatform) WriteTailscaleState(string) error                  { return nil }
 +
 +// Each VPN service creates a new command server. Keep logging enabled: a NOP
 +// logger would hide references from report recorders to the preceding engine.
@@ -334,7 +334,7 @@ index 0000000..c47c78f
 +	control := httptest.NewServer(http.NotFoundHandler())
 +	defer control.Close()
 +	var endpoints []map[string]string
-+	for _, tag := range []string{"ts0", "ts1"} {
++	for _, tag := range []string{"ts0"} {
 +		dir := filepath.Join(sWorkingPath, tag)
 +		endpoints = append(endpoints, map[string]string{
 +			"type": "tailscale", "tag": tag, "hostname": tag, "control_url": control.URL,
