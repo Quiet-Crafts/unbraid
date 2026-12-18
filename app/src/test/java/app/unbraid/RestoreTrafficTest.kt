@@ -831,10 +831,14 @@ class RestoreTrafficTest {
         val k = OwnServer("k", wg = wg(5).withoutSecrets(), keyless = true)
         val routes = (0 until 497).map { Route("p$it", Location("nord", it + 1, "NL", "Netherlands", city = "C$it")) } + Route("t", tsExit = "100.101.102.103") + Route("k1", wg = k.wg, own = "k", keyless = true)
         val apps = routes.withIndex().associate { (i, r) -> "org.example.a$i" to r.id }
-        val sites = (0 until Sites.MAX).associate { "s$it.example" to routes[it * 7 % routes.size].id }
-        val profiles = (0 until 20).map { app.unbraid.data.Profile("P$it", routes[it].id, apps.mapValues { (_, v) -> if (v.hashCode() % 2 == 0) DIRECT else v }, sites = sites) }
-        val hostile = { n: Int -> Backup.valid(Setup(routes = routes, servers = listOf(k), defaultRoute = "p0", apps = apps, sites = sites, profiles = profiles,
+        // 500 websites a profile: the most that still fits the walk's cap beside 500 app groups, so the costliest walk.
+        val sitesOf = { n: Int -> (0 until n).associate { "s$it.example" to routes[it * 7 % routes.size].id } }
+        val sites = sitesOf(500)
+        val profilesOf = { s: Map<String, String> -> (0 until 20).map { app.unbraid.data.Profile("P$it", routes[it].id, apps.mapValues { (_, v) -> if (v.hashCode() % 2 == 0) DIRECT else v }, sites = s) } }
+        val profiles = profilesOf(sites)
+        val hostileWith = { n: Int, s: Map<String, String> -> Backup.valid(Setup(routes = routes, servers = listOf(k), defaultRoute = "p0", apps = apps, sites = s, profiles = profilesOf(s),
             onNet = mapOf(app.unbraid.data.WIFI to "P1", app.unbraid.data.MOBILE to "P2"), home = headscale.copy(wg = box(n)), version = VERSION)) }
+        val hostile = { n: Int -> hostileWith(n, sites) }
         val timed = { s: Setup, budget: RestoreTraffic.Budget -> val t = System.nanoTime(); val said = RestoreTraffic.check(s, s.copy(defaultRoute = DIRECT, onNet = mapOf(app.unbraid.data.WIFI to "P3"),
             profiles = profiles.map { it.copy(defaultRoute = DIRECT) }), budget = budget); said to (System.nanoTime() - t) / 1_000_000 }
         // A thousand home ranges after every one of 500 app groups: too large to hold, said at once.
@@ -842,6 +846,9 @@ class RestoreTrafficTest {
         val (huge, hugeMs) = timed(hostile(1000), RestoreTraffic.Budget { built++ })
         // Never built: nothing is paid for, beyond the comparisons' first look.
         assertTrue("$hugeMs ms, $built", hugeMs < 2000 && RestoreTraffic.CUT == huge.last().text && built == 0)
+        // Every profile full of websites: too large to walk as well, said at once.
+        val (crowded, crowdedMs) = timed(hostileWith(70, sitesOf(Sites.MAX)), RestoreTraffic.Budget { built++ })
+        assertTrue("$crowdedMs ms, $built", crowdedMs < 2000 && RestoreTraffic.CUT == crowded.last().text && built == 0)
         // The largest that is held: every situation, waiting routes, profiles and networks.
         val big = hostile(70)
         assertTrue(RestoreTraffic.size(big) <= RestoreTraffic.MAX_ENTRIES)

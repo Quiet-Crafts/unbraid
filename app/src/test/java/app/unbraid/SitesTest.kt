@@ -321,7 +321,7 @@ class SitesTest {
         assertNull(siteError(setup, "")); assertNull(siteError(setup, "rai.it"))
         assertEquals("That isn't a website address. Try one like example.com", siteError(setup, "not a site"))
         assertEquals("This website is already on the list", siteError(setup, "https://www.example.com/"))
-        assertEquals("A profile holds up to 500 websites", siteError(setup.copy(sites = (1..Sites.MAX).associate { "s$it.example" to "it" }), "rai.it"))
+        assertEquals("A profile holds up to 5,000 websites", siteError(setup.copy(sites = (1..Sites.MAX).associate { "s$it.example" to "it" }), "rai.it"))
         assertEquals("Italy", siteState(setup, "example.com")); assertEquals("Direct, skips the VPN", siteState(setup, "bank.example"))
         assertEquals("A route that no longer exists", siteState(setup.copy(routes = emptyList()), "example.com"))
         // A website under a blocked one keeps its own route: the most specific rule wins.

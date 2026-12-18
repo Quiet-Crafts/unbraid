@@ -18,7 +18,10 @@ annotation class SavedSites
 
 /** Websites with a route of their own ([Setup.sites]): how an address is written, and how many a profile holds. */
 object Sites {
-    const val MAX = 500
+    /** Measured 2026-12-18: the engine and screens stay smooth far beyond this; 20 full profiles make a backup of about 4.7 MB ([Backup.MAX]). */
+    const val MAX = 5000
+    /** [MAX] as people read it: "5,000". */
+    val MAX_TEXT = String.format(java.util.Locale.ROOT, "%,d", MAX)
     /** The longest text the Add website sheet reads: longer is refused whole, never cut into another address. */
     const val PASTE = 2000
     private val LABEL = Regex("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")

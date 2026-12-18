@@ -3,7 +3,7 @@
 package app.unbraid.data
 
 internal object SiteImport {
-    const val CAP = 128 * 1024
+    const val CAP = 512 * 1024 // a list of Sites.MAX names in hosts format, with comments
     private val addresses = setOf("0.0.0.0", "127.0.0.1", "::1", "::")
     private val space = Regex("\\s+")
     private val cosmetic = Regex("""#[@?$]?#""")

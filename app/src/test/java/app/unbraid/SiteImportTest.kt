@@ -51,7 +51,7 @@ class SiteImportTest {
 
     @Test fun capCountsUtf8BytesAndNeverKeepsAPrefix() {
         val prefix = "ok.example\n#"
-        val full = prefix + "x".repeat(128 * 1024 - prefix.length)
+        val full = prefix + "x".repeat(SiteImport.CAP - prefix.length)
         assertEquals(setOf("ok.example"), parse(full).names)
         assertNull(SiteImport.parse(full + "x", emptyMap()))
         assertNull(SiteImport.parse(full.dropLast(1) + "é", emptyMap()))
@@ -86,18 +86,18 @@ class SiteImportTest {
     }
 
     @Test fun allNewNamesMustFitAtConfirmTime() {
-        val almost = Setup(sites = (1..499).associate { "s$it.example" to DIRECT })
+        val almost = Setup(sites = (1 until Sites.MAX).associate { "s$it.example" to DIRECT })
         val one = SiteImport.Batch(null, setOf("last.example"))
-        assertEquals(500, almost.editing(null, one::add).sites.size)
+        assertEquals(Sites.MAX, almost.editing(null, one::add).sites.size)
         assertEquals(almost, almost.editing(null, SiteImport.Batch(null, preview.names)::add))
-        assertEquals(500, Sites.MAX)
+        assertEquals(5000, Sites.MAX)
     }
 
-    @Test fun backupAccepts500WebsitesInAProfileAndRefuses501() {
+    @Test fun backupAcceptsAFullProfileOfWebsitesAndRefusesOneMore() {
         fun backup(n: Int) = Setup(version = VERSION, defaultRoute = DIRECT,
             profiles = listOf(Profile("Trip", DIRECT, sites = (1..n).associate { "s$it.example" to BLOCK })))
-        val full = backup(500)
+        val full = backup(Sites.MAX)
         assertEquals(full.profiles, Backup.read(Backup.export(full, "test", 0)).setup.profiles)
-        assertTrue(runCatching { Backup.valid(backup(501)) }.exceptionOrNull() is Backup.Failed)
+        assertTrue(runCatching { Backup.valid(backup(Sites.MAX + 1)) }.exceptionOrNull() is Backup.Failed)
     }
 }

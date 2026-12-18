@@ -37,8 +37,8 @@ object Backup {
     private const val SUM = 32
     private const val TAG = 16
     private val HEAD = MAGIC.size + 5 + SALT + NONCE + CHECK + 4
-    /** No setup comes near this; a larger file is refused before it is read whole. */
-    const val MAX = 4 shl 20
+    /** No setup comes near this (20 profiles of [Sites.MAX] long website names are about 4.7 MB); a larger file is refused before it is read whole. */
+    const val MAX = 8 shl 20
     /** The most app choices a setup may hold for the restore sheet to check it in full; a backup with more still opens. */
     const val MAX_APPS = 5000
     /** The most routes, and the most own servers, a setup may hold ([valid]). */

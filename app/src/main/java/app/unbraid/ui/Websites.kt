@@ -114,7 +114,7 @@ internal fun siteNote(id: String) = when (id) {
 /** Why [raw] can't be added as a website of [s], or null when it can (or nothing is typed yet). */
 internal fun siteError(s: Setup, raw: String): String? = if (raw.isBlank()) null else Sites.refusal(raw) ?: when {
     Sites.clean(raw) in s.sites -> "This website is already on the list"
-    s.sites.size >= Sites.MAX -> "A profile holds up to ${Sites.MAX} websites"
+    s.sites.size >= Sites.MAX -> "A profile holds up to ${Sites.MAX_TEXT} websites"
     else -> null
 }
 
@@ -168,7 +168,7 @@ internal fun AddSiteBar(ui: Ui, setup: Setup, profile: String?, onAdd: () -> Uni
         }
     }
     if (importing) ImportSiteSheet(ui, setup, profile) { importing = false }
-    if (!room) Text("This profile is full (${Sites.MAX} websites). Remove one to add another.", style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = Gutter))
+    if (!room) Text("This profile is full (${Sites.MAX_TEXT} websites). Remove one to add another.", style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = Gutter))
     Row(Modifier.fillMaxWidth().padding(Gutter), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
         Secondary("Import list", { importing = true })
         Box(
@@ -181,7 +181,7 @@ internal fun AddSiteBar(ui: Ui, setup: Setup, profile: String?, onAdd: () -> Uni
     }
 }
 
-private fun siteCount(n: Int) = if (n == 1) "1 website" else "$n websites"
+private fun siteCount(n: Int) = if (n == 1) "1 website" else "${String.format(java.util.Locale.ROOT, "%,d", n)} websites"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
