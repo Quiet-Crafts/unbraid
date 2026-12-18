@@ -2,6 +2,8 @@
 
 package app.unbraid.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandVertically
@@ -35,18 +37,21 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
@@ -54,6 +59,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.APP
 import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
@@ -61,7 +67,11 @@ import app.unbraid.data.builtIn
 import app.unbraid.data.Route
 import app.unbraid.data.SavedSites
 import app.unbraid.data.Setup
+import app.unbraid.data.SiteImport
 import app.unbraid.data.Sites
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** The website tile that takes a website's own route away. */
 internal const val NO_ROUTE = "none"
@@ -148,9 +158,19 @@ internal fun siteRoom(s: Setup) = s.sites.size < Sites.MAX
 
 /** Add website, under the list: the same square as the add button on Routes. Greyed, and not tappable, at the most a profile holds. */
 @Composable
-internal fun AddSiteBar(room: Boolean, onAdd: () -> Unit) =
+internal fun AddSiteBar(ui: Ui, setup: Setup, profile: String?, onAdd: () -> Unit) {
+    val room = siteRoom(setup)
+    var importing by rememberSaveable { mutableStateOf(false) }
+    val undo by ui.siteUndo.collectAsStateWithLifecycle()
+    undo?.let { batch ->
+        Notice(Icons.link, Ink.accent, "Blocked ${siteCount(batch.names.size)}", "Undo", dismiss = { ui.siteUndo.compareAndSet(batch, null) }, live = true) {
+            ui.undoSites(batch)
+        }
+    }
+    if (importing) ImportSiteSheet(ui, setup, profile) { importing = false }
+    if (!room) Text("This profile is full (${Sites.MAX} websites). Remove one to add another.", style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = Gutter))
     Row(Modifier.fillMaxWidth().padding(Gutter), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-        if (!room) Text("${Sites.MAX} websites is the most. Remove one to add another.", style = Type.caption, color = Ink.dim, modifier = Modifier.weight(1f))
+        Secondary("Import list", { importing = true })
         Box(
             Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(if (room) Ink.accent else Ink.surfaceHigh)
                 // Nothing to add at the limit: no button role and no tap for a control that could only do nothing.
@@ -159,6 +179,74 @@ internal fun AddSiteBar(room: Boolean, onAdd: () -> Unit) =
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.add, null, Modifier.size(24.dp), tint = if (room) Ink.onAccent else Ink.faint) }
     }
+}
+
+private fun siteCount(n: Int) = if (n == 1) "1 website" else "$n websites"
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ImportSiteSheet(ui: Ui, setup: Setup, profile: String?, onDismiss: () -> Unit) {
+    val target by rememberSaveable { mutableStateOf(profile) }
+    var raw by rememberSaveable { mutableStateOf("") }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    var reading by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            reading = true
+            val text = withContext(Dispatchers.IO) { readCapped(context.contentResolver, uri, SiteImport.CAP) }
+            raw = text.orEmpty()
+            error = if (text == null) "Couldn't read that file. Choose a text file up to 128 KiB." else null
+            reading = false
+        }
+    }
+    // Clear the old preview immediately so a tap can't confirm the previous text while a large list is checked.
+    var preview by remember(raw, setup.sites) { mutableStateOf<SiteImport.Preview?>(null) }
+    val tooLarge = "This list is too large. The limit is 128 KiB."
+    LaunchedEffect(raw, setup.sites) {
+        val text = raw
+        preview = withContext(Dispatchers.Default) { SiteImport.parse(text, setup.sites) }
+        if (preview == null) error = tooLarge
+    }
+    val names = preview?.names.orEmpty()
+    val room = Sites.MAX - setup.sites.size
+    val problem = when {
+        target != profile -> "The profile changed. Reopen Import list to start again."
+        error != null -> error
+        names.size > room -> "You can add ${siteCount(room)}. Shorten the list or remove websites first."
+        else -> null
+    }
+    ModalBottomSheet(onDismiss, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text) {
+        Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Import list", style = Type.title.copy(fontSize = Type.headline.fontSize * 0.5f))
+            if (setup.profiles.isNotEmpty()) Text(target?.let { "Profile: $it" } ?: "Current setup", style = Type.sub, color = Ink.dim)
+            OutlinedTextField(
+                raw, {
+                    error = if (SiteImport.tooLarge(it)) tooLarge else null
+                    if (error == null) raw = it
+                }, Modifier.fillMaxWidth(), enabled = !reading, minLines = 3, maxLines = 6,
+                label = { Text("One website per line", style = Type.caption) }, textStyle = Type.body,
+                colors = inkFieldColors(), shape = RoundedCornerShape(16.dp),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
+            )
+            Secondary("Open file", { pick.launch(arrayOf("text/*", "application/octet-stream")) }, enabled = !reading)
+            preview?.let { list ->
+                val action = if (names.size > room) "${siteCount(names.size)} to block" else "${siteCount(names.size)} will be blocked"
+                Text("$action · ${list.listed.size} already listed · ${list.skipped.size} skipped", style = Type.sub)
+                list.skipped.take(3).forEach {
+                    Text("Line ${it.line}: ${shortName(it.text)} · ${it.reason}", style = Type.caption, color = Ink.dim)
+                }
+            }
+            problem?.let { Text(it, style = Type.caption, color = Ink.bad) }
+            Text(siteNote(BLOCK)!!, style = Type.caption, color = Ink.dim)
+            Primary("Block ${siteCount(names.size)}", {
+                if (ui.blockSites(names, target)) onDismiss() else error = "Couldn't add these websites. Close the list and try again."
+            }, enabled = !reading && problem == null && names.isNotEmpty())
+            Secondary("Cancel", onDismiss, color = Ink.dim)
+        }
+    }
+}
 
 /** The Websites list: [shown] of the setup's addresses, each opening the same route tiles as an app; then what a rule covers. */
 internal fun LazyListScope.websites(

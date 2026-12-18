@@ -1,0 +1,64 @@
+@file:OptIn(SavedSites::class)
+
+package app.unbraid.data
+
+internal object SiteImport {
+    const val CAP = 128 * 1024
+    private val addresses = setOf("0.0.0.0", "127.0.0.1", "::1", "::")
+    private val space = Regex("\\s+")
+    private val cosmetic = Regex("""#[@?$]?#""")
+
+    data class Skipped(val line: Int, val text: String, val reason: String)
+    data class Preview(val names: Set<String>, val listed: Set<String>, val skipped: List<Skipped>)
+
+    /** Null means the entire input was too large. Count each name once, in the form the Add sheet saves. */
+    fun parse(text: String, sites: Map<String, String>): Preview? {
+        if (tooLarge(text)) return null
+        val names = linkedSetOf<String>()
+        val listed = linkedSetOf<String>()
+        val skipped = mutableListOf<Skipped>()
+        text.removePrefix("\uFEFF").lineSequence().forEachIndexed { index, raw ->
+            val hash = raw.indexOf('#')
+            val filter = hash > 0 && !raw[hash - 1].isWhitespace() && cosmetic.matchesAt(raw, hash)
+            val line = (if (filter || hash < 0) raw else raw.substring(0, hash)).trim()
+            if (line.isEmpty() || line.startsWith('!')) return@forEachIndexed
+            val parts = line.split(space)
+            val candidates = when {
+                parts.size == 1 -> parts
+                parts.first() in addresses -> parts.subList(1, parts.size)
+                else -> listOf(line)
+            }
+            for (candidate in candidates) {
+                if (candidate.startsWith('#')) break // A trailing comment after a cosmetic filter.
+                val reason = when {
+                    candidate.any { it in "*^$#" } || "||" in candidate || "@@" in candidate -> "Unsupported filter"
+                    candidate.any { it.isWhitespace() } -> "Expected a name or a blocking address"
+                    else -> runCatching { Sites.refusal(candidate)?.substringBefore(": ")?.substringBefore(". ") }
+                        .getOrDefault("Invalid name")
+                }
+                val name = if (reason == null) runCatching { Sites.clean(candidate) }.getOrNull() else null
+                when {
+                    name == null -> skipped += Skipped(index + 1, candidate, reason ?: "Invalid name")
+                    name in sites -> listed += name
+                    else -> names += name
+                }
+            }
+        }
+        return Preview(names, listed, skipped)
+    }
+
+    // Each UTF-16 code unit needs at most three UTF-8 bytes. Avoid encoding short edits.
+    fun tooLarge(text: String) = text.length > CAP || (text.length > CAP / 3 && text.toByteArray().size > CAP)
+
+    /** The exact additions from the preview. Refuse a stale preview, including editing's fallback to live. */
+    class Batch(val target: String?, val names: Set<String>) {
+        fun add(p: Profile): Profile {
+            if (p.name != target.orEmpty() || names.isEmpty() || names.size > Sites.MAX - p.sites.size || names.any { it in p.sites }) return p
+            return p.copy(sites = p.sites + names.associateWith { BLOCK })
+        }
+
+        fun undo(s: Setup) = s.editing(target) { p ->
+            if (p.name != target.orEmpty()) p else p.copy(sites = p.sites - names.filter { p.sites[it] == BLOCK }.toSet())
+        }
+    }
+}

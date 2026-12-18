@@ -831,7 +831,7 @@ class RestoreTrafficTest {
         val k = OwnServer("k", wg = wg(5).withoutSecrets(), keyless = true)
         val routes = (0 until 497).map { Route("p$it", Location("nord", it + 1, "NL", "Netherlands", city = "C$it")) } + Route("t", tsExit = "100.101.102.103") + Route("k1", wg = k.wg, own = "k", keyless = true)
         val apps = routes.withIndex().associate { (i, r) -> "org.example.a$i" to r.id }
-        val sites = (0 until Sites.MAX).associate { "s$it.example" to routes[it * 7].id }
+        val sites = (0 until Sites.MAX).associate { "s$it.example" to routes[it * 7 % routes.size].id }
         val profiles = (0 until 20).map { app.unbraid.data.Profile("P$it", routes[it].id, apps.mapValues { (_, v) -> if (v.hashCode() % 2 == 0) DIRECT else v }, sites = sites) }
         val hostile = { n: Int -> Backup.valid(Setup(routes = routes, servers = listOf(k), defaultRoute = "p0", apps = apps, sites = sites, profiles = profiles,
             onNet = mapOf(app.unbraid.data.WIFI to "P1", app.unbraid.data.MOBILE to "P2"), home = headscale.copy(wg = box(n)), version = VERSION)) }
@@ -843,7 +843,7 @@ class RestoreTrafficTest {
         // Never built: nothing is paid for, beyond the comparisons' first look.
         assertTrue("$hugeMs ms, $built", hugeMs < 2000 && RestoreTraffic.CUT == huge.last().text && built == 0)
         // The largest that is held: every situation, waiting routes, profiles and networks.
-        val big = hostile(150)
+        val big = hostile(70)
         assertTrue(RestoreTraffic.size(big) <= RestoreTraffic.MAX_ENTRIES)
         // The estimate made before building is above what the config holds.
         fun entries(x: kotlinx.serialization.json.JsonElement): Int = when (x) { is kotlinx.serialization.json.JsonArray -> x.sumOf(::entries); is kotlinx.serialization.json.JsonObject -> x.values.sumOf(::entries); else -> 1 }

@@ -10,6 +10,7 @@ import app.unbraid.data.Profile
 import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
+import app.unbraid.data.SiteImport
 import app.unbraid.data.VERSION
 import app.unbraid.data.WgConf
 import app.unbraid.data.WgLink
@@ -88,6 +89,24 @@ class BlockTest {
         assertEquals("none", RoutingProbe.connect(probeRoute, probeDns, "com.a", "www.ads.example"))
         // The website with a route keeps it.
         assertEquals("r-us", c.rules().single { it.strings("domain") == listOf("example.com") && it["outbound"] != null }.text("outbound"))
+    }
+
+    @Test fun aLargeImportRejectsEveryNameButKeepsARoutedChildReachable() {
+        val base = setup.copy(apps = emptyMap(), sites = mapOf("cdn.s1.example" to "us"))
+        val names = SiteImport.parse((1..300).joinToString("\n") { "s$it.example" }, base.sites)!!.names
+        assertEquals(300, names.size)
+        val imported = base.editing(null, SiteImport.Batch(null, names)::add)
+        val c = compile(imported)
+        val dns = c.dns()
+        val fake = dns.indexOfFirst { it.text("server") == "fake" }
+        assertTrue(fake > 0)
+        val denied = dns.take(fake).single { it.text("action") == "reject" && it["rules"] != null }
+        assertEquals(names, denied["rules"]!!.jsonArray.first().jsonObject.strings("domain")!!.toSet())
+        val rejected = c.rules().filter { it.text("action") == "reject" }.flatMap { it.strings("domain").orEmpty() }
+        assertEquals(names, rejected.toSet())
+        val (lookups, routes) = RoutingProbe.compiled(imported, null)
+        assertEquals("r-us", RoutingProbe.connect(routes, lookups, "com.a", "cdn.s1.example"))
+        assertEquals("none", RoutingProbe.connect(routes, lookups, "com.a", "s1.example"))
     }
 
     /** The engine accepts a blocked website with a route of its own under it: a lookup refusal that leaves names out. */

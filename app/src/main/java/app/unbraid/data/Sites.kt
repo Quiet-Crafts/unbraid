@@ -18,7 +18,7 @@ annotation class SavedSites
 
 /** Websites with a route of their own ([Setup.sites]): how an address is written, and how many a profile holds. */
 object Sites {
-    const val MAX = 50
+    const val MAX = 500
     /** The longest text the Add website sheet reads: longer is refused whole, never cut into another address. */
     const val PASTE = 2000
     private val LABEL = Regex("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")

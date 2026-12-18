@@ -28,6 +28,7 @@ import app.unbraid.data.clearAppWait
 import app.unbraid.data.deadline
 import app.unbraid.data.resolveWaiting
 import app.unbraid.data.BLOCK
+import app.unbraid.data.SiteImport
 import app.unbraid.data.checkedApps
 import app.unbraid.data.DIRECT
 import app.unbraid.stats.Stats
@@ -61,6 +62,7 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -1547,6 +1549,26 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     fun site(site: String, routeId: String?) {
         if (routeId != null && setup.value.route(routeId)?.socks5 != null) return
         editRoutes { p -> p.copy(sites = if (routeId == null) p.sites - site else p.sites + (site to routeId)) }
+    }
+
+    internal val siteUndo = MutableStateFlow<SiteImport.Batch?>(null)
+
+    internal fun blockSites(names: Set<String>, target: String?): Boolean {
+        if ((viewing.value ?: setup.value.profile) != target) return false
+        val batch = SiteImport.Batch(target, names)
+        var added = false
+        editRoutes { p -> batch.add(p).also { added = it !== p } }
+        if (!added || store.unreadable.value) return false
+        siteUndo.value = batch
+        viewModelScope.launch {
+            delay(10_000)
+            siteUndo.compareAndSet(batch, null)
+        }
+        return true
+    }
+
+    internal fun undoSites(batch: SiteImport.Batch) {
+        if (siteUndo.compareAndSet(batch, null)) store.edit(batch::undo)
     }
 
     /** App [a] gives up its own route and follows the default of the profile being viewed. */

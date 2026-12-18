@@ -28,9 +28,9 @@ import kotlinx.coroutines.withContext
 
 private const val CAP = 64 * 1024
 
-/** The text behind [uri], or null when it can't be read or is over 64 KB; never reads more than the cap plus one byte. */
-internal fun readCapped(cr: ContentResolver, uri: Uri): String? =
-    runCatching { cr.openInputStream(uri)?.use { it.readNBytes(CAP + 1) } }.getOrNull()?.takeIf { it.size <= CAP }?.toString(Charsets.UTF_8)
+/** The text behind [uri], or null when it can't be read or is over [cap] bytes; never reads more than the cap plus one byte. */
+internal fun readCapped(cr: ContentResolver, uri: Uri, cap: Int = CAP): String? =
+    runCatching { cr.openInputStream(uri)?.use { it.readNBytes(cap + 1) } }.getOrNull()?.takeIf { it.size <= cap }?.toString(Charsets.UTF_8)
 
 /** Import prompts waiting for input. Held by [Ui] so rotation keeps them; in memory only, since they hold passwords and keys. */
 @Stable

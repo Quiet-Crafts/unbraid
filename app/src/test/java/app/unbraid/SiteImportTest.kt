@@ -1,0 +1,103 @@
+package app.unbraid
+
+import app.unbraid.data.BLOCK
+import app.unbraid.data.Backup
+import app.unbraid.data.DIRECT
+import app.unbraid.data.Profile
+import app.unbraid.data.Setup
+import app.unbraid.data.SiteImport
+import app.unbraid.data.Sites
+import app.unbraid.data.VERSION
+import org.junit.Assert.*
+import org.junit.Test
+
+class SiteImportTest {
+    private fun parse(text: String) = SiteImport.parse(text, emptyMap())!!
+
+    @Test fun plainNamesAndHostsUseTheSameSpellingAsAdd() {
+        val list = parse("\uFEFF# comment\r\n ! comment\r\n \t\r\nExample.com # home\r\n" +
+            "0.0.0.0\twww.example.com\n127.0.0.1  news.example\n::1\tmünchen.de\n:: xn--mnchen-3ya.de\n" +
+            "0.0.0.0 ads.example\n:: more.example\nhttps://WWW.shop.example/items#here")
+        assertEquals(setOf("example.com", "news.example", "xn--mnchen-3ya.de", "ads.example", "more.example", "shop.example"), list.names)
+        assertTrue(list.skipped.isEmpty())
+        assertTrue(list.listed.isEmpty())
+    }
+
+    @Test fun badLinesAreReportedWithoutTurningFiltersIntoWebsites() {
+        val bad = listOf("192.0.2.1 ads.example", "2001:db8::1 news.example", "*.bad.example", "||bad.example", "bad.example^",
+            "bad.example\$all", "@@bad.example", "192.0.2.1", "co.uk", "single", "one.example\ttwo.example", "https://bad.example/*")
+        val list = parse("# heading\n" + bad.joinToString("\n") + "\nok.example")
+        assertEquals(setOf("ok.example"), list.names)
+        assertEquals(bad, list.skipped.map { it.text })
+        assertEquals(2, list.skipped.first().line)
+        assertTrue(list.skipped.all { it.reason.isNotBlank() })
+    }
+
+    @Test fun cosmeticFiltersAreSkippedButTrailingCommentsAreAllowed() {
+        val filters = listOf("example.com##.ad", "example.com#@#.ad", "example.com#?#x", "example.com#\$#x")
+        val list = parse(filters.joinToString("\n") + "\nother.example # note\n0.0.0.0 a.com #x")
+        assertEquals(setOf("other.example", "a.com"), list.names)
+        assertEquals(filters, list.skipped.map { it.text })
+        assertTrue(list.skipped.all { it.reason == "Unsupported filter" })
+    }
+
+    @Test fun hostsLinesCheckEachNameButBareNamesNeedSeparateLines() {
+        val list = SiteImport.parse("0.0.0.0 a.example b.example c.example\n" +
+            "::1 www.A.example\tsingle vpn.example bad.example##.ad d.example # ignore.example\ne.example f.example", existing)!!
+        assertEquals(setOf("a.example", "b.example", "c.example", "d.example"), list.names)
+        assertEquals(setOf("vpn.example"), list.listed)
+        assertEquals(listOf(2 to "single", 2 to "bad.example##.ad", 3 to "e.example f.example"), list.skipped.map { it.line to it.text })
+    }
+
+    @Test fun capCountsUtf8BytesAndNeverKeepsAPrefix() {
+        val prefix = "ok.example\n#"
+        val full = prefix + "x".repeat(128 * 1024 - prefix.length)
+        assertEquals(setOf("ok.example"), parse(full).names)
+        assertNull(SiteImport.parse(full + "x", emptyMap()))
+        assertNull(SiteImport.parse(full.dropLast(1) + "é", emptyMap()))
+    }
+
+    private val existing = mapOf("vpn.example" to "nl", "direct.example" to DIRECT, "old.example" to BLOCK)
+    private val saved = Setup(profile = "Home", profiles = listOf(Profile("Home", DIRECT), Profile("Trip", DIRECT, sites = existing)))
+    private val preview = SiteImport.parse("www.vpn.example\nvpn.example\ndirect.example\nold.example\na.example\nb.example", existing)!!
+    private val batch = SiteImport.Batch("Trip", preview.names)
+
+    @Test fun oneEditOfAnInactiveProfileKeepsEveryExistingRoute() {
+        assertEquals(existing.keys, preview.listed)
+        assertEquals(setOf("a.example", "b.example"), preview.names)
+        var edits = 0
+        val result = saved.editing("Trip") { edits++; batch.add(it) }
+        assertEquals(1, edits)
+        assertEquals(saved.sites, result.sites)
+        assertEquals(existing + mapOf("a.example" to BLOCK, "b.example" to BLOCK), result.viewAs("Trip").sites)
+        assertEquals(saved, saved.editing("Home", batch::add))
+        val removed = saved.copy(profiles = saved.profiles.take(1))
+        assertEquals(removed, removed.editing("Trip", batch::add))
+        assertEquals(removed, batch.undo(removed))
+        val changed = saved.site("Trip", "a.example", "nl")
+        assertEquals(changed, changed.editing("Trip", batch::add))
+    }
+
+    @Test fun undoOnlyRemovesNewNamesStillBlockedInTheOriginalProfile() {
+        val result = saved.editing("Trip", batch::add).site("Trip", "a.example", "nl").site("Home", "b.example", BLOCK)
+        val undone = batch.undo(result)
+        assertEquals(existing + ("a.example" to "nl"), undone.viewAs("Trip").sites)
+        assertEquals(mapOf("b.example" to BLOCK), undone.sites)
+    }
+
+    @Test fun allNewNamesMustFitAtConfirmTime() {
+        val almost = Setup(sites = (1..499).associate { "s$it.example" to DIRECT })
+        val one = SiteImport.Batch(null, setOf("last.example"))
+        assertEquals(500, almost.editing(null, one::add).sites.size)
+        assertEquals(almost, almost.editing(null, SiteImport.Batch(null, preview.names)::add))
+        assertEquals(500, Sites.MAX)
+    }
+
+    @Test fun backupAccepts500WebsitesInAProfileAndRefuses501() {
+        fun backup(n: Int) = Setup(version = VERSION, defaultRoute = DIRECT,
+            profiles = listOf(Profile("Trip", DIRECT, sites = (1..n).associate { "s$it.example" to BLOCK })))
+        val full = backup(500)
+        assertEquals(full.profiles, Backup.read(Backup.export(full, "test", 0)).setup.profiles)
+        assertTrue(runCatching { Backup.valid(backup(501)) }.exceptionOrNull() is Backup.Failed)
+    }
+}

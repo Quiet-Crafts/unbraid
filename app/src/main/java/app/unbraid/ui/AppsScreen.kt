@@ -280,7 +280,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
         overline = if (disclosed) "${apps.size} installed" else "", title = "Apps", sub = listOfNotNull("$routed routed · $direct direct".takeIf { disclosed }, "$blocked blocked".takeIf { disclosed && blocked > 0 }, setup.sites.size.takeIf { it > 0 }?.let { if (it == 1) "1 website" else "$it websites" }).joinToString(" · "),
         search = searchControls.takeUnless { scrollControls },
         // Websites are added from the bar under their list, where Profiles has Add profile.
-        bottom = if (!sites) null else { { AddSiteBar(siteRoom(setup)) { addSite = true } } },
+        bottom = if (!sites) null else { { AddSiteBar(ui, setup, routes.profileName) { addSite = true } } },
         belowSearch = {
             // A switch the engine refused is the whole setup's, not this list's: said over the list, as Routes says it, with
             // Try again — never as a row of it, where scrolling down and tapping Use would leave the news above the screen.
