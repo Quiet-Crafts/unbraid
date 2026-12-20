@@ -135,4 +135,28 @@ class TsDevicesTest {
         assertEquals("seen 47 h ago", TsDevices.seen(now - 47 * 3_600, now))
         assertEquals("seen 2 days ago", TsDevices.seen(now - 48 * 3_600, now))
     }
+
+    /** Sending follows Tailscale's own verdict (canReceiveFiles); this phone, shared-out and id-less peers are never targets. */
+    @Test fun taildropEligibilityFollowsCanReceiveFiles() {
+        fun p(id: String, name: String, can: Boolean, sharee: Boolean = false) = TsPeer(id, name, "$name.example.ts.net.", "linux", listOf("100.64.0.9"), true, false, false, sharee, 0, can)
+        assertFalse(peer("x", "x").canReceiveFiles) // unknown reads false
+        val self = p("self", "phone", true)
+        val groups = listOf(
+            TsGroup("ana", "", listOf(self, p("own", "own", true), p("off", "off", false), p("lent", "lent", true, sharee = true), p("", "noid", true))),
+            TsGroup("bob", "", listOf(p("granted", "granted", true), p("tagged", "tagged", true), p("nogrant", "nogrant", false))),
+        )
+        val dir = TsDevices.directory("Running", self, groups, null)!!
+        assertEquals(setOf("own", "granted", "tagged"), TsDevices.sendTargets(dir).map { it.id }.toSet())
+        assertEquals("own", TsDevices.sendTarget(dir, "own")?.id)
+        listOf("self", "off", "lent", "", "nogrant", "missing").forEach { assertNull(it, TsDevices.sendTarget(dir, it)) }
+        // A stale engine's list: nothing is a target once the directory is forgotten, and a clear wins over an old publish.
+        val slot = TsDeviceSlot()
+        slot.publish(slot.begin(), dir)
+        assertEquals("own", TsDevices.sendTarget(slot.flow.value, "own")?.id)
+        val old = slot.begin(); slot.forget(); slot.publish(old, dir)
+        assertNull(TsDevices.sendTarget(slot.flow.value, "own"))
+        assertTrue(TsDevices.sendTargets(null).isEmpty())
+        // Devices and exits keep listing as before.
+        assertEquals(5, dir.others)
+    }
 }

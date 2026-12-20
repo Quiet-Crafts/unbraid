@@ -7,10 +7,12 @@ import app.unbraid.ui.filterSummary
 import app.unbraid.ui.defaultHolder
 import app.unbraid.ui.removeServerText
 import app.unbraid.ui.tailscaleHubSub
+import app.unbraid.ui.taildropRow
 import app.unbraid.data.CarriesDefault
 import org.junit.Test
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 
 class SettingsTextsTest {
@@ -71,5 +73,21 @@ class SettingsTextsTest {
         assertEquals("Connected", tailscaleHubSub(true, false, "Connected"))
         assertEquals("Exit node only · Sign-in needed", tailscaleHubSub(false, true, "Sign-in needed"))
         assertEquals("Off", tailscaleHubSub(false, false, "Reach your tailnet from every app"))
+    }
+
+    /** File sharing needs Reach your tailnet; an exit node alone never turns it on, and the text says nothing of transfers until the switch is on. */
+    @Test fun taildropNeedsReachEvenWithATailscaleExit() {
+        val on = taildropRow(reach = true, exitNode = false, signedIn = true, choice = false, saveFailed = false)!!
+        assertTrue(on.enabled); assertEquals(false, on.checked)
+        assertTrue(taildropRow(true, false, true, true, false)!!.checked)
+        val exit = taildropRow(reach = false, exitNode = true, signedIn = true, choice = true, saveFailed = false)!!
+        assertEquals(false, exit.enabled); assertEquals(false, exit.checked)
+        assertEquals("Off while Reach your tailnet is off. An exit node alone does not turn this on.", exit.sub)
+        val none = taildropRow(reach = false, exitNode = false, signedIn = true, choice = true, saveFailed = false)!!
+        assertEquals(false, none.enabled); assertEquals("Off while Reach your tailnet is off.", none.sub)
+        assertNull(taildropRow(true, false, signedIn = false, choice = false, saveFailed = false))
+        assertEquals("Couldn't save this choice. Try again.", taildropRow(true, false, true, false, true)!!.sub)
+        assertTrue(taildropRow(true, false, true, true, false)!!.sub.contains("arrive in Downloads"))
+        assertTrue(taildropRow(true, false, true, false, false)!!.sub.contains("Send and receive"))
     }
 }

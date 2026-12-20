@@ -1,0 +1,1164 @@
+Changes to sing-box v1.14.7 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-20:
+A free-space floor for Taildrop receive, on top of sing-box-z-taildrop-receive.patch. The endpoint option
+taildrop_min_free_bytes (1 GiB when omitted or not positive) is the space that must stay free on the inbox volume. An
+upload is refused with HTTP 507 before anything is read when the measured free space is below the floor, or when its
+declared length (the part still to be written, for a resume) would take it below. Free space is measured again after
+every MiB written by all uploads together; a copy that would go below stops with 507 and its partial file is removed.
+On unix a failed measurement counts as no space; where it cannot be measured at all (not unix) the floor is not
+enforced. A restart from zero counts its own leftover partial as free. The body of a request refused for space is
+never read: the response is written, the read deadline expires at once and the connection is closed, so a peer cannot
+keep the engine reading. A write the disk refuses (ENOSPC, EDQUOT) is the same no-space case. Each read of an admitted
+upload waits at most 2 minutes for the sender; a stalled upload then fails and its partial stays for a resume. At most
+32 uploads are admitted at once per endpoint, at most 8 of them from one sender; the next gets HTTP 429 with a fixed
+reason and its body is not read either. An upload that receives less than 64 KiB in a 2-minute window fails like a
+stall. Leftover partial files are deleted after 15 minutes instead of an hour; an attempt that writes nothing gives a
+partial no new time (one that made progress gets a full window again), and a partial is removed 24 hours after its first admission (no timer runs past that), stopping its upload if one is still
+running. The place an upload holds is released even when the notification call fails. Space refusals and failed
+uploads are logged once, then at most one line a minute with a count. An admitted upload also measures free space every 30
+seconds while it waits for the sender; two low measurements in a row stop it with 507 and remove its partial.
+
+Why: the owner's rule that receiving files must never fill the phone (1 GB floor), and private storage is not left
+holding unfinished files, and one sender (or a stalled or trickling upload) cannot hold every place.
+
+Tests: TestTaildropFreeSpaceFloorRefusesBeforeWrite TestTaildropFreeSpaceFloorStopsCopy TestTaildropUnknownFreeSpaceAdmits
+TestTaildropFreeBytesMeasuresTheVolume TestTaildropFloorDefaultsToOneGigabyte TestTaildropPartialsLiveFifteenMinutes
+TestTaildropFreeSpaceIsMeasuredAcrossUploads TestTaildropRestartCountsItsOwnPartialAsFree
+TestTaildropSpaceRefusalClosesTheConnection
+TestTaildropDiskFullIsNoSpace TestTaildropStalledUploadTimesOut TestTaildropAtMost32UploadsAtOnce
+TestTaildropOneSenderHoldsAtMostItsShare TestTaildropTrickleEndsLikeAStall TestTaildropEmptyResumeKeepsTheOldTimer
+TestTaildropPartialHasAnAgeLimit TestTaildropPlaceFreedWhenTheNotificationPanics TestTaildropRepeatedRefusalsAreLoggedRarely
+TestTaildropUnknownAgeIsNotTooOld TestTaildropProgressThenFailureRestartsTheTimer TestTaildropNoTimerOutlivesThePartialsAge
+TestTaildropWaitingUploadIsMeasured TestTaildropFloorCheckAfterTheCopyIsNoSpace TestTaildropOneFailedMeasurementIsNotEnough
+
+diff --git a/option/tailscale.go b/option/tailscale.go
+index 9d850c1..b649daf 100644
+--- a/option/tailscale.go
++++ b/option/tailscale.go
+@@ -35,6 +35,7 @@ type TailscaleEndpointOptions struct {
+ 	SSHServer                  *TailscaleSSHServerOptions `json:"ssh_server,omitempty"`
+ 	TaildropDirectory          string                     `json:"taildrop_directory,omitempty"`
+ 	TaildropReceive            bool                       `json:"taildrop_receive,omitempty"`
++	TaildropMinFreeBytes       int64                      `json:"taildrop_min_free_bytes,omitempty"`
+ }
+ 
+ type _TailscaleSSHServerOptions struct {
+diff --git a/protocol/tailscale/endpoint.go b/protocol/tailscale/endpoint.go
+index 87a4b1e..f6b2037 100644
+--- a/protocol/tailscale/endpoint.go
++++ b/protocol/tailscale/endpoint.go
+@@ -244,7 +244,7 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
+ 		relayServerPort:            options.RelayServerPort,
+ 		relayServerStaticEndpoints: options.RelayServerStaticEndpoints,
+ 		sshServerOptions:           options.SSHServer,
+-		taildrop:                   newTaildropManager(ctx, logger, tag, taildropDirectory, options.TaildropReceive, platformInterface),
++		taildrop:                   newTaildropManager(ctx, logger, tag, taildropDirectory, options.TaildropReceive, options.TaildropMinFreeBytes, platformInterface),
+ 		udpTimeout:                 udpTimeout,
+ 		icmpTimeout:                C.ICMPTimeout,
+ 		systemInterface:            options.SystemInterface,
+diff --git a/protocol/tailscale/taildrop.go b/protocol/tailscale/taildrop.go
+index bd708ba..afaae80 100644
+--- a/protocol/tailscale/taildrop.go
++++ b/protocol/tailscale/taildrop.go
+@@ -38,21 +38,37 @@ import (
+ )
+ 
+ const (
+-	taildropPartialSuffix      = ".partial"
+-	taildropDeletedSuffix      = ".deleted"
+-	taildropBlockSize          = 64 << 10
+-	taildropDeleteDelay        = time.Hour
+-	taildropDeleteRetryDelay   = 5 * time.Second
+-	taildropRejectDrainTimeout = 3 * time.Second
+-	taildropNotificationTypeID = 11
++	taildropPartialSuffix       = ".partial"
++	taildropDeletedSuffix       = ".deleted"
++	taildropBlockSize           = 64 << 10
++	taildropDeleteDelay         = time.Hour
++	taildropPartialDelay        = 15 * time.Minute // Unbraid: leftover partials go after 15 minutes, not an hour
++	taildropMinFreeDefault      = 1 << 30          // Unbraid: the free-space floor when the option is omitted
++	taildropFreeCheckBytes      = 1 << 20          // Unbraid: free space is measured again after every MiB written
++	taildropDeleteRetryDelay    = 5 * time.Second
++	taildropRejectDrainTimeout  = 3 * time.Second
++	taildropMaxUploads          = 32             // Unbraid: admitted uploads at once per endpoint
++	taildropMaxUploadsPerSender = 8              // Unbraid: one sender's share of them
++	taildropMinProgress         = 64 << 10       // Unbraid: bytes an upload must receive per idle window
++	taildropPartialMaxAge       = 24 * time.Hour // Unbraid: a partial is removed this long after its first admission
++	taildropNotificationTypeID  = 11
+ )
+ 
+ var (
+ 	errTaildropFileExists = E.New("taildrop: file already exists")
+ 	errTaildropCanceled   = E.New("taildrop: canceled by receiver")
+ 	errTaildropNoSpace    = E.New("taildrop: not enough free space")
++	errTaildropBusy       = E.New("taildrop: too many files at once, try again later")
+ )
+ 
++// Unbraid: an admitted upload that receives nothing for this long fails; its partial stays for a resume.
++var taildropIdleTimeout = 2 * time.Minute
++
++// Unbraid: how often an admitted upload measures free space while it waits for the sender.
++var taildropFloorInterval = 30 * time.Second
++
++var ()
++
+ var (
+ 	taildropAccess    sync.RWMutex
+ 	taildropEndpoints = make(map[*ipnlocal.LocalBackend]*Endpoint)
+@@ -113,24 +129,45 @@ type taildropIncomingKey struct {
+ type taildropIncomingFile struct {
+ 	manager    *taildropManager
+ 	writer     io.Writer
+-	interrupt  func()
++	deadline   func(time.Time) // Unbraid: sets the request's read deadline
+ 	senderName string
+ 	started    time.Time
+ 	size       int64
+ 	canceled   atomic.Bool
++	noSpace    atomic.Bool // Unbraid: canceled by the timed floor check
+ 
+-	access     sync.Mutex
+-	copied     int64
+-	lastNotify time.Time
++	access       sync.Mutex
++	copied       int64
++	lastNotify   time.Time
++	windowEnd    time.Time // Unbraid: end of the current idle window and the bytes copied when it began
++	windowCopied int64
+ }
+ 
+ func (f *taildropIncomingFile) cancel() {
+ 	f.canceled.Store(true)
+ 	f.access.Lock()
+ 	defer f.access.Unlock()
+-	if f.interrupt != nil { // nil once the request has ended
+-		f.interrupt()
++	if f.deadline != nil { // nil once the request has ended
++		f.deadline(time.Now())
++	}
++}
++
++// Unbraid: each read waits at most taildropIdleTimeout; a cancel's deadline is never pushed back.
++func (f *taildropIncomingFile) Read(content io.Reader, buffer []byte) (int, error) {
++	f.access.Lock()
++	if f.deadline != nil && !f.canceled.Load() {
++		now := time.Now()
++		deadline := now.Add(taildropIdleTimeout)
++		if !now.Before(f.windowEnd) { // Unbraid: too little in a whole window fails like a stall
++			if !f.windowEnd.IsZero() && f.copied-f.windowCopied < taildropMinProgress {
++				deadline = now
++			}
++			f.windowEnd, f.windowCopied = now.Add(taildropIdleTimeout), f.copied
++		}
++		f.deadline(deadline)
+ 	}
++	f.access.Unlock()
++	return content.Read(buffer)
+ }
+ 
+ func (f *taildropIncomingFile) Write(content []byte) (int, error) {
+@@ -138,6 +175,9 @@ func (f *taildropIncomingFile) Write(content []byte) (int, error) {
+ 		return 0, errTaildropCanceled
+ 	}
+ 	n, err := f.writer.Write(content)
++	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
++		err = errTaildropNoSpace // Unbraid: a full disk removes the partial and answers 507
++	}
+ 	if n > 0 {
+ 		var notify bool
+ 		f.access.Lock()
+@@ -151,6 +191,12 @@ func (f *taildropIncomingFile) Write(content []byte) (int, error) {
+ 		if notify {
+ 			f.manager.notifyInboxUpdated()
+ 		}
++		if f.manager.unchecked.Add(int64(n)) >= taildropFreeCheckBytes && err == nil {
++			f.manager.unchecked.Store(0)
++			if !f.manager.hasRoom(0, 0) {
++				err = errTaildropNoSpace
++			}
++		}
+ 	}
+ 	return n, err
+ }
+@@ -161,6 +207,10 @@ type taildropManager struct {
+ 	tag               string
+ 	directory         string
+ 	receive           bool
++	minFreeBytes      int64
++	unchecked         atomic.Int64 // Unbraid: bytes written by all uploads since free space was last measured
++	refusals          atomic.Int64 // Unbraid: refusals logged so far, and when the last line was written
++	refusalLogged     atomic.Int64
+ 	platformInterface adapter.PlatformInterface
+ 
+ 	renameAccess sync.Mutex
+@@ -174,22 +224,28 @@ type taildropManager struct {
+ 	senderNames   map[string]string
+ 	unreadFiles   map[string]bool
+ 	deleteTimers  map[string]*time.Timer
++	partialSince  map[string]time.Time // Unbraid: first admission of each partial still on disk
+ 	inboxWatchers map[chan struct{}]bool
+ 	fileWatchers  map[chan struct{}]bool
+ }
+ 
+-func newTaildropManager(ctx context.Context, logger logger.ContextLogger, tag string, directory string, receive bool, platformInterface adapter.PlatformInterface) *taildropManager {
++func newTaildropManager(ctx context.Context, logger logger.ContextLogger, tag string, directory string, receive bool, minFreeBytes int64, platformInterface adapter.PlatformInterface) *taildropManager {
++	if minFreeBytes <= 0 {
++		minFreeBytes = taildropMinFreeDefault
++	}
+ 	manager := &taildropManager{
+ 		ctx:               ctx,
+ 		logger:            logger,
+ 		tag:               tag,
+ 		directory:         directory,
+ 		receive:           receive,
++		minFreeBytes:      minFreeBytes,
+ 		platformInterface: platformInterface,
+ 		incoming:          make(map[taildropIncomingKey]*taildropIncomingFile),
+ 		senderNames:       make(map[string]string),
+ 		unreadFiles:       make(map[string]bool),
+ 		deleteTimers:      make(map[string]*time.Timer),
++		partialSince:      make(map[string]time.Time),
+ 		inboxWatchers:     make(map[chan struct{}]bool),
+ 		fileWatchers:      make(map[chan struct{}]bool),
+ 	}
+@@ -214,7 +270,7 @@ func (m *taildropManager) start() {
+ 			if infoErr != nil {
+ 				continue
+ 			}
+-			m.scheduleDelete(name, taildropDeleteDelay-now.Sub(information.ModTime()))
++			m.scheduleDelete(name, taildropPartialDelay-now.Sub(information.ModTime()))
+ 		case strings.HasSuffix(name, taildropDeletedSuffix):
+ 			baseName := strings.TrimSuffix(name, taildropDeletedSuffix)
+ 			baseErr := os.Remove(filepath.Join(m.directory, baseName))
+@@ -255,6 +311,12 @@ func (m *taildropManager) close() {
+ 	}
+ }
+ 
++// Unbraid: measured free space, plus what the upload frees, minus what it still writes, stays at or above the floor.
++func (m *taildropManager) hasRoom(length int64, reclaimed int64) bool {
++	free, known := taildropFreeBytes(m.directory)
++	return !known || free+reclaimed-max(length, 0) >= m.minFreeBytes
++}
++
+ // Unbraid: whether a file may be admitted or published now. Call with m.access held.
+ func (m *taildropManager) receiveOpenLocked() bool {
+ 	return m.receive && !m.closed && adapter.TaildropReceiveAllowed()
+@@ -304,6 +366,11 @@ func (m *taildropManager) scheduleDelete(name string, delay time.Duration) {
+ 	if _, exists := m.deleteTimers[name]; exists {
+ 		return
+ 	}
++	if since, known := m.partialSince[name]; known {
++		delay = max(min(delay, taildropPartialMaxAge-time.Since(since)), 0) // Unbraid: no timer outlives the partial's age
++	} else if strings.HasSuffix(name, taildropPartialSuffix) {
++		m.partialSince[name] = time.Now()
++	}
+ 	m.deleteTimers[name] = time.AfterFunc(delay, func() {
+ 		m.deleteExpired(name)
+ 	})
+@@ -323,22 +390,30 @@ func (m *taildropManager) deleteExpired(name string) {
+ 	m.access.Lock()
+ 	delete(m.deleteTimers, name)
+ 	closed := m.closed
+-	var active bool
++	var active *taildropIncomingFile
++	since, known := m.partialSince[name]
++	tooOld := known && time.Since(since) >= taildropPartialMaxAge
+ 	if nameAndSender, isPartial := strings.CutSuffix(name, taildropPartialSuffix); isPartial {
+ 		separatorIndex := strings.LastIndexByte(nameAndSender, '.')
+ 		if separatorIndex > 0 {
+ 			key := taildropIncomingKey{senderID: nameAndSender[separatorIndex+1:], name: nameAndSender[:separatorIndex]}
+-			active = m.incoming[key] != nil
++			active = m.incoming[key]
+ 		}
+ 	}
++	if active == nil || tooOld { // Unbraid: its age goes with it; an upload admitted after this starts a new one
++		delete(m.partialSince, name)
++	}
+ 	m.access.Unlock()
+ 	if closed {
+ 		return
+ 	}
+-	if active {
+-		m.scheduleDelete(name, taildropDeleteDelay)
++	if active != nil && !tooOld {
++		m.scheduleDelete(name, taildropPartialDelay)
+ 		return
+ 	}
++	if active != nil {
++		active.cancel() // Unbraid: past its age even an active upload stops
++	}
+ 	if baseName, isMarker := strings.CutSuffix(name, taildropDeletedSuffix); isMarker {
+ 		baseErr := os.Remove(filepath.Join(m.directory, baseName))
+ 		if baseErr != nil && !os.IsNotExist(baseErr) {
+@@ -352,7 +427,11 @@ func (m *taildropManager) deleteExpired(name string) {
+ 	}
+ 	err := os.Remove(filepath.Join(m.directory, name))
+ 	if err != nil && !os.IsNotExist(err) {
+-		m.scheduleDelete(name, taildropDeleteDelay)
++		delay := taildropDeleteDelay
++		if strings.HasSuffix(name, taildropPartialSuffix) {
++			delay = taildropPartialDelay
++		}
++		m.scheduleDelete(name, delay)
+ 	}
+ }
+ 
+@@ -451,7 +530,7 @@ func nextFileName(name string) string {
+ 	return name + " (" + strconv.FormatUint(sequence+1, 10) + ")" + extension
+ }
+ 
+-func (m *taildropManager) putFile(senderID string, senderName string, baseName string, content io.Reader, offset int64, declaredLength int64, interrupt func()) error {
++func (m *taildropManager) putFile(senderID string, senderName string, baseName string, content io.Reader, offset int64, declaredLength int64, deadline func(time.Time)) error {
+ 	err := validateTaildropFileName(baseName)
+ 	if err != nil {
+ 		return err
+@@ -462,9 +541,17 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
+ 	if len(partialName) > 255 {
+ 		return errTaildropInvalidFileName
+ 	}
+-	if information, statErr := os.Stat(partialPath); offset > 0 && (statErr != nil || information.Size() < offset) {
++	information, statErr := os.Stat(partialPath)
++	if offset > 0 && (statErr != nil || information.Size() < offset) {
+ 		return E.New("taildrop: offset ", offset, " out of range")
+ 	}
++	var reclaimed int64 // Unbraid: a restart truncates its own leftover partial
++	if statErr == nil {
++		reclaimed = max(information.Size()-offset, 0)
++	}
++	if !m.hasRoom(declaredLength, reclaimed) {
++		return errTaildropNoSpace
++	}
+ 	totalSize := int64(-1)
+ 	if declaredLength >= 0 {
+ 		totalSize = offset + declaredLength
+@@ -472,7 +559,7 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
+ 	key := taildropIncomingKey{senderID: senderID, name: baseName}
+ 	incoming := &taildropIncomingFile{
+ 		manager:    m,
+-		interrupt:  interrupt,
++		deadline:   deadline,
+ 		senderName: senderName,
+ 		started:    time.Now(),
+ 		size:       totalSize,
+@@ -483,29 +570,43 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
+ 		m.access.Unlock()
+ 		return errTaildropCanceled
+ 	}
++	held := 0
++	for other := range m.incoming {
++		if other.senderID == senderID {
++			held++
++		}
++	}
++	if len(m.incoming) >= taildropMaxUploads || held >= taildropMaxUploadsPerSender {
++		m.access.Unlock()
++		return errTaildropBusy
++	}
+ 	if m.incoming[key] != nil {
+ 		m.access.Unlock()
+ 		return errTaildropFileExists
+ 	}
+ 	m.incoming[key] = incoming
+ 	m.access.Unlock()
+-	m.cancelDelete(partialName)
+-	m.notifyFilesChanged()
+-	receivingName := "receiving/" + senderID + "/" + baseName
+-	m.sendNotification(receivingName, fmt.Sprintf(locale.FromContext(m.ctx).TaildropReceiving, baseName, senderName))
+-	defer m.cancelNotification(receivingName)
+-	defer func() {
++	defer func() { // Unbraid: registered before any call out, so the place is always freed
+ 		m.access.Lock()
+ 		delete(m.incoming, key)
+ 		m.access.Unlock()
+ 		incoming.access.Lock()
+-		incoming.interrupt = nil
++		incoming.deadline = nil
+ 		incoming.access.Unlock()
+ 		m.notifyFilesChanged()
+ 	}()
++	// Unbraid: the partial keeps its timer (an attempt that writes nothing gives it no new time); active, it is re-armed.
++	m.scheduleDelete(partialName, taildropPartialDelay)
++	stopFloor, floorDone := make(chan struct{}), make(chan struct{})
++	defer func() { close(stopFloor); <-floorDone }() // Unbraid: the watcher is gone before the request ends
++	go func() { m.watchFloor(incoming, stopFloor); close(floorDone) }()
++	m.notifyFilesChanged()
++	receivingName := "receiving/" + senderID + "/" + baseName
++	m.sendNotification(receivingName, fmt.Sprintf(locale.FromContext(m.ctx).TaildropReceiving, baseName, senderName))
++	defer m.cancelNotification(receivingName)
+ 	file, err := filemanager.OpenFile(m.ctx, partialPath, os.O_CREATE|os.O_RDWR, 0o666)
+ 	if err != nil {
+-		m.scheduleDelete(partialName, taildropDeleteDelay)
++		m.scheduleDelete(partialName, taildropPartialDelay)
+ 		return E.Cause(err, "taildrop: create partial file")
+ 	}
+ 	if offset == 0 {
+@@ -537,12 +638,14 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
+ 	}
+ 	if err != nil {
+ 		file.Close()
+-		m.scheduleDelete(partialName, taildropDeleteDelay)
++		m.scheduleDelete(partialName, taildropPartialDelay)
+ 		return err
+ 	}
+ 	incoming.writer = file
+-	copied, err := io.Copy(incoming, content)
+-	if err != nil && incoming.canceled.Load() {
++	copied, err := io.Copy(incoming, readerFunc(func(buffer []byte) (int, error) { return incoming.Read(content, buffer) }))
++	if err != nil && incoming.noSpace.Load() {
++		err = errTaildropNoSpace
++	} else if err != nil && incoming.canceled.Load() {
+ 		err = errTaildropCanceled
+ 	}
+ 	if err == nil && declaredLength >= 0 && copied != declaredLength {
+@@ -553,33 +656,63 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
+ 		if errors.Is(err, errTaildropCanceled) || errors.Is(err, errTaildropNoSpace) {
+ 			removeErr := os.Remove(partialPath)
+ 			if removeErr != nil && !os.IsNotExist(removeErr) {
+-				m.scheduleDelete(partialName, taildropDeleteDelay)
++				m.scheduleDelete(partialName, taildropPartialDelay)
+ 			}
+ 		} else {
+-			m.scheduleDelete(partialName, taildropDeleteDelay)
++			if copied > 0 {
++				m.cancelDelete(partialName) // Unbraid: progress gives a resume its full window, at the same age
++			}
++			m.scheduleDelete(partialName, taildropPartialDelay)
+ 		}
+ 		return err
+ 	}
+ 	err = file.Close()
+ 	if err != nil {
+-		m.scheduleDelete(partialName, taildropDeleteDelay)
++		m.scheduleDelete(partialName, taildropPartialDelay)
+ 		return E.Cause(err, "taildrop: close partial file")
+ 	}
+ 	err = m.renamePartial(partialPath, baseName, incoming)
+-	if err != nil && incoming.canceled.Load() {
++	if err != nil && incoming.noSpace.Load() {
++		err = errTaildropNoSpace // Unbraid: the floor check landed after the copy
++	} else if err != nil && incoming.canceled.Load() {
+ 		err = errTaildropCanceled // switching off may have removed the partial already
+ 	}
+ 	if err != nil {
+-		if errors.Is(err, errTaildropCanceled) {
++		if errors.Is(err, errTaildropCanceled) || errors.Is(err, errTaildropNoSpace) {
+ 			_ = os.Remove(partialPath)
+ 		}
+-		m.scheduleDelete(partialName, taildropDeleteDelay)
++		m.scheduleDelete(partialName, taildropPartialDelay)
+ 		return err
+ 	}
++	m.cancelDelete(partialName)
++	m.access.Lock()
++	delete(m.partialSince, partialName) // received: the next upload of this name starts its own age
++	m.access.Unlock()
+ 	m.notifyFilesChanged()
+ 	return nil
+ }
+ 
++// Unbraid: an admitted upload measures free space every taildropFloorInterval too, also while it waits.
++func (m *taildropManager) watchFloor(incoming *taildropIncomingFile, stop chan struct{}) {
++	ticker := time.NewTicker(taildropFloorInterval)
++	defer ticker.Stop()
++	low := 0 // Unbraid: two measurements in a row, so one failed statfs ends nothing
++	for {
++		select {
++		case <-stop:
++			return
++		case <-ticker.C:
++			if m.hasRoom(0, 0) {
++				low = 0
++			} else if low++; low >= 2 {
++				incoming.noSpace.Store(true)
++				incoming.cancel()
++				return
++			}
++		}
++	}
++}
++
+ func (m *taildropManager) renamePartial(partialPath string, baseName string, incoming *taildropIncomingFile) error {
+ 	record := func(finalName string) {
+ 		m.access.Lock()
+@@ -979,8 +1112,8 @@ func (m *taildropManager) handlePeerRequest(handler ipnlocal.PeerAPIHandler, w h
+ 			offset = ranges[0].Start
+ 		}
+ 		responseController := http.NewResponseController(w)
+-		err = m.putFile(senderID, handler.Peer().ComputedName(), baseName, r.Body, offset, r.ContentLength, func() {
+-			_ = responseController.SetReadDeadline(time.Now())
++		err = m.putFile(senderID, handler.Peer().ComputedName(), baseName, r.Body, offset, r.ContentLength, func(at time.Time) {
++			_ = responseController.SetReadDeadline(at)
+ 		})
+ 		if err == nil {
+ 			io.WriteString(w, "{}\n")
+@@ -1002,11 +1135,15 @@ func (m *taildropManager) handlePeerRequest(handler ipnlocal.PeerAPIHandler, w h
+ 			statusCode = http.StatusForbidden
+ 			message = err.Error()
+ 		case errors.Is(err, errTaildropNoSpace):
+-			m.logger.Warn("taildrop: receive ", taildropLogReason(err))
++			m.logRarely(m.logger.Warn, err)
+ 			statusCode = http.StatusInsufficientStorage
+ 			message = err.Error()
++		case errors.Is(err, errTaildropBusy):
++			m.logger.Debug("taildrop: receive ", taildropLogReason(err))
++			statusCode = http.StatusTooManyRequests
++			message = err.Error()
+ 		default:
+-			m.logger.Error("taildrop: receive ", taildropLogReason(err))
++			m.logRarely(m.logger.Error, err)
+ 			statusCode = http.StatusInternalServerError
+ 			message = "taildrop: receive failed"
+ 		}
+@@ -1027,17 +1164,35 @@ func (m *taildropManager) handlePeerRequest(handler ipnlocal.PeerAPIHandler, w h
+ 		w.WriteHeader(statusCode)
+ 		io.WriteString(w, responseBody)
+ 		_ = responseController.Flush()
+-		_ = responseController.SetReadDeadline(time.Now().Add(taildropRejectDrainTimeout))
+-		_, _ = io.Copy(io.Discard, r.Body)
++		// Unbraid: never read more of a body refused for space or load: its read deadline expires now, so net/http
++		// reads nothing after the handler and closes the connection.
++		if errors.Is(err, errTaildropNoSpace) || errors.Is(err, errTaildropBusy) {
++			_ = responseController.SetReadDeadline(time.Now())
++		} else {
++			_ = responseController.SetReadDeadline(time.Now().Add(taildropRejectDrainTimeout))
++			_, _ = io.Copy(io.Discard, r.Body)
++		}
+ 	default:
+ 		http.Error(w, "expected method GET or PUT", http.StatusMethodNotAllowed)
+ 	}
+ }
+ 
+ // Unbraid: a log-safe reason. Wrapped errors carry the file path, which holds the file and sender names.
++type readerFunc func([]byte) (int, error)
++
++func (r readerFunc) Read(p []byte) (int, error) { return r(p) }
++
++// Unbraid: the first refusal is logged, then at most one line a minute with how many came.
++func (m *taildropManager) logRarely(log func(...any), err error) {
++	count, now, last := m.refusals.Add(1), time.Now().UnixNano(), m.refusalLogged.Load()
++	if (last == 0 || now-last >= int64(time.Minute)) && m.refusalLogged.CompareAndSwap(last, now) {
++		log("taildrop: receive ", taildropLogReason(err), " (", count, " so far)")
++	}
++}
++
+ func taildropLogReason(err error) string {
+ 	var errno syscall.Errno
+-	if errors.Is(err, errTaildropCanceled) || errors.Is(err, errTaildropNoSpace) {
++	if errors.Is(err, errTaildropCanceled) || errors.Is(err, errTaildropNoSpace) || errors.Is(err, errTaildropBusy) {
+ 		return err.Error()
+ 	} else if errors.As(err, &errno) {
+ 		return "failed: " + errno.Error()
+diff --git a/protocol/tailscale/taildrop_receive_test.go b/protocol/tailscale/taildrop_receive_test.go
+index 752bd74..fd71166 100644
+--- a/protocol/tailscale/taildrop_receive_test.go
++++ b/protocol/tailscale/taildrop_receive_test.go
+@@ -92,10 +92,11 @@ type receiveFixture struct {
+ // newReceiveFixture registers a receiving endpoint and opens the latch; both are undone when the test ends.
+ func newReceiveFixture(t *testing.T, receive bool) *receiveFixture {
+ 	log := &captureLogger{ContextLogger: logger.NOP()}
+-	manager := newTaildropManager(context.Background(), log, "ts", t.TempDir(), receive, nil)
++	manager := newTaildropManager(context.Background(), log, "ts", t.TempDir(), receive, 0, nil)
+ 	handler := &fakePeerAPI{backend: new(ipnlocal.LocalBackend)}
+ 	registerTaildropEndpoint(handler.backend, &Endpoint{taildrop: manager})
+ 	adapter.SetTaildropReceiveAllowed(true)
++	stubFreeBytes(t, func(string) (int64, bool) { return 1 << 40, true })
+ 	t.Cleanup(func() {
+ 		adapter.SetTaildropReceiveAllowed(false)
+ 		unregisterTaildropEndpoint(handler.backend)
+@@ -423,7 +424,11 @@ func TestTaildropCancelAfterTheRequestEndedDoesNotInterrupt(t *testing.T) {
+ 		}
+ 		f.manager.access.Unlock()
+ 		return 0, io.EOF
+-	}), 0, -1, func() { interrupted++ })
++	}), 0, -1, func(at time.Time) {
++		if time.Until(at) < time.Minute { // an idle-limit extension is not an interrupt
++			interrupted++
++		}
++	})
+ 	if err != nil || file == nil {
+ 		t.Fatalf("upload failed: %v", err)
+ 	}
+@@ -433,10 +438,6 @@ func TestTaildropCancelAfterTheRequestEndedDoesNotInterrupt(t *testing.T) {
+ 	}
+ }
+ 
+-type readerFunc func([]byte) (int, error)
+-
+-func (r readerFunc) Read(p []byte) (int, error) { return r(p) }
+-
+ // Every branch of the own-device rule refuses without reading or writing, admin file-send grant or not.
+ func TestTaildropOnlyOwnUntaggedDevicesWithSharingOn(t *testing.T) {
+ 	for _, setup := range []struct {
+diff --git a/protocol/tailscale/taildrop_space_other.go b/protocol/tailscale/taildrop_space_other.go
+new file mode 100644
+index 0000000..e3b0339
+--- /dev/null
++++ b/protocol/tailscale/taildrop_space_other.go
+@@ -0,0 +1,6 @@
++//go:build with_gvisor && !unix
++
++package tailscale
++
++// Unbraid: free space is not measured here, so the floor is not enforced.
++var taildropFreeBytes = func(string) (int64, bool) { return 0, false }
+diff --git a/protocol/tailscale/taildrop_space_test.go b/protocol/tailscale/taildrop_space_test.go
+new file mode 100644
+index 0000000..8e58f2f
+--- /dev/null
++++ b/protocol/tailscale/taildrop_space_test.go
+@@ -0,0 +1,531 @@
++//go:build with_gvisor
++
++package tailscale
++
++import (
++	"bytes"
++	"context"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"runtime"
++	"strings"
++	"sync/atomic"
++	"syscall"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing/common/logger"
++)
++
++func stubFreeBytes(t *testing.T, free func(string) (int64, bool)) {
++	original := taildropFreeBytes
++	taildropFreeBytes = free
++	t.Cleanup(func() { taildropFreeBytes = original })
++}
++
++func freeAbove(margin int64) func(string) (int64, bool) {
++	return func(string) (int64, bool) { return taildropMinFreeDefault + margin, true }
++}
++
++func TestTaildropFreeSpaceFloorRefusesBeforeWrite(t *testing.T) {
++	for _, setup := range []struct {
++		name   string
++		margin int64
++		length int64
++	}{{"below the floor, unknown length", -1, -1}, {"declared length would cross the floor", 100, 101}} {
++		f := newReceiveFixture(t, true)
++		stubFreeBytes(t, freeAbove(setup.margin))
++		if w := f.put(failReader{t}, setup.length, ""); w.Code != http.StatusInsufficientStorage {
++			t.Fatalf("%s: got %d, want 507", setup.name, w.Code)
++		}
++		f.assertNothingLeft(t)
++		f.log.assertNoNames(t)
++	}
++	f := newReceiveFixture(t, true)
++	stubFreeBytes(t, freeAbove(5))
++	if w := f.put(strings.NewReader("hello"), 5, ""); w.Code != http.StatusOK {
++		t.Fatalf("a file leaving exactly the floor: got %d, want 200", w.Code)
++	}
++}
++
++// chunks hands out size bytes in 32 KiB reads, without WriteTo, so io.Copy writes chunk by chunk.
++func chunks(size int, read *atomic.Int64) io.Reader {
++	return readerFunc(func(p []byte) (int, error) {
++		if read.Load() >= int64(size) {
++			return 0, io.EOF
++		}
++		n := min(len(p), 32<<10, size-int(read.Load()))
++		read.Add(int64(n))
++		return n, nil
++	})
++}
++
++// measuredAfter reports plenty of space for the first calls (admissions), then less than the floor.
++func measuredAfter(admissions int32, calls *atomic.Int32) func(string) (int64, bool) {
++	return func(string) (int64, bool) {
++		if calls.Add(1) <= admissions {
++			return 1 << 40, true
++		}
++		return taildropMinFreeDefault - 1, true
++	}
++}
++
++func TestTaildropFreeSpaceFloorStopsCopy(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	var calls atomic.Int32
++	var read atomic.Int64
++	stubFreeBytes(t, measuredAfter(1, &calls))
++	if w := f.put(chunks(4<<20, &read), -1, ""); w.Code != http.StatusInsufficientStorage {
++		t.Fatalf("got %d, want 507", w.Code)
++	}
++	f.assertNothingLeft(t)
++	f.log.assertNoNames(t)
++	if calls.Load() != 2 || read.Load() > 1<<20+64<<10 {
++		t.Fatalf("measured %d times, read %d bytes: want a stop at the first MiB", calls.Load(), read.Load())
++	}
++}
++
++// The re-measure counts the bytes of every upload together, so uploads that each stay under a MiB are still measured.
++func TestTaildropFreeSpaceIsMeasuredAcrossUploads(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	var calls atomic.Int32
++	stubFreeBytes(t, measuredAfter(2, &calls))
++	var first, second atomic.Int64
++	if w := f.put(chunks(600<<10, &first), -1, ""); w.Code != http.StatusOK {
++		t.Fatalf("first upload: got %d, want 200", w.Code)
++	}
++	request := httptest.NewRequest(http.MethodPut, "/v0/put/second.txt", chunks(600<<10, &second))
++	w := httptest.NewRecorder()
++	handleTaildropRequest(f.handler, w, request)
++	if w.Code != http.StatusInsufficientStorage {
++		t.Fatalf("second upload: got %d, want 507 once the two together pass a MiB", w.Code)
++	}
++}
++
++func TestTaildropRestartCountsItsOwnPartialAsFree(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	partial := filepath.Join(f.manager.directory, testFileName+".peer1"+taildropPartialSuffix)
++	if err := os.WriteFile(partial, make([]byte, 1000), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	stubFreeBytes(t, freeAbove(300))
++	if w := f.put(bytes.NewReader(make([]byte, 1200)), 1200, ""); w.Code != http.StatusOK {
++		t.Fatalf("got %d, want 200: the leftover partial it replaces counts as free", w.Code)
++	}
++}
++
++// A refusal for space reads no more of the body and closes the connection at once, even when the sender goes quiet.
++// A raw client, because Go's own client closes the connection itself when it sees Connection: close.
++func TestTaildropSpaceRefusalClosesTheConnection(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	stubFreeBytes(t, freeAbove(-1))
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		handleTaildropRequest(f.handler, w, r)
++	}))
++	defer server.Close()
++	conn, err := net.Dial("tcp", server.Listener.Addr().String())
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer conn.Close()
++	// A chunked body: one chunk, then silence with the connection left open.
++	io.WriteString(conn, "PUT /v0/put/"+testFileName+" HTTP/1.1\r\nHost: peer\r\nTransfer-Encoding: chunked\r\n\r\n1000\r\n"+strings.Repeat("x", 0x1000)+"\r\n")
++	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
++	response, err := io.ReadAll(conn)
++	if !strings.HasPrefix(string(response), "HTTP/1.1 507") {
++		t.Fatalf("got %q", response)
++	}
++	if err != nil {
++		t.Fatalf("the connection stayed open: the refused body is still being read (%v)", err)
++	}
++}
++
++func TestTaildropFreeBytesMeasuresTheVolume(t *testing.T) {
++	free, known := taildropFreeBytes(t.TempDir())
++	if runtime.GOOS != "windows" && (!known || free <= 0) {
++		t.Fatalf("free space not measured: %d %v", free, known)
++	}
++	if free, known := taildropFreeBytes(filepath.Join(t.TempDir(), "gone")); runtime.GOOS != "windows" && (!known || free != 0) {
++		t.Fatalf("a failed measurement must count as no space, got %d %v", free, known)
++	}
++}
++
++func TestTaildropUnknownFreeSpaceAdmits(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	stubFreeBytes(t, func(string) (int64, bool) { return 0, false })
++	if w := f.put(strings.NewReader("hello"), 5, ""); w.Code != http.StatusOK {
++		t.Fatalf("got %d, want 200", w.Code)
++	}
++}
++
++func TestTaildropFloorDefaultsToOneGigabyte(t *testing.T) {
++	for _, setup := range []struct{ option, want int64 }{{0, 1 << 30}, {-5, 1 << 30}, {4096, 4096}} {
++		m := newTaildropManager(context.Background(), logger.NOP(), "ts", t.TempDir(), true, setup.option, nil)
++		if m.minFreeBytes != setup.want {
++			t.Fatalf("option %d: floor %d, want %d", setup.option, m.minFreeBytes, setup.want)
++		}
++	}
++}
++
++func TestTaildropPartialsLiveFifteenMinutes(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	old := filepath.Join(f.manager.directory, "a.peer1"+taildropPartialSuffix)
++	young := filepath.Join(f.manager.directory, "b.peer1"+taildropPartialSuffix)
++	for path, age := range map[string]time.Duration{old: 16 * time.Minute, young: 10 * time.Minute} {
++		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
++			t.Fatal(err)
++		}
++		modified := time.Now().Add(-age)
++		if err := os.Chtimes(path, modified, modified); err != nil {
++			t.Fatal(err)
++		}
++	}
++	f.manager.start()
++	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
++		if _, err := os.Stat(old); os.IsNotExist(err) {
++			break
++		}
++	}
++	if _, err := os.Stat(old); !os.IsNotExist(err) {
++		t.Fatal("a partial older than 15 minutes was kept")
++	}
++	if _, err := os.Stat(young); err != nil {
++		t.Fatal("a 10-minute-old partial was removed")
++	}
++}
++
++type failingWriter struct{ err error }
++
++func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
++
++// A write the disk refuses is the no-space case (507, partial removed), not a 500 that keeps the partial.
++func TestTaildropDiskFullIsNoSpace(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	for _, errno := range []syscall.Errno{syscall.ENOSPC, syscall.EDQUOT} {
++		file := &taildropIncomingFile{manager: f.manager, writer: failingWriter{&os.PathError{Op: "write", Path: "x", Err: errno}}}
++		if _, err := file.Write([]byte("x")); !errors.Is(err, errTaildropNoSpace) {
++			t.Fatalf("%v: got %v, want the no-space error", errno, err)
++		}
++	}
++}
++
++func TestTaildropStalledUploadTimesOut(t *testing.T) {
++	original := taildropIdleTimeout
++	taildropIdleTimeout = 300 * time.Millisecond
++	t.Cleanup(func() { taildropIdleTimeout = original })
++	f := newReceiveFixture(t, true)
++	status, _ := f.streamUpload(t) // one chunk, then the sender goes quiet with the connection open
++	awaitStatus(t, status, http.StatusInternalServerError)
++	if count := f.manager.receivingFileCount(); count != 0 {
++		t.Fatalf("%d uploads still admitted", count)
++	}
++}
++
++// At most 32 uploads at once: the next is refused without reading it, and a finished one makes room.
++func TestTaildropAtMost32UploadsAtOnce(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	gates := make([]chan struct{}, taildropMaxUploads+1)
++	done := make(chan error, len(gates))
++	upload := func(index int) {
++		gates[index] = make(chan struct{})
++		go func() {
++			done <- f.manager.putFile(fmt.Sprintf("sender%d", index/taildropMaxUploadsPerSender), testSenderName, fmt.Sprintf("file%d.txt", index), readerFunc(func([]byte) (int, error) {
++				<-gates[index]
++				return 0, io.EOF
++			}), 0, -1, nil)
++		}()
++	}
++	waitAdmitted := func(want int32) {
++		for deadline := time.Now().Add(5 * time.Second); f.manager.receivingFileCount() != want; time.Sleep(5 * time.Millisecond) {
++			if time.Now().After(deadline) {
++				t.Fatalf("%d uploads admitted, want %d", f.manager.receivingFileCount(), want)
++			}
++		}
++	}
++	for index := range taildropMaxUploads {
++		upload(index)
++	}
++	waitAdmitted(taildropMaxUploads)
++	w := httptest.NewRecorder()
++	handleTaildropRequest(f.handler, w, httptest.NewRequest(http.MethodPut, "/v0/put/one-more.txt", failReader{t}))
++	if w.Code != http.StatusTooManyRequests || w.Body.String() != errTaildropBusy.Error()+"\n" {
++		t.Fatalf("upload 33: got %d %q, want 429 with the fixed reason", w.Code, w.Body)
++	}
++	close(gates[0])
++	if err := <-done; err != nil {
++		t.Fatalf("a finished upload failed: %v", err)
++	}
++	waitAdmitted(taildropMaxUploads - 1)
++	upload(taildropMaxUploads)
++	waitAdmitted(taildropMaxUploads)
++	for _, gate := range gates[1:] {
++		close(gate)
++	}
++	for range taildropMaxUploads {
++		<-done
++	}
++	f.log.assertNoNames(t)
++}
++
++// one sender holds at most its share of the places; another sender still gets in.
++func TestTaildropOneSenderHoldsAtMostItsShare(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	gate := make(chan struct{})
++	t.Cleanup(func() { close(gate) })
++	blocked := readerFunc(func([]byte) (int, error) { <-gate; return 0, io.EOF })
++	for index := range taildropMaxUploadsPerSender {
++		go f.manager.putFile("peerA", testSenderName, fmt.Sprintf("a%d.txt", index), blocked, 0, -1, nil)
++	}
++	for deadline := time.Now().Add(5 * time.Second); f.manager.receivingFileCount() != taildropMaxUploadsPerSender; time.Sleep(5 * time.Millisecond) {
++		if time.Now().After(deadline) {
++			t.Fatalf("%d admitted, want %d", f.manager.receivingFileCount(), taildropMaxUploadsPerSender)
++		}
++	}
++	if err := f.manager.putFile("peerA", testSenderName, "one-more.txt", failReader{t}, 0, -1, nil); !errors.Is(err, errTaildropBusy) {
++		t.Fatalf("sender A over its share: got %v, want busy", err)
++	}
++	if err := f.manager.putFile("peerB", testSenderName, "b.txt", strings.NewReader("hello"), 0, 5, nil); err != nil {
++		t.Fatalf("sender B: %v", err)
++	}
++}
++
++// a trickle that keeps each read under the idle limit still ends, like a stall, within two windows.
++func TestTaildropTrickleEndsLikeAStall(t *testing.T) {
++	original := taildropIdleTimeout
++	taildropIdleTimeout = 300 * time.Millisecond
++	t.Cleanup(func() { taildropIdleTimeout = original })
++	f := newReceiveFixture(t, true)
++	status, body := f.streamUpload(t)
++	go func() {
++		for range 40 {
++			time.Sleep(100 * time.Millisecond)
++			if _, err := body.Write([]byte("a")); err != nil {
++				return
++			}
++		}
++	}()
++	select {
++	case got := <-status:
++		if got != http.StatusInternalServerError {
++			t.Fatalf("got %d, want 500", got)
++		}
++	case <-time.After(3 * taildropIdleTimeout):
++		t.Fatal("a trickle kept its place past two windows")
++	}
++}
++
++// a resume that writes nothing gives its partial no new time.
++func TestTaildropEmptyResumeKeepsTheOldTimer(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	partial := testFileName + ".peer1" + taildropPartialSuffix
++	if err := os.WriteFile(filepath.Join(f.manager.directory, partial), []byte("abc"), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	f.manager.scheduleDelete(partial, taildropPartialDelay)
++	f.manager.access.Lock()
++	before := f.manager.deleteTimers[partial]
++	f.manager.access.Unlock()
++	err := f.manager.putFile("peer1", testSenderName, testFileName, &errorAfterReader{err: errors.New("sender gone")}, 3, -1, nil)
++	if err == nil {
++		t.Fatal("the empty resume succeeded")
++	}
++	f.manager.access.Lock()
++	after := f.manager.deleteTimers[partial]
++	f.manager.access.Unlock()
++	if after != before {
++		t.Fatal("an empty resume replaced the partial's timer")
++	}
++}
++
++// a partial has a hard age: past it, even an active upload is stopped and its partial removed.
++func TestTaildropPartialHasAnAgeLimit(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	status, _ := f.streamUpload(t)
++	partial := testFileName + ".peer1" + taildropPartialSuffix
++	f.manager.access.Lock()
++	since, known := f.manager.partialSince[partial]
++	f.manager.partialSince[partial] = time.Now().Add(-taildropPartialMaxAge)
++	f.manager.access.Unlock()
++	if !known || time.Since(since) > time.Minute {
++		t.Fatalf("admission did not start the partial's age (%v, %v)", known, since)
++	}
++	f.manager.deleteExpired(partial)
++	awaitStatus(t, status, http.StatusForbidden)
++	f.assertNothingLeft(t)
++}
++
++// an admitted upload is measured while it waits, and stops for space with its partial removed.
++func TestTaildropWaitingUploadIsMeasured(t *testing.T) {
++	original := taildropFloorInterval
++	taildropFloorInterval = 50 * time.Millisecond
++	t.Cleanup(func() { taildropFloorInterval = original })
++	f := newReceiveFixture(t, true)
++	var full atomic.Bool
++	stubFreeBytes(t, func(string) (int64, bool) {
++		if full.Load() {
++			return 0, true
++		}
++		return 1 << 40, true
++	})
++	status, _ := f.streamUpload(t) // one chunk, then the sender waits with the connection open
++	full.Store(true)
++	awaitStatus(t, status, http.StatusInsufficientStorage)
++	f.assertNothingLeft(t)
++}
++
++type panicPlatform struct{ adapter.PlatformInterface }
++
++func (panicPlatform) UsePlatformNotification() bool                { return true }
++func (panicPlatform) SendNotification(*adapter.Notification) error { panic("notification") }
++func (panicPlatform) CancelNotification(string, int32) error       { return nil }
++
++// a place is freed even when the app's notification call panics.
++func TestTaildropPlaceFreedWhenTheNotificationPanics(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	f.manager.platformInterface = panicPlatform{}
++	func() {
++		defer func() { _ = recover() }()
++		_ = f.manager.putFile("peer1", testSenderName, testFileName, strings.NewReader("x"), 0, 1, nil)
++	}()
++	if count := f.manager.receivingFileCount(); count != 0 {
++		t.Fatalf("%d places still taken", count)
++	}
++}
++
++// a looping sender cannot flood the log: the first refusal is logged, then at most one line a minute.
++func TestTaildropRepeatedRefusalsAreLoggedRarely(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	stubFreeBytes(t, func(string) (int64, bool) { return 0, true })
++	for range 100 {
++		if w := f.put(strings.NewReader("x"), 1, ""); w.Code != http.StatusInsufficientStorage {
++			t.Fatalf("got %d, want 507", w.Code)
++		}
++	}
++	f.log.access.Lock()
++	defer f.log.access.Unlock()
++	if len(f.log.lines) > 2 {
++		t.Fatalf("100 refusals wrote %d log lines", len(f.log.lines))
++	}
++}
++
++// a partial whose age is not recorded is not "too old"; its active upload keeps going.
++func TestTaildropUnknownAgeIsNotTooOld(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	status, _ := f.streamUpload(t)
++	partial := testFileName + ".peer1" + taildropPartialSuffix
++	f.manager.access.Lock()
++	delete(f.manager.partialSince, partial)
++	f.manager.access.Unlock()
++	f.manager.deleteExpired(partial)
++	select {
++	case got := <-status:
++		t.Fatalf("the upload was stopped with %d", got)
++	case <-time.After(200 * time.Millisecond):
++	}
++	if count := f.manager.receivingFileCount(); count != 1 {
++		t.Fatalf("%d uploads admitted, want 1", count)
++	}
++}
++
++// an attempt that made progress and then failed gives its partial a full resume window, same age.
++func TestTaildropProgressThenFailureRestartsTheTimer(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	partial := testFileName + ".peer1" + taildropPartialSuffix
++	if err := os.WriteFile(filepath.Join(f.manager.directory, partial), []byte("abc"), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	f.manager.scheduleDelete(partial, taildropPartialDelay)
++	f.manager.access.Lock()
++	before, born := f.manager.deleteTimers[partial], f.manager.partialSince[partial]
++	f.manager.access.Unlock()
++	err := f.manager.putFile("peer1", testSenderName, testFileName, &errorAfterReader{content: []byte("def"), err: errors.New("sender gone")}, 3, -1, nil)
++	if err == nil {
++		t.Fatal("the failed resume succeeded")
++	}
++	f.manager.access.Lock()
++	after, since := f.manager.deleteTimers[partial], f.manager.partialSince[partial]
++	f.manager.access.Unlock()
++	if after == nil || after == before {
++		t.Fatal("progress did not give the partial a new timer")
++	}
++	if !since.Equal(born) {
++		t.Fatal("progress reset the partial's age")
++	}
++}
++
++// The floor check lands after the copy finished: still the no-space answer, and nothing is left.
++type floorAtEOFReader struct {
++	io.Reader
++	manager *taildropManager
++}
++
++func (r floorAtEOFReader) Read(p []byte) (int, error) {
++	n, err := r.Reader.Read(p)
++	if err == io.EOF {
++		r.manager.access.Lock()
++		for _, incoming := range r.manager.incoming {
++			incoming.noSpace.Store(true)
++			incoming.cancel()
++		}
++		r.manager.access.Unlock()
++	}
++	return n, err
++}
++
++func TestTaildropFloorCheckAfterTheCopyIsNoSpace(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	if w := f.put(floorAtEOFReader{strings.NewReader("complete file"), f.manager}, -1, ""); w.Code != http.StatusInsufficientStorage {
++		t.Fatalf("got %d, want 507", w.Code)
++	}
++	f.assertNothingLeft(t)
++}
++
++// One failed measurement does not end a waiting upload; a second one in a row does.
++func TestTaildropOneFailedMeasurementIsNotEnough(t *testing.T) {
++	original := taildropFloorInterval
++	taildropFloorInterval = 50 * time.Millisecond
++	t.Cleanup(func() { taildropFloorInterval = original })
++	f := newReceiveFixture(t, true)
++	var calls, failAt atomic.Int32
++	failAt.Store(-1)
++	stubFreeBytes(t, func(string) (int64, bool) {
++		if calls.Add(1) == failAt.Load() {
++			return 0, true
++		}
++		return 1 << 40, true
++	})
++	status, _ := f.streamUpload(t)
++	failAt.Store(calls.Load() + 1)
++	select {
++	case got := <-status:
++		t.Fatalf("one failed measurement stopped the upload with %d", got)
++	case <-time.After(10 * taildropFloorInterval):
++	}
++}
++
++// Security review: a timer re-armed after progress never runs past the partial's age, so the age check always runs.
++func TestTaildropNoTimerOutlivesThePartialsAge(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	partial := testFileName + ".peer1" + taildropPartialSuffix
++	path := filepath.Join(f.manager.directory, partial)
++	if err := os.WriteFile(path, []byte("abc"), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	f.manager.access.Lock()
++	f.manager.partialSince[partial] = time.Now().Add(100*time.Millisecond - taildropPartialMaxAge)
++	f.manager.access.Unlock()
++	f.manager.scheduleDelete(partial, taildropPartialDelay)
++	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
++		if _, err := os.Stat(path); os.IsNotExist(err) {
++			return
++		}
++	}
++	t.Fatal("a partial past its age kept a 15-minute timer")
++}
+diff --git a/protocol/tailscale/taildrop_space_unix.go b/protocol/tailscale/taildrop_space_unix.go
+new file mode 100644
+index 0000000..c3b9b38
+--- /dev/null
++++ b/protocol/tailscale/taildrop_space_unix.go
+@@ -0,0 +1,19 @@
++//go:build with_gvisor && unix
++
++package tailscale
++
++import "syscall"
++
++// Unbraid: free bytes on the inbox volume, as an unprivileged app may use them. A failed measurement counts as no
++// space (fail closed). A var so tests can stub it.
++var taildropFreeBytes = func(directory string) (int64, bool) {
++	var stat syscall.Statfs_t
++	err := syscall.Statfs(directory, &stat)
++	for err == syscall.EINTR {
++		err = syscall.Statfs(directory, &stat)
++	}
++	if err != nil {
++		return 0, true
++	}
++	return int64(stat.Bavail) * int64(stat.Bsize), true
++}

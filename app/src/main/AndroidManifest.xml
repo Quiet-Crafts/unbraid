@@ -44,6 +44,26 @@
             </intent-filter>
         </activity>
 
+        <!--
+          The system's share target for sending files over Tailscale. Off until unbraid turns it on (only while sending files
+          is allowed), exported because other apps start it; it reads nothing of a share until every condition holds.
+        -->
+        <activity
+            android:name=".ui.TaildropShareActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:label="@string/taildrop_share_label"
+            android:taskAffinity=""
+            android:theme="@style/Unbraid">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".vpn.UnbraidVpn"
             android:exported="false"
@@ -54,6 +74,16 @@
                 <action android:name="android.net.VpnService" />
             </intent-filter>
         </service>
+
+        <!-- The Cancel button of a file send's notification: reached only by that notification's own PendingIntent. -->
+        <receiver
+            android:name=".vpn.TaildropCancelReceiver"
+            android:exported="false" />
+
+        <!-- The Cancel button of a receive notification: reached only by that notification's own PendingIntent. -->
+        <receiver
+            android:name=".vpn.TaildropReceiveCancelReceiver"
+            android:exported="false" />
 
         <service
             android:name=".data.ProtonRefresh"

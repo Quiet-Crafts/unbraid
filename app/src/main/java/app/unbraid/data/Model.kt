@@ -97,6 +97,15 @@ data class SsHop(val server: String, val port: Int, val method: String, val pass
 data class OvpnProfile(val name: String, val config: String, val username: String = "", val password: String = "")
 
 /** A Shadowsocks server (e.g. an Outline access key). */
+/**
+ * This phone's own Taildrop choice at one moment, never saved in a setup, backup or profile ([Store.taildropChoice]).
+ * [generation] counts the revocations of this process: whatever captured an older one must not act on it.
+ */
+data class TaildropPermission(val choice: Boolean, val generation: Long)
+
+/** What a Taildrop use may rely on: the saved choice, only while Reach your tailnet is on (an exit node alone never counts). */
+data class TaildropSnapshot(val allowed: Boolean, val generation: Long)
+
 @Serializable
 data class SsProfile(val name: String, val server: String, val port: Int, val method: String, val password: String, val plugin: String? = null, val pluginOpts: String? = null)
 

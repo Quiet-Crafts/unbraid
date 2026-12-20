@@ -52,6 +52,7 @@ class Unbraid : Application() {
     override fun onCreate() {
         super.onCreate()
         store = Store(this)
+        store.onTaildropFence = { purge -> app.unbraid.vpn.UnbraidVpn.taildropFenced(purge) } // every revocation reaches the engine gate at once
         app.unbraid.data.Catalog.published = store::catalogDate
         app.unbraid.data.Providers.opt = { p, k -> store.setup.value.opt(p, k) }
         val connectivity = getSystemService(android.net.ConnectivityManager::class.java)
@@ -69,9 +70,38 @@ class Unbraid : Application() {
         UnbraidVpn.forgetLookups(this)
         java.io.File(filesDir, "tailscale/profile-data").deleteRecursively()
         // Files other Tailscale devices sent before receiving them was turned off: the engine no longer accepts any.
-        if (!java.io.File(filesDir, "box/Taildrop").deleteRecursively()) android.util.Log.w("Unbraid", "old received files not deleted")
+        // Received files stay only while receiving is allowed and the node they were received as is still here; settings that won't
+        // open decide nothing, so nothing is removed on them (the next start asks again).
+        if (!app.unbraid.vpn.TaildropReceive.keepAtStart(store.unreadable.value, store.taildropSnapshot().allowed, store.tsStored) && !app.unbraid.vpn.TaildropReceive.purgeFiles(filesDir)) android.util.Log.w("Unbraid", "old received files not deleted")
+        // Pending entries a crash left, and held files whose day is over, with no engine needed.
+        Thread({ app.unbraid.vpn.MediaSink(this).cleanStale(); app.unbraid.vpn.TaildropReceive.expireHeld(filesDir, System.currentTimeMillis()) }, "taildrop-start").apply { isDaemon = true }.start()
+        store.onPurged = {
+            // Android's pending entries and the notice go too; the folder is swept again shortly, for a write that was already
+            // blocked and lands late (only while nothing changed since).
+            val c = this
+            app.unbraid.vpn.MediaSink(c).cleanStale(); app.unbraid.vpn.ReceiveNotice.clear(c)
+            val at = store.taildropSnapshot()
+            Thread({
+                Thread.sleep(5_000)
+                // On the gate's thread, so the check and the purge are one step no newer arm can come between.
+                app.unbraid.vpn.UnbraidVpn.taildropFenced { if (!at.allowed && store.taildropSnapshot() == at) app.unbraid.vpn.TaildropReceive.purgeFiles(filesDir) }
+            }, "taildrop-purge").apply { isDaemon = true }.start()
+        }
+        // What an older arm let in after its revocation's purge, between that arm's drop and the next one.
+        app.unbraid.vpn.UnbraidVpn.taildropStalePurge = {
+            if (!app.unbraid.vpn.TaildropReceive.purgeFiles(filesDir)) android.util.Log.w("Unbraid", "received files not all removed")
+            runCatching { store.onPurged?.invoke() }
+        }
         app.unbraid.data.Snapshot.dir = filesDir
         val scope = MainScope()
+        // The share target is in the system's list only while sending files is allowed (and never on settings that won't open).
+        scope.launch(Dispatchers.IO) {
+            app.unbraid.ui.TaildropShare.reconcile(
+                combine(store.taildropChoice, store.setup, store.unreadable) { _, _, unreadable ->
+                    app.unbraid.ui.TaildropShare.wanted(store.taildropSnapshot().allowed, unreadable)
+                },
+            ) { app.unbraid.ui.TaildropShare.setEnabled(this@Unbraid, it) }
+        }
         scope.launch(Dispatchers.IO) {
             combine(store.accounts, store.unreadable) { _, unreadable -> unreadable }.collect { unreadable ->
                 if (!unreadable) {

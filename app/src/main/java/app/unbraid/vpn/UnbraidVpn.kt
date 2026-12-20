@@ -163,6 +163,15 @@ internal fun individualDnsOwner(isApp: Boolean, uid: Int, serviceUid: Int, names
 class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     companion object {
         val state = MutableStateFlow(VpnState())
+        /** A Store fence: closes the gate unless a newer On holds it; [then] (a purge) runs right after, on the gate's thread, only when it is down. */
+        fun taildropFenced(then: () -> Unit = {}) = receiveGate.revoked(then)
+        /** The purge for what an older arm let in, run by the gate between dropping it and the next arm (set by the app). */
+        @Volatile var taildropStalePurge: () -> Unit = {}
+        /** The engine's receive gate, process-wide like libbox's own: every change goes through it, in order, off the main thread. */
+        private val receiveGate = TaildropLatch(
+            { Unbraid.store.taildropSnapshot() }, { Unbraid.store.taildropSaveFailed.value }, Libbox::setTaildropReceiveAllowed,
+            stale = { taildropStalePurge() },
+        )
         /** The way to sign in to Tailscale the user just chose ([TsLogin.KEY] or BROWSER): kept until the node runs. */
         val tsTry = MutableStateFlow<String?>(null)
         /** The tailnet's devices, kept apart from [state] on purpose: device names and addresses never reach reports or anything else built from it. */
@@ -175,6 +184,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
          * name of exactly the network in use.
          */
         val wifiNow = MutableStateFlow<WifiTrust.Seen?>(null)
+        /** The running service's file-sending owner, for the share screen; null when no service runs. */
+        val taildrop: TaildropClient? get() = current?.takeIf { !it.destroyed }?.taildrop
+        /** The Cancel action of a "Receiving" notice: off the main thread, nothing unless that transfer still runs. */
+        fun taildropReceiveCancel(senderId: String, name: String, gen: Long) { Thread({ taildrop?.cancelReceiving(senderId, name, gen) }, "taildrop-receive-cancel").apply { isDaemon = true }.start() }
+        /** The Cancel action of a send's notification: nothing unless that job is the running one, and never starts the VPN. */
+        fun taildropCancel(token: Long) { taildrop?.cancel(token) }
         /** Runs [block] under the running service's lifecycle lock, so no engine starts meanwhile; null when none runs. Blocks: never on the main thread nor under that lock. */
         fun <T> underLock(block: () -> T): T? = kotlinx.coroutines.runBlocking { lock.withLock { current?.takeIf { !it.destroyed }?.let { block() } } }
         /** A test may have switched the exit even if its RPC failed. Give up that engine if it can't be cleared. */
@@ -402,6 +417,28 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** Sends files to other devices of the tailnet: one owner for this service, retired with every engine ([closeTs]). */
+    private val notice = TaildropNotice.Gate({ TaildropNotice.post(this, it) }, { TaildropNotice.clear(this) })
+    private fun engineUp() = !destroyed && state.value.phase == VpnState.Phase.On && state.value.tsRouting != null && state.value.tsState == "Running" && !store.unreadable.value
+    val taildrop = TaildropClient(
+        { LibboxTaildropWire() }, { store.taildropSnapshot() }, ::engineUp, { tsDevices.flow.value },
+        inboxFactory = ::receiver,
+    )
+
+    /** Receiving for one engine and permission generation: its own command client, moves into Downloads, notices. */
+    private fun receiver(gen: Long): AutoCloseable? {
+        // Files that belong to another identity (a different account signed in inside the engine) never reach this one.
+        if (!TaildropReceive.sameNode(filesDir, tsDevices.flow.value?.self?.id)) return null
+        val sink = MediaSink(this)
+        sink.cleanStale() // before anything of this receiver exists: it can never delete this receiver's own pending entry
+        val wire = LibboxInboxWire()
+        val emit = { e: ReceiveEvent -> if (!destroyed) runCatching { ReceiveNotice.post(this, e, gen) } ; Unit }
+        val mover = TaildropMover(
+            TaildropReceive.inboxDir(filesDir), sink, { store.taildropSnapshot() }, ::engineUp, { MediaSink.free(this) },
+            { name -> wire.delete(Compiler.TS_TAG, name) }, TaildropReceive.Held(TaildropReceive.heldFile(filesDir)), emit,
+        )
+        return try { TaildropReceiver(wire, Compiler.TS_TAG, gen, mover, emit) } catch (e: Exception) { runCatching { wire.disconnect() }; null }
+    }
     /** Start commands in arrival order, each with whether the phone was locked when it came. */
     private val inbox = kotlinx.coroutines.channels.Channel<Pair<Intent?, Boolean>>(kotlinx.coroutines.channels.Channel.UNLIMITED)
     /** Commands not yet handled; main thread only. The service stops only when none is left ([stopIfIdle]). */
@@ -427,6 +464,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     @Volatile private var server: CommandServer? = null
     private var tun: ParcelFileDescriptor? = null
     private var watch: Job? = null
+    /** Follows this phone's Taildrop switch while the VPN runs ([TaildropLatch.follow]). */
+    private var taildropWatch: Job? = null
     private var ts: TailscaleStatusSubscription? = null
     /** The standalone client [ts] was opened on: it holds a Go context until Disconnect, so it goes with the subscription. */
     private var tsClient: CommandClient? = null
@@ -462,6 +501,11 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // which [readWIFIState] serves only for the network it was decided on. No engine yet: nothing to ask.
         net.onNetworkMoved = { runCatching { server?.updateWIFIState() } }
         current = this
+        TaildropNotice.clear(this) // an ongoing send notice a killed process left behind
+        ReceiveNotice.clear(this)
+        // A revoked permission (switch off, Reach off, identity change) ends a send even while one of its writes is blocked.
+        scope.launch { store.taildropChoice.collect { taildrop.recheck() } }
+        scope.launch { taildrop.progress.collect { p -> if (p != null && !destroyed) notice.post(p) } }
         registerReceiver(installed, android.content.IntentFilter().apply { addAction(Intent.ACTION_PACKAGE_ADDED); addAction(Intent.ACTION_PACKAGE_REMOVED); addDataScheme("package") }, RECEIVER_NOT_EXPORTED)
         scope.launch {
             // Off the main thread: loading the engine takes long enough to freeze the connect animation. Every command
@@ -772,6 +816,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     revoked || policyRecovery.reloadNeeded(ranRestores != store.restoreGeneration, s != applied || a != appliedAccounts, (s to a) == rejected)
                 }) scope.launch { reload() }
             }.launchIn(scope)
+            // Off (Reach off, an identity change) takes the gate down at once; On needs an engine compiled to receive.
+            taildropWatch = store.taildropChoice.onEach { p ->
+                // Guarded: the Store's fence hook takes the gate down anyway; this half asks for the reload On needs.
+                runCatching { if (receiveGate.follow(p) && lastInput?.taildrop != store.taildropSnapshot()) scope.launch { reload() } }
+                    .onFailure { Log.e(TAG, "taildrop watch: ${logLine(it)}") }
+            }.launchIn(scope)
             // A Mullvad list read anywhere (a server picker too) that changes which relays it owns: routes checked again.
             mullvadHook = { if (!destroyed) scope.launch { reload() } }
             app.unbraid.data.Mullvad.listChanged = mullvadHook
@@ -971,6 +1021,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             requireCurrent(seen)
             tsDevices.forget() // a new engine: what the last one reported is gone until it says otherwise
             synchronized(wifiLock) { markerServed = false; resetDue = false }
+            receiveGate.installing(input.taildrop)
             engine("The connection engine couldn't start.") { srv.startOrReloadService(json, OverrideOptions()) }
             requireCurrent(seen)
             tcpOnly = udpless
@@ -988,6 +1039,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         releaseRetiredSocks()
         builtInstalls = counted
         lastInput = input // also when nothing restarted: a move restarts what is applied now
+        receiveGate.running(input.taildrop)
         tunnelDns = runCatching { Compiler.probeDns(json) }.getOrDefault(emptyMap())
         syncWifiTrustLocked()
         val tsRouting = Compiler.tailscaleRouting(input)
@@ -1076,7 +1128,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             // A move keeps the routes that ran. An observed restored app may have settled while this engine was active.
             store.refreshWaiting(System.currentTimeMillis(), ::installation)
             val restored = FakePool.restoreInput(lastInput ?: error("nothing ran"), block, spent, newProbe(),
-                if (move) null else store.setup.value.home.tsSuffixAllowed, if (move) null else store.tsSuffix, isLockdownEnabled, tsLoginPending, move, ::verifiedSetup, socksEndpoints()) { blockedKin(it) }
+                if (move) null else store.setup.value.home.tsSuffixAllowed, if (move) null else store.tsSuffix, isLockdownEnabled, tsLoginPending, move, ::verifiedSetup, socksEndpoints(),
+                store.taildropSnapshot()) { blockedKin(it) }
             // Local-name rules as saved now: one new or changed since never answers the old way, its names are refused.
             val disguised = FakePool.blockedPlain(restored, store.setup.value)
             val consent = FakePool.blockedProton(disguised, links, appliedAccounts, store.accounts.value)
@@ -1106,6 +1159,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         requireCurrent(ranRestores)
         tsDevices.forget() // a new engine: what the last one reported is gone until it says otherwise
         synchronized(wifiLock) { markerServed = false; resetDue = false }
+        receiveGate.installing(input.taildrop)
         srv.startOrReloadService(json, OverrideOptions())
         requireCurrent(ranRestores)
         tcpOnly = Compiler.tcpOnly(json)
@@ -1128,6 +1182,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         probe = input.probe
         state.update { it.restarted(starts).copy(servers = it.servers - offline - tsIds + tsServers, tsRouting = tsRouting) }
         lastGood = json
+        receiveGate.running(input.taildrop)
         if (tsRouting != null) watchTailscale()
     }
 
@@ -1644,7 +1699,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     private fun input(setup: Setup, links: Map<String, Link>, blocked: Set<String>, p: Pair<Int, String>? = probe) =
         verifiedSetup(setup).let { checked ->
-            Compiler.Input(checked, LinkPicker.ported(checked, links, portStep), packageName, isLockdownEnabled, File(filesDir, "tailscale").path, File(filesDir, "cache.db").path, store.tsSuffix, p, fakeBlock(), blocked, tsLoginPending, blockedKin(checked), socksBridges = socksEndpoints(), tsName = store.tsName)
+            Compiler.Input(checked, LinkPicker.ported(checked, links, portStep), packageName, isLockdownEnabled, File(filesDir, "tailscale").path, File(filesDir, "cache.db").path, store.tsSuffix, p, fakeBlock(), blocked, tsLoginPending, blockedKin(checked), socksBridges = socksEndpoints(), tsName = store.tsName, taildrop = store.taildropSnapshot())
         }
 
     // Access to the registry is serialized with engine installs. Verification runs on the bridge's
@@ -1812,7 +1867,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     /** A libbox peer as plain [TsPeer] values: the status converts each one once, so nothing holds a libbox object. */
     private fun peer(p: io.nekohasekai.libbox.TailscalePeer) = TsPeer(
         p.stableID, p.hostName, p.dnsName, p.os, buildList { val ips = p.tailscaleIPs(); while (ips.hasNext()) add(ips.next()) },
-        p.online, p.exitNode, p.exitNodeOption, p.shareeNode, p.lastSeen,
+        p.online, p.exitNode, p.exitNodeOption, p.shareeNode, p.lastSeen, p.canReceiveFiles,
     )
 
     /** The command server, started and kept where none runs yet; a start that fails releases the new one, as the teardown would, before it propagates. */
@@ -1822,6 +1877,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /** Closes the Tailscale status subscription and the standalone client it came from ([tsClient]). */
     private fun closeTs() {
+        taildrop.retire() // first: no send or inbox outlives the engine it was admitted on, and none reaches the next one
         runCatching { ts?.close() }; ts = null
         runCatching { tsClient?.disconnect() }; tsClient = null
     }
@@ -1853,7 +1909,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     if (!currentEngine()) return
                     val token = tsDevices.begin() // a clear from here on wins over this status, which may be an old engine's
                     val it = u.endpoints()
-                    if (!it.hasNext()) { tsDevices.forget(); return }
+                    if (!it.hasNext()) { tsDevices.forget(); taildrop.retire(); return }
                     val ep = it.next()
                     val self = ep.self?.let(::peer)
                     val groups = buildList {
@@ -1866,7 +1922,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     }
                     val nodes = TsDevices.exitNodes(groups)
                     if (!currentEngine()) return
-                    tsDevices.publish(token, TsDevices.directory(ep.backendState, self, groups, ep.networkName))
+                    tsDevices.publish(token, TsDevices.directory(ep.backendState, self, groups, ep.networkName, ep.canShareFiles))
+                    if (ep.backendState != "Running") taildrop.retire() // not Running: a send and the inbox end now
                     val suffix = Compiler.tsSuffix(ep.magicDNSSuffix)
                     val reported = if (ep.backendState == "Running") suffix else store.tsSuffix
                     // How this phone signed in is decided before the screen hears the status, and before the key is erased
@@ -1880,6 +1937,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                         if (session != mine || s.engine != engine || s.tsRouting == null) s
                         else s.copy(tsLoginUrl = authUrl.ifEmpty { null }, tsState = ep.backendState, tsExitNodes = nodes, tsAnnounced = reported)
                     }
+                    // After the state holds Running (the checks read it): a send's peer must still be eligible, the inbox opens.
+                    if (ep.backendState == "Running") taildrop.recheck()
                     // Signed in: the key is single-use and no longer needed. Only the key the engine ran with goes: a newer
                     // one saved meanwhile stays.
                     if (ep.backendState == "Running") {
@@ -1929,6 +1988,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         if (lost != null && !keepTun) getSystemService(NotificationManager::class.java).cancel(2) // its alert is over too
         lost = null; losses = 0
         watch?.cancel(); watch = null
+        taildropWatch?.cancel(); taildropWatch = null
+        receiveGate.off()
         health?.cancel(); health = null
         pool?.cancel(); pool = null; exhaustedSaid = false
         stopWifiTrust()
@@ -2133,12 +2194,16 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // Killed without teardown: never leave a tunnel or an "On" state behind. Cleanup waits for whatever holds the
         // lifecycle lock (a connect finishing its provider calls), so nothing it starts afterwards survives.
         destroyed = true
+        receiveGate.off() // first: the retirements and the cleanup below may wait, an upload must not finish meanwhile
         if (current === this) current = null
+        taildrop.retire()
         runCatching { unregisterReceiver(installed) }
         asked.update { a -> a?.takeIf { it.n > delivered } } // what it was handed it never will; newer ones go to the next
         // The local timer goes with the scope. A timed pause keeps its note and alarm, which the cleanup decides on: the
         // tunnel it would have protected is already down ([pause]), and Android ending the service ends neither.
         scope.cancel()
+        ReceiveNotice.clear(this)
+        notice.close() // after the scope; waits for a post already running, and nothing posts after it
         stopWifiTrust()
         wifiNames.stop()
         val before = cleanup
@@ -2149,6 +2214,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 generation++
                 session++
                 closeTs(); tsDevices.forget() // killed without stopEngine: no list outlives its engine
+                receiveGate.off() // again, after any reload that was running when onDestroy closed it
                 // Closing the command server alone leaves a running engine (and its own copy of the tunnel) alive.
                 runCatching { server?.closeService() }
                 runCatching { server?.close() }

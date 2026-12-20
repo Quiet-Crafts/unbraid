@@ -37,6 +37,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.vpn.PingState
+import app.unbraid.vpn.SendProgress
+import app.unbraid.vpn.SendState
+import app.unbraid.vpn.TaildropIntake
 import app.unbraid.vpn.TsDevice
 import app.unbraid.vpn.TsDirectory
 import app.unbraid.vpn.TsDevices
@@ -124,7 +127,7 @@ private fun state(d: TsDevice, now: Long) =
 /** One device's card: what it is, then every address it has, each with its own copy button; a ping where it can answer one. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DeviceSheet(d: TsDevice, owner: String?, canPing: Boolean, onDismiss: () -> Unit) {
+fun DeviceSheet(d: TsDevice, owner: String?, canPing: Boolean, sendFile: (() -> Unit)?, onDismiss: () -> Unit) {
     val now = System.currentTimeMillis() / 1000
     val ping by UnbraidVpn.pinger.state.collectAsStateWithLifecycle()
     val shown = ping?.takeIf { it.peerId == d.id } // the attempt of this device: another one's is never shown here
@@ -137,15 +140,31 @@ fun DeviceSheet(d: TsDevice, owner: String?, canPing: Boolean, onDismiss: () -> 
             Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(d.name, style = Type.title.copy(fontSize = Type.headline.fontSize * 0.5f))
                 Text(listOfNotNull(state(d, now), d.os.takeIf { it.isNotBlank() }, owner).joinToString(" · "), style = Type.caption, color = Ink.dim)
+                d.sharedFrom?.let { Text("Shared from $it", style = Type.caption, color = Ink.dim) }
             }
             listOfNotNull(
                 d.ipv4?.let { "IPv4" to it },
                 d.ipv6?.let { "IPv6" to it },
                 d.dns?.let { "MagicDNS name" to it },
             ).forEach { (label, value) -> ValueRow(label, value) }
+            sendFile?.let { SendBlock(d.id, it) }
             val ip = d.ipv4
             if (canPing && ip != null) PingBlock(d.id, ip, shown)
         }
+    }
+}
+
+private val noSend = kotlinx.coroutines.flow.MutableStateFlow<SendProgress?>(null)
+
+/** "Send file" for this device, and how the send to it stands (its notification has the same Cancel). */
+@Composable
+private fun SendBlock(deviceId: String, pick: () -> Unit) {
+    val p by (UnbraidVpn.taildrop?.progress ?: noSend).collectAsStateWithLifecycle()
+    val mine = TaildropIntake.progressFor(p, deviceId)
+    Column(Modifier.padding(horizontal = Gutter), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val live = mine?.state is SendState.Sending
+        if (live) Secondary("Cancel sending", { TaildropShare.cancel(mine!!.token) }) else Tonal("Send file", Icons.up, pick)
+        mine?.let { TaildropIntake.outcome(it, userCancelled = true) }?.let { (title, sub) -> Text("$title · $sub", style = Type.caption, color = Ink.dim) }
     }
 }
 

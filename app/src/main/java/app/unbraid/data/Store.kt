@@ -357,7 +357,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
 
     /** Applies [f]; false when it couldn't be written (see [unsaved]), so callers keep a pasted secret on the clipboard. */
     @Synchronized
-    fun update(f: (Setup) -> Setup): Boolean = change(f) && saveSetup()
+    fun update(f: (Setup) -> Setup): Boolean = (change(f) && saveSetup()).also { if (tdUnsettled) finishTaildropRevoke() }
 
     private val publishingRestore = Any()
     private val _restores = MutableStateFlow(0L)
@@ -375,8 +375,11 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
             if (_unreadable.value || _setup.value !== expected) return@synchronized false
             val next = acceptedSetup(expected, target) ?: return@synchronized false
             if (next != expected) synchronized(publishingRestore) {
+                val stale = _taildrop.value.choice
                 _restores.value++
                 _setup.value = next
+                // After the publish, so no enable lands between; Reach on fences only a choice that was on before it.
+                if (expected.home.tailscale && !next.home.tailscale || !expected.home.tailscale && stale && next.home.tailscale) fenceTaildrop()
             }
             migrating = localChoices != null
             localChoices = null // an accepted backup supplies its own authority, even if its contents are identical
@@ -384,7 +387,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         }
         if (migrating) settleLocalAppChoices() // also if the save below fails
         taken(accepted)
-        return accepted && saveSetup()
+        return (accepted && saveSetup()).also { if (tdUnsettled) finishTaildropRevoke() }
     }
 
     /**
@@ -393,7 +396,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
      */
     fun edit(f: (Setup) -> Setup) {
         if (!change(f)) return
-        if (queued.compareAndSet(false, true)) writer.execute { queued.set(false); synchronized(this) { saveSetup() } }
+        if (queued.compareAndSet(false, true)) writer.execute { queued.set(false); synchronized(this) { saveSetup(); if (tdUnsettled) finishTaildropRevoke() } }
     }
 
     /** Waits for the writes [edit] queued so far. */
@@ -409,7 +412,10 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     // False while [unreadable]: nothing changes then. A change that makes a [reserve]d route a default is dropped.
     private fun change(f: (Setup) -> Setup) = synchronized(changing) {
         if (_unreadable.value) false else {
+            val reach = _setup.value.home.tailscale
+            val stale = _taildrop.value.choice // on before Reach came on: an old choice, never one enabled after
             _setup.update { old -> acceptedSetup(old, f(old)) ?: old }
+            if (reach && !_setup.value.home.tailscale || !reach && stale && _setup.value.home.tailscale) fenceTaildrop() // Reach off takes the file choice; Reach on never wakes an old one
             true
         }
     }
@@ -686,6 +692,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         if (ACCOUNTS in bad) _accounts.value = readAccounts() ?: _accounts.value
         _unreadable.value = bad.isNotEmpty()
         finishSignOuts()
+        forgetChoiceWithoutReach() // as at start: settings recovered with Reach off take an old choice with them
         !_unreadable.value
     }
 
@@ -696,10 +703,14 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     @Synchronized
     fun startFresh(): Boolean = synchronized(changing) {
         if (!_unreadable.value) return true // they opened meanwhile (a VPN start reopens them): nothing to reset
-        // The name goes with the identity it named, first.
-        if (!forgetTsName()) return false
-        // The old Tailscale sign-in first: if it stays, nothing else goes and the mark stays.
-        if (!File(dir, "tailscale").deleteRecursively()) return false
+        // The file choice goes with the identity it was given for, before anything else; the folder's deletion below ends it for good.
+        beginIdentityChange()
+        try {
+            // The name goes with the identity it named, first.
+            if (!forgetTsName()) return false
+            // The old Tailscale sign-in first: if it stays, nothing else goes and the mark stays.
+            if (!File(dir, "tailscale").deleteRecursively()) return false
+        } finally { endIdentityChange() }
         if (!protonSessionFiles().all(File::delete)) return false
         listOf(SETUP, ACCOUNTS, RELEASES, "links.bin", "token.bin", "nlk.bin", "servers.json", "tssuffix", "expiry",
             "setup.bin.bad", "accounts.bin.bad", "links.bin.bad", RELEASES_BAD, SIGN_INS).forEach { File(dir, it).delete() }
@@ -885,6 +896,141 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         return tsName == name
     }
 
+    // --- Taildrop: this phone's own choice, kept beside the node so every reset of the node forgets it too. -----------
+    // Fails closed: only the exact text "1" reads as on. Missing, empty, cut short or unreadable all read off, and a
+    // revocation tries three ways to take the marker down (delete, empty it in place, write "0") before giving up.
+    private class Td(val on: Boolean, val gen: Long)
+    private val tdLock = Any() // memory only: no disk and no VPN call inside
+    private val tdDisk = Any() // one disk step at a time
+    @Volatile private var td = Td(tdMarkerOn() && tsStored, 0)
+    @Volatile private var tdUnsettled = false
+    private var tdHold = 0 // identity changes in progress (under tdLock): no enable while one runs
+    private val _taildrop = MutableStateFlow(TaildropPermission(td.on, 0))
+    /** The saved choice and the revocation count. Reach is not part of it: use [taildropSnapshot] to act. */
+    val taildropChoice: StateFlow<TaildropPermission> = _taildrop.asStateFlow()
+    /** True while a Taildrop choice couldn't be saved or taken back on disk (this process still treats it as off when revoked). */
+    val taildropSaveFailed = MutableStateFlow(false)
+    // Disk steps, replaceable so a test can make one fail or wait.
+    internal var tdWrite: (String) -> Boolean = { durable(TD_OPT, it.toByteArray()) }
+    internal var tdTruncate: () -> Boolean = { FileOutputStream(File(dir, TD_OPT)).use { o -> o.fd.sync() }; true }
+    internal var tdDelete: () -> Boolean = { File(dir, TD_OPT).delete() }
+
+    /** For checking a clear: a file that exists but can't be read is not known to be off. */
+    private fun tdMarkerStillOn() = File(dir, TD_OPT).let { it.exists() && runCatching { it.readText() == "1" }.getOrDefault(true) }
+
+    private fun tdMarkerOn() = runCatching { File(dir, TD_OPT).readText() == "1" }.getOrDefault(false)
+
+    /** What may act now (a transfer, a receive setting) and the revocation count it was read at; compare it again before using it. */
+    fun taildropSnapshot(): TaildropSnapshot = synchronized(tdLock) { TaildropSnapshot(td.on && _setup.value.home.tailscale, td.gen) }
+
+    /** Takes the permission away in memory at once and counts it. Disk follows with [finishTaildropRevoke]. */
+    fun fenceTaildrop() {
+        synchronized(tdLock) { td = Td(false, td.gen + 1); tdUnsettled = true; _taildrop.value = TaildropPermission(false, td.gen) }
+        receivedGone()
+    }
+
+    /**
+     * Called after every fence with the purge to run: the app closes the engine's receive gate ([app.unbraid.vpn.UnbraidVpn.taildropFenced])
+     * and runs the purge on the gate's own thread right after, so no upload finishes into what it deletes. It only queues.
+     * Unset (no app around): the purge runs here.
+     */
+    @Volatile var onTaildropFence: ((purge: () -> Unit) -> Unit)? = null
+
+    /** Every revocation takes the received files with it: before anything else of the change, never blocking it. */
+    private fun receivedGone() {
+        val purge = { if (!app.unbraid.vpn.TaildropReceive.purgeFiles(dir)) Log.w("Unbraid", "received files not all removed"); runCatching { onPurged?.invoke() }; Unit }
+        val hook = onTaildropFence
+        if (hook != null) runCatching { hook(purge) }.onFailure { purge() } else purge()
+    }
+
+    /** After the files are gone, on whatever thread purged: what only Android can remove (pending Downloads entries, notices). */
+    @Volatile var onPurged: (() -> Unit)? = null
+
+    /**
+     * An accepted identity change begins: the permission goes now and no enable is accepted until [endIdentityChange],
+     * the fence that holds across the log-out, the stop wait and the file deletion. Always paired with an end.
+     */
+    fun beginIdentityChange() {
+        synchronized(tdLock) { tdHold++; td = Td(false, td.gen + 1); tdUnsettled = true; _taildrop.value = TaildropPermission(false, td.gen) }
+        // The saved choice goes first (a process that dies during the purge must not start with it on and the files kept), queued on
+        // the gate's thread in front of the purge: this runs on the main thread and the disk may wait.
+        // Only while some identity change still holds enables off: after the end (which clears it too) a new On's marker may be there.
+        // Under tdDisk no write can land meanwhile, and with a hold no enable that read the generation before it can write.
+        val marker = { heldMarkerGone(); Unit }
+        val hook = onTaildropFence
+        if (hook == null || runCatching { hook(marker) }.isFailure) marker()
+        receivedGone()
+    }
+
+    /** The identity change finished (or failed): the old consent is gone from disk, or this process still reads off and retries. */
+    fun endIdentityChange() { finishTaildropRevoke(); synchronized(tdLock) { if (tdHold > 0) tdHold-- } }
+
+    /**
+     * Runs [body] of an accepted identity change (one [beginIdentityChange] opened) to its end, also when the caller's
+     * scope is cancelled meanwhile (a screen leaving): the hold lifts only when the log-out, the stop and the deletions
+     * are over, never early. Start the coroutine with CoroutineStart.ATOMIC so a cancel before it begins still runs it.
+     */
+    suspend fun <T> finishIdentityChange(body: suspend () -> T): T = try {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            // The saved choice is off on disk before the log-out starts, whatever the gate's queue is doing (it may be slow).
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { heldMarkerGone() }
+            body()
+        }
+    } finally { endIdentityChange() }
+
+    /** The marker goes, but only while an identity change still holds enables off (after it, a new On's marker may be there). */
+    private fun heldMarkerGone() = synchronized(tdDisk) { if (synchronized(tdLock) { tdHold > 0 }) finishTaildropRevoke() }
+
+    /** [fenceTaildrop] and the disk, for whoever may block. True when the saved marker no longer reads on. */
+    fun revokeTaildrop(): Boolean { fenceTaildrop(); return finishTaildropRevoke() }
+
+    /** Takes the marker down after a [fenceTaildrop]; a retry of one that failed. True when it no longer reads on. */
+    fun finishTaildropRevoke(): Boolean = synchronized(tdDisk) {
+        val seen = td.gen
+        val ok = clearTdMarker()
+        if (ok && td.gen == seen) tdUnsettled = false
+        taildropSaveFailed.value = !ok
+        ok
+    }
+
+    private fun clearTdMarker(): Boolean {
+        val f = File(dir, TD_OPT)
+        if (!f.exists()) return true
+        if (safely { tdDelete() } && !f.exists()) return true
+        if (!tdMarkerStillOn()) return true
+        safely { tdTruncate() }
+        if (!tdMarkerStillOn()) return true
+        safely { tdWrite("0") }
+        return !tdMarkerStillOn()
+    }
+
+    /**
+     * Saves the choice. Off is a revocation. On needs Reach on, a node kept here and no revocation still unsettled, and
+     * is published only once the file is on disk and nothing was revoked meanwhile; false otherwise, still off.
+     */
+    fun setTaildrop(on: Boolean): Boolean {
+        if (!on) return revokeTaildrop()
+        if (tdUnsettled && !finishTaildropRevoke()) return false
+        val gen = synchronized(tdLock) { if (!_setup.value.home.tailscale || _unreadable.value || tdHold > 0) return false; td.gen }
+        // The node's folder must already exist: a marker never makes a folder that would look like a sign-in.
+        // Receiving was off until now, so nothing legitimate is waiting: a late partial of an earlier run goes before the new one starts.
+        if (!td.on) app.unbraid.vpn.TaildropReceive.purgeFiles(dir) // not when it is already on (a second tap): files may have arrived since
+        val wrote = synchronized(tdDisk) { td.gen == gen && tsStored && File(dir, "tailscale").isDirectory && safely { tdWrite("1") } }
+        val published = synchronized(tdLock) { (wrote && td.gen == gen).also { if (it) {
+            taildropSaveFailed.value = false // an earlier failed try is over before anyone sees On
+            td = Td(true, gen); _taildrop.value = TaildropPermission(true, gen)
+        } } }
+        // Revoked between the write and here: the revocation's own disk step runs after ours, but make sure.
+        // (Not when a newer enable has since published: the marker on disk is then that one's.)
+        if (wrote && !published && !td.on) finishTaildropRevoke()
+        else if (!wrote && synchronized(tdLock) { td.gen == gen } && tsStored) taildropSaveFailed.value = true
+        return published
+    }
+
+    init { forgetChoiceWithoutReach() } // Reach was turned off by an older version
+
+    private fun forgetChoiceWithoutReach() { if (td.on && !_unreadable.value && !_setup.value.home.tailscale) revokeTaildrop() }
+
     /** A Tailscale node is kept on this phone (sealed or from an older version), signed in or not. No decryption. */
     val tsStored get() = File(dir, TS_STATE).exists() || File(dir, TS_PLAIN).exists()
 
@@ -976,6 +1122,11 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     @Synchronized
     fun signOutAll(): List<Pair<String, String>> {
         if (_unreadable.value) return emptyList()
+        beginIdentityChange() // before any account, name or file goes
+        try { return signOutEverything() } finally { endIdentityChange() }
+    }
+
+    private fun signOutEverything(): List<Pair<String, String>> {
         val now = _accounts.value.keys.toList().mapNotNull { p -> signOut(p)?.takeIf { !it.kept }?.let { p to it.blob } }
         // Written once more: a removal above whose save failed must not bring that account back after a restart.
         _accounts.value = emptyMap(); saveAccounts()
@@ -1068,6 +1219,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         const val TS_PLAIN = "tailscale/tailscaled.state"
         const val TS_SIGNIN = "tailscale/signin"
         const val TS_NAME = "tsname"
+        const val TD_OPT = "tailscale/taildrop-opt-in"
         val countriesSer = ListSerializer(Country.serializer())
         /** Inside a cached link's own JSON object: the [fingerprint] of the account that selected it. Older readers ignore it. */
         const val OWNER = "cacheOwner"

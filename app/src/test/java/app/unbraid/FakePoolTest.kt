@@ -186,6 +186,25 @@ class FakePoolTest {
         assertEquals(false, FakePool.restoreInput(input(3, pending = false), null, 3, 2 to "new", null, null, false, true, false) { emptySet() }.tsLoginPending)
     }
 
+    /** Taildrop receive is never what last ran: a restore and a move both read this phone's switch as saved now. */
+    @Test fun aRestoreReadsTheReceiveSwitchFromWhatIsSavedNow() {
+        val on = app.unbraid.data.TaildropSnapshot(true, 4)
+        val off = app.unbraid.data.TaildropSnapshot(false, 5)
+        fun ran(td: app.unbraid.data.TaildropSnapshot) = Compiler.Input(setup, emptyMap(), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", taildrop = td)
+        for (move in listOf(false, true)) {
+            fun again(last: Compiler.Input, live: app.unbraid.data.TaildropSnapshot) =
+                FakePool.restoreInput(last, if (move) 4 else null, 3, 2 to "new", null, null, false, false, move, taildrop = live) { emptySet() }.taildrop
+            assertEquals("$move", off, again(ran(on), off)) // switched off since: stays off
+            assertEquals("$move", on, again(ran(off), on)) // switched on since: as saved now
+            assertEquals("$move", app.unbraid.data.TaildropSnapshot(true, 9), again(ran(on), app.unbraid.data.TaildropSnapshot(true, 9)))
+        }
+        // A copy made on the way (a rule held as it ran) keeps it.
+        val ruled = Compiler.Input(rules(lan), emptyMap(), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", taildrop = on)
+        val copy = FakePool.ruled(ruled, rules())
+        assertFalse(copy === ruled)
+        assertEquals(on, copy.taildrop)
+    }
+
     // Local-name rules after a failed change: the names of the rules saved now are answered only as saved.
     private val lan = DnsRule("lan", "100.64.0.53", "ts")
     private fun rules(vararg r: DnsRule, ts: Boolean = true) = setup.copy(home = setup.home.copy(tailscale = ts), prefs = setup.prefs.copy(dnsRules = r.toList()))
@@ -650,7 +669,7 @@ class FakePoolTest {
         assertTrue(vpn.contains("FakePool.spend(input.fakeBlock, lastBlock, filesDir) { store.fakeBlock = it }"))
         assertTrue(vpn.contains("FakePool.restart(gone, lastBlock, filesDir, prepare = { spent ->"))
         assertTrue(vpn.contains("FakePool.restoreInput(lastInput ?: error(\"nothing ran\"), block, spent, "))
-        assertTrue(vpn.contains("tsLoginPending, move, ::verifiedSetup, socksEndpoints()) { blockedKin(it) }"))
+        assertTrue(vpn.contains("tsLoginPending, move, ::verifiedSetup, socksEndpoints(),\n                store.taildropSnapshot()) { blockedKin(it) }"))
         // An app whose lookup fails stays inside, at a start and on a restore alike; it costs no other app its own.
         assertTrue(vpn.contains("catch (e: RuntimeException) { null }"))
         assertTrue(vpn.contains("restoreLastGood(srv, Compiler.nextBlock(last, false).takeIf { !gone }, gone, move = true)"))

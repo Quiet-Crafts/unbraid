@@ -1,0 +1,1044 @@
+Changes to sing-box v1.14.7 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-20:
+Taildrop receive behind two keys. The endpoint option taildrop_receive (default off) and a process-wide latch
+(adapter.SetTaildropReceiveAllowed, for the app Libbox.setTaildropReceiveAllowed; off when the process starts) must both
+be on. Otherwise every request gets the same 403 "taildrop not available" as before, without reading its body. The
+inbox folder is created at start only when the option is on. Turning the latch off cancels every admitted upload at
+once, without a reload, and deletes leftover partial files; closing the endpoint cancels too but keeps partials so a
+sender can resume after a reload. A request refused before any content (a resume past the partial's end, a name too
+long for its partial) creates no file. A received file is published (renamed into the inbox,
+recorded and announced) only while both keys are on and its upload was not canceled, under a process-wide lock that
+the off switch and close take, so nothing appears after either returns. Only the owner's own untagged devices may
+send; admin file-send grants are ignored and get the same 403 text; the tailnet-wide file-sharing capability is still
+required. Engine logs carry no file or device names or paths. errTaildropNoSpace gets its own HTTP 507 status with a
+fixed reason (the free-space floor that raises it comes in a later patch).
+Replaces sing-box-no-taildrop.patch (which refused every upload); its test is kept unchanged.
+
+Why: the owner's rules for receiving files on the phone: off really means off, own devices only, no names in logs.
+
+Tests: TestTaildropRefused TestTaildropOwnDeviceUnknownLengthSaved TestTaildropRefusedWhenReceiveOff
+TestTaildropRevokedMidCopyStopsWriting TestTaildropCloseStopsAdmittedUpload TestTaildropLatePublishRefused
+TestTaildropNoSpaceIs507WithoutNames TestTaildropResumeContinuesAtItsOffset TestTaildropNotOwnDeviceRefusedDespiteSendCap
+TestTaildropLogsHideNames TestTaildropLogReasonKeepsOnlyTheClass TestTaildropAdmissionChecksTheGate
+TestTaildropCanceledUploadStaysCanceledAfterRearm TestTaildropOffWaitsForPublishInProgress
+TestTaildropPublishNeedsAllKeys TestTaildropCancelAfterTheRequestEndedDoesNotInterrupt
+TestTaildropOnlyOwnUntaggedDevicesWithSharingOn TestTaildropOffRemovesLeftoverPartials TestTaildropRejectedRequestLeavesNothing
+
+diff --git a/adapter/taildrop_gate.go b/adapter/taildrop_gate.go
+new file mode 100644
+index 0000000..30b4a60
+--- /dev/null
++++ b/adapter/taildrop_gate.go
+@@ -0,0 +1,20 @@
++package adapter
++
++import "sync/atomic"
++
++// Unbraid: the process-wide Taildrop receive latch, off when the process starts. An endpoint receives files only while
++// its taildrop_receive option and this latch are both on. TaildropReceiveRevoked is set once, from an init function.
++var (
++	taildropReceiveAllowed atomic.Bool
++	TaildropReceiveRevoked func()
++)
++
++func TaildropReceiveAllowed() bool { return taildropReceiveAllowed.Load() }
++
++// SetTaildropReceiveAllowed(false) cancels admitted uploads; once it returns, no received file is published.
++func SetTaildropReceiveAllowed(allowed bool) {
++	taildropReceiveAllowed.Store(allowed)
++	if !allowed && TaildropReceiveRevoked != nil {
++		TaildropReceiveRevoked()
++	}
++}
+diff --git a/experimental/libbox/config.go b/experimental/libbox/config.go
+index 821134a..82578b3 100644
+--- a/experimental/libbox/config.go
++++ b/experimental/libbox/config.go
+@@ -48,6 +48,9 @@ func parseConfig(ctx context.Context, configContent string) (option.Options, err
+ 	return options, nil
+ }
+ 
++// Unbraid: the app's Taildrop receive switch. Off takes effect at once, without a reload.
++func SetTaildropReceiveAllowed(allowed bool) { adapter.SetTaildropReceiveAllowed(allowed) }
++
+ func ParseConfig(configContent string) error {
+ 	_, err := parseConfig(baseContext(nil), configContent)
+ 	return err
+diff --git a/option/tailscale.go b/option/tailscale.go
+index 1e440f7..9d850c1 100644
+--- a/option/tailscale.go
++++ b/option/tailscale.go
+@@ -34,6 +34,7 @@ type TailscaleEndpointOptions struct {
+ 	UDPTimeout                 UDPTimeoutCompat           `json:"udp_timeout,omitempty"`
+ 	SSHServer                  *TailscaleSSHServerOptions `json:"ssh_server,omitempty"`
+ 	TaildropDirectory          string                     `json:"taildrop_directory,omitempty"`
++	TaildropReceive            bool                       `json:"taildrop_receive,omitempty"`
+ }
+ 
+ type _TailscaleSSHServerOptions struct {
+diff --git a/protocol/tailscale/endpoint.go b/protocol/tailscale/endpoint.go
+index 85438c6..87a4b1e 100644
+--- a/protocol/tailscale/endpoint.go
++++ b/protocol/tailscale/endpoint.go
+@@ -244,7 +244,7 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
+ 		relayServerPort:            options.RelayServerPort,
+ 		relayServerStaticEndpoints: options.RelayServerStaticEndpoints,
+ 		sshServerOptions:           options.SSHServer,
+-		taildrop:                   newTaildropManager(ctx, logger, tag, taildropDirectory, platformInterface),
++		taildrop:                   newTaildropManager(ctx, logger, tag, taildropDirectory, options.TaildropReceive, platformInterface),
+ 		udpTimeout:                 udpTimeout,
+ 		icmpTimeout:                C.ICMPTimeout,
+ 		systemInterface:            options.SystemInterface,
+@@ -268,7 +268,7 @@ func (t *Endpoint) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+ 		if mkdirErr != nil {
+ 			return E.Cause(mkdirErr, "create state directory")
+ 		}
+-		if !version.IsAppleTV() {
++		if !version.IsAppleTV() && t.taildrop.receive {
+ 			mkdirErr = filemanager.MkdirAll(t.ctx, t.taildrop.directory, 0o700)
+ 			if mkdirErr != nil {
+ 				return E.Cause(mkdirErr, "create taildrop directory")
+diff --git a/protocol/tailscale/taildrop.go b/protocol/tailscale/taildrop.go
+index 78359a6..bd708ba 100644
+--- a/protocol/tailscale/taildrop.go
++++ b/protocol/tailscale/taildrop.go
+@@ -22,6 +22,7 @@ import (
+ 	"strings"
+ 	"sync"
+ 	"sync/atomic"
++	"syscall"
+ 	"time"
+ 	"unicode/utf8"
+ 
+@@ -49,15 +50,31 @@ const (
+ var (
+ 	errTaildropFileExists = E.New("taildrop: file already exists")
+ 	errTaildropCanceled   = E.New("taildrop: canceled by receiver")
++	errTaildropNoSpace    = E.New("taildrop: not enough free space")
+ )
+ 
+ var (
+ 	taildropAccess    sync.RWMutex
+ 	taildropEndpoints = make(map[*ipnlocal.LocalBackend]*Endpoint)
++	// Unbraid: read-held while a received file becomes visible; revoke and close hold it to cancel uploads.
++	taildropPublishAccess sync.RWMutex
+ )
+ 
+ func init() {
+ 	ipnlocal.RegisterPeerAPIHandler("/v0/put/", handleTaildropRequest)
++	adapter.TaildropReceiveRevoked = revokeTaildropReceive
++}
++
++// Unbraid: the latch went off: wait for any publish in progress, then cancel the uploads of every live endpoint.
++func revokeTaildropReceive() {
++	taildropPublishAccess.Lock()
++	defer taildropPublishAccess.Unlock()
++	taildropAccess.RLock()
++	defer taildropAccess.RUnlock()
++	for _, endpoint := range taildropEndpoints {
++		endpoint.taildrop.cancelIncoming()
++		endpoint.taildrop.removePartials()
++	}
+ }
+ 
+ func registerTaildropEndpoint(backend *ipnlocal.LocalBackend, endpoint *Endpoint) {
+@@ -72,11 +89,16 @@ func unregisterTaildropEndpoint(backend *ipnlocal.LocalBackend) {
+ 	taildropAccess.Unlock()
+ }
+ 
++// Unbraid: refused before anything is looked up or read unless the process latch and the endpoint's option are on.
+ func handleTaildropRequest(handler ipnlocal.PeerAPIHandler, w http.ResponseWriter, r *http.Request) {
++	if !adapter.TaildropReceiveAllowed() {
++		http.Error(w, "taildrop not available", http.StatusForbidden)
++		return
++	}
+ 	taildropAccess.RLock()
+ 	endpoint := taildropEndpoints[handler.LocalBackend()]
+ 	taildropAccess.RUnlock()
+-	if endpoint == nil {
++	if endpoint == nil || !endpoint.taildrop.receive {
+ 		http.Error(w, "taildrop not available", http.StatusForbidden)
+ 		return
+ 	}
+@@ -102,8 +124,17 @@ type taildropIncomingFile struct {
+ 	lastNotify time.Time
+ }
+ 
++func (f *taildropIncomingFile) cancel() {
++	f.canceled.Store(true)
++	f.access.Lock()
++	defer f.access.Unlock()
++	if f.interrupt != nil { // nil once the request has ended
++		f.interrupt()
++	}
++}
++
+ func (f *taildropIncomingFile) Write(content []byte) (int, error) {
+-	if f.canceled.Load() {
++	if f.canceled.Load() || !adapter.TaildropReceiveAllowed() {
+ 		return 0, errTaildropCanceled
+ 	}
+ 	n, err := f.writer.Write(content)
+@@ -129,6 +160,7 @@ type taildropManager struct {
+ 	logger            logger.ContextLogger
+ 	tag               string
+ 	directory         string
++	receive           bool
+ 	platformInterface adapter.PlatformInterface
+ 
+ 	renameAccess sync.Mutex
+@@ -146,12 +178,13 @@ type taildropManager struct {
+ 	fileWatchers  map[chan struct{}]bool
+ }
+ 
+-func newTaildropManager(ctx context.Context, logger logger.ContextLogger, tag string, directory string, platformInterface adapter.PlatformInterface) *taildropManager {
++func newTaildropManager(ctx context.Context, logger logger.ContextLogger, tag string, directory string, receive bool, platformInterface adapter.PlatformInterface) *taildropManager {
+ 	manager := &taildropManager{
+ 		ctx:               ctx,
+ 		logger:            logger,
+ 		tag:               tag,
+ 		directory:         directory,
++		receive:           receive,
+ 		platformInterface: platformInterface,
+ 		incoming:          make(map[taildropIncomingKey]*taildropIncomingFile),
+ 		senderNames:       make(map[string]string),
+@@ -211,6 +244,9 @@ func (m *taildropManager) close() {
+ 		watchers = append(watchers, signal)
+ 	}
+ 	m.access.Unlock()
++	taildropPublishAccess.Lock()
++	m.cancelIncoming()
++	taildropPublishAccess.Unlock()
+ 	for _, signal := range watchers {
+ 		select {
+ 		case signal <- struct{}{}:
+@@ -219,6 +255,43 @@ func (m *taildropManager) close() {
+ 	}
+ }
+ 
++// Unbraid: whether a file may be admitted or published now. Call with m.access held.
++func (m *taildropManager) receiveOpenLocked() bool {
++	return m.receive && !m.closed && adapter.TaildropReceiveAllowed()
++}
++
++// Unbraid: cancel every admitted upload. Call with taildropPublishAccess held, so no publish is in progress.
++func (m *taildropManager) cancelIncoming() {
++	m.access.Lock()
++	defer m.access.Unlock()
++	for _, file := range m.incoming {
++		file.cancel()
++	}
++}
++
++// Unbraid: switching off deletes unfinished files; close (a reload) keeps them so a sender can resume.
++func (m *taildropManager) removePartials() {
++	entries, _ := os.ReadDir(m.directory)
++	for _, entry := range entries {
++		if strings.HasSuffix(entry.Name(), taildropPartialSuffix) {
++			os.Remove(filepath.Join(m.directory, entry.Name()))
++		}
++	}
++}
++
++// Unbraid: make a received file visible only while receiving is allowed and the upload is not canceled.
++func (m *taildropManager) publish(incoming *taildropIncomingFile, step func() error) error {
++	taildropPublishAccess.RLock()
++	defer taildropPublishAccess.RUnlock()
++	m.access.Lock()
++	open := m.receiveOpenLocked() && !incoming.canceled.Load()
++	m.access.Unlock()
++	if !open {
++		return errTaildropCanceled
++	}
++	return step()
++}
++
+ func (m *taildropManager) scheduleDelete(name string, delay time.Duration) {
+ 	if delay < 0 {
+ 		delay = 0
+@@ -384,7 +457,14 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
+ 		return err
+ 	}
+ 	partialName := baseName + "." + senderID + taildropPartialSuffix
+-	m.cancelDelete(partialName)
++	partialPath := filepath.Join(m.directory, partialName)
++	// Unbraid: refuse before creating anything: a partial name too long, or a resume past the partial's end.
++	if len(partialName) > 255 {
++		return errTaildropInvalidFileName
++	}
++	if information, statErr := os.Stat(partialPath); offset > 0 && (statErr != nil || information.Size() < offset) {
++		return E.New("taildrop: offset ", offset, " out of range")
++	}
+ 	totalSize := int64(-1)
+ 	if declaredLength >= 0 {
+ 		totalSize = offset + declaredLength
+@@ -399,12 +479,17 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
+ 		copied:     offset,
+ 	}
+ 	m.access.Lock()
++	if !m.receiveOpenLocked() {
++		m.access.Unlock()
++		return errTaildropCanceled
++	}
+ 	if m.incoming[key] != nil {
+ 		m.access.Unlock()
+ 		return errTaildropFileExists
+ 	}
+ 	m.incoming[key] = incoming
+ 	m.access.Unlock()
++	m.cancelDelete(partialName)
+ 	m.notifyFilesChanged()
+ 	receivingName := "receiving/" + senderID + "/" + baseName
+ 	m.sendNotification(receivingName, fmt.Sprintf(locale.FromContext(m.ctx).TaildropReceiving, baseName, senderName))
+@@ -413,9 +498,11 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
+ 		m.access.Lock()
+ 		delete(m.incoming, key)
+ 		m.access.Unlock()
++		incoming.access.Lock()
++		incoming.interrupt = nil
++		incoming.access.Unlock()
+ 		m.notifyFilesChanged()
+ 	}()
+-	partialPath := filepath.Join(m.directory, partialName)
+ 	file, err := filemanager.OpenFile(m.ctx, partialPath, os.O_CREATE|os.O_RDWR, 0o666)
+ 	if err != nil {
+ 		m.scheduleDelete(partialName, taildropDeleteDelay)
+@@ -463,7 +550,7 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
+ 	}
+ 	if err != nil {
+ 		file.Close()
+-		if errors.Is(err, errTaildropCanceled) {
++		if errors.Is(err, errTaildropCanceled) || errors.Is(err, errTaildropNoSpace) {
+ 			removeErr := os.Remove(partialPath)
+ 			if removeErr != nil && !os.IsNotExist(removeErr) {
+ 				m.scheduleDelete(partialName, taildropDeleteDelay)
+@@ -478,26 +565,34 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
+ 		m.scheduleDelete(partialName, taildropDeleteDelay)
+ 		return E.Cause(err, "taildrop: close partial file")
+ 	}
+-	finalName, err := m.renamePartial(partialPath, baseName)
++	err = m.renamePartial(partialPath, baseName, incoming)
++	if err != nil && incoming.canceled.Load() {
++		err = errTaildropCanceled // switching off may have removed the partial already
++	}
+ 	if err != nil {
++		if errors.Is(err, errTaildropCanceled) {
++			_ = os.Remove(partialPath)
++		}
+ 		m.scheduleDelete(partialName, taildropDeleteDelay)
+ 		return err
+ 	}
+-	m.access.Lock()
+-	m.senderNames[finalName] = senderName
+-	m.unreadFiles[finalName] = true
+-	m.access.Unlock()
+-	m.totalReceived.Add(1)
+-	m.logger.Info("taildrop: received ", finalName, " (", offset+copied, " bytes) from ", senderName)
+ 	m.notifyFilesChanged()
+-	m.sendNotification(finalName, fmt.Sprintf(locale.FromContext(m.ctx).TaildropReceived, finalName, senderName))
+ 	return nil
+ }
+ 
+-func (m *taildropManager) renamePartial(partialPath string, baseName string) (string, error) {
++func (m *taildropManager) renamePartial(partialPath string, baseName string, incoming *taildropIncomingFile) error {
++	record := func(finalName string) {
++		m.access.Lock()
++		m.senderNames[finalName] = incoming.senderName
++		m.unreadFiles[finalName] = true
++		m.access.Unlock()
++		m.totalReceived.Add(1)
++		m.logger.Info("taildrop: received a file from a device of yours")
++		m.sendNotification(finalName, fmt.Sprintf(locale.FromContext(m.ctx).TaildropReceived, finalName, incoming.senderName))
++	}
+ 	partialInfo, err := os.Stat(partialPath)
+ 	if err != nil {
+-		return "", E.Cause(err, "taildrop: stat partial file")
++		return E.Cause(err, "taildrop: stat partial file")
+ 	}
+ 	finalName := baseName
+ 	for range 10 {
+@@ -505,31 +600,43 @@ func (m *taildropManager) renamePartial(partialPath string, baseName string) (st
+ 		m.renameAccess.Lock()
+ 		_, statErr := os.Stat(finalPath)
+ 		if os.IsNotExist(statErr) {
+-			renameErr := filemanager.Rename(m.ctx, partialPath, finalPath)
++			renameErr := m.publish(incoming, func() error {
++				err := filemanager.Rename(m.ctx, partialPath, finalPath)
++				if err == nil {
++					record(finalName)
++				}
++				return err
++			})
+ 			m.renameAccess.Unlock()
++			if errors.Is(renameErr, errTaildropCanceled) {
++				return renameErr
++			}
+ 			if renameErr != nil {
+-				return "", E.Cause(renameErr, "taildrop: rename partial file")
++				return E.Cause(renameErr, "taildrop: rename partial file")
+ 			}
+-			return finalName, nil
++			return nil
+ 		}
+ 		m.renameAccess.Unlock()
+ 		if statErr != nil {
+-			return "", E.Cause(statErr, "taildrop: stat received file")
++			return E.Cause(statErr, "taildrop: stat received file")
+ 		}
+ 		identical, compareErr := filesIdentical(partialPath, finalPath, partialInfo.Size())
+ 		if compareErr != nil {
+-			return "", E.Cause(compareErr, "taildrop: compare received file")
++			return E.Cause(compareErr, "taildrop: compare received file")
+ 		}
+ 		if identical {
+-			removeErr := os.Remove(partialPath)
+-			if removeErr != nil {
+-				return "", E.Cause(removeErr, "taildrop: remove partial file")
+-			}
+-			return finalName, nil
++			return m.publish(incoming, func() error {
++				removeErr := os.Remove(partialPath)
++				if removeErr != nil {
++					return E.Cause(removeErr, "taildrop: remove partial file")
++				}
++				record(finalName)
++				return nil
++			})
+ 		}
+ 		finalName = nextFileName(finalName)
+ 	}
+-	return "", E.New("taildrop: too many rename attempts for ", baseName)
++	return E.New("taildrop: too many rename attempts for ", baseName)
+ }
+ 
+ func filesIdentical(leftPath string, rightPath string, leftSize int64) (bool, error) {
+@@ -580,7 +687,7 @@ func (m *taildropManager) sendNotification(name string, body string) {
+ 		OpenURL:    "sing-box:taildrop?endpoint=" + percentEscape(m.tag),
+ 	})
+ 	if err != nil {
+-		m.logger.Error("taildrop: send notification: ", err)
++		m.logger.Error("taildrop: send notification: ", taildropLogReason(err))
+ 	}
+ }
+ 
+@@ -590,7 +697,7 @@ func (m *taildropManager) cancelNotification(name string) {
+ 	}
+ 	err := m.platformInterface.CancelNotification("taildrop/"+m.tag+"/"+name, taildropNotificationTypeID)
+ 	if err != nil {
+-		m.logger.Error("taildrop: cancel notification: ", err)
++		m.logger.Error("taildrop: cancel notification: ", taildropLogReason(err))
+ 	}
+ }
+ 
+@@ -609,12 +716,8 @@ func (m *taildropManager) cancelReceiving(senderID string, baseName string) {
+ 	m.access.Lock()
+ 	incoming := m.incoming[key]
+ 	m.access.Unlock()
+-	if incoming == nil {
+-		return
+-	}
+-	incoming.canceled.Store(true)
+-	if incoming.interrupt != nil {
+-		incoming.interrupt()
++	if incoming != nil {
++		incoming.cancel()
+ 	}
+ }
+ 
+@@ -830,9 +933,9 @@ type taildropBlockChecksum struct {
+ }
+ 
+ func (m *taildropManager) handlePeerRequest(handler ipnlocal.PeerAPIHandler, w http.ResponseWriter, r *http.Request) {
+-	if handler.Peer().UnsignedPeerAPIOnly() ||
+-		!(handler.IsSelfUntagged() || handler.PeerCaps().HasCapability(tailcfg.PeerCapabilityFileSharingSend)) {
+-		http.Error(w, "Taildrop access denied", http.StatusForbidden)
++	// Unbraid: only the owner's own untagged devices may send; admin file-send grants are not honoured.
++	if handler.Peer().UnsignedPeerAPIOnly() || !handler.IsSelfUntagged() {
++		http.Error(w, "taildrop not available", http.StatusForbidden)
+ 		return
+ 	}
+ 	if !handler.Self().CapMap().Contains(tailcfg.CapabilityFileSharing) {
+@@ -859,7 +962,7 @@ func (m *taildropManager) handlePeerRequest(handler ipnlocal.PeerAPIHandler, w h
+ 		if escapedName == "" {
+ 			err = json.NewEncoder(w).Encode(m.partialFileNames(senderID))
+ 			if err != nil {
+-				m.logger.Error("taildrop: write partial file list: ", err)
++				m.logger.Error("taildrop: write partial file list: ", taildropLogReason(err))
+ 			}
+ 		} else {
+ 			m.writePartialChecksums(w, senderID, baseName)
+@@ -895,11 +998,15 @@ func (m *taildropManager) handlePeerRequest(handler ipnlocal.PeerAPIHandler, w h
+ 			statusCode = http.StatusConflict
+ 			message = err.Error()
+ 		case errors.Is(err, errTaildropCanceled):
+-			m.logger.Debug("taildrop: receive ", baseName, ": ", err)
++			m.logger.Debug("taildrop: receive ", taildropLogReason(err))
+ 			statusCode = http.StatusForbidden
+ 			message = err.Error()
++		case errors.Is(err, errTaildropNoSpace):
++			m.logger.Warn("taildrop: receive ", taildropLogReason(err))
++			statusCode = http.StatusInsufficientStorage
++			message = err.Error()
+ 		default:
+-			m.logger.Error("taildrop: receive ", baseName, ": ", err)
++			m.logger.Error("taildrop: receive ", taildropLogReason(err))
+ 			statusCode = http.StatusInternalServerError
+ 			message = "taildrop: receive failed"
+ 		}
+@@ -927,6 +1034,17 @@ func (m *taildropManager) handlePeerRequest(handler ipnlocal.PeerAPIHandler, w h
+ 	}
+ }
+ 
++// Unbraid: a log-safe reason. Wrapped errors carry the file path, which holds the file and sender names.
++func taildropLogReason(err error) string {
++	var errno syscall.Errno
++	if errors.Is(err, errTaildropCanceled) || errors.Is(err, errTaildropNoSpace) {
++		return err.Error()
++	} else if errors.As(err, &errno) {
++		return "failed: " + errno.Error()
++	}
++	return "failed"
++}
++
+ func (m *taildropManager) writePartialChecksums(w http.ResponseWriter, senderID string, baseName string) {
+ 	if validateTaildropFileName(baseName) != nil {
+ 		http.Error(w, errTaildropInvalidFileName.Error(), http.StatusBadRequest)
+@@ -946,7 +1064,7 @@ func (m *taildropManager) writePartialChecksums(w http.ResponseWriter, senderID
+ 	for {
+ 		n, readErr := io.ReadFull(file, block)
+ 		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+-			m.logger.Error("taildrop: read partial file: ", readErr)
++			m.logger.Error("taildrop: read partial file: ", taildropLogReason(readErr))
+ 			return
+ 		}
+ 		if n == 0 {
+diff --git a/protocol/tailscale/taildrop_disabled_test.go b/protocol/tailscale/taildrop_disabled_test.go
+new file mode 100644
+index 0000000..6c8a18a
+--- /dev/null
++++ b/protocol/tailscale/taildrop_disabled_test.go
+@@ -0,0 +1,25 @@
++//go:build with_gvisor
++
++package tailscale
++
++import (
++	"errors"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++)
++
++type failReader struct{ t *testing.T }
++
++func (f failReader) Read([]byte) (int, error) { f.t.Error("request body was read"); return 0, errors.New("read") }
++
++// Unbraid: every Taildrop upload is refused without reading it.
++func TestTaildropRefused(t *testing.T) {
++	for _, method := range []string{http.MethodPut, http.MethodGet, http.MethodPost} {
++		w := httptest.NewRecorder()
++		handleTaildropRequest(nil, w, httptest.NewRequest(method, "/v0/put/file.txt", failReader{t}))
++		if w.Code != http.StatusForbidden {
++			t.Fatalf("%s: got %d, want 403", method, w.Code)
++		}
++	}
++}
+diff --git a/protocol/tailscale/taildrop_receive_test.go b/protocol/tailscale/taildrop_receive_test.go
+new file mode 100644
+index 0000000..752bd74
+--- /dev/null
++++ b/protocol/tailscale/taildrop_receive_test.go
+@@ -0,0 +1,494 @@
++//go:build with_gvisor
++
++package tailscale
++
++import (
++	"bytes"
++	"context"
++	"errors"
++	"fmt"
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing/common/logger"
++	"github.com/sagernet/tailscale/ipn/ipnlocal"
++	"github.com/sagernet/tailscale/tailcfg"
++)
++
++const (
++	testSenderName = "alices-secret-laptop"
++	testFileName   = "private-holiday-photo.jpg"
++)
++
++// fakePeerAPI is an own untagged device unless a field says otherwise. IsSelfUntagged follows the real rule
++// (ipnlocal/peerapi.go): same user and neither node tagged.
++type fakePeerAPI struct {
++	ipnlocal.PeerAPIHandler
++	backend                 *ipnlocal.LocalBackend
++	otherUser               bool
++	peerTags, selfTags      []string
++	unsignedOnly, noSharing bool
++	caps                    tailcfg.PeerCapMap
++}
++
++func (f *fakePeerAPI) Peer() tailcfg.NodeView {
++	return (&tailcfg.Node{StableID: "peer1", ComputedName: testSenderName, Tags: f.peerTags, UnsignedPeerAPIOnly: f.unsignedOnly}).View()
++}
++
++func (f *fakePeerAPI) Self() tailcfg.NodeView {
++	capabilities := tailcfg.NodeCapMap{tailcfg.CapabilityFileSharing: nil}
++	if f.noSharing {
++		capabilities = nil
++	}
++	return (&tailcfg.Node{Tags: f.selfTags, CapMap: capabilities}).View()
++}
++func (f *fakePeerAPI) PeerCaps() tailcfg.PeerCapMap         { return f.caps }
++func (f *fakePeerAPI) LocalBackend() *ipnlocal.LocalBackend { return f.backend }
++func (f *fakePeerAPI) IsSelfUntagged() bool {
++	return !f.Self().IsTagged() && !f.Peer().IsTagged() && !f.otherUser
++}
++
++type captureLogger struct {
++	logger.ContextLogger
++	access sync.Mutex
++	lines  []string
++}
++
++func (l *captureLogger) add(args ...any) {
++	l.access.Lock()
++	l.lines = append(l.lines, fmt.Sprint(args...))
++	l.access.Unlock()
++}
++func (l *captureLogger) Debug(args ...any) { l.add(args...) }
++func (l *captureLogger) Info(args ...any)  { l.add(args...) }
++func (l *captureLogger) Warn(args ...any)  { l.add(args...) }
++func (l *captureLogger) Error(args ...any) { l.add(args...) }
++
++func (l *captureLogger) assertNoNames(t *testing.T) {
++	t.Helper()
++	l.access.Lock()
++	defer l.access.Unlock()
++	for _, line := range l.lines {
++		if strings.Contains(line, testFileName) || strings.Contains(line, testSenderName) || strings.Contains(line, "private-holiday") {
++			t.Errorf("log line carries a name: %q", line)
++		}
++	}
++}
++
++type receiveFixture struct {
++	manager *taildropManager
++	handler *fakePeerAPI
++	log     *captureLogger
++}
++
++// newReceiveFixture registers a receiving endpoint and opens the latch; both are undone when the test ends.
++func newReceiveFixture(t *testing.T, receive bool) *receiveFixture {
++	log := &captureLogger{ContextLogger: logger.NOP()}
++	manager := newTaildropManager(context.Background(), log, "ts", t.TempDir(), receive, nil)
++	handler := &fakePeerAPI{backend: new(ipnlocal.LocalBackend)}
++	registerTaildropEndpoint(handler.backend, &Endpoint{taildrop: manager})
++	adapter.SetTaildropReceiveAllowed(true)
++	t.Cleanup(func() {
++		adapter.SetTaildropReceiveAllowed(false)
++		unregisterTaildropEndpoint(handler.backend)
++		manager.close()
++	})
++	return &receiveFixture{manager: manager, handler: handler, log: log}
++}
++
++func (f *receiveFixture) put(body io.Reader, length int64, rangeHeader string) *httptest.ResponseRecorder {
++	request := httptest.NewRequest(http.MethodPut, "/v0/put/"+testFileName, body)
++	request.ContentLength = length
++	if rangeHeader != "" {
++		request.Header.Set("Range", rangeHeader)
++	}
++	recorder := httptest.NewRecorder()
++	handleTaildropRequest(f.handler, recorder, request)
++	return recorder
++}
++
++// assertNothingLeft: no final file, no partial and no admitted upload.
++func (f *receiveFixture) assertNothingLeft(t *testing.T) {
++	t.Helper()
++	entries, _ := os.ReadDir(f.manager.directory)
++	for _, entry := range entries {
++		t.Errorf("left in the inbox: %s", entry.Name())
++	}
++	if count := f.manager.receivingFileCount(); count != 0 {
++		t.Errorf("%d uploads still admitted", count)
++	}
++}
++
++func (f *receiveFixture) waitAdmitted(t *testing.T) {
++	t.Helper()
++	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
++		f.manager.access.Lock()
++		var copied int64
++		for _, incoming := range f.manager.incoming {
++			incoming.access.Lock()
++			copied = incoming.copied
++			incoming.access.Unlock()
++		}
++		f.manager.access.Unlock()
++		if copied > 0 {
++			return
++		}
++	}
++	t.Fatal("upload never started writing")
++}
++
++// streamUpload sends a PUT through a real HTTP server, so the receiver's read-deadline interrupt is real.
++// It writes a first chunk and returns once the server is writing it; the response arrives on the channel.
++func (f *receiveFixture) streamUpload(t *testing.T) (<-chan int, *io.PipeWriter) {
++	var handlers sync.WaitGroup
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		handlers.Add(1)
++		defer handlers.Done()
++		handleTaildropRequest(f.handler, w, r)
++	}))
++	t.Cleanup(func() { server.Close(); handlers.Wait() })
++	body, bodyWriter := io.Pipe()
++	t.Cleanup(func() { bodyWriter.Close() })
++	status := make(chan int, 1)
++	go func() {
++		request, _ := http.NewRequest(http.MethodPut, server.URL+"/v0/put/"+testFileName, body)
++		response, err := http.DefaultClient.Do(request)
++		if err != nil {
++			status <- 0
++			return
++		}
++		response.Body.Close()
++		status <- response.StatusCode
++	}()
++	go bodyWriter.Write(bytes.Repeat([]byte("a"), 64<<10))
++	f.waitAdmitted(t)
++	return status, bodyWriter
++}
++
++func awaitStatus(t *testing.T, status <-chan int, want int) {
++	t.Helper()
++	select {
++	case got := <-status:
++		if got != want {
++			t.Fatalf("got status %d, want %d", got, want)
++		}
++	case <-time.After(5 * time.Second):
++		t.Fatal("the upload was not stopped")
++	}
++}
++
++func TestTaildropOwnDeviceUnknownLengthSaved(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	content := bytes.Repeat([]byte("unbraid"), 600_000)
++	if w := f.put(bytes.NewReader(content), -1, ""); w.Code != http.StatusOK {
++		t.Fatalf("got %d (%s), want 200", w.Code, w.Body)
++	}
++	saved, err := os.ReadFile(filepath.Join(f.manager.directory, testFileName))
++	if err != nil || !bytes.Equal(saved, content) {
++		t.Fatalf("saved file differs: %v", err)
++	}
++	if inbox := f.manager.inbox(); len(inbox.Files) != 1 || inbox.Files[0].SenderName != testSenderName {
++		t.Fatalf("sender not recorded: %+v", inbox.Files)
++	}
++}
++
++func TestTaildropRefusedWhenReceiveOff(t *testing.T) {
++	for _, setup := range []struct {
++		name           string
++		receive, latch bool
++	}{{"option off", false, true}, {"latch off", true, false}, {"both off", false, false}} {
++		f := newReceiveFixture(t, setup.receive)
++		adapter.SetTaildropReceiveAllowed(setup.latch)
++		for _, method := range []string{http.MethodPut, http.MethodGet, http.MethodPost} {
++			w := httptest.NewRecorder()
++			handleTaildropRequest(f.handler, w, httptest.NewRequest(method, "/v0/put/"+testFileName, failReader{t}))
++			if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "taildrop not available") {
++				t.Fatalf("%s %s: got %d %q, want 403 taildrop not available", setup.name, method, w.Code, w.Body)
++			}
++		}
++		f.assertNothingLeft(t)
++	}
++}
++
++func TestTaildropRevokedMidCopyStopsWriting(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	status, _ := f.streamUpload(t)
++	adapter.SetTaildropReceiveAllowed(false)
++	awaitStatus(t, status, http.StatusForbidden)
++	f.assertNothingLeft(t)
++}
++
++func TestTaildropCloseStopsAdmittedUpload(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	status, _ := f.streamUpload(t)
++	f.manager.close()
++	awaitStatus(t, status, http.StatusForbidden)
++	f.assertNothingLeft(t)
++}
++
++// revokeAtEOFReader delivers its content and turns the latch off just before reporting the end.
++type revokeAtEOFReader struct{ io.Reader }
++
++func (r revokeAtEOFReader) Read(p []byte) (int, error) {
++	n, err := r.Reader.Read(p)
++	if err == io.EOF {
++		adapter.SetTaildropReceiveAllowed(false)
++	}
++	return n, err
++}
++
++func TestTaildropLatePublishRefused(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	if w := f.put(revokeAtEOFReader{strings.NewReader("complete file")}, -1, ""); w.Code != http.StatusForbidden {
++		t.Fatalf("got %d (%s), want 403", w.Code, w.Body)
++	}
++	f.assertNothingLeft(t)
++	if f.manager.unreadFileCount() != 0 {
++		t.Fatal("a refused file was recorded as received")
++	}
++}
++
++type errorAfterReader struct {
++	content []byte
++	err     error
++}
++
++func (r *errorAfterReader) Read(p []byte) (int, error) {
++	if len(r.content) == 0 {
++		return 0, r.err
++	}
++	n := copy(p, r.content)
++	r.content = r.content[n:]
++	return n, nil
++}
++
++func TestTaildropNoSpaceIs507WithoutNames(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	w := f.put(&errorAfterReader{bytes.Repeat([]byte("x"), 100_000), errTaildropNoSpace}, -1, "")
++	if w.Code != http.StatusInsufficientStorage || w.Body.String() != errTaildropNoSpace.Error()+"\n" {
++		t.Fatalf("got %d %q, want 507 with the fixed reason", w.Code, w.Body)
++	}
++	f.assertNothingLeft(t)
++	f.log.assertNoNames(t)
++}
++
++func TestTaildropResumeContinuesAtItsOffset(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	first, second := bytes.Repeat([]byte("1"), 100_000), bytes.Repeat([]byte("2"), 50_000)
++	if w := f.put(&errorAfterReader{first, io.ErrUnexpectedEOF}, -1, ""); w.Code != http.StatusInternalServerError {
++		t.Fatalf("interrupted upload: got %d, want 500", w.Code)
++	}
++	listing := httptest.NewRecorder()
++	handleTaildropRequest(f.handler, listing, httptest.NewRequest(http.MethodGet, "/v0/put/", nil))
++	if !strings.Contains(listing.Body.String(), testFileName+".peer1"+taildropPartialSuffix) {
++		t.Fatalf("partial not listed: %s", listing.Body)
++	}
++	if w := f.put(bytes.NewReader(second), int64(len(second)), fmt.Sprintf("bytes=%d-", len(first))); w.Code != http.StatusOK {
++		t.Fatalf("resumed upload: got %d (%s)", w.Code, w.Body)
++	}
++	saved, _ := os.ReadFile(filepath.Join(f.manager.directory, testFileName))
++	if !bytes.Equal(saved, append(first, second...)) {
++		t.Fatalf("resumed file has %d bytes, want both halves", len(saved))
++	}
++}
++
++func TestTaildropNotOwnDeviceRefusedDespiteSendCap(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	f.handler.otherUser = true
++	f.handler.caps = tailcfg.PeerCapMap{tailcfg.PeerCapabilityFileSharingSend: nil}
++	if w := f.put(failReader{t}, 10, ""); w.Code != http.StatusForbidden {
++		t.Fatalf("got %d, want 403", w.Code)
++	}
++	f.assertNothingLeft(t)
++}
++
++func TestTaildropLogsHideNames(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	if w := f.put(strings.NewReader("hello"), 5, ""); w.Code != http.StatusOK {
++		t.Fatalf("got %d, want 200", w.Code)
++	}
++	// A failure whose raw error carries the path: the inbox folder is gone.
++	f.manager.directory = filepath.Join(f.manager.directory, "missing", testSenderName)
++	if w := f.put(strings.NewReader("hello"), 5, ""); w.Code != http.StatusInternalServerError {
++		t.Fatalf("got %d, want 500", w.Code)
++	}
++	if len(f.log.lines) < 2 {
++		t.Fatalf("expected a success and a failure line, got %q", f.log.lines)
++	}
++	f.log.assertNoNames(t)
++}
++
++func TestTaildropLogReasonKeepsOnlyTheClass(t *testing.T) {
++	err := &os.PathError{Op: "open", Path: "/inbox/" + testFileName, Err: errors.New("boom")}
++	if reason := taildropLogReason(err); strings.Contains(reason, testFileName) {
++		t.Fatalf("reason carries the name: %q", reason)
++	}
++}
++
++func TestTaildropAdmissionChecksTheGate(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	adapter.SetTaildropReceiveAllowed(false)
++	err := f.manager.putFile("peer1", testSenderName, testFileName, failReader{t}, 0, -1, nil)
++	if !errors.Is(err, errTaildropCanceled) {
++		t.Fatalf("got %v, want canceled", err)
++	}
++	f.assertNothingLeft(t)
++}
++
++// offOnAtEOF turns the latch off and straight back on just before reporting the end of the body.
++type offOnAtEOF struct{ io.Reader }
++
++func (r offOnAtEOF) Read(p []byte) (int, error) {
++	n, err := r.Reader.Read(p)
++	if err == io.EOF {
++		adapter.SetTaildropReceiveAllowed(false)
++		adapter.SetTaildropReceiveAllowed(true)
++	}
++	return n, err
++}
++
++func TestTaildropCanceledUploadStaysCanceledAfterRearm(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	if w := f.put(offOnAtEOF{strings.NewReader("complete file")}, -1, ""); w.Code != http.StatusForbidden {
++		t.Fatalf("got %d, want 403: a canceled upload was published after the latch came back on", w.Code)
++	}
++	f.assertNothingLeft(t)
++}
++
++// Revoke and close wait for a publish in progress, also on an endpoint already unregistered but not yet closed.
++func TestTaildropOffWaitsForPublishInProgress(t *testing.T) {
++	for _, setup := range []struct {
++		name string
++		off  func(f *receiveFixture)
++	}{
++		{"revoke", func(*receiveFixture) { adapter.SetTaildropReceiveAllowed(false) }},
++		{"revoke, unregistered", func(f *receiveFixture) {
++			unregisterTaildropEndpoint(f.handler.backend)
++			adapter.SetTaildropReceiveAllowed(false)
++		}},
++		{"close", func(f *receiveFixture) { f.manager.close() }},
++	} {
++		f := newReceiveFixture(t, true)
++		entered, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
++		go f.manager.publish(&taildropIncomingFile{}, func() error { close(entered); <-release; return nil })
++		<-entered
++		go func() { setup.off(f); close(returned) }()
++		select {
++		case <-returned:
++			close(release)
++			t.Fatalf("%s returned while a publish was in progress", setup.name)
++		case <-time.After(300 * time.Millisecond):
++		}
++		close(release)
++		<-returned
++	}
++}
++
++func TestTaildropPublishNeedsAllKeys(t *testing.T) {
++	for _, setup := range []struct {
++		name    string
++		receive bool
++		prepare func(m *taildropManager, file *taildropIncomingFile)
++	}{
++		{"option off", false, func(*taildropManager, *taildropIncomingFile) {}},
++		{"closed", true, func(m *taildropManager, _ *taildropIncomingFile) { m.close() }},
++		{"upload canceled", true, func(_ *taildropManager, file *taildropIncomingFile) { file.cancel() }},
++	} {
++		f := newReceiveFixture(t, setup.receive)
++		file := &taildropIncomingFile{}
++		setup.prepare(f.manager, file)
++		err := f.manager.publish(file, func() error { t.Errorf("%s: published", setup.name); return nil })
++		if !errors.Is(err, errTaildropCanceled) {
++			t.Fatalf("%s: got %v, want canceled", setup.name, err)
++		}
++	}
++}
++
++func TestTaildropCancelAfterTheRequestEndedDoesNotInterrupt(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	var file *taildropIncomingFile
++	interrupted := 0
++	err := f.manager.putFile("peer1", testSenderName, testFileName, readerFunc(func(p []byte) (int, error) {
++		f.manager.access.Lock()
++		for _, incoming := range f.manager.incoming {
++			file = incoming
++		}
++		f.manager.access.Unlock()
++		return 0, io.EOF
++	}), 0, -1, func() { interrupted++ })
++	if err != nil || file == nil {
++		t.Fatalf("upload failed: %v", err)
++	}
++	file.cancel()
++	if interrupted != 0 {
++		t.Fatal("a finished request was interrupted")
++	}
++}
++
++type readerFunc func([]byte) (int, error)
++
++func (r readerFunc) Read(p []byte) (int, error) { return r(p) }
++
++// Every branch of the own-device rule refuses without reading or writing, admin file-send grant or not.
++func TestTaildropOnlyOwnUntaggedDevicesWithSharingOn(t *testing.T) {
++	for _, setup := range []struct {
++		name   string
++		change func(*fakePeerAPI)
++	}{
++		{"tagged sender", func(h *fakePeerAPI) { h.peerTags = []string{"tag:server"} }},
++		{"tagged phone", func(h *fakePeerAPI) { h.selfTags = []string{"tag:phone"} }},
++		{"unsigned PeerAPI only", func(h *fakePeerAPI) { h.unsignedOnly = true }},
++		{"file sharing off in the tailnet", func(h *fakePeerAPI) { h.noSharing = true }},
++	} {
++		f := newReceiveFixture(t, true)
++		f.handler.caps = tailcfg.PeerCapMap{tailcfg.PeerCapabilityFileSharingSend: nil}
++		setup.change(f.handler)
++		if w := f.put(failReader{t}, 10, ""); w.Code != http.StatusForbidden {
++			t.Fatalf("%s: got %d, want 403", setup.name, w.Code)
++		}
++		f.assertNothingLeft(t)
++	}
++}
++
++// Switching off deletes unfinished files left by broken uploads; a reload (close) keeps them for a resume.
++func TestTaildropOffRemovesLeftoverPartials(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	if w := f.put(strings.NewReader("broken"), 100, ""); w.Code != http.StatusInternalServerError {
++		t.Fatalf("broken upload: got %d, want 500", w.Code)
++	}
++	f.manager.close()
++	if entries, _ := os.ReadDir(f.manager.directory); len(entries) != 1 {
++		t.Fatalf("close must keep the partial for a resume, found %d files", len(entries))
++	}
++	adapter.SetTaildropReceiveAllowed(false)
++	f.assertNothingLeft(t)
++}
++
++// A request that is refused before any content leaves no file and no delete timer behind.
++func TestTaildropRejectedRequestLeavesNothing(t *testing.T) {
++	f := newReceiveFixture(t, true)
++	if w := f.put(strings.NewReader("x"), 1, "bytes=5-"); w.Code == http.StatusOK {
++		t.Fatal("a resume past the end of a missing partial was accepted")
++	}
++	request := httptest.NewRequest(http.MethodPut, "/v0/put/"+strings.Repeat("n", 250), strings.NewReader("x"))
++	w := httptest.NewRecorder()
++	handleTaildropRequest(f.handler, w, request)
++	if w.Code != http.StatusBadRequest {
++		t.Fatalf("a name too long for its partial: got %d, want 400", w.Code)
++	}
++	f.assertNothingLeft(t)
++	f.manager.access.Lock()
++	timers := len(f.manager.deleteTimers)
++	f.manager.access.Unlock()
++	if timers != 0 {
++		t.Fatalf("%d delete timers left for files that never held content", timers)
++	}
++}

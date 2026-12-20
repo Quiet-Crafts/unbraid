@@ -20,4 +20,31 @@
     <string name="widget_none_active">No active VPN routes</string>
     <!-- Placeholder until the widget gets its live state. -->
     <string name="widget_connect">Connect</string>
+    <!-- Sending files to another Tailscale device. -->
+    <string name="taildrop_channel">File sending</string>
+    <string name="taildrop_cancel">Cancel</string>
+    <string name="taildrop_sending">Sending %1$s to %2$s</string>
+    <string name="taildrop_sending_more">Sending %1$s and %2$d more to %3$s</string>
+    <string name="taildrop_file_of">File %1$d of %2$d</string>
+    <string name="taildrop_sent">Sent %1$s to %2$s</string>
+    <string name="taildrop_sent_more">Sent %1$s and %2$d more to %3$s</string>
+    <string name="taildrop_public_sending">Sending files</string>
+    <string name="taildrop_public_sent">Files sent</string>
+    <string name="taildrop_cancelled">Sending cancelled</string>
+    <string name="taildrop_may_have_arrived">Sending stopped</string>
+    <string name="taildrop_may_have_arrived_hint">Part or all of it may already have reached the other device.</string>
+    <string name="taildrop_public_stopped">Sending stopped</string>
+    <string name="taildrop_failed">Couldn\'t send the files</string>
+    <string name="taildrop_failed_hint">Check that the other device is on and accepts files.</string>
+    <string name="taildrop_share_label">Send over Tailscale</string>
+    <string name="taildrop_receive_channel">File receiving</string>
+    <string name="taildrop_receiving">Receiving %1$s from %2$s</string>
+    <string name="taildrop_public_receiving">Receiving a file</string>
+    <string name="taildrop_received">Received %1$s from %2$s</string>
+    <string name="taildrop_received_anon">Received %1$s</string>
+    <string name="taildrop_received_hint">Saved in Downloads.</string>
+    <string name="taildrop_public_received">File received</string>
+    <string name="taildrop_no_space">Not enough space for a received file</string>
+    <string name="taildrop_no_space_hint">Free some space; it is kept for a day, then removed.</string>
+    <string name="taildrop_unsaved">A received file couldn\'t be saved and was removed</string>
 </resources>

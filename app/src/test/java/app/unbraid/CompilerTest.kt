@@ -2776,6 +2776,38 @@ class CompilerTest {
         assertFalse(Compiler.TRUSTED_WIFI in plain)
     }
 
+    // Taildrop receive: both engine options only with Reach your tailnet and this phone's switch on, an exit or not.
+    private val withTsExit = example.copy(routes = example.routes + Route("ts", tsExit = "100.101.102.103", hue = 4), apps = example.apps + ("com.n" to "ts"))
+    private fun tdRaw(s: Setup, td: app.unbraid.data.TaildropSnapshot? = null) = Compiler.compile(
+        if (td == null) Compiler.Input(s, links(s), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", "corp.ts.net")
+        else Compiler.Input(s, links(s), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", "corp.ts.net", taildrop = td))
+    private fun tsEndpoint(json: String) = Json.parseToJsonElement(json).jsonObject["endpoints"]!!.jsonArray.map { it.jsonObject }
+        .single { it["type"]!!.jsonPrimitive.content == "tailscale" }
+
+    @Test fun taildropOffKeepsConfigByteIdentical() {
+        val exitOnly = withTsExit.copy(home = Home())
+        for (s in listOf(example, withTsExit, exitOnly)) {
+            val before = tdRaw(s)
+            assertEquals(before, tdRaw(s, app.unbraid.data.TaildropSnapshot(false, 7)))
+            assertFalse("taildrop" in before)
+        }
+        // An exit node alone never receives, whatever the switch says.
+        assertEquals(tdRaw(exitOnly), tdRaw(exitOnly, app.unbraid.data.TaildropSnapshot(true, 3)))
+    }
+
+    @Test fun taildropConfigNeedsReachAndOptIn() {
+        val on = app.unbraid.data.TaildropSnapshot(true, 2)
+        for (s in listOf(example, withTsExit)) {
+            val ts = tsEndpoint(tdRaw(s, on))
+            assertEquals(true, ts["taildrop_receive"]!!.jsonPrimitive.content.toBoolean())
+            assertEquals(1073741824L, ts["taildrop_min_free_bytes"]!!.jsonPrimitive.content.toLong())
+            // Nothing else about the endpoint moves.
+            assertEquals(tsEndpoint(tdRaw(s)), JsonObject(ts - "taildrop_receive" - "taildrop_min_free_bytes"))
+        }
+        val exitOnly = tsEndpoint(tdRaw(withTsExit.copy(home = Home()), on))
+        assertNull(exitOnly["taildrop_receive"]); assertNull(exitOnly["taildrop_min_free_bytes"])
+    }
+
     companion object {
         const val FRITZ = """
 [Interface]

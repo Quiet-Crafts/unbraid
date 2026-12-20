@@ -45,6 +45,8 @@ object Compiler {
     const val NORD_DNS = "103.86.96.100"
     const val NORD_TP = "103.86.96.108"
     const val TS_TAG = "home-ts"
+    /** The engine's own floor too (1 GiB): a received file never leaves the phone with less. */
+    const val TAILDROP_MIN_FREE = 1L shl 30
     /** Marker the app hands the engine only on a trusted Wi-Fi; real network names never enter the config. */
     const val TRUSTED_WIFI = "unbraid-trusted"
     /** The tunnel's own address and prefix, as [UnbraidVpn] gives them to Android. */
@@ -100,6 +102,10 @@ object Compiler {
         val socksBridges: Map<String, SocksBridge> = emptyMap(),
         /** The name this phone shows in the tailnet ([TsLogin.phoneName] checked it); null = "unbraid". */
         val tsName: String? = null,
+        /** This phone's Taildrop switch as read for this compile ([app.unbraid.data.Store.taildropSnapshot]): receives only with Reach your tailnet. */
+        val taildrop: app.unbraid.data.TaildropSnapshot = app.unbraid.data.TaildropSnapshot(false, 0),
+        /** Free space a received file must leave on the phone. */
+        val taildropMinFree: Long = TAILDROP_MIN_FREE,
     ) {
         private val socksPolicy by lazy {
             if (setup.routes.none { it.socks5 != null }) SocksPolicy()
@@ -640,6 +646,7 @@ object Compiler {
                     // A speed test can temporarily select an exit on a Home-only endpoint.
                     put("exit_node_allow_lan_access", s.prefs.lan)
                     tsExit?.let { put("exit_node", it) }
+                    if (homeTs && i.taildrop.allowed) { put("taildrop_receive", true); put("taildrop_min_free_bytes", i.taildropMinFree) }
                 })
             }
             putJsonArray("outbounds") {

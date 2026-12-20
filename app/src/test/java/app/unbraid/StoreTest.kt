@@ -1037,6 +1037,17 @@ class StoreTest {
         assertTrue(t.setup.value.pristine)
     }
 
+    /** A reset over files that won't open takes the received files too, partial ones with them. */
+    @Test fun startFreshPurgesReceivedFiles() {
+        val dir = tmp.newFolder().also(::saved)
+        File(dir, "setup.bin").writeText("garbage")
+        File(dir, "box/Taildrop").apply { mkdirs() }.let { File(it, "a.txt").writeText("x"); File(it, "b.partial").writeText("y") }
+        val s = Store(dir) { key }
+        assertTrue(s.unreadable.value)
+        assertTrue(s.startFresh())
+        assertTrue(File(dir, "box/Taildrop").list().isNullOrEmpty())
+    }
+
     /**
      * Start fresh is a new install: the setup is pristine, a release list kept aside and the sign-in times go too, and a
      * list kept aside later in the same run is tried again.
@@ -1673,5 +1684,287 @@ class StoreTest {
         assertFalse(s.countriesFresh("nord", now + 86_400_000))
         assertFalse(s.countriesFresh("nord", now - 60_000)) // written a minute from now
         assertFalse(s.countriesFresh("nord", now - 86_400_000))
+    }
+
+    // ---- Taildrop: this phone's own file-sharing choice ----------------------------------------------------------
+
+    /** A store with a kept node and Reach your tailnet on: what the choice needs before it can be turned on. */
+    private fun withNode(dir: File = tmp.newFolder(), reach: Boolean = true): Pair<File, Store> {
+        File(dir, "tailscale").mkdirs(); File(dir, "tailscale/state.bin").writeText("x")
+        return dir to Store(dir) { key }.apply { assertTrue(update { it.copy(home = it.home.copy(tailscale = reach)) }) }
+    }
+    private fun marker(dir: File) = File(dir, "tailscale/taildrop-opt-in")
+    private fun allowed(s: Store) = s.taildropSnapshot().allowed
+    private fun reopened(dir: File) = Store(dir) { key }
+
+    /** settings recovered with Try again forget an old choice that outlived Reach, and Reach coming back never wakes it. */
+    @Test fun reopenWithReachOffForgetsAnOldChoice() {
+        val (dir, _) = withNode(reach = false)
+        marker(dir).writeText("1")
+        var broken = true
+        val s = Store(dir) { if (broken) error("no key") else key }
+        assertTrue(s.unreadable.value)
+        broken = false
+        assertTrue(s.reopen())
+        assertTrue(s.update { it.copy(home = it.home.copy(tailscale = true)) })
+        assertFalse(s.taildropChoice.value.choice)
+        assertFalse(allowed(s))
+    }
+
+    /** every fence also reaches the process hook (the engine gate), with no service watching. */
+    @Test fun everyFenceReachesTheHook() {
+        val (_, s) = withNode()
+        var fences = 0
+        s.onTaildropFence = { fences++ }
+        s.fenceTaildrop(); assertEquals(1, fences)
+        s.beginIdentityChange(); s.endIdentityChange(); assertEquals(3, fences) // two steps, in order: the marker, then the purge
+        assertTrue(s.setTaildrop(true))
+        assertTrue(s.update { it.copy(home = it.home.copy(tailscale = false)) }); assertEquals(4, fences)
+    }
+
+    /** a sign-out starts on the main thread; the marker's disk step waits on the gate's thread, not there. */
+    @Test fun beginningAnIdentityChangeNeverWaitsForTheDisk() {
+        val (dir, s) = withNode()
+        assertTrue(s.setTaildrop(true))
+        val disk = java.util.concurrent.CountDownLatch(1)
+        s.tdDelete = { disk.await(); File(dir, "tailscale/taildrop-opt-in").delete() }
+        val bg = java.util.concurrent.Executors.newSingleThreadExecutor()
+        s.onTaildropFence = { p -> bg.execute(p) }
+        val began = java.util.concurrent.Executors.newSingleThreadExecutor().submit { s.beginIdentityChange() }
+        began.get(1, java.util.concurrent.TimeUnit.SECONDS) // throws TimeoutException while it waits for the disk
+        assertFalse(allowed(s))
+        disk.countDown()
+        bg.shutdown(); assertTrue(bg.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertFalse(marker(dir).exists()) // marker went, after all
+        s.endIdentityChange()
+    }
+
+    /** an identity change's queued disk step that runs after the change ended never deletes a new On's marker. */
+    @Test fun aLateIdentityMarkerStepKeepsANewOn() {
+        val (dir, s) = withNode()
+        assertTrue(s.setTaildrop(true))
+        val queued = mutableListOf<() -> Unit>()
+        s.onTaildropFence = { p -> queued += p }
+        s.beginIdentityChange(); s.endIdentityChange()
+        assertTrue(s.setTaildrop(true))
+        queued.forEach { it() }
+        assertTrue(marker(dir).exists())
+        assertTrue(Store(dir) { key }.taildropChoice.value.choice)
+    }
+
+    /** Security review of fix2: the saved choice is off on disk before the log-out body runs, even if the gate's queue never does. */
+    @Test fun theMarkerIsGoneBeforeTheLogOut() {
+        val (dir, s) = withNode()
+        assertTrue(s.setTaildrop(true))
+        s.onTaildropFence = { } // a stalled gate thread: nothing queued runs
+        s.beginIdentityChange()
+        kotlinx.coroutines.runBlocking { s.finishIdentityChange { assertFalse(marker(dir).exists()) } }
+        assertFalse(Store(dir) { key }.taildropChoice.value.choice)
+    }
+
+    @Test fun taildropDefaultsOffAndStaysLocalOnReopen() {
+        val (dir, s) = withNode()
+        assertFalse(allowed(s)); assertFalse(s.taildropChoice.value.choice)
+        assertTrue(s.setTaildrop(true))
+        assertTrue(allowed(s))
+        assertEquals("1", marker(dir).readBytes().decodeToString())
+        assertTrue(allowed(reopened(dir)))
+        assertTrue(s.setTaildrop(false))
+        assertFalse(marker(dir).exists()); assertFalse(allowed(s)); assertFalse(allowed(reopened(dir)))
+        // Anything but the exact on-text reads off: missing, empty, cut short, longer, another case, a leftover staging file.
+        listOf("", "0", "1x", "11", "true", " 1", "1\n").forEach { text ->
+            marker(dir).writeText(text)
+            assertFalse(text, allowed(reopened(dir)))
+        }
+        marker(dir).delete(); File(dir, "tailscale/taildrop-opt-in.tmp").writeText("1")
+        assertFalse(allowed(reopened(dir)))
+        marker(dir).mkdir() // unreadable as text
+        assertFalse(allowed(reopened(dir)))
+    }
+
+    @Test fun taildropNeedsReachAndAKeptNodeAndAWriteThatWorks() {
+        val (dir, off) = withNode(reach = false)
+        assertFalse(off.setTaildrop(true)); assertFalse(marker(dir).exists())
+        val bare = tmp.newFolder()
+        val noNode = Store(bare) { key }.apply { update { it.copy(home = it.home.copy(tailscale = true)) } }
+        assertFalse(noNode.setTaildrop(true))
+        assertFalse(File(bare, "tailscale").exists()) // a marker never makes the folder that would look like a sign-in
+        val (dir2, s) = withNode()
+        s.tdWrite = { false }
+        assertFalse(s.setTaildrop(true)); assertFalse(allowed(s)); assertTrue(s.taildropSaveFailed.value)
+        assertFalse(allowed(reopened(dir2)))
+        s.tdWrite = { error("disk gone") }
+        assertFalse(runCatching { s.setTaildrop(true) }.getOrDefault(false)); assertFalse(allowed(s))
+    }
+
+    /** A save that failed and then worked leaves no failure behind: the engine gate refuses to open while one stands. */
+    @Test fun taildropSavedOnRetryClearsTheFailure() {
+        val (_, s) = withNode()
+        val write = s.tdWrite
+        s.tdWrite = { false }
+        assertFalse(s.setTaildrop(true)); assertTrue(s.taildropSaveFailed.value)
+        s.tdWrite = write
+        // Whoever sees On sees the failure gone already (the engine gate checks both).
+        val seen = mutableListOf<Boolean>()
+        val watch = kotlinx.coroutines.CoroutineScope(Dispatchers.Unconfined).launch { s.taildropChoice.collect { if (it.choice) seen += s.taildropSaveFailed.value } }
+        assertTrue(s.setTaildrop(true)); assertTrue(allowed(s)); assertFalse(s.taildropSaveFailed.value)
+        watch.cancel()
+        assertEquals(listOf(false), seen)
+    }
+
+    @Test fun taildropDoesNotTravelWithBackupsOrProfiles() {
+        val (dir, s) = withNode()
+        assertTrue(s.setTaildrop(true))
+        val exit = Route("ts", Location("x", 1, "NL", "NL"), tsExit = "100.64.0.9")
+        // Routes, a default and an exit change; the choice stays and no setup file or backup names it.
+        assertTrue(s.update { it.copy(routes = listOf(exit), defaultRoute = "ts") })
+        assertTrue(allowed(s))
+        listOf("setup.bin").forEach { assertFalse(unsealed(File(dir, it)).contains("aildrop")) }
+        assertFalse(String(app.unbraid.data.Backup.export(s.setup.value, "", 0, true)).contains("aildrop"))
+        // A real restore of another phone's setup keeps this phone's choice (Reach is this phone's own, kept by the restore).
+        val other = newSetup().copy(home = s.setup.value.home, defaultRoute = "x")
+        assertTrue(s.restore(s.setup.value, other) {})
+        assertTrue(allowed(s)); assertTrue(allowed(reopened(dir)))
+        // A phone that never chose stays off after the same restore.
+        val (_, fresh) = withNode()
+        assertTrue(fresh.restore(fresh.setup.value, other) {})
+        assertFalse(allowed(fresh))
+        // A restore that turns Reach off takes the choice with it, whatever the target carried.
+        val reachOff = other.copy(home = other.home.copy(tailscale = false))
+        assertTrue(s.restore(s.setup.value, reachOff) {})
+        assertFalse(allowed(s)); assertFalse(marker(dir).exists())
+    }
+
+    @Test fun taildropRevocationBeatsPendingEnable() {
+        // Off arrives while the enable is writing: the enable never publishes, and nothing stays on disk.
+        val (dir, s) = withNode()
+        val real = s.tdWrite
+        s.tdWrite = { t -> real(t).also { s.fenceTaildrop() } }
+        assertFalse(s.setTaildrop(true)); assertFalse(allowed(s)); assertFalse(marker(dir).exists()); assertFalse(allowed(reopened(dir)))
+        // Reach off while writing, then Reach on again: still off.
+        val (dir2, s2) = withNode()
+        val real2 = s2.tdWrite
+        s2.tdWrite = { t -> real2(t).also { s2.update { it.copy(home = it.home.copy(tailscale = false)) } } }
+        assertFalse(s2.setTaildrop(true))
+        assertTrue(s2.update { it.copy(home = it.home.copy(tailscale = true)) })
+        assertFalse(allowed(s2)); assertFalse(marker(dir2).exists()); assertFalse(allowed(reopened(dir2)))
+        // A write stuck on a slow disk while the revocation lands from another thread: off at once, still off after.
+        val (dir3, s3) = withNode()
+        val real3 = s3.tdWrite
+        val inWrite = java.util.concurrent.CountDownLatch(1); val release = java.util.concurrent.CountDownLatch(1)
+        s3.tdWrite = { t -> inWrite.countDown(); release.await(); real3(t) }
+        var result = true
+        val t = Thread { result = s3.setTaildrop(true) }.also { it.start() }
+        inWrite.await()
+        val gen = s3.taildropSnapshot().generation
+        s3.fenceTaildrop()
+        assertFalse(allowed(s3)); assertEquals(gen + 1, s3.taildropSnapshot().generation)
+        release.countDown(); t.join()
+        assertFalse(result); assertFalse(allowed(s3)); assertFalse(marker(dir3).exists())
+        assertTrue(s3.finishTaildropRevoke())
+        // The snapshot's generation moves at every revocation and a captured one no longer matches.
+        assertTrue(s3.setTaildrop(true))
+        val before = s3.taildropSnapshot()
+        assertTrue(before.allowed)
+        assertTrue(s3.setTaildrop(false)); assertTrue(s3.setTaildrop(true))
+        assertTrue(s3.taildropSnapshot().generation != before.generation)
+    }
+
+    @Test fun taildropRevocationFailsClosedWhenTheDiskFails() {
+        // Delete fails: the file is emptied in place instead, so a restart reads off.
+        val (dir, s) = withNode(); assertTrue(s.setTaildrop(true))
+        s.tdDelete = { false }
+        assertTrue(s.setTaildrop(false)); assertFalse(allowed(s)); assertFalse(allowed(reopened(dir)))
+        // Delete and in-place emptying fail: "0" is written over it.
+        val (dir2, s2) = withNode(); assertTrue(s2.setTaildrop(true))
+        s2.tdDelete = { false }; s2.tdTruncate = { error("no") }
+        assertTrue(s2.setTaildrop(false)); assertFalse(allowed(reopened(dir2))); assertEquals("0", marker(dir2).readBytes().decodeToString())
+        // All three fail: this process stays off and says the save failed; an enable is refused until the retry works.
+        // (A restart now would read the old marker: the case receive activation must treat as unresolved.)
+        val (dir3, s3) = withNode(); assertTrue(s3.setTaildrop(true))
+        s3.tdDelete = { false }; s3.tdTruncate = { false }; s3.tdWrite = { false }
+        assertFalse(s3.setTaildrop(false)); assertFalse(allowed(s3)); assertTrue(s3.taildropSaveFailed.value)
+        assertFalse(s3.setTaildrop(true)); assertFalse(allowed(s3))
+        s3.tdDelete = { marker(dir3).delete() }
+        assertTrue(s3.finishTaildropRevoke()); assertFalse(s3.taildropSaveFailed.value)
+        assertFalse(allowed(reopened(dir3)))
+        // An interrupted enable (staging file left, marker never renamed) reads off after a cold start.
+        val (dir4, _) = withNode()
+        File(dir4, "tailscale/taildrop-opt-in.tmp").writeText("1")
+        assertFalse(allowed(reopened(dir4)))
+        // Reach turned off by an older version leaves the marker on: this version takes it down at start.
+        val (dir5, s5) = withNode(); assertTrue(s5.setTaildrop(true))
+        File(dir5, "setup.bin").delete(); // an older version's Reach-off, as far as this version can tell: none saved
+        assertTrue(Store(dir5) { key }.apply { assertFalse(setup.value.home.tailscale) }.taildropSnapshot().allowed.not())
+        assertFalse(marker(dir5).exists())
+    }
+
+    @Test fun taildropIdentityResetCannotReopenWithOldConsent() {
+        // While an identity change runs (logout, stop wait, deletion) no enable is accepted; afterwards one is, for the new identity.
+        val (dirH, h) = withNode(); assertTrue(h.setTaildrop(true))
+        h.beginIdentityChange()
+        assertFalse(allowed(h)); assertFalse(h.setTaildrop(true)); assertFalse(allowed(h))
+        File(dirH, "tailscale").deleteRecursively(); File(dirH, "tailscale").mkdirs(); File(dirH, "tailscale/state.bin").writeText("new")
+        h.endIdentityChange()
+        assertFalse(allowed(h)); assertFalse(allowed(reopened(dirH)))
+        assertTrue(h.setTaildrop(true)); assertTrue(allowed(h))
+        // A marker that exists but can't be read is not known to be off: the clear is not reported done.
+        val (dirU, u) = withNode(); assertTrue(u.setTaildrop(true))
+        u.tdDelete = { false }; u.tdTruncate = { false }; u.tdWrite = { false }
+        marker(dirU).setReadable(false)
+        try { assertFalse(u.setTaildrop(false)); assertTrue(u.taildropSaveFailed.value) } finally { marker(dirU).setReadable(true) }
+        // Signing out of everything revokes before anything goes, and the node's folder takes the marker with it.
+        val (dir, s) = withNode(); assertTrue(s.setTaildrop(true))
+        val gen = s.taildropSnapshot().generation
+        s.signOutAll()
+        assertFalse(allowed(s)); assertTrue(s.taildropSnapshot().generation > gen)
+        assertFalse(File(dir, "tailscale").exists())
+        // A new identity starts off, whatever the old one chose.
+        File(dir, "tailscale").mkdirs(); File(dir, "tailscale/state.bin").writeText("new")
+        val again = reopened(dir)
+        assertTrue(again.update { it.copy(home = it.home.copy(tailscale = true)) })
+        assertFalse(allowed(again))
+        // Start fresh over unreadable files: revoked first, gone with the folder; a folder that won't go keeps the revocation.
+        val (dir2, s2) = withNode(); assertTrue(s2.setTaildrop(true))
+        File(dir2, "setup.bin").writeText("garbage")
+        val locked = File(dir2, "tailscale").apply { setWritable(false) }
+        val broken = reopened(dir2)
+        try {
+            assertFalse(broken.startFresh())
+            assertFalse(allowed(broken))
+        } finally { locked.setWritable(true) }
+        assertTrue(broken.startFresh())
+        assertFalse(File(dir2, "tailscale").exists()); assertFalse(allowed(reopened(dir2)))
+        // First launch after an older version removed the node (it knows nothing of the marker, but deletes its folder).
+        val (dir3, s3) = withNode(); assertTrue(s3.setTaildrop(true))
+        File(dir3, "tailscale").deleteRecursively()
+        assertFalse(allowed(reopened(dir3)))
+        // A marker left without a node reads off.
+        File(dir3, "tailscale").mkdirs(); marker(dir3).writeText("1")
+        assertFalse(allowed(reopened(dir3)))
+    }
+
+    /** A screen leaving mid sign-out cancels its scope, but the log-out and deletions go on and the hold lifts only after them. */
+    @Test fun aCancelledScreenJobNeverLiftsTheIdentityHoldEarly() = runBlocking {
+        val (dir, s) = withNode(); assertTrue(s.setTaildrop(true))
+        val inBody = java.util.concurrent.CountDownLatch(1); val release = java.util.concurrent.CountDownLatch(1)
+        s.beginIdentityChange()
+        val job = launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
+            s.finishIdentityChange { inBody.countDown(); release.await(); File(dir, "tailscale").deleteRecursively() }
+        }
+        assertTrue(inBody.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        job.cancel() // the screen's scope goes
+        Thread.sleep(100)
+        assertFalse(s.setTaildrop(true)) // the operation is still running: no enable yet
+        release.countDown()
+        job.join()
+        File(dir, "tailscale").mkdirs(); File(dir, "tailscale/state.bin").writeText("new")
+        assertTrue(s.setTaildrop(true)) // over: the new identity may opt in again
+        // Cancelled before it even started: the body still runs and the hold still lifts.
+        val (_, t) = withNode(); t.beginIdentityChange()
+        var ran = false
+        val early = launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) { t.finishIdentityChange { ran = true } }
+        early.cancel(); early.join()
+        assertTrue(ran); assertTrue(t.setTaildrop(true))
     }
 }

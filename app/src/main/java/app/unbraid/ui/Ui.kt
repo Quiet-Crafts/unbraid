@@ -59,6 +59,7 @@ import app.unbraid.vpn.AutoSwitch
 import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.TsLogin
 import java.io.File
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -259,8 +260,19 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         }
     }
 
+    /** The file-sharing choice of this phone and its revocation count ([app.unbraid.data.Store.taildropChoice]). */
+    val taildrop = store.taildropChoice
+    val taildropSaveFailed = store.taildropSaveFailed
+    /** Turns file sharing on or off. On is saved first and shown only once it is; a failed save leaves it off. */
+    fun taildropGeneration() = store.taildropSnapshot().generation
+    fun setTaildrop(on: Boolean) { viewModelScope.launch(Dispatchers.IO) { store.setTaildrop(on) } }
     /** Browser sign-in instead of a saved key: the key goes, or the engine would keep signing in with it. */
-    fun forgetTsKey() { UnbraidVpn.tsTry.value = TsLogin.BROWSER; if (setup.value.home.tsAuthKey != null) setHome { it.copy(tsAuthKey = null) } }
+    fun forgetTsKey() {
+        UnbraidVpn.tsTry.value = TsLogin.BROWSER
+        // The browser sign-in may bring another identity (also with no key saved, after an expired session): the file choice goes first.
+        store.revokeTaildrop() // memory at once, the file before the browser opens: one small delete, nothing to wait on
+        if (setup.value.home.tsAuthKey != null) setHome { it.copy(tsAuthKey = null) }
+    }
     /** Signed-in provider accounts, keyed by provider id. */
     val accounts = store.accounts
     // A running VPN keeps its controls, also after its last provider signed out (its routes' apps wait blocked).
@@ -729,12 +741,17 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         val gone = { s: Setup -> if (tsServerDropsRoutes(url, s.home.tsControlUrl, s.tsRoutes)) s.tsRoutes else emptySet() }
         val drops = gone(setup.value).isNotEmpty()
         if (drops) store.reserve(gone, "Tailscale")?.let { return it }
-        viewModelScope.launch(Dispatchers.IO) { switchTailscaleServer(url, authKey, drops) }.invokeOnCompletion { if (drops) store.unreserve(gone) }
+        viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) { switchTailscaleServer(url, authKey, drops) }.invokeOnCompletion { if (drops) store.unreserve(gone) }
         return null
     }
 
     private suspend fun switchTailscaleServer(url: String?, authKey: String?, drops: Boolean) {
         if (authKey == null && url == store.setup.value.home.tsControlUrl) return // nothing changed: keep the sign-in
+        store.beginIdentityChange() // a new server or key is a new identity: the file choice goes before anything stops or is deleted
+        store.finishIdentityChange { switchTailscaleIdentity(url, authKey, drops) }
+    }
+
+    private suspend fun switchTailscaleIdentity(url: String?, authKey: String?, drops: Boolean) {
         if (authKey == null) UnbraidVpn.tsTry.value = null // a new server: no key is being tried on it
         // Tailscale not in use: nothing runs on the old server, so nothing is stopped or restarted.
         if (!store.setup.value.tailscale) {
@@ -774,39 +791,41 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         store.reserve(gone, "Tailscale")?.let { return it }
         val had = setup.value.tailscale
         UnbraidVpn.tsTry.value = null // signed out: no sign-in is being tried
-        viewModelScope.launch(Dispatchers.IO) {
+        store.beginIdentityChange() // accepted: no file transfer relies on this identity from here on
+        viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) { store.finishIdentityChange {
             val loggedOut = stopVpn(had)
             if (!whileStopped("turn Tailscale off") {
                 store.forgetTsName() // signed out: an explicit new identity next time, never this name
                 store.update { s -> s.without(s.tsRoutes).copy(home = s.home.copy(tailscale = false, tsAuthKey = null, tsDns = null)) }
                 File(getApplication<Application>().filesDir, "tailscale").deleteRecursively()
                 store.tsSuffix = null
-            }) return@launch
+            }) return@finishIdentityChange
             // Off already (only a node left behind): the engine isn't running, so the tailnet still lists this phone.
             tailscaleLeft(if (had) loggedOut else false)
             checkTailscale()
             resetIfEmpty()
-        }.invokeOnCompletion { store.unreserve(gone) } // also when cancelled before it started
+        } }.invokeOnCompletion { store.unreserve(gone) } // also when cancelled before it started
         return null
     }
 
     fun signOut() {
         val tailscale = setup.value.tailscale
-        viewModelScope.launch(Dispatchers.IO) {
+        store.beginIdentityChange()
+        viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) { store.finishIdentityChange {
             val loggedOut = stopVpn(tailscale)
             // Each account is kept as a pending release before it goes, under one store lock, so a sign-in racing this
             // can't slip in between and be signed out without its release.
             var now = emptyList<Pair<String, String>>()
             if (!whileStopped("sign out") {
                 now = store.signOutAll()
-            }) return@launch
+            }) return@finishIdentityChange
             form.clear(); formError.clear(); importDraft.clear()
             _signedIn.value = false
             tailscaleLeft(loggedOut)
             // Released only now: a running tunnel would lose its key while still carrying traffic.
             releasePending()
             now.forEach { (p, blob) -> releaseNow(p, blob) }
-        }
+        } }
     }
 
     /** Changes consent on this account only. The VPN observes the account update like a sign-in. */

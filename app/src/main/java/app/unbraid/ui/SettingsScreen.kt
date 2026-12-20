@@ -34,6 +34,9 @@ import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
+import android.widget.Toast
+import app.unbraid.vpn.ShareGate
+import app.unbraid.vpn.TaildropIntake
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
@@ -201,6 +204,19 @@ internal fun tailscaleHubSub(reach: Boolean, exitOnly: Boolean, state: String) =
     else -> "Off"
 }
 
+/** The file-sharing row on the Tailscale page: [enabled] only with Reach your tailnet on (an exit node alone is not enough). */
+internal class TaildropRow(val enabled: Boolean, val checked: Boolean, val sub: String)
+
+/** [shareOff]: the running node itself says Send Files is off for it in the admin console (null: no current status, nothing is said). */
+internal fun taildropRow(reach: Boolean, exitNode: Boolean, signedIn: Boolean, choice: Boolean, saveFailed: Boolean, shareOff: Boolean = false): TaildropRow? = when {
+    !signedIn -> null
+    !reach -> TaildropRow(false, false, if (exitNode) "Off while Reach your tailnet is off. An exit node alone does not turn this on." else "Off while Reach your tailnet is off.")
+    saveFailed -> TaildropRow(true, false, "Couldn't save this choice. Try again.")
+    choice && shareOff -> TaildropRow(true, true, "On · Send Files is off for this device. Turn on Send Files in your Tailscale admin console.")
+    choice -> TaildropRow(true, true, "On · files other devices send arrive in Downloads")
+    else -> TaildropRow(true, false, "Send and receive files with your other devices")
+}
+
 /** What removing a saved server says: the refusal when it carries a default route, else what is removed with it. */
 internal fun removeServerText(used: Int, refused: app.unbraid.data.CarriesDefault?) = refused?.text
     ?: if (used == 0) "It isn't used by any route." else "The routes using it are removed too; their apps follow the default route."
@@ -309,6 +325,8 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     val net by app.unbraid.vpn.AutoSwitch.net.collectAsStateWithLifecycle()
     val tsSignIn by ui.tsSignIn.collectAsStateWithLifecycle()
     val tsName by ui.tsName.collectAsStateWithLifecycle()
+    val taildrop by ui.taildrop.collectAsStateWithLifecycle()
+    val taildropFailed by ui.taildropSaveFailed.collectAsStateWithLifecycle()
     // A browser sign-in asked for before the engine has its link: opened as soon as the link comes.
     var tsWant by remember { mutableStateOf(false) }
     var tsOldLink by remember { mutableStateOf<String?>(null) } // a link from before a saved key was forgotten: never opened
@@ -687,6 +705,9 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     Item("Local names", localNamesSummary(setup, vpn), { go("localnames") }, icon = Icons.lan) { Chevron() }
                         .takeIf { setup.tailscale && tsShown == null },
                 ))
+                taildropRow(home.tailscale, setup.tsExit != null, tsShown != null, taildrop.choice, taildropFailed, shareOff = tsDir?.canShareFiles == false)?.let { r ->
+                    group("Files", listOf(Item("Send and receive files", r.sub, { ui.setTaildrop(!r.checked) }.takeIf { r.enabled }, checked = r.checked, icon = Icons.file) { Toggle(r.checked, enabled = r.enabled) }))
+                }
                 if (setup.tailscale && tsShown == null && vpn.tsState != "NeedsMachineAuth") caption("Using Headscale? Change the server first. Both ways to sign in work with Tailscale and with your own server.")
                 if (setup.tailscale && vpn.tsExitNodes.isNotEmpty()) group("Exit nodes", vpn.tsExitNodes.sortedByDescending { it.online }.map { n ->
                     val used = setup.routes.count { it.tsExit == n.ip }
@@ -1147,8 +1168,20 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             ?: dir.owners.firstNotNullOfOrNull { o -> o.devices.firstOrNull { it.id == id }?.let { dev -> dev to o.label } }
     } }
     LaunchedEffect(devicesOpen, devicesSheet) { if (devicesOpen != null && devicesSheet == null) devicesOpen = null }
+    // "Send file" on a device card: the files are chosen with Android's own picker, which grants this app just those.
+    var sendSeen by remember { mutableStateOf(0L) } // the permission as it stood when the button was tapped
+    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        val peer = devicesOpen
+        if (peer != null && uris.isNotEmpty()) scope.launch {
+            TaildropShare.sendPicked(context, peer, uris, sendSeen)?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
+        }
+    }
     devicesSheet?.let { (dev, owner) ->
-        DeviceSheet(dev, owner, canPing = vpn.phase == Phase.On && vpn.tsState == "Running" && dev.ipv4 != null) { devicesOpen = null }
+        // File sharing: the same gate the share screen uses, and only a device that can take files and is on right now.
+        val canSend = dev.id != tsDir?.self?.id && dev.canReceiveFiles && dev.online &&
+            TaildropIntake.gate(Onboarding.termsOk, false, taildrop.choice, setup.home.tailscale, vpn.phase, tsStored, vpn.tsState) == ShareGate.Ready
+        DeviceSheet(dev, owner, canPing = vpn.phase == Phase.On && vpn.tsState == "Running" && dev.ipv4 != null,
+            sendFile = if (canSend) { { sendSeen = ui.taildropGeneration(); pickFiles.launch(arrayOf("*/*")) } } else null) { devicesOpen = null }
     }
     importer.Dialogs()
 }
@@ -1160,7 +1193,7 @@ internal fun Page(title: String, back: () -> Unit, over: String = "Settings", co
 
 /** The tonal M3E button for a page's main action (Add connection). */
 @Composable
-private fun Tonal(text: String, icon: ImageVector, onClick: () -> Unit) = Row(
+internal fun Tonal(text: String, icon: ImageVector, onClick: () -> Unit) = Row(
     Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(28.dp)).background(Ink.accentContainer).clickable(role = Role.Button, onClick = onClick),
     horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
 ) { Icon(icon, null, Modifier.size(22.dp), tint = Ink.accent); Text("  $text", style = Type.body, color = Ink.text) }
