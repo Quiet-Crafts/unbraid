@@ -86,9 +86,10 @@ internal fun localNetworkReason(setup: Setup, lockdown: Boolean = false, setting
 
 /** Plain Direct apps stay outside the tunnel, except under lockdown or when they pass through for the filter or a proxy. */
 private fun liveLocalNetworkReason(setup: Setup, lockdown: Boolean): String? = when {
+    // Casting and printers stop altogether while Block connections without VPN is on; a relay is milder, so this wins.
+    lockdown && setup.prefs.lan -> "Printers, casting and network drives need it while Block connections without VPN is on."
     setup.tailscale -> "Lets Tailscale reach devices on this network directly, not through a slower relay."
     setup.home.wg != null -> "Needed to reach a home tunnel on this network."
-    lockdown && setup.prefs.lan -> "Printers, casting and network drives need it while Block connections without VPN is on."
     setup.routes.any { it.onLan() } -> LAN_SERVER_REASON
     // As with lockdown above, Compiler keeps LAN traffic in the tunnel when it has to block it for an app.
     setup.defaultRoute == DIRECT || (setup.prefs.lan && setup.prefs.blockLan && BLOCK in setup.apps.values) ||
@@ -99,10 +100,13 @@ private fun liveLocalNetworkReason(setup: Setup, lockdown: Boolean): String? = w
     else -> null
 }
 
+/** How far [LOCAL_NETWORK] has been asked for from the app: Block connections without VPN can raise the question again. */
+fun nearbyLevel(lockdown: Boolean) = if (lockdown) 2 else 1
+
 /**
- * For a connect started in the app ([waiting]) that couldn't ask for [LOCAL_NETWORK] before: Block connections without
- * VPN is only known once the VPN runs ([on]). True asks now (still [needs] it, and nothing else is shown: [free]), false
- * stops waiting, null waits.
+ * For a [waiting] case, a connect started in the app or a level not asked yet ([nearbyLevel]), that couldn't ask for
+ * [LOCAL_NETWORK] before: Block connections without VPN is only known once the VPN runs ([on]). True asks now (still
+ * [needs] it, and nothing else is shown: [free]), false stops waiting, null waits.
  */
 fun nearbyAfterConnect(waiting: Boolean, on: Boolean, needs: Boolean, free: Boolean): Boolean? = when {
     !waiting -> false

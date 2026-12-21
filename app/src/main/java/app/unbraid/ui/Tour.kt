@@ -91,6 +91,13 @@ object Onboarding {
     var leak by mutableIntStateOf(0); private set
     var leakUntil by mutableLongStateOf(0L); private set
     private var snoozes = 0
+    /**
+     * Nearby devices: 0 never asked, 1 asked, 2 asked with Block connections without VPN on.
+     * Block comes and goes, so each level is asked at most once and a later level is only raised, never lowered.
+     */
+    var nearby by mutableIntStateOf(0); private set
+    /** Android's own dialog for Nearby devices is open: the sheet asking for it must not open behind it. */
+    var nearbyAsking by mutableStateOf(false); private set
     /** Android refused the VPN (another app may hold Always-on); cleared once a connection starts. */
     var consentFailed by mutableStateOf(false)
 
@@ -106,6 +113,7 @@ object Onboarding {
         leak = prefs.getInt("leak", 0)
         leakUntil = prefs.getLong("leak_until", 0L)
         snoozes = prefs.getInt("leak_snoozes", 0)
+        nearby = prefs.getInt("nearby", 0)
     }
 
     /** [fresh]: a new install, which then gets the tour once it is set up. */
@@ -113,6 +121,14 @@ object Onboarding {
     fun acceptVpn() { vpnOk = true; prefs.edit { putBoolean("vpn_disclosure", true) } }
     fun tourSeen() { tourPending = false; prefs.edit { putBoolean("tour_pending", false) } }
     fun leak(v: Int) { if (leak != v) { leak = v; prefs.edit { putInt("leak", v) } } }
+    fun nearbyAsked(level: Int) { if (level > nearby) { nearby = level; prefs.edit { putInt("nearby", level) } } }
+    /**
+     * Android's own dialog is about to ask for Nearby devices: that counts as asked at [nearbyLevel] of [lockdown], and
+     * until it is answered the sheet asking the same stays away, so the two questions never come one over the other.
+     */
+    fun askingNearby(lockdown: Boolean) { nearbyAsked(nearbyLevel(lockdown)); nearbyAsking = true }
+    /** Android's dialog for Nearby devices is answered (either way): the sheet may be shown again. */
+    fun nearbyAnswered() { nearbyAsking = false }
 
     /** Not now: back in 3 days, then a week, then every two weeks for good. */
     fun snoozeLeak() {

@@ -75,6 +75,7 @@ import app.unbraid.ui.Type
 import app.unbraid.ui.Ui
 import app.unbraid.ui.needsLocalNetwork
 import app.unbraid.ui.nearbyAfterConnect
+import app.unbraid.ui.nearbyLevel
 import app.unbraid.ui.nearbyReason
 import android.content.Intent
 import android.provider.Settings
@@ -132,8 +133,9 @@ class MainActivity : ComponentActivity() {
         if (Unbraid.store.unreadable.value) return@registerForActivityResult
         if (VpnService.prepare(this) == null) ui.connect() else Onboarding.consentFailed = true
     }
-    private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
+    private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { Onboarding.nearbyAnswered() }
     private val nearby = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        Onboarding.nearbyAnswered()
         // No dialog was shown (denied twice before): Android's app page is the only way left, as in Settings.
         if (!granted && !shouldShowRequestPermissionRationale(LOCAL_NETWORK))
             runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", packageName, null))) }
@@ -160,6 +162,8 @@ class MainActivity : ComponentActivity() {
             Manifest.permission.POST_NOTIFICATIONS.takeIf { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED },
             LOCAL_NETWORK.takeIf { needsLocalNetwork(ui.setup.value, UnbraidVpn.state.value.lockdown) },
         )
+        // Android's own dialog asks it: that counts as asked, at the level Block is at now, and the sheet waits for it.
+        if (LOCAL_NETWORK in ask) Onboarding.askingNearby(UnbraidVpn.state.value.lockdown)
         if (ask.isNotEmpty()) permissions.launch(ask.toTypedArray())
         // While unbraid is off it can't know Block connections without VPN: asked once the connect is up, if needed then.
         nearbyAfter = LOCAL_NETWORK !in ask
@@ -292,10 +296,13 @@ class MainActivity : ComponentActivity() {
                     if (!(vpn.alwaysOn && (vpn.lockdown || liveSetup.usesProxy)) && Onboarding.leak == 0 && tour < 0 && sheet == null) sheet = "leak"
                 }
 
-                LaunchedEffect(vpn.phase, vpn.lockdown, liveSetup, tour, sheet) {
+                LaunchedEffect(vpn.phase, vpn.lockdown, liveSetup, tour, sheet, Onboarding.nearbyAsking) {
                     val on = vpn.phase == VpnState.Phase.On
-                    when (nearbyAfterConnect(nearbyAfter, on, on && needsLocalNetwork(liveSetup, vpn.lockdown), tour < 0 && sheet == null)) {
-                        true -> { nearbyAfter = false; sheet = "nearby" }
+                    // Opened with the VPN already on (Always-on), or Block switched on since: ask at this level, once.
+                    val level = nearbyLevel(vpn.lockdown)
+                    val waiting = nearbyAfter || Onboarding.nearby < level
+                    when (nearbyAfterConnect(waiting, on, on && needsLocalNetwork(liveSetup, vpn.lockdown), tour < 0 && sheet == null && !Onboarding.nearbyAsking)) {
+                        true -> { nearbyAfter = false; Onboarding.nearbyAsked(level); sheet = "nearby" }
                         false -> nearbyAfter = false
                         null -> Unit
                     }
@@ -399,7 +406,7 @@ class MainActivity : ComponentActivity() {
                         dismiss = { sheet = null; connectAfter = false },
                     )
                     // Declined: nothing else changes; Settings, Local & home access keeps offering it.
-                    "nearby" -> Prompt("Allow Nearby devices?", "Continue", { sheet = null; nearby.launch(LOCAL_NETWORK) }, { sheet = null }) {
+                    "nearby" -> Prompt("Allow Nearby devices?", "Continue", { sheet = null; Onboarding.askingNearby(vpn.lockdown); nearby.launch(LOCAL_NETWORK) }, { sheet = null }) {
                         Text(nearbyReason(liveSetup, vpn.lockdown), style = Type.body)
                     }
                     "apps" -> AppsDisclosure(agree = { ui.acceptDisclosure(); sheet = null }, dismiss = { sheet = null })

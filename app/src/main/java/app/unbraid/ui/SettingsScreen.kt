@@ -394,6 +394,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     }
     val privateDns = remember(lanCheck) { context.privateDnsHost() }
     val askLan = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        Onboarding.nearbyAnswered()
         lanCheck++
         UnbraidVpn.refreshFlags(context)
         // No dialog was shown (denied twice before): Android's app page is the only way left.
@@ -401,9 +402,11 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             start(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", context.packageName, null)))
         }
     }
+    /** Android's own dialog asks it: that counts as asked at the level Block is at now, and the sheet waits for the answer. */
+    fun askLanNow() { Onboarding.askingNearby(vpn.lockdown); askLan.launch(LOCAL_NETWORK) }
     fun setTailscale(on: Boolean) {
         ui.setHome { it.copy(tailscale = on) }
-        if (on && context.needsLocalNetwork(setup.copy(home = home.copy(tailscale = true)))) askLan.launch(LOCAL_NETWORK)
+        if (on && context.needsLocalNetwork(setup.copy(home = home.copy(tailscale = true)))) askLanNow()
     }
 
     val updates by ui.updates.collectAsStateWithLifecycle()
@@ -755,7 +758,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         Item(
                             "Allow Nearby devices",
                             nearbyReason(setup, vpn.lockdown, settings = true),
-                            { askLan.launch(LOCAL_NETWORK) }, cta = true,
+                            { askLanNow() }, cta = true,
                         ) { Chevron() }.takeIf { needsLan },
                     ))
                     group("Home, from anywhere", listOfNotNull(
@@ -787,7 +790,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     checkTick = lanCheck,
                     showLocalNetwork = showLan,
                     localNetwork = !showLan || !needsLan,
-                    onAskLocalNetwork = { askLan.launch(LOCAL_NETWORK) },
+                    onAskLocalNetwork = { askLanNow() },
                     onRecheck = { lanCheck++; UnbraidVpn.refreshFlags(context) },
                     onBack = back,
                 )

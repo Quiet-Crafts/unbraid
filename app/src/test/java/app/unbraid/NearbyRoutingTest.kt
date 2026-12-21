@@ -22,6 +22,7 @@ import org.junit.Test
 class NearbyRoutingTest {
     private val base = Setup(routes = listOf(Route("a"), Route("b")), defaultRoute = "a", prefs = Prefs(lan = false))
     private val directReason = "Lets apps reach printers, network drives and other devices on this network through unbraid."
+    private val blockReason = "Printers, casting and network drives need it while Block connections without VPN is on."
 
     @Test fun directDefaultInWifiProfileWithUnusedRoutes() {
         val before = base.copy(profiles = listOf(Profile("Wi-Fi", DIRECT)))
@@ -92,9 +93,13 @@ class NearbyRoutingTest {
     @Test fun existingReasonsTakePrecedence() {
         val peer = WgPeer("Home", "private", listOf("192.0.2.1/32"), "public", endpoint = "192.168.1.1:51820", allowedIps = listOf("192.168.1.0/24"))
         val s = base.copy(prefs = Prefs(lan = true))
-        assertEquals("Printers, casting and network drives need it while Block connections without VPN is on.", nearbyReason(s, lockdown = true))
-        assertEquals("Needed to reach a home tunnel on this network.", nearbyReason(s.copy(home = Home(wg = peer)), lockdown = true))
-        assertEquals("Lets Tailscale reach devices on this network directly, not through a slower relay.", nearbyReason(s.copy(home = Home(tailscale = true, wg = peer)), lockdown = true))
+        // Block connections without VPN first: casting and printers stop altogether, a slower relay is milder.
+        assertEquals(blockReason, nearbyReason(s, lockdown = true))
+        assertEquals(blockReason, nearbyReason(s.copy(home = Home(wg = peer)), lockdown = true))
+        assertEquals(blockReason, nearbyReason(s.copy(home = Home(tailscale = true, wg = peer)), lockdown = true))
+        // Without Block the order stands: Tailscale, then the home tunnel.
+        assertEquals("Lets Tailscale reach devices on this network directly, not through a slower relay.", nearbyReason(s.copy(home = Home(tailscale = true, wg = peer)), lockdown = false))
+        assertEquals("Needed to reach a home tunnel on this network.", nearbyReason(s.copy(home = Home(wg = peer)), lockdown = false))
         assertEquals("Needed to reach your own server on this network.", localNetworkReason(base.copy(routes = listOf(Route("a", wg = peer)))))
     }
 }
