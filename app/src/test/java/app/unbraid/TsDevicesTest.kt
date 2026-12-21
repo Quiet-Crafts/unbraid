@@ -111,6 +111,20 @@ class TsDevicesTest {
         assertEquals("quiet", none.name)
     }
 
+    /** A device renamed in the admin console is listed by that name: MagicDNS's first label, not the host name it reports. */
+    @Test fun renamedDevicesShowTheirConsoleName() {
+        val office = TsPeer("office", "unbraid", "office-phone.example.ts.net.", "android", listOf("100.64.0.20"), true, false, true, false, 0)
+        val one = TsPeer("one", "unbraid", "unbraid-1.example.ts.net.", "android", listOf("100.64.0.21"), true, false, true, false, 0)
+        val anon = TsPeer("anon", "anonymous", "  ", "android", listOf("100.64.0.22"), true, false, true, false, 0)
+        assertEquals("office-phone", TsDevices.device(office).name)
+        assertEquals("unbraid-1", TsDevices.device(one).name)
+        assertEquals("anonymous", TsDevices.device(anon).name) // no MagicDNS name: the host name it reports
+        // The exit lists and the directory read the same names, exits sorted by the one shown.
+        val groups = listOf(TsGroup("ana", "", listOf(office, one, anon)))
+        assertEquals(listOf("anonymous", "office-phone", "unbraid-1"), TsDevices.exitNodes(groups).map { it.name })
+        assertEquals(listOf("anonymous", "office-phone", "unbraid-1"), TsDevices.directory("Running", null, groups, null)!!.owners.single().devices.map { it.name })
+    }
+
     @Test fun searchMatchesNameDnsAndAddresses() {
         val d = device("Pixel", "100.64.0.7", "fd7a::7", "pixel.tail.ts.net")
         assertTrue(TsDevices.matches(d, ""))

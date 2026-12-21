@@ -616,14 +616,18 @@ object SpeedTest {
 
     /**
      * The stable ID to switch back to, for the route's setting now ([routed], an address, ID or name): "" for no exit
-     * node; null when not known yet (then no exit meanwhile). A name counts only if one node has it; the [hint] noted at
-     * the test's start ("setting\nID") helps only while the setting is unchanged.
+     * node; null when not known yet (then no exit meanwhile). A full MagicDNS name picks the node that has it, and a
+     * node with one is never picked by the name it shares with another tailnet's node. A short name counts only if one
+     * node has it; the [hint] noted at the test's start ("setting\nID") helps only while the setting is unchanged.
      */
     internal fun restoreTo(routed: String?, hint: String?, nodes: List<app.unbraid.vpn.TsNode>): String? {
         if (routed == null) return ""
         val r = routed.trimEnd('.')
         nodes.firstOrNull { it.ip == r || it.id == r }?.let { return it.id.takeIf { id -> id.isNotBlank() } }
-        val named = nodes.filter { it.name.equals(r, true) || it.name.equals(r.substringBefore('.'), true) }
+        val full = if ('.' in r) nodes.filter { it.dns.equals(r, true) } else emptyList()
+        val named = full.ifEmpty {
+            nodes.filter { it.name.equals(r, true) || (it.name.equals(r.substringBefore('.'), true) && (it.dns.isEmpty() || '.' !in r)) }
+        }
         if (named.size > 1) return null // two nodes by that name: neither is surely the one
         named.singleOrNull()?.let { return it.id.takeIf { id -> id.isNotBlank() } }
         return hint?.takeIf { '\n' in it && it.substringBefore('\n') == routed }

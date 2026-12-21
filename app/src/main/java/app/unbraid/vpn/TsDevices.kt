@@ -50,16 +50,23 @@ object TsDevices {
     /** A member with no login and no display name: still listed, under a label of its own. */
     private const val OTHER = "Other devices"
 
+    /**
+     * The name [p] is shown by: the first label of its MagicDNS name, which is the name the admin console gives it, so a
+     * renamed device is listed as renamed; a peer without one falls back to the host name it reports itself.
+     */
+    private fun shownName(p: TsPeer): String =
+        p.dnsName.substringBefore('.').trim().ifEmpty { p.hostName }
+
     /** The peers that offer themselves as exit nodes: what the exit lists, the routes and the widgets already judge by. */
     fun exitNodes(groups: List<TsGroup>): List<TsNode> = groups.flatMap { it.peers }
         .filter { it.exitNodeOption && it.ips.isNotEmpty() }
-        .map { TsNode(it.hostName.ifEmpty { it.dnsName.substringBefore('.') }, it.ips.first(), it.online, it.id, it.exitNode) }
+        .map { TsNode(shownName(it), it.ips.first(), it.online, it.id, it.exitNode, it.dnsName.trim().trimEnd('.')) }
         .sortedBy { it.name.lowercase() }
 
-    /** [p] as the page shows it: a peer with no host name is named by the first label of its MagicDNS name. */
+    /** [p] as the page shows it, named by [shownName]: its MagicDNS label, or the host name when it has no MagicDNS name. */
     fun device(p: TsPeer) = TsDevice(
         id = p.id,
-        name = TaildropNames.label(p.hostName.ifEmpty { p.dnsName.substringBefore('.') }),
+        name = TaildropNames.label(shownName(p)),
         dns = p.dnsName.trimEnd('.').takeIf { it.isNotBlank() },
         ipv4 = p.ips.firstOrNull { ':' !in it },
         ipv6 = p.ips.firstOrNull { ':' in it },

@@ -232,7 +232,7 @@ class TaildropIntakeTest {
     @Test fun deviceAndOwnerNamesShowNoInvisibleCharacters() {
         assertEquals("laptop", TaildropNames.label("lap\u202Etop\u200B"))
         val me = TsPeer("1", "mine", "mine.ts.net.", "linux", listOf("100.1.1.1"), true, false, false, false, 0)
-        val other = TsPeer("2", "Ro\u202Ebin", "x.ts.net.", "linux", listOf("100.1.1.2"), true, false, false, false, 0)
+        val other = TsPeer("2", "Ro\u202Ebin", "Ro\u202Ebin.ts.net.", "linux", listOf("100.1.1.2"), true, false, false, false, 0)
         val d = TsDevices.directory("Running", me, listOf(TsGroup("me@x", "Me", listOf(me)), TsGroup("co\u200Bworker@x", "C", listOf(other))), "tn")!!
         val o = d.owners.single()
         assertEquals("coworker@x", o.label); assertEquals("coworker@x", o.devices.single().sharedFrom); assertEquals("Robin", o.devices.single().name)

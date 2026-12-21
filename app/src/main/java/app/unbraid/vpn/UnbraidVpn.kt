@@ -93,8 +93,11 @@ import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
 
-/** A Tailscale exit node; [inUse]: Tailscale reports it as the exit it sends through now. */
-data class TsNode(val name: String, val ip: String, val online: Boolean, val id: String = "", val inUse: Boolean = false)
+/**
+ * A Tailscale exit node; [inUse]: Tailscale reports it as the exit it sends through now; [dns]: its MagicDNS name
+ * without the trailing dot, which a route may name it by ("nas.one.example"), "" when Tailscale doesn't report one.
+ */
+data class TsNode(val name: String, val ip: String, val online: Boolean, val id: String = "", val inUse: Boolean = false, val dns: String = "")
 
 /** What the UI shows. Lives in-process; the service is the only writer. */
 data class VpnState(

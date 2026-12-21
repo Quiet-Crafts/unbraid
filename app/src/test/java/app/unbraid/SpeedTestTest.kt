@@ -58,4 +58,32 @@ class SpeedTestTest {
         assertNull(SpeedTest.restoreTo("nas", "nas\nnStable1", nodes + TsNode("nas", "100.64.0.9", true, "nStable3")))
         assertNull(SpeedTest.restoreTo("gone", "", nodes))
     }
+
+    /** A route may name its exit by its full MagicDNS name: two tailnets' "nas" are told apart, never swapped. */
+    @Test fun aFullNameNeverRestoresAnotherTailnetsNode() {
+        fun peer(id: String, ip: String, dns: String) = app.unbraid.vpn.TsPeer(
+            id, dns.substringBefore('.'), "$dns.", "linux", listOf(ip), online = true,
+            exitNode = false, exitNodeOption = true, shareeNode = false, lastSeen = 0,
+        )
+        val one = peer("nStable1", "100.64.0.5", "nas.one.example")
+        val two = peer("nStable2", "100.64.0.6", "nas.two.example")
+
+        // Both listed: each full name picks its own node, whichever of them is listed first.
+        val both = app.unbraid.vpn.TsDevices.exitNodes(listOf(app.unbraid.vpn.TsGroup("ana@example.com", "Ana", listOf(one, two))))
+        assertEquals("nStable1", SpeedTest.restoreTo("nas.one.example", null, both))
+        assertEquals("nStable2", SpeedTest.restoreTo("NAS.TWO.EXAMPLE.", null, both))
+        // The name they share is no match then: neither is surely the one.
+        assertNull(SpeedTest.restoreTo("nas", null, both))
+        // A one-label or repeated MagicDNS name doesn't decide it either.
+        val label = app.unbraid.vpn.TsDevices.exitNodes(listOf(app.unbraid.vpn.TsGroup("ana@example.com", "Ana", listOf(peer("nStable3", "100.64.0.7", "nas"), two))))
+        assertNull(SpeedTest.restoreTo("nas", null, label))
+        val twice = app.unbraid.vpn.TsDevices.exitNodes(listOf(app.unbraid.vpn.TsGroup("ana@example.com", "Ana", listOf(one, one.copy(id = "nStable4", ips = listOf("100.64.0.8"))))))
+        assertNull(SpeedTest.restoreTo("nas.one.example", null, twice))
+
+        // The first one gone: no exit node rather than the other tailnet's "nas", unless the note names its id.
+        val left = app.unbraid.vpn.TsDevices.exitNodes(listOf(app.unbraid.vpn.TsGroup("ana@example.com", "Ana", listOf(two))))
+        assertNull(SpeedTest.restoreTo("nas.one.example", "nas.one.example", left))
+        assertEquals("nStable1", SpeedTest.restoreTo("nas.one.example", "nas.one.example\nnStable1", left))
+        assertEquals("nStable2", SpeedTest.restoreTo("nas.two.example", "nas.one.example\nnStable1", left))
+    }
 }
