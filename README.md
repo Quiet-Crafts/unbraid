@@ -214,6 +214,12 @@ register that way, so there are no plans to publish it there. The APK on the rel
 Yes. The free Proton VPN plan works, and so does a server of your own. You can import a WireGuard or OpenVPN file,
 paste a Shadowsocks key, use a proxy app on the phone, or use only Tailscale, for example with an exit node at home.
 
+### Can I send files to my other devices with Taildrop?
+
+Yes. In **Settings > Tailscale**, turn on **Reach your tailnet**, then **Send and receive files**. Taildrop is off
+by default and works between untagged devices signed in to the same Tailscale account. Share a file from another
+app and choose **Send over Tailscale**, or tap **Send file** in **Devices**. Files you receive go to **Downloads**.
+
 ### Can I use Tailscale and a VPN at the same time?
 
 Yes. Tailscale is built in, so you don't need the Tailscale app, which Android would stop anyway, since it runs one
@@ -234,8 +240,8 @@ sheet shows its IPv4 and IPv6 addresses and its MagicDNS name, each with a copy 
 five replies or ten seconds, each with its time and whether it went direct, through a peer relay or through a relay
 region.
 
-For now unbraid only connects out: other tailnet devices can't open connections to apps on the phone, and Taildrop
-and Tailscale SSH are off. Letting them in, as options you turn on, is being worked on.
+Other tailnet devices can't open connections to apps on your phone. Turning on Taildrop lets unbraid receive
+files from your own devices. Tailscale SSH stays off.
 
 ### Can I reach my home network while I use a VPN?
 
