@@ -61,12 +61,8 @@ class ScreensWiringTest {
             "if (home.tailscale) inboundHub(tsStatus, inbound) else")) assertTrue(part, s.contains(part))
     }
 
-    /** On answers for the choice as it stood at the tap: which one that was is noted before anything waits, and compared before it is saved. */
-    @Test fun anOnTakenBackMeanwhileStaysOff() {
-        val set = src("ui/Ui.kt").substringAfter("fun setInbound(on: Boolean) {").substringBefore("\n    }")
-        val at = listOf("val seen = inbound.value.generation", "viewModelScope.launch(", "if (!on || inbound.value.generation == seen) store.setInbound(on)").map(set::indexOf)
-        assertTrue("$at", at[0] >= 0 && at == at.sorted())
-    }
+    /** The switch goes straight to the store, on the tap's own thread; what that does is tested in [StoreTest]. */
+    @Test fun aTapOnTheIncomingSwitchGoesToTheStore() = assertTrue(src("ui/Ui.kt").contains("    fun setInbound(on: Boolean) { store.tapInbound(on, viewModelScope) }\n"))
 
     /** The help shows the line about who sees the address; its words are checked in [InboundScreenTest]. */
     @Test fun theIncomingHelpShowsTheLineAboutTheAddress() = assertTrue(src("ui/Inbound.kt").substringAfter("fun InboundHelp(").contains("SheetLine(Icons.eye, INBOUND_SEEN)"))

@@ -33,8 +33,12 @@ import app.unbraid.data.newSetup
 import app.unbraid.data.UpdateState
 import app.unbraid.data.Release
 import app.unbraid.support.NudgeState
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -2172,6 +2176,53 @@ class StoreTest {
         val (dir2, s2) = reached(); var on = true
         s2.onInboundFence = { if (on) { on = false; assertTrue(s2.setInbound(true)); assertEquals(Store.InboundSelf.Reload, seen(s2)) } }
         assertTrue(s2.setInbound(false)); for (x in listOf(s2, reopened(dir2))) assertNotNull(x.inboundSnapshot())
+    }
+
+    /** Holds back what a screen started, until [run]. */
+    private class Later : CoroutineDispatcher() {
+        private val tasks = ArrayDeque<Runnable>()
+        override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) { tasks += block }
+        fun run(lastFirst: Boolean = false) { while (tasks.isNotEmpty()) (if (lastFirst) tasks.removeLast() else tasks.removeFirst()).run() }
+    }
+
+    /** Off is closed at the tap, on its thread, and off on disk also when the screen ends before the file's turn, or has ended already. */
+    @Test fun anOffOutlivesItsScreen() {
+        for (gone in listOf(false, true)) {
+            val (dir, s) = reached(); val told = mutableListOf<Thread>(); val io = Later(); val screen = CoroutineScope(Job())
+            s.onInboundFence = { assertFalse(s.inboundChoice.value.choice); told += Thread.currentThread() }
+            if (gone) screen.cancel()
+            s.tapInbound(false, screen, io); screen.cancel()
+            assertEquals(listOf(Thread.currentThread()), told); assertFalse(s.inboundChoice.value.choice); assertNull(s.inboundSnapshot())
+            assertEquals(inFiles, left(dir)); io.run(); assertOff("gone $gone", dir, s); assertEquals(1, told.size)
+        }
+    }
+
+    /** A disk that is busy keeps no tap waiting; one that fails leaves the choice off here and says so, and the next Off tries again. */
+    @Test fun offCountsBeforeTheDisk() {
+        val (dir, s) = reached(); val at = gen(s); val screen = CoroutineScope(Job())
+        val held = java.util.concurrent.CountDownLatch(1); val go = java.util.concurrent.CountDownLatch(1); var saving: Job? = null
+        val disk = Thread { s.inbound.note(at) { held.countDown(); go.await(); true } }.apply { isDaemon = true; start() }; held.await()
+        val tap = Thread { saving = s.tapInbound(false, screen) }.apply { isDaemon = true; start(); join(5_000) }
+        try { assertFalse("waits for the disk", tap.isAlive); assertFalse(s.inboundChoice.value.choice) } finally { go.countDown() }
+        disk.join(); runBlocking { saving!!.join() }; assertOff("busy", dir, s)
+        val (dir2, s2) = reached(); val io = Later(); s2.inbound.truncate = { false }; s2.inbound.delete = { false }; s2.inbound.write = { false }
+        s2.tapInbound(false, screen, io); io.run(); assertTrue(s2.inboundSaveFailed.value); assertNull(s2.inboundSnapshot()); assertEquals(inFiles, left(dir2))
+        s2.inbound.delete = { File(dir2, inFiles[0]).delete() }
+        s2.tapInbound(false, screen, io); io.run(); assertFalse(s2.inboundSaveFailed.value); assertOff("the next Off", dir2, s2)
+    }
+
+    /** Taps faster than the disk, in whatever order their tasks run: the last one holds, in memory and on disk alike. */
+    @Test fun theLastTapHolds() {
+        val screen = CoroutineScope(Job())
+        for (lastFirst in listOf(false, true)) for (taps in listOf("on off", "off", "off off", "on off off", "off on", "on off on", "off on off")) for (before in listOf(false, true)) {
+            val what = "$taps, was $before, last first $lastFirst"; val (dir, s) = if (before) reached() else withNode(); val io = Later()
+            taps.split(" ").forEach { s.tapInbound(it == "on", screen, io) }; io.run(lastFirst)
+            val on = taps.endsWith("on"); for (x in listOf(s, reopened(dir))) assertEquals(what, on, x.inboundChoice.value.choice)
+            if (!on) assertOff(what, dir, s)
+        }
+        // On is there, and then Off.
+        val (dir, s) = withNode(); val io = Later(); s.tapInbound(true, screen, io); assertFalse(s.inboundChoice.value.choice); io.run(); assertTrue(reopened(dir).inboundChoice.value.choice)
+        s.tapInbound(false, screen, io); io.run(); assertOff("on, then off", dir, s)
     }
 
     /** Two nodes reporting at once: the first is taken, the other takes the choice back. */

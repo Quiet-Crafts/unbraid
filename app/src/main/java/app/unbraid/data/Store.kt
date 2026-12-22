@@ -6,10 +6,16 @@ import android.content.Context
 import android.util.Log
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -1005,6 +1011,17 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     private fun inboundFenced() = hooked("the inbound choice") { onInboundFence?.invoke() }
 
     fun setInbound(on: Boolean): Boolean = if (on) inbound.turnOn() else { inbound.fence(); inboundFenced(); inbound.settle() }
+
+    /**
+     * A tap on the switch. Off counts at once, here and at the engine; only its file waits for [io], and is done also when
+     * [scope], the screen's, ends before that starts (ATOMIC). On is saved first, and answers for the choice as it stood at
+     * the tap: one taken back since stays off.
+     */
+    fun tapInbound(on: Boolean, scope: CoroutineScope, io: CoroutineDispatcher = Dispatchers.IO): Job {
+        if (!on) { inbound.fence(); inboundFenced() }
+        val at = inbound.now.value.generation
+        return scope.launch(io, start = CoroutineStart.ATOMIC) { if (!on) inbound.settle() else if (inbound.now.value.generation == at) inbound.turnOn() }
+    }
 
     /** What the engine is started with: null while the choice or Reach is off, or until [inboundSelf] saw this phone's addresses. */
     fun inboundSnapshot(): Compiler.Inbound? {

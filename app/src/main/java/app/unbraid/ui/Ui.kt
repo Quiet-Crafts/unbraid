@@ -269,10 +269,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** Whether the tailnet's devices may connect to this phone's apps, as saved; what is open now is [UnbraidVpn.inboundOpen]. */
     val inbound = store.inboundChoice
     val inboundSaveFailed = store.inboundSaveFailed
-    fun setInbound(on: Boolean) {
-        val seen = inbound.value.generation // On answers for the choice as it stood at the tap: one taken back since stays off
-        viewModelScope.launch(Dispatchers.IO) { if (!on || inbound.value.generation == seen) store.setInbound(on) }
-    }
+    fun setInbound(on: Boolean) { store.tapInbound(on, viewModelScope) }
     /** Browser sign-in instead of a saved key: the key goes, or the engine would keep signing in with it. */
     fun forgetTsKey() {
         // The browser sign-in may bring another identity (also with no key saved, after an expired session): this phone's choices go first.
