@@ -2,6 +2,7 @@ package app.unbraid.vpn
 
 import app.unbraid.data.Setup
 import app.unbraid.data.TaildropPermission
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -97,6 +98,17 @@ internal class InboundGate(private val shut: () -> Unit, private val nextArm: ()
         running = input
         open(arm, number, to)
     }
+}
+
+/**
+ * Pauses asked for and not handled yet: each closes at once, as a Stop does, and nothing opens until the last was handled.
+ * Handling one only wakes the worker, which looks at everything afresh, whether the pause came about or not.
+ */
+internal class PausesAhead(private val close: () -> Unit, private val wake: () -> Unit) {
+    private val count = AtomicInteger()
+    val none get() = count.get() == 0
+    fun asked() { count.incrementAndGet(); close() } // counted first: an opening under way sees it, or is closed
+    fun handled() { count.decrementAndGet(); wake() }
 }
 
 /**

@@ -263,6 +263,30 @@ class InboundGateTest {
         assertEquals(1, engine.opened); assertNotNull(engine.lets)
     }
 
+    @Test fun aPauseClosesWhenItIsAskedFor() {
+        var on = true; lateinit var ahead: PausesAhead
+        ahead = PausesAhead({ assertFalse(ahead.none); gate.close() }, gate::wake) // counted before it closes
+        fun work() = open { input().takeIf { on && ahead.none } }
+        work(); assertNotNull(engine.lets)
+        ahead.asked(); assertNull(engine.lets); assertTrue(woken())
+        work(); assertNull(engine.lets)
+        ahead.asked(); ahead.handled(); assertTrue(woken()); work(); assertNull(engine.lets) // another one is still to come
+        on = false; ahead.handled(); assertTrue(woken()); work(); assertNull(engine.lets) // it came about
+        assertEquals(1, engine.opened)
+    }
+
+    @Test fun aPauseThatDoesNotComeAboutOnlyWakes() {
+        val ahead = PausesAhead(gate::close, gate::wake); var may = true
+        fun work() = open { input().takeIf { may && ahead.none } }
+        ahead.asked(); ahead.handled(); assertEquals(0, engine.calls) // never used: the engine isn't needed for it
+        work(); ahead.asked(); assertTrue(woken()); work()
+        val opened = engine.opened
+        ahead.handled(); assertNull(engine.lets); assertEquals(opened, engine.opened) // by itself it opens nothing
+        assertTrue(woken()); assertFalse(woken())
+        may = false; work(); assertNull(engine.lets) // nor does the worker, if anything else is against it
+        may = true; work(); assertNotNull(engine.lets); assertEquals(opened + 1, engine.opened)
+    }
+
     /** Shut for a moment and open again before the worker looked: what is open stays. */
     @Test fun openAgainNeedsNoOtherTry() {
         open(); gate.reported(true); gate.reported(false); gate.reported(true); open()
@@ -401,6 +425,10 @@ class InboundGateTest {
         before("private fun closeTs(", "shutInbound()", "taildrop.retire()"); before("private fun closeTs(", "ts = null", "if (current === this) inboundGate.noIpv4.value = false")
         before("private fun withdrawTailscale(", "tsRouting = null", "closeTs()")
         before("override fun onStartCommand(", "stopDelivered = true; endPause() }", "shutInbound()"); before("override fun onStartCommand(", "shutInbound()", "val timedWhilePaused")
+        // A Pause too, and nothing opens before it was handled, whatever came of it.
+        before("override fun onStartCommand(", "if (intent?.action == ACTION_PAUSE && !locked) pausesAhead.asked()", "inbox.trySend(intent to locked)")
+        before("private fun handle(", "else if (!locked) pause(intent.getIntExtra(EXTRA_MINUTES, 15))\n", "if (!locked) pausesAhead.handled()\n")
+        assertTrue("PausesAhead(::shutInbound, inboundGate::wake)" in vpn); assertEquals(4, Regex("\\bpausesAhead\\b").findAll(vpn).count())
         assertTrue("if (stopEnds(phase, session == mine, revoked, lost != null && lostFrom == mine, revokedBySystem)) teardown(why)" in body("private fun stoppedOutside("))
         before("override fun onRevoke(", "revokedSession = mine", "shutInbound()")
         before("override fun onRevoke(", "shutInbound()", "synchronized(durable)")
@@ -428,7 +456,7 @@ class InboundGateTest {
         before("override fun onDestroy(", "shutInbound()", "current = null")
         before("override fun openTun(", "check(listOf(o.inet6Address, o.inet6RouteAddress, o.inet6RouteExcludeAddress).none { it.hasNext() })", "Builder()")
         assertTrue("val node = reportedNode(engine, generation, self, ep.selfUserID)\n" in vpn); assertTrue("inboundGate.noIpv4.value = running && node == null && !self?.ips.isNullOrEmpty()\n" in vpn)
-        assertTrue("to.user, Strings(listOfNotNull(to.ip4, to.ip6)))" in vpn); assertTrue("InboundOwner.of(local, inboundGate.running," in vpn)
+        assertTrue("to.user, Strings(listOfNotNull(to.ip4, to.ip6)))" in vpn); assertTrue("InboundOwner.of(proto, local, peer, inboundGate.running," in vpn)
         assertEquals(1, Regex("inboundGate\\.open\\(").findAll(vpn).count()); assertEquals(1, Regex("\\bletIn\\(\\)").findAll(vpn.replace("fun letIn()", "")).count())
         assertTrue("lock.withLock { letIn() }" in vpn)
         val letIn = body("private fun letIn("); val may = letIn.substringAfter("inboundGate.open(")
@@ -438,7 +466,7 @@ class InboundGateTest {
         assertTrue("it.ip6, it.generation)" in letIn)
         before("override fun onStatusUpdate(u: TailscaleStatusUpdate)", "store.inboundChoice.value.generation", "u.endpoints()")
         val serves = vpn.substringAfter("private fun mayServe() = ").substringBefore("\n")
-        for (need in listOf("current === this", "!destroyed", "!stopDelivered", "revokedSession != session", "!holding", "phase == VpnState.Phase.On")) assertTrue(need, need in serves)
+        for (need in listOf("current === this", "!destroyed", "!stopDelivered", "pausesAhead.none", "revokedSession != session", "!holding", "phase == VpnState.Phase.On")) assertTrue(need, need in serves)
         assertEquals(2, Regex("(?<!val wanted = )store\\.inboundSnapshot\\(\\)").findAll(vpn).count()) // a start and a restore
         val uses = dir.walk().filter { it.extension == "kt" && Regex("(close|open)TailnetInbound|nextTailnetInboundArm").containsMatchIn(it.readText()) }.map { it.name }.toList()
         assertEquals(listOf("UnbraidVpn.kt"), uses)

@@ -14,11 +14,11 @@ class InboundOwnerTest {
             home = Home(tailscale = true), prefs = prefs)
     private fun running(s: Setup, blocked: Set<String> = setOf("down"), lockdown: Boolean = false) = Compiler.Input(s, emptyMap(), "app.unbraid", lockdown, "", "", blocked = blocked)
     private fun ask(run: Compiler.Input?, saved: Setup? = run?.setup, vararg names: String = arrayOf("com.a"), uid: Int = 10123, self: Int = 10001, identity: (Setup, String) -> AppIdentity? = { _, _ -> mine }) =
-        InboundOwner.of("100.64.0.5", run, { saved }, self, { uid }, { names.toList() }, identity)
+        InboundOwner.of(TCP, "100.64.0.5", "100.64.0.9", run, { saved }, self, { uid }, { names.toList() }, identity)
     private fun check(expected: Int, s: Setup, vararg names: String = arrayOf("com.a"), uid: Int = 10123, blocked: Set<String> = setOf("down"), lockdown: Boolean = false) =
         assertEquals("${s.apps} ${s.defaultRoute} ${names.toList()} $uid", if (expected == OK) uid else expected, ask(running(s, blocked, lockdown), s, *names, uid = uid))
 
-    private companion object { const val OK = 1; const val NO = InboundOwner.REFUSED }
+    private companion object { const val OK = 1; const val TCP = 6; const val UDP = 17; const val NO = InboundOwner.REFUSED }
 
     @Test fun anAppOnAWorkingRouteMayBeReached() {
         check(OK, setup()) // follows the default
@@ -57,6 +57,19 @@ class InboundOwnerTest {
         check(NO, s) // its route has no working proxy here
     }
 
+    @Test fun theAppOfASavedProxyIsRefusedWhateverItsRoute() {
+        val proxy = Socks5Profile("Proxy", "127.0.0.1", 1080, "com.proxy", mine.current)
+        for (add in listOf<(Setup) -> Setup>({ it.copy(routes = it.routes + Route("socks", socks5 = proxy)) }, { it.copy(servers = listOf(OwnServer("own", socks5 = proxy))) })) {
+            for (s in listOf(setup(), setup(default = DIRECT), setup(mapOf("com.proxy" to "us")), setup(mapOf("com.b" to "us")))) {
+                check(OK, s, "com.proxy") // without the proxy it is an app like any other
+                check(NO, add(s), "com.proxy"); check(NO, add(s), "com.proxy", "com.b"); check(NO, add(s), "com.b", "com.proxy")
+                assertEquals(NO, ask(running(s), add(s), "com.proxy")); assertEquals(NO, ask(running(add(s)), s, "com.proxy")) // only saved, only running
+                for (id in listOf(other, null)) assertEquals(NO, ask(running(add(s)), add(s), "com.proxy") { _, _ -> id })
+            }
+            check(OK, add(setup())); check(OK, add(setup(mapOf("com.a" to "us")))) // other apps are judged as before
+        }
+    }
+
     @Test fun aChangedSignatureIsRefused() {
         val s = setup(mapOf("com.a" to "us"))
         for (id in listOf(other, null)) assertEquals(NO, ask(running(s), s) { _, _ -> id })
@@ -85,7 +98,7 @@ class InboundOwnerTest {
         assertEquals(InboundOwner.REFUSED, ask(run, saved = null)) // the settings can't be read
         assertEquals(InboundOwner.FAILED, ask(null, saved = setup()))
         val chosen = setup(mapOf("com.a" to "us")); val runs = running(chosen)
-        fun failing(step: Int) = InboundOwner.of("100.64.0.5", runs, { check(step != 0); chosen }, 10001, { check(step != 1); 10123 }, { check(step != 2); listOf("com.a") }) { _, _ -> check(step != 3); mine }
+        fun failing(step: Int) = InboundOwner.of(TCP, "100.64.0.5", "100.64.0.9", runs, { check(step != 0); chosen }, 10001, { check(step != 1); 10123 }, { check(step != 2); listOf("com.a") }) { _, _ -> check(step != 3); mine }
         for (step in 0..3) assertEquals("$step", InboundOwner.FAILED, failing(step))
         assertEquals(10123, failing(4))
         assertEquals(InboundOwner.FAILED, ask(runs) { _, _ -> throw StackOverflowError() })
@@ -93,14 +106,31 @@ class InboundOwnerTest {
 
     /** Refused without asking Android, which may name an app that listens on every address, and whatever that app's route is. */
     @Test fun connectionsUseIpv4Only() {
-        fun at(local: String, s: Setup) = InboundOwner.of(local, running(s), { if (':' in local) error("asked") else s }, 10001, { if (':' in local) error("asked") else 10123 }, { listOf("com.a") }) { _, _ -> mine }
+        fun at(local: String, s: Setup) = InboundOwner.of(TCP, local, "100.64.0.9", running(s), { if (':' in local) error("asked") else s }, 10001, { if (':' in local) error("asked") else 10123 }, { listOf("com.a") }) { _, _ -> mine }
         for (s in listOf(setup(), setup(mapOf("com.a" to "us")), setup(default = DIRECT))) {
             for (local in listOf("fd7a:115c:a1e0::5", "::", "::ffff:100.64.0.5")) assertEquals(local, InboundOwner.REFUSED, at(local, s))
             assertEquals(10123, at("100.64.0.5", s))
         }
         for (s in listOf(setup(mapOf("com.a" to BLOCK)), setup(mapOf("com.a" to DIRECT)), setup(mapOf("com.a" to "down")))) for (local in listOf("fd7a:115c:a1e0::5", "100.64.0.5"))
             assertEquals("$local ${s.apps}", InboundOwner.REFUSED, at(local, s))
-        assertEquals(InboundOwner.FAILED, InboundOwner.of("fd7a:115c:a1e0::5", null, { setup() }, 10001, { 10123 }, { listOf("com.a") }) { _, _ -> mine }) // nothing runs
+        assertEquals(InboundOwner.FAILED, InboundOwner.of(TCP, "fd7a:115c:a1e0::5", "fd7a:115c:a1e0::9", null, { setup() }, 10001, { 10123 }, { listOf("com.a") }) { _, _ -> mine }) // nothing runs
+    }
+
+    /** Home WireGuard networks may lie in the tailnet's range: UDP from an address in them is refused without asking Android. */
+    @Test fun udpFromAnAddressOfAHomeNetworkIsRefused() {
+        fun wg(vararg nets: String, address: String = "10.7.0.2/32") = setup().let { it.copy(home = it.home.copy(wg = WgPeer("home", "k", listOf(address), "p", endpoint = "home.example.net:51820", allowedIps = nets.toList()))) }
+        fun from(peer: String, s: Setup, proto: Int = UDP, saved: Setup = s) = InboundOwner.of(proto, "100.64.0.5", peer, running(s), { saved }, 10001, { 10123 }, { listOf("com.a") }) { _, _ -> mine }
+        val shared = wg("192.168.1.0/24", "100.64.8.0/24")
+        for (peer in listOf("100.64.8.0", "100.64.8.7", "100.64.8.255")) {
+            assertEquals(peer, NO, InboundOwner.of(UDP, "100.64.0.5", peer, running(shared), { error("asked") }, 10001, { error("asked") }, { error("asked") }) { _, _ -> error("asked") })
+            assertEquals(peer, 10123, from(peer, shared, TCP))
+        }
+        for (peer in listOf("100.64.7.255", "100.64.9.0", "100.64.0.9")) for (proto in listOf(UDP, TCP)) assertEquals(peer, 10123, from(peer, shared, proto))
+        val all = wg("100.64.0.0/10"); assertEquals(NO, from("100.101.1.2", all)); assertEquals(10123, from("100.101.1.2", all, TCP))
+        val own = wg("0.0.0.0/0", address = "100.70.0.2/24") // without private networks, the tunnel's own
+        assertEquals(NO, from("100.70.0.9", own)); assertEquals(10123, from("100.101.1.2", own)); assertEquals(10123, from("100.70.0.9", own, TCP))
+        for (s in listOf(setup(), wg("192.168.1.0/24"), shared.copy(home = shared.home.copy(subnets = listOf("100.64.8.0/24"), wg = null)))) assertEquals(10123, from("100.64.8.7", s))
+        assertEquals(NO, from("100.64.8.7", shared, saved = setup())); assertEquals(10123, from("100.64.8.7", setup(), saved = shared)) // the rules that run
     }
 
     @Test fun appsOfAnotherAndroidUserAreNotJudged() {

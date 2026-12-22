@@ -278,13 +278,15 @@ object Compiler {
     /**
      * Whether the tailnet's devices may NOT reach the apps of Android user id [uid], [names]: asked of the setup that runs
      * and of the one [saved] now, and one refused name refuses them all. Refused: no name, $APP itself, a changed signature
-     * ([ownerNames]), an app set to Block or Direct (a proxy's app is one), and an app whose route has no tunnel or isn't
-     * one the running engine uses. An app that only follows Direct as the default is inside the tunnel and may be reached.
+     * ([ownerNames]), the app of a saved proxy server whatever its route is, an app set to Block or Direct, and an app whose
+     * route has no tunnel or isn't one the running engine uses. An app that only follows Direct as the default is inside the
+     * tunnel and may be reached.
      */
     internal fun inboundRefused(running: Input, saved: Setup, uid: Int, names: List<String>, identity: (Setup, String) -> app.unbraid.data.AppIdentity?): Boolean {
         if (uid <= 0 || names.isEmpty() || running.selfPackage in names) return true
         val refused = refused(running); val used = running.setup.activeRoutes.mapTo(HashSet()) { it.id }
         return listOf(running.setup, saved).any { s ->
+            (s.routes.map { it.socks5 } + s.servers.map { it.socks5 }).any { it != null && it.packageName in names } ||
             ownerNames(s, names) { identity(s, it) }.any { p ->
                 val route = s.routeOf(p)
                 p == UNVERIFIED_OWNER || s.apps[p] == DIRECT || route in refused || !builtIn(route) && route !in used
@@ -903,13 +905,16 @@ object Compiler {
         return l >= m && (a xor b) shr (32 - m) == 0L
     }
 
+    /** Whether IPv4 address [ip] lies in the home WireGuard networks of [s], as the rules have them. */
+    internal fun inHomeWg(s: Setup, ip: String) = s.home.wg?.let(::homeCidrs).orEmpty().any { within(ip, it) }
+
     /**
      * The home tunnel that reaches DNS server [d], or null when it is out on the internet: the home WireGuard tunnel or
      * the tailnet for an address inside it, the tailnet for a name its DNS answers ([tsDomains]). The same order as for
      * an app's connection to that address. The local network is left out: there the address is whoever holds it.
      */
     fun homeVia(s: Setup, d: Filters.Dns, tsDomains: List<String> = listOfNotNull(if (officialTs(s.home)) "ts.net" else s.home.tsSuffixAllowed)): String? = when {
-        s.home.wg?.let(::homeCidrs).orEmpty().any { within(d.ip, it) } -> "home-wg"
+        inHomeWg(s, d.ip) -> "home-wg"
         !s.home.tailscale -> null
         (homeSubnets(s) + TAILNET).any { within(d.ip, it) } || Filters.byName(d) && tsDomains.any { d.ip.endsWith(".$it") } -> TS_TAG
         else -> null

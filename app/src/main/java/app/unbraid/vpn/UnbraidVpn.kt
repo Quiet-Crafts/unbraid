@@ -397,7 +397,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             val app = ctx.applicationContext
             val cm = app.getSystemService(ConnectivityManager::class.java)
             Libbox.setTailnetInboundOwner(TailnetInboundOwner { proto, local, port, peer, peerPort ->
-                InboundOwner.of(local, inboundGate.running, { Unbraid.store.run { setup.value.takeUnless { unreadable.value } } }, Process.myUid(),
+                InboundOwner.of(proto, local, peer, inboundGate.running, { Unbraid.store.run { setup.value.takeUnless { unreadable.value } } }, Process.myUid(),
                     { cm.getConnectionOwnerUid(proto, InetSocketAddress(local, port), InetSocketAddress(peer, peerPort)) },
                     { app.packageManager.getPackagesForUid(it).orEmpty().toList() },
                 ) { setup, pkg -> (current ?: error("no service")).verifiedIdentity(setup, pkg) }
@@ -607,6 +607,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             synchronized(durable) { stopDelivered = true; endPause() }
             shutInbound() // now too: [handle] may wait for a reload
         }
+        if (intent?.action == ACTION_PAUSE && !locked) pausesAhead.asked() // the same for an unlocked Pause
         // A timed resume reaching a pause this instance is running keeps the paused notice, timed or until resumed by
         // hand: the pause may be a newer one it doesn't end. A new instance promotes itself to the foreground even so
         // ([pausedLive]: only a pause it holds).
@@ -665,7 +666,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             // waiting: the cleanup that may follow no longer reads it as a Stop still to come.
             ACTION_STOP -> if (!locked) { stopDelivered = false; teardown(null) }
             // Nothing to pause (stale widget or sheet): don't leave an idle sticky service that a restart would turn into a connect.
-            ACTION_PAUSE -> if (state.value.phase == VpnState.Phase.Off) stopWanted = true else if (!locked) pause(intent.getIntExtra(EXTRA_MINUTES, 15))
+            ACTION_PAUSE -> {
+                if (state.value.phase == VpnState.Phase.Off) stopWanted = true else if (!locked) pause(intent.getIntExtra(EXTRA_MINUTES, 15))
+                if (!locked) pausesAhead.handled()
+            }
             else -> {
                 // A timed resume ends only its own pause, and only once its end has come. A pause that outlived its
                 // service leaves its note ([onDestroy]), so the note [PauseNote.due] holds is what proves the alarm is
@@ -1954,6 +1958,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     /** Ends incoming connections, unless this instance is no longer the live one: its late cleanup shuts nothing of a newer one's. */
     private fun shutInbound() { if (current === this) runCatching { closeInbound() }.onFailure { Log.e(TAG, "incoming connections: ${logLine(it)}") } }
 
+    /** The pauses handed to this instance that [handle] hasn't come to yet. */
+    private val pausesAhead = PausesAhead(::shutInbound, inboundGate::wake)
+
     /** This phone's own node, kept while its engine runs: switching on forgets the saved addresses, and no new report need follow. */
     @Volatile private var inboundNode: InboundNode? = null
     /** The saved addresses a reload was last asked for: once each, also when the engine refuses it. Changed under [lock]. */
@@ -2002,7 +2009,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     }
 
     /** This connection stands and nothing is ending it. */
-    private fun mayServe() = current === this && !destroyed && !stopDelivered && revokedSession != session && !holding && state.value.phase == VpnState.Phase.On
+    private fun mayServe() = current === this && !destroyed && !stopDelivered && pausesAhead.none && revokedSession != session && !holding && state.value.phase == VpnState.Phase.On
 
     private fun watchTailscale() {
         val mine = session
