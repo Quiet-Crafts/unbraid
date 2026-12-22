@@ -75,6 +75,10 @@ private fun Setup.colorOf(id: String) = route(id)?.let { Ink.route(it.hue) } ?: 
 
 /** Said under the choices of an app or a website on Block: when it holds. */
 internal const val BLOCK_NOTE = "Block: this app can't connect to anything while $APP is connected. Paused or off, $APP blocks nothing."
+/** Said on the Block sheet. */
+internal const val BLOCK_SHEET = "Apps here can't connect to anything while $APP is connected: no connection, no lookup, on no route. Websites here can't be looked up or reached by name in apps that pass through $APP. Paused or off, $APP blocks nothing. Assign them in Apps."
+/** [text] about Block, with its one exception while the tailnet's devices may connect to this phone ([inbound], the saved choice). */
+internal fun blockNote(text: String, inbound: Boolean) = if (inbound) "$text Block has one exception while $INBOUND_SWITCH is on: see its help in Settings, Tailscale." else text
 
 /** The switch that cuts apps on Block off from the local network too: its name, and what each position costs. */
 internal const val BLOCK_LAN = "Block the local network too"
@@ -400,7 +404,7 @@ private fun AppRow(ui: Ui, a: AppInfo, routes: AppRoutes, offered: List<app.unbr
                 Tile(FOLLOW, "Follow default", Icons.layers, d?.let { Ink.route(it.hue) } ?: Ink.direct, tinted = false,
                     sub = followSub(setup)).takeIf { setup.defaultRoute.isNotEmpty() },
             ) + routeTiles(setup, offered.filter { it.socks5?.packageName != a.pkg }) + Tile("", "More locations", Icons.more, Ink.dim, tinted = false)
-            RouteTiles(tiles, tickedTile(setup, a.pkg), if (held) "Choose a route below to authorize this installed app." else outsideNote(setup, a.pkg, lockdown, keptBy) ?: BLOCK_NOTE.takeIf { explicit == BLOCK }) { id ->
+            RouteTiles(tiles, tickedTile(setup, a.pkg), if (held) "Choose a route below to authorize this installed app." else outsideNote(setup, a.pkg, lockdown, keptBy) ?: blockNote(BLOCK_NOTE, ui.inbound.collectAsStateWithLifecycle().value.choice).takeIf { explicit == BLOCK }) { id ->
                 when (id) { "" -> ui.appPicker(a, routes.profileName)?.let(openPicker); FOLLOW -> ui.followDefault(a, routes.profileName); else -> ui.assign(a.pkg, id, a.identity?.current, routes.profileName) }
             }
         }

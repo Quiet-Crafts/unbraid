@@ -22,6 +22,15 @@ class ScreensWiringTest {
         assertTrue("$at", at[0] >= 0 && at == at.sorted())
     }
 
+    /** What the app says of Block, on Apps, Routes and in the tour, goes by the saved choice and by nothing else. */
+    @Test fun blockTextsFollowTheIncomingSwitch() {
+        val choice = "ui.inbound.collectAsStateWithLifecycle().value.choice"
+        assertTrue(src("ui/AppsScreen.kt").contains("blockNote(BLOCK_NOTE, $choice).takeIf { explicit == BLOCK }"))
+        assertTrue(src("ui/RoutesScreen.kt").contains("SheetNote(blockNote(BLOCK_SHEET, $choice), sub = true)"))
+        assertTrue(src("MainActivity.kt").contains("tour, disclosed, $choice, back ="))
+        assertTrue(src("ui/Tour.kt").contains("tourBody(stop, appsShown, inbound),"))
+    }
+
     /** The Apps tab keeps its search and filters across tabs. */
     @Test fun appsTabKeepsItsState() {
         assertTrue(src("MainActivity.kt").contains("appsState.SaveableStateProvider(Tab.Apps.name) { AppsScreen("))

@@ -140,17 +140,25 @@ object Onboarding {
     val leakDue get() = leak == 1 && System.currentTimeMillis() >= leakUntil
 }
 
+private const val PICK_ROUTE = "Tap any app to pick its route. Direct skips the VPN, Block gives it no connection at all."
+
 /** The tour's stops: each names its tab and the concept its anchor marks, never a position on screen. */
 enum class TourStop(val tab: Tab, val title: String, val body: String) {
     Power(Tab.Routes, "Connect, pause, stop", "Tap to connect. Tap again to pause or disconnect. Green is protected, orange paused, red off."),
     DefaultRoute(Tab.Routes, "The default route", "Every app goes here unless you give it its own route. Tap it to change the location."),
     AddRoute(Tab.Routes, "Add a route", "The + button adds a route: your provider's countries, or your own servers and Tailscale. It saves profiles too, and a profile can switch by itself on Wi-Fi or mobile data."),
-    AppsList(Tab.Apps, "Choose per app", "Tap any app to pick its route. Direct skips the VPN, Block gives it no connection at all. Apps you move show on Routes."),
+    AppsList(Tab.Apps, "Choose per app", "$PICK_ROUTE Apps you move show on Routes."),
     Websites(Tab.Apps, "Websites too", "Give a website its own route, in any browser. Its route beats the app's. Block works here too."),
     StatsIntro(Tab.Stats, "Your numbers, if you want them", "Data per app, website and route, flows and speed tests. Off until you turn it on. Statistics stay on this phone; M-Lab publishes speed test results."),
     Connections(Tab.Settings, "Add connections", "Sign in to more providers, or import WireGuard, OpenVPN and Shadowsocks servers."),
     LocalHome(Tab.Settings, "Home and local", "Printers and casting stay reachable. Reach home through Tailscale or your router's WireGuard."),
     About(Tab.Settings, "You're set", "The Quick Settings tile and the widget work without opening $APP. Replay this tour here, in About & support."),
+}
+
+/** What [stop] says; while the tailnet's devices may connect to this phone ([inbound], the saved choice) nothing about Block is absolute. */
+internal fun tourBody(stop: TourStop, appsShown: Boolean, inbound: Boolean): String {
+    val body = if (stop == TourStop.AppsList && !appsShown) "Show my apps lists them here. $PICK_ROUTE" else stop.body
+    return if (inbound) body.replace(PICK_ROUTE, PICK_ROUTE.replace(" at all", "")) else body
 }
 
 private val anchors = mutableStateMapOf<TourStop, Rect>()
@@ -165,7 +173,7 @@ fun tourAnchor(stop: TourStop): Modifier {
 
 /** One stop: the app dimmed around its anchor, a margin note beside it. Look only. */
 @Composable
-fun TourOverlay(step: Int, appsShown: Boolean, back: () -> Unit, next: () -> Unit, close: () -> Unit) {
+fun TourOverlay(step: Int, appsShown: Boolean, inbound: Boolean, back: () -> Unit, next: () -> Unit, close: () -> Unit) {
     val stop = TourStop.entries[step]
     val last = step == TourStop.entries.lastIndex
     val target = anchors[stop]
@@ -221,7 +229,7 @@ fun TourOverlay(step: Int, appsShown: Boolean, back: () -> Unit, next: () -> Uni
             }
             Text(stop.title, style = Type.title, color = Ink.text)
             Text(
-                if (stop == TourStop.AppsList && !appsShown) "Show my apps lists them here. Tap any app to pick its route. Direct skips the VPN, Block gives it no connection at all." else stop.body,
+                tourBody(stop, appsShown, inbound),
                 style = Type.sub, color = Ink.dim,
             )
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -304,8 +312,8 @@ fun InfoSheet(
 }
 
 @Composable
-fun SheetLine(icon: ImageVector, text: String) = Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-    Icon(icon, null, Modifier.padding(top = 1.dp).size(20.dp), tint = Ink.dim)
+fun SheetLine(icon: ImageVector, text: String, tint: Color = Ink.dim) = Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+    Icon(icon, null, Modifier.padding(top = 1.dp).size(20.dp), tint = tint)
     Text(text, style = Type.sub.copy(fontSize = 15.sp, lineHeight = 22.sp), color = Ink.text)
 }
 

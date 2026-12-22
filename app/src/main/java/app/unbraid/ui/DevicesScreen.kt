@@ -196,7 +196,7 @@ private fun ValueRow(label: String, value: String) {
 }
 
 /** Copies [value] as [label]; below Android 13 nothing confirms it, so a Toast says so (13 and up shows its own). */
-private fun copy(context: Context, label: String, value: String) {
+internal fun copy(context: Context, label: String, value: String) {
     context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(label, value))
     if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
 }

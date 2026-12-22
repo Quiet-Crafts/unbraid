@@ -266,10 +266,17 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** Turns file sharing on or off. On is saved first and shown only once it is; a failed save leaves it off. */
     fun taildropGeneration() = store.taildropSnapshot().generation
     fun setTaildrop(on: Boolean) { viewModelScope.launch(Dispatchers.IO) { store.setTaildrop(on) } }
+    /** Whether the tailnet's devices may connect to this phone's apps, as saved; what is open now is [UnbraidVpn.inboundOpen]. */
+    val inbound = store.inboundChoice
+    val inboundSaveFailed = store.inboundSaveFailed
+    fun setInbound(on: Boolean) {
+        val seen = inbound.value.generation // On answers for the choice as it stood at the tap: one taken back since stays off
+        viewModelScope.launch(Dispatchers.IO) { if (!on || inbound.value.generation == seen) store.setInbound(on) }
+    }
     /** Browser sign-in instead of a saved key: the key goes, or the engine would keep signing in with it. */
     fun forgetTsKey() {
         // The browser sign-in may bring another identity (also with no key saved, after an expired session): this phone's choices go first.
-        // One after the other, each in memory at once and then its file: up to two small ones, cleared before the browser opens.
+        // One after the other, each in memory at once and then its file: up to three small ones, cleared before the browser opens.
         store.revokeTaildrop(); store.setInbound(false)
         UnbraidVpn.tsTry.value = TsLogin.BROWSER
         if (setup.value.home.tsAuthKey != null) setHome { it.copy(tsAuthKey = null) }

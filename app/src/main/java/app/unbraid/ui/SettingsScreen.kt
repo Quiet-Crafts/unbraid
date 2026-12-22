@@ -37,6 +37,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import android.widget.Toast
 import app.unbraid.vpn.ShareGate
 import app.unbraid.vpn.TaildropIntake
+import app.unbraid.vpn.inboundState
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
@@ -114,6 +115,8 @@ private class Item(
     val anchor: TourStop? = null,
     /** Read out after the title, e.g. whether a collapsible group is open. */
     val state: String? = null,
+    /** An address, in the mono face. */
+    val mono: Boolean = false,
     val trailing: (@Composable () -> Unit)? = null,
 )
 
@@ -245,6 +248,7 @@ private fun LazyListScope.group(title: String?, items: List<Item>, rise: Pair<Bo
                 i, items.size, r.title, r.sub, if (r.danger) Ink.bad else if (r.cta) Ink.accent else Ink.text, r.onClick, checked = r.checked, selected = r.selected,
                 leading = r.icon?.let { ic -> { Box(Modifier.size(40.dp).clip(RoundedCornerShape(14.dp)).background(Ink.surfaceTop), Alignment.Center) { Icon(ic, null, Modifier.size(22.dp), tint = Ink.text) } } },
                 trailing = r.trailing, modifier = (r.anchor?.let { tourAnchor(it) } ?: Modifier).then(r.state?.let { st -> Modifier.semantics { stateDescription = st } } ?: Modifier),
+                titleStyle = if (r.mono) Type.body.copy(fontFamily = Mono) else Type.body,
             )
           }
         }
@@ -327,6 +331,11 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     val tsName by ui.tsName.collectAsStateWithLifecycle()
     val taildrop by ui.taildrop.collectAsStateWithLifecycle()
     val taildropFailed by ui.taildropSaveFailed.collectAsStateWithLifecycle()
+    val inboundSaved by ui.inbound.collectAsStateWithLifecycle()
+    val inboundFailed by ui.inboundSaveFailed.collectAsStateWithLifecycle()
+    val inboundOpen by UnbraidVpn.inboundOpen.collectAsStateWithLifecycle()
+    val inboundNoIpv4 by UnbraidVpn.inboundNoIpv4.collectAsStateWithLifecycle()
+    val inbound = inboundState(inboundSaved.choice, inboundFailed, vpn.phase, inboundOpen, inboundNoIpv4)
     // A browser sign-in asked for before the engine has its link: opened as soon as the link comes.
     var tsWant by remember { mutableStateOf(false) }
     var tsOldLink by remember { mutableStateOf<String?>(null) } // a link from before a saved key was forgotten: never opened
@@ -467,7 +476,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                             (names.take(2).joinToString(", ") + if (names.size > 2) " +${names.size - 2}" else "").ifEmpty { "No provider yet" },
                             setup.servers.size.takeIf { it > 0 }?.let { "$it ${if (it == 1) "server" else "servers"}" },
                         ).joinToString(" · "), { go("providers") }, icon = Icons.vpnKey, anchor = TourStop.Connections) { Chevron() },
-                        Item("Tailscale", tailscaleHubSub(home.tailscale, setup.tsExit != null, if (home.tailscale) tsStatus else tailscaleSub(true, vpn.phase == Phase.On, vpn.tsState)), { go("tailscale") }, icon = Icons.hub) { Chevron() },
+                        Item("Tailscale", tailscaleHubSub(home.tailscale, setup.tsExit != null, if (home.tailscale) inboundHub(tsStatus, inbound) else tailscaleSub(true, vpn.phase == Phase.On, vpn.tsState)), { go("tailscale") }, icon = Icons.hub) { Chevron() },
                     ) + listOfNotNull(
                         // Your own server, found without knowing Tailscale's page: until a server is chosen or the phone is signed in.
                         Item("Your own server (Headscale)", "Opens Tailscale with your server picked", { go("tailscale"); dialog = "tsserver-own" }).takeIf { home.tsControlUrl == null && tsShown == null },
@@ -666,7 +675,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 }
             }
 
-            p == "tailscale" -> Page("Tailscale", back) {
+            p == "tailscale" -> { val debugging = wirelessDebugging(); Page("Tailscale", back) {
                 notice(ui, notice)
                 if (tsSlow && tsKeyStuck && !tsWaited) item(key = "tsslow") {
                     Column(Modifier.padding(start = 24.dp, end = Gutter, top = 8.dp)) {
@@ -711,6 +720,17 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 taildropRow(home.tailscale, setup.tsExit != null, tsShown != null, taildrop.choice, taildropFailed, shareOff = tsDir?.canShareFiles == false)?.let { r ->
                     group("Files", listOf(Item("Send and receive files", r.sub, { ui.setTaildrop(!r.checked) }.takeIf { r.enabled }, checked = r.checked, icon = Icons.file) { Toggle(r.checked, enabled = r.enabled) }))
                 }
+                inboundRow(home.tailscale, setup.tsExit != null, tsShown != null, inbound, vpn.refused == setup.hashCode())?.let { r ->
+                    val address = inboundOpen.takeIf { r.open }
+                    group(INBOUND, listOfNotNull(
+                        Item(INBOUND_SWITCH, r.sub, { if (r.checked) ui.setInbound(false) else { dialog = "inbound" } }.takeIf { r.enabled }, checked = r.checked, icon = Icons.input) { Toggle(r.checked, enabled = r.enabled) },
+                        Item("Wireless debugging is on", "Allowed devices can reach it too. Turn it off in Android when you're done.", { start(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }, cta = true, icon = Icons.bug) { Icon(Icons.external, null, Modifier.size(20.dp), tint = Ink.dim) }
+                            .takeIf { r.open && debugging },
+                        address?.let { Item(it, "This phone's tailnet address · tap to copy", { copy(context, "Address", it) }, icon = Icons.copy, mono = true) },
+                        Item(INBOUND_HELP, null, { dialog = "inboundhelp" }, icon = Icons.help) { Chevron() },
+                    ))
+                    inboundNote(r.checked, address)?.let { caption(it) }
+                }
                 if (setup.tailscale && tsShown == null && vpn.tsState != "NeedsMachineAuth") caption("Using Headscale? Change the server first. Both ways to sign in work with Tailscale and with your own server.")
                 if (setup.tailscale && vpn.tsExitNodes.isNotEmpty()) group("Exit nodes", vpn.tsExitNodes.sortedByDescending { it.online }.map { n ->
                     val used = setup.routes.count { it.tsExit == n.ip }
@@ -728,7 +748,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 ))
                 // Whatever the sign-in's state, and also with Tailscale off while its node is still kept on the phone.
                 if (setup.tailscale || tsStored) group(null, listOf(ui.signOutTailscaleRefused().let { no -> Item("Sign out of Tailscale", no?.text ?: "Its exit routes are removed; their apps follow the default route. Sign out to change the server or how you sign in.", { dialog = "tsout" }.takeIf { no == null }, danger = true) }))
-            }
+            } }
 
             p == "tsdevices" -> Page("Devices", back, over = "Tailscale") {
                 devicesPage(tsDir, vpn.phase, vpn.tsState, devicesQuery, { devicesQuery = it }, connect) { devicesOpen = it.id }
@@ -988,6 +1008,9 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
         "tsout" -> Prompt("Sign out of Tailscale?", "Sign out", { dialog = null; ui.signOutTailscale()?.let { ui.notice.value = it.text } }, { dialog = null }, danger = true) {
             Text("Tailscale exit routes are removed. Their apps follow the default route.", style = Type.sub)
         }
+        // Asked for a phone that can turn it on: a sign-out meanwhile takes the question away.
+        "inbound" -> if (page == "tailscale" && home.tailscale && tsShown != null) InboundSheet({ dialog = null; ui.setInbound(true) }, { dialog = null }) else LaunchedEffect(Unit) { dialog = null }
+        "inboundhelp" -> InboundHelp { dialog = null }
         "tsserver", "tsserver-own" -> {
             var own by rememberSaveable { mutableStateOf(home.tsControlUrl != null || dialog == "tsserver-own") }
             var url by rememberSaveable { mutableStateOf(home.tsControlUrl.orEmpty()) }

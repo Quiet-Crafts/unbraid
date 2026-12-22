@@ -392,7 +392,7 @@ class MainActivity : ComponentActivity() {
                     if (signedIn && picker == null && !adding && !proxy) NavBar(tab) { pickerAfter = null; if (it == tab) reselected.tryEmit(it) else tab = it }
                 }
                 if (tour >= 0) TourOverlay(
-                    tour, disclosed, back = { tour-- }, close = endTour,
+                    tour, disclosed, ui.inbound.collectAsStateWithLifecycle().value.choice, back = { tour-- }, close = endTour,
                     next = { if (tour == TourStop.entries.lastIndex) endTour() else tour++ },
                 )
                 }
