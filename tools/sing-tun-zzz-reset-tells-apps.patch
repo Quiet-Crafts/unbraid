@@ -1,0 +1,749 @@
+Changes to sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de (GPL-3.0-or-later),
+made by the unbraid authors, last on 2026-12-22:
+When a network change drops the forwarded flows, each app with an open TCP connection now gets a bare reset for it
+(flow_dispatch.go: sendResetNotices). The flow remembers the next sequence number the app expects (reverseNext), as an
+app only accepts a reset that matches it exactly. The resets go out once packets are admitted again, after replies
+already on their way, so an app that reconnects at once is not refused. The reset builders in flow_reject.go take
+addresses and fields instead of a packet, to serve both uses.
+
+Why: the flows were dropped without a word. A connection that only listens, like the one for push messages, stayed
+open on the app's side and dead on ours until the app next sent something, which can take many minutes. Closing by
+timeout, eviction, a finished connection or shutdown stays silent, and nothing is sent to the server.
+
+Closing also waits for a write of replies or resets still under way (inFlight): the tunnel's descriptor is closed right
+after, and a late write could have gone to whatever got its number next.
+
+Tests: TestResetNoticeSequence, TestResetNoticeAdmission, TestResetNoticeSilent, TestResetNoticeIdleSocket,
+TestResetNoticeConcurrent, TestReturnWritesEndBeforeClose
+
+diff --git a/flow_dispatch.go b/flow_dispatch.go
+index 3a0e26c..9a4b1f9 100644
+--- a/flow_dispatch.go
++++ b/flow_dispatch.go
+@@ -67,6 +67,7 @@ type forwardFlow struct {
+ 	closed      atomic.Bool
+ 	aborted     atomic.Bool
+ 	lastReverse atomic.Int64
++	reverseNext atomic.Uint64 // Bit 32 distinguishes a wrapped zero from no reply.
+ }
+ 
+ func (f *forwardFlow) report(reason FlowCloseReason) {
+@@ -78,11 +79,12 @@ func (f *forwardFlow) report(reason FlowCloseReason) {
+ 	}
+ }
+ 
+-func (f *forwardFlow) close(reason FlowCloseReason) {
++func (f *forwardFlow) close(reason FlowCloseReason) bool {
+ 	if !f.closed.CompareAndSwap(false, true) {
+-		return
++		return false
+ 	}
+ 	f.report(reason)
++	return true
+ }
+ 
+ func (f *forwardFlow) CloseFlow() {
+@@ -99,9 +101,21 @@ func (f *forwardFlow) observeReverse(packet *forwardPacket, now int64) {
+ 		f.tracker.FlowEstablished()
+ 	}
+ 	if packet.tcpFlags&header.TCPFlagRst != 0 {
+-		f.close(FlowCloseReset)
++		if !f.close(FlowCloseReset) {
++			f.aborted.Store(true) // The peer's reset supersedes a pending notice.
++		}
+ 		return
+ 	}
++	tcp := header.TCP(packet.transport)
++	if len(tcp) < header.TCPMinimumSize || tcp.DataOffset() < header.TCPMinimumSize || int(tcp.DataOffset()) > len(tcp) {
++		return
++	}
++	next := nextTCPSequence(tcp)
++	for old := f.reverseNext.Load(); old == 0 || int32(next-uint32(old)) > 0; old = f.reverseNext.Load() {
++		if f.reverseNext.CompareAndSwap(old, 1<<32|uint64(next)) {
++			break
++		}
++	}
+ 	if packet.tcpFlags&header.TCPFlagFin != 0 {
+ 		f.finReverse.Store(true)
+ 	} else if f.finReverse.Load() && f.finForward.Load() {
+@@ -123,6 +137,7 @@ type ForwardDispatcher struct {
+ 	table        map[flowKey]*flowEntry
+ 	lastSweep    int64
+ 	resetPending atomic.Bool
++	resetNotices []*forwardFlow
+ 	ports        map[Port]*portNAT
+ 	natList      atomic.Pointer[[]*portNAT]
+ 	revNAT       atomic.Pointer[map[netip.Addr]*portNAT]
+@@ -181,6 +196,7 @@ func (d *ForwardDispatcher) Close() {
+ 	d.decisions.invalidateLocked(true)
+ 	d.returnPath.closed.Store(true)
+ 	d.access.Lock()
++	d.resetNotices = nil
+ 	flows := make([]*forwardFlow, 0, len(d.table))
+ 	for _, entry := range d.table {
+ 		if entry.flow != nil {
+@@ -200,6 +216,9 @@ func (d *ForwardDispatcher) Close() {
+ 	for _, port := range ports {
+ 		port.DetachReturn(&d.returnPath)
+ 	}
++	// The tunnel's descriptor is closed next: a write past the closed check ends first.
++	d.returnPath.inFlight.Lock()
++	d.returnPath.inFlight.Unlock()
+ }
+ 
+ type judgeMiss func(flowKey, *forwardPacket, []byte) bool
+@@ -629,9 +648,50 @@ func (d *ForwardDispatcher) ResetNetwork() {
+ 		return
+ 	}
+ 	d.decisions.mu.Lock()
+-	defer d.decisions.mu.Unlock()
+ 	d.decisions.invalidateLocked(false)
+ 	d.resetPending.Store(true)
++	d.decisions.mu.Unlock()
++	d.Flush()
++	d.sendResetNotices()
++}
++
++func (d *ForwardDispatcher) sendResetNotices() {
++	if d == nil {
++		return
++	}
++	d.decisions.mu.Lock()
++	if d.decisions.closed || d.decisions.pauses != 0 {
++		d.decisions.mu.Unlock()
++		return
++	}
++	d.access.Lock()
++	flows := d.resetNotices
++	d.resetNotices = nil
++	d.access.Unlock()
++	d.decisions.mu.Unlock()
++
++	if len(flows) == 0 {
++		return
++	}
++	// Replies already past the closed check must reach the app before its reset.
++	d.returnPath.inFlight.Lock()
++	defer d.returnPath.inFlight.Unlock()
++	packets := make([][]byte, 0, len(flows))
++	for _, f := range flows {
++		if f.reverseNext.Load() == 0 || f.aborted.Load() || (f.finForward.Load() && f.finReverse.Load()) {
++			continue
++		}
++		fields := header.TCPFields{
++			SrcPort: f.clientDestinationPort, DstPort: f.clientSelector,
++			SeqNum: uint32(f.reverseNext.Load()), Flags: header.TCPFlagRst, DataOffset: header.TCPMinimumSize,
++		}
++		packets = append(packets, buildReset(f.clientDestinationAddress, f.clientAddress, fields, d.writeback.ReturnHeadroom()))
++	}
++	if len(packets) != 0 && !d.returnPath.closed.Load() {
++		if err := d.writeback.WriteReturnPackets(packets); err != nil {
++			d.logger.Trace(E.Cause(err, "write reset notices"))
++		}
++	}
+ }
+ 
+ func (d *ForwardDispatcher) Flush() {
+@@ -645,7 +705,10 @@ func (d *ForwardDispatcher) Flush() {
+ 	}
+ 	if d.resetPending.Swap(false) {
+ 		for key, entry := range d.table {
+-			d.removeEntry(key, entry, FlowCloseReset)
++			f := entry.flow
++			if d.removeEntry(key, entry, FlowCloseReset) && f.protocol == uint8(header.TCPProtocolNumber) {
++				d.resetNotices = append(d.resetNotices, f)
++			}
+ 		}
+ 	}
+ 	for _, nat := range d.activeNATs {
+@@ -692,15 +755,17 @@ func (d *ForwardDispatcher) tombstoneEntry(entry *flowEntry, now int64) {
+ 	entry.deadline = now + int64(entry.idle)
+ }
+ 
+-func (d *ForwardDispatcher) removeEntry(key flowKey, entry *flowEntry, reason FlowCloseReason) {
++func (d *ForwardDispatcher) removeEntry(key flowKey, entry *flowEntry, reason FlowCloseReason) bool {
+ 	delete(d.table, key)
+ 	if entry.flow != nil {
+ 		if reason == FlowCloseTimeout && entry.flow.finForward.Load() && entry.flow.finReverse.Load() {
+ 			reason = FlowCloseFinished
+ 		}
+-		entry.flow.close(reason)
++		closed := entry.flow.close(reason)
+ 		entry.flow.nat.delete(entry.flow.reverseKey)
++		return closed
+ 	}
++	return false
+ }
+ 
+ func (d *ForwardDispatcher) insertEntry(key flowKey, entry *flowEntry, now int64) {
+@@ -763,6 +828,7 @@ var _ Return = (*forwardReturn)(nil)
+ type forwardReturn struct {
+ 	dispatcher *ForwardDispatcher
+ 	closed     atomic.Bool
++	inFlight   sync.RWMutex
+ }
+ 
+ func (r *forwardReturn) ReturnHeadroom() int {
+@@ -778,6 +844,8 @@ const (
+ )
+ 
+ func (r *forwardReturn) ReturnPackets(packets [][]byte) [][]byte {
++	r.inFlight.RLock()
++	defer r.inFlight.RUnlock()
+ 	if r.closed.Load() {
+ 		return packets
+ 	}
+diff --git a/flow_reject.go b/flow_reject.go
+index af82eb5..434d884 100644
+--- a/flow_reject.go
++++ b/flow_reject.go
+@@ -13,15 +13,8 @@ func buildReject(packet *forwardPacket, headroom int) ([]byte, bool) {
+ 		if len(packet.transport) < header.TCPMinimumSize {
+ 			return nil, false
+ 		}
+-		tcpHdr := header.TCP(packet.transport)
+-		switch ipHdr := packet.network.(type) {
+-		case header.IPv4:
+-			return buildResetIPv4(ipHdr, tcpHdr, headroom), true
+-		case header.IPv6:
+-			return buildResetIPv6(ipHdr, tcpHdr, headroom), true
+-		default:
+-			return nil, false
+-		}
++		fields := rejectTCPFields(header.TCP(packet.transport))
++		return buildReset(packet.network.DestinationAddr(), packet.network.SourceAddr(), fields, headroom), true
+ 	case uint8(header.UDPProtocolNumber):
+ 		switch ipHdr := packet.network.(type) {
+ 		case header.IPv4:
+@@ -43,7 +36,10 @@ func buildReject(packet *forwardPacket, headroom int) ([]byte, bool) {
+ 	}
+ }
+ 
+-func buildResetIPv4(origIPHdr header.IPv4, origTCPHdr header.TCP, headroom int) []byte {
++func buildReset(src, dst netip.Addr, fields header.TCPFields, headroom int) []byte {
++	if src.Is6() {
++		return buildResetIPv6(src, dst, fields, headroom)
++	}
+ 	size := header.IPv4MinimumSize + header.TCPMinimumSize
+ 	buffer := make([]byte, headroom+size)
+ 	ipHdr := header.IPv4(buffer[headroom:])
+@@ -51,17 +47,17 @@ func buildResetIPv4(origIPHdr header.IPv4, origTCPHdr header.TCP, headroom int)
+ 		TotalLength: uint16(size),
+ 		TTL:         synthesizedTTL,
+ 		Protocol:    uint8(header.TCPProtocolNumber),
+-		SrcAddr:     origIPHdr.DestinationAddr(),
+-		DstAddr:     origIPHdr.SourceAddr(),
++		SrcAddr:     src,
++		DstAddr:     dst,
+ 	})
+ 	tcpHdr := header.TCP(ipHdr.Payload())
+-	encodeResetTCP(tcpHdr, origTCPHdr)
++	tcpHdr.Encode(&fields)
+ 	tcpHdr.SetChecksum(^tcpHdr.CalculateChecksum(header.PseudoHeaderChecksum(header.TCPProtocolNumber, ipHdr.SourceAddressSlice(), ipHdr.DestinationAddressSlice(), header.TCPMinimumSize)))
+ 	ipHdr.SetChecksum(^ipHdr.CalculateChecksum())
+ 	return buffer
+ }
+ 
+-func buildResetIPv6(origIPHdr header.IPv6, origTCPHdr header.TCP, headroom int) []byte {
++func buildResetIPv6(src, dst netip.Addr, fields header.TCPFields, headroom int) []byte {
+ 	size := header.IPv6MinimumSize + header.TCPMinimumSize
+ 	buffer := make([]byte, headroom+size)
+ 	ipHdr := header.IPv6(buffer[headroom:])
+@@ -69,16 +65,16 @@ func buildResetIPv6(origIPHdr header.IPv6, origTCPHdr header.TCP, headroom int)
+ 		PayloadLength:     uint16(header.TCPMinimumSize),
+ 		TransportProtocol: header.TCPProtocolNumber,
+ 		HopLimit:          synthesizedTTL,
+-		SrcAddr:           origIPHdr.DestinationAddr(),
+-		DstAddr:           origIPHdr.SourceAddr(),
++		SrcAddr:           src,
++		DstAddr:           dst,
+ 	})
+ 	tcpHdr := header.TCP(ipHdr.Payload())
+-	encodeResetTCP(tcpHdr, origTCPHdr)
++	tcpHdr.Encode(&fields)
+ 	tcpHdr.SetChecksum(^tcpHdr.CalculateChecksum(header.PseudoHeaderChecksum(header.TCPProtocolNumber, ipHdr.SourceAddressSlice(), ipHdr.DestinationAddressSlice(), header.TCPMinimumSize)))
+ 	return buffer
+ }
+ 
+-func encodeResetTCP(tcpHdr header.TCP, origTCPHdr header.TCP) {
++func rejectTCPFields(origTCPHdr header.TCP) header.TCPFields {
+ 	fields := header.TCPFields{
+ 		SrcPort:    origTCPHdr.DestinationPort(),
+ 		DstPort:    origTCPHdr.SourcePort(),
+@@ -89,16 +85,20 @@ func encodeResetTCP(tcpHdr header.TCP, origTCPHdr header.TCP) {
+ 		fields.SeqNum = origTCPHdr.AckNumber()
+ 	} else {
+ 		fields.Flags |= header.TCPFlagAck
+-		ackNumber := origTCPHdr.SequenceNumber() + uint32(len(origTCPHdr.Payload()))
+-		if origTCPHdr.Flags()&header.TCPFlagSyn != 0 {
+-			ackNumber++
+-		}
+-		if origTCPHdr.Flags()&header.TCPFlagFin != 0 {
+-			ackNumber++
+-		}
+-		fields.AckNum = ackNumber
++		fields.AckNum = nextTCPSequence(origTCPHdr)
+ 	}
+-	tcpHdr.Encode(&fields)
++	return fields
++}
++
++func nextTCPSequence(tcp header.TCP) uint32 {
++	next := tcp.SequenceNumber() + uint32(len(tcp.Payload()))
++	if tcp.Flags()&header.TCPFlagSyn != 0 {
++		next++
++	}
++	if tcp.Flags()&header.TCPFlagFin != 0 {
++		next++
++	}
++	return next
+ }
+ 
+ func buildRejectICMPv4(ipHdr header.IPv4, code header.ICMPv4Code, source netip.Addr, headroom int) ([]byte, bool) {
+diff --git a/flow_reset_notice_test.go b/flow_reset_notice_test.go
+new file mode 100644
+index 0000000..f568435
+--- /dev/null
++++ b/flow_reset_notice_test.go
+@@ -0,0 +1,406 @@
++//go:build with_gvisor
++
++package tun
++
++import (
++	"context"
++	"errors"
++	"net/netip"
++	"sync"
++	"syscall"
++	"testing"
++	"time"
++
++	"github.com/sagernet/gvisor/pkg/buffer"
++	"github.com/sagernet/gvisor/pkg/tcpip"
++	"github.com/sagernet/gvisor/pkg/tcpip/adapters/gonet"
++	gh "github.com/sagernet/gvisor/pkg/tcpip/header"
++	"github.com/sagernet/gvisor/pkg/tcpip/link/channel"
++	"github.com/sagernet/gvisor/pkg/tcpip/stack"
++	"github.com/sagernet/sing-tun/gtcpip/header"
++)
++
++type noticeWriter struct {
++	echoTranslatePort
++	inject func([]byte)
++}
++
++func (*noticeWriter) ReturnHeadroom() int { return 8 }
++func (w *noticeWriter) WriteReturnPackets(packets [][]byte) error {
++	if w.inject != nil {
++		for _, raw := range packets {
++			w.inject(raw[w.ReturnHeadroom():])
++		}
++	}
++	return w.WritePackets(packets)
++}
++
++type noticeTest struct {
++	*GVisor
++	port   echoTranslatePort
++	writer noticeWriter
++	key    flowKey
++}
++
++func newNoticeTest(t *testing.T, v6 bool) *noticeTest {
++	h := &noticeTest{GVisor: new(GVisor)}
++	h.port.v4, h.port.v6 = netip.MustParseAddr("192.0.2.2"), netip.MustParseAddr("2001:db8::2")
++	h.key = flowKey{uint8(header.TCPProtocolNumber), netip.MustParseAddrPort("192.0.2.1:40000"), netip.MustParseAddrPort("198.51.100.1:443")}
++	if v6 {
++		h.key.source, h.key.destination = netip.MustParseAddrPort("[2001:db8::1]:40000"), netip.MustParseAddrPort("[2001:db8:1::1]:443")
++	}
++	policy := pendingTestPolicy{begin: func(netip.AddrPort) (FlowVerdict, *PendingFlowDecision) {
++		return FlowVerdict{Action: ActionFlow, Port: &h.port}, nil
++	}}
++	h.dispatcher = NewForwardDispatcher(policy, &h.writer, nil, 0, 0)
++	t.Cleanup(func() { h.Close() })
++	return h
++}
++
++func (h *noticeTest) install(t *testing.T, rewrite bool) *forwardFlow {
++	t.Helper()
++	p := forwardPacket{source: h.key.source, destination: h.key.destination, protocol: h.key.protocol, ipVersion: 4}
++	v := FlowVerdict{Action: ActionFlow, Port: &h.port}
++	if rewrite {
++		v.Destination = netip.MustParseAddrPort("198.51.100.9:8443")
++	}
++	if p.source.Addr().Is6() {
++		p.ipVersion = 6
++		if rewrite {
++			v.Destination = netip.MustParseAddrPort("[2001:db8:1::9]:8443")
++		}
++	}
++	f, result := h.dispatcher.createFlow(&p, v)
++	if result != createFlowOK {
++		t.Fatal(result)
++	}
++	h.dispatcher.table[h.key] = &flowEntry{action: ActionFlow, flow: f, deadline: int64(time.Hour)}
++	return f
++}
++
++type noticeSegment struct {
++	seq           uint32
++	flags         header.TCPFlags
++	data, options int
++}
++
++func (s noticeSegment) packet(k flowKey, ack uint32, headroom int) []byte {
++	n := header.TCPMinimumSize + s.options + s.data
++	var raw, transport []byte
++	if k.source.Addr().Is4() {
++		raw = make([]byte, headroom+header.IPv4MinimumSize+n)
++		ip := header.IPv4(raw[headroom:])
++		ip.Encode(&header.IPv4Fields{TotalLength: uint16(len(ip)), TTL: 64, Protocol: k.protocol, SrcAddr: k.source.Addr(), DstAddr: k.destination.Addr()})
++		transport = ip.Payload()
++	} else {
++		raw = make([]byte, headroom+header.IPv6MinimumSize+n)
++		ip := header.IPv6(raw[headroom:])
++		ip.Encode(&header.IPv6Fields{PayloadLength: uint16(n), HopLimit: 64, TransportProtocol: header.TCPProtocolNumber, SrcAddr: k.source.Addr(), DstAddr: k.destination.Addr()})
++		transport = ip.Payload()
++	}
++	if k.protocol == uint8(header.UDPProtocolNumber) {
++		header.UDP(transport).Encode(&header.UDPFields{SrcPort: k.source.Port(), DstPort: k.destination.Port(), Length: uint16(n)})
++	} else {
++		header.TCP(transport).Encode(&header.TCPFields{
++			SrcPort: k.source.Port(), DstPort: k.destination.Port(), SeqNum: s.seq, AckNum: ack,
++			Flags: s.flags, DataOffset: uint8(header.TCPMinimumSize + s.options), WindowSize: 65535,
++		})
++	}
++	p, _ := parseForwardPacket(raw[headroom:])
++	recomputeChecksums(&p)
++	return raw
++}
++
++func (h *noticeTest) reply(t *testing.T, f *forwardFlow, s noticeSegment) {
++	t.Helper()
++	raw := s.packet(f.reverseKey, 1, h.writer.ReturnHeadroom())
++	if len(h.dispatcher.returnPath.ReturnPackets([][]byte{raw})) != 0 {
++		t.Fatal("reply missed flow")
++	}
++}
++
++func (h *noticeTest) check(t *testing.T, before int, seq uint32) {
++	t.Helper()
++	packets := h.writer.forwarded()
++	if len(packets) != before+1 || len(h.port.forwarded()) != 0 {
++		t.Fatalf("got %d notices, %d server packets", len(packets)-before, len(h.port.forwarded()))
++	}
++	raw := packets[before][h.writer.ReturnHeadroom():]
++	p, ok := parseForwardPacket(raw)
++	if !ok || p.flowKey() != h.key.reversed() || len(p.transport) != header.TCPMinimumSize || p.tcpFlags != header.TCPFlagRst || header.TCP(p.transport).SequenceNumber() != seq {
++		t.Fatalf("wrong reset %x, want %v seq %d", raw, h.key.reversed(), seq)
++	}
++	if ip, ok := p.network.(header.IPv4); ok && !ip.IsChecksumValid() {
++		t.Fatal("IPv4 checksum")
++	}
++	if !header.TCP(p.transport).IsChecksumValid(p.network.SourceAddress(), p.network.DestinationAddress(), 0, 0) {
++		t.Fatal("TCP checksum")
++	}
++}
++
++func TestResetNoticeSequence(t *testing.T) {
++	const syn, ack, fin = header.TCPFlagSyn | header.TCPFlagAck, header.TCPFlagAck, header.TCPFlagFin | header.TCPFlagAck
++	for _, tc := range []struct {
++		name        string
++		v6, rewrite bool
++		segments    []noticeSegment
++		want        uint32
++	}{
++		{"syn", false, false, []noticeSegment{{0x80000000, syn, 0, 0}}, 0x80000001},
++		{"data", false, true, []noticeSegment{{10, syn, 0, 0}, {11, ack, 6, 12}}, 17},
++		{"fin", true, false, []noticeSegment{{123, fin, 2, 0}}, 126},
++		{"zero", true, true, []noticeSegment{{0xfffffffe, ack, 2, 0}}, 0},
++		{"wrap", false, false, []noticeSegment{{0xfffffffd, syn, 0, 0}, {0xfffffffe, ack, 5, 0}, {0xfffffffd, syn, 0, 0}}, 3},
++		{"reorder", true, true, []noticeSegment{{100, ack, 4, 0}, {110, ack, 5, 0}, {110, ack, 5, 0}, {104, ack, 6, 0}}, 115},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			h := newNoticeTest(t, tc.v6)
++			f := h.install(t, tc.rewrite)
++			for _, s := range tc.segments {
++				h.reply(t, f, s)
++			}
++			h.ResetNetwork()
++			h.check(t, len(tc.segments), tc.want)
++		})
++	}
++}
++
++func TestResetNoticeAdmission(t *testing.T) {
++	for _, mode := range []string{"nested", "late first reply", "nondeferred"} {
++		t.Run(mode, func(t *testing.T) {
++			h := newNoticeTest(t, false)
++			if mode != "nondeferred" {
++				h.SuspendFlowDecisions()
++				h.SuspendFlowDecisions()
++			} else {
++				h.dispatcher.deferred = nil
++			}
++			f := h.install(t, false)
++			before := 0
++			if mode != "late first reply" {
++				before = 1
++				h.reply(t, f, noticeSegment{seq: 9, flags: header.TCPFlagSyn})
++			}
++			h.writer.inject = func([]byte) {
++				for _, lock := range []*sync.Mutex{&h.dispatcher.access, &h.dispatcher.decisions.mu, &h.transportDecisions[0].mu, &h.transportDecisions[1].mu, &h.transportDecisions[2].mu} {
++					if !lock.TryLock() {
++						t.Fatal("reset sent under lock")
++					}
++					lock.Unlock()
++				}
++			}
++			h.ResetNetwork()
++			h.ResetNetwork()
++			if mode != "nondeferred" {
++				h.ResumeFlowDecisions()
++				if len(h.writer.forwarded()) != before {
++					t.Fatal("reset during suspension")
++				}
++				// A reply already past the closed check finishes before admission reopens.
++				raw := noticeSegment{seq: 10, data: 2}.packet(f.reverseKey, 1, 0)
++				p, _ := parseForwardPacket(raw)
++				f.observeReverse(&p, 1)
++				h.ResumeFlowDecisions()
++				h.check(t, before, 12)
++			} else {
++				h.check(t, before, 10)
++			}
++		})
++	}
++}
++
++func TestResetNoticeSilent(t *testing.T) {
++	for _, mode := range []string{"unanswered", "both FINs", "reverse RST", "late RST", "UDP", "evict", "timeout", "CloseFlow", "Close", "pending close", "bad offset"} {
++		t.Run(mode, func(t *testing.T) {
++			h := newNoticeTest(t, false)
++			d := h.dispatcher
++			if mode == "UDP" {
++				h.key.protocol = uint8(header.UDPProtocolNumber)
++			}
++			f := h.install(t, false)
++			if mode != "unanswered" && mode != "bad offset" {
++				h.reply(t, f, noticeSegment{seq: 42, flags: header.TCPFlagAck})
++			}
++			switch mode {
++			case "both FINs":
++				f.finForward.Store(true)
++				h.reply(t, f, noticeSegment{seq: 42, flags: header.TCPFlagFin})
++			case "reverse RST":
++				h.reply(t, f, noticeSegment{seq: 42, flags: header.TCPFlagRst})
++			case "late RST":
++				h.SuspendFlowDecisions()
++				h.ResetNetwork()
++				f.observeReverse(&forwardPacket{protocol: h.key.protocol, tcpFlags: header.TCPFlagRst}, 1)
++			case "bad offset":
++				for _, off := range []uint8{16, 24} {
++					tcp := header.TCP(make([]byte, header.TCPMinimumSize))
++					tcp.SetDataOffset(off)
++					f.observeReverse(&forwardPacket{protocol: h.key.protocol, transport: tcp}, 1)
++				}
++			}
++			before := len(h.writer.forwarded())
++			switch mode {
++			case "evict":
++				d.evictEntries(d.now())
++			case "timeout":
++				d.maybeSweep(int64(2 * time.Hour))
++			case "CloseFlow":
++				f.CloseFlow()
++			case "Close":
++				h.Close()
++			case "pending close":
++				h.SuspendFlowDecisions()
++				h.ResetNetwork()
++				h.Close()
++			}
++			h.ResetNetwork()
++			h.ResumeFlowDecisions()
++			if len(h.writer.forwarded()) != before || len(h.port.forwarded()) != 0 {
++				t.Fatal("unexpected reset")
++			}
++		})
++	}
++}
++
++func TestResetNoticeIdleSocket(t *testing.T) {
++	h := newNoticeTest(t, false)
++	ep := channel.New(16, 1500, "")
++	client, err := NewGVisorStack(ep)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer ep.Close()
++	defer client.Close()
++	const proto = gh.IPv4ProtocolNumber
++	addr := AddressFromAddr(h.key.source.Addr())
++	if e := client.AddProtocolAddress(DefaultNIC, tcpip.ProtocolAddress{Protocol: proto, AddressWithPrefix: addr.WithPrefix()}, stack.AddressProperties{}); e != nil {
++		t.Fatal(e)
++	}
++	h.writer.inject = func(raw []byte) {
++		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(raw)})
++		defer pkt.DecRef()
++		ep.InjectInbound(proto, pkt)
++	}
++	filter := networkDispatcherFilter{dispatcher: h.dispatcher}
++	dial := func() *gonet.TCPConn {
++		t.Helper()
++		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
++		defer cancel()
++		var conn *gonet.TCPConn
++		var dialErr error
++		done := make(chan struct{})
++		go func() {
++			defer close(done)
++			dst := tcpip.FullAddress{NIC: DefaultNIC, Addr: AddressFromAddr(h.key.destination.Addr()), Port: h.key.destination.Port()}
++			conn, dialErr = gonet.DialContextTCP(ctx, client, dst, proto)
++		}()
++		deliver := func() {
++			t.Helper()
++			out := ep.ReadContext(ctx)
++			if out == nil {
++				t.Fatal("client did not send handshake packet")
++			}
++			defer out.DecRef()
++			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: out.ToBuffer()})
++			defer pkt.DecRef()
++			filter.DeliverNetworkPacket(proto, pkt)
++		}
++		before := len(h.port.forwarded())
++		deliver()
++		packets := h.port.forwarded()
++		if len(packets) != before+1 {
++			t.Fatal("SYN not admitted")
++		}
++		syn, ok := parseForwardPacket(packets[before])
++		if !ok || !syn.isTCPSyn() {
++			t.Fatal("expected SYN")
++		}
++		reply := noticeSegment{seq: 900, flags: header.TCPFlagSyn | header.TCPFlagAck}
++		raw := reply.packet(syn.flowKey().reversed(), header.TCP(syn.transport).SequenceNumber()+1, h.writer.ReturnHeadroom())
++		h.dispatcher.returnPath.ReturnPackets([][]byte{raw})
++		<-done
++		if dialErr != nil {
++			t.Fatal(dialErr)
++		}
++		deliver()
++		return conn
++	}
++	conn := dial()
++	defer conn.Close()
++	h.SuspendFlowDecisions()
++	h.ResetNetwork()
++	h.ResumeFlowDecisions()
++	conn.SetReadDeadline(time.Now().Add(time.Second))
++	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, syscall.ECONNRESET) {
++		t.Fatalf("idle read: %v, want connection reset", err)
++	}
++	dial().Close()
++}
++
++// Hold replies past the closed check until reset removes the flow.
++type noticeTracker struct {
++	FlowTracker
++	ready   sync.WaitGroup
++	release chan struct{}
++}
++
++func (tr *noticeTracker) CountReverse(int) {
++	tr.ready.Done()
++	<-tr.release
++}
++
++func (tr *noticeTracker) CloseFlow(FlowCloseReason) { close(tr.release) }
++
++func TestResetNoticeConcurrent(t *testing.T) {
++	h := newNoticeTest(t, false)
++	for range 40 {
++		f := h.install(t, false)
++		h.reply(t, f, noticeSegment{seq: 1, flags: header.TCPFlagSyn})
++		tr := &noticeTracker{release: make(chan struct{})}
++		tr.ready.Add(4)
++		f.tracker = tr
++		var workers sync.WaitGroup
++		for i := range 4 {
++			workers.Go(func() {
++				s := noticeSegment{seq: uint32(2 + i), flags: header.TCPFlagAck, data: 1}
++				h.dispatcher.returnPath.ReturnPackets([][]byte{s.packet(f.reverseKey, 1, h.writer.ReturnHeadroom())})
++			})
++		}
++		tr.ready.Wait()
++		h.SuspendFlowDecisions()
++		h.ResetNetwork()
++		h.ResumeFlowDecisions()
++		workers.Wait()
++		h.check(t, 5, 6)
++		h.writer.packets = nil
++	}
++}
++
++// The tunnel's descriptor is closed right after the dispatcher: no write may still be under way then.
++func TestReturnWritesEndBeforeClose(t *testing.T) {
++	for _, mode := range []string{"notice", "reply"} {
++		t.Run(mode, func(t *testing.T) {
++			h := newNoticeTest(t, false)
++			f := h.install(t, false)
++			h.reply(t, f, noticeSegment{seq: 9, flags: header.TCPFlagSyn})
++			writing, release, closed := make(chan struct{}), make(chan struct{}), make(chan struct{})
++			h.writer.inject = func([]byte) { close(writing); <-release }
++			if mode == "notice" {
++				h.dispatcher.deferred = nil
++				go h.ResetNetwork()
++			} else {
++				raw := noticeSegment{seq: 10, data: 1}.packet(f.reverseKey, 1, h.writer.ReturnHeadroom())
++				go h.dispatcher.returnPath.ReturnPackets([][]byte{raw})
++			}
++			<-writing
++			go func() { h.dispatcher.Close(); close(closed) }()
++			select {
++			case <-closed:
++				t.Error("closed during a write")
++			case <-time.After(50 * time.Millisecond):
++			}
++			close(release)
++			<-closed
++		})
++	}
++}
+diff --git a/stack_gvisor.go b/stack_gvisor.go
+index cf52115..7eb0427 100644
+--- a/stack_gvisor.go
++++ b/stack_gvisor.go
+@@ -168,6 +168,7 @@ func (t *GVisor) ResumeFlowDecisions() {
+ 			}
+ 		}
+ 	})
++	t.dispatcher.sendResetNotices()
+ }
+ 
+ func (t *GVisor) InvalidatePendingFlows() { t.retireDecisions(false, false) }
+@@ -202,8 +203,6 @@ func (t *GVisor) retireDecisions(closing, network bool) {
+ 		if len(queues) != 0 {
+ 			t.dispatcher.resetPending.Store(true)
+ 			t.dispatcher.Flush()
+-		} else {
+-			t.dispatcher.ResetNetwork()
+ 		}
+ 		if t.udpForwarder != nil {
+ 			t.udpForwarder.udpNat.Purge()
+@@ -212,6 +211,13 @@ func (t *GVisor) retireDecisions(closing, network bool) {
+ 			t.icmpForwarder.Purge()
+ 		}
+ 	})
++	if network && t.dispatcher != nil {
++		if t.dispatcher.deferred == nil {
++			t.dispatcher.ResetNetwork()
++		} else {
++			t.dispatcher.sendResetNotices()
++		}
++	}
+ }
+ 
+ func (t *GVisor) Close() error {
