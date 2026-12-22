@@ -1,0 +1,73 @@
+Changes to wireguard-go v0.0.8-0.20261125120826-afd160a056dc (MIT), made by the unbraid authors on 2026-12-22:
+Two additions, both without effect until they are used.
+
+- SetPeerSourceFunc: a function that is asked about the source of every received packet, in addition to the allowed
+  IPs.
+- InputPacketRef.Peer: the packet goes to this peer, which is woken if it is idle, or to nobody.
+
+Why: engine part of reaching the phone's apps over Tailscale. Tests: with the Tailscale patch.
+
+diff --git a/device/allowedips.go b/device/allowedips.go
+index 2271af1..e098872 100644
+--- a/device/allowedips.go
++++ b/device/allowedips.go
+@@ -433,6 +433,9 @@ func (table *AllowedIPs) lookupLocked(ip []byte) *Peer {
+ // AllowedPeerSourceIP reports whether the given source IP address is allowed
+ // for the given peer.
+ func (peer *Peer) AllowedPeerSourceIP(src netip.Addr) bool {
++	if f := peer.device.sourceFn.Load(); f != nil && !(*f)(peer.handshake.remoteStatic, src) {
++		return false
++	}
+ 	if f := peer.state.testAllowedIP.Load(); f != nil {
+ 		return (*f)(src)
+ 	}
+diff --git a/device/device.go b/device/device.go
+index 46567f5..d87b926 100644
+--- a/device/device.go
++++ b/device/device.go
+@@ -68,6 +68,7 @@ type Device struct {
+ 	peerStateFn        atomic.Pointer[PeerSessionStateFunc]     // observes peer session state changes, nil if unset
+ 	priorityMsgFn      atomic.Pointer[PeerPriorityMessageFunc]  // returns a priority message to be sent around session establishment, nil if unset
+ 	endpointResolverFn atomic.Pointer[PeerEndpointResolverFunc] // resolves candidate endpoints on handshake initiation, nil if unset
++	sourceFn           atomic.Pointer[PeerSourceFunc]           // refuses packets by sender and source address, nil if unset
+ 
+ 	rate struct {
+ 		underLoadUntil atomic.Int64
+@@ -545,6 +546,12 @@ func (device *Device) SetPeerByIPPacketFunc(f PeerByIPPacketFunc) {
+ 	device.allowedips.device = device
+ }
+ 
++// PeerSourceFunc checks that src belongs to the peer that sent the packet, in addition to the peer's allowed IPs.
++type PeerSourceFunc func(peer NoisePublicKey, src netip.Addr) bool
++
++// SetPeerSourceFunc sets the function that is asked for every received packet, of every peer. It must not block.
++func (device *Device) SetPeerSourceFunc(f PeerSourceFunc) { device.sourceFn.Store(&f) }
++
+ // SetSessionStateFunc sets the function used to observe peer WireGuard session
+ // state changes.
+ //
+diff --git a/device/send.go b/device/send.go
+index 45112b1..22403dc 100644
+--- a/device/send.go
++++ b/device/send.go
+@@ -492,13 +492,19 @@ func (device *Device) InputPacket(destination []byte, packetSlices [][]byte) {
+ type InputPacketRef struct {
+ 	Destination  []byte
+ 	PacketSlices [][]byte
++	Peer         *NoisePublicKey // if set, the packet goes to this peer or to nobody; Destination is not looked up
+ }
+ 
+ func (device *Device) InputPackets(packets []*InputPacketRef) []*InputPacketRef {
+ 	var unmatched []*InputPacketRef
+ 	elemsByPeer := make(map[*Peer][]*QueueOutboundElementsContainer, len(packets))
+ 	for _, packetRef := range packets {
+-		peer := device.inputPacketPeer(packetRef.Destination, packetRef.PacketSlices)
++		var peer *Peer
++		if packetRef.Peer != nil {
++			peer = device.LookupPeer(*packetRef.Peer)
++		} else {
++			peer = device.inputPacketPeer(packetRef.Destination, packetRef.PacketSlices)
++		}
+ 		if peer == nil {
+ 			unmatched = append(unmatched, packetRef)
+ 			continue

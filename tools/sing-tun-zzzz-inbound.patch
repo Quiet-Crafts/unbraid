@@ -1,0 +1,3776 @@
+Changes to sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de (GPL-3.0-or-later),
+made by the unbraid authors on 2026-12-22:
+A closed-by-default way in for the peers of a private network (flow_incoming.go: Incoming, one per gVisor stack). The
+network offers each packet that a peer sends to this device; a new TCP or UDP conversation is written to the tunnel
+only after the host has named the app that listens and allowed it. Replies are caught at the top of
+DeliverNetworkPacket, before the ordinary flow decisions, and go back to that peer and nowhere else.
+
+- Open needs this engine's instance number and an arm number. CloseIncoming is off for the whole process: every number
+  issued so far is worthless at once, also for an engine made later; all conversations end, with resets to both sides.
+  Closing a stack ends only what came in through that stack, is final, and waits for tunnel writes.
+  Off is checked before every packet of a peer that goes to the tunnel, one write at a time: only one that is under
+  way still arrives.
+- Entries of all engines are in one table with one lock, never held during a call to the host or a tunnel write. A UDP
+  entry that ends, for whatever reason, stays as a mark for 30 minutes after its last packet: the app's late answers
+  are dropped instead of leaving by the app's ordinary route, also after the engine that let them in is gone.
+- Everything is bounded: places per peer and in all, owner questions (at most 4 at once, 3 of them for one peer),
+  packets held meanwhile (64 for one question, in bytes also per peer and in all), fragment records (per peer address
+  and in all). No goroutine per flow or packet, no timer.
+- Not taken, so exactly as before: everything while closed, ping, stray TCP segments, a later piece of a datagram whose
+  first piece was not taken or is forgotten, and whatever the network's own check (admit) turns down. With no entry and
+  no mark the cost for outgoing packets is one atomic read.
+- When the tunnel has an IPv6 address, an IPv6 packet for no single host (multicast, link-local) is dropped instead of
+  written back into the tunnel. IPv4, and a tunnel without IPv6, as before.
+
+Why: engine part of reaching the phone's apps over Tailscale. Nothing in this patch opens it.
+
+Tests: TestIncomingTCPLifecycle, TestIncomingTCPIdle, TestIncomingTCPResetEndsAtOnce, TestIncomingTCPHandshake,
+TestIncomingTCPPortCallsOut, TestIncomingOtherAddress, TestIncomingOtherAddressOfAnotherEngine,
+TestIncomingAdmittedMeanwhile, TestIncomingNewAddressKeepsTheMark, TestIncomingPendingQuestionIsForOneAddress,
+TestIncomingRefusalIsForOnePeer, TestIncomingBothFamiliesAreApart, TestIncomingSYNOnLiveConnection,
+TestIncomingUDPSizes, TestIncomingPieces, TestIncomingNumberUsedAgain, TestIncomingHeldPieces,
+TestIncomingManyPieces, TestIncomingPiecesOfEachPeer, TestIncomingPiecesBothWays,
+TestIncomingPiecesCancelledGoFirst, TestIncomingPiecesRememberedOnce, TestIncomingPiecesOfManyPeers,
+TestIncomingAnswersInPieces, TestIncomingTCPInPiecesIsNotDelivered, TestIncomingICMPErrors,
+TestIncomingICMPErrorOfTheOtherFamily, TestIncomingOwner, TestIncomingResetsAreLimited, TestIncomingOwnerHangs,
+TestIncomingUDPOwnerChanges, TestIncomingAllowedNeedsAnApp, TestIncomingNotAllowedAtTheNextQuestion,
+TestIncomingSendsToThePeerOfTheConversation, TestIncomingEndsWhileAsked, TestIncomingAsksWhileInUse,
+TestIncomingPlaces, TestIncomingClosingStaysForOthers, TestIncomingSamePortsNeedNoPlace,
+TestIncomingFullPeerLeavesOthersClosing, TestIncomingFullTable, TestIncomingFullPeerIsNotSearched,
+TestIncomingBusyPeerLeavesOthersAlone, TestIncomingBurst, TestIncomingEveryPeerMayAsk,
+TestIncomingEveryPeerMayHold, TestIncomingRepeatNeedsNoBytes, TestIncomingFreeWorkerGoesToTheOther,
+TestIncomingHeldBytes, TestIncomingManyTuplesStayFlat, TestIncomingClose, TestIncomingEveryEndLeavesAMark,
+TestIncomingMarkOutlivesTheEngine, TestIncomingTalksEverySixMinutes, TestIncomingMarksForAll,
+TestIncomingPauseAndIdentity, TestIncomingPausedWhileAsked, TestIncomingAsksTheStateBeforeSending,
+TestIncomingAnswersPassAPausedDispatcher, TestIPv6IsNotEchoed, TestIncomingOddPackets,
+TestIncomingIdentityChangesWhileAsked, TestIncomingRuleGone, TestIncomingCloseDuringQuestion,
+TestIncomingCloseBetweenHeld, TestIncomingCloseBetweenPackets, TestIncomingCloseWhileOthersWaitToWrite,
+TestIncomingOpenRules, TestIncomingOldEngineClosesLate, TestIncomingOpenCloseRace,
+TestIncomingAnswerRacesClose, TestIncomingReplacedMarkIsNeverMissed, TestIncomingCloseUnderLoad,
+TestIncomingCloseDuringWrite, TestIncomingRealTCPCloseWithLoss, TestIncomingRealTCP, TestIncomingRealUDP
+
+diff --git a/flow_incoming.go b/flow_incoming.go
+new file mode 100644
+index 0000000..a8c165a
+--- /dev/null
++++ b/flow_incoming.go
+@@ -0,0 +1,975 @@
++package tun
++
++import (
++	"bytes"
++	"encoding/binary"
++	"math"
++	"net/netip"
++	"slices"
++	"sync"
++	"sync/atomic"
++	"time"
++
++	"github.com/sagernet/sing-tun/gtcpip/header"
++)
++
++const (
++	incomingTCPIdle      = int64(3 * time.Hour)
++	incomingTCPHandshake = int64(30 * time.Second)
++	incomingTCPClosing   = int64(10 * time.Second)
++	incomingUDPIdle      = int64(30 * time.Minute) // a live conversation, and then its mark
++
++	incomingAskTimeout  = int64(time.Second)
++	incomingOwnerAge    = int64(5 * time.Second) // UDP: ask again; at twice this age packets wait for the answer
++	incomingAsks        = 128
++	incomingAsksPerPeer = 32
++	incomingAsksAlways  = 4 // of a peer, also when others have used up all
++	incomingWorkers     = 4
++	incomingRefusals    = 32
++	incomingHeldPackets = 8
++	incomingHeldPieces  = 64       // per question, whole packets included
++	incomingHeldBytes   = 24 << 10 // per question: one datagram of 20 kB in pieces, with their headers
++	incomingHeldPerPeer = 256 << 10
++	incomingHeldInAll   = 1 << 20
++	incomingHeldAlways  = 4 << 10 // of a peer, also when others have used up all
++
++	incomingResetsPerSecond  = 10
++	incomingFragments        = 256
++	incomingFragmentsPerPeer = 32 // per address, for both directions together
++	incomingFragmentTime     = int64(30 * time.Second)
++)
++
++// Places for TCP and UDP. The UDP places include the marks.
++var (
++	incomingPlaces        = [2]int{1024, 8192}
++	incomingPlacesPerPeer = [2]int{128, 1024}
++)
++
++// IncomingFlow is a conversation that a peer of a private network starts with this device.
++type IncomingFlow struct {
++	Protocol uint8
++	Local    netip.AddrPort
++	Remote   netip.AddrPort
++	Peer     int64
++}
++
++func (f IncomingFlow) anyPort() IncomingFlow {
++	f.Remote = netip.AddrPortFrom(f.Remote.Addr(), 0)
++	return f
++}
++
++type IncomingState uint8
++
++const (
++	IncomingRevoked IncomingState = iota // not the expected identity: closes until the next arm
++	IncomingPaused                       // live conversations are dropped, none is admitted
++	IncomingReady
++)
++
++type IncomingVerdict uint8
++
++const (
++	IncomingUnknown IncomingVerdict = iota // no answer: dropped, the sender tries again
++	IncomingNobody
++	IncomingRefused
++	IncomingAllowed
++)
++
++// IncomingHost is the network behind an arm. None of it is called under a lock of this package.
++type IncomingHost interface {
++	// State and Revision are read for every packet and must not block. Revision changes
++	// whenever the rules or the peers do; then Allowed is asked again for a live flow. It must not
++	// block either.
++	State() IncomingState
++	Revision() uint64
++	Allowed(flow IncomingFlow) bool
++	// Owner names the app that listens. It must return within a second: four that hang stop all
++	// admissions, and UDP conversations at their next check.
++	Owner(flow IncomingFlow) (uid int32, verdict IncomingVerdict)
++	// SendToPeer sends only while the packet's destination still belongs to that peer. It must not keep
++	// the packet.
++	//
++	// All of these can still be called after the network has closed: SendToPeer then sends nothing, and
++	// the other answers do not count.
++	SendToPeer(peer int64, packet []byte) error
++}
++
++// Incoming lets peers of a private network reach the apps on this device. It is closed until Open.
++type Incoming struct {
++	instance  uint64
++	table     *incomingTable
++	writeback ForwardWriteback
++	arm       atomic.Pointer[incomingArm]
++	revoked   atomic.Uint64  // every arm of this engine up to this number is dead
++	writes    sync.WaitGroup // tunnel writes under way; added under the table lock
++	writing   sync.Mutex     // one write at a time: after off, at most the one under way still arrives
++}
++
++type incomingArm struct {
++	in     *Incoming
++	number uint64
++	host   IncomingHost
++}
++
++func (a *incomingArm) valid() bool {
++	return a.number > a.in.revoked.Load() && a.number > a.in.table.off.Load()
++}
++
++// incomingTable is shared by all engines of the process: off is for all of them, and the marks outlive
++// the engine that left them. Its lock is never held during a call to the host or a tunnel write.
++type incomingTable struct {
++	active    atomic.Int64  // entries and marks; without any, outgoing packets cost this one read
++	numbers   atomic.Uint64 // of engines and arms
++	off       atomic.Uint64 // every arm up to this number is dead
++	now       func() int64
++	mu        sync.Mutex
++	flows     map[flowKey]*incomingEntry
++	places    [2]int
++	closing   int // TCP entries with both FINs: they give way when places run out
++	peers     map[int64]*incomingPeer
++	nextSweep int64
++	fragments []incomingFragment // the oldest first
++
++	asks        map[flowKey]*incomingAsk
++	queue       []*incomingAsk
++	bytes       int
++	workers     int
++	refused     [incomingRefusals]incomingRefusal
++	nextRefused int
++}
++
++type incomingRefusal struct {
++	flow  IncomingFlow // for every port of the peer
++	until int64
++}
++
++type incomingPeer struct {
++	places        [2]int
++	closing       int
++	asks, running int
++	bytes         int
++	resets        int
++	resetsSince   int64
++}
++
++type incomingEntry struct {
++	arm      *incomingArm // nil: ended. A UDP entry stays as a mark that drops the app's late packets.
++	key      flowKey
++	local    netip.Addr
++	peer     int64
++	uid      int32
++	revision uint64
++	deadline int64
++	checked  int64 // UDP: when the owner was last asked
++	answered bool
++	open     bool      // TCP: past the handshake
++	fins     uint8     // TCP: bit 0 the peer's, bit 1 the app's
++	next     [2]uint32 // TCP: next sequence number of the peer, of the app
++}
++
++type incomingAsk struct {
++	arm     *incomingArm
++	key     flowKey
++	flow    IncomingFlow
++	entry   *incomingEntry // the live flow it is about; nil for a new one
++	born    int64
++	packets []incomingHeld
++	whole   int
++	bytes   int
++}
++
++type incomingHeld struct {
++	out bool
++	raw []byte
++}
++
++type incomingFragment struct {
++	source, destination netip.Addr
++	id                  uint32
++	protocol            uint8
++	until               int64
++	key                 flowKey
++	local               netip.Addr
++}
++
++var (
++	incomingEpoch  = time.Now()
++	incomingShared = newIncomingTable(func() int64 { return int64(time.Since(incomingEpoch)) })
++)
++
++func newIncomingTable(now func() int64) *incomingTable {
++	return &incomingTable{now: now, flows: make(map[flowKey]*incomingEntry), peers: make(map[int64]*incomingPeer), asks: make(map[flowKey]*incomingAsk)}
++}
++
++func newIncoming(table *incomingTable, writeback ForwardWriteback) *Incoming {
++	return &Incoming{instance: table.numbers.Add(1), table: table, writeback: writeback}
++}
++
++// NextIncomingArm is taken when it is decided to open. Every CloseIncoming after that makes it
++// worthless, also for an engine that does not exist yet.
++func NextIncomingArm() uint64 { return incomingShared.numbers.Add(1) }
++
++// CloseIncoming is off, for every engine of the process. It is effective at once for everything new.
++// When it returns, every live conversation has ended and left its mark; resets to both sides follow.
++// It does not wait for a packet that is being written at that moment.
++func CloseIncoming() { incomingShared.close() }
++
++func (t *incomingTable) close() {
++	raise(&t.off, t.numbers.Load())
++	t.detach()
++}
++
++// Instance names this engine for Open.
++func (i *Incoming) Instance() uint64 { return i.instance }
++
++// Open ends what an earlier arm let in, and fails for another engine or a number that was closed since.
++func (i *Incoming) Open(instance, number uint64, host IncomingHost) bool {
++	t, arm := i.table, &incomingArm{in: i, number: number, host: host}
++	if instance != i.instance || number > t.numbers.Load() {
++		return false
++	}
++	t.mu.Lock()
++	if old := i.arm.Load(); !arm.valid() || old != nil && number == old.number {
++		t.mu.Unlock()
++		return false
++	}
++	i.arm.Store(arm)
++	raise(&i.revoked, number-1)
++	t.mu.Unlock()
++	t.detach()
++	return arm.valid()
++}
++
++// Retire closes this engine for good, and no other.
++func (i *Incoming) Retire() {
++	raise(&i.revoked, math.MaxUint64)
++	i.table.detach()
++}
++
++func raise(limit *atomic.Uint64, number uint64) {
++	for old := limit.Load(); number > old && !limit.CompareAndSwap(old, number); old = limit.Load() {
++	}
++}
++
++// detach ends everything that dead arms still have.
++func (t *incomingTable) detach() {
++	ended := make(map[*incomingArm][]*incomingEntry) // connections that both sides have to hear about
++	t.mu.Lock()
++	now := t.now()
++	for _, f := range t.flows {
++		if f.arm == nil || f.arm.valid() {
++			continue
++		}
++		if f.isTCP() && f.fins != 3 {
++			ended[f.arm] = append(ended[f.arm], f)
++		}
++		t.end(f, now)
++	}
++	for _, a := range t.asks {
++		if !a.arm.valid() {
++			t.forget(a)
++		}
++	}
++	t.queue = slices.DeleteFunc(t.queue, func(a *incomingAsk) bool { return !a.arm.valid() })
++	for arm := range ended {
++		arm.in.writes.Add(1)
++	}
++	t.mu.Unlock()
++	for arm, entries := range ended {
++		go arm.reset(entries)
++	}
++}
++
++func (a *incomingArm) reset(entries []*incomingEntry) {
++	toApps, toPeers := make([][]byte, len(entries)), make([][]byte, len(entries))
++	for n, f := range entries {
++		flow := f.flow()
++		fields := header.TCPFields{SrcPort: flow.Remote.Port(), DstPort: flow.Local.Port(), SeqNum: f.next[0], Flags: header.TCPFlagRst, DataOffset: header.TCPMinimumSize}
++		toApps[n] = buildReset(flow.Remote.Addr(), flow.Local.Addr(), fields, 0)
++		fields.SrcPort, fields.DstPort, fields.SeqNum = flow.Local.Port(), flow.Remote.Port(), f.next[1]
++		if !f.answered {
++			fields.SeqNum, fields.AckNum, fields.Flags = 0, f.next[0], header.TCPFlagRst|header.TCPFlagAck
++		}
++		toPeers[n] = buildReset(flow.Local.Addr(), flow.Remote.Addr(), fields, 0)
++	}
++	_ = a.in.writeback.WriteReturnPackets(toApps)
++	a.in.writes.Done()
++	for n, f := range entries {
++		if a.host.State() != IncomingRevoked { // the peers of another identity get nothing
++			_ = a.host.SendToPeer(f.peer, toPeers[n])
++		}
++	}
++}
++
++func (i *Incoming) current() (*incomingArm, IncomingState) {
++	if arm := i.arm.Load(); arm != nil {
++		if state := arm.state(); state != IncomingRevoked {
++			return arm, state
++		}
++	}
++	return nil, IncomingRevoked
++}
++
++// state asks the host. Whoever sees "revoked" first closes the arm for good.
++func (a *incomingArm) state() IncomingState {
++	if !a.valid() {
++		return IncomingRevoked
++	}
++	state := a.host.State()
++	if state == IncomingRevoked {
++		raise(&a.in.revoked, a.number)
++		a.in.table.detach()
++	}
++	if !a.valid() {
++		return IncomingRevoked
++	}
++	return state
++}
++
++// Offer takes a packet of a peer, or leaves it to its ordinary path. The caller has checked that the
++// source is this peer's own address, and keeps the bytes.
++// admit says whether a new flow may be considered at all; it is called without a lock.
++func (i *Incoming) Offer(raw []byte, peer int64, admit func() bool) bool {
++	arm, state := i.current()
++	if arm == nil {
++		return false
++	}
++	t := i.table
++	p, ok := parseIncoming(raw)
++	if !ok || !t.locate(&p, false) {
++		return false
++	}
++	f, now, gone := t.find(arm, p.key)
++	if gone {
++		t.mu.Unlock()
++		return true
++	}
++	isTCP := incomingKind(p.key) == 0
++	starts := !p.quoted && (!isTCP || p.tcpFlags&(header.TCPFlagSyn|header.TCPFlagAck|header.TCPFlagFin|header.TCPFlagRst) == header.TCPFlagSyn)
++	flow := IncomingFlow{Protocol: p.key.protocol, Local: netip.AddrPortFrom(p.local, p.key.destination.Port()), Remote: p.key.source, Peer: peer}
++	if f != nil && f.arm != nil {
++		if f.local != p.local {
++			t.mu.Unlock()
++			return false
++		}
++		if f.arm != arm || f.peer != peer || state != IncomingReady || isTCP && (p.fragment || !starts && p.tcpFlags&header.TCPFlagSyn != 0) {
++			t.mu.Unlock()
++			return true
++		}
++		if !isTCP || !starts {
++			if !isTCP && t.waitForOwner(f, &p, raw, false, now) {
++				t.mu.Unlock()
++				return true
++			}
++			if !p.quoted && !f.track(&p, 0, now) {
++				t.remove(f)
++			}
++			t.remember(&p, now)
++			i.writes.Add(1)
++			t.mu.Unlock()
++			arm.write([][]byte{raw})
++			return true
++		}
++	} else if a := t.asks[p.key]; p.later {
++		if a != nil {
++			t.hold(arm, flow, &p, raw, false, now)
++		}
++		t.mu.Unlock()
++		return true
++	}
++	if !starts || state != IncomingReady {
++		t.mu.Unlock()
++		return false
++	}
++	if a := t.asks[p.key]; a == nil || a.flow != flow {
++		t.mu.Unlock()
++		if !admit() {
++			return false
++		}
++		t.mu.Lock()
++	}
++	t.hold(arm, flow, &p, raw, false, now)
++	t.mu.Unlock()
++	return true
++}
++
++// reply takes what the device sends into a conversation that a peer started, or into its mark.
++// intact is false for a packet that still needs work by the kernel's offload rules.
++func (i *Incoming) reply(raw []byte, intact bool) bool {
++	t := i.table
++	p, ok := parseIncoming(raw)
++	if !ok || !t.locate(&p, true) {
++		return false
++	}
++	arm, state := i.current()
++	f, now, gone := t.find(arm, p.key)
++	if f == nil {
++		t.mu.Unlock()
++		return gone
++	}
++	isTCP := f.isTCP()
++	if f.local != p.local && (isTCP || arm != nil && f.arm == arm && arm.valid()) { // another conversation of the device
++		t.mu.Unlock()
++		return false
++	}
++	t.remember(&p, now) // also when dropped: its later pieces follow
++	if f.arm == nil {
++		f.deadline = now + incomingUDPIdle
++	}
++	if gone || f.arm == nil || f.arm != arm || state != IncomingReady || !intact {
++		t.mu.Unlock()
++		return true
++	}
++	if !p.quoted {
++		if isTCP {
++			syn, ack, rst := p.tcpFlags&header.TCPFlagSyn != 0, p.tcpFlags&header.TCPFlagAck != 0, p.tcpFlags&header.TCPFlagRst != 0
++			if syn && !ack {
++				t.remove(f) // the port now calls out
++				t.mu.Unlock()
++				return false
++			}
++			if p.fragment || !f.answered && !syn && !rst {
++				t.mu.Unlock()
++				return true
++			}
++		} else if t.waitForOwner(f, &p, raw, true, now) {
++			t.mu.Unlock()
++			return true
++		}
++		if !f.track(&p, 1, now) {
++			t.remove(f)
++		}
++	} else if !isTCP && p.portUnreachable() {
++		t.end(f, now)
++	}
++	t.mu.Unlock()
++	arm.send(f.peer, raw)
++	return true
++}
++
++// write follows a writes.Add under the table lock. Off counts before every packet.
++func (a *incomingArm) write(packets [][]byte) {
++	defer a.in.writes.Done()
++	a.in.writing.Lock()
++	defer a.in.writing.Unlock()
++	for n := range packets {
++		if !a.valid() {
++			return
++		}
++		_ = a.in.writeback.WriteReturnPackets(packets[n : n+1])
++	}
++}
++
++func (a *incomingArm) send(peer int64, packet []byte) {
++	if a.state() == IncomingReady {
++		_ = a.host.SendToPeer(peer, packet)
++	}
++}
++
++// waitForOwner reports whether a datagram has to wait: the port may have changed hands. An ICMP error
++// does not ask, so it is dropped instead.
++func (t *incomingTable) waitForOwner(f *incomingEntry, p *incomingPacket, raw []byte, out bool, now int64) bool {
++	age := now - f.checked
++	wait := out && !f.answered || age >= 2*incomingOwnerAge
++	if !wait {
++		raw = nil // only ask
++	}
++	if !p.quoted && (wait || age >= incomingOwnerAge) {
++		t.hold(f.arm, f.flow(), p, raw, out, now)
++	}
++	return wait
++}
++
++// hold keeps a copy of the packet until its owner question is answered, and asks if nobody did yet.
++func (t *incomingTable) hold(arm *incomingArm, flow IncomingFlow, p *incomingPacket, raw []byte, out bool, now int64) {
++	peer, a := t.peer(flow.Peer), t.asks[p.key]
++	more := len(raw)
++	if a != nil && incomingKind(p.key) == 0 {
++		more -= a.bytes // a repeated SYN replaces the one before
++	}
++	if more > 0 && (len(raw) > incomingHeldBytes || peer.bytes+more > incomingHeldPerPeer || t.bytes+more > incomingHeldInAll && peer.bytes+more > incomingHeldAlways) {
++		return
++	}
++	if a == nil {
++		entry := t.flows[p.key]
++		if entry != nil && entry.local != flow.Local.Addr() { // also a mark: replaced by another address, it would be lost
++			return
++		}
++		if entry != nil && entry.arm == nil {
++			entry = nil
++		}
++		if entry != nil && (entry.arm != arm || entry.peer != flow.Peer) || !arm.valid() || len(t.asks) >= incomingAsks && peer.asks >= incomingAsksAlways || peer.asks >= incomingAsksPerPeer || !t.hasPlace(p.key, flow.Peer) {
++			return
++		}
++		a = &incomingAsk{arm: arm, key: p.key, flow: flow, entry: entry, born: now}
++		t.asks[p.key] = a
++		t.queue = append(t.queue, a)
++		peer.asks++
++		if t.workers < incomingWorkers {
++			t.workers++
++			go t.work()
++		}
++	}
++	if raw == nil || a.arm != arm || a.flow != flow {
++		return
++	}
++	if incomingKind(p.key) == 0 {
++		t.release(a)
++		a.packets, a.whole = nil, 0
++	}
++	if !p.later {
++		a.whole++
++	}
++	if a.whole > incomingHeldPackets || len(a.packets) >= incomingHeldPieces || a.bytes+len(raw) > incomingHeldBytes {
++		return
++	}
++	if !out { // reply did it already
++		t.remember(p, now)
++	}
++	a.packets = append(a.packets, incomingHeld{out, bytes.Clone(raw)})
++	a.bytes += len(raw)
++	peer.bytes += len(raw)
++	t.bytes += len(raw)
++}
++
++func (t *incomingTable) release(a *incomingAsk) {
++	t.peer(a.flow.Peer).bytes -= a.bytes
++	t.bytes -= a.bytes
++	a.bytes = 0
++}
++
++func (t *incomingTable) forget(a *incomingAsk) {
++	delete(t.asks, a.key)
++	t.peer(a.flow.Peer).asks--
++	t.release(a)
++}
++
++func (t *incomingTable) work() {
++	t.mu.Lock()
++	defer t.mu.Unlock()
++	for a := t.take(); a != nil; a = t.take() {
++		peer, asked := t.peer(a.flow.Peer), t.now()
++		peer.running++
++		uid, verdict := int32(0), IncomingRefused
++		known := a.entry == nil && slices.ContainsFunc(t.refused[:], func(r incomingRefusal) bool {
++			return r.until > asked && r.flow == a.flow.anyPort()
++		})
++		t.mu.Unlock()
++		if !known {
++			if uid, verdict = a.arm.host.Owner(a.flow); verdict == IncomingAllowed && uid <= 0 {
++				verdict = IncomingRefused
++			}
++		}
++		t.finish(a, asked, uid, verdict, known)
++		t.mu.Lock()
++		peer.running--
++	}
++	t.workers--
++}
++
++// take gives the next question, of the peer with the fewest at work. One peer never has all workers.
++func (t *incomingTable) take() *incomingAsk {
++	now := t.now()
++	t.queue = slices.DeleteFunc(t.queue, func(a *incomingAsk) bool {
++		late := now-a.born >= incomingAskTimeout
++		if late {
++			t.forget(a)
++		}
++		return late
++	})
++	next, fewest := -1, incomingWorkers-1
++	for n, a := range t.queue {
++		if running := t.peer(a.flow.Peer).running; running < fewest {
++			next, fewest = n, running
++		}
++	}
++	if next < 0 {
++		return nil
++	}
++	a := t.queue[next]
++	t.queue = slices.Delete(t.queue, next, next+1)
++	return a
++}
++
++func (t *incomingTable) finish(a *incomingAsk, asked int64, uid int32, verdict IncomingVerdict, known bool) {
++	host := a.arm.host
++	revision := host.Revision()
++	allowed := verdict == IncomingAllowed && host.Allowed(a.flow)
++	state := a.arm.state()
++	t.mu.Lock()
++	now := t.now()
++	if t.asks[a.key] != a { // closed meanwhile
++		t.mu.Unlock()
++		return
++	}
++	t.forget(a)
++	f := t.flows[a.key]
++	live := f != nil && f.arm == a.arm
++	isTCP := incomingKind(a.key) == 0
++	if state != IncomingReady || !a.arm.valid() || now-a.born >= incomingAskTimeout || a.entry != nil && (!live || f != a.entry) {
++		t.mu.Unlock()
++		return // closed, too late, or the flow has ended: what was held for it must not start another
++	}
++	if verdict == IncomingRefused || verdict == IncomingNobody {
++		if !known {
++			t.refused[t.nextRefused] = incomingRefusal{a.flow.anyPort(), now + incomingAskTimeout}
++			t.nextRefused = (t.nextRefused + 1) % len(t.refused)
++		}
++		if live && !isTCP {
++			t.end(f, now)
++		}
++		tell := isTCP && t.peer(a.flow.Peer).mayReset(now)
++		t.mu.Unlock()
++		if tell {
++			syn, _ := parseForwardPacket(a.packets[0].raw)
++			if reset, ok := buildReject(&syn, 0); ok {
++				a.arm.send(a.flow.Peer, reset)
++			}
++		}
++		return
++	}
++	if verdict == IncomingAllowed && live && !isTCP && (!allowed || f.uid != uid) {
++		t.end(f, now)
++		allowed = false
++	}
++	if !allowed || !live && !t.hasPlace(a.key, a.flow.Peer) {
++		t.mu.Unlock()
++		return
++	}
++	if !live {
++		f = &incomingEntry{arm: a.arm, key: a.key, local: a.flow.Local.Addr(), peer: a.flow.Peer}
++		t.insert(f)
++	}
++	f.uid, f.revision, f.checked = uid, revision, asked
++	var in, out [][]byte
++	for _, h := range a.packets {
++		if h.out {
++			f.answered = true
++			out = append(out, h.raw)
++		} else {
++			in = append(in, h.raw)
++		}
++	}
++	if !isTCP {
++		f.deadline = now + incomingUDPIdle
++	} else if !f.answered {
++		syn, _ := parseForwardPacket(in[0])
++		f.next[0], f.deadline = nextTCPSequence(syn.transport), now+incomingTCPHandshake
++	}
++	a.arm.in.writes.Add(1)
++	t.mu.Unlock()
++	a.arm.write(in)
++	for _, packet := range out {
++		a.arm.send(a.flow.Peer, packet)
++	}
++}
++
++func (p *incomingPeer) mayReset(now int64) bool {
++	if now-p.resetsSince >= int64(time.Second) {
++		p.resets, p.resetsSince = 0, now
++	}
++	p.resets++
++	return p.resets <= incomingResetsPerSecond
++}
++
++func (f *incomingEntry) isTCP() bool { return incomingKind(f.key) == 0 }
++
++func (f *incomingEntry) setFins(fins uint8) {
++	t := f.arm.in.table
++	if f.fins == 3 {
++		t.closing--
++		t.peer(f.peer).closing--
++	}
++	if f.fins = fins; fins == 3 {
++		t.closing++
++		t.peer(f.peer).closing++
++	}
++}
++
++func (f *incomingEntry) flow() IncomingFlow {
++	return IncomingFlow{Protocol: f.key.protocol, Local: netip.AddrPortFrom(f.local, f.key.destination.Port()), Remote: f.key.source, Peer: f.peer}
++}
++
++// track follows a packet of the peer (side 0) or of the app (side 1). False: this packet ends the flow.
++func (f *incomingEntry) track(p *incomingPacket, side int, now int64) bool {
++	if !f.isTCP() {
++		f.deadline = now + incomingUDPIdle
++		return true
++	}
++	if p.tcpFlags&header.TCPFlagRst != 0 {
++		return false
++	}
++	tcp := header.TCP(p.transport)
++	next := nextTCPSequence(tcp)
++	if side == 1 && p.tcpFlags&header.TCPFlagSyn != 0 { // the app accepts: a new connection, also on an old entry
++		if !f.answered || f.open {
++			f.deadline = now + incomingTCPHandshake
++		}
++		f.answered, f.open, f.next = true, false, [2]uint32{tcp.AckNumber(), next}
++		f.setFins(0)
++		return true
++	}
++	if int32(next-f.next[side]) > 0 {
++		f.next[side] = next
++	}
++	if p.tcpFlags&header.TCPFlagFin != 0 {
++		f.setFins(f.fins | 1<<side)
++	}
++	f.open = f.open || side == 0 && f.answered
++	if f.fins == 3 {
++		f.deadline = now + incomingTCPClosing
++	} else if f.open {
++		f.deadline = now + incomingTCPIdle
++	}
++	return true
++}
++
++func (t *incomingTable) peer(id int64) *incomingPeer {
++	p := t.peers[id]
++	if p == nil {
++		p = new(incomingPeer)
++		t.peers[id] = p
++	}
++	return p
++}
++
++func incomingKind(key flowKey) int {
++	if key.protocol == uint8(header.TCPProtocolNumber) {
++		return 0
++	}
++	return 1
++}
++
++// hasPlace counts the entry or mark that the new one would replace as free. Only when there is still no
++// place do closing connections make room.
++func (t *incomingTable) hasPlace(key flowKey, id int64) bool {
++	kind, peer := incomingKind(key), t.peer(id)
++	all, own := incomingPlaces[kind], incomingPlacesPerPeer[kind]
++	if old := t.flows[key]; old != nil {
++		all++
++		if old.peer == id {
++			own++
++		}
++	}
++	fits := func() bool { return t.places[kind] < all && peer.places[kind] < own }
++	others := t.places[kind] >= all && peer.places[kind] < own // may give way too: it helps this peer
++	if kind == 0 && !fits() && (peer.closing != 0 || others && t.closing != 0) {
++		for _, f := range t.flows {
++			if f.fins == 3 && (others || f.peer == id) {
++				t.remove(f)
++			}
++		}
++	}
++	return fits()
++}
++
++func (t *incomingTable) insert(f *incomingEntry) {
++	t.active.Add(1) // before the old one goes: never 0 in between
++	if old := t.flows[f.key]; old != nil {
++		t.remove(old)
++	}
++	kind := incomingKind(f.key)
++	t.flows[f.key] = f
++	t.places[kind]++
++	t.peer(f.peer).places[kind]++
++}
++
++func (t *incomingTable) remove(f *incomingEntry) {
++	if f.fins == 3 {
++		f.setFins(0)
++	}
++	kind := incomingKind(f.key)
++	delete(t.flows, f.key)
++	t.places[kind]--
++	t.peer(f.peer).places[kind]--
++	t.active.Add(-1)
++}
++
++func (t *incomingTable) end(f *incomingEntry, now int64) {
++	if f.isTCP() {
++		t.remove(f) // a stray segment gets a reset on its ordinary path
++	} else {
++		f.arm, f.deadline = nil, now+incomingUDPIdle
++	}
++}
++
++// find locks the table and leaves it locked. gone: the rules no longer let this flow in, drop the packet.
++func (t *incomingTable) find(arm *incomingArm, key flowKey) (f *incomingEntry, now int64, gone bool) {
++	var revision uint64
++	if arm != nil {
++		revision = arm.host.Revision()
++	}
++	t.mu.Lock()
++	now = t.now()
++	t.sweep(now)
++	f = t.flows[key]
++	if f == nil || arm == nil || f.arm != arm || f.revision == revision {
++		return f, now, false
++	}
++	flow := f.flow()
++	t.mu.Unlock()
++	allowed := arm.host.Allowed(flow)
++	t.mu.Lock()
++	if t.flows[key] != f || f.arm != arm {
++		return t.flows[key], now, true
++	}
++	if !allowed {
++		t.end(f, now)
++		return f, now, true
++	}
++	f.revision = revision
++	return f, now, false
++}
++
++// sweep runs at most once a second, and only when the table is used.
++func (t *incomingTable) sweep(now int64) {
++	if now < t.nextSweep {
++		return
++	}
++	t.nextSweep = now + int64(time.Second)
++	for _, f := range t.flows {
++		if now >= f.deadline && f.arm != nil {
++			t.end(f, f.deadline)
++		}
++		if now >= f.deadline && f.arm == nil {
++			t.remove(f)
++		}
++	}
++	for id, p := range t.peers {
++		if p.places == [2]int{} && p.asks == 0 && p.running == 0 && now-p.resetsSince >= int64(time.Second) {
++			delete(t.peers, id)
++		}
++	}
++}
++
++// incomingPacket adds what parseForwardPacket leaves out: the ports and number of a datagram in pieces.
++type incomingPacket struct {
++	forwardPacket
++	id     uint32
++	later  bool // a piece after the first: it has no ports
++	quoted bool // an ICMP error about the flow
++	key    flowKey
++	local  netip.Addr
++}
++
++func parseIncoming(raw []byte) (p incomingPacket, ok bool) {
++	p.forwardPacket, ok = parseForwardPacket(raw)
++	if !ok || !p.fragment {
++		return p, ok
++	}
++	var payload []byte
++	switch ip := p.network.(type) {
++	case header.IPv4:
++		p.id, p.later, payload = uint32(ip.ID()), ip.FragmentOffset() != 0, ip.Payload()
++	case header.IPv6:
++		piece := header.IPv6Fragment(ip.Payload())
++		if ip.TransportProtocol() != header.IPv6FragmentHeader || !piece.IsValid() {
++			return p, false
++		}
++		p.id, p.later, p.protocol, payload = piece.ID(), piece.FragmentOffset() != 0, piece.NextHeader(), piece.Payload()
++	}
++	if p.later {
++		return p, true
++	}
++	if len(payload) < header.UDPMinimumSize || p.protocol != uint8(header.UDPProtocolNumber) && p.protocol != uint8(header.TCPProtocolNumber) {
++		return p, false
++	}
++	p.source = netip.AddrPortFrom(p.source.Addr(), binary.BigEndian.Uint16(payload))
++	p.destination = netip.AddrPortFrom(p.destination.Addr(), binary.BigEndian.Uint16(payload[2:]))
++	p.hasFlow = true
++	return p, true
++}
++
++func (p *incomingPacket) portUnreachable() bool {
++	code := p.transport[1]
++	return p.ipVersion == 4 && p.icmpType == uint8(header.ICMPv4DstUnreachable) && code == uint8(header.ICMPv4PortUnreachable) ||
++		p.ipVersion == 6 && p.icmpType == uint8(header.ICMPv6DstUnreachable) && code == uint8(header.ICMPv6PortUnreachable)
++}
++
++// locate finds the conversation of a packet. Its key names the peer's end and our port only: after a
++// close the app may answer from another address, and that answer has to find the mark too.
++func (t *incomingTable) locate(p *incomingPacket, out bool) bool {
++	remote, local := p.source, p.destination
++	protocol := p.protocol
++	switch {
++	case p.later:
++		t.mu.Lock()
++		defer t.mu.Unlock()
++		record := t.fragment(p, t.now())
++		if record == nil {
++			return false
++		}
++		p.key, p.local = record.key, record.local
++		return true
++	case isICMPProtocol(protocol):
++		if p.fragment || (p.ipVersion == 4) != (protocol == uint8(header.ICMPv4ProtocolNumber)) || !p.isICMPError() || p.ipVersion == 4 && (p.icmpType == uint8(header.ICMPv4Redirect) || p.icmpType == uint8(header.ICMPv4SrcQuench)) {
++			return false
++		}
++		inner, ok := p.icmpErrorInner()
++		if !ok {
++			return false
++		}
++		quoted, ok := parseEmbedded(inner)
++		if ip, is4 := quoted.network.(header.IPv4); !ok || is4 && ip.FragmentOffset() != 0 {
++			return false
++		}
++		// The quoted packet went the other way. Only the two ends themselves may complain.
++		if quoted.source.Addr() != p.destination.Addr() || quoted.destination.Addr() != p.source.Addr() {
++			return false
++		}
++		p.quoted, protocol = true, quoted.protocol
++		remote, local = quoted.destination, quoted.source
++	case !p.hasFlow:
++		return false
++	case p.fragment: // its number is in use again: the pieces of the datagram before it are through
++		t.mu.Lock()
++		if record := t.fragment(p, t.now()); record != nil {
++			record.until = 0
++		}
++		t.mu.Unlock()
++	}
++	if protocol != uint8(header.TCPProtocolNumber) && protocol != uint8(header.UDPProtocolNumber) {
++		return false
++	}
++	if out {
++		remote, local = local, remote
++	}
++	p.key = flowKey{protocol: protocol, source: remote, destination: netip.AddrPortFrom(netip.Addr{}, local.Port())}
++	p.local = local.Addr()
++	return true
++}
++
++func (t *incomingTable) fragment(p *incomingPacket, now int64) *incomingFragment {
++	for n := range t.fragments {
++		r := &t.fragments[n]
++		if r.id == p.id && r.protocol == p.protocol && r.until > now && r.source == p.source.Addr() && r.destination == p.destination.Addr() {
++			return r
++		}
++	}
++	return nil
++}
++
++// remember lets the later pieces of a datagram follow its first. A peer at its limit loses its own oldest
++// record, a full list the oldest of all: the later pieces of that datagram are then useless to any
++// receiver, because the first took this path.
++func (t *incomingTable) remember(p *incomingPacket, now int64) {
++	if !p.fragment || p.later {
++		return
++	}
++	t.fragments = slices.DeleteFunc(t.fragments, func(r incomingFragment) bool {
++		return r.until <= now || r.id == p.id && r.protocol == p.protocol && r.source == p.source.Addr() && r.destination == p.destination.Addr()
++	})
++	own, oldest := 0, 0
++	for n := len(t.fragments) - 1; n >= 0; n-- {
++		if t.fragments[n].key.source.Addr() == p.key.source.Addr() { // the peer's end, whoever sends
++			own, oldest = own+1, n
++		}
++	}
++	if own < incomingFragmentsPerPeer {
++		oldest = 0
++	}
++	if own >= incomingFragmentsPerPeer || len(t.fragments) >= incomingFragments {
++		t.fragments = slices.Delete(t.fragments, oldest, oldest+1)
++	}
++	t.fragments = append(t.fragments, incomingFragment{p.source.Addr(), p.destination.Addr(), p.id, p.protocol, now + incomingFragmentTime, p.key, p.local})
++}
+diff --git a/flow_incoming_test.go b/flow_incoming_test.go
+new file mode 100644
+index 0000000..e651686
+--- /dev/null
++++ b/flow_incoming_test.go
+@@ -0,0 +1,2636 @@
++//go:build with_gvisor
++
++package tun
++
++import (
++	"bytes"
++	"context"
++	"crypto/sha256"
++	"encoding/binary"
++	"fmt"
++	"io"
++	"math/rand/v2"
++	"net/netip"
++	"runtime"
++	"slices"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/sagernet/gvisor/pkg/buffer"
++	"github.com/sagernet/gvisor/pkg/tcpip"
++	"github.com/sagernet/gvisor/pkg/tcpip/adapters/gonet"
++	"github.com/sagernet/gvisor/pkg/tcpip/link/channel"
++	"github.com/sagernet/gvisor/pkg/tcpip/stack"
++	"github.com/sagernet/gvisor/pkg/tcpip/transport/tcp"
++	gtcpip "github.com/sagernet/sing-tun/gtcpip"
++	"github.com/sagernet/sing-tun/gtcpip/checksum"
++	"github.com/sagernet/sing-tun/gtcpip/header"
++)
++
++const (
++	inSYN = header.TCPFlagSyn
++	inACK = header.TCPFlagAck
++	inFIN = header.TCPFlagFin
++	inRST = header.TCPFlagRst
++)
++
++// incomingRig is the device (writeback), the network (host) and the ordinary path (today) around one engine.
++type incomingRig struct {
++	stack.NetworkDispatcher
++	*Incoming
++	filter *networkDispatcherFilter
++
++	access               sync.Mutex
++	app, peer, ordinary  [][]byte
++	asked                []IncomingFlow
++	owner                func(IncomingFlow) (int32, IncomingVerdict)
++	onWrite              func()
++	onState, onRevision  func()
++	sentTo               []int64
++	state                atomic.Uint32
++	revision             atomic.Uint64
++	forbidden, unwelcome atomic.Bool
++}
++
++func (r *incomingRig) DeliverNetworkPacket(_ tcpip.NetworkProtocolNumber, pkt *stack.PacketBuffer) {
++	r.keep(&r.ordinary, pkt.Data().AsRange().ToSlice())
++}
++func (*incomingRig) ReturnHeadroom() int { return 0 }
++func (r *incomingRig) WriteReturnPackets(packets [][]byte) error {
++	if r.onWrite != nil {
++		r.onWrite()
++	}
++	r.keep(&r.app, packets...)
++	return nil
++}
++func (r *incomingRig) State() IncomingState {
++	if r.onState != nil {
++		r.onState()
++	}
++	return IncomingState(r.state.Load())
++}
++func (r *incomingRig) Revision() uint64 {
++	if r.onRevision != nil {
++		r.onRevision()
++	}
++	return r.revision.Load()
++}
++func (r *incomingRig) Allowed(IncomingFlow) bool { return !r.forbidden.Load() }
++func (r *incomingRig) SendToPeer(peer int64, packet []byte) error {
++	r.keep(&r.peer, packet)
++	r.access.Lock()
++	defer r.access.Unlock()
++	r.sentTo = append(r.sentTo, peer)
++	return nil
++}
++func (r *incomingRig) Owner(flow IncomingFlow) (int32, IncomingVerdict) {
++	r.access.Lock()
++	r.asked = append(r.asked, flow)
++	owner := r.owner
++	r.access.Unlock()
++	return owner(flow)
++}
++
++func (r *incomingRig) keep(where *[][]byte, packets ...[]byte) {
++	r.access.Lock()
++	defer r.access.Unlock()
++	for _, packet := range packets {
++		*where = append(*where, bytes.Clone(packet))
++	}
++}
++
++func (r *incomingRig) setOwner(uid int32, verdict IncomingVerdict) {
++	r.access.Lock()
++	defer r.access.Unlock()
++	r.owner = func(IncomingFlow) (int32, IncomingVerdict) { return uid, verdict }
++}
++
++func (r *incomingRig) slowOwner(takes time.Duration) {
++	r.access.Lock()
++	defer r.access.Unlock()
++	r.owner = func(IncomingFlow) (int32, IncomingVerdict) {
++		time.Sleep(takes)
++		return 10001, IncomingAllowed
++	}
++}
++
++func (r *incomingRig) arrivedFrom(peer netip.AddrPort) (n int) {
++	r.access.Lock()
++	defer r.access.Unlock()
++	for _, raw := range r.app {
++		if p, _ := parseForwardPacket(raw); p.source == peer {
++			n++
++		}
++	}
++	return
++}
++
++func (r *incomingRig) questions() int {
++	r.access.Lock()
++	defer r.access.Unlock()
++	return len(r.asked)
++}
++
++func newIncomingRig(table *incomingTable) *incomingRig {
++	r := &incomingRig{}
++	r.Incoming = newIncoming(table, r)
++	r.filter = &networkDispatcherFilter{NetworkDispatcher: r, incoming: r.Incoming}
++	r.state.Store(uint32(IncomingReady))
++	r.setOwner(10001, IncomingAllowed)
++	return r
++}
++
++// NextArm and Close are the two functions of the package, on the rig's own table.
++func (r *incomingRig) NextArm() uint64 { return r.table.numbers.Add(1) }
++func (r *incomingRig) Close()          { r.table.close() }
++
++func (r *incomingRig) open(t testing.TB) {
++	t.Helper()
++	if !r.Open(r.Instance(), r.NextArm(), r) {
++		t.Fatal("did not open")
++	}
++}
++
++// from offers a packet of peer 1; send is a packet of the device.
++func (r *incomingRig) from(packet []byte) bool { return r.fromPeer(1, packet) }
++func (r *incomingRig) fromPeer(peer int64, packet []byte) bool {
++	return r.Offer(packet, peer, func() bool { return !r.unwelcome.Load() })
++}
++
++func (r *incomingRig) send(packets ...[]byte) {
++	for _, packet := range packets {
++		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(bytes.Clone(packet))})
++		protocol := tcpip.NetworkProtocolNumber(header.IPv4ProtocolNumber)
++		if header.IPVersion(packet) == header.IPv6Version {
++			protocol = tcpip.NetworkProtocolNumber(header.IPv6ProtocolNumber)
++		}
++		r.filter.DeliverNetworkPacket(protocol, pkt)
++		pkt.DecRef()
++	}
++}
++
++// saw compares and forgets what arrived, after all workers are done.
++func (r *incomingRig) saw(t *testing.T, app, peer, ordinary int) (toApp, toPeer [][]byte) {
++	t.Helper()
++	synctest.Wait()
++	r.access.Lock()
++	defer r.access.Unlock()
++	if len(r.app) != app || len(r.peer) != peer || len(r.ordinary) != ordinary {
++		t.Fatalf("app, peer, ordinary = %d, %d, %d, want %d, %d, %d", len(r.app), len(r.peer), len(r.ordinary), app, peer, ordinary)
++	}
++	toApp, toPeer = r.app, r.peer
++	r.app, r.peer, r.ordinary = nil, nil, nil
++	return
++}
++
++func bubble(t *testing.T, test func(t *testing.T, r *incomingRig)) {
++	t.Helper()
++	synctest.Test(t, func(t *testing.T) {
++		start := time.Now()
++		r := newIncomingRig(newIncomingTable(func() int64 { return int64(time.Since(start)) }))
++		r.open(t)
++		test(t, r)
++		r.Retire()
++		synctest.Wait()
++		r.table.check(t)
++	})
++}
++
++// check counts everything again.
++func (t *incomingTable) check(tb testing.TB) {
++	tb.Helper()
++	t.mu.Lock()
++	defer t.mu.Unlock()
++	places, closing, bytes := [2]int{}, 0, 0
++	peers := make(map[int64]*incomingPeer)
++	for id := range t.peers {
++		peers[id] = new(incomingPeer)
++	}
++	for key, f := range t.flows {
++		places[incomingKind(key)]++
++		peers[f.peer].places[incomingKind(key)]++
++		if f.fins == 3 {
++			closing++
++			peers[f.peer].closing++
++		}
++	}
++	for _, a := range t.asks {
++		peers[a.flow.Peer].asks++
++		peers[a.flow.Peer].bytes += a.bytes
++		bytes += a.bytes
++	}
++	if places != t.places || closing != t.closing || bytes != t.bytes || int(t.active.Load()) != len(t.flows) || len(t.queue) > len(t.asks) {
++		tb.Error("counts:", places, t.places, closing, t.closing, bytes, t.bytes, len(t.flows), t.active.Load())
++	}
++	for id, want := range peers {
++		if p := t.peers[id]; p.places != want.places || p.closing != want.closing || p.asks != want.asks || p.bytes != want.bytes {
++			tb.Error("counts of peer", id, *p, *want)
++		}
++	}
++}
++
++type inEnds struct{ peer, local netip.AddrPort }
++
++var inFamilies = map[string]inEnds{
++	"v4": {netip.MustParseAddrPort("100.64.0.9:50000"), netip.MustParseAddrPort("100.64.0.1:8080")},
++	"v6": {netip.MustParseAddrPort("[fd7a::9]:50000"), netip.MustParseAddrPort("[fd7a::1]:8080")},
++}
++
++func eachFamily(t *testing.T, test func(t *testing.T, r *incomingRig, e inEnds)) {
++	for name, e := range inFamilies {
++		t.Run(name, func(t *testing.T) {
++			bubble(t, func(t *testing.T, r *incomingRig) { test(t, r, e) })
++		})
++	}
++}
++
++func port(a netip.AddrPort, n int) netip.AddrPort { return netip.AddrPortFrom(a.Addr(), uint16(n)) }
++
++func ipPacket(src, dst netip.Addr, protocol gtcpip.TransportProtocolNumber, id int, payload []byte) []byte {
++	if src.Is4() {
++		b := make([]byte, header.IPv4MinimumSize+len(payload))
++		ip := header.IPv4(b)
++		ip.Encode(&header.IPv4Fields{TotalLength: uint16(len(b)), ID: uint16(id), TTL: 64, Protocol: uint8(protocol), SrcAddr: src, DstAddr: dst})
++		ip.SetChecksum(^ip.CalculateChecksum())
++		copy(b[header.IPv4MinimumSize:], payload)
++		return b
++	}
++	b := make([]byte, header.IPv6MinimumSize+len(payload))
++	header.IPv6(b).Encode(&header.IPv6Fields{PayloadLength: uint16(len(payload)), TransportProtocol: protocol, HopLimit: 64, SrcAddr: src, DstAddr: dst})
++	copy(b[header.IPv6MinimumSize:], payload)
++	return b
++}
++
++func inSum(src, dst netip.Addr, protocol gtcpip.TransportProtocolNumber, segment []byte) uint16 {
++	return ^checksum.Checksum(segment, header.PseudoHeaderChecksum(protocol, src.AsSlice(), dst.AsSlice(), uint16(len(segment))))
++}
++
++func inTCP(src, dst netip.AddrPort, flags header.TCPFlags, seq, ack uint32, payload string) []byte {
++	b := make([]byte, header.TCPMinimumSize+len(payload))
++	tcp := header.TCP(b)
++	tcp.Encode(&header.TCPFields{SrcPort: src.Port(), DstPort: dst.Port(), SeqNum: seq, AckNum: ack, Flags: flags, DataOffset: header.TCPMinimumSize, WindowSize: 65535})
++	copy(b[header.TCPMinimumSize:], payload)
++	tcp.SetChecksum(inSum(src.Addr(), dst.Addr(), header.TCPProtocolNumber, b))
++	return ipPacket(src.Addr(), dst.Addr(), header.TCPProtocolNumber, 0, b)
++}
++
++func inDatagram(src, dst netip.AddrPort, size int) []byte {
++	b := make([]byte, header.UDPMinimumSize+size)
++	for n := range b {
++		b[n] = byte(n * 7)
++	}
++	udp := header.UDP(b)
++	udp.Encode(&header.UDPFields{SrcPort: src.Port(), DstPort: dst.Port(), Length: uint16(len(b))})
++	udp.SetChecksum(inSum(src.Addr(), dst.Addr(), header.UDPProtocolNumber, b))
++	return b
++}
++
++func inUDP(src, dst netip.AddrPort, size int) []byte {
++	return ipPacket(src.Addr(), dst.Addr(), header.UDPProtocolNumber, 1, inDatagram(src, dst, size))
++}
++
++// inPieces cuts a datagram for a packet size of 1280, as the kernel does.
++func inPieces(t testing.TB, src, dst netip.AddrPort, id, size int) (pieces [][]byte) {
++	t.Helper()
++	payload := inDatagram(src, dst, size)
++	if src.Addr().Is4() {
++		pieces, ok := fragmentIPv4Packet(ipPacket(src.Addr(), dst.Addr(), header.UDPProtocolNumber, id, payload), 1280)
++		if !ok {
++			t.Fatal("not cut")
++		}
++		return pieces
++	}
++	for offset := 0; offset < len(payload); offset += 1232 {
++		end := min(offset+1232, len(payload))
++		b := make([]byte, 8, 8+end-offset)
++		b[0] = uint8(header.UDPProtocolNumber)
++		binary.BigEndian.PutUint16(b[2:], uint16(offset))
++		if end < len(payload) {
++			b[3] |= 1
++		}
++		binary.BigEndian.PutUint32(b[4:], uint32(id))
++		pieces = append(pieces, ipPacket(src.Addr(), dst.Addr(), header.IPv6FragmentHeader, 0, append(b, payload[offset:end]...)))
++	}
++	return pieces
++}
++
++// inError is the port unreachable (or another error) that from sends about a packet it received.
++func inError(t testing.TB, from netip.Addr, about []byte) []byte {
++	t.Helper()
++	var raw []byte
++	var ok bool
++	if from.Is4() {
++		raw, ok = buildRejectICMPv4(header.IPv4(about), header.ICMPv4PortUnreachable, from, 0)
++	} else {
++		raw, ok = buildRejectICMPv6(header.IPv6(about), header.ICMPv6PortUnreachable, from, 0)
++	}
++	if !ok {
++		t.Fatal("no ICMP error")
++	}
++	return raw
++}
++
++func (r *incomingRig) entry(protocol gtcpip.TransportProtocolNumber, e inEnds) (live, mark bool) {
++	r.table.mu.Lock()
++	defer r.table.mu.Unlock()
++	f := r.table.flows[flowKey{uint8(protocol), e.peer, netip.AddrPortFrom(netip.Addr{}, e.local.Port())}]
++	return f != nil && f.arm != nil, f != nil && f.arm == nil
++}
++
++func (r *incomingRig) wantEntry(t *testing.T, protocol gtcpip.TransportProtocolNumber, e inEnds, live, mark bool) {
++	t.Helper()
++	if l, m := r.entry(protocol, e); l != live || m != mark {
++		t.Fatalf("live, mark = %v, %v, want %v, %v", l, m, live, mark)
++	}
++}
++
++// connect ends with an open connection: next is 101 at the peer and 901 at the app.
++func (r *incomingRig) connect(t *testing.T, e inEnds) {
++	t.Helper()
++	if !r.from(inTCP(e.peer, e.local, inSYN, 100, 0, "")) {
++		t.Fatal("SYN not taken")
++	}
++	r.saw(t, 1, 0, 0)
++	r.send(inTCP(e.local, e.peer, inSYN|inACK, 900, 101, ""))
++	r.from(inTCP(e.peer, e.local, inACK, 101, 901, ""))
++	r.saw(t, 1, 1, 0)
++}
++
++// converse ends with a live UDP conversation whose first answer was checked.
++func (r *incomingRig) converse(t *testing.T, e inEnds) {
++	t.Helper()
++	if !r.from(inUDP(e.peer, e.local, 20)) {
++		t.Fatal("datagram not taken")
++	}
++	r.saw(t, 1, 0, 0)
++	r.send(inUDP(e.local, e.peer, 20))
++	r.saw(t, 0, 1, 0)
++}
++
++func wantReset(t *testing.T, raw []byte, src, dst netip.AddrPort, flags header.TCPFlags, seq, ack uint32) {
++	t.Helper()
++	p, ok := parseForwardPacket(raw)
++	tcp := header.TCP(p.transport)
++	if !ok || p.source != src || p.destination != dst || p.tcpFlags != flags || tcp.SequenceNumber() != seq || tcp.AckNumber() != ack {
++		t.Fatalf("not the reset: %v %v %v %d %d", p.source, p.destination, p.tcpFlags, tcp.SequenceNumber(), tcp.AckNumber())
++	}
++	if inSum(src.Addr(), dst.Addr(), header.TCPProtocolNumber, tcp) != 0 {
++		t.Fatal("bad checksum")
++	}
++}
++
++func TestIncomingTCPLifecycle(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.connect(t, e)
++		data, answer := inTCP(e.peer, e.local, inACK, 101, 901, "ask"), inTCP(e.local, e.peer, inACK, 901, 104, "answer")
++		r.from(data)
++		r.send(answer)
++		app, peer := r.saw(t, 1, 1, 0)
++		if !bytes.Equal(app[0], data) || !bytes.Equal(peer[0], answer) {
++			t.Fatal("packets changed on the way")
++		}
++		time.Sleep(2 * time.Hour) // quiet, but open
++		r.from(inTCP(e.peer, e.local, inACK|inFIN, 104, 907, ""))
++		time.Sleep(time.Hour) // half closed stays open
++		r.send(inTCP(e.local, e.peer, inACK|inFIN, 907, 105, ""))
++		r.from(inTCP(e.peer, e.local, inACK, 105, 908, ""))
++		r.saw(t, 2, 1, 0)
++		time.Sleep(12 * time.Second)
++		r.send(inTCP(e.local, e.peer, inACK, 908, 105, ""))
++		r.saw(t, 0, 0, 1)
++		r.wantEntry(t, header.TCPProtocolNumber, e, false, false)
++	})
++}
++
++func TestIncomingTCPIdle(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.connect(t, e)
++		time.Sleep(3*time.Hour - time.Minute)
++		r.from(inTCP(e.peer, e.local, inACK, 101, 901, "x")) // use starts the three hours again
++		time.Sleep(3*time.Hour - time.Minute)
++		r.send(inTCP(e.local, e.peer, inACK, 901, 102, "y"))
++		r.saw(t, 1, 1, 0)
++		time.Sleep(3*time.Hour + 2*time.Second)
++		if r.from(inTCP(e.peer, e.local, inACK, 102, 902, "late")) {
++			t.Fatal("taken after three quiet hours")
++		}
++		r.send(inTCP(e.local, e.peer, inACK, 902, 102, "late"))
++		r.saw(t, 0, 0, 1)
++		r.wantEntry(t, header.TCPProtocolNumber, e, false, false)
++	})
++}
++
++func TestIncomingTCPResetEndsAtOnce(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.connect(t, e)
++		r.from(inTCP(e.peer, e.local, inRST, 101, 0, ""))
++		r.saw(t, 1, 0, 0)
++		r.wantEntry(t, header.TCPProtocolNumber, e, false, false)
++		r.connect(t, e)
++		r.send(inTCP(e.local, e.peer, inRST, 901, 0, ""))
++		r.saw(t, 0, 1, 0)
++		r.wantEntry(t, header.TCPProtocolNumber, e, false, false)
++		if r.from(inTCP(e.peer, e.local, inACK, 101, 901, "late")) {
++			t.Fatal("a stray segment was taken")
++		}
++	})
++}
++
++func TestIncomingTCPHandshake(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		syn := inTCP(e.peer, e.local, inSYN, 100, 0, "")
++		r.from(syn)
++		r.saw(t, 1, 0, 0)
++		// The first answer has to accept or refuse.
++		r.send(inTCP(e.local, e.peer, inACK, 5000, 6000, ""), inTCP(e.local, e.peer, inACK, 5000, 6000, "data"))
++		r.saw(t, 0, 0, 0)
++		time.Sleep(32 * time.Second)
++		r.send(inTCP(e.local, e.peer, inSYN|inACK, 900, 101, ""))
++		r.saw(t, 0, 0, 1) // timed out: the ordinary path resets it
++		r.slowOwner(10 * time.Millisecond)
++		r.from(syn)
++		r.send(inTCP(e.local, e.peer, inSYN|inACK, 900, 101, "")) // before the owner's answer: the ordinary path
++		time.Sleep(20 * time.Millisecond)
++		r.setOwner(10001, IncomingAllowed)
++		r.send(inTCP(e.local, e.peer, inSYN|inACK, 900, 101, ""))
++		r.saw(t, 1, 1, 1)
++		time.Sleep(32 * time.Second) // accepted, but the peer never confirmed
++		r.send(inTCP(e.local, e.peer, inSYN|inACK, 900, 101, ""))
++		r.saw(t, 0, 0, 1)
++		r.from(syn)
++		r.saw(t, 1, 0, 0)
++		r.send(inTCP(e.local, e.peer, inRST|inACK, 0, 101, "")) // refused by the kernel
++		r.saw(t, 0, 1, 0)
++		r.wantEntry(t, header.TCPProtocolNumber, e, false, false)
++	})
++}
++
++func TestIncomingTCPPortCallsOut(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.connect(t, e)
++		r.send(inTCP(e.local, e.peer, inSYN, 1, 0, ""))
++		r.saw(t, 0, 0, 1)
++		r.wantEntry(t, header.TCPProtocolNumber, e, false, false)
++		r.connect(t, e)
++	})
++}
++
++// The device may use the same ports towards the same peer from another address of its own.
++func TestIncomingOtherAddress(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		other := netip.MustParseAddrPort("172.19.0.1:8080")
++		if e.peer.Addr().Is6() {
++			other = netip.MustParseAddrPort("[fdfe::1]:8080")
++		}
++		own := append(inPieces(t, other, e.peer, 9, 3000), inUDP(other, e.peer, 20), inError(t, other.Addr(), inUDP(e.peer, other, 20)))
++		r.connect(t, e)
++		r.converse(t, e)
++		r.send(inTCP(other, e.peer, inSYN, 1, 0, ""), inTCP(other, e.peer, inACK, 1, 1, "own"), inTCP(other, e.peer, inRST, 1, 0, ""))
++		r.send(own...)
++		r.saw(t, 0, 0, 3+len(own))
++		if r.from(inUDP(e.peer, other, 20)) || r.from(inTCP(e.peer, other, inACK, 101, 901, "x")) {
++			t.Fatal("a packet for the other address was taken")
++		}
++		r.wantEntry(t, header.TCPProtocolNumber, e, true, false)
++		r.wantEntry(t, header.UDPProtocolNumber, e, true, false)
++		for range 3 {
++			time.Sleep(9 * time.Minute)
++			r.send(own...)
++			r.saw(t, 0, 0, len(own))
++		}
++		time.Sleep(4 * time.Minute)
++		r.send(own...) // none of that was use: idle for half an hour, and so a mark, which takes all
++		r.saw(t, 0, 0, 0)
++		r.wantEntry(t, header.UDPProtocolNumber, e, false, true)
++		r.from(inUDP(e.peer, e.local, 20))
++		r.from(inUDP(e.peer, other, 20)) // only the first address is asked about
++		r.saw(t, 1, 0, 0)
++		r.converse(t, e)
++		r.Close()
++		r.send(own...)
++		r.saw(t, 1, 1, 0) // the resets of the connection
++	})
++}
++
++// Another engine knows nothing of the conversation: its answers from another own address stay inside.
++func TestIncomingOtherAddressOfAnotherEngine(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		other := netip.MustParseAddrPort("172.19.0.1:8080")
++		if e.peer.Addr().Is6() {
++			other = netip.MustParseAddrPort("[fdfe::1]:8080")
++		}
++		r.converse(t, e)
++		next := newIncomingRig(r.table)
++		next.send(inUDP(other, e.peer, 20))
++		next.saw(t, 0, 0, 0)
++		next.open(t)
++		next.send(inUDP(other, e.peer, 20))
++		next.saw(t, 0, 0, 0)
++		r.saw(t, 0, 0, 0)
++		r.wantEntry(t, header.UDPProtocolNumber, e, true, false)
++	})
++}
++
++// While admit runs, the same ports are let in for another address of the device.
++func TestIncomingAdmittedMeanwhile(t *testing.T) {
++	bubble(t, func(t *testing.T, r *incomingRig) {
++		e, other := inFamilies["v4"], netip.MustParseAddrPort("172.19.0.1:8080")
++		r.owner = func(flow IncomingFlow) (int32, IncomingVerdict) {
++			if flow.Local == other {
++				return 10002, IncomingAllowed
++			}
++			return 10001, IncomingAllowed
++		}
++		r.Offer(inUDP(e.peer, other, 20), 1, func() bool { r.converse(t, e); return true })
++		r.saw(t, 0, 0, 0)
++		r.wantEntry(t, header.UDPProtocolNumber, e, true, false)
++	})
++}
++
++// The network gives the device a new address, and the same peer port comes back to the same port:
++// the mark would be lost, so that has to wait until the mark is gone.
++func TestIncomingNewAddressKeepsTheMark(t *testing.T) {
++	bubble(t, func(t *testing.T, r *incomingRig) {
++		e := inFamilies["v4"]
++		next := inEnds{e.peer, netip.MustParseAddrPort("100.64.0.2:8080")}
++		r.converse(t, e)
++		r.Close()
++		r.open(t)
++		r.from(inUDP(next.peer, next.local, 20))
++		r.send(inUDP(e.local, e.peer, 20), inUDP(next.local, next.peer, 20))
++		r.saw(t, 0, 0, 0)
++		r.converse(t, inEnds{port(e.peer, 1), next.local})
++		time.Sleep(31 * time.Minute)
++		r.converse(t, next)
++	})
++}
++
++func TestIncomingPendingQuestionIsForOneAddress(t *testing.T) {
++	bubble(t, func(t *testing.T, r *incomingRig) {
++		e := inFamilies["v4"]
++		r.from(inUDP(e.peer, e.local, 20))
++		r.unwelcome.Store(true)
++		if r.from(inUDP(e.peer, netip.MustParseAddrPort("172.19.0.1:8080"), 20)) {
++			t.Fatal("taken without admit")
++		}
++		r.saw(t, 1, 0, 0)
++	})
++}
++
++// A socket may serve one peer only: what another peer is refused says nothing about it.
++func TestIncomingRefusalIsForOnePeer(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		probe := netip.AddrPortFrom(e.peer.Addr().Next(), 50000)
++		r.owner = func(flow IncomingFlow) (int32, IncomingVerdict) {
++			if flow.Peer == 66 || flow.Remote.Port() == 9 {
++				return 0, IncomingNobody
++			}
++			return 10001, IncomingAllowed
++		}
++		r.converse(t, e)
++		time.Sleep(6 * time.Second)
++		r.from(inUDP(port(e.peer, 9), e.local, 20))
++		r.saw(t, 0, 0, 0)
++		r.from(inUDP(e.peer, e.local, 20)) // a live one asks for itself, also after a refusal of the same peer
++		r.saw(t, 1, 0, 0)
++		r.wantEntry(t, header.UDPProtocolNumber, e, true, false)
++		time.Sleep(6 * time.Second)
++		r.fromPeer(66, inUDP(probe, e.local, 20))
++		r.saw(t, 0, 0, 0)
++		r.from(inUDP(e.peer, e.local, 20))
++		r.from(inUDP(port(e.peer, 1), e.local, 20))
++		r.saw(t, 2, 0, 0)
++		r.wantEntry(t, header.UDPProtocolNumber, e, true, false)
++	})
++}
++
++func TestIncomingBothFamiliesAreApart(t *testing.T) {
++	bubble(t, func(t *testing.T, r *incomingRig) {
++		four, six := inFamilies["v4"], inFamilies["v6"]
++		for _, e := range inFamilies {
++			r.connect(t, e)
++			r.converse(t, e)
++		}
++		r.send(inTCP(four.local, four.peer, inRST, 901, 0, ""), inError(t, four.local.Addr(), inUDP(four.peer, four.local, 20)))
++		r.saw(t, 0, 2, 0)
++		r.wantEntry(t, header.TCPProtocolNumber, four, false, false)
++		r.wantEntry(t, header.UDPProtocolNumber, four, false, true)
++		r.send(inTCP(six.local, six.peer, inACK, 901, 101, "y"), inUDP(six.local, six.peer, 20))
++		r.saw(t, 0, 2, 0)
++	})
++}
++
++func TestIncomingSYNOnLiveConnection(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.connect(t, e)
++		again := inTCP(e.peer, e.local, inSYN, 7000, 0, "")
++		r.setOwner(10002, IncomingRefused)
++		r.from(again)
++		_, peer := r.saw(t, 0, 1, 0)
++		wantReset(t, peer[0], e.local, e.peer, inRST|inACK, 0, 7001)
++		r.send(inTCP(e.local, e.peer, inACK, 901, 101, "still here"))
++		r.saw(t, 0, 1, 0)
++
++		for _, flags := range []header.TCPFlags{inSYN | inFIN, inSYN | inRST, inSYN | inACK} { // no start, and no part of this one
++			if !r.from(inTCP(e.peer, e.local, flags, 101, 901, "")) {
++				t.Fatal("left to the ordinary path:", flags)
++			}
++		}
++		r.saw(t, 0, 0, 0)
++		r.wantEntry(t, header.TCPProtocolNumber, e, true, false)
++
++		time.Sleep(2 * time.Second)
++		r.setOwner(10001, IncomingAllowed)
++		r.from(again)
++		r.saw(t, 1, 0, 0)
++		if r.questions() != 3 {
++			t.Fatalf("%d questions, want one for each SYN", r.questions())
++		}
++		r.send(inTCP(e.local, e.peer, inACK, 901, 101, "")) // the old connection answers
++		r.send(inTCP(e.local, e.peer, inSYN|inACK, 3000, 7001, ""))
++		r.from(inTCP(e.peer, e.local, inACK, 7001, 3001, ""))
++		r.saw(t, 1, 2, 0)
++		r.Close()
++		app, peer := r.saw(t, 1, 1, 0)
++		wantReset(t, app[0], e.peer, e.local, inRST, 7001, 0)
++		wantReset(t, peer[0], e.local, e.peer, inRST, 3001, 0)
++	})
++}
++
++func TestIncomingUDPSizes(t *testing.T) {
++	for _, size := range []int{20, 3000, 20000} {
++		t.Run(fmt.Sprint(size), func(t *testing.T) {
++			eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++				question, answer := inPieces(t, e.peer, e.local, 7, size), inPieces(t, e.local, e.peer, 8, size)
++				if size == 20 {
++					question, answer = [][]byte{inUDP(e.peer, e.local, size)}, [][]byte{inUDP(e.local, e.peer, size)}
++				}
++				r.slowOwner(time.Millisecond) // all pieces are there before the answer is
++				for round := range 3 {        // new, first answer held, live
++					for _, piece := range question {
++						if !r.from(piece) {
++							t.Fatal("piece not taken")
++						}
++					}
++					r.send(answer[:min(round, 1)*len(answer)]...)
++					time.Sleep(10 * time.Millisecond)
++					app, peer := r.saw(t, len(question), min(round, 1)*len(answer), 0)
++					if !slices.EqualFunc(app, question, bytes.Equal) || round > 0 && !slices.EqualFunc(peer, answer, bytes.Equal) {
++						t.Fatal("pieces changed or out of order")
++					}
++				}
++			})
++		})
++	}
++}
++
++func TestIncomingPieces(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		pieces := inPieces(t, e.peer, e.local, 7, 6000)
++		if r.from(pieces[1]) {
++			t.Fatal("a later piece alone was taken")
++		}
++		r.connect(t, inEnds{port(e.peer, 1), e.local}) // so that answers are looked at
++		r.send(inPieces(t, e.local, e.peer, 7, 3000)[1])
++		r.saw(t, 0, 0, 1) // alone, in either direction: not ours
++		r.from(pieces[0])
++		for _, n := range []int{3, 1, 4, 2} {
++			if !r.from(pieces[n]) {
++				t.Fatal("later piece not taken")
++			}
++		}
++		r.saw(t, 5, 0, 0)
++
++		// The same number for a refused port: its first piece goes nowhere, and brings nothing with it.
++		r.setOwner(0, IncomingRefused)
++		other := inPieces(t, e.peer, port(e.local, 9), 9, 3000)
++		for _, piece := range other {
++			r.from(piece)
++		}
++		r.saw(t, 0, 0, 0)
++		r.setOwner(10001, IncomingAllowed)
++		// A second first piece of an admitted datagram, now for another port, needs its own admission.
++		r.unwelcome.Store(true)
++		if r.from(inPieces(t, e.peer, port(e.local, 10), 7, 3000)[0]) {
++			t.Fatal("overlapping piece for another port was taken")
++		}
++		if r.from(pieces[1]) {
++			t.Fatal("its later piece went to the datagram before it")
++		}
++		r.unwelcome.Store(false)
++		r.saw(t, 0, 0, 0)
++
++		time.Sleep(31 * time.Second)
++		if r.from(pieces[2]) {
++			t.Fatal("a piece was taken after its time")
++		}
++		for id := range incomingFragments + 50 { // the records of one peer stay bounded
++			r.from(inPieces(t, e.peer, e.local, 100+id, 3000)[0])
++			synctest.Wait()
++		}
++		if len(r.table.fragments) != incomingFragmentsPerPeer {
++			t.Fatal("records", len(r.table.fragments))
++		}
++	})
++}
++
++// The first answer waits for its owner question. Then its number is used again, for another port.
++func TestIncomingNumberUsedAgain(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.from(inUDP(e.peer, e.local, 20))
++		r.saw(t, 1, 0, 0)
++		answer, other := inPieces(t, e.local, e.peer, 7, 3000), inPieces(t, port(e.local, 9), e.peer, 7, 3000)
++		r.send(answer...)
++		r.saw(t, 0, len(answer), 0)
++		r.send(other...)
++		r.saw(t, 0, 0, len(other))
++	})
++}
++
++// Pieces without data cost no bytes of the datagram, but each is a packet that is held.
++func TestIncomingHeldPieces(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.slowOwner(10 * time.Millisecond)
++		pieces := inPieces(t, e.peer, e.local, 7, 3000)
++		var empty []byte
++		if e.peer.Addr().Is4() {
++			empty = bytes.Clone(pieces[1][:header.IPv4MinimumSize])
++			ip := header.IPv4(empty)
++			ip.SetTotalLength(uint16(len(empty)))
++			ip.SetChecksum(0)
++			ip.SetChecksum(^ip.CalculateChecksum())
++		} else {
++			empty = bytes.Clone(pieces[1][:header.IPv6MinimumSize+8])
++			header.IPv6(empty).SetPayloadLength(8)
++		}
++		r.from(pieces[0])
++		for range 100 {
++			r.from(empty)
++		}
++		time.Sleep(20 * time.Millisecond)
++		r.saw(t, incomingHeldPieces, 0, 0)
++	})
++}
++
++// The remaining pieces of a forgotten datagram are not taken.
++func TestIncomingManyPieces(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.converse(t, e)
++		pieces := inPieces(t, e.peer, e.local, 7, 3000)
++		r.from(pieces[0])
++		many := 1
++		for id := range incomingFragmentsPerPeer {
++			for _, piece := range inPieces(t, e.peer, e.local, 100+id, 1300) {
++				r.from(piece)
++				many++
++			}
++		}
++		if r.from(pieces[1]) || r.from(pieces[2]) {
++			t.Fatal("taken without a record")
++		}
++		r.saw(t, many, 0, 0)
++		for _, piece := range pieces { // the next one is fine again
++			r.from(piece)
++		}
++		r.saw(t, len(pieces), 0, 0)
++		r.from(pieces[0])
++		for range 2 * incomingFragmentsPerPeer { // the same number again takes the place of the one before
++			r.from(inPieces(t, e.peer, e.local, 100, 1300)[0])
++		}
++		if !r.from(pieces[1]) {
++			t.Fatal("later piece not taken")
++		}
++		r.saw(t, 2+2*incomingFragmentsPerPeer, 0, 0)
++	})
++}
++
++// Each peer has records of its own, for what it sends and for what it is sent: how many another one uses
++// does not matter.
++func TestIncomingPiecesOfEachPeer(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.access.Lock()
++		r.owner = func(flow IncomingFlow) (int32, IncomingVerdict) {
++			if flow.Peer == 1 {
++				return 10001, IncomingAllowed
++			}
++			return 0, IncomingRefused
++		}
++		r.access.Unlock()
++		r.converse(t, e)
++		other := netip.AddrPortFrom(e.peer.Addr().Next(), 50000)
++		busy := func() {
++			for id := range incomingFragments {
++				r.fromPeer(2, inPieces(t, other, e.local, id, 1300)[0])
++				synctest.Wait()
++			}
++		}
++		question, answer := inPieces(t, e.peer, e.local, 7, 3000), inPieces(t, e.local, e.peer, 7, 3000)
++		r.from(question[0])
++		busy()
++		if !r.from(question[1]) || !r.from(question[2]) {
++			t.Error("a later piece of the question was not taken")
++		}
++		r.saw(t, len(question), 0, 0)
++		r.send(answer[0])
++		busy()
++		r.send(answer[1:]...)
++		r.saw(t, 0, len(answer), 0)
++	})
++}
++
++// What a peer sends and what it is sent share its records, also when both use the same numbers.
++func TestIncomingPiecesBothWays(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.converse(t, e)
++		var questions, answers [][][]byte
++		for id := range incomingFragmentsPerPeer / 2 {
++			questions = append(questions, inPieces(t, e.peer, e.local, id, 3000))
++			answers = append(answers, inPieces(t, e.local, e.peer, id, 3000))
++			r.from(questions[id][0])
++			r.send(answers[id][0])
++		}
++		later := func(n, forgotten int) {
++			t.Helper()
++			for id := range questions {
++				if r.from(questions[id][n]) != (id >= forgotten) {
++					t.Fatal("question", id)
++				}
++				r.send(answers[id][n])
++			}
++		}
++		later(1, 0)
++		r.saw(t, 2*len(questions), 2*len(answers), 0)
++		r.from(inPieces(t, e.peer, e.local, 100, 3000)[0])
++		later(2, 1)
++		r.saw(t, len(questions), len(answers), 0)
++	})
++}
++
++// A number that is used again for something not taken frees its place, before any other datagram is forgotten.
++func TestIncomingPiecesCancelledGoFirst(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.converse(t, e)
++		var all [][][]byte
++		for id := range incomingFragmentsPerPeer {
++			all = append(all, inPieces(t, e.peer, e.local, id, 3000))
++			r.from(all[id][0])
++		}
++		again := len(all) / 2
++		r.unwelcome.Store(true)
++		if r.from(inPieces(t, e.peer, port(e.local, 10), again, 3000)[0]) {
++			t.Fatal("taken without being admitted")
++		}
++		r.unwelcome.Store(false)
++		r.from(inPieces(t, e.peer, e.local, 100, 3000)[0])
++		for id := range all {
++			if r.from(all[id][1]) != (id != again) {
++				t.Fatal("later piece", id)
++			}
++		}
++	})
++}
++
++// The same first piece twice, both already past the look for a record before it, leaves one record.
++func TestIncomingPiecesRememberedOnce(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		p, ok := parseIncoming(inPieces(t, e.peer, e.local, 7, 3000)[0])
++		if !ok || !r.table.locate(&p, false) {
++			t.Fatal("not a first piece")
++		}
++		r.table.mu.Lock()
++		defer r.table.mu.Unlock()
++		for range 2 {
++			r.table.remember(&p, r.table.now())
++		}
++		if len(r.table.fragments) != 1 {
++			t.Fatal("records", len(r.table.fragments))
++		}
++	})
++}
++
++// Many peers together stay within the limit for all, and the oldest datagram goes first.
++func TestIncomingPiecesOfManyPeers(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		from, last := e.peer, [][]byte(nil)
++		first := inPieces(t, from, e.local, 0, 3000)
++		sources := incomingFragments/incomingFragmentsPerPeer + 1
++		for peer := range int64(sources) {
++			for id := range incomingFragmentsPerPeer {
++				last = inPieces(t, from, e.local, id, 3000)
++				r.fromPeer(peer+1, last[0])
++				synctest.Wait()
++			}
++			from = netip.AddrPortFrom(from.Addr().Next(), from.Port())
++		}
++		if len(r.table.fragments) != incomingFragments {
++			t.Fatal("records", len(r.table.fragments))
++		}
++		if r.from(first[1]) {
++			t.Fatal("the oldest is still there")
++		}
++		if !r.fromPeer(int64(sources), last[1]) {
++			t.Fatal("the newest is not there")
++		}
++	})
++}
++
++// Everything the device sends has the same source. Its answers count for the peer that they go to.
++func TestIncomingAnswersInPieces(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		second := netip.AddrPortFrom(e.peer.Addr().Next(), 50000)
++		r.converse(t, e)
++		r.fromPeer(2, inUDP(second, e.local, 20))
++		r.saw(t, 1, 0, 0)
++		r.send(inUDP(e.local, second, 20))
++		r.saw(t, 0, 1, 0)
++		open := inPieces(t, e.local, e.peer, 7, 3000)
++		r.send(open[0])
++		for id := range incomingFragments {
++			r.send(inPieces(t, e.local, second, id, 3000)...)
++		}
++		r.saw(t, 0, 1+incomingFragments*3, 0)
++		r.send(open[1:]...)
++		r.saw(t, 0, 2, 0)
++		// As many at the same time as there are records: first all first pieces, then the others.
++		var later [][]byte
++		for id := range incomingFragmentsPerPeer {
++			for _, to := range []netip.AddrPort{e.peer, second} {
++				pieces := inPieces(t, e.local, to, 1000+id, 3000)
++				r.send(pieces[0])
++				later = append(later, pieces[1:]...)
++			}
++		}
++		r.send(later...)
++		r.saw(t, 0, 2*incomingFragmentsPerPeer*3, 0)
++	})
++}
++
++func TestIncomingTCPInPiecesIsNotDelivered(t *testing.T) {
++	e := inFamilies["v4"]
++	bubble(t, func(t *testing.T, r *incomingRig) {
++		cut := func() []byte {
++			b := inTCP(e.peer, e.local, inACK, 101, 901, "12345678")
++			ip := header.IPv4(b)
++			ip.SetFlagsFragmentOffset(header.IPv4FlagMoreFragments, 0)
++			return b
++		}
++		if r.from(cut()) {
++			t.Fatal("taken without a connection")
++		}
++		r.connect(t, e)
++		if !r.from(cut()) {
++			t.Fatal("left to a stack that would reset the connection")
++		}
++		r.saw(t, 0, 0, 0)
++	})
++}
++
++func TestIncomingICMPErrors(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		third := netip.MustParseAddr("100.64.0.77")
++		if e.peer.Addr().Is6() {
++			third = netip.MustParseAddr("fd7a::77")
++		}
++		question, answer := inUDP(e.peer, e.local, 20), inUDP(e.local, e.peer, 20)
++		if r.from(inError(t, e.peer.Addr(), answer)) {
++			t.Fatal("an error about nothing was taken")
++		}
++		r.converse(t, e)
++		if r.from(inError(t, third, answer)) {
++			t.Fatal("an error of a third party was taken")
++		}
++		if !r.from(inError(t, e.peer.Addr(), answer)) {
++			t.Fatal("the peer's error was not taken")
++		}
++		r.saw(t, 1, 0, 0)
++		r.wantEntry(t, header.UDPProtocolNumber, e, true, false)
++		if e.peer.Addr().Is4() {
++			redirect := inError(t, e.peer.Addr(), answer)
++			redirect[header.IPv4MinimumSize] = uint8(header.ICMPv4Redirect)
++			if r.from(redirect) {
++				t.Fatal("a redirect was taken")
++			}
++		}
++		r.send(inError(t, e.local.Addr(), question)) // the app has closed its socket
++		r.saw(t, 0, 1, 0)
++		r.wantEntry(t, header.UDPProtocolNumber, e, false, true)
++		r.send(inError(t, e.local.Addr(), question), answer)
++		r.saw(t, 0, 0, 0)
++
++		r.connect(t, inEnds{port(e.peer, 1), e.local})
++		if !r.from(inError(t, e.peer.Addr(), inTCP(e.local, port(e.peer, 1), inACK, 901, 101, ""))) {
++			t.Fatal("an error about a TCP connection was not taken")
++		}
++		r.saw(t, 1, 0, 0)
++	})
++}
++
++// An ICMP error counts only in the IP version that it belongs to.
++func TestIncomingICMPErrorOfTheOtherFamily(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		protocol, unreachable := header.ICMPv6ProtocolNumber, []byte{uint8(header.ICMPv6DstUnreachable), uint8(header.ICMPv6PortUnreachable), 0, 0, 0, 0, 0, 0}
++		if e.peer.Addr().Is6() {
++			protocol, unreachable = header.ICMPv4ProtocolNumber, []byte{uint8(header.ICMPv4DstUnreachable), uint8(header.ICMPv4PortUnreachable), 0, 0, 0, 0, 0, 0}
++		}
++		about := func(from, to netip.AddrPort) []byte { // from received a packet of to
++			return ipPacket(from.Addr(), to.Addr(), protocol, 1, append(bytes.Clone(unreachable), inUDP(to, from, 20)...))
++		}
++		r.converse(t, e)
++		if r.from(about(e.peer, e.local)) {
++			t.Fatal("taken")
++		}
++		r.send(about(e.local, e.peer))
++		r.saw(t, 0, 0, 1)
++		r.wantEntry(t, header.UDPProtocolNumber, e, true, false)
++	})
++}
++
++func TestIncomingOwner(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		syn := inTCP(e.peer, e.local, inSYN, 100, 0, "")
++		for _, verdict := range []IncomingVerdict{IncomingNobody, IncomingRefused} {
++			r.setOwner(0, verdict)
++			r.from(syn)
++			r.from(inUDP(e.peer, port(e.local, 53), 20))
++			_, peer := r.saw(t, 0, 1, 0)
++			wantReset(t, peer[0], e.local, e.peer, inRST|inACK, 0, 101)
++			before := r.questions()
++			r.setOwner(10001, IncomingAllowed) // a refusal is reused for a second, also for another peer port
++			time.Sleep(500 * time.Millisecond)
++			r.from(inTCP(port(e.peer, 7), e.local, inSYN, 1, 0, ""))
++			r.saw(t, 0, 1, 0)
++			if r.questions() != before {
++				t.Fatal("asked again within a second")
++			}
++			time.Sleep(600 * time.Millisecond)
++			r.from(syn)
++			r.saw(t, 1, 0, 0)
++			r.send(inTCP(e.local, e.peer, inRST, 0, 101, ""))
++			r.saw(t, 0, 1, 0)
++		}
++		// An allow is never reused: the port may have another owner a moment later.
++		r.from(syn)
++		r.saw(t, 1, 0, 0)
++		r.setOwner(10002, IncomingRefused)
++		r.from(inTCP(port(e.peer, 8), e.local, inSYN, 1, 0, ""))
++		r.saw(t, 0, 1, 0)
++
++		time.Sleep(2 * time.Second)
++		r.setOwner(0, IncomingUnknown)
++		r.from(inTCP(port(e.peer, 9), e.local, inSYN, 1, 0, ""))
++		r.saw(t, 0, 0, 0)
++	})
++}
++
++func TestIncomingResetsAreLimited(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.setOwner(0, IncomingNobody)
++		for n := range 40 {
++			r.from(inTCP(port(e.peer, 1000+n), e.local, inSYN, 1, 0, ""))
++			synctest.Wait()
++		}
++		r.saw(t, 0, incomingResetsPerSecond, 0)
++		r.fromPeer(2, inTCP(port(e.peer, 2000), e.local, inSYN, 1, 0, ""))
++		r.saw(t, 0, 1, 0)
++	})
++}
++
++func TestIncomingOwnerHangs(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.slowOwner(3 * time.Second)
++		r.from(inTCP(e.peer, e.local, inSYN, 100, 0, ""))
++		r.from(inUDP(e.peer, e.local, 20))
++		time.Sleep(4 * time.Second)
++		r.saw(t, 0, 0, 0) // the late answer admits nothing
++		r.setOwner(10001, IncomingAllowed)
++		r.connect(t, e)
++	})
++}
++
++func TestIncomingUDPOwnerChanges(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		question, answer := inUDP(e.peer, e.local, 20), inUDP(e.local, e.peer, 20)
++		// Between the question and the first answer.
++		r.from(question)
++		r.saw(t, 1, 0, 0)
++		r.setOwner(10002, IncomingAllowed)
++		r.send(answer, answer)
++		r.saw(t, 0, 0, 0)
++		r.wantEntry(t, header.UDPProtocolNumber, e, false, true)
++		// Under way: noticed within ten seconds of use, in either direction.
++		for name, use := range map[string]func(){"answers": func() { r.send(answer) }, "questions": func() { r.from(question) }} {
++			r.setOwner(10001, IncomingAllowed)
++			r.converse(t, e)
++			r.setOwner(10002, IncomingRefused)
++			for range 11 {
++				use()
++				synctest.Wait()
++				time.Sleep(time.Second)
++			}
++			if live, _ := r.entry(header.UDPProtocolNumber, e); live {
++				t.Fatal("still live after", name)
++			}
++			r.access.Lock()
++			passed := len(r.app) + len(r.peer)
++			r.app, r.peer = nil, nil
++			r.access.Unlock()
++			if passed > 6 {
++				t.Fatalf("%d %s passed after the change", passed, name)
++			}
++			time.Sleep(2 * time.Second)
++		}
++		// An owner that is unknown, or known too late, is no answer: packets pass until ten seconds after the last
++		// question that had one.
++		for _, noAnswer := range []func(){func() { r.setOwner(0, IncomingUnknown) }, func() { r.slowOwner(3 * time.Second) }} {
++			r.setOwner(10001, IncomingAllowed)
++			r.converse(t, e)
++			noAnswer()
++			for _, pass := range []int{10, 0} {
++				for range 10 {
++					r.from(question)
++					r.send(answer)
++					synctest.Wait()
++					time.Sleep(time.Second)
++				}
++				r.saw(t, pass, pass, 0)
++			}
++			time.Sleep(4 * time.Second)
++			r.saw(t, 0, 0, 0) // the last late answer brings nothing either
++		}
++		// After a pause the first packet waits, and nothing reaches the new owner.
++		r.setOwner(10001, IncomingAllowed)
++		r.converse(t, e)
++		time.Sleep(time.Minute)
++		r.setOwner(10002, IncomingRefused)
++		asked := r.questions()
++		r.from(inError(t, e.peer.Addr(), answer)) // an error does not ask, but it does not pass either
++		if r.saw(t, 0, 0, 0); r.questions() != asked {
++			t.Fatal("asked for an error")
++		}
++		r.from(question)
++		r.send(answer)
++		r.saw(t, 0, 0, 0)
++	})
++}
++
++func TestIncomingAllowedNeedsAnApp(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		for _, uid := range []int32{0, -1} {
++			r.setOwner(10001, IncomingAllowed)
++			r.converse(t, e)
++			time.Sleep(time.Minute)
++			r.setOwner(uid, IncomingAllowed)
++			r.from(inUDP(e.peer, e.local, 20))
++			r.from(inUDP(port(e.peer, 1), e.local, 20))
++			r.from(inTCP(e.peer, e.local, inSYN, 1, 0, ""))
++			_, peer := r.saw(t, 0, 1, 0)
++			wantReset(t, peer[0], e.local, e.peer, inRST|inACK, 0, 2)
++			r.wantEntry(t, header.UDPProtocolNumber, e, false, true)
++			time.Sleep(2 * time.Second)
++		}
++	})
++}
++
++// The rules change, and the host forgets to say so.
++func TestIncomingNotAllowedAtTheNextQuestion(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.converse(t, e)
++		time.Sleep(time.Minute)
++		r.forbidden.Store(true)
++		r.from(inUDP(e.peer, e.local, 20))
++		r.saw(t, 0, 0, 0)
++		r.wantEntry(t, header.UDPProtocolNumber, e, false, true)
++	})
++}
++
++// Whatever is sent carries the peer of its conversation, also when the address has another peer by now.
++func TestIncomingSendsToThePeerOfTheConversation(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		other := inEnds{port(e.peer, 1), e.local}
++		start := func(peer int64, e inEnds) {
++			r.fromPeer(peer, inTCP(e.peer, e.local, inSYN, 100, 0, ""))
++			r.fromPeer(peer, inUDP(e.peer, e.local, 20))
++			synctest.Wait()
++			r.send(inTCP(e.local, e.peer, inSYN|inACK, 900, 101, ""), inUDP(e.local, e.peer, 20)) // at once, and held
++			synctest.Wait()
++		}
++		start(5, e)
++		start(6, other) // the address has moved
++		r.fromPeer(6, inUDP(e.peer, e.local, 20))
++		r.send(inTCP(e.local, e.peer, inACK, 901, 101, "x"), inUDP(e.local, e.peer, 20), inError(t, e.local.Addr(), inUDP(e.peer, e.local, 20)))
++		r.setOwner(0, IncomingNobody)
++		r.fromPeer(6, inTCP(port(e.peer, 2), e.local, inSYN, 1, 0, ""))
++		synctest.Wait()
++		r.Close()
++		_, packets := r.saw(t, 6, 10, 0)
++		for n, raw := range packets {
++			p, ok := parseForwardPacket(raw)
++			want := int64(6)
++			if !ok || p.destination.Port() == e.peer.Port() || !p.hasFlow {
++				want = 5
++			}
++			if r.sentTo[n] != want {
++				t.Fatal("packet", n, "to", p.destination, "went to peer", r.sentTo[n])
++			}
++		}
++	})
++}
++
++func TestIncomingEndsWhileAsked(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.from(inUDP(e.peer, e.local, 20))
++		r.saw(t, 1, 0, 0)
++		r.slowOwner(100 * time.Millisecond)
++		r.send(inUDP(e.local, e.peer, 20)) // held for the question
++		synctest.Wait()
++		r.send(inError(t, e.local.Addr(), inUDP(e.peer, e.local, 20))) // and the app is gone
++		time.Sleep(200 * time.Millisecond)
++		r.saw(t, 0, 1, 0)
++		r.wantEntry(t, header.UDPProtocolNumber, e, false, true)
++	})
++}
++
++func TestIncomingAsksWhileInUse(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.converse(t, e)
++		before := r.questions()
++		for range 60 {
++			time.Sleep(time.Second)
++			r.from(inUDP(e.peer, e.local, 20))
++			r.send(inUDP(e.local, e.peer, 20))
++			r.saw(t, 1, 1, 0)
++		}
++		if asked := r.questions() - before; asked < 10 || asked > 13 {
++			t.Fatalf("%d questions in a minute of use", asked)
++		}
++	})
++}
++
++func TestIncomingPlaces(t *testing.T) {
++	e := inFamilies["v4"]
++	bubble(t, func(t *testing.T, r *incomingRig) {
++		fill := func(peer int64, protocol string, n int) (admitted int) {
++			for k := range n {
++				from := netip.AddrPortFrom(netip.AddrFrom4([4]byte{100, 64, 1, byte(peer)}), uint16(1000+k))
++				packet := inTCP(from, e.local, inSYN, 1, 0, "")
++				if protocol == "udp" {
++					packet = inUDP(from, e.local, 1)
++				}
++				if !r.fromPeer(peer, packet) {
++					t.Fatal("not taken")
++				}
++				synctest.Wait()
++			}
++			r.access.Lock()
++			defer r.access.Unlock()
++			admitted, r.app = len(r.app), nil
++			return
++		}
++		if n := fill(1, "tcp", 200); n != 128 {
++			t.Fatal("TCP of one peer:", n)
++		}
++		total := 128
++		for peer := range int64(12) {
++			total += fill(peer+2, "tcp", 128)
++		}
++		if total != 1024 {
++			t.Fatal("TCP of all:", total)
++		}
++		if n := fill(1, "udp", 1100); n != 1024 {
++			t.Fatal("UDP of one peer:", n)
++		}
++		r.Close()
++		synctest.Wait()
++		r.keepNothing()
++		r.open(t)
++		if n := fill(1, "udp", 1024); n != 1024 { // the same tuples take the places of their marks
++			t.Fatal("UDP again:", n)
++		}
++		total = 1024
++		for peer := range int64(8) {
++			total += fill(peer+2, "udp", 1024)
++		}
++		if total != 8192 {
++			t.Fatal("UDP of all:", total)
++		}
++		if n := fill(20, "tcp", 5); n != 5 {
++			t.Fatal("TCP after UDP was full:", n)
++		}
++		time.Sleep(62 * time.Minute) // entries become marks, marks go
++		if n := fill(30, "udp", 1024); n != 1024 {
++			t.Fatal("UDP after an hour:", n)
++		}
++		if len(r.table.flows) != 1024 || len(r.table.peers) > 3 {
++			t.Fatal("left over:", len(r.table.flows), len(r.table.peers))
++		}
++	})
++}
++
++// A peer without places may only push out its own closing connections.
++func TestIncomingClosingStaysForOthers(t *testing.T) {
++	e := inFamilies["v4"]
++	bubble(t, func(t *testing.T, r *incomingRig) {
++		finish := func(peer int64, e inEnds) {
++			r.fromPeer(peer, inTCP(e.peer, e.local, inSYN, 100, 0, ""))
++			synctest.Wait()
++			r.send(inTCP(e.local, e.peer, inSYN|inACK, 900, 101, ""))
++			r.fromPeer(peer, inTCP(e.peer, e.local, inACK|inFIN, 101, 901, ""))
++			r.send(inTCP(e.local, e.peer, inACK|inFIN, 901, 102, ""))
++		}
++		theirs := inEnds{netip.MustParseAddrPort("100.64.0.10:50000"), e.local}
++		finish(2, theirs)
++		for n := range 200 {
++			finish(1, inEnds{port(e.peer, 1000+n), e.local})
++		}
++		r.wantEntry(t, header.TCPProtocolNumber, theirs, true, false)
++		last := inEnds{port(e.peer, 1199), e.local}
++		r.wantEntry(t, header.TCPProtocolNumber, last, true, false)
++		for n := 0; r.table.peers[1].places[0] < incomingPlacesPerPeer[0]; n++ {
++			finish(1, inEnds{port(e.peer, 3000+n), e.local})
++		}
++		r.keepNothing()
++		r.from(inTCP(last.peer, last.local, inSYN, 7000, 0, "")) // the same ports again
++		r.saw(t, 1, 0, 0)
++	})
++}
++
++// Two closing connections of a peer at its limit start again at the same time: both have their place.
++func TestIncomingSamePortsNeedNoPlace(t *testing.T) {
++	bubble(t, func(t *testing.T, r *incomingRig) {
++		e := inFamilies["v4"]
++		at := func(n int) inEnds { return inEnds{port(e.peer, 1000+n), e.local} }
++		for n := range incomingPlacesPerPeer[0] {
++			r.connect(t, at(n))
++		}
++		for n := range 3 {
++			r.from(inTCP(at(n).peer, e.local, inACK|inFIN, 101, 901, ""))
++			r.send(inTCP(e.local, at(n).peer, inACK|inFIN, 901, 102, ""))
++		}
++		r.saw(t, 3, 3, 0)
++		for n := range 2 {
++			r.from(inTCP(at(n).peer, e.local, inSYN, 7000, 0, ""))
++		}
++		r.saw(t, 2, 0, 0)
++		r.wantEntry(t, header.TCPProtocolNumber, at(2), true, false)
++	})
++}
++
++// fillTable uses every place for TCP: each of the peers 1 to last has all it may.
++func (r *incomingRig) fillTable(e inEnds) (at func(peer, n int) inEnds, last int) {
++	at = func(peer, n int) inEnds { return inEnds{port(e.peer, 1000*peer+n), e.local} }
++	last = incomingPlaces[0] / incomingPlacesPerPeer[0]
++	for peer := 1; peer <= last; peer++ {
++		for n := range incomingPlacesPerPeer[0] {
++			r.fromPeer(int64(peer), inTCP(at(peer, n).peer, e.local, inSYN, 100, 0, ""))
++			synctest.Wait()
++			r.send(inTCP(e.local, at(peer, n).peer, inSYN|inACK, 900, 101, ""))
++		}
++	}
++	return
++}
++
++// A peer that has all it may gains nothing from the closing connections of others, so they stay.
++func TestIncomingFullPeerLeavesOthersClosing(t *testing.T) {
++	bubble(t, func(t *testing.T, r *incomingRig) {
++		e := inFamilies["v4"]
++		at, _ := r.fillTable(e)
++		closing := func(peer, n int) {
++			r.fromPeer(int64(peer), inTCP(at(peer, n).peer, e.local, inACK|inFIN, 101, 901, ""))
++			r.send(inTCP(e.local, at(peer, n).peer, inACK|inFIN, 901, 102, ""))
++		}
++		closing(2, 0)
++		r.keepNothing()
++		r.from(inTCP(at(1, 500).peer, e.local, inSYN, 1, 0, ""))
++		r.saw(t, 0, 0, 0)
++		r.wantEntry(t, header.TCPProtocolNumber, at(2, 0), true, false)
++		closing(1, 0) // now one of its own gives way
++		r.keepNothing()
++		r.from(inTCP(at(1, 500).peer, e.local, inSYN, 1, 0, ""))
++		r.saw(t, 1, 0, 0)
++		r.wantEntry(t, header.TCPProtocolNumber, at(1, 0), false, false)
++		r.wantEntry(t, header.TCPProtocolNumber, at(2, 0), true, false)
++	})
++}
++
++// All places of all peers are taken. The same ports again still have theirs, and a new peer gets that of a closing one.
++func TestIncomingFullTable(t *testing.T) {
++	bubble(t, func(t *testing.T, r *incomingRig) {
++		e := inFamilies["v4"]
++		at, last := r.fillTable(e)
++		for n := range 2 { // two of peer 1 are closing
++			r.from(inTCP(at(1, n).peer, e.local, inACK|inFIN, 101, 901, ""))
++			r.send(inTCP(e.local, at(1, n).peer, inACK|inFIN, 901, 102, ""))
++		}
++		r.keepNothing()
++		r.from(inTCP(at(1, 0).peer, e.local, inSYN, 7000, 0, ""))
++		r.saw(t, 1, 0, 0)
++		r.wantEntry(t, header.TCPProtocolNumber, at(1, 1), true, false)
++		r.fromPeer(int64(last+1), inTCP(at(last+1, 0).peer, e.local, inSYN, 1, 0, ""))
++		r.saw(t, 1, 0, 0)
++		r.wantEntry(t, header.TCPProtocolNumber, at(1, 1), false, false)
++	})
++}
++
++// A full peer without closing connections costs no walk through the table: a walk would trip over the nil.
++func TestIncomingFullPeerIsNotSearched(t *testing.T) {
++	bubble(t, func(t *testing.T, r *incomingRig) {
++		e := inFamilies["v4"]
++		theirs := inEnds{netip.AddrPortFrom(e.peer.Addr().Next(), 50000), e.local}
++		r.fromPeer(2, inTCP(theirs.peer, e.local, inSYN, 100, 0, ""))
++		synctest.Wait()
++		r.send(inTCP(e.local, theirs.peer, inSYN|inACK, 900, 101, ""), inTCP(e.local, theirs.peer, inACK|inFIN, 901, 101, ""))
++		r.fromPeer(2, inTCP(theirs.peer, e.local, inACK|inFIN, 101, 902, ""))
++		r.saw(t, 2, 2, 0)
++		for n := range incomingPlacesPerPeer[0] {
++			r.connect(t, inEnds{port(e.peer, 1000+n), e.local})
++		}
++		r.table.mu.Lock()
++		defer r.table.mu.Unlock()
++		r.table.flows[flowKey{}] = nil
++		defer delete(r.table.flows, flowKey{})
++		defer func() {
++			if recover() != nil {
++				t.Error("searched")
++			}
++		}()
++		if r.table.hasPlace(flowKey{uint8(header.TCPProtocolNumber), port(e.peer, 9), netip.AddrPortFrom(netip.Addr{}, 8080)}, 1) {
++			t.Error("a place too many")
++		}
++	})
++}
++
++func TestIncomingBusyPeerLeavesOthersAlone(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.converse(t, e)
++		r.access.Lock()
++		r.owner = func(flow IncomingFlow) (int32, IncomingVerdict) {
++			if flow.Peer == 66 {
++				time.Sleep(900 * time.Millisecond)
++				return 0, IncomingNobody
++			}
++			return 10001, IncomingAllowed
++		}
++		r.access.Unlock()
++		from := e.peer.Addr().Next()
++		for round := range 10 {
++			for n := range 500 {
++				r.fromPeer(66, inTCP(netip.AddrPortFrom(from, uint16(round*500+n+1)), port(e.local, n+1), inSYN, 1, 0, ""))
++			}
++			began := time.Now()
++			r.connect(t, inEnds{port(e.peer, 40000+round), e.local})
++			r.from(inUDP(e.peer, e.local, 20))
++			for n := range 10 {
++				r.from(inTCP(port(e.peer, 1000+round*10+n), e.local, inSYN, 1, 0, ""))
++			}
++			r.saw(t, 11, 0, 0)
++			if time.Since(began) != 0 {
++				t.Fatal("another peer had to wait", time.Since(began))
++			}
++			time.Sleep(10 * time.Millisecond)
++		}
++		r.Close()
++		time.Sleep(2 * time.Second)
++	})
++}
++
++// A browser or a game opens many at once, and the owner question takes a moment.
++func TestIncomingBurst(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.slowOwner(5 * time.Millisecond)
++		wait := func(app, peer int) {
++			time.Sleep(100 * time.Millisecond)
++			r.saw(t, app, peer, 0)
++		}
++		for n := range 30 {
++			r.from(inTCP(port(e.peer, 1000+n), e.local, inSYN, 1, 0, ""))
++		}
++		wait(30, 0)
++		for n := range 30 {
++			r.from(inUDP(port(e.peer, 1000+n), e.local, 20))
++		}
++		wait(30, 0)
++		for n := range 30 {
++			r.send(inUDP(e.local, port(e.peer, 1000+n), 20))
++		}
++		wait(0, 30)
++	})
++}
++
++// Other peers use up all questions. Another one still gets its own, for a new connection and a live conversation.
++func TestIncomingEveryPeerMayAsk(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.converse(t, e)
++		time.Sleep(time.Minute)
++		r.slowOwner(5 * time.Millisecond)
++		from := e.peer.Addr()
++		for peer := range int64(6) { // the last two find all questions in use
++			from = from.Next()
++			for n := range 500 {
++				r.fromPeer(66+peer, inTCP(netip.AddrPortFrom(from, uint16(n+1)), e.local, inSYN, 1, 0, ""))
++			}
++		}
++		r.table.mu.Lock()
++		asks := len(r.table.asks)
++		r.table.mu.Unlock()
++		if asks != incomingAsks+2*incomingAsksAlways {
++			t.Fatal("questions:", asks)
++		}
++		r.from(inTCP(e.peer, e.local, inSYN, 1, 0, ""))
++		r.from(inUDP(e.peer, e.local, 20))
++		time.Sleep(time.Second)
++		if mine := r.arrivedFrom(e.peer); mine != 2 {
++			t.Fatal("arrived:", mine)
++		}
++	})
++}
++
++// fill lets the peer hold datagrams until it, or all together, reach the limit.
++func (r *incomingRig) fill(t *testing.T, peer int64, from netip.Addr, to netip.AddrPort, limit int, held func() int) {
++	t.Helper()
++	at := netip.AddrPortFrom(from, 1000)
++	empty := len(inUDP(at, to, 0))
++	for n := 0; held() < limit && n < 120; n++ {
++		r.fromPeer(peer, inUDP(port(at, n/8), to, min(2900, limit-held()-empty)))
++	}
++	if held() != limit {
++		t.Fatal("not full:", held())
++	}
++}
++
++func (r *incomingRig) heldBy(peer int64) int {
++	r.table.mu.Lock()
++	defer r.table.mu.Unlock()
++	if peer == 0 {
++		return r.table.bytes
++	}
++	return r.table.peer(peer).bytes
++}
++
++// Others hold all the bytes there are. Another peer still gets its connection and its datagram, and a
++// live conversation is checked again: that takes no bytes.
++func TestIncomingEveryPeerMayHold(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		from := e.peer.Addr().Next()
++		live := inUDP(netip.AddrPortFrom(from, 3000), e.local, 20)
++		r.fromPeer(66, live)
++		r.saw(t, 1, 0, 0)
++		time.Sleep(6 * time.Second)
++		r.slowOwner(10 * time.Millisecond)
++		for peer := range int64(4) {
++			r.fill(t, 66+peer, from, e.local, incomingHeldPerPeer, func() int { return r.heldBy(66 + peer) })
++			from = from.Next()
++		}
++		r.from(inTCP(e.peer, e.local, inSYN, 1, 0, ""))
++		r.from(inUDP(e.peer, e.local, 20))
++		r.table.mu.Lock()
++		before := len(r.table.asks)
++		r.table.mu.Unlock()
++		r.fromPeer(66, live)
++		r.table.mu.Lock()
++		after := len(r.table.asks)
++		r.table.mu.Unlock()
++		if after != before+1 {
++			t.Fatal("the live conversation was not checked:", before, after)
++		}
++		time.Sleep(time.Second)
++		if mine := r.arrivedFrom(e.peer); mine != 2 {
++			t.Fatal("arrived:", mine)
++		}
++	})
++}
++
++// A repeated SYN takes the place of the one before, also when its peer holds all it may.
++func TestIncomingRepeatNeedsNoBytes(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.slowOwner(10 * time.Millisecond)
++		r.from(inTCP(e.peer, e.local, inSYN, 1, 0, ""))
++		r.fill(t, 1, e.peer.Addr(), e.local, incomingHeldPerPeer, func() int { return r.heldBy(1) })
++		r.from(inTCP(e.peer, e.local, inSYN, 7000, 0, ""))
++		time.Sleep(time.Second)
++		r.access.Lock()
++		defer r.access.Unlock()
++		var arrived []uint32
++		for _, raw := range r.app {
++			if p, _ := parseForwardPacket(raw); p.protocol == uint8(header.TCPProtocolNumber) {
++				arrived = append(arrived, header.TCP(p.transport).SequenceNumber())
++			}
++		}
++		if !slices.Equal(arrived, []uint32{7000}) {
++			t.Fatal("arrived:", arrived)
++		}
++	})
++}
++
++// A worker that is free goes to a peer that has none at work.
++func TestIncomingFreeWorkerGoesToTheOther(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.owner = func(flow IncomingFlow) (int32, IncomingVerdict) {
++			time.Sleep(time.Duration(flow.Remote.Port()) * time.Millisecond)
++			return 10001, IncomingAllowed
++		}
++		busy := e.peer.Addr().Next()
++		for _, ms := range []uint16{100, 700, 701, 702, 703} { // three at work, two wait
++			r.fromPeer(66, inTCP(netip.AddrPortFrom(busy, ms), e.local, inSYN, 1, 0, ""))
++		}
++		r.fromPeer(67, inTCP(netip.AddrPortFrom(busy.Next(), 704), e.local, inSYN, 1, 0, ""))
++		synctest.Wait()
++		r.from(inTCP(port(e.peer, 50), e.local, inSYN, 1, 0, ""))
++		time.Sleep(200 * time.Millisecond)
++		r.saw(t, 2, 0, 0) // the first of the busy peer, and ours
++		time.Sleep(2 * time.Second)
++	})
++}
++
++func TestIncomingHeldBytes(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.access.Lock()
++		r.owner = func(IncomingFlow) (int32, IncomingVerdict) {
++			time.Sleep(500 * time.Millisecond)
++			return 0, IncomingUnknown
++		}
++		r.access.Unlock()
++		for peer := range int64(6) {
++			for n := range 40 {
++				for _, piece := range inPieces(t, port(e.peer, int(peer)*100+n+1), e.local, n, 20000) {
++					r.fromPeer(peer, piece)
++				}
++			}
++			r.table.mu.Lock()
++			own, all := r.table.peers[peer].bytes, r.table.bytes
++			r.table.mu.Unlock()
++			if own > incomingHeldPerPeer || peer < 4 && own < incomingHeldPerPeer-24<<10 || all > incomingHeldInAll+6*incomingHeldAlways {
++				t.Fatal("held:", own, all)
++			}
++		}
++		time.Sleep(2 * time.Second)
++		if r.saw(t, 0, 0, 0); r.table.bytes != 0 || r.table.peers[0] != nil && r.table.peers[0].bytes != 0 {
++			t.Fatal("still held:", r.table.bytes)
++		}
++	})
++}
++
++func TestIncomingManyTuplesStayFlat(t *testing.T) {
++	e := inFamilies["v4"]
++	bubble(t, func(t *testing.T, r *incomingRig) {
++		r.setOwner(0, IncomingNobody)
++		var before, after runtime.MemStats
++		runtime.GC()
++		runtime.ReadMemStats(&before)
++		most := 0
++		for n := range 10000 {
++			r.fromPeer(int64(n%50), inUDP(port(e.peer, n+1), port(e.local, n%1000+1), 1000))
++			most = max(most, runtime.NumGoroutine())
++		}
++		synctest.Wait()
++		t.Log(r.questions(), "questions")
++		r.keepNothing()
++		runtime.GC()
++		runtime.ReadMemStats(&after)
++		grown := int64(after.HeapAlloc) - int64(before.HeapAlloc)
++		if t.Log("memory grew by", grown); grown > 1<<20 {
++			t.Fatal("too much")
++		}
++		if most > 100 || len(r.table.flows) != 0 || len(r.table.asks) != 0 || r.table.workers != 0 || r.table.bytes != 0 {
++			t.Fatal("goroutines, entries, questions, workers:", most, len(r.table.flows), len(r.table.asks), r.table.workers)
++		}
++	})
++}
++
++func TestIncomingClose(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.connect(t, e)
++		r.from(inTCP(e.peer, e.local, inACK, 101, 901, "abc"))
++		r.answered(e)
++		half := inEnds{port(e.peer, 2), e.local}
++		r.from(inTCP(half.peer, half.local, inSYN, 500, 0, ""))
++		r.saw(t, 3, 1, 0)
++		r.Close()
++		app, peer := r.saw(t, 2, 2, 0)
++		for _, raw := range app {
++			if p, _ := parseForwardPacket(raw); p.source == e.peer {
++				wantReset(t, raw, e.peer, e.local, inRST, 104, 0)
++			} else {
++				wantReset(t, raw, half.peer, half.local, inRST, 501, 0)
++			}
++		}
++		for _, raw := range peer {
++			if p, _ := parseForwardPacket(raw); p.destination == e.peer {
++				wantReset(t, raw, e.local, e.peer, inRST, 901, 0)
++			} else {
++				wantReset(t, raw, half.local, half.peer, inRST|inACK, 0, 501)
++			}
++		}
++		// Closed is today's path for the peer, silence for the app's UDP, and a reset for its TCP.
++		if r.from(inTCP(e.peer, e.local, inSYN, 1, 0, "")) || r.from(inUDP(e.peer, e.local, 20)) {
++			t.Fatal("taken while closed")
++		}
++		r.send(inUDP(e.local, e.peer, 20))
++		r.saw(t, 0, 0, 0)
++		r.send(inTCP(e.local, e.peer, inACK, 901, 104, "late"))
++		r.saw(t, 0, 0, 1)
++	})
++}
++
++// answered is converse without looking at what arrives.
++func (r *incomingRig) answered(e inEnds) {
++	r.from(inUDP(e.peer, e.local, 20))
++	synctest.Wait()
++	r.send(inUDP(e.local, e.peer, 20))
++}
++
++func TestIncomingEveryEndLeavesAMark(t *testing.T) {
++	ends := map[string]func(t *testing.T, r *incomingRig, e inEnds){
++		"close":  func(t *testing.T, r *incomingRig, e inEnds) { r.Close() },
++		"retire": func(t *testing.T, r *incomingRig, e inEnds) { r.Retire() },
++		"rearm":  func(t *testing.T, r *incomingRig, e inEnds) { r.open(t) },
++		"expiry": func(t *testing.T, r *incomingRig, e inEnds) { time.Sleep(31 * time.Minute) },
++		"rule": func(t *testing.T, r *incomingRig, e inEnds) {
++			r.forbidden.Store(true)
++			r.revision.Add(1)
++			if !r.from(inUDP(e.peer, e.local, 20)) {
++				t.Fatal("left to the ordinary path")
++			}
++		},
++		"identity": func(t *testing.T, r *incomingRig, e inEnds) {
++			r.state.Store(uint32(IncomingRevoked))
++			r.from(inUDP(e.peer, e.local, 20))
++		},
++		"owner": func(t *testing.T, r *incomingRig, e inEnds) {
++			time.Sleep(20 * time.Second)
++			r.setOwner(5, IncomingAllowed)
++			r.from(inUDP(e.peer, e.local, 20))
++			synctest.Wait()
++		},
++		"unreachable": func(t *testing.T, r *incomingRig, e inEnds) {
++			r.send(inError(t, e.local.Addr(), inUDP(e.peer, e.local, 20)))
++			r.saw(t, 0, 1, 0)
++		},
++	}
++	for name, end := range ends {
++		t.Run(name, func(t *testing.T) {
++			eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++				r.converse(t, e)
++				end(t, r, e)
++				r.send(inUDP(e.local, e.peer, 20))
++				r.send(inPieces(t, e.local, e.peer, 9, 3000)...)
++				r.saw(t, 0, 0, 0)
++				r.wantEntry(t, header.UDPProtocolNumber, e, false, true)
++				// Another peer port, or another port of the app, is another conversation.
++				r.send(inUDP(e.local, port(e.peer, 1), 20), inUDP(port(e.local, 1), e.peer, 20))
++				r.saw(t, 0, 0, 2)
++			})
++		})
++	}
++}
++
++func TestIncomingMarkOutlivesTheEngine(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.converse(t, e)
++		r.Retire()
++		next := newIncomingRig(r.table) // an engine without any incoming part in its config
++		next.send(inUDP(e.local, e.peer, 20))
++		if e.peer.Addr().Is4() { // the tunnel no longer has the address of the network
++			next.send(inUDP(netip.MustParseAddrPort("172.19.0.1:8080"), e.peer, 20))
++		}
++		next.saw(t, 0, 0, 0)
++		if r.Open(r.Instance(), r.NextArm(), r) {
++			t.Fatal("a retired engine opened")
++		}
++	})
++}
++
++func TestIncomingTalksEverySixMinutes(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.converse(t, e)
++		r.Close()
++		for range 60 {
++			time.Sleep(6 * time.Minute)
++			r.send(inUDP(e.local, e.peer, 20))
++			r.send(inPieces(t, e.local, e.peer, 9, 3000)...)
++		}
++		for range 31 * 60 {
++			time.Sleep(time.Second)
++			r.send(inUDP(e.local, e.peer, 20))
++		}
++		r.saw(t, 0, 0, 0)
++		time.Sleep(31 * time.Minute) // quiet for long enough
++		r.send(inUDP(e.local, e.peer, 20))
++		r.saw(t, 0, 0, 1)
++		if r.table.active.Load() != 0 {
++			t.Fatal("something is still looked up")
++		}
++	})
++}
++
++func TestIncomingMarksForAll(t *testing.T) {
++	e := inFamilies["v4"]
++	bubble(t, func(t *testing.T, r *incomingRig) {
++		from := func(peer, n int) netip.AddrPort {
++			return netip.AddrPortFrom(netip.AddrFrom4([4]byte{100, 64, 1, byte(peer)}), uint16(1000+n))
++		}
++		for peer := range 2 {
++			for n := range 1024 {
++				r.fromPeer(int64(peer), inUDP(from(peer, n), e.local, 1))
++				synctest.Wait()
++				r.send(inUDP(e.local, from(peer, n), 1))
++				synctest.Wait()
++			}
++			r.saw(t, 1024, 1024, 0)
++			r.Close()
++			r.open(t)
++		}
++		r.Close()
++		for peer := range 2 {
++			for n := range 1024 {
++				r.send(inUDP(e.local, from(peer, n), 1))
++			}
++		}
++		r.saw(t, 0, 0, 0)
++	})
++}
++
++func TestIncomingPauseAndIdentity(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.connect(t, e)
++		r.converse(t, e)
++		r.state.Store(uint32(IncomingPaused))
++		data, answer := inTCP(e.peer, e.local, inACK, 101, 901, "x"), inTCP(e.local, e.peer, inACK, 901, 101, "y")
++		if !r.from(data) || !r.from(inUDP(e.peer, e.local, 20)) {
++			t.Fatal("a live conversation was left to the ordinary path while paused")
++		}
++		r.send(answer, inUDP(e.local, e.peer, 20))
++		r.saw(t, 0, 0, 0)
++		if r.from(inTCP(port(e.peer, 1), e.local, inSYN, 1, 0, "")) {
++			t.Fatal("a new connection was taken while paused")
++		}
++		r.state.Store(uint32(IncomingReady))
++		r.from(data)
++		r.send(answer)
++		r.saw(t, 1, 1, 0)
++
++		r.state.Store(uint32(IncomingRevoked)) // signed in as somebody else
++		r.send(inUDP(e.local, e.peer, 20), answer)
++		app, _ := r.saw(t, 1, 0, 1) // the app's reset, its stray segment; nothing for the peer
++		wantReset(t, app[0], e.peer, e.local, inRST, 102, 0)
++		r.state.Store(uint32(IncomingReady))
++		if r.from(inTCP(e.peer, e.local, inSYN, 1, 0, "")) {
++			t.Fatal("open again without a new arm")
++		}
++		r.open(t)
++		r.connect(t, e)
++	})
++}
++
++func TestIncomingPausedWhileAsked(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.owner = func(IncomingFlow) (int32, IncomingVerdict) {
++			r.state.Store(uint32(IncomingPaused))
++			return 10001, IncomingAllowed
++		}
++		r.from(inUDP(e.peer, e.local, 20))
++		r.saw(t, 0, 0, 0)
++	})
++}
++
++// The network changes its mind between the lock and the send of an answer.
++func TestIncomingAsksTheStateBeforeSending(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.connect(t, e)
++		answer := inTCP(e.local, e.peer, inACK, 901, 101, "y")
++		r.onRevision = func() { r.state.Store(uint32(IncomingPaused)) }
++		r.send(answer)
++		r.saw(t, 0, 0, 0)
++		r.onRevision = nil
++		r.state.Store(uint32(IncomingReady))
++		asked := 0
++		r.onState = func() { // closed during the second question, the one just before the send
++			if asked++; asked == 2 {
++				r.Close()
++			}
++		}
++		r.send(answer)
++		synctest.Wait()
++		r.onState = nil
++		_, peer := r.saw(t, 1, 1, 0) // only the resets of the close
++		if p, _ := parseForwardPacket(peer[0]); p.tcpFlags&inRST == 0 || asked < 2 {
++			t.Fatal("the answer was sent, or nobody asked")
++		}
++	})
++}
++
++// Answers do not wait for the flow decisions of the ordinary path.
++func TestIncomingAnswersPassAPausedDispatcher(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.converse(t, e)
++		r.filter.dispatcher = NewForwardDispatcher(pendingTestPolicy{}, &pendingTestWriteback{}, nil, 0, 0)
++		r.filter.dispatcher.decisions.pauses = 1
++		r.send(inUDP(e.local, e.peer, 20), inUDP(e.local, port(e.peer, 1), 20))
++		r.saw(t, 0, 1, 0)
++		if !r.reply(inUDP(e.local, e.peer, 20), false) { // one that the kernel has to finish first is dropped
++			t.Fatal("left to the ordinary path")
++		}
++		r.saw(t, 0, 0, 0)
++	})
++}
++
++type echoTun struct {
++	GVisorTun
++	written int
++}
++
++func (e *echoTun) WritePacket(*stack.PacketBuffer) (int, error) { e.written++; return 0, nil }
++
++// What is for no single host goes back into the tunnel, but not IPv6 when the tunnel has an IPv6 address.
++func TestIPv6IsNotEchoed(t *testing.T) {
++	v4, v6 := inFamilies["v4"].local, inFamilies["v6"].local
++	broadcast := netip.MustParseAddr("172.19.0.3")
++	for _, own := range []netip.Addr{{}, v6.Addr()} {
++		for to, dropped := range map[string]bool{"224.0.0.251": false, "255.255.255.255": false, "169.254.1.1": false, broadcast.String(): false, "ff02::fb": true, "ff0e::1": true, "fe80::1": true} {
++			echo := new(echoTun)
++			r := newIncomingRig(newIncomingTable(func() int64 { return 0 }))
++			r.filter = &networkDispatcherFilter{NetworkDispatcher: r, writer: echo, broadcastAddress: broadcast, inet6Address: own}
++			from, address := v4, netip.MustParseAddr(to)
++			if address.Is6() {
++				from = v6
++			}
++			r.send(inUDP(from, netip.AddrPortFrom(address, 5353), 20))
++			want := 1
++			if dropped && own.IsValid() {
++				want = 0
++			}
++			if echo.written != want || len(r.ordinary) != 0 {
++				t.Errorf("to %s with own address %v: written %d, want %d, passed on %d", to, own, echo.written, want, len(r.ordinary))
++			}
++		}
++	}
++}
++
++// Packets that are cut off, or lie about their lengths, with live conversations and a mark in the table.
++func TestIncomingOddPackets(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.connect(t, e)
++		r.converse(t, e)
++		r.owner = func(flow IncomingFlow) (int32, IncomingVerdict) {
++			if flow.Local != e.local {
++				return 0, IncomingRefused
++			}
++			return 10001, IncomingAllowed
++		}
++		in := append(inPieces(t, e.peer, e.local, 7, 3000), inTCP(e.peer, e.local, inACK, 101, 901, "x"), inUDP(e.peer, e.local, 20),
++			inTCP(port(e.peer, 1), e.local, inSYN, 1, 0, ""), inError(t, e.peer.Addr(), inUDP(e.local, e.peer, 20)), inError(t, e.peer.Addr(), inTCP(e.local, e.peer, inACK, 1, 1, "")))
++		out := append(inPieces(t, e.local, e.peer, 7, 3000), inTCP(e.local, e.peer, inACK, 901, 101, "y"), inUDP(e.local, e.peer, 20),
++			inTCP(e.local, port(e.peer, 1), inSYN|inACK, 1, 2, ""), inError(t, e.local.Addr(), inUDP(e.peer, e.local, 20)))
++		random := rand.New(rand.NewPCG(1, 2))
++		odd := func(packets [][]byte) []byte {
++			raw := bytes.Clone(packets[random.IntN(len(packets))])
++			for range random.IntN(4) {
++				raw[random.IntN(min(len(raw), 90))] = byte(random.Uint32())
++			}
++			if random.IntN(3) == 0 {
++				raw = raw[:random.IntN(len(raw)+1)]
++			}
++			return raw
++		}
++		for n := range 20000 {
++			r.from(odd(in))
++			r.reply(odd(out), random.IntN(8) != 0)
++			if n%100 == 0 {
++				synctest.Wait()
++				r.table.check(t)
++				for _, raw := range r.app { // that the source is the peer's own is for the caller to check
++					if p, ok := parseForwardPacket(raw); !ok || p.destination.Addr() != e.local.Addr() {
++						t.Fatalf("delivered: %x", raw)
++					}
++				}
++				for _, raw := range r.peer { // answers, or the refusal of a question
++					if p, ok := parseForwardPacket(raw); !ok || p.source.Addr() != e.local.Addr() && p.tcpFlags&inRST == 0 {
++						t.Fatalf("sent: %x", raw)
++					}
++				}
++				r.keepNothing()
++				time.Sleep(200 * time.Millisecond)
++			}
++		}
++	})
++}
++
++func TestIncomingIdentityChangesWhileAsked(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.owner = func(IncomingFlow) (int32, IncomingVerdict) {
++			r.state.Store(uint32(IncomingRevoked))
++			return 0, IncomingRefused
++		}
++		r.from(inTCP(e.peer, e.local, inSYN, 1, 0, ""))
++		r.saw(t, 0, 0, 0) // no reset either
++		r.state.Store(uint32(IncomingReady))
++		if r.from(inTCP(e.peer, e.local, inSYN, 1, 0, "")) {
++			t.Fatal("open again without a new arm")
++		}
++	})
++}
++
++func TestIncomingRuleGone(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		peer := func() { r.from(inTCP(e.peer, e.local, inACK, 101, 901, "x")); r.from(inUDP(e.peer, e.local, 20)) }
++		app := func() { r.send(inTCP(e.local, e.peer, inACK, 901, 101, "y"), inUDP(e.local, e.peer, 20)) }
++		for _, packets := range []func(){peer, app} {
++			r.connect(t, e)
++			r.converse(t, e)
++			r.revision.Add(1) // changed, but still allowed
++			peer()
++			app()
++			r.saw(t, 2, 2, 0)
++			r.forbidden.Store(true)
++			r.revision.Add(1)
++			packets()
++			r.saw(t, 0, 0, 0)
++			r.wantEntry(t, header.TCPProtocolNumber, e, false, false)
++			r.wantEntry(t, header.UDPProtocolNumber, e, false, true)
++			r.forbidden.Store(false)
++		}
++		// The address now belongs to another node.
++		r.converse(t, e)
++		r.fromPeer(2, inUDP(e.peer, e.local, 20))
++		r.saw(t, 0, 0, 0)
++	})
++}
++
++func TestIncomingCloseDuringQuestion(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		r.slowOwner(500 * time.Millisecond)
++		r.from(inUDP(e.peer, e.local, 20))
++		r.from(inTCP(e.peer, e.local, inSYN, 1, 0, ""))
++		time.Sleep(100 * time.Millisecond)
++		began := time.Now()
++		r.Close()
++		r.open(t)
++		r.setOwner(10001, IncomingAllowed)
++		r.connect(t, e) // the same ports again, and the old question is still out
++		if time.Since(began) != 0 {
++			t.Fatal("waited for the question")
++		}
++		time.Sleep(time.Second)
++		r.saw(t, 0, 0, 0)
++	})
++}
++
++func TestIncomingCloseBetweenHeld(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		for _, end := range []func(){func() { r.state.Store(uint32(IncomingRevoked)) }, r.Close} {
++			r.state.Store(uint32(IncomingReady))
++			r.open(t)
++			r.converse(t, e)
++			time.Sleep(time.Minute)
++			r.onWrite = end
++			r.slowOwner(10 * time.Millisecond) // so that both are held
++			r.from(inUDP(e.peer, e.local, 20))
++			r.send(inUDP(e.local, e.peer, 20))
++			time.Sleep(20 * time.Millisecond)
++			r.setOwner(10001, IncomingAllowed)
++			r.saw(t, 1, 0, 0)
++			r.onWrite = nil
++		}
++	})
++}
++
++// Off during the first write of what waited for the owner: the rest stays away, and a connection still ends on both sides.
++func TestIncomingCloseBetweenPackets(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		var several [][]byte
++		for range incomingHeldPackets {
++			several = append(several, inUDP(e.peer, e.local, 20))
++		}
++		for _, held := range [][][]byte{several, inPieces(t, e.peer, e.local, 7, 9000)} {
++			r.open(t)
++			r.connect(t, e)
++			r.slowOwner(10 * time.Millisecond) // so that all are held
++			for _, packet := range held {
++				r.from(packet)
++			}
++			r.onWrite = r.Close
++			time.Sleep(20 * time.Millisecond)
++			app, peer := r.saw(t, 2, 1, 0)
++			first := slices.IndexFunc(app, func(raw []byte) bool { return bytes.Equal(raw, held[0]) })
++			if first < 0 {
++				t.Fatal("not the first packet")
++			}
++			wantReset(t, app[1-first], e.peer, e.local, inRST, 101, 0)
++			wantReset(t, peer[0], e.local, e.peer, inRST, 901, 0)
++			r.onWrite = nil
++			r.setOwner(10001, IncomingAllowed)
++			time.Sleep(time.Hour) // the marks are gone
++		}
++	})
++}
++
++// Two conversations want to write at once: off lets only the packet through that is under way.
++func TestIncomingCloseWhileOthersWaitToWrite(t *testing.T) {
++	// Not in a bubble of synctest, which does not see that somebody waits for a lock. No time passes for the table:
++	// nothing is too late, however busy the machine is.
++	r := newIncomingRig(newIncomingTable(func() int64 { return 0 }))
++	r.open(t)
++	defer r.Retire()
++	e := inFamilies["v4"]
++	both := []inEnds{e, {port(e.peer, 2), e.local}}
++	answer, began, written := make(chan struct{}), make(chan struct{}, 2*incomingHeldPackets), make(chan struct{})
++	r.owner = func(IncomingFlow) (int32, IncomingVerdict) { <-answer; return 10001, IncomingAllowed }
++	r.onWrite = func() { began <- struct{}{}; <-written }
++	for _, from := range both {
++		for range incomingHeldPackets {
++			r.from(inUDP(from.peer, from.local, 20))
++		}
++	}
++	close(answer)
++	for n, from := range both {
++		for live, tries := false, 0; !live; tries++ {
++			if time.Sleep(time.Millisecond); tries == 5000 {
++				t.Fatal("not let in:", n)
++			}
++			live, _ = r.entry(header.UDPProtocolNumber, from)
++		}
++	}
++	<-began                           // one is writing
++	time.Sleep(50 * time.Millisecond) // the other one gets to the lock
++	r.Close()
++	close(written)
++	r.writes.Wait()
++	r.access.Lock()
++	defer r.access.Unlock()
++	if len(r.app) != 1 {
++		t.Fatal("arrived:", len(r.app))
++	}
++}
++
++func TestIncomingOpenRules(t *testing.T) {
++	bubble(t, func(t *testing.T, r *incomingRig) {
++		early := r.NextArm()
++		other := newIncomingRig(r.table)
++		if other.Open(r.Instance(), r.NextArm(), other) || other.Open(other.Instance(), r.NextArm()+1000, other) {
++			t.Fatal("opened for another engine, or with a number never given")
++		}
++		if !other.Open(other.Instance(), early, other) { // decided before this engine existed
++			t.Fatal("did not open")
++		}
++		if other.Open(other.Instance(), early, other) {
++			t.Fatal("one number opened twice")
++		}
++		other.open(t)
++		if other.Open(other.Instance(), early, other) {
++			t.Fatal("an older number replaced a newer one")
++		}
++		early = r.NextArm()
++		r.Close()
++		for _, engine := range []*incomingRig{r, other, newIncomingRig(r.table)} {
++			if current, _ := engine.current(); current != nil || engine.Open(engine.Instance(), early, engine) {
++				t.Fatal("open after off")
++			}
++		}
++	})
++}
++
++func TestIncomingOldEngineClosesLate(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		next, first := newIncomingRig(r.table), inEnds{port(e.peer, 1), e.local}
++		r.connect(t, first)
++		r.converse(t, first)
++		next.open(t)
++		next.connect(t, e)
++		next.converse(t, e)
++		r.Retire()
++		r.saw(t, 1, 1, 0)
++		next.from(inTCP(e.peer, e.local, inACK, 101, 901, "x"))
++		next.from(inUDP(e.peer, e.local, 20))
++		next.send(inTCP(e.local, e.peer, inACK, 901, 102, "y"), inUDP(e.local, e.peer, 20), inUDP(e.local, first.peer, 20))
++		next.saw(t, 2, 2, 0)
++		next.Close()
++		next.saw(t, 1, 1, 0)
++		next.wantEntry(t, header.UDPProtocolNumber, e, false, true)
++	})
++}
++
++func newRealIncomingRig(t testing.TB) *incomingRig {
++	r := newIncomingRig(newIncomingTable(func() int64 { return int64(time.Since(incomingEpoch)) }))
++	r.open(t)
++	t.Cleanup(r.Retire)
++	return r
++}
++
++func TestIncomingOpenCloseRace(t *testing.T) {
++	r := newRealIncomingRig(t)
++	for n := range 1000 {
++		arm := r.NextArm()
++		var both sync.WaitGroup
++		both.Go(func() { r.Open(r.Instance(), arm, r) })
++		both.Go(r.Close)
++		both.Wait()
++		if current, _ := r.current(); current != nil {
++			t.Fatal("open after a close, round", n)
++		}
++	}
++}
++
++// The app answers whatever reaches it, at once and once more after the close.
++func TestIncomingAnswerRacesClose(t *testing.T) {
++	r := newRealIncomingRig(t)
++	e := inFamilies["v4"]
++	answer := func(p netip.AddrPort) { r.send(inUDP(e.local, p, 20)) }
++	late := 0
++	for n := range 1000 {
++		r.Close()
++		r.open(t)
++		from := port(e.peer, 1000+n)
++		asked := make(chan struct{})
++		r.access.Lock()
++		r.owner = func(IncomingFlow) (int32, IncomingVerdict) { close(asked); return 10001, IncomingAllowed }
++		r.app, r.peer = nil, nil
++		r.access.Unlock()
++		r.from(inUDP(from, e.local, 20))
++		<-asked
++		for range n % 50 {
++			runtime.Gosched()
++		}
++		r.Close()
++		for r.busy() {
++			runtime.Gosched()
++		}
++		r.writes.Wait()
++		r.access.Lock()
++		delivered := len(r.app) != 0
++		r.owner = func(IncomingFlow) (int32, IncomingVerdict) { return 10001, IncomingAllowed }
++		r.access.Unlock()
++		if delivered {
++			answer(from)
++			late++
++		}
++	}
++	t.Log("delivered just before the close:", late)
++	r.access.Lock()
++	defer r.access.Unlock()
++	if len(r.peer) != 0 || len(r.ordinary) != 0 {
++		t.Fatal("answers got out:", len(r.peer), len(r.ordinary))
++	}
++}
++
++// One mark is replaced again and again: the outgoing side never sees an empty table.
++func TestIncomingReplacedMarkIsNeverMissed(t *testing.T) {
++	r := newRealIncomingRig(t)
++	e := inFamilies["v4"]
++	key := flowKey{uint8(header.UDPProtocolNumber), e.peer, netip.AddrPortFrom(netip.Addr{}, e.local.Port())}
++	replace := func() {
++		r.table.mu.Lock()
++		defer r.table.mu.Unlock()
++		r.table.insert(&incomingEntry{key: key, peer: 1})
++	}
++	replace()
++	var done atomic.Bool
++	var replacing sync.WaitGroup
++	replacing.Go(func() {
++		for range 200000 {
++			replace()
++		}
++		done.Store(true)
++	})
++	for !done.Load() {
++		if r.table.active.Load() == 0 {
++			t.Error("empty for a moment")
++			break
++		}
++	}
++	replacing.Wait()
++}
++
++func (r *incomingRig) busy() bool {
++	r.table.mu.Lock()
++	defer r.table.mu.Unlock()
++	return r.table.workers != 0
++}
++
++func TestIncomingCloseUnderLoad(t *testing.T) {
++	r := newRealIncomingRig(t)
++	e := inFamilies["v4"]
++	var stop atomic.Bool
++	var load sync.WaitGroup
++	for g := range 8 {
++		load.Go(func() {
++			for n := 0; !stop.Load(); n++ {
++				from := port(e.peer, 1000+g*1000+n%900)
++				if g%2 == 0 {
++					r.fromPeer(int64(g), inUDP(from, e.local, 100))
++					r.send(inUDP(e.local, from, 100))
++				} else {
++					r.fromPeer(int64(g), inTCP(from, e.local, inSYN, 1, 0, ""))
++					r.send(inTCP(e.local, from, inSYN|inACK, 1, 2, ""))
++				}
++			}
++		})
++	}
++	var took []time.Duration
++	for range 100 {
++		time.Sleep(2 * time.Millisecond)
++		began := time.Now()
++		r.Close()
++		took = append(took, time.Since(began))
++		r.table.mu.Lock()
++		for _, f := range r.table.flows {
++			if f.arm != nil {
++				t.Error("an entry survived the close")
++				break
++			}
++		}
++		r.table.mu.Unlock()
++		r.keepNothing()
++		r.open(t)
++	}
++	r.Retire()
++	stop.Store(true)
++	load.Wait()
++	slices.Sort(took)
++	if t.Log("close took", took[50], took[98], took[99]); took[98] > 100*time.Millisecond { // one hiccup of a busy machine is allowed
++		t.Error("too slow")
++	}
++}
++
++func (r *incomingRig) keepNothing() {
++	r.access.Lock()
++	defer r.access.Unlock()
++	r.app, r.peer, r.ordinary, r.asked, r.sentTo = nil, nil, nil, nil, nil
++}
++
++func TestIncomingCloseDuringWrite(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		start := time.Now()
++		r := newIncomingRig(newIncomingTable(func() int64 { return int64(time.Since(start)) }))
++		r.open(t)
++		e := inFamilies["v4"]
++		r.connect(t, e)
++		var closed atomic.Bool
++		r.onWrite = func() {
++			time.Sleep(10 * time.Second)
++			if closed.Load() {
++				t.Error("a write after the engine closed")
++			}
++		}
++		go r.from(inTCP(e.peer, e.local, inACK, 101, 901, "slow"))
++		synctest.Wait()
++		began := time.Now()
++		r.Close()
++		if time.Since(began) != 0 {
++			t.Fatal("close waited for the write")
++		}
++		if err := (&GVisor{incoming: r.Incoming}).Close(); err != nil {
++			t.Fatal(err)
++		}
++		closed.Store(true)
++		r.from(inTCP(e.peer, e.local, inSYN, 1, 0, ""))
++		r.send(inTCP(e.local, e.peer, inACK, 1, 1, ""))
++		r.saw(t, 2, 1, 1) // the slow segment and both resets came before the end; the app's stray goes its ordinary way
++	})
++}
++
++type incomingWay int
++
++const (
++	fromPeer incomingWay = iota
++	toPeer
++	toApp
++)
++
++// Two real network stacks, the peer's and the device's, with this code between them.
++type incomingLine struct {
++	*incomingRig
++	ends             inEnds
++	peerIP, deviceIP *stack.Stack
++	toDevice, toPeer *channel.Endpoint
++	network          func(way incomingWay, packet []byte) bool // whether a packet arrives
++}
++
++func (l *incomingLine) WriteReturnPackets(packets [][]byte) error {
++	for _, packet := range packets {
++		if l.network == nil || l.network(toApp, packet) {
++			inject(l.toDevice, packet)
++		}
++	}
++	return nil
++}
++func (l *incomingLine) SendToPeer(_ int64, packet []byte) error {
++	if l.network == nil || l.network(toPeer, packet) {
++		inject(l.toPeer, packet)
++	}
++	return nil
++}
++
++func inject(ep *channel.Endpoint, packet []byte) {
++	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(bytes.Clone(packet))})
++	defer pkt.DecRef()
++	if header.IPVersion(packet) == header.IPv4Version {
++		ep.InjectInbound(tcpip.NetworkProtocolNumber(header.IPv4ProtocolNumber), pkt)
++	} else {
++		ep.InjectInbound(tcpip.NetworkProtocolNumber(header.IPv6ProtocolNumber), pkt)
++	}
++}
++
++func eachLine(t *testing.T, test func(t *testing.T, l *incomingLine)) {
++	for name, e := range inFamilies {
++		t.Run(name, func(t *testing.T) {
++			l := &incomingLine{incomingRig: newIncomingRig(newIncomingTable(func() int64 { return int64(time.Since(incomingEpoch)) })), ends: e}
++			l.writeback = l
++			ctx, stop := context.WithCancel(context.Background())
++			var pumps sync.WaitGroup
++			end := func(out func([]byte)) (*channel.Endpoint, *stack.Stack) {
++				ep := channel.New(4096, 1280, "")
++				ip, err := NewGVisorStack(ep)
++				if err != nil {
++					t.Fatal(err)
++				}
++				pumps.Go(func() {
++					for pkt := ep.ReadContext(ctx); pkt != nil; pkt = ep.ReadContext(ctx) {
++						whole := pkt.ToBuffer()
++						out(whole.Flatten())
++						pkt.DecRef()
++					}
++				})
++				t.Cleanup(func() { ip.Close(); stop(); pumps.Wait() })
++				return ep, ip
++			}
++			l.toPeer, l.peerIP = end(func(packet []byte) {
++				if l.network == nil || l.network(fromPeer, packet) {
++					l.from(packet)
++				}
++			})
++			l.toDevice, l.deviceIP = end(func(packet []byte) { l.send(packet) })
++			if !l.Open(l.Instance(), l.NextArm(), l) {
++				t.Fatal("did not open")
++			}
++			test(t, l)
++			l.Retire()
++			l.writes.Wait()
++		})
++	}
++}
++
++func inAddress(a netip.AddrPort) (tcpip.FullAddress, tcpip.NetworkProtocolNumber) {
++	protocol := tcpip.NetworkProtocolNumber(header.IPv4ProtocolNumber)
++	if a.Addr().Is6() {
++		protocol = tcpip.NetworkProtocolNumber(header.IPv6ProtocolNumber)
++	}
++	return tcpip.FullAddress{NIC: DefaultNIC, Addr: AddressFromAddr(a.Addr()), Port: a.Port()}, protocol
++}
++
++func (l *incomingLine) dial(t *testing.T) *gonet.TCPConn {
++	t.Helper()
++	local, protocol := inAddress(port(l.ends.peer, 0))
++	remote, _ := inAddress(l.ends.local)
++	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
++	defer cancel()
++	conn, err := gonet.DialTCPWithBind(ctx, l.peerIP, local, remote, protocol)
++	if err != nil {
++		t.Fatal(err)
++	}
++	_ = conn.SetDeadline(time.Now().Add(time.Minute))
++	return conn
++}
++
++func (l *incomingLine) listen(t *testing.T) {
++	t.Helper()
++	at, protocol := inAddress(l.ends.local)
++	listener, err := gonet.ListenTCP(l.deviceIP, at, protocol)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = listener.Close() })
++	go func() {
++		for {
++			conn, err := listener.Accept()
++			if err != nil {
++				return
++			}
++			go func() {
++				_, _ = io.Copy(conn, conn)
++				_ = conn.Close()
++			}()
++		}
++	}()
++}
++
++// The network loses packets, both sides go on sending: nothing of it passes once it is closed.
++func TestIncomingRealTCPCloseWithLoss(t *testing.T) {
++	eachLine(t, func(t *testing.T, l *incomingLine) {
++		for _, ip := range []*stack.Stack{l.peerIP, l.deviceIP} { // a lost SYN would make the pauses too long to see three tries
++			pause := tcpip.TCPMaxRTOOption(time.Second)
++			if err := ip.SetTransportProtocolOption(tcp.ProtocolNumber, &pause); err != nil {
++				t.Fatal(err)
++			}
++		}
++		var tries, passed atomic.Int64
++		var closed atomic.Bool
++		l.network = func(way incomingWay, packet []byte) bool {
++			p, _ := parseForwardPacket(packet)
++			if closed.Load() && len(p.transport) > int(header.TCP(p.transport).DataOffset()) {
++				if tries.Add(1); way != fromPeer {
++					passed.Add(1)
++				}
++			}
++			return way == toApp || p.tcpFlags&inRST == 0 && rand.IntN(20) != 0 // the peer hears of no reset
++		}
++		l.listen(t)
++		conn := l.dial(t)
++		go func() { _, _ = io.Copy(conn, rand.NewChaCha8([32]byte{1})) }()
++		if _, err := io.CopyN(io.Discard, conn, 1<<17); err != nil {
++			t.Fatal(err)
++		}
++		l.Close()
++		time.Sleep(50 * time.Millisecond) // what was under way
++		closed.Store(true)
++		for began := time.Now(); time.Since(began) < 5*time.Second || tries.Load() < 3 && time.Since(began) < 30*time.Second; {
++			time.Sleep(100 * time.Millisecond)
++		}
++		if tries.Load() < 3 || passed.Load() != 0 {
++			t.Fatal("tries:", tries.Load(), "passed:", passed.Load())
++		}
++		conn.Close()
++	})
++}
++
++func TestIncomingRealTCP(t *testing.T) {
++	eachLine(t, func(t *testing.T, l *incomingLine) {
++		l.listen(t)
++		conn := l.dial(t)
++		sent, got := sha256.New(), sha256.New()
++		const size = 5 << 20
++		go func() {
++			source := rand.NewChaCha8([32]byte{1})
++			_, _ = io.Copy(conn, io.TeeReader(io.LimitReader(source, size), sent))
++			_ = conn.CloseWrite()
++		}()
++		if n, err := io.Copy(got, conn); err != nil || n != size {
++			t.Fatal(n, err)
++		}
++		if !bytes.Equal(sent.Sum(nil), got.Sum(nil)) {
++			t.Fatal("not what was sent")
++		}
++		_ = conn.Close()
++		// Far more short connections than one peer has places.
++		var clients sync.WaitGroup
++		for range 5 {
++			clients.Go(func() {
++				for range 100 {
++					conn := l.dial(t)
++					_, _ = conn.Write([]byte("ping"))
++					_ = conn.CloseWrite()
++					if answer, err := io.ReadAll(conn); err != nil || string(answer) != "ping" {
++						t.Errorf("%q %v", answer, err)
++					}
++					_ = conn.Close()
++				}
++			})
++		}
++		clients.Wait()
++		// Closing ends both sides at once.
++		conn = l.dial(t)
++		_, _ = conn.Write([]byte("ping"))
++		_, _ = io.ReadFull(conn, make([]byte, 4))
++		began := time.Now()
++		l.Close()
++		if _, err := conn.Read(make([]byte, 1)); err == nil || time.Since(began) > time.Second {
++			t.Fatal("the peer was not told", err, time.Since(began))
++		}
++	})
++}
++
++func TestIncomingRealUDP(t *testing.T) {
++	eachLine(t, func(t *testing.T, l *incomingLine) {
++		at, protocol := inAddress(l.ends.local)
++		from, _ := inAddress(l.ends.peer)
++		server, err := gonet.DialUDP(l.deviceIP, &at, nil, protocol)
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer server.Close()
++		client, err := gonet.DialUDP(l.peerIP, &from, &at, protocol)
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer client.Close()
++		go func() {
++			b := make([]byte, 65535)
++			for {
++				n, from, err := server.ReadFrom(b)
++				if err != nil {
++					return
++				}
++				_, _ = server.WriteTo(b[:n], from)
++			}
++		}()
++		for _, size := range []int{1, 3000, 20000, 3000} {
++			question, answer := bytes.Repeat([]byte{byte(size)}, size), make([]byte, 65535)
++			_, _ = client.Write(question)
++			_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
++			if n, err := client.Read(answer); err != nil || !bytes.Equal(answer[:n], question) {
++				t.Fatal(size, n, err)
++			}
++		}
++	})
++}
+diff --git a/stack_gvisor.go b/stack_gvisor.go
+index 7eb0427..9cd2641 100644
+--- a/stack_gvisor.go
++++ b/stack_gvisor.go
+@@ -43,6 +43,7 @@ type GVisor struct {
+ 	stack                *stack.Stack
+ 	endpoint             stack.LinkEndpoint
+ 	dispatcher           *ForwardDispatcher
++	incoming             *Incoming
+ 	transportDecisions   [3]flowDecisionQueue
+ 	icmpForwarder        *ICMPForwarder
+ 	udpForwarder         *UDPForwarder
+@@ -92,6 +93,7 @@ func NewGVisor(
+ 		broadcastAddr: BroadcastAddr(options.TunOptions.Inet4Address),
+ 		handler:       options.Handler,
+ 		logger:        options.Logger,
++		incoming:      newIncoming(incomingShared, &gvisorWriteback{tun: gTun}),
+ 	}
+ 	return gStack, nil
+ }
+@@ -102,13 +104,14 @@ func (t *GVisor) Start() error {
+ 		return err
+ 	}
+ 	if t.handler != nil {
+-		t.dispatcher = NewForwardDispatcher(t.handler, &gvisorWriteback{tun: t.tun}, t.logger, t.udpNATOptions.Timeout, t.icmpTimeout)
++		t.dispatcher = NewForwardDispatcher(t.handler, t.incoming.writeback, t.logger, t.udpNATOptions.Timeout, t.icmpTimeout)
+ 	}
+ 	linkEndpoint = &LinkEndpointFilter{
+ 		LinkEndpoint:         linkEndpoint,
+ 		BroadcastAddress:     t.broadcastAddr,
+ 		Writer:               t.tun,
+ 		Dispatcher:           t.dispatcher,
++		Incoming:             t.incoming,
+ 		Inet4Address:         t.inet4Address,
+ 		Inet6Address:         t.inet6Address,
+ 		Inet4LoopbackAddress: t.inet4LoopbackAddress,
+@@ -220,7 +223,14 @@ func (t *GVisor) retireDecisions(closing, network bool) {
+ 	}
+ }
+ 
++// Incoming is the way in for the peers of a private network.
++func (t *GVisor) Incoming() *Incoming { return t.incoming }
++
+ func (t *GVisor) Close() error {
++	if t.incoming != nil {
++		t.incoming.Retire()
++		t.incoming.writes.Wait() // the tunnel's descriptor is closed next
++	}
+ 	t.retireDecisions(true, false)
+ 	if t.dispatcher != nil {
+ 		t.dispatcher.decisions.workers.Wait()
+diff --git a/stack_gvisor_filter.go b/stack_gvisor_filter.go
+index 36faf05..a150b91 100644
+--- a/stack_gvisor_filter.go
++++ b/stack_gvisor_filter.go
+@@ -20,6 +20,7 @@ type LinkEndpointFilter struct {
+ 	BroadcastAddress     netip.Addr
+ 	Writer               GVisorTun
+ 	Dispatcher           *ForwardDispatcher
++	Incoming             *Incoming
+ 	Inet4Address         netip.Addr
+ 	Inet6Address         netip.Addr
+ 	Inet4LoopbackAddress []netip.Addr
+@@ -36,6 +37,7 @@ func (w *LinkEndpointFilter) Attach(dispatcher stack.NetworkDispatcher) {
+ 		broadcastAddress:     w.BroadcastAddress,
+ 		writer:               w.Writer,
+ 		dispatcher:           w.Dispatcher,
++		incoming:             w.Incoming,
+ 		inet4Address:         w.Inet4Address,
+ 		inet6Address:         w.Inet6Address,
+ 		inet4LoopbackAddress: w.Inet4LoopbackAddress,
+@@ -50,6 +52,7 @@ type networkDispatcherFilter struct {
+ 	broadcastAddress     netip.Addr
+ 	writer               GVisorTun
+ 	dispatcher           *ForwardDispatcher
++	incoming             *Incoming
+ 	inet4Address         netip.Addr
+ 	inet6Address         netip.Addr
+ 	inet4LoopbackAddress []netip.Addr
+@@ -57,6 +60,11 @@ type networkDispatcherFilter struct {
+ }
+ 
+ func (w *networkDispatcherFilter) DeliverNetworkPacket(protocol tcpip.NetworkProtocolNumber, pkt *stack.PacketBuffer) {
++	if w.incoming != nil && w.incoming.table.active.Load() != 0 {
++		if view, loaded := pkt.Data().PullUp(pkt.Data().Size()); loaded && w.incoming.reply(view, pkt.GSOOptions.Type == stack.GSONone && !pkt.GSOOptions.NeedsCsum) {
++			return
++		}
++	}
+ 	if w.dispatcher != nil && w.dispatcher.deferred != nil {
+ 		w.dispatcher.decisions.mu.Lock()
+ 		defer w.dispatcher.decisions.mu.Unlock()
+@@ -84,7 +92,9 @@ func (w *networkDispatcherFilter) deliverLocked(protocol tcpip.NetworkProtocolNu
+ 	}
+ 	destination := AddrFromAddress(network.DestinationAddress())
+ 	if destination == w.broadcastAddress || !destination.IsGlobalUnicast() {
+-		w.writer.WritePacket(pkt)
++		if protocol == header.IPv4ProtocolNumber || !w.inet6Address.IsValid() { // else no rule would ever see it
++			w.writer.WritePacket(pkt)
++		}
+ 		return
+ 	}
+ 	if w.dispatcher != nil && pkt.GSOOptions.Type == stack.GSONone && !pkt.GSOOptions.NeedsCsum {
