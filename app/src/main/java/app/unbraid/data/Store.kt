@@ -319,7 +319,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
                     synchronized(this) { synchronized(changing) {
                         changed = _setup.value !== before
                         if (changed || _unreadable.value || localChoices !== local || !tmp.renameTo(File(dir, SETUP))) false
-                        else { _setup.value = next; true }
+                        else { _setup.value = next; true } // not [told]: only app signatures were added, no app or route changed
                     } }
                 } finally { tmp.delete() }
             }
@@ -378,6 +378,9 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
 
     /** A service start uses the setup and the restore generation published together. */
     internal fun policySnapshot(): Pair<Setup, Long> = synchronized(publishingRestore) { _setup.value to restoreGeneration }
+
+    /** The setup once every change under way is published: whoever [onSetupAccepted] told of a new one is waited for. */
+    internal fun settledSetup(): Setup = synchronized(changing) { _setup.value }
 
     /** Replace exactly the reviewed setup. Report acceptance separately from writing it to disk. */
     @Synchronized
@@ -766,6 +769,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
             if (!safely { write(SIGN_INS, json.encodeToString(datesSer, signIns() + (provider to System.currentTimeMillis()))) }) Log.w("Unbraid", "store: sign-in time not saved")
         }
         _accounts.update { if (blob == null) it - provider else it + (provider to blob) }
+        if (blob == null) inboundFenced() // its tunnels go: until the engine runs without them, nothing is let in
         val ok = saveAccounts()
         if (blob == null) rememberLinks(emptyMap())
         return ok

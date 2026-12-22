@@ -152,7 +152,7 @@ class DisguiseReplayTest {
         assertTrue(vpn.contains("LinkPicker.tightensDisguise(applied, s)"))
         // A restore that had to block plain routes is retried once Disguise is off again, never left blocked.
         assertTrue(vpn.contains("if (input.links.size != restored.links.size) policyRecovery.reduced()"))
-        assertTrue(vpn.contains("policyRecovery.reloadNeeded(ranRestores != store.restoreGeneration, s != applied || a != appliedAccounts, (s to a) == rejected)"))
+        assertTrue(vpn.contains("policyRecovery.reloadNeeded(ranRestores != store.restoreGeneration, s != applied || a != appliedAccounts, rejected?.same(s, a) == true)"))
         assertTrue(vpn.contains("policyRecovery.applied()"))
     }
 }

@@ -53,6 +53,9 @@ class Unbraid : Application() {
         super.onCreate()
         store = Store(this)
         store.onTaildropFence = { purge -> app.unbraid.vpn.UnbraidVpn.taildropFenced(purge) } // every revocation reaches the engine gate at once
+        // Both end incoming connections at once, whatever changed; what may be let in again is judged afterwards.
+        store.onInboundFence = { app.unbraid.vpn.UnbraidVpn.closeInbound() }
+        store.onSetupAccepted = { _, _ -> app.unbraid.vpn.UnbraidVpn.closeInbound() }
         app.unbraid.data.Catalog.published = store::catalogDate
         app.unbraid.data.Providers.opt = { p, k -> store.setup.value.opt(p, k) }
         val connectivity = getSystemService(android.net.ConnectivityManager::class.java)

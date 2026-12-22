@@ -57,6 +57,7 @@ import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.RoutePrefix
 import io.nekohasekai.libbox.StringIterator
+import io.nekohasekai.libbox.TailnetInboundOwner
 import io.nekohasekai.libbox.TailscalePingHandler
 import io.nekohasekai.libbox.TailscalePingResult
 import io.nekohasekai.libbox.TailscaleStatusHandler
@@ -76,6 +77,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -179,6 +181,16 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             { Unbraid.store.taildropSnapshot() }, { Unbraid.store.taildropSaveFailed.value }, Libbox::setTaildropReceiveAllowed,
             stale = { taildropStalePurge() },
         )
+        /** Whether the tailnet's devices are let in to this phone's apps, process-wide like the engine's own switch. */
+        private val inboundGate = InboundGate(Libbox::closeTailnetInbound, Libbox::nextTailnetInboundArm)
+        /** This phone's tailnet IPv4 while the engine says devices are let in, else null; apart from [state] as [tsDevices] is. */
+        val inboundOpen: StateFlow<String?> = inboundGate.address
+        /** Ends incoming connections at once, from any thread; they come back by themselves if they still may. */
+        fun closeInbound() = inboundGate.close()
+        /** Debug builds: the step ("check" or "start") at which the engine is handed a broken config once, as if it refused a change. */
+        @Volatile internal var refuseNext: String? = null
+        private fun handed(step: String, json: String) =
+            if (app.unbraid.BuildConfig.DEBUG && refuseNext == step) "{".also { refuseNext = null } else json
         /** The way to sign in to Tailscale the user just chose ([TsLogin.KEY] or BROWSER): kept until the node runs. */
         val tsTry = MutableStateFlow<String?>(null)
         /** The tailnet's devices, kept apart from [state] on purpose: device names and addresses never reach reports or anything else built from it. */
@@ -380,6 +392,14 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 appVersion = app.unbraid.BuildConfig.VERSION_CODE.toString()
                 appMarketingVersion = app.unbraid.BuildConfig.VERSION_NAME
             })
+            val app = ctx.applicationContext
+            val cm = app.getSystemService(ConnectivityManager::class.java)
+            Libbox.setTailnetInboundOwner(TailnetInboundOwner { proto, local, port, peer, peerPort ->
+                InboundOwner.of(inboundGate.running, { Unbraid.store.run { setup.value.takeUnless { unreadable.value } } }, Process.myUid(),
+                    { cm.getConnectionOwnerUid(proto, InetSocketAddress(local, port), InetSocketAddress(peer, peerPort)) },
+                    { app.packageManager.getPackagesForUid(it).orEmpty().toList() },
+                ) { setup, pkg -> (current ?: error("no service")).verifiedIdentity(setup, pkg) }
+            })
             engineReady = true
         }
 
@@ -512,6 +532,11 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         ReceiveNotice.clear(this)
         // A revoked permission (switch off, Reach off, identity change) ends a send even while one of its writes is blocked.
         scope.launch { store.taildropChoice.collect { taildrop.recheck() } }
+        scope.launch { store.inboundChoice.collect { inboundGate.wake() } }
+        scope.launch {
+            for (w in inboundGate.wakes) try { lock.withLock { letIn() } }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { Log.e(TAG, "incoming: ${logLine(e)}") }
+        }
         scope.launch { taildrop.progress.collect { p -> if (p != null && !destroyed) notice.post(p) } }
         registerReceiver(installed, android.content.IntentFilter().apply { addAction(Intent.ACTION_PACKAGE_ADDED); addAction(Intent.ACTION_PACKAGE_REMOVED); addDataScheme("package") }, RECEIVER_NOT_EXPORTED)
         scope.launch {
@@ -576,7 +601,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val locked = getSystemService(KeyguardManager::class.java).isDeviceLocked
         // An unlocked Stop ends the pause now, even if the process dies before [handle] runs: its note, its alarm and the
         // notice a pause that outlived its service left are invalidated here, under [durable].
-        if (intent?.action == ACTION_STOP && !locked) synchronized(durable) { stopDelivered = true; endPause() }
+        if (intent?.action == ACTION_STOP && !locked) {
+            synchronized(durable) { stopDelivered = true; endPause() }
+            shutInbound() // now too: [handle] may wait for a reload
+        }
         // A timed resume reaching a pause this instance is running keeps the paused notice, timed or until resumed by
         // hand: the pause may be a newer one it doesn't end. A new instance promotes itself to the foreground even so
         // ([pausedLive]: only a pause it holds).
@@ -723,7 +751,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private var applied: Setup? = null
     private var appliedAccounts: Map<String, String> = emptyMap()
     /** A setup + accounts pair the engine refused: not retried until either changes, so a sign-out is never skipped. */
-    private var rejected: Pair<Setup, Map<String, String>>? = null
+    @Volatile private var rejected: Refused? = null
     /** A restore kept the running engine but blocked plain routes the saved setup now needs disguised: reload once it may run them again. */
     private val policyRecovery = EnginePolicyRecovery()
     /** True between stopping the old engine and the new one running: only then is there something to restore. */
@@ -748,6 +776,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             return
         }
         cancelResume()
+        if (state.value.phase == VpnState.Phase.Off) session++ // what was said of the connection before isn't about this one
         // Automatic routes start on WireGuard again with every connection.
         app.unbraid.data.AutoProtocol.reset()
         state.value = VpnState(VpnState.Phase.Connecting)
@@ -814,13 +843,18 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 state.update { it.copy(notAnswering = it.notAnswering intersect allowed) }
                 // Not awaited: a slow provider must never hold up the next edit (which may have to block an app at once).
                 if (lock.withLock {
+                    val moved = rejected?.same(s, a) == false
                     // Moved on from a refused setup (a switch put back): trying that one again later is a fresh attempt.
-                    if (rejected != null && rejected?.first != s) { rejected = null; state.update { it.copy(refused = 0) } }
+                    if (rejected != null && rejected?.setup != s) { rejected = null; state.update { it.copy(refused = 0) } }
                     // A restore that had to block plain routes is retried once it may run them again; rejected still guards repeat failures.
                     val revoked = lastInput?.let { input ->
                         FakePool.revokedProtonRoutes(input.setup, links, appliedAccounts, a).any { it in links }
                     } == true
-                    revoked || policyRecovery.reloadNeeded(ranRestores != store.restoreGeneration, s != applied || a != appliedAccounts, (s to a) == rejected)
+                    val due = revoked || policyRecovery.reloadNeeded(ranRestores != store.restoreGeneration, s != applied || a != appliedAccounts, rejected?.same(s, a) == true)
+                    // What was refused may be put back, an account too: nothing reloads then, so incoming connections are looked
+                    // at again here, and a new address that was refused along with it may be asked for again.
+                    if (!due) { if (moved) inboundAsked.of(null); inboundGate.wake() }
+                    due
                 }) scope.launch { reload() }
             }.launchIn(scope)
             // Off (Reach off, an identity change) takes the gate down at once; On needs an engine compiled to receive.
@@ -893,6 +927,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
      * Disconnect and Pause work as always. Caller holds [lock].
      */
     private fun lose(why: String) {
+        shutInbound()
         // Taken before the tunnel is built: what changes from here on starts the next try.
         fun now() = listOf(store.setup.value, store.accounts.value, store.restoreGeneration, installs.get(), runCatching { cm.activeNetwork }.getOrNull())
         val seen = now()
@@ -999,13 +1034,14 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // A favourite, a rename or a second sign-in changes the setup but not what the engine runs: keep every tunnel up.
         val fresh = json != lastGood || counted != builtInstalls
         if (fresh) {
+            shutInbound()
             // Every engine start gets a new loopback port and password: while an old engine lets go of its port, a local
             // app could take it over and see that engine's password, which no later engine accepts. The app's own tests
             // get the new pair only once the new engine runs.
             val next = newProbe()
             input = input(setup, links, blocked, next)
             json = Compiler.compile(input)
-            engine("The connection engine rejected this setup.") { Libbox.checkConfig(json) }
+            engine("The connection engine rejected this setup.") { Libbox.checkConfig(handed("check", json)) }
             // The block is spent before the engine can hand out any of it, also if the start fails or the app dies now:
             // a new table that couldn't be noted down doesn't start, or the next process would hand it out again.
             // A new block starts from a deleted table: never an old file, which a missing or bad one would follow into it.
@@ -1029,7 +1065,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             tsDevices.forget() // a new engine: what the last one reported is gone until it says otherwise
             synchronized(wifiLock) { markerServed = false; resetDue = false }
             receiveGate.installing(input.taildrop)
-            engine("The connection engine couldn't start.") { srv.startOrReloadService(json, OverrideOptions()) }
+            engine("The connection engine couldn't start.") { srv.startOrReloadService(handed("start", json), OverrideOptions()) }
             requireCurrent(seen)
             tcpOnly = udpless
             restarting = false
@@ -1136,7 +1172,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             store.refreshWaiting(System.currentTimeMillis(), ::installation)
             val restored = FakePool.restoreInput(lastInput ?: error("nothing ran"), block, spent, newProbe(),
                 if (move) null else store.setup.value.home.tsSuffixAllowed, if (move) null else store.tsSuffix, isLockdownEnabled, tsLoginPending, move, ::verifiedSetup, socksEndpoints(),
-                store.taildropSnapshot()) { blockedKin(it) }
+                store.taildropSnapshot(), store.inboundSnapshot()) { blockedKin(it) }
             // Local-name rules as saved now: one new or changed since never answers the old way, its names are refused.
             val disguised = FakePool.blockedPlain(restored, store.setup.value)
             val consent = FakePool.blockedProton(disguised, links, appliedAccounts, store.accounts.value)
@@ -1320,7 +1356,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         if (timeMullvad) Log.d(TAG, "Mullvad location selection: ${pickedAt - pickAt} ms")
         lock.withLock {
             // Stopped, reloaded or edited during the provider calls: the newer state wins (the watcher reloads an edit).
-            if (destroyed || state.value.phase != VpnState.Phase.On || generation != ask.generation || store.setup.value != ask.setup || store.accounts.value != ask.accounts || !retryCurrent()) return
+            if (destroyed || state.value.phase != VpnState.Phase.On || generation != ask.generation || store.setup.value != ask.setup || store.accounts.value != ask.accounts || !retryCurrent()) {
+                // A new address may be asked for again. Looked at again here only if what runs is what is saved; otherwise
+                // whoever changed it reloads.
+                if (inboundAsked.forget() && !inboundReloadDue(ranRestores != store.restoreGeneration, store.setup.value to store.accounts.value, applied to appliedAccounts)) inboundGate.wake()
+                return
+            }
             // A provider list read meanwhile may rule out a server picked from an older one (Mullvad-owned only): picked again.
             if (store.restoreGeneration != ask.seen || app.unbraid.data.ProtonDirectory.revocations.value != ask.protonVersion ||
                 !LinkPicker.stillSuits(ask.setup, picked.links, Providers::get)) { scope.launch { reload() }; return }
@@ -1331,8 +1372,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         }
     }
 
-    /** Runs [picked] on the engine and shows it; on failure brings back what ran. False if it didn't apply. Caller holds [lock]. */
-    private fun install(srv: CommandServer, setup: Setup, selection: LinkPicker.Result, accounts: Map<String, String>, seen: Long, pinRetry: PinRetry? = null): Boolean = try {
+    /**
+     * Runs [picked] on the engine and shows it; on failure brings back what ran. False if it didn't apply. Caller holds [lock]. [login] is
+     * read now, for [rejected]: a sign-in that begins or ends meanwhile isn't what was refused.
+     */
+    private fun install(srv: CommandServer, setup: Setup, selection: LinkPicker.Result, accounts: Map<String, String>, seen: Long, pinRetry: PinRetry? = null,
+                        login: Int = tsLoginTurns): Boolean = try {
         val previousLinks = links
         val previousStart = starts
         val picked = prepareSocks(setup, selection)
@@ -1358,7 +1403,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         false
     } catch (e: Exception) {
         Log.e(TAG, "reload: ${logLine(e)}")
-        rejected = setup to accounts // don't retry the same broken pair in a loop; [applied] stays what runs
+        rejected = Refused(setup, accounts, login) // don't retry the same broken pair in a loop; [applied] stays what runs
         // libbox stops the old engine before starting the new one: only then bring the last good config back. It comes
         // back with a new probe pair too: the old password may have been seen while the old engine's port was free.
         val restarted = restarting
@@ -1386,7 +1431,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             state.update { it.copy(error = Redact.message(e, "Change not applied"), refused = setup.hashCode()) }
         }
         false
-    }
+    } finally { inboundGate.wake() }
 
     private var health: Job? = null
 
@@ -1694,6 +1739,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /** Tailscale gave a sign-in link and waits for the user ([Compiler.Input.tsLoginPending]). */
     @Volatile private var tsLoginPending = false
+    /** How often a status changed [tsLoginPending]; raised after it, so an install never takes the new count with the old flag. */
+    @Volatile private var tsLoginTurns = 0
 
     /** Providers that refused an account, with that account and why: their routes stay blocked until it changes. */
     private var refusals: Map<String, Pair<String?, Exception>> = emptyMap()
@@ -1705,7 +1752,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     private fun input(setup: Setup, links: Map<String, Link>, blocked: Set<String>, p: Pair<Int, String>? = probe) =
         verifiedSetup(setup).let { checked ->
-            Compiler.Input(checked, LinkPicker.ported(checked, links, portStep), packageName, isLockdownEnabled, File(filesDir, "tailscale").path, File(filesDir, "cache.db").path, store.tsSuffix, p, fakeBlock(), blocked, tsLoginPending, blockedKin(checked), socksBridges = socksEndpoints(), tsName = store.tsName, taildrop = store.taildropSnapshot())
+            Compiler.Input(checked, LinkPicker.ported(checked, links, portStep), packageName, isLockdownEnabled, File(filesDir, "tailscale").path, File(filesDir, "cache.db").path, store.tsSuffix, p, fakeBlock(), blocked, tsLoginPending, blockedKin(checked), socksBridges = socksEndpoints(), tsName = store.tsName, taildrop = store.taildropSnapshot(), inbound = store.inboundSnapshot())
         }
 
     // Access to the registry is serialized with engine installs. Verification runs on the bridge's
@@ -1883,6 +1930,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /** Closes the Tailscale status subscription and the standalone client it came from ([tsClient]). */
     private fun closeTs() {
+        shutInbound()
         taildrop.retire() // first: no send or inbox outlives the engine it was admitted on, and none reaches the next one
         runCatching { ts?.close() }; ts = null
         runCatching { tsClient?.disconnect() }; tsClient = null
@@ -1900,22 +1948,91 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         closeTs()
     }
 
+    /** Ends incoming connections, unless this instance is no longer the live one: its late cleanup shuts nothing of a newer one's. */
+    private fun shutInbound() { if (current === this) runCatching { closeInbound() }.onFailure { Log.e(TAG, "incoming connections: ${logLine(it)}") } }
+
+    /** This phone's own node, kept while its engine runs: switching on forgets the saved addresses, and no new report need follow. */
+    @Volatile private var inboundNode: InboundNode? = null
+    /** The saved addresses a reload was last asked for: once each, also when the engine refuses it. Changed under [lock]. */
+    private val inboundAsked = Asked()
+    /** The choice's count for which the engine was last asked to report its node again: once each. Changed under [lock]. */
+    private var inboundAskedAt = -1L
+    /** The connection ([session]) Android took away: nothing is let in on it, though its engine may run on for a moment. */
+    @Volatile private var revokedSession = -1
+
+    /**
+     * Decides afresh whether the tailnet's devices are let in: the only place that opens. A choice or an address the
+     * engine wasn't started with is a reload first. Caller holds [lock].
+     */
+    private fun letIn() {
+        val input = lastInput
+        if (input == null || !mayServe()) return
+        // Only while something is open: reading the setup waits for a change under way.
+        if (inboundGate.running != null && refusedShuts(rejected, ranRestores != store.restoreGeneration, store.settledSetup() to store.accounts.value, applied to appliedAccounts)) {
+            shutInbound() // wakes this again, with nothing open
+            return
+        }
+        val choice = store.inboundChoice.value
+        val node = inboundNode?.takeIf { choice.choice && it.engine == starts }
+        if (node != null && node.generation != choice.generation) {
+            if (inboundAskedAt != choice.generation) { inboundAskedAt = choice.generation; inboundGate.ask() } // its report wakes this again
+            return
+        }
+        node?.let { store.inboundSelf(it.id, it.user, it.ip4, it.ip6, it.generation) }
+        val wanted = store.inboundSnapshot()?.key
+        if (wanted != input.inbound?.key) {
+            store.settledSetup() // a change closes and wakes before it is published: the reload must read it, or end after it
+            if (inboundAsked.of(wanted ?: emptyList<Any?>())) scope.launch { reload() }
+            return
+        }
+        inboundAsked.of(null)
+        if (input.inbound == null) return
+        val srv = server ?: return
+        inboundGate.open(srv::tailnetInboundInstance, {
+            // Waits for a change being published. One published later has closed already, and this opening with it.
+            val saved = store.settledSetup() to store.accounts.value
+            val due = inboundReloadDue(ranRestores != store.restoreGeneration, saved, applied to appliedAccounts)
+            inboundMay(lastInput, store.inboundChoice.value, inboundNode, starts).takeIf { !due && mayServe() }
+        }) { arm, engine, to -> srv.openTailnetInbound(arm, engine, to.node, to.user, Strings(listOfNotNull(to.ip4, to.ip6))) }
+    }
+
+    /** This connection stands and nothing is ending it. */
+    private fun mayServe() = current === this && !destroyed && !stopDelivered && revokedSession != session && !holding && state.value.phase == VpnState.Phase.On
+
     private fun watchTailscale() {
         val mine = session
         val engine = state.value.engine
         val currentEngine = { session == mine && state.value.engine == engine && state.value.tsRouting != null }
+        val inboundCurrent = { !destroyed && current === this && currentEngine() } // for what is noted about incoming connections only
         val client = Libbox.newStandaloneCommandClient()
         ts = runCatching {
             client.subscribeTailscaleStatus(object : TailscaleStatusHandler {
                 /** The engine start ([starts]) Tailscale was last seen Running on: a sign-in it then wants puts the tailnet's rules in doubt ([TsDns.lost]). */
                 private var ranOn: Int? = null
 
+                /** What the engine says of this phone's own node, and whether it lets devices in. */
+                private fun noteInbound(ep: io.nekohasekai.libbox.TailscaleEndpointStatus, self: TsPeer?, generation: Long) {
+                    val running = ep.backendState == "Running"
+                    val (v6, v4) = self?.ips.orEmpty().partition { ':' in it }
+                    val node = if (self == null || v4.isEmpty()) null else InboundNode(engine, generation, self.id, ep.selfUserID, v4[0], v6.firstOrNull())
+                    if (!inboundCurrent()) return
+                    inboundNode = inboundNode.after(ep.backendState, node)
+                    val open = node?.ip4?.takeIf { ep.inbound == INBOUND_OPEN }
+                    inboundGate.address.value = open
+                    if (!inboundCurrent()) inboundGate.address.compareAndSet(open, null) // it ended meanwhile
+                    // Another node than the engine was started for takes the choice back here: the worker may only see the next report.
+                    if (running && self != null && lastInput?.inbound?.let { it.node != self.id || it.user != ep.selfUserID } == true)
+                        store.inboundSelf(self.id, ep.selfUserID, v4.firstOrNull().orEmpty(), v6.firstOrNull(), generation)
+                    if (inboundCurrent()) inboundGate.reported(if (running && node != null) ep.inbound == INBOUND_OPEN else null)
+                }
+
                 override fun onError(message: String?) { Log.w(TAG, "tailscale: ${logText(message)}") }
                 override fun onStatusUpdate(u: TailscaleStatusUpdate) {
                     if (!currentEngine()) return
+                    val asOf = store.inboundChoice.value.generation // before anything of the report is used
                     val token = tsDevices.begin() // a clear from here on wins over this status, which may be an old engine's
                     val it = u.endpoints()
-                    if (!it.hasNext()) { tsDevices.forget(); taildrop.retire(); return }
+                    if (!it.hasNext()) { tsDevices.forget(); taildrop.retire(); if (inboundCurrent()) { inboundNode = null; inboundGate.address.value = null }; return }
                     val ep = it.next()
                     val self = ep.self?.let(::peer)
                     val groups = buildList {
@@ -1928,6 +2045,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     }
                     val nodes = TsDevices.exitNodes(groups)
                     if (!currentEngine()) return
+                    noteInbound(ep, self, asOf)
                     tsDevices.publish(token, TsDevices.directory(ep.backendState, self, groups, ep.networkName, ep.canShareFiles))
                     if (ep.backendState != "Running") taildrop.retire() // not Running: a send and the inbox end now
                     val suffix = Compiler.tsSuffix(ep.magicDNSSuffix)
@@ -1953,9 +2071,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     }
                     // The sign-in pages' way around the exit opens with a sign-in link and closes only once signed in: a
                     // restarted engine reports no link at first, which must not close it (each reload restarts Tailscale).
-                    // Compared with what the engine runs, so a reload that failed is tried again on the next status.
-                    tsLoginPending = TsLogin.pending(authUrl, ep.backendState, tsLoginPending)
-                    val loginChanged = lastInput?.let { it.tsLoginPending != tsLoginPending } == true
+                    // Compared with what the engine runs and what it refused ([InboundGate.signInDue]).
+                    val pending = TsLogin.pending(authUrl, ep.backendState, tsLoginPending)
+                    if (pending != tsLoginPending) { tsLoginPending = pending; tsLoginTurns++ }
                     // Retry pending recovery. The speed-test queue checks whether a test still owns the switch.
                     if (ep.backendState == "Running" && store.tsTestFrom != null) SpeedTest.restoreNode()
                     // The tailnet's own DNS rules: read (outside the store's lock) only from a Running engine, kept as the
@@ -1972,7 +2090,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     // domain are saved first, so one restart takes the sign-in, the domain and the rules together.
                     val suffixChanged = ep.backendState == "Running" && suffix != store.tsSuffix
                     if (suffixChanged) store.tsSuffix = suffix
-                    if (loginChanged || suffixChanged) scope.launch { reload() }
+                    val loginDue = inboundGate.signInDue(lastInput?.tsLoginPending, tsLoginPending, tsLoginTurns, store.setup.value, store.accounts.value, rejected)
+                    if (loginDue || suffixChanged) scope.launch { reload() }
                 }
             })
         }.onFailure { Log.w(TAG, "tailscale status: ${logLine(it)}"); runCatching { client.disconnect() } }.getOrNull()
@@ -1980,17 +2099,24 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         tsClient = ts?.let { client }
     }
 
-    /** Counts connections ended ([stopEngine]): a stop from outside applies only to the one it was sent for. */
+    /** Counts connections, as one ends ([stopEngine]) and as one starts from off: a stop from outside applies only to the one it was sent for. */
     @Volatile private var session = 0
-    /** Android or the engine ended the connection: said, like a failed connect, unless that one had already ended. */
-    private fun stoppedOutside(why: String, revoked: Boolean = false) {
-        val mine = session // taken now: a stop and a new connect may be handled before this gets the lock
-        // A revoke also ends the blocking tunnel that took over meanwhile ([lose]); the engine stopping for it doesn't.
-        scope.launch { lock.withLock { if ((session == mine || revoked && lost != null && lostFrom == mine) && state.value.phase != VpnState.Phase.Off) teardown(why) } }
+    /**
+     * Android or the engine ended the connection: said, like a failed connect, unless that one had already ended.
+     * [mine]: the connection it is about, taken at once: a stop and a new connect may be handled before this gets the lock.
+     */
+    private fun stoppedOutside(why: String, revoked: Boolean = false, mine: Int = session) {
+        // A revoke also ends the blocking tunnel that took over meanwhile ([lose]) and a pause that was being set up
+        // ([onRevoke]); the engine stopping for them doesn't.
+        scope.launch { lock.withLock {
+            val phase = state.value.phase
+            if (stopEnds(phase, session == mine, revoked, lost != null && lostFrom == mine, revokedBySystem)) teardown(why)
+        } }
     }
 
     /** Stops the engine and the tunnel; the service itself stays. Caller holds [lock]. */
     private fun stopEngine(keepTun: Boolean = false) {
+        shutInbound()
         if (lost != null && !keepTun) getSystemService(NotificationManager::class.java).cancel(2) // its alert is over too
         lost = null; losses = 0
         watch?.cancel(); watch = null
@@ -2008,6 +2134,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         tsDevices.forget()
         stopPing() // the engine that answers a ping goes with it
         tsLoginPending = false
+        inboundAsked.of(null)
         holding = false
         tunPolicy = null
         restarting = false
@@ -2190,16 +2317,20 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     }
 
     override fun onRevoke() {
+        val mine = session
+        revokedSession = mine
+        shutInbound() // before the pause's own cleanup, which may wait
         // Read by the cleanup, which may be all that is left of this instance: the pause ends here, with its note and
         // its alarm. Not of an instance that is no longer the live one: a late revoke ends no newer pause.
         synchronized(durable) { if (current === this) { revokedBySystem = true; endPause() } }
-        stoppedOutside("Android turned off $APP's VPN: another VPN app took over, or it was disconnected in Android's settings.", revoked = true)
+        stoppedOutside("Android turned off $APP's VPN: another VPN app took over, or it was disconnected in Android's settings.", revoked = true, mine = mine)
     }
 
     override fun onDestroy() {
         // Killed without teardown: never leave a tunnel or an "On" state behind. Cleanup waits for whatever holds the
         // lifecycle lock (a connect finishing its provider calls), so nothing it starts afterwards survives.
         destroyed = true
+        shutInbound()
         receiveGate.off() // first: the retirements and the cleanup below may wait, an upload must not finish meanwhile
         if (current === this) current = null
         taildrop.retire()
@@ -2570,13 +2701,14 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             policy.restore?.let(::requireCurrent)
         }
         checkPolicy()
+        checkInet6(o.inet6Address.toList().size, o.autoRoute, o.inet6RouteAddress.toList().map { "${it.address()}/${it.prefix()}" }, o.inet6RouteExcludeAddress.toList().size)
         val requested = buildList { if (o.autoRoute) o.excludePackage.forEachString { add(it) } }
         val setup = policy.input?.setup
         fun allowed(pkg: String) = pkg == packageName || setup != null && pkg !in policy.input?.socksCompanions.orEmpty() &&
             Compiler.mayExclude(setup, pkg, packagesSharing(pkg)) { verifiedIdentity(setup, it) }
         val out = requested.filter(::allowed)
         fun builder(leaveOut: List<String>) = Builder().setSession("$APP").setMtu(o.mtu).setMetered(false).also { b ->
-            o.inet4Address.forEach { b.addAddress(it.address(), it.prefix()) }
+            inet4Order(o.inet4Address.toList()) { it.address() }.forEach { b.addAddress(it.address(), it.prefix()) }
             o.inet6Address.forEach { b.addAddress(it.address(), it.prefix()) }
             if (o.autoRoute) {
                 o.dnsServerAddress.forEachString { b.addDnsServer(it) }
