@@ -31,6 +31,46 @@ class ScreensWiringTest {
         assertTrue(src("ui/Tour.kt").contains("tourBody(stop, appsShown, inbound),"))
     }
 
+    /** The switch turns off at the tap; turning on only opens the question, and a greyed switch takes no tap. */
+    @Test fun theIncomingSwitchAsksBeforeItTurnsOn() {
+        val s = src("ui/SettingsScreen.kt")
+        assertTrue(s.contains("Item(INBOUND_SWITCH, r.sub, { if (r.checked) ui.setInbound(false) else { dialog = \"inbound\" } }.takeIf { r.enabled }, checked = r.checked,"))
+        assertTrue(s.split("ui.setInbound(").size == 3) // that tap, and the question's own button
+    }
+
+    /** The question is there only for a phone that can turn it on: a sign-out meanwhile takes it away, and closing it turns nothing on. */
+    @Test fun theIncomingQuestionGoesWithTheSignIn() = assertTrue(src("ui/SettingsScreen.kt").contains(
+        "\"inbound\" -> if (page == \"tailscale\" && home.tailscale && tsShown != null) InboundSheet({ dialog = null; ui.setInbound(true) }, { dialog = null }) else LaunchedEffect(Unit) { dialog = null }"))
+
+    /** A second tap meant for the switch lands on the question's button: it counts only after a moment. */
+    @Test fun aQuickSecondTapDoesNotAgreeToIncoming() {
+        val sheet = src("ui/Inbound.kt").substringAfter("fun InboundSheet(").substringBefore("\n}")
+        for (part in listOf("var ready by remember { mutableStateOf(false) }", "LaunchedEffect(Unit) { delay(600); ready = true }", "\"Turn on\", { if (ready) turnOn() }, dismiss)")) assertTrue(part, sheet.contains(part))
+    }
+
+    /** The address and the line about wireless debugging are there only while the engine says open. */
+    @Test fun onlyAnOpenPhoneShowsItsAddressAndDebugging() {
+        val s = src("ui/SettingsScreen.kt")
+        for (part in listOf("val address = inboundOpen.takeIf { r.open }", ".takeIf { r.open && debugging },", "address?.let { Item(it, \"This phone's tailnet address", "inboundNote(r.checked, address)?.let { caption(it) }")) assertTrue(part, s.contains(part))
+    }
+
+    /** The page is told the saved choice, the engine's own word and a refused change, each in its place. */
+    @Test fun theIncomingRowReadsTheChoiceAndTheEngine() {
+        val s = src("ui/SettingsScreen.kt")
+        for (part in listOf("inboundState(inboundSaved.choice, inboundFailed, vpn.phase, inboundOpen, inboundNoIpv4)", "inboundRow(home.tailscale, setup.tsExit != null, tsShown != null, inbound, vpn.refused == setup.hashCode())",
+            "if (home.tailscale) inboundHub(tsStatus, inbound) else")) assertTrue(part, s.contains(part))
+    }
+
+    /** On answers for the choice as it stood at the tap: which one that was is noted before anything waits, and compared before it is saved. */
+    @Test fun anOnTakenBackMeanwhileStaysOff() {
+        val set = src("ui/Ui.kt").substringAfter("fun setInbound(on: Boolean) {").substringBefore("\n    }")
+        val at = listOf("val seen = inbound.value.generation", "viewModelScope.launch(", "if (!on || inbound.value.generation == seen) store.setInbound(on)").map(set::indexOf)
+        assertTrue("$at", at[0] >= 0 && at == at.sorted())
+    }
+
+    /** The help shows the line about who sees the address; its words are checked in [InboundScreenTest]. */
+    @Test fun theIncomingHelpShowsTheLineAboutTheAddress() = assertTrue(src("ui/Inbound.kt").substringAfter("fun InboundHelp(").contains("SheetLine(Icons.eye, INBOUND_SEEN)"))
+
     /** The Apps tab keeps its search and filters across tabs. */
     @Test fun appsTabKeepsItsState() {
         assertTrue(src("MainActivity.kt").contains("appsState.SaveableStateProvider(Tab.Apps.name) { AppsScreen("))
