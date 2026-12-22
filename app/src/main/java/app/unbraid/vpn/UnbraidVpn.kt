@@ -146,6 +146,11 @@ data class VpnState(
 
     /** After every engine start, numbered [engine]: nothing checked through the old engine holds for this one. */
     fun restarted(engine: Int) = copy(engine = engine, passed = null, notAnswering = emptySet())
+
+    /** Before the checks start over. */
+    @Suppress("UNUSED_PARAMETER")
+    fun rechecked(sameTunnels: Boolean, keepDropping: Boolean = false) =
+        copy(passed = null, notAnswering = emptySet(), dropping = if (keepDropping) dropping else emptySet())
 }
 
 /** Live Wi-Fi trust state for Settings only: [name] is never logged and never put in notifications. */
@@ -1405,9 +1410,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         var grace = SystemClock.elapsedRealtime() + Health.GRACE // no check before this
         var round = SystemClock.elapsedRealtime() + jitter() // the next regular round
         var basis: Pair<Int, android.net.Network?>? = null // the engine start and network the streaks are about
+        var last = 0L // when the results on screen were last renewed
         var lockdown = built // Android's Block setting as last seen here: at first, the one the tunnel was built with
-        fun restart(now: Long, keep: Boolean = false) {
-            streaks.clear(); if (!keep) { history.clear(); undrop() }; failing = emptySet(); state.update { it.copy(notAnswering = emptySet(), passed = null) }; grace = now + Health.GRACE; round = grace
+        fun restart(now: Long, keep: Boolean = false, slept: Boolean = false) {
+            streaks.clear(); if (!keep) history.clear(); failing = emptySet(); state.update { it.rechecked(slept && basis == (starts to net.network) && now - last < Health.KEPT, keep) }; grace = now + Health.GRACE; round = grace
         }
         while (true) {
             val wake = maxOf(grace, streaks.entries.mapNotNull { (t, s) -> Health.due(s, holds[t] ?: 0) }.fold(round, ::minOf))
@@ -1423,7 +1429,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             var now = SystemClock.elapsedRealtime()
             holds.values.removeIf { it <= now }
             // A sleep in between (Doze, screen off) says nothing about the servers.
-            if (asleep() - slept >= Health.SLEPT) { restart(now); continue }
+            if (asleep() - slept >= Health.SLEPT) { restart(now, slept = true); continue }
             if (basis != null && basis?.second != net.network) state.update { it.copy(notAnswering = emptySet()) }
             if (state.value.phase != VpnState.Phase.On || net.network == null || SpeedTest.testing) { if (now >= round) round = now + jitter(); continue }
             val network = net.network ?: continue
@@ -1489,11 +1495,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     else withContext(Dispatchers.IO) { Mullvad.bootstrapReachable(network.socketFactory) }
                 })
             now = SystemClock.elapsedRealtime()
-            if (asleep() - slept >= Health.SLEPT) { restart(now); continue }
+            if (asleep() - slept >= Health.SLEPT) { restart(now, slept = true); continue }
             val move = lock.withLock {
                 // Stopped, restarted or moved to another network meanwhile: this round says nothing (the next starts afresh).
                 if (state.value.phase != VpnState.Phase.On || starts != engine || generation != checkedGeneration || net.network != network) return@withLock null
                 // What the widgets count as working, for every round: one blamed on the phone's network included.
+                last = now
                 state.update { it.copy(passed = Health.round(it.passed, engine, network.networkHandle, byTag.filterKeys { t -> t in attempted }.mapKeys { (t, _) -> t.orEmpty() }, failed) { id -> ran?.route(id) }) }
                 if (down == null) {
                     // Most likely the phone's own network: no server is blamed for these checks.
@@ -1623,9 +1630,6 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /** How long the phone has slept since boot: it grows only while it sleeps. */
     private fun asleep() = SystemClock.elapsedRealtime() - SystemClock.uptimeMillis()
-
-    /** Health history starts again: no route is flagged as dropping until new checks say so. */
-    private fun undrop() { if (state.value.dropping.isNotEmpty()) state.update { it.copy(dropping = emptySet()) } }
 
     private class StalePinRetry : Exception()
 

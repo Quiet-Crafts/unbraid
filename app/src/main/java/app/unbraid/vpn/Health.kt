@@ -87,6 +87,9 @@ object Health {
     /** The phone's awake time falling this far behind real time means it slept (Doze, screen off) in between. */
     const val SLEPT = 6_000L
 
+    /** After a sleep, results older than this no longer count (ms): the phone may have slept all night. */
+    const val KEPT = 3_600_000L
+
     /**
      * Some networks and providers block STUN, so HTTPS is tried too, from 3 s on; the first answer wins and stops the
      * others. Never takes much longer than [BUDGET]. A tunnel that carries TCP only (a Shadowsocks plugin) gets HTTPS
