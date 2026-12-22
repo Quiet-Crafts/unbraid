@@ -8,6 +8,8 @@ DeliverNetworkPacket, before the ordinary flow decisions, and go back to that pe
 - Open needs this engine's instance number and an arm number. CloseIncoming is off for the whole process: every number
   issued so far is worthless at once, also for an engine made later; all conversations end, with resets to both sides.
   Closing a stack ends only what came in through that stack, is final, and waits for tunnel writes.
+  Off is checked before every packet of a peer that goes to the tunnel, one write at a time: only one that is under
+  way still arrives.
 - Entries of all engines are in one table with one lock, never held during a call to the host or a tunnel write. A UDP
   entry that ends, for whatever reason, stays as a mark for 30 minutes after its last packet: the app's late answers
   are dropped instead of leaving by the app's ordinary route, also after the engine that let them in is gone.
@@ -42,16 +44,17 @@ TestIncomingMarkOutlivesTheEngine, TestIncomingTalksEverySixMinutes, TestIncomin
 TestIncomingPauseAndIdentity, TestIncomingPausedWhileAsked, TestIncomingAsksTheStateBeforeSending,
 TestIncomingAnswersPassAPausedDispatcher, TestIPv6IsNotEchoed, TestIncomingOddPackets,
 TestIncomingIdentityChangesWhileAsked, TestIncomingRuleGone, TestIncomingCloseDuringQuestion,
-TestIncomingCloseBetweenHeld, TestIncomingOpenRules, TestIncomingOldEngineClosesLate, TestIncomingOpenCloseRace,
+TestIncomingCloseBetweenHeld, TestIncomingCloseBetweenPackets, TestIncomingCloseWhileOthersWaitToWrite,
+TestIncomingOpenRules, TestIncomingOldEngineClosesLate, TestIncomingOpenCloseRace,
 TestIncomingAnswerRacesClose, TestIncomingReplacedMarkIsNeverMissed, TestIncomingCloseUnderLoad,
 TestIncomingCloseDuringWrite, TestIncomingRealTCPCloseWithLoss, TestIncomingRealTCP, TestIncomingRealUDP
 
 diff --git a/flow_incoming.go b/flow_incoming.go
 new file mode 100644
-index 0000000..456c6c7
+index 0000000..a8c165a
 --- /dev/null
 +++ b/flow_incoming.go
-@@ -0,0 +1,970 @@
+@@ -0,0 +1,975 @@
 +package tun
 +
 +import (
@@ -156,6 +159,7 @@ index 0000000..456c6c7
 +	arm       atomic.Pointer[incomingArm]
 +	revoked   atomic.Uint64  // every arm of this engine up to this number is dead
 +	writes    sync.WaitGroup // tunnel writes under way; added under the table lock
++	writing   sync.Mutex     // one write at a time: after off, at most the one under way still arrives
 +}
 +
 +type incomingArm struct {
@@ -169,8 +173,7 @@ index 0000000..456c6c7
 +}
 +
 +// incomingTable is shared by all engines of the process: off is for all of them, and the marks outlive
-+// the engine that left them. Its lock is the only one here, and is never held during a call to the
-+// host or a tunnel write.
++// the engine that left them. Its lock is never held during a call to the host or a tunnel write.
 +type incomingTable struct {
 +	active    atomic.Int64  // entries and marks; without any, outgoing packets cost this one read
 +	numbers   atomic.Uint64 // of engines and arms
@@ -501,12 +504,17 @@ index 0000000..456c6c7
 +	return true
 +}
 +
-+// write follows a writes.Add under the table lock.
++// write follows a writes.Add under the table lock. Off counts before every packet.
 +func (a *incomingArm) write(packets [][]byte) {
-+	if a.valid() {
-+		_ = a.in.writeback.WriteReturnPackets(packets)
++	defer a.in.writes.Done()
++	a.in.writing.Lock()
++	defer a.in.writing.Unlock()
++	for n := range packets {
++		if !a.valid() {
++			return
++		}
++		_ = a.in.writeback.WriteReturnPackets(packets[n : n+1])
 +	}
-+	a.in.writes.Done()
 +}
 +
 +func (a *incomingArm) send(peer int64, packet []byte) {
@@ -1024,10 +1032,10 @@ index 0000000..456c6c7
 +}
 diff --git a/flow_incoming_test.go b/flow_incoming_test.go
 new file mode 100644
-index 0000000..b6d13b5
+index 0000000..e651686
 --- /dev/null
 +++ b/flow_incoming_test.go
-@@ -0,0 +1,2550 @@
+@@ -0,0 +1,2636 @@
 +//go:build with_gvisor
 +
 +package tun
@@ -2172,6 +2180,24 @@ index 0000000..b6d13b5
 +			}
 +			time.Sleep(2 * time.Second)
 +		}
++		// An owner that is unknown, or known too late, is no answer: packets pass until ten seconds after the last
++		// question that had one.
++		for _, noAnswer := range []func(){func() { r.setOwner(0, IncomingUnknown) }, func() { r.slowOwner(3 * time.Second) }} {
++			r.setOwner(10001, IncomingAllowed)
++			r.converse(t, e)
++			noAnswer()
++			for _, pass := range []int{10, 0} {
++				for range 10 {
++					r.from(question)
++					r.send(answer)
++					synctest.Wait()
++					time.Sleep(time.Second)
++				}
++				r.saw(t, pass, pass, 0)
++			}
++			time.Sleep(4 * time.Second)
++			r.saw(t, 0, 0, 0) // the last late answer brings nothing either
++		}
 +		// After a pause the first packet waits, and nothing reaches the new owner.
 +		r.setOwner(10001, IncomingAllowed)
 +		r.converse(t, e)
@@ -3106,6 +3132,74 @@ index 0000000..b6d13b5
 +			r.onWrite = nil
 +		}
 +	})
++}
++
++// Off during the first write of what waited for the owner: the rest stays away, and a connection still ends on both sides.
++func TestIncomingCloseBetweenPackets(t *testing.T) {
++	eachFamily(t, func(t *testing.T, r *incomingRig, e inEnds) {
++		var several [][]byte
++		for range incomingHeldPackets {
++			several = append(several, inUDP(e.peer, e.local, 20))
++		}
++		for _, held := range [][][]byte{several, inPieces(t, e.peer, e.local, 7, 9000)} {
++			r.open(t)
++			r.connect(t, e)
++			r.slowOwner(10 * time.Millisecond) // so that all are held
++			for _, packet := range held {
++				r.from(packet)
++			}
++			r.onWrite = r.Close
++			time.Sleep(20 * time.Millisecond)
++			app, peer := r.saw(t, 2, 1, 0)
++			first := slices.IndexFunc(app, func(raw []byte) bool { return bytes.Equal(raw, held[0]) })
++			if first < 0 {
++				t.Fatal("not the first packet")
++			}
++			wantReset(t, app[1-first], e.peer, e.local, inRST, 101, 0)
++			wantReset(t, peer[0], e.local, e.peer, inRST, 901, 0)
++			r.onWrite = nil
++			r.setOwner(10001, IncomingAllowed)
++			time.Sleep(time.Hour) // the marks are gone
++		}
++	})
++}
++
++// Two conversations want to write at once: off lets only the packet through that is under way.
++func TestIncomingCloseWhileOthersWaitToWrite(t *testing.T) {
++	// Not in a bubble of synctest, which does not see that somebody waits for a lock. No time passes for the table:
++	// nothing is too late, however busy the machine is.
++	r := newIncomingRig(newIncomingTable(func() int64 { return 0 }))
++	r.open(t)
++	defer r.Retire()
++	e := inFamilies["v4"]
++	both := []inEnds{e, {port(e.peer, 2), e.local}}
++	answer, began, written := make(chan struct{}), make(chan struct{}, 2*incomingHeldPackets), make(chan struct{})
++	r.owner = func(IncomingFlow) (int32, IncomingVerdict) { <-answer; return 10001, IncomingAllowed }
++	r.onWrite = func() { began <- struct{}{}; <-written }
++	for _, from := range both {
++		for range incomingHeldPackets {
++			r.from(inUDP(from.peer, from.local, 20))
++		}
++	}
++	close(answer)
++	for n, from := range both {
++		for live, tries := false, 0; !live; tries++ {
++			if time.Sleep(time.Millisecond); tries == 5000 {
++				t.Fatal("not let in:", n)
++			}
++			live, _ = r.entry(header.UDPProtocolNumber, from)
++		}
++	}
++	<-began                           // one is writing
++	time.Sleep(50 * time.Millisecond) // the other one gets to the lock
++	r.Close()
++	close(written)
++	r.writes.Wait()
++	r.access.Lock()
++	defer r.access.Unlock()
++	if len(r.app) != 1 {
++		t.Fatal("arrived:", len(r.app))
++	}
 +}
 +
 +func TestIncomingOpenRules(t *testing.T) {

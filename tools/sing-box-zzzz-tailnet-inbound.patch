@@ -1,0 +1,2399 @@
+Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-22:
+Peers of the tailnet reach the apps on this device: option "inbound" of the Tailscale endpoint, and a switch.
+Without the option nothing is installed. With it nothing gets in until OpenTailnetInbound.
+
+- protocol/tailscale/inbound.go: every condition for a peer, address, port and packet; the question to the app, which
+  names the app that listens (at most 4 without an answer, 800 ms each); answers go to the node they belong to. Not
+  taken means Tailscale's own stack, as before. The engine's own ports are then 61000 to 65535.
+- adapter/tailnet_inbound.go: one switch for the process. Off needs no running service.
+- daemon/tailnet_inbound.go: opening is for the running engine only; an engine that is taken away is shut first.
+- TailscaleEndpointStatus.inbound: no option, shut or waiting, open; selfUserID: the user of this node. The descriptor in started_service.pb.go was
+  extended with protoc-gen-go from google.golang.org/protobuf v1.36.11.
+
+Why: engine part of reaching the phone's apps over Tailscale (needs the sing-tun, tailscale and wireguard-go patches).
+Tests: the TestInbound..., FuzzInboundShape and TestTailnetInbound... functions below.
+
+diff --git a/adapter/tailnet_inbound.go b/adapter/tailnet_inbound.go
+new file mode 100644
+index 0000000..a744a1d
+--- /dev/null
++++ b/adapter/tailnet_inbound.go
+@@ -0,0 +1,92 @@
++package adapter
++
++import (
++	"net/netip"
++	"sync"
++	"sync/atomic"
++
++	"github.com/sagernet/sing-tun"
++	"github.com/sagernet/sing/common/x/list"
++)
++
++// Unbraid: peers of the tailnet reach the apps on this device. Shut when the process starts, and
++// open only for one arm: a number, one engine instance and the node that the app expects.
++
++// The values of TailscaleEndpointStatus.Inbound.
++const (
++	TailnetInboundOff     int32 = iota // no option
++	TailnetInboundWaiting              // shut, or the tailnet is not there
++	TailnetInboundOpen
++)
++
++type TailnetIdentity struct {
++	StableID  string
++	UserID    int64
++	Addresses []netip.Addr
++}
++
++// TailnetInboundEndpoint is a Tailscale endpoint whose inbound option may be on.
++type TailnetInboundEndpoint interface {
++	TailnetInbound() bool
++	OpenTailnetInbound(incoming *tun.Incoming, instance uint64, arm uint64, identity TailnetIdentity) bool
++}
++
++// TailnetInboundOwner names the app that listens, and says whether peers may reach it.
++type TailnetInboundOwner func(flow tun.IncomingFlow) (uid int32, verdict tun.IncomingVerdict)
++
++var tailnetInbound struct {
++	access   sync.Mutex // arms are numbered and closed in one order
++	closed   atomic.Uint64
++	owner    atomic.Pointer[TailnetInboundOwner]
++	watchers list.List[func()]
++}
++
++func NextTailnetInboundArm() uint64 {
++	tailnetInbound.access.Lock()
++	defer tailnetInbound.access.Unlock()
++	return tun.NextIncomingArm()
++}
++
++// CloseTailnetInbound ends every arm given out so far, in any engine. It needs no running service.
++func CloseTailnetInbound() {
++	tailnetInbound.access.Lock()
++	defer tailnetInbound.access.Unlock()
++	tun.CloseIncoming()
++	tailnetInbound.closed.Store(tun.NextIncomingArm())
++	notifyTailnetInbound()
++}
++
++func TailnetInboundClosed(arm uint64) bool { return arm <= tailnetInbound.closed.Load() }
++
++func SetTailnetInboundOwner(owner TailnetInboundOwner) { tailnetInbound.owner.Store(&owner) } // nil: nobody is asked, nothing gets in
++
++func GetTailnetInboundOwner() TailnetInboundOwner {
++	if owner := tailnetInbound.owner.Load(); owner != nil {
++		return *owner
++	}
++	return nil
++}
++
++// WatchTailnetInbound calls changed, which must not block, after each opening and closing.
++func WatchTailnetInbound(changed func()) (stop func()) {
++	tailnetInbound.access.Lock()
++	defer tailnetInbound.access.Unlock()
++	element := tailnetInbound.watchers.PushBack(changed)
++	return func() {
++		tailnetInbound.access.Lock()
++		defer tailnetInbound.access.Unlock()
++		tailnetInbound.watchers.Remove(element)
++	}
++}
++
++func NotifyTailnetInbound() {
++	tailnetInbound.access.Lock()
++	defer tailnetInbound.access.Unlock()
++	notifyTailnetInbound()
++}
++
++func notifyTailnetInbound() {
++	for element := tailnetInbound.watchers.Front(); element != nil; element = element.Next() {
++		element.Value()
++	}
++}
+diff --git a/adapter/tailscale.go b/adapter/tailscale.go
+index 237ee59..70449f3 100644
+--- a/adapter/tailscale.go
++++ b/adapter/tailscale.go
+@@ -65,6 +65,7 @@ type TailscaleEndpointStatus struct {
+ 	ReceivingFileCount int32
+ 	UnreadFileCount    int32
+ 	CertDomains        []string
++	Inbound            int32
+ }
+ 
+ type TailscaleUserGroup struct {
+diff --git a/box.go b/box.go
+index 948643f..fa5e4af 100644
+--- a/box.go
++++ b/box.go
+@@ -287,7 +287,14 @@ func New(options Options) (_ *Box, resultErr error) {
+ 			return nil, E.Cause(err, "initialize DNS server[", i, "]")
+ 		}
+ 	}
++	tailnetInbound := false
+ 	for i, endpointOptions := range options.Endpoints {
++		if tailscaleOptions, ok := endpointOptions.Options.(*option.TailscaleEndpointOptions); ok && tailscaleOptions.Inbound {
++			if tailnetInbound {
++				return nil, E.New("initialize endpoint[", i, "]: more than one endpoint with inbound")
++			}
++			tailnetInbound = true
++		}
+ 		var tag string
+ 		if endpointOptions.Tag != "" {
+ 			tag = endpointOptions.Tag
+diff --git a/daemon/started_service.go b/daemon/started_service.go
+index 55f624c..8616a9c 100644
+--- a/daemon/started_service.go
++++ b/daemon/started_service.go
+@@ -395,6 +395,7 @@ func (s *StartedService) StartOrReloadService(ctx context.Context, profileConten
+ 	}
+ 	oldInstance := s.instance
+ 	if oldInstance != nil {
++		oldInstance.retireTailnetInbound()
+ 		s.instance = nil
+ 		s.updateStatus(ServiceStatus_STOPPING)
+ 		leases := s.takeInstanceLeases()
+@@ -475,6 +476,7 @@ func (s *StartedService) CloseService() error {
+ 		s.serviceAccess.Unlock()
+ 		return nil
+ 	}
++	instance.retireTailnetInbound()
+ 	s.instance = nil
+ 	s.updateStatus(ServiceStatus_STOPPING)
+ 	leases := s.takeInstanceLeases()
+@@ -1839,9 +1841,11 @@ func tailscaleEndpointStatusToProto(tag string, s *adapter.TailscaleEndpointStat
+ 		ReceivingFileCount: s.ReceivingFileCount,
+ 		UnreadFileCount:    s.UnreadFileCount,
+ 		CertDomains:        s.CertDomains,
++		Inbound:            s.Inbound,
+ 	}
+ 	if s.Self != nil {
+ 		result.Self = tailscalePeerToProto(s.Self)
++		result.SelfUserID = s.Self.UserID
+ 	}
+ 	if s.ExitNode != nil {
+ 		result.ExitNode = tailscalePeerToProto(s.ExitNode)
+diff --git a/daemon/started_service.pb.go b/daemon/started_service.pb.go
+index 894063c..27b8b26 100644
+--- a/daemon/started_service.pb.go
++++ b/daemon/started_service.pb.go
+@@ -2235,6 +2235,8 @@ type TailscaleEndpointStatus struct {
+ 	ReceivingFileCount int32                  `protobuf:"varint,13,opt,name=receivingFileCount,proto3" json:"receivingFileCount,omitempty"`
+ 	UnreadFileCount    int32                  `protobuf:"varint,14,opt,name=unreadFileCount,proto3" json:"unreadFileCount,omitempty"`
+ 	CertDomains        []string               `protobuf:"bytes,15,rep,name=certDomains,proto3" json:"certDomains,omitempty"`
++	Inbound            int32                  `protobuf:"varint,16,opt,name=inbound,proto3" json:"inbound,omitempty"`
++	SelfUserID         int64                  `protobuf:"varint,17,opt,name=selfUserID,proto3" json:"selfUserID,omitempty"`
+ 	unknownFields      protoimpl.UnknownFields
+ 	sizeCache          protoimpl.SizeCache
+ }
+@@ -2374,6 +2376,20 @@ func (x *TailscaleEndpointStatus) GetCertDomains() []string {
+ 	return nil
+ }
+ 
++func (x *TailscaleEndpointStatus) GetInbound() int32 {
++	if x != nil {
++		return x.Inbound
++	}
++	return 0
++}
++
++func (x *TailscaleEndpointStatus) GetSelfUserID() int64 {
++	if x != nil {
++		return x.SelfUserID
++	}
++	return 0
++}
++
+ type TailscaleUserGroup struct {
+ 	state         protoimpl.MessageState `protogen:"open.v1"`
+ 	UserID        int64                  `protobuf:"varint,1,opt,name=userID,proto3" json:"userID,omitempty"`
+@@ -7614,7 +7630,7 @@ const file_daemon_started_service_proto_rawDesc = "" +
+ 	"\x05error\x18\a \x01(\tR\x05error\x12*\n" +
+ 	"\x10natTypeSupported\x18\b \x01(\bR\x10natTypeSupported\"V\n" +
+ 	"\x15TailscaleStatusUpdate\x12=\n" +
+-	"\tendpoints\x18\x01 \x03(\v2\x1f.daemon.TailscaleEndpointStatusR\tendpoints\"\xe3\x04\n" +
++	"\tendpoints\x18\x01 \x03(\v2\x1f.daemon.TailscaleEndpointStatusR\tendpoints\"\x9d\x05\n" +
+ 	"\x17TailscaleEndpointStatus\x12 \n" +
+ 	"\vendpointTag\x18\x01 \x01(\tR\vendpointTag\x12\"\n" +
+ 	"\fbackendState\x18\x02 \x01(\tR\fbackendState\x12\x1c\n" +
+@@ -7633,7 +7649,11 @@ const file_daemon_started_service_proto_rawDesc = "" +
+ 	"\x10waitingFileCount\x18\f \x01(\x05R\x10waitingFileCount\x12.\n" +
+ 	"\x12receivingFileCount\x18\r \x01(\x05R\x12receivingFileCount\x12(\n" +
+ 	"\x0funreadFileCount\x18\x0e \x01(\x05R\x0funreadFileCount\x12 \n" +
+-	"\vcertDomains\x18\x0f \x03(\tR\vcertDomains\"\xbf\x01\n" +
++	"\vcertDomains\x18\x0f \x03(\tR\vcertDomains\x12\x18\n" +
++	"\ainbound\x18\x10 \x01(\x05R\ainbound\x12\x1e\n" +
++	"\n" +
++	"selfUserID\x18\x11 \x01(\x03R\n" +
++	"selfUserID\"\xbf\x01\n" +
+ 	"\x12TailscaleUserGroup\x12\x16\n" +
+ 	"\x06userID\x18\x01 \x01(\x03R\x06userID\x12\x1c\n" +
+ 	"\tloginName\x18\x02 \x01(\tR\tloginName\x12 \n" +
+diff --git a/daemon/started_service.proto b/daemon/started_service.proto
+index 2c27937..91f0e68 100644
+--- a/daemon/started_service.proto
++++ b/daemon/started_service.proto
+@@ -295,6 +295,8 @@ message TailscaleEndpointStatus {
+   int32 receivingFileCount = 13;
+   int32 unreadFileCount = 14;
+   repeated string certDomains = 15;
++  int32 inbound = 16;
++  int64 selfUserID = 17;
+ }
+ 
+ message TailscaleUserGroup {
+diff --git a/daemon/tailnet_inbound.go b/daemon/tailnet_inbound.go
+new file mode 100644
+index 0000000..aeb0d0e
+--- /dev/null
++++ b/daemon/tailnet_inbound.go
+@@ -0,0 +1,56 @@
++package daemon
++
++import (
++	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-tun"
++	"github.com/sagernet/sing/service"
++)
++
++// tailnetInbound returns the endpoint with the inbound option and the way in of the tunnel, if this engine has both.
++func (i *Instance) tailnetInbound() (adapter.TailnetInboundEndpoint, *tun.Incoming) {
++	if i == nil || i.endpointManager == nil {
++		return nil, nil
++	}
++	for _, endpoint := range i.endpointManager.Endpoints() {
++		tailnet, ok := endpoint.(adapter.TailnetInboundEndpoint)
++		if !ok || !tailnet.TailnetInbound() {
++			continue
++		}
++		for _, inbound := range service.FromContext[adapter.InboundManager](i.ctx).Inbounds() {
++			if tunnel, ok := inbound.(interface{ Incoming() *tun.Incoming }); ok && inbound.Type() == C.TypeTun && tunnel.Incoming() != nil {
++				return tailnet, tunnel.Incoming()
++			}
++		}
++	}
++	return nil, nil
++}
++
++func (i *Instance) retireTailnetInbound() {
++	if _, incoming := i.tailnetInbound(); incoming != nil {
++		incoming.Retire()
++	}
++}
++
++// TailnetInboundInstance names the running engine, or is 0 when it has no way in.
++func (s *StartedService) TailnetInboundInstance() uint64 {
++	s.serviceAccess.RLock()
++	defer s.serviceAccess.RUnlock()
++	if s.serviceStatus.Status == ServiceStatus_STARTED { // while an engine starts, its tunnel is still being made
++		if _, incoming := s.instance.tailnetInbound(); incoming != nil {
++			return incoming.Instance()
++		}
++	}
++	return 0
++}
++
++// OpenTailnetInbound holds the lock, so an engine that is taken away is retired after this and never before.
++func (s *StartedService) OpenTailnetInbound(arm uint64, instance uint64, identity adapter.TailnetIdentity) bool {
++	s.serviceAccess.Lock()
++	defer s.serviceAccess.Unlock()
++	if s.serviceStatus.Status != ServiceStatus_STARTED {
++		return false
++	}
++	tailnet, incoming := s.instance.tailnetInbound()
++	return incoming != nil && tailnet.OpenTailnetInbound(incoming, instance, arm, identity)
++}
+diff --git a/daemon/tailnet_inbound_test.go b/daemon/tailnet_inbound_test.go
+new file mode 100644
+index 0000000..c74d94b
+--- /dev/null
++++ b/daemon/tailnet_inbound_test.go
+@@ -0,0 +1,298 @@
++//go:build with_gvisor
++
++package daemon
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	box "github.com/sagernet/sing-box"
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/adapter/certificate"
++	"github.com/sagernet/sing-box/adapter/endpoint"
++	"github.com/sagernet/sing-box/adapter/inbound"
++	"github.com/sagernet/sing-box/adapter/outbound"
++	"github.com/sagernet/sing-box/adapter/service"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/dns"
++	"github.com/sagernet/sing-box/dns/transport/local"
++	"github.com/sagernet/sing-box/experimental/locale"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/protocol/direct"
++	"github.com/sagernet/sing-box/protocol/tailscale"
++	"github.com/sagernet/sing-tun"
++	N "github.com/sagernet/sing/common/network"
++)
++
++var wayInAsked atomic.Pointer[func()] // called when somebody asks a tunnel for its way in
++
++// The way in is real; the tunnel under it and the tailnet are not there.
++type wayIn struct {
++	inbound.Adapter
++	incoming *tun.Incoming
++	fails    bool
++	made     atomic.Bool
++	t        *testing.T
++}
++
++func (w *wayIn) Incoming() *tun.Incoming {
++	if !w.made.Load() {
++		w.t.Error("asked while the tunnel was being made")
++	}
++	if asked := wayInAsked.Load(); asked != nil {
++		(*asked)()
++	}
++	return w.incoming
++}
++func (w *wayIn) Start(stage adapter.StartStage, _ *adapter.Scope) error {
++	if w.fails && stage == adapter.StartStatePostStart {
++		return errors.New("no tunnel")
++	}
++	if stage == adapter.StartStateStarted {
++		w.made.Store(true)
++	}
++	return nil
++}
++
++type noTunnel struct{ tun.GVisorTun }
++
++type tailnet struct {
++	endpoint.Adapter
++	N.Dialer
++	tun.IncomingHost
++	option bool
++}
++
++func (*tailnet) State() tun.IncomingState                       { return tun.IncomingReady }
++func (t *tailnet) TailnetInbound() bool                         { return t.option }
++func (*tailnet) Start(adapter.StartStage, *adapter.Scope) error { return nil }
++func (t *tailnet) OpenTailnetInbound(incoming *tun.Incoming, instance, arm uint64, _ adapter.TailnetIdentity) bool {
++	return incoming.Open(instance, arm, t)
++}
++
++type inboundOption struct {
++	Inbound bool `json:"inbound,omitempty"`
++	Fails   bool `json:"fails,omitempty"`
++}
++
++func newTailnetInboundService(t *testing.T) (*StartedService, func(inboundOption) string, *[]*tun.Incoming) {
++	inbounds, endpoints, outbounds, services := inbound.NewRegistry(), endpoint.NewRegistry(), outbound.NewRegistry(), service.NewRegistry()
++	direct.RegisterOutbound(outbounds)
++	transports := dns.NewTransportRegistry()
++	local.RegisterTransport(transports)
++	service.Register[struct{}](services, "test-gate", func(ctx context.Context, _ log.ContextLogger, _ string, _ struct{}) (adapter.Service, error) {
++		return gateService{ctx}, nil
++	})
++	made := new([]*tun.Incoming)
++	inbound.Register[inboundOption](inbounds, C.TypeTun, func(ctx context.Context, _ adapter.Router, _ log.ContextLogger, tag string, options inboundOption) (adapter.Inbound, error) {
++		s, err := tun.NewStack("gvisor", tun.StackOptions{Context: ctx, Tun: noTunnel{}})
++		if err != nil {
++			return nil, err
++		}
++		incoming := s.(*tun.GVisor).Incoming()
++		*made = append(*made, incoming)
++		return &wayIn{Adapter: inbound.NewAdapter(C.TypeTun, tag), incoming: incoming, fails: options.Fails, t: t}, nil
++	})
++	endpoint.Register[inboundOption](endpoints, "test-tailnet", func(_ context.Context, _ adapter.Router, _ log.ContextLogger, tag string, options inboundOption) (adapter.Endpoint, error) {
++		return &tailnet{Adapter: endpoint.NewAdapter("test-tailnet", tag, nil, nil), option: options.Inbound}, nil
++	})
++	s := NewStartedService(ServiceOptions{LogMaxLines: 16, Context: box.Context(context.Background(), inbounds, outbounds, endpoints, transports, services, certificate.NewRegistry())})
++	t.Cleanup(func() { _ = s.CloseService(); s.Close() })
++	return s, func(options inboundOption) string {
++		config, err := json.Marshal(map[string]any{
++			"log":       map[string]any{"disabled": true},
++			"inbounds":  []any{map[string]any{"type": "tun", "fails": options.Fails}},
++			"endpoints": []any{map[string]any{"type": "test-tailnet", "tag": "tailnet", "inbound": options.Inbound}},
++			"services":  []any{map[string]any{"type": "test-gate", "tag": "gate"}},
++		})
++		if err != nil {
++			t.Fatal(err)
++		}
++		return string(config)
++	}, made
++}
++
++func TestTailnetInboundLifecycle(t *testing.T) {
++	s, config, made := newTailnetInboundService(t)
++	start := func(options inboundOption) error { return s.StartOrReloadService(t.Context(), config(options), nil) }
++	open := func(arm, instance uint64) bool { return s.OpenTailnetInbound(arm, instance, adapter.TailnetIdentity{}) }
++	dead := func(what string, old *tun.Incoming) {
++		t.Helper()
++		if old.Open(old.Instance(), adapter.NextTailnetInboundArm(), new(tailnet)) {
++			t.Error("still opens:", what)
++		}
++		if s.TailnetInboundInstance() != 0 || open(adapter.NextTailnetInboundArm(), old.Instance()) {
++			t.Error("the service has an instance:", what)
++		}
++	}
++	if s.TailnetInboundInstance() != 0 || open(adapter.NextTailnetInboundArm(), 0) {
++		t.Error("before the start")
++	}
++	if err := start(inboundOption{}); err != nil {
++		t.Fatal(err)
++	}
++	if s.TailnetInboundInstance() != 0 || open(adapter.NextTailnetInboundArm(), (*made)[0].Instance()) {
++		t.Error("without the option")
++	}
++	if err := start(inboundOption{Inbound: true}); err != nil {
++		t.Fatal(err)
++	}
++	first := s.TailnetInboundInstance()
++	if first == 0 || first != (*made)[1].Instance() || open(adapter.NextTailnetInboundArm(), first+1) || !open(adapter.NextTailnetInboundArm(), first) {
++		t.Fatal("does not open for its own number only")
++	}
++
++	// The same configuration again: another engine. A call holds the old one; its way in is shut before that call ends.
++	_, _, release, err := s.leaseInstance(t.Context())
++	if err != nil {
++		t.Fatal(err)
++	}
++	instanceUseBusy = func() { dead("taken away, in use", (*made)[1]); release() }
++	defer func() { instanceUseBusy = func() {} }()
++	early := adapter.NextTailnetInboundArm()
++	if err := start(inboundOption{Inbound: true}); err != nil {
++		t.Fatal(err)
++	}
++	second := s.TailnetInboundInstance()
++	if second == first || open(adapter.NextTailnetInboundArm(), first) {
++		t.Error("the number of the old engine counts for the new one")
++	}
++	adapter.CloseTailnetInbound()
++	if open(early, second) || !open(adapter.NextTailnetInboundArm(), second) {
++		t.Error("an arm from before off, or none after it")
++	}
++
++	// While the next engine starts there is nothing to open.
++	gate := &startGate{entered: make(chan struct{}), release: make(chan struct{})}
++	gateAccess.Lock()
++	currentGate = gate
++	gateAccess.Unlock()
++	done := make(chan error)
++	go func() { done <- start(inboundOption{Inbound: true}) }()
++	<-gate.entered
++	dead("next one starting", (*made)[2])
++	if open(adapter.NextTailnetInboundArm(), (*made)[3].Instance()) {
++		t.Error("opened before the start was over")
++	}
++	gateAccess.Lock()
++	currentGate = nil
++	gateAccess.Unlock()
++	close(gate.release)
++	if err := <-done; err != nil || !open(adapter.NextTailnetInboundArm(), s.TailnetInboundInstance()) {
++		t.Fatal("after the start:", err)
++	}
++
++	if start(inboundOption{Inbound: true, Fails: true}) == nil {
++		t.Fatal("started without a tunnel")
++	}
++	dead("after a failed start", (*made)[3])
++	adapter.CloseTailnetInbound() // off needs no engine
++	if err := start(inboundOption{Inbound: true}); err != nil {
++		t.Fatal(err)
++	}
++	last := (*made)[len(*made)-1]
++	if !open(adapter.NextTailnetInboundArm(), last.Instance()) {
++		t.Error("does not open after a failed start")
++	}
++	if err := s.CloseService(); err != nil {
++		t.Fatal(err)
++	}
++	dead("stopped", last)
++}
++
++// An engine is shut before it is taken away, under the same hold of the lock.
++func TestTailnetInboundShutBeforeGone(t *testing.T) {
++	s, config, _ := newTailnetInboundService(t)
++	start := func() error { return s.StartOrReloadService(t.Context(), config(inboundOption{Inbound: true}), nil) }
++	for what, end := range map[string]func() error{"reload": start, "stop": s.CloseService} {
++		if err := start(); err != nil {
++			t.Fatal(err)
++		}
++		var first sync.Once
++		asked := func() {
++			first.Do(func() {
++				if s.serviceAccess.TryRLock() {
++					s.serviceAccess.RUnlock()
++					t.Error("shut after the lock was given back:", what)
++				} else if s.instance == nil {
++					t.Error("shut after the engine was let go:", what)
++				}
++			})
++		}
++		wayInAsked.Store(&asked)
++		err := end()
++		wayInAsked.Store(nil)
++		if err != nil {
++			t.Fatal(err)
++		}
++	}
++}
++
++func TestTailnetInboundOnOffRace(t *testing.T) {
++	s, config, _ := newTailnetInboundService(t)
++	if err := s.StartOrReloadService(t.Context(), config(inboundOption{Inbound: true}), nil); err != nil {
++		t.Fatal(err)
++	}
++	instance := s.TailnetInboundInstance()
++	for range 1000 {
++		arm := adapter.NextTailnetInboundArm()
++		opened := make(chan struct{})
++		go func() { s.OpenTailnetInbound(arm, instance, adapter.TailnetIdentity{}); close(opened) }()
++		adapter.CloseTailnetInbound()
++		<-opened
++		if !adapter.TailnetInboundClosed(arm) || s.OpenTailnetInbound(arm, instance, adapter.TailnetIdentity{}) {
++			t.Fatal("open after off")
++		}
++	}
++	s.serviceAccess.Lock() // the service starts or stops, and that takes long
++	unlock := time.AfterFunc(5*time.Second, s.serviceAccess.Unlock)
++	adapter.CloseTailnetInbound()
++	if !unlock.Stop() {
++		t.Fatal("off waited for the service")
++	}
++	s.serviceAccess.Unlock()
++}
++
++func TestTailnetInboundOneEndpoint(t *testing.T) {
++	endpoints := endpoint.NewRegistry()
++	tailscale.RegisterEndpoint(endpoints)
++	ctx := box.Context(t.Context(), inbound.NewRegistry(), outbound.NewRegistry(), endpoints, dns.NewTransportRegistry(), service.NewRegistry(), certificate.NewRegistry())
++	for _, count := range []int{1, 2} {
++		config := `{"log":{"disabled":true},"endpoints":[{"type":"tailscale","tag":"a","inbound":true},{"type":"tailscale","tag":"b"}]}`
++		if count == 2 {
++			config = strings.Replace(config, `"b"`, `"b","inbound":true`, 1)
++		}
++		options, err := parseConfig(ctx, config)
++		if err != nil {
++			t.Fatal(err)
++		}
++		instance, err := box.New(box.Options{Context: ctx, Options: options})
++		if refused := err != nil && strings.Contains(err.Error(), "more than one endpoint with inbound"); refused != (count == 2) {
++			t.Errorf("%d with inbound: %v", count, err)
++		}
++		if instance != nil {
++			for tag, want := range map[string]bool{"a": true, "b": false} {
++				if made, _ := instance.Endpoint().Get(tag); made.(adapter.TailnetInboundEndpoint).TailnetInbound() != want {
++					t.Error("the option did not arrive:", tag)
++				}
++			}
++			_ = instance.Close()
++		}
++	}
++}
++
++func TestTailnetInboundStatusFields(t *testing.T) {
++	status := &adapter.TailscaleEndpointStatus{Inbound: adapter.TailnetInboundOpen, Self: &adapter.TailscalePeer{UserID: 11}}
++	if got := tailscaleEndpointStatusToProto("ts", status, locale.Current()); got.Inbound != 2 || got.SelfUserID != 11 {
++		t.Error("open, user 11: got", got.Inbound, got.SelfUserID)
++	}
++	if got := tailscaleEndpointStatusToProto("ts", new(adapter.TailscaleEndpointStatus), locale.Current()); got.SelfUserID != 0 {
++		t.Error("a user without a node", got.SelfUserID)
++	}
++}
+diff --git a/experimental/libbox/command_types_tailscale.go b/experimental/libbox/command_types_tailscale.go
+index c197a07..e52666e 100644
+--- a/experimental/libbox/command_types_tailscale.go
++++ b/experimental/libbox/command_types_tailscale.go
+@@ -29,6 +29,8 @@ type TailscaleEndpointStatus struct {
+ 	WaitingFileCount   int32
+ 	ReceivingFileCount int32
+ 	UnreadFileCount    int32
++	Inbound            int32 // 0 no option, 1 shut or waiting, 2 open
++	SelfUserID         int64 // the user this phone belongs to in the tailnet, 0 without Self
+ 	userGroups         []*TailscaleUserGroup
+ }
+ 
+@@ -120,6 +122,8 @@ func tailscaleEndpointStatusFromGRPC(status *daemon.TailscaleEndpointStatus) *Ta
+ 		WaitingFileCount:   status.WaitingFileCount,
+ 		ReceivingFileCount: status.ReceivingFileCount,
+ 		UnreadFileCount:    status.UnreadFileCount,
++		Inbound:            status.Inbound,
++		SelfUserID:         status.SelfUserID,
+ 		userGroups:         userGroups,
+ 	}
+ 	if status.Self != nil {
+diff --git a/experimental/libbox/tailnet_inbound.go b/experimental/libbox/tailnet_inbound.go
+new file mode 100644
+index 0000000..34acbe5
+--- /dev/null
++++ b/experimental/libbox/tailnet_inbound.go
+@@ -0,0 +1,59 @@
++package libbox
++
++import (
++	"net/netip"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-tun"
++)
++
++// Unbraid: tailnet peers reach the apps on this device. To open: take an arm, read the instance and the
++// identity, then OpenTailnetInbound. CloseTailnetInbound makes every arm taken before it worthless.
++
++func NextTailnetInboundArm() int64 { return int64(adapter.NextTailnetInboundArm()) }
++
++func CloseTailnetInbound() { adapter.CloseTailnetInbound() }
++
++// TailnetInboundOwner returns the uid that owns the local address and port, -1 for nobody and -2 for an app
++// that peers may not reach. Anything else, or an exception, means unknown: the packet is dropped and the
++// next one asks again. For TCP the peer's port is 0: only the listener counts.
++type TailnetInboundOwner interface {
++	FindTailnetInboundOwner(ipProtocol int32, localAddress string, localPort int32, peerAddress string, peerPort int32) (int32, error)
++}
++
++func SetTailnetInboundOwner(owner TailnetInboundOwner) {
++	if owner == nil {
++		adapter.SetTailnetInboundOwner(nil)
++		return
++	}
++	adapter.SetTailnetInboundOwner(func(flow tun.IncomingFlow) (int32, tun.IncomingVerdict) {
++		uid, err := owner.FindTailnetInboundOwner(int32(flow.Protocol), flow.Local.Addr().String(), int32(flow.Local.Port()), flow.Remote.Addr().String(), int32(flow.Remote.Port()))
++		switch {
++		case err != nil || uid < -2:
++			return 0, tun.IncomingUnknown
++		case uid == -1:
++			return 0, tun.IncomingNobody
++		case uid <= 0:
++			return 0, tun.IncomingRefused
++		}
++		return uid, tun.IncomingAllowed
++	})
++}
++
++// TailnetInboundInstance is 0 when the running engine cannot let peers in.
++func (s *CommandServer) TailnetInboundInstance() int64 {
++	return int64(s.StartedService.TailnetInboundInstance())
++}
++
++// OpenTailnetInbound lets peers in for one arm, one engine and this node only.
++func (s *CommandServer) OpenTailnetInbound(arm int64, instance int64, stableID string, userID int64, addresses StringIterator) bool {
++	identity := adapter.TailnetIdentity{StableID: stableID, UserID: userID}
++	for _, text := range iteratorToArray(addresses) {
++		address, err := netip.ParseAddr(text)
++		if err != nil {
++			return false
++		}
++		identity.Addresses = append(identity.Addresses, address)
++	}
++	return s.StartedService.OpenTailnetInbound(uint64(arm), uint64(instance), identity)
++}
+diff --git a/experimental/libbox/tailnet_inbound_test.go b/experimental/libbox/tailnet_inbound_test.go
+new file mode 100644
+index 0000000..4a68f90
+--- /dev/null
++++ b/experimental/libbox/tailnet_inbound_test.go
+@@ -0,0 +1,57 @@
++package libbox
++
++import (
++	"errors"
++	"net/netip"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/daemon"
++	"github.com/sagernet/sing-tun"
++)
++
++type ownerAnswer struct {
++	uid int32
++	err error
++	t   *testing.T
++}
++
++func (o ownerAnswer) FindTailnetInboundOwner(protocol int32, local string, localPort int32, peer string, peerPort int32) (int32, error) {
++	if protocol != 17 || local != "100.64.0.1" || localPort != 80 || peer != "100.64.0.3" || peerPort != 40000 {
++		o.t.Error("asked", protocol, local, localPort, peer, peerPort)
++	}
++	return o.uid, o.err
++}
++
++func TestTailnetInboundOwnerAnswers(t *testing.T) {
++	defer SetTailnetInboundOwner(nil)
++	flow := tun.IncomingFlow{Protocol: 17, Local: netip.MustParseAddrPort("100.64.0.1:80"), Remote: netip.MustParseAddrPort("100.64.0.3:40000")}
++	for _, c := range []struct {
++		uid     int32
++		err     error
++		wantUID int32
++		want    tun.IncomingVerdict
++	}{
++		{10001, nil, 10001, tun.IncomingAllowed},
++		{10001, errors.New("no answer"), 0, tun.IncomingUnknown},
++		{0, nil, 0, tun.IncomingRefused},
++		{-1, nil, 0, tun.IncomingNobody},
++		{-2, nil, 0, tun.IncomingRefused},
++		{-3, nil, 0, tun.IncomingUnknown},
++	} {
++		SetTailnetInboundOwner(ownerAnswer{uid: c.uid, err: c.err, t: t})
++		if uid, verdict := adapter.GetTailnetInboundOwner()(flow); uid != c.wantUID || verdict != c.want {
++			t.Errorf("%d, %v: got %d, %v", c.uid, c.err, uid, verdict)
++		}
++	}
++	SetTailnetInboundOwner(nil)
++	if adapter.GetTailnetInboundOwner() != nil {
++		t.Error("still asked")
++	}
++}
++
++func TestTailnetInboundStatusReachesTheApp(t *testing.T) {
++	if got := tailscaleEndpointStatusFromGRPC(&daemon.TailscaleEndpointStatus{Inbound: 1, SelfUserID: 11}); got.Inbound != 1 || got.SelfUserID != 11 {
++		t.Error("waiting, user 11: got", got.Inbound, got.SelfUserID)
++	}
++}
+diff --git a/option/tailscale.go b/option/tailscale.go
+index b649daf..1957200 100644
+--- a/option/tailscale.go
++++ b/option/tailscale.go
+@@ -36,6 +36,7 @@ type TailscaleEndpointOptions struct {
+ 	TaildropDirectory          string                     `json:"taildrop_directory,omitempty"`
+ 	TaildropReceive            bool                       `json:"taildrop_receive,omitempty"`
+ 	TaildropMinFreeBytes       int64                      `json:"taildrop_min_free_bytes,omitempty"`
++	Inbound                    bool                       `json:"inbound,omitempty"`
+ }
+ 
+ type _TailscaleSSHServerOptions struct {
+diff --git a/protocol/tailscale/endpoint.go b/protocol/tailscale/endpoint.go
+index f6b2037..1dd8130 100644
+--- a/protocol/tailscale/endpoint.go
++++ b/protocol/tailscale/endpoint.go
+@@ -128,6 +128,10 @@ type Endpoint struct {
+ 	keyAuth             bool
+ 	started             atomic.Bool
+ 	systemDialer        *dialer.DefaultDialer
++
++	inbound      bool
++	inboundHost  atomic.Pointer[inboundHost]
++	inboundSends sync.RWMutex // see sendInbound
+ }
+ 
+ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.TailscaleEndpointOptions) (adapter.Endpoint, error) {
+@@ -250,6 +254,7 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
+ 		systemInterface:            options.SystemInterface,
+ 		systemInterfaceName:        options.SystemInterfaceName,
+ 		systemInterfaceMTU:         options.SystemInterfaceMTU,
++		inbound:                    options.Inbound,
+ 		keyAuth:                    options.AuthKey != "",
+ 	}, nil
+ }
+@@ -555,6 +560,7 @@ func (t *Endpoint) postStart(scope *adapter.Scope) error {
+ 	wgEngine := localBackend.ExportEngine().(wgengine.ExportedUserspaceEngine)
+ 	wgEngine.SetOnReconfigListener(t.onReconfig)
+ 	t.wgEngine = wgEngine
++	t.prepareInbound(localBackend)
+ 
+ 	ipStack := t.server.ExportNetstack().ExportIPStack()
+ 	gErr := ipStack.SetSpoofing(tun.DefaultNIC, true)
+@@ -633,12 +639,13 @@ func (t *Endpoint) postStart(scope *adapter.Scope) error {
+ 		t.sshReconfigHook = sshServer.OnReconfig
+ 		t.sshServerInstance = sshServer
+ 	}
++	err = t.startInbound()
++	if err != nil {
++		return err
++	}
+ 	go t.watchState(scope.Context())
+ 	t.started.Store(true)
+-	scope.Add(func() error {
+-		t.started.Store(false)
+-		return nil
+-	})
++	scope.Add(t.stop)
+ 	return nil
+ }
+ 
+diff --git a/protocol/tailscale/inbound.go b/protocol/tailscale/inbound.go
+new file mode 100644
+index 0000000..e315194
+--- /dev/null
++++ b/protocol/tailscale/inbound.go
+@@ -0,0 +1,291 @@
++//go:build with_gvisor
++
++package tailscale
++
++import (
++	"encoding/binary"
++	"net/netip"
++	"os"
++	"slices"
++	"sync/atomic"
++	"time"
++
++	"github.com/sagernet/gvisor/pkg/tcpip"
++	"github.com/sagernet/gvisor/pkg/tcpip/adapters/gonet"
++	"github.com/sagernet/gvisor/pkg/tcpip/header"
++	"github.com/sagernet/gvisor/pkg/tcpip/stack"
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-tun"
++	"github.com/sagernet/tailscale/net/packet"
++	"github.com/sagernet/tailscale/tailcfg"
++	"github.com/sagernet/tailscale/types/ipproto"
++	"github.com/sagernet/tailscale/types/key"
++	"github.com/sagernet/tailscale/wgengine/filter"
++)
++
++// Unbraid: packets of tailnet peers for the apps on this device. Whatever is not taken here goes on
++// to Tailscale's own stack, as without the option.
++
++const (
++	inboundOwnerTimeout = 800 * time.Millisecond
++
++	// While peers can reach the apps, the engine's own ports are apart from theirs.
++	inboundStackPorts    = 61000 // to 62999
++	inboundSelectorPorts = 63000 // to 65535
++)
++
++var _ adapter.TailnetInboundEndpoint = (*Endpoint)(nil)
++
++// inboundBackend is the part of ipnlocal.LocalBackend that is used here.
++type inboundBackend interface {
++	InboundRevision() uint64
++	InboundSelf() (self tailcfg.NodeView, running bool)
++	InboundPeer(address netip.Addr) (tailcfg.NodeView, bool)
++	InboundFilter() *filter.Filter
++	GetPeerAPIPort(address netip.Addr) (uint16, bool)
++	ShouldInterceptTCPPort(port uint16) bool
++	InboundSource(peer key.NodePublic, address netip.Addr) bool
++	KeepListCurrent()
++}
++
++// inboundHost is the tailnet behind one arm.
++type inboundHost struct {
++	backend  inboundBackend
++	send     func(peer key.NodePublic, packet []byte) error
++	stack    *stack.Stack
++	stopped  func() bool
++	revoked  atomic.Bool // stopped, or another identity was seen: closed until the next arm
++	incoming *tun.Incoming
++	arm      uint64
++	identity adapter.TailnetIdentity
++}
++
++func (t *Endpoint) TailnetInbound() bool { return t.inbound }
++
++// checksSources: the node table is asked about the source of every packet.
++func (t *Endpoint) checksSources() bool { return t.inbound }
++
++// keepsListCurrent says whether the timer for nodes that expire works on the current list.
++func (t *Endpoint) keepsListCurrent() bool { return t.inbound }
++
++// prepareInbound comes before anything else that the engine's packets reach.
++func (t *Endpoint) prepareInbound(backend inboundBackend) {
++	if t.keepsListCurrent() {
++		backend.KeepListCurrent()
++	}
++	if t.checksSources() {
++		t.wgEngine.SetPeerSourceFunc(backend.InboundSource)
++	}
++}
++
++func (t *Endpoint) startInbound() error {
++	if !t.inbound {
++		return nil
++	}
++	t.wgEngine.SetLocalDelivery(func(p *packet.Parsed) bool {
++		host := t.inboundHost.Load()
++		return host != nil && host.deliver(p)
++	})
++	if gErr := t.stack.SetPortRange(inboundStackPorts, inboundSelectorPorts-1); gErr != nil {
++		return gonet.TranslateNetstackError(gErr)
++	}
++	return nil
++}
++
++// PortSelectorRange is read when the endpoint is attached; no ports means the usual range.
++func (t *Endpoint) PortSelectorRange() (start uint16, count uint16) {
++	if !t.inbound {
++		return 0, 0
++	}
++	return inboundSelectorPorts, 1<<16 - inboundSelectorPorts
++}
++
++// OpenTailnetInbound must be called by one goroutine at a time.
++func (t *Endpoint) OpenTailnetInbound(incoming *tun.Incoming, instance uint64, arm uint64, identity adapter.TailnetIdentity) bool {
++	if !t.inbound || !t.started.Load() || identity.StableID == "" || identity.UserID == 0 || len(identity.Addresses) == 0 {
++		return false
++	}
++	host := &inboundHost{
++		backend: t.server.ExportLocalBackend(), send: t.sendInbound, stack: t.stack,
++		stopped: func() bool { return !t.started.Load() }, incoming: incoming, arm: arm, identity: identity,
++	}
++	if !incoming.Open(instance, arm, host) {
++		return false
++	}
++	t.inboundHost.Store(host)
++	adapter.NotifyTailnetInbound()
++	return host.State() != tun.IncomingRevoked
++}
++
++// sendInbound meets the end of the engine before or after it, never in the middle.
++func (t *Endpoint) sendInbound(peer key.NodePublic, packet []byte) error {
++	t.inboundSends.RLock()
++	defer t.inboundSends.RUnlock()
++	if !t.started.Load() {
++		return os.ErrClosed
++	}
++	return t.wgEngine.InputPacketTo(peer, packet)
++}
++
++func (t *Endpoint) stop() error {
++	t.inboundSends.Lock()
++	defer t.inboundSends.Unlock()
++	t.started.Store(false)
++	return nil
++}
++
++func (t *Endpoint) inboundStatus() int32 {
++	if !t.inbound {
++		return adapter.TailnetInboundOff
++	}
++	if host := t.inboundHost.Load(); host != nil && !adapter.TailnetInboundClosed(host.arm) && host.State() == tun.IncomingReady {
++		return adapter.TailnetInboundOpen
++	}
++	return adapter.TailnetInboundWaiting
++}
++
++// State is about the tailnet, not about the arm: the resets of a close still go out.
++func (h *inboundHost) State() tun.IncomingState {
++	if h.revoked.Load() {
++		return tun.IncomingRevoked
++	}
++	self, running := h.backend.InboundSelf()
++	if h.stopped() || self.Valid() && !h.isSelf(self) {
++		h.revoked.Store(true)
++		return tun.IncomingRevoked
++	}
++	if !self.Valid() || !running {
++		return tun.IncomingPaused
++	}
++	return tun.IncomingReady
++}
++
++func (h *inboundHost) isSelf(self tailcfg.NodeView) bool {
++	addresses := self.Addresses()
++	if string(self.StableID()) != h.identity.StableID || int64(self.User()) != h.identity.UserID || addresses.Len() != len(h.identity.Addresses) {
++		return false
++	}
++	for _, prefix := range addresses.All() {
++		if !prefix.IsSingleIP() || !slices.Contains(h.identity.Addresses, prefix.Addr()) {
++			return false
++		}
++	}
++	return true
++}
++
++func (h *inboundHost) Revision() uint64 { return h.backend.InboundRevision() }
++
++// deliver runs on the receive goroutine of the peer.
++func (h *inboundHost) deliver(p *packet.Parsed) bool {
++	if adapter.TailnetInboundClosed(h.arm) || h.State() == tun.IncomingRevoked {
++		return false
++	}
++	raw := p.Buffer()
++	if !inboundShape(raw) {
++		return false
++	}
++	peer, loaded := h.backend.InboundPeer(p.Src.Addr())
++	return loaded && h.incoming.Offer(raw, int64(peer.ID()), func() bool {
++		return h.Allowed(tun.IncomingFlow{Protocol: uint8(p.IPProto), Local: p.Dst, Remote: p.Src, Peer: int64(peer.ID())})
++	})
++}
++
++// inboundShape accepts only packets that Tailscale's parser and sing-tun's read alike: no IPv4 options,
++// no IPv6 extension header but one for fragments, and nothing behind the packet.
++func inboundShape(raw []byte) bool {
++	if len(raw) >= header.IPv4MinimumSize && raw[0] == 0x45 {
++		return int(binary.BigEndian.Uint16(raw[2:])) == len(raw)
++	}
++	if len(raw) < header.IPv6MinimumSize || raw[0]>>4 != 6 || header.IPv6MinimumSize+int(binary.BigEndian.Uint16(raw[4:])) != len(raw) {
++		return false
++	}
++	next := raw[6]
++	if next == uint8(header.IPv6FragmentExtHdrIdentifier) && len(raw) >= header.IPv6MinimumSize+header.IPv6FragmentHeaderSize {
++		next = raw[header.IPv6MinimumSize]
++	}
++	return next == uint8(header.TCPProtocolNumber) || next == uint8(header.UDPProtocolNumber) || next == uint8(header.ICMPv6ProtocolNumber)
++}
++
++// Allowed is every condition for a flow, with the peers, ports and rules of this moment. The state is no
++// part of it: a pause holds conversations and does not end them.
++func (h *inboundHost) Allowed(flow tun.IncomingFlow) bool {
++	isTCP := flow.Protocol == uint8(header.TCPProtocolNumber)
++	if !isTCP && flow.Protocol != uint8(header.UDPProtocolNumber) {
++		return false
++	}
++	local, source := flow.Local.Addr(), flow.Remote.Addr()
++	if !slices.Contains(h.identity.Addresses, local) || slices.Contains(h.identity.Addresses, source) || source.IsLoopback() || source.IsMulticast() || source.IsUnspecified() {
++		return false
++	}
++	peer, loaded := h.backend.InboundPeer(source)
++	if !loaded || int64(peer.ID()) != flow.Peer || peer.Expired() || peer.IsJailed() || peer.IsWireGuardOnly() || peer.UnsignedPeerAPIOnly() || !peer.Sharer().IsZero() ||
++		!peer.Hostinfo().Valid() || peer.Hostinfo().ShareeNode() ||
++		peer.SelfNodeV4MasqAddrForThisPeer().Valid() || peer.SelfNodeV6MasqAddrForThisPeer().Valid() {
++		return false
++	}
++	if isTCP {
++		if port, serves := h.backend.GetPeerAPIPort(local); serves && port == flow.Local.Port() || h.backend.ShouldInterceptTCPPort(flow.Local.Port()) {
++			return false
++		}
++	}
++	network := header.IPv4ProtocolNumber
++	if local.Is6() {
++		network = header.IPv6ProtocolNumber
++	}
++	if h.stack.FindTransportEndpoint(network, tcpip.TransportProtocolNumber(flow.Protocol), stack.TransportEndpointID{
++		LocalPort: flow.Local.Port(), LocalAddress: tcpip.AddrFromSlice(local.AsSlice()),
++		RemotePort: flow.Remote.Port(), RemoteAddress: tcpip.AddrFromSlice(source.AsSlice()),
++	}, tun.DefaultNIC) != nil {
++		return false
++	}
++	return h.backend.InboundFilter().Check(source, local, flow.Local.Port(), ipproto.Proto(flow.Protocol)) == filter.Accept
++}
++
++// inboundAsks are the questions to the app that have no answer yet, of all engines. One that hangs keeps
++// its place, and its goroutine, until the app answers.
++var inboundAsks = make(chan struct{}, 4)
++
++// Owner answers in time even when the app does not.
++func (h *inboundHost) Owner(flow tun.IncomingFlow) (int32, tun.IncomingVerdict) {
++	ask := adapter.GetTailnetInboundOwner()
++	if ask == nil {
++		return 0, tun.IncomingUnknown
++	}
++	select {
++	case inboundAsks <- struct{}{}:
++	default:
++		return 0, tun.IncomingUnknown
++	}
++	if flow.Protocol == uint8(header.TCPProtocolNumber) {
++		// Only the listener. For the pair itself Android answers root while it is being set up or closed.
++		flow.Remote = netip.AddrPortFrom(flow.Remote.Addr(), 0)
++	}
++	var (
++		uid      int32
++		verdict  tun.IncomingVerdict
++		answered = make(chan struct{})
++	)
++	go func() {
++		uid, verdict = ask(flow)
++		<-inboundAsks
++		close(answered)
++	}()
++	select {
++	case <-answered:
++		return uid, verdict
++	case <-time.After(inboundOwnerTimeout):
++		return 0, tun.IncomingUnknown
++	}
++}
++
++// SendToPeer sends to that node if the destination is still its own address, never by a route. The receive
++// goroutine (deliver) must not call it: the engine waits for that goroutine when a peer leaves.
++func (h *inboundHost) SendToPeer(id int64, raw []byte) error {
++	var p packet.Parsed
++	p.Decode(raw)
++	peer, loaded := h.backend.InboundPeer(p.Dst.Addr())
++	if !loaded || int64(peer.ID()) != id || h.State() == tun.IncomingRevoked { // asked after the peer: it is one of this identity
++		return os.ErrClosed
++	}
++	return h.send(peer.Key(), raw)
++}
+diff --git a/protocol/tailscale/inbound_test.go b/protocol/tailscale/inbound_test.go
+new file mode 100644
+index 0000000..54449a2
+--- /dev/null
++++ b/protocol/tailscale/inbound_test.go
+@@ -0,0 +1,1235 @@
++//go:build with_gvisor
++
++package tailscale
++
++import (
++	"context"
++	"encoding/binary"
++	"net"
++	"net/netip"
++	"slices"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/sagernet/gvisor/pkg/buffer"
++	"github.com/sagernet/gvisor/pkg/tcpip"
++	"github.com/sagernet/gvisor/pkg/tcpip/adapters/gonet"
++	"github.com/sagernet/gvisor/pkg/tcpip/header"
++	"github.com/sagernet/gvisor/pkg/tcpip/link/channel"
++	"github.com/sagernet/gvisor/pkg/tcpip/network/ipv4"
++	"github.com/sagernet/gvisor/pkg/tcpip/network/ipv6"
++	"github.com/sagernet/gvisor/pkg/tcpip/stack"
++	"github.com/sagernet/gvisor/pkg/tcpip/transport/tcp"
++	"github.com/sagernet/gvisor/pkg/tcpip/transport/udp"
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-tun"
++	"github.com/sagernet/sing/common/logger"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/tailscale/ipn/store/mem"
++	"github.com/sagernet/tailscale/net/packet"
++	"github.com/sagernet/tailscale/net/tstun"
++	"github.com/sagernet/tailscale/tailcfg"
++	"github.com/sagernet/tailscale/tsnet"
++	"github.com/sagernet/tailscale/types/ipproto"
++	"github.com/sagernet/tailscale/types/key"
++	tsLogger "github.com/sagernet/tailscale/types/logger"
++	"github.com/sagernet/tailscale/types/views"
++	"github.com/sagernet/tailscale/wgengine"
++	"github.com/sagernet/tailscale/wgengine/filter"
++	"github.com/sagernet/tailscale/wgengine/filter/filtertype"
++
++	"go4.org/netipx"
++)
++
++// inTailnet is the network behind the endpoint: this node is 1, its peer 3.
++type inTailnet struct {
++	mu          sync.Mutex
++	self        *tailcfg.Node
++	peers       map[tailcfg.NodeID]*tailcfg.Node
++	paused      bool
++	filter      *filter.Filter
++	revision    atomic.Uint64
++	peerAPI     uint16
++	intercepted uint16
++	current     bool // KeepListCurrent was called
++	asked       atomic.Pointer[func()]
++}
++
++func (n *inTailnet) change(f func()) {
++	n.mu.Lock()
++	defer n.mu.Unlock()
++	f()
++	n.revision.Add(1)
++}
++
++func (n *inTailnet) InboundSource(key.NodePublic, netip.Addr) bool { return true }
++func (n *inTailnet) KeepListCurrent()                              { n.current = true }
++
++func (n *inTailnet) InboundRevision() uint64 { return n.revision.Load() }
++func (n *inTailnet) InboundSelf() (tailcfg.NodeView, bool) {
++	if asked := n.asked.Load(); asked != nil {
++		(*asked)()
++	}
++	n.mu.Lock()
++	defer n.mu.Unlock()
++	return n.self.Clone().View(), !n.paused
++}
++
++func (n *inTailnet) InboundPeer(address netip.Addr) (tailcfg.NodeView, bool) {
++	n.mu.Lock()
++	defer n.mu.Unlock()
++	for _, p := range n.peers {
++		if slices.Contains(p.Addresses, netip.PrefixFrom(address, address.BitLen())) {
++			return p.Clone().View(), true
++		}
++	}
++	return tailcfg.NodeView{}, false
++}
++
++func (n *inTailnet) InboundFilter() *filter.Filter {
++	n.mu.Lock()
++	defer n.mu.Unlock()
++	return n.filter
++}
++
++func (n *inTailnet) GetPeerAPIPort(netip.Addr) (uint16, bool) {
++	n.mu.Lock()
++	defer n.mu.Unlock()
++	return n.peerAPI, n.peerAPI != 0
++}
++
++func (n *inTailnet) ShouldInterceptTCPPort(port uint16) bool {
++	n.mu.Lock()
++	defer n.mu.Unlock()
++	return port == n.intercepted
++}
++
++func inPrefixes(id int) []netip.Prefix {
++	return []netip.Prefix{netip.PrefixFrom(inAddress(id, false), 32), netip.PrefixFrom(inAddress(id, true), 128)}
++}
++
++func inAddress(id int, six bool) netip.Addr {
++	if six {
++		return netip.AddrFrom16([16]byte{0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0, 15: byte(id)})
++	}
++	return netip.AddrFrom4([4]byte{100, 64, 0, byte(id)})
++}
++
++func inFilter(from string, ports filter.PortRange) *filter.Filter {
++	var all, local netipx.IPSetBuilder
++	for _, prefix := range []string{"0.0.0.0/0", "::/0"} {
++		all.AddPrefix(netip.MustParsePrefix(prefix))
++	}
++	for _, prefix := range inPrefixes(1) {
++		local.AddPrefix(prefix)
++	}
++	log, _ := all.IPSet()
++	mine, _ := local.IPSet()
++	match := filter.Match{IPProto: views.SliceOf([]ipproto.Proto{ipproto.TCP, ipproto.UDP}), Srcs: []netip.Prefix{netip.MustParsePrefix(from), netip.MustParsePrefix("::/0")}}
++	for _, prefix := range inPrefixes(1) {
++		match.Dsts = append(match.Dsts, filtertype.NetPortRange{Net: prefix, Ports: ports})
++	}
++	return filter.New([]filter.Match{match}, nil, mine, log, nil, tsLogger.Discard)
++}
++
++// inTunnel keeps what is written to the apps; what an app sends goes in at link.
++type inTunnel struct {
++	tun.Tun
++	link    *channel.Endpoint
++	written chan []byte
++}
++
++func (t *inTunnel) NewEndpoint() (stack.LinkEndpoint, stack.NICOptions, error) {
++	return t.link, stack.NICOptions{}, nil
++}
++
++func (t *inTunnel) WritePacket(pkt *stack.PacketBuffer) (int, error) {
++	view := pkt.ToView()
++	defer view.Release()
++	t.written <- slices.Clone(view.AsSlice())
++	return view.Size(), nil
++}
++
++// inApps is the router: it lets nothing through.
++type inApps struct{}
++
++func (inApps) JudgeFlow(uint8, netip.AddrPort, netip.AddrPort, []byte) tun.FlowVerdict {
++	return tun.FlowVerdict{Action: tun.ActionDrop}
++}
++func (inApps) NewDNSPacket([]byte, M.Socksaddr, M.Socksaddr, N.PacketWriter) {}
++func (inApps) NewConnectionEx(context.Context, net.Conn, M.Socksaddr, M.Socksaddr, N.CloseHandlerFunc) {
++}
++func (inApps) NewPacketConnectionEx(context.Context, N.PacketConn, M.Socksaddr, M.Socksaddr, N.CloseHandlerFunc) {
++}
++
++type inSent struct {
++	peer   key.NodePublic
++	packet []byte
++}
++
++type inRig struct {
++	*inTailnet
++	t      testing.TB
++	tunnel *inTunnel
++	tun    *tun.GVisor
++	own    *stack.Stack // Tailscale's
++	host   *inboundHost
++	sent   chan inSent
++	stop   atomic.Bool
++}
++
++func newInRig(t testing.TB, own ...netip.Prefix) *inRig {
++	n := &inTailnet{
++		self:   &tailcfg.Node{ID: 1, StableID: "self", User: 11, Addresses: inPrefixes(1)},
++		peers:  map[tailcfg.NodeID]*tailcfg.Node{3: {ID: 3, Key: key.NewNode().Public(), Addresses: inPrefixes(3), Hostinfo: (&tailcfg.Hostinfo{}).View()}},
++		filter: inFilter("0.0.0.0/0", filter.PortRange{Last: 65535}),
++	}
++	r := &inRig{inTailnet: n, t: t, sent: make(chan inSent, 4096)}
++	r.tunnel = &inTunnel{link: channel.New(1, 1280, ""), written: make(chan []byte, 4096)}
++	options := tun.Options{Inet4Address: []netip.Prefix{netip.MustParsePrefix("172.19.0.1/30")}}
++	for _, prefix := range own {
++		if prefix.Addr().Is4() {
++			options.Inet4Address = append(options.Inet4Address, prefix)
++		} else {
++			options.Inet6Address = append(options.Inet6Address, prefix)
++		}
++	}
++	s, err := tun.NewStack("gvisor", tun.StackOptions{
++		Context: t.Context(), Tun: r.tunnel, Handler: inApps{}, Logger: logger.NOP(), UDPTimeout: time.Minute, ICMPTimeout: time.Minute,
++		TunOptions: options,
++	})
++	if err == nil {
++		err = s.Start()
++	}
++	if err != nil {
++		t.Fatal(err)
++	}
++	r.tun = s.(*tun.GVisor)
++	r.own = stack.New(stack.Options{
++		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
++		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
++	})
++	t.Cleanup(r.own.Close)
++	if err := r.own.CreateNIC(tun.DefaultNIC, channel.New(1, 1280, "")); err != nil {
++		t.Fatal(err)
++	}
++	for i, network := range []tcpip.NetworkProtocolNumber{header.IPv4ProtocolNumber, header.IPv6ProtocolNumber} {
++		if err := r.own.AddProtocolAddress(tun.DefaultNIC, tcpip.ProtocolAddress{Protocol: network, AddressWithPrefix: tcpip.AddrFromSlice(inAddress(1, i == 1).AsSlice()).WithPrefix()}, stack.AddressProperties{}); err != nil {
++			t.Fatal(err)
++		}
++	}
++	t.Cleanup(func() { _ = s.Close() })
++	r.answer(func(tun.IncomingFlow) (int32, tun.IncomingVerdict) { return 10001, tun.IncomingAllowed })
++	t.Cleanup(func() { adapter.SetTailnetInboundOwner(nil) })
++	r.open()
++	return r
++}
++
++func (r *inRig) answer(owner adapter.TailnetInboundOwner) { adapter.SetTailnetInboundOwner(owner) }
++
++func inIdentity() adapter.TailnetIdentity {
++	return adapter.TailnetIdentity{StableID: "self", UserID: 11, Addresses: []netip.Addr{inAddress(1, true), inAddress(1, false)}}
++}
++
++func (r *inRig) open() {
++	r.t.Helper()
++	incoming := r.tun.Incoming()
++	r.host = &inboundHost{
++		backend: r.inTailnet, stack: r.own, stopped: r.stop.Load, incoming: incoming, arm: adapter.NextTailnetInboundArm(), identity: inIdentity(),
++		send: func(peer key.NodePublic, packet []byte) error {
++			r.sent <- inSent{peer, slices.Clone(packet)}
++			return nil
++		},
++	}
++	if !incoming.Open(incoming.Instance(), r.host.arm, r.host) {
++		r.t.Fatal("does not open")
++	}
++}
++
++func (r *inRig) deliver(raw []byte) bool {
++	var p packet.Parsed
++	p.Decode(raw)
++	return r.host.deliver(&p)
++}
++
++func (r *inRig) wantApp(want ...[]byte) {
++	r.t.Helper()
++	for _, raw := range want {
++		select {
++		case got := <-r.tunnel.written:
++			if !slices.Equal(got, raw) {
++				r.t.Fatalf("the app got %x, want %x", got, raw)
++			}
++		case <-time.After(5 * time.Second):
++			r.t.Fatal("nothing reached the app")
++		}
++	}
++}
++
++func (r *inRig) quiet(what string) {
++	r.t.Helper()
++	r.peersQuiet(what)
++	select {
++	case got := <-r.tunnel.written:
++		r.t.Errorf("%s: the app got %x", what, got)
++	default:
++	}
++}
++
++func (r *inRig) peersQuiet(what string) {
++	r.t.Helper()
++	time.Sleep(30 * time.Millisecond)
++	select {
++	case got := <-r.sent:
++		r.t.Errorf("%s: a peer got %x", what, got.packet)
++	default:
++	}
++}
++
++func inPacket(protocol uint8, src, dst netip.AddrPort, flags byte, payload string) []byte {
++	size := 8
++	if protocol == 6 {
++		size = 20
++	}
++	segment := append(make([]byte, size), payload...)
++	binary.BigEndian.PutUint16(segment, src.Port())
++	binary.BigEndian.PutUint16(segment[2:], dst.Port())
++	if protocol == 6 {
++		segment[7], segment[12], segment[13] = 1, 5<<4, flags
++	} else {
++		binary.BigEndian.PutUint16(segment[4:], uint16(len(segment)))
++	}
++	return inIP(protocol, src.Addr(), dst.Addr(), segment)
++}
++
++func inIP(protocol uint8, src, dst netip.Addr, segment []byte) []byte {
++	var head []byte
++	if src.Is4() {
++		head = []byte{0x45, 8: 64, 9: protocol, 19: 0}
++		binary.BigEndian.PutUint16(head[2:], uint16(20+len(segment)))
++		copy(head[12:], src.AsSlice())
++		copy(head[16:], dst.AsSlice())
++		header.IPv4(head).SetChecksum(^header.IPv4(head).CalculateChecksum())
++	} else {
++		head = []byte{0x60, 6: protocol, 7: 64, 39: 0}
++		binary.BigEndian.PutUint16(head[4:], uint16(len(segment)))
++		copy(head[8:], src.AsSlice())
++		copy(head[24:], dst.AsSlice())
++	}
++	return append(head, segment...)
++}
++
++const inSYN, inACK, inFIN, inRST = 2, 16, 1, 4
++
++func inPort(id int, six bool, port uint16) netip.AddrPort {
++	return netip.AddrPortFrom(inAddress(id, six), port)
++}
++
++func (r *inRig) eachKind(test func(name string, protocol uint8, six bool)) {
++	for _, protocol := range []uint8{6, 17} {
++		for _, six := range []bool{false, true} {
++			test(map[uint8]string{6: "TCP", 17: "UDP"}[protocol]+map[bool]string{false: "v4", true: "v6"}[six], protocol, six)
++		}
++	}
++}
++
++// Every condition, one at a time. A flow that is not taken goes on to Tailscale's own stack, and nobody is asked.
++func TestInboundConditions(t *testing.T) {
++	peer := func(change func(*tailcfg.Node)) func(*inRig) {
++		return func(r *inRig) { r.change(func() { change(r.peers[3]) }) }
++	}
++	for name, before := range map[string]func(*inRig){
++		"":                      func(*inRig) {},
++		"jailed":                peer(func(p *tailcfg.Node) { p.IsJailed = true }),
++		"WireGuard only":        peer(func(p *tailcfg.Node) { p.IsWireGuardOnly = true }),
++		"expired":               peer(func(p *tailcfg.Node) { p.Expired = true }),
++		"from another tailnet":  peer(func(p *tailcfg.Node) { p.Sharer = 12 }),
++		"sharee":                peer(func(p *tailcfg.Node) { p.Hostinfo = (&tailcfg.Hostinfo{ShareeNode: true}).View() }),
++		"no host information":   peer(func(p *tailcfg.Node) { p.Hostinfo = tailcfg.HostinfoView{} }),
++		"knows us by a mask v4": peer(func(p *tailcfg.Node) { a := inAddress(9, false); p.SelfNodeV4MasqAddrForThisPeer = &a }),
++		"knows us by a mask v6": peer(func(p *tailcfg.Node) { a := inAddress(9, true); p.SelfNodeV6MasqAddrForThisPeer = &a }),
++		"not signed":            peer(func(p *tailcfg.Node) { p.UnsignedPeerAPIOnly = true }),
++		"not a peer":            func(r *inRig) { r.change(func() { delete(r.peers, 3) }) },
++		"only a route":          peer(func(p *tailcfg.Node) { p.AllowedIPs, p.Addresses = p.Addresses, inPrefixes(4) }),
++		"filter, other port": func(r *inRig) {
++			r.change(func() { r.filter = inFilter("0.0.0.0/0", filter.PortRange{First: 81, Last: 65535}) })
++		},
++		"filter, allows nobody": func(r *inRig) { r.change(func() { r.filter = filter.NewAllowNone(tsLogger.Discard, &netipx.IPSet{}) }) },
++		"not running":           func(r *inRig) { r.change(func() { r.paused = true }) },
++		"no node":               func(r *inRig) { r.change(func() { r.self = nil }) },
++		"another node":          func(r *inRig) { r.change(func() { r.self.StableID = "other" }) },
++		"another user":          func(r *inRig) { r.change(func() { r.self.User = 12 }) },
++		"another address":       func(r *inRig) { r.change(func() { r.self.Addresses = inPrefixes(2) }) },
++		"one address more":      func(r *inRig) { r.change(func() { r.self.Addresses = append(inPrefixes(1), inPrefixes(2)...) }) },
++		"endpoint stopped":      func(r *inRig) { r.stop.Store(true) },
++		"off":                   func(*inRig) { adapter.CloseTailnetInbound() },
++	} {
++		t.Run(name, func(t *testing.T) {
++			r := newInRig(t)
++			before(r)
++			asked := atomic.Int32{}
++			r.answer(func(tun.IncomingFlow) (int32, tun.IncomingVerdict) { asked.Add(1); return 10001, tun.IncomingAllowed })
++			r.eachKind(func(kind string, protocol uint8, six bool) {
++				raw := inPacket(protocol, inPort(3, six, 4000), inPort(1, six, 80), inSYN, "")
++				if taken := r.deliver(raw); taken != (name == "") {
++					t.Errorf("%s: taken %v", kind, taken)
++				} else if taken {
++					r.wantApp(raw)
++				}
++			})
++			if name != "" {
++				r.quiet(name)
++				if asked.Load() != 0 {
++					t.Error("the app was asked")
++				}
++			}
++		})
++	}
++}
++
++func TestInboundAddressesAndShapes(t *testing.T) {
++	r := newInRig(t)
++	to, from := inPort(1, false, 80), inPort(3, false, 4000)
++	six, sixFrom := inPort(1, true, 80), inPort(3, true, 4000)
++	at := func(address string) netip.AddrPort { return netip.AddrPortFrom(netip.MustParseAddr(address), 4000) }
++	r.change(func() { // a peer whose own addresses are none that a peer may have
++		r.peers[5] = &tailcfg.Node{ID: 5, Key: key.NewNode().Public(), Hostinfo: (&tailcfg.Hostinfo{}).View()}
++		for _, address := range []string{"127.0.0.1", "::1", "224.0.0.1", "ff02::1", "0.0.0.0", "::"} {
++			a := netip.MustParseAddr(address)
++			r.peers[5].Addresses = append(r.peers[5].Addresses, netip.PrefixFrom(a, a.BitLen()))
++		}
++		r.peers[5].Addresses = append(r.peers[5].Addresses, inPrefixes(1)...)
++	})
++	syn := func(src, dst netip.AddrPort) []byte { return inPacket(6, src, dst, inSYN, "") }
++	options := append([]byte{0x46}, syn(from, to)[1:20]...)
++	options = append(append(options, 1, 1, 1, 1), syn(from, to)[20:]...)
++	binary.BigEndian.PutUint16(options[2:], uint16(len(options)))
++	extension := func(kind uint8, body ...byte) []byte {
++		return inIP(kind, sixFrom.Addr(), six.Addr(), append(append([]byte{6, 0}, body...), syn(sixFrom, six)[40:]...))
++	}
++	defer func() { // the same shapes in the middle of a conversation
++		for _, v6 := range []bool{false, true} {
++			r.connect(v6)
++			if odd := map[bool][]byte{false: options, true: extension(43, 0, 0, 0, 0, 0, 0)}[v6]; r.deliver(odd) {
++				t.Error("taken for a live conversation, IPv6:", v6)
++			}
++		}
++		r.quiet("odd shapes")
++	}()
++	for name, raw := range map[string][]byte{
++		"our own address":            syn(to, to),
++		"our own address, IPv6":      syn(six, six),
++		"loopback":                   syn(at("127.0.0.1"), to),
++		"loopback, IPv6":             syn(at("::1"), six),
++		"multicast":                  syn(at("224.0.0.1"), to),
++		"multicast, IPv6":            syn(at("ff02::1"), six),
++		"unspecified":                syn(at("0.0.0.0"), to),
++		"unspecified, IPv6":          syn(at("::"), six),
++		"a mapped address":           syn(netip.AddrPortFrom(netip.MustParseAddr("::ffff:100.64.0.3"), 4000), six),
++		"service address":            syn(at("100.100.100.100"), to),
++		"nobody's address":           syn(at("100.64.0.99"), to),
++		"an address on the internet": syn(at("93.184.216.34"), to),
++		"to a service address":       syn(from, at("100.100.100.100")),
++		"to another own address":     syn(from, at("100.99.0.1")),
++		"to a network behind us":     syn(sixFrom, at("fd7a:115c:a1e0:b1a:0:7:a00:5")),
++		"to the tunnel":              syn(from, at("172.19.0.1")),
++		"IPv4 options":               options,
++		"IPv6 hop-by-hop header":     extension(0, 1, 4, 0, 0, 0, 0),
++		"IPv6 routing header":        extension(43, 0, 0, 0, 0, 0, 0),
++		"IPv6 destination options":   extension(60, 1, 4, 0, 0, 0, 0),
++		"bytes behind the packet":    append(syn(from, to), 0),
++		"the same, IPv6":             append(syn(sixFrom, six), 0),
++		"cut short":                  syn(from, to)[:39],
++		"SYN and FIN":                inPacket(6, from, to, inSYN|inFIN, ""),
++		"no SYN":                     inPacket(6, from, to, inACK, "data"),
++		"reset":                      inPacket(6, from, to, inRST, ""),
++		"ping":                       inIP(1, from.Addr(), to.Addr(), []byte{8, 0, 0xf7, 0xff, 0, 0, 0, 0}),
++		"another protocol":           inIP(47, from.Addr(), to.Addr(), make([]byte, 8)),
++		"nothing":                    {},
++	} {
++		if r.deliver(raw) {
++			t.Errorf("%s: taken", name)
++		}
++	}
++	r.quiet("none of these")
++	for name, raw := range map[string][]byte{ // sing-tun turns these down too
++		"bytes behind an IPv6 packet": append(syn(sixFrom, six), 0), "IPv6 routing header": extension(43, 0, 0, 0, 0, 0, 0), "IPv4 options": options,
++	} {
++		if inboundShape(raw) {
++			t.Errorf("%s: a shape that is let on", name)
++		}
++	}
++	flow := tun.IncomingFlow{Protocol: 6, Local: to, Remote: from, Peer: 3}
++	if !r.host.Allowed(flow) {
++		t.Error("not allowed")
++	}
++	if flow.Peer = 4; r.host.Allowed(flow) {
++		t.Error("the address belongs to another node now")
++	}
++	r.host.identity.Addresses = []netip.Addr{six.Addr()}
++	if flow.Peer = 3; r.host.Allowed(flow) {
++		t.Error("to an address that is not of this identity")
++	}
++	r.host.identity = inIdentity()
++	r.deliver(syn(from, to))
++	r.wantApp(syn(from, to))
++}
++
++// The ports of Tailscale's own services and conversations stay Tailscale's.
++func TestInboundPortsOfTailscale(t *testing.T) {
++	r := newInRig(t)
++	r.eachKind(func(kind string, protocol uint8, six bool) {
++		raw := func(port uint16) []byte {
++			return inPacket(protocol, inPort(3, six, port), inPort(1, six, 80), inSYN, "")
++		}
++		for name, port := range map[string]*uint16{"PeerAPI": &r.peerAPI, "intercepted": &r.intercepted} {
++			r.change(func() { *port = 80 })
++			if taken := r.deliver(raw(1)); taken != (protocol == 17) {
++				t.Errorf("%s: %s: taken %v", kind, name, taken)
++			}
++			r.change(func() { *port = 0 })
++		}
++		if protocol == 17 {
++			r.wantApp(raw(1), raw(1))
++		}
++		local := tcpip.FullAddress{NIC: tun.DefaultNIC, Addr: tcpip.AddrFromSlice(inAddress(1, six).AsSlice()), Port: 80}
++		network := map[bool]tcpip.NetworkProtocolNumber{false: header.IPv4ProtocolNumber, true: header.IPv6ProtocolNumber}[six]
++		var used interface{ Close() error }
++		var err error
++		if protocol == 17 {
++			used, err = gonet.DialUDP(r.own, &local, nil, network)
++		} else {
++			used, err = gonet.ListenTCP(r.own, local, network)
++		}
++		if err != nil {
++			t.Fatal(err)
++		}
++		if r.deliver(raw(2)) {
++			t.Errorf("%s: in use by Tailscale's stack: taken", kind)
++		}
++		_ = used.Close()
++	})
++	r.quiet("ports of Tailscale")
++	// The port becomes Tailscale's while the app is being asked.
++	r.answer(func(tun.IncomingFlow) (int32, tun.IncomingVerdict) {
++		r.change(func() { r.peerAPI = 80 })
++		return 10001, tun.IncomingAllowed
++	})
++	r.deliver(inPacket(6, inPort(3, false, 3), inPort(1, false, 80), inSYN, ""))
++	r.quiet("port changed hands")
++}
++
++// connect opens one TCP connection and one UDP conversation, answered by the app.
++func (r *inRig) connect(six bool) (tcpAnswer, udpAnswer []byte) {
++	r.t.Helper()
++	for _, protocol := range []uint8{6, 17} {
++		in := inPacket(protocol, inPort(3, six, 4000), inPort(1, six, 80), inSYN, "")
++		if !r.deliver(in) {
++			r.t.Fatal("not taken")
++		}
++		r.wantApp(in)
++	}
++	tcpAnswer = inPacket(6, inPort(1, six, 80), inPort(3, six, 4000), inSYN|inACK, "")
++	udpAnswer = inPacket(17, inPort(1, six, 80), inPort(3, six, 4000), 0, "answer")
++	r.app(tcpAnswer, udpAnswer)
++	r.wantPeer(tcpAnswer, udpAnswer)
++	return
++}
++
++// app sends as an app does, through the tunnel.
++func (r *inRig) app(packets ...[]byte) {
++	for _, raw := range packets {
++		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(slices.Clone(raw))})
++		network := header.IPv4ProtocolNumber
++		if raw[0]>>4 == 6 {
++			network = header.IPv6ProtocolNumber
++		}
++		r.tunnel.link.InjectInbound(network, pkt)
++		pkt.DecRef()
++	}
++}
++
++func (r *inRig) wantPeer(want ...[]byte) {
++	r.t.Helper()
++	for _, raw := range want {
++		select {
++		case got := <-r.sent:
++			if !slices.Equal(got.packet, raw) || got.peer != r.peers[3].Key {
++				r.t.Fatalf("a peer got %x, want %x at peer 3", got.packet, raw)
++			}
++		case <-time.After(5 * time.Second):
++			r.t.Fatal("nothing reached the peer")
++		}
++	}
++}
++
++// What changes in the tailnet during a conversation ends it: from then on no byte leaves, to nobody.
++func TestInboundChangesInMidStream(t *testing.T) {
++	for name, change := range map[string]func(*inRig){
++		"peer gone":           func(r *inRig) { delete(r.peers, 3) },
++		"peer jailed":         func(r *inRig) { r.peers[3].IsJailed = true },
++		"peer expired":        func(r *inRig) { r.peers[3].Expired = true },
++		"rule gone":           func(r *inRig) { r.filter = inFilter("0.0.0.0/0", filter.PortRange{First: 81, Last: 82}) },
++		"we are another node": func(r *inRig) { r.self.StableID = "other" },
++		"we lost an address":  func(r *inRig) { r.self.Addresses = inPrefixes(1)[:1] },
++		"address moved to another peer": func(r *inRig) {
++			r.peers[5] = &tailcfg.Node{ID: 5, Key: key.NewNode().Public(), Addresses: inPrefixes(3), Hostinfo: r.peers[3].Hostinfo}
++			delete(r.peers, 3)
++		},
++	} {
++		for _, six := range []bool{false, true} {
++			t.Run(name, func(t *testing.T) {
++				r := newInRig(t)
++				a, b := r.connect(six)
++				r.change(func() { change(r) })
++				r.app(a, b)
++				r.peersQuiet(name)
++			})
++		}
++	}
++}
++
++// From the date of a peer's key InboundPeer names no peer, but no list changes and the revision stays. A conversation
++// stops all the same, in both directions.
++func TestInboundKeyDateInMidStream(t *testing.T) {
++	for _, six := range []bool{false, true} {
++		r := newInRig(t)
++		a, b := r.connect(six)
++		in := [][]byte{inPacket(6, inPort(3, six, 4000), inPort(1, six, 80), inACK, "more"), inPacket(17, inPort(3, six, 4000), inPort(1, six, 80), 0, "more")}
++		pass := func(want bool) {
++			for _, raw := range in {
++				if taken := r.deliver(raw); taken != want {
++					t.Errorf("taken %v, want %v", taken, want)
++				}
++			}
++			r.app(a, b)
++		}
++		pass(true)
++		r.wantApp(in...)
++		r.wantPeer(a, b)
++		revision := r.InboundRevision()
++		r.mu.Lock()
++		delete(r.peers, 3)
++		r.mu.Unlock()
++		pass(false)
++		r.quiet("from the date")
++		if r.InboundRevision() != revision {
++			t.Error("the revision has changed")
++		}
++	}
++}
++
++// The app gives the tunnel the tailnet's addresses too, so that Android names the owner of a connection.
++func TestInboundTunnelHasTheAddresses(t *testing.T) {
++	r := newInRig(t, inPrefixes(1)...)
++	for _, six := range []bool{false, true} {
++		a, b := r.connect(six)
++		r.app(a, b)
++		r.wantPeer(a, b)
++	}
++}
++
++// The node has an IPv6 address, the tunnel and the apps have none: a start to it gets one reset at once, so that the
++// peer goes on to IPv4. Nobody accepts it.
++func TestInboundIPv4Only(t *testing.T) {
++	defer time.Sleep(time.Second) // a refusal is remembered that long, for the next test too
++	r := newInRig(t, inPrefixes(1)[0])
++	r.answer(func(flow tun.IncomingFlow) (int32, tun.IncomingVerdict) {
++		if flow.Local.Addr().Is6() {
++			return 0, tun.IncomingRefused
++		}
++		return 10001, tun.IncomingAllowed
++	})
++	for port := range uint16(3) {
++		if !r.deliver(inPacket(6, inPort(3, true, 5000+port), inPort(1, true, 80), inSYN, "")) {
++			t.Fatal("goes on to Tailscale's own stack")
++		}
++		select {
++		case got := <-r.sent:
++			var p packet.Parsed
++			p.Decode(got.packet)
++			if got.peer != r.peers[3].Key || p.IPProto != ipproto.TCP || p.Src != inPort(1, true, 80) || p.Dst != inPort(3, true, 5000+port) || p.TCPFlags != inRST|inACK ||
++				binary.BigEndian.Uint32(p.Transport()[8:]) != 2 {
++				t.Fatalf("a peer got %x, want a reset for its SYN", got.packet)
++			}
++		case <-time.After(5 * time.Second):
++			t.Fatal("no reset")
++		}
++		r.quiet("after the reset")
++	}
++	if !r.deliver(inPacket(17, inPort(3, true, 5000), inPort(1, true, 80), 0, "x")) {
++		t.Error("UDP goes on to Tailscale's own stack")
++	}
++	r.quiet("UDP")
++	r.connect(false) // the same port
++	r.quiet("IPv4")
++}
++
++// Another identity ends an opening for good, whoever sees it first. A logout does not.
++func TestInboundAnotherIdentityForAMoment(t *testing.T) {
++	for name, see := range map[string]func(r *inRig, answer []byte){
++		"a packet of a peer": func(r *inRig, _ []byte) { r.deliver(inPacket(17, inPort(3, false, 4000), inPort(1, false, 80), 0, "")) },
++		"a packet of an app": func(r *inRig, answer []byte) { r.app(answer); r.peersQuiet("another node") },
++		"the status":         func(r *inRig, _ []byte) { (&Endpoint{inbound: true}).statusOf(r) },
++	} {
++		t.Run(name, func(t *testing.T) {
++			r := newInRig(t)
++			_, answer := r.connect(false)
++			r.change(func() { r.self.StableID = "other" })
++			see(r, answer)
++			r.change(func() { r.self.StableID = "self" })
++			if status := (&Endpoint{inbound: true}).statusOf(r); status != adapter.TailnetInboundWaiting {
++				t.Error("status", status)
++			}
++			if r.deliver(inPacket(17, inPort(3, false, 4000), inPort(1, false, 80), 0, "again")) || r.deliver(inPacket(6, inPort(3, false, 4009), inPort(1, false, 80), inSYN, "")) {
++				t.Error("taken by the old opening")
++			}
++			r.app(answer)
++			r.peersQuiet("back at the first identity")
++			if reset := <-r.tunnel.written; len(reset) != 40 || reset[33]&inRST == 0 { // the end of the app's conversation
++				t.Errorf("the app got %x", reset)
++			}
++			r.quiet("the old opening")
++			r.open()
++			r.connect(false)
++		})
++	}
++	r := newInRig(t)
++	_, answer := r.connect(false)
++	self := r.self
++	r.change(func() { r.self, r.paused = nil, true })
++	r.app(answer)
++	r.quiet("logged out")
++	if status := (&Endpoint{inbound: true}).statusOf(r); status != adapter.TailnetInboundWaiting {
++		t.Error("status", status)
++	}
++	r.change(func() { r.self, r.paused = self, false })
++	r.app(answer)
++	r.wantPeer(answer)
++}
++
++func (t *Endpoint) statusOf(r *inRig) int32 {
++	t.inboundHost.Store(r.host)
++	return t.inboundStatus()
++}
++
++// A packet on its way to a peer and the end of the engine wait for each other.
++func TestInboundSendMeetsTheEnd(t *testing.T) {
++	entered, leave := make(chan struct{}), make(chan struct{})
++	e := &Endpoint{wgEngine: &inEngine{send: func() { entered <- struct{}{}; <-leave }}}
++	if e.sendInbound(key.NodePublic{}, nil) == nil {
++		t.Error("sent before the start")
++	}
++	e.started.Store(true)
++	sent, stopped := make(chan error, 1), make(chan struct{})
++	go func() { sent <- e.sendInbound(key.NodePublic{}, nil) }()
++	<-entered
++	go func() { _ = e.stop(); close(stopped) }()
++	select {
++	case <-stopped:
++		t.Error("the end did not wait")
++	case <-time.After(50 * time.Millisecond):
++	}
++	close(leave)
++	if err := <-sent; err != nil {
++		t.Error(err)
++	}
++	<-stopped
++	if e.sendInbound(key.NodePublic{}, nil) == nil {
++		t.Error("sent after the end")
++	}
++}
++
++// On a live conversation a SYN is an ordinary start or nothing.
++func TestInboundOddSYN(t *testing.T) {
++	r := newInRig(t)
++	for _, six := range []bool{false, true} {
++		a, _ := r.connect(six)
++		for _, flags := range []byte{inSYN | inFIN, inSYN | inRST, inSYN | inACK, inSYN | inFIN | inRST | inACK} {
++			r.deliver(inPacket(6, inPort(3, six, 4000), inPort(1, six, 80), flags, "x"))
++		}
++		r.quiet("odd flags")
++		data := inPacket(6, inPort(3, six, 4000), inPort(1, six, 80), inACK, "data")
++		r.deliver(data)
++		r.wantApp(data)
++		r.app(a)
++		r.wantPeer(a)
++	}
++}
++
++func TestInboundPauseAndResume(t *testing.T) {
++	r := newInRig(t)
++	_, answer := r.connect(false)
++	r.change(func() { r.paused = true })
++	if r.host.State() != tun.IncomingPaused {
++		t.Fatal("not paused")
++	}
++	r.app(answer)
++	r.quiet("not running")
++	r.change(func() { r.paused = false })
++	r.app(answer)
++	r.wantPeer(answer)
++}
++
++// The network under the tunnel changes: the engine ends the conversations that apps started, not these.
++func TestInboundNetworkChange(t *testing.T) {
++	r := newInRig(t)
++	instance := r.tun.Incoming().Instance()
++	a, b := r.connect(false)
++	r.tun.SuspendFlowDecisions()
++	r.tun.InvalidatePendingFlows()
++	r.tun.ResetNetwork()
++	r.tun.ResumeFlowDecisions()
++	r.app(a, b)
++	r.wantPeer(a, b)
++	question := inPacket(17, inPort(3, false, 4000), inPort(1, false, 80), 0, "more")
++	if !r.deliver(question) || r.tun.Incoming().Instance() != instance {
++		t.Error("closed by the change")
++	}
++	r.wantApp(question)
++}
++
++func TestInboundOff(t *testing.T) {
++	r := newInRig(t)
++	a, b := r.connect(false)
++	hangs := make(chan struct{})
++	defer close(hangs)
++	r.answer(func(tun.IncomingFlow) (int32, tun.IncomingVerdict) { <-hangs; return 10001, tun.IncomingAllowed })
++	r.deliver(inPacket(6, inPort(3, false, 4001), inPort(1, false, 80), inSYN, ""))
++	r.mu.Lock() // the state of the tailnet is being changed, and that takes long
++	unlock := time.AfterFunc(5*time.Second, r.mu.Unlock)
++	start := time.Now()
++	adapter.CloseTailnetInbound()
++	if took := time.Since(start); took > 100*time.Millisecond {
++		t.Error("off took", took)
++	}
++	if unlock.Stop() {
++		r.mu.Unlock()
++	}
++	// Both ends of the TCP connection are told; the state of the tailnet does not stop that.
++	select {
++	case got := <-r.sent:
++		if got.packet[33]&inRST == 0 {
++			t.Errorf("the peer got %x, want a reset", got.packet)
++		}
++	case <-time.After(5 * time.Second):
++		t.Fatal("the peer was not told")
++	}
++	if got := <-r.tunnel.written; got[33]&inRST == 0 {
++		t.Errorf("the app got %x, want a reset", got)
++	}
++	r.app(a, b)
++	r.quiet("off")
++	r.answer(func(tun.IncomingFlow) (int32, tun.IncomingVerdict) { return 10001, tun.IncomingAllowed })
++	r.open()
++	raw := inPacket(6, inPort(3, false, 4002), inPort(1, false, 80), inSYN, "")
++	r.deliver(raw)
++	r.wantApp(raw)
++}
++
++func TestInboundStoppedEndpointSendsNothing(t *testing.T) {
++	r := newInRig(t)
++	a, b := r.connect(false)
++	r.stop.Store(true)
++	r.app(a, b)
++	if r.host.SendToPeer(3, b) == nil {
++		t.Error("no error")
++	}
++	r.peersQuiet("stopped")
++	r.stop.Store(false)
++	if r.host.SendToPeer(5, b) == nil || r.host.SendToPeer(3, nil) == nil {
++		t.Error("sent to the wrong peer or without a packet")
++	}
++	r.peersQuiet("wrong peer")
++
++	// A question can still be under way when all is closed.
++	_ = r.tun.Close()
++	r.own.Close()
++	flow := tun.IncomingFlow{Protocol: 17, Local: inPort(1, false, 80), Remote: inPort(3, false, 4000), Peer: 3}
++	r.host.Owner(flow)
++	r.host.Allowed(flow)
++	r.host.Revision()
++	if r.deliver(inPacket(17, flow.Remote, flow.Local, 0, "")) {
++		t.Error("taken by a closed tunnel")
++	}
++	r.peersQuiet("closed")
++}
++
++func TestInboundOwner(t *testing.T) {
++	flow := func(protocol uint8) tun.IncomingFlow {
++		return tun.IncomingFlow{Protocol: protocol, Local: inPort(1, false, 80), Remote: inPort(3, false, 4000), Peer: 3}
++	}
++	t.Cleanup(func() { adapter.SetTailnetInboundOwner(nil) })
++	h := new(inboundHost)
++	adapter.SetTailnetInboundOwner(nil)
++	if _, verdict := h.Owner(flow(6)); verdict != tun.IncomingUnknown {
++		t.Error("nobody to ask:", verdict)
++	}
++	for _, protocol := range []uint8{6, 17} {
++		var got tun.IncomingFlow
++		adapter.SetTailnetInboundOwner(func(f tun.IncomingFlow) (int32, tun.IncomingVerdict) { got = f; return 7, tun.IncomingRefused })
++		if uid, verdict := h.Owner(flow(protocol)); uid != 7 || verdict != tun.IncomingRefused {
++			t.Error("answer changed:", uid, verdict)
++		}
++		want := flow(protocol)
++		if protocol == 6 {
++			want.Remote = inPort(3, false, 0)
++		}
++		if got != want {
++			t.Errorf("asked %v, want %v", got, want)
++		}
++	}
++	synctest.Test(t, func(t *testing.T) {
++		var calls atomic.Int32
++		hangs := make(chan struct{})
++		adapter.SetTailnetInboundOwner(func(tun.IncomingFlow) (int32, tun.IncomingVerdict) {
++			calls.Add(1)
++			<-hangs
++			return 10001, tun.IncomingAllowed
++		})
++		start := time.Now()
++		var asking sync.WaitGroup
++		for range cap(inboundAsks) {
++			asking.Go(func() {
++				if _, verdict := h.Owner(flow(6)); verdict != tun.IncomingUnknown || time.Since(start) != inboundOwnerTimeout {
++					t.Error("hangs:", verdict, time.Since(start))
++				}
++			})
++		}
++		asking.Wait()
++		start = time.Now()
++		if _, verdict := new(inboundHost).Owner(flow(6)); verdict != tun.IncomingUnknown || time.Since(start) != 0 || calls.Load() != 4 {
++			t.Error("four hang, one more:", verdict, time.Since(start), calls.Load())
++		}
++		close(hangs) // late answers count for nothing, and give the places back
++		synctest.Wait()
++		if _, verdict := h.Owner(flow(6)); verdict != tun.IncomingAllowed {
++			t.Error("after they came back:", verdict)
++		}
++	})
++}
++
++func TestInboundStatus(t *testing.T) {
++	r := newInRig(t)
++	e := new(Endpoint)
++	var changed atomic.Int32
++	stop := adapter.WatchTailnetInbound(func() { changed.Add(1) })
++	want := func(what string, status int32, changes int32) {
++		t.Helper()
++		if got := e.inboundStatus(); got != status || changed.Swap(0) != changes {
++			t.Errorf("%s: status %d", what, got)
++		}
++	}
++	want("no option", adapter.TailnetInboundOff, 0)
++	if start, count := e.PortSelectorRange(); start != 0 || count != 0 {
++		t.Error("no option, but own ports", start, count)
++	}
++	e.inbound = true
++	want("never opened", adapter.TailnetInboundWaiting, 0)
++	if start, count := e.PortSelectorRange(); start != 63000 || count != 2536 {
++		t.Error("ports", start, count)
++	}
++	e.inboundHost.Store(r.host)
++	want("open", adapter.TailnetInboundOpen, 0)
++	r.change(func() { r.paused = true })
++	want("not running", adapter.TailnetInboundWaiting, 0)
++	r.change(func() { r.paused = false })
++	adapter.CloseTailnetInbound()
++	want("off", adapter.TailnetInboundWaiting, 1)
++	stop()
++	adapter.CloseTailnetInbound()
++	want("not watched", adapter.TailnetInboundWaiting, 0)
++	for name, identity := range map[string]adapter.TailnetIdentity{"complete": inIdentity(), "no node": {UserID: 1, Addresses: inIdentity().Addresses}, "no user": {StableID: "x", Addresses: inIdentity().Addresses}, "no address": {StableID: "x", UserID: 1}} {
++		e.started.Store(name != "complete")
++		if e.OpenTailnetInbound(r.tun.Incoming(), r.tun.Incoming().Instance(), adapter.NextTailnetInboundArm(), identity) {
++			t.Error("opened:", name)
++		}
++	}
++}
++
++// noNetwork keeps Tailscale's server from sending anything.
++type noNetwork struct{}
++
++func (noNetwork) DialContext(context.Context, string, M.Socksaddr) (net.Conn, error) {
++	return nil, net.ErrClosed
++}
++func (noNetwork) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
++	return nil, net.ErrClosed
++}
++
++// The close waits for no status report: not for one that is asking the tailnet, nor for one that the app has not taken yet.
++func TestInboundCloseWaitsForNoReport(t *testing.T) {
++	r := newInRig(t)
++	r.connect(false)
++	server := &tsnet.Server{
++		Dir: t.TempDir(), Store: new(mem.Store), Ephemeral: true, Hostname: "test", ControlURL: "http://127.0.0.1:1",
++		Dialer: noNetwork{}, Logf: tsLogger.Discard, UserLogf: tsLogger.Discard,
++	}
++	if err := server.Start(); err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = server.Close() })
++	nop := log.NewNOPFactory().Logger()
++	e := &Endpoint{server: server, logger: nop, inbound: true, taildrop: newTaildropManager(t.Context(), nop, "", t.TempDir(), false, 0, nil)}
++	e.inboundHost.Store(r.host)
++
++	soon := func(what string, f func()) {
++		t.Helper()
++		done := make(chan struct{})
++		go func() { f(); close(done) }()
++		select {
++		case <-done:
++		case <-time.After(10 * time.Second):
++			t.Fatal("waits:", what)
++		}
++	}
++	closes := func() { // more often than a signal is kept
++		for range 3 {
++			adapter.CloseTailnetInbound()
++		}
++	}
++	asked, answer := make(chan struct{}), make(chan struct{})
++	answers := sync.OnceFunc(func() { close(answer) })
++	defer answers()
++	ask := func() {
++		select {
++		case asked <- struct{}{}:
++			<-answer
++		case <-answer:
++		}
++	}
++	r.asked.Store(&ask)
++	reports, taken := make(chan int32), make(chan struct{})
++	ctx, cancel := context.WithCancel(t.Context())
++	ended := make(chan struct{})
++	defer func() {
++		cancel()
++		if !t.Failed() { // else it may never end
++			<-ended
++		}
++	}()
++	go func() {
++		defer close(ended)
++		_ = e.SubscribeTailscaleStatus(ctx, func(status *adapter.TailscaleEndpointStatus) {
++			select {
++			case reports <- status.Inbound:
++			case <-ctx.Done():
++			}
++			select {
++			case <-taken:
++			case <-ctx.Done():
++			}
++		})
++	}()
++	soon("no report", func() { <-asked })
++	soon("the report asks the tailnet", closes)
++	answers()
++	soon("no answer", func() { <-reports })
++	soon("the app has the report", closes)
++	close(taken)
++	last := adapter.TailnetInboundOff
++	for quiet := false; !quiet; {
++		select {
++		case last = <-reports:
++		case <-time.After(time.Second):
++			quiet = true
++		}
++	}
++	if last != adapter.TailnetInboundWaiting {
++		t.Error("after the close:", last)
++	}
++	adapter.CloseTailnetInbound()
++	soon("no report of a close", func() { <-reports })
++}
++
++type inEngine struct {
++	wgengine.ExportedUserspaceEngine
++	source  func(key.NodePublic, netip.Addr) bool
++	deliver tstun.LocalDelivery
++	send    func()
++}
++
++func (e *inEngine) SetPeerSourceFunc(f func(key.NodePublic, netip.Addr) bool) { e.source = f }
++func (e *inEngine) InputPacketTo(key.NodePublic, []byte) error                { e.send(); return nil }
++func (e *inEngine) SetLocalDelivery(f tstun.LocalDelivery)                    { e.deliver = f }
++
++func TestInboundStart(t *testing.T) {
++	r, engine := newInRig(t), new(inEngine)
++	e := &Endpoint{server: new(tsnet.Server), stack: r.own, wgEngine: engine}
++	first, last := r.own.PortRange()
++	e.prepareInbound(r.inTailnet)
++	if err := e.startInbound(); err != nil || r.current || engine.source != nil || engine.deliver != nil {
++		t.Fatal("something is installed without the option:", err)
++	}
++	if a, b := r.own.PortRange(); a != first || b != last {
++		t.Error("without the option, but other ports:", a, b)
++	}
++	e.inbound = true
++	e.prepareInbound(r.inTailnet)
++	if engine.source == nil || !r.current {
++		t.Error("no source check, or no current list, before the start")
++	}
++	if err := e.startInbound(); err != nil {
++		t.Fatal(err)
++	}
++	var p packet.Parsed
++	raw := inPacket(17, inPort(3, false, 1), inPort(1, false, 80), 0, "")
++	p.Decode(raw)
++	if engine.deliver(&p) {
++		t.Error("taken before the first opening")
++	}
++	e.inboundHost.Store(r.host)
++	if !engine.deliver(&p) {
++		t.Error("open, but not taken")
++	}
++	r.wantApp(raw)
++	if first, last := r.own.PortRange(); first != 61000 || last != 62999 {
++		t.Error("ports of Tailscale's stack:", first, last)
++	}
++	e.inbound = false
++	e.started.Store(true)
++	if e.OpenTailnetInbound(r.tun.Incoming(), r.tun.Incoming().Instance(), adapter.NextTailnetInboundArm(), inIdentity()) {
++		t.Error("opened without the option")
++	}
++}
++
++// What passes the shape check means the same to Tailscale's parser, whose answer the filter judged, and to the
++// tunnel's: protocol, addresses, ports, whether it starts a flow, and whether it belongs to a live one (port 81).
++func FuzzInboundShape(f *testing.F) {
++	r := newInRig(f)
++	asked := make(chan tun.IncomingFlow, 64)
++	everything := filter.NewAllowAllForTest(func(string, ...any) {})
++	r.answer(func(flow tun.IncomingFlow) (int32, tun.IncomingVerdict) {
++		live := flow.Protocol == 17 && flow.Local.Port() == 81 && flow.Remote == inPort(3, flow.Local.Addr().Is6(), 4000)
++		if !live { // that one is asked again now and then, whatever the packet is
++			asked <- flow
++		}
++		if live || flow.Protocol == 6 && flow.Local.Port() == 81 {
++			return 10001, tun.IncomingAllowed
++		}
++		return 0, tun.IncomingUnknown
++	})
++	r.eachKind(func(_ string, protocol uint8, six bool) {
++		from, icmp := inPort(3, six, 4000), []byte{3, 3, 0, 0, 0, 0, 0, 0}
++		if six {
++			icmp[0], icmp[1] = 1, 4
++		}
++		f.Add(inIP(map[bool]uint8{false: 1, true: 58}[six], from.Addr(), inAddress(1, six), append(icmp, inPacket(protocol, inPort(1, six, 81), from, inACK, "quoted")...)))
++		for _, port := range []uint16{80, 81} {
++			to := inPort(1, six, port)
++			whole := inPacket(protocol, from, to, inSYN, "payload")
++			for _, flags := range []byte{inSYN, inACK, inSYN | inACK, inSYN | inFIN, inSYN | inRST, inFIN | inACK, inRST, 0} {
++				f.Add(inPacket(protocol, from, to, flags, "payload"))
++			}
++			f.Add(inPacket(protocol, inPort(3, six, 4001), to, inACK, "of no conversation"))
++			f.Add(inIP(protocol, from.Addr(), to.Addr(), whole[len(whole)-15:]))
++			for _, piece := range []byte{0, 1, 8, 88} { // the whole packet, the first piece, a later one too near to it, a later one
++				if six {
++					f.Add(inIP(44, from.Addr(), to.Addr(), append([]byte{protocol, 0, 0, piece, 0, 0, 0, 1}, whole[40:]...)))
++					f.Add(inIP(44, from.Addr(), to.Addr(), append([]byte{0, 0, 0, piece, 0, 0, 0, 1, protocol, 0, 1, 4, 0, 0, 0, 0}, whole[40:]...)))
++				} else {
++					part := slices.Clone(whole)
++					part[6], part[7] = piece&1<<5, piece>>3
++					f.Add(part)
++				}
++			}
++		}
++	})
++	next := func(t *testing.T) []byte {
++		select {
++		case got := <-r.tunnel.written:
++			return got
++		case <-time.After(5 * time.Second):
++			t.Fatal("nothing reached the app")
++			return nil
++		}
++	}
++	var before []byte // the last packet that was asked about
++	f.Fuzz(func(t *testing.T, raw []byte) {
++		var p packet.Parsed
++		p.Decode(raw)
++		if !inboundShape(raw) {
++			return
++		}
++		if p.IPProto == ipproto.Unknown { // as a later piece too near to the first one
++			if everything.RunIn(&p, 0) != filter.Drop {
++				t.Fatalf("%x: the filter lets through what Tailscale cannot read", raw)
++			}
++			return
++		}
++		six, incoming := raw[0]>>4 == 6, r.tun.Incoming()
++		from, to := inPort(3, six, 4000), inPort(1, six, 81)
++		first := inPacket(17, from, to, 0, "first")
++		if six {
++			first = inIP(44, from.Addr(), to.Addr(), append([]byte{17, 0, 0, 1, 0, 0, 0, 1}, first[40:]...))
++		} else {
++			first[6] = 1 << 5
++		}
++		for _, live := range [][]byte{inPacket(6, from, to, inSYN, ""), first} { // the second one's later pieces are 0, or 1 for IPv6
++			if !incoming.Offer(live, 3, func() bool { return true }) || !slices.Equal(next(t), live) {
++				t.Fatal("no live conversation")
++			}
++		}
++		for len(asked) > 0 {
++			<-asked
++		}
++		starts := false
++		taken := incoming.Offer(raw, 3, func() bool { starts = true; return true })
++		if starts {
++			select {
++			case flow := <-asked:
++				before = slices.Clone(raw)
++				if flow.Protocol != uint8(p.IPProto) || flow.Local != p.Dst || flow.Remote.Addr() != p.Src.Addr() || p.IPProto == ipproto.UDP && flow.Remote != p.Src ||
++					p.IPProto == ipproto.TCP && p.TCPFlags&(packet.TCPSyn|packet.TCPAck|packet.TCPFin|packet.TCPRst) != packet.TCPSyn {
++					t.Fatalf("%x: Tailscale reads %v, the tunnel %v", raw, &p, flow)
++				}
++				if p.Dst.Port() != 81 || p.IPProto == ipproto.UDP && p.Src.Port() != 4000 || !r.host.Allowed(tun.IncomingFlow{Protocol: uint8(p.IPProto), Local: p.Dst, Remote: p.Src, Peer: 3}) {
++					// A question about the same ports and another address of ours has to wait until this one has ended.
++					for ended, late := false, time.Now().Add(5*time.Second); !ended; {
++						incoming.Offer(raw, 3, func() bool { ended = true; return false })
++						if time.Now().After(late) {
++							t.Fatalf("%x: its question does not end", raw)
++						}
++					}
++					return
++				}
++				if !slices.Equal(next(t), raw) {
++					t.Fatalf("%x: something else reached the app", raw)
++				}
++				if p.IPProto == ipproto.TCP { // its place is free again
++					if incoming.Offer(inPacket(6, p.Src, p.Dst, inRST, ""), 3, nil) {
++						next(t)
++					}
++				}
++			case <-time.After(5 * time.Second):
++				t.Fatalf("%x: taken, but nobody was asked; asked before: %x", raw, before)
++			}
++			return
++		}
++		select {
++		case got := <-r.tunnel.written:
++			conversation := p.Src == from && p.Dst == to
++			switch p.IPProto {
++			case ipproto.TCP:
++				conversation = conversation && p.TCPFlags&packet.TCPSyn == 0
++			case ipproto.UDP:
++			case ipproto.Fragment, ipproto.ICMPv4, ipproto.ICMPv6:
++				conversation = p.Src.Addr() == from.Addr() && p.Dst.Addr() == to.Addr()
++			default:
++				conversation = false
++			}
++			if !taken || !conversation || !slices.Equal(got, raw) {
++				t.Fatalf("%x: written to the live conversation, taken %v; Tailscale reads %v", raw, taken, &p)
++			}
++		default:
++			if p.Src == from && p.Dst == to && p.IPProto == ipproto.UDP {
++				t.Fatalf("%x: Tailscale sees the live conversation, the tunnel does not", raw)
++			}
++		}
++	})
++}
+diff --git a/protocol/tailscale/status.go b/protocol/tailscale/status.go
+index bd1630e..88fe2b7 100644
+--- a/protocol/tailscale/status.go
++++ b/protocol/tailscale/status.go
+@@ -43,6 +43,7 @@ func (t *Endpoint) SubscribeTailscaleStatus(ctx context.Context, fn func(*adapte
+ 			result.ReceivingFileCount = t.taildrop.receivingFileCount()
+ 			result.UnreadFileCount = t.taildrop.unreadFileCount()
+ 			result.CertDomains = t.server.CertDomains()
++			result.Inbound = t.inboundStatus()
+ 			if len(taildropTargets) > 0 {
+ 				for _, group := range result.UserGroups {
+ 					for _, peer := range group.Peers {
+@@ -68,6 +69,7 @@ func (t *Endpoint) SubscribeTailscaleStatus(ctx context.Context, fn func(*adapte
+ 			}
+ 		}()
+ 	}
++	defer adapter.WatchTailnetInbound(scheduleUpdate)()
+ 	scheduleUpdate()
+ 	for {
+ 		var busError string
+diff --git a/protocol/tun/inbound.go b/protocol/tun/inbound.go
+index d866a5b..39b7152 100644
+--- a/protocol/tun/inbound.go
++++ b/protocol/tun/inbound.go
+@@ -512,6 +512,14 @@ func (t *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+ 	return nil
+ }
+ 
++// Incoming is the way in for tailnet peers, or nil.
++func (t *Inbound) Incoming() *tun.Incoming {
++	if stack, ok := t.tunStack.(interface{ Incoming() *tun.Incoming }); ok {
++		return stack.Incoming()
++	}
++	return nil
++}
++
+ func (t *Inbound) updateRouteAddressSet(it adapter.RuleSet) {
+ 	t.routeAddressSet = common.FlatMap(t.routeRuleSet, adapter.RuleSet.ExtractIPSet)
+ 	t.routeExcludeAddressSet = common.FlatMap(t.routeExcludeRuleSet, adapter.RuleSet.ExtractIPSet)

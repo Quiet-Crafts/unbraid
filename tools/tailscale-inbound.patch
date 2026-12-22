@@ -1,0 +1,1665 @@
+Changes to Tailscale v1.102.1-sing-box-1.14-mod.5.0.20261019070639-79c1732442a9 (BSD-3-Clause), made by the unbraid authors on 2026-12-22:
+What a part that lets peers reach this device needs. Nothing here acts until it is set, and only sing-box's option
+"inbound" sets it.
+
+- SetPeerSourceFunc with LocalBackend.InboundSource: the node table answers for a packet's source, the same one as for
+  InboundPeer.
+- SetLocalDelivery: a function that is offered every packet that the inbound filter accepted, before the app
+  connector and Tailscale's own stack.
+- InputPacketTo: one packet to one peer, or to nobody.
+- InboundPeer (by a node's own address and until the date of its key, never by a route), InboundFilter, and
+  InboundSelf and InboundRevision, which wait for no lock. The revision grows after every change of the peers, the
+  filter or the current node.
+- KeepListCurrent: the timer for nodes that expire works on the current list of peers and rules, and a peer that
+  arrives on its own sets it too.
+
+Tests: TestInboundSourceBelongsToItsNode, TestInboundOrdinaryTraffic, TestInboundAnswerGoesToItsNodeOrNobody,
+TestInboundNodeLeavesWhileAnswersFlow, TestInboundReceiveWhileTheMapChanges, TestInboundRevisionAndSelf,
+TestLocalDeliveryPlace, TestInboundExpiryTimer (5), TestInboundPeerUntilTheDateOfItsKey,
+TestInboundAddressMoves, TestInboundIsConnectedInTheEngine.
+
+diff --git a/ipn/ipnlocal/current_list.go b/ipn/ipnlocal/current_list.go
+new file mode 100644
+index 0000000..0854730
+--- /dev/null
++++ b/ipn/ipnlocal/current_list.go
+@@ -0,0 +1,48 @@
++package ipnlocal
++
++import (
++	"slices"
++	"time"
++
++	"github.com/sagernet/tailscale/control/controlclient"
++	"github.com/sagernet/tailscale/types/netmap"
++)
++
++// KeepListCurrent lets the timer for nodes that expire work on the current list of peers and rules, and
++// see the dates of peers that arrive on their own.
++func (b *LocalBackend) KeepListCurrent() { b.keepsListCurrent.Store(true) }
++
++// expireCurrentList is one hold of mu from the making of the list to its use. Without a list, as after a change
++// of the profile, there is nothing to expire.
++func (b *LocalBackend) expireCurrentList(c controlclient.Client, call uint32) {
++	defer b.CheckDeadlocks()()
++	b.mu.Lock()
++	defer b.mu.Unlock()
++	nm := b.currentNode().netMapWithPeers()
++	if nm == nil || b.numClientStatusCalls.Load() != call || b.ignoreControlClientUpdates.Load() {
++		return
++	}
++	b.expiring = true
++	defer func() { b.expiring = false }()
++	b.setControlClientStatusLocked(c, controlclient.Status{NetMap: nm})
++}
++
++// resetExpiryTimerLocked is called after muts were applied.
++func (b *LocalBackend) resetExpiryTimerLocked(muts []netmap.NodeMutation) {
++	if !b.keepsListCurrent.Load() || !slices.ContainsFunc(muts, func(m netmap.NodeMutation) bool {
++		upsert, isUpsert := m.(netmap.NodeMutationUpsert)
++		return isUpsert && !upsert.Node.KeyExpiry().IsZero()
++	}) {
++		return
++	}
++	now := b.clock.Now()
++	next := b.em.nextPeerExpiry(b.currentNode().netMapWithPeers(), now)
++	if next.IsZero() {
++		return
++	}
++	if b.nmExpiryTimer != nil {
++		b.nmExpiryTimer.Stop()
++	}
++	c, call := b.cc, b.numClientStatusCalls.Load()
++	b.nmExpiryTimer = b.clock.AfterFunc(next.Sub(now)+10*time.Second, func() { b.expireCurrentList(c, call) })
++}
+diff --git a/ipn/ipnlocal/current_list_test.go b/ipn/ipnlocal/current_list_test.go
+new file mode 100644
+index 0000000..6d956cd
+--- /dev/null
++++ b/ipn/ipnlocal/current_list_test.go
+@@ -0,0 +1,404 @@
++package ipnlocal
++
++import (
++	"net/netip"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing/common/network"
++	"github.com/sagernet/tailscale/control/controlclient"
++	"github.com/sagernet/tailscale/ipn"
++	"github.com/sagernet/tailscale/ipn/store/mem"
++	"github.com/sagernet/tailscale/net/netmon"
++	"github.com/sagernet/tailscale/net/tsdial"
++	"github.com/sagernet/tailscale/tailcfg"
++	"github.com/sagernet/tailscale/tsd"
++	"github.com/sagernet/tailscale/tstime"
++	"github.com/sagernet/tailscale/types/key"
++	"github.com/sagernet/tailscale/types/logger"
++	"github.com/sagernet/tailscale/types/logid"
++	"github.com/sagernet/tailscale/types/netmap"
++	"github.com/sagernet/tailscale/types/persist"
++	"github.com/sagernet/tailscale/types/views"
++	"github.com/sagernet/tailscale/wgengine"
++	"github.com/sagernet/tailscale/wgengine/filter"
++)
++
++// handClock stands still until advance; only AfterFunc timers run on it.
++type handClock struct {
++	tstime.StdClock
++	mu     sync.Mutex
++	now    time.Time
++	timers []*handTimer
++}
++
++type handTimer struct {
++	clock *handClock
++	at    time.Time
++	f     func()
++}
++
++func (c *handClock) Now() time.Time {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	return c.now
++}
++
++func (c *handClock) Since(t time.Time) time.Duration { return c.Now().Sub(t) }
++
++func (c *handClock) AfterFunc(d time.Duration, f func()) tstime.TimerController {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	t := &handTimer{c, c.now.Add(d), f}
++	c.timers = append(c.timers, t)
++	return t
++}
++
++func (t *handTimer) Stop() bool {
++	t.clock.mu.Lock()
++	defer t.clock.mu.Unlock()
++	was := t.f != nil
++	t.f = nil
++	return was
++}
++
++func (t *handTimer) Reset(d time.Duration) bool {
++	t.clock.mu.Lock()
++	defer t.clock.mu.Unlock()
++	t.at = t.clock.now.Add(d)
++	return t.f != nil
++}
++
++// advance runs what is due and says how many timers that were.
++func (c *handClock) advance(d time.Duration) (ran int) {
++	c.mu.Lock()
++	c.now = c.now.Add(d)
++	var due []func()
++	for _, t := range c.timers {
++		if t.f != nil && !t.at.After(c.now) {
++			due = append(due, t.f)
++			t.f = nil
++		}
++	}
++	c.mu.Unlock()
++	for _, f := range due {
++		f()
++	}
++	return len(due)
++}
++
++// pass is time that goes by without a timer.
++func (c *handClock) pass(d time.Duration) {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	c.now = c.now.Add(d)
++}
++
++func (c *handClock) waiting() (n int) {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	for _, t := range c.timers {
++		if t.f != nil {
++			n++
++		}
++	}
++	return n
++}
++
++type expiryRig struct {
++	*testing.T
++	b     *LocalBackend
++	clock *handClock
++	keys  map[tailcfg.NodeID]key.NodePublic
++
++	selfExpires time.Duration
++}
++
++func expiryAddress(id tailcfg.NodeID) netip.Addr {
++	return netip.AddrFrom4([4]byte{100, 64, 0, byte(id)})
++}
++
++func (r *expiryRig) node(id tailcfg.NodeID, expires time.Duration) tailcfg.NodeView {
++	if r.keys[id].IsZero() {
++		r.keys[id] = key.NewNode().Public()
++	}
++	own := []netip.Prefix{netip.PrefixFrom(expiryAddress(id), 32)}
++	n := &tailcfg.Node{ID: id, StableID: tailcfg.StableNodeID(string(rune('a' + id))), User: 11, Key: r.keys[id], DiscoKey: key.NewDisco().Public(),
++		Addresses: own, AllowedIPs: own, HomeDERP: 1, MachineAuthorized: true, Hostinfo: (&tailcfg.Hostinfo{Hostname: "n"}).View()}
++	if expires != 0 {
++		n.KeyExpiry = r.clock.Now().Add(expires)
++	}
++	return n.View()
++}
++
++// at is a node with the address of another number.
++func (r *expiryRig) at(id, address tailcfg.NodeID) tailcfg.NodeView {
++	n := r.node(id, 0).AsStruct()
++	n.Addresses = []netip.Prefix{netip.PrefixFrom(expiryAddress(address), 32)}
++	n.AllowedIPs = n.Addresses
++	return n.View()
++}
++
++func (r *expiryRig) rules(ports ...uint16) (views.Slice[tailcfg.FilterRule], []filter.Match) {
++	var rules []tailcfg.FilterRule
++	for _, port := range ports {
++		rules = append(rules, tailcfg.FilterRule{SrcIPs: []string{"100.64.0.0/10"}, DstPorts: []tailcfg.NetPortRange{{IP: "100.64.0.1", Ports: tailcfg.PortRange{First: port, Last: port}}}})
++	}
++	matches, err := filter.MatchesFromFilterRules(rules)
++	if err != nil {
++		r.Fatal(err)
++	}
++	return views.SliceOf(rules), matches
++}
++
++func newExpiryRig(t *testing.T) *expiryRig {
++	r := &expiryRig{T: t, clock: &handClock{now: time.Now()}, keys: make(map[tailcfg.NodeID]key.NodePublic)}
++	sys := tsd.NewSystem()
++	monitor, err := netmon.New(sys.Bus.Get(), logger.Discard, network.SystemDialer)
++	if err != nil {
++		t.Fatal(err)
++	}
++	sys.Set(monitor)
++	sys.Set(&tsdial.Dialer{Logf: logger.Discard})
++	sys.Dialer.Get().SetNetMon(monitor)
++	sys.Dialer.Get().SetBus(sys.Bus.Get())
++	sys.Set(new(mem.Store))
++	engine, err := wgengine.NewUserspaceEngine(logger.Discard, wgengine.Config{NetMon: monitor, Dialer: sys.Dialer.Get(), SetSubsystem: sys.Set,
++		HealthTracker: sys.HealthTracker.Get(), Metrics: sys.UserMetricsRegistry(), EventBus: sys.Bus.Get()})
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(engine.Close)
++	sys.Set(engine)
++	r.b, err = NewLocalBackend(logger.Discard, logid.PublicID{}, sys, 0, nil, false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(r.b.Shutdown)
++	r.b.clock = r.clock
++	r.b.KeepListCurrent()
++	prefs := ipn.NewPrefs()
++	prefs.WantRunning = true
++	private := key.NewNode()
++	r.keys[1] = private.Public()
++	prefs.Persist = &persist.Persist{PrivateNodeKey: private}
++	if err = r.b.pm.SetPrefs(prefs.View(), ipn.NetworkProfile{}); err != nil {
++		t.Fatal(err)
++	}
++	return r
++}
++
++// full is a whole list from the control server.
++func (r *expiryRig) full(ports []uint16, peers ...tailcfg.NodeView) {
++	rules, matches := r.rules(ports...)
++	r.b.SetControlClientStatus(nil, controlclient.Status{NetMap: &netmap.NetworkMap{SelfNode: r.node(1, r.selfExpires), Peers: peers,
++		PacketFilterRules: rules, PacketFilter: matches, UserProfiles: map[tailcfg.UserID]tailcfg.UserProfileView{11: (&tailcfg.UserProfile{ID: 11, LoginName: "u"}).View()}}})
++}
++
++func (r *expiryRig) want(when string, id tailcfg.NodeID, present bool, expired bool) {
++	r.Helper()
++	n, ok := r.b.currentNode().PeerByID(id)
++	if ok != present || ok && n.Expired() != expired {
++		r.Errorf("%s: node %d: present %v expired %v, want %v %v", when, id, ok, ok && n.Expired(), present, expired)
++	}
++	if _, byAddress := r.b.currentNode().NodeByAddr(expiryAddress(id)); byAddress != present {
++		r.Errorf("%s: node %d: found by its address: %v, want %v", when, id, byAddress, present)
++	}
++}
++
++func (r *expiryRig) wantPort(when string, port uint16, open bool) {
++	r.Helper()
++	got := r.b.e.GetFilter().CheckTCP(expiryAddress(3), expiryAddress(1), port) == filter.Accept
++	if got != open {
++		r.Errorf("%s: port %d open %v, want %v", when, port, got, open)
++	}
++}
++
++func TestInboundExpiryTimerUsesTheCurrentList(t *testing.T) {
++	r := newExpiryRig(t)
++	r.full([]uint16{80, 81}, r.node(2, time.Hour), r.node(3, 0), r.node(4, 0))
++	r.want("full list", 2, true, false)
++	r.want("full list", 4, true, false)
++	r.wantPort("full list", 80, true)
++	r.wantPort("full list", 81, true)
++
++	r.b.UpdateNetmapDelta([]netmap.NodeMutation{netmap.MakeNodeMutationRemove(4), netmap.NodeMutationUpsert{Node: r.node(5, 0)}})
++	old := r.keys[3]
++	delete(r.keys, 3)
++	r.b.UpdateNetmapDelta([]netmap.NodeMutation{netmap.NodeMutationUpsert{Node: r.node(3, 0)}})
++	if !r.b.UpdatePacketFilter(r.rules(80)) {
++		t.Fatal("rules not taken")
++	}
++	r.want("small change", 4, false, false)
++	r.want("small change", 5, true, false)
++	r.wantPort("small change", 80, true)
++	r.wantPort("small change", 81, false)
++
++	if ran := r.clock.advance(time.Hour + time.Minute); ran != 1 {
++		t.Fatal("timers that ran:", ran)
++	}
++	r.want("timer", 2, true, true)
++	r.want("timer", 3, true, false)
++	if n, _ := r.b.currentNode().PeerByID(3); n.Key() == old {
++		t.Error("timer: node 3: unexpected key")
++	}
++	if _, routed := r.b.peerAllowedIPs(r.keys[4]); routed {
++		t.Error("timer: node 4: unexpected route")
++	}
++	r.want("timer", 4, false, false)
++	r.want("timer", 5, true, false)
++	r.wantPort("timer", 80, true)
++	r.wantPort("timer", 81, false)
++}
++
++func TestInboundExpiryTimerSeesSmallChanges(t *testing.T) {
++	for _, first := range []time.Duration{0, 30 * time.Minute, 3 * time.Hour} {
++		r := newExpiryRig(t)
++		r.full([]uint16{80}, r.node(2, first), r.node(3, 0))
++		r.b.UpdateNetmapDelta([]netmap.NodeMutation{netmap.NodeMutationUpsert{Node: r.node(5, time.Hour)}})
++		r.b.UpdateNetmapDelta([]netmap.NodeMutation{netmap.NodeMutationUpsert{Node: r.node(6, 2*time.Hour)}})
++		if ran := r.clock.waiting(); ran != 1 {
++			t.Error("timers after two small changes:", ran)
++		}
++		for step := range 5 {
++			passed := time.Duration(step) * 31 * time.Minute
++			r.want(passed.String(), 2, true, first != 0 && passed > first)
++			r.want(passed.String(), 3, true, false)
++			r.want(passed.String(), 5, true, passed > time.Hour)
++			r.want(passed.String(), 6, true, passed > 2*time.Hour)
++			r.clock.advance(31 * time.Minute)
++		}
++	}
++}
++
++func TestInboundExpiryTimerNotNeeded(t *testing.T) {
++	r := newExpiryRig(t)
++	r.full([]uint16{80}, r.node(3, 0))
++	r.b.UpdateNetmapDelta([]netmap.NodeMutation{netmap.NodeMutationUpsert{Node: r.node(5, -time.Hour)}})
++	if n := r.clock.waiting(); n != 0 {
++		t.Error("nothing expires, but timers wait:", n)
++	}
++}
++
++// The date of a peer's key counts by itself, on the control server's clock: no timer runs here, and no peer is marked.
++func TestInboundPeerUntilTheDateOfItsKey(t *testing.T) {
++	r := newExpiryRig(t)
++	r.full([]uint16{80}, r.node(2, time.Second), r.node(3, 0))
++	r.b.UpdateNetmapDelta([]netmap.NodeMutation{netmap.NodeMutationUpsert{Node: r.node(5, -time.Second)}})
++	revision := r.b.InboundRevision()
++	check := func(when string, two, five bool) {
++		t.Helper()
++		for id, want := range map[tailcfg.NodeID]bool{2: two, 3: true, 4: false, 5: five} {
++			if n, ok := r.b.InboundPeer(expiryAddress(id)); ok != want || ok != n.Valid() || ok && n.ID() != id {
++				t.Errorf("%s: node %d: %v, want %v", when, id, ok, want)
++			}
++		}
++		if !r.b.InboundSource(r.keys[2], expiryAddress(2)) || r.b.InboundSource(r.keys[3], expiryAddress(2)) {
++			t.Errorf("%s: unexpected result for the source", when)
++		}
++		r.want(when, 2, true, false)
++		r.want(when, 5, true, false)
++	}
++	check("a second before", true, false)
++	r.clock.pass(time.Second)
++	check("the date", false, false)
++	r.b.em.onControlTime(time.Now().Add(-24 * time.Hour))
++	check("our clock is a day ahead", true, true)
++	r.clock.pass(-12 * time.Hour)
++	r.b.em.onControlTime(time.Now())
++	check("half a day before", true, true)
++	r.b.em.onControlTime(time.Now().Add(24 * time.Hour))
++	check("our clock is a day behind", false, false)
++	if got := r.b.InboundRevision(); got != revision {
++		t.Error("the revision has changed:", got-revision)
++	}
++}
++
++// Our own key expires, also when small changes came in between. The list never waits for the lock of another
++// part: nothing can change between its making and its use.
++func TestInboundExpiryTimerOwnKey(t *testing.T) {
++	r := newExpiryRig(t)
++	r.selfExpires = time.Hour
++	r.full([]uint16{80}, r.node(3, 0), r.node(4, 0))
++	r.b.UpdateNetmapDelta([]netmap.NodeMutation{netmap.MakeNodeMutationRemove(4), netmap.NodeMutationUpsert{Node: r.node(5, 3*time.Hour)}})
++	if r.b.keyExpired || r.b.State() == ipn.NeedsLogin {
++		t.Fatal("expired too early")
++	}
++	r.b.tkaSyncLock.Lock()
++	defer r.b.tkaSyncLock.Unlock()
++	done := make(chan int)
++	go func() { done <- r.clock.advance(time.Hour + time.Minute) }()
++	select {
++	case ran := <-done:
++		if ran != 1 || !r.b.keyExpired || r.b.State() != ipn.NeedsLogin {
++			t.Error("timers", ran, "expired", r.b.keyExpired, r.b.State())
++		}
++	case <-time.After(5 * time.Second):
++		t.Fatal("the timer let go of its lock")
++	}
++	r.want("own key expired", 4, false, false)
++	r.want("own key expired", 5, true, false)
++	r.b.mu.Lock()
++	if r.b.expiring {
++		t.Error("the next full list would be taken for the timer's")
++	}
++	r.b.mu.Unlock()
++}
++
++func TestInboundAddressMoves(t *testing.T) {
++	for name, last := range map[string]func(r *expiryRig) netmap.NodeMutation{
++		"changed": func(r *expiryRig) netmap.NodeMutation { return netmap.NodeMutationUpsert{Node: r.at(5, 6)} },
++		"removed": func(*expiryRig) netmap.NodeMutation { return netmap.MakeNodeMutationRemove(5) },
++	} {
++		r := newExpiryRig(t)
++		r.full([]uint16{80}, r.node(3, 0), r.node(5, 0))
++		r.b.UpdateNetmapDelta([]netmap.NodeMutation{netmap.NodeMutationUpsert{Node: r.at(3, 5)}, last(r)})
++		id, ok := r.b.currentNode().NodeByAddr(expiryAddress(5))
++		if !ok || id != 3 {
++			t.Errorf("%s: the address belongs to node %d, %v", name, id, ok)
++		}
++		if !r.b.InboundSource(r.keys[3], expiryAddress(5)) || r.b.InboundSource(r.keys[5], expiryAddress(5)) {
++			t.Errorf("%s: unexpected result for the source", name)
++		}
++		if _, ok = r.b.currentNode().NodeByAddr(expiryAddress(3)); ok {
++			t.Errorf("%s: the address that node 3 had belongs to somebody", name)
++		}
++	}
++}
++
++// A full list that arrives first wins from a timer that has already fired.
++func TestInboundExpiryTimerTooLate(t *testing.T) {
++	r := newExpiryRig(t)
++	r.full([]uint16{80, 81}, r.node(2, time.Hour), r.node(4, 0))
++	r.b.UpdateNetmapDelta([]netmap.NodeMutation{netmap.NodeMutationUpsert{Node: r.node(5, time.Hour)}})
++	call := r.b.numClientStatusCalls.Load()
++	r.full([]uint16{80}, r.node(3, 0))
++	r.b.expireCurrentList(nil, call)
++	if got := r.b.numClientStatusCalls.Load(); got != call+1 {
++		t.Error("a late timer did its work")
++	}
++	if n := r.clock.waiting(); n != 0 {
++		t.Error("timers left of the list before:", n)
++	}
++	r.want("new list", 5, false, false)
++	r.wantPort("new list", 81, false)
++
++	r.b.ignoreControlClientUpdates.Store(true)
++	r.b.expireCurrentList(nil, call+1)
++	if got := r.b.numClientStatusCalls.Load(); got != call+1 {
++		t.Error("worked while the backend is closing")
++	}
++	r.b.ignoreControlClientUpdates.Store(false)
++	r.b.expireCurrentList(new(otherClient), call+1)
++	if got := r.b.numClientStatusCalls.Load(); got != call+1 {
++		t.Error("worked for another client")
++	}
++	r.b.currentNodeAtomic.Store(newNodeBackend(t.Context(), logger.Discard, r.b.sys.Bus.Get()))
++	r.b.expireCurrentList(nil, call+1)
++	if got := r.b.numClientStatusCalls.Load(); got != call+1 {
++		t.Error("worked without a list")
++	}
++}
++
++type otherClient struct{ controlclient.Client }
+diff --git a/ipn/ipnlocal/inbound.go b/ipn/ipnlocal/inbound.go
+new file mode 100644
+index 0000000..9002fa6
+--- /dev/null
++++ b/ipn/ipnlocal/inbound.go
+@@ -0,0 +1,52 @@
++package ipnlocal
++
++import (
++	"net/netip"
++	"sync/atomic"
++
++	"github.com/sagernet/tailscale/tailcfg"
++	"github.com/sagernet/tailscale/types/key"
++	"github.com/sagernet/tailscale/wgengine/filter"
++)
++
++// Unbraid: what a part that lets peers reach this device needs to know. InboundSelf and
++// InboundRevision never wait for a lock, so they are safe in any callback, also after Shutdown.
++
++// inboundRevision grows after every change of the peers, the filter or the current node, once the
++// new state can be read. One for the process: another backend's change costs no more than a recheck.
++var inboundRevision atomic.Uint64
++
++func (b *LocalBackend) InboundRevision() uint64 { return inboundRevision.Load() }
++
++// InboundSelf returns this node, or an invalid view when there is none, and whether it is Running.
++func (b *LocalBackend) InboundSelf() (self tailcfg.NodeView, running bool) {
++	if v := b.currentNodeAtomic.Load().selfAtomic.Load(); v != nil {
++		self = *v
++	}
++	return self, b.runningAtomic.Load()
++}
++
++// InboundFilter is the filter of the current node. The engine's own copy is replaced a moment after
++// the revision has grown.
++func (b *LocalBackend) InboundFilter() *filter.Filter { return b.currentNodeAtomic.Load().filter() }
++
++// InboundPeer returns the peer that has ip as its own address, until the date of its key. Routes and exit nodes do not count.
++func (b *LocalBackend) InboundPeer(ip netip.Addr) (tailcfg.NodeView, bool) {
++	nb := b.currentNode()
++	nb.mu.Lock()
++	defer nb.mu.Unlock()
++	n, ok := nb.peers[nb.nodeByAddr[ip]]
++	if ok && !n.KeyExpiry().IsZero() && !n.KeyExpiry().After(b.ControlNow(b.clock.Now())) {
++		return tailcfg.NodeView{}, false
++	}
++	return n, ok
++}
++
++// InboundSource reports whether peer may send from ip: a node's own address belongs to that node alone.
++func (b *LocalBackend) InboundSource(peer key.NodePublic, ip netip.Addr) bool {
++	nb := b.currentNode()
++	nb.mu.Lock()
++	defer nb.mu.Unlock()
++	id, ok := nb.nodeByAddr[ip]
++	return !ok || nb.nodeByKey[peer] == id
++}
+diff --git a/ipn/ipnlocal/inbound_test.go b/ipn/ipnlocal/inbound_test.go
+new file mode 100644
+index 0000000..83be1bb
+--- /dev/null
++++ b/ipn/ipnlocal/inbound_test.go
+@@ -0,0 +1,541 @@
++package ipnlocal
++
++import (
++	"context"
++	"encoding/binary"
++	"fmt"
++	"net"
++	"net/netip"
++	"os"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/sagernet/tailscale/ipn"
++	"github.com/sagernet/tailscale/net/routemanager"
++	"github.com/sagernet/tailscale/tailcfg"
++	"github.com/sagernet/tailscale/types/key"
++	"github.com/sagernet/tailscale/types/logger"
++	"github.com/sagernet/tailscale/types/netmap"
++	"github.com/sagernet/tailscale/util/eventbus"
++	"github.com/sagernet/tailscale/wgengine/filter"
++	"github.com/sagernet/tailscale/wgengine/wgcfg"
++	"github.com/sagernet/wireguard-go/conn"
++	"github.com/sagernet/wireguard-go/device"
++	"github.com/sagernet/wireguard-go/tun"
++	"go4.org/mem"
++	"go4.org/netipx"
++)
++
++// Real WireGuard devices on a network in memory. An endpoint is the public key in hex, as in magicsock.
++type memNet struct {
++	mu    sync.Mutex
++	binds map[string]*memBind
++}
++
++type memPacket struct {
++	data []byte
++	from memEndpoint
++}
++
++type memBind struct {
++	net    *memNet
++	name   string
++	in     chan memPacket
++	mu     sync.Mutex
++	closed chan struct{}
++}
++
++type memEndpoint string
++
++func (memEndpoint) ClearSrc()             {}
++func (memEndpoint) SrcToString() string   { return "" }
++func (e memEndpoint) DstToString() string { return string(e) }
++func (e memEndpoint) DstToBytes() []byte  { return []byte(e) }
++func (memEndpoint) DstIP() netip.Addr     { return netip.Addr{} }
++func (memEndpoint) SrcIP() netip.Addr     { return netip.Addr{} }
++
++func (b *memBind) Open(uint16) ([]conn.ReceiveFunc, uint16, error) {
++	b.mu.Lock()
++	defer b.mu.Unlock()
++	closed := make(chan struct{})
++	b.closed = closed
++	return []conn.ReceiveFunc{func(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
++		select {
++		case p := <-b.in:
++			sizes[0], eps[0] = copy(packets[0], p.data), p.from
++			return 1, nil
++		case <-closed:
++			return 0, net.ErrClosed
++		}
++	}}, 1, nil
++}
++
++func (b *memBind) Close() error {
++	b.mu.Lock()
++	defer b.mu.Unlock()
++	if b.closed != nil {
++		close(b.closed)
++		b.closed = nil
++	}
++	return nil
++}
++
++func (b *memBind) Send(bufs [][]byte, ep conn.Endpoint, offset int) error {
++	b.net.mu.Lock()
++	to := b.net.binds[ep.DstToString()]
++	b.net.mu.Unlock()
++	if to == nil {
++		return nil
++	}
++	for _, buf := range bufs {
++		select {
++		case to.in <- memPacket{append([]byte(nil), buf[offset:]...), memEndpoint(b.name)}:
++		default:
++		}
++	}
++	return nil
++}
++
++func (b *memBind) SetMark(uint32) error                           { return nil }
++func (b *memBind) ParseEndpoint(s string) (conn.Endpoint, error)  { return memEndpoint(s), nil }
++func (b *memBind) BatchSize() int                                 { return 1 }
++func (b *memBind) SetReservedForEndpoint(netip.AddrPort, [3]byte) {}
++
++type memTUN struct {
++	got    chan []byte
++	events chan tun.Event
++	closed chan struct{}
++	once   sync.Once
++}
++
++func (t *memTUN) File() *os.File                         { return nil }
++func (t *memTUN) Read([][]byte, []int, int) (int, error) { <-t.closed; return 0, os.ErrClosed }
++func (t *memTUN) MTU() (int, error)                      { return 1280, nil }
++func (t *memTUN) Name() (string, error)                  { return "mem", nil }
++func (t *memTUN) Events() <-chan tun.Event               { return t.events }
++func (t *memTUN) BatchSize() int                         { return 1 }
++func (t *memTUN) Close() error                           { t.once.Do(func() { close(t.closed); close(t.events) }); return nil }
++func (t *memTUN) Write(bufs [][]byte, offset int) (int, error) {
++	for _, b := range bufs {
++		t.got <- append([]byte(nil), b[offset:]...)
++	}
++	return len(bufs), nil
++}
++
++func (n *memNet) device(t *testing.T, k key.NodePrivate) (*device.Device, *memTUN) {
++	t.Helper()
++	b := &memBind{net: n, name: fmt.Sprintf("%x", k.Public().Raw32()), in: make(chan memPacket, 256)}
++	n.mu.Lock()
++	n.binds[b.name] = b
++	n.mu.Unlock()
++	tunDevice := &memTUN{got: make(chan []byte, 256), events: make(chan tun.Event, 1), closed: make(chan struct{})}
++	d := device.NewDevice(context.Background(), tunDevice, b, device.NewLogger(device.LogLevelSilent, ""), 1)
++	t.Cleanup(d.Close)
++	if err := d.SetPrivateKey(k.Raw32()); err != nil {
++		t.Fatal(err)
++	}
++	return d, tunDevice
++}
++
++// inboundRig is this node (a LocalBackend's own peer functions on a real device) and its peers.
++type inboundRig struct {
++	t     *testing.T
++	b     *LocalBackend
++	self  *device.Device
++	tun   *memTUN
++	nodes map[tailcfg.NodeID]*rigNode
++}
++
++type rigNode struct {
++	view tailcfg.NodeView
++	dev  *device.Device
++	tun  *memTUN
++}
++
++const (
++	rigSelf tailcfg.NodeID = iota + 1
++	rigExit
++	rigOther
++	rigSubnet
++	rigExpired
++	rigWGOnly
++)
++
++func pfx(s string) netip.Prefix { return netip.MustParsePrefix(s) }
++
++func newInboundRig(t *testing.T) *inboundRig {
++	t.Helper()
++	r := newPlainRig(t)
++	r.self.SetPeerSourceFunc(func(pk device.NoisePublicKey, src netip.Addr) bool {
++		return r.b.InboundSource(key.NodePublicFromRaw32(mem.B(pk[:])), src)
++	})
++	return r
++}
++
++func newPlainRig(t *testing.T) *inboundRig {
++	t.Helper()
++	bus := eventbus.New()
++	t.Cleanup(bus.Close)
++	b := &LocalBackend{logf: logger.Discard}
++	b.currentNodeAtomic.Store(newNodeBackend(context.Background(), logger.Discard, bus))
++	r := &inboundRig{t: t, b: b, nodes: map[tailcfg.NodeID]*rigNode{}}
++	network := &memNet{binds: map[string]*memBind{}}
++	selfKey := key.NewNode()
++	r.self, r.tun = network.device(t, selfKey)
++	add := func(id tailcfg.NodeID, change func(*tailcfg.Node), routes ...netip.Prefix) {
++		k := key.NewNode()
++		own := []netip.Prefix{
++			netip.PrefixFrom(netip.AddrFrom4([4]byte{100, 64, 0, byte(id)}), 32),
++			pfx(fmt.Sprintf("fd7a:115c:a1e0::%d/128", id)),
++		}
++		node := &tailcfg.Node{
++			ID: id, StableID: tailcfg.StableNodeID(fmt.Sprint(id)), Key: k.Public(), HomeDERP: 1,
++			Addresses: own, AllowedIPs: append(append([]netip.Prefix(nil), own...), routes...),
++		}
++		if change != nil {
++			change(node)
++		}
++		n := &rigNode{view: node.View()}
++		n.dev, n.tun = network.device(t, k)
++		n.dev.SetPeerLookupFunc(wgcfg.NewPeerLookupFunc(n.dev.Bind(), logger.Discard, func(pk device.NoisePublicKey) ([]netip.Prefix, bool) {
++			return []netip.Prefix{pfx("0.0.0.0/0"), pfx("::/0")}, pk == device.NoisePublicKey(selfKey.Public().Raw32())
++		}))
++		n.dev.SetPeerByIPPacketFunc(func(_, _ netip.Addr, _ []byte) (device.NoisePublicKey, bool) {
++			return selfKey.Public().Raw32(), true
++		})
++		r.nodes[id] = n
++	}
++	add(rigExit, nil, pfx("0.0.0.0/0"), pfx("::/0"))
++	add(rigOther, nil)
++	add(rigExpired, func(n *tailcfg.Node) { n.Expired, n.Online, n.HomeDERP = true, new(bool), 0 })
++	add(rigWGOnly, func(n *tailcfg.Node) { n.IsWireGuardOnly = true }, pfx("0.0.0.0/0"), pfx("::/0"))
++	add(rigSubnet, nil, pfx("192.168.7.0/24"), pfx("100.64.0.0/24"), pfx("100.64.0.3/32"), pfx("fd7a:115c:a1e0::3/128"), pfx("100.99.0.1/32"), pfx("fd7a:115c:a1e0:b1a:0:7:a00:0/104"))
++	r.install(rigExit, rigOther, rigSubnet, rigExpired, rigWGOnly)
++	r.exit(rigExit)
++	r.self.SetPeerLookupFunc(wgcfg.NewPeerLookupFunc(r.self.Bind(), logger.Discard, func(pk device.NoisePublicKey) ([]netip.Prefix, bool) {
++		return b.peerAllowedIPs(key.NodePublicFromRaw32(mem.B(pk[:])))
++	}))
++	r.self.SetPeerByIPPacketFunc(func(_, dst netip.Addr, _ []byte) (device.NoisePublicKey, bool) {
++		k, ok := b.lookupPeerByIP(dst)
++		return k.Raw32(), ok
++	})
++	if err := r.self.Up(); err != nil {
++		t.Fatal(err)
++	}
++	for _, n := range r.nodes {
++		if err := n.dev.Up(); err != nil {
++			t.Fatal(err)
++		}
++	}
++	return r
++}
++
++func (r *inboundRig) exit(id tailcfg.NodeID) {
++	nb := r.b.currentNode()
++	nb.mu.Lock()
++	defer nb.mu.Unlock()
++	m := nb.routeMgr.Begin()
++	m.SetPrefs(routemanager.Prefs{ExitNodeID: id, ExitNodeSelected: true, RouteAll: true})
++	m.Commit()
++}
++
++func (r *inboundRig) install(ids ...tailcfg.NodeID) {
++	nm := &netmap.NetworkMap{SelfNode: (&tailcfg.Node{
++		ID: rigSelf, StableID: "1", Addresses: []netip.Prefix{pfx("100.64.0.1/32"), pfx("fd7a:115c:a1e0::1/128")},
++	}).View()}
++	for _, id := range ids {
++		nm.Peers = append(nm.Peers, r.nodes[id].view)
++	}
++	r.b.currentNode().SetNetMap(nm)
++}
++
++func udpPacket(src, dst string, text string) []byte {
++	s, d := netip.MustParseAddr(src), netip.MustParseAddr(dst)
++	var p []byte
++	if s.Is4() {
++		p = make([]byte, 20)
++		p[0], p[8], p[9] = 0x45, 64, 17
++		binary.BigEndian.PutUint16(p[2:], uint16(28+len(text)))
++		copy(p[12:], s.AsSlice())
++		copy(p[16:], d.AsSlice())
++	} else {
++		p = make([]byte, 40)
++		p[0], p[6], p[7] = 0x60, 17, 64
++		binary.BigEndian.PutUint16(p[4:], uint16(8+len(text)))
++		copy(p[8:], s.AsSlice())
++		copy(p[24:], d.AsSlice())
++	}
++	u := make([]byte, 8)
++	binary.BigEndian.PutUint16(u, 4000)
++	binary.BigEndian.PutUint16(u[2:], 5000)
++	binary.BigEndian.PutUint16(u[4:], uint16(8+len(text)))
++	return append(append(p, u...), text...)
++}
++
++func dstOf(p []byte) []byte {
++	if p[0]>>4 == 4 {
++		return p[16:20]
++	}
++	return p[24:40]
++}
++
++// arrives sends packet and then a marker in the sender's own name, so "nothing" needs no waiting time.
++func (r *inboundRig) arrives(from tailcfg.NodeID, packet []byte) bool {
++	r.t.Helper()
++	n := r.nodes[from]
++	marker := udpPacket(n.view.Addresses().At(0).Addr().String(), "100.64.0.1", "marker")
++	n.dev.InputPacket(dstOf(packet), [][]byte{packet})
++	n.dev.InputPacket(dstOf(marker), [][]byte{marker})
++	arrived := false
++	timeout := time.After(10 * time.Second)
++	for {
++		select {
++		case p := <-r.tun.got:
++			if string(p) == string(marker) {
++				return arrived
++			}
++			arrived = arrived || string(p) == string(packet)
++		case <-timeout:
++			r.t.Fatal("the sender's own marker did not arrive")
++		}
++	}
++}
++
++func TestInboundSourceBelongsToItsNode(t *testing.T) {
++	for _, from := range []tailcfg.NodeID{rigExit, rigSubnet, rigWGOnly, rigOther} {
++		for _, owner := range []tailcfg.NodeID{rigOther, rigExpired, rigSelf} {
++			if from == owner {
++				continue
++			}
++			t.Run(fmt.Sprintf("from %d, address of %d", from, owner), func(t *testing.T) {
++				r := newInboundRig(t)
++				if from == rigWGOnly {
++					r.exit(from)
++				}
++				for _, active := range []bool{false, true} {
++					for v, self := range []string{"100.64.0.1", "fd7a:115c:a1e0::1"} {
++						packet := udpPacket([]string{"100.64.0.", "fd7a:115c:a1e0::"}[v]+fmt.Sprint(int(owner)), self, "payload")
++						if active && owner == rigOther && !r.arrives(owner, packet) {
++							t.Fatal("the owner itself cannot send")
++						}
++						for _, protocol := range []byte{1, 6, 17, 44, 58} {
++							packet[9-3*v] = protocol
++							if r.arrives(from, packet) {
++								t.Errorf("not refused: protocol %d, active %v", protocol, active)
++							}
++						}
++					}
++				}
++			})
++		}
++	}
++}
++
++// What the tailnet's own ranges carry besides nodes must go on as before, in both directions.
++func TestInboundOrdinaryTraffic(t *testing.T) {
++	for name, c := range map[string]struct {
++		peer tailcfg.NodeID
++		addr string
++		self string
++	}{
++		"internet by the exit node":           {rigExit, "93.184.216.34", "100.64.0.1"},
++		"internet by the exit node, IPv6":     {rigExit, "2606:2800::1", "fd7a:115c:a1e0::1"},
++		"a subnet":                            {rigSubnet, "192.168.7.9", "100.64.0.1"},
++		"a service address (VIP)":             {rigSubnet, "100.99.0.1", "100.64.0.1"},
++		"a subnet by 4via6":                   {rigSubnet, "fd7a:115c:a1e0:b1a:0:7:a00:5", "fd7a:115c:a1e0::1"},
++		"a subnet inside the tailnet's range": {rigSubnet, "100.64.0.77", "100.64.0.1"},
++		"a node":                              {rigOther, "100.64.0.3", "100.64.0.1"},
++		"internet by a WireGuard-only exit":   {rigWGOnly, "93.184.216.34", "100.64.0.1"},
++		"the same, IPv6":                      {rigWGOnly, "2606:2800::1", "fd7a:115c:a1e0::1"},
++	} {
++		for _, rig := range []func(*testing.T) *inboundRig{newPlainRig, newInboundRig} {
++			r := rig(t)
++			if c.peer == rigWGOnly {
++				r.exit(rigWGOnly)
++			}
++			if k, ok := r.b.lookupPeerByIP(netip.MustParseAddr(c.addr)); !ok || k != r.nodes[c.peer].view.Key() {
++				t.Errorf("%s: going out: not sent to its peer", name)
++			}
++			if !r.arrives(c.peer, udpPacket(c.addr, c.self, "answer")) {
++				t.Errorf("%s: coming back: the answer did not arrive", name)
++			}
++		}
++	}
++}
++
++// sendTo is what SendToPeer does in the end: the packet goes to the owner of the address, or to nobody.
++func (r *inboundRig) sendTo(packet []byte) bool {
++	dst, _ := netip.AddrFromSlice(dstOf(packet))
++	n, ok := r.b.InboundPeer(dst)
++	if !ok {
++		return false
++	}
++	return r.sendToKey(n.Key(), packet)
++}
++
++func (r *inboundRig) sendToKey(k key.NodePublic, packet []byte) bool {
++	pk := device.NoisePublicKey(k.Raw32())
++	return len(r.self.InputPackets([]*device.InputPacketRef{{Destination: dstOf(packet), PacketSlices: [][]byte{packet}, Peer: &pk}})) == 0
++}
++
++func (r *inboundRig) sync(id tailcfg.NodeID) {
++	k := r.nodes[id].view.Key()
++	if ips, ok := r.b.peerAllowedIPs(k); !ok {
++		r.self.RemovePeer(k.Raw32())
++	} else if peer, ok := r.self.LookupActivePeer(k.Raw32()); ok {
++		peer.SetAllowedIPs(ips)
++	}
++}
++
++func TestInboundAnswerGoesToItsNodeOrNobody(t *testing.T) {
++	for _, a := range [][2]string{{"100.64.0.1", "100.64.0.3"}, {"fd7a:115c:a1e0::1", "fd7a:115c:a1e0::3"}} {
++		r := newInboundRig(t)
++		answer := udpPacket(a[0], a[1], "answer")
++		if !r.sendTo(answer) {
++			t.Fatal("not sent to a node that is there")
++		}
++		select {
++		case <-r.nodes[rigOther].tun.got:
++		case <-time.After(10 * time.Second):
++			t.Fatal("did not reach the node")
++		}
++		r.install(rigExit, rigSubnet) // the device still has the peer: the moment between map and sync
++		if r.sendTo(answer) {
++			t.Error("sent although the node has gone")
++		}
++		r.sync(rigOther)
++		if r.sendToKey(r.nodes[rigOther].view.Key(), answer) {
++			t.Error("looked up before the node went, sent after: must reach nobody")
++		}
++		r.nothingAt(rigExit, rigSubnet)
++		r.self.Close()
++		if r.sendToKey(r.nodes[rigExit].view.Key(), answer) {
++			t.Error("sent by a closed device")
++		}
++	}
++}
++
++func (r *inboundRig) nothingAt(ids ...tailcfg.NodeID) {
++	r.t.Helper()
++	for _, id := range ids {
++		marker := udpPacket("100.64.0.1", r.nodes[id].view.Addresses().At(0).Addr().String(), "marker")
++		r.sendTo(marker)
++		select {
++		case p := <-r.nodes[id].tun.got:
++			if string(p) != string(marker) {
++				r.t.Errorf("peer %d got a packet that is not for it", id)
++			}
++		case <-time.After(10 * time.Second):
++			r.t.Errorf("the marker did not reach peer %d", id)
++		}
++	}
++}
++
++func TestInboundNodeLeavesWhileAnswersFlow(t *testing.T) {
++	r := newInboundRig(t)
++	stop := make(chan struct{})
++	var senders sync.WaitGroup
++	for range 4 {
++		senders.Go(func() {
++			answer := udpPacket("100.64.0.1", "100.64.0.3", "answer")
++			for {
++				select {
++				case <-stop:
++					return
++				default:
++					r.sendTo(answer)
++				}
++			}
++		})
++	}
++	senders.Go(func() {
++		for {
++			select {
++			case <-stop:
++				return
++			case <-r.nodes[rigOther].tun.got:
++			}
++		}
++	})
++	for range 1000 {
++		r.install(rigExit, rigSubnet)
++		r.sync(rigOther)
++		r.install(rigExit, rigOther, rigSubnet)
++		r.sync(rigOther)
++	}
++	close(stop)
++	senders.Wait()
++	r.nothingAt(rigExit, rigSubnet)
++}
++
++func TestInboundReceiveWhileTheMapChanges(t *testing.T) {
++	r := newInboundRig(t)
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		for range 1000 {
++			r.install(rigExit, rigOther, rigSubnet)
++			r.b.currentNode().UpdateNetmapDelta([]netmap.NodeMutation{netmap.NodeMutationUpsert{Node: r.nodes[rigSubnet].view}})
++		}
++	}()
++	for {
++		if r.arrives(rigExit, udpPacket("100.64.0.3", "100.64.0.1", "payload")) {
++			t.Fatal("not refused")
++		}
++		select {
++		case <-done:
++			return
++		default:
++		}
++	}
++}
++
++func TestInboundRevisionAndSelf(t *testing.T) {
++	r := newInboundRig(t)
++	b, nb := r.b, r.b.currentNode()
++	grows := func(what string, change func()) {
++		t.Helper()
++		before := b.InboundRevision()
++		change()
++		if b.InboundRevision() == before {
++			t.Errorf("%s: the revision did not grow", what)
++		}
++	}
++	grows("full map", func() { r.install(rigExit, rigOther) })
++	grows("small change", func() {
++		nb.UpdateNetmapDelta([]netmap.NodeMutation{netmap.MakeNodeMutationRemove(rigOther)})
++	})
++	if _, ok := b.InboundPeer(netip.MustParseAddr("100.64.0.3")); ok {
++		t.Error("a removed node is still found")
++	}
++	if _, ok := b.InboundPeer(netip.MustParseAddr("100.64.0.1")); ok {
++		t.Error("we are not a peer")
++	}
++	grows("filter", func() { nb.setFilter(filter.NewAllowNone(logger.Discard, &netipx.IPSet{})) })
++
++	// Neither waits for a lock that somebody holds.
++	b.mu.Lock()
++	b.setStateLocked(ipn.Running)
++	nb.mu.Lock()
++	read := make(chan struct{})
++	go func() {
++		defer close(read)
++		b.InboundRevision()
++		if self, running := b.InboundSelf(); !running || self.StableID() != "1" {
++			t.Error("wrong self or state")
++		}
++	}()
++	select {
++	case <-read:
++	case <-time.After(5 * time.Second):
++		t.Error("waited for a lock")
++	}
++	nb.mu.Unlock()
++	b.setStateLocked(ipn.Stopped)
++	b.mu.Unlock()
++	nb.SetNetMap(nil)
++	if self, running := b.InboundSelf(); self.Valid() || running {
++		t.Error("a self without a map, or running while stopped")
++	}
++}
+diff --git a/ipn/ipnlocal/local.go b/ipn/ipnlocal/local.go
+index 3c2e81f..82185f3 100644
+--- a/ipn/ipnlocal/local.go
++++ b/ipn/ipnlocal/local.go
+@@ -315,6 +315,11 @@ type LocalBackend struct {
+ 	// of [LocalBackend]'s own state that is not tied to the node context.
+ 	currentNodeAtomic atomic.Pointer[nodeBackend]
+ 
++	runningAtomic atomic.Bool // state == ipn.Running, for readers that must not wait for mu
++
++	keepsListCurrent atomic.Bool // see KeepListCurrent
++	expiring         bool        // under mu: the status is the current list, made under this hold of mu
++
+ 	diskCache        diskCache
+ 	conf             *conffile.Config // latest parsed config, or nil if not in declarative mode
+ 	pm               *profileManager  // mu guards access
+@@ -1075,6 +1080,7 @@ func (b *LocalBackend) setStateLocked(state ipn.State) {
+ 		return
+ 	}
+ 	b.state = state
++	b.runningAtomic.Store(state == ipn.Running)
+ 	for _, f := range b.extHost.Hooks().BackendStateChange {
+ 		f(state)
+ 	}
+@@ -1884,6 +1890,11 @@ func (b *LocalBackend) setControlClientStatusLocked(c controlclient.Client, st c
+ 
+ 				b.logf("setClientStatus: netmap expiry timer triggered after %v", tmrDuration)
+ 
++				if b.keepsListCurrent.Load() {
++					b.expireCurrentList(c, currCall)
++					return
++				}
++
+ 				// Call ourselves with the current status again; the logic in
+ 				// setClientStatus will take care of updating the expired field
+ 				// of peers in the netmap.
+@@ -2004,11 +2015,13 @@ func (b *LocalBackend) setControlClientStatusLocked(c controlclient.Client, st c
+ 		b.capTailnetLock = st.NetMap.HasCap(tailcfg.CapabilityTailnetLock)
+ 		b.setWebClientAtomicBoolLocked(st.NetMap.AllCaps)
+ 
+-		b.mu.Unlock() // respect locking rules for tkaSyncIfNeeded
+-		if err := b.tkaSyncIfNeeded(st.NetMap, prefs.View()); err != nil {
+-			b.logf("[v1] TKA sync error: %v", err)
++		if !b.expiring {
++			b.mu.Unlock() // respect locking rules for tkaSyncIfNeeded
++			if err := b.tkaSyncIfNeeded(st.NetMap, prefs.View()); err != nil {
++				b.logf("[v1] TKA sync error: %v", err)
++			}
++			b.mu.Lock()
+ 		}
+-		b.mu.Lock()
+ 		// As we stepped outside of the lock, it's possible for b.cc
+ 		// to now be nil.
+ 		if b.cc != nil {
+@@ -2447,7 +2460,9 @@ func (b *LocalBackend) UpdateNetmapDelta(muts []netmap.NodeMutation) (handled bo
+ 	muts = b.tkaFilterDeltaMutsLocked(muts)
+ 	needsAuthReconfig := netmapDeltaNeedsAuthReconfig(cn, muts)
+ 
++	cn.keepMovedAddresses = b.keepsListCurrent.Load()
+ 	deltaRes, _ := cn.UpdateNetmapDelta(muts)
++	b.resetExpiryTimerLocked(muts)
+ 	if buildfeatures.HasDrive {
+ 		// Drive's lazy remotes-source caches its rebuild keyed by this
+ 		// generation, so any delta — peer add/remove, address change,
+diff --git a/ipn/ipnlocal/node_backend.go b/ipn/ipnlocal/node_backend.go
+index 1787b03..54cfa8e 100644
+--- a/ipn/ipnlocal/node_backend.go
++++ b/ipn/ipnlocal/node_backend.go
+@@ -84,6 +84,9 @@ type nodeBackend struct {
+ 	// replaced with a new one.
+ 	filterAtomic atomic.Pointer[filter.Filter]
+ 
++	// selfAtomic is netMap.SelfNode, for readers that must not wait for mu.
++	selfAtomic atomic.Pointer[tailcfg.NodeView]
++
+ 	// initialized once and immutable
+ 	eventClient    *eventbus.Client
+ 	derpMapViewPub *eventbus.Publisher[tailcfg.DERPMapView]
+@@ -120,6 +123,8 @@ type nodeBackend struct {
+ 	// It is mutated in place (with mu held) and must not escape the [nodeBackend].
+ 	nodeByAddr map[netip.Addr]tailcfg.NodeID
+ 
++	keepMovedAddresses bool // for UpdateNetmapDelta
++
+ 	// nodeByKey is an index of node public key to node ID for fast lookups.
+ 	// It is mutated in place (with mu held) and must not escape the [nodeBackend].
+ 	nodeByKey map[key.NodePublic]tailcfg.NodeID
+@@ -641,7 +646,10 @@ func (nb *nodeBackend) netMapWithPeers() *netmap.NetworkMap {
+ func (nb *nodeBackend) SetNetMap(nm *netmap.NetworkMap) (discoChanged []key.NodePublic, routeChanged routemanager.PeersWithRouteChanges) {
+ 	nb.mu.Lock()
+ 	defer nb.mu.Unlock()
++	defer inboundRevision.Add(1)
+ 	nb.netMap = nm
++	self := nm.SelfNodeOrZero()
++	nb.selfAtomic.Store(&self)
+ 	nb.updateNodeByAddrLocked()
+ 	nb.updateNodeByKeyLocked()
+ 	nb.updateNodeByStableIDLocked()
+@@ -1063,12 +1071,19 @@ type netmapDeltaResult struct {
+ 	DiscoChanged set.Set[key.NodePublic]
+ }
+ 
++func (nb *nodeBackend) forgetAddressLocked(address netip.Addr, nid tailcfg.NodeID) {
++	if !nb.keepMovedAddresses || nb.nodeByAddr[address] == nid {
++		delete(nb.nodeByAddr, address)
++	}
++}
++
+ // UpdateNetmapDelta applies the given netmap mutations to the live
+ // peer state. It returns the side effects for the caller to
+ // propagate, and reports whether it handled all of the mutations.
+ func (nb *nodeBackend) UpdateNetmapDelta(muts []netmap.NodeMutation) (res netmapDeltaResult, handled bool) {
+ 	nb.mu.Lock()
+ 	defer nb.mu.Unlock()
++	defer inboundRevision.Add(1)
+ 	if nb.netMap == nil {
+ 		return res, false
+ 	}
+@@ -1110,7 +1125,7 @@ func (nb *nodeBackend) UpdateNetmapDelta(muts []netmap.NodeMutation) (res netmap
+ 				// answers for the old name (tailscale/corp#45631).
+ 				for _, ipp := range old.Addresses().All() {
+ 					if ipp.IsSingleIP() {
+-						delete(nb.nodeByAddr, ipp.Addr())
++						nb.forgetAddressLocked(ipp.Addr(), nid)
+ 					}
+ 				}
+ 				delete(nb.nodeByKey, old.Key())
+@@ -1135,7 +1150,7 @@ func (nb *nodeBackend) UpdateNetmapDelta(muts []netmap.NodeMutation) (res netmap
+ 			if old, ok := nb.peers[nid]; ok {
+ 				for _, ipp := range old.Addresses().All() {
+ 					if ipp.IsSingleIP() {
+-						delete(nb.nodeByAddr, ipp.Addr())
++						nb.forgetAddressLocked(ipp.Addr(), nid)
+ 					}
+ 				}
+ 				delete(nb.nodeByKey, old.Key())
+@@ -1187,6 +1202,7 @@ func (nb *nodeBackend) filter() *filter.Filter {
+ 
+ func (nb *nodeBackend) setFilter(f *filter.Filter) {
+ 	nb.filterAtomic.Store(f)
++	inboundRevision.Add(1)
+ }
+ 
+ func (nb *nodeBackend) dnsConfigForNetmap(prefs ipn.PrefsView, selfExpired bool, goos string) *dns.Config {
+diff --git a/net/tstun/inbound_test.go b/net/tstun/inbound_test.go
+new file mode 100644
+index 0000000..a9ea073
+--- /dev/null
++++ b/net/tstun/inbound_test.go
+@@ -0,0 +1,50 @@
++package tstun
++
++import (
++	"net/netip"
++	"testing"
++
++	"github.com/sagernet/tailscale/net/packet"
++	"github.com/sagernet/tailscale/types/ipproto"
++	"github.com/sagernet/tailscale/types/logger"
++	"github.com/sagernet/tailscale/util/usermetric"
++	"github.com/sagernet/tailscale/wgengine/filter"
++	"go4.org/netipx"
++)
++
++func TestLocalDeliveryPlace(t *testing.T) {
++	udp := &packet.UDP4Header{IP4Header: packet.IP4Header{Src: netip.MustParseAddr("100.64.0.3"), Dst: netip.MustParseAddr("100.64.0.1"), IPProto: ipproto.UDP}, SrcPort: 4000, DstPort: 5000}
++	var p packet.Parsed
++	p.Decode(packet.Generate(udp, []byte("payload")))
++	for name, c := range map[string]struct {
++		allow, set, take, offered, passed bool
++		want                              filter.Response
++	}{
++		"no function":         {allow: true, passed: true, want: filter.Accept},
++		"taken":               {allow: true, set: true, take: true, offered: true, want: filter.DropSilently},
++		"left":                {allow: true, set: true, offered: true, passed: true, want: filter.Accept},
++		"filter says no":      {set: true, take: true, want: filter.Drop},
++		"no, and no function": {want: filter.Drop},
++	} {
++		t.Run(name, func(t *testing.T) {
++			var offered, passed bool
++			w := &Wrapper{logf: logger.Discard, metrics: registerMetrics(new(usermetric.Registry))}
++			f := filter.NewAllowNone(logger.Discard, &netipx.IPSet{})
++			if c.allow {
++				f = filter.NewAllowAllForTest(logger.Discard)
++			}
++			w.filter.Store(f)
++			w.PostFilterPacketInboundFromWireGuardAppConnector = func(*packet.Parsed, *Wrapper) filter.Response {
++				passed = true
++				return filter.Accept
++			}
++			if c.set {
++				w.SetLocalDelivery(func(*packet.Parsed) bool { offered = true; return c.take })
++			}
++			got, _ := w.filterPacketInboundFromWireGuard(&p, nil, nil, nil)
++			if got != c.want || offered != c.offered || passed != c.passed {
++				t.Errorf("got %v, offered %v, passed on %v", got, offered, passed)
++			}
++		})
++	}
++}
+diff --git a/net/tstun/input.go b/net/tstun/input.go
+index 2aac011..7abb707 100644
+--- a/net/tstun/input.go
++++ b/net/tstun/input.go
+@@ -5,6 +5,7 @@
+ 	"fmt"
+ 
+ 	"github.com/sagernet/tailscale/net/packet"
++	"github.com/sagernet/tailscale/types/key"
+ 	"github.com/sagernet/tailscale/wgengine/filter"
+ 	"github.com/sagernet/wireguard-go/device"
+ )
+@@ -46,11 +47,29 @@ func (t *Wrapper) SetReturnPath(returnPath ReturnPath) error {
+ 	return nil
+ }
+ 
++// LocalDelivery takes a packet that the inbound filter accepted (true), or leaves it to its ordinary
++// path. It must not keep the packet or its buffer, and is called on the receive goroutine of the peer.
++type LocalDelivery func(p *packet.Parsed) bool
++
++func (t *Wrapper) SetLocalDelivery(deliver LocalDelivery) { t.localDelivery.Store(&deliver) }
++
++// InputPacketTo is InputPackets for one packet and one receiver: that peer, or nobody. The destination
++// address does not choose the receiver.
++func (t *Wrapper) InputPacketTo(peer key.NodePublic, pkt []byte) error {
++	receiver := device.NoisePublicKey(peer.Raw32())
++	_, err := t.inputPackets([][]byte{pkt}, &receiver)
++	return err
++}
++
+ // InputPackets injects whole IP packets into the WireGuard encryption queues,
+ // bypassing the TUN read path. Packets are borrowed for the duration of the
+ // call: device.InputPackets copies them into pooled outbound elements, so a
+ // packet is copied up front only when SNAT must rewrite it.
+ func (t *Wrapper) InputPackets(packets [][]byte) ([][]byte, error) {
++	return t.inputPackets(packets, nil)
++}
++
++func (t *Wrapper) inputPackets(packets [][]byte, receiver *device.NoisePublicKey) ([][]byte, error) {
+ 	dev := t.inputDevice.Load()
+ 	if dev == nil {
+ 		return nil, errNoInputDevice
+@@ -104,6 +123,7 @@ func (t *Wrapper) InputPackets(packets [][]byte) ([][]byte, error) {
+ 		refs = append(refs, device.InputPacketRef{
+ 			Destination:  destination,
+ 			PacketSlices: buffers[accepted : accepted+1],
++			Peer:         receiver,
+ 		})
+ 		accepted++
+ 	}
+diff --git a/net/tstun/wrap.go b/net/tstun/wrap.go
+index a75abec..bc0b1d4 100644
+--- a/net/tstun/wrap.go
++++ b/net/tstun/wrap.go
+@@ -228,6 +228,8 @@ type Wrapper struct {
+ 	// returnPath, when set, is offered decrypted packet batches in Write
+ 	// after dnat and before the inbound filter.
+ 	returnPath atomic.Pointer[returnPathState]
++	// localDelivery, when set, is offered the packets that the inbound filter accepted.
++	localDelivery atomic.Pointer[LocalDelivery]
+ 
+ 	metrics *metrics
+ 
+@@ -1210,6 +1212,10 @@ func (t *Wrapper) filterPacketInboundFromWireGuard(p *packet.Parsed, captHook pa
+ 		return filter.Drop, gro
+ 	}
+ 
++	if deliver := t.localDelivery.Load(); deliver != nil && (*deliver)(p) {
++		return filter.DropSilently, gro // handled
++	}
++
+ 	if t.PostFilterPacketInboundFromWireGuardAppConnector != nil {
+ 		if res := t.PostFilterPacketInboundFromWireGuardAppConnector(p, t); res.IsDrop() {
+ 			// Handled by userspaceEngine's configured hook for Connectors 2025 app connectors.
+diff --git a/wgengine/inbound_test.go b/wgengine/inbound_test.go
+new file mode 100644
+index 0000000..78e5555
+--- /dev/null
++++ b/wgengine/inbound_test.go
+@@ -0,0 +1,246 @@
++package wgengine
++
++import (
++	"context"
++	"encoding/binary"
++	"encoding/hex"
++	"net"
++	"net/netip"
++	"os"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/sagernet/tailscale/net/packet"
++	"github.com/sagernet/tailscale/net/tstun"
++	"github.com/sagernet/tailscale/types/key"
++	"github.com/sagernet/tailscale/types/logger"
++	"github.com/sagernet/tailscale/util/eventbus"
++	"github.com/sagernet/tailscale/util/usermetric"
++	"github.com/sagernet/tailscale/wgengine/filter"
++	"github.com/sagernet/tailscale/wgengine/wgcfg"
++	"github.com/sagernet/wireguard-go/conn"
++	"github.com/sagernet/wireguard-go/device"
++	"github.com/sagernet/wireguard-go/tun"
++)
++
++// A network in memory. An endpoint is the public key in hex, as in magicsock.
++type memNet map[string]*memBind
++
++type memPacket struct {
++	data []byte
++	from memEndpoint
++}
++
++type memBind struct {
++	net    memNet
++	name   string
++	in     chan memPacket
++	mu     sync.Mutex
++	closed chan struct{}
++}
++
++type memEndpoint string
++
++func (memEndpoint) ClearSrc()             {}
++func (memEndpoint) SrcToString() string   { return "" }
++func (e memEndpoint) DstToString() string { return string(e) }
++func (e memEndpoint) DstToBytes() []byte  { return []byte(e) }
++func (memEndpoint) DstIP() netip.Addr     { return netip.Addr{} }
++func (memEndpoint) SrcIP() netip.Addr     { return netip.Addr{} }
++
++func (b *memBind) Open(uint16) ([]conn.ReceiveFunc, uint16, error) {
++	b.mu.Lock()
++	defer b.mu.Unlock()
++	closed := make(chan struct{})
++	b.closed = closed
++	return []conn.ReceiveFunc{func(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
++		select {
++		case p := <-b.in:
++			sizes[0], eps[0] = copy(packets[0], p.data), p.from
++			return 1, nil
++		case <-closed:
++			return 0, net.ErrClosed
++		}
++	}}, 1, nil
++}
++
++func (b *memBind) Close() error {
++	b.mu.Lock()
++	defer b.mu.Unlock()
++	if b.closed != nil {
++		close(b.closed)
++		b.closed = nil
++	}
++	return nil
++}
++
++func (b *memBind) Send(bufs [][]byte, ep conn.Endpoint, offset int) error {
++	for _, buf := range bufs {
++		b.net[ep.DstToString()].in <- memPacket{append([]byte(nil), buf[offset:]...), memEndpoint(b.name)}
++	}
++	return nil
++}
++
++func (b *memBind) SetMark(uint32) error                           { return nil }
++func (b *memBind) ParseEndpoint(s string) (conn.Endpoint, error)  { return memEndpoint(s), nil }
++func (b *memBind) BatchSize() int                                 { return 1 }
++func (b *memBind) SetReservedForEndpoint(netip.AddrPort, [3]byte) {}
++
++type memTUN struct {
++	got    chan string
++	events chan tun.Event
++	closed chan struct{}
++	once   sync.Once
++}
++
++func (t *memTUN) File() *os.File                         { return nil }
++func (t *memTUN) Read([][]byte, []int, int) (int, error) { <-t.closed; return 0, os.ErrClosed }
++func (t *memTUN) MTU() (int, error)                      { return 1280, nil }
++func (t *memTUN) Name() (string, error)                  { return "mem", nil }
++func (t *memTUN) Events() <-chan tun.Event               { return t.events }
++func (t *memTUN) BatchSize() int                         { return 1 }
++func (t *memTUN) Close() error                           { t.once.Do(func() { close(t.closed); close(t.events) }); return nil }
++func (t *memTUN) Write(bufs [][]byte, offset int) (int, error) {
++	for _, b := range bufs {
++		t.got <- string(b[offset:])
++	}
++	return len(bufs), nil
++}
++
++type memNode struct {
++	key    key.NodePublic
++	device *device.Device
++	tun    *memTUN
++}
++
++func (n memNet) node(t *testing.T, wrap func(tun.Device) tun.Device) memNode {
++	k := key.NewNode()
++	raw := k.Public().Raw32()
++	b := &memBind{net: n, name: hex.EncodeToString(raw[:]), in: make(chan memPacket, 256)}
++	n[b.name] = b
++	m := &memTUN{got: make(chan string, 256), events: make(chan tun.Event, 1), closed: make(chan struct{})}
++	d := device.NewDevice(context.Background(), wrap(m), b, device.NewLogger(device.LogLevelSilent, ""), 1)
++	t.Cleanup(d.Close)
++	if err := d.SetPrivateKey(k.Raw32()); err != nil {
++		t.Fatal(err)
++	}
++	return memNode{k.Public(), d, m}
++}
++
++// up knows these peers; lookup says which of them has an address.
++func (n memNode) up(t *testing.T, peers map[key.NodePublic]netip.Prefix) {
++	n.device.SetPeerLookupFunc(wgcfg.NewPeerLookupFunc(n.device.Bind(), logger.Discard, func(pk device.NoisePublicKey) ([]netip.Prefix, bool) {
++		for k, prefix := range peers {
++			if k.Raw32() == pk {
++				return []netip.Prefix{prefix}, true
++			}
++		}
++		return nil, false
++	}))
++	n.device.SetPeerByIPPacketFunc(func(_, dst netip.Addr, _ []byte) (device.NoisePublicKey, bool) {
++		for k, prefix := range peers {
++			if prefix.Contains(dst) {
++				return k.Raw32(), true
++			}
++		}
++		return device.NoisePublicKey{}, false
++	})
++	if err := n.device.Up(); err != nil {
++		t.Fatal(err)
++	}
++}
++
++func memUDP(src, dst byte, text string) []byte {
++	p := make([]byte, 28+len(text))
++	p[0], p[8], p[9] = 0x45, 64, 17
++	binary.BigEndian.PutUint16(p[2:], uint16(len(p)))
++	copy(p[12:], []byte{100, 64, 0, src, 100, 64, 0, dst})
++	binary.BigEndian.PutUint16(p[20:], 4000)
++	binary.BigEndian.PutUint16(p[22:], 5000)
++	binary.BigEndian.PutUint16(p[24:], uint16(8+len(text)))
++	copy(p[28:], text)
++	return p
++}
++
++// The engine's own functions, on a real tstun.Wrapper and real WireGuard devices.
++func TestInboundIsConnectedInTheEngine(t *testing.T) {
++	bus := eventbus.New()
++	defer bus.Close()
++	network := make(memNet)
++	e := new(userspaceEngine)
++	self := network.node(t, func(d tun.Device) tun.Device {
++		e.tundev = tstun.Wrap(logger.Discard, d, new(usermetric.Registry), bus)
++		e.tundev.SetFilter(filter.NewAllowAllForTest(logger.Discard))
++		e.tundev.Start()
++		return e.tundev
++	})
++	e.wgdev = self.device
++	e.tundev.SetInputDevice(e.wgdev)
++	plain := func(d tun.Device) tun.Device { return d }
++	a, b := network.node(t, plain), network.node(t, plain)
++	address := func(i byte) netip.Prefix { return netip.PrefixFrom(netip.AddrFrom4([4]byte{100, 64, 0, i}), 32) }
++	self.up(t, map[key.NodePublic]netip.Prefix{a.key: address(2), b.key: address(3)})
++	for _, n := range []memNode{a, b} {
++		n.up(t, map[key.NodePublic]netip.Prefix{self.key: netip.MustParsePrefix("0.0.0.0/0")})
++	}
++	want := func(n memNode, what string, raw []byte) {
++		t.Helper()
++		select {
++		case got := <-n.tun.got:
++			if got != string(raw) {
++				t.Fatalf("%s: got %x, want %x", what, got, raw)
++			}
++		case <-time.After(10 * time.Second):
++			t.Fatal("nothing arrived: ", what)
++		}
++	}
++	send := func(n memNode, raw []byte) { n.device.InputPacket(raw[16:20], [][]byte{raw}) }
++
++	// The source of a packet: the engine asks for the key of its sender, and its address.
++	from := memUDP(2, 1, "before")
++	send(a, from)
++	want(self, "no function", from)
++	e.SetPeerSourceFunc(func(peer key.NodePublic, src netip.Addr) bool {
++		if want := map[key.NodePublic]netip.Prefix{a.key: address(2), b.key: address(3)}[peer]; want.Addr() != src {
++			t.Error("asked for", peer, src)
++		}
++		return peer == b.key
++	})
++	send(a, memUDP(2, 1, "refused"))
++	time.Sleep(50 * time.Millisecond)
++	from = memUDP(3, 1, "allowed")
++	send(b, from)
++	want(self, "the peer that is allowed, and nothing before it", from)
++
++	// The receiver of a packet: the peer that is named, whoever has the address.
++	for _, raw := range [][]byte{memUDP(1, 2, "to b"), memUDP(1, 3, "to b"), memUDP(1, 99, "to b")} {
++		if err := e.InputPacketTo(b.key, raw); err != nil {
++			t.Fatal(err)
++		}
++		want(b, "named", raw)
++	}
++	for _, address := range []byte{2, 3} {
++		_ = e.InputPacketTo(key.NewNode().Public(), memUDP(1, address, "to a peer that is not there"))
++	}
++	for _, n := range []memNode{a, b} {
++		last := memUDP(1, 99, "last")
++		if err := e.InputPacketTo(n.key, last); err != nil {
++			t.Fatal(err)
++		}
++		want(n, "its own packet, and nothing before it", last)
++	}
++
++	var delivered []byte
++	done := make(chan struct{})
++	e.SetLocalDelivery(func(p *packet.Parsed) bool { delivered = append(delivered, p.Buffer()...); close(done); return true })
++	send(b, from)
++	select {
++	case <-done:
++		if string(delivered) != string(from) {
++			t.Errorf("offered %x", delivered)
++		}
++	case <-time.After(10 * time.Second):
++		t.Error("not offered")
++	}
++}
+diff --git a/wgengine/userspace_export.go b/wgengine/userspace_export.go
+index 55e0d34..4017f21 100644
+--- a/wgengine/userspace_export.go
++++ b/wgengine/userspace_export.go
+@@ -1,11 +1,17 @@
+ package wgengine
+ 
+ import (
++	"net/netip"
++
+ 	"github.com/sagernet/tailscale/net/dns"
+ 	"github.com/sagernet/tailscale/net/tstun"
++	"github.com/sagernet/tailscale/types/key"
+ 	"github.com/sagernet/tailscale/wgengine/filter"
+ 	"github.com/sagernet/tailscale/wgengine/router"
+ 	"github.com/sagernet/tailscale/wgengine/wgcfg"
++	"github.com/sagernet/wireguard-go/device"
++
++	"go4.org/mem"
+ )
+ 
+ type ExportedUserspaceEngine interface {
+@@ -13,6 +19,9 @@ type ExportedUserspaceEngine interface {
+ 	GetFilter() *filter.Filter
+ 	InputPackets(packets [][]byte) ([][]byte, error)
+ 	SetReturnPath(returnPath tstun.ReturnPath) error
++	SetLocalDelivery(deliver tstun.LocalDelivery)
++	InputPacketTo(peer key.NodePublic, packet []byte) error
++	SetPeerSourceFunc(allowed func(peer key.NodePublic, src netip.Addr) bool)
+ }
+ 
+ type ReconfigListener = func(cfg *wgcfg.Config, routerCfg *router.Config, dnsCfg *dns.Config)
+@@ -54,3 +63,17 @@ func (e *userspaceEngine) InputPackets(packets [][]byte) ([][]byte, error) {
+ func (e *userspaceEngine) SetReturnPath(returnPath tstun.ReturnPath) error {
+ 	return e.tundev.SetReturnPath(returnPath)
+ }
++
++func (e *userspaceEngine) SetLocalDelivery(deliver tstun.LocalDelivery) {
++	e.tundev.SetLocalDelivery(deliver)
++}
++
++func (e *userspaceEngine) InputPacketTo(peer key.NodePublic, packet []byte) error {
++	return e.tundev.InputPacketTo(peer, packet)
++}
++
++func (e *userspaceEngine) SetPeerSourceFunc(allowed func(peer key.NodePublic, src netip.Addr) bool) {
++	e.wgdev.SetPeerSourceFunc(func(peer device.NoisePublicKey, src netip.Addr) bool {
++		return allowed(key.NodePublicFromRaw32(mem.B(peer[:])), src)
++	})
++}

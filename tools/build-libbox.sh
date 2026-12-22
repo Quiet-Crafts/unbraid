@@ -42,6 +42,8 @@ patch_dependency() {
 git clean -qfdx -- .unbraid-src
 patch_dependency github.com/sagernet/sing-tun sing-tun
 patch_dependency github.com/sagernet/gvisor gvisor
+patch_dependency github.com/sagernet/wireguard-go wireguard-go
+patch_dependency github.com/sagernet/tailscale tailscale
 export ANDROID_HOME=${ANDROID_HOME:-$HOME/Library/Android/sdk} ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$HOME/Library/Android/sdk/ndk/28.2.13676358}
 # gomobile needs a JDK; Android Studio ships one.
 export JAVA_HOME=${JAVA_HOME:-"/Applications/Android Studio.app/Contents/jbr/Contents/Home"}
