@@ -1,4 +1,4 @@
-Changes to sing-box v1.14.7 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-20:
+Changes to sing-box v1.14.7 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-23:
 A free-space floor for Taildrop receive, on top of sing-box-z-taildrop-receive.patch. The endpoint option
 taildrop_min_free_bytes (1 GiB when omitted or not positive) is the space that must stay free on the inbox volume. An
 upload is refused with HTTP 507 before anything is read when the measured free space is below the floor, or when its
@@ -605,7 +605,7 @@ new file mode 100644
 index 0000000..8e58f2f
 --- /dev/null
 +++ b/protocol/tailscale/taildrop_space_test.go
-@@ -0,0 +1,531 @@
+@@ -0,0 +1,533 @@
 +//go:build with_gvisor
 +
 +package tailscale
@@ -623,6 +623,7 @@ index 0000000..8e58f2f
 +	"path/filepath"
 +	"runtime"
 +	"strings"
++	"sync"
 +	"sync/atomic"
 +	"syscall"
 +	"testing"
@@ -886,10 +887,11 @@ index 0000000..8e58f2f
 +func TestTaildropOneSenderHoldsAtMostItsShare(t *testing.T) {
 +	f := newReceiveFixture(t, true)
 +	gate := make(chan struct{})
-+	t.Cleanup(func() { close(gate) })
++	var uploads sync.WaitGroup
++	t.Cleanup(func() { close(gate); uploads.Wait() }) // the next test starts without them
 +	blocked := readerFunc(func([]byte) (int, error) { <-gate; return 0, io.EOF })
 +	for index := range taildropMaxUploadsPerSender {
-+		go f.manager.putFile("peerA", testSenderName, fmt.Sprintf("a%d.txt", index), blocked, 0, -1, nil)
++		uploads.Go(func() { f.manager.putFile("peerA", testSenderName, fmt.Sprintf("a%d.txt", index), blocked, 0, -1, nil) })
 +	}
 +	for deadline := time.Now().Add(5 * time.Second); f.manager.receivingFileCount() != taildropMaxUploadsPerSender; time.Sleep(5 * time.Millisecond) {
 +		if time.Now().After(deadline) {
