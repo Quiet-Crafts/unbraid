@@ -240,6 +240,17 @@ class WidgetGlanceTest {
     }
 
     /** A count never reads as "all well" while a route in use isn't checked, and TalkBack claims only checks that happened. */
+    @Test fun aSleepKeepsTheLastAnswersUntilTheNextCheck() {
+        val v = VpnState(Phase.On, servers = servers, passed = passed(setup, "nl", "us", "br"), notAnswering = setOf("it"), dropping = setOf("br"))
+        // Same engine and network: the widget says after a sleep what it said before it.
+        assertEquals(glance(v, setup, NET), glance(v.rechecked(sameTunnels = true), setup, NET))
+        assertTrue(glance(v.rechecked(sameTunnels = true), setup, NET).down > 0)
+        // Slept through a network change or an engine start: nothing is known.
+        assertEquals(VpnState(Phase.On, servers = servers), v.rechecked(sameTunnels = false))
+        assertEquals(setOf("br"), v.rechecked(sameTunnels = false, keepDropping = true).dropping) // moved to another server: still flagged
+        assertEquals(0, glance(v.rechecked(sameTunnels = false), setup, NET).ok)
+    }
+
     @Test fun theCountIsOutOfEveryRouteInUse() {
         // One route answered, two not checked.
         val g = glance(VpnState(Phase.On, servers = servers, passed = passed(setup, "nl")), setup, NET)

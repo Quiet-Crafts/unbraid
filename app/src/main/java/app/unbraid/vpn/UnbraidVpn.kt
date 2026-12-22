@@ -147,10 +147,9 @@ data class VpnState(
     /** After every engine start, numbered [engine]: nothing checked through the old engine holds for this one. */
     fun restarted(engine: Int) = copy(engine = engine, passed = null, notAnswering = emptySet())
 
-    /** Before the checks start over. */
-    @Suppress("UNUSED_PARAMETER")
-    fun rechecked(sameTunnels: Boolean, keepDropping: Boolean = false) =
-        copy(passed = null, notAnswering = emptySet(), dropping = if (keepDropping) dropping else emptySet())
+    /** Before the checks start over: with the [sameTunnels] on the same network the last results stand until then (a sleep). */
+    fun rechecked(sameTunnels: Boolean, keepDropping: Boolean = false) = if (sameTunnels) this
+        else copy(passed = null, notAnswering = emptySet(), dropping = if (keepDropping) dropping else emptySet())
 }
 
 /** Live Wi-Fi trust state for Settings only: [name] is never logged and never put in notifications. */
