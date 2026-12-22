@@ -268,9 +268,10 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     fun setTaildrop(on: Boolean) { viewModelScope.launch(Dispatchers.IO) { store.setTaildrop(on) } }
     /** Browser sign-in instead of a saved key: the key goes, or the engine would keep signing in with it. */
     fun forgetTsKey() {
+        // The browser sign-in may bring another identity (also with no key saved, after an expired session): this phone's choices go first.
+        // One after the other, each in memory at once and then its file: up to two small ones, cleared before the browser opens.
+        store.revokeTaildrop(); store.setInbound(false)
         UnbraidVpn.tsTry.value = TsLogin.BROWSER
-        // The browser sign-in may bring another identity (also with no key saved, after an expired session): the file choice goes first.
-        store.revokeTaildrop() // memory at once, the file before the browser opens: one small delete, nothing to wait on
         if (setup.value.home.tsAuthKey != null) setHome { it.copy(tsAuthKey = null) }
     }
     /** Signed-in provider accounts, keyed by provider id. */

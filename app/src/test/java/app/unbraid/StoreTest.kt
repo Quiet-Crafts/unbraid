@@ -47,6 +47,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -1966,5 +1967,375 @@ class StoreTest {
         val early = launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) { t.finishIdentityChange { ran = true } }
         early.cancel(); early.join()
         assertTrue(ran); assertTrue(t.setTaildrop(true))
+    }
+
+    // ---- Reached from the tailnet: the same kind of choice, and this phone's addresses there ------------------------
+
+    private val inFiles = listOf("tailscale/incoming-opt-in", "tailscale/incoming-self")
+    private fun left(dir: File) = inFiles.filter { File(dir, it).exists() }
+    private fun gen(s: Store) = s.inboundChoice.value.generation
+    private fun seen(s: Store, node: String = "n1", user: Long = 7, ip4: String = "100.64.0.5", ip6: String? = "fd7a:115c:a1e0::5", gen: Long = gen(s)) = s.inboundSelf(node, user, ip4, ip6, gen)
+    /** A store with the choice on and this phone's addresses known. */
+    private fun reached(dir: File = tmp.newFolder()) = withNode(dir).also { (_, s) -> assertTrue(s.setInbound(true)); assertEquals(Store.InboundSelf.Reload, seen(s)) }
+    private fun assertOff(what: String, dir: File, s: Store) {
+        for (x in listOf(s, reopened(dir))) { assertFalse(what, x.inboundChoice.value.choice); assertNull(what, x.inboundSnapshot()) }
+        assertEquals(what, emptyList<String>(), left(dir))
+    }
+
+    @Test fun inboundDefaultsOffAndWaitsForTheAddresses() {
+        val (dir, s) = withNode()
+        assertOff("default", dir, s)
+        assertEquals(Store.InboundSelf.Same, seen(s)); assertOff("nothing is noted while off", dir, s)
+        assertTrue(s.setInbound(true)); assertTrue(reopened(dir).inboundChoice.value.choice)
+        assertNull(s.inboundSnapshot()) // on, and not seen in the tailnet yet
+        assertEquals(Store.InboundSelf.Reload, seen(s)); assertEquals(Store.InboundSelf.Same, seen(s))
+        for (x in listOf(s, reopened(dir))) x.inboundSnapshot()!!.let { assertEquals(listOf("100.64.0.5", "fd7a:115c:a1e0::5", "n1", 7L), listOf(it.ip4, it.ip6, it.node, it.user)); assertEquals(gen(x), it.generation) }
+        assertEquals(Store.InboundSelf.Reload, seen(s, ip6 = null)); assertNull(s.inboundSnapshot()!!.ip6)
+        assertEquals(Store.InboundSelf.Reload, seen(s, ip4 = "100.64.0.6")); assertEquals("100.64.0.6", reopened(dir).inboundSnapshot()!!.ip4) // a new address keeps it on
+        assertEquals(Store.InboundSelf.Same, seen(s, ip4 = "10.0.0.1")); assertEquals("100.64.0.6", s.inboundSnapshot()!!.ip4) // not one of the tailnet's
+        assertTrue(s.setInbound(true)); assertNotNull(s.inboundSnapshot()) // a second tap keeps it
+        assertTrue(s.setInbound(false)); assertOff("off", dir, s)
+        // Anything but the exact text reads off, and a file of addresses cut short or damaged is not used.
+        for (text in listOf("", "0", "1x", "true", "1\n")) { File(dir, inFiles[0]).writeText(text); assertFalse(text, reopened(dir).inboundChoice.value.choice) }
+        File(dir, inFiles[0]).writeText("1")
+        for (text in listOf("", "n1", "n1\n7\n100.64.0.5", "n1\nx\n100.64.0.5\n", "n1\n7\n10.0.0.5\n", "n1\n7\n100.64.0.5\n\n")) { File(dir, inFiles[1]).writeText(text); assertNull(text, reopened(dir).inboundSnapshot()) }
+        File(dir, inFiles[1]).writeText("n1\n7\n100.64.0.5\n"); assertNotNull(reopened(dir).inboundSnapshot())
+    }
+
+    /** A new address is for the next start: what the engine was started with keeps the old one, so the two can be told apart. */
+    @Test fun aNewAddressLeavesWhatRunsAsItWas() {
+        val (_, s) = withNode(); assertTrue(s.setInbound(true))
+        val waiting = s.inboundSnapshot(); assertEquals(Store.InboundSelf.Reload, seen(s)); assertNull(waiting) // started without an address: nothing to open
+        val runs = s.inboundSnapshot()!!
+        assertEquals(Store.InboundSelf.Reload, seen(s, ip4 = "100.64.0.6"))
+        val next = s.inboundSnapshot()!!
+        assertEquals("100.64.0.5", runs.ip4); assertEquals("100.64.0.6", next.ip4)
+        assertEquals(runs.generation, next.generation) // the choice is the same one: only the address tells them apart
+    }
+
+    /** What the choice was made for can't be told any more: no node, not even the same one, takes its place. */
+    @Test fun aDamagedNodeTakesInboundBack() {
+        for (text in listOf("", "n1", "n1\nx\n100.64.0.5\n", "n1\n7\n10.0.0.5\n")) for (node in listOf("n1", "n2")) {
+            val (dir, _) = reached(); File(dir, inFiles[1]).writeText(text)
+            val s = reopened(dir); assertTrue(s.inboundChoice.value.choice); assertNull(s.inboundSnapshot())
+            assertEquals("$text $node", Store.InboundSelf.Revoked, seen(s, node = node)); assertOff("$text $node", dir, s)
+            // Turned on again, also over a damaged file left behind, it is a new choice.
+            File(dir, inFiles[1]).writeText(text); assertTrue(s.setInbound(true)); assertFalse(File(dir, inFiles[1]).exists())
+            assertEquals(Store.InboundSelf.Reload, seen(s, node = node)); assertEquals(node, reopened(dir).inboundSnapshot()!!.node); assertTrue(s.inboundChoice.value.choice)
+        }
+    }
+
+    /** Turned off while the saved node is being read: that Off counts once, and the report does nothing. */
+    @Test fun anOffDuringAReportCountsOnce() {
+        val (dir, s) = reached(); val file = File(dir, inFiles[1]); val at = gen(s)
+        // A pipe in its place: opening it to write waits until the report reads it.
+        assertTrue(file.delete()); assertEquals(0, ProcessBuilder("mkfifo", file.path).start().waitFor())
+        val pool = java.util.concurrent.Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
+        fun <T> soon(what: String, f: java.util.concurrent.Future<T>): T = try { f.get(5, java.util.concurrent.TimeUnit.SECONDS) } catch (_: java.util.concurrent.TimeoutException) { throw AssertionError(what) }
+        val said = pool.submit<Store.InboundSelf> { seen(s, node = "n2", gen = at) }
+        soon("the report never read the saved node", pool.submit<java.io.FileOutputStream> { java.io.FileOutputStream(file) }).use { s.inbound.fence(); it.write("n1".toByteArray()) }
+        // macOS sometimes doesn't tell a reader that its pipe was closed: opened and closed again until the report ends.
+        for (i in 1..250) { if (said.isDone) break; Thread.sleep(20); java.io.RandomAccessFile(file, "rw").close() }
+        assertEquals(Store.InboundSelf.Same, soon("the report never ended", said))
+        assertEquals(at + 1, gen(s)); assertTrue(s.inbound.settle()); assertOff("one Off", dir, s)
+        // Reach already off, the choice not yet taken back by it, and a node that can't be read: nothing of its own either.
+        val (dir2, s2) = reached(); val before = gen(s2); File(dir2, inFiles[1]).writeText("n1"); val then = mutableListOf<Pair<Store.InboundSelf, Long>>()
+        runBlocking {
+            val watch = launch(kotlinx.coroutines.Dispatchers.Unconfined) { s2.setup.collect { if (!it.home.tailscale) then += seen(s2, gen = before) to gen(s2) } }
+            assertTrue(s2.update { it.copy(home = it.home.copy(tailscale = false)) }); watch.cancel()
+        }
+        assertEquals(listOf(Store.InboundSelf.Same to before), then); assertEquals(before + 1, gen(s2)); assertOff("Reach off", dir2, s2)
+    }
+
+    @Test fun anotherNodeOrUserTakesInboundBack() {
+        for (change in listOf<(Store) -> Store.InboundSelf>({ seen(it, node = "n2") }, { seen(it, user = 8) }, { seen(it, node = "n2", ip4 = "") })) {
+            val (dir, s) = reached()
+            var fences = 0; s.onInboundFence = { assertFalse(s.inboundChoice.value.choice); fences++ }
+            assertEquals(Store.InboundSelf.Revoked, change(s)); assertEquals(1, fences); assertOff("identity", dir, s)
+            assertTrue(s.setInbound(true)); assertNull(s.inboundSnapshot()) // a new choice knows nothing of the old one
+            assertEquals(Store.InboundSelf.Reload, seen(s, node = "n2"))
+        }
+        // What was asked before the choice was taken back and made again says nothing about the new one.
+        val (_, s) = reached(); val old = gen(s)
+        s.setInbound(false); s.setInbound(true)
+        assertEquals(Store.InboundSelf.Same, seen(s, gen = old)); assertNull(s.inboundSnapshot())
+    }
+
+    /** Every way the node or Reach goes takes the choice, at once and on disk; the hook runs on the caller's thread. */
+    @Test fun inboundGoesWithReachAndTheIdentity() {
+        fun reach(s: Store, on: Boolean) = s.update { it.copy(home = it.home.copy(tailscale = on)) }
+        val ways = mapOf<String, (Store) -> Unit>(
+            "Reach off" to { reach(it, false) },
+            "Reach off and on" to { reach(it, false); reach(it, true) },
+            "a restore without Reach" to { s -> s.setup.value.let { now -> assertTrue(s.restore(now, now.copy(home = now.home.copy(tailscale = false))) {}) } },
+            "sign-out, server or key" to { it.beginIdentityChange(); assertFalse(it.setInbound(true)); it.endIdentityChange() },
+            "signing out of everything" to { it.signOutAll() },
+        )
+        for ((what, act) in ways) {
+            val (dir, s) = reached()
+            val threads = mutableListOf<Thread>(); s.onInboundFence = { assertFalse(what, s.inboundChoice.value.choice); threads += Thread.currentThread() }
+            var first = true; s.onTaildropFence = { purge -> first = first && threads.isNotEmpty(); purge() } // the connections before the files
+            act(s)
+            assertTrue(what, first && threads.isNotEmpty() && threads.all { it === Thread.currentThread() }); assertOff(what, dir, s)
+        }
+        // On disk before the log-out starts, whatever the file gate's queue does; and a hook that fails stops nothing.
+        val (dir, s) = reached(); s.onTaildropFence = { }; s.onInboundFence = { error("hook") }
+        s.beginIdentityChange()
+        runBlocking { s.finishIdentityChange { assertEquals(emptyList<String>(), left(dir)) } }
+        assertOff("log-out", dir, s); assertTrue(s.setInbound(true))
+        // Start fresh over settings that can't be read, and an older version's Reach off.
+        val (dir2, _) = reached(); File(dir2, "setup.bin").writeText("garbage")
+        val broken = reopened(dir2); assertNull(broken.inboundSnapshot()); assertFalse(broken.setInbound(true))
+        assertTrue(broken.startFresh()); assertOff("start fresh", dir2, broken)
+        val (dir3, _) = reached(); File(dir3, "setup.bin").delete(); assertOff("an older version's Reach off", dir3, reopened(dir3))
+    }
+
+    /** The first account that signs in after any of these finds the choice off: it was made for the node that went. */
+    @Test fun aNewSignInFindsInboundOff() {
+        for ((what, end) in mapOf<String, (Store) -> Unit>("sign-out, server or key" to { it.beginIdentityChange(); it.endIdentityChange() }, "everything" to { it.signOutAll() }, "a browser sign-in" to { assertTrue(it.setInbound(false)) },
+            "start fresh" to { s -> assertTrue(s.startFresh()) })) for (wiped in listOf(true, false)) {
+            val (dir, first) = reached()
+            val s = if (what == "start fresh") { File(dir, "setup.bin").writeText("garbage"); reopened(dir) } else first
+            end(s); if (wiped) File(dir, "tailscale").deleteRecursively() // else the store itself must have taken the choice
+            File(dir, "tailscale").mkdirs(); File(dir, "tailscale/state.bin").writeText("new")
+            assertTrue(s.update { it.copy(home = it.home.copy(tailscale = true)) })
+            for (x in listOf(s, reopened(dir))) for (node in listOf("n1", "n2")) { assertFalse(what, x.inboundChoice.value.choice); assertEquals(what, Store.InboundSelf.Same, seen(x, node = node)); assertNull(what, x.inboundSnapshot()) }
+        }
+    }
+
+    /** The hook hears of every accepted change once, on the caller's thread, before anyone else can see the new setup. */
+    @Test fun anAcceptedSetupIsToldBeforeItIsPublished() {
+        val (_, s) = reached()
+        s.update { it.copy(profile = "A", profiles = listOf(Profile("A", s.setup.value.defaultRoute), Profile("B", DIRECT, mapOf("com.a" to BLOCK)))) }
+        val seen = mutableListOf<Pair<Setup, Setup>>(); val restores = mutableListOf<Long>(); val around = mutableListOf<Pair<String, Setup>>()
+        s.onSetupAccepted = { old, new -> seen += old to new; restores += s.restoreGeneration; around += Thread.currentThread().name to s.setup.value }
+        fun told(what: String, act: () -> Unit) {
+            val before = s.setup.value; val n = s.restoreGeneration; seen.clear(); restores.clear(); around.clear()
+            Thread(act, "caller").apply { start(); join() }
+            assertEquals(what, listOf(before to s.setup.value), seen); assertTrue(what, before != s.setup.value); assertEquals(what, listOf(n), restores); assertEquals(what, listOf("caller" to before), around)
+        }
+        told("a change") { s.update { it.copy(apps = it.apps + ("com.a" to DIRECT)) } }
+        told("a tap") { s.edit { it.copy(defaultRoute = DIRECT, apps = it.apps + ("com.b" to BLOCK)) } }
+        told("a profile") { s.update { it.use("B") } }
+        told("a restore") { s.restore(s.setup.value, s.setup.value.copy(apps = mapOf("com.c" to BLOCK))) {} }
+        assertNotNull(s.inboundSnapshot()) // it takes no choice back
+        // Nothing accepted, nothing told: no difference, a setup that moved on, one that can't be read.
+        seen.clear(); val stale = s.setup.value.copy(apps = emptyMap())
+        s.update { it }; assertFalse(s.restore(stale, stale) {}); assertTrue(s.restore(s.setup.value, s.setup.value) {})
+        assertEquals(emptyList<Pair<Setup, Setup>>(), seen.toList())
+        val (dir, _) = withNode(); File(dir, "setup.bin").writeText("garbage"); val broken = reopened(dir)
+        var heard = 0; broken.onSetupAccepted = { _, _ -> heard++ }; assertFalse(broken.update { it.copy(apps = mapOf("com.a" to BLOCK)) }); assertEquals(0, heard)
+        s.flush()
+    }
+
+    /** A hook that fails stops no change: the setup is saved, the choice goes, and the log says so without the error's text. */
+    @Test fun aFailingHookIsNotedAndStopsNothing() {
+        val (dir, s) = reached(); val noted = mutableListOf<String>(); s.warn = { noted += it }
+        s.onSetupAccepted = { _, _ -> error("com.secret") }
+        assertTrue(s.update { it.copy(apps = mapOf("com.d" to BLOCK)) })
+        assertTrue(s.restore(s.setup.value, s.setup.value.copy(apps = mapOf("com.e" to BLOCK))) {})
+        assertEquals(setOf("com.e"), reopened(dir).setup.value.apps.keys); assertEquals(2, noted.size)
+        s.onInboundFence = { error("com.secret") }
+        assertTrue(s.setInbound(false)); assertOff("off", dir, s); assertEquals(3, noted.size)
+        assertTrue("$noted", noted.all { "failed (IllegalStateException)" in it && "com." !in it })
+    }
+
+    @Test fun inboundRevocationWinsAndFailsClosed() {
+        // Off while the enable is writing.
+        val (dir, s) = withNode(); val real = s.inbound.write
+        s.inbound.write = { t -> real(t).also { s.setInbound(false) } }
+        assertFalse(s.setInbound(true)); assertOff("while writing", dir, s)
+        s.inbound.write = { false }; assertFalse(s.setInbound(true)); assertTrue(s.inboundSaveFailed.value); assertFalse(s.taildropSaveFailed.value)
+        s.inbound.write = real; assertTrue(s.setInbound(true)); assertFalse(s.inboundSaveFailed.value)
+        // Off between the reading of the addresses and their writing: they are not noted.
+        val (dir2, s2) = withNode(); assertTrue(s2.setInbound(true)); val at = gen(s2)
+        s2.setInbound(false); assertFalse(s2.inbound.note(at) { error("must not run") }); assertOff("late note", dir2, s2)
+        // Each disk step failing in turn: off here at once, and off after a restart as long as one of them works.
+        val (dir3, s3) = reached(); s3.inbound.delete = { false }
+        assertTrue(s3.setInbound(false)); assertNull(s3.inboundSnapshot()); assertFalse(reopened(dir3).inboundChoice.value.choice)
+        val (dir4, s4) = reached(); s4.inbound.delete = { false }; s4.inbound.truncate = { false }
+        assertTrue(s4.setInbound(false)); assertFalse(reopened(dir4).inboundChoice.value.choice)
+        s4.inbound.write = { false }; File(dir4, inFiles[0]).writeText("1")
+        assertFalse(s4.setInbound(false)); assertTrue(s4.inboundSaveFailed.value); assertFalse(s4.setInbound(true)); assertNull(s4.inboundSnapshot())
+        assertTrue(s4.update { it.copy(prefs = it.prefs.copy(lan = !it.prefs.lan)) }); assertTrue(s4.inboundSaveFailed.value) // retried with every save
+        s4.inbound.delete = { File(dir4, inFiles[0]).delete() }
+        assertTrue(s4.update { it.copy(prefs = it.prefs.copy(lan = !it.prefs.lan)) }); assertOff("retried", dir4, s4)
+    }
+
+    /** An On and an Off that overlap: the one that began last holds, in memory and on disk alike. */
+    @Test fun overlappingInboundChoicesAgreeWithTheDisk() {
+        // Off while an On still settles an earlier Off.
+        val (dir, s) = reached(); val marker = File(dir, inFiles[0]); s.inbound.fence(); var once = true
+        s.inbound.delete = { if (once) { once = false; s.setInbound(false) }; marker.delete() }
+        assertFalse(s.setInbound(true)); assertOff("the later Off", dir, s); assertTrue(s.setInbound(true))
+        // On while an Off hasn't reached the disk yet.
+        val (dir2, s2) = reached(); var on = true
+        s2.onInboundFence = { if (on) { on = false; assertTrue(s2.setInbound(true)); assertEquals(Store.InboundSelf.Reload, seen(s2)) } }
+        assertTrue(s2.setInbound(false)); for (x in listOf(s2, reopened(dir2))) assertNotNull(x.inboundSnapshot())
+    }
+
+    /** Two nodes reporting at once: the first is taken, the other takes the choice back. */
+    @Test fun reportsOfTwoNodesAreTakenOneByOne() {
+        val (dir, s) = withNode(); assertTrue(s.setInbound(true)); val at = gen(s)
+        val held = java.util.concurrent.CountDownLatch(1); val go = java.util.concurrent.CountDownLatch(1)
+        val disk = Thread { s.inbound.note(at) { held.countDown(); go.await(); true } }.apply { start() }; held.await()
+        val said = java.util.Collections.synchronizedList(mutableListOf<Store.InboundSelf>())
+        val both = listOf("n1", "n2").map { n -> Thread { said += seen(s, node = n, gen = at) }.apply { start() } }
+        val end = System.nanoTime() + 5_000_000_000; while (both.any { it.state != Thread.State.BLOCKED } && System.nanoTime() < end) Thread.sleep(1)
+        go.countDown(); (both + disk).forEach { it.join() }
+        assertEquals(setOf(Store.InboundSelf.Reload, Store.InboundSelf.Revoked), said.toSet()); assertOff("two nodes", dir, s)
+    }
+
+    /** A new address that can't be saved is said so and tried again; the old one stays, which no longer matches the node's. */
+    @Test fun anAddressThatIsNotSavedIsTriedAgain() {
+        val (dir, s) = reached(); val folder = File(dir, "tailscale")
+        assertTrue(folder.setWritable(false))
+        try { assertEquals(Store.InboundSelf.Same, seen(s, ip4 = "100.64.0.6")) } finally { folder.setWritable(true) }
+        assertTrue(s.inboundSaveFailed.value); assertEquals("100.64.0.5", s.inboundSnapshot()!!.ip4)
+        assertEquals(Store.InboundSelf.Reload, seen(s, ip4 = "100.64.0.6")); assertFalse(s.inboundSaveFailed.value)
+        // The old address again: there is nothing left to save.
+        assertTrue(folder.setWritable(false))
+        try { seen(s, ip4 = "100.64.0.7") } finally { folder.setWritable(true) }
+        assertTrue(s.inboundSaveFailed.value); assertEquals(Store.InboundSelf.Same, seen(s, ip4 = "100.64.0.6"))
+        assertFalse(s.inboundSaveFailed.value); assertEquals("100.64.0.6", s.inboundSnapshot()!!.ip4)
+    }
+
+    /** While the marker can't be cleared, the node it was made for stays known, so another one still takes it back. */
+    @Test fun anUnclearedInboundChoiceKeepsItsNode() {
+        val (dir, s) = reached(); s.inbound.delete = { false }; s.inbound.truncate = { false }; s.inbound.write = { false }
+        assertFalse(s.setInbound(false)); assertNull(s.inboundSnapshot())
+        val later = reopened(dir); assertTrue(later.inboundChoice.value.choice)
+        assertEquals(Store.InboundSelf.Revoked, seen(later, node = "n2")); assertOff("the retry", dir, later)
+    }
+
+    /** Emptied and synced first, then deleted; emptying never makes a file. */
+    @Test fun aChoiceIsEmptiedBeforeItIsDeleted() {
+        val (dir, s) = reached(); val marker = File(dir, inFiles[0]); val steps = mutableListOf<String>(); val empty = s.inbound.truncate
+        s.inbound.truncate = { steps += "empty"; empty() }; s.inbound.delete = { steps += "delete ${marker.length()}"; marker.delete() }
+        assertTrue(s.setInbound(false)); assertEquals(listOf("empty", "delete 0"), steps); assertOff("both", dir, s)
+        assertTrue(runCatching { empty() }.isFailure); assertFalse(marker.exists())
+    }
+
+    /** A choice without its node is cleared when the store opens. */
+    @Test fun anInboundChoiceWithoutANodeIsForgotten() {
+        val both = inFiles; val node = "tailscale/state.bin"
+        for (kept in listOf(both, both.take(1), both.drop(1))) {
+            val (dir, _) = reached(); File(dir, node).delete(); (both - kept.toSet()).forEach { File(dir, it).delete() }
+            reopened(dir); assertEquals(emptyList<String>(), left(dir))
+            File(dir, node).writeText("new"); assertOff("$kept", dir, reopened(dir))
+        }
+    }
+
+    /** While it can't be cleared it reads off and there is no new On; the next change tries again. */
+    @Test fun anInboundChoiceThatWaitsToBeClearedIsTriedAgain() {
+        val (dir, _) = reached(); File(dir, "tailscale/state.bin").delete()
+        val shut = listOf(File(dir, inFiles[0]), File(dir, "tailscale")); shut.forEach { assertTrue(it.setWritable(false)) }
+        val s = try { reopened(dir).also { assertFalse(it.setInbound(true)); assertEquals(inFiles, left(dir)) } } finally { shut.reversed().forEach { it.setWritable(true) } }
+        assertFalse(s.inboundChoice.value.choice); assertTrue(s.inboundSaveFailed.value)
+        assertTrue(s.update { it.copy(prefs = it.prefs.copy(lan = !it.prefs.lan)) }); assertEquals(emptyList<String>(), left(dir))
+        File(dir, "tailscale/state.bin").writeText("new"); assertOff("later", dir, s)
+    }
+
+    /** Saving a node tries again to clear a choice that waits for it; the node is saved either way. */
+    @Test fun aNodeIsSavedAfterAnotherTryToClear() {
+        for (works in listOf(true, false)) {
+            val (dir, s) = reached(); val delete = s.inbound.delete; val truncate = s.inbound.truncate; val write = s.inbound.write
+            s.inbound.delete = { false }; s.inbound.truncate = { false }; s.inbound.write = { false }
+            assertFalse(s.setInbound(false)); assertEquals(inFiles, left(dir))
+            if (works) { s.inbound.delete = delete; s.inbound.truncate = truncate; s.inbound.write = write }
+            s.tsState = "new"; assertEquals("new", reopened(dir).tsState); assertFalse(s.inboundChoice.value.choice)
+            assertEquals(!works, s.inboundSaveFailed.value)
+            if (works) assertOff("saved", dir, s) else assertEquals(inFiles, left(dir))
+        }
+    }
+
+    /** While the settings or the accounts can't be opened nothing is started or judged with the choice, and its files stay as they are. */
+    @Test fun unreadableFilesLeaveTheInboundChoiceAlone() {
+        for (bad in listOf("accounts.bin", "setup.bin")) {
+            val (dir, _) = reached(); val was = inFiles.map { File(dir, it).readLines() }; File(dir, bad).writeText("garbage")
+            val s = reopened(dir); assertTrue(bad, s.unreadable.value); assertNull(bad, s.inboundSnapshot())
+            for (node in listOf("n1", "n2")) assertEquals(bad, Store.InboundSelf.Same, seen(s, node = node))
+            assertEquals(bad, was, inFiles.map { File(dir, it).readLines() })
+        }
+        // A node that is there but can't be read is still a node.
+        val (dir, _) = reached(); val state = File(dir, "tailscale/state.bin"); assertTrue(state.setReadable(false))
+        try { assertNotNull(reopened(dir).inboundSnapshot()) } finally { state.setReadable(true) }
+    }
+
+    /** An On that couldn't be saved says so only while the choice is off: a faster On may have been saved meanwhile. */
+    @Test fun aFailedOnSaysNothingOfAFasterOne() {
+        val (_, s) = withNode(); val save = s.inbound.write; var first = true
+        s.inbound.write = { text -> if (first) { first = false; assertTrue(s.setInbound(true)); false } else save(text) }
+        assertFalse(s.setInbound(true)); assertTrue(s.inboundChoice.value.choice); assertFalse(s.inboundSaveFailed.value)
+        assertTrue(s.setInbound(false)); s.inbound.write = { false }
+        assertFalse(s.setInbound(true)); assertFalse(s.inboundChoice.value.choice); assertTrue(s.inboundSaveFailed.value)
+    }
+
+    /** Taildrop's own choice keeps its disk steps, their order and what they report: this test also passes on 3.7.4. */
+    @Test fun taildropsDiskStepsStayAsReleased() {
+        fun on(): Triple<File, Store, MutableList<String>> {
+            val (dir, s) = withNode(); assertTrue(s.setTaildrop(true)); val steps = mutableListOf<String>(); val delete = s.tdDelete; val empty = s.tdTruncate; val write = s.tdWrite
+            s.tdDelete = { steps += "delete"; delete() }; s.tdTruncate = { steps += "empty"; empty() }; s.tdWrite = { steps += "write $it"; write(it) }
+            return Triple(dir, s, steps)
+        }
+        on().let { (dir, s, steps) -> assertTrue(s.setTaildrop(false)); assertEquals(listOf("delete"), steps); assertFalse(marker(dir).exists()) }
+        on().let { (dir, s, steps) -> s.tdDelete = { steps += "delete"; false }; assertTrue(s.setTaildrop(false)); assertEquals(listOf("delete", "empty"), steps); assertEquals(0L, marker(dir).length()) }
+        on().let { (dir, s, steps) -> s.tdDelete = { steps += "delete"; false }; s.tdTruncate = { steps += "empty"; false }
+            assertTrue(s.setTaildrop(false)); assertEquals(listOf("delete", "empty", "write 0"), steps); assertEquals(listOf("0"), marker(dir).readLines()) }
+        // Asked again with nothing left to do, it still looks at the file and reports what it finds.
+        on().let { (dir, s, steps) -> assertTrue(s.finishTaildropRevoke()); assertEquals(listOf("delete"), steps); assertFalse(marker(dir).exists()) }
+        on().let { (_, s, _) -> s.tdDelete = { false }; s.tdTruncate = { false }; s.tdWrite = { false }; assertFalse(s.finishTaildropRevoke()); assertTrue(s.taildropSaveFailed.value) }
+        // A second On writes again and deletes nothing.
+        on().let { (_, s, steps) -> assertTrue(s.setTaildrop(true)); assertEquals(listOf("write 1"), steps) }
+        // An On that couldn't be saved says so, also over a faster one.
+        withNode().let { (_, s) -> val write = s.tdWrite; var first = true
+            s.tdWrite = { if (first) { first = false; assertTrue(s.setTaildrop(true)); false } else write(it) }
+            assertFalse(s.setTaildrop(true)); assertTrue(s.taildropChoice.value.choice); assertTrue(s.taildropSaveFailed.value) }
+    }
+
+    /** Of two overlapping Ons the later one, which finds the choice on already, keeps what the first one's report saved. */
+    @Test fun aSecondOnKeepsWhatTheFirstLearned() {
+        val (dir, s) = withNode()
+        assertTrue(s.inbound.turnOn { assertTrue(s.setInbound(true)); assertEquals(Store.InboundSelf.Reload, seen(s)) })
+        for (x in listOf(s, reopened(dir))) assertEquals("n1", x.inboundSnapshot()!!.node)
+        // An older node's file that can't be removed: no new On.
+        assertTrue(s.setInbound(false)); File(dir, inFiles[1]).mkdirs(); File(dir, inFiles[1] + "/x").writeText("")
+        assertFalse(s.setInbound(true)); assertFalse(s.inboundChoice.value.choice); assertFalse(File(dir, inFiles[0]).exists())
+    }
+
+    @Test fun inboundAndTaildropLeaveEachOtherAlone() {
+        val (dir, s) = reached(); val at = s.inboundSnapshot()!!.generation
+        assertTrue(s.setTaildrop(true)); assertTrue(s.setTaildrop(false)); assertTrue(s.setTaildrop(true))
+        assertEquals(at, s.inboundSnapshot()!!.generation)
+        val files = s.taildropSnapshot()
+        assertTrue(s.setInbound(false)); assertTrue(s.setInbound(true)); assertTrue(s.setInbound(false))
+        assertEquals(files, s.taildropSnapshot()); assertTrue(allowed(reopened(dir))); assertOff("only its own", dir, s)
+        // An identity change takes Taildrop's marker first: a slow disk step of the other never keeps it.
+        assertTrue(s.setInbound(true)); var gone = false
+        s.inbound.delete = { gone = !marker(dir).exists(); File(dir, inFiles[0]).delete() }
+        s.beginIdentityChange(); assertTrue(gone); s.endIdentityChange()
+    }
+
+    @Test fun inboundDoesNotTravelWithSetupsOrBackups() {
+        val (dir, s) = reached()
+        val exit = Route("ts", Location("x", 1, "NL", "NL"), tsExit = "100.64.0.9")
+        assertTrue(s.update { it.copy(routes = listOf(exit), defaultRoute = "ts") })
+        for (text in listOf(unsealed(File(dir, "setup.bin")), String(app.unbraid.data.Backup.export(s.setup.value, "", 0, true)))) {
+            assertFalse("incoming" in text.lowercase()); assertFalse("inbound" in text.lowercase()); assertFalse("100.64.0.5" in text)
+        }
+        val other = newSetup().copy(home = s.setup.value.home, defaultRoute = "x")
+        assertTrue(s.restore(s.setup.value, other) {}); assertNotNull(s.inboundSnapshot()); assertNotNull(reopened(dir).inboundSnapshot())
+        val (dir2, fresh) = withNode(); assertTrue(fresh.restore(fresh.setup.value, other) {}); assertOff("never chose", dir2, fresh)
+    }
+
+    /** Fields a test version of November 2026 saved with the home settings mean nothing now. */
+    @Test fun olderInboundFieldsTurnNothingOn() {
+        fun old(text: String) = text.replace("\"home\":{", "\"home\":{\"reachable\":true,\"reachableApps\":[\"com.a\"],\"reachableUdp\":true,\"reachableNoTcp\":[\"com.b\"],").also { assertTrue(it != text) }
+        val (dir, _) = withNode()
+        File(dir, "setup.bin").let { it.writeBytes(sealed(old(unsealed(it)))) }
+        val s = reopened(dir)
+        assertFalse(s.unreadable.value); assertTrue(s.setup.value.home.tailscale); assertOff("setup", dir, s)
+        val backup = app.unbraid.data.Backup.read(old(String(app.unbraid.data.Backup.export(s.setup.value, "", 0, true))).toByteArray()).setup
+        assertTrue(s.restore(s.setup.value, backup.copy(home = backup.home.copy(tailscale = true))) {}); assertOff("backup", dir, s)
     }
 }

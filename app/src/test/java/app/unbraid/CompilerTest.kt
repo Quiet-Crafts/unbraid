@@ -2808,6 +2808,100 @@ class CompilerTest {
         assertNull(exitOnly["taildrop_receive"]); assertNull(exitOnly["taildrop_min_free_bytes"])
     }
 
+    // Reached from the tailnet: the tunnel's addresses, the endpoint's option and one rule, only with Reach your tailnet.
+    private fun self(ip6: String? = "fd7a:115c:a1e0::5") = Compiler.Inbound.of("100.64.0.5", ip6, "node1", 7, 1)!!
+    private fun inRaw(s: Setup, inbound: Compiler.Inbound?, lockdown: Boolean = false, blocked: Set<String> = emptySet()) = Compiler.compile(
+        Compiler.Input(s, links(s) - blocked, "app.unbraid", lockdown, "/tmp/ts", "/tmp/cache.db", "corp.ts.net", probe = 2 to "pw", blocked = blocked, inbound = inbound))
+
+    @Test fun inboundOffKeepsConfigByteIdentical() {
+        // An exit node alone, or a home tunnel alone, never lets the tailnet in, whatever the switch says.
+        for (s in listOf(withTsExit.copy(home = Home()), example.copy(home = Home(wg = homeLan)), example.copy(home = example.home.copy(tailscale = false)))) {
+            assertEquals(inRaw(s, null), inRaw(s, self()))
+            assertFalse("\"inbound\":true" in inRaw(s, self()))
+        }
+    }
+
+    /** Over every mix of settings: the config with the switch on is the one with it off, and exactly these changes. */
+    @Test fun inboundChangesTheTunnelTheEndpointAndOneRuleOnly() {
+        fun JsonObject.with(vararg kv: Pair<String, kotlinx.serialization.json.JsonElement>) = JsonObject(this + kv)
+        fun texts(vararg t: String) = JsonArray(t.map(::JsonPrimitive))
+        for (bits in 0 until (1 shl 7)) {
+            fun on(i: Int) = bits shr i and 1 == 1
+            val s = (if (on(0)) withTsExit else example).let { it.copy(
+                apps = it.apps + (if (on(1)) mapOf("com.blocked" to app.unbraid.data.BLOCK) else emptyMap()),
+                defaultRoute = if (on(2)) DIRECT else it.defaultRoute, home = it.home.copy(wg = homeLan.takeIf { on(3) }),
+                prefs = Prefs(lan = on(4), blockLan = on(5), dnsRules = if (on(3)) listOf(DnsRule("lan", "100.64.0.53", "ts")) else emptyList())) }
+            for (ip6 in listOf("fd7a:115c:a1e0::5", null)) for (blocked in listOf(emptySet(), setOf("us"))) {
+                val what = "bits=${bits.toString(2)} $ip6 $blocked"
+                val off = Json.parseToJsonElement(inRaw(s, null, on(6), blocked)).jsonObject
+                val tun = off["inbounds"]!!.jsonArray[0].jsonObject
+                val address = listOfNotNull("172.19.0.1/30", "100.64.0.5/32", ip6?.let { "$it/128" }) // the tunnel's own first
+                val route = listOfNotNull(JsonPrimitive("0.0.0.0/0"), ip6?.let { JsonPrimitive("::/0") }) + tun["route_address"]?.jsonArray.orEmpty().drop(1)
+                val rules = off["route"]!!.jsonObject["rules"]!!.jsonArray
+                assertFalse(what, "tun" in rules[0].jsonObject["inbound"]!!.toString()) // the first rule is about the tunnels only
+                val v6 = JsonObject(mapOf("inbound" to texts("tun"), "ip_version" to JsonPrimitive(6), "action" to JsonPrimitive("reject"), "no_drop" to JsonPrimitive(true)))
+                val expected = off.with(
+                    "inbounds" to JsonArray(listOf(tun.with("address" to texts(*address.toTypedArray()), "mtu" to JsonPrimitive(1280), "route_address" to JsonArray(route))) + off["inbounds"]!!.jsonArray.drop(1)),
+                    "endpoints" to JsonArray(off["endpoints"]!!.jsonArray.map { it.jsonObject }.map { if (it["type"] == JsonPrimitive("tailscale")) it.with("inbound" to JsonPrimitive(true)) else it }),
+                    "route" to off["route"]!!.jsonObject.with("rules" to JsonArray(rules.take(1) + listOfNotNull(v6.takeIf { ip6 != null }) + rules.drop(1))))
+                val now = Json.parseToJsonElement(inRaw(s, self(ip6), on(6), blocked)).jsonObject
+                assertEquals(what, expected, now)
+                assertFalse(what, ':' in now["inbounds"]!!.jsonArray[0].jsonObject["route_exclude_address"]?.toString().orEmpty()) // nothing of IPv6 passes beside the tunnel
+            }
+        }
+    }
+
+    /** The engine itself takes the config with the choice on, with and without IPv6, on the LAN and in lockdown, and the one with it off. */
+    @Test fun theEngineAcceptsConfigsReachedFromTheTailnet() {
+        val bin = java.io.File(System.getenv("SING_BOX_CLI") ?: "${System.getenv("WORK") ?: "${System.getProperty("user.home")}/.cache/unbraid-libbox"}/sing-box-cli")
+        org.junit.Assume.assumeTrue("sing-box-cli not found", bin.canExecute())
+        for (inbound in listOf(self(), self(null), null)) for (lan in listOf(true, false)) for (lockdown in listOf(false, true)) {
+            val f = java.io.File.createTempFile("inbound", ".json")
+            try {
+                f.writeText(inRaw(example.copy(apps = example.apps + ("com.blocked" to app.unbraid.data.BLOCK), prefs = Prefs(lan = lan)), inbound, lockdown))
+                val p = ProcessBuilder(bin.path, "check", "-c", f.path).redirectErrorStream(true).start()
+                val out = p.inputStream.bufferedReader().readText()
+                assertTrue("sing-box check timed out", p.waitFor(60, java.util.concurrent.TimeUnit.SECONDS))
+                assertEquals("${inbound?.ip4} ${inbound?.ip6} lan=$lan lockdown=$lockdown: sing-box check: $out", 0, p.exitValue())
+            } finally { f.delete() }
+        }
+    }
+
+    /** The engine takes the DNS address (the next one) and the broadcast address (the last one) from the first address of the list. */
+    @Test fun theTunnelsOwnAddressStaysFirst() {
+        for (inbound in listOf(null, self(), self(null))) {
+            val first = Json.parseToJsonElement(inRaw(example, inbound)).jsonObject["inbounds"]!!.jsonArray[0].jsonObject["address"]!!.jsonArray[0].jsonPrimitive.content
+            assertEquals("172.19.0.1/30", first)
+            val (own, prefix) = Compiler.ipv4(first)!!
+            assertEquals(Compiler.ipv4(Compiler.TUN_DNS)!!.first, own + 1)
+            assertEquals(Compiler.ipv4("172.19.0.3")!!.first, own or ((1L shl (32 - prefix)) - 1))
+        }
+    }
+
+    /** With the switch off again and Reach on, an app that only follows Direct still sends to the tailnet through Tailscale. */
+    @Test fun afterInboundATailnetAddressStillGoesThroughTailscale() {
+        for (rules in listOf(emptyList(), listOf(DnsRule("lan", "100.64.0.53", "ts")))) {
+            val list = Json.parseToJsonElement(inRaw(example.copy(defaultRoute = DIRECT, apps = mapOf("com.a" to "us"), prefs = Prefs(dnsRules = rules)), null)).jsonObject.rules()
+            val tailnet = list.indexOfFirst { "100.64.0.0/10" in it["ip_cidr"]?.toString().orEmpty() && it["outbound"] == JsonPrimitive(Compiler.TS_TAG) && "domain_suffix" !in it && it["type"] == null }
+            val direct = list.indexOfFirst { it["outbound"] == JsonPrimitive("direct") && it["type"] == null && "domain_suffix" !in it && "inbound" !in it }
+            assertTrue("$tailnet $direct", tailnet >= 0 && (direct < 0 || tailnet < direct))
+        }
+    }
+
+    @Test fun onlyTailnetAddressesAreTaken() {
+        fun of(ip4: String, ip6: String? = null, node: String = "n") = Compiler.Inbound.of(ip4, ip6, node, 7, 1)
+        for (ip4 in listOf("", "100.63.255.255", "100.128.0.1", "10.0.0.1", "100.64.0.5/32", " 100.64.0.5", "100.64.0.5\n", "100.64.0", "fd7a:115c:a1e0::5", "example.org")) assertNull(ip4, of(ip4))
+        for (node in listOf("", "a b", "a\nb")) assertNull(node, of("100.64.0.5", node = node))
+        assertEquals("100.127.255.254", of("100.127.255.254")!!.ip4)
+        for (ip6 in listOf("", "::1", "fd7a:115c:a1e1::5", "fe80::1", "2001:db8::1", "fd7a:115c:a1e0::5/128", "fd7a:115c:a1e0::5%tun0", "fd7a:115c:a1e0:::5", "::ffff:100.64.0.5", "::", ":", "fd7a:",
+            "fd7a:115c:a1e0:1", "fd7a:115c:a1e0:1:", "fd7a:115c:a1e0:1:2:3:4:5:6", "fd7a:115c:a1e0:1:2:3:4::5", "fd7a:115c:a1e0::1::2", "fd7a:115c:a1e0::12345", "fd7a:115c:a1e0::g"))
+            assertNull(ip6, of("100.64.0.5", ip6)!!.ip6)
+        for (ip6 in listOf("fd7a:115c:a1e0::5", "fd7a:115c:a1e0:1:2:3:4::", "fd7a:115c:a1e0:ab12:4843:cd96:6240:1")) assertEquals(ip6, of("100.64.0.5", ip6)!!.ip6)
+    }
+
+    /** The config is built from texts alone. */
+    @Test fun theCompilerLooksNoAddressUp() = assertFalse(File("src/main/java/app/unbraid/vpn/Compiler.kt").readText().contains("InetAddress"))
+
     companion object {
         const val FRITZ = """
 [Interface]

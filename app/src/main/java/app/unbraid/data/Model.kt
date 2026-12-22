@@ -98,7 +98,7 @@ data class OvpnProfile(val name: String, val config: String, val username: Strin
 
 /** A Shadowsocks server (e.g. an Outline access key). */
 /**
- * This phone's own Taildrop choice at one moment, never saved in a setup, backup or profile ([Store.taildropChoice]).
+ * One of this phone's own choices at one moment ([Store.taildropChoice], [Store.inboundChoice]), never saved in a setup, backup or profile.
  * [generation] counts the revocations of this process: whatever captured an older one must not act on it.
  */
 data class TaildropPermission(val choice: Boolean, val generation: Long)

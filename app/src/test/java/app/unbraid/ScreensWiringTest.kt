@@ -15,6 +15,13 @@ class ScreensWiringTest {
         assertTrue(src("ui/SettingsScreen.kt").contains("fun settingsProviders() { path = listOf(\"providers\") }"))
     }
 
+    /** A browser sign-in may bring another account: this phone's own choices go before it is asked for. */
+    @Test fun aBrowserSignInTakesThisPhonesChoicesFirst() {
+        val steps = src("ui/Ui.kt").substringAfter("fun forgetTsKey() {").substringBefore("\n    }")
+        val at = listOf("store.revokeTaildrop()", "store.setInbound(false)", "tsTry.value = TsLogin.BROWSER").map(steps::indexOf)
+        assertTrue("$at", at[0] >= 0 && at == at.sorted())
+    }
+
     /** The Apps tab keeps its search and filters across tabs. */
     @Test fun appsTabKeepsItsState() {
         assertTrue(src("MainActivity.kt").contains("appsState.SaveableStateProvider(Tab.Apps.name) { AppsScreen("))

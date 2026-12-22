@@ -58,6 +58,12 @@ object Compiler {
     private const val FILTERED = "direct+filter"
     private val LAN = listOf("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32")
     private const val TAILNET = "100.64.0.0/10"
+    /** An address in Tailscale's own IPv6 range, fd7a:115c:a1e0::/48, as the engine writes it. Read as text only: nothing is looked up. */
+    private fun tailnet6(ip: String): Boolean {
+        val halves = ip.split("::"); val groups = halves.filter(String::isNotEmpty).flatMap { it.split(':') }
+        return ip.startsWith("fd7a:115c:a1e0:") && groups.all(TAILNET6_GROUP::matches) && (halves.size == 1 && groups.size == 8 || halves.size == 2 && groups.size <= 7)
+    }
+    private val TAILNET6_GROUP = Regex("[0-9a-f]{1,4}")
     /**
      * The fake-IP pool (198.18.0.0/15) in eight blocks: each new domain table takes the next one and refuses the other
      * seven ([Input.fakeBlock]), so an address an app kept from an old table names nothing until eight tables later. Each holds 16,381 addresses.
@@ -75,6 +81,20 @@ object Compiler {
 
     /** Credentials for the engine's TCP connection to the service-owned bridge. */
     data class SocksBridge(val port: Int, val username: String, val password: String, val allowUdp: Boolean = false)
+
+    /**
+     * This phone in its tailnet, while the user lets the other devices open connections to its apps
+     * ([app.unbraid.data.Store.inboundSnapshot]): its addresses there, the node and user they belong to, and the count of
+     * the choice they were read at. Made only by [of]. No data class: nothing prints it.
+     */
+    class Inbound private constructor(val ip4: String, val ip6: String?, val node: String, val user: Long, val generation: Long) {
+        companion object {
+            /** Null unless [ip4] is a tailnet address; an [ip6] outside Tailscale's own range is left out. */
+            fun of(ip4: String, ip6: String?, node: String, user: Long, generation: Long): Inbound? =
+                if ('/' in ip4 || !within(ip4, TAILNET) || node.isEmpty() || (ip4 + node).any(Char::isWhitespace)) null
+                else Inbound(canonical(ip4)!!.removeSuffix("/32"), ip6?.takeIf(::tailnet6), node, user, generation)
+        }
+    }
 
     class Input(
         val setup: Setup,
@@ -106,6 +126,8 @@ object Compiler {
         val taildrop: app.unbraid.data.TaildropSnapshot = app.unbraid.data.TaildropSnapshot(false, 0),
         /** Free space a received file must leave on the phone. */
         val taildropMinFree: Long = TAILDROP_MIN_FREE,
+        /** Set while the tailnet's devices may open connections to this phone's apps; acts only with Reach your tailnet. */
+        val inbound: Inbound? = null,
     ) {
         private val socksPolicy by lazy {
             if (setup.routes.none { it.socks5 != null }) SocksPolicy()
@@ -253,6 +275,23 @@ object Compiler {
     /** Routes [i] compiles with no tunnel, as the compiler refuses them: blocked, missing and Block. */
     fun refused(i: Input) = tunnels(i).let { (s, _, blocked) -> blocked + missing(s) + BLOCK }
 
+    /**
+     * Whether the tailnet's devices may NOT reach the apps of Android user id [uid], [names]: asked of the setup that runs
+     * and of the one [saved] now, and one refused name refuses them all. Refused: no name, $APP itself, a changed signature
+     * ([ownerNames]), an app set to Block or Direct (a proxy's app is one), and an app whose route has no tunnel or isn't
+     * one the running engine uses. An app that only follows Direct as the default is inside the tunnel and may be reached.
+     */
+    internal fun inboundRefused(running: Input, saved: Setup, uid: Int, names: List<String>, identity: (Setup, String) -> app.unbraid.data.AppIdentity?): Boolean {
+        if (uid <= 0 || names.isEmpty() || running.selfPackage in names) return true
+        val refused = refused(running); val used = running.setup.activeRoutes.mapTo(HashSet()) { it.id }
+        return listOf(running.setup, saved).any { s ->
+            ownerNames(s, names) { identity(s, it) }.any { p ->
+                val route = s.routeOf(p)
+                p == UNVERIFIED_OWNER || s.apps[p] == DIRECT || route in refused || !builtIn(route) && route !in used
+            }
+        }
+    }
+
     /** The endpoint and routes allowed to use it in the compiled setup. Null means no endpoint. */
     data class TailscaleRouting(val exit: String?, val routes: Set<String>)
 
@@ -312,6 +351,7 @@ object Compiler {
         }
         // An exit keeps the endpoint running, but only the home toggle grants every app tailnet access.
         val homeTs = s.home.tailscale
+        val inbound = i.inbound?.takeIf { homeTs }
         // A filter that lives in a home network is asked through that tunnel, as any connection to its address goes.
         val filterVia = filter?.let { homeVia(s, it, tsDomains) }
         // A route on its OpenVPN server's pushed DNS asks that tunnel's one DNS server (the engine allows one per tunnel).
@@ -592,8 +632,10 @@ object Compiler {
             putJsonArray("inbounds") {
                 add(buildJsonObject {
                     put("type", "tun"); put("tag", "tun")
-                    put("address", arr("$TUN_ADDR/$TUN_PREFIX"))
-                    put("mtu", 9000)
+                    // Reached from the tailnet, the tunnel has the phone's addresses there too, so the engine can tell whose
+                    // connections come from them. Its own stays first: the DNS address and the broadcast address follow from it.
+                    put("address", JsonArray(listOfNotNull("$TUN_ADDR/$TUN_PREFIX", inbound?.let { "${it.ip4}/32" }, inbound?.ip6?.let { "$it/128" }).map(::JsonPrimitive)))
+                    put("mtu", if (inbound == null) 9000 else 1280) // the tailnet's own
                     put("auto_route", true)
                     put("strict_route", true)
                     // gVisor: on Android 17 the kernel TCP path of "mixed" never answered (Direct and Shadowsocks timed
@@ -606,11 +648,14 @@ object Compiler {
                     // Under system lockdown Android drops anything that bypasses the TUN, so LAN goes through `direct` instead.
                     // With an app on Block too, unless the user lets the LAN be: it stays inside (and goes out through `direct`),
                     // or that app could still reach the devices around it past every rule here.
-                    if (s.prefs.lan && !i.lockdown && (barred.isEmpty() || !s.prefs.blockLan)) {
-                        // LAN never enters the tunnel: Android sends it straight to Wi-Fi. Home subnets reached
-                        // through a tunnel stay routed, because the more specific route wins.
-                        val home = (if (homeTs) homeSubnets(s) else emptyList()) + (homeWg?.let(::homeCidrs) ?: emptyList())
-                        put("route_address", JsonArray((listOf("0.0.0.0/0") + home).map(::JsonPrimitive)))
+                    val lanOut = s.prefs.lan && !i.lockdown && (barred.isEmpty() || !s.prefs.blockLan)
+                    // LAN never enters the tunnel: Android sends it straight to Wi-Fi. Home subnets reached
+                    // through a tunnel stay routed, because the more specific route wins.
+                    val home = if (!lanOut) emptyList() else (if (homeTs) homeSubnets(s) else emptyList()) + (homeWg?.let(::homeCidrs) ?: emptyList())
+                    // A tunnel with an IPv6 address takes all of IPv6, whatever the LAN setting: none may pass beside it.
+                    if (lanOut || inbound != null)
+                        put("route_address", JsonArray((listOfNotNull("0.0.0.0/0", inbound?.ip6?.let { "::/0" }) + home).map(::JsonPrimitive)))
+                    if (lanOut) {
                         // Android applies exclusions after inclusions, so an exclusion equal to a home prefix would win.
                         put("route_exclude_address", JsonArray((LAN - home.toSet()).map(::JsonPrimitive)))
                     }
@@ -647,6 +692,7 @@ object Compiler {
                     put("exit_node_allow_lan_access", s.prefs.lan)
                     tsExit?.let { put("exit_node", it) }
                     if (homeTs && i.taildrop.allowed) { put("taildrop_receive", true); put("taildrop_min_free_bytes", i.taildropMinFree) }
+                    if (inbound != null) put("inbound", true)
                 })
             }
             putJsonArray("outbounds") {
@@ -674,6 +720,9 @@ object Compiler {
                     val tunnels = active.filter { shared[it.id] == "r-${it.id}" && (i.links[it.id] is WgLink || i.links[it.id] is OvpnLink) }.map { tag(it.id) } +
                         listOfNotNull("home-wg".takeIf { homeWg != null }, TS_TAG.takeIf { ts })
                     if (tunnels.isNotEmpty()) add(obj("inbound" to JsonArray(tunnels.map(::JsonPrimitive)), "action" to "reject"))
+                    // Apps connect over IPv4 only, as names are answered: with an IPv6 address on the tunnel, what an app
+                    // starts over IPv6 is refused here. Answers to the tailnet's devices never come this far.
+                    if (inbound?.ip6 != null) add(obj("inbound" to arr("tun"), "ip_version" to 6, "action" to "reject", "no_drop" to true))
                     // An app on Block gets nothing, on any route: before its lookups are taken over, the home network, the LAN, a
                     // website's route and its own.
                     if (deniedOwners.isNotEmpty()) add(obj("package_name" to deniedOwners, "action" to "reject", "no_drop" to true))

@@ -205,6 +205,25 @@ class FakePoolTest {
         assertEquals(on, copy.taildrop)
     }
 
+    /** The same for whether the tailnet may reach this phone: as saved now, never as it ran; every copy on the way keeps it. */
+    @Test fun aRestoreReadsTheInboundSwitchFromWhatIsSavedNow() {
+        fun at(ip: String) = Compiler.Inbound.of(ip, null, "n", 7, 1)!!
+        fun ran(s: Setup, inbound: Compiler.Inbound?, links: Map<String, app.unbraid.data.Link> = emptyMap()) =
+            Compiler.Input(s, links, "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", inbound = inbound)
+        val then = at("100.64.0.5"); val now = at("100.64.0.6")
+        for (move in listOf(false, true)) for (last in listOf(null, then)) for (live in listOf(null, now))
+            assertSame("$move", live, FakePool.restoreInput(ran(setup, last), if (move) 4 else null, 3, 2 to "new", null, null, false, false, move, inbound = live) { emptySet() }.inbound)
+        assertEquals(null, FakePool.restoreInput(ran(setup, then), null, 3, 2 to "new", null, null, false, false, false) { emptySet() }.inbound) // not told: closed
+        val held = FakePool.ruled(ran(rules(lan), then), rules())
+        assertTrue(held.setup != rules(lan)); assertSame(then, held.inbound)
+        // A route that lost its Proton account is given no tunnel: that copy keeps it too.
+        val proton = Setup(routes = listOf(Route("p", Location("proton", 1, "NL", "NL", group = app.unbraid.data.PROTON_DIRECT))), defaultRoute = "p", home = Home(tailscale = true))
+        val server = app.unbraid.data.Server("p", "p.example", "10.9.0.1", "5p4RkybdRU5uaDi90eu4KZPTFif0lKCg4Qp6t1c4F30=", 1)
+        val input = ran(proton, then, mapOf("p" to app.unbraid.data.TsLink(server)))
+        val dropped = FakePool.blockedProton(input, input.links, emptyMap(), emptyMap())
+        assertEquals(setOf("p"), dropped.blocked); assertSame(then, dropped.inbound)
+    }
+
     // Local-name rules after a failed change: the names of the rules saved now are answered only as saved.
     private val lan = DnsRule("lan", "100.64.0.53", "ts")
     private fun rules(vararg r: DnsRule, ts: Boolean = true) = setup.copy(home = setup.home.copy(tailscale = ts), prefs = setup.prefs.copy(dnsRules = r.toList()))
