@@ -185,6 +185,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         private val inboundGate = InboundGate(Libbox::closeTailnetInbound, Libbox::nextTailnetInboundArm)
         /** This phone's tailnet IPv4 while the engine says devices are let in, else null; apart from [state] as [tsDevices] is. */
         val inboundOpen: StateFlow<String?> = inboundGate.address
+        /** This phone is in the tailnet without an IPv4 address: nothing can be let in. */
+        val inboundNoIpv4: StateFlow<Boolean> = inboundGate.noIpv4
         /** Ends incoming connections at once, from any thread; they come back by themselves if they still may. */
         fun closeInbound() = inboundGate.close()
         /** Debug builds: the step ("check" or "start") at which the engine is handed a broken config once, as if it refused a change. */
@@ -395,7 +397,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             val app = ctx.applicationContext
             val cm = app.getSystemService(ConnectivityManager::class.java)
             Libbox.setTailnetInboundOwner(TailnetInboundOwner { proto, local, port, peer, peerPort ->
-                InboundOwner.of(inboundGate.running, { Unbraid.store.run { setup.value.takeUnless { unreadable.value } } }, Process.myUid(),
+                InboundOwner.of(local, inboundGate.running, { Unbraid.store.run { setup.value.takeUnless { unreadable.value } } }, Process.myUid(),
                     { cm.getConnectionOwnerUid(proto, InetSocketAddress(local, port), InetSocketAddress(peer, peerPort)) },
                     { app.packageManager.getPackagesForUid(it).orEmpty().toList() },
                 ) { setup, pkg -> (current ?: error("no service")).verifiedIdentity(setup, pkg) }
@@ -1934,6 +1936,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         taildrop.retire() // first: no send or inbox outlives the engine it was admitted on, and none reaches the next one
         runCatching { ts?.close() }; ts = null
         runCatching { tsClient?.disconnect() }; tsClient = null
+        if (current === this) inboundGate.noIpv4.value = false // the next engine says it afresh; a late cleanup changes nothing of a newer one's
     }
 
     /** Drops this instance's Mullvad list hook where [app.unbraid.data.Mullvad.listChanged] still is it; a newer instance's stays. */
@@ -1967,8 +1970,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private fun letIn() {
         val input = lastInput
         if (input == null || !mayServe()) return
-        // Only while something is open: reading the setup waits for a change under way.
-        if (inboundGate.running != null && refusedShuts(rejected, ranRestores != store.restoreGeneration, store.settledSetup() to store.accounts.value, applied to appliedAccounts)) {
+        // Only while something is open and after a refusal: reading the setup waits for a change under way.
+        val refused = rejected
+        if (inboundGate.running != null && refused != null && refusedShuts(refused, store.settledSetup() to store.accounts.value, applied to appliedAccounts)) {
             shutInbound() // wakes this again, with nothing open
             return
         }
@@ -1988,6 +1992,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         inboundAsked.of(null)
         if (input.inbound == null) return
         val srv = server ?: return
+        // The engine gets both addresses, as it compares them with the node's; connections use IPv4 ([InboundOwner]).
         inboundGate.open(srv::tailnetInboundInstance, {
             // Waits for a change being published. One published later has closed already, and this opening with it.
             val saved = store.settledSetup() to store.accounts.value
@@ -2013,16 +2018,16 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 /** What the engine says of this phone's own node, and whether it lets devices in. */
                 private fun noteInbound(ep: io.nekohasekai.libbox.TailscaleEndpointStatus, self: TsPeer?, generation: Long) {
                     val running = ep.backendState == "Running"
-                    val (v6, v4) = self?.ips.orEmpty().partition { ':' in it }
-                    val node = if (self == null || v4.isEmpty()) null else InboundNode(engine, generation, self.id, ep.selfUserID, v4[0], v6.firstOrNull())
+                    val node = reportedNode(engine, generation, self, ep.selfUserID)
                     if (!inboundCurrent()) return
                     inboundNode = inboundNode.after(ep.backendState, node)
                     val open = node?.ip4?.takeIf { ep.inbound == INBOUND_OPEN }
                     inboundGate.address.value = open
+                    inboundGate.noIpv4.value = running && node == null && !self?.ips.isNullOrEmpty()
                     if (!inboundCurrent()) inboundGate.address.compareAndSet(open, null) // it ended meanwhile
                     // Another node than the engine was started for takes the choice back here: the worker may only see the next report.
                     if (running && self != null && lastInput?.inbound?.let { it.node != self.id || it.user != ep.selfUserID } == true)
-                        store.inboundSelf(self.id, ep.selfUserID, v4.firstOrNull().orEmpty(), v6.firstOrNull(), generation)
+                        store.inboundSelf(self.id, ep.selfUserID, node?.ip4.orEmpty(), node?.ip6, generation)
                     if (inboundCurrent()) inboundGate.reported(if (running && node != null) ep.inbound == INBOUND_OPEN else null)
                 }
 
@@ -2032,7 +2037,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     val asOf = store.inboundChoice.value.generation // before anything of the report is used
                     val token = tsDevices.begin() // a clear from here on wins over this status, which may be an old engine's
                     val it = u.endpoints()
-                    if (!it.hasNext()) { tsDevices.forget(); taildrop.retire(); if (inboundCurrent()) { inboundNode = null; inboundGate.address.value = null }; return }
+                    if (!it.hasNext()) { tsDevices.forget(); taildrop.retire(); if (inboundCurrent()) { inboundNode = null; inboundGate.address.value = null; inboundGate.noIpv4.value = false }; return }
                     val ep = it.next()
                     val self = ep.self?.let(::peer)
                     val groups = buildList {
@@ -2701,7 +2706,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             policy.restore?.let(::requireCurrent)
         }
         checkPolicy()
-        checkInet6(o.inet6Address.toList().size, o.autoRoute, o.inet6RouteAddress.toList().map { "${it.address()}/${it.prefix()}" }, o.inet6RouteExcludeAddress.toList().size)
+        // The config has nothing of IPv6: no address, no route and no exclusion.
+        check(listOf(o.inet6Address, o.inet6RouteAddress, o.inet6RouteExcludeAddress).none { it.hasNext() }) { "The tunnel takes IPv4 only" }
         val requested = buildList { if (o.autoRoute) o.excludePackage.forEachString { add(it) } }
         val setup = policy.input?.setup
         fun allowed(pkg: String) = pkg == packageName || setup != null && pkg !in policy.input?.socksCompanions.orEmpty() &&

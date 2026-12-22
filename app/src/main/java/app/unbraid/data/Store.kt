@@ -786,6 +786,10 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         val next = current + (provider to blob)
         if (!saveAccounts(next)) return false
         _accounts.value = next
+        // Proton's server list switched off, or its sign-in ended: those routes go, as after a sign-out. A renewed key or a new list keeps them.
+        (Providers.get(provider) as? ProtonVpn)?.let { p ->
+            if (expect != null && (p.usesCatalogue(expect) && !p.usesCatalogue(blob) || directId(p, expect) != null && directId(p, blob) == null)) inboundFenced()
+        }
         return true
     }
 

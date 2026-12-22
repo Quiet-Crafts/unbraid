@@ -14,7 +14,7 @@ class InboundOwnerTest {
             home = Home(tailscale = true), prefs = prefs)
     private fun running(s: Setup, blocked: Set<String> = setOf("down"), lockdown: Boolean = false) = Compiler.Input(s, emptyMap(), "app.unbraid", lockdown, "", "", blocked = blocked)
     private fun ask(run: Compiler.Input?, saved: Setup? = run?.setup, vararg names: String = arrayOf("com.a"), uid: Int = 10123, self: Int = 10001, identity: (Setup, String) -> AppIdentity? = { _, _ -> mine }) =
-        InboundOwner.of(run, { saved }, self, { uid }, { names.toList() }, identity)
+        InboundOwner.of("100.64.0.5", run, { saved }, self, { uid }, { names.toList() }, identity)
     private fun check(expected: Int, s: Setup, vararg names: String = arrayOf("com.a"), uid: Int = 10123, blocked: Set<String> = setOf("down"), lockdown: Boolean = false) =
         assertEquals("${s.apps} ${s.defaultRoute} ${names.toList()} $uid", if (expected == OK) uid else expected, ask(running(s, blocked, lockdown), s, *names, uid = uid))
 
@@ -85,10 +85,22 @@ class InboundOwnerTest {
         assertEquals(InboundOwner.REFUSED, ask(run, saved = null)) // the settings can't be read
         assertEquals(InboundOwner.FAILED, ask(null, saved = setup()))
         val chosen = setup(mapOf("com.a" to "us")); val runs = running(chosen)
-        fun failing(step: Int) = InboundOwner.of(runs, { check(step != 0); chosen }, 10001, { check(step != 1); 10123 }, { check(step != 2); listOf("com.a") }) { _, _ -> check(step != 3); mine }
+        fun failing(step: Int) = InboundOwner.of("100.64.0.5", runs, { check(step != 0); chosen }, 10001, { check(step != 1); 10123 }, { check(step != 2); listOf("com.a") }) { _, _ -> check(step != 3); mine }
         for (step in 0..3) assertEquals("$step", InboundOwner.FAILED, failing(step))
         assertEquals(10123, failing(4))
         assertEquals(InboundOwner.FAILED, ask(runs) { _, _ -> throw StackOverflowError() })
+    }
+
+    /** Refused without asking Android, which may name an app that listens on every address, and whatever that app's route is. */
+    @Test fun connectionsUseIpv4Only() {
+        fun at(local: String, s: Setup) = InboundOwner.of(local, running(s), { if (':' in local) error("asked") else s }, 10001, { if (':' in local) error("asked") else 10123 }, { listOf("com.a") }) { _, _ -> mine }
+        for (s in listOf(setup(), setup(mapOf("com.a" to "us")), setup(default = DIRECT))) {
+            for (local in listOf("fd7a:115c:a1e0::5", "::", "::ffff:100.64.0.5")) assertEquals(local, InboundOwner.REFUSED, at(local, s))
+            assertEquals(10123, at("100.64.0.5", s))
+        }
+        for (s in listOf(setup(mapOf("com.a" to BLOCK)), setup(mapOf("com.a" to DIRECT)), setup(mapOf("com.a" to "down")))) for (local in listOf("fd7a:115c:a1e0::5", "100.64.0.5"))
+            assertEquals("$local ${s.apps}", InboundOwner.REFUSED, at(local, s))
+        assertEquals(InboundOwner.FAILED, InboundOwner.of("fd7a:115c:a1e0::5", null, { setup() }, 10001, { 10123 }, { listOf("com.a") }) { _, _ -> mine }) // nothing runs
     }
 
     @Test fun appsOfAnotherAndroidUserAreNotJudged() {

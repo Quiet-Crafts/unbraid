@@ -10,14 +10,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 internal const val INBOUND_SHUT = 1
 internal const val INBOUND_OPEN = 2
 
-enum class InboundState { Off, SaveFailed, Open, Waiting, Paused, UnbraidOff }
+/** [NoIpv4]: this phone has no IPv4 address in the tailnet, which incoming connections use. */
+enum class InboundState { Off, SaveFailed, Open, Waiting, NoIpv4, Paused, UnbraidOff }
 
-/** What the screen says of incoming connections; [address] is [UnbraidVpn.inboundOpen]. */
-fun inboundState(choice: Boolean, saveFailed: Boolean, phase: VpnState.Phase, address: String?) = when {
+/** What the screen says of incoming connections; [address] is [UnbraidVpn.inboundOpen], [noIpv4] is [UnbraidVpn.inboundNoIpv4]. */
+fun inboundState(choice: Boolean, saveFailed: Boolean, phase: VpnState.Phase, address: String?, noIpv4: Boolean) = when {
     !choice -> if (saveFailed) InboundState.SaveFailed else InboundState.Off
     phase == VpnState.Phase.Off -> InboundState.UnbraidOff
     phase == VpnState.Phase.Paused -> InboundState.Paused
     phase == VpnState.Phase.On && address != null -> InboundState.Open
+    phase == VpnState.Phase.On && noIpv4 -> InboundState.NoIpv4
     else -> InboundState.Waiting
 }
 
@@ -31,8 +33,11 @@ internal class InboundGate(private val shut: () -> Unit, private val nextArm: ()
     @Volatile private var used = false
     private val closes = AtomicLong()
 
-    /** [reported]: the engine has said something since, which may still be from before it. [lapsed]: and then that it is shut. */
-    private class Try(val engine: Long, val closes: Long) { @Volatile var reported = false; @Volatile var lapsed = false }
+    /**
+     * [to]: the [key] it was for. The config doesn't hold all of that, so another IPv6 address alone starts no engine.
+     * [reported]: the engine has said something since, which may still be from before it. [lapsed]: and then that it is shut.
+     */
+    private class Try(val engine: Long, val closes: Long, val to: List<Any?>) { @Volatile var reported = false; @Volatile var lapsed = false }
     /** Changed only by [open], and kept while nothing may be let in: what the engine opened outlasts a pause of the tailnet. */
     @Volatile private var tried: Try? = null
 
@@ -41,6 +46,8 @@ internal class InboundGate(private val shut: () -> Unit, private val nextArm: ()
         private set
     /** This phone's tailnet IPv4 while the engine's status says it is open. */
     val address = MutableStateFlow<String?>(null)
+    /** The last report: this phone is in the tailnet without an IPv4 address. Whatever the choice is. */
+    val noIpv4 = MutableStateFlow(false)
     val wakes = Channel<Unit>(Channel.CONFLATED)
     fun wake() { wakes.trySend(Unit) }
 
@@ -75,8 +82,8 @@ internal class InboundGate(private val shut: () -> Unit, private val nextArm: ()
         ran != null && ran != wanted && !(used && refused != null && refused.login == login && refused.same(setup, accounts))
 
     /**
-     * Opens if [may] gives what the engine was started with, once per engine and close: a second time would end the
-     * connections there are. The number comes first, so that a close while the rest is read is never missed. One at a time.
+     * Opens if [may] gives what the engine was started with, once per engine, close and [key]: a second time would end
+     * the connections there are. The number comes first, so that a close while the rest is read is never missed. One at a time.
      */
     fun open(engine: () -> Long, may: () -> Compiler.Input?, open: (arm: Long, engine: Long, to: Compiler.Inbound) -> Unit) {
         used = true
@@ -85,8 +92,8 @@ internal class InboundGate(private val shut: () -> Unit, private val nextArm: ()
         val number = engine()
         val input = if (number == 0L) null else may()
         val to = input?.inbound ?: return
-        if (tried?.let { it.engine == number && it.closes == seen && !it.lapsed } == true) return
-        tried = Try(number, seen) // before it opens: the report of it counts
+        if (tried?.let { it.engine == number && it.closes == seen && it.to == to.key && !it.lapsed } == true) return
+        tried = Try(number, seen, to.key) // before it opens: the report of it counts
         running = input
         open(arm, number, to)
     }
@@ -98,6 +105,12 @@ internal class InboundGate(private val shut: () -> Unit, private val nextArm: ()
  */
 internal data class InboundNode(val engine: Int, val generation: Long, val id: String, val user: Long, val ip4: String, val ip6: String?) {
     fun matches(to: Compiler.Inbound) = Compiler.Inbound.of(ip4, ip6, id, user, generation)?.key == to.key
+}
+
+/** What a status says of [self], signed in as [user]: null without an IPv4 address, which incoming connections use. */
+internal fun reportedNode(engine: Int, generation: Long, self: TsPeer?, user: Long): InboundNode? {
+    val (v6, v4) = self?.ips.orEmpty().partition { ':' in it }
+    return if (self == null || v4.isEmpty()) null else InboundNode(engine, generation, self.id, user, v4[0], v6.firstOrNull())
 }
 
 /** The node to go by after a status says [reported]: kept over a pause of the tailnet, but not when a sign-in is wanted or there is none. */
@@ -138,18 +151,14 @@ internal fun inboundReloadDue(restored: Boolean, saved: Pair<Setup, Map<String, 
  * Whether what is open must end because what is [saved] is what the engine [refused]: saved again after it was undone, or
  * refused before anything was closed. Nothing reloads for it, so nothing else would end it.
  */
-internal fun refusedShuts(refused: Refused?, restored: Boolean, saved: Pair<Setup, Map<String, String>>, applied: Pair<Setup?, Map<String, String>>) =
-    refused?.same(saved.first, saved.second) == true && inboundReloadDue(restored, saved, applied)
+internal fun refusedShuts(refused: Refused, saved: Pair<Setup, Map<String, String>>, applied: Pair<Setup?, Map<String, String>>) =
+    refused.same(saved.first, saved.second) && saved != applied
 
 /** [input] if the engine numbered [engine], started with it, may let devices in now. */
 internal fun inboundMay(input: Compiler.Input?, choice: TaildropPermission, node: InboundNode?, engine: Int): Compiler.Input? = input?.takeIf {
     val to = it.inbound
     to != null && choice == TaildropPermission(true, to.generation) && node?.engine == engine && node.matches(to)
 }
-
-/** A tunnel with an IPv6 address takes all of IPv6, or it isn't built. */
-internal fun checkInet6(addresses: Int, autoRoute: Boolean, routes: List<String>, excluded: Int) =
-    check(addresses == 0 || autoRoute && "::/0" in routes && excluded == 0) { "The tunnel would leave IPv6 out" }
 
 /** The tunnel's own address last: an app that listens on every address answers from the first, which must be the tailnet's. */
 internal fun <T> inet4Order(addresses: List<T>, text: (T) -> String) = addresses.sortedBy { text(it) == Compiler.TUN_ADDR }

@@ -2808,7 +2808,7 @@ class CompilerTest {
         assertNull(exitOnly["taildrop_receive"]); assertNull(exitOnly["taildrop_min_free_bytes"])
     }
 
-    // Reached from the tailnet: the tunnel's addresses, the endpoint's option and one rule, only with Reach your tailnet.
+    // Reached from the tailnet: one more address of the tunnel and the endpoint's option, only with Reach your tailnet.
     private fun self(ip6: String? = "fd7a:115c:a1e0::5") = Compiler.Inbound.of("100.64.0.5", ip6, "node1", 7, 1)!!
     private fun inRaw(s: Setup, inbound: Compiler.Inbound?, lockdown: Boolean = false, blocked: Set<String> = emptySet()) = Compiler.compile(
         Compiler.Input(s, links(s) - blocked, "app.unbraid", lockdown, "/tmp/ts", "/tmp/cache.db", "corp.ts.net", probe = 2 to "pw", blocked = blocked, inbound = inbound))
@@ -2821,34 +2821,41 @@ class CompilerTest {
         }
     }
 
-    /** Over every mix of settings: the config with the switch on is the one with it off, and exactly these changes. */
-    @Test fun inboundChangesTheTunnelTheEndpointAndOneRuleOnly() {
+    /**
+     * Over every mix of settings: the config with the switch on is the one with it off, and exactly these changes: connections
+     * use IPv4. With it on or off the tunnel has nothing of IPv6, which openTun checks, whatever the home networks list.
+     */
+    @Test fun inboundChangesTheTunnelAndTheEndpointOnly() {
         fun JsonObject.with(vararg kv: Pair<String, kotlinx.serialization.json.JsonElement>) = JsonObject(this + kv)
         fun texts(vararg t: String) = JsonArray(t.map(::JsonPrimitive))
-        for (bits in 0 until (1 shl 7)) {
+        val routed = mutableSetOf<String>()
+        for (bits in 0 until (1 shl 8)) {
             fun on(i: Int) = bits shr i and 1 == 1
+            // A home tunnel whose ranges are IPv6 alone goes by its own addresses, one of which is IPv6 too.
+            val wg = homeLan.copy(address = listOf("fd00:3::2/64", "10.9.0.2/24"), allowedIps = listOf("::/0", "fd00:1::/64") + if (on(7)) emptyList() else homeLan.allowedIps)
             val s = (if (on(0)) withTsExit else example).let { it.copy(
                 apps = it.apps + (if (on(1)) mapOf("com.blocked" to app.unbraid.data.BLOCK) else emptyMap()),
-                defaultRoute = if (on(2)) DIRECT else it.defaultRoute, home = it.home.copy(wg = homeLan.takeIf { on(3) }),
+                defaultRoute = if (on(2)) DIRECT else it.defaultRoute,
+                home = it.home.copy(subnets = listOf("fd00:2::/64", "::ffff:192.168.9.0/120") + it.home.subnets, wg = wg.takeIf { on(3) }),
                 prefs = Prefs(lan = on(4), blockLan = on(5), dnsRules = if (on(3)) listOf(DnsRule("lan", "100.64.0.53", "ts")) else emptyList())) }
             for (ip6 in listOf("fd7a:115c:a1e0::5", null)) for (blocked in listOf(emptySet(), setOf("us"))) {
                 val what = "bits=${bits.toString(2)} $ip6 $blocked"
                 val off = Json.parseToJsonElement(inRaw(s, null, on(6), blocked)).jsonObject
                 val tun = off["inbounds"]!!.jsonArray[0].jsonObject
-                val address = listOfNotNull("172.19.0.1/30", "100.64.0.5/32", ip6?.let { "$it/128" }) // the tunnel's own first
-                val route = listOfNotNull(JsonPrimitive("0.0.0.0/0"), ip6?.let { JsonPrimitive("::/0") }) + tun["route_address"]?.jsonArray.orEmpty().drop(1)
-                val rules = off["route"]!!.jsonObject["rules"]!!.jsonArray
-                assertFalse(what, "tun" in rules[0].jsonObject["inbound"]!!.toString()) // the first rule is about the tunnels only
-                val v6 = JsonObject(mapOf("inbound" to texts("tun"), "ip_version" to JsonPrimitive(6), "action" to JsonPrimitive("reject"), "no_drop" to JsonPrimitive(true)))
                 val expected = off.with(
-                    "inbounds" to JsonArray(listOf(tun.with("address" to texts(*address.toTypedArray()), "mtu" to JsonPrimitive(1280), "route_address" to JsonArray(route))) + off["inbounds"]!!.jsonArray.drop(1)),
-                    "endpoints" to JsonArray(off["endpoints"]!!.jsonArray.map { it.jsonObject }.map { if (it["type"] == JsonPrimitive("tailscale")) it.with("inbound" to JsonPrimitive(true)) else it }),
-                    "route" to off["route"]!!.jsonObject.with("rules" to JsonArray(rules.take(1) + listOfNotNull(v6.takeIf { ip6 != null }) + rules.drop(1))))
+                    "inbounds" to JsonArray(listOf(tun.with("address" to texts("172.19.0.1/30", "100.64.0.5/32"), "mtu" to JsonPrimitive(1280))) + off["inbounds"]!!.jsonArray.drop(1)),
+                    "endpoints" to JsonArray(off["endpoints"]!!.jsonArray.map { it.jsonObject }.map { if (it["type"] == JsonPrimitive("tailscale")) it.with("inbound" to JsonPrimitive(true)) else it }))
                 val now = Json.parseToJsonElement(inRaw(s, self(ip6), on(6), blocked)).jsonObject
                 assertEquals(what, expected, now)
-                assertFalse(what, ':' in now["inbounds"]!!.jsonArray[0].jsonObject["route_exclude_address"]?.toString().orEmpty()) // nothing of IPv6 passes beside the tunnel
+                assertEquals(ip6, self(ip6).ip6) // kept for the engine, which compares the node's addresses
+                for (config in listOf(off, now)) config["inbounds"]!!.jsonArray[0].jsonObject.let { t ->
+                    for (key in listOf("address", "route_address", "route_exclude_address")) assertFalse("$what $key", ':' in t[key]?.toString().orEmpty())
+                    assertTrue(what, t.keys.none { it.endsWith("address_set") }) // the engine would add routes from one
+                    t["route_address"]?.jsonArray?.mapTo(routed) { it.jsonPrimitive.content }
+                }
             }
         }
+        assertEquals(setOf("0.0.0.0/0", "192.168.178.0/24", "192.168.1.0/24", "10.9.0.0/24"), routed) // the IPv4 ones of the home networks are there
     }
 
     /** The engine itself takes the config with the choice on, with and without IPv6, on the LAN and in lockdown, and the one with it off. */

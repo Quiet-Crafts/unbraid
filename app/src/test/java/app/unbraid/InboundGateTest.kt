@@ -145,6 +145,17 @@ class InboundGateTest {
         }
     }
 
+    /** The engine compares every address of the node, and the config has the IPv4 one only: for a changed IPv6 address the same engine is opened once more. */
+    @Test fun anotherIpv6AddressIsAnotherTry() {
+        fun self(ip6: String?) = input(inbound = Compiler.Inbound.of("100.64.0.5", ip6, "n1", 7, 3)!!)
+        for ((before, now) in listOf("fd7a:115c:a1e0::5" to "fd7a:115c:a1e0::6", null to "fd7a:115c:a1e0::5", "fd7a:115c:a1e0::5" to null)) {
+            engine.restart(); val opened = engine.opened; val what = "$before $now"
+            open { self(before) }; gate.reported(false); open { self(before) }; assertEquals(what, opened + 1, engine.opened) // its own report, shut already
+            open { self(now) }; assertEquals(what, opened + 2, engine.opened); assertEquals(now, gate.running?.inbound?.ip6)
+            open { self(now) }; gate.reported(true); open { self(now) }; assertEquals(what, opened + 2, engine.opened)
+        }
+    }
+
     /** The opening's own report may come while the engine has no address of this phone: the next that says shut is tried again. */
     @Test fun aReportWithoutAnAddressCounts() {
         open(); gate.reported(null); assertTrue(woken()); open { null }; open(); assertEquals(1, engine.opened)
@@ -210,13 +221,27 @@ class InboundGateTest {
         assertTrue("takeIf { !due && mayServe() }" in part("inboundGate.open(", "srv.openTailnetInbound("))
     }
 
-    /** Signed out of a provider: closed as soon as the account is gone, and not for a renewed one. */
+    /** Signed out of a provider, or Proton's server list given up: closed as soon as the account says so, and not for a renewed one. */
     @Test fun aProviderSignOutClosesAtOnce() {
         val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey(); val store = Store(tmp.newFolder()) { key }
         val left = mutableListOf<Set<String>>(); store.onInboundFence = { left += store.accounts.value.keys }
         assertTrue(store.account("nord", "x")); assertTrue(store.replaceAccount("nord", "x", "y")); assertTrue(store.account("ivpn", "z"))
         assertEquals(emptyList<Set<String>>(), left)
         assertTrue(store.account("nord", null)); assertEquals(listOf(setOf("ivpn")), left)
+        for (p in listOf(Proton, ProtonFree)) {
+            val plain = p.withCatalogue("""{"privateKey":"test-wireguard","address":[],"dns":[],"port":51820,"mtu":1280}""", false)
+            val listed = p.withCatalogue(plain, true); val direct = p.withDirect(plain, "a"); val both = p.withDirect(listed, "a")
+            /** The account at each close while [from] is replaced by [to]. */
+            fun closes(from: String, to: String): List<String?> {
+                val seen = mutableListOf<String?>()
+                assertTrue(store.account(p.id, from)); store.onInboundFence = { seen += store.accounts.value[p.id] }
+                assertFalse(store.replaceAccount(p.id, "another", to)); assertTrue(store.replaceAccount(p.id, from, to))
+                return seen
+            }
+            for ((from, to) in listOf(listed to plain, direct to plain, both to direct, both to listed)) assertEquals("$from $to", listOf<String?>(to), closes(from, to))
+            for ((from, to) in listOf(plain to listed, plain to direct, listed to both, direct to p.withDirect(plain, "b"), both to p.withDirect(listed, "b")))
+                assertEquals("$from $to", emptyList<String?>(), closes(from, to)) // each new list comes with another sign-in
+        }
     }
 
     /** What was asked for stays asked, also when it was refused, until something else is wanted or it is forgotten. */
@@ -292,6 +317,15 @@ class InboundGateTest {
             assertNull("$n", inboundMay(i, on, n, 4))
     }
 
+    /** A node with IPv4 and IPv6 is reached over IPv4; one with IPv6 only isn't, and the screen says so. */
+    @Test fun aNodeIsReachedOverIpv4() {
+        fun of(vararg ips: String) = reportedNode(4, 3, TsPeer("n1", "", "", "android", ips.toList(), true, false, false, false, 0), 7)
+        for (ips in listOf(arrayOf("100.64.0.5", "fd7a:115c:a1e0::5"), arrayOf("fd7a:115c:a1e0::5", "100.64.0.5"))) assertEquals(node, of(*ips))
+        assertEquals(node.copy(ip6 = null), of("100.64.0.5"))
+        assertNull(of("fd7a:115c:a1e0::5")); assertNull(of()); assertNull(reportedNode(4, 3, null, 7))
+        assertNull(inboundMay(input(), TaildropPermission(true, 3), of("fd7a:115c:a1e0::5"), 4))
+    }
+
     @Test fun nothingOpensUntilTheEngineRunsWhatIsSaved() {
         val a = mapOf("nord" to "x"); val changed = nl.copy(defaultRoute = DIRECT)
         assertFalse(inboundReloadDue(false, nl to a, nl to a))
@@ -307,8 +341,8 @@ class InboundGateTest {
         saved = nl; gate.close(); go(); assertEquals(2, engine.opened); assertNotNull(engine.lets)
         // An account the engine refused, undone and saved again: no close comes with it, so looking ends what is open, once.
         val b = mapOf("nord" to "y"); var accounts = a
-        fun look() {
-            if (gate.running != null && refusedShuts(Refused(nl, b, 0), false, nl to accounts, nl to a)) gate.close()
+        fun look() { // as the service does it, which theServiceClosesFirstAndOpensInOnePlace reads
+            if (gate.running != null && refusedShuts(Refused(nl, b, 0), nl to accounts, nl to a)) gate.close()
             else open { input().takeIf { !inboundReloadDue(false, nl to accounts, nl to a) } }
         }
         woken(); look(); assertNotNull(engine.lets); assertFalse(woken())
@@ -319,13 +353,11 @@ class InboundGateTest {
 
     @Test fun onlyWhatWasRefusedAndIsSavedShutsWhatIsOpen() {
         val a = mapOf("nord" to "x"); val b = mapOf("nord" to "y"); val changed = nl.copy(defaultRoute = DIRECT); val ran = nl to a
-        fun shuts(saved: Pair<Setup, Map<String, String>>, refused: Refused?, restored: Boolean = false) = refusedShuts(refused, restored, saved, ran)
+        fun shuts(saved: Pair<Setup, Map<String, String>>, refused: Refused) = refusedShuts(refused, saved, ran)
         assertTrue(shuts(nl to b, Refused(nl, b, 1))); assertTrue(shuts(changed to a, Refused(changed, a, 1)))
         assertFalse(shuts(nl to a, Refused(nl, b, 1))) // undone
         assertFalse(shuts(nl to a, Refused(nl, a, 1))) // a retry of what runs that failed
         assertFalse(shuts(nl to mapOf("nord" to "z"), Refused(nl, b, 1))) // another account since: that reloads
-        assertFalse(shuts(nl to b, null))
-        assertTrue(shuts(nl to a, Refused(nl, a, 1), restored = true))
     }
 
     /** Whatever the engine's own close does, the app counts it and looks again. */
@@ -340,21 +372,16 @@ class InboundGateTest {
 
     @Test fun theScreenSaysOpenOnlyWhenTheEngineDoes() {
         val phases = VpnState.Phase.entries
-        for (p in phases) for (address in listOf(null, "100.64.0.5")) {
-            assertEquals(InboundState.Off, inboundState(false, false, p, address)); assertEquals(InboundState.SaveFailed, inboundState(false, true, p, address))
-            for (failed in listOf(false, true)) assertEquals("$p $address", when {
+        for (p in phases) for (address in listOf(null, "100.64.0.5")) for (noIpv4 in listOf(false, true)) {
+            assertEquals(InboundState.Off, inboundState(false, false, p, address, noIpv4)); assertEquals(InboundState.SaveFailed, inboundState(false, true, p, address, noIpv4))
+            for (failed in listOf(false, true)) assertEquals("$p $address $noIpv4", when {
                 p == VpnState.Phase.Off -> InboundState.UnbraidOff
                 p == VpnState.Phase.Paused -> InboundState.Paused
                 p == VpnState.Phase.On && address != null -> InboundState.Open
+                p == VpnState.Phase.On && noIpv4 -> InboundState.NoIpv4
                 else -> InboundState.Waiting
-            }, inboundState(true, failed, p, address))
+            }, inboundState(true, failed, p, address, noIpv4))
         }
-    }
-
-    @Test fun aTunnelTakesAllOfIpv6OrHasNoAddressThere() {
-        checkInet6(0, false, emptyList(), 0); checkInet6(0, true, emptyList(), 2); checkInet6(1, true, listOf("::/0"), 0); checkInet6(1, true, listOf("fd00::/8", "::/0"), 0)
-        for (bad in listOf({ checkInet6(1, false, listOf("::/0"), 0) }, { checkInet6(1, true, emptyList(), 0) }, { checkInet6(1, true, listOf("fd7a::/16"), 0) }, { checkInet6(1, true, listOf("::/0"), 1) }))
-            assertThrows(IllegalStateException::class.java) { bad() }
     }
 
     @Test fun theTunnelsOwnAddressComesLast() {
@@ -371,7 +398,7 @@ class InboundGateTest {
         before("private fun apply(", "shutInbound()", "Libbox.checkConfig")
         before("private fun lose(", "shutInbound()", "block()")
         before("private fun stopEngine(", "shutInbound()", "health?.cancel()")
-        before("private fun closeTs(", "shutInbound()", "taildrop.retire()")
+        before("private fun closeTs(", "shutInbound()", "taildrop.retire()"); before("private fun closeTs(", "ts = null", "if (current === this) inboundGate.noIpv4.value = false")
         before("private fun withdrawTailscale(", "tsRouting = null", "closeTs()")
         before("override fun onStartCommand(", "stopDelivered = true; endPause() }", "shutInbound()"); before("override fun onStartCommand(", "shutInbound()", "val timedWhilePaused")
         assertTrue("if (stopEnds(phase, session == mine, revoked, lost != null && lostFrom == mine, revokedBySystem)) teardown(why)" in body("private fun stoppedOutside("))
@@ -388,16 +415,20 @@ class InboundGateTest {
         assertTrue("val inboundCurrent = { !destroyed && current === this && currentEngine() }" in vpn)
         assertTrue("val currentEngine = { session == mine && state.value.engine == engine && state.value.tsRouting != null }\n" in vpn) // everything else as it was
         assertTrue("if (!inboundCurrent()) return\n                    inboundNode = " in vpn); assertTrue("if (inboundCurrent()) inboundGate.reported(" in vpn)
-        assertTrue("if (inboundCurrent()) { inboundNode = null; inboundGate.address.value = null }" in vpn)
+        assertTrue("if (inboundCurrent()) { inboundNode = null; inboundGate.address.value = null; inboundGate.noIpv4.value = false }" in vpn)
         for (where in listOf("private fun apply(", "private fun stopEngine(")) assertTrue(where, "rejected = null" in body(where)) // what was refused is judged afresh
         assertTrue("inboundAsked.of(null)" in body("private fun stopEngine("))
-        before("private fun letIn(", "!mayServe()) return\n", "if (inboundGate.running != null && refusedShuts(rejected, "); before("private fun letIn(", "refusedShuts(", "shutInbound()"); before("private fun letIn(", "shutInbound()", "val choice = ")
+        before("private fun letIn(", "!mayServe()) return\n", "val refused = rejected\n"); before("private fun letIn(", "// wakes this again", "val choice = ")
+        assertTrue("if (inboundGate.running != null && refused != null && refusedShuts(refused, store.settledSetup() to store.accounts.value, applied to appliedAccounts)) {\n" +
+            "            shutInbound() // wakes this again, with nothing open\n            return\n        }\n" in body("private fun letIn("))
         before("private fun letIn(", "store.settledSetup() // a change closes", "inboundAsked.of(wanted")
         assertTrue("if (!due) { if (moved) inboundAsked.of(null); inboundGate.wake() }" in vpn); assertTrue("val moved = rejected?.same(s, a) == false\n" in vpn) // what was refused was put back
         assertTrue("if (pending != tsLoginPending) { tsLoginPending = pending; tsLoginTurns++ }" in vpn); assertTrue("login: Int = tsLoginTurns)" in vpn)
         before("override fun onDestroy(", "destroyed = true", "shutInbound()")
         before("override fun onDestroy(", "shutInbound()", "current = null")
-        before("override fun openTun(", "checkInet6(", "Builder()")
+        before("override fun openTun(", "check(listOf(o.inet6Address, o.inet6RouteAddress, o.inet6RouteExcludeAddress).none { it.hasNext() })", "Builder()")
+        assertTrue("val node = reportedNode(engine, generation, self, ep.selfUserID)\n" in vpn); assertTrue("inboundGate.noIpv4.value = running && node == null && !self?.ips.isNullOrEmpty()\n" in vpn)
+        assertTrue("to.user, Strings(listOfNotNull(to.ip4, to.ip6)))" in vpn); assertTrue("InboundOwner.of(local, inboundGate.running," in vpn)
         assertEquals(1, Regex("inboundGate\\.open\\(").findAll(vpn).count()); assertEquals(1, Regex("\\bletIn\\(\\)").findAll(vpn.replace("fun letIn()", "")).count())
         assertTrue("lock.withLock { letIn() }" in vpn)
         val letIn = body("private fun letIn("); val may = letIn.substringAfter("inboundGate.open(")

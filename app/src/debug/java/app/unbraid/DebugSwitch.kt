@@ -43,10 +43,10 @@ class DebugSwitch : BroadcastReceiver() {
 
     private fun state(): String {
         val store = Unbraid.store; val vpn = UnbraidVpn.state.value; val wanted = store.inboundChoice.value.choice
-        val state = inboundState(wanted, store.inboundSaveFailed.value, vpn.phase, UnbraidVpn.inboundOpen.value)
+        val state = inboundState(wanted, store.inboundSaveFailed.value, vpn.phase, UnbraidVpn.inboundOpen.value, UnbraidVpn.inboundNoIpv4.value)
         val reason = when (state) {
             InboundState.Open -> "ok"; InboundState.Off, InboundState.SaveFailed -> "off"; InboundState.Waiting -> "waiting-tailscale"
-            InboundState.Paused -> "paused"; InboundState.UnbraidOff -> "unbraid-off"
+            InboundState.Paused -> "paused"; InboundState.UnbraidOff -> "unbraid-off"; InboundState.NoIpv4 -> "no-ipv4"
         }
         return "state open=${state == InboundState.Open} wanted=$wanted reason=$reason instance=${vpn.engine}"
     }

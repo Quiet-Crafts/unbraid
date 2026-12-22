@@ -632,9 +632,9 @@ object Compiler {
             putJsonArray("inbounds") {
                 add(buildJsonObject {
                     put("type", "tun"); put("tag", "tun")
-                    // Reached from the tailnet, the tunnel has the phone's addresses there too, so the engine can tell whose
-                    // connections come from them. Its own stays first: the DNS address and the broadcast address follow from it.
-                    put("address", JsonArray(listOfNotNull("$TUN_ADDR/$TUN_PREFIX", inbound?.let { "${it.ip4}/32" }, inbound?.ip6?.let { "$it/128" }).map(::JsonPrimitive)))
+                    // Reached from the tailnet, the tunnel has the phone's IPv4 address there too: incoming connections use IPv4.
+                    // Its own stays first: the DNS address and the broadcast address follow from it.
+                    put("address", JsonArray(listOfNotNull("$TUN_ADDR/$TUN_PREFIX", inbound?.let { "${it.ip4}/32" }).map(::JsonPrimitive)))
                     put("mtu", if (inbound == null) 9000 else 1280) // the tailnet's own
                     put("auto_route", true)
                     put("strict_route", true)
@@ -648,14 +648,11 @@ object Compiler {
                     // Under system lockdown Android drops anything that bypasses the TUN, so LAN goes through `direct` instead.
                     // With an app on Block too, unless the user lets the LAN be: it stays inside (and goes out through `direct`),
                     // or that app could still reach the devices around it past every rule here.
-                    val lanOut = s.prefs.lan && !i.lockdown && (barred.isEmpty() || !s.prefs.blockLan)
-                    // LAN never enters the tunnel: Android sends it straight to Wi-Fi. Home subnets reached
-                    // through a tunnel stay routed, because the more specific route wins.
-                    val home = if (!lanOut) emptyList() else (if (homeTs) homeSubnets(s) else emptyList()) + (homeWg?.let(::homeCidrs) ?: emptyList())
-                    // A tunnel with an IPv6 address takes all of IPv6, whatever the LAN setting: none may pass beside it.
-                    if (lanOut || inbound != null)
-                        put("route_address", JsonArray((listOfNotNull("0.0.0.0/0", inbound?.ip6?.let { "::/0" }) + home).map(::JsonPrimitive)))
-                    if (lanOut) {
+                    if (s.prefs.lan && !i.lockdown && (barred.isEmpty() || !s.prefs.blockLan)) {
+                        // LAN never enters the tunnel: Android sends it straight to Wi-Fi. Home subnets reached
+                        // through a tunnel stay routed, because the more specific route wins.
+                        val home = (if (homeTs) homeSubnets(s) else emptyList()) + (homeWg?.let(::homeCidrs) ?: emptyList())
+                        put("route_address", JsonArray((listOf("0.0.0.0/0") + home).map(::JsonPrimitive)))
                         // Android applies exclusions after inclusions, so an exclusion equal to a home prefix would win.
                         put("route_exclude_address", JsonArray((LAN - home.toSet()).map(::JsonPrimitive)))
                     }
@@ -720,9 +717,6 @@ object Compiler {
                     val tunnels = active.filter { shared[it.id] == "r-${it.id}" && (i.links[it.id] is WgLink || i.links[it.id] is OvpnLink) }.map { tag(it.id) } +
                         listOfNotNull("home-wg".takeIf { homeWg != null }, TS_TAG.takeIf { ts })
                     if (tunnels.isNotEmpty()) add(obj("inbound" to JsonArray(tunnels.map(::JsonPrimitive)), "action" to "reject"))
-                    // Apps connect over IPv4 only, as names are answered: with an IPv6 address on the tunnel, what an app
-                    // starts over IPv6 is refused here. Answers to the tailnet's devices never come this far.
-                    if (inbound?.ip6 != null) add(obj("inbound" to arr("tun"), "ip_version" to 6, "action" to "reject", "no_drop" to true))
                     // An app on Block gets nothing, on any route: before its lookups are taken over, the home network, the LAN, a
                     // website's route and its own.
                     if (deniedOwners.isNotEmpty()) add(obj("package_name" to deniedOwners, "action" to "reject", "no_drop" to true))
