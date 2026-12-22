@@ -61,8 +61,11 @@ class ScreensWiringTest {
             "if (home.tailscale) inboundHub(tsStatus, inbound) else")) assertTrue(part, s.contains(part))
     }
 
-    /** The switch goes straight to the store, on the tap's own thread; what that does is tested in [StoreTest]. */
-    @Test fun aTapOnTheIncomingSwitchGoesToTheStore() = assertTrue(src("ui/Ui.kt").contains("    fun setInbound(on: Boolean) { store.tapInbound(on, viewModelScope) }\n"))
+    /** The switch goes straight to the store, on the tap's own thread, and the tap's number straight to where On is saved; what they do is tested in [StoreTest]. */
+    @Test fun aTapOnTheIncomingSwitchGoesToTheStore() {
+        assertTrue(src("ui/Ui.kt").contains("    fun setInbound(on: Boolean) { store.tapInbound(on, viewModelScope) }\n"))
+        assertTrue(src("data/Store.kt").contains(" else inbound.turnOn(at) }\n"))
+    }
 
     /** The help shows the line about who sees the address; its words are checked in [InboundScreenTest]. */
     @Test fun theIncomingHelpShowsTheLineAboutTheAddress() = assertTrue(src("ui/Inbound.kt").substringAfter("fun InboundHelp(").contains("SheetLine(Icons.eye, INBOUND_SEEN)"))

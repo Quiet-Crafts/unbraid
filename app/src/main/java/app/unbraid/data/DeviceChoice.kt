@@ -71,10 +71,10 @@ internal class DeviceChoice(private val file: File, save: (String) -> Boolean, p
 
     /**
      * Needs [allowed], a node kept here and no revocation still unsettled, and is published only once the file is on disk and
-     * nothing was revoked meanwhile; false otherwise, still off. [fresh] runs first unless it is on already.
+     * nothing was revoked since [asked], the count when On was asked for; false otherwise, still off. [fresh] runs first unless
+     * it is on already.
      */
-    fun turnOn(fresh: () -> Unit = {}): Boolean {
-        val asked = now.value.generation // any revocation from here on wins
+    fun turnOn(asked: Long = now.value.generation, fresh: () -> Unit = {}): Boolean {
         if (unsettled && !settle()) return false
         val gen = synchronized(lock) { now.value.generation.also { if (!allowed() || holds > 0 || !asReleased && it != asked) return false } }
         if (!now.value.choice) fresh()

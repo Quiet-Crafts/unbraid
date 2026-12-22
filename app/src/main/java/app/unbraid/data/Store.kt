@@ -1020,7 +1020,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     fun tapInbound(on: Boolean, scope: CoroutineScope, io: CoroutineDispatcher = Dispatchers.IO): Job {
         if (!on) { inbound.fence(); inboundFenced() }
         val at = inbound.now.value.generation
-        return scope.launch(io, start = CoroutineStart.ATOMIC) { if (!on) inbound.settle() else if (inbound.now.value.generation == at) inbound.turnOn() }
+        return scope.launch(io, start = CoroutineStart.ATOMIC) { if (!on) inbound.settle() else inbound.turnOn(at) }
     }
 
     /** What the engine is started with: null while the choice or Reach is off, or until [inboundSelf] saw this phone's addresses. */

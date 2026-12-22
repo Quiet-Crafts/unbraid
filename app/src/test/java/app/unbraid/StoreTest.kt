@@ -2225,6 +2225,19 @@ class StoreTest {
         s.tapInbound(false, screen, io); io.run(); assertOff("on, then off", dir, s)
     }
 
+    /** An On answers for the number of its tap: an Off since then wins, whether its file is done or not, and also one that comes while the On is at work. */
+    @Test fun anOnAnswersForItsTap() {
+        for (settled in listOf(false, true)) {
+            val (dir, s) = reached(); val at = gen(s); s.inbound.fence(); if (settled) assertTrue(s.inbound.settle())
+            assertFalse(s.inbound.turnOn(at)); assertOff("settled $settled", dir, s); assertTrue(s.inbound.turnOn(gen(s)))
+        }
+        // The On first finishes an earlier Off, and the next Off comes right then.
+        val (dir, s) = reached(); val screen = CoroutineScope(Job()); val io = Later(); var once = true
+        s.tapInbound(false, screen, Later()) // its file waits for ever
+        s.inbound.truncate = { if (once) { once = false; s.tapInbound(false, screen, io) }; false }
+        s.tapInbound(true, screen, io); io.run(); assertFalse(once); assertOff("the later Off", dir, s)
+    }
+
     /** Two nodes reporting at once: the first is taken, the other takes the choice back. */
     @Test fun reportsOfTwoNodesAreTakenOneByOne() {
         val (dir, s) = withNode(); assertTrue(s.setInbound(true)); val at = gen(s)
