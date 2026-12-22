@@ -212,7 +212,7 @@ object Widgets {
     private fun open(ctx: Context) = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
     private fun routesIntent(ctx: Context) = Intent(ctx, MainActivity::class.java).setAction(app.unbraid.WIDGET_ROUTES)
 
-    /** The button: what it says ([short] on the 1x1), its icon and colours, and what it sends ([does] null = it opens the app). */
+    /** The button: what it says ([short] on the 1x1), its icon and colours, and what it does (null = it opens the app). */
     private class Act(val label: String, val short: String, val icon: Int, val fill: Int, val ink: Int, val does: String?)
 
     private fun act(g: Glance) = when {
@@ -271,7 +271,9 @@ object Widgets {
         setOnClickPendingIntent(android.R.id.background, open)
         // Without VPN consent only the app can ask for it, so the button opens it too.
         setOnClickPendingIntent(R.id.actionArea, a.does?.takeIf { VpnService.prepare(ctx) == null }?.let { d ->
-            PendingIntent.getBroadcast(ctx, d.hashCode(), Intent(ctx, StatusWidget.Action::class.java).putExtra("do", d), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            // A pause drops every connection: asked first, in a window of its own.
+            if (d == "pause") PendingIntent.getActivity(ctx, 2, Intent(ctx, app.unbraid.ui.PauseActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+            else PendingIntent.getBroadcast(ctx, d.hashCode(), Intent(ctx, StatusWidget.Action::class.java).putExtra("do", d), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         } ?: open)
     }
 
@@ -419,13 +421,10 @@ abstract class GlanceWidget : AppWidgetProvider() {
 
 /** 1x1: the status badge, the profile in use, and one action. */
 class StatusWidget : GlanceWidget() {
-    /** Not exported: only the widgets' own PendingIntents reach it, so no other app can switch the VPN off. */
+    /** Not exported: only the widgets' own PendingIntents reach it, so no other app can switch the VPN on. */
     class Action : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
-            when (intent.getStringExtra("do")) {
-                "pause" -> UnbraidVpn.pause(ctx, Widgets.PAUSE)
-                "connect" -> UnbraidVpn.start(ctx)
-            }
+            if (intent.getStringExtra("do") == "connect") UnbraidVpn.start(ctx)
         }
     }
 }

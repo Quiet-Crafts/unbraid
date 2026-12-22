@@ -44,6 +44,15 @@
             </intent-filter>
         </activity>
 
+        <!-- The widgets' question before a pause: only their own buttons open it. -->
+        <activity
+            android:name=".ui.PauseActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:taskAffinity=""
+            android:theme="@style/Unbraid.Prompt" />
+
         <!--
           The system's share target for sending files over Tailscale. Off until unbraid turns it on (only while sending files
           is allowed), exported because other apps start it; it reads nothing of a share until every condition holds.
