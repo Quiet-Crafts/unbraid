@@ -78,5 +78,20 @@ internal class KeptTunnel<T : Any>(private val on: Boolean = KEEP_TUNNEL) {
     companion object {
         /** In ms, below the engine's own instanceUseLimit of 2 s (daemon/started_service.go), which starts later. */
         const val LIMIT = 1_900L
+
+        /** As many packets as Android's tunnel holds. */
+        const val HOLDS = 500
     }
+}
+
+/**
+ * A kept tunnel starts empty, as a new one does. [take]s one packet after the other out of it, [KeptTunnel.HOLDS] at most, and
+ * returns how many. It never has to wait for one: asked each time first whether there is [more]. Whatever fails is thrown.
+ */
+internal fun emptyTunnel(more: () -> Boolean, take: () -> Int): Int {
+    repeat(KeptTunnel.HOLDS) { n ->
+        if (!more()) return n
+        check(take() > 0) { "nothing came out" }
+    }
+    return KeptTunnel.HOLDS
 }

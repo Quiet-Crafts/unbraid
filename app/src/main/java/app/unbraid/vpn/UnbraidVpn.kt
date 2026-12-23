@@ -24,6 +24,9 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.os.Process
 import android.provider.Settings
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import android.util.Log
 import androidx.core.content.ContextCompat
 import app.unbraid.MainActivity
@@ -2802,11 +2805,14 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val interim = if (tun != null && moved.isNotEmpty()) establish(out - moved).also { tun?.close(); tun = it; leftOut = out - moved } else null
         // The tunnel in place stays if a new one would be the same, also at a second look at the user ids. Then Android
         // is asked: null is what a Builder starts with, so it changes nothing, and the answer is yes only while the tunnel is
-        // up and ours. The engine last: yes once nothing else reads it, and it takes that as our word that it stays.
+        // up and ours. Then the engine: yes once nothing else reads it. Only after that, and last, the tunnel is emptied. If
+        // that fails a new one is built all the same, which the engine knows by its descriptor: the old one is still open then.
         val made = policy.input?.let { TunState(spec, ids, counted, it) }
-        val stays = tun?.takeIf { interim == null && kept.take(it, made, SystemClock.elapsedRealtime(), { userIds() == ids && out.all(::allowed) }, { setUnderlyingNetworks(null) }, { checkPolicy(); o.keepTunnel() }) }
-        Log.i(TAG, "tunnel ${if (stays != null) "kept" else "new"}, ${kept.waited(SystemClock.elapsedRealtime())} ms")
-        // After a yes no other tunnel is built. What is remembered of the apps left out is still right: only a tunnel built
+        var takenOut = 0
+        val stays = tun?.takeIf { interim == null && kept.take(it, made, SystemClock.elapsedRealtime(), { userIds() == ids && out.all(::allowed) }, { setUnderlyingNetworks(null) }, { checkPolicy(); o.keepTunnel() },
+            { takenOut = emptied(it, spec.mtu); true }) }
+        Log.i(TAG, "tunnel ${if (stays != null) "kept" else "new"}, ${kept.waited(SystemClock.elapsedRealtime())} ms${if (stays != null) ", $takenOut packets taken out" else ""}")
+        // After the last yes no other tunnel is built. What is remembered of the apps left out is still right: only a tunnel built
         // without a change of them has a note.
         if (stays != null && made != null) {
             checkPolicy()
@@ -2835,6 +2841,14 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         if (made != null && changed.isEmpty()) kept.opened(pfd, made, refused)
         return pfd.fd
     }
+    /** How many packets came out of the [tunnel], which nothing else reads meanwhile and which stays open. None is larger than its [mtu]. */
+    private fun emptied(tunnel: ParcelFileDescriptor, mtu: Int): Int = runCatching {
+        val packet = ByteArray(mtu)
+        val asked = arrayOf(StructPollfd().apply { fd = tunnel.fileDescriptor; events = OsConstants.POLLIN.toShort() })
+        // Read only after the plain answer that a packet is there: with any other, a read could wait.
+        emptyTunnel({ Os.poll(asked, 0) > 0 && (asked[0].revents == asked[0].events || error("not readable")) }) { Os.read(tunnel.fileDescriptor, packet, 0, mtu) }
+    }.onFailure { Log.w(TAG, "tunnel not emptied: ${logLine(it)}") }.getOrThrow()
+
     private fun uidOf(pkg: String) = runCatching { packageManager.getPackageUid(pkg, 0) }.getOrDefault(-1)
     /** The user id each app left out had when a tunnel was last built with it installed. */
     private val knownIds = java.util.concurrent.ConcurrentHashMap<String, Int>()

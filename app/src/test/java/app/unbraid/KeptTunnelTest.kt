@@ -18,6 +18,7 @@ import app.unbraid.vpn.KEEP_TUNNEL
 import app.unbraid.vpn.KeptTunnel
 import app.unbraid.vpn.TunSpec
 import app.unbraid.vpn.TunState
+import app.unbraid.vpn.emptyTunnel
 import java.io.File
 import java.lang.reflect.Modifier
 import kotlinx.serialization.json.Json
@@ -165,6 +166,61 @@ class KeptTunnelTest {
         next(); kept.forget(); assertFalse(take())
     }
 
+    // ---- a kept tunnel starts empty -----------------------------------------------------------------
+
+    /** A tunnel with [waiting] packets in it, whose read fails once [failsAfter] have come out. A read with nothing there would wait. */
+    private inner class Filled(var waiting: Int, val failsAfter: Int = -1) {
+        var takenOut = 0
+        fun empty() = emptyTunnel({ waiting > 0 || takenOut == failsAfter }) {
+            if (takenOut == failsAfter) error("gone")
+            assertTrue("read with nothing there", waiting > 0); waiting--; takenOut++; 40
+        }
+        /** As the service asks: the emptying last, after what the [engine] answers. */
+        fun keeps(state: TunState? = this@KeptTunnelTest.state, now: Long = 1_000, tunnel: Any? = this@KeptTunnelTest.tunnel, k: KeptTunnel<Any> = kept, engine: () -> Boolean = { true }) =
+            k.take(tunnel, state, now, engine, { empty(); true })
+    }
+
+    @Test fun emptyingStopsWhenNothingIsLeft() {
+        for (n in listOf(0, 1, 37, 499, 500)) Filled(n).run { assertEquals(n, empty()); assertEquals(0, waiting) }
+    }
+
+    /** Apps may go on sending: then it still ends. */
+    @Test fun emptyingTakesNoMoreThanATunnelHolds() {
+        val busy = Filled(100_000)
+        assertEquals(500, busy.empty()); assertEquals(500, busy.takenOut)
+    }
+
+    @Test fun aTunnelThatCannotBeEmptiedIsReplaced() {
+        for (after in listOf(0, 3, 10)) { next(); val t = Filled(10, failsAfter = after); assertFalse("failed after $after", t.keeps()); assertEquals(after, t.takenOut) }
+        next(); assertFalse("a read that gives nothing", kept.take(tunnel, state, 1_000, { emptyTunnel({ true }) { 0 }; true }))
+        next(); assertFalse("no plain answer", kept.take(tunnel, state, 1_000, { emptyTunnel({ error("not readable") }) { 40 }; true }))
+    }
+
+    /** Only once everything else has said yes, and never when a new one is built. */
+    @Test fun onlyATunnelThatStaysIsEmptied() {
+        val off = KeptTunnel<Any>(on = false)
+        val built = mapOf<String, (Filled) -> Boolean>(
+            "something differs" to { it.keeps(state = state.copy(counted = 5)) },
+            "a slow start" to { it.keeps(now = 1_000 + KeptTunnel.LIMIT) },
+            "another tunnel" to { it.keeps(tunnel = Any()) },
+            "none in place" to { it.keeps(tunnel = null) },
+            "no input" to { it.keeps(state = null) },
+            "the engine says no" to { it.keeps { false } },
+            "the engine can't say" to { it.keeps { error("stopping") } },
+            "ended right after the engine's yes" to { it.keeps { kept.forget(); true } },
+            "switched off" to { ran(off); off.starting(1_000); it.keeps(k = off) },
+        )
+        for ((what, stays) in built) { next(); val t = Filled(5); assertFalse(what, stays(t)); assertEquals(what, 0, t.takenOut) }
+        next(); val t = Filled(5); assertTrue(t.keeps()); assertEquals(5, t.takenOut)
+    }
+
+    /** By the service's text: asked first each time, without waiting, and nothing there closes the tunnel, which goes on to the engine. */
+    @Test fun theTunnelStaysOpenWhileItIsEmptied() {
+        val emptied = File("src/main/java/app/unbraid/vpn/UnbraidVpn.kt").readText().substringAfter("private fun emptied(", "").substringBefore(".onFailure")
+        assertTrue("emptyTunnel({ Os.poll(asked, 0) > 0 && (asked[0].revents == asked[0].events || error(\"not readable\")) }) { Os.read(tunnel.fileDescriptor, packet, 0, mtu) }" in emptied)
+        assertFalse(emptied, Regex("[cC]lose|Stream|detach|\\.use\\b").containsMatchIn(emptied))
+    }
+
     // ---- what changes the tunnel, by the config ---------------------------------------------------
 
     private val key = "aGVsbG8taGVsbG8taGVsbG8taGVsbG8taGVsbG8tMTI="
@@ -264,11 +320,13 @@ class KeptTunnelTest {
 
         val open = "override fun openTun("
         inOrder(open, "prepare(this) != null", "val counted = installs.get()", "fun userIds() = out.associateWith(::uidOf)", "val ids = userIds()",
-            // The user ids once more, then Android's answer, and the engine's last: after its yes nothing else is built.
-            "interim == null && kept.take(it, made, SystemClock.elapsedRealtime(), { userIds() == ids && out.all(::allowed) }, { setUnderlyingNetworks(null) }, { checkPolicy(); o.keepTunnel() }) }", "checkPolicy()", "kept.opened(stays, made, emptySet())", "return stays.fd",
+            // The user ids once more, then Android's answer, then the engine's. Emptied only after its yes, and last: then nothing else is built.
+            "interim == null && kept.take(it, made, SystemClock.elapsedRealtime(), { userIds() == ids && out.all(::allowed) }, { setUnderlyingNetworks(null) }, { checkPolicy(); o.keepTunnel() },",
+            "{ takenOut = emptied(it, spec.mtu); true }) }", "Log.i(TAG, \"tunnel ", "checkPolicy()", "kept.opened(stays, made, emptySet())", "return stays.fd",
             "establish(out)", "val after = userIds()", "checkPolicy()", "if (made != null && changed.isEmpty()) kept.opened(pfd, made, refused)", "return pfd.fd")
         assertTrue("val made = policy.input?.let { TunState(spec, ids, counted, it) }" in body(open))
         assertEquals("the engine is asked in one place", 1, Regex("\\bkeepTunnel\\(").findAll(vpn).count())
+        assertEquals("and so is the emptying", 1, Regex("(?<!fun )\\bemptied\\(").findAll(vpn).count())
         assertEquals(1, Regex("kept\\.take\\(").findAll(vpn).count()); assertEquals(2, Regex("kept\\.opened\\(").findAll(vpn).count())
         // The Builder is told nothing that isn't compared: every value comes from the list, apart from three that never change.
         val builder = body(open).substringAfter("fun builder(t: TunSpec) = ").substringBefore("\n        }\n")
