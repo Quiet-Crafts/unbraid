@@ -2785,7 +2785,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // with, so it changes nothing, and the answer is yes only while the tunnel is up and ours.
         val made = policy.input?.let { TunState(spec, ids, counted, it) }
         val stays = tun?.takeIf { interim == null && kept.take(it, made, SystemClock.elapsedRealtime()) { setUnderlyingNetworks(null) } }
-        if (stays != null) Log.i(TAG, "tunnel kept")
+        Log.i(TAG, "tunnel ${if (stays != null) "kept" else "new"}, ${kept.waited(SystemClock.elapsedRealtime())} ms")
         var pfd = stays ?: establish(out).also { tun?.close(); tun = it; leftOut = out }
         // Looked up again: an app installed or removed while the tunnel was built may have met the builder with another id.
         val after = out.associateWith(::uidOf).filterValues { it >= 0 }
@@ -2793,6 +2793,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val changed = (after.keys + ids.keys).filterTo(HashSet()) { after[it] != ids[it] }
         changed += out.filterNot(::allowed)
         if (changed.isNotEmpty()) {
+            if (stays != null) Log.i(TAG, "tunnel new after all")
             val safe = establish(out - changed)
             pfd.close()
             tun = safe
@@ -2887,7 +2888,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     // ---- CommandServerHandler -------------------------------------------------------------------
 
-    override fun serviceStop() = stoppedOutside("$APP's VPN was stopped from outside the app.")
+    override fun serviceStop() {
+        kept.forget()
+        stoppedOutside("$APP's VPN was stopped from outside the app.")
+    }
     override fun serviceReload() { scope.launch { reload() } }
     override fun getSystemProxyStatus() = null
     override fun setSystemProxyEnabled(enabled: Boolean) {}
