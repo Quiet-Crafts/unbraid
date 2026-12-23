@@ -8,17 +8,16 @@ import app.unbraid.data.Home
 import app.unbraid.data.Location
 import app.unbraid.data.Nord
 import app.unbraid.data.Prefs
+import app.unbraid.data.Profile
 import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
-import app.unbraid.data.Socks5Profile
 import app.unbraid.data.WgLink
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.KEEP_TUNNEL
 import app.unbraid.vpn.KeptTunnel
 import app.unbraid.vpn.TunSpec
 import app.unbraid.vpn.TunState
-import app.unbraid.vpn.rememberedNames
 import java.io.File
 import java.lang.reflect.Modifier
 import kotlinx.serialization.json.Json
@@ -33,13 +32,15 @@ import org.junit.Test
 /** When an engine started again goes on with the tunnel in place ([KeptTunnel]), and when it gets a new one. */
 class KeptTunnelTest {
     private val spec = TunSpec(9000, listOf("172.19.0.1" to 30), listOf("172.19.0.2"), "corp.ts.net", listOf("0.0.0.0" to 0), listOf("192.168.0.0" to 16), emptyList(), listOf("com.a", "com.b"))
-    private val state = TunState(spec, mapOf("com.a" to 10001, "com.b" to 10002), 4, false, listOf("corp.ts.net", true))
+    private val state = TunState(spec, mapOf("com.a" to 10001, "com.b" to 10002), 4, false, 3)
     private val kept = KeptTunnel<Any>(on = true)
     private val tunnel = Any()
     private var asked = 0
-    private fun take(tunnel: Any? = this.tunnel, state: TunState? = this.state, now: Long = 1_000, ours: () -> Boolean = { true }) = kept.take(tunnel, state, now) { asked++; ours() }
+    private fun take(tunnel: Any? = this.tunnel, state: TunState? = this.state, now: Long = 1_000, ours: () -> Boolean = { true }) = kept.take(tunnel, state, now, { asked++; ours() })
     /** An engine runs on [tunnel], and the next one is being started since 1000 - [ago]. */
-    private fun next(ago: Long = 0) { kept.opened(tunnel, state); kept.starting(1_000 - ago) }
+    private fun next(ago: Long = 0) { ran(); kept.starting(1_000 - ago) }
+    /** One start that went well, up to its tunnel. */
+    private fun ran(k: KeptTunnel<Any> = kept, state: TunState = this.state, refused: Set<String> = emptySet()) { k.starting(0); k.opened(tunnel, state, refused) }
 
     @Test fun theSameTunnelStaysOverAnyNumberOfStarts() {
         kept.starting(1_000); assertFalse("nothing was built yet", take())
@@ -51,7 +52,7 @@ class KeptTunnelTest {
     @Test fun everyDifferenceGetsANewTunnel() {
         val specs = listOf(spec.copy(mtu = 1280), spec.copy(addresses = spec.addresses + ("100.64.0.5" to 32)), spec.copy(dns = emptyList()), spec.copy(search = null),
             spec.copy(routes = spec.routes + ("192.168.7.0" to 24)), spec.copy(excluded = emptyList()), spec.copy(only = listOf("com.a")), spec.copy(leftOut = listOf("com.a")))
-        val states = listOf(state.copy(spec = specs[0]), state.copy(ids = state.ids + ("com.b" to 10009)), state.copy(counted = 5), state.copy(lockdown = true), state.copy(names = listOf("corp.ts.net", false)))
+        val states = listOf(state.copy(spec = specs[0]), state.copy(ids = state.ids + ("com.b" to 10009)), state.copy(counted = 5), state.copy(lockdown = true), state.copy(block = 4))
         fun values(c: Class<*>) = c.declaredFields.count { !Modifier.isStatic(it.modifiers) && !it.isSynthetic }
         assertEquals(values(TunSpec::class.java), specs.distinct().size)
         assertEquals(values(TunState::class.java), states.distinct().size)
@@ -70,22 +71,39 @@ class KeptTunnelTest {
 
     /** Whatever put another tunnel in place, or none, wrote no note for it. */
     @Test fun aFailedStartLeavesNoNote() {
-        next(); assertEquals("a start that goes well", 7, kept.start(1_000) { kept.opened(tunnel, state); 7 })
+        next(); assertEquals("a start that goes well", 7, kept.start(1_000) { kept.opened(tunnel, state, emptySet()); 7 })
         kept.starting(1_000); assertTrue(take())
         for (opened in listOf(false, true)) {
-            kept.opened(tunnel, state)
-            val failed = runCatching { kept.start(1_000) { if (opened) kept.opened(tunnel, state); error("refused") } }
+            ran()
+            val failed = runCatching { kept.start(1_000) { if (opened) kept.opened(tunnel, state, emptySet()); error("refused") } }
             assertEquals("refused", failed.exceptionOrNull()?.message)
             assertFalse("failed at once, tunnel opened: $opened", take())
             kept.starting(1_000); assertFalse("the start after it, tunnel opened: $opened", take())
         }
     }
 
-    /** No config lists the only apps inside, and their user ids aren't compared: such a tunnel never stays. */
-    @Test fun aListOfTheOnlyAppsInsideGetsANewTunnel() {
-        val only = state.copy(spec = spec.copy(only = listOf("com.a")))
-        kept.opened(tunnel, only); kept.starting(1_000)
-        assertFalse(take(state = only)); assertEquals(0, asked)
+    /** The engine ends by itself, or Android takes the VPN away, at any moment of a start: before the question, after it, after the tunnel is open. */
+    @Test fun aStartEndedInTheMiddleLeavesNoNote() {
+        for (at in 0..2) {
+            next()
+            if (at == 0) kept.forget()
+            assertEquals("ended at $at", at > 0, take())
+            if (at == 1) kept.forget()
+            kept.opened(tunnel, state, emptySet())
+            if (at == 2) kept.forget()
+            kept.starting(1_000); assertFalse("the start after it, ended at $at", take())
+            kept.opened(tunnel, state, emptySet()); kept.starting(1_000); assertTrue("and the one after that, ended at $at", take())
+        }
+    }
+
+    /** What Android knows of the tunnel has to be known here: else the next start builds a new one, which tries again. */
+    @Test fun aTunnelAndroidMayKnowOtherwiseIsNotNoted() {
+        fun keeps(s: TunState, refused: Set<String> = emptySet()): Boolean { ran(state = s, refused = refused); kept.starting(1_000); return take(state = s) }
+        assertTrue(keeps(state))
+        assertFalse("its Builder refused an installed app", keeps(state, setOf("com.b")))
+        assertFalse("an app left out has no user id, then and now", keeps(state.copy(ids = state.ids - "com.b")))
+        assertFalse("the only apps inside, whose user ids aren't compared", keeps(state.copy(spec = spec.copy(only = listOf("com.a")))))
+        assertTrue("the next one", keeps(state))
     }
 
     @Test fun aNoteIsForItsOwnTunnelOnly() {
@@ -105,7 +123,7 @@ class KeptTunnelTest {
     }
 
     @Test fun switchedOffEveryStartGetsANewTunnel() {
-        fun keeps(k: KeptTunnel<Any>): Boolean { k.opened(tunnel, state); k.starting(1_000); return k.take(tunnel, state, 1_000) { asked++; true } }
+        fun keeps(k: KeptTunnel<Any>): Boolean { ran(k); k.starting(1_000); return k.take(tunnel, state, 1_000, { asked++; true }) }
         val off = KeptTunnel<Any>(on = false)
         repeat(3) { assertFalse(keeps(off)) }
         assertEquals("Android asked although it's off", 0, asked)
@@ -125,8 +143,25 @@ class KeptTunnelTest {
         next(); assertTrue(take())
     }
 
+    /** Each only after a yes of the one before, and none once the note is forgotten: the last one's yes is never taken back. */
+    @Test fun theQuestionsAreAskedInTheirOrder() {
+        for (no in 0..3) for (forget in listOf(false, true)) {
+            next(); val order = ArrayList<Int>()
+            val questions = Array(3) { n -> { order += n; if (n == no && forget) kept.forget(); n != no || forget } }
+            assertEquals("$no, forgotten: $forget", no == 3 || forget && no == 2, kept.take(tunnel, state, 1_000, *questions))
+            assertEquals("$no, forgotten: $forget", (0..minOf(no, 2)).toList(), order)
+        }
+    }
+
+    /** Android's main thread may be the one that forgets, while the question is still being answered. */
+    @Test fun forgettingNeverWaitsForTheQuestion() {
+        next()
+        assertTrue(take { val other = Thread { kept.forget() }; other.start(); other.join(5_000); !other.isAlive })
+        kept.opened(tunnel, state, emptySet()); kept.starting(1_000); assertFalse(take())
+    }
+
     @Test fun anEngineClosedOnItsOwnLeavesNoNote() {
-        kept.opened(tunnel, state); kept.forget(); kept.starting(1_000); assertFalse(take())
+        ran(); kept.forget(); kept.starting(1_000); assertFalse(take())
         next(); kept.forget(); assertFalse(take())
     }
 
@@ -141,7 +176,7 @@ class KeptTunnelTest {
         Compiler.Input(s, links(n) - blocked, "app.unbraid", lockdown, "/tmp/ts", "/tmp/cache.db", suffix, n to "pw", block, blocked, inbound = inbound)
     /** The tunnel as the engine is told of it, and what else the note holds of [i]. */
     private fun tunnel(i: Compiler.Input) = Triple(Json.parseToJsonElement(Compiler.compile(i)).jsonObject["inbounds"]!!.jsonArray.map { it.jsonObject }.single { "\"tun\"" in it["type"].toString() },
-        Compiler.searchDomain(i), TunState(spec, state.ids, state.counted, i).let { it.lockdown to it.names })
+        Compiler.searchDomain(i), TunState(spec, state.ids, state.counted, i).let { it.lockdown to it.block })
 
     /** What people change most, and what the app does by itself, leaves the tunnel alone; the config itself does change. */
     @Test fun anOrdinaryReloadKeepsTheTunnel() {
@@ -189,18 +224,25 @@ class KeptTunnelTest {
         assertEquals("the same one", tunnel(input(inbound = inbound)), tunnel(input(setup.copy(defaultRoute = "us"), inbound = inbound)))
     }
 
-    @Test fun whatDecidesRememberedNamesGetsANewOne() {
+    /** A switch of profiles comes down to who stays outside, and whether anyone is on Block. */
+    @Test fun aProfileWithTheSameAppsOutsideKeepsTheTunnel() {
+        val away = Profile("Away", "us", mapOf("com.a" to "nl", "com.b" to DIRECT, "com.c" to "us"))
+        fun switched(to: Profile): Setup = setup.copy(profiles = listOf(Profile("Home", "nl", setup.apps), to), profile = "Home").use(to.name).also { assertEquals(to.name, it.profile) }
+        assertNotEquals(Compiler.compile(input()), Compiler.compile(input(switched(away))))
+        assertEquals(tunnel(input()), tunnel(input(switched(away))))
+        for ((what, apps) in mapOf("one more outside" to away.apps + ("com.c" to DIRECT), "none outside" to away.apps - "com.b", "one on Block" to away.apps + ("com.c" to BLOCK)))
+            assertNotEquals(what, tunnel(input()), tunnel(input(switched(away.copy(apps = apps)))))
+    }
+
+    /** Android keeps the names it remembers over a new tunnel too, so a changed DNS rule alone doesn't need one. */
+    @Test fun aDnsRuleKeepsTheTunnel() {
+        fun rules(vararg r: DnsRule) = input(setup.copy(prefs = Prefs(dnsRules = r.toList())))
         val rule = DnsRule("lan.example", "10.0.0.53", "ts")
-        fun names(s: Setup = setup, suffix: String? = "corp.ts.net") = input(s, suffix = suffix).rememberedNames()
-        for ((what, n) in mapOf("tailnet" to names(suffix = "other.ts.net"), "no tailnet" to names(suffix = null), "local network" to names(setup.copy(prefs = Prefs(lan = false))), "the local network of blocked apps" to names(setup.copy(prefs = Prefs(blockLan = false))),
-            "the next block of stand-in addresses" to input(block = 4).rememberedNames(),
-            "a DNS rule" to names(setup.copy(prefs = Prefs(dnsRules = listOf(rule)))))) assertNotEquals(what, names(), n)
-        assertNotEquals("a DNS rule's server", names(setup.copy(prefs = Prefs(dnsRules = listOf(rule)))), names(setup.copy(prefs = Prefs(dnsRules = listOf(rule.copy(server = "10.0.0.54"))))))
-        val proxied = setup.copy(routes = setup.routes + Route("socks", socks5 = Socks5Profile("Companion", "127.0.0.1", 10808, "com.proxy", "a".repeat(64))),
-            apps = setup.apps + mapOf("com.a" to "socks", "com.proxy" to DIRECT))
-        assertEquals(setOf("com.proxy"), input(proxied).socksCompanions)
-        assertNotEquals("a proxy app, which asks the phone's own DNS", names(), names(proxied))
-        assertEquals("a filter, a website, a default", names(), names(setup.copy(prefs = Prefs(filter = Filter("own", "tls://dns.example", routes = true)), sites = mapOf("site.example" to "us"), defaultRoute = "us")))
+        assertNotEquals(Compiler.compile(rules()), Compiler.compile(rules(rule)))
+        assertEquals("a new one", tunnel(rules()), tunnel(rules(rule)))
+        assertEquals("another server", tunnel(rules(rule)), tunnel(rules(rule.copy(server = "10.0.0.54"))))
+        assertNotEquals("the next block of stand-in addresses", tunnel(input()), tunnel(input(block = 4)))
+        assertNotEquals("the tailnet's name, which Android is told", tunnel(input()), tunnel(input(suffix = "other.ts.net")))
     }
 
     // ---- how the service uses it ------------------------------------------------------------------
@@ -217,14 +259,16 @@ class KeptTunnelTest {
         // One closes the server that never ran an engine.
         assertEquals(2, Regex("\\.closeService\\(").findAll(vpn).count()); assertTrue("runCatching { it.closeService() }; runCatching { it.close() }; throw e" in vpn)
         inOrder("private fun closeEngine(", "kept.forget()", "server?.closeService()")
-        inOrder("override fun serviceStop() {", "kept.forget()", "stoppedOutside(")
+        inOrder("override fun serviceStop() {", "kept.forget()", "stoppedOutside("); inOrder("override fun onRevoke() {", "kept.forget()", "stoppedOutside(")
         assertEquals("the hold's end, a stop and the cleanup", 3, Regex("(?<!fun )\\bcloseEngine\\(").findAll(vpn).count())
 
         val open = "override fun openTun("
-        inOrder(open, "prepare(this) != null", "val counted = installs.get()", "associateWith(::uidOf)", "interim == null && kept.take(it, made, ", "setUnderlyingNetworks(null)",
-            "stays ?: establish(out)", "val after = out.associateWith(::uidOf)", "checkPolicy()", "if (made != null && changed.isEmpty()) kept.opened(pfd, made)", "return pfd.fd")
+        inOrder(open, "prepare(this) != null", "val counted = installs.get()", "fun userIds() = out.associateWith(::uidOf)", "val ids = userIds()",
+            // The user ids once more before Android's answer: after a yes nothing else is built.
+            "interim == null && kept.take(it, made, SystemClock.elapsedRealtime(), { userIds() == ids && out.all(::allowed) }, { setUnderlyingNetworks(null) }) }", "checkPolicy()", "kept.opened(stays, made, emptySet())", "return stays.fd",
+            "establish(out)", "val after = userIds()", "checkPolicy()", "if (made != null && changed.isEmpty()) kept.opened(pfd, made, refused)", "return pfd.fd")
         assertTrue("val made = policy.input?.let { TunState(spec, ids, counted, it) }" in body(open))
-        assertEquals(1, Regex("kept\\.take\\(").findAll(vpn).count()); assertEquals(1, Regex("kept\\.opened\\(").findAll(vpn).count())
+        assertEquals(1, Regex("kept\\.take\\(").findAll(vpn).count()); assertEquals(2, Regex("kept\\.opened\\(").findAll(vpn).count())
         // The Builder is told nothing that isn't compared: every value comes from the list, apart from three that never change.
         val builder = body(open).substringAfter("fun builder(t: TunSpec) = ").substringBefore("\n        }\n")
         assertTrue(builder.startsWith("Builder().setSession(\"\$APP\").setMetered(false).setMtu(t.mtu).also { b ->\n"))
@@ -240,8 +284,35 @@ class KeptTunnelTest {
         for (never in listOf("setHttpProxy", "allowBypass", "allowFamily", "setBlocking", "setConfigureIntent")) assertEquals(never, 0, said(never))
         assertEquals(2, app.split("Builder().setSession(\"\$APP\").setMetered(false)").size - 1)
         assertEquals(2, said("setSession")); assertEquals(2, said("setMetered"))
-        assertEquals("only as the question", 1, said("setUnderlyingNetworks")); assertTrue("setUnderlyingNetworks(null)" in vpn)
+        assertEquals("only as the question, here and for the tunnel that blocks", 2, said("setUnderlyingNetworks")); assertEquals(2, vpn.split("setUnderlyingNetworks(null)").size - 1)
+        // An app the Builder of this very tunnel refused is remembered, so that no such tunnel is noted.
+        assertTrue(calls.any { it.trim() == "t.leftOut.forEach { if (runCatching { b.addDisallowedApplication(it) }.isFailure) refused += it }" })
+        inOrder(open, "refused.clear()", "val builder = builder(spec.copy(leftOut = excluded))")
+        // Of this instance of the service only: another has its own engine and tunnel.
+        assertTrue("\n    private val kept = KeptTunnel<android.os.ParcelFileDescriptor>()\n" in vpn); assertFalse("KeptTunnel" in body("\n    companion object {"))
         assertEquals("one Builder here, one for the tunnel that blocks", 2, Regex("(?<![.\\w])Builder\\(\\)").findAll(vpn).count())
         assertTrue("val builder = builder(spec.copy(leftOut = excluded))" in body(open))
+    }
+
+    /** By its text: a VPN that Android took away stays away until the next connection. */
+    @Test fun aVpnTakenAwayIsNotSetUpAgain() {
+        val vpn = File("src/main/java/app/unbraid/vpn/UnbraidVpn.kt").readText()
+        fun body(start: String, end: String = "\n    }\n") = vpn.substringAfter(start, "").substringBefore(end).also { assertTrue(start, it.isNotEmpty()) }
+        fun inOrder(where: String, text: String, vararg parts: String) { var at = -1; for (p in parts) { val next = text.indexOf(p, at + 1); assertTrue("$where: $p", next > at); at = next } }
+        assertTrue("\n    private val taken get() = revokedSession == session\n" in vpn)
+        val open = body("override fun openTun(")
+        // Checked before the permission is asked for, and again right before and after a tunnel is built. The permission is asked
+        // for only while no tunnel of ours is up: otherwise establish() says whether the VPN is still ours.
+        inOrder("openTun", open, "fun checkPolicy() {", "if (taken) error(", "        checkPolicy()", "        if (tun == null && prepare(this) != null) error(", "fun establish(", "checkPolicy()", "builder.establish() ?: error(", "try { checkPolicy() }",
+            "if (destroyed || taken || tunPolicy !== policy) pfd.close()", "if (stays != null && made != null) {", "checkPolicy()", "return stays.fd")
+        assertEquals(1, Regex("\\bprepare\\(").findAll(open.lines().joinToString("\n") { it.substringBefore("//") }).count())
+        val block = body("private fun block(): Boolean {")
+        inOrder("block", block, "kept.forget()", "        if (taken) return false", "            if (taken) return false", "blockingTun(out) ?: return false", "if (taken) { b.close(); return false }", "tun = b",
+            "tun != null && !taken && runCatching { setUnderlyingNetworks(null) }")
+        assertFalse("prepare(" in block)
+        inOrder("onRevoke", body("override fun onRevoke() {"), "revokedSession = mine", "kept.forget()", "stoppedOutside(")
+        // The next connection has a number of its own, whether the one taken away was still on or not.
+        inOrder("connect", body("private fun connect("), "if (state.value.phase == VpnState.Phase.Off) session++", "Compiler.")
+        assertTrue("\n        session++\n" in body("private fun stopEngine("))
     }
 }

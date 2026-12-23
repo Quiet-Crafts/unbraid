@@ -284,6 +284,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         private const val PAUSED_ID = 6
         /** The foreground notice while [hold] keeps apps offline. */
         private const val UNREADABLE = "$APP can't open your settings, so apps are offline. Open $APP."
+        private const val TAKEN = "Android turned off $APP's VPN: another VPN app took over, or it was disconnected in Android's settings."
         private const val TAG = "Unbraid"
 
         /** Starting a foreground service that can't go foreground crashes the app, so consent is checked first. */
@@ -926,18 +927,27 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /** Puts the blocking tunnel in place, leaving out those left out before that still may be. False: Android lets no tunnel block any more. */
     private fun block(): Boolean {
+        kept.forget()
+        if (taken) return false
         fun may(): List<String> = store.setup.value.let { s ->
             val direct = Compiler.mayStayOut(verifiedSetup(s), isLockdownEnabled, ::packagesSharing) { verifiedIdentity(s, it) }
             leftOut.filter { it == packageName || it in direct && it !in unsure && knownIds[it] == uidOf(it) }.ifEmpty { listOf(packageName) }
         }
-        fun put(out: List<String>): Boolean = blockingTun(out)?.let { b -> runCatching { tun?.close() }; tun = b; leftOut = out; blocks = true; true } ?: false
+        fun put(out: List<String>): Boolean {
+            if (taken) return false
+            val b = blockingTun(out) ?: return false
+            if (taken) { b.close(); return false }
+            runCatching { tun?.close() }; tun = b; leftOut = out; blocks = true
+            return true
+        }
         return runCatching {
             if (blocks && tun != null && may() == leftOut) true // the one there already does
             // Checked again with it up: an app changed meanwhile comes inside.
             else put(may()) && (may() == leftOut || put(may()))
         }.onFailure { Log.e(TAG, "block: ${logLine(it)}") }.getOrNull()
             ?: runCatching { put(listOf(packageName)) }.getOrNull()
-            ?: (tun != null && runCatching { prepare(this) == null }.getOrDefault(false)) // the one there stays, with nothing behind it
+            // The one there stays, with nothing behind it, if Android still has it up as ours (asked as in [openTun]).
+            ?: (tun != null && !taken && runCatching { setUnderlyingNetworks(null) }.getOrDefault(false))
     }
 
     /**
@@ -1982,6 +1992,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private var inboundAskedAt = -1L
     /** The connection ([session]) Android took away: nothing is let in on it, though its engine may run on for a moment. */
     @Volatile private var revokedSession = -1
+    /** Android took this connection's VPN away: nothing sets it up again, only a new connection does. */
+    private val taken get() = revokedSession == session
 
     /**
      * Decides afresh whether the tailnet's devices are let in: the only place that opens. A choice or an address the
@@ -2176,7 +2188,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     }
 
     /** Caller holds [lock]. */
-    private fun teardown(error: String?) {
+    private fun teardown(why: String?) {
+        val error = if (why != null && taken) TAKEN else why // not what failed because of it
         AfterUpdate.off(this)
         cancelResume()
         stopEngine()
@@ -2343,12 +2356,13 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     override fun onRevoke() {
         val mine = session
-        revokedSession = mine
+        revokedSession = mine // first: a start that finds the note gone finds this too
+        kept.forget()
         shutInbound() // before the pause's own cleanup, which may wait
         // Read by the cleanup, which may be all that is left of this instance: the pause ends here, with its note and
         // its alarm. Not of an instance that is no longer the live one: a late revoke ends no newer pause.
         synchronized(durable) { if (current === this) { revokedBySystem = true; endPause() } }
-        stoppedOutside("Android turned off $APP's VPN: another VPN app took over, or it was disconnected in Android's settings.", revoked = true, mine = mine)
+        stoppedOutside(TAKEN, revoked = true, mine = mine)
     }
 
     override fun onDestroy() {
@@ -2719,13 +2733,15 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     // ---- PlatformInterface ----------------------------------------------------------------------
 
     override fun openTun(o: TunOptions): Int {
-        if (prepare(this) != null) error("VPN permission missing")
         val policy = tunPolicy ?: error("VPN service is stopping")
         fun checkPolicy() {
             if (destroyed || tunPolicy !== policy) error("VPN service changed")
+            if (taken) error("VPN taken away")
             policy.restore?.let(::requireCurrent)
         }
         checkPolicy()
+        // Asked for only while no tunnel of ours is up. With one up, building the next says whether the VPN is still ours.
+        if (tun == null && prepare(this) != null) error("VPN permission missing")
         // The config has nothing of IPv6: no address, no route and no exclusion.
         check(listOf(o.inet6Address, o.inet6RouteAddress, o.inet6RouteExcludeAddress).none { it.hasNext() }) { "The tunnel takes IPv4 only" }
         val counted = installs.get() // before any user id is read: an app installed after this one gets a new tunnel
@@ -2745,6 +2761,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             only = buildList { if (o.autoRoute) o.includePackage.forEachString { add(it) } },
             leftOut = out,
         )
+        val refused = HashSet<String>() // the apps the last Builder didn't agree to leave out: they stay inside
         // Told only what [TunSpec] holds: what isn't in there isn't compared either.
         fun builder(t: TunSpec) = Builder().setSession("$APP").setMetered(false).setMtu(t.mtu).also { b ->
             t.addresses.forEach { (ip, bits) -> b.addAddress(ip, bits) }
@@ -2753,19 +2770,21 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             t.routes.forEach { b.addRoute(it.ipPrefix()) }
             t.excluded.forEach { b.excludeRoute(it.ipPrefix()) }
             t.only.forEach { runCatching { b.addAllowedApplication(it) } }
-            t.leftOut.forEach { runCatching { b.addDisallowedApplication(it) } }
+            t.leftOut.forEach { if (runCatching { b.addDisallowedApplication(it) }.isFailure) refused += it }
         }
+        fun userIds() = out.associateWith(::uidOf).filterValues { it >= 0 }
         // The user id each has before the tunnel is built: what Android is about to leave out.
-        val ids = out.associateWith(::uidOf).filterValues { it >= 0 }
+        val ids = userIds()
         fun establish(excluded: List<String>): android.os.ParcelFileDescriptor {
+            refused.clear()
             val builder = builder(spec.copy(leftOut = excluded))
             checkPolicy()
             blocks = false // Android may already have replaced it when a check below fails
             val pfd = builder.establish() ?: error("VPN permission revoked")
             try { checkPolicy() } catch (e: Exception) {
                 // Android has replaced the old tunnel with this one: closed now, apps would be outside until the next. Kept,
-                // with no engine behind it, until [lose] or a new start replaces it; closed only when stopping.
-                if (destroyed || tunPolicy !== policy) pfd.close() else {
+                // with no engine behind it, until [lose] or a new start replaces it; closed only when stopping or taken away.
+                if (destroyed || taken || tunPolicy !== policy) pfd.close() else {
                     runCatching { tun?.close() }; tun = pfd; leftOut = excluded
                     // So the blocking tunnel can leave out the same ones, checked again there: else Android swaps with a gap.
                     knownIds.putAll(ids.filterKeys { it in excluded })
@@ -2781,19 +2800,26 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // moved, whatever else changed in the list.
         val moved = ids.filter { (n, id) -> knownIds[n]?.let { it != id } == true || n in unsure }.keys
         val interim = if (tun != null && moved.isNotEmpty()) establish(out - moved).also { tun?.close(); tun = it; leftOut = out - moved } else null
-        // The tunnel in place stays if a new one would be the same. Android is asked last: null is what a Builder starts
-        // with, so it changes nothing, and the answer is yes only while the tunnel is up and ours.
+        // The tunnel in place stays if a new one would be the same, also at a second look at the user ids. Android is asked
+        // last: null is what a Builder starts with, so it changes nothing, and the answer is yes only while the tunnel is up
+        // and ours.
         val made = policy.input?.let { TunState(spec, ids, counted, it) }
-        val stays = tun?.takeIf { interim == null && kept.take(it, made, SystemClock.elapsedRealtime()) { setUnderlyingNetworks(null) } }
+        val stays = tun?.takeIf { interim == null && kept.take(it, made, SystemClock.elapsedRealtime(), { userIds() == ids && out.all(::allowed) }, { setUnderlyingNetworks(null) }) }
         Log.i(TAG, "tunnel ${if (stays != null) "kept" else "new"}, ${kept.waited(SystemClock.elapsedRealtime())} ms")
-        var pfd = stays ?: establish(out).also { tun?.close(); tun = it; leftOut = out }
+        // After a yes no other tunnel is built. What is remembered of the apps left out is still right: only a tunnel built
+        // without a change of them has a note.
+        if (stays != null && made != null) {
+            checkPolicy()
+            kept.opened(stays, made, emptySet())
+            return stays.fd
+        }
+        var pfd = establish(out).also { tun?.close(); tun = it; leftOut = out }
         // Looked up again: an app installed or removed while the tunnel was built may have met the builder with another id.
-        val after = out.associateWith(::uidOf).filterValues { it >= 0 }
+        val after = userIds()
         // One whose id changed in between may have met Android with the old one: not taken as known, built in two steps next.
         val changed = (after.keys + ids.keys).filterTo(HashSet()) { after[it] != ids[it] }
         changed += out.filterNot(::allowed)
         if (changed.isNotEmpty()) {
-            if (stays != null) Log.i(TAG, "tunnel new after all")
             val safe = establish(out - changed)
             pfd.close()
             tun = safe
@@ -2806,7 +2832,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         if (changed.isNotEmpty()) installs.incrementAndGet().also { scope.launch { reload() } }
         if (interim != null) Log.i(TAG, "tunnel built again: user ids of apps left out changed")
         checkPolicy()
-        if (made != null && changed.isEmpty()) kept.opened(pfd, made)
+        if (made != null && changed.isEmpty()) kept.opened(pfd, made, refused)
         return pfd.fd
     }
     private fun uidOf(pkg: String) = runCatching { packageManager.getPackageUid(pkg, 0) }.getOrDefault(-1)
