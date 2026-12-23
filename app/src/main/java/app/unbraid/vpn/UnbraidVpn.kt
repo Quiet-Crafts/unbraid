@@ -2721,7 +2721,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             Compiler.mayExclude(setup, pkg, packagesSharing(pkg)) { verifiedIdentity(setup, it) }
         val out = requested.filter(::allowed)
         fun builder(leaveOut: List<String>) = Builder().setSession("$APP").setMtu(o.mtu).setMetered(false).also { b ->
-            inet4Order(o.inet4Address.toList()) { it.address() }.forEach { b.addAddress(it.address(), it.prefix()) }
+            tunAddresses(o.inet4Address.toList().map { it.address() to it.prefix() }).forEach { (address, prefix) -> b.addAddress(address, prefix) }
             o.inet6Address.forEach { b.addAddress(it.address(), it.prefix()) }
             if (o.autoRoute) {
                 o.dnsServerAddress.forEachString { b.addDnsServer(it) }

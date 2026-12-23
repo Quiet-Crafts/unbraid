@@ -174,3 +174,6 @@ internal fun inboundMay(input: Compiler.Input?, choice: TaildropPermission, node
 
 /** The tunnel's own address last: an app that listens on every address answers from the first, which must be the tailnet's. */
 internal fun <T> inet4Order(addresses: List<T>, text: (T) -> String) = addresses.sortedBy { text(it) == Compiler.TUN_ADDR }
+
+/** What Android gets as the tunnel's IPv4 addresses, each with its prefix. */
+internal fun tunAddresses(addresses: List<Pair<String, Int>>) = inet4Order(addresses) { it.first }

@@ -428,6 +428,7 @@ class InboundGateTest {
         // A Pause too, and nothing opens before it was handled, whatever came of it.
         before("override fun onStartCommand(", "if (intent?.action == ACTION_PAUSE && !locked) pausesAhead.asked()", "inbox.trySend(intent to locked)")
         before("private fun handle(", "else if (!locked) pause(intent.getIntExtra(EXTRA_MINUTES, 15))\n", "if (!locked) pausesAhead.handled()\n")
+        assertTrue("tunAddresses(o.inet4Address.toList().map { it.address() to it.prefix() }).forEach { (address, prefix) -> b.addAddress(address, prefix) }" in vpn)
         assertTrue("PausesAhead(::shutInbound, inboundGate::wake)" in vpn); assertEquals(4, Regex("\\bpausesAhead\\b").findAll(vpn).count())
         assertTrue("if (stopEnds(phase, session == mine, revoked, lost != null && lostFrom == mine, revokedBySystem)) teardown(why)" in body("private fun stoppedOutside("))
         before("override fun onRevoke(", "revokedSession = mine", "shutInbound()")
