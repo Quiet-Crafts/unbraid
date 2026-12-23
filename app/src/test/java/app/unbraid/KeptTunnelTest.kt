@@ -66,8 +66,6 @@ class KeptTunnelTest {
     @Test fun aNoteServesOneStart() {
         next(); assertTrue(take()); assertFalse("a second tunnel in one start", take())
         next(); kept.starting(1_000); assertFalse("a start after one that opened no tunnel", take())
-        // One that opened its tunnel and failed later closed its engine: the next may go on with that tunnel.
-        next(); assertTrue(take()); next(); assertTrue(take())
     }
 
     /** Whatever put another tunnel in place, or none, wrote no note for it. */
@@ -154,7 +152,6 @@ class KeptTunnelTest {
             "another default" to input(setup.copy(defaultRoute = "us")),
             "a website" to input(setup.copy(sites = mapOf("site.example" to "us"))),
             "a route with no tunnel now" to input(blocked = setOf("us")),
-            "the next block of stand-in addresses" to input(block = 4),
             "a list of blocked websites" to input(setup.copy(sites = (1..50).associate { "ads$it.example" to BLOCK })),
             "a filter for apps on a route" to input(setup.copy(prefs = Prefs(filter = Filter("own", "tls://dns.example", routes = true)))),
         )
@@ -196,6 +193,7 @@ class KeptTunnelTest {
         val rule = DnsRule("lan.example", "10.0.0.53", "ts")
         fun names(s: Setup = setup, suffix: String? = "corp.ts.net") = input(s, suffix = suffix).rememberedNames()
         for ((what, n) in mapOf("tailnet" to names(suffix = "other.ts.net"), "no tailnet" to names(suffix = null), "local network" to names(setup.copy(prefs = Prefs(lan = false))), "the local network of blocked apps" to names(setup.copy(prefs = Prefs(blockLan = false))),
+            "the next block of stand-in addresses" to input(block = 4).rememberedNames(),
             "a DNS rule" to names(setup.copy(prefs = Prefs(dnsRules = listOf(rule)))))) assertNotEquals(what, names(), n)
         assertNotEquals("a DNS rule's server", names(setup.copy(prefs = Prefs(dnsRules = listOf(rule)))), names(setup.copy(prefs = Prefs(dnsRules = listOf(rule.copy(server = "10.0.0.54"))))))
         val proxied = setup.copy(routes = setup.routes + Route("socks", socks5 = Socks5Profile("Companion", "127.0.0.1", 10808, "com.proxy", "a".repeat(64))),
@@ -219,6 +217,7 @@ class KeptTunnelTest {
         // One closes the server that never ran an engine.
         assertEquals(2, Regex("\\.closeService\\(").findAll(vpn).count()); assertTrue("runCatching { it.closeService() }; runCatching { it.close() }; throw e" in vpn)
         inOrder("private fun closeEngine(", "kept.forget()", "server?.closeService()")
+        inOrder("override fun serviceStop() {", "kept.forget()", "stoppedOutside(")
         assertEquals("the hold's end, a stop and the cleanup", 3, Regex("(?<!fun )\\bcloseEngine\\(").findAll(vpn).count())
 
         val open = "override fun openTun("

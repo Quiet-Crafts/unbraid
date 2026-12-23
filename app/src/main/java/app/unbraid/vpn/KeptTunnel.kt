@@ -26,8 +26,8 @@ internal data class TunState(val spec: TunSpec, val ids: Map<String, Int>, val c
     constructor(spec: TunSpec, ids: Map<String, Int>, counted: Long, input: Compiler.Input) : this(spec, ids, counted, input.lockdown, input.rememberedNames())
 }
 
-/** What decides the answers apps may remember for longer than a stand-in address lives: a change of it gets a new tunnel. */
-internal fun Compiler.Input.rememberedNames(): List<Any?> = listOf(tsSuffix, DnsRules.all(setup, tsSuffix, blocked), setup.prefs.lan, setup.prefs.blockLan, socksCompanions)
+/** What decides the answers apps may remember, the block of stand-in addresses too: a change of it gets a new tunnel. */
+internal fun Compiler.Input.rememberedNames(): List<Any?> = listOf(tsSuffix, DnsRules.all(setup, tsSuffix, blocked), setup.prefs.lan, setup.prefs.blockLan, socksCompanions, fakeBlock)
 
 /**
  * The note on the tunnel an engine runs on, so that the next engine may go on with it instead of a new one. Any doubt means
