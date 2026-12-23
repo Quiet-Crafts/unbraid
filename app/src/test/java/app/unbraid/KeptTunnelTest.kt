@@ -14,6 +14,7 @@ import app.unbraid.data.Setup
 import app.unbraid.data.Socks5Profile
 import app.unbraid.data.WgLink
 import app.unbraid.vpn.Compiler
+import app.unbraid.vpn.KEEP_TUNNEL
 import app.unbraid.vpn.KeptTunnel
 import app.unbraid.vpn.TunSpec
 import app.unbraid.vpn.TunState
@@ -33,7 +34,7 @@ import org.junit.Test
 class KeptTunnelTest {
     private val spec = TunSpec(9000, listOf("172.19.0.1" to 30), listOf("172.19.0.2"), "corp.ts.net", listOf("0.0.0.0" to 0), listOf("192.168.0.0" to 16), emptyList(), listOf("com.a", "com.b"))
     private val state = TunState(spec, mapOf("com.a" to 10001, "com.b" to 10002), 4, false, listOf("corp.ts.net", true))
-    private val kept = KeptTunnel<Any>()
+    private val kept = KeptTunnel<Any>(on = true)
     private val tunnel = Any()
     private var asked = 0
     private fun take(tunnel: Any? = this.tunnel, state: TunState? = this.state, now: Long = 1_000, ours: () -> Boolean = { true }) = kept.take(tunnel, state, now) { asked++; ours() }
@@ -84,6 +85,21 @@ class KeptTunnelTest {
         next(ago = 60_000); assertFalse(take())
         val limit = Regex("(?m)^\\+var instanceUseLimit = (\\d+) \\* time\\.Second$").findAll(File("../tools/sing-box-teardown.patch").readText()).single().groupValues[1]
         assertTrue(KeptTunnel.LIMIT <= limit.toLong() * 1000 - 100)
+    }
+
+    @Test fun switchedOffEveryStartGetsANewTunnel() {
+        fun keeps(k: KeptTunnel<Any>): Boolean { k.opened(tunnel, state); k.starting(1_000); return k.take(tunnel, state, 1_000) { asked++; true } }
+        val off = KeptTunnel<Any>(on = false)
+        repeat(3) { assertFalse(keeps(off)) }
+        assertEquals("Android asked although it's off", 0, asked)
+        assertTrue(keeps(KeptTunnel(on = true)))
+        assertEquals("the service's own goes by the constant", KEEP_TUNNEL, keeps(KeptTunnel()))
+        assertTrue("KeptTunnel<android.os.ParcelFileDescriptor>()" in File("src/main/java/app/unbraid/vpn/UnbraidVpn.kt").readText())
+    }
+
+    @Test fun aStartSaysHowLongItTook() {
+        kept.starting(1_000); assertEquals(312L, kept.waited(1_312))
+        assertFalse(take()); assertEquals("asked for or not", 400L, kept.waited(1_400))
     }
 
     @Test fun androidHasTheLastWord() {
@@ -147,7 +163,7 @@ class KeptTunnelTest {
     @Test fun whatDecidesRememberedNamesGetsANewOne() {
         val rule = DnsRule("lan.example", "10.0.0.53", "ts")
         fun names(s: Setup = setup, suffix: String? = "corp.ts.net") = input(s, suffix = suffix).rememberedNames()
-        for ((what, n) in mapOf("tailnet" to names(suffix = "other.ts.net"), "no tailnet" to names(suffix = null), "local network" to names(setup.copy(prefs = Prefs(lan = false))),
+        for ((what, n) in mapOf("tailnet" to names(suffix = "other.ts.net"), "no tailnet" to names(suffix = null), "local network" to names(setup.copy(prefs = Prefs(lan = false))), "the local network of blocked apps" to names(setup.copy(prefs = Prefs(blockLan = false))),
             "a DNS rule" to names(setup.copy(prefs = Prefs(dnsRules = listOf(rule)))))) assertNotEquals(what, names(), n)
         assertNotEquals("a DNS rule's server", names(setup.copy(prefs = Prefs(dnsRules = listOf(rule)))), names(setup.copy(prefs = Prefs(dnsRules = listOf(rule.copy(server = "10.0.0.54"))))))
         val proxied = setup.copy(routes = setup.routes + Route("socks", socks5 = Socks5Profile("Companion", "127.0.0.1", 10808, "com.proxy", "a".repeat(64))),
@@ -173,7 +189,7 @@ class KeptTunnelTest {
         assertEquals("the hold's end, a stop and the cleanup", 3, Regex("(?<!fun )\\bcloseEngine\\(").findAll(vpn).count())
 
         val open = "override fun openTun("
-        inOrder(open, "prepare(this) != null", "val counted = installs.get()", "associateWith(::uidOf)", "interim == null && kept.take(it, made, SystemClock.elapsedRealtime()) { setUnderlyingNetworks(null) }",
+        inOrder(open, "prepare(this) != null", "val counted = installs.get()", "associateWith(::uidOf)", "interim == null && kept.take(it, made, ", "setUnderlyingNetworks(null)",
             "stays ?: establish(out)", "val after = out.associateWith(::uidOf)", "checkPolicy()", "if (made != null && changed.isEmpty()) kept.opened(pfd, made)", "return pfd.fd")
         assertTrue("val made = policy.input?.let { TunState(spec, ids, counted, it) }" in body(open))
         assertEquals(1, Regex("kept\\.take\\(").findAll(vpn).count()); assertEquals(1, Regex("kept\\.opened\\(").findAll(vpn).count())

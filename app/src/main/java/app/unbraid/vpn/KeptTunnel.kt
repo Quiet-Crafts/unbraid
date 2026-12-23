@@ -2,6 +2,9 @@ package app.unbraid.vpn
 
 import app.unbraid.data.DnsRules
 
+/** Whether a tunnel is ever kept. Off, every engine start gets a new one. */
+internal const val KEEP_TUNNEL = true
+
 /** Everything Android's tunnel is built from: its Builder is told nothing else that can change, so equal ones make the same tunnel. */
 internal data class TunSpec(
     val mtu: Int,
@@ -24,7 +27,7 @@ internal data class TunState(val spec: TunSpec, val ids: Map<String, Int>, val c
 }
 
 /** What decides the answers apps may remember for longer than a stand-in address lives: a change of it gets a new tunnel. */
-internal fun Compiler.Input.rememberedNames(): List<Any?> = listOf(tsSuffix, DnsRules.all(setup, tsSuffix, blocked), setup.prefs.lan, socksCompanions)
+internal fun Compiler.Input.rememberedNames(): List<Any?> = listOf(tsSuffix, DnsRules.all(setup, tsSuffix, blocked), setup.prefs.lan, setup.prefs.blockLan, socksCompanions)
 
 /**
  * The note on the tunnel an engine runs on, so that the next engine may go on with it instead of a new one. Any doubt means
@@ -32,7 +35,7 @@ internal fun Compiler.Input.rememberedNames(): List<Any?> = listOf(tsSuffix, Dns
  * so a start that failed, or a second tunnel in one start, finds none. It names its tunnel, and is worthless once another
  * is in place.
  */
-internal class KeptTunnel<T : Any> {
+internal class KeptTunnel<T : Any>(private val on: Boolean = KEEP_TUNNEL) {
     private class Note<T>(val tunnel: T, val state: TunState)
     private var note: Note<T>? = null
     private var offered: Note<T>? = null
@@ -40,6 +43,9 @@ internal class KeptTunnel<T : Any> {
 
     /** Right before an engine is started, at [now]. */
     @Synchronized fun starting(now: Long) { offered = note; note = null; since = now }
+
+    /** How long, at [now], the start under way has taken. */
+    @Synchronized fun waited(now: Long) = now - since
 
     @Synchronized fun opened(tunnel: T, state: TunState) { note = Note(tunnel, state) }
 
@@ -53,7 +59,7 @@ internal class KeptTunnel<T : Any> {
     @Synchronized fun take(tunnel: T?, state: TunState?, now: Long, ours: () -> Boolean): Boolean {
         val was = offered ?: return false
         offered = null
-        return was.tunnel === tunnel && was.state == state && now - since < LIMIT && runCatching(ours).getOrDefault(false)
+        return on && was.tunnel === tunnel && was.state == state && waited(now) < LIMIT && runCatching(ours).getOrDefault(false)
     }
 
     companion object {
