@@ -214,10 +214,11 @@ class KeptTunnelTest {
         next(); val t = Filled(5); assertTrue(t.keeps()); assertEquals(5, t.takenOut)
     }
 
-    /** By the service's text: asked first each time, without waiting, and nothing there closes the tunnel, which goes on to the engine. */
+    /** By the service's text, to its end: asked first each time, without waiting. Nothing closes the tunnel, which goes on to the engine, and a failure is passed on. */
     @Test fun theTunnelStaysOpenWhileItIsEmptied() {
-        val emptied = File("src/main/java/app/unbraid/vpn/UnbraidVpn.kt").readText().substringAfter("private fun emptied(", "").substringBefore(".onFailure")
-        assertTrue("emptyTunnel({ Os.poll(asked, 0) > 0 && (asked[0].revents == asked[0].events || error(\"not readable\")) }) { Os.read(tunnel.fileDescriptor, packet, 0, mtu) }" in emptied)
+        val emptied = File("src/main/java/app/unbraid/vpn/UnbraidVpn.kt").readText().substringAfter("private fun emptied(", "").substringBefore("private fun uidOf(").trimEnd()
+        assertTrue(emptied, emptied.endsWith("emptyTunnel({ Os.poll(asked, 0) > 0 && (asked[0].revents == asked[0].events || error(\"not readable\")) }) { Os.read(tunnel.fileDescriptor, packet, 0, mtu) }\n" +
+            "    }.onFailure { Log.w(TAG, \"tunnel not emptied: \${logLine(it)}\") }.getOrThrow()"))
         assertFalse(emptied, Regex("[cC]lose|Stream|detach|\\.use\\b").containsMatchIn(emptied))
     }
 
