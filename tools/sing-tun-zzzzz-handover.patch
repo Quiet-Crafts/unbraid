@@ -1,0 +1,1128 @@
+Changes to sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de (GPL-3.0-or-later),
+made by the unbraid authors on 2026-12-23:
+The tunnel can stay in place from one gVisor stack to the next.
+
+- tunnelGate (stack_gvisor_gate.go): everything a stack writes to the tunnel passes one gate. Close shuts it last, after
+  the stack's own resets, and waits for the writes under way. So once Close has returned, nothing of the stack reads the
+  tunnel or writes to it. Before, an answer that came later was still written. The gate also passes single packets on one
+  at a time. Cost: one lock per packet written.
+- A stack reads the tunnel only at the end of its start. Before, it read as soon as its network card existed: packets that
+  had waited in the tunnel met a stack without handlers and were lost or refused. A start that fails on the way leaves
+  nothing behind that reads. Close takes the reader off first, in that case too: what the apps send while it waits for the
+  rest stays in the tunnel for the next stack.
+- ClosingResets: after Close, one reset for each TCP connection that it ended while an app still had it, with the number
+  the app expects, also for those a network change left waiting while decisions were paused. Close itself writes none, as
+  before. The builder of the resets (flow_dispatch.go) is now shared with sendResetNotices, and a Close that comes while
+  those are being written waits for them; before, they were dropped. WriteResets writes them for the next stack, with a
+  pause of 5 ms after every 100 during the first 90 ms, as the apps may all connect again at once and the tunnel holds
+  500 packets.
+
+- Limit: this holds for Android's tunnel. The endpoints of macOS and Windows, and Linux with large packets (GSO), write and
+  read partly on their own; no app asks to keep the tunnel there.
+
+Why: when the next engine takes over the same tunnel, the system does not end the apps' connections. One that only
+listens would stay open on the app's side and end only when the app next sends something.
+
+Tests: TestNothingIsWrittenAfterClose, TestNoHandshakeAfterClose, TestReadsTheTunnelLast, TestCloseStopsReadingFirst,
+TestCloseAfterAFailedStart, TestOnePacketAtATime, TestCloseResetsTheConnectionsItCarries, TestClosingResets, TestClosingResetsOnlyForOpenConnections,
+TestClosingResetsFollowTheLastReply, TestClosingResetsDuringANetworkChange, TestClosingResetAfterAGap,
+TestWriteResetsPauses, TestWriteResetsIsCapped, TestClosingResetsInARealTunnel (Linux, with the right to make a tunnel); TestResetNoticeSilent is unchanged.
+
+diff --git a/flow_closing_resets_linux_test.go b/flow_closing_resets_linux_test.go
+new file mode 100644
+index 0000000..f49fac5
+--- /dev/null
++++ b/flow_closing_resets_linux_test.go
+@@ -0,0 +1,192 @@
++//go:build with_gvisor
++
++package tun
++
++import (
++	"errors"
++	"fmt"
++	"net"
++	"net/netip"
++	"os"
++	"os/exec"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-tun/gtcpip/header"
++	"github.com/sagernet/sing/common/logger"
++	N "github.com/sagernet/sing/common/network"
++	"golang.org/x/sys/unix"
++)
++
++type checkedWriter struct {
++	*testing.T
++	tunnel Tun
++}
++
++func (w checkedWriter) Write(packet []byte) (int, error) {
++	n, err := w.tunnel.Write(packet)
++	checkTransportError(w.T, err)
++	return n, err
++}
++
++// One tunnel, two engines, and the system's own TCP as the apps. Their connections end although the tunnel stays, also
++// after a gap in the data, and new ones get through at the first try: one from between the engines, and 600 as an answer to
++// the resets. The tunnel's queue holds 500 packets. Without the pauses in WriteResets, on 23 December 2026, some of the 600
++// came late in 4 of 10 rounds when they were accepted one by one, and in 39 of 40 when each was accepted on its own, as the
++// engine does it. Needs the right to make a tunnel.
++func TestClosingResetsInARealTunnel(t *testing.T) {
++	t.Run("accepted one by one", func(t *testing.T) { closingResetsInARealTunnel(t, 39000, false) })
++	t.Run("each accepted on its own", func(t *testing.T) { closingResetsInARealTunnel(t, 49000, true) })
++}
++
++// The apps connect from the ports after between.
++func closingResetsInARealTunnel(t *testing.T, between int, parallel bool) {
++	const name = "keep0"
++	shared, err := open(name, false)
++	if errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrNotExist) {
++		t.Skip("no tunnel here: ", err)
++	}
++	checkTransportError(t, err)
++	defer unix.Close(shared)
++	dropped := func() string {
++		count, err := os.ReadFile("/sys/class/net/" + name + "/statistics/tx_dropped")
++		checkTransportError(t, err)
++		return strings.TrimSpace(string(count))
++	}
++	for _, args := range []string{"addr add 192.0.2.1/24 dev " + name, "link set " + name + " up"} {
++		if out, err := exec.Command("ip", strings.Fields(args)...).CombinedOutput(); err != nil {
++			t.Fatal(args, ": ", err, string(out))
++		}
++	}
++	// Each engine has a descriptor of its own for the same tunnel.
++	engine := func(handler Handler) (*GVisor, Tun) {
++		descriptor, err := unix.Dup(shared)
++		checkTransportError(t, err)
++		tunnel, err := New(Options{FileDescriptor: descriptor, Name: name, MTU: 1500})
++		checkTransportError(t, err)
++		created, err := NewGVisor(StackOptions{Context: t.Context(), Tun: tunnel, Handler: handler, Logger: logger.NOP(), UDPTimeout: time.Minute, ICMPTimeout: time.Minute})
++		checkTransportError(t, err)
++		return created.(*GVisor), tunnel
++	}
++	dial := func(port int) (net.Conn, error) {
++		dialer := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: port}, Timeout: 3 * time.Second}
++		return dialer.Dial("tcp", "192.0.2.50:443")
++	}
++
++	port := &echoTranslatePort{v4: netip.MustParseAddr("192.0.2.2")}
++	old, oldTunnel := engine(pendingTestPolicy{begin: func(netip.AddrPort) (FlowVerdict, *PendingFlowDecision) {
++		return FlowVerdict{Action: ActionFlow, Port: port}, nil
++	}})
++	checkTransportError(t, old.Start())
++	syn := func(seen int) forwardPacket {
++		for range 3000 {
++			for _, raw := range port.forwarded()[seen:] {
++				if p, ok := parseForwardPacket(raw); ok && p.isTCPSyn() {
++					return p
++				}
++			}
++			time.Sleep(time.Millisecond)
++		}
++		t.Fatal("the app doesn't connect")
++		return forwardPacket{}
++	}
++	connect := func(local int) (app net.Conn, reply func(noticeSegment)) {
++		type result struct {
++			net.Conn
++			error
++		}
++		seen, done := len(port.forwarded()), make(chan result, 1)
++		go func() {
++			conn, err := dial(local)
++			done <- result{conn, err}
++		}()
++		p := syn(seen)
++		reply = func(s noticeSegment) {
++			raw := s.packet(p.flowKey().reversed(), header.TCP(p.transport).SequenceNumber()+1, 0)
++			if len(old.dispatcher.returnPath.ReturnPackets([][]byte{raw})) != 0 {
++				t.Fatal("reply missed the connection")
++			}
++		}
++		reply(noticeSegment{seq: 900, flags: header.TCPFlagSyn | header.TCPFlagAck})
++		connected := testReceive(t, done)
++		checkTransportError(t, connected.error)
++		t.Cleanup(func() { connected.Close() })
++		return connected.Conn, reply
++	}
++	const crowd = 600 // the tunnel's queue holds 500 packets
++	gapped, idle := between+1, between+1000
++	gaps := []uint32{10, 20000}
++	waiting := make([]net.Conn, len(gaps))
++	for i, gap := range gaps {
++		app, reply := connect(gapped + i)
++		reply(noticeSegment{seq: 901 + gap, flags: header.TCPFlagAck, data: 5})
++		waiting[i] = app
++	}
++	apps := make([]net.Conn, crowd)
++	for i := range apps {
++		apps[i], _ = connect(idle + i)
++	}
++
++	checkTransportError(t, old.Close())
++	resets := old.ClosingResets()
++	if len(resets) != len(gaps)+crowd {
++		t.Fatalf("%d resets, want %d", len(resets), len(gaps)+crowd)
++	}
++	checkTransportError(t, oldTunnel.Close())
++	// tryOnce connects; a first packet that gets lost is sent again only after a second.
++	tryOnce := func(what string, local int) {
++		began := time.Now()
++		conn, err := dial(local)
++		if err != nil {
++			t.Error(what, ": ", err)
++			return
++		}
++		defer conn.Close()
++		if took := time.Since(began); took > 900*time.Millisecond {
++			t.Errorf("%s: connected after %v, so the first try was lost", what, took)
++		}
++	}
++	var trying sync.WaitGroup
++	trying.Go(func() { tryOnce("between the engines", between) })
++	time.Sleep(100 * time.Millisecond)
++
++	h := &lateHandler{streams: make(chan net.Conn, 2*crowd)}
++	next, nextTunnel := engine(h)
++	defer nextTunnel.Close()
++	defer next.Close()
++	checkTransportError(t, next.Start())
++	go func() {
++		for {
++			select {
++			case stream := <-h.streams:
++				if parallel {
++					go stream.(N.HandshakeSuccess).HandshakeSuccess()
++				} else {
++					_ = stream.(N.HandshakeSuccess).HandshakeSuccess()
++				}
++			case <-t.Context().Done():
++				return
++			}
++		}
++	}()
++	for i, app := range apps {
++		trying.Go(func() {
++			if _, err := app.Read(make([]byte, 1)); !errors.Is(err, unix.ECONNRESET) {
++				t.Errorf("idle connection %d: %v, want connection reset", i, err)
++			}
++			_ = app.Close()
++			tryOnce(fmt.Sprint("after reset ", i), idle+i)
++		})
++		checkTransportError(t, app.SetReadDeadline(time.Now().Add(5*time.Second)))
++	}
++	before, began := dropped(), time.Now()
++	WriteResets(checkedWriter{t, nextTunnel}, resets)
++	t.Log(len(resets), "resets written in", time.Since(began))
++	for i, gap := range gaps {
++		wantConnectionReset(t, fmt.Sprint("gap of ", gap), waiting[i])
++	}
++	trying.Wait()
++	t.Log("dropped by the tunnel, as its queue was full: ", before, " before the resets, ", dropped(), " after the last connection")
++}
+diff --git a/flow_closing_resets_test.go b/flow_closing_resets_test.go
+new file mode 100644
+index 0000000..8d695eb
+--- /dev/null
++++ b/flow_closing_resets_test.go
+@@ -0,0 +1,169 @@
++//go:build with_gvisor
++
++package tun
++
++import (
++	"bytes"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/sagernet/sing-tun/gtcpip/header"
++)
++
++// Close stays silent and leaves, for each connection an app still has, the reset that a network change would write.
++func TestClosingResets(t *testing.T) {
++	for _, v6 := range []bool{false, true} {
++		changed, closed := newNoticeTest(t, v6), newNoticeTest(t, v6)
++		for _, h := range []*noticeTest{changed, closed} {
++			h.reply(t, h.install(t, false), noticeSegment{seq: 42, flags: header.TCPFlagAck, data: 3})
++		}
++		before := len(changed.writer.forwarded())
++		changed.ResetNetwork()
++		changed.check(t, before, 45)
++		want := changed.writer.forwarded()[before][changed.writer.ReturnHeadroom():]
++		before = len(closed.writer.forwarded())
++		closed.Close()
++		if len(closed.writer.forwarded()) != before {
++			t.Fatal("Close wrote to the tunnel")
++		}
++		if left := closed.ClosingResets(); len(left) != 1 || !bytes.Equal(left[0], want) {
++			t.Fatalf("got %x, want one %x", left, want)
++		}
++		closed.Close()
++		if left := closed.ClosingResets(); len(left) != 1 {
++			t.Fatalf("%d resets after a second Close", len(left))
++		}
++	}
++}
++
++func TestClosingResetsOnlyForOpenConnections(t *testing.T) {
++	for mode, want := range map[string]int{
++		"network change while paused": 1, "network change": 0, "unanswered": 0, "both FINs": 0, "reverse RST": 0, "UDP": 0, "timeout": 0, "CloseFlow": 0,
++	} {
++		t.Run(mode, func(t *testing.T) {
++			h := newNoticeTest(t, false)
++			if mode == "UDP" {
++				h.key.protocol = uint8(header.UDPProtocolNumber)
++			}
++			f := h.install(t, false)
++			if mode != "unanswered" {
++				h.reply(t, f, noticeSegment{seq: 42, flags: header.TCPFlagAck})
++			}
++			switch mode {
++			case "network change while paused":
++				h.SuspendFlowDecisions()
++				h.ResetNetwork()
++			case "network change":
++				h.ResetNetwork()
++			case "both FINs":
++				f.finForward.Store(true)
++				h.reply(t, f, noticeSegment{seq: 42, flags: header.TCPFlagFin})
++			case "reverse RST":
++				h.reply(t, f, noticeSegment{seq: 42, flags: header.TCPFlagRst})
++			case "timeout":
++				h.dispatcher.maybeSweep(int64(2 * time.Hour))
++			case "CloseFlow":
++				f.CloseFlow()
++			}
++			h.Close()
++			if left := h.ClosingResets(); len(left) != want {
++				t.Fatalf("got %d resets, want %d", len(left), want)
++			}
++		})
++	}
++}
++
++// lateTracker holds a reply up before its number is noted.
++type lateTracker struct {
++	FlowTracker
++	counting, release chan struct{}
++}
++
++func (l lateTracker) CountReverse(int)        { close(l.counting); <-l.release }
++func (lateTracker) CloseFlow(FlowCloseReason) {}
++
++// A reply that is still on its way when Close begins counts: the app ignores a reset with any other number.
++func TestClosingResetsFollowTheLastReply(t *testing.T) {
++	h := newNoticeTest(t, false)
++	f := h.install(t, false)
++	h.reply(t, f, noticeSegment{seq: 9, flags: header.TCPFlagSyn})
++	late, closed := lateTracker{counting: make(chan struct{}), release: make(chan struct{})}, make(chan struct{})
++	f.tracker = late
++	raw := noticeSegment{seq: 10, data: 5}.packet(f.reverseKey, 1, h.writer.ReturnHeadroom())
++	go h.dispatcher.returnPath.ReturnPackets([][]byte{raw})
++	<-late.counting
++	go func() { h.Close(); close(closed) }()
++	select {
++	case <-closed:
++		t.Error("closed before the reply was through")
++	case <-time.After(50 * time.Millisecond):
++	}
++	close(late.release)
++	<-closed
++	left := h.ClosingResets()
++	if len(left) != 1 {
++		t.Fatalf("got %d resets", len(left))
++	}
++	if p, ok := parseForwardPacket(left[0]); !ok || header.TCP(p.transport).SequenceNumber() != 15 {
++		t.Fatalf("wrong number in %x", left[0])
++	}
++}
++
++// The network changes while an engine closes: the app hears of it from one of the two.
++func TestClosingResetsDuringANetworkChange(t *testing.T) {
++	h := newNoticeTest(t, false)
++	h.reply(t, h.install(t, false), noticeSegment{seq: 42, flags: header.TCPFlagAck})
++	before := len(h.writer.forwarded())
++	h.dispatcher.returnPath.inFlight.RLock() // a reply on its way holds both up
++	changed, closed := make(chan struct{}), make(chan struct{})
++	go func() { h.ResetNetwork(); close(changed) }()
++	time.Sleep(50 * time.Millisecond)
++	go func() { h.Close(); close(closed) }()
++	time.Sleep(50 * time.Millisecond)
++	h.dispatcher.returnPath.inFlight.RUnlock()
++	testReceive(t, changed)
++	testReceive(t, closed)
++	if written, left := len(h.writer.forwarded())-before, len(h.ClosingResets()); written+left != 1 {
++		t.Fatalf("%d resets written and %d left, want one in all", written, left)
++	}
++}
++
++type notedWrites []time.Time
++
++func (w *notedWrites) Write(packet []byte) (int, error) {
++	*w = append(*w, time.Now())
++	return len(packet), nil
++}
++
++// The tunnel's reader gets time before the apps' answers fill the tunnel.
++func TestWriteResetsPauses(t *testing.T) {
++	var writes notedWrites
++	WriteResets(&writes, make([][]byte, 250))
++	if len(writes) != 250 {
++		t.Fatalf("%d resets written", len(writes))
++	}
++	for _, i := range []int{100, 200} {
++		if pause := writes[i].Sub(writes[i-1]); pause < 5*time.Millisecond {
++			t.Errorf("%v before reset %d", pause, i)
++		}
++	}
++}
++
++// However many there are and however long a pause really takes, none begins after 90 ms, and no reset is left out.
++func TestWriteResetsIsCapped(t *testing.T) {
++	for _, c := range []struct{ pause, want time.Duration }{
++		{60 * time.Millisecond, 120 * time.Millisecond},
++		{time.Second, time.Second},
++		{5 * time.Millisecond, 90 * time.Millisecond},
++	} {
++		synctest.Test(t, func(t *testing.T) {
++			var writes notedWrites
++			began := time.Now()
++			writeResets(&writes, make([][]byte, 16384), func(time.Duration) { time.Sleep(c.pause) })
++			if took := time.Since(began); len(writes) != 16384 || took != c.want {
++				t.Errorf("pauses of %v: %d resets written in %v, want %v", c.pause, len(writes), took, c.want)
++			}
++		})
++	}
++}
+diff --git a/flow_dispatch.go b/flow_dispatch.go
+index 9a4b1f9..88d09ee 100644
+--- a/flow_dispatch.go
++++ b/flow_dispatch.go
+@@ -1,6 +1,7 @@
+ package tun
+ 
+ import (
++	"io"
+ 	"maps"
+ 	"net/netip"
+ 	"sync"
+@@ -196,7 +197,7 @@ func (d *ForwardDispatcher) Close() {
+ 	d.decisions.invalidateLocked(true)
+ 	d.returnPath.closed.Store(true)
+ 	d.access.Lock()
+-	d.resetNotices = nil
++	ended := d.resetNotices
+ 	flows := make([]*forwardFlow, 0, len(d.table))
+ 	for _, entry := range d.table {
+ 		if entry.flow != nil {
+@@ -211,7 +212,9 @@ func (d *ForwardDispatcher) Close() {
+ 	}
+ 	d.access.Unlock()
+ 	for _, flow := range flows {
+-		flow.close(FlowCloseReset)
++		if flow.close(FlowCloseReset) && flow.protocol == uint8(header.TCPProtocolNumber) {
++			ended = append(ended, flow)
++		}
+ 	}
+ 	for _, port := range ports {
+ 		port.DetachReturn(&d.returnPath)
+@@ -219,6 +222,20 @@ func (d *ForwardDispatcher) Close() {
+ 	// The tunnel's descriptor is closed next: a write past the closed check ends first.
+ 	d.returnPath.inFlight.Lock()
+ 	d.returnPath.inFlight.Unlock()
++	d.access.Lock()
++	d.resetNotices = ended
++	d.access.Unlock()
++}
++
++// ClosingResets builds a reset for each TCP connection that Close ended while an app still had it. Close writes none:
++// the apps are only there to hear it when the tunnel stays in place for the next engine. Call it after Close.
++func (d *ForwardDispatcher) ClosingResets() [][]byte {
++	if d == nil {
++		return nil
++	}
++	d.access.Lock()
++	defer d.access.Unlock()
++	return buildResets(d.resetNotices, 0)
+ }
+ 
+ type judgeMiss func(flowKey, *forwardPacket, []byte) bool
+@@ -668,14 +685,41 @@ func (d *ForwardDispatcher) sendResetNotices() {
+ 	flows := d.resetNotices
+ 	d.resetNotices = nil
+ 	d.access.Unlock()
+-	d.decisions.mu.Unlock()
+-
+ 	if len(flows) == 0 {
++		d.decisions.mu.Unlock()
+ 		return
+ 	}
+-	// Replies already past the closed check must reach the app before its reset.
++	// Replies already past the closed check must reach the app before its reset. Close waits for both.
+ 	d.returnPath.inFlight.Lock()
+ 	defer d.returnPath.inFlight.Unlock()
++	d.decisions.mu.Unlock()
++	packets := buildResets(flows, d.writeback.ReturnHeadroom())
++	if len(packets) != 0 {
++		if err := d.writeback.WriteReturnPackets(packets); err != nil {
++			d.logger.Trace(E.Cause(err, "write reset notices"))
++		}
++	}
++}
++
++// WriteResets writes the resets of a closed stack to its tunnel, once the next stack reads it. The apps may all connect
++// again at once, and the tunnel holds 500 packets, so a pause after every 100 resets lets the reader keep up. A start waits
++// for this, so after 90 ms the rest follows without.
++func WriteResets(tunnel io.Writer, resets [][]byte) {
++	writeResets(tunnel, resets, time.Sleep)
++}
++
++func writeResets(tunnel io.Writer, resets [][]byte, sleep func(time.Duration)) {
++	began := time.Now()
++	for i, reset := range resets {
++		if i > 0 && i%100 == 0 && time.Since(began) < 90*time.Millisecond {
++			sleep(5 * time.Millisecond)
++		}
++		_, _ = tunnel.Write(reset) // the system takes a packet at once or not at all, so a second try has no use
++	}
++}
++
++// buildResets leaves out the flows no app waits on: never answered, ended by either side, or finished.
++func buildResets(flows []*forwardFlow, headroom int) [][]byte {
+ 	packets := make([][]byte, 0, len(flows))
+ 	for _, f := range flows {
+ 		if f.reverseNext.Load() == 0 || f.aborted.Load() || (f.finForward.Load() && f.finReverse.Load()) {
+@@ -685,13 +729,9 @@ func (d *ForwardDispatcher) sendResetNotices() {
+ 			SrcPort: f.clientDestinationPort, DstPort: f.clientSelector,
+ 			SeqNum: uint32(f.reverseNext.Load()), Flags: header.TCPFlagRst, DataOffset: header.TCPMinimumSize,
+ 		}
+-		packets = append(packets, buildReset(f.clientDestinationAddress, f.clientAddress, fields, d.writeback.ReturnHeadroom()))
+-	}
+-	if len(packets) != 0 && !d.returnPath.closed.Load() {
+-		if err := d.writeback.WriteReturnPackets(packets); err != nil {
+-			d.logger.Trace(E.Cause(err, "write reset notices"))
+-		}
++		packets = append(packets, buildReset(f.clientDestinationAddress, f.clientAddress, fields, headroom))
+ 	}
++	return packets
+ }
+ 
+ func (d *ForwardDispatcher) Flush() {
+diff --git a/stack_gvisor.go b/stack_gvisor.go
+index 9cd2641..5b9a761 100644
+--- a/stack_gvisor.go
++++ b/stack_gvisor.go
+@@ -30,7 +30,7 @@ const DefaultNIC tcpip.NICID = 1
+ 
+ type GVisor struct {
+ 	ctx                  context.Context
+-	tun                  GVisorTun
++	tun                  *tunnelGate
+ 	inet4Address         netip.Addr
+ 	inet6Address         netip.Addr
+ 	inet4LoopbackAddress []netip.Addr
+@@ -58,10 +58,11 @@ type GVisorTun interface {
+ func NewGVisor(
+ 	options StackOptions,
+ ) (Stack, error) {
+-	gTun, isGTun := options.Tun.(GVisorTun)
++	tunnel, isGTun := options.Tun.(GVisorTun)
+ 	if !isGTun {
+ 		return nil, E.New("gVisor stack is unsupported on current platform")
+ 	}
++	gTun := &tunnelGate{GVisorTun: tunnel}
+ 
+ 	var (
+ 		inet4Address netip.Addr
+@@ -117,10 +118,12 @@ func (t *GVisor) Start() error {
+ 		Inet4LoopbackAddress: t.inet4LoopbackAddress,
+ 		Inet6LoopbackAddress: t.inet6LoopbackAddress,
+ 	}
++	t.endpoint = linkEndpoint
+ 	ipStack, err := newGVisorStack(linkEndpoint, nicOptions, false, true)
+ 	if err != nil {
+ 		return err
+ 	}
++	t.stack = ipStack
+ 	tcpForwarder := NewTCPForwarderWithLoopback(t.ctx, ipStack, t.handler, t.inet4LoopbackAddress, t.inet6LoopbackAddress, t.tun)
+ 	if t.dispatcher != nil && t.dispatcher.deferred != nil {
+ 		for i := range t.transportDecisions {
+@@ -147,8 +150,7 @@ func (t *GVisor) Start() error {
+ 	ipStack.SetTransportProtocolHandler(icmp.ProtocolNumber4, icmpForwarder.HandlePacket)
+ 	ipStack.SetTransportProtocolHandler(icmp.ProtocolNumber6, icmpForwarder.HandlePacket)
+ 	t.icmpForwarder = icmpForwarder
+-	t.stack = ipStack
+-	t.endpoint = linkEndpoint
++	t.tun.read() // last: packets may have waited in the tunnel for this stack
+ 	return nil
+ }
+ 
+@@ -226,7 +228,12 @@ func (t *GVisor) retireDecisions(closing, network bool) {
+ // Incoming is the way in for the peers of a private network.
+ func (t *GVisor) Incoming() *Incoming { return t.incoming }
+ 
++// Close returns once nothing of this stack reads the tunnel or writes to it any more.
+ func (t *GVisor) Close() error {
++	defer t.tun.shut() // last: the stack's own resets still go out
++	if t.endpoint != nil {
++		t.endpoint.Attach(nil) // first: what the apps send from now on waits for the next stack
++	}
+ 	if t.incoming != nil {
+ 		t.incoming.Retire()
+ 		t.incoming.writes.Wait() // the tunnel's descriptor is closed next
+@@ -248,7 +255,6 @@ func (t *GVisor) Close() error {
+ 	if t.stack == nil {
+ 		return nil
+ 	}
+-	t.endpoint.Attach(nil)
+ 	t.stack.Close()
+ 	for _, endpoint := range t.stack.CleanupEndpoints() {
+ 		endpoint.Abort()
+@@ -256,6 +262,9 @@ func (t *GVisor) Close() error {
+ 	return nil
+ }
+ 
++// ClosingResets are the packets that tell the apps about the connections Close ended without a word.
++func (t *GVisor) ClosingResets() [][]byte { return t.dispatcher.ClosingResets() }
++
+ type gvisorWriteback struct {
+ 	tun    GVisorTun
+ 	access sync.Mutex
+diff --git a/stack_gvisor_gate.go b/stack_gvisor_gate.go
+new file mode 100644
+index 0000000..fc36ec8
+--- /dev/null
++++ b/stack_gvisor_gate.go
+@@ -0,0 +1,77 @@
++//go:build with_gvisor
++
++package tun
++
++import (
++	"os"
++	"sync"
++
++	"github.com/sagernet/gvisor/pkg/tcpip"
++	"github.com/sagernet/gvisor/pkg/tcpip/stack"
++)
++
++// tunnelGate stands between a stack and its tunnel. The stack reads nothing before read, and once the gate is shut
++// nothing it writes passes any more, however late an answer comes.
++type tunnelGate struct {
++	GVisorTun
++	link   *gatedEndpoint
++	packet sync.Mutex // one packet at a time
++	access sync.RWMutex
++	closed bool
++}
++
++func (g *tunnelGate) WritePacket(pkt *stack.PacketBuffer) (int, error) {
++	g.access.RLock()
++	defer g.access.RUnlock()
++	if g.closed {
++		return 0, os.ErrClosed
++	}
++	g.packet.Lock()
++	defer g.packet.Unlock()
++	return g.GVisorTun.WritePacket(pkt)
++}
++
++func (g *tunnelGate) NewEndpoint() (stack.LinkEndpoint, stack.NICOptions, error) {
++	endpoint, options, err := g.GVisorTun.NewEndpoint()
++	if err != nil {
++		return nil, options, err
++	}
++	g.link = &gatedEndpoint{LinkEndpoint: endpoint, gate: g}
++	return g.link, options, nil
++}
++
++// read gives the stack the tunnel's packets from now on.
++func (g *tunnelGate) read() { g.link.LinkEndpoint.Attach(g.link.stack) }
++
++// shut also waits for the writes under way.
++func (g *tunnelGate) shut() {
++	if g == nil {
++		return
++	}
++	g.access.Lock()
++	g.closed = true
++	g.access.Unlock()
++}
++
++type gatedEndpoint struct {
++	stack.LinkEndpoint
++	gate  *tunnelGate
++	stack stack.NetworkDispatcher
++}
++
++// Attach only notes the stack. It isn't ready yet when it attaches: a packet read then would be lost or refused.
++func (e *gatedEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
++	e.stack = dispatcher
++	if dispatcher == nil {
++		e.LinkEndpoint.Attach(nil)
++	}
++}
++
++func (e *gatedEndpoint) WritePackets(packets stack.PacketBufferList) (int, tcpip.Error) {
++	e.gate.access.RLock()
++	defer e.gate.access.RUnlock()
++	if e.gate.closed {
++		return 0, &tcpip.ErrClosedForSend{}
++	}
++	return e.LinkEndpoint.WritePackets(packets)
++}
+diff --git a/stack_gvisor_gate_test.go b/stack_gvisor_gate_test.go
+new file mode 100644
+index 0000000..411940b
+--- /dev/null
++++ b/stack_gvisor_gate_test.go
+@@ -0,0 +1,442 @@
++//go:build with_gvisor
++
++package tun
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"net"
++	"net/netip"
++	"sync"
++	"sync/atomic"
++	"syscall"
++	"testing"
++	"time"
++
++	"github.com/sagernet/gvisor/pkg/buffer"
++	"github.com/sagernet/gvisor/pkg/tcpip"
++	"github.com/sagernet/gvisor/pkg/tcpip/adapters/gonet"
++	gh "github.com/sagernet/gvisor/pkg/tcpip/header"
++	"github.com/sagernet/gvisor/pkg/tcpip/link/channel"
++	"github.com/sagernet/gvisor/pkg/tcpip/stack"
++	"github.com/sagernet/sing-tun/gtcpip/header"
++	"github.com/sagernet/sing/common/buf"
++	"github.com/sagernet/sing/common/logger"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// appTunnel stands in for the system's tunnel. The apps' packets come in through apps; what an engine writes is counted
++// and goes to write.
++type appTunnel struct {
++	GVisorTun
++	apps    *channel.Endpoint
++	waiting [][]byte // what the apps sent before anybody read
++	left    atomic.Bool
++	written atomic.Int32
++	write   func(packet []byte)
++}
++
++func newAppTunnel() *appTunnel {
++	return &appTunnel{apps: channel.New(16, 1500, ""), write: func([]byte) {}}
++}
++
++func (a *appTunnel) WritePacket(pkt *stack.PacketBuffer) (int, error) {
++	view := pkt.ToView()
++	defer view.Release()
++	a.write(view.AsSlice())
++	a.written.Add(1)
++	return pkt.Size(), nil
++}
++
++func (a *appTunnel) NewEndpoint() (stack.LinkEndpoint, stack.NICOptions, error) {
++	return appEnd{a.apps, a}, stack.NICOptions{}, nil
++}
++
++func (a *appTunnel) send(raw []byte) {
++	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(raw)})
++	defer pkt.DecRef()
++	a.apps.InjectInbound(gh.IPv4ProtocolNumber, pkt)
++}
++
++type appEnd struct {
++	*channel.Endpoint
++	tunnel *appTunnel
++}
++
++// Attach delivers what waited at once, like the fastest reader.
++func (e appEnd) Attach(dispatcher stack.NetworkDispatcher) {
++	e.Endpoint.Attach(dispatcher)
++	if dispatcher == nil {
++		e.tunnel.left.Store(true)
++		return
++	}
++	waiting := e.tunnel.waiting
++	e.tunnel.waiting = nil
++	for _, raw := range waiting {
++		e.tunnel.send(raw)
++	}
++}
++
++func (e appEnd) WritePackets(packets stack.PacketBufferList) (int, tcpip.Error) {
++	for _, pkt := range packets.AsSlice() {
++		_, _ = e.tunnel.WritePacket(pkt)
++	}
++	return packets.Len(), nil
++}
++
++// lateHandler keeps what it is given, so that the test decides when the answers come.
++type lateHandler struct {
++	Handler
++	streams chan net.Conn
++	sockets chan N.PacketConn
++	lookups chan N.PacketWriter
++}
++
++func (*lateHandler) JudgeFlow(_ uint8, _, destination netip.AddrPort, _ []byte) FlowVerdict {
++	if destination.Port() == 53 {
++		return FlowVerdict{Action: ActionHijackDNS}
++	}
++	return FlowVerdict{Action: ActionAccept}
++}
++
++func (h *lateHandler) NewDNSPacket(_ []byte, _, _ M.Socksaddr, writer N.PacketWriter) {
++	h.lookups <- writer
++}
++
++func (h *lateHandler) NewConnectionEx(_ context.Context, conn net.Conn, _, _ M.Socksaddr, _ N.CloseHandlerFunc) {
++	h.streams <- conn
++}
++
++func (h *lateHandler) NewPacketConnectionEx(_ context.Context, conn N.PacketConn, _, _ M.Socksaddr, _ N.CloseHandlerFunc) {
++	h.sockets <- conn
++}
++
++func startStack(t *testing.T, ctx context.Context, tunnel *appTunnel, handler Handler) *GVisor {
++	t.Helper()
++	s, err := NewGVisor(StackOptions{Context: ctx, Tun: tunnel, Handler: handler, Logger: logger.NOP(), UDPTimeout: time.Minute, ICMPTimeout: time.Minute})
++	checkTransportError(t, err)
++	checkTransportError(t, s.Start())
++	return s.(*GVisor)
++}
++
++func TestNothingIsWrittenAfterClose(t *testing.T) {
++	apps := netip.MustParseAddr("192.0.2.1")
++	server := netip.MustParseAddrPort("198.51.100.1:443")
++	resolver := netip.MustParseAddrPort("198.51.100.2:53")
++	const tcp, udp = uint8(header.TCPProtocolNumber), uint8(header.UDPProtocolNumber)
++	// Each way returns how to write one packet through it.
++	for name, way := range map[string]func(t *testing.T, h *lateHandler, s *GVisor, send func(protocol uint8, port uint16, to netip.AddrPort)) func(){
++		"lookup": func(t *testing.T, h *lateHandler, _ *GVisor, send func(uint8, uint16, netip.AddrPort)) func() {
++			send(udp, 1, resolver)
++			answer := testReceive(t, h.lookups)
++			return func() { _ = answer.WritePacket(buf.As([]byte("late")), M.SocksaddrFromNetIP(resolver)) }
++		},
++		"socket": func(t *testing.T, h *lateHandler, _ *GVisor, send func(uint8, uint16, netip.AddrPort)) func() {
++			send(udp, 2, server)
++			socket := testReceive(t, h.sockets)
++			return func() { _ = socket.WritePacket(buf.As([]byte("late")), M.SocksaddrFromNetIP(server)) }
++		},
++		"reply": func(t *testing.T, _ *lateHandler, s *GVisor, _ func(uint8, uint16, netip.AddrPort)) func() {
++			raw := noticeSegment{flags: header.TCPFlagAck}.packet(flowKey{tcp, server, netip.AddrPortFrom(apps, 3)}, 1, 0)
++			return func() { _ = s.incoming.writeback.WriteReturnPackets([][]byte{raw}) }
++		},
++		"endpoint": func(t *testing.T, _ *lateHandler, s *GVisor, _ func(uint8, uint16, netip.AddrPort)) func() {
++			return func() {
++				var packets stack.PacketBufferList
++				packets.PushBack(stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData([]byte("late"))}))
++				defer packets.DecRef()
++				_, _ = s.endpoint.WritePackets(packets)
++			}
++		},
++	} {
++		t.Run(name, func(t *testing.T) {
++			ctx, stop := context.WithCancel(t.Context())
++			defer stop()
++			tunnel := newAppTunnel()
++			h := &lateHandler{streams: make(chan net.Conn, 4), sockets: make(chan N.PacketConn, 4), lookups: make(chan N.PacketWriter, 4)}
++			s := startStack(t, ctx, tunnel, h)
++			write := way(t, h, s, func(protocol uint8, port uint16, to netip.AddrPort) {
++				tunnel.send(noticeSegment{flags: header.TCPFlagSyn}.packet(flowKey{protocol, netip.AddrPortFrom(apps, port), to}, 0, 0))
++			})
++			write()
++			if tunnel.written.Load() != 1 {
++				t.Fatal("not written while open:", tunnel.written.Load())
++			}
++
++			// One under way holds the close up.
++			writing, release, closed := make(chan struct{}), make(chan struct{}), make(chan struct{})
++			tunnel.write = func([]byte) { close(writing); <-release }
++			go write()
++			<-writing
++			go func() { _ = s.Close(); close(closed) }()
++			select {
++			case <-closed:
++				t.Error("closed during a write")
++			case <-time.After(50 * time.Millisecond):
++			}
++			close(release)
++			<-closed
++
++			before := tunnel.written.Load()
++			tunnel.write = func([]byte) {}
++			write()
++			if late := tunnel.written.Load() - before; late != 0 {
++				t.Errorf("%d packets written after the close", late)
++			}
++		})
++	}
++}
++
++// An app that was connecting when the engine closed: its late answer must not go out either.
++func TestNoHandshakeAfterClose(t *testing.T) {
++	ctx, stop := context.WithCancel(t.Context())
++	defer stop()
++	tunnel := newAppTunnel()
++	h := &lateHandler{streams: make(chan net.Conn, 1)}
++	s := startStack(t, ctx, tunnel, h)
++	tunnel.send(noticeSegment{seq: 1, flags: header.TCPFlagSyn}.packet(flowKey{uint8(header.TCPProtocolNumber),
++		netip.MustParseAddrPort("192.0.2.1:40000"), netip.MustParseAddrPort("198.51.100.1:443")}, 0, 0))
++	conn := testReceive(t, h.streams)
++	checkTransportError(t, s.Close())
++	before := tunnel.written.Load()
++	done := make(chan struct{})
++	go func() { _ = conn.(N.HandshakeSuccess).HandshakeSuccess(); close(done) }()
++	time.Sleep(100 * time.Millisecond)
++	stop()
++	testReceive(t, done)
++	if late := tunnel.written.Load() - before; late != 0 {
++		t.Errorf("%d packets written after the close", late)
++	}
++}
++
++// testApp is an app's side of the tunnel, with a TCP stack of its own.
++type testApp struct {
++	*channel.Endpoint
++	stack *stack.Stack
++	ctx   context.Context
++}
++
++func newTestApp(t *testing.T, address netip.Addr) *testApp {
++	t.Helper()
++	a := &testApp{Endpoint: channel.New(64, 1500, "")}
++	var err error
++	a.stack, err = NewGVisorStack(a.Endpoint)
++	checkTransportError(t, err)
++	if e := a.stack.AddProtocolAddress(DefaultNIC, tcpip.ProtocolAddress{Protocol: gh.IPv4ProtocolNumber, AddressWithPrefix: AddressFromAddr(address).WithPrefix()}, stack.AddressProperties{}); e != nil {
++		t.Fatal(e)
++	}
++	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
++	a.ctx = ctx
++	t.Cleanup(func() { cancel(); a.stack.Close(); a.Endpoint.Close() })
++	return a
++}
++
++func (a *testApp) receive(raw []byte) {
++	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(raw)})
++	defer pkt.DecRef()
++	a.InjectInbound(gh.IPv4ProtocolNumber, pkt)
++}
++
++// sent is the app's next packet, or nil if there is none in time.
++func (a *testApp) sent(wait time.Duration) []byte {
++	ctx, cancel := context.WithTimeout(a.ctx, wait)
++	defer cancel()
++	pkt := a.ReadContext(ctx)
++	if pkt == nil {
++		return nil
++	}
++	defer pkt.DecRef()
++	view := pkt.ToView()
++	defer view.Release()
++	return append([]byte(nil), view.AsSlice()...)
++}
++
++// sendTo passes the app's packets on for as long as the test runs.
++func (a *testApp) sendTo(tunnel *appTunnel) {
++	go func() {
++		for a.ctx.Err() == nil {
++			if raw := a.sent(time.Second); raw != nil {
++				tunnel.send(raw)
++			}
++		}
++	}()
++}
++
++func (a *testApp) dial(server netip.AddrPort) (connected func(t *testing.T) *gonet.TCPConn) {
++	var conn *gonet.TCPConn
++	var err error
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		conn, err = gonet.DialContextTCP(a.ctx, a.stack, tcpip.FullAddress{NIC: DefaultNIC, Addr: AddressFromAddr(server.Addr()), Port: server.Port()}, gh.IPv4ProtocolNumber)
++	}()
++	return func(t *testing.T) *gonet.TCPConn {
++		t.Helper()
++		testReceive(t, done)
++		checkTransportError(t, err)
++		t.Cleanup(func() { conn.Close() })
++		return conn
++	}
++}
++
++func wantConnectionReset(t *testing.T, what string, conn net.Conn) {
++	t.Helper()
++	checkTransportError(t, conn.SetReadDeadline(time.Now().Add(time.Second)))
++	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, syscall.ECONNRESET) {
++		t.Errorf("%s: %v, want connection reset", what, err)
++	}
++}
++
++// An app that connects between two engines: its first packet waits in the tunnel, and the new stack must be ready for it.
++func TestReadsTheTunnelLast(t *testing.T) {
++	app := newTestApp(t, netip.MustParseAddr("192.0.2.1"))
++	connected := app.dial(netip.MustParseAddrPort("198.51.100.1:443"))
++	tunnel := newAppTunnel()
++	tunnel.waiting = [][]byte{app.sent(3 * time.Second)}
++	tunnel.write = app.receive
++	h := &lateHandler{streams: make(chan net.Conn, 1)}
++	s := startStack(t, t.Context(), tunnel, h)
++	defer s.Close()
++	stream := testReceive(t, h.streams) // the app's second try isn't passed on yet
++	app.sendTo(tunnel)
++	checkTransportError(t, stream.(N.HandshakeSuccess).HandshakeSuccess())
++	connected(t)
++}
++
++// The next stack gets what the apps send while this one still waits for something.
++func TestCloseStopsReadingFirst(t *testing.T) {
++	asked, release, closed := make(chan struct{}), make(chan struct{}), make(chan struct{})
++	tunnel := newAppTunnel()
++	s := startStack(t, t.Context(), tunnel, pendingTestPolicy{begin: func(netip.AddrPort) (FlowVerdict, *PendingFlowDecision) {
++		return FlowVerdict{}, &PendingFlowDecision{Resolver: "slow", Resolve: func(context.Context) FlowVerdict {
++			close(asked)
++			<-release
++			return FlowVerdict{Action: ActionDrop}
++		}}
++	}})
++	tunnel.send(noticeSegment{seq: 1, flags: header.TCPFlagSyn}.packet(flowKey{uint8(header.TCPProtocolNumber),
++		netip.MustParseAddrPort("192.0.2.1:40000"), netip.MustParseAddrPort("198.51.100.1:443")}, 0, 0))
++	testReceive(t, asked)
++	go func() { _ = s.Close(); close(closed) }()
++	time.Sleep(50 * time.Millisecond)
++	if !tunnel.left.Load() {
++		t.Error("still reads while it closes")
++	}
++	close(release)
++	testReceive(t, closed)
++}
++
++// The start of a stack breaks off here: its network card has the tunnel's end, the rest isn't there yet.
++type (
++	breakingTunnel struct{ *appTunnel }
++	breakingEnd    struct{ appEnd }
++)
++
++func (b breakingTunnel) NewEndpoint() (stack.LinkEndpoint, stack.NICOptions, error) {
++	return breakingEnd{appEnd{b.apps, b.appTunnel}}, stack.NICOptions{}, nil
++}
++func (breakingEnd) SetOnCloseAction(func()) { panic("the start breaks off") }
++
++func TestCloseAfterAFailedStart(t *testing.T) {
++	tunnel := newAppTunnel()
++	s, err := NewGVisor(StackOptions{Context: t.Context(), Tun: breakingTunnel{tunnel}, Handler: new(lateHandler), Logger: logger.NOP(), UDPTimeout: time.Minute, ICMPTimeout: time.Minute})
++	checkTransportError(t, err)
++	func() {
++		defer func() { _ = recover() }()
++		t.Error("started:", s.Start())
++	}()
++	checkTransportError(t, s.Close())
++	if !tunnel.left.Load() {
++		t.Error("Close left the tunnel's end as it was")
++	}
++}
++
++func TestOnePacketAtATime(t *testing.T) {
++	tunnel := newAppTunnel()
++	s := startStack(t, t.Context(), tunnel, new(lateHandler))
++	defer s.Close()
++	var writing atomic.Int32
++	tunnel.write = func([]byte) {
++		if writing.Add(1) != 1 {
++			t.Error("two packets at once")
++		}
++		time.Sleep(5 * time.Millisecond)
++		writing.Add(-1)
++	}
++	var writers sync.WaitGroup
++	for range 4 {
++		writers.Go(func() {
++			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData([]byte("packet"))})
++			defer pkt.DecRef()
++			_, _ = s.tun.WritePacket(pkt)
++		})
++	}
++	writers.Wait()
++}
++
++// The gate shuts last: a connection that the stack itself carries still gets its reset.
++func TestCloseResetsTheConnectionsItCarries(t *testing.T) {
++	app := newTestApp(t, netip.MustParseAddr("192.0.2.1"))
++	tunnel := newAppTunnel()
++	tunnel.write = app.receive
++	h := &lateHandler{streams: make(chan net.Conn, 1)}
++	s := startStack(t, t.Context(), tunnel, h)
++	app.sendTo(tunnel)
++	connected := app.dial(netip.MustParseAddrPort("198.51.100.1:443"))
++	checkTransportError(t, testReceive(t, h.streams).(N.HandshakeSuccess).HandshakeSuccess())
++	conn := connected(t)
++	checkTransportError(t, s.Close())
++	wantConnectionReset(t, "idle connection", conn)
++}
++
++// Data that got lost on its way to the app: the reset's number is ahead of what the app expects. The app then asks, and
++// the next engine, which doesn't know the connection, answers with the number the app has.
++func TestClosingResetAfterAGap(t *testing.T) {
++	for _, gap := range []uint32{0, 10, 20000} {
++		for name, action := range map[string]FlowAction{"carried": ActionAccept, "passed on": ActionFlow} {
++			t.Run(fmt.Sprint(gap, " ", name), func(t *testing.T) {
++				h := newNoticeTest(t, false)
++				app := newTestApp(t, h.key.source.Addr())
++				h.writer.inject = app.receive
++				connected := app.dial(h.key.destination)
++				syn, ok := parseForwardPacket(app.sent(3 * time.Second))
++				if !ok || !syn.isTCPSyn() {
++					t.Fatal("the app doesn't connect")
++				}
++				h.key = syn.flowKey()
++				f := h.install(t, false)
++				reply := func(s noticeSegment) {
++					raw := s.packet(f.reverseKey, header.TCP(syn.transport).SequenceNumber()+1, h.writer.ReturnHeadroom())
++					h.dispatcher.returnPath.ReturnPackets([][]byte{raw})
++				}
++				reply(noticeSegment{seq: 900, flags: header.TCPFlagSyn | header.TCPFlagAck})
++				conn := connected(t)
++				if gap != 0 {
++					reply(noticeSegment{seq: 901 + gap, flags: header.TCPFlagAck, data: 5})
++				}
++				for app.sent(50*time.Millisecond) != nil {
++				}
++
++				h.Close()
++				resets := h.ClosingResets()
++				if len(resets) != 1 {
++					t.Fatalf("%d resets", len(resets))
++				}
++				tunnel := newAppTunnel()
++				tunnel.write = app.receive
++				next := startStack(t, t.Context(), tunnel, pendingTestPolicy{begin: func(netip.AddrPort) (FlowVerdict, *PendingFlowDecision) {
++					return FlowVerdict{Action: action, Port: &h.port}, nil
++				}})
++				defer next.Close()
++				app.receive(resets[0])
++				app.sendTo(tunnel)
++				wantConnectionReset(t, "after the gap", conn)
++				if len(h.port.forwarded()) != 0 {
++					t.Error("a packet of the old connection went on to the server")
++				}
++			})
++		}
++	}
++}

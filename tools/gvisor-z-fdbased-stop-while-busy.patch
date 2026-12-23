@@ -1,0 +1,124 @@
+Changes to github.com/sagernet/gvisor (Apache-2.0), made by the unbraid authors on 2026-12-23:
+The reader of a tunnel also stops while packets keep coming.
+
+Why: the reader looks at its stop signal only when a read has to wait. Under steady traffic no read waits, so taking the
+endpoint off its stack could take as long as the traffic lasted. It now looks before and after every read whether it still
+has a stack: before, so that a packet that waits stays for the next one. Cost: one more read lock per packet. Only the
+readv reader, which tunnels use. Limit: a packet that arrives in the very moment the stack goes can still be dropped.
+Needs gvisor-fdbased-stopfd.patch.
+
+Tests: TestStopWhileBusy, TestStopLeavesTheNextPacket (Linux).
+
+diff --git a/pkg/tcpip/link/fdbased/packet_dispatchers.go b/pkg/tcpip/link/fdbased/packet_dispatchers.go
+index 16c2f33..bf50600 100644
+--- a/pkg/tcpip/link/fdbased/packet_dispatchers.go
++++ b/pkg/tcpip/link/fdbased/packet_dispatchers.go
+@@ -188,6 +188,9 @@ func (d *readVDispatcher) release() {
+ 
+ // dispatch reads one packet from the file descriptor and dispatches it.
+ func (d *readVDispatcher) dispatch() (bool, tcpip.Error) {
++	if !d.e.IsAttached() { // what waits is for the next stack
++		return false, nil
++	}
+ 	n, errno := rawfile.BlockingReadvUntilStopped(d.EFD, d.fd, d.buf.nextIovecs())
+ 	if n <= 0 || errno != 0 {
+ 		return false, tcpip.TranslateErrno(errno)
+@@ -199,8 +202,11 @@ func (d *readVDispatcher) dispatch() (bool, tcpip.Error) {
+ 	defer pkt.DecRef()
+ 
+ 	d.e.mu.RLock()
+-	addr := d.e.addr
++	addr, detached := d.e.addr, d.e.dispatcher == nil
+ 	d.e.mu.RUnlock()
++	if detached { // only a read that has to wait sees the stop signal
++		return false, nil
++	}
+ 	if !d.e.parseInboundHeader(pkt, addr) {
+ 		return false, nil
+ 	}
+diff --git a/pkg/tcpip/link/fdbased/stop_while_busy_linux_test.go b/pkg/tcpip/link/fdbased/stop_while_busy_linux_test.go
+new file mode 100644
+index 0000000..6f6be14
+--- /dev/null
++++ b/pkg/tcpip/link/fdbased/stop_while_busy_linux_test.go
+@@ -0,0 +1,80 @@
++package fdbased
++
++import (
++	"testing"
++	"time"
++
++	"github.com/sagernet/gvisor/pkg/tcpip"
++	"github.com/sagernet/gvisor/pkg/tcpip/stack"
++	"golang.org/x/sys/unix"
++)
++
++// /dev/zero always has something to read, like a tunnel under steady traffic.
++func TestStopWhileBusy(t *testing.T) {
++	fd, err := unix.Open("/dev/zero", unix.O_RDONLY, 0)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer unix.Close(fd)
++	ep, err := New(&Options{FDs: []int{fd}, MTU: 1500, ProcessorsPerChannel: 1})
++	if err != nil {
++		t.Fatal(err)
++	}
++	ep.Attach(idleNetworkDispatcher{})
++	stopped := make(chan struct{})
++	go func() {
++		ep.Attach(nil)
++		close(stopped)
++	}()
++	select {
++	case <-stopped:
++	case <-time.After(5 * time.Second):
++		t.Fatal("the reader goes on")
++	}
++}
++
++type heldDispatcher struct {
++	stack.NetworkDispatcher
++	entered, release chan struct{}
++}
++
++func (d heldDispatcher) DeliverNetworkPacket(tcpip.NetworkProtocolNumber, *stack.PacketBuffer) {
++	close(d.entered)
++	<-d.release
++}
++
++// The stack goes while it still has a packet in hand: the one after that stays for the next stack.
++func TestStopLeavesTheNextPacket(t *testing.T) {
++	var pipe [2]int
++	if err := unix.Pipe2(pipe[:], unix.O_DIRECT|unix.O_NONBLOCK); err != nil { // O_DIRECT: a read gets one packet
++		t.Fatal(err)
++	}
++	defer unix.Close(pipe[0])
++	defer unix.Close(pipe[1])
++	packet := make([]byte, 40)
++	packet[0] = 0x45
++	for range 2 {
++		if _, err := unix.Write(pipe[1], packet); err != nil {
++			t.Fatal(err)
++		}
++	}
++	ep, err := New(&Options{FDs: []int{pipe[0]}, MTU: 1500, ProcessorsPerChannel: 1})
++	if err != nil {
++		t.Fatal(err)
++	}
++	held, stopped := heldDispatcher{entered: make(chan struct{}), release: make(chan struct{})}, make(chan struct{})
++	ep.Attach(held)
++	<-held.entered
++	go func() {
++		ep.Attach(nil)
++		close(stopped)
++	}()
++	for ep.IsAttached() {
++		time.Sleep(time.Millisecond)
++	}
++	close(held.release)
++	<-stopped
++	if n, err := unix.Read(pipe[0], packet); n != len(packet) {
++		t.Errorf("the next packet is gone: read %d, %v", n, err)
++	}
++}

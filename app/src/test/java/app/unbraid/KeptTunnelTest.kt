@@ -264,10 +264,11 @@ class KeptTunnelTest {
 
         val open = "override fun openTun("
         inOrder(open, "prepare(this) != null", "val counted = installs.get()", "fun userIds() = out.associateWith(::uidOf)", "val ids = userIds()",
-            // The user ids once more before Android's answer: after a yes nothing else is built.
-            "interim == null && kept.take(it, made, SystemClock.elapsedRealtime(), { userIds() == ids && out.all(::allowed) }, { setUnderlyingNetworks(null) }) }", "checkPolicy()", "kept.opened(stays, made, emptySet())", "return stays.fd",
+            // The user ids once more, then Android's answer, and the engine's last: after its yes nothing else is built.
+            "interim == null && kept.take(it, made, SystemClock.elapsedRealtime(), { userIds() == ids && out.all(::allowed) }, { setUnderlyingNetworks(null) }, { checkPolicy(); o.keepTunnel() }) }", "checkPolicy()", "kept.opened(stays, made, emptySet())", "return stays.fd",
             "establish(out)", "val after = userIds()", "checkPolicy()", "if (made != null && changed.isEmpty()) kept.opened(pfd, made, refused)", "return pfd.fd")
         assertTrue("val made = policy.input?.let { TunState(spec, ids, counted, it) }" in body(open))
+        assertEquals("the engine is asked in one place", 1, Regex("\\bkeepTunnel\\(").findAll(vpn).count())
         assertEquals(1, Regex("kept\\.take\\(").findAll(vpn).count()); assertEquals(2, Regex("kept\\.opened\\(").findAll(vpn).count())
         // The Builder is told nothing that isn't compared: every value comes from the list, apart from three that never change.
         val builder = body(open).substringAfter("fun builder(t: TunSpec) = ").substringBefore("\n        }\n")

@@ -2800,11 +2800,11 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // moved, whatever else changed in the list.
         val moved = ids.filter { (n, id) -> knownIds[n]?.let { it != id } == true || n in unsure }.keys
         val interim = if (tun != null && moved.isNotEmpty()) establish(out - moved).also { tun?.close(); tun = it; leftOut = out - moved } else null
-        // The tunnel in place stays if a new one would be the same, also at a second look at the user ids. Android is asked
-        // last: null is what a Builder starts with, so it changes nothing, and the answer is yes only while the tunnel is up
-        // and ours.
+        // The tunnel in place stays if a new one would be the same, also at a second look at the user ids. Then Android
+        // is asked: null is what a Builder starts with, so it changes nothing, and the answer is yes only while the tunnel is
+        // up and ours. The engine last: yes once nothing else reads it, and it takes that as our word that it stays.
         val made = policy.input?.let { TunState(spec, ids, counted, it) }
-        val stays = tun?.takeIf { interim == null && kept.take(it, made, SystemClock.elapsedRealtime(), { userIds() == ids && out.all(::allowed) }, { setUnderlyingNetworks(null) }) }
+        val stays = tun?.takeIf { interim == null && kept.take(it, made, SystemClock.elapsedRealtime(), { userIds() == ids && out.all(::allowed) }, { setUnderlyingNetworks(null) }, { checkPolicy(); o.keepTunnel() }) }
         Log.i(TAG, "tunnel ${if (stays != null) "kept" else "new"}, ${kept.waited(SystemClock.elapsedRealtime())} ms")
         // After a yes no other tunnel is built. What is remembered of the apps left out is still right: only a tunnel built
         // without a change of them has a note.
