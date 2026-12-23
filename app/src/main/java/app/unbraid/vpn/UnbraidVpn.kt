@@ -910,8 +910,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /** Every engine is started here. */
     private fun startEngine(srv: CommandServer, json: String) {
-        kept.starting(SystemClock.elapsedRealtime())
-        srv.startOrReloadService(json, OverrideOptions())
+        kept.start(SystemClock.elapsedRealtime()) { srv.startOrReloadService(json, OverrideOptions()) }
     }
 
     /** Closes the engine with none taking over; the next one gets a new tunnel. */

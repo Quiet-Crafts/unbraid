@@ -31,15 +31,21 @@ internal fun Compiler.Input.rememberedNames(): List<Any?> = listOf(tsSuffix, Dns
 
 /**
  * The note on the tunnel an engine runs on, so that the next engine may go on with it instead of a new one. Any doubt means
- * a new one: every start takes the note out first ([starting]) and only a tunnel opened to the end writes one ([opened]),
- * so a start that failed, or a second tunnel in one start, finds none. It names its tunnel, and is worthless once another
- * is in place.
+ * a new one: every start takes the note out first ([starting]), only a tunnel opened to the end writes one ([opened]), and a
+ * start that fails, before that or after it, leaves none ([start]). It names its tunnel, and is worthless once another is in
+ * place.
  */
 internal class KeptTunnel<T : Any>(private val on: Boolean = KEEP_TUNNEL) {
     private class Note<T>(val tunnel: T, val state: TunState)
     private var note: Note<T>? = null
     private var offered: Note<T>? = null
     private var since = 0L
+
+    /** Starts an [engine], at [now]. */
+    fun <R> start(now: Long, engine: () -> R): R {
+        starting(now)
+        try { return engine() } catch (e: Throwable) { forget(); throw e }
+    }
 
     /** Right before an engine is started, at [now]. */
     @Synchronized fun starting(now: Long) { offered = note; note = null; since = now }
@@ -54,12 +60,13 @@ internal class KeptTunnel<T : Any>(private val on: Boolean = KEEP_TUNNEL) {
 
     /**
      * Whether the engine being started goes on with [tunnel], the one in place. Not from [LIMIT] on: the engine closes the
-     * one before it within its own limit, or later in the background. [ours]: Android says whether it still has it as ours.
+     * one before it within its own limit, or later in the background. Nor with a list of the only apps inside, which no
+     * config has: their user ids aren't compared. [ours]: Android says whether it still has it as ours.
      */
     @Synchronized fun take(tunnel: T?, state: TunState?, now: Long, ours: () -> Boolean): Boolean {
         val was = offered ?: return false
         offered = null
-        return on && was.tunnel === tunnel && was.state == state && waited(now) < LIMIT && runCatching(ours).getOrDefault(false)
+        return on && was.tunnel === tunnel && was.state == state && was.state.spec.only.isEmpty() && waited(now) < LIMIT && runCatching(ours).getOrDefault(false)
     }
 
     companion object {

@@ -71,6 +71,25 @@ class KeptTunnelTest {
     }
 
     /** Whatever put another tunnel in place, or none, wrote no note for it. */
+    @Test fun aFailedStartLeavesNoNote() {
+        next(); assertEquals("a start that goes well", 7, kept.start(1_000) { kept.opened(tunnel, state); 7 })
+        kept.starting(1_000); assertTrue(take())
+        for (opened in listOf(false, true)) {
+            kept.opened(tunnel, state)
+            val failed = runCatching { kept.start(1_000) { if (opened) kept.opened(tunnel, state); error("refused") } }
+            assertEquals("refused", failed.exceptionOrNull()?.message)
+            assertFalse("failed at once, tunnel opened: $opened", take())
+            kept.starting(1_000); assertFalse("the start after it, tunnel opened: $opened", take())
+        }
+    }
+
+    /** No config lists the only apps inside, and their user ids aren't compared: such a tunnel never stays. */
+    @Test fun aListOfTheOnlyAppsInsideGetsANewTunnel() {
+        val only = state.copy(spec = spec.copy(only = listOf("com.a")))
+        kept.opened(tunnel, only); kept.starting(1_000)
+        assertFalse(take(state = only)); assertEquals(0, asked)
+    }
+
     @Test fun aNoteIsForItsOwnTunnelOnly() {
         next(); assertFalse(take(tunnel = Any()))
         next(); assertFalse(take(tunnel = null))
@@ -149,6 +168,14 @@ class KeptTunnelTest {
         assertEquals("a second app to Block", tunnel(input(blocks)), tunnel(input(blocks.copy(apps = blocks.apps + ("com.c" to BLOCK)))))
     }
 
+    /** All the engine is told of the tunnel: something new here has to be compared too, if Android gets it. */
+    @Test fun theConfigSaysNothingElseOfTheTunnel() {
+        val known = setOf("type", "tag", "address", "mtu", "auto_route", "strict_route", "stack", "udp_timeout", "route_address", "route_exclude_address", "exclude_package")
+        val inbound = Compiler.Inbound.of("100.64.0.5", null, "n1", 7, 1)!!
+        assertEquals(known, tunnel(input()).first.keys)
+        for (i in listOf(input(inbound = inbound), input(lockdown = true), input(setup.copy(prefs = Prefs(lan = false))))) assertTrue((tunnel(i).first.keys - known).isEmpty())
+    }
+
     @Test fun whatChangesTheTunnelGetsANewOne() {
         val inbound = Compiler.Inbound.of("100.64.0.5", null, "n1", 7, 1)!!
         val changed = mapOf(
@@ -186,7 +213,8 @@ class KeptTunnelTest {
         fun body(start: String) = vpn.substringAfter(start, "").substringBefore("\n    }\n").also { assertTrue(start, it.isNotEmpty()) }
         fun inOrder(where: String, vararg parts: String) { var at = -1; val b = body(where); for (p in parts) { val next = b.indexOf(p, at + 1); assertTrue("$where: $p", next > at); at = next } }
         assertEquals(1, Regex("\\.startOrReloadService\\(").findAll(vpn).count())
-        inOrder("private fun startEngine(", "kept.starting(SystemClock.elapsedRealtime())", "srv.startOrReloadService(")
+        inOrder("private fun startEngine(", "kept.start(SystemClock.elapsedRealtime()) { srv.startOrReloadService(json, OverrideOptions()) }")
+        assertEquals("every start clears up after itself", 1, Regex("kept\\.start(ing)?\\(").findAll(vpn).count())
         assertEquals("three starts", 3, Regex("(?<!fun )\\bstartEngine\\(").findAll(vpn).count())
         // One closes the server that never ran an engine.
         assertEquals(2, Regex("\\.closeService\\(").findAll(vpn).count()); assertTrue("runCatching { it.closeService() }; runCatching { it.close() }; throw e" in vpn)
@@ -207,6 +235,13 @@ class KeptTunnelTest {
             assertTrue(c, Regex(" {12}t\\.\\w+\\??\\.(forEach|let) \\{ .*\\bb\\.\\w+\\(.*\\).* \\}").matches(c))
             assertFalse(c, Regex("\\b(o|out|policy|setup|spec|store)\\b").containsMatchIn(c))
         }
+        // What else a Builder could be told is either always the same or never said, in the whole app: a new one belongs in TunSpec.
+        val app = File("src/main/java").walk().filter { it.extension == "kt" }.joinToString("\n") { it.readText() }
+        fun said(name: String) = Regex("\\b$name\\b").findAll(app).count()
+        for (never in listOf("setHttpProxy", "allowBypass", "allowFamily", "setBlocking", "setConfigureIntent")) assertEquals(never, 0, said(never))
+        assertEquals(2, app.split("Builder().setSession(\"\$APP\").setMetered(false)").size - 1)
+        assertEquals(2, said("setSession")); assertEquals(2, said("setMetered"))
+        assertEquals("only as the question", 1, said("setUnderlyingNetworks")); assertTrue("setUnderlyingNetworks(null)" in vpn)
         assertEquals("one Builder here, one for the tunnel that blocks", 2, Regex("(?<![.\\w])Builder\\(\\)").findAll(vpn).count())
         assertTrue("val builder = builder(spec.copy(leftOut = excluded))" in body(open))
     }
