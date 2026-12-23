@@ -136,6 +136,8 @@ class KeptTunnelTest {
             "a website" to input(setup.copy(sites = mapOf("site.example" to "us"))),
             "a route with no tunnel now" to input(blocked = setOf("us")),
             "the next block of stand-in addresses" to input(block = 4),
+            "a list of blocked websites" to input(setup.copy(sites = (1..50).associate { "ads$it.example" to BLOCK })),
+            "a filter for apps on a route" to input(setup.copy(prefs = Prefs(filter = Filter("own", "tls://dns.example", routes = true)))),
         )
         for ((what, i) in ordinary) {
             assertNotEquals(what, Compiler.compile(input()), Compiler.compile(i))
@@ -143,6 +145,8 @@ class KeptTunnelTest {
         }
         val noLan = setup.copy(prefs = Prefs(lan = false))
         assertEquals("an app to Block", tunnel(input(noLan)), tunnel(input(noLan.copy(apps = setup.apps + ("com.a" to BLOCK)))))
+        val blocks = setup.copy(apps = setup.apps + ("com.a" to BLOCK))
+        assertEquals("a second app to Block", tunnel(input(blocks)), tunnel(input(blocks.copy(apps = blocks.apps + ("com.c" to BLOCK)))))
     }
 
     @Test fun whatChangesTheTunnelGetsANewOne() {
@@ -153,6 +157,7 @@ class KeptTunnelTest {
             "the local network" to input(setup.copy(prefs = Prefs(lan = false))),
             "an app to Block, which keeps the local network inside" to input(setup.copy(apps = setup.apps + ("com.a" to BLOCK))),
             "Block connections" to input(lockdown = true),
+            "a filter for apps on Direct" to input(setup.copy(prefs = Prefs(filter = Filter("own", "tls://dns.example", directApps = true)))),
             "incoming connections" to input(inbound = inbound),
         )
         for ((what, i) in changed) assertNotEquals(what, tunnel(input()).first, tunnel(i).first)
