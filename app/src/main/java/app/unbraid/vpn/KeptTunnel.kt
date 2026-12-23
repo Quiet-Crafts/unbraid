@@ -79,7 +79,7 @@ internal class KeptTunnel<T : Any>(private val on: Boolean = KEEP_TUNNEL) {
         /** In ms, below the engine's own instanceUseLimit of 2 s (daemon/started_service.go), which starts later. */
         const val LIMIT = 1_900L
 
-        /** As many packets as Android's tunnel holds. */
+        /** As many packets as Android's tunnel holds. It gives out the oldest first, so what is left after them came in meanwhile. */
         const val HOLDS = 500
     }
 }
