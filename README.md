@@ -58,7 +58,8 @@ without a VPN. Every app follows the *default route* unless you give it one of i
 - Give any app its own exit country or server, let it follow the default route, or keep it off the VPN with
   Direct. Several exits stay connected at once.
 - Give a website its own route too, in the apps that go through unbraid. A website's route wins over the app's.
-- Block an app or a website. A blocked app gets no internet connection while unbraid is connected.
+- Block an app or a website. While unbraid is connected, it refuses the blocked app's internet connections and name
+  lookups.
 - Block a whole list of websites at once: paste it or open a text file (one website per line, or a hosts file),
   check what will be blocked, then confirm. *Undo* takes it back for a few seconds. A profile holds up to 5,000 websites.
 - Use the VPN accounts you already have, and mix them: one route can go through Mullvad while another uses NordVPN.
@@ -76,6 +77,8 @@ without a VPN. Every app follows the *default route* unless you give it one of i
 - Reach your home network through Tailscale, Headscale (a Tailscale server you run yourself) or your router's
   WireGuard config, or send chosen apps out through a Tailscale exit node, such as a computer at home. Sign in to
   Tailscale or Headscale with your browser or with an auth key.
+- Let the devices in your tailnet connect to apps on your phone, such as a file server you run on it. Experimental,
+  and off by default.
 - *Local names*, in Settings under *Protection*, answers names ending in a domain you pick, such as lan or
   home.example, from the DNS server you choose, through Tailscale or your home WireGuard tunnel. Such a name is
   answered only by that server, through that tunnel, and connects only through it: when the tunnel is off or can't
@@ -153,6 +156,9 @@ Your provider's limits still apply. Providers with a connection limit count each
 while Mullvad counts unbraid as one device. The default route stays connected while unbraid is on. Other routes
 connect as soon as an app is assigned to them, even if that app is idle.
 
+When your setup changes, what you start at that moment can take a few seconds longer. A video or another app that is
+only receiving can pause for a while. If it doesn't continue by itself, start it again.
+
 Apps that go through unbraid use IPv4 only (the older, most common kind of internet address), and IPv6 is blocked
 for them. Apps that Android leaves outside the VPN can still use your normal IPv6.
 
@@ -193,9 +199,11 @@ leaves it out when it is restored, and the check before a restore names the rule
 
 ### What does Block do?
 
-An app on Block gets no internet connection while unbraid is connected: not through a route, not Direct, and no
-names are looked up for it. A switch decides whether it can still reach devices on your local network. Block works
-only while unbraid is connected; for the time it is off, use Android's "Block connections without VPN".
+While unbraid is connected, it refuses the blocked app's internet connections and name lookups. A switch decides whether
+the app can still reach devices on your local network. Block works only while unbraid is connected. For the time it is
+off, and for the moments in which it sets Android's VPN up again, use Android's "Block connections without VPN". If you
+let your Tailscale devices connect to apps on this phone, Block has an exception, described under [Can my other devices
+connect to apps on my phone?](#can-my-other-devices-connect-to-apps-on-my-phone).
 
 While any app is blocked, unbraid refuses pings and connections that Android can't tie to an app, and a name lookup
 Android can't tie to an app is refused for tailnet names. Local names use the local resolver if the switch allows it.
@@ -240,8 +248,35 @@ sheet shows its IPv4 and IPv6 addresses and its MagicDNS name, each with a copy 
 five replies or ten seconds, each with its time and whether it went direct, through a peer relay or through a relay
 region.
 
-Other tailnet devices can't open connections to apps on your phone. Turning on Taildrop lets unbraid receive
-files from your own devices. Tailscale SSH stays off.
+Other tailnet devices can't open connections to apps on your phone unless you turn that on (see the next question).
+Turning on Taildrop lets unbraid receive files from your own devices. Tailscale SSH stays off.
+
+### Can my other devices connect to apps on my phone?
+
+Yes, if you turn it on. In **Settings > Tailscale**, turn on **Reach your tailnet**, then **Let devices reach this
+phone**. It is experimental and off by default. On the other device, enter the address shown there and the port the
+app on your phone shows, for example 100.64.0.12:8080. This works while unbraid is connected and signed in to
+Tailscale. In this version, devices connect to the phone's IPv4 address, not its IPv6 address.
+
+Almost every app on the phone that accepts connections can then be reached; you can't pick single apps. That includes
+Android's wireless debugging while it is on. Your tailnet's access rules decide which devices may connect. If nobody
+has changed them, that is usually all of them. People outside your tailnet stay out, even if you shared the phone with
+them.
+
+Apps on Block, apps you set to Direct, apps kept offline because their route can't be used, your SOCKS5 proxy app and
+unbraid itself can't be reached. There is one exception: if one of these apps uses the same port as an app that can be
+reached, or has just taken over its port, devices your tailnet allows may reach it on that port too. Apps that only
+follow a Direct default route can be reached.
+
+Turning the switch off closes all incoming connections, usually at once. Any change to your setup in unbraid also ends
+the open ones, even a small one such as adding a favourite, and a speed test can too. Anything still running, such as a
+file copy to the phone, stops and may have to be started again. Devices can connect again once unbraid is ready; in our
+tests that usually took less than 4 seconds, but it can take longer. The exception is an app that accepts connections
+only on the phone's tailnet address: you may have to restart that app first. The choice is saved only on this phone.
+Signing out of Tailscale or turning off *Reach your tailnet* turns it off.
+
+While the switch is on, every app on the phone can see the phone's tailnet address, even apps on Block or Direct. It
+stays the same on every network and over time, so an app could recognise the phone by it.
 
 ### Can I reach my home network while I use a VPN?
 
@@ -251,11 +286,13 @@ reaches home devices directly instead of through the home WireGuard tunnel, whil
 
 ### Does it have a kill switch?
 
-A kill switch keeps apps offline when the VPN isn't running. unbraid works with Android's own "Always-on VPN" and
-"Block connections without VPN" settings, which you can open from the app's settings. With blocking on, apps cannot
-go online without unbraid, Direct apps included. Apps you set to Direct still use your normal connection while
-unbraid is connected, and unbraid's own requests can still go online (see Privacy). Apps in a work profile are
-outside this VPN.
+A kill switch keeps apps offline when the VPN isn't running. unbraid works with Android's own "Always-on VPN" and "Block
+connections without VPN" settings, which you can open from the app's settings. With blocking on, apps cannot go online
+without unbraid, Direct apps included. Apps you set to Direct still use your normal connection while unbraid is
+connected, and unbraid's own requests can still go online (see Privacy). For most changes to your setup, unbraid tries
+to keep Android's VPN in place while it applies them. A few set it up again, for example when you change which apps are
+on Direct. Unless blocking is on, apps can use your normal connection while that happens, including apps on Block. A
+connection an app opens then can stay outside the VPN until it ends. Apps in a work profile are outside this VPN.
 
 If unbraid can't open its saved settings, it keeps apps offline until you retry or start fresh, and an app whose
 chosen route no longer exists is blocked rather than sent out over your normal connection.
@@ -349,35 +386,36 @@ tools/build-libbox.sh                 # builds app/libs/libbox.aar from sing-box
 ./gradlew :app:testFossDebugUnitTest
 ```
 
-The build script keeps its work files in `~/.cache/unbraid-libbox`. Set `WORK` to use another folder. The patches
-in `tools/` stop libbox from writing the running configuration, which holds private keys, to disk, seal the
-Tailscale node state with an Android Keystore key, refuse files sent through Taildrop, give an OpenVPN tunnel a
-resolver inside it when its server pushes none, add the Kyber key exchange IVPN uses for its extra WireGuard key, send
-optional junk packets before each WireGuard handshake, let the app's connection checks look up their servers through
-the tunnel being checked, release every network part a tunnel built when it stops or fails to start, send a connection
-that the local network or home rules take to only the addresses those rules cover, and never
-hand a stand-in (fake) address to a second name while its table lives: a used-up block of them answers new names
-with a failure, and the app moves to the next of eight blocks, with a new table, when less than a quarter of the block
-is left, at most once every 10 minutes (a block that runs low sooner moves at the first check after those 10 minutes).
-While a block is low, each app Android can identify has a limited share of new addresses. Lookups from shared or
-unidentified callers draw from one larger share. A caller that uses its share can still look up names already in the
-table. While the table has free addresses, other callers can resolve new names up to their own limits.
-The no-reuse guarantee holds across crashes and across any error the engine's cache reports (a
-failed read or write, a damaged file): the table then hands out no more addresses, as if used up. After such an error
-within 10 minutes of the last block change, new names fail until those 10 minutes are up; then the app moves to a new
-block. A fresh connect is not affected: it always starts on the next block. A cache file changed without any error is
-not covered: it is the app's own private file, deleted at every connect, app start and new block (only the engine that keeps
-apps offline while the saved settings can't be read starts even when that delete failed). A block apps were using comes back only after
-the seven others, so an address an app kept longer than that (across eight moves, reconnects or pauses) can name
-another site by then; apps that keep an old block's address are refused until they look the name up again. A move
-restarts the setup the engine runs on the next block, so a change it refused before stays refused; one that can't get
-ready (the old table not deleted, its block not saved) leaves the current engine running and is tried again at the next
-check, 15 seconds later; if the old table was deleted but the block could not be saved, a settings change made meanwhile
-takes a new block. If the app is killed in the instant between saving a new block's number and starting on it, that
-block is skipped, so in that rare case a block can come back after six others, not seven. After a cache error, new
-names fail until the next block move, except that if removing the cache's saved position also fails and the storage
-recovers at once, a settings change may resume handing out addresses on the same block sooner (still never giving an
-address to a second name).
+The build script keeps its work files in `~/.cache/unbraid-libbox`. Set `WORK` to use another folder. The patches in
+`tools/` stop libbox from writing the running configuration, which holds private keys, to disk, seal the Tailscale
+node state with an Android Keystore key, refuse files sent through Taildrop unless you turn on receiving them, let
+tailnet devices connect to the phone's apps once you turn that on, let the tunnel stay in place when the engine
+restarts, give an OpenVPN tunnel a resolver inside it when its server pushes none, add the Kyber key exchange IVPN
+uses for its extra WireGuard key, send optional junk packets
+before each WireGuard handshake, let the app's connection checks look up their servers through the tunnel being
+checked, release every network part a tunnel built when it stops or fails to start, send a connection that the local
+network or home rules take to only the addresses those rules cover, and never hand a stand-in (fake) address to a
+second name while its table lives: a used-up block of them answers new names with a failure, and the app moves to the
+next of eight blocks, with a new table, when less than a quarter of the block is left, at most once every 10 minutes
+(a block that runs low sooner moves at the first check after those 10 minutes). While a block is low, each app Android
+can identify has a limited share of new addresses. Lookups from shared or unidentified callers draw from one larger
+share. A caller that uses its share can still look up names already in the table. While the table has free addresses,
+other callers can resolve new names up to their own limits. The no-reuse guarantee holds across crashes and across any
+error the engine's cache reports (a failed read or write, a damaged file): the table then hands out no more addresses,
+as if used up. After such an error within 10 minutes of the last block change, new names fail until those 10 minutes
+are up; then the app moves to a new block. A fresh connect is not affected: it always starts on the next block. A
+cache file changed without any error is not covered: it is the app's own private file, deleted at every connect, app
+start and new block (only the engine that keeps apps offline while the saved settings can't be read starts even when
+that delete failed). A block apps were using comes back only after the seven others, so an address an app kept longer
+than that (across eight moves, reconnects or pauses) can name another site by then; apps that keep an old block's
+address are refused until they look the name up again. A move restarts the setup the engine runs on the next block, so
+a change it refused before stays refused; one that can't get ready (the old table not deleted, its block not saved)
+leaves the current engine running and is tried again at the next check, 15 seconds later; if the old table was deleted
+but the block could not be saved, a settings change made meanwhile takes a new block. If the app is killed in the
+instant between saving a new block's number and starting on it, that block is skipped, so in that rare case a block
+can come back after six others, not seven. After a cache error, new names fail until the next block move, except that
+if removing the cache's saved position also fails and the storage recovers at once, a settings change may resume
+handing out addresses on the same block sooner (still never giving an address to a second name).
 
 A release build is signed only if `.secrets/signing.properties` exists, so a plain checkout builds an unsigned APK.
 
