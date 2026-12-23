@@ -1,6 +1,6 @@
 Changes to Tailscale v1.102.1-sing-box-1.14-mod.5.0.20261019070639-79c1732442a9 (BSD-3-Clause), made by the unbraid authors on 2026-12-22:
-What a part that lets peers reach this device needs. Nothing here acts until it is set, and only sing-box's option
-"inbound" sets it.
+What a part that lets peers reach this device needs. Nothing here acts until it is set. sing-box always
+sets KeepListCurrent, SetPeerSourceFunc with its option "inbound" or "taildrop_receive", and the rest with "inbound".
 
 - SetPeerSourceFunc with LocalBackend.InboundSource: the node table answers for a packet's source, the same one as for
   InboundPeer.

@@ -1,5 +1,5 @@
 Changes to sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de (GPL-3.0-or-later),
-made by the unbraid authors on 2026-12-22:
+made by the unbraid authors on 2026-12-23:
 A closed-by-default way in for the peers of a private network (flow_incoming.go: Incoming, one per gVisor stack). The
 network offers each packet that a peer sends to this device; a new TCP or UDP conversation is written to the tunnel
 only after the host has named the app that listens and allowed it. Replies are caught at the top of
@@ -1032,7 +1032,7 @@ index 0000000..a8c165a
 +}
 diff --git a/flow_incoming_test.go b/flow_incoming_test.go
 new file mode 100644
-index 0000000..e651686
+index 0000000..0f4600e
 --- /dev/null
 +++ b/flow_incoming_test.go
 @@ -0,0 +1,2636 @@
@@ -3145,10 +3145,10 @@ index 0000000..e651686
 +			r.open(t)
 +			r.connect(t, e)
 +			r.slowOwner(10 * time.Millisecond) // so that all are held
++			r.onWrite = r.Close
 +			for _, packet := range held {
 +				r.from(packet)
 +			}
-+			r.onWrite = r.Close
 +			time.Sleep(20 * time.Millisecond)
 +			app, peer := r.saw(t, 2, 1, 0)
 +			first := slices.IndexFunc(app, func(raw []byte) bool { return bytes.Equal(raw, held[0]) })

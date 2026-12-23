@@ -1,6 +1,8 @@
-Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-22:
+Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-23:
 Peers of the tailnet reach the apps on this device: option "inbound" of the Tailscale endpoint, and a switch.
-Without the option nothing is installed. With it nothing gets in until OpenTailnetInbound.
+Without the option there is no way in. With it nothing gets in until OpenTailnetInbound.
+With or without it, the timer for nodes that expire works on the current list; and while the endpoint receives files
+(taildrop_receive), the node table is asked about the source of every packet, as with "inbound".
 
 - protocol/tailscale/inbound.go: every condition for a peer, address, port and packet; the question to the app, which
   names the app that listens (at most 4 without an answer, 800 ms each); answers go to the node they belong to. Not
@@ -822,7 +824,7 @@ index f6b2037..1dd8130 100644
  
 diff --git a/protocol/tailscale/inbound.go b/protocol/tailscale/inbound.go
 new file mode 100644
-index 0000000..e315194
+index 0000000..07d40d2
 --- /dev/null
 +++ b/protocol/tailscale/inbound.go
 @@ -0,0 +1,291 @@
@@ -890,11 +892,11 @@ index 0000000..e315194
 +
 +func (t *Endpoint) TailnetInbound() bool { return t.inbound }
 +
-+// checksSources: the node table is asked about the source of every packet.
-+func (t *Endpoint) checksSources() bool { return t.inbound }
++// checksSources: the node table is asked about the source of every packet, for the apps and for files that arrive.
++func (t *Endpoint) checksSources() bool { return t.inbound || t.taildrop.receive }
 +
-+// keepsListCurrent says whether the timer for nodes that expire works on the current list.
-+func (t *Endpoint) keepsListCurrent() bool { return t.inbound }
++// keepsListCurrent: the timer for nodes that expire works on the current list, whatever the options are.
++func (t *Endpoint) keepsListCurrent() bool { return true }
 +
 +// prepareInbound comes before anything else that the engine's packets reach.
 +func (t *Endpoint) prepareInbound(backend inboundBackend) {
@@ -1119,10 +1121,10 @@ index 0000000..e315194
 +}
 diff --git a/protocol/tailscale/inbound_test.go b/protocol/tailscale/inbound_test.go
 new file mode 100644
-index 0000000..54449a2
+index 0000000..127e639
 --- /dev/null
 +++ b/protocol/tailscale/inbound_test.go
-@@ -0,0 +1,1235 @@
+@@ -0,0 +1,1260 @@
 +//go:build with_gvisor
 +
 +package tailscale
@@ -2185,12 +2187,16 @@ index 0000000..54449a2
 +
 +func TestInboundStart(t *testing.T) {
 +	r, engine := newInRig(t), new(inEngine)
-+	e := &Endpoint{server: new(tsnet.Server), stack: r.own, wgEngine: engine}
++	e := &Endpoint{server: new(tsnet.Server), stack: r.own, wgEngine: engine, taildrop: new(taildropManager)}
 +	first, last := r.own.PortRange()
 +	e.prepareInbound(r.inTailnet)
-+	if err := e.startInbound(); err != nil || r.current || engine.source != nil || engine.deliver != nil {
++	if err := e.startInbound(); err != nil || engine.source != nil || engine.deliver != nil {
 +		t.Fatal("something is installed without the option:", err)
 +	}
++	if !r.current {
++		t.Error("no current list without the option")
++	}
++	r.current = false
 +	if a, b := r.own.PortRange(); a != first || b != last {
 +		t.Error("without the option, but other ports:", a, b)
 +	}
@@ -2220,6 +2226,27 @@ index 0000000..54449a2
 +	e.started.Store(true)
 +	if e.OpenTailnetInbound(r.tun.Incoming(), r.tun.Incoming().Instance(), adapter.NextTailnetInboundArm(), inIdentity()) {
 +		t.Error("opened without the option")
++	}
++}
++
++// An endpoint that receives files has the source check too, and no way in for the apps.
++func TestInboundSourceCheckWhileReceiving(t *testing.T) {
++	r := newInRig(t)
++	first, last := r.own.PortRange()
++	for _, receive := range []bool{false, true} {
++		engine := new(inEngine)
++		e := &Endpoint{server: new(tsnet.Server), stack: r.own, wgEngine: engine, taildrop: &taildropManager{receive: receive}}
++		r.current = false
++		e.prepareInbound(r.inTailnet)
++		if err := e.startInbound(); err != nil || engine.deliver != nil {
++			t.Errorf("receiving %v: a way in is installed without the option: %v", receive, err)
++		}
++		if (engine.source != nil) != receive || !r.current {
++			t.Errorf("receiving %v: source check %v, current list %v", receive, engine.source != nil, r.current)
++		}
++		if a, b := r.own.PortRange(); a != first || b != last {
++			t.Errorf("receiving %v: other ports: %d to %d", receive, a, b)
++		}
 +	}
 +}
 +
