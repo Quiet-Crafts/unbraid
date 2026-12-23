@@ -48,10 +48,10 @@ class ScreensWiringTest {
         for (part in listOf("var ready by remember { mutableStateOf(false) }", "LaunchedEffect(Unit) { delay(600); ready = true }", "\"Turn on\", { if (ready) turnOn() }, dismiss)")) assertTrue(part, sheet.contains(part))
     }
 
-    /** The address and the line about wireless debugging are there only while the engine says open. */
-    @Test fun onlyAnOpenPhoneShowsItsAddressAndDebugging() {
+    /** The address is there only while the engine says open. */
+    @Test fun onlyAnOpenPhoneShowsItsAddress() {
         val s = src("ui/SettingsScreen.kt")
-        for (part in listOf("val address = inboundOpen.takeIf { r.open }", ".takeIf { r.open && debugging },", "address?.let { Item(it, \"This phone's tailnet address", "inboundNote(r.checked, address)?.let { caption(it) }")) assertTrue(part, s.contains(part))
+        for (part in listOf("val address = inboundOpen.takeIf { r.open }", "address?.let { Item(it, \"This phone's tailnet address", "caption(inboundNote(r.checked, address))")) assertTrue(part, s.contains(part))
     }
 
     /** The page is told the saved choice, the engine's own word and a refused change, each in its place. */

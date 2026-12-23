@@ -1,17 +1,11 @@
 package app.unbraid.ui
 
-import android.database.ContentObserver
-import android.os.Handler
-import android.os.Looper
-import android.provider.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
 import app.unbraid.APP
 import app.unbraid.vpn.InboundState
 import kotlinx.coroutines.delay
@@ -19,9 +13,8 @@ import kotlinx.coroutines.delay
 internal const val INBOUND = "Incoming connections"
 internal const val INBOUND_SWITCH = "Let devices reach this phone"
 internal const val INBOUND_HELP = "Who can connect, and to what"
-private const val ADB_WIFI = "adb_wifi_enabled"
 
-/** The switch for incoming connections on the Tailscale page: [enabled] only with Reach your tailnet on, as [TaildropRow]. [open]: the address and wireless debugging are shown too. */
+/** The switch for incoming connections on the Tailscale page: [enabled] only with Reach your tailnet on, as [TaildropRow]. [open]: the address is shown too. */
 internal class InboundRow(val enabled: Boolean, val checked: Boolean, val sub: String, val open: Boolean = false)
 
 /**
@@ -49,25 +42,10 @@ internal fun inboundHow(address: String) = "On the other device, enter this addr
 private const val INBOUND_IPV4 = "In this version, devices connect to this phone's IPv4 address, not its IPv6 address."
 internal const val INBOUND_SEEN = "While the switch is on, every app on this phone can see the phone's tailnet address, even apps set to Block or Direct. It stays the same on every network and over time, so an app could recognise the phone by it."
 
-/** Under the group while the switch is on; [address] only while open. */
-internal fun inboundNote(on: Boolean, address: String?) = if (on) listOfNotNull(address?.let(::inboundHow), INBOUND_IPV4).joinToString(" ") else null
+private const val INBOUND_NEW = "This feature is new and experimental."
 
-/** Android's own switch, as far as an app may read it: anything but a clear on is not shown. */
-internal fun debuggingOn(read: () -> String?) = runCatching(read).getOrNull() == "1"
-
-/** Wireless debugging as Android has it now, also when it changes from the quick settings while the page is open. */
-@Composable
-internal fun wirelessDebugging(): Boolean {
-    val resolver = LocalContext.current.contentResolver
-    val on by produceState(false, resolver) {
-        val read = { value = debuggingOn { Settings.Global.getString(resolver, ADB_WIFI) } }
-        val watch = object : ContentObserver(Handler(Looper.getMainLooper())) { override fun onChange(self: Boolean) = read() }
-        runCatching { resolver.registerContentObserver(Settings.Global.getUriFor(ADB_WIFI), false, watch) }
-        read()
-        awaitDispose { resolver.unregisterContentObserver(watch) }
-    }
-    return on
-}
+/** Under the group: [INBOUND_NEW] always, the rest while the switch is on; [address] only while open. */
+internal fun inboundNote(on: Boolean, address: String?) = if (on) listOfNotNull(INBOUND_NEW, address?.let(::inboundHow), INBOUND_IPV4).joinToString(" ") else INBOUND_NEW
 
 /** Asked every time the switch is turned on; it stays off until [turnOn]. */
 @Composable

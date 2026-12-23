@@ -675,7 +675,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 }
             }
 
-            p == "tailscale" -> { val debugging = wirelessDebugging(); Page("Tailscale", back) {
+            p == "tailscale" -> Page("Tailscale", back) {
                 notice(ui, notice)
                 if (tsSlow && tsKeyStuck && !tsWaited) item(key = "tsslow") {
                     Column(Modifier.padding(start = 24.dp, end = Gutter, top = 8.dp)) {
@@ -724,12 +724,10 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     val address = inboundOpen.takeIf { r.open }
                     group(INBOUND, listOfNotNull(
                         Item(INBOUND_SWITCH, r.sub, { if (r.checked) ui.setInbound(false) else { dialog = "inbound" } }.takeIf { r.enabled }, checked = r.checked, icon = Icons.input) { Toggle(r.checked, enabled = r.enabled) },
-                        Item("Wireless debugging is on", "Allowed devices can reach it too. Turn it off in Android when you're done.", { start(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }, cta = true, icon = Icons.bug) { Icon(Icons.external, null, Modifier.size(20.dp), tint = Ink.dim) }
-                            .takeIf { r.open && debugging },
                         address?.let { Item(it, "This phone's tailnet address · tap to copy", { copy(context, "Address", it) }, icon = Icons.copy, mono = true) },
                         Item(INBOUND_HELP, null, { dialog = "inboundhelp" }, icon = Icons.help) { Chevron() },
                     ))
-                    inboundNote(r.checked, address)?.let { caption(it) }
+                    caption(inboundNote(r.checked, address))
                 }
                 if (setup.tailscale && tsShown == null && vpn.tsState != "NeedsMachineAuth") caption("Using Headscale? Change the server first. Both ways to sign in work with Tailscale and with your own server.")
                 if (setup.tailscale && vpn.tsExitNodes.isNotEmpty()) group("Exit nodes", vpn.tsExitNodes.sortedByDescending { it.online }.map { n ->
@@ -748,7 +746,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 ))
                 // Whatever the sign-in's state, and also with Tailscale off while its node is still kept on the phone.
                 if (setup.tailscale || tsStored) group(null, listOf(ui.signOutTailscaleRefused().let { no -> Item("Sign out of Tailscale", no?.text ?: "Its exit routes are removed; their apps follow the default route. Sign out to change the server or how you sign in.", { dialog = "tsout" }.takeIf { no == null }, danger = true) }))
-            } }
+            }
 
             p == "tsdevices" -> Page("Devices", back, over = "Tailscale") {
                 devicesPage(tsDir, vpn.phase, vpn.tsState, devicesQuery, { devicesQuery = it }, connect) { devicesOpen = it.id }

@@ -5,7 +5,6 @@ import app.unbraid.ui.BLOCK_SHEET
 import app.unbraid.ui.INBOUND_SEEN
 import app.unbraid.ui.TourStop
 import app.unbraid.ui.blockNote
-import app.unbraid.ui.debuggingOn
 import app.unbraid.ui.inboundHow
 import app.unbraid.ui.inboundHub
 import app.unbraid.ui.inboundNote
@@ -34,7 +33,7 @@ class InboundScreenTest {
             val r = row(state)!!
             assertTrue(r.checked)
             assertEquals("$phase $address", phase == Phase.On && address != null, r.sub.startsWith("On · open"))
-            assertEquals("$phase $address", r.sub.startsWith("On · open"), r.open) // the address and wireless debugging rows
+            assertEquals("$phase $address", r.sub.startsWith("On · open"), r.open) // the address row
             assertEquals("$phase $address", !r.sub.startsWith("On · open"), r.sub.startsWith("On · closed"))
             assertEquals("$phase $address", if (state == InboundState.Open) "Connected · devices can reach this phone" else "Connected", inboundHub("Connected", state))
         }
@@ -89,22 +88,16 @@ class InboundScreenTest {
         }
     }
 
-    /** Only a clear on counts: off, missing, other text or a refused read shows no row. */
-    @Test fun wirelessDebuggingIsShownOnlyWhenKnown() {
-        assertTrue(debuggingOn { "1" })
-        for (v in listOf("0", null, "", "true", "2")) assertFalse(debuggingOn { v })
-        assertFalse(debuggingOn { throw SecurityException() })
-    }
-
     @Test fun theExampleUsesThePhonesOwnAddress() =
         assertEquals("On the other device, enter this address and the port the app shows, for example 100.64.0.12:8080.", inboundHow(open))
 
-    /** Which of its two addresses takes connections is said all the time the switch is on, the example only while open, nothing while it is off. */
+    /** Which of its two addresses takes connections is said all the time the switch is on, the example only while open. That this is experimental is said while it is off too. */
     @Test fun theNoteNamesTheAddressThatTakesConnections() {
         val ipv4 = "In this version, devices connect to this phone's IPv4 address, not its IPv6 address."
-        assertEquals("${inboundHow(open)} $ipv4", inboundNote(true, open))
-        assertEquals(ipv4, inboundNote(true, null))
-        for (address in listOf(null, open)) assertNull(inboundNote(false, address))
+        val new = "This feature is new and experimental."
+        assertEquals("$new ${inboundHow(open)} $ipv4", inboundNote(true, open))
+        assertEquals("$new $ipv4", inboundNote(true, null))
+        for (address in listOf(null, open)) assertEquals(new, inboundNote(false, address))
     }
 
     /** The help says both: who sees the phone's tailnet address, whatever its route, and that the address lasts. */
