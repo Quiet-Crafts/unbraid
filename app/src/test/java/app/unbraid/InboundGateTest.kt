@@ -413,6 +413,12 @@ class InboundGateTest {
         assertEquals(listOf("100.64.0.5", Compiler.TUN_ADDR), inet4Order(listOf(Compiler.TUN_ADDR, "100.64.0.5")) { it })
     }
 
+    @Test fun aSingleAddressGoesToAndroidAsA31() {
+        val own = Compiler.TUN_ADDR to Compiler.TUN_PREFIX
+        assertEquals(listOf("100.64.0.5" to 31, own), tunAddresses(listOf(own, "100.64.0.5" to 32)))
+        assertEquals(listOf(own), tunAddresses(listOf(own))) // without incoming connections nothing changes
+    }
+
     /** The service's own part, which plain tests can't run: every way out closes, before what it must come before. */
     @Test fun theServiceClosesFirstAndOpensInOnePlace() {
         val dir = File("src/main/java/app/unbraid"); val vpn = File(dir, "vpn/UnbraidVpn.kt").readText(); val app = File(dir, "Unbraid.kt").readText()
