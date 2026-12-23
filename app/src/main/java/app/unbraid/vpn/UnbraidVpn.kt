@@ -55,7 +55,6 @@ import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.NeighborUpdateListener
 import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
-import io.nekohasekai.libbox.RoutePrefix
 import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.TailnetInboundOwner
 import io.nekohasekai.libbox.TailscalePingHandler
@@ -906,6 +905,21 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     /** Whether the tunnel in place is the blocking one, not one an engine was given. */
     @Volatile private var blocks = false
 
+    /** Whether the tunnel in place may stay for the next engine. */
+    private val kept = KeptTunnel<android.os.ParcelFileDescriptor>()
+
+    /** Every engine is started here. */
+    private fun startEngine(srv: CommandServer, json: String) {
+        kept.starting(SystemClock.elapsedRealtime())
+        srv.startOrReloadService(json, OverrideOptions())
+    }
+
+    /** Closes the engine with none taking over; the next one gets a new tunnel. */
+    private fun closeEngine() {
+        kept.forget()
+        runCatching { server?.closeService() }
+    }
+
     /** Android's tunnel with no engine behind it: every app inside is offline, only [out] stays out. */
     private fun blockingTun(out: List<String>) = Builder().setSession("$APP").setMetered(false).addAddress(Compiler.TUN_ADDR, Compiler.TUN_PREFIX).addAddress("fdfe:dcba:9876::1", 126)
         .addRoute("0.0.0.0", 0).addRoute("::", 0).addDnsServer(Compiler.TUN_DNS)
@@ -997,7 +1011,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         withdrawTailscale()
         tsDevices.forget() // a new engine: what the last one reported is gone until it says otherwise
         synchronized(wifiLock) { markerServed = false; resetDue = false }
-        engine("The connection engine couldn't start.") { srv.startOrReloadService(json, OverrideOptions()) }
+        engine("The connection engine couldn't start.") { startEngine(srv, json) }
         starts++
         releaseRetiredSocks()
         holding = true
@@ -1016,7 +1030,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 // engine had its own copy), so apps stay offline until the new engine replaces it.
                 holding = false
                 watch = null
-                runCatching { server?.closeService() }
+                closeEngine()
                 openTable(false)
                 forgetLookups(this@UnbraidVpn)
                 net.stop()
@@ -1071,7 +1085,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             tsDevices.forget() // a new engine: what the last one reported is gone until it says otherwise
             synchronized(wifiLock) { markerServed = false; resetDue = false }
             receiveGate.installing(input.taildrop)
-            engine("The connection engine couldn't start.") { srv.startOrReloadService(handed("start", json), OverrideOptions()) }
+            engine("The connection engine couldn't start.") { startEngine(srv, handed("start", json)) }
             requireCurrent(seen)
             tcpOnly = udpless
             restarting = false
@@ -1209,7 +1223,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         tsDevices.forget() // a new engine: what the last one reported is gone until it says otherwise
         synchronized(wifiLock) { markerServed = false; resetDue = false }
         receiveGate.installing(input.taildrop)
-        srv.startOrReloadService(json, OverrideOptions())
+        startEngine(srv, json)
         requireCurrent(ranRestores)
         tcpOnly = Compiler.tcpOnly(json)
         // As a start publishes it: the DNS server each tunnel is checked with is the restored config's own, never the one
@@ -2150,7 +2164,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         holding = false
         tunPolicy = null
         restarting = false
-        runCatching { server?.closeService() }
+        closeEngine()
         closeSocks()
         if (!keepTun) { runCatching { tun?.close() }; tun = null; blocks = false }
         openTable(false)
@@ -2365,7 +2379,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 closeTs(); tsDevices.forget() // killed without stopEngine: no list outlives its engine
                 receiveGate.off() // again, after any reload that was running when onDestroy closed it
                 // Closing the command server alone leaves a running engine (and its own copy of the tunnel) alive.
-                runCatching { server?.closeService() }
+                closeEngine()
                 runCatching { server?.close() }
                 closeSocks()
                 server = null
@@ -2715,31 +2729,37 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         checkPolicy()
         // The config has nothing of IPv6: no address, no route and no exclusion.
         check(listOf(o.inet6Address, o.inet6RouteAddress, o.inet6RouteExcludeAddress).none { it.hasNext() }) { "The tunnel takes IPv4 only" }
+        val counted = installs.get() // before any user id is read: an app installed after this one gets a new tunnel
         val requested = buildList { if (o.autoRoute) o.excludePackage.forEachString { add(it) } }
         val setup = policy.input?.setup
         fun allowed(pkg: String) = pkg == packageName || setup != null && pkg !in policy.input?.socksCompanions.orEmpty() &&
             Compiler.mayExclude(setup, pkg, packagesSharing(pkg)) { verifiedIdentity(setup, it) }
         val out = requested.filter(::allowed)
-        fun builder(leaveOut: List<String>) = Builder().setSession("$APP").setMtu(o.mtu).setMetered(false).also { b ->
-            tunAddresses(o.inet4Address.toList().map { it.address() to it.prefix() }).forEach { (address, prefix) -> b.addAddress(address, prefix) }
-            o.inet6Address.forEach { b.addAddress(it.address(), it.prefix()) }
-            if (o.autoRoute) {
-                o.dnsServerAddress.forEachString { b.addDnsServer(it) }
-                // From the input being started, not saved settings: a DNS permission the engine refused stays refused here too.
-                Compiler.searchDomain(policy.input)?.let { b.addSearchDomain(it) }
-                val r4 = o.inet4RouteAddress.toList()
-                if (r4.isEmpty()) b.addRoute("0.0.0.0", 0) else r4.forEach { b.addRoute(it.ipPrefix()) }
-                o.inet6RouteAddress.forEach { b.addRoute(it.ipPrefix()) }
-                o.inet4RouteExcludeAddress.forEach { b.excludeRoute(it.ipPrefix()) }
-                o.inet6RouteExcludeAddress.forEach { b.excludeRoute(it.ipPrefix()) }
-                o.includePackage.forEachString { runCatching { b.addAllowedApplication(it) } }
-                leaveOut.forEach { runCatching { b.addDisallowedApplication(it) } }
-            }
+        val spec = TunSpec(
+            mtu = o.mtu,
+            addresses = tunAddresses(o.inet4Address.toList()) + o.inet6Address.toList(),
+            dns = buildList { if (o.autoRoute) o.dnsServerAddress.forEachString { add(it) } },
+            // From the input being started, not saved settings: a DNS permission the engine refused stays refused here too.
+            search = if (o.autoRoute) Compiler.searchDomain(policy.input) else null,
+            routes = if (o.autoRoute) o.inet4RouteAddress.toList().ifEmpty { listOf("0.0.0.0" to 0) } + o.inet6RouteAddress.toList() else emptyList(),
+            excluded = if (o.autoRoute) o.inet4RouteExcludeAddress.toList() + o.inet6RouteExcludeAddress.toList() else emptyList(),
+            only = buildList { if (o.autoRoute) o.includePackage.forEachString { add(it) } },
+            leftOut = out,
+        )
+        // Told only what [TunSpec] holds: what isn't in there isn't compared either.
+        fun builder(t: TunSpec) = Builder().setSession("$APP").setMetered(false).setMtu(t.mtu).also { b ->
+            t.addresses.forEach { (ip, bits) -> b.addAddress(ip, bits) }
+            t.dns.forEach { b.addDnsServer(it) }
+            t.search?.let { b.addSearchDomain(it) }
+            t.routes.forEach { b.addRoute(it.ipPrefix()) }
+            t.excluded.forEach { b.excludeRoute(it.ipPrefix()) }
+            t.only.forEach { runCatching { b.addAllowedApplication(it) } }
+            t.leftOut.forEach { runCatching { b.addDisallowedApplication(it) } }
         }
         // The user id each has before the tunnel is built: what Android is about to leave out.
         val ids = out.associateWith(::uidOf).filterValues { it >= 0 }
         fun establish(excluded: List<String>): android.os.ParcelFileDescriptor {
-            val builder = builder(excluded)
+            val builder = builder(spec.copy(leftOut = excluded))
             checkPolicy()
             blocks = false // Android may already have replaced it when a check below fails
             val pfd = builder.establish() ?: error("VPN permission revoked")
@@ -2762,10 +2782,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // moved, whatever else changed in the list.
         val moved = ids.filter { (n, id) -> knownIds[n]?.let { it != id } == true || n in unsure }.keys
         val interim = if (tun != null && moved.isNotEmpty()) establish(out - moved).also { tun?.close(); tun = it; leftOut = out - moved } else null
-        var pfd = establish(out)
-        tun?.close()
-        tun = pfd
-        leftOut = out
+        // The tunnel in place stays if a new one would be the same. Android is asked last: null is what a Builder starts
+        // with, so it changes nothing, and the answer is yes only while the tunnel is up and ours.
+        val made = policy.input?.let { TunState(spec, ids, counted, it) }
+        val stays = tun?.takeIf { interim == null && kept.take(it, made, SystemClock.elapsedRealtime()) { setUnderlyingNetworks(null) } }
+        if (stays != null) Log.i(TAG, "tunnel kept")
+        var pfd = stays ?: establish(out).also { tun?.close(); tun = it; leftOut = out }
         // Looked up again: an app installed or removed while the tunnel was built may have met the builder with another id.
         val after = out.associateWith(::uidOf).filterValues { it >= 0 }
         // One whose id changed in between may have met Android with the old one: not taken as known, built in two steps next.
@@ -2784,6 +2806,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         if (changed.isNotEmpty()) installs.incrementAndGet().also { scope.launch { reload() } }
         if (interim != null) Log.i(TAG, "tunnel built again: user ids of apps left out changed")
         checkPolicy()
+        if (made != null && changed.isEmpty()) kept.opened(pfd, made)
         return pfd.fd
     }
     private fun uidOf(pkg: String) = runCatching { packageManager.getPackageUid(pkg, 0) }.getOrDefault(-1)
@@ -2882,10 +2905,9 @@ private class Strings(list: List<String>) : StringIterator {
     override fun next() = it.next()
 }
 
-private inline fun io.nekohasekai.libbox.RoutePrefixIterator.forEach(f: (RoutePrefix) -> Unit) { while (hasNext()) f(next()) }
-private fun io.nekohasekai.libbox.RoutePrefixIterator.toList(): List<RoutePrefix> = buildList { this@toList.forEach { add(it) } }
+private fun io.nekohasekai.libbox.RoutePrefixIterator.toList(): List<Pair<String, Int>> = buildList { while (hasNext()) next().let { add(it.address() to it.prefix()) } }
 private inline fun StringIterator.forEachString(f: (String) -> Unit) { while (hasNext()) f(next()) }
-private fun RoutePrefix.ipPrefix() = IpPrefix(InetAddress.getByName(address()), prefix())
+private fun Pair<String, Int>.ipPrefix() = IpPrefix(InetAddress.getByName(first), second)
 
 /**
  * The engine's domain table on disk (fake IP → domain, cache.db) and whether a running engine has it open; see

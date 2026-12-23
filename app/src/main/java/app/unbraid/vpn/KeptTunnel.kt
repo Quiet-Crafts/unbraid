@@ -1,0 +1,63 @@
+package app.unbraid.vpn
+
+import app.unbraid.data.DnsRules
+
+/** Everything Android's tunnel is built from: its Builder is told nothing else that can change, so equal ones make the same tunnel. */
+internal data class TunSpec(
+    val mtu: Int,
+    val addresses: List<Pair<String, Int>>,
+    val dns: List<String>,
+    val search: String?,
+    val routes: List<Pair<String, Int>>,
+    val excluded: List<Pair<String, Int>>,
+    val only: List<String>,
+    /** In the order Android gets them, which it compares too. */
+    val leftOut: List<String>,
+)
+
+/**
+ * What a tunnel was built for. Android knows the apps it leaves out by user id ([ids], as they were then), and the
+ * installs [counted] since may have changed those. [names]: see [rememberedNames].
+ */
+internal data class TunState(val spec: TunSpec, val ids: Map<String, Int>, val counted: Long, val lockdown: Boolean, val names: List<Any?>) {
+    constructor(spec: TunSpec, ids: Map<String, Int>, counted: Long, input: Compiler.Input) : this(spec, ids, counted, input.lockdown, input.rememberedNames())
+}
+
+/** What decides the answers apps may remember for longer than a stand-in address lives: a change of it gets a new tunnel. */
+internal fun Compiler.Input.rememberedNames(): List<Any?> = listOf(tsSuffix, DnsRules.all(setup, tsSuffix, blocked), setup.prefs.lan, socksCompanions)
+
+/**
+ * The note on the tunnel an engine runs on, so that the next engine may go on with it instead of a new one. Any doubt means
+ * a new one: every start takes the note out first ([starting]) and only a tunnel opened to the end writes one ([opened]),
+ * so a start that failed, or a second tunnel in one start, finds none. It names its tunnel, and is worthless once another
+ * is in place.
+ */
+internal class KeptTunnel<T : Any> {
+    private class Note<T>(val tunnel: T, val state: TunState)
+    private var note: Note<T>? = null
+    private var offered: Note<T>? = null
+    private var since = 0L
+
+    /** Right before an engine is started, at [now]. */
+    @Synchronized fun starting(now: Long) { offered = note; note = null; since = now }
+
+    @Synchronized fun opened(tunnel: T, state: TunState) { note = Note(tunnel, state) }
+
+    /** An engine was closed with no start following it: whether it still reads isn't known to the next one. */
+    @Synchronized fun forget() { note = null; offered = null }
+
+    /**
+     * Whether the engine being started goes on with [tunnel], the one in place. Not from [LIMIT] on: the engine closes the
+     * one before it within its own limit, or later in the background. [ours]: Android says whether it still has it as ours.
+     */
+    @Synchronized fun take(tunnel: T?, state: TunState?, now: Long, ours: () -> Boolean): Boolean {
+        val was = offered ?: return false
+        offered = null
+        return was.tunnel === tunnel && was.state == state && now - since < LIMIT && runCatching(ours).getOrDefault(false)
+    }
+
+    companion object {
+        /** In ms, below the engine's own instanceUseLimit of 2 s (daemon/started_service.go), which starts later. */
+        const val LIMIT = 1_900L
+    }
+}
