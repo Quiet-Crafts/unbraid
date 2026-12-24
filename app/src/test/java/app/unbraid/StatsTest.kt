@@ -29,20 +29,20 @@ class StatsTest {
      * as Direct. A setup without rules, or a rule that can't run, counts as it always did.
      */
     @Test fun aRulesNameCountsAsTheHomeTunnel() {
-        assertTrue(Collector.ruled("printer.lan", setup))
+        assertTrue(Collector.ruled("printer.lan", setup) != null)
         // A Tailscale exit route's tag, the home WireGuard's, and an unnamed one: all the home tunnel's for that name.
-        assertEquals(Stats.HOME, Collector.exitOf(Compiler.TS_TAG, "it", tags, ruled = Collector.ruled("printer.lan", setup)))
+        assertEquals(Stats.HOME, Collector.exitOf(Compiler.TS_TAG, "it", tags, ruled = Collector.ruled("printer.lan", setup) != null))
         assertEquals(Stats.HOME, Collector.exitOf("home-wg", "it", tags, ruled = true))
         // Any other name keeps its app's exit, as before.
-        assertFalse(Collector.ruled("example.com", setup))
-        assertEquals("it", Collector.exitOf("r-it", "it", tags, ruled = Collector.ruled("example.com", setup)))
+        assertFalse(Collector.ruled("example.com", setup) != null)
+        assertEquals("it", Collector.exitOf("r-it", "it", tags, ruled = Collector.ruled("example.com", setup) != null))
         // A rule whose tunnel can't reach its server answers nothing: no connection of its exists to count anywhere.
-        assertFalse(Collector.ruled("printer.lan", setup.copy(home = Home(tailscale = true, subnets = emptyList()))))
+        assertFalse(Collector.ruled("printer.lan", setup.copy(home = Home(tailscale = true, subnets = emptyList()))) != null)
         // A setup without rules counts exactly as it did.
-        assertFalse(Collector.ruled("printer.lan", setup.copy(prefs = Prefs())))
-        assertFalse(Collector.ruled(null, setup))
+        assertFalse(Collector.ruled("printer.lan", setup.copy(prefs = Prefs())) != null)
+        assertFalse(Collector.ruled(null, setup) != null)
         // Read as the engine reports a name: any case, a final dot or not.
-        assertTrue(Collector.ruled("Printer.LAN.", setup))
+        assertTrue(Collector.ruled("Printer.LAN.", setup) != null)
     }
 
     /** The engine's tag says which tunnel: a rule's name only tells the home tunnel from a Tailscale exit on the one tag. */
@@ -59,10 +59,10 @@ class StatsTest {
     @Test fun aRulesNameIsNoWebsitesInStats() {
         val s = setup.copy(sites = mapOf("example.com" to "it"), prefs = Prefs(dnsRules = listOf(DnsRule("office.example.com", "192.168.1.1", "ts"))))
         val sites = setOf("example.com")
-        assertEquals(null, Collector.siteOf("pc.office.example.com", sites, Collector.ruled("pc.office.example.com", s)))
-        assertEquals("example.com", Collector.siteOf("www.example.com", sites, Collector.ruled("www.example.com", s)))
+        assertEquals(null, Collector.siteOf("pc.office.example.com", sites, Collector.ruled("pc.office.example.com", s) != null))
+        assertEquals("example.com", Collector.siteOf("www.example.com", sites, Collector.ruled("www.example.com", s) != null))
         // Without rules, the website as before.
-        assertEquals("example.com", Collector.siteOf("pc.office.example.com", sites, Collector.ruled("pc.office.example.com", s.copy(prefs = Prefs()))))
+        assertEquals("example.com", Collector.siteOf("pc.office.example.com", sites, Collector.ruled("pc.office.example.com", s.copy(prefs = Prefs())) != null))
     }
 
     /** During a Tailscale node test, the tested node carries everything but a rule's names: those stay the home's (round 2). */
@@ -75,7 +75,7 @@ class StatsTest {
     @Test fun theTailnetsNamesAreNoRulesInStats() {
         val hs = setup.copy(home = setup.home.copy(tsControlUrl = "https://hs.example.org", tsSuffixAllowed = "corp.example"),
             prefs = Prefs(dnsRules = listOf(DnsRule("example", "192.168.1.1", "ts"))))
-        assertFalse(Collector.ruled("api.corp.example", hs, "corp.example"))
-        assertTrue(Collector.ruled("api.other.example", hs, "corp.example"))
+        assertFalse(Collector.ruled("api.corp.example", hs, "corp.example") != null)
+        assertTrue(Collector.ruled("api.other.example", hs, "corp.example") != null)
     }
 }
