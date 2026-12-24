@@ -139,7 +139,7 @@ internal fun emptySites(any: Boolean, query: String, filter: String?): Pair<Stri
     else -> "No websites match \"$query\"." to false
 }
 
-/** The Apps page's two lists as a connected pair. Selection is the colour alone. */
+/** The Apps page's two lists as a connected pair. A check marks the selected one, not the colour alone. */
 @Composable
 internal fun AppsOrSites(sites: Boolean, onPick: (Boolean) -> Unit) =
     Row(Modifier.fillMaxWidth().padding(horizontal = Gutter, vertical = 4.dp).then(tourAnchor(TourStop.Websites)).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -149,7 +149,12 @@ internal fun AppsOrSites(sites: Boolean, onPick: (Boolean) -> Unit) =
             Box(
                 Modifier.weight(1f).heightIn(min = 48.dp).clip(segmentShape(i, 2)).background(bg).selectable(on, role = Role.Tab) { onPick(s) }.padding(horizontal = 12.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
-            ) { Text(label, style = Label, color = if (on) Ink.accent else Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (on) Icon(Icons.check, null, Modifier.size(18.dp), tint = Ink.accent)
+                    Text(label, style = Label, color = if (on) Ink.accent else Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
     }
 

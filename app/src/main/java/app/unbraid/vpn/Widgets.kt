@@ -206,7 +206,7 @@ object Widgets {
     private fun RemoteViews.bg(id: Int, color: Int?) = setColorStateList(id, "setBackgroundTintList", color?.let(ColorStateList::valueOf))
     private fun RemoteViews.tint(id: Int, color: Int?) = setColorStateList(id, "setImageTintList", color?.let(ColorStateList::valueOf))
     /** A status dot: filled in [color], or hollow (the ring carries its own grey). */
-    private fun RemoteViews.dot(id: Int, color: Int?) { setImageViewResource(id, if (color == null) R.drawable.widget_ring else R.drawable.widget_dot); tint(id, color) }
+    private fun RemoteViews.dot(id: Int, color: Int?) { setImageViewResource(id, when (color) { null -> R.drawable.widget_ring; BAD -> R.drawable.widget_cross; else -> R.drawable.widget_dot }); tint(id, color) }
     private fun RemoteViews.show(id: Int, on: Boolean) = setViewVisibility(id, if (on) View.VISIBLE else View.GONE)
 
     private fun open(ctx: Context) = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)

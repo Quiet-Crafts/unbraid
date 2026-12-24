@@ -144,7 +144,7 @@ private const val PICK_ROUTE = "Tap any app to pick its route. Direct skips the 
 
 /** The tour's stops: each names its tab and the concept its anchor marks, never a position on screen. */
 enum class TourStop(val tab: Tab, val title: String, val body: String) {
-    Power(Tab.Routes, "Connect, pause, stop", "Tap to connect. Tap again to pause or disconnect. Green is protected, orange paused, red off."),
+    Power(Tab.Routes, "Connect, pause, stop", "Tap to connect. Tap again to pause or disconnect. The title says what is on: Protected, Paused or Unprotected, and Connected when your setup uses no VPN route."),
     DefaultRoute(Tab.Routes, "The default route", "Every app goes here unless you give it its own route. Tap it to change the location."),
     AddRoute(Tab.Routes, "Add a route", "The + button adds a route: your provider's countries, or your own servers and Tailscale. It saves profiles too, and a profile can switch by itself on Wi-Fi or mobile data."),
     AppsList(Tab.Apps, "Choose per app", "$PICK_ROUTE Apps you move show on Routes."),
