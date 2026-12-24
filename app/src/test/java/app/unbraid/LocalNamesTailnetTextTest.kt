@@ -19,6 +19,7 @@ import app.unbraid.ui.TAILNET_SIGN_IN
 import app.unbraid.ui.deleteTakeoverNote
 import app.unbraid.ui.localNamesHub
 import app.unbraid.ui.localNamesSummary
+import app.unbraid.ui.netbirdRuleLine
 import app.unbraid.ui.ruleState
 import app.unbraid.ui.tailnetCopy
 import app.unbraid.ui.tailnetEmptyText
@@ -83,6 +84,39 @@ class LocalNamesTailnetTextTest {
         assertEquals("Answered by 100.64.0.53 · Applied", tailnetRuleLine(withPort, s, on))
         assertEquals("Answered by 10.1.0.53 · Applied when unbraid is on", tailnetRuleLine(route, s, off))
         assertEquals("Answered by 10.1.0.53 · Tailscale is off, these names won't resolve", tailnetRuleLine(route, s, tsStopped))
+    }
+
+    /** NetBird's rows say who answers and through what, or why the names don't resolve, as the tailnet's do. */
+    @Test fun netbirdsRulesSayHowTheyRun() {
+        val inside = TsDnsRoute("a.example", listOf(srv("100.101.0.53:53", tailnet = true)))
+        val itself = TsDnsRoute("b.example", emptyList())
+        val lost = TsDnsRoute("c.example", listOf(srv("10.0.0.53:53")))
+        val s = Setup(routes = listOf(nl), defaultRoute = "nl", home = Home(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k", nbDns = listOf(inside, itself, lost)))
+        val runs = VpnState(phase = Phase.On, nb = app.unbraid.vpn.NbStatus("running"))
+        assertEquals("Answered by 100.101.0.53 · Applied", netbirdRuleLine(inside, s, runs))
+        assertEquals("Answered by NetBird · Applied", netbirdRuleLine(itself, s, runs))
+        assertEquals("Answered by NetBird · Applied when unbraid is on", netbirdRuleLine(itself, s, off))
+        assertEquals("Answered by NetBird · NetBird is starting", netbirdRuleLine(itself, s, VpnState(phase = Phase.On)))
+        assertEquals("Answered by NetBird · NetBird is off, these names won't resolve", netbirdRuleLine(itself, s, VpnState(phase = Phase.On, nb = app.unbraid.vpn.NbStatus("failed"))))
+        assertEquals("Answered by NetBird · NetBird can't reach its server yet, these names won't resolve",
+            netbirdRuleLine(itself, s, VpnState(phase = Phase.On, nb = app.unbraid.vpn.NbStatus("starting", error = "x"))))
+        assertEquals("Refused until you sign in to NetBird again", netbirdRuleLine(itself, s.copy(home = s.home.copy(nbRefused = true)), runs))
+        assertEquals("These names won't resolve: 10.0.0.53 isn't reached through NetBird", netbirdRuleLine(lost, s, runs))
+        assertEquals("3 rules from your NetBird network, 1 not used", app.unbraid.ui.netbirdSummary(s, runs))
+        assertEquals(TAILNET_REVERSE, netbirdRuleLine(TsDnsRoute("10.in-addr.arpa", listOf(srv("100.101.0.53:53", tailnet = true)), applies = false), s, runs))
+        assertEquals("Not applied: your tailnet's names are answered through Tailscale already", netbirdRuleLine(TsDnsRoute("x.ts.net", listOf(srv("9.9.9.9:53")), applies = false), s, runs))
+        assertEquals("Not used: the switch is off", netbirdRuleLine(inside, s.copy(prefs = Prefs(netbirdDns = false)), runs))
+        assertEquals("Not used while Reach your NetBird network is off", netbirdRuleLine(inside, s.copy(home = s.home.copy(netbird = false)), runs))
+        val mine = DnsRule("a.example", "192.168.1.1", "nb")
+        val own = s.copy(prefs = Prefs(dnsRules = listOf(mine)))
+        assertEquals("Your rule for a.example is used instead", netbirdRuleLine(inside, own, runs))
+        assertEquals("3 from NetBird · 1 not working", localNamesSummary(s, runs))
+        assertEquals("3 from NetBird", localNamesSummary(s, off))
+        assertEquals(" · 2 local names", localNamesHub(s, runs))
+        assertEquals("NetBird's rule (100.101.0.53) will be used instead.", deleteTakeoverNote(mine, own, null))
+        // The same names from both networks: NetBird's rule is the one used, and the tailnet's row says so.
+        val both = setupWith(inside).let { it.copy(home = it.home.copy(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k", nbDns = listOf(inside))) }
+        assertEquals("NetBird's rule for a.example is used instead", tailnetRuleLine(inside, both, on))
     }
 
     @Test fun aRestartingTailscaleSaysStartingNotOff() {

@@ -39,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import app.unbraid.BuildConfig
 import app.unbraid.Unbraid
+import app.unbraid.data.DnsRules
 import app.unbraid.data.AppIdentity
 import app.unbraid.data.InstallState
 import app.unbraid.data.resolveWaiting
@@ -69,7 +70,7 @@ private const val KEEP_NO_ROOM = "$KEEP_TOO_MUCH Turn off keeping your current s
 
 /** What a backup file holds, for the captions. */
 const val BACKUP_HOLDS = "Your routes, app and website choices, favourites, profiles, own servers and your settings. Keys and passwords of your own servers and home WireGuard only if you choose."
-const val BACKUP_LEAVES = "Provider sign-ins are never saved in a backup: after restoring, sign in to each provider again. Your Tailscale sign-in is left out too. Statistics stay on this phone."
+const val BACKUP_LEAVES = "Provider sign-ins are never saved in a backup: after restoring, sign in to each provider again. Your Tailscale and NetBird sign-ins are left out too. Statistics stay on this phone."
 
 /**
  * Why passphrase [pass] (typed again as [again]) can't save yet: null when it can, "" while there is nothing to say.
@@ -455,10 +456,12 @@ class BackupFlow(private val ui: Ui) {
         ).joinToString(" "))
     }
 
-    /** What [s]'s routes use that this phone isn't signed in to, by name; null when none. */
+    /** What [s]'s routes and name rules use that this phone isn't signed in to, by name; null when none. */
     fun signIns(s: Setup) = s.routes.filter { !it.imported }.map { it.loc.provider }.distinct().filter { it !in Unbraid.store.accounts.value }
         .map { Providers.get(it)?.name ?: it }
         .plus(listOfNotNull("Tailscale".takeIf { s.routes.any { it.tsExit != null } && tsShownSignIn(Unbraid.store.tsStored, Unbraid.store.tsSignIn, UnbraidVpn.state.value.let { it.phase == VpnState.Phase.On && it.tsState == "NeedsLogin" }) == null }))
+        // A name rule through NetBird needs it as much as an exit route.
+        .plus(listOfNotNull("NetBird".takeIf { (s.routes.any { it.nbExit != null } || s.prefs.dnsRules.any { it.via == DnsRules.VIA_NB }) && Unbraid.store.setup.value.home.let { !it.netbirdReady || it.nbRefused } }))
         .takeIf { it.isNotEmpty() }?.joinToString(", ")
 
     private fun finish(success: Boolean, text: String) { pass = ""; pass2 = ""; file = null; sealed = null; opened(null); ok = success; message = text; step = "done" }
@@ -543,7 +546,7 @@ private fun Confirm(ui: Ui, flow: BackupFlow) {
     // With the setup in use kept, its routes and own servers stay: what goes is the rest.
     if (!here.untouched) Text(if (canKeep && flow.keep) "It replaces your profiles, favourites and settings on this phone." else "It replaces what is on this phone now: ${count(here.routes.size, "route")}, " +
         "${count(here.apps.size, "app choice")}, ${websites(here)}${count(here.profiles.size, "profile")}, ${count(here.servers.size, "own server")}, your favourites and settings.", style = Type.sub)
-    Text("Your provider sign-ins and Tailscale stay as they are." + (flow.signIns(b)?.let { " What goes through $it stays blocked until you sign in." } ?: ""), style = Type.caption, color = Ink.dim)
+    Text("Your provider sign-ins, Tailscale and NetBird stay as they are." + (flow.signIns(b)?.let { " What goes through $it stays blocked until you sign in." } ?: ""), style = Type.caption, color = Ink.dim)
     sharedSitesNote(c.droppedSharedSites)?.let { Text(it, style = Type.caption, color = Ink.bad) }
     val missing = flow.missing
     if (missing > 0) Text("Saved without server keys: ${count(missing, "own server")} will need ${if (missing == 1) "its" else "their"} config added again. Until then, ${if (missing == 1) "its" else "their"} apps stay offline.", style = Type.caption, color = Ink.bad)

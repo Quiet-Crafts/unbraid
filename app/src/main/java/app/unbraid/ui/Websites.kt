@@ -63,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.APP
 import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
+import app.unbraid.data.DnsRules
 import app.unbraid.data.builtIn
 import app.unbraid.data.Route
 import app.unbraid.data.SavedSites
@@ -76,13 +77,18 @@ import kotlinx.coroutines.withContext
 /** The website tile that takes a website's own route away. */
 internal const val NO_ROUTE = "none"
 
-/** Where website [site] goes, for its row and for TalkBack, with the tailnet domain Tailscale [reported]. */
-internal fun siteState(s: Setup, site: String, reported: String? = null): String {
+/** Why website [site] on route [id] doesn't apply now ([Sites.off]), or that it is a NetBird name itself: one of its [peers] or records. */
+private fun offWhy(s: Setup, site: String, id: String?, reported: String?, peers: List<String>) = Sites.off(site, id, s, reported = reported)?.why
+    ?: "NetBird answers this name itself while Reach your NetBird network is on, so only the names under it take the route"
+        .takeIf { id != BLOCK && s.home.netbird && s.home.netbirdReady && (site in peers || DnsRules.answer(site, s, reported)?.let { DnsRules.record(it.rule) } == true) }
+
+/** Where website [site] goes, for its row and for TalkBack, with the tailnet domain Tailscale [reported] and NetBird's [peers]. */
+internal fun siteState(s: Setup, site: String, reported: String? = null, peers: List<String> = emptyList()): String {
     val id = s.sites[site]
-    val off = Sites.off(site, id, s, reported = reported)
+    val off = offWhy(s, site, id, reported, peers)
     return when {
         id == BLOCK -> "Blocked, no traffic"
-        off != null -> "Not applied: ${off.why}"
+        off != null -> "Not applied: $off"
         id == DIRECT -> "Direct, skips the VPN"
         else -> s.route(id)?.name ?: "A route that no longer exists"
     }
@@ -98,8 +104,8 @@ internal fun websitesText(s: Setup, sites: Map<String, String>, reported: String
 }
 
 /** Said in the Add website sheet under the address: what the rule covers, and why it won't apply now when a lookup rule comes first. */
-internal fun siteHint(s: Setup, site: String, to: String, reported: String? = null) =
-    "Covers ${Sites.shown(site)} and every address under it" + (Sites.off(site, to, s, reported = reported)?.let { ". Not applied now: ${it.why}" } ?: "")
+internal fun siteHint(s: Setup, site: String, to: String, reported: String? = null, peers: List<String> = emptyList()) =
+    "Covers ${Sites.shown(site)} and every address under it" + (offWhy(s, site, to, reported, peers)?.let { ". Not applied now: $it" } ?: "")
 
 /** [name] cut in the middle when it is too long for two lines of a row, so its start and its end both show. */
 internal fun shortName(name: String) = if (name.length <= 56) name else name.take(26) + "…" + name.takeLast(26)
@@ -275,7 +281,7 @@ private fun SiteRow(ui: Ui, site: String, setup: Setup, offered: List<Route>, ex
     val motion = MaterialTheme.motionScheme
     val id = setup.sites[site].orEmpty()
     val route = setup.route(id)
-    val state = siteState(setup, site, ui.vpn.collectAsStateWithLifecycle().value.tsSuffix)
+    val state = ui.vpn.collectAsStateWithLifecycle().value.let { siteState(setup, site, it.tsSuffix, it.nb?.names.orEmpty()) }
     val ground by animateColorAsState(if (expanded) Ink.surface else Color.Transparent, motion.fastEffectsSpec(), label = "row")
     Column(Modifier.padding(horizontal = 8.dp).fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(ground)) {
         Row(
@@ -308,7 +314,7 @@ private fun SiteRow(ui: Ui, site: String, setup: Setup, offered: List<Route>, ex
 /** Adding a website: its address (a pasted link works), then where it goes. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SiteSheet(setup: Setup, offered: List<Route>, reported: String?, onAdd: (String, String) -> Unit, onDismiss: () -> Unit) {
+internal fun SiteSheet(setup: Setup, offered: List<Route>, reported: String?, peers: List<String>, onAdd: (String, String) -> Unit, onDismiss: () -> Unit) {
     var raw by rememberSaveable { mutableStateOf("") }
     // The first route that isn't the default: a website on the default's own route changes little.
     var to by rememberSaveable { mutableStateOf(offered.firstOrNull { it.id != setup.defaultRoute }?.id ?: offered.firstOrNull()?.id ?: DIRECT) }
@@ -331,7 +337,7 @@ internal fun SiteSheet(setup: Setup, offered: List<Route>, reported: String?, on
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { add() }),
                 )
-                Text(error ?: site?.let { siteHint(setup, it, to, reported) } ?: "Type the address or paste a link", style = Type.caption, color = if (error != null) Ink.bad else Ink.dim, modifier = Modifier.padding(horizontal = 4.dp))
+                Text(error ?: site?.let { siteHint(setup, it, to, reported, peers) } ?: "Type the address or paste a link", style = Type.caption, color = if (error != null) Ink.bad else Ink.dim, modifier = Modifier.padding(horizontal = 4.dp))
             }
             Text("GOES THROUGH", style = Type.overline, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp))
             Box(Modifier.padding(start = 10.dp)) { RouteTiles(routeTiles(setup, offered), to, siteNote(to), indent = false) { to = it } }

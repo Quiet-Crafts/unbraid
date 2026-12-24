@@ -10,6 +10,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import app.unbraid.vpn.NbSignIn
 import app.unbraid.vpn.UnbraidVpn
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.Role
@@ -85,9 +86,10 @@ private const val SOURCE = "https://github.com/quiet-crafts/unbraid"
 private val credits = listOfNotNull(
     "sing-box 1.14.7" to "GPL-3.0-or-later · nekohasekai (SagerNet). The VPN engine, with a small patch",
     "Tailscale" to "BSD-3-Clause · Tailscale Inc. and contributors",
+    "NetBird" to "BSD-3-Clause · NetBird GmbH & AUTHORS",
     "wireguard-go" to "MIT · WireGuard LLC",
     "gVisor" to "Apache-2.0 · The gVisor Authors",
-    "Go and about 90 more modules" to "BSD, MIT, Apache-2.0, ISC and MPL-2.0, each listed in the full texts",
+    "Go and about 170 more modules" to "BSD, MIT, Apache-2.0, ISC and MPL-2.0, each listed in the full texts",
     "AndroidX, Jetpack Compose, Kotlin" to "Apache-2.0 · Google, JetBrains",
     "ZXing" to "Apache-2.0 · ZXing authors. Reads QR codes at sign-in",
     "Material Symbols" to "Apache-2.0 · Google",
@@ -99,7 +101,7 @@ private val credits = listOfNotNull(
 )
 
 private const val TRADEMARKS = "NordVPN, Mullvad, Proton VPN, Surfshark, ExpressVPN, Private Internet Access, IVPN, Windscribe, AirVPN, " +
-    "Tailscale, WireGuard, sing-box and M-Lab are names or trademarks of their owners, used only to say what $APP works with. " +
+    "Tailscale, NetBird, WireGuard, sing-box and M-Lab are names or trademarks of their owners, used only to say what $APP works with. " +
     "$APP is independent: none of them made, endorse or support it. Your provider accounts stay under their own terms. " +
     "\"WireGuard\" and the \"WireGuard\" logo are registered trademarks of Jason A. Donenfeld."
 
@@ -128,12 +130,12 @@ private const val IDLE = "Reach your tailnet from every app"
 /** The server a Tailscale sign-in goes to, as the rows name it: Tailscale, or the own server's host. */
 internal fun tsServerName(controlUrl: String?) = controlUrl?.let { runCatching { java.net.URI(it.trim()).host }.getOrNull() ?: it } ?: "Tailscale"
 
-/** The Devices row's line: what the last status knew, or why nothing is known yet. */
-private fun devicesSub(dir: app.unbraid.vpn.TsDirectory?, on: Boolean) = when {
-    dir == null && on -> "Waiting for Tailscale"
+/** The Devices row's line: what the last status knew, or why nothing is known yet. NetBird says who is [connected], not who is online. */
+private fun devicesSub(dir: app.unbraid.vpn.TsDirectory?, on: Boolean, name: String = "Tailscale", connected: String = "online") = when {
+    dir == null && on -> "Waiting for $name"
     dir == null -> "Connect to see them"
     dir.others == 0 -> "This phone only"
-    else -> "This phone and ${dir.others} ${if (dir.others == 1) "other" else "others"} · ${dir.online} online"
+    else -> "This phone and ${dir.others} ${if (dir.others == 1) "other" else "others"} · ${dir.online} $connected"
 }
 
 /** What signing out of Tailscale does; [restarts] the engine for the other routes, or [stops] the running or paused VPN too, with every other route ([lockdown]: apps then go offline). */
@@ -189,6 +191,34 @@ internal fun tailscaleSub(enabled: Boolean, connected: Boolean, state: String?, 
     else -> IDLE
 }
 
+/** The server a NetBird sign-in goes to, as the rows name it: NetBird's own, or yours. */
+internal fun nbServerName(url: String?) = if (url == null || url.trimEnd('/') == NbSignIn.CLOUD) "NetBird" else tsServerName(url)
+
+/** NetBird's state while it is in use. */
+internal fun netbirdSub(ready: Boolean, on: Boolean, nb: app.unbraid.vpn.NbStatus?) = when {
+    !ready || nb?.needsLogin == true -> "Sign-in needed"
+    !on -> "Connects with $APP"
+    nb?.state == "failed" -> NbSignIn.reason(nb.error.orEmpty()).let { if (it.startsWith("NetBird stopped")) it else "Couldn't connect: ${it.ifEmpty { "unknown error" }}" }
+    nb?.retrying == true -> "Can't reach its server yet, trying again"
+    nb?.running == true -> if (nb.management) "Connected" else "Connected · management server unreachable"
+    else -> "Starting"
+}
+
+/** The NetBird row of the overview; an exit-node route runs it on its own. */
+internal fun netbirdHubSub(reach: Boolean, exitOnly: Boolean, ready: Boolean, state: String) = when {
+    reach -> state
+    exitOnly -> "Exit node only · $state"
+    ready -> "Off"
+    else -> "Not signed in"
+}
+
+/** NetBird's sign-in: which way, and where. */
+internal fun nbSignedIn(home: app.unbraid.data.Home) = when {
+    home.nbBrowserSignIn != null -> "Signed in with your browser" to nbServerName(home.nbManagementUrl)
+    home.nbSetupKey != null -> "Setup key saved" to "Signs in to ${nbServerName(home.nbManagementUrl)} when $APP connects"
+    else -> "Signed in with a setup key" to "${nbServerName(home.nbManagementUrl)} · the key was erased after sign-in"
+}
+
 /** The filter after [id] is chosen: the first choice also switches it on for VPN routes, so it works at once. */
 internal fun filterChosen(f: app.unbraid.data.Filter, id: String, value: String = f.value) =
     f.copy(id = id, value = value, routes = f.routes || f.id == null)
@@ -197,12 +227,16 @@ internal fun filterChosen(f: app.unbraid.data.Filter, id: String, value: String 
  * The own DNS server's line: what was typed, then how it is reached when it lives at home (or what that still needs),
  * else that a plain address isn't encrypted.
  */
-internal fun ownDnsSub(s: app.unbraid.data.Setup, reported: String? = null): String {
+internal fun ownDnsSub(s: app.unbraid.data.Setup, reported: String? = null, nb: app.unbraid.vpn.NbStatus? = null): String {
     val d = s.prefs.filter.server()
-    val via = d?.let { app.unbraid.vpn.Compiler.homeVia(s, it, reported = reported) }
+    // NetBird's networks and peer names as the engine gets them ([app.unbraid.vpn.Compiler.compile]), with or without its home toggle.
+    val (nbNets, nbNames) = nb?.takeIf { s.home.netbirdReady }?.let { app.unbraid.vpn.Compiler.nbUsed(it.networks, it.names) } ?: (emptyList<String>() to emptyList())
+    val via = d?.let { if (s.home.netbird) app.unbraid.vpn.Compiler.homeVia(s, it, nbNets = nbNets, nbNames = nbNames, reported = reported) else app.unbraid.vpn.Compiler.homeVia(s, it, reported = reported) }
     return s.prefs.filter.value + when {
         via == app.unbraid.vpn.Compiler.TS_TAG -> " · through Tailscale"
+        via == app.unbraid.vpn.Compiler.NB_TAG -> " · through NetBird"
         via != null -> " · through your home tunnel"
+        d != null && !s.home.netbird && app.unbraid.vpn.Compiler.homeVia(s, d, nbNets = nbNets, nbNames = nbNames, reported = reported) == app.unbraid.vpn.Compiler.NB_TAG -> " · needs Reach your NetBird network on, under NetBird"
         d != null && app.unbraid.vpn.Compiler.homeVia(s.copy(home = s.home.copy(tailscale = true)), d, reported = reported) != null -> " · needs Reach your tailnet on, under Tailscale"
         d != null && app.unbraid.vpn.Compiler.filterRule(s, d, reported)?.placed == false -> " · its rule in Local names can't run now"
         d?.tls == null && d?.path == null -> " · not encrypted"
@@ -322,6 +356,9 @@ fun settingsProxy(id: String) { path = listOf("providers", "proxy:$id") }
 /** The next time Settings opens, it opens on Tailscale, or on its Devices page. */
 fun settingsTailscale(devices: Boolean) { path = if (devices) listOf("tailscale", "tsdevices") else listOf("tailscale") }
 
+/** The next time Settings opens, it opens on NetBird, or on its Devices page. */
+fun settingsNetbird(devices: Boolean) { path = if (devices) listOf("netbird", "nbdevices") else listOf("netbird") }
+
 /** The next time Settings opens, it opens on Profiles by Wi-Fi. */
 fun settingsWifiProfiles() { path = listOf("wifiprofiles") }
 
@@ -332,6 +369,9 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     val scope = rememberCoroutineScope()
     val setup by ui.setup.collectAsStateWithLifecycle()
     val tsLogin = rememberTsLogin(setup.home.tsControlUrl)
+    val nbLogin = rememberTsLogin(setup.home.nbManagementUrl?.takeIf { nbServerName(it) != "NetBird" }, netbird = true)
+    val nbSign by NbSignIn.state.collectAsStateWithLifecycle()
+    LaunchedEffect(nbSign?.page) { nbSign?.let { s -> if (s.page != null && !s.opened) { NbSignIn.opened(); nbLogin(s.page) } } }
     val vpn by ui.vpn.collectAsStateWithLifecycle()
     val accounts by ui.accounts.collectAsStateWithLifecycle()
     val protonUpdates by app.unbraid.data.ProtonDirectory.revocations.collectAsStateWithLifecycle()
@@ -372,6 +412,8 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     var tsWaited by remember { mutableStateOf(false) }
     LaunchedEffect(tsKeyStuck) { tsSlow = false; if (tsKeyStuck) { delay(20_000); tsSlow = true } }
     LaunchedEffect(tsWant) { if (tsWant) { delay(45_000); tsWant = false } } // a start that never brings a link ends here
+    // NetBird's saved map (sealed: read and decrypted once per account, not on every recomposition).
+    val nbSaved = remember(home.nbAccount) { app.unbraid.vpn.NbStatus.parse(app.unbraid.Unbraid.store.nbMap(home.nbAccount)) }
     LaunchedEffect(stack, setup.tailscale) { ui.checkTailscale() } // a node left behind can be signed out of
     val page = stack.lastOrNull()
     val go = { p: String -> stack = stack + p; path = stack }
@@ -388,6 +430,11 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     var devicesQuery by remember(tsDirLast?.tailnet) { mutableStateOf("") }
     var devicesOpen by remember(tsDirLast?.tailnet) { mutableStateOf<String?>(null) } // the open device's id
     LaunchedEffect(page) { if (page != "tsdevices") { devicesQuery = ""; devicesOpen = null } }
+    // The same for NetBird's.
+    val nbDir = remember(vpn.nb, vpn.phase) { vpn.nb?.takeIf { vpn.phase == Phase.On }?.directory(System.currentTimeMillis() / 1000) }
+    var nbQuery by remember(home.nbAccount) { mutableStateOf("") }
+    var nbOpen by remember(home.nbAccount) { mutableStateOf<String?>(null) }
+    LaunchedEffect(page) { if (page != "nbdevices") { nbQuery = ""; nbOpen = null } }
     BackHandler(page != null) { back() }
     // Tapping Settings again goes back to the hub, as Back does; on the hub, it scrolls to the top.
     OnReselect(Tab.Settings) { stack = emptyList(); settingsHub() }
@@ -422,10 +469,16 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
         context.readTrustedWifiChecks(setup.perWifi)
     }
     val privateDns = remember(lanCheck) { context.privateDnsHost() }
+    var nbAfterLan by rememberSaveable { mutableStateOf(false) } // the NetBird sign-in waits for the answer below
     val askLan = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         Onboarding.nearbyAnswered()
         lanCheck++
         UnbraidVpn.refreshFlags(context)
+        if (nbAfterLan) { // whatever the answer: the server may as well be on the internet
+            nbAfterLan = false
+            ui.signInNetbird()
+            return@rememberLauncherForActivityResult
+        }
         // No dialog was shown (denied twice before): Android's app page is the only way left.
         if (!granted && activity?.shouldShowRequestPermissionRationale(LOCAL_NETWORK) == false) {
             start(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", context.packageName, null)))
@@ -436,6 +489,18 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     fun setTailscale(on: Boolean) {
         ui.setHome { it.copy(tailscale = on) }
         if (on && context.needsLocalNetwork(setup.copy(home = home.copy(tailscale = true)))) askLanNow()
+    }
+
+    fun setNetbird(on: Boolean) {
+        ui.setHome { it.copy(netbird = on) }
+        if (on && context.needsLocalNetwork(setup.copy(home = home.copy(netbird = true)))) askLanNow()
+    }
+
+    /** The first talk with your own NetBird server comes before any connect: if it is on this network, Android wants this permission first. */
+    fun signInNetbird() {
+        val own = nbServerName(home.nbManagementUrl) != "NetBird"
+        if (own && showLan && context.checkSelfPermission(LOCAL_NETWORK) != android.content.pm.PackageManager.PERMISSION_GRANTED) { nbAfterLan = true; askLanNow() }
+        else ui.signInNetbird()
     }
 
     val updates by ui.updates.collectAsStateWithLifecycle()
@@ -476,7 +541,8 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     val running = vpn.phase == Phase.On || vpn.phase == Phase.Paused
     val onOff = { b: Boolean -> if (b) "on" else "off" }
     val tsStatus = tailscaleSub(home.tailscale, vpn.phase == Phase.On, vpn.tsState, keySaved = home.tsAuthKey != null && tsShown == null)
-    val homeVia = listOfNotNull("Tailscale".takeIf { home.tailscale }, "WireGuard".takeIf { home.wg != null }).joinToString(" and ").ifEmpty { null }
+    val nbStatus = netbirdSub(home.netbirdReady && !home.nbRefused, vpn.phase == Phase.On, vpn.nb)
+    val homeVia = listOfNotNull("Tailscale".takeIf { home.tailscale }, "NetBird".takeIf { home.netbird && home.netbirdReady }, "WireGuard".takeIf { home.wg != null }).joinToString(" and ").ifEmpty { null }
 
     // A key's setup minute ends while Providers & servers may stay open.
     var tick by remember { mutableStateOf(0) }
@@ -499,8 +565,9 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         Item("Tailscale", tailscaleHubSub(home.tailscale, setup.tsExit != null, if (home.tailscale) inboundHub(tsStatus, inbound) else tailscaleSub(true, vpn.phase == Phase.On, vpn.tsState)), { go("tailscale") }, icon = Icons.hub) { Chevron() },
                     ) + listOfNotNull(
                         // Your own server, found without knowing Tailscale's page: until a server is chosen or the phone is signed in.
-                        Item("Your own server (Headscale)", "Opens Tailscale with your server picked", { go("tailscale"); dialog = "tsserver-own" }).takeIf { home.tsControlUrl == null && tsShown == null },
+                        Item("Your own server (Headscale)", "Opens Tailscale with your server picked", { go("tailscale"); dialog = "tsserver-own" }, icon = Icons.dns).takeIf { home.tsControlUrl == null && tsShown == null },
                     ) + listOf(
+                        Item("NetBird", netbirdHubSub(home.netbird, setup.nbExit != null && home.netbirdReady, home.netbirdReady, nbStatus), { go("netbird") }, icon = Icons.hub) { Chevron() },
                         Item("Local & home access", "Local network ${onOff(prefs.lan)} · ${homeVia?.let { "home via $it" } ?: "no home access"}", { go("local") }, icon = Icons.home, anchor = TourStop.LocalHome) { Chevron() },
                         wifiProfilesRow(WifiProfilesInput(
                             on = setup.perWifi,
@@ -570,7 +637,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 })
                 item { Box(Modifier.padding(horizontal = Gutter, vertical = 16.dp)) { Tonal("Add connection", Icons.add) { importer.error = null; dialog = "add" } } }
                 importer.error?.let { e -> item { Text(e, style = Type.caption, color = Ink.bad, modifier = Modifier.padding(start = 24.dp, end = Gutter)) } }
-                caption("A provider sign-in, a proxy server, a WireGuard or OpenVPN file, or a Shadowsocks link. Tailscale exit nodes are under Tailscale.")
+                caption("A provider sign-in, a proxy server, a WireGuard or OpenVPN file, or a Shadowsocks link. Tailscale and NetBird exit nodes are on their own pages in Settings.")
             }
 
             p.startsWith("proxy:") -> {
@@ -690,7 +757,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                             pr.configHelp?.let { (text, url) -> Item("In your ${pr.name} account", text, { context.openUrl(url) }) { Icon(Icons.external, null, Modifier.size(20.dp), tint = Ink.dim) } },
                         ))
                     group(null, listOf(Item("Sign out of ${pr.name}", when {
-                        accounts.size == 1 && setup.servers.isEmpty() && setup.routes.none { it.imported } && !home.tailscale -> "It's your only connection: you'll be back at sign-in"
+                        accounts.size == 1 && setup.servers.isEmpty() && setup.routes.none { it.imported } && !home.tailscale && !home.netbird && !home.netbirdReady -> "It's your only connection: you'll be back at sign-in"
                         routes.isEmpty() -> "No route uses it"
                         else -> "Apps on its routes are blocked until you sign in again or move them; other routes keep running"
                     }, { dialog = "signout:${pr.id}" }, danger = true)))
@@ -773,7 +840,53 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             }
 
             p == "tsdevices" -> Page("Devices", back, over = "Tailscale") {
-                devicesPage(tsDir, vpn.phase, vpn.tsState, devicesQuery, { devicesQuery = it }, connect) { devicesOpen = it.id }
+                devicesPage(tsDir, devicesWait(vpn.phase, vpn.tsState), devicesQuery, { devicesQuery = it }, connect) { devicesOpen = it.id }
+            }
+
+            p == "netbird" -> Page("NetBird", back) {
+                notice(ui, notice)
+                val nb = vpn.nb
+                val failed = nb?.state == "failed" || home.nbRefused // the refusal outlives the connection it came on
+                val wait = nbSign?.takeIf { it.waiting }
+                group(null, listOfNotNull(
+                    Item("Reach your NetBird network", if (home.netbird || failed) nbStatus else if (setup.nbExit != null && home.netbirdReady) "Off · NetBird still runs for your exit-node route" else "Peers and their networks, from apps routed through $APP",
+                        { setNetbird(!home.netbird) }, checked = home.netbird, icon = Icons.hub) { Toggle(home.netbird) }.takeIf { home.netbird || home.netbirdReady },
+                ) + when {
+                    wait != null -> listOf(
+                        if (wait.page == null) Item("Getting the sign-in page…", nbServerName(home.nbManagementUrl), icon = Icons.vpnKey)
+                        else Item("Waiting for your browser", (if (wait.code.isEmpty()) "" else "The page must show ${wait.code}. ") + (if (home.nbSignInApp == null) "" else "This browser connects directly until then. ") + "Tap to open it again", { nbLogin(wait.page) }, cta = true, icon = Icons.vpnKey) { Icon(Icons.external, null, Modifier.size(20.dp), tint = Ink.dim) },
+                        Item("Cancel sign-in", null, { NbSignIn.cancel() }),
+                    )
+                    // Its server no longer takes this phone, or never did (a wrong key): the same phone signs in there again.
+                    !home.netbirdReady || home.nbNew || failed -> listOfNotNull(
+                        nbSignedIn(home).let { (t, sub) -> Item(t, sub, icon = Icons.vpnKey) }.takeIf { home.nbSetupKey != null && nb?.state != "failed" },
+                        Item("Server", nbServerName(home.nbManagementUrl), { dialog = "nbserver" }.takeIf { !home.netbirdReady || home.nbNew }, icon = Icons.dns, trailing = if (home.netbirdReady && !home.nbNew) null else ({ Chevron() })),
+                        Item(if (home.netbirdReady && !home.nbNew) "Sign in again with your browser" else "Sign in with your browser", nbSign?.error ?: "Opens the sign-in page of ${nbServerName(home.nbManagementUrl)}", { signInNetbird() }, cta = true, icon = Icons.phone) { Icon(Icons.external, null, Modifier.size(20.dp), tint = Ink.dim) },
+                        Item(if (home.netbirdReady) "Use another setup key" else "Sign in with a setup key", "No browser: paste a key", { tsKeyOpened = true; dialog = "nbkey" }, icon = Icons.vpnKey) { Chevron() }.takeIf { home.nbBrowserSignIn == null },
+                        Item("This phone's name", "${home.nbHost ?: "unbraid"} · the name it gets in your NetBird network", { dialog = "nbname" }, icon = Icons.edit) { Chevron() }.takeIf { !home.netbirdReady || home.nbNew },
+                    )
+                    else -> nbSignedIn(home).let { (t, sub) -> listOfNotNull(
+                        Item(t, sub, icon = Icons.vpnKey),
+                        Item("Devices", devicesSub(nbDir, vpn.phase == Phase.On, "NetBird", "connected"), { go("nbdevices") }, icon = Icons.phone) { Chevron() }.takeIf { setup.netbird },
+                    ) }
+                } + listOfNotNull(
+                    Item("Local names", localNamesSummary(setup, vpn), { go("localnames") }, icon = Icons.lan) { Chevron() }.takeIf { home.netbirdReady },
+                ))
+                if (!home.netbirdReady) caption("Running your own NetBird? Change the server first. A setup key works with any server; browser sign-in, if yours offers it.")
+                nb?.exitNodes?.takeIf { it.isNotEmpty() }?.let { nodes -> group("Exit nodes", nodes.map { n ->
+                    val used = setup.routes.count { it.nbExit == n.id }
+                    Item(n.label, "${if (n.online) "Connected" else "Not connected"} · ${n.id} · ${if (used == 0) "not used" else "used by $used ${if (used == 1) "route" else "routes"}"}")
+                }) }
+                if (home.netbirdReady) caption("Pick an exit node for a route in Routes. Not yet: networks shared by domain name or with public addresses, and connections from other devices to this phone.")
+                val leave: () -> Unit = { if (home.netbirdReady) { dialog = "nbout" } else { ui.signOutNetbird() } }
+                if (home.netbird || home.netbirdReady) group(null, listOf(ui.signOutNetbirdRefused().let { no ->
+                    Item(if (home.netbirdReady) "Sign out of NetBird" else "Stop using NetBird", no?.text ?: if (home.netbirdReady) "Its exit routes are removed; their apps follow the default route." + (if (home.nbNew) "" else " Sign out to change the server or this phone's name.") else "Not signed in",
+                        leave.takeIf { no == null }, danger = true)
+                }))
+            }
+
+            p == "nbdevices" -> Page("Devices", back, over = "NetBird") {
+                devicesPage(nbDir, nbDevicesWait(home.netbirdReady && !home.nbRefused, vpn.phase, vpn.nb), nbQuery, { nbQuery = it }, connect) { nbOpen = it.id }
             }
 
             p == "local" -> {
@@ -805,6 +918,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     ))
                     group("Home, from anywhere", listOfNotNull(
                         Item("Through Tailscale", if (home.tailscale) tsStatus else "Off", { go("tailscale") }, icon = Icons.hub) { Chevron() },
+                        Item("Through NetBird", if (home.netbird) nbStatus else "Off", { go("netbird") }, icon = Icons.hub) { Chevron() },
                         Item("Home WireGuard tunnel", home.wg?.let { "${it.name} · ${it.endpoint}" } ?: "Not set up · import your router's .conf", { pickConfig.launch(arrayOf("*/*")) }, icon = Icons.tunnel) {
                             if (home.wg != null) Secondary("Remove", { dialog = "wgremove" }, color = Ink.bad) else Chevron()
                         },
@@ -813,7 +927,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         },
                     ))
                     wgError?.let { e -> item { Text(e, style = Type.caption, color = Ink.bad, modifier = Modifier.padding(start = 24.dp, end = Gutter, top = 8.dp)) } }
-                    caption("Reach home from anywhere through Tailscale, or a WireGuard tunnel to your router (e.g. a FRITZ!Box).")
+                    caption("Reach home from anywhere through Tailscale, NetBird, or a WireGuard tunnel to your router (e.g. a FRITZ!Box).")
                     advanced(advOpen, { advOpen = !advOpen }, "Home subnets through Tailscale: ${home.subnets.joinToString(", ").ifEmpty { "none" }}", listOf(
                         Item("Home subnets through Tailscale", home.subnets.joinToString(", ").ifEmpty { "None" } + " · a WireGuard tunnel uses its own config's ranges", { dialog = "subnets" }, icon = Icons.router) { Chevron() },
                     ))
@@ -850,8 +964,8 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
 
             p == "localnames" -> LocalNamesPage(
                 ui, setup, vpn, tsStored, privateDns,
-                // Back goes where the page was opened from: Protection, or Tailscale.
-                over = if (stack.getOrNull(stack.size - 2) == "tailscale") "Tailscale" else "Protection",
+                // Back goes where the page was opened from: Protection, Tailscale or NetBird.
+                over = when (stack.getOrNull(stack.size - 2)) { "tailscale" -> "Tailscale"; "netbird" -> "NetBird"; else -> "Protection" },
                 onBack = back, onHome = { go("local") },
             )
 
@@ -883,11 +997,11 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     val on = filter.id == d.id
                     Item(d.name, d.blocks + if (d.id == "nextdns") " · profile ${if (on) filter.value.ifBlank { "not set" } else "needed"}" else "",
                         { if (d.id == "nextdns") dialog = "filter:nextdns" else setFilter { filterChosen(it, d.id) } }, selected = on) { Radio(on) }
-                } + Item("Own DNS server", if (filter.id == app.unbraid.data.Filters.OWN) ownDnsSub(setup, vpn.tsSuffix) else "https://… (DNS over HTTPS) or tls://… (DNS over TLS)",
+                } + Item("Own DNS server", if (filter.id == app.unbraid.data.Filters.OWN) ownDnsSub(setup, vpn.tsSuffix, vpn.nb?.takeIf { it.networks.isNotEmpty() } ?: nbSaved) else "https://… (DNS over HTTPS) or tls://… (DNS over TLS)",
                     { dialog = "filter:own" }, selected = filter.id == app.unbraid.data.Filters.OWN) { Radio(filter.id == app.unbraid.data.Filters.OWN) })
                 if (filterDns != null) {
                     // Your own server at home is asked through the home tunnel, whatever the route.
-                    val atHome = filter.id == app.unbraid.data.Filters.OWN && " · through " in ownDnsSub(setup, vpn.tsSuffix)
+                    val atHome = filter.id == app.unbraid.data.Filters.OWN && " · through " in ownDnsSub(setup, vpn.tsSuffix, vpn.nb?.takeIf { it.networks.isNotEmpty() } ?: nbSaved)
                     val providers = signedIn.mapNotNull { pr -> pr.protection?.takeIf { setup.opt(pr.id, app.unbraid.data.PROTECT) == "on" }?.label }
                     group("Where it applies", listOf(
                         Item("VPN routes", if (filter.routes) "Replaces each provider's own blocking" + (if (providers.isNotEmpty()) " (${providers.joinToString()})" else "")
@@ -1024,7 +1138,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             var text by rememberSaveable { mutableStateOf(filter.value.takeIf { filter.id == if (own) app.unbraid.data.Filters.OWN else "nextdns" }.orEmpty()) }
             val ok = if (own) app.unbraid.data.Filters.own(text) != null else app.unbraid.data.Filter("nextdns", text).server() != null
             Prompt(if (own) "Own DNS server" else "NextDNS profile", "Save", { dialog = null; setFilter { filterChosen(it, if (own) app.unbraid.data.Filters.OWN else "nextdns", text.trim()) } }, { dialog = null }, enabled = ok) {
-                Text(if (own) "A DNS over HTTPS address (https://dns.example.com/dns-query), DNS over TLS (tls://dns.example.com), or a plain IPv4 address, which isn't encrypted. A server on your tailnet or home tunnel is reached through it." else "The ID of your profile, as on my.nextdns.io (6 characters).", style = Type.sub)
+                Text(if (own) "A DNS over HTTPS address (https://dns.example.com/dns-query), DNS over TLS (tls://dns.example.com), or a plain IPv4 address, which isn't encrypted. A server on your tailnet, NetBird network or home tunnel is reached through it." else "The ID of your profile, as on my.nextdns.io (6 characters).", style = Type.sub)
                 DialogField(text, { text = it.take(200) }, if (own) "Server" else "Profile ID", if (own) "https://dns.example.com/dns-query" else "abc123")
             }
         }
@@ -1044,20 +1158,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             var url by rememberSaveable { mutableStateOf(home.tsControlUrl.orEmpty()) }
             val ok = !own || app.unbraid.vpn.TsLogin.control(url) != null
             Prompt("Server", "Save", { dialog = null; ui.setTailscaleServer(url.trim().takeIf { own }, null)?.let { ui.notice.value = it.text } }, { dialog = null }, enabled = ok) {
-                Text("Where this phone signs in.", style = Type.sub)
-                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    listOf(false to ("Tailscale" to "The official service"), true to ("My own server" to "Headscale or another compatible server")).forEachIndexed { i, (mine, t) ->
-                        Row(Modifier.fillMaxWidth().clip(groupShape(i, 2)).background(Ink.surfaceHigh).selectable(own == mine, role = Role.RadioButton) { own = mine }.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            androidx.compose.material3.RadioButton(own == mine, null, colors = androidx.compose.material3.RadioButtonDefaults.colors(selectedColor = Ink.text, unselectedColor = Ink.dim))
-                            Column { Text(t.first, style = Type.body, color = Ink.text); Text(t.second, style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim) }
-                        }
-                    }
-                }
-                if (own) {
-                    DialogField(url, { url = it }, "Server address", "https://headscale.example.com")
-                    Text(if (url.isBlank() || ok) "The full https:// address. Ask whoever runs the server." else "Use a full https:// address", style = Type.caption, color = if (url.isBlank() || ok) Ink.dim else Ink.bad)
-                }
+                ServerChoice(own, { own = it }, url, { url = it }, ok, "Tailscale", "Headscale or another compatible server", "https://headscale.example.com")
                 if (home.tsAuthKey != null && (if (own) url.trim() else null) != home.tsControlUrl) Text("Changing the server forgets the key you saved.", style = Type.caption, color = Ink.accent)
                 if (tsServerDropsRoutes(url.trim().takeIf { own }, home.tsControlUrl, setup.routes.filter { it.tsExit != null }.mapTo(HashSet()) { it.id })) Text("Routes through the old server's exit nodes are removed; their apps follow the default route.", style = Type.caption, color = Ink.accent)
             }
@@ -1084,6 +1185,37 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 if (name == null && text.isNotBlank()) Text("Letters, digits and hyphens, up to 63", style = Type.caption, color = Ink.bad)
                 Text("Shown in your tailnet. If an admin renamed this phone in Tailscale, that name stays. Changing it reconnects Tailscale for a moment.", style = Type.caption, color = Ink.dim)
                 if (tsName != null) Secondary("Use unbraid", { dialog = null; ui.setTsName(null) })
+            }
+        }
+        "nbout" -> Prompt("Sign out of NetBird?", "Sign out", { dialog = null; ui.signOutNetbird()?.let { ui.notice.value = it.text } }, { dialog = null }, danger = true) {
+            Text("NetBird exit routes are removed. Their apps follow the default route. This phone is removed from your NetBird network.", style = Type.sub)
+        }
+        "nbserver" -> {
+            var own by rememberSaveable { mutableStateOf(nbServerName(home.nbManagementUrl) != "NetBird") }
+            var url by rememberSaveable { mutableStateOf(home.nbManagementUrl?.takeIf { own }.orEmpty()) }
+            val address = NbSignIn.server(url)
+            Prompt("Server", "Save", { dialog = null; ui.setNetbirdServer(address.takeIf { own }) }, { dialog = null }, enabled = !own || address != null) {
+                ServerChoice(own, { own = it }, url, { url = it }, !own || address != null, "NetBird", "A self-hosted NetBird management server", "https://netbird.example.com")
+                if (home.nbNew) Text("The saved setup key belongs to the server it was made on: another server asks for its own.", style = Type.caption, color = Ink.dim)
+            }
+        }
+        "nbkey" -> if (!tsKeyOpened) LaunchedEffect(Unit) { dialog = null } else {
+            var key by remember { mutableStateOf("") }
+            val off = vpn.phase != Phase.On
+            Prompt("Sign in with a setup key", if (off) "Save key" else "Sign in", { dialog = null; ui.setNetbird(key.trim()) }, { dialog = null }, enabled = key.isNotBlank(), secure = true) {
+                Text("Signs in to ${nbServerName(home.nbManagementUrl)}." + if (off) " $APP is off, so the key is saved and used when it connects." else "", style = Type.sub)
+                DialogField(key, { key = it }, "Setup key", "Paste the key", secret = true)
+                Text("Where to get one: NetBird dashboard › Setup Keys. On your own server, ask whoever runs it. A one-off key is enough.", style = Type.caption, color = Ink.dim)
+            }
+        }
+        "nbname" -> {
+            var text by rememberSaveable { mutableStateOf(home.nbHost.orEmpty()) }
+            val name = app.unbraid.vpn.TsLogin.phoneName(text)
+            Prompt("This phone's name", "Save", { dialog = null; ui.setNbHost(name) }, { dialog = null }, enabled = name != null) {
+                DialogField(text, { text = it.take(63) }, "Name", "e.g. my-phone")
+                if (name == null && text.isNotBlank()) Text("Letters, digits and hyphens, up to 63", style = Type.caption, color = Ink.bad)
+                Text("Shown in your NetBird network. Once signed in, it is changed in the NetBird dashboard.", style = Type.caption, color = Ink.dim)
+                if (home.nbHost != null) Secondary("Use unbraid", { dialog = null; ui.setNbHost(null) })
             }
         }
         "subnets" -> HomeSubnetsDialog(home.subnets, ui, { dialog = null })
@@ -1245,6 +1377,11 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
         DeviceSheet(dev, owner, canPing = vpn.phase == Phase.On && vpn.tsState == "Running" && dev.ipv4 != null,
             sendFile = if (canSend) { { sendSeen = ui.taildropGeneration(); pickFiles.launch(arrayOf("*/*")) } } else null) { devicesOpen = null }
     }
+    nbOpen?.let { id ->
+        val dev = nbDir?.let { d -> (listOfNotNull(d.self) + d.owners.flatMap { it.devices }).firstOrNull { it.id == id } }
+        if (dev == null) LaunchedEffect(Unit) { nbOpen = null }
+        else DeviceSheet(dev, null, canPing = dev.id != nbDir?.self?.id && dev.ipv4 != null, sendFile = null, dnsLabel = "NetBird name", ping = { id, ip -> UnbraidVpn.pingNetbird(id, ip) }) { nbOpen = null }
+    }
     importer.Dialogs()
 }
 
@@ -1263,6 +1400,25 @@ internal fun Tonal(text: String, icon: ImageVector, onClick: () -> Unit) = Row(
 /** A radio mark for a single-choice row (the row itself is the target). */
 @Composable
 private fun Radio(on: Boolean) = Box(Modifier.size(24.dp).clip(RoundedCornerShape(12.dp)).border(if (on) 7.dp else 2.dp, if (on) Ink.accent else Ink.dim, RoundedCornerShape(12.dp)))
+
+/** Which server a network signs in at: [name]'s own, or the user's at [url]. */
+@Composable
+private fun ServerChoice(own: Boolean, onOwn: (Boolean) -> Unit, url: String, onUrl: (String) -> Unit, ok: Boolean, name: String, ownSub: String, placeholder: String) {
+    Text("Where this phone signs in.", style = Type.sub)
+    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        listOf(false to (name to "The official service"), true to ("My own server" to ownSub)).forEachIndexed { i, (mine, t) ->
+            Row(Modifier.fillMaxWidth().clip(groupShape(i, 2)).background(Ink.surfaceHigh).selectable(own == mine, role = Role.RadioButton) { onOwn(mine) }.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                androidx.compose.material3.RadioButton(own == mine, null, colors = androidx.compose.material3.RadioButtonDefaults.colors(selectedColor = Ink.text, unselectedColor = Ink.dim))
+                Column { Text(t.first, style = Type.body, color = Ink.text); Text(t.second, style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim) }
+            }
+        }
+    }
+    if (own) {
+        DialogField(url, onUrl, "Server address", placeholder, uri = true)
+        Text(if (url.isBlank() || ok) "The full https:// address. Ask whoever runs the server." else "Use a full https:// address${if (name == "NetBird") ", without a path" else ""}", style = Type.caption, color = if (url.isBlank() || ok) Ink.dim else Ink.bad)
+    }
+}
 
 @Composable
 private fun HomeSubnetsDialog(current: List<String>, ui: Ui, onDismiss: () -> Unit) {

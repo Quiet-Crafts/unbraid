@@ -11,6 +11,7 @@ import app.unbraid.data.Setup
 import app.unbraid.data.graphemes
 import app.unbraid.data.newSetup
 import app.unbraid.data.takeGraphemes
+import app.unbraid.ui.nbReplacements
 import app.unbraid.vpn.switchDone
 import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.VpnState.Phase
@@ -23,6 +24,31 @@ class ProfilesTest {
     private val us = Route("us", Location("nord", 228, "US", "United States"))
     private val it = Route("it", Location("nord", 106, "IT", "Italy"))
     private val base = Setup(routes = listOf(nl, us, it), defaultRoute = "nl", apps = mapOf("netflix" to "us"))
+
+    @Test fun addingASecondNetbirdExitReusesTheUnassignedRoute() {
+        val a = Route("a", nbExit = "exit-a")
+        val s = Setup(routes = listOf(a), defaultRoute = DIRECT, added = listOf(a.id))
+        for (target in listOf("", "app:browser", "default")) assertEquals(listOf(a), s.nbReplacements(target, null))
+    }
+
+    @Test fun thePickerReplacesTheActiveExitEvenWhenAnIdleOneComesFirst() {
+        val a = Route("a", nbExit = "exit-a")
+        val b = Route("b", nbExit = "exit-b")
+        val s = Setup(routes = listOf(a, b), defaultRoute = b.id, added = listOf(a.id))
+        assertEquals(listOf(b), s.nbReplacements("", null))
+        assertEquals(listOf(b), s.copy(defaultRoute = DIRECT, sites = mapOf("example.org" to b.id)).nbReplacements("", null))
+        assertEquals(listOf(a), s.nbReplacements(a.id, null)) // editing the idle route itself
+    }
+
+    @Test fun aNetbirdExitOnlyAnotherProfileListsIsNotReplaced() {
+        val a = Route("a", nbExit = "exit-a")
+        val b = Route("b", nbExit = "exit-b")
+        val s = Setup(routes = listOf(a, b), defaultRoute = DIRECT, added = listOf(b.id),
+            profiles = listOf(Profile("Home", a.id), Profile("Away", DIRECT)))
+        assertEquals(listOf(b), s.nbReplacements("", null))
+        assertEquals(listOf(a), s.nbReplacements("", "Home"))
+        assertEquals(emptyList<Route>(), s.nbReplacements("", "Away"))
+    }
 
     /** Saving puts the new profile in use; switching keeps what the old one had, edits included, and loads the other. */
     @Test fun saveSwitchAndFollowEdits() {

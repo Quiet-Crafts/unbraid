@@ -6,9 +6,9 @@
     <string name="profile_tile_1">Profile 1</string>
     <string name="profile_tile_2">Profile 2</string>
     <string name="profile_tile_3">Profile 3</string>
-    <string name="widget_description">Protected, paused or off, the profile in use and Tailscale, with one button to connect, pause or resume.</string>
+    <string name="widget_description">Protected, paused or off, the profile in use and Tailscale or NetBird, with one button to connect, pause or resume.</string>
     <string name="widget_health_name">unbraid status</string>
-    <string name="widget_health_description">How many of your routes are working, the profile in use and Tailscale, with one button.</string>
+    <string name="widget_health_description">How many of your routes are working, the profile in use and Tailscale or NetBird, with one button.</string>
     <string name="widget_routes_name">unbraid routes</string>
     <string name="widget_routes_description">Your routes as tiles, the default first, each showing whether it works. More routes scroll.</string>
     <string name="widget_board_name">unbraid route board</string>

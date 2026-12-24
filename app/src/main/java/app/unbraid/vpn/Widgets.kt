@@ -60,8 +60,10 @@ data class Glance(
     val held: Boolean = false,
     /** Of the failing routes, those with no tunnel at all ([WidgetRoute.missing]). */
     val missing: Int = 0,
+    /** The tag is NetBird's: Tailscale isn't set up, or only NetBird is down. */
+    val nb: Boolean = false,
 ) {
-    /** Tailscale as the tag shows it; [None] = not set up, no tag. */
+    /** Tailscale (or NetBird, [nb]) as the tag shows it; [None] = not set up, no tag. */
     enum class Ts { None, Up, Down, Idle }
     val down get() = total - ok
     /** Every VPN route in use, known or not: what a count is out of, so an unchecked route never hides behind it. */
@@ -98,7 +100,7 @@ fun usesLabel(apps: Int, sites: Int, short: Boolean = false) = listOfNotNull(
 /**
  * [vpn] and [setup] as the widgets show them, on network [net] ([AutoSwitch.Net.id]); [held]: the settings won't open.
  * A route works only on evidence: a check answered on this network and engine ([VpnState.passed]), or for a Tailscale
- * exit, Tailscale saying it runs.
+ * or NetBird exit, its client saying it runs.
  */
 fun glance(vpn: VpnState, setup: Setup, net: Long? = null, held: Boolean = false): Glance {
     // What the store holds then are defaults, not the user's setup: none of it shows.
@@ -112,13 +114,23 @@ fun glance(vpn: VpnState, setup: Setup, net: Long? = null, held: Boolean = false
     // edit not applied yet, or refused), or Tailscale uses another device (a speed test, or not switched yet).
     fun exit(r: app.unbraid.data.Route) = vpn.servers[r.id]?.host?.takeIf { it == r.tsExit }
         ?.let { ip -> vpn.tsExitNodes.firstOrNull { it.ip == ip } }?.takeIf { vpn.tsState == "Running" }?.let { if (!it.online) false else if (it.inUse) true else null }
+    // A NetBird exit as NetBird reports it, for the exit the engine runs for this route: true when it is the one installed
+    // and a peer serving it is connected; null otherwise. Not connected isn't offline: with lazy connections an exit's
+    // peer stays idle until traffic needs it.
+    fun nbExit(r: app.unbraid.data.Route) = vpn.servers[r.id]?.host?.takeIf { it == r.nbExit }
+        ?.let { id -> vpn.nb?.takeIf { it.running }?.exitNodes?.firstOrNull { it.id == id } }?.takeIf { it.selected && it.online }?.let { true }
     // Answered as saved now: a route saved since with another server or with its check off is not known to work.
-    fun working(r: app.unbraid.data.Route) = on && if (r.tsExit != null) net != null && exit(r) == true else passed?.let { Health.answered(it, r) } == true
+    fun working(r: app.unbraid.data.Route) = on && when {
+        r.tsExit != null -> net != null && exit(r) == true
+        r.nbExit != null -> net != null && nbExit(r) == true
+        else -> passed?.let { Health.answered(it, r) } == true
+    }
     // No tunnel (its provider gave no server, or its own server has no keys).
     fun missing(id: String) = on && id !in vpn.servers
-    // No tunnel, a failed check, or a Tailscale exit without Tailscale or whose device is offline.
+    // No tunnel, a failed check, a Tailscale exit without Tailscale or whose device is offline, or a NetBird exit that carries nothing.
     fun failing(id: String) = on && (missing(id) || id in vpn.stalled || id in vpn.notAnswering || id in vpn.dropping ||
-        setup.route(id)?.takeIf { it.tsExit != null }?.let { tsDown || exit(it) == false } == true)
+        setup.route(id)?.takeIf { it.tsExit != null }?.let { tsDown || exit(it) == false } == true ||
+        setup.route(id)?.takeIf { it.nbExit != null }?.let { app.unbraid.ui.exitDown(vpn, it) } == true)
     // Only websites whose rule applies count, as in the engine.
     val applied = app.unbraid.data.Sites.applied(setup, reported = vpn.tsSuffix)
     val active = setup.activeRoutes.map { it.id }.toSet()
@@ -141,17 +153,26 @@ fun glance(vpn: VpnState, setup: Setup, net: Long? = null, held: Boolean = false
         .mapNotNull(::row).sortedWith(compareBy({ !it.failing }, { it.direct }, { it.name.lowercase() }))
     val tunnels = (listOfNotNull(default) + others).filter { !it.direct && !it.savedOnly }
     val known = tunnels.filter { it.failing || it.working }
+    val ts = when {
+        !setup.tailscale -> Glance.Ts.None
+        !on -> Glance.Ts.Idle
+        vpn.tsState == "Running" -> Glance.Ts.Up
+        tsDown -> Glance.Ts.Down
+        else -> Glance.Ts.Idle
+    }
+    val nbTs = when {
+        !setup.netbird -> Glance.Ts.None
+        !on -> Glance.Ts.Idle
+        vpn.nb?.running == true -> Glance.Ts.Up
+        vpn.nb?.state == "failed" || vpn.nb?.retrying == true -> Glance.Ts.Down
+        else -> Glance.Ts.Idle
+    }
+    val nb = nbTs != Glance.Ts.None && (ts == Glance.Ts.None || nbTs == Glance.Ts.Down && ts != Glance.Ts.Down)
     return Glance(
         vpn.phase, !setup.directOnly(tsDown), known.count { it.working }, known.size, setup.profile,
-        when {
-            !setup.tailscale -> Glance.Ts.None
-            !on -> Glance.Ts.Idle
-            vpn.tsState == "Running" -> Glance.Ts.Up
-            tsDown -> Glance.Ts.Down
-            else -> Glance.Ts.Idle
-        },
+        if (nb) nbTs else ts,
         if (vpn.phase == Phase.Paused) vpn.pausedUntil else 0, default, setup.home.tsControlUrl != null, others, if (on) tunnels.size - known.size else 0,
-        missing = known.count { it.missing },
+        missing = known.count { it.missing }, nb = nb,
     )
 }
 
@@ -261,9 +282,9 @@ object Widgets {
         show(R.id.ts, g.ts != Glance.Ts.None)
         dot(R.id.tsDot, when (g.ts) { Glance.Ts.Up -> GOOD; Glance.Ts.Down -> BAD; else -> null })
         setTextColor(R.id.tsText, when (g.ts) { Glance.Ts.Up -> TEXT; Glance.Ts.Down -> BAD; else -> DIM })
-        val net = if (g.hs) "Headscale" else "Tailscale"
+        val net = if (g.nb) "NetBird" else if (g.hs) "Headscale" else "Tailscale"
         // Spelled out where the tag has a line of its own; short where it shares one with the profile and the count.
-        setTextViewText(R.id.tsText, if (spelled) net else if (g.hs) "HS" else "TS")
+        setTextViewText(R.id.tsText, if (spelled) net else if (g.nb) "NB" else if (g.hs) "HS" else "TS")
         val ts = when (g.ts) { Glance.Ts.Up -> ", $net connected"; Glance.Ts.Down -> ", $net not connected"; else -> "" }
         val routes = if (g.phase != Phase.On || g.held) "" else g.spoken
         setContentDescription(android.R.id.background, "$APP: ${headline(g).lowercase()}$routes${g.profile?.let { ", profile $it" }.orEmpty()}$ts. Open $APP")

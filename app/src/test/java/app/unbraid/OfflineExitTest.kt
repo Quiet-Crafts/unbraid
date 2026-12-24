@@ -2,6 +2,7 @@ package app.unbraid
 
 import app.unbraid.data.Route
 import app.unbraid.data.Server
+import app.unbraid.ui.nbFailed
 import app.unbraid.ui.offlineExit
 import app.unbraid.ui.routeWarning
 import app.unbraid.vpn.Compiler
@@ -46,7 +47,7 @@ class OfflineExitTest {
     /** A restored file may hold the exit by its Tailscale IPv6 address: said to be gone too. */
     @Test fun anExitNodeSavedByIpv6ThatIsGoneIsSaid() {
         val six = "fd7a:115c:a1e0::9"
-        assertTrue(app.unbraid.ui.exitGone(vpn(online = true, host = six).copy(tsExitNodes = emptyList()), Route("ts", tsExit = six)))
+        assertEquals("Tailscale", app.unbraid.ui.exitGone(vpn(online = true, host = six).copy(tsExitNodes = emptyList()), Route("ts", tsExit = six)))
     }
 
     /** A device listed by its IPv6 address isn't gone, however the saved one is written. */
@@ -54,17 +55,39 @@ class OfflineExitTest {
         val peer = app.unbraid.vpn.TsPeer("n1", "home-mac", "home-mac.example.ts.net.", "linux", listOf(ip, "fd7a:115c:a1e0::9"), online = true,
             exitNode = false, exitNodeOption = true, shareeNode = false, lastSeen = 0)
         val nodes = app.unbraid.vpn.TsDevices.exitNodes(listOf(app.unbraid.vpn.TsGroup("ana@example.com", "Ana", listOf(peer))))
-        for (six in listOf("fd7a:115c:a1e0::9", "FD7A:115C:A1E0:0:0:0:0:9")) assertFalse(six, app.unbraid.ui.exitGone(
+        for (six in listOf("fd7a:115c:a1e0::9", "FD7A:115C:A1E0:0:0:0:0:9")) assertNull(six, app.unbraid.ui.exitGone(
             vpn(online = true, host = six).copy(tsExitNodes = nodes), Route("ts", tsExit = six)))
     }
 
-    /** An exit node Tailscale, running, no longer lists is said to be gone; one that is only offline isn't. */
+    /** An exit node its running network no longer lists is said to be gone; one of the other network, or not running, isn't judged. */
     @Test fun anExitNodeThatIsGoneIsSaid() {
-        assertTrue(app.unbraid.ui.exitGone(vpn(online = true).copy(tsExitNodes = emptyList()), route))
-        assertFalse(app.unbraid.ui.exitGone(vpn(online = false), route)) // listed, only offline
-        assertFalse(app.unbraid.ui.exitGone(vpn(online = true, state = "Starting").copy(tsExitNodes = emptyList()), route))
+        val nb = Route("nb", nbExit = "exit-home")
+        fun state(vararg ids: String, st: String = "running") = VpnState(servers = mapOf("nb" to Server("box", "exit-home", "", "", 0)),
+            nb = app.unbraid.vpn.NbStatus(st, exitNodes = ids.map { app.unbraid.vpn.NbStatus.ExitNode(it) }))
+        assertEquals("NetBird", app.unbraid.ui.exitGone(state("exit-2"), nb)); assertEquals("NetBird", app.unbraid.ui.exitGone(state(), nb))
+        assertNull(app.unbraid.ui.exitGone(state("exit-home"), nb)); assertNull(app.unbraid.ui.exitGone(state(st = "starting"), nb))
+        assertEquals("Tailscale", app.unbraid.ui.exitGone(vpn(online = true).copy(tsExitNodes = emptyList()), route))
+        assertNull(app.unbraid.ui.exitGone(vpn(online = false), route)) // listed, only offline
+        assertNull(app.unbraid.ui.exitGone(vpn(online = true, state = "Starting").copy(tsExitNodes = emptyList()), route))
         // The engine stopping (a pause): the list goes first, while the rest still reads as running.
-        assertFalse(app.unbraid.ui.exitGone(vpn(online = true).copy(tsExitNodes = emptyList(), tsRouting = null), route))
-        assertTrue(routeWarning(false, false, gone = true)!!.startsWith("Tailscale doesn't offer this exit node"))
+        assertNull(app.unbraid.ui.exitGone(vpn(online = true).copy(tsExitNodes = emptyList(), tsRouting = null), route))
+        assertTrue(routeWarning(false, false, gone = "Tailscale")!!.startsWith("Tailscale doesn't offer this exit node"))
+        assertTrue(routeWarning(false, false, gone = "NetBird")!!.startsWith("NetBird doesn't offer this exit node"))
+    }
+
+    /** A NetBird exit route says so when NetBird failed (a refused sign-in), and only then. */
+    @Test fun aFailedNetbirdIsSaid() {
+        val nb = Route("nb", nbExit = "exit-home")
+        fun state(st: String, runs: Boolean = true) = VpnState(nb = app.unbraid.vpn.NbStatus(state = st),
+            servers = if (runs) mapOf("nb" to Server("box", "exit-home", "", "", 0), "ts" to Server("home-mac", ip, ip, "", 0)) else emptyMap())
+        assertTrue(nbFailed(state("failed"), nb))
+        // A saved NetBird route the engine doesn't run (no app or website uses it) is not said to fail.
+        assertFalse(nbFailed(state("failed", runs = false), nb))
+        // The engine still runs what the route was before (a refused edit): not this NetBird exit.
+        assertFalse(nbFailed(VpnState(nb = app.unbraid.vpn.NbStatus(state = "failed"), servers = mapOf("nb" to Server("nl1", "198.51.100.7", "198.51.100.7", "", 0))), nb))
+        // Its server out of reach: the engine keeps trying, and the apps wait meanwhile. Plain starting is no failure.
+        assertTrue(nbFailed(state("starting").let { it.copy(nb = it.nb!!.copy(error = "dial tcp: timeout")) }, nb)); assertFalse(nbFailed(state("starting"), nb))
+        assertFalse(nbFailed(state("running"), nb)); assertFalse(nbFailed(state("failed"), route)); assertFalse(nbFailed(state("failed"), null))
+        assertTrue(routeWarning(false, false, nbFailed = true)!!.startsWith("NetBird couldn't connect"))
     }
 }

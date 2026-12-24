@@ -149,12 +149,12 @@ private const val PICK_ROUTE = "Tap any app to pick its route. Direct skips the 
 enum class TourStop(val tab: Tab, val title: String, val body: String) {
     Power(Tab.Routes, "Connect, pause, stop", "Tap to connect. Tap again to pause or disconnect. The title says what is on: Protected, Paused or Unprotected, and Connected when your setup uses no VPN route."),
     DefaultRoute(Tab.Routes, "The default route", "Every app goes here unless you give it its own route. Tap it to change the location."),
-    AddRoute(Tab.Routes, "Add a route", "The + button adds a route: your provider's countries, or your own servers and Tailscale. It saves profiles too, and a profile can switch by itself on Wi-Fi or mobile data."),
+    AddRoute(Tab.Routes, "Add a route", "The + button adds a route: your provider's countries, or your own servers, Tailscale and NetBird. It saves profiles too, and a profile can switch by itself on Wi-Fi or mobile data."),
     AppsList(Tab.Apps, "Choose per app", "$PICK_ROUTE Apps you move show on Routes."),
     Websites(Tab.Apps, "Websites too", "Give a website its own route, in any browser. Its route beats the app's. Block works here too."),
     StatsIntro(Tab.Stats, "Your numbers, if you want them", "Data per app, website and route, flows and speed tests. Off until you turn it on. Statistics stay on this phone; M-Lab publishes speed test results."),
-    Connections(Tab.Settings, "Add connections", "Sign in to more providers, or import WireGuard, OpenVPN and Shadowsocks servers."),
-    LocalHome(Tab.Settings, "Home and local", "Printers and casting stay reachable. Reach home through Tailscale or your router's WireGuard."),
+    Connections(Tab.Settings, "Add connections", "Sign in to VPN providers or import servers here. Tailscale and NetBird each have their own row in Settings."),
+    LocalHome(Tab.Settings, "Home and local", "Printers and casting stay reachable. Reach home through Tailscale, NetBird or your router's WireGuard."),
     About(Tab.Settings, "You're set", "The Quick Settings tile and the widget work without opening $APP. Replay this tour here, in About & support."),
 }
 
@@ -336,7 +336,7 @@ fun VpnDisclosure(agree: () -> Unit, dismiss: () -> Unit) = InfoSheet(
     Icons.tunnel, "Before you connect", "How the VPN works", "Agree and continue", agree, dismiss, foot = "Android asks for its own VPN permission next.",
 ) {
     SheetLine(Icons.routes, "$APP creates a VPN on this phone to route each app through the route you chose.")
-    SheetLine(Icons.dns, "Traffic goes through the routes you chose: VPN providers, your own servers or Tailscale.")
+    SheetLine(Icons.dns, "Traffic goes through the routes you chose: VPN providers, your own servers, Tailscale or NetBird.")
     SheetLine(Icons.direct, "Apps set to Direct and your local network use your normal connection.")
     SheetLine(Icons.block, "$APP has no servers and collects nothing.")
     SheetLine(Icons.eyeOff, "$APP's own sign-ins, server lists and update check use your normal connection.")

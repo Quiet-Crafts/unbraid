@@ -180,6 +180,22 @@ class WidgetGlanceTest {
         assertTrue(glance(VpnState(Phase.On, tsState = "NeedsLogin"), setup.copy(home = Home(tailscale = true))).protects)
     }
 
+    /** The one tag is NetBird's without Tailscale, or while only NetBird is down. */
+    @Test fun netbirdTakesTheTagWhenItIsTheOneToShow() {
+        val nb = setup.copy(home = Home(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k"))
+        val both = nb.copy(home = nb.home.copy(tailscale = true))
+        fun tag(s: Setup, state: String?, ts: String? = null, phase: Phase = Phase.On) =
+            glance(VpnState(phase, tsState = ts, nb = state?.let { app.unbraid.vpn.NbStatus(it) }), s).let { it.nb to it.ts }
+        assertEquals(true to Glance.Ts.Up, tag(nb, "running"))
+        assertEquals(true to Glance.Ts.Down, tag(nb, "failed"))
+        assertEquals(true to Glance.Ts.Idle, tag(nb, "starting"))
+        assertEquals(true to Glance.Ts.Idle, tag(nb, null, phase = Phase.Off))
+        assertEquals(false to Glance.Ts.Up, tag(both, "running", "Running"))
+        assertEquals(true to Glance.Ts.Down, tag(both, "failed", "Running"))
+        assertEquals(false to Glance.Ts.Down, tag(both, "failed", "NeedsLogin"))
+        assertEquals(false to Glance.Ts.None, tag(setup, null))
+    }
+
     @Test fun directDefaultAndMissingRoutes() {
         val g = glance(VpnState(Phase.On, servers = servers), Setup(routes = listOf(r("us", "US", "United States")), defaultRoute = DIRECT, apps = mapOf("a" to "gone", "b" to DIRECT)))
         assertTrue(g.default!!.direct)
@@ -230,6 +246,30 @@ class WidgetGlanceTest {
         val runsB = runsA.copy(servers = runsA.servers + ("ts" to Server("box", b, "", "", 0)))
         assertTrue(ts(runsB, saved(b)).working) // B applied
         assertTrue(ts(runsB, saved(a)).let { !it.working && !it.failing }) // edited back to A, not applied yet
+    }
+
+    /**
+     * A NetBird exit is never checked here either: it works while NetBird runs it as the installed exit with a peer
+     * connected, is unknown while that peer is idle (lazy connections) or NetBird starts, and fails while NetBird failed.
+     * Only the exit the engine runs for the route counts.
+     */
+    @Test fun aNetbirdExitCountsByWhatNetbirdReports() {
+        fun saved(id: String) = setup.copy(routes = setup.routes + Route("nb", nbExit = id, nbName = "box"), apps = mapOf("a" to "nb"))
+        val runs = mapOf("nl" to srv, "nb" to Server("box", "exit-a", "", "", 0))
+        fun st(state: String, selected: Boolean = true, online: Boolean = true) =
+            app.unbraid.vpn.NbStatus(state, exitNodes = listOf(app.unbraid.vpn.NbStatus.ExitNode("exit-a", "box.netbird.cloud", selected, online)))
+        fun nb(v: VpnState, s: Setup = saved("exit-a")) = glance(v, s, NET).others.single()
+        assertTrue(nb(VpnState(Phase.On, servers = runs, nb = st("running"))).let { it.working && !it.failing })
+        assertTrue(nb(VpnState(Phase.On, servers = runs, nb = st("running", online = false))).let { !it.working && !it.failing })
+        assertTrue(nb(VpnState(Phase.On, servers = runs, nb = st("running", selected = false))).let { !it.working && !it.failing })
+        assertTrue(nb(VpnState(Phase.On, servers = runs, nb = st("starting"))).let { !it.working && !it.failing })
+        assertTrue(nb(VpnState(Phase.On, servers = runs)).let { !it.working && !it.failing })
+        assertTrue(nb(VpnState(Phase.On, servers = runs, nb = app.unbraid.vpn.NbStatus("failed", error = "x"))).let { it.failing && !it.working })
+        // Edited to another exit, not applied yet: the running one's status says nothing of it.
+        assertTrue(nb(VpnState(Phase.On, servers = runs, nb = st("running")), saved("exit-b")).let { !it.working && !it.failing })
+        // Nor is a NetBird failure: the engine still runs the other exit (Routes says the same, nbFailed).
+        assertTrue(nb(VpnState(Phase.On, servers = runs, nb = app.unbraid.vpn.NbStatus("failed", error = "x")), saved("exit-b")).let { !it.failing })
+        assertTrue(nb(VpnState(Phase.On, servers = mapOf("nl" to srv), nb = st("running"))).failing) // no tunnel: NetBird not signed in
     }
 
     /** A pass is for the route as it was checked: saved since with another server, or with its check off, it is unknown again. */

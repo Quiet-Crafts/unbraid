@@ -92,6 +92,7 @@ import app.unbraid.ui.TourOverlay
 import app.unbraid.ui.VpnDisclosure
 import app.unbraid.ui.Welcome
 import app.unbraid.ui.settingsHub
+import app.unbraid.ui.settingsNetbird
 import app.unbraid.ui.settingsProviders
 import app.unbraid.ui.settingsProxy
 import app.unbraid.ui.settingsTailscale
@@ -379,7 +380,7 @@ class MainActivity : ComponentActivity() {
                                                 )
                                             }
                                         }
-                                        screen == Tab.Routes.name -> RoutesScreen(ui, ::connect, leakSetup = { sheet = "leak" }, quiet = tour < 0 && sheet == null && limit == null, openProxy = { settingsProxy(it); tab = Tab.Settings }, openTailscale = { settingsTailscale(it); tab = Tab.Settings }, openWifiProfiles = { settingsWifiProfiles(); tab = Tab.Settings }) { picker = it }
+                                        screen == Tab.Routes.name -> RoutesScreen(ui, ::connect, leakSetup = { sheet = "leak" }, quiet = tour < 0 && sheet == null && limit == null, openProxy = { settingsProxy(it); tab = Tab.Settings }, openTailscale = { settingsTailscale(it); tab = Tab.Settings }, openNetbird = { settingsNetbird(it); tab = Tab.Settings }, openWifiProfiles = { settingsWifiProfiles(); tab = Tab.Settings }) { picker = it }
                                         // Kept across tabs, as across a rotation: search, filter and system apps stay as left.
                                         screen == Tab.Apps.name -> appsState.SaveableStateProvider(Tab.Apps.name) { AppsScreen(ui, disclose = { sheet = "apps" }) { picker = it } }
                                         screen == Tab.Stats.name -> StatsScreen(ui)

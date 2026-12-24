@@ -6,6 +6,10 @@ import app.unbraid.ui.filterChosen
 import app.unbraid.ui.filterSummary
 import app.unbraid.ui.defaultHolder
 import app.unbraid.ui.removeServerText
+import app.unbraid.ui.nbServerName
+import app.unbraid.ui.nbSignedIn
+import app.unbraid.ui.netbirdHubSub
+import app.unbraid.ui.netbirdSub
 import app.unbraid.ui.tailscaleHubSub
 import app.unbraid.ui.taildropRow
 import app.unbraid.data.CarriesDefault
@@ -27,6 +31,41 @@ class SettingsTextsTest {
         assertEquals("tls://dns.corp.example · through Tailscale", line("tls://dns.corp.example", app.unbraid.data.Home(tailscale = true, tsControlUrl = "https://hs.example.org", tsSuffixAllowed = "corp.example")))
         assertEquals("tls://dns.example.org", line("tls://dns.example.org"))
         assertEquals("nonsense · not encrypted", line("nonsense"))
+        // A server in NetBird's network: through NetBird with its home toggle on, else that toggle is what it needs.
+        val nb = app.unbraid.vpn.NbStatus(state = "running", network = "100.101.0.0/16")
+        fun nbLine(home: Boolean, exit: Boolean = true) = app.unbraid.ui.ownDnsSub(app.unbraid.data.Setup(
+            home = app.unbraid.data.Home(netbird = home, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k"),
+            routes = listOfNotNull(app.unbraid.data.Route("nbx", nbExit = "exit-home").takeIf { exit }), defaultRoute = if (exit) "nbx" else app.unbraid.data.DIRECT,
+            prefs = app.unbraid.data.Prefs(filter = Filter(app.unbraid.data.Filters.OWN, "100.101.0.53"))), nb = nb)
+        assertEquals("100.101.0.53 · through NetBird", nbLine(true))
+        assertEquals("100.101.0.53 · needs Reach your NetBird network on, under NetBird", nbLine(false))
+        // Signed in with home access off and no exit route: still NetBird's toggle, not the tailnet's.
+        assertEquals("100.101.0.53 · needs Reach your NetBird network on, under NetBird", nbLine(false, exit = false))
+    }
+
+    @Test fun netbirdSaysItsStateAndItsSignIn() {
+        val runs = app.unbraid.vpn.NbStatus("running", management = true)
+        assertEquals("Sign-in needed", netbirdSub(false, true, null))
+        assertEquals("Sign-in needed", netbirdSub(true, true, app.unbraid.vpn.NbStatus("failed", "x", needsLogin = true)))
+        assertEquals("Connects with unbraid", netbirdSub(true, false, null))
+        assertEquals("Starting", netbirdSub(true, true, null))
+        assertEquals("Connected", netbirdSub(true, true, runs))
+        assertEquals("Connected · management server unreachable", netbirdSub(true, true, runs.copy(management = false)))
+        assertEquals("Can't reach its server yet, trying again", netbirdSub(true, true, app.unbraid.vpn.NbStatus("starting", "dial tcp: timeout")))
+        assertEquals("Couldn't connect: setup key is invalid", netbirdSub(true, true, app.unbraid.vpn.NbStatus("failed", "login: rpc error: code = PermissionDenied desc = setup key is invalid")))
+        assertEquals("NetBird stopped. Connect again.", netbirdSub(true, true, app.unbraid.vpn.NbStatus("failed", "NetBird stopped. Connect again.")))
+        assertEquals("Couldn't connect: no route", netbirdSub(true, true, app.unbraid.vpn.NbStatus("failed", "no route")))
+        assertEquals("Connected", netbirdHubSub(true, false, true, "Connected"))
+        assertEquals("Exit node only · Connected", netbirdHubSub(false, true, true, "Connected"))
+        assertEquals("Off", netbirdHubSub(false, false, true, "Connected"))
+        assertEquals("Not signed in", netbirdHubSub(false, false, false, "Sign-in needed"))
+        assertEquals("NetBird", nbServerName(null))
+        assertEquals("NetBird", nbServerName("https://api.netbird.io/"))
+        assertEquals("nb.example.org", nbServerName("https://nb.example.org:8443"))
+        val home = app.unbraid.data.Home(nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k")
+        assertEquals("Signed in with your browser" to "nb.example.org", nbSignedIn(home.copy(nbBrowserSignIn = 1)))
+        assertEquals("Setup key saved" to "Signs in to nb.example.org when unbraid connects", nbSignedIn(home.copy(nbSetupKey = "K")))
+        assertEquals("Signed in with a setup key" to "nb.example.org · the key was erased after sign-in", nbSignedIn(home))
     }
 
     /** A name a rule of yours answers is reached as that rule goes, or not at all while the rule can't run. */

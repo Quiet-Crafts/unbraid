@@ -39,6 +39,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import app.unbraid.APP
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import app.unbraid.vpn.TsLogin
 import app.unbraid.vpn.UnbraidVpn
 import kotlinx.coroutines.launch
@@ -96,7 +99,9 @@ internal fun localNetworkReason(setup: Setup, lockdown: Boolean = false, setting
 private fun liveLocalNetworkReason(setup: Setup, lockdown: Boolean): String? = when {
     // Casting and printers stop altogether while Block connections without VPN is on; a relay is milder, so this wins.
     lockdown && setup.prefs.lan -> "Printers, casting and network drives need it while Block connections without VPN is on."
+    setup.tailscale && setup.netbird -> "Lets Tailscale and NetBird reach devices on this network directly, not through a slower relay."
     setup.tailscale -> "Lets Tailscale reach devices on this network directly, not through a slower relay."
+    setup.netbird -> "Lets NetBird reach its server and devices on this network directly, not through a slower relay."
     setup.home.wg != null -> "Needed to reach a home tunnel on this network."
     setup.routes.any { it.onLan() } -> LAN_SERVER_REASON
     // As with lockdown above, Compiler keeps LAN traffic in the tunnel when it has to block it for an app.
@@ -136,28 +141,32 @@ fun Context.privateDnsHost(): String? = getSystemService(android.net.Connectivit
 fun Context.openUrl(url: String, app: String? = null) { runCatching { startActivity(Intent(Intent.ACTION_VIEW, url.toUri()).setPackage(app)) } }
 
 /**
- * The default browser, when it goes through a Tailscale exit node that carries nothing before the sign-in; null when it doesn't
- * or is let out already, when none is the default (Android asks which one), or when another app has its Android user id and
- * would be let out with it.
+ * The default browser, when it goes through an exit node that carries nothing before the sign-in, Tailscale's or [netbird]'s;
+ * null when it doesn't or is let out already, when none is the default (Android asks which one), or when another app has its
+ * Android user id and would be let out with it.
  */
-private fun Context.cutOffBrowser(): String? {
+private fun Context.cutOffBrowser(netbird: Boolean): String? {
     val vpn = UnbraidVpn.state.value
-    if (vpn.phase != app.unbraid.vpn.VpnState.Phase.On || vpn.tsRouting?.exit == null || vpn.tsState == "Running") return null
+    if (vpn.phase != app.unbraid.vpn.VpnState.Phase.On ||
+        if (netbird) vpn.nb?.running == true else vpn.tsRouting?.exit == null || vpn.tsState == "Running") return null
     // No host: an app that only opens its own sites' links isn't a browser. Android's own chooser isn't in the list.
     val any = Intent(Intent.ACTION_VIEW, Uri.fromParts("https", "", null)).addCategory(Intent.CATEGORY_BROWSABLE)
     val browser = packageManager.resolveActivity(any, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo
         ?.takeIf { b -> packageManager.queryIntentActivities(any, android.content.pm.PackageManager.MATCH_ALL).any { it.activityInfo.packageName == b.packageName } }
         ?.takeIf { packageManager.getPackagesForUid(it.applicationInfo.uid)?.size == 1 }?.packageName
     val setup = app.unbraid.Unbraid.store.setup.value
-    return browser?.takeIf { it != UnbraidVpn.tsLoginApp.value && setup.route(setup.routeOf(it))?.tsExit != null }
+    return browser?.takeIf {
+        val r = setup.route(setup.routeOf(it))
+        if (netbird) r?.nbExit != null else it != UnbraidVpn.tsLoginApp.value && r?.tsExit != null
+    }
 }
 
 /**
  * Opens a Tailscale sign-in link from the control server ([TsLogin]): its own host opens straight away, another web
- * address only after the user has seen it, and anything that isn't a web address never.
+ * address only after the user has seen it, and anything that isn't a web address never. [netbird]: the same for NetBird's.
  */
 @Composable
-fun rememberTsLogin(controlUrl: String?): (String) -> Unit {
+fun rememberTsLogin(controlUrl: String?, netbird: Boolean = false): (String) -> Unit {
     val context = LocalContext.current
     var pending by remember { mutableStateOf<TsLogin.Result?>(null) }
     var refused by remember { mutableStateOf(false) }
@@ -165,11 +174,23 @@ fun rememberTsLogin(controlUrl: String?): (String) -> Unit {
     var failed by remember { mutableStateOf(false) }
     var waiting by remember { mutableStateOf(false) } // for the link of the engine that lets the browser out: the one before is no use
     val scope = rememberCoroutineScope()
-    val open = { r: TsLogin.Result -> if (!waiting) context.cutOffBrowser()?.let { cutOff = r to it } ?: r.url?.let { context.openUrl(it, UnbraidVpn.tsLoginApp.value) } }
+    // NetBird's own way: its page keeps its link, so the engine lets the browser out first and the same link opens then.
+    val goNetbird = { url: String, browser: String? ->
+        app.unbraid.vpn.NbSignIn.opening(url, browser)
+        if (browser == null) context.openUrl(url) else scope.launch {
+            // Once the engine lets it out: before that its first page would be refused.
+            val now = app.unbraid.Unbraid.store.setup.value.hashCode()
+            withTimeoutOrNull(10_000) { UnbraidVpn.state.first { it.applied == now || it.refused == now } }
+            // Not for a sign-in cancelled meanwhile.
+            if (app.unbraid.Unbraid.store.setup.value.home.nbSignInApp == browser) context.openUrl(url, browser)
+        }
+    }
+    val open = { r: TsLogin.Result -> if (!waiting) context.cutOffBrowser(netbird)?.let { cutOff = r to it }
+        ?: r.url?.let { if (netbird) goNetbird(it, null) else context.openUrl(it, UnbraidVpn.tsLoginApp.value) } }
     cutOff?.let { (seen, browser) ->
         Prompt("Let your browser connect directly?", "Continue", {
-            cutOff = null; waiting = true
-            scope.launch {
+            cutOff = null
+            if (netbird) seen.url?.let { goNetbird(it, browser) } else { waiting = true; scope.launch {
                 // The engine starts again with it, and Tailscale then gives a new link: to the place just seen, or asked about.
                 val r = try { UnbraidVpn.letOut(browser)?.let { TsLogin.check(it, controlUrl) } } finally { waiting = false }
                 when {
@@ -178,9 +199,9 @@ fun rememberTsLogin(controlUrl: String?): (String) -> Unit {
                     r.verdict == TsLogin.Verdict.OPEN || r.destination == seen.destination -> r.url?.let { context.openUrl(it, browser) }
                     else -> pending = r
                 }
-            }
+            } }
         }, { cutOff = null }) {
-            Text("It goes through your Tailscale exit node, which doesn't work until you sign in. Until then, for ten minutes at most, this browser uses your normal connection and your own IP address, except for websites and local names with a rule of their own.")
+            Text("It goes through your ${if (netbird) "NetBird" else "Tailscale"} exit node, which doesn't work until you sign in. Until then, ${if (netbird) "" else "for ten minutes at most, "}this browser uses your normal connection and your own IP address, except for websites and local names with a rule of their own.")
         }
     }
     if (failed) Prompt("Sign-in page not opened", "OK", { failed = false }, { failed = false }) {
@@ -188,18 +209,18 @@ fun rememberTsLogin(controlUrl: String?): (String) -> Unit {
     }
     pending?.let { r ->
         Prompt("Open this sign-in link?", "Open", { pending = null; open(r) }, { pending = null }) {
-            Text("Your control server sent a sign-in link to ${r.destination}. Open it only if you trust that address.")
+            Text("Your ${if (netbird) "NetBird" else "control"} server sent a sign-in link to ${r.destination}. Open it only if you trust that address.")
         }
     }
     if (refused) Prompt("Sign-in link not opened", "OK", { refused = false }, { refused = false }) {
-        Text("Your control server sent a sign-in link that isn't a secure web address, so $APP won't open it.")
+        Text("Your ${if (netbird) "NetBird" else "control"} server sent a sign-in link that isn't a secure web address, so $APP won't open it.")
     }
     return { url ->
-        val r = TsLogin.check(url, controlUrl)
+        val r = if (netbird) TsLogin.check(url, controlUrl, TsLogin::netbirdHost) else TsLogin.check(url, controlUrl)
         when (r.verdict) {
             TsLogin.Verdict.OPEN -> open(r)
             TsLogin.Verdict.ASK -> pending = r
-            TsLogin.Verdict.REFUSE -> refused = true
+            TsLogin.Verdict.REFUSE -> { refused = true; if (netbird) app.unbraid.vpn.NbSignIn.cancel() }
         }
     }
 }
@@ -262,7 +283,7 @@ fun inkFieldColors() = OutlinedTextFieldDefaults.colors(
 
 /** Dialog text field. Secret fields are masked, with a show/hide eye. */
 @Composable
-fun DialogField(value: String, onChange: (String) -> Unit, label: String, placeholder: String = "", secret: Boolean = false, singleLine: Boolean = true) {
+fun DialogField(value: String, onChange: (String) -> Unit, label: String, placeholder: String = "", secret: Boolean = false, singleLine: Boolean = true, uri: Boolean = false) {
     var visible by remember { mutableStateOf(false) }
     OutlinedTextField(
         value, onChange, Modifier.fillMaxWidth(), singleLine = singleLine, label = { Text(label, style = Type.caption) },
@@ -272,7 +293,7 @@ fun DialogField(value: String, onChange: (String) -> Unit, label: String, placeh
         trailingIcon = if (secret) {
             { IconTap(if (visible) Icons.eyeOff else Icons.eye, if (visible) "Hide $label" else "Show $label", { visible = !visible }, size = 48.dp, tint = Ink.dim) }
         } else null,
-        keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text, autoCorrectEnabled = false),
+        keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else if (uri) KeyboardType.Uri else KeyboardType.Text, autoCorrectEnabled = false),
         colors = inkFieldColors(),
     )
 }

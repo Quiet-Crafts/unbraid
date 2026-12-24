@@ -90,6 +90,14 @@ class NearbyRoutingTest {
         assertNull(localNetworkReason(base, lockdown = true))
     }
 
+    @Test fun netbirdNeedsLocalAccessOnceSignedIn() {
+        val home = Home(netbird = true, nbManagementUrl = "https://nb.example.org")
+        assertNull(localNetworkReason(base.copy(home = home)))
+        val signedIn = base.copy(home = home.copy(nbPrivateKey = "A".repeat(43) + "="))
+        assertEquals("Lets NetBird reach its server and devices on this network directly, not through a slower relay.",
+            localNetworkReason(signedIn))
+    }
+
     @Test fun existingReasonsTakePrecedence() {
         val peer = WgPeer("Home", "private", listOf("192.0.2.1/32"), "public", endpoint = "192.168.1.1:51820", allowedIps = listOf("192.168.1.0/24"))
         val s = base.copy(prefs = Prefs(lan = true))

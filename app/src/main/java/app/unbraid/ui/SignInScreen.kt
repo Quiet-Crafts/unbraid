@@ -97,6 +97,7 @@ private fun Choose(ui: Ui, importFor: String, proxy: (() -> Unit)?, onImported: 
             Other("Shadowsocks link", "Paste an ss:// access key") { importer.shadowsocks() },
             Other("Proxy server", "SOCKS5, from a proxy app on this phone") { proxy?.invoke() }.takeIf { proxy != null && setup.allowsLocalProxy(importFor) },
             Other("Tailscale only", "No VPN provider, just your tailnet") { ui.useTailscaleOnly() }.takeIf { onClose == null },
+            Other("NetBird only", "No VPN provider, just your NetBird network") { ui.useNetbirdOnly() }.takeIf { onClose == null },
             Other("Restore a backup", "A file saved with Back up settings") { ui.backup.startRestore() }.takeIf { onClose == null },
         )
         itemsIndexed(other) { i, o -> GroupRow(i, other.size, o.title, o.sub, onClick = o.go, trailing = { Chevron() }) }

@@ -175,7 +175,11 @@ class LocalNamesTextTest {
         assertEquals(listOf("ts"), homeTunnels(tsHome))
         assertEquals(listOf("ts", "wg"), homeTunnels(both))
         assertEquals(listOf("wg"), homeTunnels(wgHome))
-        assertEquals("Tailscale", viaName("ts"))
+        assertEquals("Tailscale", viaName("ts")); assertEquals("NetBird", viaName("nb"))
+        val nb = Home(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k")
+        assertEquals(listOf("nb"), homeTunnels(Setup(home = nb)))
+        assertEquals(emptyList<String>(), homeTunnels(Setup(home = nb.copy(netbird = false))))
+        assertEquals(emptyList<String>(), homeTunnels(Setup(home = nb.copy(nbPrivateKey = null))))
         assertEquals("Home WireGuard", viaName("wg"))
     }
 

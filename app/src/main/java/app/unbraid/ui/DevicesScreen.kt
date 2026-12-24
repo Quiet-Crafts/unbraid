@@ -56,14 +56,23 @@ internal fun devicesWait(phase: Phase, tsState: String?): Pair<String, Boolean> 
     else -> "Waiting for Tailscale…" to false // connected and starting, or the node is still settling
 }
 
-/** Settings › Tailscale › Devices: this phone, then every other device by owner; a tap opens that device's addresses. */
+/** [devicesWait] for NetBird's devices. */
+internal fun nbDevicesWait(ready: Boolean, phase: Phase, nb: app.unbraid.vpn.NbStatus?): Pair<String, Boolean> = when {
+    !ready || nb?.needsLogin == true -> "Sign in to NetBird first" to false
+    phase == Phase.Off || phase == Phase.Paused -> "Connect to load devices" to true
+    nb?.state == "failed" -> "NetBird couldn't connect" to false
+    nb?.retrying == true -> "NetBird can't reach its server yet, trying again" to false
+    else -> "Waiting for NetBird…" to false
+}
+
+/** Settings › Tailscale or NetBird › Devices: this phone, then every other device by owner; a tap opens that device's addresses. */
 fun LazyListScope.devicesPage(
-    dir: TsDirectory?, phase: Phase, tsState: String?, query: String, onQuery: (String) -> Unit, connect: () -> Unit,
+    dir: TsDirectory?, wait: Pair<String, Boolean>, query: String, onQuery: (String) -> Unit, connect: () -> Unit,
     open: (TsDevice) -> Unit,
 ) {
     val now = System.currentTimeMillis() / 1000
     if (dir == null) {
-        val (text, retry) = devicesWait(phase, tsState)
+        val (text, retry) = wait
         item("devices-wait") {
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 24.dp),
@@ -119,18 +128,20 @@ private fun StatusDot(online: Boolean) = Box(
 @Composable
 private fun Ip(ip: String) = Text(ip, style = Type.code, color = Ink.dim)
 
-/** "Online" or "Offline · seen …" (Tailscale may not say when), then whether it offers itself as an exit node. */
+/** The device's own [TsDevice.status], else "Online" or "Offline · seen …" (Tailscale may not say when), then whether it offers itself as an exit node. */
 private fun state(d: TsDevice, now: Long) =
-    (if (d.online) "Online" else listOfNotNull("Offline", TsDevices.seen(d.lastSeen, now)).joinToString(" · ")) +
+    (d.status ?: if (d.online) "Online" else listOfNotNull("Offline", TsDevices.seen(d.lastSeen, now)).joinToString(" · ")) +
         if (d.exitOption) " · Exit node" else ""
 
 /** One device's card: what it is, then every address it has, each with its own copy button; a ping where it can answer one. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DeviceSheet(d: TsDevice, owner: String?, canPing: Boolean, sendFile: (() -> Unit)?, onDismiss: () -> Unit) {
+fun DeviceSheet(
+    d: TsDevice, owner: String?, canPing: Boolean, sendFile: (() -> Unit)?, dnsLabel: String = "MagicDNS name", ping: (String, String) -> Unit = { id, ip -> UnbraidVpn.ping(id, ip) }, onDismiss: () -> Unit,
+) {
     val now = System.currentTimeMillis() / 1000
-    val ping by UnbraidVpn.pinger.state.collectAsStateWithLifecycle()
-    val shown = ping?.takeIf { it.peerId == d.id } // the attempt of this device: another one's is never shown here
+    val latest by UnbraidVpn.pinger.state.collectAsStateWithLifecycle()
+    val shown = latest?.takeIf { it.peerId == d.id } // the attempt of this device: another one's is never shown here
     // Leaving this device's sheet ends its ping: the engine pings forever, and the sheet shows only this device's attempt.
     DisposableEffect(d.id) { onDispose { UnbraidVpn.stopPing() } }
     // So does the app going away: nothing on screen would say the ping still runs.
@@ -145,11 +156,11 @@ fun DeviceSheet(d: TsDevice, owner: String?, canPing: Boolean, sendFile: (() -> 
             listOfNotNull(
                 d.ipv4?.let { "IPv4" to it },
                 d.ipv6?.let { "IPv6" to it },
-                d.dns?.let { "MagicDNS name" to it },
+                d.dns?.let { dnsLabel to it },
             ).forEach { (label, value) -> ValueRow(label, value) }
             sendFile?.let { SendBlock(d.id, it) }
             val ip = d.ipv4
-            if (canPing && ip != null) PingBlock(d.id, ip, shown)
+            if (canPing && ip != null) PingBlock(shown) { ping(d.id, ip) }
         }
     }
 }
@@ -170,9 +181,9 @@ private fun SendBlock(deviceId: String, pick: () -> Unit) {
 
 /** Ping this device, or stop it, then what came back: five replies at most, and a deadline that names no culprit. */
 @Composable
-private fun PingBlock(peerId: String, ip: String, ping: PingState?) {
+private fun PingBlock(ping: PingState?, start: () -> Unit) {
     Column(Modifier.padding(horizontal = Gutter), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (ping != null && !ping.done) Secondary("Stop", { UnbraidVpn.stopPing() }) else Primary("Ping", { UnbraidVpn.ping(peerId, ip) })
+        if (ping != null && !ping.done) Secondary("Stop", { UnbraidVpn.stopPing() }) else Primary("Ping", start)
         ping?.replies?.forEach { Text(pingLine(it), style = Type.code, color = Ink.text) }
         ping?.let { pingSummary(it) }?.let { Text(it, style = Type.caption, color = Ink.dim) }
     }
