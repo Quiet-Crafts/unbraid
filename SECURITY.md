@@ -40,7 +40,7 @@ endpoint and server public key. An OpenVPN server keeps its name. Shadowsocks ke
 WireGuard routes stay blocked until their config is imported again, even on the same phone. Earlier backups that
 kept the full WireGuard settings can still reuse an exact local match. Other own servers can reuse a matching local config. A file never sets the
 address or key of a provider's server: after a restore, each provider looks its servers up again. The file never holds accounts signed in through unbraid's
-provider sign-in screens (their logins, tokens and device keys), Tailscale state or statistics.
+provider sign-in screens (their logins, tokens and device keys), Tailscale state, NetBird sign-ins or statistics.
 
 - **Key:** scrypt ([RFC 7914](https://www.rfc-editor.org/rfc/rfc7914)) with N = 2^16, r = 8 and p = 2 and a random
   16-byte salt turns the passphrase (Unicode NFC, UTF-8) into 64 bytes: an AES key and an HMAC key. The app's scrypt

@@ -1,4 +1,4 @@
-unbraid is an open-source VPN client for Android with per-app split tunneling: each app goes through its own exit. A banking app can skip the VPN, a streaming app can leave from one country, another from a second, and everything else from a third. Your home network can stay reachable through Tailscale.
+unbraid is an open-source VPN client for Android with per-app split tunneling: each app goes through its own exit. A banking app can skip the VPN, a streaming app can leave from one country, another from a second, and everything else from a third. Your home network can stay reachable through Tailscale or NetBird.
 
 It uses one Android VPN service and the sing-box engine. Each TCP and UDP connection is routed by the app that owns it. DNS lookups are made again at the exit the app uses, so sites see that app's country, or the website's own route when it has one. Only the default route and the routes your apps and websites use are connected.
 
@@ -28,6 +28,7 @@ FEATURES
 - Several exits connected at once.
 - Direct apps use your normal connection: Android leaves them out of the VPN, unless "Block connections without VPN" is on or unbraid's DNS filter covers Direct. When Direct is the default route, the apps that follow it still go through unbraid, IPv4 only.
 - Tailscale is built in: reach devices on your tailnet from apps routed through unbraid, or send apps through a Tailscale exit node.
+- NetBird is built in as well, for NetBird's own service or a server you run yourself: reach your peers and the networks behind them, or send apps through a NetBird exit node.
 - Low-load server picked where providers publish load.
 - Pick a country, a city or one server. Favourites stay on top.
 - Per-route ad and tracker blocking with the provider's own blocking DNS, where it has one.
@@ -47,6 +48,7 @@ No ads and no unbraid account. We add no analytics of our own. unbraid has no se
 - the VPN services and servers you choose;
 - DNS from your provider or config, the DNS you set, or Quad9 as a fallback (your phone's own DNS for server addresses, local names and Direct apps);
 - Tailscale's servers and relays, if you turn Tailscale on;
+- NetBird's servers and relays, or your own, if you use NetBird;
 - Google and Cloudflare, for connection checks through the provider tunnels it picks (Google also over your own connection if all fail);
 - GitHub, for some public server lists;
 - unbraid.app, once a day, for update checks unless you turn them off (GitHub version);
@@ -62,4 +64,4 @@ unbraid is free software under the GPL-3.0 licence. Source and issues: https://g
 
 Support its development: https://unbraid.app/donate/
 
-unbraid is not affiliated with, endorsed by, or sponsored by NordVPN, Mullvad, Private Internet Access, IVPN, Proton, Surfshark, Windscribe, AirVPN, PureVPN, ExpressVPN, CyberGhost, or Tailscale. All names belong to their owners.
+unbraid is not affiliated with, endorsed by, or sponsored by NordVPN, Mullvad, Private Internet Access, IVPN, Proton, Surfshark, Windscribe, AirVPN, PureVPN, ExpressVPN, CyberGhost, Tailscale, or NetBird. All names belong to their owners.

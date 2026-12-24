@@ -17,7 +17,8 @@ for the whole phone, each app gets its own.
 
 unbraid is only the app: you bring the accounts you already have (NordVPN, Mullvad, Proton VPN and
 others), your own server, or a free plan, and unbraid connects to several of them at once. Tailscale, a private
-network between your own devices, is built in too, so you can reach your computers at home while apps use their VPNs.
+network between your own devices, is built in too, and so is NetBird, another such network, so you can reach your
+computers at home while apps use their VPNs.
 
 <p align="center">
   <a href="https://github.com/quiet-crafts/unbraid/releases/latest"><b>Download the APK</b></a>
@@ -77,10 +78,12 @@ without a VPN. Every app follows the *default route* unless you give it one of i
 - Reach your home network through Tailscale, Headscale (a Tailscale server you run yourself) or your router's
   WireGuard config, or send chosen apps out through a Tailscale exit node, such as a computer at home. Sign in to
   Tailscale or Headscale with your browser or with an auth key.
+- NetBird does the same, next to Tailscale or without it: reach its peers and the networks behind them, or send apps
+  out through a NetBird exit node. Sign in to NetBird or to a server you run yourself, with your browser or a setup key.
 - Let the devices in your tailnet connect to apps on your phone, such as a file server you run on it. Experimental,
   and off by default.
 - *Local names*, in Settings under *Protection*, answers names ending in a domain you pick, such as lan or
-  home.example, from the DNS server you choose, through Tailscale or your home WireGuard tunnel. Such a name is
+  home.example, from the DNS server you choose, through Tailscale, NetBird or your home WireGuard tunnel. Such a name is
   answered only by that server, through that tunnel, and connects only through it: when the tunnel is off or can't
   carry the answer the name is refused at once, never sent over a VPN route, Direct or the local network. A whole
   public ending such as com gets a warning first.
@@ -117,7 +120,7 @@ trusts the list from gluetun-servers. Your Proton password and codes are used on
 in encrypted storage on the phone.
 
 You can also import your own WireGuard or OpenVPN config, paste a Shadowsocks key, add a SOCKS5 proxy that another
-app runs on the phone, or join a Tailscale network (a self-hosted Headscale works as well).
+app runs on the phone, or join a Tailscale or NetBird network (a self-hosted Headscale or NetBird server works as well).
 
 ## Getting started
 
@@ -129,11 +132,13 @@ app runs on the phone, or join a Tailscale network (a self-hosted Headscale work
 2. Turn off any other VPN app, including your provider's own app, and its "Always-on VPN" setting. Android only
    lets one VPN app run at a time.
 3. Open unbraid, accept the terms and choose your VPN. You can sign in to a provider, import a WireGuard or
-   OpenVPN file, paste a Shadowsocks key, or use Tailscale on its own. Proxy servers are added later, in Settings.
+   OpenVPN file, paste a Shadowsocks key, or use Tailscale or NetBird on its own. Proxy servers are added later, in
+   Settings.
 4. On the Routes tab, tap the default route, choose Change location and pick a country. This is where every app
    goes unless you say otherwise. If you imported a file, its server is already set. Then tap the power button to
    connect and allow the VPN when Android asks. With Tailscale on its own, open Settings, then Tailscale, and tap
-   Sign in with your browser (it connects first) or Sign in with an auth key.
+   Sign in with your browser (it connects first) or Sign in with an auth key. With NetBird on its own, open Settings,
+   then NetBird, and sign in with your browser or a setup key.
 5. To send some apps somewhere else, tap +, then Route, and choose another country or server. Open the Apps tab
    and tap Show my apps (the list stays on your phone). Then tap an app and pick its route. Pick Direct for apps
    that should not use the VPN at all, like a banking app, or Block for an app that should get no internet connection.
@@ -220,7 +225,8 @@ register that way, so there are no plans to publish it there. The APK on the rel
 ### Can I use it without a VPN subscription?
 
 Yes. The free Proton VPN plan works, and so does a server of your own. You can import a WireGuard or OpenVPN file,
-paste a Shadowsocks key, use a proxy app on the phone, or use only Tailscale, for example with an exit node at home.
+paste a Shadowsocks key, use a proxy app on the phone, or use only Tailscale or NetBird, for example with an exit node
+at home.
 
 ### Can I send files to my other devices with Taildrop?
 
@@ -251,6 +257,18 @@ region.
 Other tailnet devices can't open connections to apps on your phone unless you turn that on (see the next question).
 Turning on Taildrop lets unbraid receive files from your own devices. Tailscale SSH stays off.
 
+### Can I use NetBird?
+
+Yes, alone, with a VPN or next to Tailscale. In **Settings > NetBird**, sign in with your browser or with a setup key.
+If you run your own NetBird server, choose it first; browser sign-in works there if your server offers it. Apps routed
+through unbraid then reach your NetBird peers by address and by name, and the private networks behind your routing
+peers. Networks shared by domain name only, or with public addresses, aren't reached yet. A NetBird exit node can be a
+route's exit. All NetBird routes share one exit node.
+
+Your NetBird network's own DNS rules apply the same safe way as a tailnet's, and *Local names* lists them. *Devices*
+lists your peers, with their addresses and a *Ping* button. Other devices can't open connections to your phone through
+NetBird, and it has no file transfer.
+
 ### Can my other devices connect to apps on my phone?
 
 Yes, if you turn it on. In **Settings > Tailscale**, turn on **Reach your tailnet**, then **Let devices reach this
@@ -280,7 +298,7 @@ stays the same on every network and over time, so an app could recognise the pho
 
 ### Can I reach my home network while I use a VPN?
 
-Yes. With Tailscale, or with your router's WireGuard config added as a home tunnel, apps can reach devices at home
+Yes. With Tailscale, NetBird, or with your router's WireGuard config added as a home tunnel, apps can reach devices at home
 and still use their VPN exit for everything else. When you're on your home Wi-Fi itself, *Pause on trusted Wi-Fi*
 reaches home devices directly instead of through the home WireGuard tunnel, while the rest of the VPN stays on.
 
@@ -324,7 +342,7 @@ Android allows one VPN app at a time, so unbraid runs a single `VpnService` with
 apps -> TUN -> sing-box -> rules: block, DNS, home, LAN, website routes, the app's route, default
                            |- one WireGuard, OpenVPN or Shadowsocks exit per location
                            |- a SOCKS5 proxy app on the phone
-                           |- Tailscale node (home)
+                           |- Tailscale node, NetBird client (home)
                            '- direct
 ```
 
@@ -389,7 +407,7 @@ tools/build-libbox.sh                 # builds app/libs/libbox.aar from sing-box
 The build script keeps its work files in `~/.cache/unbraid-libbox`. Set `WORK` to use another folder. The patches in
 `tools/` stop libbox from writing the running configuration, which holds private keys, to disk, seal the Tailscale
 node state with an Android Keystore key, refuse files sent through Taildrop unless you turn on receiving them, let
-tailnet devices connect to the phone's apps once you turn that on, let the tunnel stay in place when the engine
+tailnet devices connect to the phone's apps once you turn that on, add NetBird's client as an endpoint, let the tunnel stay in place when the engine
 restarts, give an OpenVPN tunnel a resolver inside it when its server pushes none, add the Kyber key exchange IVPN
 uses for its extra WireGuard key, send optional junk packets
 before each WireGuard handshake, let the app's connection checks look up their servers through the tunnel being
@@ -429,6 +447,10 @@ These are provider sign-ins and key changes, server lists, the update check (on 
 sending only the app's name and version; off in Settings, About & support), a server's history from AirVPN when you
 tap to ask, and the direct connectivity check when every tunnel checked in a round fails.
 
+If you use NetBird, unbraid connects to its management server (NetBird's or your own), and to the signal, relay and
+STUN servers that one names. As NetBird's own app does, it tells the management server this phone's name there, its
+model, its Android version and its NetBird version.
+
 unbraid reads the list of installed apps on the phone so you can assign routes, and that list never leaves the
 phone. To read the name of the Wi-Fi you're on, for Wi-Fi profiles or *Pause on trusted Wi-Fi*, unbraid needs
 Android's location permission; it uses it only for that name. The Wi-Fi names you give it stay on the phone (Wi-Fi
@@ -463,7 +485,7 @@ lists them, and the full texts ship inside the app (`app/src/main/assets/notices
 `tools/notices.sh` from the Go modules that are actually linked).
 
 unbraid is an independent project and isn't affiliated with or endorsed by the VPN providers named here,
-Tailscale or SagerNet. Product names belong to their owners.
+Tailscale, NetBird or SagerNet. Product names belong to their owners.
 
 ## About this repository
 
