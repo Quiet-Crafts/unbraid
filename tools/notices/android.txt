@@ -9,3 +9,8 @@ Licensed under the Apache License, Version 2.0 (full text at the end).
 === ZXing core 3.5.3 (QR code reading)
 Copyright ZXing authors.
 Licensed under the Apache License, Version 2.0 (full text at the end).
+
+=== OkHttp 5.5.1 and Okio
+Copyright Square, Inc.
+Licensed under the Apache License, Version 2.0 (full text at the end). OkHttp carries the Public Suffix List, under
+the Mozilla Public License 2.0 (full text below).
