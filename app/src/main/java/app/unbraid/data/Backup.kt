@@ -333,7 +333,7 @@ object Backup {
     fun contents(s: Setup, keys: Boolean = true): Setup {
         val clean = s.tidyAppSigners()
         val c = clean.copy(home = Home(wg = s.home.wg), prefs = s.prefs.copy(stats = false), pristine = false,
-            waitOverrides = emptyMap(), profiles = clean.profiles.map { it.copy(waitOverrides = emptyMap()) },
+            waitOverrides = emptyMap(), profiles = clean.saved.map { it.copy(waitOverrides = emptyMap()) },
             waiting = emptySet(), waitingUntil = 0, waitingEach = emptyMap(), version = VERSION, testing = emptySet())
         if (keys) return if (c.routes.any { it.socks5 != null && c.servers.none { sv -> sv.id == it.own } }) linked(c, localOnly = true) else c
         val linked = linked(c)

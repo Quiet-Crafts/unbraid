@@ -942,7 +942,15 @@ object RestoreTraffic {
                     "$who changes how it verifies the OpenVPN server's identity." else null,
                 if (n.dns == c.dns) null else if (n.dns.isEmpty()) "$who no longer sets its own DNS servers." else "$who uses other DNS servers: ${n.dns.joinToString(", ") { shown(it) }}.",
             )
-        }.distinct()
+        }.plus(next.routes.filter { it.tsExit != null }.mapNotNull { n ->
+            // A Tailscale exit route keeping its id but exiting through another device: both compile to the same tunnel.
+            val c = current.route(n.id)?.takeIf { it.tsExit != null && it.tsExit != n.tsExit } ?: return@mapNotNull null
+            // Each device by its name, or by its address when the names are the same; all cleaned for showing.
+            val id = { r: Route -> Backup.label(r.tsExit, "?", 256) }
+            val named = { r: Route -> Backup.label(r.tsName, id(r), 256) }
+            val (to, from) = (named(n) to named(c)).takeIf { it.first != it.second } ?: (id(n) to id(c))
+            "\"${shown(Backup.label(n.name, n.source, 256))}\" exits through another ${n.source} device: ${shown(to)} instead of ${shown(from)}."
+        }).distinct()
     }
 
     /**

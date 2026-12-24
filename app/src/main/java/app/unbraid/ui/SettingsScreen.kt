@@ -938,7 +938,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 ))
                 caption("A backup holds: ${BACKUP_HOLDS.replaceFirstChar(Char::lowercase)}")
                 caption(BACKUP_LEAVES)
-                caption("Restore works on this phone or another one with unbraid 2.9.1 or newer. unbraid 2.8.6 and older can't open a backup.")
+                caption("Restore works on this phone or another one, with the same version of unbraid or a newer one.")
             }
 
             p == "about" -> Page("About & support", back) {

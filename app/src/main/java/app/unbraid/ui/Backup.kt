@@ -450,14 +450,16 @@ class BackupFlow(private val ui: Ui) {
             if (kept) "Your current setup is kept as the profile ${t.profiles.last().name}." else null,
             t.servers.filter { it.keyless && it.socks5 == null }.takeIf { it.isNotEmpty() }?.let { "Add the config again for ${it.joinToString { s -> Backup.label(s.name, "an own server") }} in Settings, Providers & servers. Until then, ${if (it.size == 1) "its" else "their"} apps stay offline." },
             "Confirm the proxy app in Settings, Providers & servers before using its proxy server.".takeIf { t.servers.any { it.socks5?.needsConfirmation == true } },
-            signIns(t)?.let { "Sign in to $it to use their routes." },
+            signIns(t)?.let { "Sign in to $it: what goes through there is blocked until then." },
             "unbraid is reconnecting with them.".takeIf { UnbraidVpn.state.value.phase == VpnState.Phase.On },
         ).joinToString(" "))
     }
 
-    /** Providers [s]'s routes use that this phone isn't signed in to, by name; null when none. */
+    /** What [s]'s routes use that this phone isn't signed in to, by name; null when none. */
     fun signIns(s: Setup) = s.routes.filter { !it.imported }.map { it.loc.provider }.distinct().filter { it !in Unbraid.store.accounts.value }
-        .map { Providers.get(it)?.name ?: it }.takeIf { it.isNotEmpty() }?.joinToString(", ")
+        .map { Providers.get(it)?.name ?: it }
+        .plus(listOfNotNull("Tailscale".takeIf { s.routes.any { it.tsExit != null } && !Unbraid.store.tsStored }))
+        .takeIf { it.isNotEmpty() }?.joinToString(", ")
 
     private fun finish(success: Boolean, text: String) { pass = ""; pass2 = ""; file = null; sealed = null; opened(null); ok = success; message = text; step = "done" }
 }
@@ -541,7 +543,7 @@ private fun Confirm(ui: Ui, flow: BackupFlow) {
     // With the setup in use kept, its routes and own servers stay: what goes is the rest.
     if (!here.untouched) Text(if (canKeep && flow.keep) "It replaces your profiles, favourites and settings on this phone." else "It replaces what is on this phone now: ${count(here.routes.size, "route")}, " +
         "${count(here.apps.size, "app choice")}, ${websites(here)}${count(here.profiles.size, "profile")}, ${count(here.servers.size, "own server")}, your favourites and settings.", style = Type.sub)
-    Text("Your provider sign-ins and Tailscale stay as they are." + (flow.signIns(b)?.let { " Routes on $it stay blocked until you sign in." } ?: ""), style = Type.caption, color = Ink.dim)
+    Text("Your provider sign-ins and Tailscale stay as they are." + (flow.signIns(b)?.let { " What goes through $it stays blocked until you sign in." } ?: ""), style = Type.caption, color = Ink.dim)
     sharedSitesNote(c.droppedSharedSites)?.let { Text(it, style = Type.caption, color = Ink.bad) }
     val missing = flow.missing
     if (missing > 0) Text("Saved without server keys: ${count(missing, "own server")} will need ${if (missing == 1) "its" else "their"} config added again. Until then, ${if (missing == 1) "its" else "their"} apps stay offline.", style = Type.caption, color = Ink.bad)

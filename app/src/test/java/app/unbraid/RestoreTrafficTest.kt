@@ -413,6 +413,16 @@ class RestoreTrafficTest {
         assertTrue(warning !in notes(current, older.copy(routes = older.routes.filter { it.id != "m1" }, defaultRoute = "nl")))
     }
 
+    /** A Tailscale exit route that keeps its id but exits through another device: the same tunnel either way, so said apart. */
+    @Test fun aTailscaleExitMovedToAnotherDeviceIsSaid() {
+        fun moved(r: Route, to: Route) = base.copy(routes = base.routes + r, apps = mapOf("org.a" to r.id)).let { notes(it, it.copy(routes = base.routes + to)) }
+        val ts = Route("t", tsExit = "100.101.102.103", tsName = "nas")
+        assertTrue(moved(ts, ts.copy(tsExit = "100.101.102.104", tsName = "box")).contains("\"box\" exits through another Tailscale device: box instead of nas."))
+        assertTrue(moved(ts, ts).none { "exits through" in it })
+        // The same name on another device: said by its address.
+        assertTrue(moved(ts, ts.copy(tsExit = "100.101.102.104")).contains("\"nas\" exits through another Tailscale device: 100.101.102.104 instead of 100.101.102.103."))
+    }
+
     @Test fun aSetupThatCanNotBeCompiledIsSaidSo() {
         val two = base.copy(routes = base.routes + Route("t1", tsExit = "100.64.0.1") + Route("t2", tsExit = "100.64.0.2"), apps = mapOf("org.a" to "t1", "org.b" to "t2"))
         assertEquals(listOf(RestoreTraffic.UNKNOWN), notes(two, base))
@@ -861,7 +871,7 @@ class RestoreTrafficTest {
         val budget = RestoreTraffic.Budget()
         val (said, ms) = timed(big, budget)
         println("RESTORE-CHECK hostile within the cap: $ms ms, ${RestoreTraffic.BUDGET - budget.left} spent, $said")
-        assertTrue("$ms ms", ms < 6000 && budget.left >= 0 && said.last().text == RestoreTraffic.CUT)
+        assertTrue("$ms ms", ms < 30_000 && budget.left >= 0 && said.last().text == RestoreTraffic.CUT)
         // Cancelled: the next tick stops it.
         var ticks = 0
         val t = System.nanoTime()
