@@ -1,6 +1,7 @@
 package app.unbraid
 
 import app.unbraid.data.AuthException
+import app.unbraid.data.BLOCK
 import app.unbraid.data.Country
 import app.unbraid.data.DIRECT
 import app.unbraid.data.Disguise
@@ -308,6 +309,10 @@ class LinkPickerTest {
         // Already on the route, or another route waits: nothing leaves Direct for it.
         assertFalse(LinkPicker.leavesDirect(directDefault, directDefault, setOf("v")))
         assertFalse(LinkPicker.leavesDirect(null, directDefault, setOf("v")))
+        // An app newly on Block is refused at once, also with no route waiting; one already there changes nothing.
+        val blocked = directDefault.copy(apps = directDefault.apps + ("b" to BLOCK))
+        assertTrue(LinkPicker.leavesDirect(directDefault, blocked, emptySet()))
+        assertFalse(LinkPicker.leavesDirect(blocked, blocked, emptySet()))
     }
 
     /** A rule of your own added, moved to another tunnel or removed applies at once, like a website's: its names leave Direct. */

@@ -337,9 +337,10 @@ object LinkPicker {
      * after the routes that wait.
      */
     @OptIn(app.unbraid.data.SavedSites::class)
-    fun leavesDirect(old: Setup?, new: Setup, routes: Set<String>, oldSuffix: String? = null, newSuffix: String? = null): Boolean = old != null && (DnsRules.all(old, oldSuffix) != DnsRules.all(new, newSuffix) || routes.any { id ->
+    fun leavesDirect(old: Setup?, new: Setup, routes: Set<String>, oldSuffix: String? = null, newSuffix: String? = null): Boolean = old != null && (DnsRules.all(old, oldSuffix) != DnsRules.all(new, newSuffix) ||
+        new.apps.any { (pkg, to) -> to == BLOCK && old.apps[pkg] != BLOCK } || new.sites.any { (site, to) -> to == BLOCK && old.sites[site] != BLOCK } || routes.any { id -> // newly blocked: not a moment longer on what it had
         (old.apps.keys + new.apps.keys).any { new.routeOf(it) == id && old.routeOf(it) == DIRECT } || (new.defaultRoute == id && old.defaultRoute == DIRECT) ||
-            old.sites != new.sites || Sites.applied(old, reported = oldSuffix) != Sites.applied(new, reported = newSuffix) || new.apps.any { (pkg, to) -> to == BLOCK && old.apps[pkg] != BLOCK } // newly blocked: not a moment longer on what it had
+            old.sites != new.sites || Sites.applied(old, reported = oldSuffix) != Sites.applied(new, reported = newSuffix)
     }) // a rule's tunnel is the home's: it leaves Direct with no route in use
 
     /** Whether [new] requires a disguise [old] did not for some provider route: the change applies at once, not after the
