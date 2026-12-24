@@ -645,9 +645,16 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         return if (intent?.action == ACTION_STOP && !locked) START_NOT_STICKY else START_STICKY
     }
 
+    /** Notes the Block setting for the next start ([blockSetting]): only while a tunnel of ours is up does Android say it. */
+    private fun noteBlock() {
+        val on = isLockdownEnabled
+        if (tun != null && !taken && store.blockOn != on) runCatching { store.blockOn = on }.onFailure { Log.w(TAG, "block setting not noted: ${logLine(it)}") }
+    }
+
     /** Android's Always-on, Block connections, and location/permission state, which can change while connected. Caller holds [lock]. */
     private fun readFlags() {
         state.update { it.copy(alwaysOn = isAlwaysOn, lockdown = isLockdownEnabled) }
+        noteBlock()
         // Lockdown decides which apps and networks the interface excludes, and the name is what the tailnet sees: both
         // need a rebuilt engine, so either change reloads once.
         if (state.value.phase == VpnState.Phase.On) {
@@ -831,6 +838,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             state.value = VpnState(VpnState.Phase.On, System.currentTimeMillis(), installed.servers, blockedText(setup, picked.blocked), tsSuffix = lastInput?.tsSuffix,
                 lockdown = isLockdownEnabled, alwaysOn = isAlwaysOn, stuck = stuck(setup, picked.blocked), engine = starts,
                 applied = if (picked.blocked.values.none { it is LinkPicker.Waiting }) setup.hashCode() else 0, tsRouting = installed.tsRouting)
+            noteBlock()
             stopWanted = false
             AfterUpdate.on(this)
             notify(setup)
@@ -1064,7 +1072,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         var input = input(setup, links, blocked)
         var json = Compiler.compile(input)
         // A favourite, a rename or a second sign-in changes the setup but not what the engine runs: keep every tunnel up.
-        val fresh = json != lastGood || counted != builtInstalls
+        // Block turned on is a change also when the config stays the same: Android put a new network in place of ours by
+        // itself, and only a tunnel built after that gives every app its permission to receive again (see [openTun]).
+        val fresh = json != lastGood || counted != builtInstalls || input.lockdown != lastInput?.lockdown
         if (fresh) {
             shutInbound()
             // Every engine start gets a new loopback port and password: while an old engine lets go of its port, a local
@@ -1492,6 +1502,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             streaks.clear(); if (!keep) history.clear(); failing = emptySet(); state.update { it.rechecked(slept && basis == (starts to net.network) && now - last < Health.KEPT, keep) }; grace = now + Health.GRACE; round = grace
         }
         while (true) {
+            // Block turned on or off in Android's settings while connected: excluded apps and networks change at once
+            // (Android sends no event for it), not only when the app is opened next. Once per change.
+            // Before the wait: a tunnel built for an old note of it ([blockSetting]) is put right as soon as it is up.
+            if (lockdown != isLockdownEnabled) { lockdown = isLockdownEnabled; lock.withLock { if (!destroyed && state.value.phase == VpnState.Phase.On) readFlags() } }
             val wake = maxOf(grace, streaks.entries.mapNotNull { (t, s) -> Health.due(s, holds[t] ?: 0) }.fold(round, ::minOf))
             val slept = asleep()
             // At least 5 s, then in slices: waits don't count deep sleep, and a sleep, an engine start or a new network
@@ -1499,9 +1513,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             kotlinx.coroutines.delay(5_000)
             while (SystemClock.elapsedRealtime() < wake && asleep() - slept < Health.SLEPT && basis == (starts to net.network) && lockdown == isLockdownEnabled)
                 kotlinx.coroutines.delay((wake - SystemClock.elapsedRealtime()).coerceIn(1, 15_000))
-            // Block turned on or off in Android's settings while connected: excluded apps and networks change at once
-            // (Android sends no event for it), not only when the app is opened next. Once per change.
-            if (lockdown != isLockdownEnabled) { lockdown = isLockdownEnabled; lock.withLock { if (!destroyed && state.value.phase == VpnState.Phase.On) readFlags() } }
+            if (lockdown != isLockdownEnabled) continue
             var now = SystemClock.elapsedRealtime()
             holds.values.removeIf { it <= now }
             // A sleep in between (Doze, screen off) says nothing about the servers.
@@ -1784,7 +1796,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     private fun input(setup: Setup, links: Map<String, Link>, blocked: Set<String>, p: Pair<Int, String>? = probe) =
         verifiedSetup(setup).let { checked ->
-            Compiler.Input(checked, LinkPicker.ported(checked, links, portStep), packageName, isLockdownEnabled, File(filesDir, "tailscale").path, File(filesDir, "cache.db").path, store.tsSuffix, p, fakeBlock(), blocked, tsLoginPending, blockedKin(checked), socksBridges = socksEndpoints(), tsName = store.tsName, taildrop = store.taildropSnapshot(), inbound = store.inboundSnapshot())
+            Compiler.Input(checked, LinkPicker.ported(checked, links, portStep), packageName, blockSetting(isLockdownEnabled, tun != null, checked.usesProxy) { store.blockOn }, File(filesDir, "tailscale").path, File(filesDir, "cache.db").path, store.tsSuffix, p, fakeBlock(), blocked, tsLoginPending, blockedKin(checked), socksBridges = socksEndpoints(), tsName = store.tsName, taildrop = store.taildropSnapshot(), inbound = store.inboundSnapshot())
         }
 
     // Access to the registry is serialized with engine installs. Verification runs on the bridge's
@@ -2764,6 +2776,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             only = buildList { if (o.autoRoute) o.includePackage.forEachString { add(it) } },
             leftOut = out,
         )
+        var swapped = false // the last tunnel built left out other apps than the one it replaced
         val refused = HashSet<String>() // the apps the last Builder didn't agree to leave out: they stay inside
         // Told only what [TunSpec] holds: what isn't in there isn't compared either.
         fun builder(t: TunSpec) = Builder().setSession("$APP").setMetered(false).setMtu(t.mtu).also { b ->
@@ -2784,6 +2797,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             checkPolicy()
             blocks = false // Android may already have replaced it when a check below fails
             val pfd = builder.establish() ?: error("VPN permission revoked")
+            swapped = leftOut.isNotEmpty() && excluded != leftOut // closed a moment ago, Android may still have the old one
             try { checkPolicy() } catch (e: Exception) {
                 // Android has replaced the old tunnel with this one: closed now, apps would be outside until the next. Kept,
                 // with no engine behind it, until [lose] or a new start replaces it; closed only when stopping or taken away.
@@ -2831,6 +2845,13 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             tun = safe
             leftOut = out - changed
             pfd = safe
+        }
+        // Leaving out other apps, Android puts a new network in place of the old one, and removing the old one may take
+        // away what lets apps receive from the new one: under Block they are offline then, with the VPN up (issue 28). The
+        // same tunnel once more only changes the network in place, which gives every app its permission again.
+        if (swapped && isLockdownEnabled) {
+            Log.i(TAG, "tunnel built again: other apps left out under Block")
+            pfd = establish(leftOut).also { tun?.close(); tun = it }
         }
         knownIds.keys.retainAll(out.toSet() - changed)
         knownIds.putAll(after - changed)
@@ -2977,6 +2998,14 @@ internal fun blockedText(setup: Setup, blocked: Map<String, Exception>): String?
     blocked.entries.firstOrNull()?.let { (_, e) -> "Apps on ${blocked.keys.joinToString { setup.route(it)?.name ?: it }} are blocked: ${Redact.message(e, "no connection")}" },
     "Apps on a route that no longer exists are blocked. Choose a route for them in $APP.".takeIf { Compiler.missing(setup).isNotEmpty() },
 ).joinToString(" ").ifEmpty { null }
+
+/**
+ * The Block setting a tunnel is built for. Android says it only while a tunnel of ours is [up], and no before: then it is
+ * taken as it was [last] time, or the first tunnel would leave out the Direct apps and the next one wouldn't. An old note is
+ * put right by the health watcher once connected. Not with a [proxy] route, which Block refuses: an old note could keep
+ * it from ever connecting.
+ */
+internal fun blockSetting(android: Boolean, up: Boolean, proxy: Boolean, last: () -> Boolean) = android || !up && !proxy && last()
 
 /** The Block setting the health watcher starts from: the one compiled into the running tunnel ([built]), else Android's. */
 internal fun startingLockdown(built: Compiler.Input?, android: Boolean) = built?.lockdown ?: android

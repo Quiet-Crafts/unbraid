@@ -325,6 +325,12 @@ class KeptTunnelTest {
             "interim == null && kept.take(it, made, SystemClock.elapsedRealtime(), { userIds() == ids && out.all(::allowed) }, { setUnderlyingNetworks(null) }, { checkPolicy(); o.keepTunnel() },",
             "{ takenOut = emptied(it, spec.mtu); true }) }", "Log.i(TAG, \"tunnel ", "checkPolicy()", "kept.opened(stays, made, emptySet())", "return stays.fd",
             "establish(out)", "val after = userIds()", "checkPolicy()", "if (made != null && changed.isEmpty()) kept.opened(pfd, made, refused)", "return pfd.fd")
+        // Under Block a tunnel that left out other apps is built once more, before it is noted: one kept as it came would
+        // stay the one its apps can't receive from (issue 28).
+        inOrder(open, "swapped = leftOut.isNotEmpty() && excluded != leftOut", "establish(out)", "establish(out - changed)", "if (swapped && isLockdownEnabled) {",
+            "pfd = establish(leftOut).also { tun?.close(); tun = it }", "kept.opened(pfd, made, refused)")
+        // And one Android swapped by itself, Block just turned on with nothing else changed, gets a new tunnel too.
+        inOrder("private fun apply(", "val fresh = json != lastGood || counted != builtInstalls || input.lockdown != lastInput?.lockdown")
         assertTrue("val made = policy.input?.let { TunState(spec, ids, counted, it) }" in body(open))
         assertEquals("the engine is asked in one place", 1, Regex("\\bkeepTunnel\\(").findAll(vpn).count())
         assertEquals("and so is the emptying", 1, Regex("(?<!fun )\\bemptied\\(").findAll(vpn).count())

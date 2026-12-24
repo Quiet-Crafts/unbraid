@@ -1086,6 +1086,11 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         get() = read("fakeblock")?.toIntOrNull() ?: app.unbraid.vpn.Compiler.blockAfterHalf(read("fakehalf")?.toIntOrNull())
         set(v) = check(write("fakeblock", "$v"))
 
+    /** Whether *Block connections without VPN* was on when Android last said so ([app.unbraid.vpn.blockSetting]). */
+    var blockOn: Boolean
+        get() = runCatching { read("blockon") }.getOrNull() == "1" // unreadable: off, never a start that fails
+        set(v) = check(write("blockon", if (v) "1" else "0"))
+
     /** The user agreed to M-Lab's terms for speed tests (results, with the exit's IP address, are published). */
     var mlabConsent: Boolean
         get() = File(dir, "mlab").exists()

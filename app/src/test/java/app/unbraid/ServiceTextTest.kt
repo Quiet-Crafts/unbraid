@@ -6,6 +6,7 @@ import app.unbraid.data.Location
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.vpn.blockedText
+import app.unbraid.vpn.blockSetting
 import app.unbraid.vpn.startingLockdown
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -56,5 +57,20 @@ class ServiceTextTest {
         assertFalse(startingLockdown(built(false), android = true))
         assertTrue(startingLockdown(built(true), android = false))
         assertTrue(startingLockdown(null, android = true))
+    }
+
+    /** Android says no until a tunnel of ours is up (issue 28): the first one is built for what it said last time. */
+    @Test fun theFirstTunnelIsBuiltForTheBlockSettingOfLastTime() {
+        fun first(last: Boolean, proxy: Boolean = false) = blockSetting(android = false, up = false, proxy = proxy) { last }
+        assertTrue(first(last = true))
+        assertFalse(first(last = false))
+        assertFalse("Block refuses a proxy route, so an old note would keep it from ever connecting", first(last = true, proxy = true))
+    }
+
+    @Test fun withATunnelUpOnlyAndroidSaysWhetherBlockIsOn() {
+        for (last in listOf(true, false)) for (proxy in listOf(true, false)) {
+            assertFalse(blockSetting(android = false, up = true, proxy = proxy) { last })
+            for (up in listOf(true, false)) assertTrue(blockSetting(android = true, up = up, proxy = proxy) { last })
+        }
     }
 }

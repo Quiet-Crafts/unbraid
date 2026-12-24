@@ -69,6 +69,18 @@ class StoreTest {
 
     private val installedSigner = AppIdentity("ab".repeat(32), emptySet())
 
+    /** No note yet (a first start, or an update from a version without it) means off, as Android itself answers then. */
+    @Test fun theBlockSettingIsNotedForTheNextStart() {
+        val dir = tmp.newFolder()
+        assertFalse(Store(dir) { key }.blockOn)
+        Store(dir) { key }.blockOn = true
+        assertTrue(Store(dir) { key }.blockOn)
+        Store(dir) { key }.blockOn = false
+        assertFalse(Store(dir) { key }.blockOn)
+        File(dir, "blockon").run { assertTrue(delete()); assertTrue(mkdir()) }
+        assertFalse("an unreadable note never stops a connection", Store(dir) { key }.blockOn)
+    }
+
     @Test fun anUnreadableTailscaleTestNoteStillMeansRecoveryIsPending() {
         val dir = tmp.newFolder()
         val store = Store(dir) { key }
