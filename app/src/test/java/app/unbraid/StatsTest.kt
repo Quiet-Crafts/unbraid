@@ -56,6 +56,10 @@ class StatsTest {
         // Unruled, the same Tailscale tag stays the app's Tailscale exit.
         assertEquals("ts", Collector.exitOf(Compiler.TS_TAG, "ts", tags))
         assertEquals(Stats.HOME, Collector.exitOf(Compiler.TS_TAG, "ts", tags, ruled = true))
+        // NetBird's tag the same.
+        val nb = mapOf("nb" to Compiler.NB_TAG)
+        assertEquals("nb", Collector.exitOf(Compiler.NB_TAG, "nb", nb))
+        assertEquals(Stats.HOME, Collector.exitOf(Compiler.NB_TAG, "nb", nb, ruled = true))
     }
 
     /** A name a rule of yours answers counts under its tunnel, never under a routed website above it (round 2). */

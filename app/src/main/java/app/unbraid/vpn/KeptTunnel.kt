@@ -8,7 +8,7 @@ internal data class TunSpec(
     val mtu: Int,
     val addresses: List<Pair<String, Int>>,
     val dns: List<String>,
-    val search: String?,
+    val search: List<String>,
     val routes: List<Pair<String, Int>>,
     val excluded: List<Pair<String, Int>>,
     val only: List<String>,

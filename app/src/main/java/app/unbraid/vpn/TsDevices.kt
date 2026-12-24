@@ -25,6 +25,8 @@ data class TsDevice(
     val canReceiveFiles: Boolean = false,
     /** Whose device it is, by Tailscale's own user data (never a name the device sets), when it is not this phone's own user's; else null. */
     val sharedFrom: String? = null,
+    /** What the page says instead of Online or Offline (NetBird's devices). */
+    val status: String? = null,
 )
 
 /** One member's devices, under the name the page lists it by. */

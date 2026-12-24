@@ -221,6 +221,10 @@ class SitesTest {
         assertTrue(Sites.applied(s).isEmpty())
         assertEquals(listOf("it"), s.activeRoutes.map { it.id })
         assertTrue(s.directOnly)
+        // NetBird turned on protects something only once this phone is signed in to it.
+        val nb = app.unbraid.data.Home(netbird = true, nbManagementUrl = "https://nb.example.org")
+        assertTrue(s.copy(home = nb).directOnly)
+        assertFalse(s.copy(home = nb.copy(nbPrivateKey = "k")).directOnly)
         assertFalse(app.unbraid.vpn.glance(app.unbraid.vpn.VpnState(app.unbraid.vpn.VpnState.Phase.On), s).protects)
         assertEquals(emptyMap<String, List<String>>(), app.unbraid.ui.sitesBy(s))
         assertEquals("Direct · no apps elsewhere · 1 website, 1 not applied", summary(s, Profile("P", DIRECT, sites = s.sites)))
@@ -285,6 +289,8 @@ class SitesTest {
         val setup = this.setup.copy(apps = emptyMap()) // isolate the older website format from signer-gated app choices
         assertEquals(3, setup.stamped.version)
         assertEquals(2, setup.copy(sites = emptyMap()).stamped.version)
+        // A NetBird route needs the newest format: an older app would read it as a provider route.
+        assertEquals(VERSION, setup.copy(routes = setup.routes + app.unbraid.data.Route("nbx", nbExit = "exit-home")).stamped.version)
         assertEquals(3, setup.copy(sites = emptyMap(), profiles = listOf(Profile("P", "nl", sites = mapOf("a.com" to "nl")))).stamped.version)
         val dir = tmp.newFolder()
         val store = Store(dir) { key }
@@ -293,9 +299,10 @@ class SitesTest {
         assertEquals(VERSION, saved().version) // read back as the current format, whatever the file says
         assertTrue(store.update { it.site(null, "example.com", "it") })
         assertEquals(mapOf("example.com" to "it"), saved().sites)
-        // Backups likewise: 2 without a website (an older build restores it), 3 with one.
+        // Backups likewise: 2 without a website (an older build restores it), 3 with one, 5 with a NetBird route.
         fun stamp(s: Setup) = Json.parseToJsonElement(String(Backup.export(s, "2.10.0", 0))).jsonObject["setup"]!!.jsonObject.text("version")
         assertEquals("2", stamp(setup.copy(sites = emptyMap()))); assertEquals("3", stamp(setup))
+        assertEquals("$VERSION", stamp(setup.copy(routes = setup.routes + app.unbraid.data.Route("nbx", nbExit = "exit-home"))))
     }
 
     @Test fun backupsCarryAndCheckWebsites() {

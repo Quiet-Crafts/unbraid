@@ -1,0 +1,119 @@
+package app.unbraid
+
+import app.unbraid.data.TsDnsRoute
+import app.unbraid.data.TsDnsServer
+import app.unbraid.vpn.NbSignIn
+import app.unbraid.vpn.NbStatus
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NbStatusTest {
+    @Test fun readsTheEngineStatus() {
+        val s = NbStatus.parse("""{"state":"running","ip":"100.101.0.9","fqdn":"phone.netbird.cloud","network":"100.101.0.0/16","management":true,
+            "routes":["192.168.1.0/24"],"peers":[{"fqdn":"nas.netbird.cloud","ip":"100.101.0.7","connected":true,"relayed":false},{"fqdn":"","ip":"100.101.0.8"}],
+            "exit_nodes":[{"id":"exit-home","name":"box.netbird.cloud","selected":true,"online":true},{"id":"exit-2"}],"extra":1}""")
+        assertTrue(s.running)
+        assertEquals(listOf("100.101.0.0/16", "192.168.1.0/24"), s.networks)
+        assertEquals(listOf("nas.netbird.cloud", "phone.netbird.cloud"), s.names)
+        assertEquals(listOf("box", "exit-2"), s.exitNodes.map { it.label })
+        assertEquals(listOf(true, false), s.exitNodes.map { it.online }) // an engine before this field: not known online
+    }
+
+    @Test fun onlyNamesUnderItsOwnDomain() {
+        // A peer named "accounts" in a domain an admin set to google.com must not take accounts.google.com.
+        val s = NbStatus.parse("""{"state":"running","fqdn":"phone.netbird.cloud.","peers":[{"fqdn":"nas.netbird.cloud"},{"fqdn":"accounts.google.com"},{"fqdn":"x.notnetbird.cloud"}]}""")
+        assertEquals(listOf("nas.netbird.cloud", "phone.netbird.cloud"), s.names)
+        assertEquals("netbird.cloud", s.domain)
+        // No usable own name (a single label, or none): no names at all.
+        assertEquals(emptyList<String>(), NbStatus.parse("""{"state":"running","fqdn":"phone","peers":[{"fqdn":"nas.netbird.cloud"}]}""").names)
+    }
+
+    @Test fun aFailedStartKeepsItsError() {
+        val s = NbStatus.parse("""{"state":"failed","error":"login: rpc error: code = PermissionDenied","management":false,"peers":null,"exit_nodes":null,"routes":null}""")
+        assertEquals("failed", s.state)
+        assertEquals("login: rpc error: code = PermissionDenied", s.error)
+        assertTrue(s.peers.isEmpty() && s.exitNodes.isEmpty() && s.routes.isEmpty())
+    }
+
+    /** NetBird's DNS as the setup keeps it: a server only counts as reached through NetBird inside its private networks. */
+    @Test fun itsDnsRulesSayWhichServersNetbirdReaches() {
+        val s = NbStatus.parse("""{"state":"running","network":"100.101.0.0/16","routes":["192.168.1.0/24","8.8.8.0/24"],"dns":[
+            {"names":"Corp.Example.","servers":["100.101.0.53:53"]},{"names":"lan","servers":["192.168.1.1:53","10.9.0.1:53"]},{"names":"pub.example","servers":["8.8.8.8:53"]},
+            {"names":"own.example"},{"names":"corp.example","servers":["1.1.1.1:53"]},{"names":""}]}""")
+        fun srv(a: String, inside: Boolean) = TsDnsServer(a, inside, false)
+        assertEquals(listOf(
+            TsDnsRoute("corp.example", listOf(srv("100.101.0.53:53", true))),
+            TsDnsRoute("lan", listOf(srv("192.168.1.1:53", true), srv("10.9.0.1:53", false))),
+            TsDnsRoute("own.example", emptyList()),
+            TsDnsRoute("pub.example", listOf(srv("8.8.8.8:53", false))),
+        ), s.dnsRoutes)
+    }
+
+    /** What a rule can't do is kept, so its names are refused or listed: never dropped, which would leave them to another resolver. */
+    @Test fun itsDnsRulesLoseNothing() {
+        val s = NbStatus.parse("""{"state":"running","network":"100.101.0.0/16","dns":[
+            {"names":"a.example","servers":["100.101.0.53:5353","8.8.8.8:53"]},{"names":"10.in-addr.arpa","servers":["100.101.0.53:53"]},
+            {"names":"1.0.101.100.in-addr.arpa"},{"names":"x.ts.net","servers":["9.9.9.9:53"]}]}""")
+        val inside = TsDnsServer("100.101.0.53:53", true, false)
+        assertEquals(listOf(
+            TsDnsRoute("10.in-addr.arpa", listOf(inside), applies = false),
+            TsDnsRoute("a.example", listOf(TsDnsServer("100.101.0.53:5353", true, false), TsDnsServer("8.8.8.8:53", false, false))),
+            TsDnsRoute("x.ts.net", listOf(TsDnsServer("9.9.9.9:53", false, false)), applies = false),
+        ), s.dnsRoutes)
+        assertEquals(100, NbStatus("running", dns = (1..100).map { NbStatus.Dns("n$it.example") }).dnsRoutes.size)
+    }
+
+    /** The Devices page: this phone, then its peers, connected ones first; one it isn't connected to is never called offline. */
+    @Test fun itsPeersAreListedAsDevices() {
+        val s = NbStatus.parse("""{"state":"running","ip":"100.101.0.9","ipv6":"fd00::9","fqdn":"phone.netbird.cloud","management":true,"peers":[
+            {"fqdn":"zed.netbird.cloud","ip":"100.101.0.6","key":"Z","handshake":0},{"fqdn":"nas.netbird.cloud","ip":"100.101.0.7","key":"N","connected":true,"exit":true},
+            {"fqdn":"","ip":"100.101.0.8","key":"X","connected":true,"relayed":true},{"fqdn":"gone.netbird.cloud","ip":""}]}""")
+        val d = s.directory(1_000)!!
+        assertEquals("phone", d.self!!.name); assertEquals("fd00::9", d.self!!.ipv6); assertEquals("netbird.cloud", d.tailnet)
+        val devices = d.owners.single().devices
+        assertEquals(listOf("100.101.0.8", "nas", "zed"), devices.map { it.name })
+        assertEquals(listOf("Connected · relayed", "Connected · direct", "Not connected"), devices.map { it.status })
+        assertEquals(listOf(false, true, false), devices.map { it.exitOption })
+        assertEquals("nas.netbird.cloud", devices[1].dns)
+        assertEquals(3, d.others); assertEquals(2, d.online)
+        assertEquals("Connected · management server unreachable", s.copy(management = false).directory(1_000)!!.self!!.status)
+        assertNull(s.copy(state = "starting").directory(1_000))
+    }
+
+    /** A record's wildcard stays one: it answers the names under it, not its own. */
+    @Test fun aWildcardRecordStaysOne() {
+        val s = NbStatus.parse("""{"state":"running","network":"100.101.0.0/16","dns":[{"names":"*.dev.example"},{"names":"app.example"}]}""")
+        assertEquals(listOf(TsDnsRoute("*.dev.example", emptyList()), TsDnsRoute("app.example", emptyList())), s.dnsRoutes)
+    }
+
+    @Test fun itsServersAddressHasNoPath() {
+        assertEquals("https://nb.example.org:8443", NbSignIn.server("https://nb.example.org:8443"))
+        assertEquals("https://nb.example.org/", NbSignIn.server(" https://nb.example.org/ "))
+        for (bad in listOf("https://nb.example.org/netbird", "http://nb.example.org", "nb.example.org", "")) assertNull(bad, NbSignIn.server(bad))
+    }
+
+    @Test fun aServerThatWantsANewSignInSaysSo() {
+        assertTrue(NbStatus.parse("""{"state":"failed","needs_login":true,"error":"x"}""").needsLogin)
+        assertFalse(NbStatus.parse("""{"state":"failed","error":"x"}""").needsLogin)
+    }
+
+    /** What the server said, not the engine's own words around it. */
+    @Test fun aFailedBrowserSignInSaysWhy() {
+        assertEquals("Couldn't sign in: peer limit reached", NbSignIn.said("register: rpc error: code = PermissionDenied desc = peer limit reached"))
+        assertEquals("Couldn't sign in", NbSignIn.said(null))
+        assertEquals("Couldn't sign in", NbSignIn.said(" "))
+        // Refused in the browser: some sign-in services give no reason.
+        assertEquals("Couldn't sign in", NbSignIn.said("sign in: "))
+        assertEquals("Couldn't sign in: access denied", NbSignIn.said("sign in: access denied"))
+        assertEquals("The sign-in page expired. Start again.", NbSignIn.said("the sign-in page expired: start again"))
+        assertEquals("This phone belongs to another NetBird user. Sign out of NetBird first.", NbSignIn.said("register: rpc error: code = PermissionDenied desc = peer is already registered by a different User or a Setup Key"))
+    }
+
+    @Test fun unreadableIsOff() {
+        for (raw in listOf(null, "", "nonsense", "{\"state\":")) assertFalse(NbStatus.parse(raw).running)
+        assertEquals("off", NbStatus.parse(null).state)
+    }
+}

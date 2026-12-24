@@ -78,6 +78,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -119,6 +121,8 @@ data class VpnState(
     val tsExitNodes: List<TsNode> = emptyList(),
     /** The endpoint and routes in the config that actually started. */
     val tsRouting: Compiler.TailscaleRouting? = null,
+    /** The built-in NetBird client, while it runs. */
+    val nb: NbStatus? = null,
     /** While paused: when the connection comes back (epoch ms), 0 = only when resumed by hand. */
     val pausedUntil: Long = 0,
     /** While paused: when the pause began (epoch ms), for the countdown ring. */
@@ -149,7 +153,7 @@ data class VpnState(
     enum class Phase { Off, Connecting, On, Paused }
 
     /** After every engine start, numbered [engine]: nothing checked through the old engine holds for this one. */
-    fun restarted(engine: Int) = copy(engine = engine, passed = null, notAnswering = emptySet())
+    fun restarted(engine: Int) = copy(engine = engine, passed = null, notAnswering = emptySet(), nb = null)
 
     /** Before the checks start over: with the [sameTunnels] on the same network the last results stand until then (a sleep). */
     fun rechecked(sameTunnels: Boolean, keepDropping: Boolean = false) = if (sameTunnels) this
@@ -482,8 +486,29 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         /** Pings [ip], the address of [peerId], through Tailscale: five replies or ten seconds, one attempt at a time. */
         fun ping(peerId: String, ip: String) = pingRunner.ping(peerId, ip)
 
+        /** The same through NetBird, whose engine answers one echo at a time. */
+        private val nbPingRunner by lazy {
+            PingRunner(pinger, PingOpener { ip, onReply, onEnd ->
+                val echo = bg.launch {
+                    while (isActive) {
+                        val r = runCatching { Libbox.netbirdPing(ip, 2_000) }
+                        // No echo in time is no answer yet: the attempt's own deadline says so.
+                        val error = r.exceptionOrNull()?.message?.takeUnless { "timeout" in it || "deadline" in it }
+                        if (!isActive) return@launch
+                        if (error != null) { onEnd(error); return@launch }
+                        r.getOrNull()?.let { ms -> onReply(PingReply(ms, state.value.nb?.peers?.firstOrNull { it.ip == ip && it.connected }?.let { if (it.relayed) "relay" else "direct" }, null)) }
+                        delay(1_000)
+                    }
+                }
+                PingSession { echo.cancel() }
+            }, PingThread())
+        }
+
+        /** [ping] through NetBird. */
+        fun pingNetbird(peerId: String, ip: String) = nbPingRunner.ping(peerId, ip)
+
         /** Ends the running attempt: its replies stop with it and its session closes on the ping's own thread. */
-        fun stopPing() = pingRunner.stop()
+        fun stopPing() { pingRunner.stop(); nbPingRunner.stop() }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -541,6 +566,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private var tsClient: CommandClient? = null
     /** The Mullvad list hook this instance set; [clearMullvadHook] drops it only where it still is the process-wide one. */
     private var mullvadHook: (() -> Unit)? = null
+    private var nbWatch: Job? = null
+    /** NetBird's networks and peer names as last reported while running: kept through its restart on each reload. */
+    @Volatile private var nbNetworks: List<String> = emptyList()
+    @Volatile private var nbNames: List<String> = emptyList()
     private var resume: Job? = null
 
     /** The marker handed to the engine while on a trusted Wi-Fi ([Compiler.TRUSTED_WIFI]), or null. Read on the engine's thread. */
@@ -888,6 +917,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             AfterUpdate.on(this)
             notify(setup)
             if (state.value.tsRouting != null) watchTailscale()
+            if (setup.netbird && nbWatch == null) watchNetbird()
             // Anything edited while connecting is picked up here: only the applied setup is skipped.
             // Setup edits and sign-ins/outs both change what the engine must run.
             // From the Block setting the tunnel was built with, not Android's now: one turned on or off during the start
@@ -1125,7 +1155,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // A favourite, a rename or a second sign-in changes the setup but not what the engine runs: keep every tunnel up.
         // Block turned on is a change also when the config stays the same: Android put a new network in place of ours by
         // itself, and only a tunnel built after that gives every app its permission to receive again (see [openTun]).
-        val fresh = json != lastGood || counted != builtInstalls || input.lockdown != lastInput?.lockdown
+        // So is signing in to NetBird again: its client gave up on the old sign-in, and only a start tries the new one.
+        val fresh = json != lastGood || counted != builtInstalls || input.lockdown != lastInput?.lockdown ||
+            setup.netbird && setup.home.nbBrowserSignIn != lastInput?.setup?.home?.nbBrowserSignIn
         if (fresh) {
             shutInbound()
             // Every engine start gets a new loopback port and password: while an old engine lets go of its port, a local
@@ -1179,8 +1211,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         tunnelDns = runCatching { Compiler.probeDns(json) }.getOrDefault(emptyMap())
         syncWifiTrustLocked()
         val tsRouting = Compiler.tailscaleRouting(input)
+        val nbRoutes = Compiler.netbirdRoutes(input)
         tags = Compiler.shared(setup, LinkPicker.ported(setup, links, portStep), blocked) +
-            tsRouting?.routes.orEmpty().associateWith { Compiler.TS_TAG }
+            tsRouting?.routes.orEmpty().associateWith { Compiler.TS_TAG } + nbRoutes.associateWith { Compiler.NB_TAG }
         val was = running
         running = setup
         val eligibleImports = setup.activeRoutes.filter { it.imported && Health.eligible(it) && it.id in links }.map { it.id }.toSet()
@@ -1188,7 +1221,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // engine numbers its connections afresh; stats read the new servers when they first see them.
         state.update { old ->
             val next = if (fresh) old.restarted(starts) else old.copy(notAnswering = old.notAnswering intersect eligibleImports)
-            next.copy(servers = links.filter { (id, link) -> link !is app.unbraid.data.TsLink || id in tsRouting?.routes.orEmpty() }
+            next.copy(servers = links.filter { (id, link) -> (link !is app.unbraid.data.TsLink || id in tsRouting?.routes.orEmpty()) && (link !is app.unbraid.data.NbLink || id in nbRoutes) }
                 .mapValues { it.value.server }, tsRouting = next.tsRouting?.takeIf { it == tsRouting } ?: tsRouting)
         }
         // After tags and running, which stats label new connections by; also when only the setup changed (a city that
@@ -1265,7 +1298,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             store.refreshWaiting(System.currentTimeMillis(), ::installation)
             val restored = FakePool.restoreInput(lastInput ?: error("nothing ran"), block, spent, newProbe(),
                 if (move) null else store.setup.value.home.tsSuffixAllowed, if (move) null else store.tsSuffix, isLockdownEnabled, tsLoginPending, move, ::verifiedSetup, socksEndpoints(),
-                store.taildropSnapshot(), store.inboundSnapshot()) { blockedKin(it) }
+                store.taildropSnapshot(), store.inboundSnapshot(), store.setup.value.home.nbAccount, nbMap(store.setup.value), store.setup.value.home.nbSignIn) { blockedKin(it) }
             // Local-name rules as saved now: one new or changed since never answers the old way, its names are refused.
             val disguised = FakePool.blockedPlain(restored, store.setup.value)
             val consent = FakePool.blockedProton(disguised, links, appliedAccounts, store.accounts.value)
@@ -1287,7 +1320,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         lastGood = null
         lastBlock = input.fakeBlock; lastNoted = true
         lastInput = input
-        state.update { it.copy(tsSuffix = input.tsSuffix) }
+        // A route left out (a NetBird account gone since) shows as without a tunnel, not as running its old one.
+        state.update { it.copy(tsSuffix = input.tsSuffix, servers = it.servers.filterKeys { k -> k in input.links }) }
         openTable(true)
     }, current = { store.restoreGeneration == ranRestores }) { input, json ->
         Compiler.tcpOnly(json).let { u -> Health.stun.udpless(u) { tcpOnly = tcpOnly + u } }
@@ -1312,15 +1346,25 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         links = links - offline
         val tsRouting = Compiler.tailscaleRouting(input)
         val tsIds = input.setup.routes.filter { it.tsExit != null }.map { it.id }.toSet()
-        tags = tags.filterValues { it != Compiler.TS_TAG } - offline +
-            tsRouting?.routes.orEmpty().associateWith { Compiler.TS_TAG }
-        val tsServers = input.links.filterKeys { it in tsRouting?.routes.orEmpty() }.mapValues { it.value.server }
+        val nbRoutes = Compiler.netbirdRoutes(input)
+        val nbIds = input.setup.routes.filter { it.nbExit != null }.map { it.id }.toSet()
+        tags = tags.filterValues { it != Compiler.TS_TAG && it != Compiler.NB_TAG } - offline +
+            tsRouting?.routes.orEmpty().associateWith { Compiler.TS_TAG } + nbRoutes.associateWith { Compiler.NB_TAG }
+        val meshServers = input.links.filterKeys { it in tsRouting?.routes.orEmpty() || it in nbRoutes }.mapValues { it.value.server }
         probe = input.probe
-        state.update { it.restarted(starts).copy(servers = it.servers - offline - tsIds + tsServers, tsRouting = tsRouting) }
+        state.update { it.restarted(starts).copy(servers = it.servers - offline - tsIds - nbIds + meshServers, tsRouting = tsRouting) }
         lastGood = json
         receiveGate.running(input.taildrop)
         if (tsRouting != null) watchTailscale()
     }
+
+    /** The engine runs a NetBird account signed out of or replaced since ([FakePool.restoreInput] leaves it out). Caller holds [lock]. */
+    private fun staleNb() = lastInput?.setup?.let { it.netbird && it.home.nbAccount != store.setup.value.home.nbAccount } == true
+
+    /** The running rules use other NetBird networks or names than its account reports now. Caller holds [lock]. */
+    private fun movedNb() = lastInput?.let { i ->
+        nbMap(store.setup.value).let { (nets, names) -> Compiler.nbHome(i.setup, nets, names) } != Compiler.nbHome(i.setup, i.nbNetworks, i.nbNames)
+    } == true
 
     private var pool: Job? = null
     /** Said once per block: lookups of new names fail until the next move. */
@@ -1351,7 +1395,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                         FakePool.Outcome.Ran -> if (ranRestores != store.restoreGeneration) lose(RESTORE_REFUSED) else {
                             exhaustedSaid = false; Log.i(TAG, "fake IPs: moved to the next block"); retime()
                         }
-                        FakePool.Outcome.Kept -> Log.w(TAG, "fake IPs: move not started, tried again at the next check")
+                        // Kept as it runs, unless that is a NetBird account signed out of or replaced since: as in [install].
+                        FakePool.Outcome.Kept -> if (staleNb()) lose("Connection lost") else Log.w(TAG, "fake IPs: move not started, tried again at the next check")
                         FakePool.Outcome.Failed -> lose("Connection lost")
                         FakePool.Outcome.Superseded -> lose(RESTORE_REFUSED)
                     }
@@ -1425,7 +1470,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 localExits.keys.any { it !in ready.links }
             // And a browser let out for a sign-in that is over: back on its route now, whatever another route waits for.
             // And Tailscale, turned off or signed out of: its node is let go at once.
-            val stopNow = socksChanged || lastInput?.tsLoginApp != letOutNow() || lastInput?.setup?.tailscale == true && !setup.tailscale || ready.blocked.any { (id, e) -> (e is AuthException || e is LinkPicker.Unsuited) && id in links } ||
+            // And a NetBird account signed out of or replaced: its engine never serves the home network meanwhile.
+            val stopNow = staleNb() || socksChanged || lastInput?.tsLoginApp != letOutNow() || lastInput?.setup?.tailscale == true && !setup.tailscale || ready.blocked.any { (id, e) -> (e is AuthException || e is LinkPicker.Unsuited) && id in links } ||
                 ready.blocked.keys.any { id -> setup.route(id)?.via != null && (id in links || applied?.let { LinkPicker.movedOnto(it, setup, id) } == true) } ||
                 ready.blocked.keys.any { id -> applied?.let { LinkPicker.movedOntoDisguised(it, setup, id) } == true } ||
                 links.keys.any { id -> setup.route(id)?.via != applied?.route(id)?.via || plain(setup, id) } ||
@@ -1492,6 +1538,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 pinRetry.record(previousLinks, picked.links, picked.blocked.keys)
             }
         }
+        if (setup.netbird && nbWatch == null) watchNetbird()
         true
     } catch (_: StalePinRetry) {
         retireSocksExcept(FakePool.retainedBridges(lastInput?.socksBridges.orEmpty(), socksEndpoints()).keys)
@@ -1507,9 +1554,14 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // A change that failed before restart keeps the running engine: never keep it running plain once the saved setup
         // requires a disguise. Recover with the offending routes blocked, exactly as after a failed restart.
         // Likewise a running engine that would answer a saved rule's names the old way: recovered with them refused, once.
+        // And one still running a NetBird account signed out of or replaced since: it comes back without that account
+        // ([FakePool.restoreInput]), else the VPN stops. And one whose NetBird networks changed meanwhile gets them now: the
+        // refused edit would keep them out until it is undone.
         val outcome = FakePool.afterFailure(restarted || LinkPicker.plainRoutes(store.setup.value, lastInput?.setup, lastInput?.links.orEmpty()).isNotEmpty() ||
             lastInput?.tsLoginApp.let { it != null && it != letOutNow() } || // a browser let out for a sign-in that is over
-            lastInput?.let { FakePool.unruled(it, store.setup.value) || FakePool.blockedProton(it, links, appliedAccounts, store.accounts.value) !== it } == true,
+            lastInput?.let { FakePool.unruled(it, store.setup.value) || FakePool.blockedProton(it, links, appliedAccounts, store.accounts.value) !== it } == true || staleNb() || movedNb() ||
+            // Nor one that still lets apps out to a sign-in page, or a browser, of a sign-in that ended or changed since.
+            lastInput?.setup?.home?.let { it.nbSignInHost != null && it.nbSignIn != store.setup.value.home.nbSignIn } == true,
             { ranRestores == store.restoreGeneration }) { restoreLastGood(srv) }
         restarting = false
         if (outcome == FakePool.Outcome.Superseded || ranRestores != store.restoreGeneration) lose(RESTORE_REFUSED)
@@ -1852,12 +1904,28 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     /** The network [portStep] was learned on. */
     private var portNet: android.net.Network? = null
 
-    private fun input(setup: Setup, links: Map<String, Link>, blocked: Set<String>, p: Pair<Int, String>? = probe) =
-        verifiedSetup(setup).let { checked ->
+    /** The NetBird account [nbNetworks] belong to: another one starts from what it reported itself, or from nothing. */
+    private var nbAccount: String? = "none yet"
+
+    /** The networks and names [setup]'s NetBird account reported last. Caller holds [lock]. */
+    private fun nbMap(setup: Setup): Pair<List<String>, List<String>> {
+        val account = setup.home.nbAccount
+        if (account != nbAccount) {
+            nbAccount = account
+            // What this account last reported, so its networks are routed from the first packet; another's never.
+            NbStatus.parse(store.nbMap(account)).let { nbNetworks = it.networks; nbNames = it.names }
+        }
+        return nbNetworks to nbNames
+    }
+
+    private fun input(setup: Setup, links: Map<String, Link>, blocked: Set<String>, p: Pair<Int, String>? = probe): Compiler.Input {
+        nbMap(setup)
+        return verifiedSetup(setup).let { checked ->
             Compiler.Input(checked, LinkPicker.ported(checked, links, portStep), packageName, blockSetting(isLockdownEnabled, tun != null, checked.usesProxy) { store.blockOn }, File(filesDir, "tailscale").path, File(filesDir, "cache.db").path, store.tsSuffix, p, fakeBlock(), blocked, tsLoginPending, blockedKin(checked), socksBridges = socksEndpoints(), tsName = store.tsName, taildrop = store.taildropSnapshot(), inbound = store.inboundSnapshot(),
                 // Alone with its Android user id, looked at again each time: another app installed with it would go out too.
-                tsLoginApp = letOutNow())
+                tsLoginApp = letOutNow(), nbNetworks = nbNetworks, nbNames = nbNames)
         }
+    }
 
     // Access to the registry is serialized with engine installs. Verification runs on the bridge's
     // I/O threads and reads the live policy and package identity afresh on the connected socket.
@@ -1919,7 +1987,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         for (route in routes) {
             val profile = route.socks5!!
             val uid = companionUid(profile)
-            val reason = Compiler.socksPolicyProblem(checked, route, packageName, isLockdownEnabled, kin, store.tsSuffix)
+            val reason = Compiler.socksPolicyProblem(checked, route, packageName, isLockdownEnabled, kin, store.tsSuffix, nbMap(checked).let { (nets, names) -> Compiler.nbHome(checked, nets, names) })
                 ?: if (uid == null) "The proxy app could not be verified on this phone" else null
             if (reason != null || uid == null) {
                 blocked[route.id] = Fail(reason ?: "Proxy app unavailable")
@@ -2215,6 +2283,70 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         tsClient = ts?.let { client }
     }
 
+    /**
+     * Polls the NetBird client while the engine runs: its peers and exit nodes for the screens, and its networks and
+     * peer names for the engine, which reloads when they change (they are known only once NetBird runs).
+     */
+    private fun watchNetbird() {
+        nbWatch = scope.launch {
+            val me = coroutineContext[Job]
+            var asked: Pair<List<String>, List<String>>? = null
+            var retryAt = 0L
+            var namesAt = 0L
+            var cached: Any? = null
+            class Ask(val gen: Int, val account: String, val key: String?)
+            while (true) {
+                // Taken under the lock: which engine (and account and setup key) this poll is for. Stopping happens here
+                // too, so a NetBird turned on again meanwhile keeps this poller instead of losing it.
+                val ask = lock.withLock {
+                    if (!store.setup.value.netbird) {
+                        if (nbWatch === me) { nbWatch = null; state.update { it.copy(nb = null) } }
+                        return@launch
+                    }
+                    lastInput?.setup?.home?.let { h -> h.nbAccount?.takeIf { it == store.setup.value.home.nbAccount }?.let { Ask(generation, it, h.nbSetupKey) } }
+                        // The engine runs no NetBird of this account (rolled back, or not applied yet): nothing of another shows.
+                        ?: run { state.update { it.copy(nb = null) }; null }
+                }
+                if (ask == null) { delay(5_000); continue } // the engine doesn't run this account (yet)
+                val raw = runCatching { Libbox.netbirdStatus() }.getOrNull()
+                val st = NbStatus.parse(raw)
+                var want: Pair<List<String>, List<String>>? = null
+                lock.withLock {
+                    // Applied only to the engine it was asked of: a reload or a change of account since drops it.
+                    if (ask.gen != generation || store.setup.value.home.nbAccount != ask.account) return@withLock
+                    state.update { it.copy(nb = st.takeIf { s -> s.state != "off" }) }
+                    // Its server doesn't take this phone any more: its rules are asked of nobody until it does again.
+                    if (st.needsLogin && !store.setup.value.home.nbRefused) store.update { s -> if (s.home.nbAccount == ask.account) s.copy(home = s.home.copy(nbRefused = true)) else s }
+                    if (!st.running) return@withLock
+                    // Registered: the setup key that this engine signed in with isn't needed again, so it isn't kept.
+                    ask.key?.takeIf { it == store.setup.value.home.nbSetupKey }?.let { used -> store.update { s -> if (s.home.nbSetupKey == used && s.home.nbAccount == ask.account) s.copy(home = s.home.copy(nbSetupKey = null, nbNew = false)) else s } }
+                    // Its own DNS rules, saved before anything below may ask for a reload, so that one restart takes both.
+                    st.dnsRoutes.let { dns -> if (dns != store.setup.value.home.nbDns || store.setup.value.home.nbRefused) store.update { s -> if (s.home.nbAccount == ask.account) s.copy(home = s.home.copy(nbDns = dns, nbRefused = false)) else s } }
+                    nbNetworks = st.networks
+                    nbNames = st.names
+                    // Kept for the next start (routed from its first packet) and the picker; written only when it changed.
+                    val map = listOf(ask.account, st.networks, st.names, st.exitNodes.map { it.id to it.name })
+                    if (map != cached && raw != null && store.saveNbMap(ask.account, raw)) cached = map
+                    // Only a change the engine's rules use (home access on): one that leaves the config as it is asks
+                    // nothing, and a reload that didn't apply is tried again later, not on every poll.
+                    val used = Compiler.nbUsed(nbNetworks, nbNames)
+                    val runs = lastInput?.let { Compiler.nbUsed(it.nbNetworks, it.nbNames) }
+                    // A change of names alone (peers come and go) restarts every tunnel too: at most every few minutes, but
+                    // once a minute for a new name, which the engine asks of other servers until then.
+                    val now = System.currentTimeMillis()
+                    val soon = runs == null || used.first != runs.first || now - namesAt >= (if (used.second.any { it !in runs.second }) 60_000L else 5 * 60_000L)
+                    if (store.setup.value.home.netbird && used != runs && soon && (used != asked || now >= retryAt)) { want = used; namesAt = now }
+                }
+                want?.let { w ->
+                    asked = w
+                    reload() // takes the lock itself
+                    if (lastInput?.let { Compiler.nbUsed(it.nbNetworks, it.nbNames) } != w) retryAt = System.currentTimeMillis() + 60_000
+                }
+                delay(5_000)
+            }
+        }
+    }
+
     /** Counts connections, as one ends ([stopEngine]) and as one starts from off: a stop from outside applies only to the one it was sent for. */
     @Volatile private var session = 0
     /**
@@ -2249,6 +2381,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         closeTs()
         tsDevices.forget()
         stopPing() // the engine that answers a ping goes with it
+        nbWatch?.cancel(); nbWatch = null
+        state.update { it.copy(nb = null) }
         tsLoginPending = false; tsLoginApp.value = null
         inboundAsked.of(null)
         holding = false
@@ -2834,7 +2968,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             addresses = tunAddresses(o.inet4Address.toList()) + o.inet6Address.toList(),
             dns = buildList { if (o.autoRoute) o.dnsServerAddress.forEachString { add(it) } },
             // From the input being started, not saved settings: a DNS permission the engine refused stays refused here too.
-            search = if (o.autoRoute) Compiler.searchDomain(policy.input) else null,
+            search = if (o.autoRoute) Compiler.searchDomains(policy.input) else emptyList(),
             routes = if (o.autoRoute) o.inet4RouteAddress.toList().ifEmpty { listOf("0.0.0.0" to 0) } + o.inet6RouteAddress.toList() else emptyList(),
             excluded = if (o.autoRoute) o.inet4RouteExcludeAddress.toList() + o.inet6RouteExcludeAddress.toList() else emptyList(),
             only = buildList { if (o.autoRoute) o.includePackage.forEachString { add(it) } },
@@ -2846,7 +2980,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         fun builder(t: TunSpec) = Builder().setSession("$APP").setMetered(false).setMtu(t.mtu).also { b ->
             t.addresses.forEach { (ip, bits) -> b.addAddress(ip, bits) }
             t.dns.forEach { b.addDnsServer(it) }
-            t.search?.let { b.addSearchDomain(it) }
+            t.search.forEach { b.addSearchDomain(it) }
             t.routes.forEach { b.addRoute(it.ipPrefix()) }
             t.excluded.forEach { b.excludeRoute(it.ipPrefix()) }
             t.only.forEach { runCatching { b.addAllowedApplication(it) } }

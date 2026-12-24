@@ -181,6 +181,8 @@ class NetMonitor(private val cm: ConnectivityManager) : ConnectivityManager.Netw
         val l = listener.get() ?: return
         val sent = pusher.push(force) { l.updateDefaultInterface(it.first, it.second, false, false) }
         if (!force && netMoved(sent, was, now)) onChange?.invoke()
+        // The engine isn't told of another network on the same interface; NetBird's connections redial on it at once.
+        if (sent == null && netMoved(null, was, now)) runCatching { Libbox.netbirdNetworkChanged() }
     }
 }
 

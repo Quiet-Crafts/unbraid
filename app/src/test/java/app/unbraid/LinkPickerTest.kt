@@ -316,6 +316,10 @@ class LinkPickerTest {
         assertTrue(LinkPicker.leavesDirect(directDefault, site, emptySet()))
         assertFalse(LinkPicker.leavesDirect(site, site, emptySet()))
         assertFalse(LinkPicker.leavesDirect(site, directDefault, emptySet())) // unblocking may wait
+        // So is the end of a NetBird sign-in that let the browser out, or another browser in its place.
+        val letOut = directDefault.copy(home = directDefault.home.copy(nbSignInHost = "login.netbird.io", nbSignInApp = "a"))
+        assertTrue(LinkPicker.leavesDirect(letOut, directDefault, emptySet()))
+        assertTrue(LinkPicker.leavesDirect(letOut, letOut.copy(home = letOut.home.copy(nbSignInApp = "b")), emptySet()))
     }
 
     /** A site let through under a blocked one is blocked again the moment its own rule goes, with no route in use. */

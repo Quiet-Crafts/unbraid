@@ -735,7 +735,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         } finally { endIdentityChange() }
         if (!protonSessionFiles().all(File::delete)) return false
         listOf(SETUP, ACCOUNTS, RELEASES, "links.bin", "token.bin", "nlk.bin", "servers.json", "tssuffix", "expiry",
-            "setup.bin.bad", "accounts.bin.bad", "links.bin.bad", RELEASES_BAD, SIGN_INS).forEach { File(dir, it).delete() }
+            "setup.bin.bad", "accounts.bin.bad", "links.bin.bad", RELEASES_BAD, SIGN_INS, NB_MAP).forEach { File(dir, it).delete() }
         // The domain table only when no engine has it open (one keeping apps offline meanwhile): that engine deletes it
         // once it has stopped, so a new table never starts in the same block.
         app.unbraid.vpn.LookupTable.forget(dir)
@@ -1070,6 +1070,17 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     private fun fenceChoices() { inbound.fence(); inboundFenced(); fenceTaildrop() }
     private fun settleChoices() = choices.forEach { if (it.unsettled) it.settle() }
 
+    /**
+     * NetBird's last status while running (networks, peer names, exit nodes), so the next start routes its networks
+     * from the first packet. Sealed; dropped on sign-out and on a change of account.
+     */
+    fun nbMap(account: String?): String? = account?.let { a -> runCatching { open(NB_MAP) }.getOrNull()?.takeIf { it.startsWith("$a\n") }?.substringAfter('\n') }
+
+    /** Keeps [status] as [account]'s map; false if it wasn't written. */
+    fun saveNbMap(account: String, status: String) = safely { seal(NB_MAP, "$account\n$status") }.also { if (!it) Log.w("Unbraid", "store: NetBird map not saved") }
+
+    fun dropNbMap() { File(dir, NB_MAP).delete() }
+
     /** A Tailscale node is kept on this phone (sealed or from an older version), signed in or not. No decryption. */
     val tsStored get() = File(dir, TS_STATE).exists() || File(dir, TS_PLAIN).exists()
 
@@ -1174,7 +1185,9 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         val now = _accounts.value.keys.toList().mapNotNull { p -> signOut(p)?.takeIf { !it.kept }?.let { p to it.blob } }
         // Written once more: a removal above whose save failed must not bring that account back after a restart.
         _accounts.value = emptyMap(); saveAccounts()
-        update { it.copy(home = it.home.copy(tsAuthKey = null, tsDns = null)) }
+        // NetBird's identity too: after signing out of everything nothing signs this phone in again.
+        update { it.copy(home = it.home.copy(tsAuthKey = null, tsDns = null).withoutNetbird().copy(nbManagementUrl = it.home.nbManagementUrl)) } // the server stays chosen, as Tailscale's
+        File(dir, NB_MAP).delete()
         File(dir, "expiry").delete() // left by older versions
         tsSuffix = null
         forgetTsName()
@@ -1260,6 +1273,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         const val SIGN_INS = "signins.json"
         const val TS_UNREADABLE = "Couldn't open the saved Tailscale sign-in. Try again. If it keeps failing, sign out of Tailscale in Settings and sign in again."
         const val TS_STATE = "tailscale/state.bin"
+        const val NB_MAP = "netbird.bin"
         const val TS_PLAIN = "tailscale/tailscaled.state"
         const val TS_SIGNIN = "tailscale/signin"
         const val TS_NEW = "tailscale/new"

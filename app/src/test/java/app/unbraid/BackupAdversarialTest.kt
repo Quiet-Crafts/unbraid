@@ -168,6 +168,14 @@ class BackupAdversarialTest {
         assertEquals("", here.restoredFrom(c.setup, null, 0)!!.route("se")!!.loc.pinned!!.ip)
     }
 
+    /** A NetBird route its Via blocks doesn't count against the running one's exit node; two that could run still do. */
+    @Test fun aNetBirdExitBlockedByItsViaDoesntStopTheBackup() {
+        val two = phone.copy(routes = phone.routes + Route("nbA", nbExit = "exit-a", via = "w") + Route("nbB", nbExit = "exit-b"),
+            apps = phone.apps + ("org.example.a" to "nbA") + ("org.example.b" to "nbB"))
+        Backup.read(Backup.export(two, "3.0.2", 0))
+        assertEquals(Reason.Invalid, reason { Backup.read(Backup.export(two.copy(routes = two.routes.map { if (it.id == "nbA") it.copy(via = null) else it }), "3.0.2", 0)) })
+    }
+
     /** The filter's own app choices count as app choices; a Tailscale exit is an address or a name the picker takes; file text never brings invisible characters. */
     @Test fun fileTextIsBoundedWhereverItIsShown() {
         assertEquals(Reason.Invalid, reason { Backup.read(Backup.export(phone.copy(prefs = phone.prefs.copy(filter = phone.prefs.filter.copy(apps = mapOf("not a package" to true)))), "3.0.2", 0)) })

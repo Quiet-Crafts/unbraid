@@ -4,6 +4,7 @@ package app.unbraid.data
 import app.unbraid.vpn.AutoSwitch
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.LinkPicker
+import app.unbraid.vpn.TsLogin
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -202,7 +203,7 @@ object RestoreTraffic {
         private fun all(r: JsonObject, key: String): List<JsonElement> = listOfNotNull(r[key]) + (r["rules"] as? JsonArray).orEmpty().flatMap { all(it as? JsonObject ?: return@flatMap emptyList(), key) }
 
         /** The ranges an address rule sends through a home tunnel, and those it lets go to the local network straight. */
-        val home = rules.filter { it.str("outbound") == "home-wg" || it.str("outbound") == Compiler.TS_TAG }.flatMapTo(HashSet()) { strings(it["ip_cidr"]) }
+        val home = rules.filter { it.str("outbound").let { o -> o == "home-wg" || o == Compiler.TS_TAG || o == Compiler.NB_TAG } }.flatMapTo(HashSet()) { strings(it["ip_cidr"]) }
         val local = (excluded + rules.filter { it.str("outbound") == DIRECT_TAG && "ip_cidr" in it && "wifi_ssid" !in it }.flatMap { strings(it["ip_cidr"]) }).toHashSet()
     }
 
@@ -249,6 +250,8 @@ object RestoreTraffic {
      * [s] compiled with stand-in tunnels for its provider routes (and, [given], for routes waiting for their config, as
      * once it is added), in situation [at]; null when the compiler refuses it. [kin]: the apps sharing a user id with an app.
      */
+    // shortcut: NetBird's map (its networks and peer names) is not known here, so paths to its peers aren't compared; pass
+    // the account's saved map ([Store.nbMap]) to both sides if a restore that moves apps off NetBird's peers must be said.
     fun compile(s: Setup, kin: (String) -> Set<String>, given: Boolean = false, at: Situation = Situation(false)): Config? = runCatching {
         val p = LinkPicker.pick(s, emptyMap(), null, emptyMap(), emptyMap(), emptyMap(), offline = true) { Providers.get(it) }
         // The preview cannot verify a live socket owner, even in its hypothetical "after refill" pass.
@@ -333,9 +336,9 @@ object RestoreTraffic {
         return Step(outcome(c.final), By.None, rby, answered())
     }
 
-    /** The address of a rule's own server [tag] (Tailscale's own resolver for the tailnet's DNS); null for any other resolver. */
+    /** The address of a rule's own server [tag] (Tailscale's own resolver for the tailnet's DNS and NetBird's); null for any other resolver. */
     private fun ruled(c: Config, tag: String?) = when {
-        tag == "dns-tailnet" -> ip(DnsRules.TAILNET_DNS)
+        tag == "dns-tailnet" || tag == "dns-netbird" -> ip(DnsRules.TAILNET_DNS) // both networks lie in its range
         tag?.startsWith(RULE_TAG) == true -> c.servers[tag]?.str("server")?.let(Compiler::ipv4)?.first
         else -> null
     }
@@ -410,7 +413,7 @@ object RestoreTraffic {
     private fun kind(c: Config, tag: String): Resolver = when {
         tag == "dns-filter" -> Resolver.Filter
         tag == "local" -> Resolver.Local
-        tag == "dns-tailnet" -> Resolver.Home
+        tag == "dns-tailnet" || tag == "dns-netbird" -> Resolver.Home
         // A rule's own server answers for that rule alone, never for the filter: it is written without a port of its own.
         tag.startsWith(RULE_TAG) -> Resolver.Rule
         // The filter is written with its own port (and TLS or a path); a route's resolver with neither.
@@ -478,6 +481,8 @@ object RestoreTraffic {
         data object Home : Who
         /** Tailscale's sign-in pages, which skip the exit while Tailscale waits for a sign-in. */
         data object SignIn : Who
+        /** NetBird's sign-in pages, which always skip its exit. */
+        data object NbSignIn : Who
     }
 
     /**
@@ -516,11 +521,12 @@ object RestoreTraffic {
             return Found(emptyMap(), cut = true)
         class Side(val was: Config, val now: Config, val wasGiven: Config?, val nowGiven: Config?) { val all = listOfNotNull(was, now, wasGiven, nowGiven) }
         val keys = (current.apps.keys + next.apps.keys + current.prefs.filter.apps.keys + next.prefs.filter.apps.keys).toSortedSet()
-        // Whose a name is: a website's, the local network's, the tailnet's, or else one of Tailscale's sign-in pages.
+        // Whose a name is: a website's, the local network's, the tailnet's, or else one of NetBird's or Tailscale's sign-in pages.
         val sites = listOf(current, next).flatMap { s -> sits.flatMap { Sites.applied(s, reported = it.suffix).keys } }.toSet()
         val tailnet = listOf(current, next).flatMap { Compiler.tsDomains(it.home, it.home.tsSuffixAllowed) }
+        val nbPages = listOf(current, next).flatMap { listOfNotNull("netbird.io", it.home.nbManagementUrl?.let(TsLogin::control)?.host, it.home.nbSignInHost) }
         val byName = { m: String, home: Boolean -> Sites.match(m, sites)?.let { Who.Site(it) } ?: if (Compiler.LOCAL_NAMES.any { Sites.under(m, it) }) Who.Local
-            else if (home || tailnet.any { Sites.under(m, it) }) Who.Home else Who.SignIn }
+            else if (home || tailnet.any { Sites.under(m, it) }) Who.Home else if (nbPages.any { Sites.under(m, it) }) Who.NbSignIn else Who.SignIn }
         val rules = listOf(current, next).flatMap { DnsRules.all(it) }.sortedByDescending { it.names.length } // yours and the tailnet's
         val lost = HashMap<Who, MutableSet<Loss>>()
         val later = HashMap<Who, MutableSet<Loss>>()
@@ -538,7 +544,7 @@ object RestoreTraffic {
             // tailnet's own names, while Reach your tailnet is on with this situation's domain, stay the tailnet's.
             val ts = listOf(current, next).filter { it.home.tailscale }.flatMap { Compiler.tsDomains(it.home, x.suffix) }
             val place = { m: String, home: Boolean ->
-                rules.firstOrNull { Sites.under(m, it.names) }?.let { r -> if (ts.any { Sites.under(m, it) }) Who.Home else Who.Rule(r.names) } ?: byName(m, home) }
+                rules.firstOrNull { DnsRules.covers(it, m) }?.let { r -> if (ts.any { Sites.under(m, it) }) Who.Home else Who.Rule(r.names) } ?: byName(m, home) }
 
             // ---- the classes, read from the configs ----
             val pkgLists = (all.flatMap { it.atoms("package_name") } + all.map { it.left }).distinct()
@@ -564,7 +570,9 @@ object RestoreTraffic {
             val nameSig = { n: String -> patterns.map { it.containsMatchIn(n) }.toString() + endings(n).let { e -> exact.map { n in it } + under.map { l -> e.withIndex().any { (i, x) -> x in l || (i > 0 && ".$x" in l) } } }.toString() }
             // A name under a rule's name meets the same rules as that name: every list the compiler writes takes a name with the
             // names under it, but the sign-in host while Tailscale waits, whose names are walked without that rule too.
-            val candidates = listOf(top) + roots
+            // One of NetBird's own records takes its name alone, or, a wildcard, only the names under it: one below is walked too.
+            val below = rules.filter(DnsRules::record).mapNotNull { r -> "unbraid-check.${r.names.removePrefix("*.")}".takeIf { n -> rules.any { DnsRules.covers(it, n) } || Sites.match(n, sites) != null } }
+            val candidates = (listOf(top) + roots + below).distinct()
             val names = listOf(Name(null, emptyList())) + candidates.groupBy(nameSig).values.map { Name(it.first(), it) }.sortedBy { it.name != top }
 
             // Range lists once each, tested by binary search: one address between every two boundaries, those alike everywhere walked once.
@@ -921,7 +929,7 @@ object RestoreTraffic {
                 endpoint?.obj("tls")?.let(::openVpnTrust))
         }
         return s.servers.filter { !it.keyless }.map { exit("s:" + it.id, it.name, it.wg, it.ovpn, it.ss, it.socks5) } +
-            s.routes.filter { it.imported && it.tsExit == null && !it.keyless }.map { exit("r:" + it.id, it.name, it.wg, it.ovpn, it.ss, it.socks5) } +
+            s.routes.filter { it.imported && !it.meshExit && !it.keyless }.map { exit("r:" + it.id, it.name, it.wg, it.ovpn, it.ss, it.socks5) } +
             listOfNotNull(s.home.wg?.let { exit("home", "", it, null, null) })
     }
 
@@ -952,13 +960,16 @@ object RestoreTraffic {
             // A Tailscale exit route keeping its id but exiting through another device: both compile to the same tunnel.
             val c = current.route(n.id)?.takeIf { it.tsExit != null && !it.tsExit.equals(n.tsExit, true) && !oneDevice(it, n) } ?: return@mapNotNull null
             "\"${shown(Backup.label(n.name, n.source, 256))}\" exits through another ${n.source} device: ${devices(c, n)}."
+        }).plus(next.routes.filter { it.nbExit != null }.mapNotNull { n ->
+            val c = current.route(n.id)?.takeIf { it.nbExit != null && it.nbExit != n.nbExit } ?: return@mapNotNull null
+            "\"${shown(Backup.label(n.name, n.source, 256))}\" exits through another ${n.source} device: ${devices(c, n)}."
         }).plus(listOfNotNull(movedExit(current, next, kin))).distinct()
     }
 
-    /** Each device by its name, or by what Tailscale is told, whole, when the names are the same; all cleaned for showing. */
+    /** Each device by its name, or by what its network is told, whole, when the names are the same; all cleaned for showing. */
     private fun devices(was: Route, now: Route): String {
-        val id = { r: Route -> Backup.label(r.tsExit, "?", 256) }
-        val named = { r: Route -> shown(Backup.label(r.tsName, id(r), 256)) }
+        val id = { r: Route -> Backup.label(r.tsExit ?: r.nbExit, "?", 256) }
+        val named = { r: Route -> shown(Backup.label(r.tsName ?: r.nbName, id(r), 256)) }
         val (to, from) = (named(now) to named(was)).takeIf { it.first != it.second } ?: (id(now) to id(was))
         return "$to instead of $from"
     }
@@ -1084,6 +1095,7 @@ object RestoreTraffic {
             rules(w).size.takeIf { it > 0 }?.let { if (it == 1) "1 name your DNS rules answer" to false else "$it names your DNS rules answer" to true },
             ("traffic Android can't tie to an app" to false).takeIf { Who.NoApp in w },
             ("Tailscale's sign-in pages" to true).takeIf { Who.SignIn in w },
+            ("NetBird's sign-in pages" to true).takeIf { Who.NbSignIn in w },
             ("the local network" to false).takeIf { Who.Local in w },
             ("the home network" to false).takeIf { Who.Home in w },
         )
@@ -1095,6 +1107,7 @@ object RestoreTraffic {
         if (Who.Default in direct) out += Note("The default route goes from ${Backup.label(current.route(current.defaultRoute)?.name, "a VPN")} to Direct.", Loss.ToDirect, setOf(Who.Default))
         say(direct.filterTo(HashSet()) { it is Who.App || it is Who.Site || it is Who.Rule || it == Who.NoApp }, Loss.ToDirect)
         if (Who.SignIn in direct) out += Note("While Tailscale waits for you to sign in, its sign-in pages go Direct.", Loss.ToDirect, setOf(Who.SignIn))
+        if (Who.NbSignIn in direct) out += Note("NetBird's sign-in pages go Direct, not through its exit node.", Loss.ToDirect, setOf(Who.NbSignIn))
         if (Who.Home in direct) out += Note("Part of the home network goes Direct instead of through the home tunnel.", Loss.ToDirect, setOf(Who.Home))
         if (Who.Local in direct) out += Note("Apps can reach the local network again.", Loss.ToDirect, setOf(Who.Local))
 
@@ -1123,7 +1136,7 @@ object RestoreTraffic {
             "that can't connect now, because ${if (many) "their routes wait" else "its route waits"} for a server's config, ${if (many) "go" else "goes"} out${if (d) " Direct" else ""} without it" }
         // Each in a sentence of its own (the names your DNS rules refused together), said Direct where it then leaves
         // outside any VPN.
-        val freed = listOf(Who.NoApp, Who.SignIn).filter { it in opened }.map { setOf(it) } + rules(opened).groupBy(leavesDirect).values.map { it.toSet() }
+        val freed = listOf(Who.NoApp, Who.SignIn, Who.NbSignIn).filter { it in opened }.map { setOf(it) } + rules(opened).groupBy(leavesDirect).values.map { it.toSet() }
         for (w in freed) say(w, Loss.Unblocked) { many ->
             (if (many) "are no longer refused" else "is no longer refused") + if (!leavesDirect(w.first())) "" else if (many) " and go Direct" else " and goes Direct" }
         if (Who.Local in opened) out += Note("Blocked apps can reach the local network.", Loss.Unblocked, setOf(Who.Local))

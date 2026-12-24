@@ -62,11 +62,12 @@ object TsLogin {
      */
     fun phoneName(raw: String): String? = raw.trim().takeIf { it.matches(PHONE_NAME) }
 
-    fun check(url: String, controlUrl: String?): Result {
+    /** [official]: whose hosts open straight away when [controlUrl] is null (the official service). */
+    fun check(url: String, controlUrl: String?, official: (String) -> Boolean = ::tailscaleHost): Result {
         val link = https(url, control = false) ?: return Result(Verdict.REFUSE, null, null)
         val control = controlUrl?.let(::control)
         val trusted = when {
-            controlUrl == null || control?.host in TAILSCALE_CONTROL -> tailscaleHost(link.host)
+            controlUrl == null || control?.host in TAILSCALE_CONTROL -> official(link.host)
             control == null -> false
             else -> control.host == link.host && control.port == link.port
         }
@@ -88,4 +89,5 @@ object TsLogin {
     }
 
     internal fun tailscaleHost(host: String) = host == "tailscale.com" || host.endsWith(".tailscale.com")
+    internal fun netbirdHost(host: String) = host == "netbird.io" || host.endsWith(".netbird.io")
 }

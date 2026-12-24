@@ -291,6 +291,66 @@ class DnsRulesTest {
         assertNull(DnsRules.answer("printer.lan", s.copy(prefs = Prefs())))
     }
 
+    /** NetBird's own rules stand between yours and the tailnet's, each run through NetBird, by NetBird itself, or refused. */
+    @Test fun netbirdsRulesRunThroughNetbird() {
+        val own = DnsRule("lan", "192.168.1.1", "nb")
+        fun srv(a: String, t: Boolean = false) = TsDnsServer(a, t, false)
+        val home = Home(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k", nbDns = listOf(
+            TsDnsRoute("printer.lan", listOf(srv("100.101.0.9:53", true))), // under yours: yours answers
+            TsDnsRoute("a.example", listOf(srv("100.101.0.53:53", true))), TsDnsRoute("b.example", emptyList()),
+            TsDnsRoute("c.example", listOf(srv("9.9.9.9:53"))), TsDnsRoute("d.example", listOf(srv("10.0.0.53:53")))))
+        val s = Setup(routes = listOf(Route("nl", Location("nord", 153, "NL", "Netherlands"))), defaultRoute = "nl", home = home, prefs = Prefs(dnsRules = listOf(own)))
+        assertEquals(listOf(own, DnsRule("a.example", "100.101.0.53", "nb"), DnsRule("b.example", "", "nb"), DnsRule("c.example", "9.9.9.9", "exit"), DnsRule("d.example", "", "")), DnsRules.all(s))
+        assertEquals(listOf(true, true, true, true, false), DnsRules.all(s).map { DnsRules.placeable(it, s) })
+        assertEquals(listOf(own), DnsRules.all(s.copy(prefs = s.prefs.copy(netbirdDns = false))))
+        for (off in listOf(home.copy(netbird = false), home.withoutNetbird())) {
+            assertEquals(listOf(own), DnsRules.all(s.copy(home = off)))
+            assertFalse(DnsRules.placeable(own, s.copy(home = off)))
+        }
+        assertFalse(DnsRules.placeable(DnsRule("lan", "1.1.1.1", "nb"), s))
+        // Its server on another port can't be asked, and a public one after it never is; a reverse lookup is refused; a name no rule can have is left alone.
+        val odd = s.copy(home = home.copy(nbDns = listOf(TsDnsRoute("e.example", listOf(srv("100.101.0.53:5353", true), srv("8.8.8.8:53"))),
+            TsDnsRoute("10.in-addr.arpa", listOf(srv("100.101.0.53:53", true)), applies = false), TsDnsRoute("x.ts.net", listOf(srv("9.9.9.9:53")), applies = false))))
+        assertEquals(listOf(own, DnsRule("e.example", "", ""), DnsRule("10.in-addr.arpa", "", "")), DnsRules.all(odd))
+        assertEquals(listOf(false, false), DnsRules.all(odd).drop(1).map { DnsRules.placeable(it, odd) })
+    }
+
+    /** A record NetBird answers itself covers its own name alone, a wildcard one the names under it; a phone its server refuses loses both, never to the phone's DNS. */
+    @Test fun netbirdsRecordsCoverNoMoreThanTheySay() {
+        val s = Setup(routes = emptyList(), defaultRoute = DIRECT, home = Home(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k",
+            nbDns = listOf(TsDnsRoute("*.dev.example", emptyList()), TsDnsRoute("app.example", emptyList()), TsDnsRoute("corp.example", listOf(TsDnsServer("100.101.0.53:53", true, false))))))
+        assertTrue(DnsRules.answer("app.example", s)!!.placed)
+        assertNull(DnsRules.answer("x.app.example", s))
+        assertTrue(DnsRules.answer("a.b.dev.example", s)!!.placed)
+        assertNull(DnsRules.answer("dev.example", s))
+        val refused = s.copy(home = s.home.copy(nbRefused = true))
+        for (name in listOf("app.example", "x.dev.example", "nas.corp.example")) assertFalse(name, DnsRules.answer(name, refused)!!.placed)
+        assertNull(DnsRules.answer("x.app.example", refused))
+        // A record of a name the tailnet has a rule for takes that name; the names under it stay the tailnet's.
+        val copy = TailnetDns("https://controlplane.tailscale.com", "", "", listOf(TsDnsRoute("app.example", listOf(TsDnsServer("100.64.0.53", true, false)))))
+        val both = s.copy(home = s.home.copy(tailscale = true, tsDns = copy))
+        assertEquals("nb", DnsRules.answer("app.example", both)!!.rule.via)
+        assertEquals("100.64.0.53", DnsRules.answer("db.app.example", both)!!.rule.server)
+    }
+
+    /** Another management server gets neither key meant for the last one; the same one keeps them. */
+    @Test fun anotherNetbirdServerGetsNoKeys() {
+        val h = Home(nbManagementUrl = "https://nb.example.org", nbSetupKey = "s", nbPrivateKey = "k", nbNew = true)
+        assertEquals(h, h.nbServer("https://nb.example.org"))
+        assertEquals(Home(nbManagementUrl = "https://nb.example.net"), h.nbServer("https://nb.example.net"))
+    }
+
+    /** A Headscale domain the user hasn't allowed is carved out of the tailnet's rules only: NetBird's answers it, as yours would. */
+    @Test fun netbirdsRulesAreNoTailnets() {
+        val hs = "https://hs.example.org"
+        fun srv(a: String) = TsDnsServer(a, true, false)
+        val s = Setup(routes = emptyList(), defaultRoute = DIRECT, home = Home(tailscale = true, tsControlUrl = hs, netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k",
+            nbDns = listOf(TsDnsRoute("example.net", listOf(srv("100.101.0.53")))), tsDns = TailnetDns(hs, "", "", listOf(TsDnsRoute("example.com", listOf(srv("100.64.0.53")))))))
+        assertEquals(listOf(false, true), DnsRules.all(s).map { DnsRules.tailnets(it, s) })
+        assertEquals("example.net", DnsRules.answer("nas.hs.example.net", s, reported = "hs.example.net")!!.rule.names)
+        assertNull(DnsRules.answer("nas.hs.example.com", s, reported = "hs.example.com"))
+    }
+
     /** Every rule a setup runs: yours, then the tailnet's as each runs: through Tailscale, Tailscale's own, the default route's, or refused. */
     @Test fun allListsYourRulesThenTheTailnetsAsTheyRun() {
         val own = DnsRule("lan", "192.168.1.1", "ts")

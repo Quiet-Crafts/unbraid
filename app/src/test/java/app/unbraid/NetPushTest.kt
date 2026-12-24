@@ -89,5 +89,7 @@ class NetPushTest {
         assertTrue(confirmation.contains("val was = confirmedInterface?.network?.networkHandle"))
         assertTrue(confirmation.contains("push(was = was, now = n.networkHandle)"))
         assertTrue(src.contains("if (!force && netMoved(sent, was, now)) onChange?.invoke()"))
+        // NetBird is told of it on its own: the engine isn't.
+        assertTrue(src.contains("if (sent == null && netMoved(null, was, now)) runCatching { Libbox.netbirdNetworkChanged() }"))
     }
 }

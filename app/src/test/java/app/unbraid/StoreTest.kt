@@ -51,6 +51,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -383,6 +384,21 @@ class StoreTest {
         assertTrue(store.restore(back, edited) { assertTrue(it) })
         assertEquals(edited to epoch + 2, store.policySnapshot())
         assertEquals(epoch + 2, store.restores.value)
+    }
+
+    /** NetBird's last map belongs to one account: another one (another server or device key) never gets it. */
+    @Test fun netbirdMapIsBoundToItsAccount() {
+        val dir = tmp.newFolder()
+        val s = Store(dir) { key }
+        val a = app.unbraid.data.Home(nbManagementUrl = "https://nb.example.org", nbPrivateKey = "A".repeat(43) + "=")
+        val b = a.copy(nbPrivateKey = "B".repeat(43) + "=")
+        assertNotEquals(a.nbAccount, b.nbAccount)
+        assertFalse(a.nbAccount!!.contains("AAAA"))
+        assertNull(a.copy(nbPrivateKey = null).nbAccount)
+        assertTrue(s.saveNbMap(a.nbAccount!!, "{\"state\":\"running\"}"))
+        assertEquals("{\"state\":\"running\"}", Store(dir) { key }.nbMap(a.nbAccount))
+        assertNull(s.nbMap(b.nbAccount)); assertNull(s.nbMap(null))
+        s.dropNbMap(); assertNull(s.nbMap(a.nbAccount))
     }
 
     @Test fun unreadableLinkCacheIsEmpty() {

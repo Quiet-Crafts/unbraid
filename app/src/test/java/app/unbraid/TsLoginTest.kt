@@ -47,6 +47,17 @@ class TsLoginTest {
         assertEquals(ASK, v("https://login.tailscale.com/a/x", "https://other.tailscale.com"))
     }
 
+    /** NetBird's own pages open for its cloud; a server of yours opens its own only, as with Headscale. */
+    @Test fun netbirdLinksFollowTheSameRules() {
+        fun nb(url: String, server: String? = null) = TsLogin.check(url, server, TsLogin::netbirdHost).verdict
+        assertEquals(OPEN, nb("https://login.netbird.io/activate?user_code=AB-CD"))
+        assertEquals(ASK, nb("https://login.tailscale.com/a/x"))
+        assertEquals(ASK, nb("https://evilnetbird.io/a"))
+        assertEquals(OPEN, nb("https://nb.example.org/oauth2/device", "https://nb.example.org"))
+        assertEquals(ASK, nb("https://login.netbird.io/activate", "https://nb.example.org"))
+        assertEquals(REFUSE, nb("http://login.netbird.io/activate"))
+    }
+
     @Test fun aBlankSavedControlIsNotTheOfficialDefault() {
         assertEquals(ASK, v("https://login.tailscale.com/a/x", "  "))
     }

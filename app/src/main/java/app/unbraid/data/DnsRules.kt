@@ -19,9 +19,6 @@ object DnsRules {
     /** Tailscale's own resolver: the phone's way to the tailnet, so a rule may never point at it. */
     private const val QUAD_100 = "100.100.100.100"
     private const val BROADCAST = "255.255.255.255"
-    /** The tunnels a rule can go through: this phone's Tailscale, or its home WireGuard. */
-    private val VIAS = setOf("ts", "wg")
-
     /**
      * [name] as a rule keeps it: trimmed, lower case, one trailing full stop gone (the ideographic and fullwidth ones
      * too), international names in their ASCII form ("bücher.lan" → "xn--bcher-kva.lan", which stays as it is). One label
@@ -91,16 +88,19 @@ object DnsRules {
      * Tailscale with Reach your tailnet on (the compiler's `homeTs`); its server lies in the tailnet, Tailscale's own
      * resolver aside, or in a private home subnet. "wg" is the home WireGuard, and its server in that peer's own ranges, or
      * anywhere when the peer routes every address. Never another tunnel that happens to cover the same address: a rule's
-     * own via decides, not the order the home's tunnels are tried in for an app. A tailnet rule ([all]) runs through
+     * own via decides, not the order the home's tunnels are tried in for an app. "nb" is NetBird with Reach your NetBird
+     * network on, its server at a private address, or none: NetBird answers itself. A tailnet rule ([all]) runs through
      * Tailscale while Reach your tailnet is on, or through the default route's tunnel while that has one ([unusable]: routes
      * that have none now).
      */
     fun placeable(rule: DnsRule, setup: Setup, unusable: Set<String> = emptySet()): Boolean {
         val h = setup.home
         if (rule.via == VIA_TAILNET) return h.tailscale
+        if (record(rule)) return h.netbird && h.netbirdReady && !h.nbRefused
         val ip = rule.server.takeIf { server(it) == it } ?: return false
         return when (rule.via) {
             "ts" -> h.tailscale && reaches(ip, listOf(TAILNET) + h.subnets.mapNotNull(Compiler::canonical).filter(Compiler::isPrivate))
+            VIA_NB -> h.netbird && h.netbirdReady && Compiler.isPrivate(ip)
             "wg" -> h.wg?.let { w -> routesAll(w) || reaches(ip, Compiler.homeCidrs(w)) } == true
             VIA_EXIT -> exit(setup, unusable) != null
             else -> false
@@ -110,6 +110,19 @@ object DnsRules {
     /** How a tailnet rule is asked: through Tailscale (the engine reaches its server there, or Tailscale answers itself), or through the default route's tunnel. */
     const val VIA_TAILNET = "tailnet"
     const val VIA_EXIT = "exit"
+    /** Through NetBird: yours, or one of its own ([Home.nbDns]). */
+    const val VIA_NB = "nb"
+    /** The tunnels a rule can go through: this phone's Tailscale, its NetBird, or its home WireGuard. */
+    private val VIAS = setOf("ts", VIA_NB, "wg")
+
+    /** One of NetBird's own records, which it answers itself: it covers the names it is written with ([covers]), none under them. */
+    fun record(r: DnsRule) = r.via == VIA_NB && r.server.isEmpty()
+
+    /** Whether [r] answers [name]: its names and every name under them; a [record] only its own, and "*.dev.lan" the names under dev.lan. */
+    fun covers(r: DnsRule, name: String) = if (r.names.startsWith("*.")) name.endsWith(r.names.drop(1)) else if (record(r)) name == r.names else Sites.under(name, r.names)
+
+    /** Whether [r] answers everything a rule for [names] would: a [record] of that very name leaves the names under it. */
+    fun overrides(r: DnsRule, names: String) = covers(r, names) && (!record(r) || r.names.startsWith("*."))
 
     /** The server of a tailnet rule that Tailscale answers itself: its own resolver, the compiler's `dns-tailnet`. */
     const val TAILNET_DNS = QUAD_100
@@ -129,21 +142,32 @@ object DnsRules {
      * tailnet is passed over. A damaged one ("") or a tailnet one the app can't use (IPv6, a name, another port) before
      * that, or none usable, refuses the names (no tunnel, as [FakePool] marks one): never a later public server.
      * Never throws: a bad copy only refuses names.
+     * NetBird's own ([netbird]) stand between yours and the tailnet's, by the same rules.
      */
     fun all(s: Setup, reported: String? = null, unusable: Set<String> = emptySet()): List<DnsRule> {
-        val own = s.prefs.dnsRules
+        val own = s.prefs.dnsRules + netbird(s, unusable)
         val copy = s.home.tsDns?.takeIf { s.prefs.tailnetDns && s.home.tailscale && TsDns.sameServer(s.home.tsControlUrl, it.controlUrl) } ?: return own
         val tsNames = listOfNotNull("ts.net", Compiler.tsSuffix(reported))
         return own + copy.routes.mapNotNull { r ->
             when {
                 // Explicit reverse-lookup routes fail closed; auto-generated ones (no resolvers) stay skipped.
                 TsDns.isReverse(r.names) -> DnsRule(r.names, "", "").takeIf { r.servers.isNotEmpty() }
-                r.applies && r.names != "." && (own.map { it.names } + tsNames).none { Sites.under(r.names, it) } ->
+                r.applies && r.names != "." && own.none { overrides(it, r.names) } && tsNames.none { Sites.under(r.names, it) } ->
                     tailnet(r, s, unusable, copy.confirmed).first
                 else -> null
             }
         }
     }
+
+    /**
+     * NetBird's own rules as [all] runs them: with "Use your NetBird network's rules" and Reach your NetBird network on, but
+     * for names a rule of yours covers. An explicit reverse lookup is refused, as a tailnet's is.
+     */
+    fun netbird(s: Setup, unusable: Set<String> = emptySet()): List<DnsRule> =
+        if (!s.prefs.netbirdDns || !s.home.netbird || !s.home.netbirdReady) emptyList()
+        else s.home.nbDns.filter { r -> s.prefs.dnsRules.none { Sites.under(r.names, it.names) } }.mapNotNull {
+            if (TsDns.isReverse(it.names)) DnsRule(it.names, "", "") else if (it.applies) tailnet(it, s, unusable, !s.home.nbRefused, VIA_NB).first else null
+        }
 
     /**
      * Why [tailnet] refuses a route's names: a sign-in in doubt, when the copy isn't confirmed and whose rules these are
@@ -155,16 +179,18 @@ object DnsRules {
     /**
      * Tailnet route [r] as [all] runs it: its rule ([DnsRule.via] "" refuses the names) and, when refused, why. An
      * unconfirmed copy ([confirmed] false) refuses every one of its routes: the tailnet may have reported them for
-     * another sign-in.
+     * another sign-in. One of NetBird's ([via] [VIA_NB]) is read the same way, NetBird in Tailscale's place.
      */
-    fun tailnet(r: TsDnsRoute, s: Setup, unusable: Set<String> = emptySet(), confirmed: Boolean = true): Pair<DnsRule, Refused?> {
-        if (!confirmed) return DnsRule(r.names, "", "") to Refused(false, null, signIn = true)
-        if (r.servers.isEmpty()) return DnsRule(r.names, TAILNET_DNS, VIA_TAILNET) to null
+    fun tailnet(r: TsDnsRoute, s: Setup, unusable: Set<String> = emptySet(), confirmed: Boolean = true, via: String = VIA_TAILNET): Pair<DnsRule, Refused?> {
+        val signIn = if (confirmed) null else Refused(false, null, signIn = true)
+        if (via == VIA_NB && r.servers.isEmpty()) return DnsRule(r.names, "", via) to signIn // a [record], refused as one ([placeable])
+        if (signIn != null) return DnsRule(r.names, "", "") to signIn
+        if (r.servers.isEmpty()) return DnsRule(r.names, TAILNET_DNS, via) to null
         var noExit = false
         var outside: String? = null
         for (x in r.servers) {
             val ip = resolver(x.addr) ?: if (x.addr.isEmpty() || x.tailnet) break else continue
-            if (x.tailnet) return DnsRule(r.names, ip, VIA_TAILNET) to null
+            if (x.tailnet) return DnsRule(r.names, ip, via) to null
             if (Compiler.isPrivate(ip)) outside = outside ?: ip
             else if (exit(s, unusable) != null) return DnsRule(r.names, ip, VIA_EXIT) to null
             else noExit = true
@@ -178,8 +204,15 @@ object DnsRules {
     /** The MagicDNS domain [reported] while the user hasn't let the tailnet answer it (Headscale): a tailnet rule above it leaves its names to their usual way. */
     fun carved(s: Setup, reported: String?) = Compiler.tsSuffix(reported)?.takeIf { it !in Compiler.tsDomains(s.home, reported) }
 
-    /** Whether [r], of the rules [all] gives for [s], is the tailnet's rather than yours. */
-    fun tailnets(r: DnsRule, s: Setup) = r.via == VIA_TAILNET || r.via == VIA_EXIT || r !in s.prefs.dnsRules
+    /**
+     * Whether [r], of the rules [all] gives for [s], is the tailnet's rather than yours or NetBird's. After a failed change
+     * [app.unbraid.vpn.FakePool.ruled] holds the networks' rules among yours: one on a tunnel no rule of yours can have is told by its names.
+     */
+    fun tailnets(r: DnsRule, s: Setup, unusable: Set<String> = emptySet()) = when {
+        r.via == VIA_TAILNET -> true
+        r in s.prefs.dnsRules -> r.via !in VIAS && s.home.nbDns.none { it.names == r.names } && s.home.tsDns?.routes.orEmpty().any { it.names == r.names }
+        else -> r !in netbird(s, unusable)
+    }
 
     /** The default route a tailnet rule's outside server is asked through; null when the default is Direct, Block or has no tunnel. */
     fun exit(s: Setup, unusable: Set<String> = emptySet()) = s.defaultRoute.takeIf { it != DIRECT && it != BLOCK && it !in unusable && s.route(it) != null }
@@ -196,7 +229,7 @@ object DnsRules {
      */
     fun answer(name: String, s: Setup, reported: String? = null): Answer? = name.lowercase().trimEnd('.').let { n ->
         if (s.home.tailscale && Compiler.tsDomains(s.home, reported).any { Sites.under(n, it) }) null
-        else all(s, reported).filter { Sites.under(n, it.names) && carved(s, reported)?.takeIf { c -> tailnets(it, s) && Sites.under(n, c) } == null }.maxByOrNull { it.names.length }?.let { Answer(it, placeable(it, s)) }
+        else all(s, reported).filter { covers(it, n) && carved(s, reported)?.takeIf { c -> tailnets(it, s) && Sites.under(n, c) } == null }.maxByOrNull { it.names.length }?.let { Answer(it, placeable(it, s)) }
     }
 
     /** The one range Tailscale always carries: an address in it is reached through the tailnet, an app's or a rule's. */

@@ -96,7 +96,8 @@ object Sites {
             id == BLOCK -> null
             s.home.tailscale && Compiler.tsDomains(s.home, reported).any { under(name, it) } ->
                 Off(Off.By.TAILNET, if (Compiler.officialTs(s.home)) "Tailscale answers ts.net names while Reach your tailnet is on" else "your tailnet answers this name while Reach your tailnet is on")
-            ruled != null -> Off(Off.By.RULE, "a DNS rule answers this name (names ending in ${ruled.rule.names})")
+            // One of NetBird's records answers that name alone: the names under it keep the website's rule.
+            ruled != null && !DnsRules.record(ruled.rule) -> Off(Off.By.RULE, "a DNS rule answers this name (names ending in ${ruled.rule.names})")
             s.prefs.lan && Compiler.LOCAL_NAMES.any { under(name, it) } -> Off(Off.By.LOCAL, "your network answers this name while Local network bypasses the VPN is on")
             else -> null
         }

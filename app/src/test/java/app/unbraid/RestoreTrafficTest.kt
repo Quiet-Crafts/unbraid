@@ -413,8 +413,8 @@ class RestoreTrafficTest {
         assertTrue(warning !in notes(current, older.copy(routes = older.routes.filter { it.id != "m1" }, defaultRoute = "nl")))
     }
 
-    /** A Tailscale exit route that keeps its id but exits through another device: the same tunnel either way, so said apart. */
-    @Test fun aTailscaleExitMovedToAnotherDeviceIsSaid() {
+    /** A Tailscale or NetBird exit route that keeps its id but exits through another device: the same tunnel either way, so said apart. */
+    @Test fun aMeshExitMovedToAnotherDeviceIsSaid() {
         fun moved(r: Route, to: Route) = base.copy(routes = base.routes + r, apps = mapOf("org.a" to r.id)).let { notes(it, it.copy(routes = base.routes + to)) }
         val ts = Route("t", tsExit = "100.101.102.103", tsName = "nas")
         assertTrue(moved(ts, ts.copy(tsExit = "100.101.102.104", tsName = "box")).contains("\"box\" exits through another Tailscale device: box instead of nas."))
@@ -430,6 +430,11 @@ class RestoreTrafficTest {
         assertTrue(moved(Route("t", tsExit = home, tsName = home), Route("t", tsExit = evil, tsName = evil)).any { "$evil instead of $home." in it })
         // Names that look the same once shortened for showing: by address too.
         assertTrue(moved(ts.copy(tsName = "a" + "x".repeat(63)), ts.copy(tsExit = "100.101.102.104", tsName = "b" + "x".repeat(63))).any { "100.101.102.104 instead of 100.101.102.103." in it })
+        val nb = Route("n", nbExit = "exit-home", nbName = "nas")
+        assertTrue(moved(nb, nb.copy(nbExit = "exit-office", nbName = "office")).contains("\"office\" exits through another NetBird device: office instead of nas."))
+        assertTrue(moved(nb, nb).none { "exits through" in it })
+        // The same name on another device: said by its network ID.
+        assertTrue(moved(nb, nb.copy(nbExit = "exit-office")).contains("\"nas\" exits through another NetBird device: exit-office instead of exit-home."))
     }
 
     /** Two phones' own Tailscale routes have their own ids: what used one device and will use another is still said. */
@@ -824,6 +829,9 @@ class RestoreTrafficTest {
         val wgDefault = base.copy(routes = base.routes + exit, defaultRoute = "w", home = Home())
         assertEquals(listOf("While Tailscale waits for you to sign in, its sign-in pages go Direct."), notes(wgDefault, wgDefault.copy(defaultRoute = "t")))
         assertEquals(setOf(false, true), RestoreTraffic.situations(wgDefault, wgDefault.copy(defaultRoute = "t")).map { it.signIn }.toSet())
+        // NetBird's skip its exit at all times, and are never called Tailscale's.
+        val nbDefault = wgDefault.copy(routes = wgDefault.routes + Route("n", nbExit = "exit-home"), home = Home(nbManagementUrl = "https://api.netbird.io", nbPrivateKey = "A".repeat(43) + "="))
+        assertEquals(listOf("NetBird's sign-in pages go Direct, not through its exit node."), notes(nbDefault, nbDefault.copy(defaultRoute = "n")))
     }
 
     /** Now and once a waiting route gets its config are compared apart, each said in its own sentences. */

@@ -32,7 +32,7 @@ import org.junit.Test
 
 /** When an engine started again goes on with the tunnel in place ([KeptTunnel]), and when it gets a new one. */
 class KeptTunnelTest {
-    private val spec = TunSpec(9000, listOf("172.19.0.1" to 30), listOf("172.19.0.2"), "corp.ts.net", listOf("0.0.0.0" to 0), listOf("192.168.0.0" to 16), emptyList(), listOf("com.a", "com.b"))
+    private val spec = TunSpec(9000, listOf("172.19.0.1" to 30), listOf("172.19.0.2"), listOf("corp.ts.net"), listOf("0.0.0.0" to 0), listOf("192.168.0.0" to 16), emptyList(), listOf("com.a", "com.b"))
     private val state = TunState(spec, mapOf("com.a" to 10001, "com.b" to 10002), 4, false, 3)
     private val kept = KeptTunnel<Any>(on = true)
     private val tunnel = Any()
@@ -51,7 +51,7 @@ class KeptTunnelTest {
 
     /** One changed value each, for every value there is: a new one that isn't in this table fails the count. */
     @Test fun everyDifferenceGetsANewTunnel() {
-        val specs = listOf(spec.copy(mtu = 1280), spec.copy(addresses = spec.addresses + ("100.64.0.5" to 32)), spec.copy(dns = emptyList()), spec.copy(search = null),
+        val specs = listOf(spec.copy(mtu = 1280), spec.copy(addresses = spec.addresses + ("100.64.0.5" to 32)), spec.copy(dns = emptyList()), spec.copy(search = emptyList()),
             spec.copy(routes = spec.routes + ("192.168.7.0" to 24)), spec.copy(excluded = emptyList()), spec.copy(only = listOf("com.a")), spec.copy(leftOut = listOf("com.a")))
         val states = listOf(state.copy(spec = specs[0]), state.copy(ids = state.ids + ("com.b" to 10009)), state.copy(counted = 5), state.copy(lockdown = true), state.copy(block = 4))
         fun values(c: Class<*>) = c.declaredFields.count { !Modifier.isStatic(it.modifiers) && !it.isSynthetic }
@@ -233,7 +233,7 @@ class KeptTunnelTest {
         Compiler.Input(s, links(n) - blocked, "app.unbraid", lockdown, "/tmp/ts", "/tmp/cache.db", suffix, n to "pw", block, blocked, inbound = inbound)
     /** The tunnel as the engine is told of it, and what else the note holds of [i]. */
     private fun tunnel(i: Compiler.Input) = Triple(Json.parseToJsonElement(Compiler.compile(i)).jsonObject["inbounds"]!!.jsonArray.map { it.jsonObject }.single { "\"tun\"" in it["type"].toString() },
-        Compiler.searchDomain(i), TunState(spec, state.ids, state.counted, i).let { it.lockdown to it.block })
+        Compiler.searchDomains(i), TunState(spec, state.ids, state.counted, i).let { it.lockdown to it.block })
 
     /** What people change most, and what the app does by itself, leaves the tunnel alone; the config itself does change. */
     @Test fun anOrdinaryReloadKeepsTheTunnel() {

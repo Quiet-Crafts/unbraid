@@ -133,6 +133,18 @@ class InboundOwnerTest {
         assertEquals(NO, from("100.64.8.7", shared, saved = setup())); assertEquals(10123, from("100.64.8.7", setup(), saved = shared)) // the rules that run
     }
 
+    /** NetBird's own network lies in the tailnet's range too, and its rule comes first. */
+    @Test fun udpFromAnAddressOfTheNetbirdNetworkIsRefused() {
+        fun from(peer: String, proto: Int = UDP, homeAccess: Boolean = true): Int {
+            val s = setup().let { it.copy(home = it.home.copy(netbird = homeAccess, nbManagementUrl = "https://nb.example.net", nbPrivateKey = "k")) }
+            val run = Compiler.Input(s, emptyMap(), "app.unbraid", false, "", "", nbNetworks = listOf("100.101.0.0/16"))
+            return InboundOwner.of(proto, "100.64.0.5", peer, run, { s }, 10001, { 10123 }, { listOf("com.a") }) { _, _ -> mine }
+        }
+        assertEquals(NO, from("100.101.1.2")); assertEquals(10123, from("100.101.1.2", TCP))
+        assertEquals(10123, from("100.88.0.4"))
+        assertEquals(10123, from("100.101.1.2", homeAccess = false)) // no rule for its networks then
+    }
+
     @Test fun appsOfAnotherAndroidUserAreNotJudged() {
         for (uid in listOf(1010123, 1001000)) assertEquals(NO, ask(running(setup()), uid = uid))
         assertEquals(NO, ask(running(setup()), self = 1010001))

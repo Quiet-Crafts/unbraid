@@ -188,7 +188,7 @@ object Stats {
         val id = r?.let(::idOf) ?: routeId
         when {
             r != null -> Exit(id, r.code, r.name, r.hue, via(r))
-            id == HOME -> Exit(id, "HM", "Home network", 3, listOfNotNull("Tailscale".takeIf { setup.home.tailscale }, "WireGuard".takeIf { setup.home.wg != null }).joinToString(" & ").ifEmpty { "Tailscale" })
+            id == HOME -> Exit(id, "HM", "Home network", 3, listOfNotNull("Tailscale".takeIf { setup.home.tailscale }, "NetBird".takeIf { setup.home.netbird && setup.home.netbirdReady }, "WireGuard".takeIf { setup.home.wg != null }).joinToString(" & ").ifEmpty { "Tailscale" })
             id.startsWith(SpeedTest.NODE) -> Exit(id, "TS", UnbraidVpn.state.value.tsExitNodes.firstOrNull { SpeedTest.NODE + it.ip == id }?.name ?: id.removePrefix(SpeedTest.NODE), -1, "Tailscale")
             else -> null
         }?.let { labels[id] = it }
@@ -216,6 +216,7 @@ object Stats {
             r.ss != null -> listOf("ss", r.ss.server, "${r.ss.port}")
             r.tsExit != null -> listOf("ts", r.tsExit)
             r.socks5 != null -> listOf("socks", r.socks5.packageName, r.socks5.identity, r.socks5.host, "${r.socks5.port}")
+            r.nbExit != null -> listOf("nb", r.nbExit)
             else -> listOf(l.provider, l.countryCode, l.countryId, l.cityId, l.city, l.region, l.group, l.protocol, l.pinned?.host).map { "$it" }
         }
         // Through another route its speeds are another tunnel's: a new history. Without a Via the digest stays as it was.
@@ -623,11 +624,13 @@ internal object Collector {
         if (node != null && !ruled) return node
         if (tag == null || tag == "direct") return DIRECT
         // The home network over Tailscale shares its tunnel with a Tailscale exit: the rule that carried it tells them apart,
-        // a home address or a name a rule of yours answers ([ruled]). The tag itself always says which tunnel.
-        if (tag == "home-wg" || (byAddress || ruled) && tag == Compiler.TS_TAG) return Stats.HOME
+        // a home address or a name a rule of yours answers ([ruled]). The tag itself always says which tunnel. NetBird's
+        // networks share its endpoint with a NetBird exit the same way.
+        val mesh = tag == Compiler.TS_TAG || tag == Compiler.NB_TAG
+        if (tag == "home-wg" || (byAddress || ruled) && mesh) return Stats.HOME
         val candidates = tags.filterValues { it == tag }.keys
-        if (candidates.isEmpty()) return if (tag == Compiler.TS_TAG) Stats.HOME else tag.removePrefix("r-")
-        return if (own in candidates) own else if (tag == Compiler.TS_TAG) Stats.HOME else candidates.first()
+        if (candidates.isEmpty()) return if (mesh) Stats.HOME else tag.removePrefix("r-")
+        return if (own in candidates) own else if (mesh) Stats.HOME else candidates.first()
     }
 
     private fun first(s: StringIterator?): String? {

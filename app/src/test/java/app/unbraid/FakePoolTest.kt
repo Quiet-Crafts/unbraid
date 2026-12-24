@@ -21,6 +21,7 @@ import app.unbraid.data.VERSION
 import app.unbraid.data.WgPeer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -283,6 +284,22 @@ class FakePoolTest {
         assertSame(on, FakePool.ruled(on, copy(corp)))
     }
 
+    /** The same for NetBird's own rules: held as they ran, a new one and another sign-in's refused. */
+    @Test fun aFailedChangeRefusesNetbirdsNewNames() {
+        fun r(names: String, ip: String) = app.unbraid.data.TsDnsRoute(names, listOf(srv(ip, true)))
+        fun copy(vararg dns: app.unbraid.data.TsDnsRoute, key: String = "k", on: Boolean = true) = rules().let {
+            it.copy(home = it.home.copy(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = key, nbDns = dns.toList()), prefs = it.prefs.copy(netbirdDns = on))
+        }
+        val corp = r("corp.example", "100.101.0.53")
+        val last = input(3, s = copy(corp))
+        assertSame(last, FakePool.ruled(last, copy(corp)))
+        val held = FakePool.ruled(last, copy(corp, r("new.example", "100.101.0.54"))).setup
+        assertFalse(held.prefs.netbirdDns)
+        assertEquals(listOf(DnsRule("corp.example", "100.101.0.53", "nb"), DnsRule("new.example", "100.101.0.54", "")), held.prefs.dnsRules.filter { it.names.endsWith(".example") })
+        assertEquals("", FakePool.ruled(last, copy(corp, key = "k2")).setup.prefs.dnsRules.single { it.names == "corp.example" }.via)
+        assertTrue(FakePool.ruled(last, copy(corp, on = false)).setup.prefs.dnsRules.none { it.names == "corp.example" })
+    }
+
     private fun tsCopy(base: Setup, vararg r: app.unbraid.data.TsDnsRoute) =
         base.copy(home = base.home.copy(tailscale = true, tsDns = app.unbraid.data.TailnetDns("https://controlplane.tailscale.com", "", "", r.toList())))
     private fun srv(a: String, t: Boolean = false) = app.unbraid.data.TsDnsServer(a, t, false)
@@ -466,6 +483,37 @@ class FakePoolTest {
         assertTrue(locked.lockdown)
     }
 
+    /** A sign-in page closed since is no way around the exit after a restore; one still open stays. */
+    @Test fun aRestoreForgetsAClosedSignInPage() {
+        val open = input(3, s = setup.copy(home = setup.home.copy(nbSignInHost = "sso.example.com", nbSignInApp = "com.browser")))
+        for ((now, kept) in listOf(open.setup.home.nbSignIn to open.setup.home.nbSignIn, (null to null) to (null to null), ("sso.example.com" to "com.other") to (null to null)))
+            assertEquals(kept, FakePool.restoreInput(open, null, 3, 2 to "new", null, null, false, false, false, nbSignIn = now) { emptySet() }.setup.home.nbSignIn)
+    }
+
+    /** A restore or a move never brings back a NetBird account signed out of or replaced since: NetBird is left out, its routes wait. */
+    @Test fun aRestoreNeverRunsANetbirdAccountGoneSince() {
+        val nb = setup.copy(home = Home(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "old-key"),
+            routes = setup.routes + Route("nbx", nbExit = "exit-home", nbName = "box"))
+        val last = Compiler.Input(nb, mapOf("nbx" to app.unbraid.data.NbLink(app.unbraid.data.Server("box", "exit-home", "", "", 0))), "app.unbraid", false,
+            "/tmp/ts", "/tmp/cache.db", "old.ts.net", 1 to "old", 3, setOf("nl"), nbNetworks = listOf("100.101.0.0/16"), nbNames = listOf("box.netbird.cloud"))
+        for (move in listOf(false, true)) {
+            val same = FakePool.restoreInput(last, null, 3, 2 to "new", null, null, false, false, move, nbAccount = nb.home.nbAccount) { emptySet() }
+            assertTrue(same.setup.netbird); assertEquals(last.links, same.links); assertEquals(last.nbNetworks, same.nbNetworks)
+            for (now in listOf(null, nb.home.copy(nbPrivateKey = "new-key").nbAccount)) {
+                val r = FakePool.restoreInput(last, null, 3, 2 to "new", null, null, false, false, move, nbAccount = now) { emptySet() }
+                assertFalse(r.setup.netbird); assertNull(r.setup.home.nbPrivateKey); assertNull(r.setup.home.nbAccount)
+                assertTrue("nbx" in r.blocked); assertFalse("nbx" in r.links)
+                assertEquals(emptyList<String>(), r.nbNetworks); assertEquals(emptyList<String>(), r.nbNames)
+            }
+        }
+        // The networks and names the account reports now are what the restored engine routes; another account's never.
+        val now = listOf("100.101.0.0/16", "192.168.77.0/24") to listOf("nas.netbird.cloud")
+        FakePool.restoreInput(last, null, 3, 2 to "new", null, null, false, false, false, nbMap = now) { emptySet() }.let { assertEquals(now, it.nbNetworks to it.nbNames) }
+        assertEquals(emptyList<String>(), FakePool.restoreInput(last, null, 3, 2 to "new", null, null, false, false, false, nbAccount = null, nbMap = now) { emptySet() }.nbNetworks)
+        // Left out, it keeps what ran.
+        assertEquals(last.nbNetworks, FakePool.restoreInput(last, null, 3, 2 to "new", null, null, false, false, false) { emptySet() }.nbNetworks)
+    }
+
     /**
      * A move (and its retry, on no named block) restarts what runs, changed only in its block and probe pair: a DNS
      * permission, tailnet suffix or Block setting the engine refused before the old one was given up stays refused.
@@ -520,10 +568,15 @@ class FakePoolTest {
         }
         assertEquals("corp.example", Compiler.searchDomain(FakePool.restoreInput(running, null, 4, 2 to "new", saved.tsSuffixAllowed, "corp.example", false, false, false) { emptySet() }))
         assertEquals(null, Compiler.searchDomain(Compiler.Input(setup.copy(home = saved.copy(tailscale = false)), emptyMap(), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", "corp.example")))
+        // NetBird's beside it, only while its home toggle is on.
+        val nb = saved.copy(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k")
+        fun both(h: Home) = Compiler.searchDomains(Compiler.Input(setup.copy(home = h), emptyMap(), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", "corp.example", nbNames = listOf("nas.netbird.cloud", "phone.netbird.cloud")))
+        assertEquals(listOf("corp.example", "netbird.cloud"), both(nb))
+        assertEquals(listOf("corp.example"), both(nb.copy(netbird = false)))
         val vpn = java.io.File("src/main/java/app/unbraid/vpn/UnbraidVpn.kt").readText()
         val tun = vpn.substringAfter("override fun openTun(").substringBefore("override fun ")
         assertFalse("openTun reads saved settings", tun.contains("store."))
-        assertTrue(tun.contains("Compiler.searchDomain(policy.input)"))
+        assertTrue(tun.contains("Compiler.searchDomains(policy.input)"))
         assertEquals(3, Regex("""tunPolicy = TunPolicy\(input,""").findAll(vpn).count()) // both starts plus a signer change with identical engine JSON
         assertTrue(vpn.contains("if (move) null else store.setup.value.home.tsSuffixAllowed, if (move) null else store.tsSuffix"))
     }
@@ -673,7 +726,8 @@ class FakePoolTest {
 
     /** Every engine start clears what was checked through the old engine: a route that answered it proves nothing now. */
     @Test fun aRestartForgetsWhatTheOldEngineShowed() {
-        val s = app.unbraid.vpn.VpnState(notAnswering = setOf("own"), passed = app.unbraid.vpn.Health.Passed(3, 1, emptyMap()), engine = 3)
+        val s = app.unbraid.vpn.VpnState(notAnswering = setOf("own"), passed = app.unbraid.vpn.Health.Passed(3, 1, emptyMap()), engine = 3,
+            nb = app.unbraid.vpn.NbStatus("running"))
         assertEquals(app.unbraid.vpn.VpnState(engine = 4), s.restarted(4))
     }
 
@@ -688,7 +742,11 @@ class FakePoolTest {
         assertTrue(vpn.contains("FakePool.spend(input.fakeBlock, lastBlock, filesDir) { store.fakeBlock = it }"))
         assertTrue(vpn.contains("FakePool.restart(gone, lastBlock, filesDir, prepare = { spent ->"))
         assertTrue(vpn.contains("FakePool.restoreInput(lastInput ?: error(\"nothing ran\"), block, spent, "))
-        assertTrue(vpn.contains("tsLoginPending, move, ::verifiedSetup, socksEndpoints(),\n                store.taildropSnapshot(), store.inboundSnapshot()) { blockedKin(it) }"))
+        assertTrue(vpn.contains("tsLoginPending, move, ::verifiedSetup, socksEndpoints(),\n                store.taildropSnapshot(), store.inboundSnapshot(), store.setup.value.home.nbAccount, nbMap(store.setup.value), store.setup.value.home.nbSignIn) { blockedKin(it) }"))
+        // Nor does a refused edit keep NetBird networks reported since out of the engine that stays.
+        assertTrue(vpn.contains("!== it } == true || staleNb() || movedNb() ||"))
+        // A NetBird account gone since is applied at once, not once another route's provider answers.
+        assertTrue(vpn.contains("val stopNow = staleNb() ||"))
         // An app whose lookup fails stays inside, at a start and on a restore alike; it costs no other app its own.
         assertTrue(vpn.contains("catch (e: RuntimeException) { null }"))
         assertTrue(vpn.contains("restoreLastGood(srv, Compiler.nextBlock(last, false).takeIf { !gone }, gone, move = true)"))
