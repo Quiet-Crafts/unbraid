@@ -104,7 +104,7 @@ fun glance(vpn: VpnState, setup: Setup, net: Long? = null, held: Boolean = false
     // What the store holds then are defaults, not the user's setup: none of it shows.
     if (held) return Glance(vpn.phase, until = if (vpn.phase == Phase.Paused) vpn.pausedUntil else 0, held = vpn.phase == Phase.On)
     val on = vpn.phase == Phase.On
-    val tsDown = vpn.tsState in setOf("NeedsLogin", "NeedsMachineAuth", "InUseOtherUser", "Stopped")
+    val tsDown = vpn.tsState in app.unbraid.ui.TS_DOWN
     // Evidence holds only for the engine running now, on the network the phone is on now (none: nothing works).
     val passed = vpn.passed?.takeIf { net != null && net != 0L && it.engine == vpn.engine && it.net == net }
     // A Tailscale exit as Tailscale reports it: true when its device is the exit in use and online, false when it is

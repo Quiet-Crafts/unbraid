@@ -169,8 +169,10 @@ internal fun switchFailedText(to: String, kept: String?) = "Couldn't switch to $
  * the service stopped moving because no server works on this network ([stalled]), or an own server whose internet check
  * fails ([notAnswering]); null when none.
  */
-internal fun routeWarning(stalled: Boolean, notAnswering: Boolean, offline: String? = null, proxy: Boolean = false) = when {
+internal fun routeWarning(stalled: Boolean, notAnswering: Boolean, offline: String? = null, proxy: Boolean = false, tsDown: Boolean = false, gone: Boolean = false) = when {
     offline != null -> "$offline is offline: its apps have no internet. Tap to choose another exit."
+    tsDown -> "Tailscale isn't connected: its apps have no internet. Check Tailscale in Settings."
+    gone -> "Tailscale doesn't offer this exit node: its apps have no internet. Tap to choose another exit."
     stalled -> "Doesn't work on this network"
     notAnswering && proxy -> "Not answering. Check that its proxy app is running."
     // Own servers only: a provider's downloaded file (PureVPN's, unused for a while) may simply have expired.
@@ -502,7 +504,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
             Screen(
                 state = scroll,
                 overline = "",
-                overlineContent = { Status(vpn, switching != null, setup.activeRoutes.count { offlineExit(vpn, it) != null }) },
+                overlineContent = { Status(vpn, switching != null, setup.activeRoutes.count { exitDown(vpn, it) }) },
                 title = if (switching != null) "Switching" else when (vpn.phase) {
                     Phase.On -> if (setup.directOnly) "Connected" else "Protected"
                     Phase.Paused -> "Paused"; Phase.Connecting -> "Connecting"; Phase.Off -> "Unprotected"
@@ -607,9 +609,9 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                         RouteRow(
                             // No icons when the app list can't be trusted, as the card before it showed none then.
                             ui, setup, displayed, live, if (hideApps || !disclosed) emptyList() else defaultPkgs, labels, lit, RoundedCornerShape(24.dp),
-                            exit = exitOf(shown.defaultRoute)?.takeIf { offlineExit(vpn, route) == null }?.let { it to pendingOf(it) },
+                            exit = exitOf(shown.defaultRoute)?.takeIf { !exitDown(vpn, route) }?.let { it to pendingOf(it) },
                             keyNote = keyNote(route),
-                            warning = routeWarning(lit && shown.defaultRoute in vpn.stalled, lit && shown.defaultRoute in vpn.notAnswering, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null) ?: mullvadWarning(shown.defaultRoute),
+                            warning = routeWarning(lit && shown.defaultRoute in vpn.stalled, lit && shown.defaultRoute in vpn.notAnswering, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null, lit && tsDown(vpn, route), lit && exitGone(vpn, route)) ?: mullvadWarning(shown.defaultRoute),
                             appsLabel = defaultLabel(defaultPkgs.size.takeIf { disclosed && !hideApps }, chosenDefault),
                             meta = displayed?.let { place(it, live, setup.routes) } ?: "No VPN for these apps",
                             outline = tint ?: Ink.line, soft = tint?.copy(alpha = 0.12f)?.compositeOver(Ink.surface),
@@ -639,9 +641,9 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                     val route = shown.route(id)
                     Rise("routes", i + 1, reveal) { RouteRow(
                         ui, setup, route?.let(::placeRoute), live, byRoute[id].orEmpty(), labels, lit, groupShape(i, exceptions.size), sites = sitesBy[id].orEmpty(), hideApps = hideApps,
-                        exit = if (route == null || offlineExit(vpn, route) != null) null else exitOf(id)?.let { it to pendingOf(it) },
+                        exit = if (route == null || exitDown(vpn, route)) null else exitOf(id)?.let { it to pendingOf(it) },
                         keyNote = keyNote(route),
-                        warning = routeWarning(lit && id in vpn.stalled, lit && id in vpn.notAnswering, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null) ?: mullvadWarning(id), blocked = id == BLOCK,
+                        warning = routeWarning(lit && id in vpn.stalled, lit && id in vpn.notAnswering, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null, lit && tsDown(vpn, route), lit && exitGone(vpn, route)) ?: mullvadWarning(id), blocked = id == BLOCK,
                     ) { sheet = id } }
                 }
                 if (hideApps) item(key = "verifyApps") {
@@ -875,6 +877,22 @@ private fun SheetAction(text: String, color: Color = Ink.text, onClick: () -> Un
  */
 internal fun offlineExit(vpn: VpnState, r: Route?) = r?.tsExit?.takeIf { vpn.tsState == "Running" && vpn.servers[r.id]?.host == it }
     ?.let { ip -> vpn.tsExitNodes.firstOrNull { it.ip == ip } }?.takeIf { !it.online }
+
+/** Tailscale states in which it carries nothing until someone acts. */
+internal val TS_DOWN = setOf("NeedsLogin", "NeedsMachineAuth", "InUseOtherUser", "Stopped")
+
+/** Route [r] runs through a Tailscale exit node in the engine now while Tailscale is signed out or stopped: its apps get no internet. */
+internal fun tsDown(vpn: VpnState, r: Route?) = r?.tsExit != null && vpn.servers[r.id]?.host == r.tsExit && vpn.tsState in TS_DOWN
+
+/**
+ * Route [r] runs through an exit node that Tailscale, running, doesn't list: it was removed, or this phone may not use it.
+ * A device typed by its name isn't judged.
+ */
+internal fun exitGone(vpn: VpnState, r: Route?) = r?.tsExit != null && app.unbraid.data.Filters.IPV4.matches(r.tsExit) &&
+    vpn.servers[r.id]?.host == r.tsExit && vpn.tsState == "Running" && vpn.tsExitNodes.none { it.ip == r.tsExit }
+
+/** Route [r]'s exit node or its network carries nothing now, as its card says. */
+internal fun exitDown(vpn: VpnState, r: Route?) = offlineExit(vpn, r) != null || tsDown(vpn, r) || exitGone(vpn, r)
 
 /** The header line while connected: how long, or how many routes wait for their exit device ([waiting]). */
 internal fun connectedLabel(elapsed: String, waiting: Int) = if (waiting == 0) "Connected · $elapsed" else "Connected · ${if (waiting == 1) "1 route" else "$waiting routes"} waiting"
