@@ -23,7 +23,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Column
@@ -187,7 +186,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     fun placeOf(pkg: String) = openedAs?.takeIf { pkg == open } ?: setup.routeOf(pkg)
     // A closed row that changed exit lands in its new group; follow it there if that is off-screen.
     val list = rememberLazyListState()
-    val scrollControls = LocalConfiguration.current.screenHeightDp < 480
+    val scrollControls = shortScreen()
     var land by remember(viewing) { mutableStateOf<String?>(null) }
     // Tapping Apps again closes the open app and the exit filter; the search stays. With neither, it scrolls to the top.
     OnReselect(Tab.Apps) {
@@ -282,7 +281,11 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
         state = list,
         // Before the app list may be read its counts are unknown, not 0.
         overline = if (disclosed) "${apps.size} installed" else "", title = "Apps", sub = listOfNotNull("$routed routed · $direct direct".takeIf { disclosed }, "$blocked blocked".takeIf { disclosed && blocked > 0 }, setup.sites.size.takeIf { it > 0 }?.let { if (it == 1) "1 website" else "$it websites" }).joinToString(" · "),
-        search = searchControls.takeUnless { scrollControls },
+        scrollHeader = scrollControls,
+        search = {
+            searchControls()
+            if (scrollControls) listControls()
+        },
         // Websites are added from the bar under their list, where Profiles has Add profile.
         bottom = if (!sites) null else { { AddSiteBar(ui, setup, routes.profileName) { addSite = true } } },
         belowSearch = {
@@ -295,13 +298,6 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
             if (!scrollControls) listControls()
         },
     ) {
-        // At short heights the controls take up the list's space when they are pinned above it.
-        if (scrollControls) item(key = "apps-controls") {
-            Column {
-                searchControls()
-                listControls()
-            }
-        }
         if (sites) {
             websites(ui, setup, siteRoutes, shownSites(setup, siteQ.trim(), siteFilter), siteQ.trim(), siteFilter, { siteFilter = null }, openSite, { openSite = it }, outside = !lockdown && setup.apps.keys.any(setup::outside))
             return@Screen

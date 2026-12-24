@@ -42,6 +42,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -588,6 +590,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     }
 
     Screen(
+        scrollHeader = shortScreen(),
         overline = if (route != null) "${route.code} route · location" else if (target == "default") "Default route" else "New route",
         title = route?.name ?: "Choose a location",
         sub = when {
@@ -639,12 +642,14 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
             Gap(4.dp)
         },
         bottom = {
-            if (!mine && provider != null && (query.isEmpty() || pending != null)) Column(
+            // Not while typing: with the keyboard open there may be no room for it and the search field both.
+            val options = query.isEmpty() && !WindowInsets.isImeVisible
+            if (!mine && provider != null && (options || pending != null)) Column(
                 Modifier.fillMaxWidth().background(Ink.ground).navigationBarsPadding().padding(horizontal = Gutter, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 pending?.let { Text(it, style = Type.caption, color = Ink.accent, modifier = Modifier.padding(horizontal = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }) }
-                if (query.isEmpty()) BarButton("Route options", when {
+                if (options) BarButton("Route options", when {
                     provider == "nord" -> groupLabel
                     blockingNow != null -> if (filterOverrides) "$APP's filter" else "$providerName blocking ${if (blockingNow) "on" else "off"}"
                     else -> "App settings"
@@ -779,7 +784,8 @@ private fun Tabs(labels: List<String>, selected: Int, tint: Color, onPick: (Int)
                     AnimatedVisibility(on, enter = fadeIn(motion.fastEffectsSpec()) + expandHorizontally(motion.fastSpatialSpec()), exit = fadeOut(motion.fastEffectsSpec()) + shrinkHorizontally(motion.fastSpatialSpec())) {
                         Icon(Icons.check, null, Modifier.padding(end = 6.dp).size(18.dp), tint = color)
                     }
-                    Text(label, style = Type.sub, color = color)
+                    // One line, measured whole and set smaller where large text wouldn't fit beside the check.
+                    Text(label, style = wholeWords(label.replace(' ', '\u00a0'), Type.sub, w - 32.dp), color = color, maxLines = 1)
                 }
             }
         }

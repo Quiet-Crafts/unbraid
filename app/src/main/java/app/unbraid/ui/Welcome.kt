@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,6 +62,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -143,7 +145,7 @@ private fun Headline(text: Pair<String, String>) = Text(
     style = Type.headline.copy(fontSize = 52.sp, lineHeight = 52.sp), color = Ink.text,
 )
 
-/** Three icon rows, as on the terms page. */
+/** Icon rows, as on the terms page. */
 @Composable
 private fun IconRows(rows: List<Pair<androidx.compose.ui.graphics.vector.ImageVector, String>>) = Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
     rows.forEach { (icon, text) ->
@@ -186,7 +188,7 @@ private fun Braid() {
     LaunchedEffect(Unit) { reveal.animateTo(1f, spec) }
     val strands = remember { braid() }
     val colors = listOf(Ink.accent, Ink.route(1), Ink.direct)
-    BoxWithConstraints(Modifier.fillMaxWidth().height(230.dp).semantics {
+    BoxWithConstraints(Modifier.fillMaxWidth().wrapContentWidth().size(342.dp, 230.dp).semantics {
         contentDescription = "Three braided strands leave the phone and part into three routes: the Netherlands for everything else, the United States for streaming, Direct for the bank."
     }) {
         val s = maxWidth.value / 342f
@@ -207,7 +209,7 @@ private fun Braid() {
                 Modifier.align(Alignment.TopEnd).offset(y = ((y - 34) * s).dp).graphicsLayer { alpha = ((reveal.value - 0.6f) / 0.4f).coerceIn(0f, 1f) },
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(label, style = Type.caption, color = Ink.text, modifier = Modifier.weight(1f, fill = false))
+                Text(label, style = Type.caption, color = Ink.text, modifier = Modifier.weight(1f, fill = false).background(Ink.ground))
                 RouteMark(code, colors[i], direct = code == null)
             }
         }
@@ -251,6 +253,13 @@ private fun Places() {
     val what = listOf("Your routes and the power switch", "Which app or website goes where", "Data, flows and speed, if you want", "Providers, servers, home, protection")
     // Four narrow columns: with large text a word too wide for one is set smaller rather than split.
     BoxWithConstraints { val column = maxWidth / Tab.entries.size
+    if (column < 64.dp * LocalDensity.current.fontScale) {
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            IconRows(Tab.entries.mapIndexed { i, t -> t.icon to "${t.label} · ${what[i]}" })
+            Text("Always at the bottom of the screen.", style = Type.caption, color = Ink.dim)
+        }
+        return@BoxWithConstraints
+    }
     Column {
         Row(Modifier.fillMaxWidth().heightIn(min = 260.dp).height(IntrinsicSize.Min)) {
             Tab.entries.forEachIndexed { i, t ->

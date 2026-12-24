@@ -39,11 +39,11 @@ import app.unbraid.vpn.ShareGate
 import app.unbraid.vpn.TaildropIntake
 import app.unbraid.vpn.inboundState
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Column
@@ -469,7 +469,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             p == null -> {
                 val hub = rememberLazyListState()
                 OnReselect(Tab.Settings) { hub.animateScrollToItem(0) }
-                Screen(state = hub, overline = "Version ${BuildConfig.VERSION_NAME}", title = "Settings", sub = "", action = { Wordmark() }) {
+                Screen(state = hub, scrollHeader = shortScreen(), overline = "Version ${BuildConfig.VERSION_NAME}", title = "Settings", sub = "", action = { Wordmark() }) {
                     notice(ui, notice)
                     val names = signedIn.map { it.name.removeSuffix(" VPN") }
                     group("Connections", rise = play to 0, items = listOf(
@@ -835,8 +835,8 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 item {
                     Column(Modifier.padding(horizontal = Gutter).fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Ink.surfaceTop).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         val done = listOf(vpn.alwaysOn, vpn.lockdown).count { it }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("LEAK-PROOF", style = Type.overline, color = Ink.dim, modifier = Modifier.weight(1f))
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { // at large text the state goes below, not over the label
+                            Text("LEAK-PROOF", style = Type.overline, color = Ink.dim)
                             Text(if (!running) "CONNECT TO CHECK" else "$done OF 2", style = Type.code, color = if (!running) Ink.dim else if (done == 2) Ink.good else Ink.accent)
                         }
                         Text("Two switches in Android keep apps offline whenever $APP isn't running. Android decides both; $APP can only open its page." + if (setup.usesProxy) " A proxy server can't be used with the second one." else "", style = Type.body.copy(fontWeight = FontWeight.Normal), color = Ink.text)
@@ -1216,7 +1216,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
 /** A sub-page of Settings: back at the top-leading corner, the parent's name above the title. */
 @Composable
 internal fun Page(title: String, back: () -> Unit, over: String = "Settings", content: LazyListScope.() -> Unit) =
-    Screen(overline = over, title = title, sub = "", navigation = { IconTap(Icons.back, "Back", back) }) { content(); item { Gap(24.dp) } }
+    Screen(overline = over, title = title, sub = "", navigation = { IconTap(Icons.back, "Back", back) }, scrollHeader = shortScreen()) { content(); item { Gap(24.dp) } }
 
 /** The tonal M3E button for a page's main action (Add connection). */
 @Composable
@@ -1233,20 +1233,14 @@ private fun Radio(on: Boolean) = Box(Modifier.size(24.dp).clip(RoundedCornerShap
 private fun HomeSubnetsDialog(current: List<String>, ui: Ui, onDismiss: () -> Unit) {
     var text by rememberSaveable { mutableStateOf(current.joinToString(", ")) }
     val bad = split(text).any { !cidr.matches(it) || !app.unbraid.vpn.Compiler.isPrivate(it) }
-    AlertDialog(
-        onDismissRequest = onDismiss, containerColor = Ink.surface, titleContentColor = Ink.text, textContentColor = Ink.dim,
-        title = { Text("Home subnets", style = Type.title) },
-        text = {
-            OutlinedTextField(
-                text, { text = it }, isError = bad, textStyle = Type.body.copy(fontFamily = Mono, fontSize = 14.sp),
-                placeholder = { Text("192.168.178.0/24", style = Type.body.copy(fontFamily = Mono, fontSize = 14.sp)) },
-                supportingText = { Text(if (bad) "Private ranges only, in CIDR notation, e.g. 192.168.178.0/24" else "Separate several with commas.", style = Type.caption) },
-                colors = inkFieldColors(),
-            )
-        },
-        confirmButton = { Secondary("Save", { if (!bad) { val l = split(text); ui.setHome { it.copy(subnets = l.mapNotNull(app.unbraid.vpn.Compiler::canonical).distinct()) }; onDismiss() } }, color = if (bad) Ink.faint else Ink.accent) },
-        dismissButton = { Secondary("Cancel", onDismiss, color = Ink.dim) },
-    )
+    Prompt("Home subnets", "Save", { val l = split(text); ui.setHome { it.copy(subnets = l.mapNotNull(app.unbraid.vpn.Compiler::canonical).distinct()) }; onDismiss() }, onDismiss, enabled = !bad) {
+        OutlinedTextField(
+            text, { text = it }, isError = bad, textStyle = Type.body.copy(fontFamily = Mono, fontSize = 14.sp),
+            placeholder = { Text("192.168.178.0/24", style = Type.body.copy(fontFamily = Mono, fontSize = 14.sp)) },
+            supportingText = { Text(if (bad) "Private ranges only, in CIDR notation, e.g. 192.168.178.0/24" else "Separate several with commas.", style = Type.caption) },
+            colors = inkFieldColors(),
+        )
+    }
 }
 
 /** Separate tunnels the engine runs now to [provider]. */

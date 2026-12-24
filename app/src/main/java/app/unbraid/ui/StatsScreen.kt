@@ -82,6 +82,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -440,7 +441,7 @@ private fun Hub(ui: Ui, v: View?, p: Period, recording: Boolean, periodPicker: L
     val list = rememberLazyListState()
     OnReselect(Tab.Stats) { list.animateScrollToItem(0) }
     Screen(
-        state = list,
+        state = list, scrollHeader = shortScreen(),
         overline = if (recording) rangeLabel(p, LocalDate.now()) else "Recording off · saved statistics", title = "Stats", sub = "",
     ) {
         periodPicker()
@@ -461,8 +462,7 @@ private fun Hub(ui: Ui, v: View?, p: Period, recording: Boolean, periodPicker: L
         }
         item(key = "pairs") {
             Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                // Tiles in a row share the taller one's height.
-                Row(Modifier.padding(horizontal = Gutter).height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TilePair({
                     HubTile("live", "Live", Icons.speed, 1, play, go) {
                         if (vpn.phase == Phase.On) {
                             Num(listOf(rate(live.downNow)), 28)
@@ -471,6 +471,7 @@ private fun Hub(ui: Ui, v: View?, p: Period, recording: Boolean, periodPicker: L
                             Spark(total, Ink.text, Modifier.fillMaxWidth(), "Download over the last minute, now ${rate(live.downNow).let { "${it.first} ${it.second}" }}")
                         } else Text("Not connected", style = Type.sub, color = Ink.dim)
                     }
+                }, {
                     HubTile("flows", "Flows", Icons.flows, 2, play, go) {
                         // Where the data went: the share by exit as a ring, in the exits' colours, and how many apps.
                         val exits = v?.byExit?.filter { it.first != DIRECT }.orEmpty()
@@ -487,15 +488,15 @@ private fun Hub(ui: Ui, v: View?, p: Period, recording: Boolean, periodPicker: L
                             exits.take(2).forEach { (id, b) -> Legend(v.exits[id], sharePct(b.total, v.total.total)) }
                         }
                     }
-                }
-                // Tiles in a row share the taller one's height.
-                Row(Modifier.padding(horizontal = Gutter).height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                })
+                TilePair({
                     HubTile("journal", "Journal", Icons.calendar, 3, play, go) {
                         Num(hmParts(v?.weekMs ?: 0), 28)
                         Text("connected this week", style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim)
                         if (v != null) WeekMarks(v.week.map { it.coerceAtLeast(0f) }, DayOfWeek.entries.map { it.getDisplayName(DayStyle.NARROW, locale()) }, LocalDate.now().dayOfWeek.ordinal,
                             weekSummary(DayOfWeek.entries.map { it.getDisplayName(DayStyle.SHORT, locale()) }, v.week))
                     }
+                }, {
                     HubTile("tunnels", "Routes", Icons.tunnel, 3, play, go) {
                         // Each exit's fastest download test.
                         val fastest = v?.let { it.tests.keys.associateWith(it::fastestDown).filterValues { b -> b > 0 } }.orEmpty()
@@ -507,14 +508,14 @@ private fun Hub(ui: Ui, v: View?, p: Period, recording: Boolean, periodPicker: L
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 fastest.entries.sortedByDescending { it.value }.take(2).forEach { (id, b) ->
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(v.exits[id]?.code ?: "?", style = Type.code.copy(fontSize = 12.sp), color = Ink.dim, modifier = Modifier.width(28.dp))
+                                        Text(v.exits[id]?.code ?: "?", style = Type.code.copy(fontSize = 12.sp), color = Ink.dim, maxLines = 1, modifier = Modifier.widthIn(min = 28.dp))
                                         Meter(b.toFloat() / best.value, v.exits[id]?.color ?: Ink.faint, Modifier.weight(1f))
                                     }
                                 }
                             }
                         }
                     }
-                }
+                })
             }
         }
     }
@@ -525,13 +526,21 @@ private fun Hub(ui: Ui, v: View?, p: Period, recording: Boolean, periodPicker: L
 private fun ProviderMeter(name: String, bytes: Long, total: Long) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
     Text(name, style = Type.caption.copy(fontSize = 12.sp), color = Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(min = 110.dp, max = 160.dp))
     Meter(bytes.toFloat() / total.coerceAtLeast(1), Ink.text.copy(alpha = 0.75f), Modifier.weight(1f))
-    Text("${sharePct(bytes, total)}%", style = Type.code.copy(fontSize = 12.sp), color = Ink.dim, modifier = Modifier.width(36.dp), textAlign = TextAlign.End)
+    Text("${sharePct(bytes, total)}%", style = Type.code.copy(fontSize = 12.sp), color = Ink.dim, maxLines = 1, modifier = Modifier.widthIn(min = 36.dp), textAlign = TextAlign.End)
 }
 
 @Composable
 private fun Legend(ex: Ex?, pct: Int) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
     Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(ex?.color ?: Ink.faint))
     Text("${ex?.code ?: "?"} $pct%", style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim)
+}
+
+/** Two hub tiles side by side, sharing the taller one's height; at large text one under the other, so words aren't split. */
+@Composable
+private fun TilePair(first: @Composable RowScope.() -> Unit, second: @Composable RowScope.() -> Unit) {
+    val row = Modifier.padding(horizontal = Gutter).height(IntrinsicSize.Min)
+    if (LocalDensity.current.fontScale >= 1.5f) { Row(row, content = first); Row(row, content = second) }
+    else Row(row, horizontalArrangement = Arrangement.spacedBy(10.dp)) { first(); second() }
 }
 
 /** A hub tile in a row: the row's share of width and height, revealed at its own [index]. */
@@ -568,7 +577,7 @@ private fun Tile(key: String, title: String, icon: ImageVector, hero: Boolean = 
 @Composable
 private fun Section(key: String, over: String, title: String, sub: String = "", back: () -> Unit, content: LazyListScope.() -> Unit) =
     Box(Modifier.fillMaxSize().then(sharedRoute("stats:$key", RoundedCornerShape(28.dp))).background(Ink.ground)) {
-        Screen(overline = over, title = title, sub = sub, navigation = { Back(back) }, content = { content(); item { Gap(24.dp) } })
+        Screen(overline = over, title = title, sub = sub, navigation = { Back(back) }, scrollHeader = shortScreen(), content = { content(); item { Gap(24.dp) } })
     }
 
 // ---- sections --------------------------------------------------------------------------------------------------
@@ -735,7 +744,7 @@ private fun Lane(
             Text(ex?.name ?: "?", style = Type.body, color = Ink.text, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(laneCount(apps.map { it.first }), style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim)
             Text(bytesText(bytes), style = Type.code.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium), color = Ink.text)
-            Text("${sharePct(bytes, total)}%", style = Type.code.copy(fontSize = 12.sp), color = Ink.dim, modifier = Modifier.width(34.dp), textAlign = TextAlign.End)
+            Text("${sharePct(bytes, total)}%", style = Type.code.copy(fontSize = 12.sp), color = Ink.dim, maxLines = 1, modifier = Modifier.widthIn(min = 34.dp), textAlign = TextAlign.End)
         }
         // Segments: the five biggest apps, fading, then the rest; the bar's length is the exit's data.
         Row(
@@ -1313,7 +1322,7 @@ private fun LegBar(l: SpeedTest.Leg, ex: Ex?, scale: Float, i: Int, n: Int) {
         Chip(ex)
         if (l.error != null) Text("Stopped", style = Type.caption, color = Ink.bad, modifier = Modifier.weight(1f))
         else Meter(now.value / scale, ex?.color ?: Ink.faint, Modifier.weight(1f))
-        Text(mbps(l.now), style = Type.code.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), color = Ink.text, modifier = Modifier.width(44.dp), textAlign = TextAlign.End)
+        Text(mbps(l.now), style = Type.code.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), color = Ink.text, maxLines = 1, modifier = Modifier.widthIn(min = 44.dp), textAlign = TextAlign.End)
     }
 }
 

@@ -17,7 +17,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Text
@@ -349,7 +352,8 @@ class MainActivity : ComponentActivity() {
                 val appsState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
                 Box(Modifier.fillMaxSize()) {
                 // While touring the app is looked at, not used: TalkBack reads the tour's note only.
-                Column(Modifier.fillMaxSize().background(Ink.ground).then(if (tour >= 0) Modifier.clearAndSetSemantics {} else Modifier)) {
+                // It ends at the keyboard, so a field being typed in and the last rows of its page can be scrolled to.
+                Column(Modifier.fillMaxSize().background(Ink.ground).imePadding().then(if (tour >= 0) Modifier.clearAndSetSemantics {} else Modifier)) {
                     SharedTransitionLayout(Modifier.weight(1f)) {
                         CompositionLocalProvider(LocalShared provides this) {
                             rememberTransition(screens, label = "screen").AnimatedContent(
@@ -389,7 +393,8 @@ class MainActivity : ComponentActivity() {
                     val unsaved by Unbraid.store.unsaved.collectAsStateWithLifecycle()
                     if (unsaved) Caption("Some of your changes couldn't be saved and would be lost when unbraid restarts. Tap to try saving again.",
                         Modifier.fillMaxWidth().tap({ kotlin.concurrent.thread { Unbraid.store.saveAgain() } }).padding(horizontal = 24.dp, vertical = 12.dp), color = Ink.bad)
-                    if (signedIn && picker == null && !adding && !proxy) NavBar(tab) { pickerAfter = null; if (it == tab) reselected.tryEmit(it) else tab = it }
+                    @OptIn(ExperimentalLayoutApi::class) val typing = WindowInsets.isImeVisible
+                    if (signedIn && picker == null && !adding && !proxy && !typing) NavBar(tab) { pickerAfter = null; if (it == tab) reselected.tryEmit(it) else tab = it }
                 }
                 if (tour >= 0) TourOverlay(
                     tour, disclosed, ui.inbound.collectAsStateWithLifecycle().value.choice, back = { tour-- }, close = endTour,

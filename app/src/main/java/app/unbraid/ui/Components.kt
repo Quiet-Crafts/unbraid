@@ -52,6 +52,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.runtime.Composable
@@ -102,18 +103,24 @@ internal fun wordScale(widest: Float, available: Float, floor: Float): Float =
 @Composable
 fun wholeWords(text: String, style: androidx.compose.ui.text.TextStyle, maxWidth: Dp, floor: Float = 0.5f): androidx.compose.ui.text.TextStyle {
     val measurer = androidx.compose.ui.text.rememberTextMeasurer()
-    val px = with(LocalDensity.current) { maxWidth.toPx() }
-    return remember(text, style, px, floor) {
+    val density = LocalDensity.current
+    val px = with(density) { maxWidth.toPx() }
+    return remember(text, style, px, floor, density) {
         val widest = text.split(' ', '\n').filter { it.isNotEmpty() }
             .maxOfOrNull { measurer.measure(it, style, softWrap = false, maxLines = 1).size.width } ?: 0
         val k = wordScale(widest.toFloat(), px, floor)
         if (k >= 1f) style else style.copy(
-            fontSize = style.fontSize * k,
+            // Android can scale small and large sp sizes differently. Fit the measured pixels.
+            fontSize = with(density) { (style.fontSize.toPx() * k).toSp() },
             lineHeight = if (style.lineHeight.isSp) style.lineHeight * k else style.lineHeight,
             letterSpacing = if (style.letterSpacing.isSp) style.letterSpacing * k else style.letterSpacing,
         )
     }
 }
+
+/** Landscape (on a tablet too: the keyboard takes most of its height), a small phone, or large text: a fixed title would leave the list too little room. */
+@Composable
+internal fun shortScreen() = LocalConfiguration.current.run { screenHeightDp < maxOf(700f, 480 * fontScale) || screenWidthDp > screenHeightDp }
 
 @Composable
 fun Screen(
@@ -134,39 +141,47 @@ fun Screen(
     /** The title block's own tap, when its text says "tap to …" (Routes): the same action as [action]. */
     onHeader: (() -> Unit)? = null,
     headerLabel: String? = null,
+    /** On short screens, let the title and search scroll with the results. */
+    scrollHeader: Boolean = false,
     content: LazyListScope.() -> Unit,
 ) = Column(Modifier.fillMaxSize().background(Ink.ground).windowInsetsPadding(WindowInsets.statusBars)) {
     navigation?.let { Box(Modifier.padding(start = 4.dp, top = 4.dp).height(56.dp), contentAlignment = Alignment.CenterStart) { it() } }
-    // Grows with large text instead of clipping it.
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = if (navigation != null) HeaderHeight - 40.dp else HeaderHeight)
-            .padding(start = 24.dp, end = Gutter, top = if (navigation != null) 0.dp else 24.dp, bottom = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Column(Modifier.weight(1f).then(onHeader?.let { Modifier.tap(it, headerLabel, Role.Button) } ?: Modifier), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (overlineContent != null) overlineContent()
-            // Two lines with large text: the version beside the wordmark in Settings stays whole.
-            else Text(wordmarked(overline.uppercase().replace(WORDMARK.uppercase(), WORDMARK)), style = Type.overline, color = overlineColor, maxLines = 2)
-            val shown = if (title == WORDMARK) title else title.uppercase()
-            androidx.compose.foundation.layout.BoxWithConstraints {
-                Text(
-                    buildAnnotatedString {
-                        // Titles are set in capitals; the wordmark stays lowercase, its slash in the accent.
-                        shown.split('/').forEachIndexed { i, part -> if (i > 0) withStyle(SpanStyle(color = Ink.accent)) { append('/') }; append(part) }
-                    },
-                    // Two lines before a cut: a long route name or large text on a small phone still reads. A word too
-                    // wide for a line ("PROTECTED" on a narrow phone) is set smaller rather than split.
-                    style = wholeWords(shown, Type.headline, maxWidth, floor = 0.6f), color = titleColor, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                )
+    val header: @Composable () -> Unit = {
+        // Grows with large text instead of clipping it.
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = if (navigation != null) HeaderHeight - 40.dp else HeaderHeight)
+                .padding(start = 24.dp, end = Gutter, top = if (navigation != null) 0.dp else 24.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(1f).then(onHeader?.let { Modifier.tap(it, headerLabel, Role.Button) } ?: Modifier), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (overlineContent != null) overlineContent()
+                // Two lines with large text: the version beside the wordmark in Settings stays whole.
+                else Text(wordmarked(overline.uppercase().replace(WORDMARK.uppercase(), WORDMARK)), style = Type.overline, color = overlineColor, maxLines = 2)
+                val shown = if (title == WORDMARK) title else title.uppercase()
+                androidx.compose.foundation.layout.BoxWithConstraints {
+                    Text(
+                        buildAnnotatedString {
+                            // Titles are set in capitals; the wordmark stays lowercase, its slash in the accent.
+                            shown.split('/').forEachIndexed { i, part -> if (i > 0) withStyle(SpanStyle(color = Ink.accent)) { append('/') }; append(part) }
+                        },
+                        // Two lines before a cut: a long route name or large text on a small phone still reads. A word too
+                        // wide for a line ("PROTECTED" on a narrow phone) is set smaller rather than split.
+                        style = wholeWords(shown, Type.headline, maxWidth), color = titleColor, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (sub.isNotEmpty()) Text(sub, style = Type.sub, color = subColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            if (sub.isNotEmpty()) Text(sub, style = Type.sub, color = subColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            action?.invoke()
         }
-        action?.invoke()
+        search?.invoke()
     }
-    search?.invoke()
+    if (!scrollHeader) header()
     belowSearch?.invoke()
     // [bottom] is laid out under the list, never over it: the room it takes is its own measured height.
-    LazyColumn(Modifier.weight(1f), state = state, contentPadding = PaddingValues(bottom = 24.dp), content = content)
+    LazyColumn(Modifier.weight(1f), state = state, contentPadding = PaddingValues(bottom = 24.dp)) {
+        if (scrollHeader) item(key = "screen-header") { Column { header() } }
+        content()
+    }
     bottom?.invoke()
 }
 
@@ -205,10 +220,12 @@ fun OnReselect(tab: Tab, action: suspend () -> Unit) {
 
 @Composable
 fun NavBar(tab: Tab, onTab: (Tab) -> Unit) = ShortNavigationBar(containerColor = Ink.bar, contentColor = Ink.dim) {
+    val room = LocalConfiguration.current.screenWidthDp.dp / Tab.entries.size - 16.dp
+    val labelStyle = wholeWords(Tab.entries.joinToString(" ") { it.label }, Type.caption.copy(fontWeight = FontWeight.Medium, fontSize = 12.sp), room)
     Tab.entries.forEach { t ->
         ShortNavigationBarItem(
             selected = t == tab, onClick = { onTab(t) },
-            icon = { Icon(t.icon, null) }, label = { Text(t.label, style = Type.caption.copy(fontWeight = FontWeight.Medium, fontSize = 12.sp)) },
+            icon = { Icon(t.icon, null) }, label = { Text(t.label, style = labelStyle) },
             colors = ShortNavigationBarItemDefaults.colors(
                 selectedIconColor = Ink.accent, selectedTextColorTopIconPosition = Ink.text, selectedIndicatorColor = Ink.accentContainer,
                 unselectedIconColor = Ink.dim, unselectedTextColor = Ink.dim,

@@ -8,9 +8,12 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
@@ -127,7 +130,7 @@ class TaildropShareActivity : ComponentActivity() {
         Onboarding.init(this)
         // A tap with anything drawn over part of this screen does nothing: what it covers could be the file or the device.
         window.decorView.filterTouchesWhenObscured = true
-        setContent { UnbraidTheme { ShareScreen(model, intent, ::openApp) { finish() } } }
+        setContent { UnbraidTheme { Box(Modifier.background(Ink.ground).imePadding()) { ShareScreen(model, intent, ::openApp) { finish() } } } }
     }
 
     // A tap while another window covers any part of this one is ignored (hiding overlay windows is not the only defence).
@@ -201,6 +204,7 @@ private fun Picker(model: ShareModel, items: List<ShareItem>, dir: app.unbraid.v
         overline = TaildropIntake.overline(items.size), title = "Choose a device", sub = sub,
         navigation = { IconTap(Icons.close, "Close", close) },
         search = if (m.searchable) { { PillField(query, { query = it }, "Search devices", Modifier.padding(horizontal = Gutter, vertical = 8.dp), placeholder = "Search name", form = false) } } else null,
+        scrollHeader = shortScreen(),
     ) {
         if (m.ready.isEmpty()) item { Text("No devices ready to receive right now.", style = Type.body, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)) }
         else {

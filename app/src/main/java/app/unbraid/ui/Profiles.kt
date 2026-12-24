@@ -231,10 +231,11 @@ fun rememberProfileSwitch(ui: Ui): (String) -> Unit {
     asking?.let { target ->
         val close = { asking = null; error = null }
         AlertDialog(
-            onDismissRequest = close, containerColor = Ink.surface, titleContentColor = Ink.text, textContentColor = Ink.dim,
-            title = { Text("Save your current setup first?", style = Type.title) },
+            onDismissRequest = close, containerColor = Ink.surface, textContentColor = Ink.dim,
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                AboveKeyboard()
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Save your current setup first?", style = Type.title, color = Ink.text)
                     Text("No profile holds the routes your apps use now. Without saving, $target replaces them.", style = Type.sub)
                     DialogField(name, { name = it.takeGraphemes(PROFILE_NAME); error = null }, "Save as", PREVIOUS)
                     if (name.isBlank() && setup.profiles.any { it.name.equals(PREVIOUS, ignoreCase = true) })

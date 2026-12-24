@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -612,10 +613,11 @@ internal fun EditRuleSheet(
             DnsRules.canonical(names)?.let(DnsRules::publicEnding)?.let { note -> Text(
                 note, style = Type.caption, color = Ink.accent, modifier = Modifier.padding(horizontal = 24.dp),
             ) }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                Secondary("Delete", { deleting = true }, color = Ink.bad)
+            // Save goes to a line of its own when the three don't fit, rather than being squeezed.
+            FlowRow(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Secondary("Delete", { deleting = true }, Modifier.align(Alignment.CenterVertically), color = Ink.bad)
                 Box(Modifier.weight(1f))
-                Secondary("Cancel", onDismiss, color = Ink.dim)
+                Secondary("Cancel", onDismiss, Modifier.align(Alignment.CenterVertically), color = Ink.dim)
                 // The profile sheet's Save width: the row is as wide as the sheet, so Delete keeps the bottom-left corner.
                 Primary("Save", save, Modifier.widthIn(min = 150.dp).width(IntrinsicSize.Max), enabled = ready)
             }

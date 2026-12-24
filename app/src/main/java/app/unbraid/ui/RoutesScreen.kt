@@ -35,6 +35,7 @@ import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.unit.Density
@@ -503,6 +504,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
         Box(if (adding) Modifier.clearAndSetSemantics {} else Modifier) {
             Screen(
                 state = scroll,
+                scrollHeader = shortScreen(),
                 overline = "",
                 overlineContent = { Status(vpn, switching != null, setup.activeRoutes.count { exitDown(vpn, it) }) },
                 title = if (switching != null) "Switching" else when (vpn.phase) {
@@ -1032,7 +1034,7 @@ private fun RouteRow(
     // Everything about the exit reads together on the right, its address under its server. A long (IPv6) address takes
     // a line of its own under the row; at large text the row stacks, apps above the exit, so nothing is cut away.
     val wide = exit?.first?.ip?.contains(':') == true
-    val stacked = LocalDensity.current.fontScale >= 1.5f
+    val stacked = stackedRows()
     // The default row says more than an exception ("123 apps · 12 chosen", the server): its lines wrap, as its card's did.
     val full = appsLabel != null
     val apps = @Composable {
@@ -1150,7 +1152,7 @@ private fun HomeRow(
     val line = homeLine(tailscale, home.wg?.endpoint?.substringBeforeLast(':'), signIn, devices, approval, paused, wifiName)
     // Paused on a trusted Wi-Fi the Home tunnel carries nothing: the row is drawn as one that isn't lit.
     val inUse = lit && !(paused && !tailscale)
-    val stacked = LocalDensity.current.fontScale >= 1.5f
+    val stacked = stackedRows()
     val shape = RoundedCornerShape(24.dp)
     val apps = @Composable {
         Box(Modifier.size(24.dp).clip(RoundedCornerShape(8.dp)).background(Ink.surfaceTop), Alignment.Center) { Icon(Icons.apps, null, Modifier.size(16.dp), tint = Ink.text) }
@@ -1158,7 +1160,7 @@ private fun HomeRow(
     }
     val where = @Composable { end: Boolean ->
         Text(title,
-            style = Type.title, color = Ink.text, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null)
+            style = Type.title, color = Ink.text, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null)
         // What a tap opens stands out from the rest of the line: the devices, or the sign-in it waits for.
         val rest = line.removePrefix("Tailscale · ").takeIf { it != line }
         // One text, so a narrow row wraps the action onto a second line instead of cutting it.
@@ -1188,6 +1190,13 @@ private fun HomeRow(
             Slot { RouteMark("HM", if (inUse) Ink.route(3) else Ink.dim, Modifier.clearAndSetSemantics {}, hops = 0) }
         }
     }
+}
+
+/** Large text, or a narrow phone with somewhat larger text: a row's apps go above its exit, which side by side is cut. */
+@Composable
+private fun stackedRows(): Boolean {
+    val scale = LocalDensity.current.fontScale
+    return scale >= 1.5f || LocalConfiguration.current.screenWidthDp / scale < 330
 }
 
 /** The apps column of every row on Routes: one width, so the exits and their chips line up. */

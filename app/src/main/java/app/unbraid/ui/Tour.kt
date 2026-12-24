@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -193,15 +196,19 @@ fun TourOverlay(step: Int, appsShown: Boolean, inbound: Boolean, back: () -> Uni
             wide -> 24f.px()
             else -> (target.center.x - noteW / 2).coerceIn(16f.px(), w - 16f.px() - noteW)
         }
-        val gap = 22f.px()
-        // Never under the status bar: with large text a tall note placed above its anchor would reach the clock.
+        val gap = 28f.px() // 6 around the anchor and 22 to the note
         val safeTop = WindowInsets.statusBars.getTop(d) + 8f.px()
-        val below = target != null && target.bottom + gap + noteH < h - 96f.px()
+        val safeBottom = h - WindowInsets.navigationBars.getBottom(d) - 16f.px()
+        // A tall note scrolls on the roomier side of the control it explains.
+        val aboveRoom = (target?.top ?: h) - gap - safeTop
+        val belowRoom = safeBottom - (target?.bottom ?: 0f) - gap
+        val below = target != null && (target.bottom + gap + noteH < h - 96f.px() || belowRoom > aboveRoom)
+        val room = if (target == null) safeBottom - safeTop else if (below) belowRoom else aboveRoom
         val top = when {
-            target == null -> ((h - noteH) / 2).coerceAtLeast(safeTop)
-            below -> target.bottom + 6f.px() + gap
-            else -> (target.top - 6f.px() - gap - noteH).coerceAtLeast(safeTop)
-        }
+            target == null -> (h - noteH) / 2
+            below -> target.bottom + gap
+            else -> target.top - gap - noteH
+        }.coerceAtMost(safeBottom - noteH).coerceAtLeast(safeTop)
         val x by animateFloatAsState(left, motion.defaultSpatialSpec(), label = "noteX")
         val y by animateFloatAsState(top, motion.defaultSpatialSpec(), label = "noteY")
         val leaderX = if (wide) x + 44f.px() else hole.center.x.coerceIn(x + 28f.px(), x + noteW - 28f.px())
@@ -217,9 +224,10 @@ fun TourOverlay(step: Int, appsShown: Boolean, inbound: Boolean, back: () -> Uni
             drawLine(Ink.accent, Offset(leaderX, from), Offset(leaderX, to), 2f.px())
             drawCircle(Ink.accent, 4f.px(), Offset(leaderX, from))
         }
+        val scroll = key(step) { rememberScrollState() }
         Column(
-            Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }.width(with(d) { noteW.toDp() }).onSizeChanged { noteH = it.height }.heightIn(max = with(d) { (h - safeTop - 16f.px()).toDp() })
-                .clip(RoundedCornerShape(20.dp)).background(Ink.surfaceHigh).border(1.dp, Ink.surfaceTop, RoundedCornerShape(20.dp)).verticalScroll(rememberScrollState())
+            Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }.width(with(d) { noteW.toDp() }).onSizeChanged { noteH = it.height }.heightIn(max = with(d) { room.toDp().coerceAtLeast(96.dp) })
+                .clip(RoundedCornerShape(20.dp)).background(Ink.surfaceHigh).border(1.dp, Ink.surfaceTop, RoundedCornerShape(20.dp)).verticalScroll(scroll)
                 .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -243,16 +251,20 @@ fun TourOverlay(step: Int, appsShown: Boolean, inbound: Boolean, back: () -> Uni
 
 /** Progress as route stops: passed ones filled, the current one ringed. */
 @Composable
-fun Progress(n: Int, at: Int, modifier: Modifier = Modifier) = Row(
+fun Progress(n: Int, at: Int, modifier: Modifier = Modifier) = BoxWithConstraints(
     modifier.semantics(mergeDescendants = true) { contentDescription = "Step ${at + 1} of $n" },
-    verticalAlignment = Alignment.CenterVertically,
 ) {
-    repeat(n) { i ->
-        if (i > 0) Box(Modifier.width(if (n > 4) 4.dp else 12.dp).height(2.dp).background(if (i <= at) Ink.accent else Ink.line))
-        Box(
-            Modifier.size(if (i <= at) 8.dp else 6.dp).clip(CircleShape)
-                .then(if (i < at) Modifier.background(Ink.accent) else if (i == at) Modifier.background(Ink.ground).border(2.dp, Ink.accent, CircleShape) else Modifier.border(2.dp, Ink.line, CircleShape)),
-        )
+    val gap = if (n > 4) 4.dp else 12.dp
+    // Beside large buttons on a narrow phone: a count, not the first few stops.
+    if (maxWidth < 8.dp * n + gap * (n - 1)) Text("${at + 1}/$n", style = Type.caption, color = Ink.dim)
+    else Row(verticalAlignment = Alignment.CenterVertically) {
+        repeat(n) { i ->
+            if (i > 0) Box(Modifier.width(gap).height(2.dp).background(if (i <= at) Ink.accent else Ink.line))
+            Box(
+                Modifier.size(if (i <= at) 8.dp else 6.dp).clip(CircleShape)
+                    .then(if (i < at) Modifier.background(Ink.accent) else if (i == at) Modifier.background(Ink.ground).border(2.dp, Ink.accent, CircleShape) else Modifier.border(2.dp, Ink.line, CircleShape)),
+            )
+        }
     }
 }
 
@@ -298,7 +310,8 @@ fun InfoSheet(
         content()
         foot?.let { Text(it, style = Type.caption, color = Ink.dim) }
       }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+        // On a narrow phone or at large text the main button takes a line of its own.
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             later?.let { Secondary(it, onDismiss, color = Ink.text) }
             Row(
                 Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(Ink.accent).clickable(role = Role.Button, onClick = onAction).padding(horizontal = 22.dp),

@@ -82,7 +82,7 @@ private fun ChooseApp(ui: Ui, close: () -> Unit, pick: (AppInfo) -> Unit) {
     val (likely, others) = remember(apps, vpns, q.trim()) { vpns?.let { proxyApps(apps, it, q.trim()) } ?: (emptyList<AppInfo>() to emptyList()) }
     Screen(
         overline = "Providers & servers", title = "Add proxy server", sub = "Choose the app that runs it",
-        navigation = { IconTap(Icons.close, "Close", close) }, search = { SearchField(q, { q = it }, "Find an installed app") },
+        navigation = { IconTap(Icons.close, "Close", close) }, search = { SearchField(q, { q = it }, "Find an installed app") }, scrollHeader = shortScreen(),
     ) {
         fun LazyListScope.list(title: String, list: List<AppInfo>, sub: String?) {
             if (list.isEmpty()) return

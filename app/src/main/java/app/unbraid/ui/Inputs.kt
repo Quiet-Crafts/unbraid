@@ -8,6 +8,8 @@ import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,11 +30,13 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import app.unbraid.APP
 import app.unbraid.vpn.TsLogin
 import androidx.compose.ui.Alignment
@@ -50,6 +54,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.compose.ui.unit.sp
 import app.unbraid.data.BLOCK
@@ -240,16 +245,32 @@ fun SecureWindow() {
     }
 }
 
-/** A confirm dialog. With [secure] its own window is also kept out of screenshots (a dialog is a window of its own). */
+/** Placed in a dialog with a text field: the dialog shrinks to the room above the keyboard, which in landscape covered its buttons. */
+@Composable
+internal fun AboveKeyboard() {
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+    @Suppress("DEPRECATION")
+    SideEffect { window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE) }
+}
+
+/**
+ * A confirm dialog, its title, texts and fields scrolling when there is little room. With [secure] its own window is also kept
+ * out of screenshots (a dialog is a window of its own).
+ */
 @Composable
 fun Prompt(
     title: String, confirm: String, onConfirm: () -> Unit, onDismiss: () -> Unit,
     enabled: Boolean = true, danger: Boolean = false, secure: Boolean = false, content: @Composable ColumnScope.() -> Unit,
 ) = AlertDialog(
-    onDismissRequest = onDismiss, containerColor = Ink.surface, titleContentColor = Ink.text, textContentColor = Ink.dim,
+    onDismissRequest = onDismiss, containerColor = Ink.surface, textContentColor = Ink.dim,
     properties = DialogProperties(securePolicy = if (secure) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit),
-    title = { Text(title, style = Type.title) },
-    text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp), content = content) },
+    text = {
+        AboveKeyboard()
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(title, style = Type.title, color = Ink.text)
+            content()
+        }
+    },
     confirmButton = { Secondary(confirm, onConfirm, color = if (!enabled) Ink.faint else if (danger) Ink.bad else Ink.accent, enabled = enabled) },
     dismissButton = { Secondary("Cancel", onDismiss, color = Ink.dim) },
 )
