@@ -388,17 +388,17 @@ internal fun ruleReady(setup: Setup, rawNames: String, rawServer: String, via: S
 /** What the page says under the rules: which rule wins, what an off tunnel means, and what these names skip. */
 internal const val LOCAL_NAMES_NOTE = "If you and your tailnet both have a rule for the same names, yours is used. " +
     "When a tunnel is off, its names don't resolve: they never go to another server. These names skip $APP's filter; " +
-    "blocked websites stay blocked. Apps set to Direct are outside $APP and use the phone's DNS."
+    "blocked websites stay blocked. Apps kept outside $APP use the phone's DNS."
 
 /** Protection's Private DNS caption, said here too: with Android's Private DNS on, these names are looked up there. */
 internal fun privateDnsNote(host: String) = "Android's Private DNS ($host) does lookups itself, for every app: apps on " +
     "routes skip their routes' DNS. Set it to Automatic in Android settings."
 
 /**
- * As many characters a sheet takes for a name: 64, a label's own length, so a pasted name is never cut down to a shape
- * that happens to be valid. A name a rule can't have is refused by [namesError], not shortened.
+ * As many characters a sheet takes for a name: one more than a name can have, so a pasted name is never cut down to a
+ * shape that happens to be valid. A name a rule can't have is refused by [namesError], not shortened.
  */
-internal const val NAME_TYPED = 64
+internal const val NAME_TYPED = 254
 
 /**
  * As many characters a sheet takes for an address: well past "255.255.255.255", so a pasted value arrives whole and
@@ -544,7 +544,8 @@ internal fun AddRuleSheet(setup: Setup, options: List<String>, onAdd: (DnsRule) 
     val nameError = namesError(setup, names)
     val addressError = serverError(setup, names, server, via)
     val ready = ruleReady(setup, names, server, via)
-    val add: () -> Unit = { DnsRules.canonical(names)?.let { n -> DnsRules.server(server)?.let { s -> onAdd(DnsRule(n, s, via)) } } }
+    // The keyboard's Done too: never past an error the sheet shows.
+    val add: () -> Unit = { if (ready) DnsRules.canonical(names)?.let { n -> DnsRules.server(server)?.let { s -> onAdd(DnsRule(n, s, via)) } } }
     ModalBottomSheet(onDismiss, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text) {
         Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             RuleSheetTitle("Add names", "Answered by your home network, through a home tunnel")
@@ -589,7 +590,7 @@ internal fun EditRuleSheet(
     val nameError = namesError(setup, names, editing = rule.names)
     val addressError = serverError(setup, names, server, via, before = rule)
     val ready = ruleReady(setup, names, server, via, editing = rule.names, before = rule)
-    val save: () -> Unit = { DnsRules.canonical(names)?.let { n -> DnsRules.server(server)?.let { s -> onSave(DnsRule(n, s, via)) } } }
+    val save: () -> Unit = { if (ready) DnsRules.canonical(names)?.let { n -> DnsRules.server(server)?.let { s -> onSave(DnsRule(n, s, via)) } } }
     ModalBottomSheet(onDismiss, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text) {
         Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             RuleSheetTitle("Edit names", "What answers those names, and through which tunnel")

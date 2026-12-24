@@ -860,6 +860,8 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 } + Item("Own DNS server", if (filter.id == app.unbraid.data.Filters.OWN) ownDnsSub(setup) else "https://… (DNS over HTTPS) or tls://… (DNS over TLS)",
                     { dialog = "filter:own" }, selected = filter.id == app.unbraid.data.Filters.OWN) { Radio(filter.id == app.unbraid.data.Filters.OWN) })
                 if (filterDns != null) {
+                    // Your own server at home is asked through the home tunnel, whatever the route.
+                    val atHome = filter.id == app.unbraid.data.Filters.OWN && " · through " in ownDnsSub(setup)
                     val providers = signedIn.mapNotNull { pr -> pr.protection?.takeIf { setup.opt(pr.id, app.unbraid.data.PROTECT) == "on" }?.label }
                     group("Where it applies", listOf(
                         Item("VPN routes", if (filter.routes) "Replaces each provider's own blocking" + (if (providers.isNotEmpty()) " (${providers.joinToString()})" else "")
@@ -872,7 +874,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                             { setFilter { it.copy(directApps = true) } }, selected = filter.directApps) { Radio(filter.directApps) },
                     ))
                     caption(listOfNotNull(
-                        "On VPN routes the filter is asked inside each route's own tunnel.".takeIf { filter.routes },
+                        "On VPN routes the filter is asked inside each route's own tunnel.".takeIf { filter.routes && !atHome },
                         "Apps that pass through can see a VPN is on, which some banking and streaming apps refuse.".takeIf { filter.directApps },
                         if (vpn.lockdown && running) "Block connections without VPN is on, so every app passes through $APP: apps kept outside use the phone's DNS until it is off." else "Each Direct app can be set on its own in Apps.",
                     ).joinToString(" "))

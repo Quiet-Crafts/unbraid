@@ -191,9 +191,11 @@ class LocalNamesTextTest {
     }
 
     @Test fun theFieldsTakeAPastedValueWhole() {
-        // 64 characters of name, 40 of address: past anything a rule can hold, so nothing is silently cut into a shape
+        // 254 characters of name, 40 of address: past anything a rule can hold, so nothing is silently cut into a shape
         // that happens to be valid. What arrives is judged by the fields' errors, not shortened.
-        assertEquals(64, NAME_TYPED)
+        assertEquals(254, NAME_TYPED)
+        val long = "department.user-services.integration.cluster-01.corp.example.internal"
+        assertEquals(long, app.unbraid.data.DnsRules.canonical(long.take(NAME_TYPED)))
         assertEquals(40, SERVER_TYPED)
         assertEquals("Use a name ending like lan or home.arpa", namesError(tsHome, "a".repeat(NAME_TYPED)))
         assertEquals("Use an address like 192.168.1.1", serverError(tsHome, "lan", "192.168.1.1000", "ts"))
