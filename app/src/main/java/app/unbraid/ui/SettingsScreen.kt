@@ -180,13 +180,14 @@ internal fun filterChosen(f: app.unbraid.data.Filter, id: String, value: String 
  * The own DNS server's line: what was typed, then how it is reached when it lives at home (or what that still needs),
  * else that a plain address isn't encrypted.
  */
-internal fun ownDnsSub(s: app.unbraid.data.Setup): String {
+internal fun ownDnsSub(s: app.unbraid.data.Setup, reported: String? = null): String {
     val d = s.prefs.filter.server()
-    val via = d?.let { app.unbraid.vpn.Compiler.homeVia(s, it) }
+    val via = d?.let { app.unbraid.vpn.Compiler.homeVia(s, it, reported = reported) }
     return s.prefs.filter.value + when {
         via == app.unbraid.vpn.Compiler.TS_TAG -> " · through Tailscale"
         via != null -> " · through your home tunnel"
-        d != null && app.unbraid.vpn.Compiler.homeVia(s.copy(home = s.home.copy(tailscale = true)), d) != null -> " · needs Reach your tailnet on, under Tailscale"
+        d != null && app.unbraid.vpn.Compiler.homeVia(s.copy(home = s.home.copy(tailscale = true)), d, reported = reported) != null -> " · needs Reach your tailnet on, under Tailscale"
+        d != null && app.unbraid.vpn.Compiler.filterRule(s, d, reported)?.placed == false -> " · its rule in Local names can't run now"
         d?.tls == null && d?.path == null -> " · not encrypted"
         else -> ""
     }
@@ -857,11 +858,11 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     val on = filter.id == d.id
                     Item(d.name, d.blocks + if (d.id == "nextdns") " · profile ${if (on) filter.value.ifBlank { "not set" } else "needed"}" else "",
                         { if (d.id == "nextdns") dialog = "filter:nextdns" else setFilter { filterChosen(it, d.id) } }, selected = on) { Radio(on) }
-                } + Item("Own DNS server", if (filter.id == app.unbraid.data.Filters.OWN) ownDnsSub(setup) else "https://… (DNS over HTTPS) or tls://… (DNS over TLS)",
+                } + Item("Own DNS server", if (filter.id == app.unbraid.data.Filters.OWN) ownDnsSub(setup, vpn.tsSuffix) else "https://… (DNS over HTTPS) or tls://… (DNS over TLS)",
                     { dialog = "filter:own" }, selected = filter.id == app.unbraid.data.Filters.OWN) { Radio(filter.id == app.unbraid.data.Filters.OWN) })
                 if (filterDns != null) {
                     // Your own server at home is asked through the home tunnel, whatever the route.
-                    val atHome = filter.id == app.unbraid.data.Filters.OWN && " · through " in ownDnsSub(setup)
+                    val atHome = filter.id == app.unbraid.data.Filters.OWN && " · through " in ownDnsSub(setup, vpn.tsSuffix)
                     val providers = signedIn.mapNotNull { pr -> pr.protection?.takeIf { setup.opt(pr.id, app.unbraid.data.PROTECT) == "on" }?.label }
                     group("Where it applies", listOf(
                         Item("VPN routes", if (filter.routes) "Replaces each provider's own blocking" + (if (providers.isNotEmpty()) " (${providers.joinToString()})" else "")

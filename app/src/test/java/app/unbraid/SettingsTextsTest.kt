@@ -29,6 +29,24 @@ class SettingsTextsTest {
         assertEquals("nonsense · not encrypted", line("nonsense"))
     }
 
+    /** A name a rule of yours answers is reached as that rule goes, or not at all while the rule can't run. */
+    @Test fun aFilterARuleNamesSaysHowItIsReached() {
+        fun ruled(via: String, home: app.unbraid.data.Home) = app.unbraid.ui.ownDnsSub(app.unbraid.data.Setup(home = home, prefs = app.unbraid.data.Prefs(
+            filter = Filter(app.unbraid.data.Filters.OWN, "tls://dns.corp.example"), dnsRules = listOf(app.unbraid.data.DnsRule("corp.example", "100.101.1.2", via)))))
+        assertEquals("tls://dns.corp.example · through Tailscale", ruled("ts", app.unbraid.data.Home(tailscale = true)))
+        assertEquals("tls://dns.corp.example · needs Reach your tailnet on, under Tailscale", ruled("ts", app.unbraid.data.Home()))
+        assertEquals("tls://dns.corp.example · its rule in Local names can't run now", ruled("wg", app.unbraid.data.Home()))
+    }
+
+    /** The tailnet moved to another domain than the one allowed: it no longer answers the filter's name, so the rule does. */
+    @Test fun aFilterUnderAFormerTailnetDomainIsTheRules() {
+        val moved = app.unbraid.data.Setup(home = app.unbraid.data.Home(tailscale = true, tsControlUrl = "https://hs.example.org", tsSuffixAllowed = "corp.example",
+            wg = app.unbraid.data.WgPeer(name = "Home", privateKey = "", address = listOf("10.0.0.2/32"), publicKey = "", endpoint = "", allowedIps = listOf("10.0.0.0/24"))),
+            prefs = app.unbraid.data.Prefs(filter = Filter(app.unbraid.data.Filters.OWN, "tls://dns.corp.example"), dnsRules = listOf(app.unbraid.data.DnsRule("corp.example", "10.0.0.1", "wg"))))
+        assertEquals("tls://dns.corp.example · through Tailscale", app.unbraid.ui.ownDnsSub(moved, "corp.example"))
+        assertEquals("tls://dns.corp.example · through your home tunnel", app.unbraid.ui.ownDnsSub(moved, "new.example"))
+    }
+
     @Test fun firstChoiceSwitchesVpnRoutesOn() {
         val f = filterChosen(Filter(), "quad9")
         assertEquals("quad9", f.id); assertTrue(f.routes)

@@ -58,7 +58,7 @@ object Filters {
 
     /**
      * The user's own server: "https://host[:port]/path", "tls://host[:port]" or a plain IPv4 address (not encrypted).
-     * A host name is looked up through the same route (see the compiler); null when it isn't one of these.
+     * A host name is looked up by the name rule that answers it, else through the same route (see the compiler); null when it isn't one of these.
      */
     fun own(text: String): Dns? {
         val t = text.trim()
