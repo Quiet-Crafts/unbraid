@@ -35,7 +35,7 @@ internal fun tileTap(running: Boolean, alwaysOn: Boolean, prepared: () -> Boolea
     else -> TileTap.OpenApp
 }
 
-/** With Always-on, Android brings the VPN straight back: only its own settings can turn it off, so no Disconnect is offered. */
+/** With Always-on, disconnecting is left to Android's settings, as the Routes page does: that is where Always-on itself is turned off. */
 internal fun offersDisconnect(alwaysOn: Boolean) = !alwaysOn
 
 /**
