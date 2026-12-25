@@ -19,6 +19,7 @@ def exe(path, body):
     os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
 
 
+@unittest.skipUnless(os.path.exists(SCRIPT), "release.sh is not part of the public repository")
 class Publish(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

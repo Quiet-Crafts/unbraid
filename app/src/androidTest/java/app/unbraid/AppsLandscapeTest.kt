@@ -12,6 +12,7 @@ import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
+import app.unbraid.data.DIRECT
 import app.unbraid.ui.Onboarding
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -37,6 +38,8 @@ class AppsLandscapeTest {
                 context.getSharedPreferences("unbraid_ui", Context.MODE_PRIVATE).edit()
                     .putBoolean("disclosure_accepted", true).apply()
             }
+            // A clean install opens on the sign-in page, without the Apps tab: use the app without a provider, as "Tailscale only" does.
+            Unbraid.store.update { if (it.untouched) it.copy(home = it.home.copy(tailscale = true), routes = emptyList(), defaultRoute = DIRECT) else it }
             val activity = instrumentation.startActivitySync(
                 Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
