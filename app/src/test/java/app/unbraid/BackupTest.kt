@@ -728,6 +728,17 @@ class BackupTest {
         assertEquals(listOf("s1"), moved.restoredFrom(b.setup, null, 0, b.keys)!!.servers.filter { it.keyless }.map { it.id })
     }
 
+    /** A Tailscale exit typed by its device's name is saved and restored as typed: it once kept the whole setup from being saved. */
+    @Test fun anExitTypedByItsDevicesNameIsSaved() {
+        for (name in listOf("nas", "Home-Mac_2", "nas.tail1234.ts.net")) {
+            val s = Setup(routes = listOf(Route("nl", Location("nord", 153, "NL", "Netherlands")), Route("t", tsExit = name, tsName = name)),
+                defaultRoute = "nl", apps = mapOf("org.a" to "t"), home = Home(tailscale = true))
+            val c = Backup.read(Backup.export(s, "3.8.2", 0))
+            assertEquals(name, c.setup.route("t")!!.tsExit)
+            assertEquals("t", Setup().restoredFrom(c.setup, null, 0)!!.apps["org.a"])
+        }
+    }
+
     /** The profile in use is saved as it is now, not as it was when last switched to: its old default route may be gone. */
     @Test fun theProfileInUseIsSavedWithItsLatestChanges() {
         val nl = Route("nl", Location("nord", 153, "NL", "Netherlands")); val us = Route("us", Location("nord", 228, "US", "United States"))

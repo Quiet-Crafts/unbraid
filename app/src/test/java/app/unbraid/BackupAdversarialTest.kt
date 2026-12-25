@@ -168,12 +168,12 @@ class BackupAdversarialTest {
         assertEquals("", here.restoredFrom(c.setup, null, 0)!!.route("se")!!.loc.pinned!!.ip)
     }
 
-    /** The filter's own app choices count as app choices; a Tailscale exit is an address; file text never brings invisible characters. */
+    /** The filter's own app choices count as app choices; a Tailscale exit is an address or a name the picker takes; file text never brings invisible characters. */
     @Test fun fileTextIsBoundedWhereverItIsShown() {
         assertEquals(Reason.Invalid, reason { Backup.read(Backup.export(phone.copy(prefs = phone.prefs.copy(filter = phone.prefs.filter.copy(apps = mapOf("not a package" to true)))), "3.0.2", 0)) })
         val ts = { exit: String -> phone.copy(routes = phone.routes + Route("t", tsExit = exit)) }
-        for (ok in listOf("100.101.102.103", "fd7a:115c:a1e0::1")) Backup.read(Backup.export(ts(ok), "3.0.2", 0))
-        for (bad in listOf("100.64.0.1‮", "‮100.64.0.1", "node.example", "100.64.0.0/10", "1.2.3", ":::", "::::", "1::2::3", "fd7a::115c::1", "12345::1", " 100.64.0.1", "fe80::1%wlan0"))
+        for (ok in listOf("100.101.102.103", "fd7a:115c:a1e0::1", "nas", "node.example")) Backup.read(Backup.export(ts(ok), "3.0.2", 0))
+        for (bad in listOf("100.64.0.1‮", "‮100.64.0.1", "100.64.0.0/10", "1.2.3", ":::", "::::", "1::2::3", "fd7a::115c::1", "12345::1", " 100.64.0.1", "fe80::1%wlan0", "", "my nas", "nas\n", "nas\u202E", "-nas", "nas/24", "nás", "256.1.1.1", "n".repeat(64)))
             assertEquals(bad, Reason.Invalid, reason { Backup.read(Backup.export(ts(bad), "3.0.2", 0)) })
         // As the exit in use too: the compiler would pass it to Tailscale, which finds no node by that text.
         assertEquals(Reason.Invalid, reason { Backup.read(Backup.export(ts(":::").copy(defaultRoute = "t"), "3.0.2", 0)) })

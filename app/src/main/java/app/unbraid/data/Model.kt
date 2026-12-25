@@ -144,6 +144,17 @@ data class Socks5Profile(
     }
 }
 
+private val nodeName = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
+private val dotted = Regex("[0-9.]+")
+
+/**
+ * What can be typed as a Tailscale exit node, and so what a backup may hold: a node name, or a Tailscale address
+ * (100.64.0.0/10, so the second octet is 64 to 127).
+ */
+internal fun validNode(s: String) = nodeName.matches(s) && (!dotted.matches(s) || s.split('.').mapNotNull { it.toIntOrNull()?.takeIf { n -> n in 0..255 } }.let { o ->
+    o.size == 4 && s.count { it == '.' } == 3 && o[0] == 100 && o[1] in 64..127
+})
+
 /**
  * One exit. Exactly one source: a provider [loc], an imported [wg]/[ovpn]/[ss]/[socks5] server, or [tsExit] — a Tailscale
  * exit node (name or 100.x address) reached through the built-in Tailscale client.

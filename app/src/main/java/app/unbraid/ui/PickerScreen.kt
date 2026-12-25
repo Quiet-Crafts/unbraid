@@ -183,14 +183,6 @@ internal fun pendingNote(protocol: String?, blocking: Pair<String, Boolean>?): S
     return if (parts.isEmpty()) null else "${parts.joinToString(" and ")}: tap a location to use ${if (parts.size == 1) "it" else "them"}. Close keeps the route as it is."
 }
 
-private val nodeName = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
-private val dotted = Regex("[0-9.]+")
-
-/** A node name, or a Tailscale address: 100.64.0.0/10, so the second octet is 64 to 127. */
-private fun validNode(s: String) = nodeName.matches(s) && (!dotted.matches(s) || s.split('.').mapNotNull { it.toIntOrNull()?.takeIf { n -> n in 0..255 } }.let { o ->
-    o.size == 4 && s.count { it == '.' } == 3 && o[0] == 100 && o[1] in 64..127
-})
-
 /** Most servers a manual list shows; NordVPN's comes from its recommendations, best 20 only. */
 private const val SERVER_LIMIT = 200
 
@@ -568,7 +560,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
             val devices = nodes.filter { hit(it.name) || hit(it.ip) }
             val own = savedServers.filter { hit(it.name) || hit(it.kind) }
             val proxy = proxies.filter { hit(it.name) || hit(it.kind) }
-            val typed = query.takeIf { setup.tailscale && validNode(it) && vpn.tsExitNodes.none { n -> n.ip == it || n.name.equals(it, true) } }
+            val typed = query.takeIf { setup.tailscale && app.unbraid.data.validNode(it) && vpn.tsExitNodes.none { n -> n.ip == it || n.name.equals(it, true) } }
             if (devices.isEmpty() && own.isEmpty() && proxy.isEmpty() && typed == null) item(key = "noMatches") { Text("No matches", style = Type.sub, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)) }
             proxies(proxy, add = false)
             if (devices.isNotEmpty() || typed != null) tailscale(devices, searching = true, typed = typed)

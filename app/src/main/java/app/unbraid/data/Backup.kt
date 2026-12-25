@@ -476,8 +476,8 @@ object Backup {
      */
     private fun plainName(n: String) = n.isNotBlank() && n.length <= 256 && Manual.cleanName(n, 256) == n
 
-    /** A Tailscale exit node as unbraid saves it: its tailnet address, IPv4 or IPv6. */
-    private fun tsAddress(a: String) = a == a.trim() && (app.unbraid.vpn.Compiler.ipv4(a)?.second == 32 && '/' !in a || WgConf.ipv6(a))
+    /** A Tailscale exit node as unbraid saves it: its tailnet address, IPv4 or IPv6, or its name as typed in the picker. */
+    private fun tsNode(a: String) = validNode(a) || a == a.trim() && (app.unbraid.vpn.Compiler.ipv4(a)?.second == 32 && '/' !in a || WgConf.ipv6(a))
 
     /** A website as unbraid keeps it: as [Sites.clean] writes it, or as an older version saved it (labels of letters, digits and hyphens, the last not all digits). */
     private val LABEL = Regex("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
@@ -503,7 +503,7 @@ object Backup {
             need(r.wgIdentity == null && n <= 1, "a route has more than one exit")
             if (n == 0) need(Providers.get(r.loc.provider) != null, "a route uses a provider this unbraid doesn't know")
             // Its node's name and its place are never refused, as older versions kept them unchecked; what is only shown is cleaned ([shown]).
-            r.tsExit?.let { need(tsAddress(it), "a Tailscale route is damaged") }
+            r.tsExit?.let { need(tsNode(it), "a Tailscale route is damaged") }
             // A route saved without keys gets them back only through its own server, which must be saved without them too.
             val own = r.own?.let(serverById::get)
             need(r.keyless == (own?.keyless == true) && (!r.keyless || (n == 1 && r.tsExit == null)), "a route and its own server don't match")
