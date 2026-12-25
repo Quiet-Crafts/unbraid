@@ -908,6 +908,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 val routes = s.activeRoutes.mapTo(HashSet()) { it.id }
                 if (listOf(applied, before).any { LinkPicker.leavesDirect(it, s, routes, lastInput?.tsSuffix, store.tsSuffix) } || LinkPicker.tightensDisguise(applied, s)) 0L else 400L
             }.onEach { (s, a) ->
+                if (!s.tailscale) tsLoginApp.value = null // signed out or turned off: the yes for that sign-in goes with it
                 val allowed = s.activeRoutes.filter { it.imported && Health.eligible(it) }.map { it.id }.toSet()
                 state.update { it.copy(notAnswering = it.notAnswering intersect allowed) }
                 // Not awaited: a slow provider must never hold up the next edit (which may have to block an app at once).
