@@ -1,0 +1,222 @@
+diff --git a/device/allowedips.go b/device/allowedips.go
+index 5e809a1..eed7487 100644
+--- a/device/allowedips.go
++++ b/device/allowedips.go
+@@ -12,6 +12,7 @@ import (
+ 	"math/bits"
+ 	"net"
+ 	"net/netip"
++	"slices"
+ 	"sync"
+ 	"unsafe"
+ )
+@@ -208,6 +209,8 @@ type AllowedIPs struct {
+ 	IPv4  *trieEntry
+ 	IPv6  *trieEntry
+ 	mutex sync.RWMutex
++	// noDefault are networks whose addresses never fall back to a default route ([Device.SetNoDefault]).
++	noDefault []netip.Prefix
+ }
+ 
+ func (table *AllowedIPs) EntriesForPeer(peer *Peer, cb func(prefix netip.Prefix) bool) {
+@@ -319,14 +322,39 @@ func (table *AllowedIPs) insertLocked(prefix netip.Prefix, peer *Peer) {
+ 	}
+ }
+ 
++// SetNoDefault names networks that a default route (0.0.0.0/0, ::/0) never stands in for: an address in one with no
++// closer entry has no peer. A network stays named for the device's life: what was already under way to one that is gone
++// must not move to the default route either.
++func (device *Device) SetNoDefault(networks []netip.Prefix) {
++	device.allowedips.mutex.Lock()
++	defer device.allowedips.mutex.Unlock()
++	for _, network := range networks {
++		if !slices.Contains(device.allowedips.noDefault, network) {
++			device.allowedips.noDefault = append(device.allowedips.noDefault, network)
++		}
++	}
++}
++
++func (table *AllowedIPs) lookup(root *trieEntry, ip []byte) *Peer {
++	if root != nil && root.cidr == 0 && root.peer != nil {
++		addr, _ := netip.AddrFromSlice(ip)
++		for _, network := range table.noDefault {
++			if network.Contains(addr) {
++				return root.child[root.choose(ip)].lookup(ip)
++			}
++		}
++	}
++	return root.lookup(ip)
++}
++
+ func (table *AllowedIPs) Lookup(ip []byte) *Peer {
+ 	table.mutex.RLock()
+ 	defer table.mutex.RUnlock()
+ 	switch len(ip) {
+ 	case net.IPv6len:
+-		return table.IPv6.lookup(ip)
++		return table.lookup(table.IPv6, ip)
+ 	case net.IPv4len:
+-		return table.IPv4.lookup(ip)
++		return table.lookup(table.IPv4, ip)
+ 	default:
+ 		panic(errors.New("looking up unknown address type"))
+ 	}
+diff --git a/device/allowedips_test.go b/device/allowedips_test.go
+index a4b08a3..f2febb2 100644
+--- a/device/allowedips_test.go
++++ b/device/allowedips_test.go
+@@ -302,3 +302,29 @@ func TestTrieIPv6(t *testing.T) {
+ 	remove(a, 0x24446800, 0xf0e40800, 0xeeaebeef, 0, 98)
+ 	assertNEQ(a, 0x24446800, 0xf0e40800, 0xeeaebeef, 0x10101010)
+ }
++
++func TestLookupNoDefault(t *testing.T) {
++	device := &Device{}
++	table := &device.allowedips
++	exit, router, host := &Peer{}, &Peer{}, &Peer{}
++	table.Insert(netip.MustParsePrefix("0.0.0.0/0"), exit)
++	table.Insert(netip.MustParsePrefix("10.1.0.0/24"), router)
++	table.Insert(netip.MustParsePrefix("100.64.0.5/32"), host)
++	check := func(ip string, want *Peer) {
++		t.Helper()
++		if got := table.Lookup(netip.MustParseAddr(ip).AsSlice()); got != want {
++			t.Errorf("%s: wrong peer", ip)
++		}
++	}
++	check("100.64.0.9", exit)
++	device.SetNoDefault([]netip.Prefix{netip.MustParsePrefix("100.64.0.0/16"), netip.MustParsePrefix("10.1.0.0/24")})
++	check("100.64.0.9", nil)
++	check("100.64.0.5", host)
++	check("10.1.0.7", router)
++	check("9.9.9.9", exit)
++	table.Remove(netip.MustParsePrefix("10.1.0.0/24"), router)
++	check("10.1.0.7", nil)
++	check("10.1.1.7", exit)
++	device.SetNoDefault([]netip.Prefix{netip.MustParsePrefix("100.64.0.0/16")}) // the network itself is gone
++	check("10.1.0.7", nil)
++}
+diff --git a/tun/netstack/tun.go b/tun/netstack/tun.go
+index eb4d2a7..27ac9ed 100644
+--- a/tun/netstack/tun.go
++++ b/tun/netstack/tun.go
+@@ -47,6 +47,7 @@ type netTun struct {
+ 	events         chan tun.Event
+ 	notifyHandle   *channel.NotificationHandle
+ 	incomingPacket chan *buffer.View
++	closed         chan struct{}
+ 	mtu            int
+ 	dnsServers     []netip.Addr
+ 	hasV4, hasV6   bool
+@@ -66,6 +67,7 @@ func CreateNetTUN(localAddresses, dnsServers []netip.Addr, mtu int) (tun.Device,
+ 		stack:          stack.New(opts),
+ 		events:         make(chan tun.Event, 10),
+ 		incomingPacket: make(chan *buffer.View),
++		closed:         make(chan struct{}),
+ 		dnsServers:     dnsServers,
+ 		mtu:            mtu,
+ 	}
+@@ -133,9 +135,11 @@ func (tun *netTun) Events() <-chan tun.Event {
+ }
+ 
+ func (tun *netTun) Read(buf [][]byte, sizes []int, offset int) (int, error) {
+-	view, ok := <-tun.incomingPacket
+-	if !ok {
++	var view *buffer.View
++	select {
++	case <-tun.closed:
+ 		return 0, os.ErrClosed
++	case view = <-tun.incomingPacket:
+ 	}
+ 
+ 	n, err := view.Read(buf[0][offset:])
+@@ -175,7 +179,11 @@ func (tun *netTun) WriteNotify() {
+ 	view := pkt.ToView()
+ 	pkt.DecRef()
+ 
+-	tun.incomingPacket <- view
++	select {
++	case tun.incomingPacket <- view:
++	case <-tun.closed:
++		view.Release()
++	}
+ }
+ 
+ // Close tears the device down. It is safe to call more than once and from
+@@ -185,6 +193,9 @@ func (tun *netTun) WriteNotify() {
+ // the whole process down with a close of closed channel panic.
+ func (tun *netTun) Close() error {
+ 	tun.closeOnce.Do(func() {
++		// First, so that no packet waits for a reader while the stack is taken down. incomingPacket itself stays
++		// open: a packet may still be on its way into it.
++		close(tun.closed)
+ 		tun.stack.RemoveNIC(1)
+ 		tun.stack.Close()
+ 		tun.ep.RemoveNotify(tun.notifyHandle)
+@@ -193,10 +204,6 @@ func (tun *netTun) Close() error {
+ 		if tun.events != nil {
+ 			close(tun.events)
+ 		}
+-
+-		if tun.incomingPacket != nil {
+-			close(tun.incomingPacket)
+-		}
+ 	})
+ 
+ 	return nil
+@@ -459,10 +466,13 @@ func (pc *PingConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
+ 	pc.wq.EventRegister(&e)
+ 	defer pc.wq.EventUnregister(&e)
+ 
+-	select {
+-	case <-pc.deadline.C:
+-		return 0, nil, os.ErrDeadlineExceeded
+-	case <-notifyCh:
++	// The answer may have come before this read registered: nothing is notified for it then.
++	if pc.ep.Readiness(waiter.EventIn) == 0 {
++		select {
++		case <-pc.deadline.C:
++			return 0, nil, os.ErrDeadlineExceeded
++		case <-notifyCh:
++		}
+ 	}
+ 
+ 	w := tcpip.SliceWriter(p)
+diff --git a/tun/netstack/tun_pending_test.go b/tun/netstack/tun_pending_test.go
+new file mode 100644
+index 0000000..02dbf4a
+--- /dev/null
++++ b/tun/netstack/tun_pending_test.go
+@@ -0,0 +1,33 @@
++package netstack
++
++import (
++	"net/netip"
++	"testing"
++	"time"
++)
++
++// A packet still waiting for a reader when the device closes is dropped with it.
++func TestCloseWithPendingPacket(t *testing.T) {
++	dev, network, err := CreateNetTUN([]netip.Addr{netip.MustParseAddr("100.64.0.1")}, nil, 1280)
++	if err != nil {
++		t.Fatal(err)
++	}
++	conn, err := network.DialUDPAddrPort(netip.AddrPort{}, netip.MustParseAddrPort("100.64.0.2:9"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	written := make(chan struct{})
++	go func() {
++		defer close(written)
++		_, _ = conn.Write([]byte("x"))
++	}()
++	time.Sleep(50 * time.Millisecond) // nobody reads: the write is stuck by now
++	if err := dev.Close(); err != nil {
++		t.Fatal(err)
++	}
++	select {
++	case <-written:
++	case <-time.After(5 * time.Second):
++		t.Fatal("the packet's sender is still waiting")
++	}
++}

@@ -4,7 +4,9 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SB=${WORK:-$HOME/.cache/unbraid-libbox}/sing-box
-TAGS=$(sed -n 's/.*-tags \([^ ]*\).*/\1/p' "$ROOT/tools/build-libbox.sh")
+TAGS=$(sed -n 's/^TAGS=//p' "$ROOT/tools/build-libbox.sh")
+# One plain list, else go list would quietly read too few modules (and licences) for the engine.
+[[ $TAGS =~ ^[a-z0-9_,]+$ ]] || { echo "no build tags found in build-libbox.sh"; exit 1; }
 export GOTOOLCHAIN=go1.26.12 GOFLAGS=-mod=mod
 OUT="$ROOT/app/src/main/assets/notices.txt"
 mkdir -p "$(dirname "$OUT")"
@@ -23,9 +25,11 @@ deps '{{.Dir}}' > "$PKGS" # folders of the packages actually linked
   # The Java bindings: gobind's generated code links the gomobile in sing-box's go.mod.
   v=$(awk '$1 == "github.com/sagernet/gomobile" {print $2}' "$SB/go.mod"); d=$(go env GOMODCACHE)/github.com/sagernet/gomobile@$v
   echo; echo "=== github.com/sagernet/gomobile $v (Java bindings)"; cat "$d/$(licence "$d")"
-  deps '{{with .Module}}{{.Path}} {{or .Version "-"}} {{.Dir}}{{end}}' | while read -r p v d; do
+  # A replaced module is named with what replaced it: its licence is read from there.
+  deps '{{with .Module}}{{.Path}} {{or .Version "-"}} {{with .Replace}}{{.Path}}{{with .Version}}@{{.}}{{end}}{{else}}-{{end}} {{.Dir}}{{end}}' | while read -r p v r d; do
       [ "$v" = - ] && v= # the main module (sing-box) has no version
-      echo; echo "=== $p${v:+ $v}"
+      [ "$r" = - ] && r=
+      echo; echo "=== $p${v:+ $v}${r:+, replaced by $r}"
       show "$d/$(licence "$d")"
       # NOTICE/COPYRIGHT files, and the licences in subfolders that hold (or sit above) linked code.
       { find "$d" -maxdepth 1 -type f \( -iname 'NOTICE*' -o -iname 'COPYRIGHT*' \)

@@ -1,0 +1,1856 @@
+diff --git a/client/embed/dns.go b/client/embed/dns.go
+new file mode 100644
+index 0000000..99fc44e
+--- /dev/null
++++ b/client/embed/dns.go
+@@ -0,0 +1,88 @@
++package embed
++
++import (
++	"errors"
++	"net/netip"
++	"strings"
++
++	"github.com/miekg/dns"
++
++	mgmProto "github.com/netbirdio/netbird/shared/management/proto"
++)
++
++// DNSRoute says who answers Domain and the names under it: the first usable of Servers. Without any it is a record kept
++// in management, which NetBird answers itself: Domain alone then, or with "*." in front the names under it.
++type DNSRoute struct {
++	Domain  string
++	Servers []netip.AddrPort
++}
++
++// DNSRoutes lists the names of the current network map that have an answer of their own. Left out are the peers' own
++// names, which the status has, and the nameservers for every other name.
++func (c *Client) DNSRoutes() ([]DNSRoute, error) {
++	engine, err := c.getEngine()
++	if err != nil {
++		return nil, err
++	}
++	state := c.recorder.GetFullStatus()
++	peers := map[string]bool{recordName(state.LocalPeerState.FQDN): true}
++	for _, p := range state.Peers {
++		peers[recordName(p.FQDN)] = true
++	}
++	return dnsRoutes(engine.MapDNS(), peers), nil
++}
++
++func recordName(name string) string {
++	return strings.ToLower(strings.TrimSuffix(name, "."))
++}
++
++func dnsRoutes(config *mgmProto.DNSConfig, peers map[string]bool) []DNSRoute {
++	if !config.GetServiceEnable() {
++		return nil
++	}
++	var routes []DNSRoute
++	// By record, not by zone: a zone may be a public domain with a few names of its own in it.
++	seen := map[string]bool{}
++	for _, zone := range config.GetCustomZones() {
++		for _, record := range zone.GetRecords() {
++			if name := recordName(record.GetName()); !peers[name] && !seen[name] {
++				seen[name] = true
++				routes = append(routes, DNSRoute{Domain: name})
++			}
++		}
++	}
++	for _, group := range config.GetNameServerGroups() {
++		var servers []netip.AddrPort
++		for _, ns := range group.GetNameServers() {
++			if ip, err := netip.ParseAddr(ns.GetIP()); err == nil {
++				servers = append(servers, netip.AddrPortFrom(ip, uint16(ns.GetPort())))
++			}
++		}
++		if len(servers) == 0 {
++			continue
++		}
++		for _, domain := range group.GetDomains() {
++			routes = append(routes, DNSRoute{Domain: domain, Servers: servers})
++		}
++	}
++	return routes
++}
++
++// ExchangeDNS answers from the records kept in management. A name without one doesn't exist here: no nameserver is
++// asked, which is for the app's own rules. A CNAME that leads outside those records gets a server failure with the
++// chain so far.
++func (c *Client) ExchangeDNS(message *dns.Msg) (*dns.Msg, error) {
++	engine, err := c.getEngine()
++	if err != nil {
++		return nil, err
++	}
++	server := engine.LocalDNS()
++	if server == nil {
++		return nil, ErrEngineNotStarted
++	}
++	reply := server.LocalAnswer(message)
++	if reply == nil {
++		return nil, errors.New("no answer from NetBird's records")
++	}
++	return reply, nil
++}
+diff --git a/client/embed/embed.go b/client/embed/embed.go
+index 5905c1c..df0dd02 100644
+--- a/client/embed/embed.go
++++ b/client/embed/embed.go
+@@ -21,6 +21,7 @@ import (
+ 	"github.com/netbirdio/netbird/client/internal/peer"
+ 	"github.com/netbirdio/netbird/client/internal/profilemanager"
+ 	"github.com/netbirdio/netbird/client/mdm"
++	"github.com/netbirdio/netbird/client/netevents"
+ 	nbssh "github.com/netbirdio/netbird/client/ssh"
+ 	"github.com/netbirdio/netbird/client/system"
+ 	"github.com/netbirdio/netbird/shared/management/domain"
+@@ -45,21 +46,38 @@ type PeerConnStatus = peer.ConnStatus
+ 
+ // Client manages a netbird embedded client instance.
+ type Client struct {
+-	deviceName string
+-	config     *profilemanager.Config
+-	mu         sync.Mutex
+-	cancel     context.CancelFunc
+-	setupKey   string
+-	jwtToken   string
+-	connect    *internal.ConnectClient
+-	recorder   *peer.Status
++	interfaceDiscover InterfaceDiscover
++	pinnedExit        string
++	netEvents         *netevents.Manager
++	deviceName        string
++	config            *profilemanager.Config
++	mu                sync.Mutex
++	cancel            context.CancelFunc
++	setupKey          string
++	jwtToken          string
++	connect           *internal.ConnectClient
++	recorder          *peer.Status
++	// loginStatus reads the run loop's state: whether management turned this peer's login down.
++	loginStatus func() internal.StatusType
+ 	// inMemoryState is set when no StatePath was given in netstack mode,
+ 	// where the client changes nothing on the host that needs restoring.
+ 	inMemoryState bool
+ }
+ 
++// InterfaceDiscover lists the host's network interfaces, one per line, in the Android client's format:
++// "name index mtu up broadcast loopback pointToPoint multicast | addr/prefix addr/prefix".
++type InterfaceDiscover interface {
++	IFaces() (string, error)
++}
++
+ // Options configures a new Client.
+ type Options struct {
++	// PinnedExitNode is the network ID of the only exit node this peer may use: no other one is ever selected,
++	// whatever management auto-applies, and none while it isn't offered. Empty leaves the selection to management.
++	PinnedExitNode string
++	// InterfaceDiscover supplies the host's interfaces for ICE candidates on Android, where an app can't list
++	// them through Go (netlink is closed to apps). Nil leaves the default.
++	InterfaceDiscover InterfaceDiscover
+ 	// DeviceName is this peer's name in the network
+ 	DeviceName string
+ 	// SetupKey is used for authentication
+@@ -142,26 +160,15 @@ type Performance struct {
+ 	MaxBatchSize *uint32
+ }
+ 
+-// validateCredentials checks that exactly one credential type is provided
++// validateCredentials checks that a credential is provided, and at most one of SetupKey and JWTToken. A PrivateKey
++// may come with either: it names the peer, and the other registers that peer when management doesn't know it yet.
+ func (opts *Options) validateCredentials() error {
+-	credentialsProvided := 0
+-	if opts.SetupKey != "" {
+-		credentialsProvided++
+-	}
+-	if opts.JWTToken != "" {
+-		credentialsProvided++
+-	}
+-	if opts.PrivateKey != "" {
+-		credentialsProvided++
++	if opts.SetupKey != "" && opts.JWTToken != "" {
++		return fmt.Errorf("only one of SetupKey or JWTToken can be specified")
+ 	}
+-
+-	if credentialsProvided == 0 {
++	if opts.SetupKey == "" && opts.JWTToken == "" && opts.PrivateKey == "" {
+ 		return fmt.Errorf("one of SetupKey, JWTToken, or PrivateKey must be provided")
+ 	}
+-	if credentialsProvided > 1 {
+-		return fmt.Errorf("only one of SetupKey, JWTToken, or PrivateKey can be specified")
+-	}
+-
+ 	return nil
+ }
+ 
+@@ -261,12 +268,16 @@ func New(opts Options) (*Client, error) {
+ 		wgbackend.SetMaxBatchSizeOverride(*opts.Performance.MaxBatchSize)
+ 	}
+ 
++	recorder := peer.NewRecorder(config.ManagementURL.String())
+ 	return &Client{
+-		deviceName: opts.DeviceName,
+-		setupKey:   opts.SetupKey,
+-		jwtToken:   opts.JWTToken,
+-		config:     config,
+-		recorder:   peer.NewRecorder(config.ManagementURL.String()),
++		interfaceDiscover: opts.InterfaceDiscover,
++		pinnedExit:        opts.PinnedExitNode,
++		netEvents:         netevents.NewManager(recorder),
++		deviceName:        opts.DeviceName,
++		setupKey:          opts.SetupKey,
++		jwtToken:          opts.JWTToken,
++		config:            config,
++		recorder:          recorder,
+ 		// Without a path the default would be the installed agent's state
+ 		// file, which this client must neither read nor overwrite.
+ 		inMemoryState: opts.StatePath == "" && !opts.NoUserspace,
+@@ -283,6 +294,9 @@ func (c *Client) Start(startCtx context.Context) error {
+ 	}
+ 
+ 	ctx, cancel := context.WithCancel(internal.CtxInitState(context.Background()))
++	// Login and the engine start run on ctx: giving up on startCtx must end them too, not only the wait below.
++	stopStartCancellation := context.AfterFunc(startCtx, cancel)
++	defer stopStartCancellation()
+ 	defer func() {
+ 		if c.connect == nil {
+ 			cancel()
+@@ -301,7 +315,10 @@ func (c *Client) Start(startCtx context.Context) error {
+ 	if err, _ := authClient.Login(ctx, c.setupKey, c.jwtToken); err != nil {
+ 		return fmt.Errorf("login: %w", err)
+ 	}
+-	var connectOpts []internal.ConnectClientOption
++	connectOpts := []internal.ConnectClientOption{internal.WithNetEvents(c.netEvents), internal.WithPinnedExitNode(c.pinnedExit)}
++	if c.interfaceDiscover != nil {
++		connectOpts = append(connectOpts, internal.WithInterfaceDiscover(c.interfaceDiscover))
++	}
+ 	if c.inMemoryState {
+ 		connectOpts = append(connectOpts, internal.WithInMemoryState())
+ 	}
+@@ -337,6 +354,7 @@ func (c *Client) Start(startCtx context.Context) error {
+ 
+ 	c.connect = client
+ 	c.cancel = cancel
++	c.loginStatus = internal.CtxGetState(ctx).CurrentStatus
+ 
+ 	return nil
+ }
+diff --git a/client/embed/embed_test.go b/client/embed/embed_test.go
+index 30ad346..e52045a 100644
+--- a/client/embed/embed_test.go
++++ b/client/embed/embed_test.go
+@@ -15,6 +15,7 @@ import (
+ 	"github.com/netbirdio/netbird/management/internals/controllers/peerliveness/peerlivenesstest"
+ 	"github.com/netbirdio/netbird/management/internals/modules/peers"
+ 	"github.com/netbirdio/netbird/management/internals/modules/peers/ephemeral/manager"
++	"github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service"
+ 	"github.com/netbirdio/netbird/management/internals/server/config"
+ 	nbgrpc "github.com/netbirdio/netbird/management/internals/shared/grpc"
+ 	mgmt "github.com/netbirdio/netbird/management/server"
+@@ -151,6 +152,10 @@ func startManagement(t *testing.T, signalAddr string) string {
+ 	accountManager, err := mgmt.BuildManager(context.Background(), cfg, testStore, networkMapController, jobManager, nil, "", eventStore, nil, false, iv, metrics, settingsMockManager, permissionsManager, false, cacheStore, peerLiveness)
+ 	require.NoError(t, err)
+ 
++	serviceManager := service.NewMockManager(ctrl)
++	serviceManager.EXPECT().GetServiceIDByTargetID(gomock.Any(), gomock.Any(), gomock.Any()).Return("", nil).AnyTimes()
++	accountManager.SetServiceManager(serviceManager)
++
+ 	secretsManager, err := nbgrpc.NewTimeBasedAuthSecretsManager(updateManager, cfg.TURNConfig, cfg.Relay, settingsMockManager, groupsManager)
+ 	require.NoError(t, err)
+ 
+diff --git a/client/embed/exitnode.go b/client/embed/exitnode.go
+new file mode 100644
+index 0000000..ac9d797
+--- /dev/null
++++ b/client/embed/exitnode.go
+@@ -0,0 +1,155 @@
++package embed
++
++import (
++	"net/netip"
++	"sort"
++
++	"github.com/netbirdio/netbird/client/internal"
++	"github.com/netbirdio/netbird/client/internal/peer"
++	"github.com/netbirdio/netbird/client/internal/routemanager"
++	"github.com/netbirdio/netbird/route"
++)
++
++// NoExitNode as Options.PinnedExitNode uses no exit node at all, whatever management auto-applies: no network can have
++// this ID.
++const NoExitNode = "\x00"
++
++// ExitNode is an exit-node network (a default route) that management offers this peer.
++type ExitNode struct {
++	// ID is its network ID (what Options.PinnedExitNode takes).
++	ID string
++	// Peers are the WireGuard public keys of the routing peers that serve it.
++	Peers []string
++	// Selected reports whether its default route is the one installed for this peer.
++	Selected bool
++}
++
++// routes returns the route manager once the engine has set it up fully ([internal.Engine.ReadyRouteManager]).
++func (c *Client) routes() (routemanager.Manager, error) {
++	engine, err := c.getEngine()
++	if err != nil {
++		return nil, err
++	}
++	rm := engine.ReadyRouteManager()
++	if rm == nil {
++		return nil, ErrEngineNotStarted
++	}
++	return rm, nil
++}
++
++// ExitNodes lists the exit nodes this peer may use, sorted by ID. Selected is what gets installed (so, with an exit
++// node pinned, only that one); routes are read by network, as a network ID may also carry ordinary networks. One with
++// an IPv6 default route alone is left out: it can't carry this client's IPv4 traffic.
++func (c *Client) ExitNodes() ([]ExitNode, error) {
++	rm, err := c.routes()
++	if err != nil {
++		return nil, err
++	}
++	defaults := make(map[route.NetID][]*route.Route)
++	for id, routes := range rm.GetClientRoutes() {
++		if isV4Exit(routes) {
++			defaults[id.NetID()] = append(defaults[id.NetID()], routes...)
++		}
++	}
++	selected := make(map[route.NetID]bool)
++	for id, routes := range rm.GetSelectedClientRoutes() {
++		if isV4Exit(routes) {
++			selected[id.NetID()] = true
++		}
++	}
++	var nodes []ExitNode
++	for id, routes := range defaults {
++		n := ExitNode{ID: string(id), Selected: selected[id]}
++		for _, r := range routes {
++			n.Peers = append(n.Peers, r.Peer)
++		}
++		nodes = append(nodes, n)
++	}
++	sort.Slice(nodes, func(i, j int) bool { return nodes[i].ID < nodes[j].ID })
++	return nodes, nil
++}
++
++// RoutedNetworks maps the networks behind routing peers that this peer uses (selected network routes with an IP
++// range; exit nodes and domain routes are left out) to the public keys of the routing peers that serve them.
++func (c *Client) RoutedNetworks() (map[netip.Prefix][]string, error) {
++	rm, err := c.routes()
++	if err != nil {
++		return nil, err
++	}
++	networks := map[netip.Prefix][]string{}
++	// By network and ID: one network ID may name several networks, and two IDs the same one.
++	for _, routes := range rm.GetSelectedClientRoutes() {
++		if len(routes) == 0 || isExit(routes) || routes[0].IsDynamic() || !routes[0].Network.IsValid() {
++			continue
++		}
++		p := routes[0].Network.Masked()
++		for _, r := range routes {
++			networks[p] = append(networks[p], r.Peer)
++		}
++	}
++	return networks, nil
++}
++
++// Routable reports whether the routing peer with public key [key] can be given traffic: connected, or idle until its
++// first packet. While it connects, WireGuard has no entry for its networks and hands their traffic to the exit node.
++func (c *Client) Routable(key string) bool {
++	st, err := c.recorder.GetPeer(key)
++	return err == nil && st.ConnStatus != peer.StatusConnecting
++}
++
++// NetworkChanged tells the client that the host switched networks: its management, signal and relay connections
++// redial on the new one.
++func (c *Client) NetworkChanged() {
++	c.netEvents.NotifyNetworkChange()
++}
++
++// MapToken names the running engine and the network map it has applied in full, else nil (no map yet, or one being
++// applied). Equal tokens before and after reading the client's state mean that state came from one engine and one map.
++func (c *Client) MapToken() any {
++	engine, err := c.getEngine()
++	if err != nil {
++		return nil
++	}
++	n := engine.MapCount()
++	if !engine.MapApplied() || engine.MapCount() != n {
++		return nil
++	}
++	return mapToken{engine, n}
++}
++
++type mapToken struct {
++	engine any
++	count  uint64
++}
++
++// Snapshot is the client's last known state without running health probes (no network calls), unlike Status.
++func (c *Client) Snapshot() peer.FullStatus {
++	_ = c.recorder.RefreshWireGuardStats() // read from the engine itself: no harm in the last known ones
++	return c.recorder.GetFullStatus()
++}
++
++// Exited reports whether a started client's run loop has ended for good: stopped, or a permanent error such as a
++// login its management server no longer accepts. Its status still reads as it last was.
++func (c *Client) Exited() bool {
++	c.mu.Lock()
++	connect := c.connect
++	c.mu.Unlock()
++	return connect != nil && connect.Exited()
++}
++
++// NeedsLogin reports whether a client that [Client.Exited] did so because management no longer accepts its login: it
++// expired, or the peer was removed.
++func (c *Client) NeedsLogin() bool {
++	c.mu.Lock()
++	status := c.loginStatus
++	c.mu.Unlock()
++	return status != nil && status() == internal.StatusNeedsLogin
++}
++
++func isV4Exit(routes []*route.Route) bool {
++	return len(routes) > 0 && route.IsV4DefaultRoute(routes[0].Network)
++}
++
++func isExit(routes []*route.Route) bool {
++	return len(routes) > 0 && (route.IsV4DefaultRoute(routes[0].Network) || route.IsV6DefaultRoute(routes[0].Network))
++}
+diff --git a/client/embed/ping.go b/client/embed/ping.go
+new file mode 100644
+index 0000000..c5d6158
+--- /dev/null
++++ b/client/embed/ping.go
+@@ -0,0 +1,53 @@
++package embed
++
++import (
++	"context"
++	"fmt"
++	"net"
++	"net/netip"
++	"time"
++
++	"golang.org/x/net/icmp"
++	"golang.org/x/net/ipv4"
++)
++
++// Ping sends one ICMP echo to a peer's IPv4 address and waits for its answer until ctx ends.
++func (c *Client) Ping(ctx context.Context, addr netip.Addr) (time.Duration, error) {
++	conn, err := c.DialContext(ctx, "ping4", addr.String())
++	if err != nil {
++		return 0, err
++	}
++	defer conn.Close()
++	return ping(ctx, conn)
++}
++
++func ping(ctx context.Context, conn net.Conn) (time.Duration, error) {
++	if deadline, ok := ctx.Deadline(); ok {
++		if err := conn.SetDeadline(deadline); err != nil {
++			return 0, err
++		}
++	}
++	// The stack sets the identifier itself and hands this connection only the answers to it.
++	msg, err := (&icmp.Message{Type: ipv4.ICMPTypeEcho, Body: &icmp.Echo{Seq: 1, Data: []byte("unbraid")}}).Marshal(nil)
++	if err != nil {
++		return 0, err
++	}
++	start := time.Now()
++	if _, err := conn.Write(msg); err != nil {
++		return 0, err
++	}
++	buf := make([]byte, 1500)
++	n, err := conn.Read(buf)
++	if err != nil {
++		return 0, err
++	}
++	took := time.Since(start)
++	reply, err := icmp.ParseMessage(ipv4.ICMPTypeEchoReply.Protocol(), buf[:n])
++	if err != nil {
++		return 0, err
++	}
++	if reply.Type != ipv4.ICMPTypeEchoReply {
++		return 0, fmt.Errorf("unexpected answer: %v", reply.Type)
++	}
++	return took, nil
++}
+diff --git a/client/embed/running_test.go b/client/embed/running_test.go
+new file mode 100644
+index 0000000..9ef309f
+--- /dev/null
++++ b/client/embed/running_test.go
+@@ -0,0 +1,97 @@
++package embed
++
++import (
++	"context"
++	"net"
++	"net/netip"
++	"testing"
++	"time"
++
++	"github.com/miekg/dns"
++	"github.com/stretchr/testify/require"
++	"go.opentelemetry.io/otel"
++	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
++	"google.golang.org/grpc"
++
++	mgmProto "github.com/netbirdio/netbird/shared/management/proto"
++	"github.com/netbirdio/netbird/shared/signal/proto"
++	signal "github.com/netbirdio/netbird/signal/server"
++)
++
++func startSignal(t *testing.T) string {
++	t.Helper()
++	lis, err := net.Listen("tcp", "localhost:0")
++	require.NoError(t, err)
++	s := grpc.NewServer()
++	srv, err := signal.NewServer(context.Background(), otel.Meter(""))
++	require.NoError(t, err)
++	proto.RegisterSignalExchangeServer(s, srv)
++	go func() { _ = s.Serve(lis) }()
++	t.Cleanup(s.Stop)
++	return lis.Addr().String()
++}
++
++// A device that connects, asks NetBird's own resolver, signs out of its server and is then refused there.
++func TestRunningClient(t *testing.T) {
++	url := "http://" + startManagement(t, startSignal(t))
++	key, err := wgtypes.GeneratePrivateKey()
++	require.NoError(t, err)
++	port := 0
++	start := func(setupKey string) (*Client, error) {
++		client, err := New(Options{DeviceName: "phone", PrivateKey: key.String(), SetupKey: setupKey, ManagementURL: url, WireguardPort: &port, BlockInbound: true})
++		require.NoError(t, err)
++		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
++		defer cancel()
++		return client, client.Start(ctx)
++	}
++	client, err := start(testSetupKey)
++	require.NoError(t, err)
++	require.Eventually(t, func() bool { return client.MapToken() != nil }, 20*time.Second, 50*time.Millisecond)
++
++	name := client.recorder.GetLocalPeerState().FQDN
++	routes, err := client.DNSRoutes()
++	require.NoError(t, err)
++	require.Empty(t, routes, "the peers' own names are not among them")
++
++	reply, err := client.ExchangeDNS(new(dns.Msg).SetQuestion(dns.Fqdn(name), dns.TypeA))
++	require.NoError(t, err)
++	require.Len(t, reply.Answer, 1)
++	require.Contains(t, client.recorder.GetLocalPeerState().IP, reply.Answer[0].(*dns.A).A.String())
++	reply, err = client.ExchangeDNS(new(dns.Msg).SetQuestion("nobody."+dns.Fqdn(name), dns.TypeA))
++	require.NoError(t, err)
++	require.Equal(t, dns.RcodeNameError, reply.Rcode)
++	require.False(t, client.NeedsLogin())
++
++	require.NoError(t, SignOut(context.Background(), url, key.String()))
++	require.NoError(t, SignOut(context.Background(), url, key.String()), "already gone")
++	require.NoError(t, client.Stop(context.Background()))
++	_, err = start("")
++	require.Error(t, err, "a removed device needs a sign-in")
++}
++
++func TestDNSRoutes(t *testing.T) {
++	peers := map[string]bool{"phone.netbird.cloud": true}
++	config := &mgmProto.DNSConfig{
++		ServiceEnable: true,
++		CustomZones: []*mgmProto.CustomZone{
++			{Domain: "netbird.cloud", Records: []*mgmProto.SimpleRecord{{Name: "phone.netbird.cloud."}, {Name: "files.netbird.cloud."}}},
++			{Domain: "example.com", NonAuthoritative: true, Records: []*mgmProto.SimpleRecord{
++				{Name: "app.example.com."}, {Name: "app.example.com."}, {Name: "*.dev.example.com."}}},
++		},
++		NameServerGroups: []*mgmProto.NameServerGroup{
++			{Domains: []string{"corp.lan"}, NameServers: []*mgmProto.NameServer{{IP: "192.168.1.53", Port: 53}, {IP: "bad", Port: 53}}},
++			{Primary: true, NameServers: []*mgmProto.NameServer{{IP: "9.9.9.9", Port: 53}}},
++		},
++	}
++	require.Equal(t, []DNSRoute{
++		{Domain: "files.netbird.cloud"},
++		{Domain: "app.example.com"},
++		{Domain: "*.dev.example.com"},
++		{Domain: "corp.lan", Servers: []netip.AddrPort{netip.MustParseAddrPort("192.168.1.53:53")}},
++	}, dnsRoutes(config, peers))
++	// An account's own zone, as the only one there is.
++	config.CustomZones = config.CustomZones[1:]
++	require.Len(t, dnsRoutes(config, peers), 3)
++	config.ServiceEnable = false
++	require.Empty(t, dnsRoutes(config, peers))
++}
+diff --git a/client/embed/signin.go b/client/embed/signin.go
+new file mode 100644
+index 0000000..64629d8
+--- /dev/null
++++ b/client/embed/signin.go
+@@ -0,0 +1,153 @@
++package embed
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"os"
++	"strings"
++	"time"
++
++	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++
++	"github.com/netbirdio/netbird/client/iface/netstack"
++	"github.com/netbirdio/netbird/client/internal/auth"
++	"github.com/netbirdio/netbird/client/internal/profilemanager"
++	"github.com/netbirdio/netbird/client/system"
++	mgm "github.com/netbirdio/netbird/shared/management/client"
++)
++
++// ErrNoBrowserSignIn: the management server has no identity provider a client can sign in with.
++var ErrNoBrowserSignIn = errors.New("this server doesn't offer browser sign-in: use a setup key")
++
++// serverTimeout bounds each talk with the management server; the user's time in the browser is not part of it.
++const serverTimeout = 30 * time.Second
++
++// SignIn signs the peer named by privateKey in as the user who confirms it in a browser: registers it, or renews a
++// login that expired. open gets the address to show and the code its page must repeat (empty when there is none).
++func SignIn(ctx context.Context, managementURL, privateKey, deviceName string, open func(url, code string)) error {
++	config, err := signInConfig(managementURL, privateKey)
++	if err != nil {
++		return err
++	}
++	// nolint:staticcheck
++	ctx = context.WithValue(ctx, system.DeviceNameCtxKey, deviceName)
++
++	flow, info, err := requestSignIn(ctx, config)
++	if err != nil {
++		return err
++	}
++	if ctx.Err() != nil { // cancelled meanwhile: the device flow's request doesn't end with ctx
++		return ctx.Err()
++	}
++	open(info.VerificationURIComplete, info.UserCode)
++
++	token, err := waitToken(ctx, flow, info)
++	if err != nil {
++		return err
++	}
++
++	// A connection of its own: the one from before the browser may not have outlived a change of network.
++	ctx, cancel := context.WithTimeout(ctx, serverTimeout)
++	defer cancel()
++	client, err := auth.NewAuth(ctx, config.PrivateKey, config.ManagementURL, config)
++	if err != nil {
++		return fmt.Errorf("reach the management server: %w", err)
++	}
++	defer client.Close()
++	if err := client.SignIn(ctx, token.GetTokenToUse()); err != nil {
++		return fmt.Errorf("register this device: %w", err)
++	}
++	return nil
++}
++
++// SignOut removes the peer named by privateKey from its management server. A peer the server doesn't know is fine.
++func SignOut(ctx context.Context, managementURL, privateKey string) error {
++	config, err := signInConfig(managementURL, privateKey)
++	if err != nil {
++		return err
++	}
++	key, err := wgtypes.ParseKey(privateKey)
++	if err != nil {
++		return err
++	}
++	ctx, cancel := context.WithTimeout(ctx, serverTimeout)
++	defer cancel()
++	client, err := mgm.NewClient(ctx, config.ManagementURL.Host, key, config.ManagementURL.Scheme == "https")
++	if err != nil {
++		return fmt.Errorf("reach the management server: %w", err)
++	}
++	defer client.Close()
++	err = client.Logout()
++	if s, ok := status.FromError(err); ok && s.Code() == codes.NotFound {
++		return nil
++	}
++	return err
++}
++
++func signInConfig(managementURL, privateKey string) (*profilemanager.Config, error) {
++	// As New does: on Android every connection to the server is refused without it, and no client may have run yet.
++	if err := os.Setenv(netstack.EnvUseNetstackMode, "true"); err != nil {
++		return nil, fmt.Errorf("setenv: %w", err)
++	}
++	block := true
++	config, err := profilemanager.CreateInMemoryConfig(profilemanager.ConfigInput{
++		ManagementURL: managementURL, DisableServerRoutes: &block, BlockInbound: &block,
++	})
++	if err != nil {
++		return nil, fmt.Errorf("create config: %w", err)
++	}
++	config.PrivateKey = privateKey
++	return config, nil
++}
++
++// requestSignIn starts the first of the server's sign-ins that its identity provider accepts.
++func requestSignIn(ctx context.Context, config *profilemanager.Config) (auth.OAuthFlow, auth.AuthFlowInfo, error) {
++	ctx, cancel := context.WithTimeout(ctx, serverTimeout)
++	defer cancel()
++	client, err := auth.NewAuth(ctx, config.PrivateKey, config.ManagementURL, config)
++	if err != nil {
++		return nil, auth.AuthFlowInfo{}, fmt.Errorf("reach the management server: %w", err)
++	}
++	defer client.Close()
++	flows, err := client.SignInFlows(ctx)
++	if err != nil {
++		return nil, auth.AuthFlowInfo{}, fmt.Errorf("ask the management server: %w", err)
++	}
++	err = ErrNoBrowserSignIn
++	for _, flow := range flows {
++		info, e := flow.RequestAuthInfo(ctx)
++		if e == nil {
++			return flow, info, nil
++		}
++		err = fmt.Errorf("start the sign-in: %w", e)
++	}
++	return nil, auth.AuthFlowInfo{}, err
++}
++
++// waitToken waits for the user. A device code lives on the server, so a poll that failed on the way (the phone changed
++// networks, or slept while the browser was open) is no reason to give up before the code expires.
++func waitToken(ctx context.Context, flow auth.OAuthFlow, info auth.AuthFlowInfo) (auth.TokenInfo, error) {
++	ctx, cancel := context.WithTimeout(ctx, time.Duration(info.ExpiresIn)*time.Second)
++	defer cancel()
++	if info.DeviceCode != "" && info.Interval <= 0 {
++		info.Interval = 5 // the default of RFC 8628, for a provider that names none
++	}
++	for {
++		token, err := flow.WaitToken(ctx, info)
++		if err == nil {
++			return token, nil
++		}
++		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
++			return token, errors.New("the sign-in page expired: start again")
++		}
++		if ctx.Err() != nil {
++			return token, ctx.Err()
++		}
++		if info.DeviceCode == "" || !strings.HasPrefix(err.Error(), "parsing token response failed") {
++			return token, fmt.Errorf("sign in: %w", err)
++		}
++	}
++}
+diff --git a/client/embed/signin_test.go b/client/embed/signin_test.go
+new file mode 100644
+index 0000000..acd2ad4
+--- /dev/null
++++ b/client/embed/signin_test.go
+@@ -0,0 +1,132 @@
++package embed
++
++import (
++	"context"
++	"errors"
++	"net"
++	"net/http"
++	"net/netip"
++	"os"
++	"testing"
++	"time"
++
++	"github.com/netbirdio/wireguard-go/tun"
++	"github.com/netbirdio/wireguard-go/tun/netstack"
++	"github.com/stretchr/testify/require"
++	"golang.org/x/net/http2"
++	"golang.org/x/net/http2/h2c"
++	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
++
++	"github.com/netbirdio/netbird/client/internal/auth"
++)
++
++// stubFlow answers each wait with the next error, then with a token.
++type stubFlow struct {
++	errs  []error
++	waits int
++}
++
++func (f *stubFlow) RequestAuthInfo(context.Context) (auth.AuthFlowInfo, error) {
++	return auth.AuthFlowInfo{}, nil
++}
++func (f *stubFlow) GetClientID(context.Context) string { return "" }
++func (f *stubFlow) WaitToken(_ context.Context, info auth.AuthFlowInfo) (auth.TokenInfo, error) {
++	f.waits++
++	if info.DeviceCode != "" && info.Interval <= 0 {
++		return auth.TokenInfo{}, errors.New("no interval")
++	}
++	if f.waits <= len(f.errs) {
++		return auth.TokenInfo{}, f.errs[f.waits-1]
++	}
++	return auth.TokenInfo{AccessToken: "t"}, nil
++}
++
++func TestWaitTokenOutlivesALostPoll(t *testing.T) {
++	lost := errors.New("parsing token response failed with error: connection reset")
++	f := &stubFlow{errs: []error{lost, lost}}
++	token, err := waitToken(context.Background(), f, auth.AuthFlowInfo{DeviceCode: "d", ExpiresIn: 60})
++	require.NoError(t, err)
++	require.Equal(t, "t", token.AccessToken)
++	require.Equal(t, 3, f.waits)
++}
++
++// Android refuses every connection of a client that isn't in this mode ("socket protection function not set").
++func TestSignInBeforeAnyClientRan(t *testing.T) {
++	t.Setenv("NB_USE_NETSTACK_MODE", "")
++	key, err := wgtypes.GeneratePrivateKey()
++	require.NoError(t, err)
++	_, err = signInConfig("https://nb.example.org", key.String())
++	require.NoError(t, err)
++	require.Equal(t, "true", os.Getenv("NB_USE_NETSTACK_MODE"))
++}
++
++// An address that is an ordinary website is a wrong server, not one without browser sign-in.
++func TestSignInAtAWebsite(t *testing.T) {
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	server := &http.Server{Handler: h2c.NewHandler(http.NotFoundHandler(), &http2.Server{})}
++	defer server.Close()
++	go func() { _ = server.Serve(listener) }()
++	key, err := wgtypes.GeneratePrivateKey()
++	require.NoError(t, err)
++	err = SignIn(context.Background(), "http://"+listener.Addr().String(), key.String(), "phone", func(string, string) {})
++	require.ErrorContains(t, err, "ask the management server")
++	require.NotErrorIs(t, err, ErrNoBrowserSignIn)
++}
++
++func TestWaitTokenEnds(t *testing.T) {
++	denied := &stubFlow{errs: []error{errors.New("access denied")}}
++	_, err := waitToken(context.Background(), denied, auth.AuthFlowInfo{DeviceCode: "d", ExpiresIn: 60})
++	require.ErrorContains(t, err, "access denied")
++	require.Equal(t, 1, denied.waits)
++
++	expired := &stubFlow{errs: []error{context.DeadlineExceeded}}
++	_, err = waitToken(context.Background(), expired, auth.AuthFlowInfo{DeviceCode: "d", ExpiresIn: 60})
++	require.ErrorContains(t, err, "expired")
++
++	ctx, cancel := context.WithCancel(context.Background())
++	cancel()
++	_, err = waitToken(ctx, &stubFlow{errs: []error{context.Canceled}}, auth.AuthFlowInfo{DeviceCode: "d", ExpiresIn: 60})
++	require.ErrorIs(t, err, context.Canceled)
++}
++
++func TestPing(t *testing.T) {
++	a, b := netip.MustParseAddr("100.64.0.1"), netip.MustParseAddr("100.64.0.2")
++	devA, netA, err := netstack.CreateNetTUN([]netip.Addr{a}, nil, 1280)
++	require.NoError(t, err)
++	devB, _, err := netstack.CreateNetTUN([]netip.Addr{b}, nil, 1280)
++	require.NoError(t, err)
++	defer devA.Close()
++	defer devB.Close()
++	carry := func(from, to tun.Device) {
++		buf, sizes := [][]byte{make([]byte, 2048)}, []int{0}
++		for {
++			n, err := from.Read(buf, sizes, 0)
++			if err != nil {
++				return
++			}
++			if n > 0 {
++				_, _ = to.Write([][]byte{buf[0][:sizes[0]]}, 0)
++			}
++		}
++	}
++	go carry(devA, devB)
++	go carry(devB, devA)
++
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++	defer cancel()
++	conn, err := netA.DialContext(ctx, "ping4", b.String())
++	require.NoError(t, err)
++	defer conn.Close()
++	took, err := ping(ctx, conn)
++	require.NoError(t, err)
++	require.Greater(t, took, time.Duration(0))
++
++	short, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
++	defer cancel()
++	nobody, err := netA.DialContext(short, "ping4", "100.64.0.9")
++	require.NoError(t, err)
++	defer nobody.Close()
++	_, err = ping(short, nobody)
++	require.Error(t, err)
++}
+diff --git a/client/firewall/uspfilter/log/log.go b/client/firewall/uspfilter/log/log.go
+index 03e7d48..1dde4ab 100644
+--- a/client/firewall/uspfilter/log/log.go
++++ b/client/firewall/uspfilter/log/log.go
+@@ -415,20 +415,11 @@ func (l *Logger) handleShutdown(buffer *[]byte) {
+ 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+ 	defer cancel()
+ 
+-	for {
+-		select {
+-		case msg := <-l.msgChannel:
+-			l.processMessage(msg, buffer)
+-		case <-ctx.Done():
+-			l.flushBuffer(buffer)
+-			return
+-		}
+-
+-		if len(l.msgChannel) == 0 {
+-			l.flushBuffer(buffer)
+-			return
+-		}
++	// Checked before waiting: with nothing queued there is nothing to wait for.
++	for len(l.msgChannel) > 0 && ctx.Err() == nil {
++		l.processMessage(<-l.msgChannel, buffer)
+ 	}
++	l.flushBuffer(buffer)
+ }
+ 
+ // worker is the main goroutine that processes log messages
+diff --git a/client/internal/auth/pkce_flow.go b/client/internal/auth/pkce_flow.go
+index ebb0d4f..f32f071 100644
+--- a/client/internal/auth/pkce_flow.go
++++ b/client/internal/auth/pkce_flow.go
+@@ -218,7 +218,13 @@ func (p *PKCEAuthorizationFlow) WaitToken(ctx context.Context, info AuthFlowInfo
+ 		return TokenInfo{}, fmt.Errorf("failed to parse redirect URL: %v", err)
+ 	}
+ 
+-	server := &http.Server{Addr: fmt.Sprintf(":%s", parsedURL.Port())}
++	// Only this device's browser comes here.
++	host := "127.0.0.1"
++	if parsedURL.Hostname() == "::1" {
++		host = "::1"
++	}
++	// waitCtx: a cancelled sign-in ends the token exchange too.
++	server := &http.Server{Addr: net.JoinHostPort(host, parsedURL.Port()), BaseContext: func(net.Listener) context.Context { return waitCtx }}
+ 	defer func() {
+ 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+ 		defer cancel()
+@@ -228,7 +234,11 @@ func (p *PKCEAuthorizationFlow) WaitToken(ctx context.Context, info AuthFlowInfo
+ 		}
+ 	}()
+ 
+-	go p.startServer(server, tokenChan, errChan)
++	path := parsedURL.EscapedPath()
++	if path == "" || path == "/" {
++		path = "/{$}"
++	}
++	go p.startServer(server, path, tokenChan, errChan)
+ 
+ 	select {
+ 	case <-waitCtx.Done():
+@@ -240,9 +250,9 @@ func (p *PKCEAuthorizationFlow) WaitToken(ctx context.Context, info AuthFlowInfo
+ 	}
+ }
+ 
+-func (p *PKCEAuthorizationFlow) startServer(server *http.Server, tokenChan chan<- *oauth2.Token, errChan chan<- error) {
++func (p *PKCEAuthorizationFlow) startServer(server *http.Server, path string, tokenChan chan<- *oauth2.Token, errChan chan<- error) {
+ 	mux := http.NewServeMux()
+-	mux.HandleFunc("/", func(w http.ResponseWriter, req *http.Request) {
++	mux.HandleFunc(path, func(w http.ResponseWriter, req *http.Request) {
+ 		log.Infof("pkce flow: received authorization callback from IdP")
+ 		cert := p.providerConfig.ClientCertPair
+ 		if cert != nil {
+diff --git a/client/internal/auth/pkce_flow_test.go b/client/internal/auth/pkce_flow_test.go
+index ccbca10..1302b39 100644
+--- a/client/internal/auth/pkce_flow_test.go
++++ b/client/internal/auth/pkce_flow_test.go
+@@ -4,7 +4,11 @@ import (
+ 	"context"
+ 	"fmt"
+ 	"net"
++	"net/http"
++	"net/http/httptest"
++	"net/url"
+ 	"testing"
++	"time"
+ 
+ 	"github.com/stretchr/testify/assert"
+ 	"github.com/stretchr/testify/require"
+@@ -245,3 +249,43 @@ func TestIsRedirectURLPortUsed(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// A sign-in cancelled while the provider is slow to give the token ends at once.
++func TestWaitTokenCancelledInTheExchange(t *testing.T) {
++	asked := make(chan struct{})
++	release := make(chan struct{})
++	provider := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { close(asked); <-release }))
++	defer provider.Close()
++	defer close(release)
++	l, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	redirect := "http://" + l.Addr().String() + "/"
++	require.NoError(t, l.Close())
++	flow, err := NewPKCEAuthorizationFlow(PKCEAuthProviderConfig{ClientID: "c", TokenEndpoint: provider.URL, AuthorizationEndpoint: provider.URL, Scope: "openid", RedirectURLs: []string{redirect}})
++	require.NoError(t, err)
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	info, err := flow.RequestAuthInfo(ctx)
++	require.NoError(t, err)
++	page, err := url.Parse(info.VerificationURIComplete)
++	require.NoError(t, err)
++	ended := make(chan error, 1)
++	go func() { _, err := flow.WaitToken(ctx, info); ended <- err }()
++	go func() {
++		for ctx.Err() == nil {
++			if r, err := http.Get(redirect + "?code=x&state=" + url.QueryEscape(page.Query().Get("state"))); err == nil {
++				_ = r.Body.Close()
++				return
++			}
++			time.Sleep(10 * time.Millisecond)
++		}
++	}()
++	<-asked
++	cancel()
++	select {
++	case err := <-ended:
++		require.ErrorIs(t, err, context.Canceled)
++	case <-time.After(3 * time.Second):
++		t.Fatal("still waiting for the provider")
++	}
++}
+diff --git a/client/internal/auth/signin.go b/client/internal/auth/signin.go
+new file mode 100644
+index 0000000..c29b490
+--- /dev/null
++++ b/client/internal/auth/signin.go
+@@ -0,0 +1,60 @@
++package auth
++
++import (
++	"context"
++	"strings"
++
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++
++	"github.com/netbirdio/netbird/client/ssh"
++	mgm "github.com/netbirdio/netbird/shared/management/client"
++)
++
++// SignInFlows lists the browser sign-ins the management server offers, the device code flow first: it needs nothing
++// of this process while the user is in the browser, where the PKCE one must answer on localhost. Empty when the
++// server has none. Unlike GetOAuthFlow it doesn't retry a flow the server says it lacks.
++func (a *Auth) SignInFlows(ctx context.Context) ([]OAuthFlow, error) {
++	var flows []OAuthFlow
++	err := a.withRetry(ctx, func(client *mgm.GrpcClient) error {
++		flows = nil
++		// An ordinary website answers "no such flow" too: only a management server has a key.
++		if err := client.HealthCheck(); err != nil {
++			return err
++		}
++		device, err := a.getDeviceFlow(client)
++		if err == nil {
++			flows = append(flows, device)
++		} else if !flowMissing(err) {
++			return err
++		}
++		pkce, err := a.getPKCEFlow(client, false)
++		if err == nil {
++			flows = append(flows, pkce)
++		} else if len(flows) == 0 && !flowMissing(err) { // with a device flow in hand, a taken localhost port is no matter
++			return err
++		}
++		return nil
++	})
++	return flows, err
++}
++
++// SignIn registers this device, or renews its login, as the user of jwtToken. Unlike Login it always sends the token:
++// the server knows a registered device by its key alone, and would let it in without a look at who signs in.
++func (a *Auth) SignIn(ctx context.Context, jwtToken string) error {
++	key, err := ssh.GeneratePublicKey([]byte(a.config.SSHKey))
++	if err != nil {
++		return err
++	}
++	return a.withRetry(ctx, func(client *mgm.GrpcClient) error {
++		_, err := a.registerPeer(client, ctx, "", jwtToken, key)
++		return err
++	})
++}
++
++// flowMissing: the server answered that it has no such flow, or one without the settings a client needs.
++func flowMissing(err error) bool {
++	s, ok := status.FromError(err)
++	return ok && (s.Code() == codes.NotFound || s.Code() == codes.Unimplemented) ||
++		strings.HasPrefix(err.Error(), "invalid provider configuration")
++}
+diff --git a/client/internal/connect.go b/client/internal/connect.go
+index fa6808b..7e6694c 100644
+--- a/client/internal/connect.go
++++ b/client/internal/connect.go
+@@ -44,6 +44,7 @@ import (
+ 	"github.com/netbirdio/netbird/client/ssh"
+ 	sshconfig "github.com/netbirdio/netbird/client/ssh/config"
+ 	"github.com/netbirdio/netbird/client/system"
++	"github.com/netbirdio/netbird/route"
+ 	mgm "github.com/netbirdio/netbird/shared/management/client"
+ 	mgmProto "github.com/netbirdio/netbird/shared/management/proto"
+ 	"github.com/netbirdio/netbird/shared/relay/auth/hmac"
+@@ -58,6 +59,10 @@ import (
+ var androidRunOverride func(c *ConnectClient, runningChan chan struct{}, logPath string) error
+ 
+ type ConnectClient struct {
++	// interfaceDiscover lists the host's interfaces for an embedded client on Android; nil lists none.
++	interfaceDiscover stdnet.ExternalIFaceDiscover
++	// pinnedExit is the only exit node an embedded client may use ([WithPinnedExitNode]).
++	pinnedExit     string
+ 	ctx            context.Context
+ 	runCancel      context.CancelFunc
+ 	runExited      chan struct{}
+@@ -93,6 +98,26 @@ func WithInMemoryState() ConnectClientOption {
+ 	return func(c *ConnectClient) { c.inMemoryState = true }
+ }
+ 
++// Exited reports whether the run loop has ended for good (stopped, or a permanent error such as a revoked login).
++func (c *ConnectClient) Exited() bool {
++	select {
++	case <-c.runExited:
++		return true
++	default:
++		return false
++	}
++}
++
++// WithPinnedExitNode makes network ID id the only exit node the engine may use.
++func WithPinnedExitNode(id string) ConnectClientOption {
++	return func(c *ConnectClient) { c.pinnedExit = id }
++}
++
++// WithInterfaceDiscover supplies the host's interfaces to an embedded client on Android.
++func WithInterfaceDiscover(discover stdnet.ExternalIFaceDiscover) ConnectClientOption {
++	return func(c *ConnectClient) { c.interfaceDiscover = discover }
++}
++
+ // WithNetEvents injects the OS network event handling.
+ func WithNetEvents(events *netevents.Manager) ConnectClientOption {
+ 	return func(c *ConnectClient) { c.netMgr = events }
+@@ -448,6 +473,9 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan
+ 		peerConfig := loginResp.GetPeerConfig()
+ 
+ 		engineConfig, err := createEngineConfig(myPrivateKey, c.config, peerConfig, logPath)
++		if err == nil {
++			engineConfig.PinnedExitNode = route.NetID(c.pinnedExit)
++		}
+ 		if err != nil {
+ 			log.Error(err)
+ 			return wrapErr(err)
+diff --git a/client/internal/connect_android_default.go b/client/internal/connect_android_default.go
+index b05e91f..9591ceb 100644
+--- a/client/internal/connect_android_default.go
++++ b/client/internal/connect_android_default.go
+@@ -65,8 +65,12 @@ func init() {
+ 	// Applications that need P2P ICE or real DNS should replace this by
+ 	// setting androidRunOverride before calling Start().
+ 	androidRunOverride = func(c *ConnectClient, runningChan chan struct{}, logPath string) error {
++		var discover stdnet.ExternalIFaceDiscover = noopIFaceDiscover{}
++		if c.interfaceDiscover != nil {
++			discover = c.interfaceDiscover
++		}
+ 		return c.runOnAndroidEmbed(
+-			noopIFaceDiscover{},
++			discover,
+ 			noopNetworkChangeListener{},
+ 			[]netip.AddrPort{},
+ 			noopDnsReadyListener{},
+diff --git a/client/internal/dns/local/local.go b/client/internal/dns/local/local.go
+index fef35fd..dfdca96 100644
+--- a/client/internal/dns/local/local.go
++++ b/client/internal/dns/local/local.go
+@@ -83,6 +83,9 @@ type Resolver struct {
+ 	// zones maps zone domain -> NonAuthoritative (true = non-authoritative, user-created zone)
+ 	zones    map[domain.Domain]bool
+ 	resolver resolver
++	// NoExternal leaves a CNAME target outside the local zones unresolved: the answer is a server failure with the
++	// CNAME chain so far.
++	NoExternal bool
+ 	// peerConn, when non-nil, is consulted on every A/AAAA answer to
+ 	// drop records pointing at disconnected peers. nil disables the
+ 	// filter and preserves the legacy "return whatever is registered"
+@@ -476,6 +479,10 @@ func (d *Resolver) resolveExternal(logger *log.Entry, name string, qtype uint16)
+ 		return lookupResult{rcode: dns.RcodeNotImplemented}
+ 	}
+ 
++	if d.NoExternal {
++		return lookupResult{rcode: dns.RcodeServerFailure, hasExternalData: true}
++	}
++
+ 	resolver := d.resolver
+ 	if resolver == nil {
+ 		resolver = net.DefaultResolver
+diff --git a/client/internal/dns/local_answer_test.go b/client/internal/dns/local_answer_test.go
+new file mode 100644
+index 0000000..21fe5f6
+--- /dev/null
++++ b/client/internal/dns/local_answer_test.go
+@@ -0,0 +1,39 @@
++package dns
++
++import (
++	"context"
++	"testing"
++
++	"github.com/miekg/dns"
++	"github.com/stretchr/testify/require"
++
++	"github.com/netbirdio/netbird/client/iface/netstack"
++	nbdns "github.com/netbirdio/netbird/dns"
++)
++
++// An embedded client answers from its records alone: no nameserver, not the system's for an outside CNAME either.
++func TestLocalAnswer(t *testing.T) {
++	t.Setenv(netstack.EnvUseNetstackMode, "true")
++	previous := server
++	defer setServerDns(previous)
++	setServerDns(nil)
++	s := NewDefaultServerPermanentUpstream(context.Background(), &mocWGIface{}, nil, nbdns.Config{}, nil, nil, false)
++	_, err := GetServerDns()
++	require.Error(t, err, "nothing keeps a stopped engine's server")
++
++	s.localResolver.Update([]nbdns.CustomZone{{Domain: "example.com", NonAuthoritative: true, Records: []nbdns.SimpleRecord{
++		{Name: "app.example.com.", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 60, RData: "10.0.0.1"},
++		{Name: "out.example.com.", Type: int(dns.TypeCNAME), Class: nbdns.DefaultClass, TTL: 60, RData: "elsewhere.test."},
++	}}})
++	ask := func(name string) *dns.Msg { return s.LocalAnswer(new(dns.Msg).SetQuestion(name, dns.TypeA)) }
++	answer := ask("app.example.com.").Answer
++	require.Len(t, answer, 1)
++	answer[0].Header().Ttl = 1
++	require.EqualValues(t, 60, ask("app.example.com.").Answer[0].Header().Ttl, "the caller's copy")
++	missing := ask("child.app.example.com.")
++	require.Equal(t, dns.RcodeNameError, missing.Rcode)
++	require.False(t, missing.Zero)
++	out := ask("out.example.com.")
++	require.Equal(t, dns.RcodeServerFailure, out.Rcode)
++	require.Equal(t, "elsewhere.test.", out.Answer[0].(*dns.CNAME).Target)
++}
+diff --git a/client/internal/dns/server.go b/client/internal/dns/server.go
+index 3af9127..e957e65 100644
+--- a/client/internal/dns/server.go
++++ b/client/internal/dns/server.go
+@@ -254,7 +254,13 @@ func NewDefaultServerPermanentUpstream(
+ 	ds.currentConfig = dnsConfigToHostDNSConfig(config, ds.service.RuntimeIP(), ds.service.RuntimePort())
+ 	ds.searchDomainNotifier = newNotifier(ds.searchDomains())
+ 	ds.searchDomainNotifier.setListener(listener)
+-	setServerDns(ds)
++	if netstack.IsEnabled() {
++		// Embedded in an app, which has its own DNS rules: a record's outside target is for them to resolve, and
++		// nothing asks for this server by the static way, which would keep a stopped engine alive.
++		ds.localResolver.NoExternal = true
++	} else {
++		setServerDns(ds)
++	}
+ 	return ds
+ }
+ 
+@@ -499,6 +505,27 @@ func (s *DefaultServer) SetPeerActivator(a local.PeerActivator) {
+ 	s.localResolver.SetPeerActivator(a)
+ }
+ 
++// LocalAnswer answers from the records kept in management alone, never by asking a nameserver.
++func (s *DefaultServer) LocalAnswer(message *dns.Msg) *dns.Msg {
++	var w answerWriter
++	s.localResolver.ServeDNS(&w, message)
++	if w.answer != nil {
++		w.answer.Zero = false // "ask the next one", for a name in a zone that has others elsewhere: here there is none
++	}
++	return w.answer
++}
++
++// answerWriter keeps the answer instead of sending it.
++type answerWriter struct {
++	dns.ResponseWriter
++	answer *dns.Msg
++}
++
++func (w *answerWriter) WriteMsg(message *dns.Msg) error {
++	w.answer = message.Copy() // its records are the resolver's own, and the caller changes their TTL
++	return nil
++}
++
+ // Stop stops the server
+ func (s *DefaultServer) Stop() {
+ 	s.ctxCancel()
+diff --git a/client/internal/engine.go b/client/internal/engine.go
+index 4de0209..0cb6f45 100644
+--- a/client/internal/engine.go
++++ b/client/internal/engine.go
+@@ -110,6 +110,9 @@ var ErrResetConnection = fmt.Errorf("reset connection")
+ var ErrEngineAlreadyStarted = errors.New("engine already started")
+ 
+ type EngineConfig struct {
++	// PinnedExitNode is the only exit node this peer may use ([routemanager.ManagerConfig.PinnedExitNode]).
++	PinnedExitNode route.NetID
++
+ 	WgPort      int
+ 	WgIfaceName string
+ 
+@@ -253,6 +256,14 @@ type Engine struct {
+ 
+ 	// networkSerial is the latest CurrentSerial (state ID) of the network sent by the Management service
+ 	networkSerial uint64
++	// mapApplied: the last network map from management was applied in full, its routes included (MapApplied).
++	// Atomic: read without syncMsgMux, which a sync may hold for long.
++	mapApplied atomic.Bool
++	// mapCount counts the maps applied in full, so two maps of one engine can be told apart (MapCount).
++	mapCount atomic.Uint64
++	// mapDNS is the DNS part of that map, and localDNS answers from its records while the engine runs.
++	mapDNS   atomic.Pointer[mgmProto.DNSConfig]
++	localDNS atomic.Pointer[dns.DefaultServer]
+ 
+ 	// latestComponents is the most-recent NetworkMapComponents decoded from
+ 	// a NetworkMapEnvelope (capability=3 peers only). Held alongside the
+@@ -626,6 +637,9 @@ func (e *Engine) Start(netbirdConfig *mgmProto.NetbirdConfig, mgmtURL *url.URL)
+ 		return fmt.Errorf("create dns server: %w", err)
+ 	}
+ 	e.dnsServer = dnsServer
++	if s, ok := dnsServer.(*dns.DefaultServer); ok {
++		e.localDNS.Store(s)
++	}
+ 
+ 	// Populate DNS cache with NetbirdConfig and management URL for early resolution
+ 	if err := e.PopulateNetbirdConfig(netbirdConfig, mgmtURL); err != nil {
+@@ -644,6 +658,7 @@ func (e *Engine) Start(netbirdConfig *mgmProto.NetbirdConfig, mgmtURL *url.URL)
+ 		PeerStore:           e.peerStore,
+ 		DisableClientRoutes: e.config.DisableClientRoutes,
+ 		DisableServerRoutes: e.config.DisableServerRoutes,
++		PinnedExitNode:      e.config.PinnedExitNode,
+ 	})
+ 	if err := e.routeManager.Init(); err != nil {
+ 		log.Errorf("Failed to initialize route manager: %s", err)
+@@ -1615,6 +1630,8 @@ func (e *Engine) updateNetworkMap(networkMap *mgmProto.NetworkMap) error {
+ 		log.Debugf("received outdated NetworkMap with serial %d, ignoring", serial)
+ 		return nil
+ 	}
++	// Not ready while this map is being applied, nor after an error stops it half way: readers keep the last one.
++	e.mapApplied.Store(false)
+ 
+ 	// Only update the flag when the sync carries a peer config; a nil peer config
+ 	// (e.g. a partial update) must not reset the cached flag to false.
+@@ -1669,9 +1686,12 @@ func (e *Engine) updateNetworkMap(networkMap *mgmProto.NetworkMap) error {
+ 
+ 	done = e.phase("routes_apply")
+ 	dnsRouteFeatureFlag := toDNSFeatureFlag(networkMap)
++	routesFailed := false
+ 	if err := e.routeManager.UpdateRoutes(serial, serverRoutes, clientRoutes, dnsRouteFeatureFlag); err != nil {
+ 		log.Errorf("failed to update routes: %v", err)
++		routesFailed = true
+ 	}
++	e.keepFromExit()
+ 	done()
+ 
+ 	done = e.phase("filtering")
+@@ -1702,6 +1722,12 @@ func (e *Engine) updateNetworkMap(networkMap *mgmProto.NetworkMap) error {
+ 	done()
+ 
+ 	e.networkSerial = serial
++	// A map whose routes didn't all apply doesn't count: whoever reads this keeps the last one that did.
++	if !routesFailed {
++		e.mapDNS.Store(protoDNSConfig)
++		e.mapCount.Add(1)
++		e.mapApplied.Store(true)
++	}
+ 
+ 	return nil
+ }
+@@ -2503,6 +2529,7 @@ func (e *Engine) stopDNSServer() {
+ 	if e.dnsServer == nil {
+ 		return
+ 	}
++	e.localDNS.Store(nil)
+ 	e.dnsServer.Stop()
+ 	e.dnsServer = nil
+ 	err := fmt.Errorf("DNS server stopped")
+@@ -2717,6 +2744,57 @@ func (e *Engine) GetNet() (*wgbackend.NetstackNet, error) {
+ 	return nsnet, nil
+ }
+ 
++// MapApplied reports whether this engine has applied a network map from management in full.
++func (e *Engine) MapApplied() bool {
++	return e.mapApplied.Load()
++}
++
++// MapCount is the number of network maps this engine has applied in full.
++func (e *Engine) MapCount() uint64 {
++	return e.mapCount.Load()
++}
++
++// MapDNS is the DNS part of the last network map applied in full, or nil.
++func (e *Engine) MapDNS() *mgmProto.DNSConfig {
++	return e.mapDNS.Load()
++}
++
++// LocalDNS is the DNS server that has the records kept in management, or nil while the engine doesn't run.
++func (e *Engine) LocalDNS() *dns.DefaultServer {
++	return e.localDNS.Load()
++}
++
++// keepFromExit: with an exit node pinned, what is meant for NetBird's own network or a routing peer's never goes to
++// the exit node instead when that peer is gone, expired or still connecting. It is dropped.
++func (e *Engine) keepFromExit() {
++	device := e.wgDevice.Load()
++	if e.config.PinnedExitNode == "" || device == nil {
++		return
++	}
++	address := e.wgInterface.Address()
++	networks := []netip.Prefix{address.Network}
++	if address.HasIPv6() {
++		networks = append(networks, address.IPv6Net)
++	}
++	for _, routes := range e.routeManager.GetSelectedClientRoutes() {
++		if len(routes) > 0 && !routes[0].IsDynamic() && routes[0].Network.IsValid() && routes[0].Network.Bits() > 0 {
++			networks = append(networks, routes[0].Network)
++		}
++	}
++	device.SetNoDefault(networks)
++}
++
++// ReadyRouteManager returns the route manager once Start has set it up fully, or nil. Read under the start lock:
++// the engine is published before Start runs, and the manager gets its route selector only during it.
++func (e *Engine) ReadyRouteManager() routemanager.Manager {
++	e.syncMsgMux.Lock()
++	defer e.syncMsgMux.Unlock()
++	if e.routeManager == nil || e.routeManager.GetRouteSelector() == nil {
++		return nil
++	}
++	return e.routeManager
++}
++
+ func (e *Engine) Address() (netip.Addr, error) {
+ 	e.syncMsgMux.Lock()
+ 	intf := e.wgInterface
+@@ -2725,7 +2803,8 @@ func (e *Engine) Address() (netip.Addr, error) {
+ 		return netip.Addr{}, errors.New("wireguard interface not initialized")
+ 	}
+ 
+-	return e.wgInterface.Address().IP, nil
++	// The copy taken under the lock: Stop may clear e.wgInterface meanwhile.
++	return intf.Address().IP, nil
+ }
+ 
+ // SetCapture sets or clears packet capture on the WireGuard device.
+diff --git a/client/internal/relay/relay.go b/client/internal/relay/relay.go
+index e39eed3..848d284 100644
+--- a/client/internal/relay/relay.go
++++ b/client/internal/relay/relay.go
+@@ -201,11 +201,8 @@ func (p *StunTurnProbe) probeSTUN(ctx context.Context, uri *stun.URI) (addr stri
+ 		}
+ 	}()
+ 
+-	net := stdnet.NewNet(ctx, nil, nil)
+-
+-	client, err := stun.DialURI(uri, &stun.DialConfig{
+-		Net: net,
+-	})
++	// pion/stun 3.1.5, with its security fix, takes another transport.Net than this client has: its own is used.
++	client, err := stun.DialURI(uri, &stun.DialConfig{})
+ 	if err != nil {
+ 		probeErr = fmt.Errorf("dial: %w", err)
+ 		return
+diff --git a/client/internal/rosenpass/manager.go b/client/internal/rosenpass/manager.go
+index 21dd751..e1eaef1 100644
+--- a/client/internal/rosenpass/manager.go
++++ b/client/internal/rosenpass/manager.go
+@@ -1,3 +1,5 @@
++//go:build rosenpass
++
+ package rosenpass
+ 
+ import (
+diff --git a/client/internal/rosenpass/manager_test.go b/client/internal/rosenpass/manager_test.go
+index 69e18ac..5a89530 100644
+--- a/client/internal/rosenpass/manager_test.go
++++ b/client/internal/rosenpass/manager_test.go
+@@ -1,3 +1,5 @@
++//go:build rosenpass
++
+ package rosenpass
+ 
+ import (
+diff --git a/client/internal/rosenpass/netbird_handler.go b/client/internal/rosenpass/netbird_handler.go
+index 672650c..b73dd20 100644
+--- a/client/internal/rosenpass/netbird_handler.go
++++ b/client/internal/rosenpass/netbird_handler.go
+@@ -1,3 +1,5 @@
++//go:build rosenpass
++
+ package rosenpass
+ 
+ import (
+diff --git a/client/internal/rosenpass/netbird_handler_test.go b/client/internal/rosenpass/netbird_handler_test.go
+index 9d91ba9..3c1e0fe 100644
+--- a/client/internal/rosenpass/netbird_handler_test.go
++++ b/client/internal/rosenpass/netbird_handler_test.go
+@@ -1,3 +1,5 @@
++//go:build rosenpass
++
+ package rosenpass
+ 
+ import (
+diff --git a/client/internal/rosenpass/stub.go b/client/internal/rosenpass/stub.go
+new file mode 100644
+index 0000000..bb8b3a8
+--- /dev/null
++++ b/client/internal/rosenpass/stub.go
+@@ -0,0 +1,30 @@
++//go:build !rosenpass
++
++package rosenpass
++
++import (
++	"errors"
++	"net"
++
++	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
++)
++
++// PresharedKeySetter is what the engine's interface offers.
++type PresharedKeySetter interface {
++	SetPresharedKey(peerKey string, psk wgtypes.Key, updateOnly bool) error
++}
++
++// Manager is left out of unbraid's engine: Rosenpass is never turned on there.
++type Manager struct{}
++
++func NewManager(*wgtypes.Key, string, wgtypes.Key) (*Manager, error) {
++	return nil, errors.New("rosenpass is not built in")
++}
++func (*Manager) GetPubKey() []byte                          { return nil }
++func (*Manager) GetAddress() *net.UDPAddr                   { return &net.UDPAddr{} }
++func (*Manager) OnDisconnected(string)                      {}
++func (*Manager) Run() error                                 { return nil }
++func (*Manager) Close() error                               { return nil }
++func (*Manager) SetInterface(PresharedKeySetter)            {}
++func (*Manager) OnConnected(string, []byte, string, string) {}
++func (*Manager) IsPresharedKeyInitialized(string) bool      { return false }
+diff --git a/client/internal/routemanager/manager.go b/client/internal/routemanager/manager.go
+index 7d699fb..efa9b85 100644
+--- a/client/internal/routemanager/manager.go
++++ b/client/internal/routemanager/manager.go
+@@ -81,6 +81,10 @@ type ManagerConfig struct {
+ 	PeerStore           *peerstore.Store
+ 	DisableClientRoutes bool
+ 	DisableServerRoutes bool
++	// PinnedExitNode, when set, is the only exit node this peer may use: no other one is ever selected, whatever
++	// management auto-applies, and none while management doesn't offer it. Other peers' networks are then used only
++	// where private: a public one, or a domain's, would take internet traffic from the pinned node.
++	PinnedExitNode route.NetID
+ }
+ 
+ // DefaultManager is the default instance of a route manager
+@@ -110,6 +114,7 @@ type DefaultManager struct {
+ 	useNewDNSRoute      bool
+ 	disableClientRoutes bool
+ 	disableServerRoutes bool
++	pinnedExit          route.NetID
+ 	activeRoutes        map[route.HAUniqueID]client.RouteHandler
+ 	fakeIPManager       *fakeip.Manager
+ 	dnsForwarderPort    atomic.Uint32
+@@ -140,6 +145,7 @@ func NewManager(config ManagerConfig) *DefaultManager {
+ 		peerStore:           config.PeerStore,
+ 		disableClientRoutes: config.DisableClientRoutes,
+ 		disableServerRoutes: config.DisableServerRoutes,
++		pinnedExit:          config.PinnedExitNode,
+ 		activeRoutes:        make(map[route.HAUniqueID]client.RouteHandler),
+ 	}
+ 	dm.dnsForwarderPort.Store(uint32(nbdns.ForwarderClientPort))
+@@ -436,7 +442,7 @@ func (m *DefaultManager) UpdateRoutes(
+ 		// Update route selector based on management server's isSelected status
+ 		m.updateRouteSelectorFromManagement(clientRoutes)
+ 
+-		filteredClientRoutes := m.routeSelector.FilterSelectedExitNodes(clientRoutes)
++		filteredClientRoutes := m.selected(clientRoutes)
+ 
+ 		if err := m.updateSystemRoutes(filteredClientRoutes); err != nil {
+ 			merr = multierror.Append(merr, fmt.Errorf("update system routes: %w", err))
+@@ -502,7 +508,7 @@ func (m *DefaultManager) GetSelectedClientRoutes() route.HAMap {
+ 	m.mux.Lock()
+ 	defer m.mux.Unlock()
+ 
+-	return m.routeSelector.FilterSelectedExitNodes(maps.Clone(m.clientRoutes))
++	return m.selected(maps.Clone(m.clientRoutes))
+ }
+ 
+ // GetActiveClientRoutes returns the subset of selected client routes
+@@ -510,7 +516,7 @@ func (m *DefaultManager) GetSelectedClientRoutes() route.HAMap {
+ // the one actively carrying the route (not just an HA sibling).
+ func (m *DefaultManager) GetActiveClientRoutes() route.HAMap {
+ 	m.mux.Lock()
+-	selected := m.routeSelector.FilterSelectedExitNodes(maps.Clone(m.clientRoutes))
++	selected := m.selected(maps.Clone(m.clientRoutes))
+ 	recorder := m.statusRecorder
+ 	m.mux.Unlock()
+ 
+@@ -555,7 +561,7 @@ func (m *DefaultManager) TriggerSelection(networks route.HAMap) {
+ 	m.mux.Lock()
+ 	defer m.mux.Unlock()
+ 
+-	networks = m.routeSelector.FilterSelectedExitNodes(networks)
++	networks = m.selected(networks)
+ 
+ 	m.notifier.OnNewRoutes(networks)
+ 
+@@ -730,6 +736,11 @@ func (m *DefaultManager) updateRouteSelectorFromManagement(clientRoutes route.HA
+ 		return
+ 	}
+ 
++	if m.pinnedExit != "" {
++		m.enforcePinnedExit(clientRoutes)
++		return
++	}
++
+ 	info := m.collectExitNodeInfo(clientRoutes)
+ 	if len(info.allIDs) == 0 {
+ 		return
+@@ -758,6 +769,69 @@ func (m *DefaultManager) mirrorV6ExitPairSelections(clientRoutes route.HAMap) {
+ 	}
+ }
+ 
++// selected is what the route selector lets through. With an exit node pinned, no default route but the pinned
++// node's gets through either: one under its own network ID, or the IPv6 one of its "-v6" half while its IPv4 base is
++// on this map. Dropped by network and ID, so a routing peer's subnet stays though its default route goes.
++func (m *DefaultManager) selected(routes route.HAMap) route.HAMap {
++	out := m.routeSelector.FilterSelectedExitNodes(routes) // a new map: entries can go
++	if m.pinnedExit == "" {
++		return out
++	}
++	pinnedV6 := route.NetID(string(m.pinnedExit) + route.V6ExitSuffix)
++	base := false
++	for id, routes := range routes {
++		base = base || id.NetID() == m.pinnedExit && len(routes) > 0 && route.IsV4DefaultRoute(routes[0].Network)
++	}
++	for id, routes := range out {
++		if !isExitNodeRoutes(routes) {
++			if len(routes) > 0 && (routes[0].IsDynamic() || !privateNetwork(routes[0].Network)) {
++				delete(out, id)
++			}
++			continue
++		}
++		if n := id.NetID(); n == m.pinnedExit || base && n == pinnedV6 && route.IsV6DefaultRoute(routes[0].Network) {
++			continue
++		}
++		delete(out, id)
++	}
++	return out
++}
++
++var privateRanges = []netip.Prefix{
++	netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("192.168.0.0/16"),
++	netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("fc00::/7"),
++}
++
++// privateNetwork: the whole of [p] lies in a private range.
++func privateNetwork(p netip.Prefix) bool {
++	for _, r := range privateRanges {
++		if p.Bits() >= r.Bits() && r.Contains(p.Addr()) {
++			return true
++		}
++	}
++	return false
++}
++
++// enforcePinnedExit selects the pinned exit node, with its IPv6 half when it has one, whenever management offers it.
++// Nothing else is deselected: that would stay recorded for the whole network ID, and cut off an ordinary network the
++// same routing peer offers later. Other exit nodes' default routes are dropped where routes are installed (selected).
++func (m *DefaultManager) enforcePinnedExit(clientRoutes route.HAMap) {
++	defaults := make(map[route.NetID][]*route.Route)
++	for haID, routes := range clientRoutes {
++		if isExitNodeRoutes(routes) {
++			defaults[haID.NetID()] = append(defaults[haID.NetID()], routes...)
++		}
++	}
++	if _, offered := defaults[m.pinnedExit]; !offered {
++		return
++	}
++	m.routeSelector.SetExclusiveExitNode(m.pinnedExit, nil)
++	pinnedV6 := route.NetID(string(m.pinnedExit) + route.V6ExitSuffix)
++	if _, paired := route.V6ExitMergeSet(defaults)[pinnedV6]; paired {
++		m.routeSelector.SetExclusiveExitNode(pinnedV6, nil)
++	}
++}
++
+ type exitNodeInfo struct {
+ 	allIDs               []route.NetID
+ 	selectedByManagement []route.NetID
+@@ -864,7 +938,7 @@ func (m *DefaultManager) overlayNetworks() []string {
+ 
+ // clientRouteRange returns the static client route networks of the selected exit nodes together with the fake IP blocks.
+ func (m *DefaultManager) clientRouteRange() []string {
+-	filtered := m.routeSelector.FilterSelectedExitNodes(m.clientRoutes)
++	filtered := m.selected(m.clientRoutes)
+ 	var nets []string
+ 	for _, routes := range filtered {
+ 		for _, r := range routes {
+diff --git a/client/internal/routemanager/pinned_exit_test.go b/client/internal/routemanager/pinned_exit_test.go
+new file mode 100644
+index 0000000..bbef07b
+--- /dev/null
++++ b/client/internal/routemanager/pinned_exit_test.go
+@@ -0,0 +1,134 @@
++package routemanager
++
++import (
++	"net/netip"
++	"sort"
++	"strings"
++	"testing"
++
++	"github.com/netbirdio/netbird/client/internal/routeselector"
++	"github.com/netbirdio/netbird/route"
++)
++
++func TestPinnedExitNode(t *testing.T) {
++	exit := func(id, network string, auto bool) *route.Route {
++		return &route.Route{ID: route.ID(id), NetID: route.NetID(id), Network: netip.MustParsePrefix(network), Peer: id, SkipAutoApply: !auto}
++	}
++	routes := func(rs ...*route.Route) route.HAMap {
++		m := route.HAMap{}
++		for _, r := range rs {
++			m[r.GetHAUniqueID()] = append(m[r.GetHAUniqueID()], r)
++		}
++		return m
++	}
++	// What would be installed: the exit routes the selector lets through.
++	installed := func(m *DefaultManager, rs route.HAMap) []string {
++		var ids []string
++		for id := range m.selected(rs) {
++			ids = append(ids, string(id.NetID()))
++		}
++		sort.Strings(ids)
++		return ids
++	}
++	same := func(a, b []string) bool {
++		if len(a) != len(b) {
++			return false
++		}
++		for i := range a {
++			if a[i] != b[i] {
++				return false
++			}
++		}
++		return true
++	}
++	// On the first map: A and its IPv6 half only, though management auto-applies B (paired) and a standalone IPv4
++	// exit node whose name ends in "-v6".
++	first := routes(exit("A", "0.0.0.0/0", false), exit("A-v6", "::/0", false), exit("B", "0.0.0.0/0", true), exit("B-v6", "::/0", true),
++		exit("office-v6", "0.0.0.0/0", true))
++	m := &DefaultManager{routeSelector: routeselector.NewRouteSelector(), pinnedExit: "A"}
++	m.updateRouteSelectorFromManagement(first)
++	if got := installed(m, first); !same(got, []string{"A", "A-v6"}) {
++		t.Fatalf("pinned A: installed %v", got)
++	}
++	// A gone from the map: no default route at all.
++	gone := routes(exit("B", "0.0.0.0/0", true), exit("B-v6", "::/0", true))
++	m.updateRouteSelectorFromManagement(gone)
++	if got := installed(m, gone); len(got) != 0 {
++		t.Fatalf("pinned A missing: installed %v", got)
++	}
++	// Pinned to one never offered, from the start: none.
++	missing := &DefaultManager{routeSelector: routeselector.NewRouteSelector(), pinnedExit: "C"}
++	missing.updateRouteSelectorFromManagement(first)
++	if got := installed(missing, first); len(got) != 0 {
++		t.Fatalf("pinned C: installed %v", got)
++	}
++	// A routing peer whose network ID carries a subnet and an auto-applied default route: its subnet stays, its
++	// default route goes, whatever order the map is read in. What gets installed, by network and ID.
++	subnet := &route.Route{ID: "B-lan", NetID: "B", Network: netip.MustParsePrefix("10.1.0.0/24"), Peer: "B"}
++	mixed := routes(exit("A", "0.0.0.0/0", false), exit("B", "0.0.0.0/0", true), subnet)
++	for i := 0; i < 20; i++ {
++		p := &DefaultManager{routeSelector: routeselector.NewRouteSelector(), pinnedExit: "A"}
++		p.updateRouteSelectorFromManagement(mixed)
++		var got []string
++		for id := range p.selected(mixed) {
++			got = append(got, string(id))
++		}
++		sort.Strings(got)
++		if !same(got, []string{"A|0.0.0.0/0", "B|10.1.0.0/24"}) {
++			t.Fatalf("pinned A with B's subnet: installed %v", got)
++		}
++	}
++	// One manager across maps: B first offers only a default route, then a subnet too; the subnet gets through.
++	later := &DefaultManager{routeSelector: routeselector.NewRouteSelector(), pinnedExit: "A"}
++	firstMap := routes(exit("A", "0.0.0.0/0", false), exit("B", "0.0.0.0/0", true))
++	later.updateRouteSelectorFromManagement(firstMap)
++	if got := installed(later, firstMap); !same(got, []string{"A"}) {
++		t.Fatalf("first map: installed %v", got)
++	}
++	secondMap := routes(exit("A", "0.0.0.0/0", false), exit("B", "0.0.0.0/0", true), subnet)
++	later.updateRouteSelectorFromManagement(secondMap)
++	var second []string
++	for id := range later.selected(secondMap) {
++		second = append(second, string(id))
++	}
++	sort.Strings(second)
++	if !same(second, []string{"A|0.0.0.0/0", "B|10.1.0.0/24"}) {
++		t.Fatalf("second map: installed %v", second)
++	}
++	// The pinned node's "-v6" ID without its IPv4 base on the map: its subnet stays, its default route never.
++	v6lan := &route.Route{ID: "A-v6-lan", NetID: "A-v6", Network: netip.MustParsePrefix("10.2.0.0/24"), Peer: "C"}
++	orphan := routes(exit("A-v6", "::/0", true), v6lan)
++	o := &DefaultManager{routeSelector: routeselector.NewRouteSelector(), pinnedExit: "A"}
++	o.updateRouteSelectorFromManagement(orphan)
++	var got []string
++	for id := range o.selected(orphan) {
++		got = append(got, string(id))
++	}
++	if !same(got, []string{"A-v6|10.2.0.0/24"}) {
++		t.Fatalf("A-v6 without A: installed %v", got)
++	}
++	// Another peer's public network, or a domain's, never takes traffic from the pinned node, nor while that isn't offered.
++	public := &route.Route{ID: "dns", NetID: "dns", Network: netip.MustParsePrefix("9.9.9.9/32"), Peer: "B"}
++	domain := &route.Route{ID: "web", NetID: "web", NetworkType: route.DomainNetwork, Peer: "B"}
++	for want, rs := range map[string]route.HAMap{
++		"A|0.0.0.0/0 B|10.1.0.0/24": routes(exit("A", "0.0.0.0/0", false), subnet, public, domain),
++		"B|10.1.0.0/24":             routes(subnet, public, domain),
++	} {
++		p := &DefaultManager{routeSelector: routeselector.NewRouteSelector(), pinnedExit: "A"}
++		p.updateRouteSelectorFromManagement(rs)
++		var got []string
++		for id := range p.selected(rs) {
++			got = append(got, string(id))
++		}
++		sort.Strings(got)
++		if strings.Join(got, " ") != want {
++			t.Fatalf("public networks of others: installed %v, want %s", got, want)
++		}
++	}
++	// Not pinned: management's auto-apply as before.
++	free := &DefaultManager{routeSelector: routeselector.NewRouteSelector()}
++	free.updateRouteSelectorFromManagement(routes(exit("A", "0.0.0.0/0", false), exit("B", "0.0.0.0/0", true)))
++	if !free.routeSelector.IsSelected("B") || free.routeSelector.IsSelected("A") {
++		t.Fatal("without a pin, management's auto-applied exit node is used")
++	}
++}
+diff --git a/client/internal/stdnet/stdnet.go b/client/internal/stdnet/stdnet.go
+index 32f0306..1bbc815 100644
+--- a/client/internal/stdnet/stdnet.go
++++ b/client/internal/stdnet/stdnet.go
+@@ -53,9 +53,11 @@ func NewNetWithDiscover(ctx context.Context, iFaceDiscover ExternalIFaceDiscover
+ 		interfaceFilter: InterfaceFilter(disallowList, detector),
+ 		ctx:             ctx,
+ 	}
+-	// current ExternalIFaceDiscover implement in android-client https://github.dev/netbirdio/android-client
+-	// so in android cli use pionDiscover
+-	if netstack.IsEnabled() {
++	// A supplied discovery wins, netstack mode included: an Android app can't list interfaces through Go. Without
++	// one, the Android CLI in netstack mode lists them through pion as before.
++	if iFaceDiscover != nil {
++		n.iFaceDiscover = newMobileIFaceDiscover(iFaceDiscover)
++	} else if netstack.IsEnabled() {
+ 		n.iFaceDiscover = pionDiscover{}
+ 	} else {
+ 		n.iFaceDiscover = newMobileIFaceDiscover(iFaceDiscover)
+diff --git a/shared/management/client/grpc.go b/shared/management/client/grpc.go
+index 61cd96b..32cc760 100644
+--- a/shared/management/client/grpc.go
++++ b/shared/management/client/grpc.go
+@@ -600,7 +600,7 @@ func (c *GrpcClient) login(req *proto.LoginRequest) (*proto.LoginResponse, error
+ 
+ 	var resp *proto.EncryptedMessage
+ 	operation := func() error {
+-		mgmCtx, cancel := context.WithTimeout(context.Background(), ConnectTimeout)
++		mgmCtx, cancel := context.WithTimeout(c.ctx, ConnectTimeout)
+ 		defer cancel()
+ 
+ 		var err error
