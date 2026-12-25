@@ -34,11 +34,14 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import app.unbraid.APP
 import app.unbraid.vpn.TsLogin
+import app.unbraid.vpn.UnbraidVpn
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -130,7 +133,24 @@ private fun app.unbraid.data.Route.onLan() = (listOfNotNull(wg?.endpoint?.substr
 /** Android's strict Private DNS host, if set: Android then does its own DNS and skips Unbraid's per-app resolvers. */
 fun Context.privateDnsHost(): String? = getSystemService(android.net.ConnectivityManager::class.java).run { getLinkProperties(activeNetwork)?.privateDnsServerName }
 
-fun Context.openUrl(url: String) { runCatching { startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) } }
+fun Context.openUrl(url: String, app: String? = null) { runCatching { startActivity(Intent(Intent.ACTION_VIEW, url.toUri()).setPackage(app)) } }
+
+/**
+ * The default browser, when it goes through a Tailscale exit node that carries nothing before the sign-in; null when it doesn't
+ * or is let out already, when none is the default (Android asks which one), or when another app has its Android user id and
+ * would be let out with it.
+ */
+private fun Context.cutOffBrowser(): String? {
+    val vpn = UnbraidVpn.state.value
+    if (vpn.phase != app.unbraid.vpn.VpnState.Phase.On || vpn.tsRouting?.exit == null || vpn.tsState == "Running") return null
+    // No host: an app that only opens its own sites' links isn't a browser. Android's own chooser isn't in the list.
+    val any = Intent(Intent.ACTION_VIEW, Uri.fromParts("https", "", null)).addCategory(Intent.CATEGORY_BROWSABLE)
+    val browser = packageManager.resolveActivity(any, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo
+        ?.takeIf { b -> packageManager.queryIntentActivities(any, android.content.pm.PackageManager.MATCH_ALL).any { it.activityInfo.packageName == b.packageName } }
+        ?.takeIf { packageManager.getPackagesForUid(it.applicationInfo.uid)?.size == 1 }?.packageName
+    val setup = app.unbraid.Unbraid.store.setup.value
+    return browser?.takeIf { it != UnbraidVpn.tsLoginApp.value && setup.route(setup.routeOf(it))?.tsExit != null }
+}
 
 /**
  * Opens a Tailscale sign-in link from the control server ([TsLogin]): its own host opens straight away, another web
@@ -141,8 +161,32 @@ fun rememberTsLogin(controlUrl: String?): (String) -> Unit {
     val context = LocalContext.current
     var pending by remember { mutableStateOf<TsLogin.Result?>(null) }
     var refused by remember { mutableStateOf(false) }
+    var cutOff by remember { mutableStateOf<Pair<TsLogin.Result, String>?>(null) } // the link and its browser
+    var failed by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val open = { r: TsLogin.Result -> context.cutOffBrowser()?.let { cutOff = r to it } ?: r.url?.let { context.openUrl(it, UnbraidVpn.tsLoginApp.value) } }
+    cutOff?.let { (seen, browser) ->
+        Prompt("Let your browser connect directly?", "Continue", {
+            cutOff = null
+            scope.launch {
+                // The engine starts again with it, and Tailscale then gives a new link: to the place just seen, or asked about.
+                val r = UnbraidVpn.letOut(browser)?.let { TsLogin.check(it, controlUrl) }
+                when {
+                    r == null -> failed = true
+                    r.verdict == TsLogin.Verdict.REFUSE -> refused = true
+                    r.verdict == TsLogin.Verdict.OPEN || r.destination == seen.destination -> r.url?.let { context.openUrl(it, browser) }
+                    else -> pending = r
+                }
+            }
+        }, { cutOff = null }) {
+            Text("It goes through your Tailscale exit node, which doesn't work until you sign in. Until then, for ten minutes at most, this browser uses your normal connection and your own IP address, except for websites and local names with a rule of their own.")
+        }
+    }
+    if (failed) Prompt("Sign-in page not opened", "OK", { failed = false }, { failed = false }) {
+        Text("Tailscale gave no sign-in link. Your browser stays on its route. Check your connection and try again.")
+    }
     pending?.let { r ->
-        Prompt("Open this sign-in link?", "Open", { pending = null; r.url?.let(context::openUrl) }, { pending = null }) {
+        Prompt("Open this sign-in link?", "Open", { pending = null; open(r) }, { pending = null }) {
             Text("Your control server sent a sign-in link to ${r.destination}. Open it only if you trust that address.")
         }
     }
@@ -152,7 +196,7 @@ fun rememberTsLogin(controlUrl: String?): (String) -> Unit {
     return { url ->
         val r = TsLogin.check(url, controlUrl)
         when (r.verdict) {
-            TsLogin.Verdict.OPEN -> r.url?.let(context::openUrl)
+            TsLogin.Verdict.OPEN -> open(r)
             TsLogin.Verdict.ASK -> pending = r
             TsLogin.Verdict.REFUSE -> refused = true
         }

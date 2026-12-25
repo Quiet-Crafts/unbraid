@@ -162,6 +162,9 @@ data class WifiStatus(val paused: Boolean = false, val wifi: Boolean = false, va
 /** A Tailscale sign-out stops the VPN while Tailscale is in use, or the engine running now still holds it. */
 internal fun signOutStopsVpn(inUse: Boolean, engine: Compiler.TailscaleRouting?) = inUse || engine != null
 
+/** Whether a connected VPN can go on without Tailscale: [rest], the setup after the sign-out, still protects or blocks something. */
+internal fun signOutKeepsVpn(phase: VpnState.Phase, rest: Setup) = phase == VpnState.Phase.On && !rest.directOnly
+
 /**
  * The running notice's text: the profile in use, its routes by code ([routes]), and the paused Home tunnel. A Wi-Fi name
  * never goes in it: the notice shows on the lock screen.
@@ -382,6 +385,27 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         /** Runs [f] only while the VPN is off with no command waiting, holding the lifecycle lock so none can start meanwhile. */
         suspend fun <T> whileStopped(f: () -> T): T? = lock.withLock {
             if (state.value.phase == VpnState.Phase.Off && (current?.waiting?.get() ?: 0) == 0) f() else null
+        }
+
+        /** The browser that connects directly until Tailscale is signed in, by the user's own yes; never saved. */
+        val tsLoginApp = MutableStateFlow<String?>(null)
+        private const val LET_OUT_MS = 10 * 60_000L
+
+        /**
+         * Lets browser [app] out for a Tailscale sign-in, for ten minutes at most, and gives the link to open there: the engine
+         * restarts with it, and Tailscale then has a new link. Null, and nobody let out, when that didn't come.
+         */
+        suspend fun letOut(app: String): String? {
+            val vpn = current ?: return null
+            val from = state.value.engine
+            tsLoginApp.value = app
+            vpn.scope.launch { vpn.reload() }
+            val link = withTimeoutOrNull(25_000) { state.first { it.engine != from && it.tsLoginUrl != null }.tsLoginUrl }
+            vpn.scope.launch {
+                if (link != null) kotlinx.coroutines.delay(LET_OUT_MS)
+                if (tsLoginApp.compareAndSet(app, null)) vpn.reload()
+            }
+            return link
         }
 
         /** Runs [f] with the VPN left as it is, where the running engine has no Tailscale; null, nothing run, where it has to stop. */
@@ -1818,7 +1842,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     private fun input(setup: Setup, links: Map<String, Link>, blocked: Set<String>, p: Pair<Int, String>? = probe) =
         verifiedSetup(setup).let { checked ->
-            Compiler.Input(checked, LinkPicker.ported(checked, links, portStep), packageName, blockSetting(isLockdownEnabled, tun != null, checked.usesProxy) { store.blockOn }, File(filesDir, "tailscale").path, File(filesDir, "cache.db").path, store.tsSuffix, p, fakeBlock(), blocked, tsLoginPending, blockedKin(checked), socksBridges = socksEndpoints(), tsName = store.tsName, taildrop = store.taildropSnapshot(), inbound = store.inboundSnapshot())
+            Compiler.Input(checked, LinkPicker.ported(checked, links, portStep), packageName, blockSetting(isLockdownEnabled, tun != null, checked.usesProxy) { store.blockOn }, File(filesDir, "tailscale").path, File(filesDir, "cache.db").path, store.tsSuffix, p, fakeBlock(), blocked, tsLoginPending, blockedKin(checked), socksBridges = socksEndpoints(), tsName = store.tsName, taildrop = store.taildropSnapshot(), inbound = store.inboundSnapshot(), tsLoginApp = tsLoginApp.value)
         }
 
     // Access to the registry is serialized with engine installs. Verification runs on the bridge's
@@ -2151,6 +2175,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     // Compared with what the engine runs and what it refused ([InboundGate.signInDue]).
                     val pending = TsLogin.pending(authUrl, ep.backendState, tsLoginPending)
                     if (pending != tsLoginPending) { tsLoginPending = pending; tsLoginTurns++ }
+                    if (ep.backendState == "Running" || ep.backendState == "NeedsMachineAuth") tsLoginApp.value = null // signed in: the browser goes back to its route with the reload below
                     // Retry pending recovery. The speed-test queue checks whether a test still owns the switch.
                     if (ep.backendState == "Running" && store.tsTestFrom != null) SpeedTest.restoreNode()
                     // The tailnet's own DNS rules: read (outside the store's lock) only from a Running engine, kept as the
@@ -2210,7 +2235,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         closeTs()
         tsDevices.forget()
         stopPing() // the engine that answers a ping goes with it
-        tsLoginPending = false
+        tsLoginPending = false; tsLoginApp.value = null
         inboundAsked.of(null)
         holding = false
         tunPolicy = null

@@ -210,6 +210,11 @@ internal fun staleRelease(provider: app.unbraid.data.Provider?, old: String, cur
 
 internal fun staleNotice(name: String) = "An old device of this phone may still be listed at $name. You can remove it on the $name website."
 
+private val Setup.tsRoutes get() = routes.filter { it.tsExit != null }.map { it.id }.toSet()
+
+/** [s] without Tailscale: its exit routes gone, their apps on the default. */
+internal fun withoutTailscale(s: Setup) = s.without(s.tsRoutes).copy(home = s.home.copy(tailscale = false, tsAuthKey = null, tsDns = null))
+
 /** The single screen-facing model. Thin: state lives in [app.unbraid.data.Store] and [UnbraidVpn.state]. */
 class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : AndroidViewModel(app) {
     private companion object {
@@ -782,7 +787,6 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         if (saved && wasOn) UnbraidVpn.start(getApplication())
     }
 
-    private val Setup.tsRoutes get() = routes.filter { it.tsExit != null }.map { it.id }.toSet()
 
     /** Why Tailscale can't be signed out of now (an exit route of it is a default), or null. */
     fun signOutTailscaleRefused() = setup.value.let { s -> s.refusesRemoving(s.tsRoutes, "Tailscale") }
@@ -803,16 +807,24 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
             val listed = tsListed() // read before the log-out, which leaves the node asking to sign in
             val runs = had || vpn.value.tsRouting != null // switched off a moment ago: the engine still has it, and can log it out
             val forget = {
+                store.update(::withoutTailscale)
                 store.forgetTsName() // signed out: an explicit new identity next time, never this name
-                store.update { s -> s.without(s.tsRoutes).copy(home = s.home.copy(tailscale = false, tsAuthKey = null, tsDns = null)) }
                 File(getApplication<Application>().filesDir, "tailscale").deleteRecursively()
                 store.tsSuffix = null
             }
             // Where the running engine has no Tailscale there is nothing to stop: the other routes stay up.
             var loggedOut: Boolean? = null
             if (UnbraidVpn.unlessTailscaleRuns(had, forget) == null) {
-                loggedOut = stopVpn(runs)
-                if (!whileStopped("turn Tailscale off", forget)) return@finishIdentityChange
+                if (app.unbraid.vpn.signOutKeepsVpn(vpn.value.phase, withoutTailscale(setup.value))) {
+                    // The other routes stay up: the saved change makes the engine restart without Tailscale, its tunnel in place.
+                    // Its files go once the engine that had them is closed, which the state says; else the VPN stops, as below.
+                    loggedOut = UnbraidVpn.tailscaleLogout()
+                    store.update(::withoutTailscale)
+                    withTimeoutOrNull(20_000) { vpn.first { it.phase != VpnState.Phase.On || it.tsRouting == null } }
+                }
+                val kept = vpn.value.phase == VpnState.Phase.On && UnbraidVpn.unlessTailscaleRuns(false, forget) != null
+                if (!kept) stopVpn(runs && loggedOut == null)?.let { loggedOut = it }
+                if (!kept && !whileStopped("turn Tailscale off", forget)) return@finishIdentityChange
             }
             // Off already (only a node left behind): the engine isn't running, so the tailnet still lists this phone.
             tailscaleLeft(if (!listed) null else if (runs) loggedOut else false)

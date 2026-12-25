@@ -25,6 +25,21 @@ class TsSignOutTest {
         assertTrue("turns off" in tsSignOutText(true, true) && "no internet" in tsSignOutText(true, true))
     }
 
+    /** With another route, a home tunnel or a Block left, a connected VPN goes on without Tailscale; with nothing left, or paused, it stops as before. */
+    @Test fun theVpnGoesOnForWhatIsLeft() {
+        val on = app.unbraid.vpn.VpnState.Phase.On
+        val exit = app.unbraid.data.Route("t", tsExit = "100.101.102.103")
+        val nl = app.unbraid.data.Setup().routes.first().copy(id = "nl")
+        val all = app.unbraid.data.Setup(routes = listOf(nl, exit), defaultRoute = "nl", apps = mapOf("a" to "t"), home = app.unbraid.data.Home(tailscale = true, tsAuthKey = "k"))
+        val rest = app.unbraid.ui.withoutTailscale(all)
+        assertTrue(rest.apps["a"] != "t" && rest.routes == listOf(nl) && !rest.tailscale && rest.home.tsAuthKey == null)
+        assertTrue(app.unbraid.vpn.signOutKeepsVpn(on, rest))
+        assertTrue(app.unbraid.vpn.signOutKeepsVpn(on, rest.copy(defaultRoute = app.unbraid.data.DIRECT, apps = mapOf("b" to app.unbraid.data.BLOCK))))
+        assertFalse(app.unbraid.vpn.signOutKeepsVpn(on, app.unbraid.ui.withoutTailscale(all.copy(routes = listOf(exit), defaultRoute = app.unbraid.data.DIRECT))))
+        assertFalse(app.unbraid.vpn.signOutKeepsVpn(app.unbraid.vpn.VpnState.Phase.Paused, rest))
+        assertTrue("stay on" in tsSignOutText(false, false, restarts = true) && "turns off" !in tsSignOutText(false, false, restarts = true))
+    }
+
     @Test fun theDialogSaysNothingOfItWhereTheVpnStays() = assertFalse("turns off" in tsSignOutText(false, false))
 
     @Test fun aPhoneThatNeverSignedInIsNotSaidToBeListed() {

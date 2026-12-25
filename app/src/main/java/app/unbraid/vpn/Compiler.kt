@@ -128,6 +128,8 @@ object Compiler {
         val taildropMinFree: Long = TAILDROP_MIN_FREE,
         /** Set while the tailnet's devices may open connections to this phone's apps; acts only with Reach your tailnet. */
         val inbound: Inbound? = null,
+        /** The browser the user let connect directly until Tailscale is signed in ([UnbraidVpn.letOut]): only while it waits, and only one that goes through its exit node. */
+        val tsLoginApp: String? = null,
     ) {
         private val socksPolicy by lazy {
             if (setup.routes.none { it.socks5 != null }) SocksPolicy()
@@ -795,6 +797,8 @@ object Compiler {
                         },
                     )
                     val onTs = { id: String -> s.route(id)?.tsExit != null }
+                    // The browser the user let out for that sign-in, whose pages may be another company's (Google, GitHub).
+                    val letOut = i.tsLoginApp?.takeIf { ts && i.tsLoginPending && tsExit != null && onTs(s.routeOf(it)) }
                     // A blocked website's names are refused before any rule for your own names has its say: one under it
                     // stays refused, its names with a route of their own aside (they reach their own rule below).
                     if (ruled) for ((id, names) in runs) if (id == BLOCK) add(JsonObject(banned(names) + ("no_drop" to JsonPrimitive(true))))
@@ -851,6 +855,7 @@ object Compiler {
                             add(obj("package_name" to p, "network" to "udp", "action" to "reject", "no_drop" to true))
                         // Before its exit's DNS, which an exit node not yet signed in can't answer; Direct resolves locally.
                         if (onTs(id)) tsLogin.forEach { add(obj("package_name" to p, it, "outbound" to "direct")) }
+                        if (letOut != null && s.apps[letOut] == id) add(obj("package_name" to arr(letOut), "outbound" to "direct"))
                         byWifi(obj("package_name" to p, "action" to "resolve", "server" to dnsFor(id)), dnsFor(id)).forEach { add(it) }
                         network.forEach { add(it) }
                         add(obj("package_name" to p, "outbound" to tag(id)))
@@ -862,6 +867,7 @@ object Compiler {
                     if (s.defaultRoute != DIRECT && (perApp.isNotEmpty() || socksDefault) && barred.isEmpty())
                         add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(unnamed + obj("network" to "icmp", "invert" to true)), "action" to "reject"))
                     if (onTs(s.defaultRoute)) tsLogin.forEach { add(obj(it, "outbound" to "direct")) }
+                    if (letOut != null && s.routeOf(letOut) == s.defaultRoute) add(obj("package_name" to arr(letOut), "outbound" to "direct"))
                     // A connection Android can't name the app of matches no app rule. With Direct as the default it may
                     // be one of an app kept on a VPN, so it is refused rather than sent out on the phone's own connection.
                     // After the LAN and home rules for addresses, before the default's lookup, so its name isn't asked

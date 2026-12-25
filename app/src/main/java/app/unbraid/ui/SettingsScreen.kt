@@ -133,18 +133,19 @@ private fun devicesSub(dir: app.unbraid.vpn.TsDirectory?, on: Boolean) = when {
     else -> "This phone and ${dir.others} ${if (dir.others == 1) "other" else "others"} · ${dir.online} online"
 }
 
-/** What signing out of Tailscale does; [stops] the running or paused VPN too, with every other route ([lockdown]: apps then go offline). */
-internal fun tsSignOutText(stops: Boolean, lockdown: Boolean) = "Tailscale exit routes are removed. Their apps follow the default route." +
-    if (!stops) "" else " $APP also turns off, your other routes with it. Until you connect again, apps ${if (lockdown) "have no internet" else "use your normal connection"}."
+/** What signing out of Tailscale does; [restarts] the engine for the other routes, or [stops] the running or paused VPN too, with every other route ([lockdown]: apps then go offline). */
+internal fun tsSignOutText(stops: Boolean, lockdown: Boolean, restarts: Boolean = false) = "Tailscale exit routes are removed. Their apps follow the default route." +
+    if (restarts) " Your other routes stay on; connections start again once." else if (!stops) "" else " $APP also turns off, your other routes with it. Until you connect again, apps ${if (lockdown) "have no internet" else "use your normal connection"}."
 
 /**
  * While a route uses a Tailscale exit node and this phone isn't signed in: only the sign-in pages of the server skip the
- * exit, so a page of another company asked for on the way can't load through it. Said, never worked around: no browser
- * traffic leaves the route it was given.
+ * exit, so a page of another company asked for on the way can't load through it. No browser leaves its route without the
+ * user's yes ([rememberTsLogin]); [letOut]: one does now.
  */
-internal fun tsSignInExitNote(exit: Boolean, signedIn: Boolean): String? = if (!exit || signedIn) null else
+internal fun tsSignInExitNote(exit: Boolean, signedIn: Boolean, letOut: Boolean = false): String? = if (!exit || signedIn) null else if (letOut)
+    "Your browser connects directly until you are signed in, for ten minutes at most." else
     "A sign-in page of another company, like Google or GitHub, can't load through a Tailscale exit node before this phone is signed in. " +
-        "If your browser uses one, set it to another route or Direct until you are signed in."
+        "If your browser uses one, $APP asks to let it connect directly for the sign-in, or set it to another route or Direct until you are signed in."
 
 /** The browser sign-in row's line: what a tap does now. */
 internal fun tsBrowserSub(controlUrl: String?, off: Boolean, waiting: Boolean) = when {
@@ -361,6 +362,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
         if (vpn.tsState == "Running" || vpn.tsState == "NeedsMachineAuth") tsWant = false
     }
     val tsTrying by UnbraidVpn.tsTry.collectAsStateWithLifecycle()
+    val tsLetOut by UnbraidVpn.tsLoginApp.collectAsStateWithLifecycle()
     val tsKeyStuck = setup.tailscale && tsKeySlow(tsTrying, vpn.phase == Phase.On, vpn.tsState)
     var tsSlow by remember { mutableStateOf(false) }
     var tsWaited by remember { mutableStateOf(false) }
@@ -731,7 +733,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     Item("Local names", localNamesSummary(setup, vpn), { go("localnames") }, icon = Icons.lan) { Chevron() }
                         .takeIf { setup.tailscale && tsShown == null },
                 ))
-                if (vpn.tsState != "NeedsMachineAuth") tsSignInExitNote(setup.tsExit != null, tsShown != null)?.let { caption(it) }
+                if (vpn.tsState != "NeedsMachineAuth") tsSignInExitNote(setup.tsExit != null, tsShown != null, tsLetOut != null)?.let { caption(it) }
                 taildropRow(home.tailscale, setup.tsExit != null, tsShown != null, taildrop.choice, taildropFailed, shareOff = tsDir?.canShareFiles == false)?.let { r ->
                     group("Files", listOf(Item("Send and receive files", r.sub, { ui.setTaildrop(!r.checked) }.takeIf { r.enabled }, checked = r.checked, icon = Icons.file) { Toggle(r.checked, enabled = r.enabled) }))
                 }
@@ -1021,7 +1023,9 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             Text("$APP forgets this tunnel's config and key. To use it again you need your router's .conf file.", style = Type.sub)
         }
         "tsout" -> Prompt("Sign out of Tailscale?", "Sign out", { dialog = null; ui.signOutTailscale()?.let { ui.notice.value = it.text } }, { dialog = null }, danger = true) {
-            Text(tsSignOutText(app.unbraid.vpn.signOutStopsVpn(setup.tailscale, vpn.tsRouting) && vpn.phase != Phase.Off, vpn.lockdown), style = Type.sub)
+            val runs = app.unbraid.vpn.signOutStopsVpn(setup.tailscale, vpn.tsRouting) && vpn.phase != Phase.Off
+            val stays = app.unbraid.vpn.signOutKeepsVpn(vpn.phase, withoutTailscale(setup))
+            Text(tsSignOutText(runs && !stays, vpn.lockdown, restarts = runs && stays), style = Type.sub)
         }
         // Asked for a phone that can turn it on: a sign-out meanwhile takes the question away.
         "inbound" -> if (page == "tailscale" && home.tailscale && tsShown != null) InboundSheet({ dialog = null; ui.setInbound(true) }, { dialog = null }) else LaunchedEffect(Unit) { dialog = null }

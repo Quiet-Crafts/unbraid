@@ -2786,6 +2786,22 @@ class CompilerTest {
         assertTrue(compile(homeFiltered("1.1.1.1", pausedHome)).dnsServers().keys.none { it.endsWith("-lan") })
     }
 
+    /** The browser the user let out for a Tailscale sign-in goes direct only while Tailscale waits, only when it is on the exit node, and alone; websites with a rule keep it. */
+    @Test fun onlyTheBrowserLetOutForASignInGoesDirect() {
+        val exit = example.copy(routes = example.routes + Route("t", tsExit = "100.101.102.103"), apps = example.apps + ("com.browser" to "t") + ("com.mail" to "t"), sites = mapOf("shop.example" to "it"))
+        fun rules(s: Setup, app: String? = "com.browser", pending: Boolean = true) = Json.parseToJsonElement(Compiler.compile(
+            Compiler.Input(s, links(s), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", tsLoginPending = pending, tsLoginApp = app))).jsonObject.rules().map { it.toString() }
+        val out = """{"package_name":["com.browser"],"outbound":"direct"}"""
+        val rules = rules(exit)
+        assertEquals(1, rules.count { it == out })
+        assertTrue(rules.indexOf(out) < rules.indexOf("""{"package_name":["com.browser","com.mail"],"outbound":"home-ts"}"""))
+        assertTrue(rules.indexOfFirst { "shop.example" in it && "r-it" in it } in 0 until rules.indexOf(out))
+        assertEquals(1, rules(exit.copy(defaultRoute = "t", apps = example.apps)).count { it == out })
+        // Not once signed in, not for a browser on another route, blocked or Direct, and not when nobody said yes.
+        assertTrue(listOf(rules(exit, pending = false), rules(exit.copy(apps = exit.apps + ("com.browser" to "it"))), rules(exit, app = null),
+            rules(exit.copy(apps = exit.apps + ("com.browser" to app.unbraid.data.BLOCK))), rules(exit.copy(apps = exit.apps - "com.browser"))).all { out !in it })
+    }
+
     /** Wi-Fi Calling's gateway gets its real address, asked where the default's other lookups go; a stand-in only where a website rule of the user's covers it. */
     @Test fun wifiCallingFindsItsGateway() {
         val name = "epdg.epc.mnc004.mcc204.pub.3gppnetwork.org"
