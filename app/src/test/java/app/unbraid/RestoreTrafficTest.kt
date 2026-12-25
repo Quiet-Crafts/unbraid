@@ -421,6 +421,10 @@ class RestoreTrafficTest {
         assertTrue(moved(ts, ts).none { "exits through" in it })
         // The same name on another device: said by its address.
         assertTrue(moved(ts, ts.copy(tsExit = "100.101.102.104")).contains("\"nas\" exits through another Tailscale device: 100.101.102.104 instead of 100.101.102.103."))
+        // Typed names: their case is Tailscale's to ignore, and long ones are told apart in full.
+        assertTrue(moved(ts.copy(tsExit = "nas"), ts.copy(tsExit = "NAS")).none { "exits through" in it })
+        val (home, evil) = listOf("home.", "evil.").map { it + "a".repeat(51) + ".ts.net" }
+        assertTrue(moved(Route("t", tsExit = home, tsName = home), Route("t", tsExit = evil, tsName = evil)).any { "$evil instead of $home." in it })
         // Names that look the same once shortened for showing: by address too.
         assertTrue(moved(ts.copy(tsName = "a" + "x".repeat(63)), ts.copy(tsExit = "100.101.102.104", tsName = "b" + "x".repeat(63))).any { "100.101.102.104 instead of 100.101.102.103." in it })
     }

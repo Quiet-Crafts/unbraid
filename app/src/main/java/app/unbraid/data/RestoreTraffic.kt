@@ -944,11 +944,11 @@ object RestoreTraffic {
             )
         }.plus(next.routes.filter { it.tsExit != null }.mapNotNull { n ->
             // A Tailscale exit route keeping its id but exiting through another device: both compile to the same tunnel.
-            val c = current.route(n.id)?.takeIf { it.tsExit != null && it.tsExit != n.tsExit } ?: return@mapNotNull null
-            // Each device by its name, or by its address when the names are the same; all cleaned for showing.
+            val c = current.route(n.id)?.takeIf { it.tsExit != null && !it.tsExit.equals(n.tsExit, true) } ?: return@mapNotNull null
+            // Each device by its name, or by what Tailscale is told, whole, when the names are the same; all cleaned for showing.
             val id = { r: Route -> Backup.label(r.tsExit, "?", 256) }
             val named = { r: Route -> shown(Backup.label(r.tsName, id(r), 256)) }
-            val (to, from) = (named(n) to named(c)).takeIf { it.first != it.second } ?: (shown(id(n)) to shown(id(c)))
+            val (to, from) = (named(n) to named(c)).takeIf { it.first != it.second } ?: (id(n) to id(c))
             "\"${shown(Backup.label(n.name, n.source, 256))}\" exits through another ${n.source} device: $to instead of $from."
         }).distinct()
     }

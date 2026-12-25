@@ -149,10 +149,10 @@ private val dotted = Regex("[0-9.]+")
 
 /**
  * What can be typed as a Tailscale exit node, and so what a backup may hold: a node name, or a Tailscale address
- * (100.64.0.0/10, so the second octet is 64 to 127).
+ * (100.64.0.0/10, so the second octet is 64 to 127) without extra zeros, which the engine wouldn't read as an address.
  */
 internal fun validNode(s: String) = nodeName.matches(s) && (!dotted.matches(s) || s.split('.').mapNotNull { it.toIntOrNull()?.takeIf { n -> n in 0..255 } }.let { o ->
-    o.size == 4 && s.count { it == '.' } == 3 && o[0] == 100 && o[1] in 64..127
+    o.size == 4 && s == o.joinToString(".") && o[0] == 100 && o[1] in 64..127
 })
 
 /**
