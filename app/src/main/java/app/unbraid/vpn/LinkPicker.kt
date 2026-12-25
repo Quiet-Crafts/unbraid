@@ -333,12 +333,14 @@ object LinkPicker {
      * to the websites or to the DNS rules (yours or the tailnet's) counts: one added, moved or removed (a Direct one too), or one whose rule
      * starts or stops applying (the local network, the tailnet or a rule of yours answering its name), can leave traffic
      * Direct that [new] sends to them. [oldSuffix] is the tailnet domain the installed config was compiled with,
-     * [newSuffix] the one the new config gets. So does an app newly on Block: what refuses it is installed at once, not
-     * after the routes that wait.
+     * [newSuffix] the one the new config gets. So does an app or website newly on Block, also a website whose own rule
+     * under a blocked one is gone: what refuses it is installed at once, not after the routes that wait.
      */
     @OptIn(app.unbraid.data.SavedSites::class)
     fun leavesDirect(old: Setup?, new: Setup, routes: Set<String>, oldSuffix: String? = null, newSuffix: String? = null): Boolean = old != null && (DnsRules.all(old, oldSuffix) != DnsRules.all(new, newSuffix) ||
-        new.apps.any { (pkg, to) -> to == BLOCK && old.apps[pkg] != BLOCK } || new.sites.any { (site, to) -> to == BLOCK && old.sites[site] != BLOCK } || routes.any { id -> // newly blocked: not a moment longer on what it had
+        new.apps.any { (pkg, to) -> to == BLOCK && old.apps[pkg] != BLOCK } || new.sites.any { (site, to) -> to == BLOCK && old.sites[site] != BLOCK } || // newly blocked: not a moment longer on what it had
+        // So is one let through under a blocked site, once its own rule is gone: the nearest rule above it decides.
+        old.sites.any { (site, to) -> to != BLOCK && site !in new.sites && generateSequence(site) { it.substringAfter('.', "").ifEmpty { null } }.firstNotNullOfOrNull(new.sites::get) == BLOCK } || routes.any { id ->
         (old.apps.keys + new.apps.keys).any { new.routeOf(it) == id && old.routeOf(it) == DIRECT } || (new.defaultRoute == id && old.defaultRoute == DIRECT) ||
             old.sites != new.sites || Sites.applied(old, reported = oldSuffix) != Sites.applied(new, reported = newSuffix)
     }) // a rule's tunnel is the home's: it leaves Direct with no route in use

@@ -43,6 +43,21 @@ class OfflineExitTest {
         assertTrue(routeWarning(false, false, tsDown = true)!!.startsWith("Tailscale isn't connected"))
     }
 
+    /** A restored file may hold the exit by its Tailscale IPv6 address: said to be gone too. */
+    @Test fun anExitNodeSavedByIpv6ThatIsGoneIsSaid() {
+        val six = "fd7a:115c:a1e0::9"
+        assertTrue(app.unbraid.ui.exitGone(vpn(online = true, host = six).copy(tsExitNodes = emptyList()), Route("ts", tsExit = six)))
+    }
+
+    /** A device listed by its IPv6 address isn't gone, however the saved one is written. */
+    @Test fun aListedIpv6ExitNodeIsNotGone() {
+        val peer = app.unbraid.vpn.TsPeer("n1", "home-mac", "home-mac.example.ts.net.", "linux", listOf(ip, "fd7a:115c:a1e0::9"), online = true,
+            exitNode = false, exitNodeOption = true, shareeNode = false, lastSeen = 0)
+        val nodes = app.unbraid.vpn.TsDevices.exitNodes(listOf(app.unbraid.vpn.TsGroup("ana@example.com", "Ana", listOf(peer))))
+        for (six in listOf("fd7a:115c:a1e0::9", "FD7A:115C:A1E0:0:0:0:0:9")) assertFalse(six, app.unbraid.ui.exitGone(
+            vpn(online = true, host = six).copy(tsExitNodes = nodes), Route("ts", tsExit = six)))
+    }
+
     /** An exit node Tailscale, running, no longer lists is said to be gone; one that is only offline isn't. */
     @Test fun anExitNodeThatIsGoneIsSaid() {
         assertTrue(app.unbraid.ui.exitGone(vpn(online = true).copy(tsExitNodes = emptyList()), route))

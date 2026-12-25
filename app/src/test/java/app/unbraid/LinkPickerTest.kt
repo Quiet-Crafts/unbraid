@@ -318,6 +318,28 @@ class LinkPickerTest {
         assertFalse(LinkPicker.leavesDirect(site, directDefault, emptySet())) // unblocking may wait
     }
 
+    /** A site let through under a blocked one is blocked again the moment its own rule goes, with no route in use. */
+    @Test fun aRemovedExceptionUnderABlockedSiteAppliesAtOnce() {
+        val block = app.unbraid.data.BLOCK
+        val s = Setup(defaultRoute = DIRECT, sites = mapOf("example.com" to block, "ok.a.example.com" to DIRECT, "other.net" to DIRECT))
+        assertTrue(LinkPicker.leavesDirect(s, s.copy(sites = s.sites - "ok.a.example.com"), emptySet()))
+    }
+
+    /** What the watcher also asks: a site blocked again is newly blocked against the setup saved just before, with it unblocked. */
+    @Test fun aSiteBlockedAgainIsNewAgainstTheUnblockedSetup() {
+        val s = Setup(defaultRoute = DIRECT, sites = mapOf("example.com" to app.unbraid.data.BLOCK))
+        assertTrue(LinkPicker.leavesDirect(s.copy(sites = emptyMap()), s, emptySet()))
+        assertFalse(LinkPicker.leavesDirect(s, s, emptySet()))
+    }
+
+    /** Removing a rule with nothing blocked above it may wait, and so may one whose nearest rule above lets it through. */
+    @Test fun aRemovedRuleWithNothingBlockedAboveMayWait() {
+        val block = app.unbraid.data.BLOCK
+        val s = Setup(defaultRoute = DIRECT, sites = mapOf("example.com" to block, "a.example.com" to DIRECT, "ok.a.example.com" to DIRECT, "other.net" to DIRECT))
+        assertFalse(LinkPicker.leavesDirect(s, s.copy(sites = s.sites - "other.net"), emptySet()))
+        assertFalse(LinkPicker.leavesDirect(s, s.copy(sites = s.sites - "ok.a.example.com"), emptySet()))
+    }
+
     /** A rule of your own added, moved to another tunnel or removed applies at once, like a website's: its names leave Direct. */
     @Test fun aRuleChangeLeavesDirectAtOnce() {
         val s = Setup(routes = listOf(Route("v", Location("fake"))), defaultRoute = "v",

@@ -60,7 +60,7 @@ object TsDevices {
     /** The peers that offer themselves as exit nodes: what the exit lists, the routes and the widgets already judge by. */
     fun exitNodes(groups: List<TsGroup>): List<TsNode> = groups.flatMap { it.peers }
         .filter { it.exitNodeOption && it.ips.isNotEmpty() }
-        .map { TsNode(shownName(it), it.ips.first(), it.online, it.id, it.exitNode, it.dnsName.trim().trimEnd('.')) }
+        .map { TsNode(shownName(it), it.ips.first(), it.online, it.id, it.exitNode, it.dnsName.trim().trimEnd('.'), it.ips.firstOrNull { a -> ':' in a }.orEmpty()) }
         .sortedBy { it.name.lowercase() }
 
     /** [p] as the page shows it, named by [shownName]: its MagicDNS label, or the host name when it has no MagicDNS name. */

@@ -101,7 +101,7 @@ import java.net.InetSocketAddress
  * A Tailscale exit node; [inUse]: Tailscale reports it as the exit it sends through now; [dns]: its MagicDNS name
  * without the trailing dot, which a route may name it by ("nas.one.example"), "" when Tailscale doesn't report one.
  */
-data class TsNode(val name: String, val ip: String, val online: Boolean, val id: String = "", val inUse: Boolean = false, val dns: String = "")
+data class TsNode(val name: String, val ip: String, val online: Boolean, val id: String = "", val inUse: Boolean = false, val dns: String = "", val ip6: String = "")
 
 /** What the UI shows. Lives in-process; the service is the only writer. */
 data class VpnState(
@@ -852,9 +852,14 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             pool = scope.launch { watchPool() }
             startWifiTrust()
             wifiNames.start(store.setup)
+            var saved = setup
             watch = combine(store.setup, store.accounts, store.restores, app.unbraid.data.ProtonDirectory.revocations) { s, a, _, _ -> s to a }.debounce { (s, _) ->
                 // Edits in a row are taken together, but one that moves apps off Direct or turns Disguise on doesn't wait.
-                if (LinkPicker.leavesDirect(applied, s, s.activeRoutes.mapTo(HashSet()) { it.id }, lastInput?.tsSuffix, store.tsSuffix) || LinkPicker.tightensDisguise(applied, s)) 0L else 400L
+                // Against what was saved just before too: a Block taken back and set again while its removal is still being
+                // installed is new only there.
+                val before = saved.also { saved = s }
+                val routes = s.activeRoutes.mapTo(HashSet()) { it.id }
+                if (listOf(applied, before).any { LinkPicker.leavesDirect(it, s, routes, lastInput?.tsSuffix, store.tsSuffix) } || LinkPicker.tightensDisguise(applied, s)) 0L else 400L
             }.onEach { (s, a) ->
                 val allowed = s.activeRoutes.filter { it.imported && Health.eligible(it) }.map { it.id }.toSet()
                 state.update { it.copy(notAnswering = it.notAnswering intersect allowed) }
