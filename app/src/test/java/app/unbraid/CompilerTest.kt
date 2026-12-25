@@ -1519,7 +1519,7 @@ class CompilerTest {
     /** A Shadowsocks route without a plugin compiles exactly as it always has. */
     @Test fun shadowsocksRouteWithoutAPluginIsUnchanged() {
         assertEquals(
-            """{"log":{"level":"warn","timestamp":false},"dns":{"servers":[{"type":"fakeip","tag":"fake","inet4_range":"198.18.0.0/18"},{"type":"local","tag":"local"},{"type":"udp","tag":"dns-r-s","server":"9.9.9.9","detour":"r-s"}],"rules":[{"query_type":["A","AAAA"],"server":"fake","rewrite_ttl":1}],"final":"dns-r-s","strategy":"ipv4_only","optimistic":{"enabled":true,"timeout":"1h"},"timeout":"5s","cache_capacity":4096},"inbounds":[{"type":"tun","tag":"tun","address":["172.19.0.1/30"],"mtu":9000,"auto_route":true,"strict_route":true,"stack":"gvisor","udp_timeout":"30m","exclude_package":["app.unbraid"]}],"endpoints":[],"outbounds":[{"type":"direct","tag":"direct"},{"type":"shadowsocks","tag":"r-s","server":"h.example","server_port":8388,"method":"aes-256-gcm","password":"pw"}],"route":{"rules":[{"inbound":["tun"],"protocol":"dns","action":"hijack-dns"},{"inbound":["tun"],"port":53,"network":"udp","action":"hijack-dns"},{"ip_cidr":["198.18.64.0/18","198.18.128.0/18","198.18.192.0/18","198.19.0.0/18","198.19.64.0/18","198.19.128.0/18","198.19.192.0/18"],"action":"reject","no_drop":true},{"action":"resolve","server":"dns-r-s"}],"final":"r-s","auto_detect_interface":true,"default_domain_resolver":"local"},"experimental":{"cache_file":{"enabled":true,"path":"/tmp/cache.db","store_fakeip":true}}}""",
+            """{"log":{"level":"warn","timestamp":false},"dns":{"servers":[{"type":"fakeip","tag":"fake","inet4_range":"198.18.0.0/18"},{"type":"local","tag":"local"},{"type":"udp","tag":"dns-r-s","server":"9.9.9.9","detour":"r-s"}],"rules":[{"domain_suffix":["pub.3gppnetwork.org"],"server":"dns-r-s"},{"query_type":["A","AAAA"],"server":"fake","rewrite_ttl":1}],"final":"dns-r-s","strategy":"ipv4_only","optimistic":{"enabled":true,"timeout":"1h"},"timeout":"5s","cache_capacity":4096},"inbounds":[{"type":"tun","tag":"tun","address":["172.19.0.1/30"],"mtu":9000,"auto_route":true,"strict_route":true,"stack":"gvisor","udp_timeout":"30m","exclude_package":["app.unbraid"]}],"endpoints":[],"outbounds":[{"type":"direct","tag":"direct"},{"type":"shadowsocks","tag":"r-s","server":"h.example","server_port":8388,"method":"aes-256-gcm","password":"pw"}],"route":{"rules":[{"inbound":["tun"],"protocol":"dns","action":"hijack-dns"},{"inbound":["tun"],"port":53,"network":"udp","action":"hijack-dns"},{"ip_cidr":["198.18.64.0/18","198.18.128.0/18","198.18.192.0/18","198.19.0.0/18","198.19.64.0/18","198.19.128.0/18","198.19.192.0/18"],"action":"reject","no_drop":true},{"action":"resolve","server":"dns-r-s"}],"final":"r-s","auto_detect_interface":true,"default_domain_resolver":"local"},"experimental":{"cache_file":{"enabled":true,"path":"/tmp/cache.db","store_fakeip":true}}}""",
             ssCompile(ssPlain).toString(),
         )
         val plainFilter = ssCompile(ssPlain, Prefs(lan = false, filter = Filter(Filters.OWN, "1.1.1.1", routes = true))).dnsServers()
@@ -2787,6 +2787,26 @@ class CompilerTest {
         assertTrue(compile(homeFiltered("1.1.1.1", pausedHome)).dnsServers().keys.none { it.endsWith("-lan") })
     }
 
+    /** Wi-Fi Calling's gateway gets its real address, asked where the default's other lookups go; a stand-in only where a website rule of the user's covers it. */
+    @Test fun wifiCallingFindsItsGateway() {
+        val name = "epdg.epc.mnc004.mcc204.pub.3gppnetwork.org"
+        fun ask(s: Setup, app: String, lockdown: Boolean = false, type: String = "A") = RoutingProbe.lookup(compile(s, lockdown)["dns"]!!.jsonObject, app, name, type)
+        for (lockdown in listOf(false, true)) {
+            assertEquals("dns-r-nl", ask(example, "com.android.phone", lockdown))
+            assertEquals("local", ask(example.copy(defaultRoute = DIRECT), "com.android.phone", lockdown))
+            // An app with a route of its own never asks the default's resolver, nor does a lookup that may be its.
+            for (s in listOf(example, example.copy(defaultRoute = DIRECT))) { assertEquals("fake", ask(s, "com.a", lockdown)); assertEquals("fake", ask(s, "", lockdown)) }
+        }
+        assertEquals("dns-r-nl", ask(example.copy(apps = emptyMap()), ""))
+        // A blocked app is refused; so is what Android names no app for, as it may be the blocked one's: a stand-in as before.
+        val blocked = example.copy(apps = example.apps + ("com.blocked" to app.unbraid.data.BLOCK))
+        assertEquals("reject", ask(blocked, "com.blocked")); assertEquals("fake", ask(blocked, "")); assertEquals("dns-r-nl", ask(blocked, "com.android.phone"))
+        for (covers in listOf("3gppnetwork.org", "mnc004.mcc204.pub.3gppnetwork.org")) assertEquals(covers, "fake", ask(example.copy(sites = mapOf(covers to "it")), "com.android.phone"))
+        // A blocked default asks nobody, and any other name keeps its stand-in.
+        assertEquals("fake", RoutingProbe.lookup(compile(example, blocked = setOf("nl"))["dns"]!!.jsonObject, "com.android.phone", name, "A"))
+        assertEquals("fake", RoutingProbe.lookup(compile(example)["dns"]!!.jsonObject, "com.android.phone", "www.example.org", "A"))
+    }
+
     /** Tailscale's own range is no home network's: with the pause on, nothing in it goes straight onto a trusted Wi-Fi. */
     @Test fun aTailnetAddressNeverGoesOntoTrustedWifi() {
         val home = pausedHome.copy(wg = homeLan.copy(allowedIps = listOf("192.168.1.0/24", "100.101.0.0/16")))
@@ -2838,7 +2858,7 @@ class CompilerTest {
         assertEquals(JsonArray(listOf(JsonPrimitive(Compiler.TRUSTED_WIFI))), marks(other)["wifi_ssid"])
         assertEquals("true", marks(other).str("invert"))
         // One server per state, and it is the pair's: an app that follows the default is never left to the phone's DNS.
-        assertEquals("the pair alone names the filter", 2, dns["rules"]!!.jsonArray.map { it.jsonObject }.count { it.str("server") in setOf("dns-filter", "dns-filter-lan") })
+        assertEquals("the pair alone names the filter", 2, dns["rules"]!!.jsonArray.map { it.jsonObject }.filter { Compiler.CARRIER !in it.toString() }.count { it.str("server") in setOf("dns-filter", "dns-filter-lan") })
         for (trusted in listOf(true, false)) {
             val at = if (trusted) "dns-filter-lan" else "dns-filter"
             assertEquals("$trusted", at, RoutingProbe.lookup(dns, "com.other", "elsewhere.example", "TXT", trustedWifi = trusted))

@@ -617,6 +617,17 @@ object Compiler {
                     // While an app is blocked, a lookup Android names no app for may be that app's: other than an address (or
                     // a local name allowed above), answered empty or refused before the remaining website rules.
                     if (barred.isNotEmpty()) unnamedLookups.forEach { add(it) }
+                    // Wi-Fi Calling: the phone's calling service looks its carrier's gateway up here but connects outside the
+                    // VPN, where a stand-in address leads nowhere. These names get their real address, from the default's own
+                    // resolver, so nobody else learns them. A website rule of the user's for one keeps the stand-in, and so does an
+                    // app with a route or resolver of its own, or, while one has, a lookup Android names no app for.
+                    if (!defaultBlocked && Sites.applied(s, reported = i.tsSuffix).keys.none { Sites.under(it, CARRIER) || Sites.under(CARRIER, it) }) {
+                        val own = perApp.values.flatten()
+                        val all = listOfNotNull(obj("domain_suffix" to arr(CARRIER)), obj("package_name_regex" to arr(".")).takeIf { unnamedOdd },
+                            obj("package_name" to JsonArray(own), "invert" to true).takeIf { own.isNotEmpty() })
+                        val match = all.singleOrNull() ?: obj("type" to "logical", "mode" to "and", "rules" to JsonArray(all))
+                        byWifi(JsonObject(match + ("server" to JsonPrimitive(defaultDns))), defaultDns).forEach { add(it) }
+                    }
                     add(obj("query_type" to arr("A", "AAAA"), "server" to "fake", "rewrite_ttl" to 1))
                     // HTTPS and SVCB records can carry address hints, which a program would connect to as they are: not stand-in
                     // addresses, so the website's rule would be skipped. They are answered empty, which costs the hints,
@@ -1064,6 +1075,9 @@ object Compiler {
 
     /** Name endings the local network answers while it bypasses the VPN, before any website rule ([Sites.off]). */
     val LOCAL_NAMES = listOf("local", "lan", "home.arpa", "fritz.box")
+
+    /** Where every mobile carrier keeps its services for phones, the gateway of Wi-Fi Calling among them (3GPP TS 23.003). */
+    const val CARRIER = "pub.3gppnetwork.org"
 
     private fun sha(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
