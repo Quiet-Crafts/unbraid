@@ -37,6 +37,8 @@ class TsSignOutTest {
         assertTrue(app.unbraid.vpn.signOutKeepsVpn(on, rest.copy(defaultRoute = app.unbraid.data.DIRECT, apps = mapOf("b" to app.unbraid.data.BLOCK))))
         assertFalse(app.unbraid.vpn.signOutKeepsVpn(on, app.unbraid.ui.withoutTailscale(all.copy(routes = listOf(exit), defaultRoute = app.unbraid.data.DIRECT))))
         assertFalse(app.unbraid.vpn.signOutKeepsVpn(app.unbraid.vpn.VpnState.Phase.Paused, rest))
+        // A website whose only route was the exit leaves nothing to protect either.
+        assertFalse(app.unbraid.vpn.signOutKeepsVpn(on, app.unbraid.ui.withoutTailscale(all.copy(apps = emptyMap(), defaultRoute = app.unbraid.data.DIRECT, sites = mapOf("a.example" to "t")))))
         assertTrue("stay on" in tsSignOutText(false, false, restarts = true) && "turns off" !in tsSignOutText(false, false, restarts = true))
     }
 

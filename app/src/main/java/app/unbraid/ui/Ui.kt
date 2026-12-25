@@ -213,7 +213,7 @@ internal fun staleNotice(name: String) = "An old device of this phone may still 
 private val Setup.tsRoutes get() = routes.filter { it.tsExit != null }.map { it.id }.toSet()
 
 /** [s] without Tailscale: its exit routes gone, their apps on the default. */
-internal fun withoutTailscale(s: Setup) = s.without(s.tsRoutes).copy(home = s.home.copy(tailscale = false, tsAuthKey = null, tsDns = null))
+internal fun withoutTailscale(s: Setup) = s.without(s.tsRoutes).copy(sites = s.sites - s.sites.filterValues { it in s.tsRoutes }.keys, home = s.home.copy(tailscale = false, tsAuthKey = null, tsDns = null))
 
 /** The single screen-facing model. Thin: state lives in [app.unbraid.data.Store] and [UnbraidVpn.state]. */
 class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : AndroidViewModel(app) {
@@ -815,14 +815,16 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
             // Where the running engine has no Tailscale there is nothing to stop: the other routes stay up.
             var loggedOut: Boolean? = null
             if (UnbraidVpn.unlessTailscaleRuns(had, forget) == null) {
+                var kept = false
                 if (app.unbraid.vpn.signOutKeepsVpn(vpn.value.phase, withoutTailscale(setup.value))) {
                     // The other routes stay up: the saved change makes the engine restart without Tailscale, its tunnel in place.
-                    // Its files go once the engine that had them is closed, which the state says; else the VPN stops, as below.
+                    // Its files go once the engine that had them is closed, asked between reloads; else the VPN stops, as below.
                     loggedOut = UnbraidVpn.tailscaleLogout()
                     store.update(::withoutTailscale)
-                    withTimeoutOrNull(20_000) { vpn.first { it.phase != VpnState.Phase.On || it.tsRouting == null } }
+                    withTimeoutOrNull(20_000) {
+                        while (!kept && vpn.value.phase == VpnState.Phase.On) { kept = UnbraidVpn.unlessTailscaleRuns(false, forget) != null; if (!kept) delay(200) }
+                    }
                 }
-                val kept = vpn.value.phase == VpnState.Phase.On && UnbraidVpn.unlessTailscaleRuns(false, forget) != null
                 if (!kept) stopVpn(runs && loggedOut == null)?.let { loggedOut = it }
                 if (!kept && !whileStopped("turn Tailscale off", forget)) return@finishIdentityChange
             }

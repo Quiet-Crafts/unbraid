@@ -397,15 +397,20 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
          */
         suspend fun letOut(app: String): String? {
             val vpn = current ?: return null
-            val from = state.value.engine
+            val link = kotlinx.coroutines.CompletableDeferred<String?>()
+            vpn.letOut?.cancel()
             tsLoginApp.value = app
-            vpn.scope.launch { vpn.reload() }
-            val link = withTimeoutOrNull(25_000) { state.first { it.engine != from && it.tsLoginUrl != null }.tsLoginUrl }
-            vpn.scope.launch {
-                if (link != null) kotlinx.coroutines.delay(LET_OUT_MS)
-                if (tsLoginApp.compareAndSet(app, null)) vpn.reload()
+            // On the service, not the screen that asked: whatever happens to that one, this always ends.
+            vpn.letOut = vpn.scope.launch {
+                val from = state.value.engine
+                vpn.reload()
+                val url = withTimeoutOrNull(25_000) { state.first { it.engine != from && it.tsLoginUrl != null && vpn.lastInput?.tsLoginApp == app }.tsLoginUrl }
+                link.complete(url)
+                if (url != null) withTimeoutOrNull(LET_OUT_MS) { tsLoginApp.first { it != app } } // signed in, or taken back
+                tsLoginApp.compareAndSet(app, null)
+                while (tsLoginApp.value == null && vpn.lastInput?.tsLoginApp != null) { vpn.reload(); kotlinx.coroutines.delay(5_000) }
             }
-            return link
+            return try { link.await() } catch (e: kotlinx.coroutines.CancellationException) { tsLoginApp.compareAndSet(app, null); throw e }
         }
 
         /** Runs [f] with the VPN left as it is, where the running engine has no Tailscale; null, nothing run, where it has to stop. */
@@ -1501,6 +1506,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // requires a disguise. Recover with the offending routes blocked, exactly as after a failed restart.
         // Likewise a running engine that would answer a saved rule's names the old way: recovered with them refused, once.
         val outcome = FakePool.afterFailure(restarted || LinkPicker.plainRoutes(store.setup.value, lastInput?.setup, lastInput?.links.orEmpty()).isNotEmpty() ||
+            lastInput?.tsLoginApp.let { it != null && it != tsLoginApp.value } || // a browser let out for a sign-in that is over
             lastInput?.let { FakePool.unruled(it, store.setup.value) || FakePool.blockedProton(it, links, appliedAccounts, store.accounts.value) !== it } == true,
             { ranRestores == store.restoreGeneration }) { restoreLastGood(srv) }
         restarting = false
@@ -1829,6 +1835,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /** Tailscale gave a sign-in link and waits for the user ([Compiler.Input.tsLoginPending]). */
     @Volatile private var tsLoginPending = false
+    /** Ends the browser's way out for a sign-in ([Companion.letOut]). */
+    private var letOut: Job? = null
     /** How often a status changed [tsLoginPending]; raised after it, so an install never takes the new count with the old flag. */
     @Volatile private var tsLoginTurns = 0
 
@@ -1842,7 +1850,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     private fun input(setup: Setup, links: Map<String, Link>, blocked: Set<String>, p: Pair<Int, String>? = probe) =
         verifiedSetup(setup).let { checked ->
-            Compiler.Input(checked, LinkPicker.ported(checked, links, portStep), packageName, blockSetting(isLockdownEnabled, tun != null, checked.usesProxy) { store.blockOn }, File(filesDir, "tailscale").path, File(filesDir, "cache.db").path, store.tsSuffix, p, fakeBlock(), blocked, tsLoginPending, blockedKin(checked), socksBridges = socksEndpoints(), tsName = store.tsName, taildrop = store.taildropSnapshot(), inbound = store.inboundSnapshot(), tsLoginApp = tsLoginApp.value)
+            Compiler.Input(checked, LinkPicker.ported(checked, links, portStep), packageName, blockSetting(isLockdownEnabled, tun != null, checked.usesProxy) { store.blockOn }, File(filesDir, "tailscale").path, File(filesDir, "cache.db").path, store.tsSuffix, p, fakeBlock(), blocked, tsLoginPending, blockedKin(checked), socksBridges = socksEndpoints(), tsName = store.tsName, taildrop = store.taildropSnapshot(), inbound = store.inboundSnapshot(),
+                // Alone with its Android user id, looked at again each time: another app installed with it would go out too.
+                tsLoginApp = tsLoginApp.value?.takeIf { runCatching { packageManager.getPackagesForUid(packageManager.getPackageUid(it, 0))?.size == 1 }.getOrDefault(false) })
         }
 
     // Access to the registry is serialized with engine installs. Verification runs on the bridge's
@@ -2175,7 +2185,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     // Compared with what the engine runs and what it refused ([InboundGate.signInDue]).
                     val pending = TsLogin.pending(authUrl, ep.backendState, tsLoginPending)
                     if (pending != tsLoginPending) { tsLoginPending = pending; tsLoginTurns++ }
-                    if (ep.backendState == "Running" || ep.backendState == "NeedsMachineAuth") tsLoginApp.value = null // signed in: the browser goes back to its route with the reload below
+                    if (ep.backendState == "Running" || ep.backendState == "NeedsMachineAuth") tsLoginApp.value = null // signed in: [letOut] puts the browser back on its route
                     // Retry pending recovery. The speed-test queue checks whether a test still owns the switch.
                     if (ep.backendState == "Running" && store.tsTestFrom != null) SpeedTest.restoreNode()
                     // The tailnet's own DNS rules: read (outside the store's lock) only from a Running engine, kept as the
