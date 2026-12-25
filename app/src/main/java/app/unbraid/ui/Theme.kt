@@ -8,6 +8,9 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -17,33 +20,52 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.unbraid.R
 
-/** Design tokens; change here, never inline. */
-object Ink {
-    val ground = Color(0xFF0F1214)
-    val surface = Color(0xFF171B1E)
-    val surfaceHigh = Color(0xFF1E2428)
-    val surfaceTop = Color(0xFF232A2E)
-    val bar = Color(0xFF13171A)
-    val line = Color(0xFF343C42)
-    val text = Color(0xFFECEFF1)
-    val dim = Color(0xFF9AA5AD)
-    val faint = Color(0xFF7D8890)
-    val accent = Color(0xFFFFA66B)
-    val onAccent = Color(0xFF2A1A0F)
-    val accentContainer = Color(0xFF3A2A1F)
-    val good = Color(0xFF8EE0A8)
-    val bad = Color(0xFFFF8A80)
-    val direct = Color(0xFF7D8890)
-    /** The home network row: a green-tinted surface, set apart from internet exits. */
-    val homeSurface = Color(0xFF13201A)
-
+private class Palette(
+    val ground: Color, val surface: Color, val surfaceHigh: Color, val surfaceTop: Color, val bar: Color,
+    val line: Color, val text: Color, val dim: Color, val faint: Color, val accent: Color, val onAccent: Color,
+    val accentContainer: Color, val good: Color, val bad: Color, val direct: Color, val homeSurface: Color,
     /** One color per route, equal lightness so none shouts. */
-    val routes = listOf(
+    val routes: List<Color>,
+) {
+    fun route(hue: Int) = routes[hue.mod(routes.size)]
+}
+
+private val Dark = Palette(
+    ground = Color(0xFF0F1214), surface = Color(0xFF171B1E), surfaceHigh = Color(0xFF1E2428),
+    surfaceTop = Color(0xFF232A2E), bar = Color(0xFF13171A), line = Color(0xFF343C42),
+    text = Color(0xFFECEFF1), dim = Color(0xFF9AA5AD), faint = Color(0xFF7D8890),
+    accent = Color(0xFFFFA66B), onAccent = Color(0xFF2A1A0F), accentContainer = Color(0xFF3A2A1F),
+    good = Color(0xFF8EE0A8), bad = Color(0xFFFF8A80), direct = Color(0xFF7D8890),
+    /** The home network row: a green-tinted surface, set apart from internet exits. */
+    homeSurface = Color(0xFF13201A),
+    routes = listOf(
         Color(0xFFFFA66B), Color(0xFF7CC4FF), Color(0xFFC9A7FF), Color(0xFF8EE0A8),
         Color(0xFFFFD36B), Color(0xFFFF9EBB), Color(0xFF6BE3DC),
-    )
+    ),
+)
 
-    fun route(hue: Int) = routes[hue.mod(routes.size)]
+private var palette by mutableStateOf(Dark)
+
+/** Design tokens; change here, never inline. */
+object Ink {
+    val ground get() = palette.ground
+    val surface get() = palette.surface
+    val surfaceHigh get() = palette.surfaceHigh
+    val surfaceTop get() = palette.surfaceTop
+    val bar get() = palette.bar
+    val line get() = palette.line
+    val text get() = palette.text
+    val dim get() = palette.dim
+    val faint get() = palette.faint
+    val accent get() = palette.accent
+    val onAccent get() = palette.onAccent
+    val accentContainer get() = palette.accentContainer
+    val good get() = palette.good
+    val bad get() = palette.bad
+    val direct get() = palette.direct
+    val homeSurface get() = palette.homeSurface
+
+    fun route(hue: Int) = palette.route(hue)
 }
 
 val Display = FontFamily(Font(R.font.bigshoulders_black, FontWeight.Black))
