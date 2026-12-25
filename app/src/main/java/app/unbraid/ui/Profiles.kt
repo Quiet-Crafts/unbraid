@@ -174,7 +174,7 @@ private fun Segment(name: String, i: Int, n: Int, shown: Boolean, inUse: Boolean
                 .indication(source, ripple()).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
         ) {
-            if (busy) CircularProgressIndicator(Modifier.size(16.dp), color = Ink.accent, strokeWidth = 2.dp, trackColor = Ink.accent.copy(alpha = 0.25f))
+            if (busy) CircularProgressIndicator(Modifier.size(16.dp), color = Ink.accent, strokeWidth = 2.dp, trackColor = Ink.tint(Ink.accent, 0.25f))
             else if (inUse) Icon(Icons.check, null, Modifier.size(18.dp), tint = Ink.accent)
             Text(name, style = Label.copy(fontWeight = if (shown) Type.title.fontWeight else Type.body.fontWeight),
                 color = if (shown) Ink.accent else Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis)

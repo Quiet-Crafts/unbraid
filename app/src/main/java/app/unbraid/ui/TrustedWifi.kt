@@ -514,7 +514,7 @@ internal fun TrustedWifiPage(
 
 @Composable
 private fun TrustedWifiStatusCard(card: TrustedWifiCard, onAction: (TrustedWifiAction) -> Unit) = Column(
-    Modifier.padding(horizontal = Gutter).fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Ink.surfaceTop).padding(20.dp),
+    Modifier.padding(horizontal = Gutter).fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Ink.hero).padding(20.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
 ) {
     Text(card.label, style = Type.overline, color = when (card.tone) { Tone.Good -> Ink.good; Tone.Warn -> Ink.accent; else -> Ink.dim })

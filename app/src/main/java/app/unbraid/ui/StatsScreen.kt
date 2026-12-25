@@ -396,7 +396,7 @@ private fun Hero(
     subLines: Int = Int.MAX_VALUE,
     content: @Composable ColumnScope.() -> Unit = {},
 ) = Column(
-    Modifier.padding(horizontal = Gutter).fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Ink.surfaceTop).padding(20.dp),
+    Modifier.padding(horizontal = Gutter).fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Ink.hero).padding(20.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -560,7 +560,7 @@ private fun Tile(key: String, title: String, icon: ImageVector, hero: Boolean = 
     Column(
         Modifier.then(if (hero) Modifier.padding(horizontal = Gutter) else Modifier).graphicsLayer { scaleX = press.value; scaleY = press.value }
             .fillMaxWidth().fillMaxHeight().then(sharedRoute("stats:$key", shape))
-            .clip(shape).background(if (hero) Ink.surfaceTop else Ink.surface).clickable(source, ripple(), onClickLabel = "Open $title") { onOpen(key) }
+            .clip(shape).background(if (hero) Ink.hero else Ink.surface).clickable(source, ripple(), onClickLabel = "Open $title") { onOpen(key) }
             .padding(if (hero) 16.dp else 14.dp).heightIn(min = 132.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -752,7 +752,7 @@ private fun Lane(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             top.forEachIndexed { j, a -> Box(Modifier.weight(a.third.coerceAtLeast(1).toFloat()).fillMaxHeight().background(color.copy(alpha = 0.95f - j * 0.12f))) }
-            if (restBytes > 0) Box(Modifier.weight(restBytes.toFloat()).fillMaxHeight().background(color.copy(alpha = 0.25f)))
+            if (restBytes > 0) Box(Modifier.weight(restBytes.toFloat()).fillMaxHeight().background(Ink.tint(color, 0.25f)))
         }
         // One line: the five apps by name, then the rest in one figure. Scrolls sideways if it doesn't fit.
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1349,7 +1349,7 @@ private fun LegRows(legs: List<SpeedTest.Leg>, ex: (String) -> Ex?, setup: app.u
     Column(Modifier.padding(horizontal = Gutter), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         legs.forEachIndexed { i, l ->
             val shape = groupShape(i, legs.size)
-            Row(Modifier.fillMaxWidth().clip(shape).then(if (l.error != null) Modifier.border(1.dp, Ink.bad.copy(alpha = 0.4f), shape) else Modifier.background(Ink.surface)).padding(horizontal = 16.dp, vertical = 10.dp).semantics(mergeDescendants = true) {},
+            Row(Modifier.fillMaxWidth().clip(shape).then(if (l.error != null) Modifier.border(1.dp, Ink.tint(Ink.bad, 0.4f), shape) else Modifier.background(Ink.surface)).padding(horizontal = 16.dp, vertical = 10.dp).semantics(mergeDescendants = true) {},
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Chip(ex(l.exit))
                 Column(Modifier.weight(1f)) {

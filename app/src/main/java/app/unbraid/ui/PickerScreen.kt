@@ -842,7 +842,7 @@ private fun Chip(label: String, on: Boolean, tint: Color, onClick: () -> Unit) =
     selected = on, onClick = onClick, label = { Text(label, style = Type.sub.copy(color = Ink.text)) },
     shape = RoundedCornerShape(12.dp),
     colors = FilterChipDefaults.filterChipColors(containerColor = Color.Transparent, selectedContainerColor = tint.copy(alpha = 0.2f)),
-    border = FilterChipDefaults.filterChipBorder(true, on, borderColor = Ink.line, selectedBorderColor = tint.copy(alpha = 0.2f)),
+    border = FilterChipDefaults.filterChipBorder(true, on, borderColor = Ink.line, selectedBorderColor = Ink.tint(tint, 0.2f)),
 )
 
 @Composable

@@ -973,7 +973,7 @@ private fun PowerButton(vpn: VpnState, busy: Boolean = false, onClick: () -> Uni
                 stroke = Stroke(3.dp.value * LocalDensity.current.density, cap = StrokeCap.Round), trackStroke = Stroke(3.dp.value * LocalDensity.current.density),
                 amplitude = { 1f }, waveSpeed = 0.dp, // wavy for the whole pause, and still
             )
-        } else Box(Modifier.size(104.dp).border(1.dp, fill.copy(alpha = 0.25f), CircleShape))
+        } else Box(Modifier.size(104.dp).border(1.dp, Ink.tint(fill, 0.25f), CircleShape))
         if (phase == Phase.On && bloom.value < 1f) Box(
             Modifier.size(104.dp).graphicsLayer { val b = bloom.value; scaleX = 1f + 0.22f * b; scaleY = scaleX; alpha = 0.7f * (1f - b) }
                 .border(2.dp, Ink.good, CircleShape),

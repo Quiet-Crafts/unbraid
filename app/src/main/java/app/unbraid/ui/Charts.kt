@@ -185,7 +185,7 @@ fun Spark(values: FloatArray, color: Color, modifier: Modifier = Modifier, summa
         val y = { v: Float -> size.height - size.height * v / max }
         val line = Path().apply { moveTo(x(0), y(values[0])); for (i in 1 until values.size) lineTo(x(i), y(values[i])) }
         val area = Path().apply { addPath(line); lineTo(size.width, size.height); lineTo(0f, size.height); close() }
-        drawPath(area, color.copy(alpha = 0.10f))
+        drawPath(area, color.copy(alpha = if (Ink.light) 0.2f else 0.10f))
         drawPath(line, color, style = Stroke(2.dp.toPx()))
         drawCircle(color, 3.5.dp.toPx(), Offset(size.width, y(values.last())))
     }
@@ -226,7 +226,7 @@ fun Heatmap(hours: List<Float>, selected: Int, weekdays: List<String>, months: M
             if (a == null) {
                 // No time connected: an outlined cell, not a faint fill that a few minutes could be mistaken for.
                 drawRoundRect(Ink.line, Offset(x, y), Size(cell, cell), CornerRadius(cell * 0.28f), style = Stroke(1.5.dp.toPx()))
-            } else drawRoundRect(Ink.good.copy(alpha = a), Offset(x, y), Size(cell, cell), CornerRadius(cell * 0.28f))
+            } else drawRoundRect(Ink.tint(Ink.good, a), Offset(x, y), Size(cell, cell), CornerRadius(cell * 0.28f))
             if (i == selected) drawRoundRect(Ink.text, Offset(x, y), Size(cell, cell), CornerRadius(cell * 0.28f), style = Stroke(2.dp.toPx()))
         }
     }

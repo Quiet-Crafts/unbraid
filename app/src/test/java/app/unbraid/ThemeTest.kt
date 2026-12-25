@@ -14,7 +14,7 @@ class ThemeTest {
     /** Text reads on what it stands on in both themes: 4.5 to 1, the accessibility minimum (3 to 1 for the dark theme's faintest greys). */
     @Test fun textReadsInBothThemes() {
         fun check(name: String, p: Palette, grey: Float) {
-            val grounds = mapOf("ground" to p.ground, "surface" to p.surface, "surfaceHigh" to p.surfaceHigh, "home" to p.homeSurface)
+            val grounds = mapOf("ground" to p.ground, "surface" to p.surface, "surfaceHigh" to p.surfaceHigh, "home" to p.homeSurface, "hero" to p.hero)
             val texts = mapOf("text" to p.text, "dim" to p.dim, "accent" to p.accent, "good" to p.good, "bad" to p.bad) + p.routes.withIndex().associate { "route ${it.index}" to it.value }
             for ((on, g) in grounds) {
                 for ((what, c) in texts) assertTrue("$name $what on $on: ${contrast(c, g)}", contrast(c, g) >= 4.5f)

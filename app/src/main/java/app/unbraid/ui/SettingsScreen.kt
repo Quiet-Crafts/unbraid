@@ -855,7 +855,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             p == "behaviour" -> Page("VPN behaviour", back) {
                 notice(ui, notice)
                 item {
-                    Column(Modifier.padding(horizontal = Gutter).fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Ink.surfaceTop).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Column(Modifier.padding(horizontal = Gutter).fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Ink.hero).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         val done = listOf(vpn.alwaysOn, vpn.lockdown).count { it }
                         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { // at large text the state goes below, not over the label
                             Text("LEAK-PROOF", style = Type.overline, color = Ink.dim)

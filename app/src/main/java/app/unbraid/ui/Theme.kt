@@ -23,7 +23,7 @@ import androidx.compose.ui.unit.sp
 import app.unbraid.R
 
 internal class Palette(
-    val ground: Color, val surface: Color, val surfaceHigh: Color, val surfaceTop: Color, val bar: Color,
+    val ground: Color, val surface: Color, val surfaceHigh: Color, val surfaceTop: Color, val hero: Color, val bar: Color,
     val line: Color, val text: Color, val dim: Color, val faint: Color, val accent: Color, val onAccent: Color,
     val accentContainer: Color, val good: Color, val goodSurface: Color, val bad: Color, val direct: Color, val homeSurface: Color,
     /** One color per route, equal lightness so none shouts. */
@@ -34,7 +34,7 @@ internal class Palette(
 
 internal val Dark = Palette(
     ground = Color(0xFF0F1214), surface = Color(0xFF171B1E), surfaceHigh = Color(0xFF1E2428),
-    surfaceTop = Color(0xFF232A2E), bar = Color(0xFF13171A), line = Color(0xFF343C42),
+    surfaceTop = Color(0xFF232A2E), hero = Color(0xFF232A2E), bar = Color(0xFF13171A), line = Color(0xFF343C42),
     text = Color(0xFFECEFF1), dim = Color(0xFF9AA5AD), faint = Color(0xFF7D8890),
     accent = Color(0xFFFFA66B), onAccent = Color(0xFF2A1A0F), accentContainer = Color(0xFF3A2A1F),
     good = Color(0xFF8EE0A8), goodSurface = Color(0xFF173024), bad = Color(0xFFFF8A80), direct = Color(0xFF7D8890),
@@ -48,13 +48,13 @@ internal val Dark = Palette(
 
 internal val Light = Palette(
     ground = Color(0xFFF7F4F0), surface = Color(0xFFFFFFFF), surfaceHigh = Color(0xFFEFEAE4),
-    surfaceTop = Color(0xFFE4DED6), bar = Color(0xFFF2EEE8), line = Color(0xFFD5CEC4),
+    surfaceTop = Color(0xFFE4DED6), hero = Color(0xFFF1E8DB), bar = Color(0xFFF2EEE8), line = Color(0xFFD5CEC4),
     text = Color(0xFF1A1D1F), dim = Color(0xFF4C555C), faint = Color(0xFF5E676E),
-    accent = Color(0xFF9F4610), onAccent = Color(0xFFFFFFFF), accentContainer = Color(0xFFF8E0CD),
+    accent = Color(0xFFAE4600), onAccent = Color(0xFFFFFFFF), accentContainer = Color(0xFFF8E0CD),
     good = Color(0xFF1A6A3A), goodSurface = Color(0xFFDDF0E3), bad = Color(0xFFAF2F28), direct = Color(0xFF5E676E),
     homeSurface = Color(0xFFE6F1EA),
     routes = listOf(
-        Color(0xFF9F4610), Color(0xFF2467A8), Color(0xFF6F47AD), Color(0xFF216A3D),
+        Color(0xFFAE4600), Color(0xFF2467A8), Color(0xFF6F47AD), Color(0xFF216A3D),
         Color(0xFF7D5600), Color(0xFFA23E6B), Color(0xFF0F6A63),
     ),
 )
@@ -67,6 +67,8 @@ object Ink {
     val surface get() = palette.surface
     val surfaceHigh get() = palette.surfaceHigh
     val surfaceTop get() = palette.surfaceTop
+    /** The one large card a page opens with. */
+    val hero get() = palette.hero
     val bar get() = palette.bar
     val line get() = palette.line
     val text get() = palette.text
@@ -80,6 +82,10 @@ object Ink {
     val bad get() = palette.bad
     val direct get() = palette.direct
     val homeSurface get() = palette.homeSurface
+
+    val light get() = palette === Light
+    /** [color] as a tint of strength [alpha]: drawn stronger in the light theme, where the same tint is fainter. */
+    fun tint(color: Color, alpha: Float) = color.copy(alpha = if (light) alpha + (1 - alpha) * 0.3f else alpha)
 
     fun route(hue: Int) = palette.route(hue)
 }
