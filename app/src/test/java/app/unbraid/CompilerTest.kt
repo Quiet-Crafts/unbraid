@@ -2787,6 +2787,20 @@ class CompilerTest {
         assertTrue(compile(homeFiltered("1.1.1.1", pausedHome)).dnsServers().keys.none { it.endsWith("-lan") })
     }
 
+    /** Tailscale's own range is no home network's: with the pause on, nothing in it goes straight onto a trusted Wi-Fi. */
+    @Test fun aTailnetAddressNeverGoesOntoTrustedWifi() {
+        val home = pausedHome.copy(wg = homeLan.copy(allowedIps = listOf("192.168.1.0/24", "100.101.0.0/16")))
+        val s = homeFiltered("100.101.0.5", home).let { it.copy(prefs = it.prefs.copy(dnsRules = listOf(DnsRule("corp.example", "100.101.0.6", "wg"), DnsRule("lan", "192.168.1.1", "wg")))) }
+        val config = compile(s)
+        val direct = config["route"]!!.jsonObject["rules"]!!.jsonArray.filter { "wifi_ssid" in it.toString() && it.jsonObject.str("outbound") == "direct" }
+        assertTrue(direct.isNotEmpty()); assertTrue(direct.none { "100.101." in it.toString() })
+        assertTrue(direct.any { "192.168.1.0/24" in it.toString() })
+        // Nor is a server there asked straight: the filter and the rule keep to the tunnel, the home's own rule has its twin.
+        val twins = config.dnsServers().filterKeys { it.endsWith("-lan") }.values.map { it.str("server") }
+        assertEquals(listOf("192.168.1.1"), twins)
+        for (t in listOf("dns-r-nl", "dns-filter")) assertEquals("home-wg", config.dnsServers()[t]!!.str("detour"))
+    }
+
     /** On either kind of network every lookup and every resolve names one server: the twin there, the filter's own elsewhere. */
     @Test fun everyResolveHasOneServerPerWifiState() {
         val s = homeFiltered("192.168.1.5", pausedHome).copy(sites = mapOf("shop.example" to "it"))

@@ -399,8 +399,9 @@ object Compiler {
                     // On a trusted Wi-Fi the home ranges go straight on the local network instead of through the tunnel.
                     // Decided by the switch alone: no Wi-Fi name enters the config, so editing the list of names leaves it
                     // as it is and no reload follows (an empty list never matches, so the rule simply never fires).
-                    if (s.home.pauseOnWifi)
-                        add(obj("ip_cidr" to ranges, "wifi_ssid" to arr(TRUSTED_WIFI), "outbound" to "direct"))
+                    if (s.home.pauseOnWifi) lanCidrs(w).takeIf { it.isNotEmpty() }?.let { lan ->
+                        add(obj("ip_cidr" to JsonArray(lan.map(::JsonPrimitive)), "wifi_ssid" to arr(TRUSTED_WIFI), "outbound" to "direct"))
+                    }
                     add(obj("ip_cidr" to ranges, "outbound" to "home-wg"))
                 }
             }
@@ -447,7 +448,7 @@ object Compiler {
         // a network leaves the config as it is (an empty list reports the marker for no network, so the twin never runs).
         val lan = dnsRules.map { r ->
             r.via == "wg" && s.home.pauseOnWifi &&
-                homeWg?.let { w -> homeCidrs(w).any { within(r.server, it) } } == true
+                homeWg?.let { w -> lanCidrs(w).any { within(r.server, it) } } == true
         }
         val lanDns = dnsRules.indices.map { "dns-rule-$it-lan" }
         // A tailnet rule above a Headscale MagicDNS domain the user hasn't allowed leaves that domain's names to their
@@ -472,7 +473,7 @@ object Compiler {
         // a twin of every server that names it ([twin]) with no tunnel, as if it were out on the internet. Decided by the
         // switch alone, as the home ranges' own rule is: naming a network leaves the config as it is (an empty list
         // reports the marker for no network, so a twin never runs). A filter out on the internet keeps none: only a tunnel reaches it.
-        val filterLan = filterVia == "home-wg" && s.home.pauseOnWifi && (filterRule == null || lan[filterRule])
+        val filterLan = filterVia == "home-wg" && s.home.pauseOnWifi && if (filterRule != null) lan[filterRule] else !within(filter.ip, TAILNET)
         val filterLanBoot = filterRule?.let(lanDns::get) ?: "local"
         val twin: Map<String, String> = if (!filterLan) emptyMap() else buildMap {
             if (filterRoutes) active.filter { !ovpnDns(it.id) }.forEach { put("dns-r-${it.id}", "dns-r-${it.id}-lan") }
@@ -489,8 +490,8 @@ object Compiler {
                 "rules" to JsonArray(listOfNotNull(match.takeIf { it.isNotEmpty() }, only))))
             listOf(branch(lan, wifi(true)), branch(tag, wifi(false)))
         } ?: listOf(rule)
-        // The home network's own ranges, as a rule that matches them is written.
-        val homeRanges = JsonArray((homeWg?.let(::homeCidrs) ?: emptyList()).map(::JsonPrimitive))
+        // The home network's own ranges on a trusted Wi-Fi, as a rule that matches them is written.
+        val homeRanges = JsonArray((homeWg?.let(::lanCidrs) ?: emptyList()).map(::JsonPrimitive))
         // [also]: further conditions the rule's names must meet too (a logical "and": in one rule the engine ORs names and addresses).
         fun cut(n: Int, r: JsonObject, vararg also: JsonObject?): JsonObject {
             val more = also.filterNotNull() + listOfNotNull(cuts[n]?.let { c -> obj("domain_suffix" to arr(c), "invert" to true) })
@@ -916,6 +917,9 @@ object Compiler {
         val (b, m) = ipv4(range) ?: return false
         return l >= m && (a xor b) shr (32 - m) == 0L
     }
+
+    /** [homeCidrs] that a trusted Wi-Fi may be the home of: never Tailscale's own range, whose addresses stay in a tunnel on any network. */
+    private fun lanCidrs(p: WgPeer) = homeCidrs(p).filterNot { within(it, TAILNET) }
 
     /** Whether IPv4 address [ip] lies in the home WireGuard networks of [s], as the rules have them. */
     internal fun inHomeWg(s: Setup, ip: String) = s.home.wg?.let(::homeCidrs).orEmpty().any { within(ip, it) }
