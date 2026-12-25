@@ -339,6 +339,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         fun startAfterUpdate(ctx: Context) = ask(true) { ctx.startForegroundService(Intent(ctx, UnbraidVpn::class.java).putExtra(EXTRA_ASK, it).putExtra(EXTRA_UPDATED, true)) }
         private const val EXTRA_UPDATED = "updated"
         fun stop(ctx: Context) = ask(false) { ctx.startService(Intent(ctx, UnbraidVpn::class.java).setAction(ACTION_STOP).putExtra(EXTRA_ASK, it)) }
+        /** Android's Always-on as it is now; [VpnState.alwaysOn] is only as fresh as the last time the app was opened. */
+        fun alwaysOnNow() = current?.let { runCatching { it.isAlwaysOn }.getOrNull() } ?: state.value.alwaysOn
         /** Reads Android's Always-on and Block-connections settings again (they can change while connected). Only while running. */
         fun refreshFlags(ctx: Context) { if (state.value.phase == VpnState.Phase.On || state.value.phase == VpnState.Phase.Paused) runCatching { ctx.startService(Intent(ctx, UnbraidVpn::class.java).setAction(ACTION_FLAGS)) } }
 
@@ -653,8 +655,15 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /** Android's Always-on, Block connections, and location/permission state, which can change while connected. Caller holds [lock]. */
     private fun readFlags() {
+        val had = state.value.alwaysOn
         state.update { it.copy(alwaysOn = isAlwaysOn, lockdown = isLockdownEnabled) }
         noteBlock()
+        // The notification offers Disconnect only without Always-on: shown again when that changed. A held block keeps its own words.
+        if (state.value.alwaysOn != had) when (state.value.phase) {
+            VpnState.Phase.On -> if (!holding) notify(lastInput?.setup ?: store.setup.value, keepAlert = true)
+            VpnState.Phase.Paused -> getSystemService(NotificationManager::class.java).notify(1, pausedNotice(state.value))
+            else -> {}
+        }
         // Lockdown decides which apps and networks the interface excludes, and the name is what the tailnet sees: both
         // need a rebuilt engine, so either change reloads once.
         if (state.value.phase == VpnState.Phase.On) {
@@ -2726,7 +2735,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(action)
-            .addAction(Notification.Action.Builder(null, "Disconnect", service(1, Intent(ACTION_STOP))).setAuthenticationRequired(true).build())
+            .apply { if (offersDisconnect(isAlwaysOn)) addAction(Notification.Action.Builder(null, "Disconnect", service(1, Intent(ACTION_STOP))).setAuthenticationRequired(true).build()) }
             .build()
     }
 

@@ -2,6 +2,7 @@ package app.unbraid.vpn
 
 import android.content.Intent
 import android.net.VpnService
+import android.provider.Settings
 import android.service.quicksettings.Tile as QsTile
 import app.unbraid.MainActivity
 import app.unbraid.vpn.VpnState.Phase
@@ -16,13 +17,26 @@ class Tile : LiveTile<VpnState>({ combine(UnbraidVpn.state, UnbraidVpn.asked) { 
     override fun onClick() = unlockAndRun(::toggle)
 
     private fun toggle() {
-        when {
-            running() -> UnbraidVpn.stop(this)
-            VpnService.prepare(this) == null -> UnbraidVpn.start(this)
-            else -> openApp(Intent(this, MainActivity::class.java))
+        when (tileTap(running(), UnbraidVpn.alwaysOnNow()) { VpnService.prepare(this) == null }) {
+            TileTap.Stop -> UnbraidVpn.stop(this)
+            TileTap.Start -> UnbraidVpn.start(this)
+            TileTap.OpenApp -> openApp(Intent(this, MainActivity::class.java))
+            TileTap.VpnSettings -> openApp(Intent(Settings.ACTION_VPN_SETTINGS))
         }
     }
 }
+
+internal enum class TileTap { Stop, Start, OpenApp, VpnSettings }
+
+/** What a tap on the tile does; [prepared] (Android already lets the app be the VPN) is only asked for a start. */
+internal fun tileTap(running: Boolean, alwaysOn: Boolean, prepared: () -> Boolean) = when {
+    running -> if (alwaysOn) TileTap.VpnSettings else TileTap.Stop
+    prepared() -> TileTap.Start
+    else -> TileTap.OpenApp
+}
+
+/** With Always-on, Android brings the VPN straight back: only its own settings can turn it off, so no Disconnect is offered. */
+internal fun offersDisconnect(alwaysOn: Boolean) = !alwaysOn
 
 /**
  * "On", "Connecting", "Off", "Paused", agreeing with the tile's on or off look ([vpnOn]): a start not yet under way
