@@ -133,6 +133,10 @@ private fun devicesSub(dir: app.unbraid.vpn.TsDirectory?, on: Boolean) = when {
     else -> "This phone and ${dir.others} ${if (dir.others == 1) "other" else "others"} · ${dir.online} online"
 }
 
+/** What signing out of Tailscale does; [stops] the running or paused VPN too, with every other route ([lockdown]: apps then go offline). */
+internal fun tsSignOutText(stops: Boolean, lockdown: Boolean) = "Tailscale exit routes are removed. Their apps follow the default route." +
+    if (!stops) "" else " $APP also turns off, your other routes with it. Until you connect again, apps ${if (lockdown) "have no internet" else "use your normal connection"}."
+
 /** The browser sign-in row's line: what a tap does now. */
 internal fun tsBrowserSub(controlUrl: String?, off: Boolean, waiting: Boolean) = when {
     waiting -> "Getting the sign-in page…"
@@ -1007,7 +1011,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             Text("$APP forgets this tunnel's config and key. To use it again you need your router's .conf file.", style = Type.sub)
         }
         "tsout" -> Prompt("Sign out of Tailscale?", "Sign out", { dialog = null; ui.signOutTailscale()?.let { ui.notice.value = it.text } }, { dialog = null }, danger = true) {
-            Text("Tailscale exit routes are removed. Their apps follow the default route.", style = Type.sub)
+            Text(tsSignOutText(app.unbraid.vpn.signOutStopsVpn(setup.tailscale, vpn.tsRouting) && vpn.phase != Phase.Off, vpn.lockdown), style = Type.sub)
         }
         // Asked for a phone that can turn it on: a sign-out meanwhile takes the question away.
         "inbound" -> if (page == "tailscale" && home.tailscale && tsShown != null) InboundSheet({ dialog = null; ui.setInbound(true) }, { dialog = null }) else LaunchedEffect(Unit) { dialog = null }

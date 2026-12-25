@@ -726,6 +726,8 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     private suspend fun whileStopped(what: String, f: () -> Unit) =
         (UnbraidVpn.whileStopped(f) != null).also { if (!it) notice.value = "Couldn't stop the VPN to $what. Try again." }
 
+    private fun tsListed() = app.unbraid.vpn.TsLogin.mayBeListed(store.tsStored, store.tsSignIn, store.tsJoined, store.tsSuffix)
+
     private fun tailscaleLeft(loggedOut: Boolean?) {
         if (loggedOut == false) warn("Couldn't log this phone out of Tailscale. Remove it in your tailnet's admin console.")
     }
@@ -798,15 +800,21 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         UnbraidVpn.tsTry.value = null // signed out: no sign-in is being tried
         store.beginIdentityChange() // accepted: no file transfer relies on this identity from here on
         viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) { store.finishIdentityChange {
-            val loggedOut = stopVpn(had)
-            if (!whileStopped("turn Tailscale off") {
+            val listed = tsListed() // read before the log-out, which leaves the node asking to sign in
+            val forget = {
                 store.forgetTsName() // signed out: an explicit new identity next time, never this name
                 store.update { s -> s.without(s.tsRoutes).copy(home = s.home.copy(tailscale = false, tsAuthKey = null, tsDns = null)) }
                 File(getApplication<Application>().filesDir, "tailscale").deleteRecursively()
                 store.tsSuffix = null
-            }) return@finishIdentityChange
+            }
+            // Where the running engine has no Tailscale there is nothing to stop: the other routes stay up.
+            var loggedOut: Boolean? = null
+            if (UnbraidVpn.unlessTailscaleRuns(had, forget) == null) {
+                loggedOut = stopVpn(had)
+                if (!whileStopped("turn Tailscale off", forget)) return@finishIdentityChange
+            }
             // Off already (only a node left behind): the engine isn't running, so the tailnet still lists this phone.
-            tailscaleLeft(if (had) loggedOut else false)
+            tailscaleLeft(if (!listed) null else if (had) loggedOut else false)
             checkTailscale()
             resetIfEmpty()
         } }.invokeOnCompletion { store.unreserve(gone) } // also when cancelled before it started
@@ -817,6 +825,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         val tailscale = setup.value.tailscale
         store.beginIdentityChange()
         viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) { store.finishIdentityChange {
+            val listed = tsListed()
             val loggedOut = stopVpn(tailscale)
             // Each account is kept as a pending release before it goes, under one store lock, so a sign-in racing this
             // can't slip in between and be signed out without its release.
@@ -826,7 +835,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
             }) return@finishIdentityChange
             form.clear(); formError.clear(); importDraft.clear()
             _signedIn.value = false
-            tailscaleLeft(loggedOut)
+            tailscaleLeft(loggedOut.takeIf { listed })
             // Released only now: a running tunnel would lose its key while still carrying traffic.
             releasePending()
             now.forEach { (p, blob) -> releaseNow(p, blob) }

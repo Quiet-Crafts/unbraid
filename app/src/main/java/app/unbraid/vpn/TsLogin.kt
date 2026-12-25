@@ -46,6 +46,16 @@ object TsLogin {
         else -> was
     }
 
+    /** A status that shows the server has taken this phone ([was]: the saved [signIn] answer), so it is listed there. */
+    fun joined(backend: String?, was: String?) = backend == "Running" || backend == "NeedsMachineAuth" || was == KEY || was == BROWSER
+
+    /**
+     * Whether the server may still list this phone after a sign-out that couldn't log it out. Not when there is no node,
+     * or it was only ever seen asking to sign in. A node nothing is known of counts as listed.
+     */
+    fun mayBeListed(stored: Boolean, saved: String?, joined: Boolean, suffix: String?) =
+        stored && (saved != NONE || joined || suffix != null)
+
     /**
      * The name this phone asks the tailnet to show ([app.unbraid.vpn.Compiler.Input.tsName]): trimmed, 1 to 63 characters,
      * only ASCII letters, digits and '-', never starting or ending with one. Null when the tailnet wouldn't take it.

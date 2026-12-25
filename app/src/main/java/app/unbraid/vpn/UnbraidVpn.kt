@@ -159,6 +159,9 @@ data class VpnState(
 /** Live Wi-Fi trust state for Settings only: [name] is never logged and never put in notifications. */
 data class WifiStatus(val paused: Boolean = false, val wifi: Boolean = false, val name: String? = null, val secure: Boolean = false)
 
+/** A Tailscale sign-out stops the VPN while Tailscale is in use, or the engine running now still holds it. */
+internal fun signOutStopsVpn(inUse: Boolean, engine: Compiler.TailscaleRouting?) = inUse || engine != null
+
 /**
  * The running notice's text: the profile in use, its routes by code ([routes]), and the paused Home tunnel. A Wi-Fi name
  * never goes in it: the notice shows on the lock screen.
@@ -379,6 +382,11 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         /** Runs [f] only while the VPN is off with no command waiting, holding the lifecycle lock so none can start meanwhile. */
         suspend fun <T> whileStopped(f: () -> T): T? = lock.withLock {
             if (state.value.phase == VpnState.Phase.Off && (current?.waiting?.get() ?: 0) == 0) f() else null
+        }
+
+        /** Runs [f] with the VPN left as it is, where the running engine has no Tailscale; null, nothing run, where it has to stop. */
+        suspend fun <T> unlessTailscaleRuns(inUse: Boolean, f: () -> T): T? = lock.withLock {
+            if (signOutStopsVpn(inUse, state.value.tsRouting)) null else f()
         }
 
         /**
@@ -2122,6 +2130,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     val was = store.tsSignIn
                     val now = TsLogin.signIn(ep.backendState, was, tsTry.value, ran != null)
                     if (now != was) store.tsSignIn = now
+                    if (!store.tsJoined && TsLogin.joined(ep.backendState, was)) runCatching { store.tsJoined = true }
                     val authUrl = if (ep.backendState == "Running") "" else ep.authURL
                     state.update { s ->
                         if (session != mine || s.engine != engine || s.tsRouting == null) s
