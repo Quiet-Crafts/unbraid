@@ -404,17 +404,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             tsLoginApp.value = app
             // On the service, not the screen that asked: whatever happens to that one, this always ends.
             vpn.letOut = vpn.scope.launch {
-                vpn.reload()
-                val giveUp = SystemClock.elapsedRealtime() + 25_000 // by the clock too, as below
-                var url: String? = null
-                while (url == null && SystemClock.elapsedRealtime() < giveUp)
-                    url = withTimeoutOrNull(1_000) { state.first { it.engine != from && it.tsLoginUrl != null && vpn.lastInput?.tsLoginApp == app }.tsLoginUrl }
-                link.complete(url)
-                // Until signed in, taken back, or too late: by the clock in steps, as one long wait stands still while the phone sleeps.
-                while (url != null && tsLoginApp.value == app && SystemClock.elapsedRealtime() < vpn.letOutUntil)
-                    withTimeoutOrNull(minOf(5_000, vpn.letOutUntil - SystemClock.elapsedRealtime())) { tsLoginApp.first { it != app } }
-                tsLoginApp.compareAndSet(app, null)
-                while (tsLoginApp.value == null && vpn.lastInput?.tsLoginApp != null) { vpn.reload(); kotlinx.coroutines.delay(5_000) }
+                runLetOut(vpn.letOutUntil, SystemClock::elapsedRealtime, { kotlinx.coroutines.delay(it) }, { vpn.reload() },
+                    { state.value.takeIf { it.engine != from && vpn.lastInput?.tsLoginApp == app }?.tsLoginUrl },
+                    wanted = { tsLoginApp.value == app }, applied = { tsLoginApp.value == null && vpn.lastInput?.tsLoginApp != null },
+                    onLink = { link.complete(it) }, end = { tsLoginApp.compareAndSet(app, null) })
             }.also { it.invokeOnCompletion { link.complete(null) } } // the service ended meanwhile: no link comes
             return try { link.await() } catch (e: kotlinx.coroutines.CancellationException) { tsLoginApp.compareAndSet(app, null); throw e }
         }
