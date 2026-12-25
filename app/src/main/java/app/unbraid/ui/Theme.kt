@@ -6,6 +6,8 @@ import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -23,7 +25,7 @@ import app.unbraid.R
 private class Palette(
     val ground: Color, val surface: Color, val surfaceHigh: Color, val surfaceTop: Color, val bar: Color,
     val line: Color, val text: Color, val dim: Color, val faint: Color, val accent: Color, val onAccent: Color,
-    val accentContainer: Color, val good: Color, val bad: Color, val direct: Color, val homeSurface: Color,
+    val accentContainer: Color, val good: Color, val goodSurface: Color, val bad: Color, val direct: Color, val homeSurface: Color,
     /** One color per route, equal lightness so none shouts. */
     val routes: List<Color>,
 ) {
@@ -35,12 +37,25 @@ private val Dark = Palette(
     surfaceTop = Color(0xFF232A2E), bar = Color(0xFF13171A), line = Color(0xFF343C42),
     text = Color(0xFFECEFF1), dim = Color(0xFF9AA5AD), faint = Color(0xFF7D8890),
     accent = Color(0xFFFFA66B), onAccent = Color(0xFF2A1A0F), accentContainer = Color(0xFF3A2A1F),
-    good = Color(0xFF8EE0A8), bad = Color(0xFFFF8A80), direct = Color(0xFF7D8890),
+    good = Color(0xFF8EE0A8), goodSurface = Color(0xFF173024), bad = Color(0xFFFF8A80), direct = Color(0xFF7D8890),
     /** The home network row: a green-tinted surface, set apart from internet exits. */
     homeSurface = Color(0xFF13201A),
     routes = listOf(
         Color(0xFFFFA66B), Color(0xFF7CC4FF), Color(0xFFC9A7FF), Color(0xFF8EE0A8),
         Color(0xFFFFD36B), Color(0xFFFF9EBB), Color(0xFF6BE3DC),
+    ),
+)
+
+private val Light = Palette(
+    ground = Color(0xFFF7F4F0), surface = Color(0xFFFFFFFF), surfaceHigh = Color(0xFFEFEAE4),
+    surfaceTop = Color(0xFFE4DED6), bar = Color(0xFFF2EEE8), line = Color(0xFFD5CEC4),
+    text = Color(0xFF1A1D1F), dim = Color(0xFF5B646B), faint = Color(0xFF7A838A),
+    accent = Color(0xFFB8561A), onAccent = Color(0xFFFFFFFF), accentContainer = Color(0xFFF8E0CD),
+    good = Color(0xFF1F7A44), goodSurface = Color(0xFFDDF0E3), bad = Color(0xFFC23A32), direct = Color(0xFF6B757C),
+    homeSurface = Color(0xFFE6F1EA),
+    routes = listOf(
+        Color(0xFFB8561A), Color(0xFF2467A8), Color(0xFF6F47AD), Color(0xFF287345),
+        Color(0xFF8A5F00), Color(0xFFA23E6B), Color(0xFF12736C),
     ),
 )
 
@@ -61,6 +76,7 @@ object Ink {
     val onAccent get() = palette.onAccent
     val accentContainer get() = palette.accentContainer
     val good get() = palette.good
+    val goodSurface get() = palette.goodSurface
     val bad get() = palette.bad
     val direct get() = palette.direct
     val homeSurface get() = palette.homeSurface
@@ -85,25 +101,29 @@ object Type {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun UnbraidTheme(content: @Composable () -> Unit) = MaterialExpressiveTheme(
-    colorScheme = darkColorScheme(
-        primary = Ink.accent, onPrimary = Ink.onAccent,
-        primaryContainer = Ink.accentContainer, onPrimaryContainer = Ink.text,
-        secondary = Ink.route(1), tertiary = Ink.route(2),
-        background = Ink.ground, onBackground = Ink.text,
-        surface = Ink.ground, onSurface = Ink.text,
-        surfaceVariant = Ink.surfaceHigh, onSurfaceVariant = Ink.dim,
-        surfaceContainerLowest = Ink.ground, surfaceContainerLow = Ink.surface,
-        surfaceContainer = Ink.surface, surfaceContainerHigh = Ink.surfaceHigh, surfaceContainerHighest = Ink.surfaceTop,
-        secondaryContainer = Ink.accentContainer, onSecondaryContainer = Ink.text,
-        outline = Ink.line, outlineVariant = Ink.surfaceTop, error = Ink.bad,
-    ),
-    motionScheme = MotionScheme.expressive(),
-    typography = Typography(
-        bodyLarge = Type.body, bodyMedium = Type.sub, bodySmall = Type.caption,
-        titleMedium = Type.title, labelLarge = Type.title.copy(fontSize = 15.sp), labelMedium = Type.caption.copy(fontWeight = FontWeight.Medium, fontSize = 12.sp),
-        headlineLarge = Type.headline,
-    ),
-    shapes = Shapes(small = RoundedCornerShape(12.dp), medium = RoundedCornerShape(20.dp), large = RoundedCornerShape(28.dp)),
-    content = content,
-)
+fun UnbraidTheme(content: @Composable () -> Unit) {
+    val dark = isSystemInDarkTheme()
+    palette = if (dark) Dark else Light
+    MaterialExpressiveTheme(
+        colorScheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(
+            primary = Ink.accent, onPrimary = Ink.onAccent,
+            primaryContainer = Ink.accentContainer, onPrimaryContainer = Ink.text,
+            secondary = Ink.route(1), tertiary = Ink.route(2),
+            background = Ink.ground, onBackground = Ink.text,
+            surface = Ink.ground, onSurface = Ink.text,
+            surfaceVariant = Ink.surfaceHigh, onSurfaceVariant = Ink.dim,
+            surfaceContainerLowest = Ink.ground, surfaceContainerLow = Ink.surface,
+            surfaceContainer = Ink.surface, surfaceContainerHigh = Ink.surfaceHigh, surfaceContainerHighest = Ink.surfaceTop,
+            secondaryContainer = Ink.accentContainer, onSecondaryContainer = Ink.text,
+            outline = Ink.line, outlineVariant = Ink.surfaceTop, error = Ink.bad,
+        ),
+        motionScheme = MotionScheme.expressive(),
+        typography = Typography(
+            bodyLarge = Type.body, bodyMedium = Type.sub, bodySmall = Type.caption,
+            titleMedium = Type.title, labelLarge = Type.title.copy(fontSize = 15.sp), labelMedium = Type.caption.copy(fontWeight = FontWeight.Medium, fontSize = 12.sp),
+            headlineLarge = Type.headline,
+        ),
+        shapes = Shapes(small = RoundedCornerShape(12.dp), medium = RoundedCornerShape(20.dp), large = RoundedCornerShape(28.dp)),
+        content = content,
+    )
+}

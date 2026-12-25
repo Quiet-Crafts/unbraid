@@ -299,7 +299,7 @@ fun InfoSheet(
     Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
       Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Box(Modifier.size(48.dp).clip(RoundedCornerShape(16.dp)).background(if (good) Color(0xFF173024) else Ink.accentContainer), Alignment.Center) {
+            Box(Modifier.size(48.dp).clip(RoundedCornerShape(16.dp)).background(if (good) Ink.goodSurface else Ink.accentContainer), Alignment.Center) {
                 Icon(icon, null, Modifier.size(24.dp), tint = if (good) Ink.good else Ink.accent)
             }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

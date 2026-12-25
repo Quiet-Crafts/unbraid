@@ -227,8 +227,8 @@ class MainActivity : ComponentActivity() {
         savedInstanceState?.let { sheet = it.getString("sheet"); connectAfter = it.getBoolean("connectAfter"); nearbyAfter = it.getBoolean("nearbyAfter") }
         window.setHideOverlayWindows(true) // no tapjacking over sign-in or connect
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
         // A camera picture the killed process never came back for would sit in the cache for good: a start that restored
