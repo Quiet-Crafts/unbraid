@@ -816,17 +816,23 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
             var loggedOut: Boolean? = null
             if (UnbraidVpn.unlessTailscaleRuns(had, forget) == null) {
                 var kept = false
-                if (app.unbraid.vpn.signOutKeepsVpn(vpn.value.phase, withoutTailscale(setup.value))) {
+                val stays = app.unbraid.vpn.signOutKeepsVpn(vpn.value.phase, withoutTailscale(setup.value))
+                if (stays) {
                     // The other routes stay up: the saved change makes the engine restart without Tailscale, its tunnel in place.
-                    // Its files go once the engine that had them is closed, asked between reloads; else the VPN stops, as below.
+                    // Its files go once the engine that had them is closed, asked between reloads.
                     loggedOut = UnbraidVpn.tailscaleLogout()
                     store.update(::withoutTailscale)
                     withTimeoutOrNull(20_000) {
                         while (!kept && vpn.value.phase == VpnState.Phase.On) { kept = UnbraidVpn.unlessTailscaleRuns(false, forget) != null; if (!kept) delay(200) }
                     }
                 }
-                if (!kept) stopVpn(runs && loggedOut == null)?.let { loggedOut = it }
-                if (!kept && !whileStopped("turn Tailscale off", forget)) return@finishIdentityChange
+                // The dialog said the VPN stays on: a reload that takes longer never stops it. Its leftovers can be removed again.
+                if (stays && vpn.value.phase == VpnState.Phase.On) {
+                    if (!kept || store.tsStored) warn("Tailscale is off, but its sign-in couldn't be removed from this phone yet. Sign out of Tailscale again in a minute.")
+                } else {
+                    stopVpn(runs && loggedOut == null)?.let { loggedOut = it }
+                    if (!whileStopped("turn Tailscale off", forget)) return@finishIdentityChange
+                }
             }
             // Off already (only a node left behind): the engine isn't running, so the tailnet still lists this phone.
             tailscaleLeft(if (!listed) null else if (runs) loggedOut else false)

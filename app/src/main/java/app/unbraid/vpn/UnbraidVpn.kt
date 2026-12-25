@@ -399,17 +399,18 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             val vpn = current ?: return null
             val link = kotlinx.coroutines.CompletableDeferred<String?>()
             vpn.letOut?.cancel()
+            val from = state.value.engine
+            val until = SystemClock.elapsedRealtime() + LET_OUT_MS // from the yes, however long the link takes
             tsLoginApp.value = app
             // On the service, not the screen that asked: whatever happens to that one, this always ends.
             vpn.letOut = vpn.scope.launch {
-                val from = state.value.engine
                 vpn.reload()
                 val url = withTimeoutOrNull(25_000) { state.first { it.engine != from && it.tsLoginUrl != null && vpn.lastInput?.tsLoginApp == app }.tsLoginUrl }
                 link.complete(url)
-                if (url != null) withTimeoutOrNull(LET_OUT_MS) { tsLoginApp.first { it != app } } // signed in, or taken back
+                if (url != null) withTimeoutOrNull(until - SystemClock.elapsedRealtime()) { tsLoginApp.first { it != app } } // signed in, or taken back
                 tsLoginApp.compareAndSet(app, null)
                 while (tsLoginApp.value == null && vpn.lastInput?.tsLoginApp != null) { vpn.reload(); kotlinx.coroutines.delay(5_000) }
-            }
+            }.also { it.invokeOnCompletion { link.complete(null) } } // the service ended meanwhile: no link comes
             return try { link.await() } catch (e: kotlinx.coroutines.CancellationException) { tsLoginApp.compareAndSet(app, null); throw e }
         }
 
@@ -1506,7 +1507,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // requires a disguise. Recover with the offending routes blocked, exactly as after a failed restart.
         // Likewise a running engine that would answer a saved rule's names the old way: recovered with them refused, once.
         val outcome = FakePool.afterFailure(restarted || LinkPicker.plainRoutes(store.setup.value, lastInput?.setup, lastInput?.links.orEmpty()).isNotEmpty() ||
-            lastInput?.tsLoginApp.let { it != null && it != tsLoginApp.value } || // a browser let out for a sign-in that is over
+            lastInput?.tsLoginApp.let { it != null && it != letOutNow() } || // a browser let out for a sign-in that is over
             lastInput?.let { FakePool.unruled(it, store.setup.value) || FakePool.blockedProton(it, links, appliedAccounts, store.accounts.value) !== it } == true,
             { ranRestores == store.restoreGeneration }) { restoreLastGood(srv) }
         restarting = false
@@ -1837,6 +1838,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     @Volatile private var tsLoginPending = false
     /** Ends the browser's way out for a sign-in ([Companion.letOut]). */
     private var letOut: Job? = null
+    private fun letOutNow() = tsLoginApp.value?.takeIf { runCatching { packageManager.getPackagesForUid(packageManager.getPackageUid(it, 0))?.size == 1 }.getOrDefault(false) }
     /** How often a status changed [tsLoginPending]; raised after it, so an install never takes the new count with the old flag. */
     @Volatile private var tsLoginTurns = 0
 
@@ -1852,7 +1854,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         verifiedSetup(setup).let { checked ->
             Compiler.Input(checked, LinkPicker.ported(checked, links, portStep), packageName, blockSetting(isLockdownEnabled, tun != null, checked.usesProxy) { store.blockOn }, File(filesDir, "tailscale").path, File(filesDir, "cache.db").path, store.tsSuffix, p, fakeBlock(), blocked, tsLoginPending, blockedKin(checked), socksBridges = socksEndpoints(), tsName = store.tsName, taildrop = store.taildropSnapshot(), inbound = store.inboundSnapshot(),
                 // Alone with its Android user id, looked at again each time: another app installed with it would go out too.
-                tsLoginApp = tsLoginApp.value?.takeIf { runCatching { packageManager.getPackagesForUid(packageManager.getPackageUid(it, 0))?.size == 1 }.getOrDefault(false) })
+                tsLoginApp = letOutNow())
         }
 
     // Access to the registry is serialized with engine installs. Verification runs on the bridge's
@@ -2446,7 +2448,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         destroyed = true
         shutInbound()
         receiveGate.off() // first: the retirements and the cleanup below may wait, an upload must not finish meanwhile
-        if (current === this) current = null
+        if (current === this) { current = null; tsLoginApp.value = null } // what would end a browser's way out goes with this
         taildrop.retire()
         runCatching { unregisterReceiver(installed) }
         asked.update { a -> a?.takeIf { it.n > delivered } } // what it was handed it never will; newer ones go to the next
