@@ -2,7 +2,9 @@ package app.unbraid.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -120,7 +122,7 @@ internal fun ProtonLoginDialog(dismiss: () -> Unit, authorized: suspend (ProtonA
                 error?.let { Text(it, color = Ink.bad) }
             }
         },
-        confirmButton = { Primary(if (pending == null) "Sign in" else "Verify", { submit() }, Modifier.width(150.dp), enabled = ready, busy = busy) },
+        confirmButton = { Primary(if (pending == null) "Sign in" else "Verify", { submit() }, Modifier.widthIn(min = 150.dp).width(IntrinsicSize.Max), enabled = ready, busy = busy) },
         dismissButton = { Secondary("Cancel", { if (!busy) dismiss() }) },
     )
 }

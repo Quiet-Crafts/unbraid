@@ -892,7 +892,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
      * known. Inside the node's directory, so every reset of the node forgets it too.
      */
     var tsSignIn: String?
-        get() = read(TS_SIGNIN)
+        get() = runCatching { read(TS_SIGNIN) }.getOrNull() // as [tsSuffix]
         set(v) { if (v == null) File(dir, TS_SIGNIN).delete() else if (File(dir, TS_STATE).parentFile?.isDirectory == true) write(TS_SIGNIN, v) }
 
     /** The kept node was made by this version or a later one and never taken by its server ([app.unbraid.vpn.TsLogin.joined]); forgotten with the node. */

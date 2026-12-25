@@ -21,7 +21,7 @@ class Tile : LiveTile<VpnState>({ combine(UnbraidVpn.state, UnbraidVpn.asked) { 
             TileTap.Stop -> UnbraidVpn.stop(this)
             TileTap.Start -> UnbraidVpn.start(this)
             TileTap.OpenApp -> openApp(Intent(this, MainActivity::class.java))
-            TileTap.VpnSettings -> openApp(Intent(Settings.ACTION_VPN_SETTINGS))
+            TileTap.VpnSettings -> runCatching { openApp(Intent(Settings.ACTION_VPN_SETTINGS)) }
         }
     }
 }

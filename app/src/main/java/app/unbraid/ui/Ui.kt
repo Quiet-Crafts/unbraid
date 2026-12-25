@@ -801,6 +801,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         store.beginIdentityChange() // accepted: no file transfer relies on this identity from here on
         viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) { store.finishIdentityChange {
             val listed = tsListed() // read before the log-out, which leaves the node asking to sign in
+            val runs = had || vpn.value.tsRouting != null // switched off a moment ago: the engine still has it, and can log it out
             val forget = {
                 store.forgetTsName() // signed out: an explicit new identity next time, never this name
                 store.update { s -> s.without(s.tsRoutes).copy(home = s.home.copy(tailscale = false, tsAuthKey = null, tsDns = null)) }
@@ -810,11 +811,11 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
             // Where the running engine has no Tailscale there is nothing to stop: the other routes stay up.
             var loggedOut: Boolean? = null
             if (UnbraidVpn.unlessTailscaleRuns(had, forget) == null) {
-                loggedOut = stopVpn(had)
+                loggedOut = stopVpn(runs)
                 if (!whileStopped("turn Tailscale off", forget)) return@finishIdentityChange
             }
             // Off already (only a node left behind): the engine isn't running, so the tailnet still lists this phone.
-            tailscaleLeft(if (!listed) null else if (had) loggedOut else false)
+            tailscaleLeft(if (!listed) null else if (runs) loggedOut else false)
             checkTailscale()
             resetIfEmpty()
         } }.invokeOnCompletion { store.unreserve(gone) } // also when cancelled before it started
@@ -826,7 +827,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         store.beginIdentityChange()
         viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) { store.finishIdentityChange {
             val listed = tsListed()
-            val loggedOut = stopVpn(tailscale)
+            val loggedOut = stopVpn(tailscale || vpn.value.tsRouting != null)
             // Each account is kept as a pending release before it goes, under one store lock, so a sign-in racing this
             // can't slip in between and be signed out without its release.
             var now = emptyList<Pair<String, String>>()
