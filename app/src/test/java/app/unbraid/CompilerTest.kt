@@ -2860,6 +2860,24 @@ class CompilerTest {
         assertEquals("fake", ask(one, "epdg.epc.mnc004.mcc204.pub.3gppnetwork.org")); assertEquals("dns-r-nl", ask(one, "epdg.epc.mnc001.mcc222.pub.3gppnetwork.org"))
     }
 
+    /** A server name the user added gets its real address, that name alone, with every limit the recognised ones have. */
+    @Test fun wifiCallingFindsAServerTheUserAdded() {
+        val name = "wifi.carrier.example"
+        val s = example.copy(prefs = example.prefs.copy(callingNames = listOf(name)))
+        fun ask(s: Setup, n: String = name, app: String = "com.android.phone", type: String = "A") = RoutingProbe.lookup(compile(s)["dns"]!!.jsonObject, app, n, type)
+        assertEquals("fake", ask(example)); assertEquals("dns-r-nl", ask(s)); assertEquals("local", ask(s.copy(defaultRoute = DIRECT)))
+        for (other in listOf("a.wifi.carrier.example", "carrier.example", "xwifi.carrier.example")) assertEquals(other, "fake", ask(s, other))
+        for (known in listOf("wo.vzwwo.com", "epdg.carrier.example", "epdg.epc.mnc004.mcc204.pub.3gppnetwork.org")) assertEquals(known, "dns-r-nl", ask(s, known))
+        assertEquals("fake", ask(s, app = "com.a")); assertEquals("fake", ask(s, app = ""))
+        assertEquals("fake", ask(s.copy(sites = mapOf("carrier.example" to "it")))); assertEquals("reject", ask(s.copy(sites = mapOf(name to app.unbraid.data.BLOCK))))
+        assertEquals("fake", RoutingProbe.lookup(compile(s, blocked = setOf("nl"))["dns"]!!.jsonObject, "com.android.phone", name, "A"))
+        // Its row says so: a website rule decides, the most specific one.
+        val both = s.copy(sites = mapOf("carrier.example" to "it", name to app.unbraid.data.BLOCK))
+        assertEquals("Your rule for $name blocks this name", app.unbraid.data.CallingNames.held(name, both))
+        assertEquals("Your rule for carrier.example comes first", app.unbraid.data.CallingNames.held(name, both.copy(sites = both.sites - name)))
+        assertNull(app.unbraid.data.CallingNames.held(name, s))
+    }
+
     /** Tailscale's own range is no home network's: with the pause on, nothing in it goes straight onto a trusted Wi-Fi. */
     @Test fun aTailnetAddressNeverGoesOntoTrustedWifi() {
         val home = pausedHome.copy(wg = homeLan.copy(allowedIps = listOf("192.168.1.0/24", "100.101.0.0/16")))

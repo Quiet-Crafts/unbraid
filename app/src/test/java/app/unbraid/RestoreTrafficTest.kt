@@ -646,6 +646,20 @@ class RestoreTrafficTest {
         assertEquals(said("abc.tailscale.com"), said("xyz.tailscale.com"))
     }
 
+    /** Your own Wi-Fi Calling server names are said by name, and a website of the same name is still said as a website. */
+    @Test fun wifiCallingNamesOfYoursAreSaid() {
+        fun with(vararg n: String) = base.copy(prefs = base.prefs.copy(callingNames = n.toList()))
+        assertEquals(listOf("1 Wi-Fi Calling server name added: wifi.carrier.example."), notes(base, with("wifi.carrier.example")))
+        assertEquals(listOf("1 Wi-Fi Calling server name added: c.example.org.", "2 Wi-Fi Calling server names removed: a.example.org and b.example.org."), notes(with("a.example.org", "b.example.org"), with("c.example.org")))
+        assertTrue(notes(with("a.example.org"), with("a.example.org")).isEmpty())
+        // A name that is also your own Tailscale server hides nothing said about that server.
+        fun exit(calling: List<String>, default: String) = base.copy(routes = base.routes + Route("t", tsExit = "100.101.102.103"), defaultRoute = default,
+            home = Home(tailscale = true, tsControlUrl = "https://hs.example.org"), prefs = base.prefs.copy(callingNames = calling))
+        assertEquals(notes(exit(emptyList(), "nl"), exit(emptyList(), "t")), notes(exit(listOf("hs.example.org"), "nl"), exit(listOf("hs.example.org"), "t")))
+        val site = with("a.example.org").copy(sites = mapOf("a.example.org" to "w"))
+        assertEquals(notes(base.copy(sites = site.sites), base).filter { "Calling" !in it }, notes(site, base).filter { "Calling" !in it })
+    }
+
     /** A rule of yours added, removed or pointed elsewhere is listed, before what it does to each connection. */
     @Test fun aRuleChangesAreListed() {
         val lan = DnsRule("lan", "192.168.178.10", "ts")

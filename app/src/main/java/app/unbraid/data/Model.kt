@@ -298,6 +298,8 @@ data class Prefs(
      * connection even while an app is on a VPN. Off, that ping is refused. Refused while an app is on [BLOCK] either way.
      */
     val directPing: Boolean = false,
+    /** Wi-Fi Calling servers the user added by name ([CallingNames]): each gets its real address, as the ones unbraid recognises do. */
+    val callingNames: List<String> = emptyList(),
 )
 
 /** One of the user's own servers, added in Settings and picked for any route (which keeps a copy of the config). */

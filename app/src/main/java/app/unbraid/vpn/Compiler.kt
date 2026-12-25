@@ -626,7 +626,8 @@ object Compiler {
                     if (!defaultBlocked) {
                         val own = perApp.values.flatten()
                         val ruled = runs.filter { it.first != BLOCK }.flatMap { it.second }.sorted()
-                        val all = listOfNotNull(obj("domain_suffix" to arr(*CARRIERS.toTypedArray()), "domain_regex" to arr(GATEWAY)),
+                        val all = listOfNotNull(obj(*listOfNotNull(("domain" to arr(*s.prefs.callingNames.toTypedArray())).takeIf { s.prefs.callingNames.isNotEmpty() },
+                            "domain_suffix" to arr(*CARRIERS.toTypedArray()), "domain_regex" to arr(GATEWAY)).toTypedArray()),
                             obj(*match(ruled), "invert" to true).takeIf { ruled.isNotEmpty() },
                             // Your own Tailscale server's name: its sign-in page's way out goes by it.
                             tsControl?.host?.let { obj("domain" to arr(it), "invert" to true) }, obj("package_name_regex" to arr(".")).takeIf { unnamedOdd },

@@ -550,7 +550,9 @@ object RestoreTraffic {
             val programs = (listOf(setOf(other), emptySet()) + named.map { kin(it) + it }.distinct())
                 .groupBy(pkgSig).values.map { Program(it.first(), it) } + Program(emptySet(), listOf(emptySet()), ping = true)
 
-            val exact = all.flatMap { it.atoms("domain") }.distinct()
+            // The user's own Wi-Fi Calling names have a line of their own ([callingChanges]), unless a website or your Tailscale server is one of them.
+            val calling = listOf(current, next).map { it.prefs.callingNames.toSet() }
+            val exact = all.flatMap { it.atoms("domain") }.distinct().filter { l -> l !in calling || l.any { n -> listOf(current, next).any { n in it.sites || n == CallingNames.server(it) } } }
             // Wi-Fi Calling's names are left out: they are asked where the default's other lookups go, whose changes are said for it.
             val under = all.flatMap { it.atoms("domain_suffix") }.distinct()
                 .filter { it != Compiler.CARRIERS.toSet() }
@@ -790,6 +792,7 @@ object RestoreTraffic {
         }
         exitChanges(current, next, kin).forEach { if (out.none { n -> n.text == it }) out += Note(it) }
         out += ruleChanges(current, next).map(::Note)
+        out += callingChanges(current, next).map(::Note)
         val wifi = wifiNote(current, next)
         // A new install's placeholder isn't the user's: there is no traffic to compare.
         if (current.untouched) return listOfNotNull(Note(FILTER_OFF).takeIf { filterOff }) + out + listOfNotNull(wifi)
@@ -1015,6 +1018,13 @@ object RestoreTraffic {
             names(now.values.filter { r -> was[r.names]?.let { it != r } == true }).takeIf { it.isNotEmpty() }
                 ?.let { "${count(it.size, "DNS rule")} answered by another server or through another tunnel now: ${list(it)}." },
         )
+    }
+
+    /** Wi-Fi Calling server names of the user's added or removed: without one, calls over Wi-Fi may stop working. */
+    private fun callingChanges(current: Setup, next: Setup): List<String> {
+        val was = current.prefs.callingNames; val now = next.prefs.callingNames
+        return listOf("added" to now - was.toSet(), "removed" to was - now.toSet()).filter { it.second.isNotEmpty() }
+            .map { (what, names) -> "${count(names.size, "Wi-Fi Calling server name")} $what: ${list(names)}." }
     }
 
     /**

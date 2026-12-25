@@ -541,6 +541,7 @@ object Backup {
         need(s.profile == null || s.profiles.any { it.name == s.profile && it.ready }, "the profile in use is missing")
         need(s.prefs.filter.id == null || s.prefs.filter.server() != null, "the Protection filter is damaged")
         need(DnsRules.validStored(s.prefs.dnsRules), "a local names rule is damaged")
+        need(CallingNames.validStored(s.prefs.callingNames), "a Wi-Fi Calling server name is damaged")
         need(s.opts.size <= 64 && s.opts.values.all { o -> o.size <= 64 && o.all { (k, v) -> k.length <= 64 && v.length <= 256 } }, "a provider page setting is damaged")
         // Built as the engine would get it with no provider signed in: own servers get their tunnels, the rest is blocked.
         // Every ready profile too: one that can't run would only fail once the user switches to it.

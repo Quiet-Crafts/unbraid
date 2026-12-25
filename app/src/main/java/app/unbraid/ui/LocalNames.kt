@@ -37,6 +37,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
@@ -633,11 +634,11 @@ internal fun EditRuleSheet(
 
 /** A sheet's head: the glyph in a tinted square, then what the sheet is for. */
 @Composable
-private fun RuleSheetTitle(title: String, sub: String) = Row(
+internal fun RuleSheetTitle(title: String, sub: String, icon: ImageVector = Icons.lan) = Row(
     Modifier.padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
 ) {
     Box(Modifier.size(48.dp).clip(RoundedCornerShape(16.dp)).background(Ink.accentContainer), contentAlignment = Alignment.Center) {
-        Icon(Icons.lan, null, Modifier.size(24.dp), tint = Ink.accent)
+        Icon(icon, null, Modifier.size(24.dp), tint = Ink.accent)
     }
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(title, style = Type.title.copy(fontSize = Type.headline.fontSize * 0.5f))
@@ -647,7 +648,7 @@ private fun RuleSheetTitle(title: String, sub: String) = Row(
 
 /** One field of a sheet, with its error in red under it where the hint would be. */
 @Composable
-private fun RuleField(
+internal fun RuleField(
     value: String, onChange: (String) -> Unit, label: String, placeholder: String, error: String?, hint: String,
     keyboard: KeyboardOptions, onDone: () -> Unit = {},
 ) = Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

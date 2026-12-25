@@ -511,6 +511,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         )).let { (sub, problem) ->
                             Item("Profiles by Wi-Fi", sub, { go("wifiprofiles") }, cta = problem, icon = WifiIcons.wifi) { Chevron() }
                         },
+                        Item("Wi-Fi Calling", wifiCallingSummary(prefs.callingNames), { go("wificalling") }, icon = Icons.phone) { Chevron() },
                     ))
                     group("Safety", rise = play to 3, items = listOf(
                         // Not leak-proof: the one warning left once the reminders are off.
@@ -844,6 +845,8 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 onRecheck = { lanCheck++; UnbraidVpn.refreshFlags(context) },
                 onBack = back,
             )
+
+            p == "wificalling" -> WifiCallingPage(ui, setup, vpn.tsSuffix, back)
 
             p == "localnames" -> LocalNamesPage(
                 ui, setup, vpn, tsStored, privateDns,

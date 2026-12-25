@@ -242,6 +242,17 @@ class BackupTest {
         assertEquals(VERSION, Backup.read(old).setup.version)
     }
 
+    @Test fun yourWifiCallingNamesTravelInABackup() {
+        val names = listOf("wifi.carrier.example", "calls.example.org")
+        val f = full().let { it.copy(prefs = it.prefs.copy(callingNames = names)) }
+        assertEquals(names, Backup.read(Backup.export(f, "", 0)).setup.prefs.callingNames)
+        assertEquals("a name alone never makes older versions refuse the file", full().stamped.version, f.stamped.version)
+        // A file from before the setting reads as none; a damaged list is refused.
+        val older = Backup.export(full(), "", 0).toString(Charsets.UTF_8).replace("\"callingNames\":[]", "\"unknown\":[]")
+        assertEquals(emptyList<String>(), Backup.read(older.toByteArray()).setup.prefs.callingNames)
+        for (bad in listOf(listOf("203.0.113.7"), listOf("a.example.org", "a.example.org"), listOf("not a name"))) assertEquals("$bad", Reason.Invalid, reason { Backup.valid(full().copy(prefs = full().prefs.copy(callingNames = bad))) })
+    }
+
     @Test fun yourLocalNameRulesTravelInABackup() {
         val rules = listOf(DnsRule("lan", "192.168.77.1", "wg"), DnsRule("corp.example", "100.64.0.5", "ts"))
         val f = full().let { it.copy(prefs = it.prefs.copy(dnsRules = rules)) }
