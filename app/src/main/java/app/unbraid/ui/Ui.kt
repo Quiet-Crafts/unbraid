@@ -802,6 +802,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         store.reserve(gone, "Tailscale")?.let { return it }
         val had = setup.value.tailscale
         UnbraidVpn.tsTry.value = null // signed out: no sign-in is being tried
+        val stays = app.unbraid.vpn.signOutKeepsVpn(vpn.value.phase, withoutTailscale(setup.value)) // as the dialog said, whatever is tapped meanwhile
         store.beginIdentityChange() // accepted: no file transfer relies on this identity from here on
         viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) { store.finishIdentityChange {
             val listed = tsListed() // read before the log-out, which leaves the node asking to sign in
@@ -816,7 +817,6 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
             var loggedOut: Boolean? = null
             if (UnbraidVpn.unlessTailscaleRuns(had, forget) == null) {
                 var kept = false
-                val stays = app.unbraid.vpn.signOutKeepsVpn(vpn.value.phase, withoutTailscale(setup.value))
                 if (stays) {
                     // The other routes stay up: the saved change makes the engine restart without Tailscale, its tunnel in place.
                     // Its files go once the engine that had them is closed, asked between reloads.

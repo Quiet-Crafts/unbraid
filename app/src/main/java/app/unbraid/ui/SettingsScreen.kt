@@ -718,6 +718,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         Item(if (home.tsControlUrl == null) "Sign in with your browser" else "Open registration page",
                             tsBrowserSub(home.tsControlUrl, vpn.phase != Phase.On, tsWant), cta = true, onClick = {
                                 val url = vpn.tsLoginUrl
+                                if (url == null && tsLetOut != null) return@Item // its new link is on the way and opens by itself
                                 // With a saved key just forgotten, the engine brings a fresh link: wait for that one.
                                 tsOldLink = url.takeIf { home.tsAuthKey != null }
                                 ui.forgetTsKey()

@@ -405,7 +405,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             // On the service, not the screen that asked: whatever happens to that one, this always ends.
             vpn.letOut = vpn.scope.launch {
                 vpn.reload()
-                val url = withTimeoutOrNull(25_000) { state.first { it.engine != from && it.tsLoginUrl != null && vpn.lastInput?.tsLoginApp == app }.tsLoginUrl }
+                val giveUp = SystemClock.elapsedRealtime() + 25_000 // by the clock too, as below
+                var url: String? = null
+                while (url == null && SystemClock.elapsedRealtime() < giveUp)
+                    url = withTimeoutOrNull(1_000) { state.first { it.engine != from && it.tsLoginUrl != null && vpn.lastInput?.tsLoginApp == app }.tsLoginUrl }
                 link.complete(url)
                 // Until signed in, taken back, or too late: by the clock in steps, as one long wait stands still while the phone sleeps.
                 while (url != null && tsLoginApp.value == app && SystemClock.elapsedRealtime() < vpn.letOutUntil)
