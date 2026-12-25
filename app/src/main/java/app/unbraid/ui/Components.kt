@@ -387,7 +387,7 @@ fun Primary(
         .semantics { if (busy) stateDescription = "Working" },
     contentAlignment = Alignment.Center,
 ) {
-    if (busy) LoadingIndicator(Modifier.size(40.dp), color = Ink.onAccent)
+    if (busy) LoadingIndicator(Modifier.size(40.dp), color = if (enabled) Ink.onAccent else Ink.dim)
     else Row(
         Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,

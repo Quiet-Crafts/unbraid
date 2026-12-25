@@ -32,6 +32,7 @@ class ThemeTest {
             "bar" to p.bar, "home" to p.homeSurface, "good" to p.goodSurface, "accent" to p.accentContainer)) {
             assertTrue("dim on $on: ${contrast(p.dim, g)}", contrast(p.dim, g) >= 7f)
             for ((what, c) in mapOf("faint" to p.faint, "direct" to p.direct)) assertTrue("$what on $on: ${contrast(c, g)}", contrast(c, g) >= 5.5f)
+            assertTrue("accent on $on: ${contrast(p.accent, g)}", contrast(p.accent, g) >= 4.5f)
             // The three greys still read as three steps.
             assertTrue("steps on $on", contrast(p.text, g) > contrast(p.dim, g) * 1.3f && contrast(p.dim, g) > contrast(p.faint, g) * 1.3f)
         }
