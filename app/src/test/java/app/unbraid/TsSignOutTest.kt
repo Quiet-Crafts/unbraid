@@ -28,15 +28,15 @@ class TsSignOutTest {
     @Test fun theDialogSaysNothingOfItWhereTheVpnStays() = assertFalse("turns off" in tsSignOutText(false, false))
 
     @Test fun aPhoneThatNeverSignedInIsNotSaidToBeListed() {
-        assertFalse(TsLogin.mayBeListed(true, TsLogin.NONE, false, null))
+        assertFalse(TsLogin.mayBeListed(true, TsLogin.NONE, true, null))
         assertFalse(TsLogin.mayBeListed(false, null, false, null))
     }
 
     @Test fun aPhoneThatJoinedOnceMayStillBeListed() {
         assertTrue(TsLogin.mayBeListed(true, TsLogin.BROWSER, false, null))
         assertTrue(TsLogin.mayBeListed(true, null, false, null)) // an older version's node, never seen
-        assertTrue(TsLogin.mayBeListed(true, TsLogin.NONE, true, null)) // its sign-in ran out, or it waits for approval
-        assertTrue(TsLogin.mayBeListed(true, TsLogin.NONE, false, "tail1234.ts.net"))
+        assertTrue(TsLogin.mayBeListed(true, TsLogin.NONE, false, null)) // its sign-in ran out, it waits for approval, or an older version made it
+        assertTrue(TsLogin.mayBeListed(true, TsLogin.NONE, true, "tail1234.ts.net"))
         assertTrue(TsLogin.joined("Running", null))
         assertTrue(TsLogin.joined("NeedsMachineAuth", TsLogin.NONE))
         assertTrue(TsLogin.joined("NeedsLogin", TsLogin.KEY))

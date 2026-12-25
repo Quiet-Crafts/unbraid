@@ -473,8 +473,8 @@ object Compiler {
         // a twin of every server that names it ([twin]) with no tunnel, as if it were out on the internet. Decided by the
         // switch alone, as the home ranges' own rule is: naming a network leaves the config as it is (an empty list
         // reports the marker for no network, so a twin never runs). A filter out on the internet keeps none: only a tunnel reaches it.
-        val filterLan = filterVia == "home-wg" && s.home.pauseOnWifi && if (filterRule != null) lan[filterRule] else !within(filter.ip, TAILNET)
-        val filterLanBoot = filterRule?.let(lanDns::get) ?: "local"
+        // Nor does one a rule names: what address its name has isn't known here, so it stays in the tunnel on any network.
+        val filterLan = filterVia == "home-wg" && s.home.pauseOnWifi && filterRule == null && !within(filter.ip, TAILNET)
         val twin: Map<String, String> = if (!filterLan) emptyMap() else buildMap {
             if (filterRoutes) active.filter { !ovpnDns(it.id) }.forEach { put("dns-r-${it.id}", "dns-r-${it.id}-lan") }
             if (directSitesFiltered) put("dns-filter", "dns-filter-lan")
@@ -535,7 +535,7 @@ object Compiler {
                         if (filter == null || !filterRoutes) add(own) else if (filterVia != null) {
                             add(filterDns(filter, "dns-r-${r.id}", filterVia, filterBoot ?: "local"))
                             // The same filter asked straight on the network, for the trusted Wi-Fi: nothing changed but the tunnel.
-                            if (filterLan) add(filterDns(filter, "dns-r-${r.id}-lan", "direct", filterLanBoot))
+                            if (filterLan) add(filterDns(filter, "dns-r-${r.id}-lan", "direct", "local"))
                         } else {
                             // A filter reached by name is looked up first through the same tunnel, with the route's own resolver, unless a rule has the name.
                             if (Filters.byName(filter) && filterBoot == null && boots.add(boot)) add(
@@ -548,7 +548,7 @@ object Compiler {
                     // Direct traffic the filter applies to goes to it straight, not through a tunnel.
                     if (filter != null && directSitesFiltered) {
                         add(filterDns(filter, "dns-filter", filterVia ?: "direct", filterBoot ?: "local"))
-                        if (filterLan) add(filterDns(filter, "dns-filter-lan", "direct", filterLanBoot))
+                        if (filterLan) add(filterDns(filter, "dns-filter-lan", "direct", "local"))
                     }
                     // A rule that can't run answers nothing, so the filter it names isn't found and nothing is asked past it.
                     if (filter != null && filterBoot == "dns-none" && (filterRoutes || directSitesFiltered))

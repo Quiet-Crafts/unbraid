@@ -2130,7 +2130,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     val was = store.tsSignIn
                     val now = TsLogin.signIn(ep.backendState, was, tsTry.value, ran != null)
                     if (now != was) store.tsSignIn = now
-                    if (!store.tsJoined && TsLogin.joined(ep.backendState, was)) runCatching { store.tsJoined = true }
+                    // The first word of a node with no answer saved is that it needs a sign-in: it is new, until the server takes it.
+                    if (was == null && now == TsLogin.NONE && reported == null) runCatching { store.tsNew = true }
+                    else if (store.tsNew && TsLogin.joined(ep.backendState, was)) store.tsNew = false
                     val authUrl = if (ep.backendState == "Running") "" else ep.authURL
                     state.update { s ->
                         if (session != mine || s.engine != engine || s.tsRouting == null) s

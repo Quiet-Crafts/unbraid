@@ -2728,20 +2728,19 @@ class CompilerTest {
         }
     }
 
-    /** With the home tunnel paused on a trusted Wi-Fi, the filter is found and asked straight on the network there, as the rule's names are. */
-    @Test fun aFilterAHomeRuleNamesFollowsThePause() {
+    /** A filter a home rule names stays in the home tunnel on a trusted Wi-Fi too: its name may have an address the pause leaves out, or a public one. */
+    @Test fun aFilterAHomeRuleNamesStaysInTheTunnelOnTrustedWifi() {
         val home = ruled().home.copy(pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi"))
-        val d = compile(ruledFilter(DnsRule("corp.example", "192.168.1.1", "wg"), home = home)).dnsServers()
-        for (t in filterServers) {
-            assertEquals(t, "home-wg", d[t]!!.str("detour")); assertEquals(t, "dns-rule-0", d[t]!!.str("domain_resolver"))
-            assertNull(t, d["$t-lan"]!!["detour"]); assertEquals(t, "dns-rule-0-lan", d["$t-lan"]!!.str("domain_resolver"))
+        for (server in listOf("192.168.1.1" to home, "9.9.9.9" to home.copy(wg = home.wg!!.copy(allowedIps = listOf("0.0.0.0/0"))))) {
+            val d = compile(ruledFilter(DnsRule("corp.example", server.first, "wg"), home = server.second)).dnsServers()
+            for (t in filterServers) {
+                assertEquals(t, "home-wg", d[t]!!.str("detour")); assertEquals(t, "dns-rule-0", d[t]!!.str("domain_resolver"))
+                assertFalse(t, "$t-lan" in d)
+            }
+            assertEquals("home-wg", d["dns-rule-0"]!!.str("detour"))
+            // The rule's own server keeps its twin for apps' lookups, where it lives at home.
+            assertEquals(server.first == "192.168.1.1", "dns-rule-0-lan" in d)
         }
-        assertNull(d["dns-rule-0-lan"]!!["detour"])
-        // A rule whose server is out on the internet is reached only by the tunnel, so its filter has no twin.
-        val all = home.copy(wg = home.wg!!.copy(allowedIps = listOf("0.0.0.0/0")))
-        val far = compile(ruledFilter(DnsRule("corp.example", "9.9.9.9", "wg"), home = all)).dnsServers()
-        for (t in filterServers) assertEquals(t, "home-wg", far[t]!!.str("detour"))
-        assertTrue(far.keys.none { it.endsWith("-lan") })
     }
 
     /** A proxy server can't use a filter a rule puts in the home network, as with one that lives there. */

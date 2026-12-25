@@ -51,10 +51,10 @@ object TsLogin {
 
     /**
      * Whether the server may still list this phone after a sign-out that couldn't log it out. Not when there is no node,
-     * or it was only ever seen asking to sign in. A node nothing is known of counts as listed.
+     * or it is known to be [new] and was only ever seen asking to sign in. An older version's node counts as listed.
      */
-    fun mayBeListed(stored: Boolean, saved: String?, joined: Boolean, suffix: String?) =
-        stored && (saved != NONE || joined || suffix != null)
+    fun mayBeListed(stored: Boolean, saved: String?, new: Boolean, suffix: String?) =
+        stored && (saved != NONE || !new || suffix != null)
 
     /**
      * The name this phone asks the tailnet to show ([app.unbraid.vpn.Compiler.Input.tsName]): trimmed, 1 to 63 characters,

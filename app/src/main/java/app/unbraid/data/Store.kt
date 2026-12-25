@@ -895,10 +895,10 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         get() = read(TS_SIGNIN)
         set(v) { if (v == null) File(dir, TS_SIGNIN).delete() else if (File(dir, TS_STATE).parentFile?.isDirectory == true) write(TS_SIGNIN, v) }
 
-    /** The kept node was taken by its server at least once ([app.unbraid.vpn.TsLogin.joined]); kept and forgotten with the node. */
-    var tsJoined: Boolean
-        get() = File(dir, TS_JOINED).exists()
-        set(v) { val f = File(dir, TS_JOINED); if (!v) f.delete() else if (f.parentFile?.isDirectory == true) f.createNewFile() }
+    /** The kept node was made by this version or a later one and never taken by its server ([app.unbraid.vpn.TsLogin.joined]); forgotten with the node. */
+    var tsNew: Boolean
+        get() = File(dir, TS_NEW).exists()
+        set(v) { val f = File(dir, TS_NEW); if (!v) f.delete() else if (f.parentFile?.isDirectory == true) f.createNewFile() }
 
     /**
      * The name this phone gives its Tailscale node ([app.unbraid.vpn.Compiler.Input.tsName]); null = "unbraid". This
@@ -1262,7 +1262,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         const val TS_STATE = "tailscale/state.bin"
         const val TS_PLAIN = "tailscale/tailscaled.state"
         const val TS_SIGNIN = "tailscale/signin"
-        const val TS_JOINED = "tailscale/joined"
+        const val TS_NEW = "tailscale/new"
         const val TS_NAME = "tsname"
         const val TD_OPT = "tailscale/taildrop-opt-in"
         const val IN_OPT = "tailscale/incoming-opt-in"

@@ -726,7 +726,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     private suspend fun whileStopped(what: String, f: () -> Unit) =
         (UnbraidVpn.whileStopped(f) != null).also { if (!it) notice.value = "Couldn't stop the VPN to $what. Try again." }
 
-    private fun tsListed() = app.unbraid.vpn.TsLogin.mayBeListed(store.tsStored, store.tsSignIn, store.tsJoined, store.tsSuffix)
+    private fun tsListed() = app.unbraid.vpn.TsLogin.mayBeListed(store.tsStored, store.tsSignIn, store.tsNew, store.tsSuffix)
 
     private fun tailscaleLeft(loggedOut: Boolean?) {
         if (loggedOut == false) warn("Couldn't log this phone out of Tailscale. Remove it in your tailnet's admin console.")

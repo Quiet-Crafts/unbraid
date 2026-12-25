@@ -946,7 +946,7 @@ object RestoreTraffic {
             )
         }.plus(next.routes.filter { it.tsExit != null }.mapNotNull { n ->
             // A Tailscale exit route keeping its id but exiting through another device: both compile to the same tunnel.
-            val c = current.route(n.id)?.takeIf { it.tsExit != null && !it.tsExit.equals(n.tsExit, true) } ?: return@mapNotNull null
+            val c = current.route(n.id)?.takeIf { it.tsExit != null && !it.tsExit.equals(n.tsExit, true) && !oneDevice(it, n) } ?: return@mapNotNull null
             "\"${shown(Backup.label(n.name, n.source, 256))}\" exits through another ${n.source} device: ${devices(c, n)}."
         }).plus(listOfNotNull(movedExit(current, next, kin))).distinct()
     }
@@ -985,6 +985,12 @@ object RestoreTraffic {
             sites.size.takeIf { it > 0 }?.let { count(it, "website") })
         val one = (if (default != null) 1 else 0) + apps.size + sites.size == 1
         return "${list(what).replaceFirstChar(Char::uppercase)} ${if (one) "exits" else "exit"} through another Tailscale device: ${devices(from, to)}."
+    }
+
+    /** One device saved by its address on one side and typed by its name on the other. */
+    private fun oneDevice(a: Route, b: Route): Boolean {
+        val (byIp, typed) = if (Compiler.ipv4(a.tsExit!!) != null) a to b else b to a
+        return Compiler.ipv4(byIp.tsExit!!) != null && Compiler.ipv4(typed.tsExit!!) == null && byIp.tsName?.substringBefore('.').equals(typed.tsExit.substringBefore('.'), ignoreCase = true)
     }
 
     private fun otherDevice(a: String, b: String): Boolean {

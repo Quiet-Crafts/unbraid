@@ -419,6 +419,9 @@ class RestoreTrafficTest {
         val ts = Route("t", tsExit = "100.101.102.103", tsName = "nas")
         assertTrue(moved(ts, ts.copy(tsExit = "100.101.102.104", tsName = "box")).contains("\"box\" exits through another Tailscale device: box instead of nas."))
         assertTrue(moved(ts, ts).none { "exits through" in it })
+        // One device, by its address on one side and its name on the other, is no change; another name is.
+        assertTrue((moved(ts, ts.copy(tsExit = "NAS.tail1234.ts.net")) + moved(ts.copy(tsExit = "nas"), ts)).none { "exits through" in it })
+        assertTrue(moved(ts, ts.copy(tsExit = "box", tsName = "box")).any { "box instead of nas." in it })
         // The same name on another device: said by its address.
         assertTrue(moved(ts, ts.copy(tsExit = "100.101.102.104")).contains("\"nas\" exits through another Tailscale device: 100.101.102.104 instead of 100.101.102.103."))
         // Typed names: their case is Tailscale's to ignore, and long ones are told apart in full.
