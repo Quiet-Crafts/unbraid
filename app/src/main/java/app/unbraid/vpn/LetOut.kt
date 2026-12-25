@@ -16,12 +16,16 @@ internal suspend fun runLetOut(
     until: Long, now: () -> Long, pause: suspend (Long) -> Unit, reload: suspend () -> Unit, link: () -> String?, wanted: () -> Boolean,
     applied: () -> Boolean, onLink: (String?) -> Unit, end: () -> Unit,
 ) = coroutineScope {
-    launch { reload() }
+    val first = launch { reload() }
     val giveUp = now() + LINK_MS
     var url = link()
     while (url == null && wanted() && now() < giveUp) { pause(250); url = link() }
     onLink(url)
     while (url != null && wanted() && now() < until) pause(minOf(1_000, until - now()))
     end()
-    while (!wanted() && applied()) { launch { reload() }; pause(5_000) }
+    // The first reload may still be bringing in an engine built before the end: looked at until that one is done too.
+    while (!wanted() && (first.isActive || applied())) {
+        if (applied()) launch { reload() }
+        pause(1_000)
+    }
 }
