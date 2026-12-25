@@ -53,9 +53,9 @@ class Unbraid : Application() {
         super.onCreate()
         // Dark until the user picks another theme in Settings, also on a phone that is set to light. Android keeps the choice.
         getSharedPreferences("unbraid_ui", MODE_PRIVATE).let { p ->
-            if (!p.contains("theme")) {
-                p.edit().putInt("theme", android.app.UiModeManager.MODE_NIGHT_YES).apply()
+            if (!p.contains("theme")) runCatching {
                 getSystemService(android.app.UiModeManager::class.java).setApplicationNightMode(android.app.UiModeManager.MODE_NIGHT_YES)
+                p.edit().putInt("theme", android.app.UiModeManager.MODE_NIGHT_YES).apply() // noted once Android took it, else tried again
             }
         }
         store = Store(this)
