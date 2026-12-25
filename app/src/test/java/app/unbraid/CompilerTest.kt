@@ -1519,7 +1519,7 @@ class CompilerTest {
     /** A Shadowsocks route without a plugin compiles exactly as it always has. */
     @Test fun shadowsocksRouteWithoutAPluginIsUnchanged() {
         assertEquals(
-            """{"log":{"level":"warn","timestamp":false},"dns":{"servers":[{"type":"fakeip","tag":"fake","inet4_range":"198.18.0.0/18"},{"type":"local","tag":"local"},{"type":"udp","tag":"dns-r-s","server":"9.9.9.9","detour":"r-s"}],"rules":[{"domain_suffix":["pub.3gppnetwork.org"],"server":"dns-r-s"},{"query_type":["A","AAAA"],"server":"fake","rewrite_ttl":1}],"final":"dns-r-s","strategy":"ipv4_only","optimistic":{"enabled":true,"timeout":"1h"},"timeout":"5s","cache_capacity":4096},"inbounds":[{"type":"tun","tag":"tun","address":["172.19.0.1/30"],"mtu":9000,"auto_route":true,"strict_route":true,"stack":"gvisor","udp_timeout":"30m","exclude_package":["app.unbraid"]}],"endpoints":[],"outbounds":[{"type":"direct","tag":"direct"},{"type":"shadowsocks","tag":"r-s","server":"h.example","server_port":8388,"method":"aes-256-gcm","password":"pw"}],"route":{"rules":[{"inbound":["tun"],"protocol":"dns","action":"hijack-dns"},{"inbound":["tun"],"port":53,"network":"udp","action":"hijack-dns"},{"ip_cidr":["198.18.64.0/18","198.18.128.0/18","198.18.192.0/18","198.19.0.0/18","198.19.64.0/18","198.19.128.0/18","198.19.192.0/18"],"action":"reject","no_drop":true},{"action":"resolve","server":"dns-r-s"}],"final":"r-s","auto_detect_interface":true,"default_domain_resolver":"local"},"experimental":{"cache_file":{"enabled":true,"path":"/tmp/cache.db","store_fakeip":true}}}""",
+            """{"log":{"level":"warn","timestamp":false},"dns":{"servers":[{"type":"fakeip","tag":"fake","inet4_range":"198.18.0.0/18"},{"type":"local","tag":"local"},{"type":"udp","tag":"dns-r-s","server":"9.9.9.9","detour":"r-s"}],"rules":[{"domain_suffix":["pub.3gppnetwork.org","epdg.epc.att.net","wo.vzwwo.com"],"server":"dns-r-s"},{"query_type":["A","AAAA"],"server":"fake","rewrite_ttl":1}],"final":"dns-r-s","strategy":"ipv4_only","optimistic":{"enabled":true,"timeout":"1h"},"timeout":"5s","cache_capacity":4096},"inbounds":[{"type":"tun","tag":"tun","address":["172.19.0.1/30"],"mtu":9000,"auto_route":true,"strict_route":true,"stack":"gvisor","udp_timeout":"30m","exclude_package":["app.unbraid"]}],"endpoints":[],"outbounds":[{"type":"direct","tag":"direct"},{"type":"shadowsocks","tag":"r-s","server":"h.example","server_port":8388,"method":"aes-256-gcm","password":"pw"}],"route":{"rules":[{"inbound":["tun"],"protocol":"dns","action":"hijack-dns"},{"inbound":["tun"],"port":53,"network":"udp","action":"hijack-dns"},{"ip_cidr":["198.18.64.0/18","198.18.128.0/18","198.18.192.0/18","198.19.0.0/18","198.19.64.0/18","198.19.128.0/18","198.19.192.0/18"],"action":"reject","no_drop":true},{"action":"resolve","server":"dns-r-s"}],"final":"r-s","auto_detect_interface":true,"default_domain_resolver":"local"},"experimental":{"cache_file":{"enabled":true,"path":"/tmp/cache.db","store_fakeip":true}}}""",
             ssCompile(ssPlain).toString(),
         )
         val plainFilter = ssCompile(ssPlain, Prefs(lan = false, filter = Filter(Filters.OWN, "1.1.1.1", routes = true))).dnsServers()
@@ -2822,6 +2822,21 @@ class CompilerTest {
         assertEquals("fake", RoutingProbe.lookup(compile(example)["dns"]!!.jsonObject, "com.android.phone", "www.example.org", "A"))
     }
 
+    /** Two carriers whose gateway has a name of their own: that name gets its real address, no other of theirs. */
+    @Test fun wifiCallingFindsAGatewayWithTheCarriersOwnName() {
+        fun ask(s: Setup, name: String, app: String = "com.android.phone") = RoutingProbe.lookup(compile(s)["dns"]!!.jsonObject, app, name, "A")
+        val own = listOf("epdg.epc.att.net", "wo.vzwwo.com")
+        for (name in own) {
+            assertEquals(name, "dns-r-nl", ask(example, name))
+            assertEquals(name, "fake", ask(example, name, "com.a")); assertEquals(name, "fake", ask(example, name, ""))
+        }
+        for (other in listOf("att.net", "www.att.net", "vzwwo.com", "notwo.vzwwo.com")) assertEquals(other, "fake", ask(example, other))
+        // A website rule for one carrier's name leaves the others' gateways found.
+        val ruled = example.copy(sites = mapOf("att.net" to "it"))
+        assertEquals("fake", ask(ruled, "epdg.epc.att.net"))
+        for (name in listOf("wo.vzwwo.com", "epdg.epc.mnc004.mcc204.pub.3gppnetwork.org")) assertEquals(name, "dns-r-nl", ask(ruled, name))
+    }
+
     /** Tailscale's own range is no home network's: with the pause on, nothing in it goes straight onto a trusted Wi-Fi. */
     @Test fun aTailnetAddressNeverGoesOntoTrustedWifi() {
         val home = pausedHome.copy(wg = homeLan.copy(allowedIps = listOf("192.168.1.0/24", "100.101.0.0/16")))
@@ -2873,7 +2888,7 @@ class CompilerTest {
         assertEquals(JsonArray(listOf(JsonPrimitive(Compiler.TRUSTED_WIFI))), marks(other)["wifi_ssid"])
         assertEquals("true", marks(other).str("invert"))
         // One server per state, and it is the pair's: an app that follows the default is never left to the phone's DNS.
-        assertEquals("the pair alone names the filter", 2, dns["rules"]!!.jsonArray.map { it.jsonObject }.filter { Compiler.CARRIER !in it.toString() }.count { it.str("server") in setOf("dns-filter", "dns-filter-lan") })
+        assertEquals("the pair alone names the filter", 2, dns["rules"]!!.jsonArray.map { it.jsonObject }.filter { "pub.3gppnetwork.org" !in it.toString() }.count { it.str("server") in setOf("dns-filter", "dns-filter-lan") })
         for (trusted in listOf(true, false)) {
             val at = if (trusted) "dns-filter-lan" else "dns-filter"
             assertEquals("$trusted", at, RoutingProbe.lookup(dns, "com.other", "elsewhere.example", "TXT", trustedWifi = trusted))

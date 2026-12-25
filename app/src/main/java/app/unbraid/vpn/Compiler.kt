@@ -623,9 +623,11 @@ object Compiler {
                     // VPN, where a stand-in address leads nowhere. These names get their real address, from the default's own
                     // resolver, so nobody else learns them. A website rule of the user's for one keeps the stand-in, and so does an
                     // app with a route or resolver of its own, or, while one has, a lookup Android names no app for.
-                    if (!defaultBlocked && Sites.applied(s, reported = i.tsSuffix).keys.none { Sites.under(it, CARRIER) || Sites.under(CARRIER, it) }) {
+                    val ruled = Sites.applied(s, reported = i.tsSuffix).keys
+                    val carriers = CARRIERS.filter { c -> ruled.none { Sites.under(it, c) || Sites.under(c, it) } }
+                    if (!defaultBlocked && carriers.isNotEmpty()) {
                         val own = perApp.values.flatten()
-                        val all = listOfNotNull(obj("domain_suffix" to arr(CARRIER)), obj("package_name_regex" to arr(".")).takeIf { unnamedOdd },
+                        val all = listOfNotNull(obj("domain_suffix" to arr(*carriers.toTypedArray())), obj("package_name_regex" to arr(".")).takeIf { unnamedOdd },
                             obj("package_name" to JsonArray(own), "invert" to true).takeIf { own.isNotEmpty() })
                         val match = all.singleOrNull() ?: obj("type" to "logical", "mode" to "and", "rules" to JsonArray(all))
                         byWifi(JsonObject(match + ("server" to JsonPrimitive(defaultDns))), defaultDns).forEach { add(it) }
@@ -1082,8 +1084,11 @@ object Compiler {
     /** Name endings the local network answers while it bypasses the VPN, before any website rule ([Sites.off]). */
     val LOCAL_NAMES = listOf("local", "lan", "home.arpa", "fritz.box")
 
-    /** Where every mobile carrier keeps its services for phones, the gateway of Wi-Fi Calling among them (3GPP TS 23.003). */
-    const val CARRIER = "pub.3gppnetwork.org"
+    /**
+     * Where Wi-Fi Calling finds its gateway: the names every mobile carrier shares (3GPP TS 23.003), then the gateways that have
+     * a name of their own instead, of AT&T and of Verizon.
+     */
+    val CARRIERS = listOf("pub.3gppnetwork.org", "epdg.epc.att.net", "wo.vzwwo.com")
 
     private fun sha(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 

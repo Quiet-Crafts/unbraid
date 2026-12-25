@@ -553,7 +553,8 @@ object RestoreTraffic {
             val exact = all.flatMap { it.atoms("domain") }.distinct()
             // Wi-Fi Calling's names are left out: they are asked where the default's other lookups go, whose changes are said for it
             // (unless a rule of yours has them).
-            val under = all.flatMap { it.atoms("domain_suffix") }.distinct().let { u -> if (rules.any { it.names == Compiler.CARRIER }) u else u - setOf(setOf(Compiler.CARRIER)) }
+            val under = all.flatMap { it.atoms("domain_suffix") }.distinct()
+                .filter { u -> !Compiler.CARRIERS.containsAll(u) || rules.any { u == setOf(it.names) } }
             val roots = (exact.flatten() + under.flatten()).map { it.removePrefix(".") }.toSortedSet()
             val endings = { n: String -> generateSequence(n) { it.substringAfter('.', "").ifEmpty { null } }.toList() }
             val covered = { n: String -> endings(n).any { it in roots } }

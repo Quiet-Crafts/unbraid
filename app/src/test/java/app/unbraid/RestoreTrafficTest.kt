@@ -620,10 +620,12 @@ class RestoreTrafficTest {
     /** A rule of yours for the names Wi-Fi Calling uses is listed like any other of yours, and never as somebody else's names. */
     @Test fun aRuleForWifiCallingsNamesIsListedLikeAnyOther() {
         val here = base.copy(home = Home(tailscale = true, subnets = listOf("192.168.178.0/24")))
-        val there = here.copy(prefs = Prefs(dnsRules = listOf(DnsRule(app.unbraid.vpn.Compiler.CARRIER, "192.168.178.10", "ts"))))
-        assertEquals("1 DNS rule removed: pub.3gppnetwork.org.", notes(there, here).first())
-        assertEquals("1 DNS rule added for pub.3gppnetwork.org.", notes(here, there).first())
-        assertTrue((notes(there, here) + notes(here, there)).none { "sign-in pages" in it })
+        for (name in listOf("pub.3gppnetwork.org", "epdg.epc.att.net", "wo.vzwwo.com")) {
+            val there = here.copy(prefs = Prefs(dnsRules = listOf(DnsRule(name, "192.168.178.10", "ts"))))
+            assertEquals("1 DNS rule removed: $name.", notes(there, here).first())
+            assertEquals("1 DNS rule added for $name.", notes(here, there).first())
+            assertTrue((notes(there, here) + notes(here, there)).none { "sign-in pages" in it })
+        }
     }
 
     /** A rule of yours added, removed or pointed elsewhere is listed, before what it does to each connection. */
