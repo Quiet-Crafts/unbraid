@@ -137,6 +137,15 @@ private fun devicesSub(dir: app.unbraid.vpn.TsDirectory?, on: Boolean) = when {
 internal fun tsSignOutText(stops: Boolean, lockdown: Boolean) = "Tailscale exit routes are removed. Their apps follow the default route." +
     if (!stops) "" else " $APP also turns off, your other routes with it. Until you connect again, apps ${if (lockdown) "have no internet" else "use your normal connection"}."
 
+/**
+ * While a route uses a Tailscale exit node and this phone isn't signed in: only the sign-in pages of the server skip the
+ * exit, so a page of another company asked for on the way can't load through it. Said, never worked around: no browser
+ * traffic leaves the route it was given.
+ */
+internal fun tsSignInExitNote(exit: Boolean, signedIn: Boolean): String? = if (!exit || signedIn) null else
+    "A sign-in page of another company, like Google or GitHub, can't load through a Tailscale exit node before this phone is signed in. " +
+        "If your browser uses one, set it to another route or Direct until you are signed in."
+
 /** The browser sign-in row's line: what a tap does now. */
 internal fun tsBrowserSub(controlUrl: String?, off: Boolean, waiting: Boolean) = when {
     waiting -> "Getting the sign-in page…"
@@ -722,6 +731,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     Item("Local names", localNamesSummary(setup, vpn), { go("localnames") }, icon = Icons.lan) { Chevron() }
                         .takeIf { setup.tailscale && tsShown == null },
                 ))
+                if (vpn.tsState != "NeedsMachineAuth") tsSignInExitNote(setup.tsExit != null, tsShown != null)?.let { caption(it) }
                 taildropRow(home.tailscale, setup.tsExit != null, tsShown != null, taildrop.choice, taildropFailed, shareOff = tsDir?.canShareFiles == false)?.let { r ->
                     group("Files", listOf(Item("Send and receive files", r.sub, { ui.setTaildrop(!r.checked) }.takeIf { r.enabled }, checked = r.checked, icon = Icons.file) { Toggle(r.checked, enabled = r.enabled) }))
                 }
