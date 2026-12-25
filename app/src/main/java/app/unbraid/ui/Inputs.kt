@@ -163,14 +163,15 @@ fun rememberTsLogin(controlUrl: String?): (String) -> Unit {
     var refused by remember { mutableStateOf(false) }
     var cutOff by remember { mutableStateOf<Pair<TsLogin.Result, String>?>(null) } // the link and its browser
     var failed by remember { mutableStateOf(false) }
+    var waiting by remember { mutableStateOf(false) } // for the link of the engine that lets the browser out: the one before is no use
     val scope = rememberCoroutineScope()
-    val open = { r: TsLogin.Result -> context.cutOffBrowser()?.let { cutOff = r to it } ?: r.url?.let { context.openUrl(it, UnbraidVpn.tsLoginApp.value) } }
+    val open = { r: TsLogin.Result -> if (!waiting) context.cutOffBrowser()?.let { cutOff = r to it } ?: r.url?.let { context.openUrl(it, UnbraidVpn.tsLoginApp.value) } }
     cutOff?.let { (seen, browser) ->
         Prompt("Let your browser connect directly?", "Continue", {
-            cutOff = null
+            cutOff = null; waiting = true
             scope.launch {
                 // The engine starts again with it, and Tailscale then gives a new link: to the place just seen, or asked about.
-                val r = UnbraidVpn.letOut(browser)?.let { TsLogin.check(it, controlUrl) }
+                val r = try { UnbraidVpn.letOut(browser)?.let { TsLogin.check(it, controlUrl) } } finally { waiting = false }
                 when {
                     r == null -> failed = true
                     r.verdict == TsLogin.Verdict.REFUSE -> refused = true

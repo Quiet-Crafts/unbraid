@@ -823,12 +823,12 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
                     loggedOut = UnbraidVpn.tailscaleLogout()
                     store.update(::withoutTailscale)
                     withTimeoutOrNull(20_000) {
-                        while (!kept && vpn.value.phase == VpnState.Phase.On) { kept = UnbraidVpn.unlessTailscaleRuns(false, forget) != null; if (!kept) delay(200) }
+                        while (!kept && vpn.value.phase != VpnState.Phase.Off) { kept = UnbraidVpn.unlessTailscaleRuns(false, forget) != null; if (!kept) delay(200) }
                     }
                 }
-                // The dialog said the VPN stays on: a reload that takes longer never stops it. Its leftovers can be removed again.
-                if (stays && vpn.value.phase == VpnState.Phase.On) {
-                    if (!kept || store.tsStored) warn("Tailscale is off, but its sign-in couldn't be removed from this phone yet. Sign out of Tailscale again in a minute.")
+                // The dialog said the VPN stays on: a reload that takes longer never stops it, nor a pause started meanwhile.
+                if (stays && vpn.value.phase != VpnState.Phase.Off) {
+                    if (!kept || store.tsStored) warn("Signing out of Tailscale isn't finished: its sign-in is still on this phone. Sign out of Tailscale again in a minute.")
                 } else {
                     stopVpn(runs && loggedOut == null)?.let { loggedOut = it }
                     if (!whileStopped("turn Tailscale off", forget)) return@finishIdentityChange

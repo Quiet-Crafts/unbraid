@@ -400,14 +400,16 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             val link = kotlinx.coroutines.CompletableDeferred<String?>()
             vpn.letOut?.cancel()
             val from = state.value.engine
-            val until = SystemClock.elapsedRealtime() + LET_OUT_MS // from the yes, however long the link takes
+            vpn.letOutUntil = SystemClock.elapsedRealtime() + LET_OUT_MS // from the yes, however long the link takes
             tsLoginApp.value = app
             // On the service, not the screen that asked: whatever happens to that one, this always ends.
             vpn.letOut = vpn.scope.launch {
                 vpn.reload()
                 val url = withTimeoutOrNull(25_000) { state.first { it.engine != from && it.tsLoginUrl != null && vpn.lastInput?.tsLoginApp == app }.tsLoginUrl }
                 link.complete(url)
-                if (url != null) withTimeoutOrNull(until - SystemClock.elapsedRealtime()) { tsLoginApp.first { it != app } } // signed in, or taken back
+                // Until signed in, taken back, or too late: by the clock in steps, as one long wait stands still while the phone sleeps.
+                while (url != null && tsLoginApp.value == app && SystemClock.elapsedRealtime() < vpn.letOutUntil)
+                    withTimeoutOrNull(minOf(5_000, vpn.letOutUntil - SystemClock.elapsedRealtime())) { tsLoginApp.first { it != app } }
                 tsLoginApp.compareAndSet(app, null)
                 while (tsLoginApp.value == null && vpn.lastInput?.tsLoginApp != null) { vpn.reload(); kotlinx.coroutines.delay(5_000) }
             }.also { it.invokeOnCompletion { link.complete(null) } } // the service ended meanwhile: no link comes
@@ -1425,7 +1427,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             // And a running tunnel without the disguise its provider now asks for: never plain while a disguised one is fetched.
             val socksChanged = setup.activeRoutes.any { r -> r.socks5 != null && r != applied?.route(r.id) } ||
                 localExits.keys.any { it !in ready.links }
-            val stopNow = socksChanged || ready.blocked.any { (id, e) -> (e is AuthException || e is LinkPicker.Unsuited) && id in links } ||
+            // And a browser let out for a sign-in that is over: back on its route now, whatever another route waits for.
+            // And Tailscale, turned off or signed out of: its node is let go at once.
+            val stopNow = socksChanged || lastInput?.tsLoginApp != letOutNow() || lastInput?.setup?.tailscale == true && !setup.tailscale || ready.blocked.any { (id, e) -> (e is AuthException || e is LinkPicker.Unsuited) && id in links } ||
                 ready.blocked.keys.any { id -> setup.route(id)?.via != null && (id in links || applied?.let { LinkPicker.movedOnto(it, setup, id) } == true) } ||
                 ready.blocked.keys.any { id -> applied?.let { LinkPicker.movedOntoDisguised(it, setup, id) } == true } ||
                 links.keys.any { id -> setup.route(id)?.via != applied?.route(id)?.via || plain(setup, id) } ||
@@ -1839,7 +1843,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     @Volatile private var tsLoginPending = false
     /** Ends the browser's way out for a sign-in ([Companion.letOut]). */
     private var letOut: Job? = null
-    private fun letOutNow() = tsLoginApp.value?.takeIf { runCatching { packageManager.getPackagesForUid(packageManager.getPackageUid(it, 0))?.size == 1 }.getOrDefault(false) }
+    @Volatile private var letOutUntil = 0L
+    private fun letOutNow() = tsLoginApp.value?.takeIf { SystemClock.elapsedRealtime() < letOutUntil && runCatching { packageManager.getPackagesForUid(packageManager.getPackageUid(it, 0))?.size == 1 }.getOrDefault(false) }
     /** How often a status changed [tsLoginPending]; raised after it, so an install never takes the new count with the old flag. */
     @Volatile private var tsLoginTurns = 0
 
