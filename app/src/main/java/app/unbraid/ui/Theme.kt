@@ -49,9 +49,9 @@ internal val Dark = Palette(
 internal val Light = Palette(
     ground = Color(0xFFF7F4F0), surface = Color(0xFFFFFFFF), surfaceHigh = Color(0xFFEFEAE4),
     surfaceTop = Color(0xFFE4DED6), hero = Color(0xFFF1E8DB), bar = Color(0xFFF2EEE8), line = Color(0xFFD5CEC4),
-    text = Color(0xFF1A1D1F), dim = Color(0xFF4C555C), faint = Color(0xFF5E676E),
+    text = Color(0xFF1A1D1F), dim = Color(0xFF3A4248), faint = Color(0xFF4C555C),
     accent = Color(0xFFAE4600), onAccent = Color(0xFFFFFFFF), accentContainer = Color(0xFFF8E0CD),
-    good = Color(0xFF1A6A3A), goodSurface = Color(0xFFDDF0E3), bad = Color(0xFFAF2F28), direct = Color(0xFF5E676E),
+    good = Color(0xFF1A6A3A), goodSurface = Color(0xFFDDF0E3), bad = Color(0xFFAF2F28), direct = Color(0xFF4C555C),
     homeSurface = Color(0xFFE6F1EA),
     routes = listOf(
         Color(0xFFAE4600), Color(0xFF2467A8), Color(0xFF6F47AD), Color(0xFF216A3D),

@@ -24,4 +24,16 @@ class ThemeTest {
         }
         check("dark", Dark, 3f); check("light", Light, 4.5f)
     }
+
+    /** Thin grey text stays readable on every light card, the darkest one included: some screens (e-ink) wash it out well above the minimum. */
+    @Test fun greyTextIsStrongOnLightCards() {
+        val p = Light
+        for ((on, g) in mapOf("ground" to p.ground, "surface" to p.surface, "surfaceHigh" to p.surfaceHigh, "surfaceTop" to p.surfaceTop, "hero" to p.hero,
+            "bar" to p.bar, "home" to p.homeSurface, "good" to p.goodSurface, "accent" to p.accentContainer)) {
+            assertTrue("dim on $on: ${contrast(p.dim, g)}", contrast(p.dim, g) >= 7f)
+            for ((what, c) in mapOf("faint" to p.faint, "direct" to p.direct)) assertTrue("$what on $on: ${contrast(c, g)}", contrast(c, g) >= 5.5f)
+            // The three greys still read as three steps.
+            assertTrue("steps on $on", contrast(p.text, g) > contrast(p.dim, g) * 1.3f && contrast(p.dim, g) > contrast(p.faint, g) * 1.3f)
+        }
+    }
 }
