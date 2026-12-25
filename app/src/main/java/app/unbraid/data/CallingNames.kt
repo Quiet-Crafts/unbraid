@@ -23,6 +23,9 @@ object CallingNames {
     fun clean(raw: String): String? = raw.takeIf { r -> r.all { it.code < 128 } }?.let(DnsRules::canonical)
         ?.takeIf { Sites.stored(it) && !Sites.under(it, "localhost") && !Sites.under(it, "arpa") }
 
+    /** What the field keeps of [raw]: runs of spaces as one, so a long paste is refused for what it is, never cut to a name that fits. */
+    fun typed(raw: String) = raw.trim().replace(Regex("\\s+"), " ").take(TYPED)
+
     /** Why [raw] can't be added next to [names] ([editing]: the one it replaces), in the sheet's words; null when it can, or while nothing is typed. */
     fun error(raw: String, names: List<String>, editing: String? = null): String? {
         val t = raw.trim()
@@ -48,7 +51,7 @@ object CallingNames {
     }
 
     /** The host of the user's own Tailscale server, which keeps its stand-in. */
-    fun server(s: Setup): String? = s.home.tsControlUrl?.let { runCatching { java.net.URI(it).host }.getOrNull() }
+    fun server(s: Setup): String? = s.home.tsControlUrl?.let { app.unbraid.vpn.TsLogin.control(it)?.host }
 
     /** Whether a saved setup may hold [names]. */
     fun validStored(names: List<String>) = names.size <= MAX && names.distinct().size == names.size && names.all { clean(it) == it && !tailscales(it) }
@@ -60,7 +63,7 @@ object CallingNames {
         return when {
             site != null && sites[site] == BLOCK -> "Your rule for $site blocks this name"
             else -> Sites.off(name, null, s, reported)?.let { "Not used: ${it.why}" }
-                ?: "Not used: this is your Tailscale server".takeIf { s.home.tailscale && name == server(s) }
+                ?: "Not used: this is your Tailscale server".takeIf { s.tailscale && name == server(s) }
                 ?: site?.let { "Your rule for $it comes first" }
         }
     }

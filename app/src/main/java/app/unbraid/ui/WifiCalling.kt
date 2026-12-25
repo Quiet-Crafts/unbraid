@@ -89,7 +89,7 @@ private fun NameSheet(names: List<String>, editing: String?, onSave: (String) ->
         Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             RuleSheetTitle(if (editing == null) "Add a server name" else "Edit server name", "For Wi-Fi Calling", Icons.phone)
             RuleField(
-                name, { name = it.trim().take(CallingNames.TYPED) }, "Server name", "wifi.carrier.example", error, "Enter one full server name. Only this name will match.",
+                name, { name = CallingNames.typed(it) }, "Server name", "wifi.carrier.example", error, "Enter one full server name. Only this name will match.",
                 KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done), onDone = save,
             )
             FlowRow(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(8.dp)) {

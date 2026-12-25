@@ -42,6 +42,12 @@ class CallingNamesTest {
         assertEquals("You've already added this name", error(ten[1], ten, editing = ten[0]))
     }
 
+    @Test fun aLongPasteIsNeverCutToAnotherName() {
+        for (paste in listOf(" ".repeat(289) + "foo.example.org", "foo.example.org" + " ".repeat(400))) assertEquals("foo.example.org", CallingNames.typed(paste))
+        assertEquals("Add one server name at a time", error(CallingNames.typed("wifi.example.org" + " ".repeat(300) + "second.example.org"), emptyList()))
+        assertEquals("This server name is too long", error(CallingNames.typed("a.".repeat(400) + "example.org"), emptyList()))
+    }
+
     @Test fun aSavedListIsChecked() {
         assertTrue(CallingNames.validStored(emptyList())); assertTrue(CallingNames.validStored(listOf("wifi.carrier.example", "epdg.carrier.example")))
         for (bad in listOf(listOf("Wifi.carrier.example"), listOf("a.example.org", "a.example.org"), listOf("203.0.113.7"), listOf(""), List(11) { "n$it.example.org" })) assertFalse("$bad", CallingNames.validStored(bad))
@@ -53,6 +59,9 @@ class CallingNamesTest {
         assertEquals("a block comes before all else", "Your rule for fritz.box blocks this name", CallingNames.held("wifi.fritz.box", s.copy(sites = mapOf("fritz.box" to BLOCK))))
         val own = s.copy(home = Home(tailscale = true, tsControlUrl = "https://hs.example.org:8443"))
         assertEquals("Not used: this is your Tailscale server", CallingNames.held("hs.example.org", own)); assertNull(CallingNames.held("wifi.example.org", own))
+        // However its address was typed, and with Tailscale on for an exit alone.
+        val exit = s.copy(home = Home(tsControlUrl = "https://HS.example.org"), routes = listOf(app.unbraid.data.Route("t", tsExit = "100.101.102.103")), defaultRoute = "t")
+        assertEquals("Not used: this is your Tailscale server", CallingNames.held("hs.example.org", exit))
     }
 
     @Test fun theSettingsRowCounts() = assertEquals(listOf("Most carriers work without changes", "1 server added", "3 servers added"), listOf(0, 1, 3).map { n -> wifiCallingSummary(List(n) { "n$it" }) })
