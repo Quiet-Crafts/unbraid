@@ -12,15 +12,22 @@ PIN=36c518d82febfc36a2ce65ab5557ab14948e9afa
 git checkout -q -f $PIN && git clean -qfd
 [ "$(git rev-parse HEAD)" = $PIN ] || { echo "sing-box checkout is not v1.14.7"; exit 1; }
 git apply "$ROOT"/tools/sing-box-*.patch
-# go1.26.11: the latest Go 1.26 patch, with its security fixes (sing-box 1.14.7 is built with Go 1.26.11 upstream).
+# go1.26.12: the latest Go 1.26 patch, with its security fixes (sing-box 1.14.7 is built with Go 1.26.11 upstream).
 # The pinned gomobile and gobind are installed into a private folder that is first on PATH, so neither a custom
 # GOBIN nor an older copy in GOPATH or elsewhere on PATH can be picked up instead.
 BIN="$WORK/bin"
 rm -rf "$BIN" && mkdir -p "$BIN"
-export GOTOOLCHAIN=go1.26.11 GOBIN="$BIN" PATH="$BIN:$PATH"
+export GOTOOLCHAIN=go1.26.12 GOBIN="$BIN" PATH="$BIN:$PATH"
 # Use Proton's SRP implementation for the Android sign-in proof.
 go mod edit -require github.com/ProtonMail/go-srp@v0.0.7
 go mod download github.com/ProtonMail/go-srp@v0.0.7
+# Modules with published security advisories, raised to releases that fix them. x/crypto and x/mod are higher than
+# their own advisories need because the other releases require them.
+BUMPS="github.com/andybalholm/brotli@v1.2.7 github.com/go-chi/chi/v5@v5.5.0 github.com/klauspost/compress@v1.20.2
+github.com/pkg/sftp@v1.13.13 golang.org/x/crypto@v0.60.0 golang.org/x/mod@v0.42.0 golang.org/x/net@v0.64.0
+google.golang.org/grpc@v1.83.2"
+for m in $BUMPS; do go mod edit -require "$m"; done
+go mod download $BUMPS
 export GOFLAGS=-mod=mod
 # Patch dependencies of this checkout only. Apply from the repository root so
 # git cannot silently skip module-relative paths in a nested working directory.
@@ -78,6 +85,14 @@ with tempfile.TemporaryDirectory() as d, zipfile.ZipFile(aar + ".tmp", "w") as o
         out.writestr(info, data)
 os.replace(aar + ".tmp", aar)
 PY
+# The built engine must hold exactly the pinned toolchain and releases: another requirement can raise one, and a
+# dependency change can drop one.
+unzip -p "$OUT" jni/arm64-v8a/libbox.so > "$WORK/libbox.so"
+built=$(go version -m "$WORK/libbox.so")
+grep -q ": $GOTOOLCHAIN$" <<<"$built" || { echo "libbox was not built with $GOTOOLCHAIN"; exit 1; }
+for m in $BUMPS; do
+  grep -qF "$(printf 'dep\t%s\t%s\t' "${m%@*}" "${m#*@}")" <<<"$built" || { echo "libbox does not hold $m"; exit 1; }
+done
 mv "$OUT" "$ROOT/app/libs/libbox.aar"
 # The app build checks this: commit it with the change that needs the new engine.
 (cd "$ROOT/app/libs" && shasum -a 256 libbox.aar > libbox.aar.sha256)

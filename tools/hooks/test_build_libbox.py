@@ -1,6 +1,7 @@
 """Tests for build-libbox.sh and the installed libbox.aar (no rebuild):
 python3 tools/hooks/test_build_libbox.py"""
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -11,6 +12,20 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCRIPT = os.path.join(ROOT, "tools/build-libbox.sh")
 GO_DEFAULTS = "multipathtcp=0,tlssha1=1,madvdontneed=1"
+
+
+def pins():
+    """The Go toolchain and the module releases build-libbox.sh pins."""
+    with open(SCRIPT) as script:
+        text = script.read()
+    toolchain = re.search(r"GOTOOLCHAIN=(go[0-9.]+)", text).group(1)
+    releases = re.search(r'^BUMPS="([^"]+)"', text, re.M).group(1).split()
+    return toolchain, [r.split("@") for r in releases]
+
+
+def build_info(toolchain, releases):
+    """What `go version -m` prints for an engine built with them."""
+    return "libbox.so: %s\n" % toolchain + "".join("\tdep\t%s\t%s\th1:x\n" % tuple(r) for r in releases)
 
 
 class GoDefaults(unittest.TestCase):
@@ -30,6 +45,15 @@ class GoDefaults(unittest.TestCase):
         # Match the standalone Go string, not a copy of the linker command in build metadata.
         self.assertTrue(b"\0" + GO_DEFAULTS.encode() + b"\0" in native,
                         "Rebuild libbox.aar with Go defaults " + GO_DEFAULTS)
+
+    def test_installed_releases(self):
+        toolchain, releases = pins()
+        with zipfile.ZipFile(os.path.join(ROOT, "app/libs/libbox.aar")) as aar:
+            native = aar.read("jni/arm64-v8a/libbox.so")
+        self.assertTrue(toolchain.encode() + b"\0" in native, "Rebuild libbox.aar with " + toolchain)
+        for module, version in releases:
+            self.assertTrue(("dep\t%s\t%s\t" % (module, version)).encode() in native,
+                            "Rebuild libbox.aar with %s %s" % (module, version))
 
 
 def exe(path, body):
@@ -67,9 +91,10 @@ class Helpers(unittest.TestCase):
         exe(os.path.join(self.bin, "go"),
             'case "$1" in\n'
             ' install) for h in gomobile gobind; do\n'
-            '   printf \'#!/bin/bash\\n[ "$1" = bind ] && { echo "gomobile=$0 gobind=$(command -v gobind)" > "%s"; exit 1; }\\n\' > "$GOBIN/$h"\n'
+            '   printf \'#!/bin/bash\\n[ "$1" = bind ] && { echo "gomobile=$0 gobind=$(command -v gobind)" > "%s"; [ -n "$STUB_AAR" ] && exec cp "$STUB_AAR" "$3"; exit 1; }\\n\' > "$GOBIN/$h"\n'
             '   chmod +x "$GOBIN/$h"; done ;;\n'
-            ' version) printf "\\tmod\\tgithub.com/sagernet/gomobile\\t%%s\\th1:x\\n" "${STUB_VERSION:-v0.1.13}" ;;\n'
+            ' version) case "$3" in */libbox.so) cat "$STUB_ENGINE" ;;\n'
+            '   *) printf "\\tmod\\tgithub.com/sagernet/gomobile\\t%%s\\th1:x\\n" "${STUB_VERSION:-v0.1.13}" ;; esac ;;\n'
             ' list) echo v1.0.0 ;;\n'
             ' mod) case "$2" in download) printf \'{"Dir": "%%s"}\\n\' \'%s\' ;; edit) : ;; esac ;;\n'
             'esac\n' % (self.log, self.module))
@@ -98,6 +123,46 @@ class Helpers(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("is not v0.1.13", r.stdout)
         self.assertFalse(os.path.exists(self.log), "bind must not run")
+
+    def finish_build(self, info):
+        """Run the script to the end with a bind that yields an engine described by info; returns the installed AAR."""
+        t = self.tmp.name
+        ndk = os.path.join(t, "ndk/toolchains/llvm/prebuilt/host/bin")
+        os.makedirs(ndk)
+        exe(os.path.join(ndk, "llvm-objcopy"), "exit 0\n")
+        os.makedirs(os.path.join(t, "repo/app/libs"))
+        exe(os.path.join(t, "repo/tools/notices.sh"), "exit 0\n")
+        installed = os.path.join(t, "repo/app/libs/libbox.aar")
+        with open(installed, "w") as f:
+            f.write("previous engine")
+        bound, engine = os.path.join(t, "bound.aar"), os.path.join(t, "engine.txt")
+        with zipfile.ZipFile(bound, "w") as z:
+            z.writestr("jni/arm64-v8a/libbox.so", "engine")
+        with open(engine, "w") as f:
+            f.write(info)
+        r = self.run_script(ANDROID_NDK_HOME=os.path.join(t, "ndk"), STUB_AAR=bound, STUB_ENGINE=engine)
+        with open(installed, "rb") as f:
+            return r, f.read()
+
+    def test_engine_with_the_pinned_releases_is_installed(self):
+        r, installed = self.finish_build(build_info(*pins()))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(installed.startswith(b"PK"))
+
+    def test_engine_without_a_pinned_release_is_not_installed(self):
+        toolchain, releases = pins()
+        releases[-1][1] += "1"  # a longer version must not pass for the pinned one
+        r, installed = self.finish_build(build_info(toolchain, releases))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("libbox does not hold " + releases[-1][0], r.stdout)
+        self.assertEqual(installed, b"previous engine")
+
+    def test_engine_from_another_toolchain_is_not_installed(self):
+        toolchain, releases = pins()
+        r, installed = self.finish_build(build_info(toolchain + "1", releases))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("libbox was not built with " + toolchain, r.stdout)
+        self.assertEqual(installed, b"previous engine")
 
 
 if __name__ == "__main__":
