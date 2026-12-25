@@ -22,7 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.unbraid.R
 
-private class Palette(
+internal class Palette(
     val ground: Color, val surface: Color, val surfaceHigh: Color, val surfaceTop: Color, val bar: Color,
     val line: Color, val text: Color, val dim: Color, val faint: Color, val accent: Color, val onAccent: Color,
     val accentContainer: Color, val good: Color, val goodSurface: Color, val bad: Color, val direct: Color, val homeSurface: Color,
@@ -32,7 +32,7 @@ private class Palette(
     fun route(hue: Int) = routes[hue.mod(routes.size)]
 }
 
-private val Dark = Palette(
+internal val Dark = Palette(
     ground = Color(0xFF0F1214), surface = Color(0xFF171B1E), surfaceHigh = Color(0xFF1E2428),
     surfaceTop = Color(0xFF232A2E), bar = Color(0xFF13171A), line = Color(0xFF343C42),
     text = Color(0xFFECEFF1), dim = Color(0xFF9AA5AD), faint = Color(0xFF7D8890),
@@ -46,16 +46,16 @@ private val Dark = Palette(
     ),
 )
 
-private val Light = Palette(
+internal val Light = Palette(
     ground = Color(0xFFF7F4F0), surface = Color(0xFFFFFFFF), surfaceHigh = Color(0xFFEFEAE4),
     surfaceTop = Color(0xFFE4DED6), bar = Color(0xFFF2EEE8), line = Color(0xFFD5CEC4),
-    text = Color(0xFF1A1D1F), dim = Color(0xFF5B646B), faint = Color(0xFF7A838A),
-    accent = Color(0xFFB8561A), onAccent = Color(0xFFFFFFFF), accentContainer = Color(0xFFF8E0CD),
-    good = Color(0xFF1F7A44), goodSurface = Color(0xFFDDF0E3), bad = Color(0xFFC23A32), direct = Color(0xFF6B757C),
+    text = Color(0xFF1A1D1F), dim = Color(0xFF4C555C), faint = Color(0xFF5E676E),
+    accent = Color(0xFF9F4610), onAccent = Color(0xFFFFFFFF), accentContainer = Color(0xFFF8E0CD),
+    good = Color(0xFF1A6A3A), goodSurface = Color(0xFFDDF0E3), bad = Color(0xFFAF2F28), direct = Color(0xFF5E676E),
     homeSurface = Color(0xFFE6F1EA),
     routes = listOf(
-        Color(0xFFB8561A), Color(0xFF2467A8), Color(0xFF6F47AD), Color(0xFF287345),
-        Color(0xFF8A5F00), Color(0xFFA23E6B), Color(0xFF12736C),
+        Color(0xFF9F4610), Color(0xFF2467A8), Color(0xFF6F47AD), Color(0xFF216A3D),
+        Color(0xFF7D5600), Color(0xFFA23E6B), Color(0xFF0F6A63),
     ),
 )
 

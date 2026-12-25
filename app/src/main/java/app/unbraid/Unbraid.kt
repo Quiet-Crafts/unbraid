@@ -51,6 +51,13 @@ class Unbraid : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Dark until the user picks another theme in Settings, also on a phone that is set to light. Android keeps the choice.
+        getSharedPreferences("unbraid_ui", MODE_PRIVATE).let { p ->
+            if (!p.contains("theme")) {
+                p.edit().putInt("theme", android.app.UiModeManager.MODE_NIGHT_YES).apply()
+                getSystemService(android.app.UiModeManager::class.java).setApplicationNightMode(android.app.UiModeManager.MODE_NIGHT_YES)
+            }
+        }
         store = Store(this)
         store.onTaildropFence = { purge -> app.unbraid.vpn.UnbraidVpn.taildropFenced(purge) } // every revocation reaches the engine gate at once
         // Both end incoming connections at once, whatever changed; what may be let in again is judged afterwards.
