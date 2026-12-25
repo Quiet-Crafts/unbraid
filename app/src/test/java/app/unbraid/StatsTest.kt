@@ -84,13 +84,15 @@ class StatsTest {
 
     /** A tailnet rule may ask a public server through the default route: its names count under that route; one asked in the tailnet, under the home. */
     @Test fun aNameAskedThroughTheDefaultRouteCountsUnderIt() {
-        fun counted(server: TsDnsServer): String {
+        fun counted(server: TsDnsServer, tags: Map<String, String> = this.tags, node: String? = null): String {
             val s = setup.copy(defaultRoute = "ts", prefs = Prefs(), home = setup.home.copy(
                 tsDns = TailnetDns("https://controlplane.tailscale.com", "example.com", "u", listOf(TsDnsRoute("corp.example", listOf(server))))))
-            return Collector.exitOf(Compiler.TS_TAG, "it", Collector.ruled("www.corp.example", s)!!, s, tags, byAddress = false, node = null)
+            return Collector.exitOf(Compiler.TS_TAG, "it", Collector.ruled("www.corp.example", s)!!, s, tags, byAddress = false, node = node)
         }
         assertEquals("ts", counted(TsDnsServer("8.8.4.4", false, false)))
         assertEquals(Stats.HOME, counted(TsDnsServer("100.64.0.2", true, false)))
+        // The default route can't run now, so the engine asked in the tailnet: the home's, also while a node is tested.
+        assertEquals(Stats.HOME, counted(TsDnsServer("8.8.4.4", false, false), tags - "ts", node = "node:100.64.0.9"))
         // No rule: the app's own route, as before.
         assertEquals("it", Collector.exitOf("r-it", "it", null, setup, tags, byAddress = false, node = null))
     }

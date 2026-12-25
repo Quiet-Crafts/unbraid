@@ -611,9 +611,9 @@ internal object Collector {
     /** The website a connection to [host] counts under; none for a name a rule of yours answers ([ruled]): its tunnel, ahead of any website. */
     internal fun siteOf(host: String?, sites: Collection<String>, ruled: Boolean) = if (ruled) null else host?.let { Sites.match(it, sites) }
 
-    /** The same for a name [rule] answers: a network's rule may ask its server through the default route, which then carries the name, not the home. */
+    /** The same for a name [rule] answers: a network's rule may ask its server through the default route, which then carries the name, not the home (it doesn't when that route can't run: the tag tells). */
     internal fun exitOf(tag: String?, own: String, rule: DnsRule?, setup: Setup, tags: Map<String, String>, byAddress: Boolean, node: String?) =
-        if (rule?.via == DnsRules.VIA_EXIT) exitOf(tag, setup.defaultRoute, tags, byAddress, node = node) else exitOf(tag, own, tags, byAddress, rule != null, node)
+        if (rule?.via == DnsRules.VIA_EXIT && tag == tags[setup.defaultRoute]) exitOf(tag, setup.defaultRoute, tags, byAddress, node = node) else exitOf(tag, own, tags, byAddress, rule != null, node)
 
     /**
      * The tunnel tag says which tunnel; when routes share it, the app's or website's [own] route among them says which route.

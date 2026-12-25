@@ -4,6 +4,7 @@ import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.ui.offlineExit
 import app.unbraid.ui.routeWarning
+import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.TsNode
 import app.unbraid.vpn.VpnState
 import org.junit.Assert.assertEquals
@@ -18,6 +19,7 @@ class OfflineExitTest {
     private val route = Route("ts", tsExit = ip)
     private fun vpn(online: Boolean, state: String = "Running", host: String = ip) = VpnState(
         tsState = state, servers = mapOf("ts" to Server("home-mac", host, host, "", 0)), tsExitNodes = listOf(TsNode("home-mac", ip, online)),
+        tsRouting = Compiler.TailscaleRouting(ip, setOf("ts")),
     )
 
     @Test fun anOfflineDeviceIsNamed() = assertEquals("home-mac", offlineExit(vpn(online = false), route)?.name)
@@ -46,6 +48,8 @@ class OfflineExitTest {
         assertTrue(app.unbraid.ui.exitGone(vpn(online = true).copy(tsExitNodes = emptyList()), route))
         assertFalse(app.unbraid.ui.exitGone(vpn(online = false), route)) // listed, only offline
         assertFalse(app.unbraid.ui.exitGone(vpn(online = true, state = "Starting").copy(tsExitNodes = emptyList()), route))
+        // The engine stopping (a pause): the list goes first, while the rest still reads as running.
+        assertFalse(app.unbraid.ui.exitGone(vpn(online = true).copy(tsExitNodes = emptyList(), tsRouting = null), route))
         assertTrue(routeWarning(false, false, gone = true)!!.startsWith("Tailscale doesn't offer this exit node"))
     }
 }

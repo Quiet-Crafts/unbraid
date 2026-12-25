@@ -395,10 +395,10 @@ internal fun privateDnsNote(host: String) = "Android's Private DNS ($host) does 
     "routes skip their routes' DNS. Set it to Automatic in Android settings."
 
 /**
- * As many characters a sheet takes for a name: one more than a name can have, so a pasted name is never cut down to a
+ * As many characters a sheet takes for a name: two more than a name can have (a final dot is dropped), so a pasted name is never cut down to a
  * shape that happens to be valid. A name a rule can't have is refused by [namesError], not shortened.
  */
-internal const val NAME_TYPED = 254
+internal const val NAME_TYPED = 255
 
 /**
  * As many characters a sheet takes for an address: well past "255.255.255.255", so a pasted value arrives whole and

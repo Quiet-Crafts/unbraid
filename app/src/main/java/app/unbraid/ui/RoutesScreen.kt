@@ -886,10 +886,10 @@ internal fun tsDown(vpn: VpnState, r: Route?) = r?.tsExit != null && vpn.servers
 
 /**
  * Route [r] runs through an exit node that Tailscale, running, doesn't list: it was removed, or this phone may not use it.
- * A device typed by its name isn't judged.
+ * A device typed by its name isn't judged, nor any while the engine stops: the list is emptied first, with [VpnState.tsRouting].
  */
 internal fun exitGone(vpn: VpnState, r: Route?) = r?.tsExit != null && app.unbraid.data.Filters.IPV4.matches(r.tsExit) &&
-    vpn.servers[r.id]?.host == r.tsExit && vpn.tsState == "Running" && vpn.tsExitNodes.none { it.ip == r.tsExit }
+    vpn.servers[r.id]?.host == r.tsExit && vpn.tsState == "Running" && vpn.tsRouting != null && vpn.tsExitNodes.none { it.ip == r.tsExit }
 
 /** Route [r]'s exit node or its network carries nothing now, as its card says. */
 internal fun exitDown(vpn: VpnState, r: Route?) = offlineExit(vpn, r) != null || tsDown(vpn, r) || exitGone(vpn, r)

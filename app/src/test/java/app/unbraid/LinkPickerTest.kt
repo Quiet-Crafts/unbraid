@@ -1,7 +1,6 @@
 package app.unbraid
 
 import app.unbraid.data.AuthException
-import app.unbraid.data.BLOCK
 import app.unbraid.data.Country
 import app.unbraid.data.DIRECT
 import app.unbraid.data.Disguise
@@ -310,10 +309,10 @@ class LinkPickerTest {
         assertFalse(LinkPicker.leavesDirect(directDefault, directDefault, setOf("v")))
         assertFalse(LinkPicker.leavesDirect(null, directDefault, setOf("v")))
         // An app newly on Block is refused at once, also with no route waiting; one already there changes nothing.
-        val blocked = directDefault.copy(apps = directDefault.apps + ("b" to BLOCK))
+        val blocked = directDefault.copy(apps = directDefault.apps + ("b" to app.unbraid.data.BLOCK))
         assertTrue(LinkPicker.leavesDirect(directDefault, blocked, emptySet()))
         assertFalse(LinkPicker.leavesDirect(blocked, blocked, emptySet()))
-        val site = directDefault.copy(sites = mapOf("example.com" to BLOCK))
+        val site = directDefault.copy(sites = mapOf("example.com" to app.unbraid.data.BLOCK))
         assertTrue(LinkPicker.leavesDirect(directDefault, site, emptySet()))
         assertFalse(LinkPicker.leavesDirect(site, site, emptySet()))
         assertFalse(LinkPicker.leavesDirect(site, directDefault, emptySet())) // unblocking may wait
