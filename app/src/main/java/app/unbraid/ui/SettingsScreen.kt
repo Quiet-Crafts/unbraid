@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.LaunchedEffect
+import android.app.UiModeManager
 import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.LocalActivity
@@ -119,6 +120,8 @@ private class Item(
     val mono: Boolean = false,
     val trailing: (@Composable () -> Unit)? = null,
 )
+
+private val THEMES = mapOf(UiModeManager.MODE_NIGHT_AUTO to "System", UiModeManager.MODE_NIGHT_NO to "Light", UiModeManager.MODE_NIGHT_YES to "Dark")
 
 private const val IDLE = "Reach your tailnet from every app"
 
@@ -333,6 +336,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     val accounts by ui.accounts.collectAsStateWithLifecycle()
     val protonUpdates by app.unbraid.data.ProtonDirectory.revocations.collectAsStateWithLifecycle()
     val notice by ui.notice.collectAsStateWithLifecycle()
+    val theme by ui.theme.collectAsStateWithLifecycle()
     val refreshed by ui.refreshed.collectAsStateWithLifecycle()
     val signedIn = Providers.all.filter { it.id in accounts }
     val prefs = setup.prefs
@@ -518,6 +522,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         Item("Protection", (filterSummary(filter, setup.defaultRoute, setup.apps) ?: "Each provider's own blocking") + localNamesHub(setup, vpn), { go("dns") }, icon = Icons.dns) { Chevron() },
                     ))
                     group("This app", listOf(
+                        Item("Theme", THEMES[theme], { dialog = "theme" }, icon = Icons.contrast) { Chevron() },
                         Item("Statistics", if (prefs.stats) "Recording · ${"%.1f".format(statsSize / 1e6)} MB" else if (statsSize > 0) "Off · ${"%.1f".format(statsSize / 1e6)} MB saved" else "Off", { go("stats") }, icon = Icons.stats) { Chevron() },
                         Item("Backup and restore", "Save your setup to a file, or bring one back", { go("backup") }, icon = Icons.file) { Chevron() },
                         Item("About & support", "Version ${BuildConfig.VERSION_NAME} · open source", { go("about") }, icon = Icons.info, anchor = TourStop.About) { Chevron() },
@@ -1094,6 +1099,14 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                                         Triple("Provider without an app here?", Providers.imports.joinToString(", ") { it.name } + ": download, then import") { dialog = "guides" },
                 )
                 opts.forEachIndexed { i, (t, sub, go) -> GroupRow(i, opts.size, t, sub, onClick = go, trailing = { Chevron() }) }
+            }
+        }
+        "theme" -> ModalBottomSheet({ dialog = null }, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+                Text("Theme", style = Type.title, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
+                THEMES.entries.forEachIndexed { i, (mode, label) ->
+                    GroupRow(i, THEMES.size, label, null, onClick = { dialog = null; ui.setTheme(mode) }, selected = theme == mode, trailing = { Radio(theme == mode) })
+                }
             }
         }
         "guides" -> ModalBottomSheet({ dialog = null }, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text) {

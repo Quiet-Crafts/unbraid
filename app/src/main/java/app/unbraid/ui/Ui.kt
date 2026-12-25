@@ -9,6 +9,7 @@ import app.unbraid.support.TipJar
 import app.unbraid.support.Tips
 import android.content.Context
 import android.app.Application
+import android.app.UiModeManager
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -317,6 +318,14 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     private val uiPrefs = app.getSharedPreferences("unbraid_ui", Context.MODE_PRIVATE)
     /** Play's prominent disclosure: the installed-app list is read only once the user accepted it. */
     val disclosed = MutableStateFlow(uiPrefs.getBoolean("disclosure_accepted", false))
+
+    /** Light, dark or as the phone. Android applies and keeps it for this app, but can't be asked which it is. */
+    val theme = MutableStateFlow(uiPrefs.getInt("theme", UiModeManager.MODE_NIGHT_AUTO))
+    fun setTheme(mode: Int) {
+        theme.value = mode
+        uiPrefs.edit { putInt("theme", mode) }
+        getApplication<Application>().getSystemService(UiModeManager::class.java).setApplicationNightMode(mode)
+    }
 
     /** Exit checks by route id ([app.unbraid.vpn.ExitCheck]): kept in memory only, and dropped when the VPN stops. */
     val exits = MutableStateFlow<Map<String, app.unbraid.vpn.ExitReport>>(emptyMap())
