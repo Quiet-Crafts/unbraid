@@ -1519,7 +1519,7 @@ class CompilerTest {
     /** A Shadowsocks route without a plugin compiles exactly as it always has. */
     @Test fun shadowsocksRouteWithoutAPluginIsUnchanged() {
         assertEquals(
-            """{"log":{"level":"warn","timestamp":false},"dns":{"servers":[{"type":"fakeip","tag":"fake","inet4_range":"198.18.0.0/18"},{"type":"local","tag":"local"},{"type":"udp","tag":"dns-r-s","server":"9.9.9.9","detour":"r-s"}],"rules":[{"domain_suffix":["pub.3gppnetwork.org","epdg.epc.att.net","wo.vzwwo.com"],"server":"dns-r-s"},{"query_type":["A","AAAA"],"server":"fake","rewrite_ttl":1}],"final":"dns-r-s","strategy":"ipv4_only","optimistic":{"enabled":true,"timeout":"1h"},"timeout":"5s","cache_capacity":4096},"inbounds":[{"type":"tun","tag":"tun","address":["172.19.0.1/30"],"mtu":9000,"auto_route":true,"strict_route":true,"stack":"gvisor","udp_timeout":"30m","exclude_package":["app.unbraid"]}],"endpoints":[],"outbounds":[{"type":"direct","tag":"direct"},{"type":"shadowsocks","tag":"r-s","server":"h.example","server_port":8388,"method":"aes-256-gcm","password":"pw"}],"route":{"rules":[{"inbound":["tun"],"protocol":"dns","action":"hijack-dns"},{"inbound":["tun"],"port":53,"network":"udp","action":"hijack-dns"},{"ip_cidr":["198.18.64.0/18","198.18.128.0/18","198.18.192.0/18","198.19.0.0/18","198.19.64.0/18","198.19.128.0/18","198.19.192.0/18"],"action":"reject","no_drop":true},{"action":"resolve","server":"dns-r-s"}],"final":"r-s","auto_detect_interface":true,"default_domain_resolver":"local"},"experimental":{"cache_file":{"enabled":true,"path":"/tmp/cache.db","store_fakeip":true}}}""",
+            """{"log":{"level":"warn","timestamp":false},"dns":{"servers":[{"type":"fakeip","tag":"fake","inet4_range":"198.18.0.0/18"},{"type":"local","tag":"local"},{"type":"udp","tag":"dns-r-s","server":"9.9.9.9","detour":"r-s"}],"rules":[{"domain_suffix":["pub.3gppnetwork.org","wo.vzwwo.com"],"domain_regex":["(^|\\.)epdg(pub|[-0-9][^.]*)?\\.[^.]+\\."],"server":"dns-r-s"},{"query_type":["A","AAAA"],"server":"fake","rewrite_ttl":1}],"final":"dns-r-s","strategy":"ipv4_only","optimistic":{"enabled":true,"timeout":"1h"},"timeout":"5s","cache_capacity":4096},"inbounds":[{"type":"tun","tag":"tun","address":["172.19.0.1/30"],"mtu":9000,"auto_route":true,"strict_route":true,"stack":"gvisor","udp_timeout":"30m","exclude_package":["app.unbraid"]}],"endpoints":[],"outbounds":[{"type":"direct","tag":"direct"},{"type":"shadowsocks","tag":"r-s","server":"h.example","server_port":8388,"method":"aes-256-gcm","password":"pw"}],"route":{"rules":[{"inbound":["tun"],"protocol":"dns","action":"hijack-dns"},{"inbound":["tun"],"port":53,"network":"udp","action":"hijack-dns"},{"ip_cidr":["198.18.64.0/18","198.18.128.0/18","198.18.192.0/18","198.19.0.0/18","198.19.64.0/18","198.19.128.0/18","198.19.192.0/18"],"action":"reject","no_drop":true},{"action":"resolve","server":"dns-r-s"}],"final":"r-s","auto_detect_interface":true,"default_domain_resolver":"local"},"experimental":{"cache_file":{"enabled":true,"path":"/tmp/cache.db","store_fakeip":true}}}""",
             ssCompile(ssPlain).toString(),
         )
         val plainFilter = ssCompile(ssPlain, Prefs(lan = false, filter = Filter(Filters.OWN, "1.1.1.1", routes = true))).dnsServers()
@@ -2835,6 +2835,29 @@ class CompilerTest {
         val ruled = example.copy(sites = mapOf("att.net" to "it"))
         assertEquals("fake", ask(ruled, "epdg.epc.att.net"))
         for (name in listOf("wo.vzwwo.com", "epdg.epc.mnc004.mcc204.pub.3gppnetwork.org")) assertEquals(name, "dns-r-nl", ask(ruled, name))
+    }
+
+    /** A gateway is known by a part of its name that starts with "epdg", whoever the carrier is; nothing that only looks alike is. */
+    @Test fun wifiCallingFindsAnyCarriersGateway() {
+        fun ask(s: Setup, name: String, app: String = "com.android.phone", type: String = "A") = RoutingProbe.lookup(compile(s)["dns"]!!.jsonObject, app, name, type)
+        val gateways = listOf("epdg.carrier.example", "epdg.mobile.carrier.example", "sos.epdg.epc.carrier.example", "epdg01.carrier.example", "epdg-lc.gslb.carrier.example", "epdgpub.carrier.example")
+        for (name in gateways) {
+            assertEquals(name, "dns-r-nl", ask(example, name)); assertEquals(name, "local", ask(example.copy(defaultRoute = DIRECT), name))
+            assertEquals(name, "fake", ask(example, name, "com.a")); assertEquals(name, "fake", ask(example, name, ""))
+        }
+        for (other in listOf("epdg.example", "www.epdg.example", "epdgroup.example", "www.epdgroup.example", "www.epdgroup.co.example", "myepdg.carrier.example", "carrier.example", "epdg"))
+            assertEquals(other, "fake", ask(example, other))
+        // A website rule of the user's keeps every name under it, gateways too, and leaves the other carriers' found.
+        val ruled = example.copy(sites = mapOf("carrier.example" to "it", "epdg.blocked.example" to app.unbraid.data.BLOCK))
+        for (name in gateways) assertEquals(name, "fake", ask(ruled, name))
+        assertEquals("reject", ask(ruled, "epdg.blocked.example")); assertEquals("dns-r-nl", ask(ruled, "epdg.other.example"))
+        // Your own Tailscale server keeps its stand-in whatever its name: its sign-in page's way out goes by that name.
+        val server = Home(tailscale = true, tsControlUrl = "https://epdg.tailnet.example")
+        assertEquals("fake", ask(example.copy(home = server), "epdg.tailnet.example")); assertEquals("dns-r-nl", ask(example.copy(home = server), "epdg.other.example"))
+        assertEquals("only the server's own name", "dns-r-nl", ask(example.copy(home = Home(tailscale = true, tsControlUrl = "https://carrier.example")), "epdg.carrier.example"))
+        // One website on a route under a carrier's names leaves the rest of that carrier's names found.
+        val one = example.copy(sites = mapOf("mnc004.mcc204.pub.3gppnetwork.org" to "it"))
+        assertEquals("fake", ask(one, "epdg.epc.mnc004.mcc204.pub.3gppnetwork.org")); assertEquals("dns-r-nl", ask(one, "epdg.epc.mnc001.mcc222.pub.3gppnetwork.org"))
     }
 
     /** Tailscale's own range is no home network's: with the pause on, nothing in it goes straight onto a trusted Wi-Fi. */

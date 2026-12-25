@@ -44,10 +44,10 @@ object RoutingProbe {
     private fun JsonObject.text(k: String) = this[k]?.jsonPrimitive?.content
 
     private fun named(r: JsonObject, name: String?): Boolean? {
-        val exact = r.list("domain"); val suffix = r.list("domain_suffix")
-        if (exact == null && suffix == null) return null
+        val exact = r.list("domain"); val suffix = r.list("domain_suffix"); val regex = r.list("domain_regex")
+        if (exact == null && suffix == null && regex == null) return null
         if (name == null) return false
-        return exact.orEmpty().any { it == name } || suffix.orEmpty().any { if (it.startsWith(".")) name.endsWith(it) else name == it || name.endsWith(".$it") }
+        return exact.orEmpty().any { it == name } || regex.orEmpty().any { Regex(it).containsMatchIn(name) } || suffix.orEmpty().any { if (it.startsWith(".")) name.endsWith(it) else name == it || name.endsWith(".$it") }
     }
 
     /**
@@ -75,7 +75,7 @@ object RoutingProbe {
                 val all = r["rules"]!!.jsonArray.map { match(it.jsonObject) }
                 return (if (r.text("mode") == "and") all.all { it } else all.any { it }) != (r.text("invert") == "true")
             }
-            val unknown = r.keys - setOf("domain", "domain_suffix", "package_name", "package_name_regex", "invert", "inbound", "query_type",
+            val unknown = r.keys - setOf("domain", "domain_suffix", "domain_regex", "package_name", "package_name_regex", "invert", "inbound", "query_type",
                 "wifi_ssid", "server", "action", "rcode", "rewrite_ttl", "match_response", "ip_accept_any", "disable_cache", "disable_optimistic_cache")
             check(unknown.isEmpty()) { "DNS rule field the probe can't read: $unknown" }
             if (r.text("match_response") == "true" && (evaluated == null || evaluated == Answer.Timeout)) return r.text("invert") == "true"

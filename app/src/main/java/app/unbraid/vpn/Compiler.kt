@@ -621,13 +621,15 @@ object Compiler {
                     if (barred.isNotEmpty()) unnamedLookups.forEach { add(it) }
                     // Wi-Fi Calling: the phone's calling service looks its carrier's gateway up here but connects outside the
                     // VPN, where a stand-in address leads nowhere. These names get their real address, from the default's own
-                    // resolver, so nobody else learns them. A website rule of the user's for one keeps the stand-in, and so does an
+                    // resolver, so nobody else learns them. A name a website rule of the user's covers keeps the stand-in, and so does an
                     // app with a route or resolver of its own, or, while one has, a lookup Android names no app for.
-                    val ruled = Sites.applied(s, reported = i.tsSuffix).keys
-                    val carriers = CARRIERS.filter { c -> ruled.none { Sites.under(it, c) || Sites.under(c, it) } }
-                    if (!defaultBlocked && carriers.isNotEmpty()) {
+                    if (!defaultBlocked) {
                         val own = perApp.values.flatten()
-                        val all = listOfNotNull(obj("domain_suffix" to arr(*carriers.toTypedArray())), obj("package_name_regex" to arr(".")).takeIf { unnamedOdd },
+                        val ruled = runs.filter { it.first != BLOCK }.flatMap { it.second }.sorted()
+                        val all = listOfNotNull(obj("domain_suffix" to arr(*CARRIERS.toTypedArray()), "domain_regex" to arr(GATEWAY)),
+                            obj(*match(ruled), "invert" to true).takeIf { ruled.isNotEmpty() },
+                            // Your own Tailscale server's name: its sign-in page's way out goes by it.
+                            tsControl?.host?.let { obj("domain" to arr(it), "invert" to true) }, obj("package_name_regex" to arr(".")).takeIf { unnamedOdd },
                             obj("package_name" to JsonArray(own), "invert" to true).takeIf { own.isNotEmpty() })
                         val match = all.singleOrNull() ?: obj("type" to "logical", "mode" to "and", "rules" to JsonArray(all))
                         byWifi(JsonObject(match + ("server" to JsonPrimitive(defaultDns))), defaultDns).forEach { add(it) }
@@ -1085,10 +1087,13 @@ object Compiler {
     val LOCAL_NAMES = listOf("local", "lan", "home.arpa", "fritz.box")
 
     /**
-     * Where Wi-Fi Calling finds its gateway: the names every mobile carrier shares (3GPP TS 23.003), then the gateways that have
-     * a name of their own instead, of AT&T and of Verizon.
+     * Where Wi-Fi Calling finds its gateway: the names every mobile carrier shares (3GPP TS 23.003), then Verizon's, which has
+     * neither those nor a [GATEWAY] name.
      */
-    val CARRIERS = listOf("pub.3gppnetwork.org", "epdg.epc.att.net", "wo.vzwwo.com")
+    val CARRIERS = listOf("pub.3gppnetwork.org", "wo.vzwwo.com")
+
+    /** A gateway under a carrier's own domain: a part "epdg" (the gateway's technical name), epdgpub, epdg01 or epdg-lc, as in epdg.carrier.example; not epdgroup.example. */
+    const val GATEWAY = """(^|\.)epdg(pub|[-0-9][^.]*)?\.[^.]+\."""
 
     private fun sha(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 

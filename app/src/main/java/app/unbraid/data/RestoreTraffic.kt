@@ -188,9 +188,9 @@ object RestoreTraffic {
         private val reachedDns = IdentityHashMap<Set<String>, IntArray>()
         private val reachedRoute = IdentityHashMap<Set<String>, IntArray>()
 
-        /** Whether [host] is in name list [domain] or under a name of suffix list [suffix], as the engine matches: by the host's own label endings. */
-        fun named(host: String, domain: JsonElement?, suffix: JsonElement?): Boolean {
-            if (domain != null && host in set(domain)) return true
+        /** Whether [host] is in name list [domain], fits a pattern of [regex] or is under a name of suffix list [suffix], as the engine matches: by the host's own label endings. */
+        fun named(host: String, domain: JsonElement?, suffix: JsonElement?, regex: JsonElement? = null): Boolean {
+            if (domain != null && host in set(domain) || regex != null && regexes(regex).any { it.containsMatchIn(host) }) return true
             val s = set(suffix ?: return false)
             var i = -1
             do { val end = host.substring(i + 1); if (end in s || (i >= 0 && ".$end" in s)) return true; i = host.indexOf('.', i + 1) } while (i >= 0)
@@ -227,9 +227,9 @@ object RestoreTraffic {
 
     /** What each rule of [list] decides by; an app's rule before any rule about where or how a connection goes holds for all of them. */
     private fun decided(list: List<JsonObject>): List<By> {
-        val first = list.indexOfFirst { r -> keys(r).any { it in setOf("domain", "domain_suffix", "ip_cidr", "network", "port", "protocol", "query_type") } }.let { if (it < 0) Int.MAX_VALUE else it }
+        val first = list.indexOfFirst { r -> keys(r).any { it in setOf("domain", "domain_suffix", "domain_regex", "ip_cidr", "network", "port", "protocol", "query_type") } }.let { if (it < 0) Int.MAX_VALUE else it }
         return list.mapIndexed { i, r -> keys(r).let { k -> when {
-            "domain" in k || "domain_suffix" in k -> By.Name
+            "domain" in k || "domain_suffix" in k || "domain_regex" in k -> By.Name
             "ip_cidr" in k -> By.Address
             "package_name" in k || "package_name_regex" in k -> if (i < first) By.AppFirst else By.App
             "network" in k -> By.Address
@@ -369,9 +369,9 @@ object RestoreTraffic {
     private fun match(c: Config, r: JsonObject, pkgs: Set<String>, host: String?, ip: Long?, real: Boolean, dns: String?, net: String, touch: Touch?): Boolean? {
         var hit = true
         // A rule's name conditions are one: any of them matching is enough, as in the engine.
-        if ("domain" in r || "domain_suffix" in r) hit = host != null && c.named(host, r["domain"], r["domain_suffix"])
+        if ("domain" in r || "domain_suffix" in r || "domain_regex" in r) hit = host != null && c.named(host, r["domain"], r["domain_suffix"], r["domain_regex"])
         for ((k, v) in r) when (k) {
-            "action", "outbound", "server", "no_drop", "rewrite_ttl", "invert", "mode", "domain", "domain_suffix", "rcode" -> Unit
+            "action", "outbound", "server", "no_drop", "rewrite_ttl", "invert", "mode", "domain", "domain_suffix", "domain_regex", "rcode" -> Unit
             // A rule's own server is taken to have answered (as the sheet says about one rule): the response
             // is there, so these hold, and the cache options and strategy are no condition on the question at all.
             "match_response", "ip_accept_any", "disable_cache", "disable_optimistic_cache", "strategy" -> Unit
@@ -551,15 +551,15 @@ object RestoreTraffic {
                 .groupBy(pkgSig).values.map { Program(it.first(), it) } + Program(emptySet(), listOf(emptySet()), ping = true)
 
             val exact = all.flatMap { it.atoms("domain") }.distinct()
-            // Wi-Fi Calling's names are left out: they are asked where the default's other lookups go, whose changes are said for it
-            // (unless a rule of yours has them).
+            // Wi-Fi Calling's names are left out: they are asked where the default's other lookups go, whose changes are said for it.
             val under = all.flatMap { it.atoms("domain_suffix") }.distinct()
-                .filter { u -> !Compiler.CARRIERS.containsAll(u) || rules.any { u == setOf(it.names) } }
+                .filter { it != Compiler.CARRIERS.toSet() }
             val roots = (exact.flatten() + under.flatten()).map { it.removePrefix(".") }.toSortedSet()
             val endings = { n: String -> generateSequence(n) { it.substringAfter('.', "").ifEmpty { null } }.toList() }
             val covered = { n: String -> endings(n).any { it in roots } }
             val top = fresh({ if (it == 0) "unbraid-check.example" else "unbraid-check-$it.t$it" }, covered)
-            val nameSig = { n: String -> endings(n).let { e -> exact.map { n in it } + under.map { l -> e.withIndex().any { (i, x) -> x in l || (i > 0 && ".$x" in l) } } }.toString() }
+            val patterns = all.flatMap { it.atoms("domain_regex") }.flatten().distinct().map(::Regex)
+            val nameSig = { n: String -> patterns.map { it.containsMatchIn(n) }.toString() + endings(n).let { e -> exact.map { n in it } + under.map { l -> e.withIndex().any { (i, x) -> x in l || (i > 0 && ".$x" in l) } } }.toString() }
             // A name under a rule's name meets the same rules as that name: every list the compiler writes takes a name with the
             // names under it, but the sign-in host while Tailscale waits, whose names are walked without that rule too.
             val candidates = listOf(top) + roots

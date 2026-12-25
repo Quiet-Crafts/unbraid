@@ -628,6 +628,24 @@ class RestoreTrafficTest {
         }
     }
 
+    /** The rule for carriers' gateways is one the restore check can read, with and without websites of the user's, which it still lists. */
+    @Test fun aGatewaysRuleIsReadLikeTheOthers() {
+        val there = base.copy(sites = mapOf("epdg.carrier.example" to "w"))
+        val side = RestoreTraffic.compile(there, { emptySet() })!!
+        for (type in listOf("A", "TXT")) for (name in listOf("epdg.carrier.example", "epdg.other.example", "other.example"))
+            assertTrue("$name $type", RestoreTraffic.lookup(side, setOf(OTHER), name, type) != null)
+        assertEquals("fake", RestoreTraffic.lookup(side, setOf(OTHER), "epdg.carrier.example", "A")!!.out.exit)
+        assertTrue(RestoreTraffic.lookup(side, setOf(OTHER), "epdg.other.example", "A")!!.out.exit != "fake")
+        assertTrue(notes(base, there).isNotEmpty()); assertTrue(notes(there, there).isEmpty())
+    }
+
+    /** A website named like a carrier's gateway is walked on its own: what is said doesn't hang on which name comes first. */
+    @Test fun aWebsiteNamedLikeAGatewayIsNotTakenForItsNeighbour() {
+        val exit = base.copy(routes = base.routes + Route("t", tsExit = "100.101.102.103"), defaultRoute = "t", home = Home(tailscale = true))
+        fun said(neighbour: String) = notes(exit, exit.copy(sites = listOf(neighbour, "epdg.tailscale.com").associateWith { "t" })).map { it.replace(neighbour, "NAME") }
+        assertEquals(said("abc.tailscale.com"), said("xyz.tailscale.com"))
+    }
+
     /** A rule of yours added, removed or pointed elsewhere is listed, before what it does to each connection. */
     @Test fun aRuleChangesAreListed() {
         val lan = DnsRule("lan", "192.168.178.10", "ts")

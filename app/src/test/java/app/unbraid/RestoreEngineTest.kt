@@ -63,18 +63,19 @@ class RestoreEngineTest {
             assertEquals("", run("check", "-c", text.path).trim())
             val rules = (c.dnsRules + c.rules).flatMap { r -> listOf(r) + (r["rules"] as? JsonArray).orEmpty().map { it.jsonObject } }
             for (r in rules) {
-                val names = listOfNotNull(r["domain"], r["domain_suffix"])
+                val names = listOfNotNull(r["domain"], r["domain_suffix"], r["domain_regex"])
                 val ranges = r["ip_cidr"]
                 if (names.isEmpty() && ranges == null) continue
                 val set = File(dir, "rules.json")
-                set.writeText(JsonObject(mapOf("version" to JsonPrimitive(3), "rules" to JsonArray(listOf(JsonObject(r.filterKeys { it == "domain" || it == "domain_suffix" || it == "ip_cidr" }))))).toString())
+                set.writeText(JsonObject(mapOf("version" to JsonPrimitive(3), "rules" to JsonArray(listOf(JsonObject(r.filterKeys { it == "domain" || it == "domain_suffix" || it == "domain_regex" || it == "ip_cidr" }))))).toString())
                 val words = c.set(r["domain"]) + c.set(r["domain_suffix"]).map { it.removePrefix(".") }
-                val probes = if (names.isNotEmpty()) words.flatMap { listOf(it, "zz-check.$it", "x$it") } + "unbraid-check.example"
+                val probes = if (names.isNotEmpty()) words.flatMap { listOf(it, "zz-check.$it", "x$it") } + "unbraid-check.example" +
+                        listOf("epdg.c.example", "EPDG.c.example", "a.epdg01.c.example", "epdg.example", "www.epdgroup.example", "www.epdgroup.co.example", "epdgpub.c.example", "epdg-lc.c.example", "xepdg.c.example").takeIf { "domain_regex" in r }.orEmpty()
                     else strings(ranges!!).mapNotNull(Compiler::ipv4).flatMap { (a, l) -> listOf(a, a + (1L shl (32 - l)) - 1, a - 1, a + (1L shl (32 - l))) }.filter { it in 0..0xFFFFFFFFL }
                         .map { v -> (3 downTo 0).joinToString(".") { (v shr (it * 8) and 255).toString() } }
                 for (p in probes.distinct()) {
                     val engine = run("rule-set", "match", set.path, p).contains("match rules")
-                    val walk = if (names.isNotEmpty()) c.named(p, r["domain"], r["domain_suffix"]) else c.ranges(ranges!!).has(Compiler.ipv4(p)!!.first)
+                    val walk = if (names.isNotEmpty()) p.lowercase().let { n -> c.named(n, r["domain"], r["domain_suffix"]) || r["domain_regex"]?.let { e -> c.regexes(e).any { it.containsMatchIn(n) } } == true } else c.ranges(ranges!!).has(Compiler.ipv4(p)!!.first)
                     assertEquals("$p against ${r.filterKeys { it == "domain" || it == "domain_suffix" || it == "ip_cidr" }}", engine, walk)
                     asked++
                 }
