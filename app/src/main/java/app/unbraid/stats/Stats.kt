@@ -8,6 +8,7 @@ import android.util.Log
 import androidx.core.database.sqlite.transaction
 import app.unbraid.Unbraid
 import app.unbraid.data.DIRECT
+import app.unbraid.data.DnsRule
 import app.unbraid.data.DnsRules
 import app.unbraid.data.Sites
 import app.unbraid.data.Route
@@ -521,9 +522,7 @@ internal object Collector {
             val site = if (e.own) null else siteOf(e.host, sites, byRule)
             val app = if (e.own) Stats.ctx.packageName else site?.let { Stats.SITE + it } ?: appOf(e).also(Stats::noteApp).pkg
             val tested = if (e.own) SpeedTest.exitOn(e.tag, engineNo) else SpeedTest.nodeExitOn(e.tag, engineNo)
-            // A network's rule may ask its server through the default route: that route carries the name, not the home.
-            val byDefault = rule?.via == DnsRules.VIA_EXIT
-            val exit = exitOf(e.tag, if (byDefault) setup.defaultRoute else site?.let(applied::get) ?: setup.routeOf(app), tags, e.byAddress, byRule && !byDefault, tested)
+            val exit = exitOf(e.tag, site?.let(applied::get) ?: setup.routeOf(app), rule, setup, tags, e.byAddress, tested)
             Conn(app, ids.getOrPut(exit) { Stats.note(exit, setup) }, servers[exit]?.name, 0, 0)
         }
         val replayed = HashSet<String>()
@@ -611,6 +610,10 @@ internal object Collector {
 
     /** The website a connection to [host] counts under; none for a name a rule of yours answers ([ruled]): its tunnel, ahead of any website. */
     internal fun siteOf(host: String?, sites: Collection<String>, ruled: Boolean) = if (ruled) null else host?.let { Sites.match(it, sites) }
+
+    /** The same for a name [rule] answers: a network's rule may ask its server through the default route, which then carries the name, not the home. */
+    internal fun exitOf(tag: String?, own: String, rule: DnsRule?, setup: Setup, tags: Map<String, String>, byAddress: Boolean, node: String?) =
+        if (rule?.via == DnsRules.VIA_EXIT) exitOf(tag, setup.defaultRoute, tags, byAddress, node = node) else exitOf(tag, own, tags, byAddress, rule != null, node)
 
     /**
      * The tunnel tag says which tunnel; when routes share it, the app's or website's [own] route among them says which route.

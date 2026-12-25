@@ -313,6 +313,10 @@ class LinkPickerTest {
         val blocked = directDefault.copy(apps = directDefault.apps + ("b" to BLOCK))
         assertTrue(LinkPicker.leavesDirect(directDefault, blocked, emptySet()))
         assertFalse(LinkPicker.leavesDirect(blocked, blocked, emptySet()))
+        val site = directDefault.copy(sites = mapOf("example.com" to BLOCK))
+        assertTrue(LinkPicker.leavesDirect(directDefault, site, emptySet()))
+        assertFalse(LinkPicker.leavesDirect(site, site, emptySet()))
+        assertFalse(LinkPicker.leavesDirect(site, directDefault, emptySet())) // unblocking may wait
     }
 
     /** A rule of your own added, moved to another tunnel or removed applies at once, like a website's: its names leave Direct. */

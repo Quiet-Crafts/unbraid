@@ -6,6 +6,9 @@ import app.unbraid.data.Location
 import app.unbraid.data.Prefs
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
+import app.unbraid.data.TailnetDns
+import app.unbraid.data.TsDnsRoute
+import app.unbraid.data.TsDnsServer
 import app.unbraid.stats.Collector
 import app.unbraid.stats.Stats
 import app.unbraid.vpn.Compiler
@@ -77,5 +80,18 @@ class StatsTest {
             prefs = Prefs(dnsRules = listOf(DnsRule("example", "192.168.1.1", "ts"))))
         assertFalse(Collector.ruled("api.corp.example", hs, "corp.example") != null)
         assertTrue(Collector.ruled("api.other.example", hs, "corp.example") != null)
+    }
+
+    /** A tailnet rule may ask a public server through the default route: its names count under that route; one asked in the tailnet, under the home. */
+    @Test fun aNameAskedThroughTheDefaultRouteCountsUnderIt() {
+        fun counted(server: TsDnsServer): String {
+            val s = setup.copy(defaultRoute = "ts", prefs = Prefs(), home = setup.home.copy(
+                tsDns = TailnetDns("https://controlplane.tailscale.com", "example.com", "u", listOf(TsDnsRoute("corp.example", listOf(server))))))
+            return Collector.exitOf(Compiler.TS_TAG, "it", Collector.ruled("www.corp.example", s)!!, s, tags, byAddress = false, node = null)
+        }
+        assertEquals("ts", counted(TsDnsServer("8.8.4.4", false, false)))
+        assertEquals(Stats.HOME, counted(TsDnsServer("100.64.0.2", true, false)))
+        // No rule: the app's own route, as before.
+        assertEquals("it", Collector.exitOf("r-it", "it", null, setup, tags, byAddress = false, node = null))
     }
 }

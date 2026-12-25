@@ -728,6 +728,16 @@ class BackupTest {
         assertEquals(listOf("s1"), moved.restoredFrom(b.setup, null, 0, b.keys)!!.servers.filter { it.keyless }.map { it.id })
     }
 
+    /** The profile in use is saved as it is now, not as it was when last switched to: its old default route may be gone. */
+    @Test fun theProfileInUseIsSavedWithItsLatestChanges() {
+        val nl = Route("nl", Location("nord", 153, "NL", "Netherlands")); val us = Route("us", Location("nord", 228, "US", "United States"))
+        val s = Setup(routes = listOf(nl, us), defaultRoute = "nl", profiles = listOf(Profile("Work", "nl"), Profile("Home", "us")), profile = "Work")
+        val edited = s.copy(routes = listOf(us), defaultRoute = "us", apps = mapOf("org.a" to "us"))
+        val saved = Backup.valid(Backup.contents(edited)).profiles
+        assertEquals(listOf("Work" to "us", "Home" to "us"), saved.map { it.name to it.defaultRoute })
+        assertEquals(listOf(mapOf("org.a" to "us"), emptyMap()), saved.map { it.apps }) // the other profile stays as saved
+    }
+
     @Test fun aFileSavedWithoutKeysMustHoldNone() {
         val s = Backup.read(Backup.export(full(), "", 0, keys = false)).setup
         assertEquals(Reason.Invalid, reason { Backup.valid(s.copy(servers = s.servers.map { if (it.id == "s1") it.copy(wg = it.wg!!.copy(privateKey = key)) else it })) })

@@ -871,7 +871,7 @@ class RestoreTrafficTest {
         val budget = RestoreTraffic.Budget()
         val (said, ms) = timed(big, budget)
         println("RESTORE-CHECK hostile within the cap: $ms ms, ${RestoreTraffic.BUDGET - budget.left} spent, $said")
-        assertTrue("$ms ms", ms < 30_000 && budget.left >= 0 && said.last().text == RestoreTraffic.CUT)
+        assertTrue("$ms ms", ms < 6000 && budget.left >= 0 && said.last().text == RestoreTraffic.CUT)
         // Cancelled: the next tick stops it.
         var ticks = 0
         val t = System.nanoTime()

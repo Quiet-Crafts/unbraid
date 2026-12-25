@@ -458,7 +458,7 @@ class BackupFlow(private val ui: Ui) {
     /** What [s]'s routes use that this phone isn't signed in to, by name; null when none. */
     fun signIns(s: Setup) = s.routes.filter { !it.imported }.map { it.loc.provider }.distinct().filter { it !in Unbraid.store.accounts.value }
         .map { Providers.get(it)?.name ?: it }
-        .plus(listOfNotNull("Tailscale".takeIf { s.routes.any { it.tsExit != null } && !Unbraid.store.tsStored }))
+        .plus(listOfNotNull("Tailscale".takeIf { s.routes.any { it.tsExit != null } && tsShownSignIn(Unbraid.store.tsStored, Unbraid.store.tsSignIn, UnbraidVpn.state.value.let { it.phase == VpnState.Phase.On && it.tsState == "NeedsLogin" }) == null }))
         .takeIf { it.isNotEmpty() }?.joinToString(", ")
 
     private fun finish(success: Boolean, text: String) { pass = ""; pass2 = ""; file = null; sealed = null; opened(null); ok = success; message = text; step = "done" }
