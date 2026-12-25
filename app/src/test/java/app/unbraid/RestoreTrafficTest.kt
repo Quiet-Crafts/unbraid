@@ -429,6 +429,43 @@ class RestoreTrafficTest {
         assertTrue(moved(ts.copy(tsName = "a" + "x".repeat(63)), ts.copy(tsExit = "100.101.102.104", tsName = "b" + "x".repeat(63))).any { "100.101.102.104 instead of 100.101.102.103." in it })
     }
 
+    /** Two phones' own Tailscale routes have their own ids: what used one device and will use another is still said. */
+    @Test fun aTailscaleExitOnAnotherPhonesRouteIsSaid() {
+        val nas = Route("t", tsExit = "100.101.102.103", tsName = "nas")
+        val box = Route("u", tsExit = "100.101.102.104", tsName = "box")
+        fun on(r: Route, default: String = "nl", apps: Map<String, String> = emptyMap(), sites: Map<String, String> = emptyMap()) =
+            base.copy(routes = base.routes + r, defaultRoute = default, apps = apps, sites = sites)
+        fun said(a: Setup, b: Setup, kin: (String) -> Set<String> = { emptySet() }) = notes(a, b, kin).filter { "another Tailscale device" in it }
+        val here = on(nas, "t", mapOf("org.a" to "t", "org.b" to "t"), mapOf("a.example" to "t"))
+        assertEquals(listOf("The default route, 2 apps and 1 website exit through another Tailscale device: box instead of nas."),
+            said(here, on(box, "u", mapOf("org.a" to "u", "org.b" to "u"), mapOf("a.example" to "u"))))
+        assertEquals(listOf("1 app exits through another Tailscale device: box instead of nas."), said(on(nas, apps = mapOf("org.a" to "t")), on(box, apps = mapOf("org.a" to "u"))))
+        // An app that names the route in one setup and follows the default to it in the other: said once, as an app.
+        assertEquals(listOf("The default route exits through another Tailscale device: box instead of nas."), said(on(nas, "t"), on(box, "u")))
+        assertEquals(listOf("1 app exits through another Tailscale device: box instead of nas."), said(on(nas, apps = mapOf("org.a" to "t")), on(box, "u")).filter { "app" in it })
+    }
+
+    /** Nothing is said where the two may be one device, or where the traffic doesn't go from one device to another. */
+    @Test fun oneTailscaleDeviceOnTwoRouteIdsIsNotSaid() {
+        fun on(id: String, exit: String, name: String? = null) = base.copy(routes = base.routes + Route(id, tsExit = exit, tsName = name), apps = mapOf("org.a" to id))
+        fun said(a: Setup, b: Setup, kin: (String) -> Set<String> = { emptySet() }) = notes(a, b, kin).filter { "another Tailscale device" in it }
+        val here = on("t", "100.101.102.103", "nas")
+        assertEquals(emptyList<String>(), said(here, on("u", "100.101.102.103", "renamed")))
+        // Typed by name on one phone, picked by address on the other: not known to differ.
+        assertEquals(emptyList<String>(), said(here, on("u", "box", "box")))
+        assertEquals(emptyList<String>(), said(on("t", "nas"), on("u", "NAS.tail1234.ts.net")))
+        assertEquals(emptyList<String>(), said(here, base.copy(apps = mapOf("org.a" to "nl"))))
+        assertEquals(emptyList<String>(), said(base.copy(apps = mapOf("org.a" to "nl")), here))
+        // An app sharing its Android identity with one on another route may not go where its own entry says.
+        val box = on("u", "100.101.102.104", "box")
+        assertEquals(emptyList<String>(), said(here, box) { if (it == "org.a") setOf("org.z") else emptySet() })
+    }
+
+    @Test fun typedTailscaleNamesThatDifferAreAnotherDevice() {
+        fun on(id: String, exit: String) = base.copy(routes = base.routes + Route(id, tsExit = exit), defaultRoute = id)
+        assertTrue("The default route exits through another Tailscale device: box instead of nas." in notes(on("t", "nas"), on("u", "box")))
+    }
+
     @Test fun aSetupThatCanNotBeCompiledIsSaidSo() {
         val two = base.copy(routes = base.routes + Route("t1", tsExit = "100.64.0.1") + Route("t2", tsExit = "100.64.0.2"), apps = mapOf("org.a" to "t1", "org.b" to "t2"))
         assertEquals(listOf(RestoreTraffic.UNKNOWN), notes(two, base))

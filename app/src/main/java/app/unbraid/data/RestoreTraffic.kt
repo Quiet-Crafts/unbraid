@@ -787,7 +787,7 @@ object RestoreTraffic {
         if (next.servers.any { it.socks5?.needsConfirmation == true }) {
             out += Note("Restored proxy servers stay blocked until you confirm the proxy app on this phone.")
         }
-        exitChanges(current, next).forEach { if (out.none { n -> n.text == it }) out += Note(it) }
+        exitChanges(current, next, kin).forEach { if (out.none { n -> n.text == it }) out += Note(it) }
         out += ruleChanges(current, next).map(::Note)
         val wifi = wifiNote(current, next)
         // A new install's placeholder isn't the user's: there is no traffic to compare.
@@ -926,7 +926,7 @@ object RestoreTraffic {
      * server or key, or sets other DNS servers: a familiar name is no sign the traffic goes where it went. Hosts are
      * compared whole and shortened only to be shown; never a key.
      */
-    private fun exitChanges(current: Setup, next: Setup): List<String> {
+    private fun exitChanges(current: Setup, next: Setup, kin: (String) -> Set<String>): List<String> {
         val was = exits(current)
         return exits(next).flatMap { n ->
             val c = was.firstOrNull { it.key == n.key } ?: was.firstOrNull { n.key != "home" && it.key != "home" && it.name == n.name }
@@ -947,12 +947,49 @@ object RestoreTraffic {
         }.plus(next.routes.filter { it.tsExit != null }.mapNotNull { n ->
             // A Tailscale exit route keeping its id but exiting through another device: both compile to the same tunnel.
             val c = current.route(n.id)?.takeIf { it.tsExit != null && !it.tsExit.equals(n.tsExit, true) } ?: return@mapNotNull null
-            // Each device by its name, or by what Tailscale is told, whole, when the names are the same; all cleaned for showing.
-            val id = { r: Route -> Backup.label(r.tsExit, "?", 256) }
-            val named = { r: Route -> shown(Backup.label(r.tsName, id(r), 256)) }
-            val (to, from) = (named(n) to named(c)).takeIf { it.first != it.second } ?: (id(n) to id(c))
-            "\"${shown(Backup.label(n.name, n.source, 256))}\" exits through another ${n.source} device: $to instead of $from."
-        }).distinct()
+            "\"${shown(Backup.label(n.name, n.source, 256))}\" exits through another ${n.source} device: ${devices(c, n)}."
+        }).plus(listOfNotNull(movedExit(current, next, kin))).distinct()
+    }
+
+    /** Each device by its name, or by what Tailscale is told, whole, when the names are the same; all cleaned for showing. */
+    private fun devices(was: Route, now: Route): String {
+        val id = { r: Route -> Backup.label(r.tsExit, "?", 256) }
+        val named = { r: Route -> shown(Backup.label(r.tsName, id(r), 256)) }
+        val (to, from) = (named(now) to named(was)).takeIf { it.first != it.second } ?: (id(now) to id(was))
+        return "$to instead of $from"
+    }
+
+    /**
+     * Two phones' own routes have their own ids: what goes through one Tailscale device now and through another after,
+     * on a route with another id (the same id is said by the route). One exit per setup, so one sentence says it all.
+     * A missed case is better than a wrong one: only two addresses, or two names, that can't be one device count.
+     */
+    private fun movedExit(current: Setup, next: Setup, kin: (String) -> Set<String>): String? {
+        // The route [id] names, when it is the one Tailscale device the setup's active routes go out through.
+        fun exit(s: Setup, id: String) = s.route(id)?.takeIf { r -> r.via == null && r.tsExit != null && s.activeRoutes.mapNotNull { it.tsExit }.distinct() == listOf(r.tsExit) }
+        fun moved(a: String, b: String): Pair<Route, Route>? {
+            val was = exit(current, a) ?: return null
+            val now = exit(next, b) ?: return null
+            return (was to now).takeIf { a != b && otherDevice(was.tsExit!!, now.tsExit!!) }
+        }
+        val default = moved(current.defaultRoute, next.defaultRoute)
+        // Apps with an entry of their own in either setup. One sharing its Android identity with an app on another route is left out.
+        val apps = (current.apps.keys + next.apps.keys).mapNotNull { pkg ->
+            moved(current.routeOf(pkg), next.routeOf(pkg))?.takeIf { listOf(current, next).all { s -> kin(pkg).all { s.routeOf(it) == s.routeOf(pkg) } } }
+        }
+        val was = Sites.applied(current)
+        val sites = Sites.applied(next).mapNotNull { (site, id) -> was[site]?.let { moved(it, id) } }
+        val (from, to) = default ?: apps.firstOrNull() ?: sites.firstOrNull() ?: return null
+        val what = listOfNotNull("the default route".takeIf { default != null }, apps.size.takeIf { it > 0 }?.let { count(it, "app") },
+            sites.size.takeIf { it > 0 }?.let { count(it, "website") })
+        val one = (if (default != null) 1 else 0) + apps.size + sites.size == 1
+        return "${list(what).replaceFirstChar(Char::uppercase)} ${if (one) "exits" else "exit"} through another Tailscale device: ${devices(from, to)}."
+    }
+
+    private fun otherDevice(a: String, b: String): Boolean {
+        val x = Compiler.ipv4(a); val y = Compiler.ipv4(b)
+        if (x != null || y != null) return x != null && y != null && x != y
+        return ':' !in a && ':' !in b && !a.substringBefore('.').equals(b.substringBefore('.'), ignoreCase = true)
     }
 
     /**
