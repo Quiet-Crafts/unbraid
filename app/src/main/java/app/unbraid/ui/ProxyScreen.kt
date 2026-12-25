@@ -22,7 +22,6 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -126,41 +125,42 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
     val context = LocalContext.current
     val direct = remember(setup, app) { ui.proxyDirect(app) }
     val ready = draft.port.isNotEmpty() && !draft.proxyChecking
-    Box(Modifier.fillMaxSize()) {
-        Screen(
-            overline = if (draft.refill == null) "Add proxy server" else "Proxy server", title = app.label, sub = "Enter its details",
-            navigation = { IconTap(Icons.back, "Back", back) },
-        ) {
-            item {
-                Column(Modifier.padding(start = Gutter, end = Gutter, top = 16.dp, bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (draft.refill != null) GroupRow(0, 1, app.label, "The app that runs it", onClick = chooseApp, leading = { AppIcon(ui, app.pkg, app.label) }, trailing = { Chevron() })
-                    @Composable
-                    fun field(label: String, value: String, hint: String, secret: Boolean = false, numeric: Boolean = false, last: Boolean = false, set: (String) -> Unit) {
-                        Text(label, style = Type.sub.copy(fontWeight = FontWeight.Medium), color = Ink.text, modifier = Modifier.padding(horizontal = 8.dp))
-                        PillField(value, { set(it); draft.proxyEdited() }, label, placeholder = hint, secret = secret, numeric = numeric,
-                            imeAction = if (last) ImeAction.Done else ImeAction.Next, onDone = { if (ready) ui.submitProxy(direct) })
-                    }
-                    field("SOCKS5 port", draft.port, "From ${app.label}'s settings", numeric = true) { draft.port = it.filter(Char::isDigit).take(5) }
-                    field("Username", draft.user, "Only if ${app.label} asks for one") { draft.user = it }
-                    field("Password", draft.pass, "Only if ${app.label} asks for one", secret = true, last = true) { draft.pass = it }
-                    draft.error?.let { Text(it, style = Type.caption, color = Ink.bad, modifier = Modifier.padding(horizontal = 8.dp)) }
-                    if (draft.proxySilent) {
-                        Text("Nothing answers on port ${draft.port}. Start the proxy in ${app.label}, or check the port.", style = Type.caption, color = Ink.bad, modifier = Modifier.padding(horizontal = 8.dp))
-                        context.packageManager.getLaunchIntentForPackage(app.pkg)?.let { open -> Secondary("Open ${app.label}", { runCatching { context.startActivity(open) } }) }
-                        Secondary("Save without checking", { ui.submitProxy(direct, check = false) }, color = Ink.dim)
-                    }
-                    Text(
-                        "Start the SOCKS5 proxy in ${app.label}; its settings show the port. ${directText(setup.viewAs(draft.proxyProfile), app.pkg, app.label, direct)} " +
-                            (if (setup.untouched && accounts.isEmpty()) "On a new setup, also choose a default in Routes for your other apps. " else "") + "Stored encrypted on this phone.",
-                        style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp),
-                    )
+    Screen(
+        overline = if (draft.refill == null) "Add proxy server" else "Proxy server", title = app.label, sub = "Enter its details",
+        navigation = { IconTap(Icons.back, "Back", back) }, scrollHeader = shortScreen(),
+        // Laid out under the form, as on the sign-in page: over it, the button hid the field being typed in.
+        bottom = {
+            Column(
+                Modifier.fillMaxWidth().background(Ink.ground).imePadding().navigationBarsPadding()
+                    .padding(start = Gutter, end = Gutter, top = 8.dp, bottom = 16.dp),
+            ) { Primary(if (draft.proxySilent) "Try again" else "Continue", { ui.submitProxy(direct) }, enabled = ready, busy = draft.proxyChecking) }
+        },
+    ) {
+        item {
+            Column(Modifier.padding(start = Gutter, end = Gutter, top = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (draft.refill != null) GroupRow(0, 1, app.label, "The app that runs it", onClick = chooseApp, leading = { AppIcon(ui, app.pkg, app.label) }, trailing = { Chevron() })
+                @Composable
+                fun field(label: String, value: String, hint: String, secret: Boolean = false, numeric: Boolean = false, last: Boolean = false, set: (String) -> Unit) {
+                    Text(label, style = Type.sub.copy(fontWeight = FontWeight.Medium), color = Ink.text, modifier = Modifier.padding(horizontal = 8.dp))
+                    PillField(value, { set(it); draft.proxyEdited() }, label, placeholder = hint, secret = secret, numeric = numeric,
+                        imeAction = if (last) ImeAction.Done else ImeAction.Next, onDone = { if (ready) ui.submitProxy(direct) })
                 }
+                field("SOCKS5 port", draft.port, "From ${app.label}'s settings", numeric = true) { draft.port = it.filter(Char::isDigit).take(5) }
+                field("Username", draft.user, "Only if ${app.label} asks for one") { draft.user = it }
+                field("Password", draft.pass, "Only if ${app.label} asks for one", secret = true, last = true) { draft.pass = it }
+                draft.error?.let { Text(it, style = Type.caption, color = Ink.bad, modifier = Modifier.padding(horizontal = 8.dp)) }
+                if (draft.proxySilent) {
+                    Text("Nothing answers on port ${draft.port}. Start the proxy in ${app.label}, or check the port.", style = Type.caption, color = Ink.bad, modifier = Modifier.padding(horizontal = 8.dp))
+                    context.packageManager.getLaunchIntentForPackage(app.pkg)?.let { open -> Secondary("Open ${app.label}", { runCatching { context.startActivity(open) } }) }
+                    Secondary("Save without checking", { ui.submitProxy(direct, check = false) }, color = Ink.dim)
+                }
+                Text(
+                    "Start the SOCKS5 proxy in ${app.label}; its settings show the port. ${directText(setup.viewAs(draft.proxyProfile), app.pkg, app.label, direct)} " +
+                        (if (setup.untouched && accounts.isEmpty()) "On a new setup, also choose a default in Routes for your other apps. " else "") + "Stored encrypted on this phone.",
+                    style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp),
+                )
             }
         }
-        Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Ink.ground).imePadding().navigationBarsPadding()
-                .padding(start = Gutter, end = Gutter, top = 8.dp, bottom = 16.dp),
-        ) { Primary(if (draft.proxySilent) "Try again" else "Continue", { ui.submitProxy(direct) }, enabled = ready, busy = draft.proxyChecking) }
     }
 }
 
