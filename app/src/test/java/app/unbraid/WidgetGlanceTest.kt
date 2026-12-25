@@ -168,6 +168,18 @@ class WidgetGlanceTest {
         assertEquals(Glance.Ts.Idle, glance(VpnState(Phase.Paused, tsState = "Running"), ts).ts)
     }
 
+    /** Reach your tailnet switched on but not signed in carries nothing: alone it protects nothing. */
+    @Test fun tailscaleNotSignedInProtectsNothing() {
+        val only = Setup(defaultRoute = DIRECT, apps = mapOf("b" to DIRECT), home = Home(tailscale = true))
+        for (down in listOf("NeedsLogin", "NeedsMachineAuth")) assertFalse(down, glance(VpnState(Phase.On, tsState = down), only).protects)
+    }
+
+    @Test fun tailscaleSignedInOrBesideARouteStillProtects() {
+        val only = Setup(defaultRoute = DIRECT, apps = mapOf("b" to DIRECT), home = Home(tailscale = true))
+        assertTrue(glance(VpnState(Phase.On, tsState = "Running"), only).protects)
+        assertTrue(glance(VpnState(Phase.On, tsState = "NeedsLogin"), setup.copy(home = Home(tailscale = true))).protects)
+    }
+
     @Test fun directDefaultAndMissingRoutes() {
         val g = glance(VpnState(Phase.On, servers = servers), Setup(routes = listOf(r("us", "US", "United States")), defaultRoute = DIRECT, apps = mapOf("a" to "gone", "b" to DIRECT)))
         assertTrue(g.default!!.direct)

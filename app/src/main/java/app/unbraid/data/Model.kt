@@ -719,7 +719,11 @@ data class Setup(
     /** Tailscale runs for home access or for an exit-node route. */
     val tailscale get() = home.tailscale || tsExit != null
     /** Nothing goes through a VPN (Direct default, no app on a route, no home tunnel): running protects nothing. */
-    val directOnly get() = defaultRoute == DIRECT && (apps.values + Sites.applied(this).values).all { it == DIRECT } && home.wg == null && !home.tailscale
+    val directOnly get() = directOnly(tsDown = false)
+
+    /** As [directOnly], with Tailscale counting for nothing while it says it isn't signed in or is stopped ([tsDown]). */
+    fun directOnly(tsDown: Boolean) = defaultRoute == DIRECT && (apps.values + Sites.applied(this).values).all { it == DIRECT } &&
+        home.wg == null && (!home.tailscale || tsDown)
 
     /** Website [site] (as [Sites.clean] gives it) on route [routeId], or with no route of its own (null), in profile [name] ([editing]). */
     fun site(name: String?, site: String, routeId: String?) = editing(name) { it.copy(sites = if (routeId == null) it.sites - site else it.sites + (site to routeId)) }

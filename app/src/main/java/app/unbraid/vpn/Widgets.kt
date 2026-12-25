@@ -142,7 +142,7 @@ fun glance(vpn: VpnState, setup: Setup, net: Long? = null, held: Boolean = false
     val tunnels = (listOfNotNull(default) + others).filter { !it.direct && !it.savedOnly }
     val known = tunnels.filter { it.failing || it.working }
     return Glance(
-        vpn.phase, !setup.directOnly, known.count { it.working }, known.size, setup.profile,
+        vpn.phase, !setup.directOnly(tsDown), known.count { it.working }, known.size, setup.profile,
         when {
             !setup.tailscale -> Glance.Ts.None
             !on -> Glance.Ts.Idle
