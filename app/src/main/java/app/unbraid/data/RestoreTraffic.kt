@@ -977,8 +977,9 @@ object RestoreTraffic {
         val apps = (current.apps.keys + next.apps.keys).mapNotNull { pkg ->
             moved(current.routeOf(pkg), next.routeOf(pkg))?.takeIf { listOf(current, next).all { s -> kin(pkg).all { s.routeOf(it) == s.routeOf(pkg) } } }
         }
-        val was = Sites.applied(current)
-        val sites = Sites.applied(next).mapNotNull { (site, id) -> was[site]?.let { moved(it, id) } }
+        // A name under a Headscale domain you allowed is left out: there the tailnet answers it, not the website's rule.
+        val was = Sites.applied(current, reported = current.home.tsSuffixAllowed)
+        val sites = Sites.applied(next, reported = next.home.tsSuffixAllowed).mapNotNull { (site, id) -> was[site]?.let { moved(it, id) } }
         val (from, to) = default ?: apps.firstOrNull() ?: sites.firstOrNull() ?: return null
         val what = listOfNotNull("the default route".takeIf { default != null }, apps.size.takeIf { it > 0 }?.let { count(it, "app") },
             sites.size.takeIf { it > 0 }?.let { count(it, "website") })

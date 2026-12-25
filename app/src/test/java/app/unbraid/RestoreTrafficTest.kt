@@ -443,6 +443,10 @@ class RestoreTrafficTest {
         // An app that names the route in one setup and follows the default to it in the other: said once, as an app.
         assertEquals(listOf("The default route exits through another Tailscale device: box instead of nas."), said(on(nas, "t"), on(box, "u")))
         assertEquals(listOf("1 app exits through another Tailscale device: box instead of nas."), said(on(nas, apps = mapOf("org.a" to "t")), on(box, "u")).filter { "app" in it })
+        // A website under a Headscale domain you allowed is the tailnet's to answer: its rule, and so its exit, isn't used.
+        val hs = Home(tailscale = true, tsControlUrl = "https://hs.example.org", tsSuffixAllowed = "corp.example")
+        val inside = mapOf("wiki.corp.example" to "t")
+        assertEquals(emptyList<String>(), said(on(nas, sites = inside).copy(home = hs), on(box, sites = inside.mapValues { "u" }).copy(home = hs)))
     }
 
     /** Nothing is said where the two may be one device, or where the traffic doesn't go from one device to another. */

@@ -866,7 +866,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
 
     /** The tailnet's MagicDNS domain, learned once Tailscale is signed in. */
     var tsSuffix: String?
-        get() = read("tssuffix")
+        get() = runCatching { read("tssuffix") }.getOrNull() // a sign-out may delete it while it is being read
         set(v) { if (v == null) File(dir, "tssuffix").delete() else write("tssuffix", v) }
 
     /**
