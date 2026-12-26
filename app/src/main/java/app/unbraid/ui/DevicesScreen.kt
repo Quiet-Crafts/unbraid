@@ -107,6 +107,8 @@ fun LazyListScope.devicesPage(
 /** The dot a device row shows: this phone is online whenever the page has a directory; any other device as Tailscale says. */
 internal fun deviceDot(d: TsDevice, self: Boolean) = self || d.online
 
+internal fun deviceCanPing(d: TsDevice, selfId: String?) = d.id != selfId && d.ipv4 != null
+
 /** One device: a status dot, its name over whether it is reachable now, with its IPv4 where it has one. */
 @Composable
 private fun DeviceRow(d: TsDevice, sub: String, i: Int, n: Int, online: Boolean, onClick: () -> Unit) {

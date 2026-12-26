@@ -1435,13 +1435,13 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
         // File sharing: the same gate the share screen uses, and only a device that can take files and is on right now.
         val canSend = dev.id != tsDir?.self?.id && dev.canReceiveFiles && dev.online &&
             TaildropIntake.gate(Onboarding.termsOk, false, taildrop.choice, setup.home.tailscale, vpn.phase, tsStored, vpn.tsState) == ShareGate.Ready
-        DeviceSheet(dev, owner, canPing = vpn.phase == Phase.On && vpn.tsState == "Running" && dev.ipv4 != null,
+        DeviceSheet(dev, owner, canPing = vpn.phase == Phase.On && vpn.tsState == "Running" && deviceCanPing(dev, tsDir?.self?.id),
             sendFile = if (canSend) { { sendSeen = ui.taildropGeneration(); pickFiles.launch(arrayOf("*/*")) } } else null) { devicesOpen = null }
     }
     nbOpen?.let { id ->
         val dev = nbDir?.let { d -> (listOfNotNull(d.self) + d.owners.flatMap { it.devices }).firstOrNull { it.id == id } }
         if (dev == null) LaunchedEffect(Unit) { nbOpen = null }
-        else DeviceSheet(dev, null, canPing = dev.id != nbDir?.self?.id && dev.ipv4 != null, sendFile = null, dnsLabel = "NetBird name", ping = { id, ip -> UnbraidVpn.pingNetbird(id, ip) }) { nbOpen = null }
+        else DeviceSheet(dev, null, canPing = deviceCanPing(dev, nbDir?.self?.id), sendFile = null, dnsLabel = "NetBird name", ping = { id, ip -> UnbraidVpn.pingNetbird(id, ip) }) { nbOpen = null }
     }
     importer.Dialogs()
 }
