@@ -1,0 +1,159 @@
+Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors on 2026-12-27:
+Back off repeated errors opening a WireGuard or AmneziaWG entry socket up to 15 seconds.
+An on-demand open wakes the receiver. A new bind starts again at one second.
+Tests: TestClientBindEntryBackoff and TestClientBindEntryWake.
+
+diff --git a/transport/wireguard/client_bind.go b/transport/wireguard/client_bind.go
+index c8d2f02..c542f8a 100644
+--- a/transport/wireguard/client_bind.go
++++ b/transport/wireguard/client_bind.go
+@@ -31,6 +31,8 @@ type ClientBind struct {
+ 	reservedForEndpoint map[netip.AddrPort][3]uint8
+ 	connAccess          sync.Mutex
+ 	conn                atomic.Pointer[wireConn]
++	opened              chan struct{}
++	retryDelay          time.Duration
+ 	done                chan struct{}
+ 	destination         M.Socksaddr
+ 	reserved            [3]uint8
+@@ -83,6 +85,11 @@ func (c *ClientBind) connect() (*wireConn, error) {
+ 		done:       make(chan struct{}),
+ 	}
+ 	c.conn.Store(serverConn)
++	// A handshake may have opened the socket while the receiver was backing off.
++	select {
++	case c.opened <- struct{}{}:
++	default:
++	}
+ 	return serverConn, nil
+ }
+ 
+@@ -93,6 +100,8 @@ func (c *ClientBind) Open(port uint16) (fns []conn.ReceiveFunc, actualPort uint1
+ 	default:
+ 	}
+ 	c.bindCtx, c.bindDone = context.WithCancel(c.ctx)
++	c.opened = make(chan struct{}, 1)
++	c.retryDelay = 0
+ 	return []conn.ReceiveFunc{c.receive}, 0, nil
+ }
+ 
+@@ -106,14 +115,23 @@ func (c *ClientBind) receive(packets [][]byte, sizes []int, eps []conn.Endpoint)
+ 		}
+ 		c.logger.Error(E.Cause(err, "connect to server"))
+ 		err = nil
++		c.retryDelay = min(max(2*c.retryDelay, time.Second), 15*time.Second)
+ 		select {
+ 		case <-c.done:
+-		case <-time.After(time.Second):
++		case <-c.opened:
++			c.retryDelay = 0
++		case <-time.After(c.retryDelay):
+ 		}
+ 		return
+ 	}
+ 	n, addr, err := udpConn.ReadFrom(packets[0])
+ 	if err != nil {
++		// Start the next socket's retries afresh, without a stale wakeup.
++		c.retryDelay = 0
++		select {
++		case <-c.opened:
++		default:
++		}
+ 		udpConn.Close()
+ 		select {
+ 		case <-c.done:
+diff --git a/transport/wireguard/client_bind_retry_test.go b/transport/wireguard/client_bind_retry_test.go
+new file mode 100644
+index 0000000..e8e115f
+--- /dev/null
++++ b/transport/wireguard/client_bind_retry_test.go
+@@ -0,0 +1,89 @@
++package wireguard
++
++import (
++	"context"
++	"errors"
++	"net"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/sagernet/sing/common/logger"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++)
++
++type failingEntry struct {
++	N.Dialer
++	socket net.PacketConn
++}
++
++func (d *failingEntry) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
++	if d.socket == nil {
++		return nil, errors.New("entry unavailable")
++	}
++	return d.socket, nil
++}
++
++func TestClientBindEntryBackoff(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		entry := &failingEntry{}
++		b := NewClientBind(context.Background(), logger.NOP(), entry, M.Socksaddr{}, [3]uint8{})
++		b.Open(0)
++		defer b.Close()
++		failure := func(want time.Duration) {
++			t.Helper()
++			start := time.Now()
++			b.receive(nil, nil, nil)
++			if got := time.Since(start); got != want {
++				t.Fatalf("entry retry after %v, want %v", got, want)
++			}
++		}
++		for _, seconds := range []time.Duration{1, 2, 4, 8, 15, 15} {
++			failure(seconds * time.Second)
++		}
++		b.Close()
++		b.Open(0)
++		failure(time.Second)
++	})
++}
++
++func TestClientBindEntryWake(t *testing.T) {
++	socket, _ := listenLoopback(t)
++	synctest.Test(t, func(t *testing.T) {
++		entry := &failingEntry{}
++		b := NewClientBind(context.Background(), logger.NOP(), entry, M.Socksaddr{}, [3]uint8{})
++		b.Open(0)
++		defer b.Close()
++		for _, opening := range []bool{true, false} {
++			done := make(chan struct{})
++			go func() {
++				b.receive(nil, nil, nil)
++				close(done)
++			}()
++			synctest.Wait()
++			start := time.Now()
++			if opening {
++				entry.socket = socket
++				conn, err := b.connect()
++				if err != nil {
++					t.Fatal(err)
++				}
++				conn.Close()
++				entry.socket = nil
++			} else {
++				b.Close()
++			}
++			<-done
++			if elapsed := time.Since(start); elapsed != 0 {
++				t.Fatalf("receiver waited %v after open=%v", elapsed, opening)
++			}
++			if opening {
++				b.receive(nil, nil, nil)
++				if elapsed := time.Since(start); elapsed != time.Second {
++					t.Fatalf("retry after successful open took %v", elapsed)
++				}
++			}
++		}
++	})
++}
