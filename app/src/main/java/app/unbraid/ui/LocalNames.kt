@@ -686,8 +686,8 @@ internal fun EditRuleSheet(
             )
             Text("THROUGH", style = Type.overline, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp))
             Box(Modifier.padding(horizontal = 24.dp)) { TunnelChoice(options, via) { via = it } }
-            // The tunnel picked above, not the saved rule's: changing THROUGH changes what this line is about.
-            tunnelNote(via, rule.names, setup, vpn)?.let { note -> Text(
+            // Both the tunnel and the names as edited, not the saved rule's.
+            DnsRules.canonical(names)?.let { tunnelNote(via, it, setup, vpn) }?.let { note -> Text(
                 note, style = Type.caption, color = Ink.accent, modifier = Modifier.padding(horizontal = 24.dp),
             ) }
             DnsRules.canonical(names)?.let(DnsRules::publicEnding)?.let { note -> Text(
