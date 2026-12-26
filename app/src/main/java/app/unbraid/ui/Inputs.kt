@@ -275,7 +275,7 @@ fun PillField(
 @Composable
 fun inkFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedTextColor = Ink.text, unfocusedTextColor = Ink.text, errorTextColor = Ink.text, cursorColor = Ink.accent, errorCursorColor = Ink.bad,
-    focusedBorderColor = Ink.accent, unfocusedBorderColor = Ink.line, errorBorderColor = Ink.bad,
+    focusedBorderColor = Ink.accent, unfocusedBorderColor = Ink.faint, errorBorderColor = Ink.bad,
     focusedLabelColor = Ink.accent, unfocusedLabelColor = Ink.dim, errorLabelColor = Ink.bad,
     focusedPlaceholderColor = Ink.faint, unfocusedPlaceholderColor = Ink.faint,
     focusedSupportingTextColor = Ink.dim, unfocusedSupportingTextColor = Ink.dim, errorSupportingTextColor = Ink.bad,
