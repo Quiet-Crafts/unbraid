@@ -173,7 +173,7 @@ index 0000000..3c5b50c
 +}
 diff --git a/protocol/netbird/dns.go b/protocol/netbird/dns.go
 new file mode 100644
-index 0000000..771e6cb
+index 0000000..041d6ec
 --- /dev/null
 +++ b/protocol/netbird/dns.go
 @@ -0,0 +1,131 @@
@@ -262,7 +262,7 @@ index 0000000..771e6cb
 +		}
 +		return t.follow(ctx, question, answer)
 +	case question.Qtype == mDNS.TypeA && len(addresses) > 0:
-+		return dns.FixedResponse(message.Id, question, addresses, C.DefaultDNSTTL), nil
++		return dns.FixedResponse(message.Id, question, addresses, 0), nil // a name can pass to another peer on the next map
 +	default: // a peer's name, asked for another type (AAAA, HTTPS…) or with no IPv4 address: it exists, with no record
 +		return reply(message, mDNS.RcodeSuccess), nil
 +	}
@@ -310,10 +310,10 @@ index 0000000..771e6cb
 +}
 diff --git a/protocol/netbird/dns_test.go b/protocol/netbird/dns_test.go
 new file mode 100644
-index 0000000..125b0de
+index 0000000..8d5d1e9
 --- /dev/null
 +++ b/protocol/netbird/dns_test.go
-@@ -0,0 +1,320 @@
+@@ -0,0 +1,335 @@
 +package netbird
 +
 +import (
@@ -374,6 +374,21 @@ index 0000000..125b0de
 +	}
 +	if bareIP("100.101.0.7/16") != "100.101.0.7" || bareIP("100.101.0.7") != "100.101.0.7" {
 +		t.Fatal("bareIP")
++	}
++}
++
++// A name has passed to another peer. The next question reaches the new list.
++func TestPeerNameChangesHands(t *testing.T) {
++	client := dns.NewClient(dns.ClientOptions{Context: context.Background(), Logger: log.NewNOPFactory().NewLogger("dns")})
++	e := &Endpoint{}
++	tr := &DNSTransport{endpoint: e}
++	for _, ip := range []string{"100.101.0.7", "100.101.0.8"} {
++		e.hostsCache = map[string][]netip.Addr{"nas.netbird.cloud.": {netip.MustParseAddr(ip)}}
++		m := new(mDNS.Msg).SetQuestion("nas.netbird.cloud.", mDNS.TypeA)
++		r, err := client.Exchange(context.Background(), tr, m, adapter.DNSQueryOptions{}, nil)
++		if err != nil || len(r.Answer) != 1 || r.Answer[0].(*mDNS.A).A.String() != ip {
++			t.Fatalf("want %s, got %v, %v", ip, r, err)
++		}
 +	}
 +}
 +
