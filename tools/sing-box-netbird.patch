@@ -717,10 +717,10 @@ index 0000000..c8dcfc3
 +}
 diff --git a/protocol/netbird/endpoint.go b/protocol/netbird/endpoint.go
 new file mode 100644
-index 0000000..e101c32
+index 0000000..1f8f550
 --- /dev/null
 +++ b/protocol/netbird/endpoint.go
-@@ -0,0 +1,547 @@
+@@ -0,0 +1,563 @@
 +// Package netbird runs NetBird's embeddable client (userspace network stack) as a sing-box endpoint: connections
 +// sent to it go to NetBird peers, their routed networks, or the selected exit node.
 +package netbird
@@ -748,6 +748,7 @@ index 0000000..e101c32
 +	"github.com/sagernet/sing-box/option"
 +	tun "github.com/sagernet/sing-tun"
 +	"github.com/sagernet/sing/common/bufio"
++	"github.com/sagernet/sing/common/control"
 +	E "github.com/sagernet/sing/common/exceptions"
 +	"github.com/sagernet/sing/common/logger"
 +	M "github.com/sagernet/sing/common/metadata"
@@ -879,9 +880,24 @@ index 0000000..e101c32
 +	e.cancel, e.changed, e.registered = cancel, client.NetworkChanged, client.Registered
 +	e.access.Unlock()
 +	scope.Add(e.Close)
++	if discover != nil {
++		if monitor := e.network.InterfaceMonitor(); monitor != nil {
++			followNetwork(scope, monitor, client.SetNetworkAvailable)
++		}
++	}
 +	register(e)
 +	go e.run(ctx, client)
 +	return nil
++}
++
++// A missing default interface pauses the box without calling InterfaceUpdated.
++func followNetwork(scope *adapter.Scope, monitor tun.DefaultInterfaceMonitor, available func(bool)) {
++	change := monitor.RegisterCallback(func(i *control.Interface, _ int) { available(i != nil) })
++	scope.Add(func() error {
++		monitor.UnregisterCallback(change)
++		return nil
++	})
++	available(monitor.DefaultInterface() != nil)
 +}
 +
 +// run starts the engine, which waits for the management server: the box starts without it. A start that fails for
@@ -1941,17 +1957,22 @@ index 0000000..b696ab5
 +}
 diff --git a/protocol/netbird/endpoint_test.go b/protocol/netbird/endpoint_test.go
 new file mode 100644
-index 0000000..321b675
+index 0000000..293d572
 --- /dev/null
 +++ b/protocol/netbird/endpoint_test.go
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,60 @@
 +package netbird
 +
 +import (
 +	"context"
++	"slices"
 +	"testing"
 +
 +	"github.com/netbirdio/netbird/client/embed"
++	"github.com/sagernet/sing-box/adapter"
++	tun "github.com/sagernet/sing-tun"
++	"github.com/sagernet/sing/common/control"
++	"github.com/sagernet/sing/common/x/list"
 +)
 +
 +func TestExitWatchBeforeMap(t *testing.T) {
@@ -1965,5 +1986,38 @@ index 0000000..321b675
 +		if e.engine != nil || e.local != nil || e.exitOK {
 +			t.Fatal("published routes without a map")
 +		}
++	}
++}
++
++type networkMonitor struct {
++	tun.DefaultInterfaceMonitor
++	callbacks list.List[tun.DefaultInterfaceUpdateCallback]
++}
++
++func (m *networkMonitor) DefaultInterface() *control.Interface { return nil }
++
++func (m *networkMonitor) RegisterCallback(cb tun.DefaultInterfaceUpdateCallback) *list.Element[tun.DefaultInterfaceUpdateCallback] {
++	return m.callbacks.PushBack(cb)
++}
++
++func (m *networkMonitor) UnregisterCallback(cb *list.Element[tun.DefaultInterfaceUpdateCallback]) {
++	m.callbacks.Remove(cb)
++}
++
++func TestFollowNetwork(t *testing.T) {
++	scope := adapter.NewScope(context.Background(), nil)
++	monitor := new(networkMonitor)
++	var states []bool
++	followNetwork(scope, monitor, func(up bool) { states = append(states, up) })
++	for _, cb := range monitor.callbacks.Array() {
++		cb(&control.Interface{Index: 1}, 0)
++		cb(nil, 0)
++		cb(&control.Interface{Index: 2}, 0)
++	}
++	if !slices.Equal(states, []bool{false, true, false, true}) {
++		t.Fatal(states)
++	}
++	if err := scope.Close(); err != nil || len(monitor.callbacks.Array()) != 0 {
++		t.Fatal("still watching", err)
 +	}
 +}
