@@ -37,6 +37,18 @@ class WidgetGlanceTest {
     /** Every VPN route in use answered its check on this engine and network ([NET]). */
     private val all = passed(setup, "nl", "us", "it", "br")
 
+    @Test fun bothWidgetSizesQualifyAnInexactResume() {
+        val pause = VpnState(Phase.Paused, pausedUntil = 99L, pausedAbout = true)
+        for (held in listOf(false, true)) {
+            val g = glance(pause, setup, held = held)
+            assertEquals("About 10:30", g.resumeTime("10:30", short = true))
+            assertEquals("Back on about 10:30", g.resumeTime("10:30", short = false))
+        }
+        val exact = glance(pause.copy(pausedAbout = false), setup)
+        assertEquals("To 10:30", exact.resumeTime("10:30", short = true))
+        assertEquals("Back on at 10:30", exact.resumeTime("10:30", short = false))
+    }
+
     @Test fun countsOnlyTheVpnRoutesInUseAndOrdersThemLikeRoutes() {
         val g = glance(VpnState(Phase.On, servers = servers, passed = all), setup, NET)
         assertEquals(4 to 4, g.ok to g.total) // Direct and the unused Sweden route count in neither

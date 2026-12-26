@@ -65,7 +65,13 @@ data class Glance(
     val missing: Int = 0,
     /** The tag is NetBird's: Tailscale isn't set up, or only NetBird is down. */
     val nb: Boolean = false,
+    val pausedAbout: Boolean = false,
 ) {
+    internal fun resumeTime(time: String, short: Boolean) = when {
+        pausedAbout -> if (short) "About $time" else "Back on about $time"
+        else -> if (short) "To $time" else "Back on at $time"
+    }
+
     /** Tailscale (or NetBird, [nb]) as the tag shows it; [None] = not set up, no tag. */
     enum class Ts { None, Up, Down, Idle }
     val down get() = total - ok
@@ -107,7 +113,7 @@ fun usesLabel(apps: Int, sites: Int, short: Boolean = false) = listOfNotNull(
  */
 fun glance(vpn: VpnState, setup: Setup, net: Long? = null, held: Boolean = false, homePaused: Boolean = false): Glance {
     // What the store holds then are defaults, not the user's setup: none of it shows.
-    if (held) return Glance(vpn.phase, until = if (vpn.phase == Phase.Paused) vpn.pausedUntil else 0, held = vpn.phase == Phase.On)
+    if (held) return Glance(vpn.phase, until = if (vpn.phase == Phase.Paused) vpn.pausedUntil else 0, held = vpn.phase == Phase.On, pausedAbout = vpn.pausedAbout)
     val on = vpn.phase == Phase.On
     val tsDown = vpn.tsState in app.unbraid.ui.TS_DOWN
     // Evidence holds only for the engine running now, on the network the phone is on now (none: nothing works).
@@ -175,7 +181,7 @@ fun glance(vpn: VpnState, setup: Setup, net: Long? = null, held: Boolean = false
         vpn.phase, !setup.directOnly(tsDown, homePaused), known.count { it.working }, known.size, setup.profile,
         if (nb) nbTs else ts,
         if (vpn.phase == Phase.Paused) vpn.pausedUntil else 0, default, setup.home.tsControlUrl != null, others, if (on) tunnels.size - known.size else 0,
-        missing = known.count { it.missing }, nb = nb,
+        missing = known.count { it.missing }, nb = nb, pausedAbout = vpn.pausedAbout,
     )
 }
 
@@ -267,7 +273,7 @@ object Widgets {
             else -> (g.count(short) ?: if (short) "Not checked" else "Routes not checked") to ink(g)
         }
         Phase.Connecting -> (if (short) "Starting" else "Starting routes") to DIM
-        Phase.Paused -> (if (g.until == 0L) "Until resumed" else (if (short) "To " else "Back on at ") + android.text.format.DateFormat.getTimeFormat(ctx).format(java.util.Date(g.until))) to ACCENT
+        Phase.Paused -> (if (g.until == 0L) "Until resumed" else g.resumeTime(android.text.format.DateFormat.getTimeFormat(ctx).format(java.util.Date(g.until)), short)) to ACCENT
         Phase.Off -> (if (short) "Off" else "VPN is off") to BAD
     }
 
