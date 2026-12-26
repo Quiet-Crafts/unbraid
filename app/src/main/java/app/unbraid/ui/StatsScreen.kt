@@ -373,12 +373,12 @@ private fun PeriodPicker(p: Period, pick: (Period) -> Unit) = Row(
     Period.entries.forEachIndexed { i, x ->
         val on = x == p
         val shape = when (i) { 0 -> RoundedCornerShape(24.dp, 8.dp, 8.dp, 24.dp); Period.entries.lastIndex -> RoundedCornerShape(8.dp, 24.dp, 24.dp, 8.dp); else -> RoundedCornerShape(8.dp) }
-        Row(
-            Modifier.weight(1f).height(48.dp).clip(shape).background(if (on) Ink.accentContainer else Ink.surfaceHigh).selectable(on, role = Role.RadioButton) { pick(x) },
-            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+        androidx.compose.foundation.layout.FlowRow(
+            Modifier.weight(1f).heightIn(min = 48.dp).clip(shape).background(if (on) Ink.accentContainer else Ink.surfaceHigh).selectable(on, role = Role.RadioButton) { pick(x) },
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.Center,
         ) {
-            if (on) Icon(Icons.check, null, Modifier.padding(end = 6.dp).size(18.dp), tint = Ink.text)
-            Text(x.label, style = Type.sub.copy(fontWeight = FontWeight.Medium), color = if (on) Ink.text else Ink.dim)
+            if (on) Icon(Icons.check, null, Modifier.align(Alignment.CenterVertically).size(18.dp), tint = Ink.text)
+            Text(x.label, style = Type.sub.copy(fontWeight = FontWeight.Medium), color = if (on) Ink.text else Ink.dim, modifier = Modifier.align(Alignment.CenterVertically))
         }
     }
 }
@@ -846,7 +846,7 @@ private fun Journal(v: View, go: (String?) -> Unit) {
             }
         }
         item(key = "day") {
-            Row(Modifier.padding(horizontal = Gutter, vertical = 12.dp).fillMaxWidth().height(48.dp).clip(RoundedCornerShape(24.dp)).background(Ink.surface), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(horizontal = Gutter, vertical = 12.dp).fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(Ink.surface), verticalAlignment = Alignment.CenterVertically) {
                 IconTap(Icons.chevronLeft, "Previous day", { picked = date.toEpochDay() - 1 }, enabled = day > 0)
                 Text(date.format(DateTimeFormatter.ofPattern("EEEE d MMMM", locale())), style = Type.body, color = Ink.text, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
                 IconTap(Icons.chevron, "Next day", { picked = date.toEpochDay() + 1 }, enabled = day < last)
