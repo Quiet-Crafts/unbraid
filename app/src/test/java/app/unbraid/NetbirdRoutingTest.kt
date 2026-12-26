@@ -191,6 +191,20 @@ class NetbirdRoutingTest {
         }
     }
 
+    @Test fun aRoutedNetworkAlreadyCoveredNeedsNoNewRules() {
+        val outer = NbNets("100.101.0.0/16", listOf("10.20.0.0/16", "10.21.0.0/16"))
+        val inner = "10.20.7.0/24"
+        val both = outer.copy(routed = listOf(inner) + outer.routed)
+        val links = input(setup).links
+        fun withNets(nets: NbNets) = Compiler.Input(setup, links, "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", nbNets = nets)
+        assertEquals(outer, Compiler.nbHome(setup, both))
+        assertEquals(Compiler.compile(withNets(outer)), Compiler.compile(withNets(both)))
+        assertEquals(both, Compiler.nbHome(setup.copy(prefs = Prefs(lan = true)), both))
+        val after = withNets(outer.copy(routed = listOf(inner)))
+        assertEquals(Compiler.NB_TAG, exit(after, "10.20.7.1"))
+        assertEquals("r-nl", exit(after, "10.20.8.1"))
+    }
+
     /** The networks the user set up come before what a NetBird server routes; its own network comes before the tailnet's range that holds it. */
     @Test fun theUsersNetworksComeFirst() {
         val nets = NbNets("100.101.0.0/16", listOf("10.0.0.0/8", "192.168.7.0/24", "100.64.0.0/10", "0.0.0.0/0", "8.8.8.0/24"))

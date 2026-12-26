@@ -1070,7 +1070,19 @@ object Compiler {
     internal fun inHomeWg(s: Setup, ip: String) = s.home.wg?.let(::homeCidrs).orEmpty().any { within(ip, it) }
 
     /** What the rules of [s] use of the networks NetBird reported ([nbUsed]): nothing with the home toggle off. */
-    fun nbHome(s: Setup, nets: NbNets) = if (s.netbird && s.home.netbird) nbUsed(nets) else NbNets()
+    fun nbHome(s: Setup, nets: NbNets): NbNets {
+        if (!s.netbird || !s.home.netbird) return NbNets()
+        val used = nbUsed(nets)
+        // Android may need the more specific route for LAN bypass. Otherwise one outbound covers both.
+        if (s.prefs.lan || used.routed.size < 2) return used
+        val ranges = used.routed.map { ipv4(it)!! }
+        val prefixes = ranges.toHashSet()
+        val lengths = ranges.map { it.second }.distinct()
+        return used.copy(routed = used.routed.filterIndexed { i, _ ->
+            val (address, length) = ranges[i]
+            lengths.none { bits -> bits < length && ((address and (0xFFFFFFFFL shl (32 - bits))) to bits) in prefixes }
+        })
+    }
 
     /** Whether IPv4 address [ip] lies in the NetBird network [i] routes to NetBird ahead of the tailnet's range. */
     internal fun inNetbird(i: Input, ip: String) = nbHome(i.setup, i.nbNets).own?.let { within(ip, it) } == true
