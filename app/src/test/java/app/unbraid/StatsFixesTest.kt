@@ -25,6 +25,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StatsFixesTest {
+    @Test fun aRefusedCombinedRunHasNoReadings() {
+        val legs = listOf(SpeedTest.Leg("a"), SpeedTest.Leg("b"))
+        assertEquals(0, app.unbraid.ui.failedRunCount(legs))
+        assertEquals(1, app.unbraid.ui.failedRunCount(listOf(legs[0].copy(down = 100L), legs[1].copy(error = "Stopped"))))
+        assertEquals(1, app.unbraid.ui.failedRunCount(listOf(legs[0].copy(ping = app.unbraid.stats.Ndt7.Ping(3, 2, 4)))))
+    }
+
     @Test fun onlyFlowsNeedsInstalledAppLabels() {
         for (page in listOf(null, "usage", "journal", "history", "tunnel:x")) assertFalse(app.unbraid.ui.needsAppNames(page))
         for (page in listOf("flows", "flows:x")) assertTrue(app.unbraid.ui.needsAppNames(page))

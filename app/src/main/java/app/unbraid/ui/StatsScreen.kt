@@ -1289,6 +1289,9 @@ internal fun toggled(off: Set<String>, now: List<String>, id: String): Set<Strin
     return now.toSet() - next // what is stored is the routes minus the ones that run
 }
 
+/** Finding a server alone doesn't mean the route ran. */
+internal fun failedRunCount(legs: List<SpeedTest.Leg>) = legs.count { it.ping != null || it.down != null || it.up != null }
+
 /**
  * Every routed exit at once: tick the exits, GO finds a test server for each (no test data yet), a sheet asks about
  * an exit without one at home or a metered network, then all download together and all upload together.
@@ -1318,7 +1321,7 @@ private fun SpeedAll(v: View, exits: List<Ex>, nodes: List<Ex>, setup: app.unbra
 
     Column {
         val legs = a?.legs.orEmpty()
-        val ok = legs.count { it.error == null }
+        val ok = if (phase == SpeedTest.Phase.Failed) failedRunCount(legs) else legs.count { it.error == null }
         SpeedCards { card ->
             val d = a?.down?.let(::total); val u = a?.up?.let(::total)
             SpeedCard(Icons.down, "Download", d?.first, "${d?.second ?: "Gbps"} total", phase == SpeedTest.Phase.Download, Ink.text, card)
