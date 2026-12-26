@@ -229,8 +229,6 @@ data class Home(
     val wg: WgPeer? = null,
     /** A Headscale server's DNS suffix the user allowed to answer every app's lookups under it; Tailscale's own needs none. */
     val tsSuffixAllowed: String? = null,
-    /** [tsSuffixAllowed] for NetBird: the domain of a self-hosted server that the user allowed; NetBird's own domains need none. Written only when set. */
-    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class) @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val nbSuffixAllowed: String? = null,
     /** The tailnet's own DNS rules as last read from a running Tailscale ([app.unbraid.vpn.TsDns]); null = none read yet. */
     val tsDns: TailnetDns? = null,
     /**
@@ -288,7 +286,7 @@ data class Home(
      * Before this phone is signed in: another management server gets neither the setup key nor the device key meant for
      * the last one, nor the domain the user let the last one answer under.
      */
-    fun nbServer(url: String?) = if (url == nbManagementUrl) this else copy(nbManagementUrl = url, nbSetupKey = null, nbPrivateKey = null, nbNew = false, nbSuffixAllowed = null)
+    fun nbServer(url: String?) = if (url == nbManagementUrl) this else copy(nbManagementUrl = url, nbSetupKey = null, nbPrivateKey = null, nbNew = false, nbSuffixAllowed = null, nbRefused = false)
     /** What a browser sign-in under way lets out past an exit that is down: its page, and its browser. */
     val nbSignIn get() = nbSignInHost to nbSignInApp
     /** Signed out of NetBird: its server, keys and rules go. */
