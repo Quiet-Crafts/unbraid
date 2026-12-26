@@ -427,7 +427,7 @@ private fun Chip(ex: Ex?) = Code(ex?.code ?: "?", ex?.color ?: Ink.faint)
 
 @Composable
 private fun LinkButton(icon: ImageVector, text: String, onClick: () -> Unit) = Row(
-    Modifier.height(48.dp).clip(RoundedCornerShape(24.dp)).border(1.dp, Ink.line, RoundedCornerShape(24.dp)).clickable(role = Role.Button, onClick = onClick).padding(start = 12.dp, end = 16.dp),
+    Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).border(1.dp, Ink.line, RoundedCornerShape(24.dp)).clickable(role = Role.Button, onClick = onClick).padding(start = 12.dp, end = 16.dp),
     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
 ) { Icon(icon, null, Modifier.size(20.dp), tint = Ink.text); Text(text, style = Type.sub.copy(fontWeight = FontWeight.Medium), color = Ink.text) }
 
@@ -987,7 +987,12 @@ private fun Tunnel(v: View, p: Period, id: String, periodPicker: LazyListScope.(
                 }
             }
         }
-        item(key = "links") { Row(Modifier.padding(start = Gutter, top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { LinkButton(Icons.flows, "Apps on this route") { go("flows") }; LinkButton(Icons.speed, "Speed test") { go("speed:$id") } } }
+        item(key = "links") {
+            androidx.compose.foundation.layout.FlowRow(Modifier.padding(start = Gutter, end = Gutter, top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LinkButton(Icons.flows, "Apps on this route") { go("flows") }
+                LinkButton(Icons.speed, "Speed test") { go("speed:$id") }
+            }
+        }
     }
 }
 
