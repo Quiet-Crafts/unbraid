@@ -858,8 +858,7 @@ object Compiler {
                     val letOut = i.tsLoginApp?.takeIf { ts && i.tsLoginPending && tsExit != null && onTs(s.routeOf(it)) }
                     // NetBird's the same for apps on its exit, only while the user has its sign-in page open: that page, which may
                     // be on another host, and its server. The exit may be gone, or refused because this phone isn't signed in.
-                    val nbLogin = (if (s.home.nbSignInHost == null) emptyList() else listOfNotNull(s.home.nbManagementUrl?.let(TsLogin::control)?.host, s.home.nbSignInHost))
-                        .mapNotNull { h -> if (TsLogin.netbirdHost(h)) "domain_suffix" to arr("netbird.io") else page(h) }.distinct()
+                    val nbLogin = if (s.home.nbSignInHost == null) emptyList() else nbHosts(s.home).mapNotNull(::page)
                     val login = { id: String -> s.route(id).let { r -> if (r?.tsExit != null) tsLogin else if (r?.nbExit != null) nbLogin else emptyList() } }
                     val signIn = { id: String -> if (s.route(id)?.nbExit != null) nbLogin else emptyList() }
                     // A blocked website's names are refused before any rule for your own names has its say: one under it

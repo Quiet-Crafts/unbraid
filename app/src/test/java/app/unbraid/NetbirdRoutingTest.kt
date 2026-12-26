@@ -242,6 +242,22 @@ class NetbirdRoutingTest {
         assertEquals("direct", out(exit.copy(home = home.copy(nbSignInHost = "sso.example.com"))))
     }
 
+    /** NetBird's sign-in lets its two hosts out of its exit, never another website of NetBird's on that exit. */
+    @Test fun browserSignInUsesTheConfiguredHosts() {
+        val s = setup.copy(routes = listOf(nl, Route("nbx", nbExit = "exit-home")), apps = mapOf("com.a" to "nbx", "com.browser" to "nbx"),
+            home = home.copy(nbManagementUrl = "https://api.netbird.io", nbSignInHost = "login.netbird.io", nbSignInApp = "com.browser"),
+            sites = mapOf("docs.netbird.io" to "nbx", "login.netbird.io" to "nbx", "api.netbird.io" to BLOCK))
+        for (blocked in listOf(emptySet(), setOf("nbx"))) {
+            val c = config(input(s, blocked = blocked))
+            val to = if (blocked.isEmpty()) Compiler.NB_TAG else RestoreTraffic.REJECT
+            assertEquals(to, RestoreTraffic.connect(c, app, "www.netbird.io")!!.exit)
+            assertEquals(to, RestoreTraffic.connect(c, setOf("com.browser"), "docs.netbird.io")!!.exit)
+            assertEquals(to, RestoreTraffic.connect(c, setOf("com.b"), "docs.netbird.io")!!.exit)
+            assertEquals("direct", RestoreTraffic.connect(c, setOf("com.b"), "login.netbird.io")!!.exit)
+            assertEquals(RestoreTraffic.REJECT, RestoreTraffic.connect(c, app, "api.netbird.io")!!.exit)
+        }
+    }
+
     /** No way past a block for a website on a route that can't run, also when NetBird's group is asked through the default route, or its domain holds the name. */
     @Test fun noNetBirdNameOpensABlock() {
         val group = home.copy(nbDns = listOf(TsDnsRoute("db.app.corp.example", listOf(TsDnsServer("9.9.9.9:53", false, false)))))
