@@ -101,7 +101,7 @@ object RoutingProbe {
                     Answer.Nxdomain -> "nxdomain"
                     Answer.Empty -> "empty"
                     // A rule's name is the rule's to answer: an app must never get a real address for one.
-                    Answer.Address -> server?.takeIf { it == "dns-tailnet" } ?: error("respond with an address answer for $name: a rule's name never gets one")
+                    Answer.Address -> server?.takeIf { it == "dns-tailnet" || it == "dns-netbird" } ?: error("respond with an address answer for $name: a rule's name never gets one")
                     null, Answer.Timeout -> error("respond with no evaluated response")
                 }
                 null, "route" -> return r.text("server")!!
@@ -124,6 +124,7 @@ object RoutingProbe {
      */
     private fun address(server: String, name: String) = when {
         server == "dns-tailnet" -> "100.100.1.1"
+        server == "dns-netbird" -> "100.101.0.7"
         server.startsWith("dns-rule-") -> "192.168.1.20"
         server == "local" && listOf("lan", "local", "home.arpa", "fritz.box", "internal").any { name == it || name.endsWith(".$it") } -> "192.168.1.20"
         else -> "93.184.215.14"

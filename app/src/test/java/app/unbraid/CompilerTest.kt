@@ -374,7 +374,7 @@ class CompilerTest {
         assertTrue(rules.any { it["package_name"]?.jsonArray?.map { p -> p.jsonPrimitive.content } == listOf("com.n") && it["outbound"]?.jsonPrimitive?.content == Compiler.NB_TAG })
         assertTrue(rules.first()["inbound"]!!.jsonArray.any { it.jsonPrimitive.content == Compiler.NB_TAG })
         // Every name under NetBird's domains is NetBird's: one it doesn't know has no address, and is asked nowhere else.
-        val dnsRule = c["dns"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }.single { it.str("server") == "dns-netbird" }
+        val dnsRule = c["dns"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }.single { it.str("server") == "dns-netbird" && "domain_suffix" in it }
         assertEquals(listOf("netbird.cloud", "netbird.selfhosted"), dnsRule["domain_suffix"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertEquals(Compiler.NB_TAG, c.dnsServers()["dns-netbird"]!!.str("endpoint"))
         // A DNS filter on a NetBird peer is asked through NetBird, ahead of the tailnet sharing 100.64.0.0/10; one named
@@ -2357,7 +2357,9 @@ class CompilerTest {
             sites = mapOf("ads.example" to app.unbraid.data.BLOCK, "ok.ads.example" to "it", "fritz.box" to "it"), apps = example.apps + ("com.blocked" to app.unbraid.data.BLOCK))
         val socks = Setup(routes = listOf(socks), defaultRoute = DIRECT, apps = mapOf("com.target" to socks.id, "com.proxy" to DIRECT),
             home = Home(tailscale = true, subnets = listOf("192.168.1.0/24")), prefs = Prefs(dnsRules = listOf(DnsRule("lan", "192.168.1.1", "ts"))))
-        for ((name, raw) in listOf("rules" to Compiler.compile(Compiler.Input(s, links(s), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db")), "socks" to Compiler.compile(socksInput(socks)))) {
+        val both = example.copy(home = example.home.copy(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = key, nbSuffixAllowed = "example.org"))
+        for ((name, raw) in listOf("rules" to Compiler.compile(Compiler.Input(s, links(s), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db")), "socks" to Compiler.compile(socksInput(socks)),
+            "both" to Compiler.compile(Compiler.Input(both, links(both), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", nbNets = Compiler.NbNets("100.101.0.0/16"))))) {
             val f = java.io.File.createTempFile("rules", ".json")
             try {
                 f.writeText(raw)

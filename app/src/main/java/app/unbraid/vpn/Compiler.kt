@@ -627,6 +627,27 @@ object Compiler {
                             add(JsonObject(ask + obj("match_response" to true, "action" to "respond")))
                             add(JsonObject(ask + obj("action" to "reject")))
                         }
+                        // NetBird can answer for a new map before the phone has its routes. Give an app a peer's
+                        // address only if the first address rule for it in this config sends it to NetBird.
+                        if (server == "dns-netbird") {
+                            val ask = listOf(names, obj("inbound" to arr("tun"), "query_type" to arr("A")))
+                            // A record under the same domain may point anywhere. NetBird leaves peers out of this list.
+                            val domains = nbDomains(s.home)
+                            val records = s.home.nbDns.filter { r -> r.servers.isEmpty() && domains.any { r.names.removePrefix("*.").endsWith(".$it") } }
+                                .map { DnsRule(it.names, "", DnsRules.VIA_NB) }
+                            if (records.isNotEmpty()) add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(ask + obj(*named(records))), "server" to server))
+                            add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(ask),
+                                "action" to "evaluate", "server" to server, "disable_optimistic_cache" to true))
+                            for (r in network) {
+                                val inside = obj("match_response" to true, "ip_cidr" to r.getValue("ip_cidr"))
+                                add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(ask + inside),
+                                    "action" to if (r["outbound"] == JsonPrimitive(NB_TAG)) "respond" else "reject"))
+                            }
+                            // An answer without an address is still NetBird's to give.
+                            add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(ask + obj("match_response" to true, "ip_accept_any" to true)), "action" to "reject"))
+                            add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(ask + obj("match_response" to true)), "action" to "respond"))
+                            add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(ask), "action" to "reject"))
+                        }
                         add(JsonObject(names + ("server" to JsonPrimitive(server))))
                     }
                     // The user's own rules, after the tailnet's and before the local network's and the stand-ins: an

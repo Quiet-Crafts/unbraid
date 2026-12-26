@@ -71,6 +71,38 @@ class NetbirdRoutingTest {
         for (h in listOf(home.copy(netbird = false), home.copy(nbPrivateKey = null))) assertEquals("dns-r-nl", asked(input(setup.copy(home = h)), "nas.netbird.cloud"))
     }
 
+    /** A peer on a new map gets no address until the phone's rules take it to NetBird. */
+    @Test fun aPeerWaitsForItsNetwork() {
+        for (ts in listOf(false, true)) {
+            val s = setup.copy(defaultRoute = DIRECT, home = home.copy(tailscale = ts))
+            for (nets in listOf(NbNets(), NbNets("100.102.0.0/16"), NbNets("100.101.0.0/16"))) {
+                val i = input(s, nets)
+                val dns = Json.parseToJsonElement(Compiler.compile(i)).jsonObject["dns"]!!.jsonObject
+                val ready = nets.own == "100.101.0.0/16"
+                assertEquals(if (ready) "dns-netbird" else "reject", RoutingProbe.lookup(dns, "com.a", "nas.netbird.cloud", "A"))
+                assertEquals(if (ready) Compiler.NB_TAG else RestoreTraffic.REJECT, RestoreTraffic.connect(config(i), app, "nas.netbird.cloud", "100.101.0.7")!!.exit)
+                assertEquals("nxdomain", RoutingProbe.lookup(dns, "com.a", "gone.netbird.cloud", "A") { _, _, _ -> RoutingProbe.Answer.Nxdomain })
+            }
+        }
+    }
+
+    /** NetBird answers its own records under the peers' domain too. The address decides where the connection goes. */
+    @Test fun aRecordUnderThePeersDomainCanPointAnywhere() {
+        val s = setup.copy(prefs = Prefs(lan = true), home = home.copy(wg = peer("10.6.0.0/24"), nbSuffixAllowed = "mesh.example",
+            nbDns = listOf(TsDnsRoute("web.apps.mesh.example", emptyList()), TsDnsRoute("*.dev.apps.mesh.example", emptyList()))))
+        for (nets in listOf(NbNets(), NbNets("100.101.0.0/16"), NbNets("10.20.0.0/16"))) {
+            val c = config(input(s, nets))
+            for (name in listOf("web.apps.mesh.example", "box.dev.apps.mesh.example")) {
+                assertEquals("dns-netbird", RestoreTraffic.lookup(c, app, name, "A")!!.tag)
+                assertEquals("r-nl", RestoreTraffic.connect(c, app, name, "192.0.2.3")!!.exit)
+                assertEquals("home-wg", RestoreTraffic.connect(c, app, name, "10.6.0.3")!!.exit)
+                assertEquals("direct", RestoreTraffic.connect(c, app, name, "192.168.1.3")!!.exit)
+            }
+            assertEquals(if (nets.own == "10.20.0.0/16") Compiler.NB_TAG else RestoreTraffic.REJECT,
+                RestoreTraffic.connect(c, app, "nas.mesh.example", "10.20.0.7")!!.exit)
+        }
+    }
+
     /** A server of your own can name any domain: only the one the user said yes to is NetBird's, and never a shared or a Tailscale one. */
     @Test fun anotherDomainNeedsTheUsersYes() {
         val yes = setup.copy(home = home.copy(nbSuffixAllowed = "mesh.example"))
