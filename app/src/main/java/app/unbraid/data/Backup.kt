@@ -844,7 +844,8 @@ private fun Setup.mergeBackup(source: Setup, keepAs: String?, now: Long, keys: B
         val id = if (there == null) s.id else if (there == s) { sv[s.id] = s.id; return@mapNotNull null } else fresh("s", serverIds)
         sv[s.id] = id; serverIds += id; s.copy(id = id)
     }
-    val routeIds = r.routes.map { it.id }.toMutableSet()
+    // An entry gone from the backup keeps its id to itself: the route that names it stays blocked, as it was.
+    val routeIds = r.routes.flatMap { listOfNotNull(it.id, it.via) }.toMutableSet()
     val rt = HashMap<String, String>()
     val pins = HashMap<String, Location>()
     val addRoutes = used.mapNotNull { x ->
@@ -855,7 +856,7 @@ private fun Setup.mergeBackup(source: Setup, keepAs: String?, now: Long, keys: B
         val same = there != null && Backup.shown(c.copy(loc = Backup.bare(c.loc))).let { f -> there == f || (f.own == null && there.copy(own = null) == f) }
         // Shared, it keeps the pin this phone trusts (address and key from the provider's list), not the file's name alone.
         if (same) { rt[x.id] = x.id; Backup.shown(c.loc).let { if (it != there!!.loc) pins[x.id] = it }; return@mapNotNull null }
-        val id = if (there == null) x.id else fresh("r", routeIds)
+        val id = if (x.id !in routeIds) x.id else fresh("r", routeIds)
         rt[x.id] = id; routeIds += id; c.copy(id = id)
     }
     // More than a setup may hold would restore, then fail every backup of it: counted as a backup without keys holds it,

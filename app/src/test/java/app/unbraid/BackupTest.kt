@@ -417,6 +417,11 @@ class BackupTest {
         // An entry already gone here stays gone: the route stays blocked, never through one of the backup's.
         val l = r.route(kept.apps["org.example.y"])!!
         assertNull(r.route(l.via)); assertNotNull(r.viaProblem(l))
+        // Nor does one gone from the backup come back as a route kept here under its id.
+        val broken = Setup(routes = listOf(exit.copy(via = "nl")), defaultRoute = "ex", servers = listOf(OwnServer("s9", wg = exit.wg)), version = VERSION)
+        val m = here.restoredFrom(broken, PREVIOUS, 0)!!
+        assertNull(m.route("nl")); assertNotNull(m.viaProblem(m.route("ex")!!))
+        assertEquals("nord", m.route(m.profiles.single { it.name == PREVIOUS }.defaultRoute)!!.loc.provider)
     }
 
     @Test fun keepingASetupWithoutProfilesKeepsEveryRouteItShows() {
