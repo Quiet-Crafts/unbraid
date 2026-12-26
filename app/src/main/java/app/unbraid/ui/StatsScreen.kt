@@ -119,7 +119,7 @@ import java.util.Locale
 // The Stats tab: a hub of five tiles, each opening its section; the speed test and its history hang off
 // Live and Tunnels. Everything is read from the local stats file; nothing exists while stats are off.
 
-private enum class Period(val label: String) { Day("Day"), Week("Week"), Month("Month") }
+internal enum class Period(val label: String) { Day("Day"), Week("Week"), Month("Month") }
 
 /** An exit as stats show it: the route's current look if it still exists, else the label it had when used. */
 private data class Ex(val id: String, val code: String, val name: String, val via: String, val color: Color)
@@ -241,10 +241,14 @@ private fun LocalDate.startMs() = atStartOfDay(ZoneId.systemDefault()).toInstant
 
 private fun Long.local(f: DateTimeFormatter) = Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).format(f)
 
-private fun rangeLabel(p: Period, today: LocalDate): String {
+internal fun rangeLabel(p: Period, today: LocalDate): String {
     val (a, b) = range(p, today)
     val f = DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())
-    return when (p) { Period.Day -> "Today · ${today.format(f)}"; else -> "${a.dayOfMonth}–${b.format(f)}" }.uppercase()
+    return when {
+        p == Period.Day -> "Today · ${today.format(f)}"
+        a.month != b.month -> "${a.format(f)}–${b.format(f)}"
+        else -> "${a.dayOfMonth}–${b.format(f)}"
+    }.uppercase()
 }
 
 private fun load(p: Period, ui: Ui): View {

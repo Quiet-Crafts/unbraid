@@ -4,7 +4,9 @@ import androidx.compose.ui.graphics.Color
 import app.unbraid.data.DIRECT
 import app.unbraid.stats.SpeedTest
 import app.unbraid.stats.Stats
+import app.unbraid.ui.Period
 import app.unbraid.ui.appLabel
+import app.unbraid.ui.rangeLabel
 import app.unbraid.ui.dataSummary
 import app.unbraid.ui.flowParts
 import app.unbraid.ui.heatAlpha
@@ -35,6 +37,13 @@ class StatsFixesTest {
         assertEquals("The test couldn't finish. Check the connection and try again.", SpeedTest.failText(flowed = true))
         assertEquals("M-Lab's test server can't be reached through it. Not in the totals.", SpeedTest.legFailText("download", flowed = false))
         assertEquals("Stopped during the upload: the route stopped answering. Not in the totals.", SpeedTest.legFailText("upload", flowed = true))
+    }
+
+    @Test fun aWeekAcrossNewYearNamesBothMonths() {
+        val monday = LocalDate.of(2026, 12, 28)
+        val f = DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())
+        assertEquals("${monday.format(f)}–${monday.plusDays(6).format(f)}".uppercase(), rangeLabel(Period.Week, monday))
+        assertEquals("21–${monday.minusDays(1).format(f)}".uppercase(), rangeLabel(Period.Week, monday.minusDays(1)))
     }
 
     @Test fun theAllowanceChecksFitWithoutCounting() {
