@@ -1530,10 +1530,10 @@ index 0000000..5f2f851
 +}
 diff --git a/protocol/netbird/status.go b/protocol/netbird/status.go
 new file mode 100644
-index 0000000..f373384
+index 0000000..e3c0f32
 --- /dev/null
 +++ b/protocol/netbird/status.go
-@@ -0,0 +1,347 @@
+@@ -0,0 +1,349 @@
 +package netbird
 +
 +import (
@@ -1731,6 +1731,8 @@ index 0000000..f373384
 +}
 +
 +func (s *Status) addExitNodes(nodes []embed.ExitNode, names map[string]string, connected map[string]bool) {
++	// The recorder iterates a map. The app compares the finished peer lists in order.
++	slices.SortFunc(s.Peers, func(a, b Peer) int { return strings.Compare(a.Key, b.Key) })
 +	for _, n := range nodes {
 +		x := ExitNode{ID: n.ID, Selected: n.Selected}
 +		for _, k := range n.Peers {
@@ -1880,4 +1882,33 @@ index 0000000..f373384
 +		return 0, err
 +	}
 +	return client.Ping(ctx, addr)
++}
+diff --git a/protocol/netbird/status_test.go b/protocol/netbird/status_test.go
+new file mode 100644
+index 0000000..b696ab5
+--- /dev/null
++++ b/protocol/netbird/status_test.go
+@@ -0,0 +1,23 @@
++package netbird
++
++import (
++	"slices"
++	"testing"
++
++	"github.com/netbirdio/netbird/client/embed"
++)
++
++func TestPeerOrder(t *testing.T) {
++	a, b := Peer{Key: "a", Connected: true}, Peer{Key: "b", Handshake: 123}
++	for _, peers := range [][]Peer{{b, a}, {a, b}} {
++		s := Status{Peers: peers}
++		s.addExitNodes(nil, nil, nil)
++		if !slices.Equal(s.Peers, []Peer{a, b}) {
++			t.Fatalf("no exits: %v", s.Peers)
++		}
++		s.addExitNodes([]embed.ExitNode{{Peers: []string{"b"}}}, nil, nil)
++		if s.Peers[0].Exit || !s.Peers[1].Exit {
++			t.Fatalf("with exit: %v", s.Peers)
++		}
++	}
 +}
