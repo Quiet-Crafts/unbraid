@@ -123,6 +123,12 @@ class InboundScreenTest {
         assertEquals("$before Block has one exception while Let devices reach this phone is on: see its help in Settings, Tailscale.", blockNote(text, inbound = true))
     }
 
+    @Test fun thePowerTipCountsBlockAsProtection() {
+        val tip = tourBody(TourStop.Power, true, inbound = false)
+        assertTrue(tip.contains("Block counts as protection"))
+        assertTrue(tip.contains("everything on Direct and no home tunnel"))
+    }
+
     /** The tour's two sentences about Block: word for word as in 3.7.4, and not absolute while the switch is on. Its other stops never change. */
     @Test fun theTourSaysAtAllOnlyWhileTheSwitchIsOff() {
         val pick = "Tap any app to pick its route. Direct skips the VPN, Block gives it no connection"
