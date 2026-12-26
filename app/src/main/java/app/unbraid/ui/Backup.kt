@@ -198,7 +198,7 @@ class RestoreGate {
             }
             val peers = mutableMapOf<String, Set<String>>()
             val notes = RestoreTraffic.notes(checked(a.here), checked(next), { pkg -> peers.getOrPut(pkg) { kin(pkg) } }, tick,
-                app.unbraid.vpn.NbStatus.parse(Unbraid.store.nbMap(a.here.home.nbAccount)).networks)
+                a.here.home.nbAccount?.let { app.unbraid.vpn.NbStatus.parse(Unbraid.store.nbMap(it)).networks } ?: app.unbraid.vpn.Compiler.NbNets())
             val pending = next.resolveWaiting(now, ::seen)
             val unresolved = (pending.profiles + pending.live).flatMap { profile ->
                 profile.appSigners.filter { (pkg, pin) ->
