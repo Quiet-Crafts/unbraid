@@ -1,5 +1,5 @@
 diff --git a/device/allowedips.go b/device/allowedips.go
-index 5e809a1..630b27a 100644
+index 5e809a1..09e5d4f 100644
 --- a/device/allowedips.go
 +++ b/device/allowedips.go
 @@ -12,6 +12,7 @@ import (
@@ -26,7 +26,7 @@ index 5e809a1..630b27a 100644
  		}
  		if node.bitAtByte == size {
  			break
-@@ -201,15 +202,24 @@ func (node *trieEntry) lookup(ip []byte) *Peer {
+@@ -201,15 +202,28 @@ func (node *trieEntry) lookup(ip []byte) *Peer {
  		bit := node.choose(ip)
  		node = node.child[bit]
  	}
@@ -40,19 +40,23 @@ index 5e809a1..630b27a 100644
  	mutex sync.RWMutex
 +	// noDefault are networks whose addresses never fall back to a default route ([Device.SetNoDefault]).
 +	noDefault []netip.Prefix
-+	// noDefaultFull: there were more than [maxNoDefault], so no private address falls back to a default route.
-+	noDefaultFull bool
++	// One entry per /16 past the bound: at most 337 for the private IPv4 ranges and 512 for IPv6.
++	overflow4, overflow6 map[uint16]overflowNetwork
  }
  
++// Within each /16, require the longest match only inside the smallest prefix covering the networks that didn't fit.
++type overflowNetwork struct {
++	network netip.Prefix
++	bits    uint8
++}
++
 +// maxNoDefault bounds [AllowedIPs.noDefault], which a server's network maps fill and every packet walks.
 +const maxNoDefault = 1024
-+
-+var sharedRange = netip.MustParsePrefix("100.64.0.0/10")
 +
  func (table *AllowedIPs) EntriesForPeer(peer *Peer, cb func(prefix netip.Prefix) bool) {
  	table.mutex.RLock()
  	defer table.mutex.RUnlock()
-@@ -319,14 +329,48 @@ func (table *AllowedIPs) insertLocked(prefix netip.Prefix, peer *Peer) {
+@@ -319,14 +333,69 @@ func (table *AllowedIPs) insertLocked(prefix netip.Prefix, peer *Peer) {
  	}
  }
  
@@ -68,7 +72,25 @@ index 5e809a1..630b27a 100644
 +		case len(device.allowedips.noDefault) < maxNoDefault:
 +			device.allowedips.noDefault = append(device.allowedips.noDefault, network)
 +		default:
-+			device.allowedips.noDefaultFull = true
++			entries := &device.allowedips.overflow4
++			if network.Addr().Is6() {
++				entries = &device.allowedips.overflow6
++			}
++			if *entries == nil {
++				*entries = make(map[uint16]overflowNetwork)
++			}
++			ip := network.Addr().AsSlice()
++			first := binary.BigEndian.Uint16(ip)
++			for i := range 1 << max(0, 16-network.Bits()) {
++				key := first + uint16(i)
++				old := (*entries)[key]
++				cover := network
++				if old.network.IsValid() {
++					common := commonBits(ip, old.network.Addr().AsSlice())
++					cover = netip.PrefixFrom(network.Addr(), min(network.Bits(), old.network.Bits(), int(common))).Masked()
++				}
++				(*entries)[key] = overflowNetwork{cover, max(old.bits, uint8(network.Bits()))}
++			}
 +		}
 +	}
 +}
@@ -77,8 +99,11 @@ index 5e809a1..630b27a 100644
 +	peer, cidr := root.lookup(ip)
 +	if peer != nil && len(table.noDefault) > 0 {
 +		addr, _ := netip.AddrFromSlice(ip)
-+		// Under 7 bits is a default route or a half of one: no private network is that wide.
-+		if table.noDefaultFull && cidr < 7 && (addr.IsPrivate() || sharedRange.Contains(addr)) {
++		entries := table.overflow4
++		if addr.Is6() {
++			entries = table.overflow6
++		}
++		if entry := entries[binary.BigEndian.Uint16(ip)]; cidr < entry.bits && entry.network.Contains(addr) {
 +			return nil
 +		}
 +		for _, network := range table.noDefault {
@@ -104,10 +129,10 @@ index 5e809a1..630b27a 100644
  		panic(errors.New("looking up unknown address type"))
  	}
 diff --git a/device/allowedips_test.go b/device/allowedips_test.go
-index a4b08a3..cf0512b 100644
+index a4b08a3..17b344a 100644
 --- a/device/allowedips_test.go
 +++ b/device/allowedips_test.go
-@@ -302,3 +302,81 @@ func TestTrieIPv6(t *testing.T) {
+@@ -302,3 +302,158 @@ func TestTrieIPv6(t *testing.T) {
  	remove(a, 0x24446800, 0xf0e40800, 0xeeaebeef, 0, 98)
  	assertNEQ(a, 0x24446800, 0xf0e40800, 0xeeaebeef, 0x10101010)
  }
@@ -188,6 +213,83 @@ index a4b08a3..cf0512b 100644
 +	if table.Lookup(last.AsSlice()) != nil || table.Lookup(netip.MustParseAddr("192.0.2.1").AsSlice()) != exit {
 +		t.Fatal("past the bound")
 +	}
++}
++
++func TestRouteSelectionWithLargeMaps(t *testing.T) {
++	device := &Device{}
++	table := &device.allowedips
++	wide, narrow := &Peer{}, &Peer{}
++	table.Insert(netip.MustParsePrefix("10.0.0.0/8"), wide)
++	table.Insert(netip.MustParsePrefix("fd00::/8"), wide)
++	var networks []netip.Prefix
++	for i := range maxNoDefault + 1 {
++		networks = append(networks, netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(i >> 8), byte(i), 0}), 24))
++	}
++	device.SetNoDefault(networks)
++	last := networks[len(networks)-1]
++	v6 := netip.MustParsePrefix("fd00:1::/64")
++	device.SetNoDefault([]netip.Prefix{v6})
++	for _, p := range []netip.Prefix{last, v6} {
++		table.Insert(p, narrow)
++		if table.Lookup(p.Addr().AsSlice()) != narrow {
++			t.Errorf("%s: no router", p)
++		}
++		table.RemoveByPeer(narrow)
++		if table.Lookup(p.Addr().AsSlice()) != nil {
++			t.Errorf("%s: fell back to the wider network", p)
++		}
++		table.Insert(p, narrow)
++		if table.Lookup(p.Addr().AsSlice()) != narrow {
++			t.Errorf("%s: no router after it came back", p)
++		}
++	}
++}
++
++// A private route past the bound doesn't take public addresses away from the exit, or a neighbour from its router.
++func TestOtherNetworksPastTheBound(t *testing.T) {
++	device := &Device{}
++	table := &device.allowedips
++	exit, router, host := &Peer{}, &Peer{}, &Peer{}
++	table.Insert(netip.MustParsePrefix("0.0.0.0/0"), exit)
++	table.Insert(netip.MustParsePrefix("10.0.0.0/8"), router)
++	table.Insert(netip.MustParsePrefix("10.252.0.0/16"), router)
++	table.Insert(netip.MustParsePrefix("192.168.2.0/24"), router)
++	table.Insert(netip.MustParsePrefix("fd00:2::/64"), router)
++	var networks []netip.Prefix
++	for i := range maxNoDefault {
++		networks = append(networks, netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(i >> 8), byte(i), 0}), 24))
++	}
++	device.SetNoDefault(networks)
++	for _, s := range []string{
++		"172.19.1.2/32", "10.253.0.0/24", "192.168.1.2/32", "192.168.1.3/32", "100.101.1.2/32", "fd00:1::2/128",
++	} {
++		p := netip.MustParsePrefix(s)
++		device.SetNoDefault([]netip.Prefix{p})
++		table.Insert(p, host)
++	}
++	check := func(ip string, want *Peer) {
++		t.Helper()
++		if table.Lookup(netip.MustParseAddr(ip).AsSlice()) != want {
++			t.Errorf("%s: wrong peer", ip)
++		}
++	}
++	check("172.64.1.2", exit)
++	check("192.0.2.1", exit)
++	check("100.128.1.2", exit)
++	check("10.252.1.2", router)
++	check("192.168.2.1", router)
++	check("fd00:2::1", router)
++	check("172.19.1.2", host)
++	table.RemoveByPeer(host)
++	check("172.19.1.2", nil)
++	check("10.253.1.2", router)
++	check("10.253.0.2", nil)
++	check("192.168.1.2", nil)
++	check("192.168.1.3", nil)
++	device.SetNoDefault([]netip.Prefix{netip.MustParsePrefix("100.64.0.0/10")})
++	check("100.64.0.1", nil)
++	check("100.127.255.254", nil)
++	check("100.128.1.2", exit)
 +}
 diff --git a/tun/netstack/tun.go b/tun/netstack/tun.go
 index eb4d2a7..27ac9ed 100644
