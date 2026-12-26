@@ -138,9 +138,13 @@ private fun devicesSub(dir: app.unbraid.vpn.TsDirectory?, on: Boolean, name: Str
     else -> "This phone and ${dir.others} ${if (dir.others == 1) "other" else "others"} · ${dir.online} $connected"
 }
 
-/** What signing out of Tailscale does; [restarts] the engine for the other routes, or [stops] the running or paused VPN too, with every other route ([lockdown]: apps then go offline). */
-internal fun tsSignOutText(stops: Boolean, lockdown: Boolean, restarts: Boolean = false) = "Tailscale exit routes are removed. Their apps follow the default route." +
-    if (restarts) " Your other routes stay on; connections start again once." else if (!stops) "" else " $APP also turns off, your other routes with it. Until you connect again, apps ${if (lockdown) "have no internet" else "use your normal connection"}."
+/** What signing out of Tailscale does; [restarts] the engine for the other routes, or [stops] the running or paused VPN too, with every other route ([lockdown]: unknown until connected). */
+internal fun tsSignOutText(stops: Boolean, lockdown: Boolean?, restarts: Boolean = false) = "Tailscale exit routes are removed. Their apps follow the default route." +
+    if (restarts) " Your other routes stay on; connections start again once." else if (!stops) "" else " $APP also turns off, your other routes with it. Until you connect again, apps " + when (lockdown) {
+        true -> "have no internet."
+        false -> "use your normal connection."
+        null -> "have no internet if Android's Block connections without VPN setting is on. Otherwise they use your normal connection."
+    }
 
 /**
  * While a route uses a Tailscale exit node and this phone isn't signed in: only the sign-in pages of the server skip the
@@ -1190,7 +1194,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
         "tsout" -> Prompt("Sign out of Tailscale?", "Sign out", { dialog = null; ui.signOutTailscale()?.let { ui.notice.value = it.text } }, { dialog = null }, danger = true) {
             val runs = app.unbraid.vpn.signOutStopsVpn(setup.tailscale, vpn.tsRouting) && vpn.phase != Phase.Off
             val stays = app.unbraid.vpn.signOutKeepsVpn(vpn.phase, withoutTailscale(setup))
-            Text(tsSignOutText(runs && !stays, vpn.lockdown, restarts = runs && stays), style = Type.sub)
+            Text(tsSignOutText(runs && !stays, vpn.lockdown.takeUnless { vpn.phase == Phase.Connecting }, restarts = runs && stays), style = Type.sub)
         }
         // Asked for a phone that can turn it on: a sign-out meanwhile takes the question away.
         "inbound" -> if (page == "tailscale" && home.tailscale && tsShown != null) InboundSheet({ dialog = null; ui.setInbound(true) }, { dialog = null }) else LaunchedEffect(Unit) { dialog = null }

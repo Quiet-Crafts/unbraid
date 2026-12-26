@@ -25,6 +25,12 @@ class TsSignOutTest {
         assertTrue("turns off" in tsSignOutText(true, true) && "no internet" in tsSignOutText(true, true))
     }
 
+    @Test fun whileConnectingTheDialogExplainsBothAndroidSettings() {
+        val text = tsSignOutText(true, null)
+        assertTrue("Block connections without VPN" in text && "no internet" in text && "Otherwise" in text)
+        assertFalse("normal connection" in tsSignOutText(false, null))
+    }
+
     /** With another route, a home tunnel or a Block left, a connected VPN goes on without Tailscale; with nothing left, or paused, it stops as before. */
     @Test fun theVpnGoesOnForWhatIsLeft() {
         val on = app.unbraid.vpn.VpnState.Phase.On
