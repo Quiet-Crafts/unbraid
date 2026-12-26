@@ -2,6 +2,9 @@ package app.unbraid.ui
 
 import app.unbraid.APP
 import app.unbraid.BuildConfig
+import app.unbraid.Unbraid
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.text.font.FontWeight
@@ -77,7 +80,7 @@ import kotlin.math.sin
 /**
  * First start: the idea, (in the GitHub build) the update question, on unless changed, the four places, then the terms.
  * [fresh] false = someone updating from before the terms: only the terms page, as "One thing first". Close skips to the
- * terms, saving the update choice as it stands ([answer]); it never skips the terms.
+ * terms. Only tapping a choice changes the update setting.
  */
 @Composable
 fun Welcome(fresh: Boolean, answer: (Boolean) -> Unit, accept: () -> Unit) {
@@ -85,15 +88,18 @@ fun Welcome(fresh: Boolean, answer: (Boolean) -> Unit, accept: () -> Unit) {
     val last = pages.lastIndex
     var page by rememberSaveable { mutableIntStateOf(if (fresh) 0 else last) }
     var agreed by rememberSaveable { mutableStateOf(false) }
-    // On unless changed. Saved when the page is left or a choice tapped.
-    var check by rememberSaveable { mutableStateOf(true) }
-    val id = pages[page]
+    var check by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(Unit) {
+        if (fresh && BuildConfig.UPDATE_CHECK && check == null) {
+            val saved = withContext(Dispatchers.IO) { Unbraid.store.updates.enabled }
+            if (check == null) check = saved
+        }
+    }
     BackHandler(fresh && page > 0) { page-- }
     val motion = MaterialTheme.motionScheme
     Column(Modifier.fillMaxSize().background(Ink.ground).windowInsetsPadding(WindowInsets.systemBars)) {
         Box(Modifier.height(56.dp).padding(start = 4.dp, top = 4.dp), Alignment.CenterStart) {
-            // From the first page, skipping stops at the update question until it is answered, then at the terms.
-            if (fresh && page < last) IconTap(Icons.close, "Skip the introduction", { if ("updates" in pages) answer(check); page = last })
+            if (fresh && page < last) IconTap(Icons.close, "Skip the introduction", { page = last })
         }
         AnimatedContent(page, Modifier.weight(1f), transitionSpec = { fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) }, label = "welcome") { p ->
             val now = pages[p]
@@ -114,8 +120,8 @@ fun Welcome(fresh: Boolean, answer: (Boolean) -> Unit, accept: () -> Unit) {
                         UpdateFacts()
                         Gap(24.dp)
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Choice("Check for updates", "A notification and a card on Routes when a new version is out", check) { check = true; answer(true) }
-                            Choice("Don\u2019t check", "Nothing is checked. You can turn it on later in Settings", !check) { check = false; answer(false) }
+                            Choice("Check for updates", "A notification and a card on Routes when a new version is out", check == true) { check = true; answer(true) }
+                            Choice("Don\u2019t check", "Nothing is checked. You can turn it on later in Settings", check == false) { check = false; answer(false) }
                         }
                     }
                     "places" -> {
@@ -131,7 +137,7 @@ fun Welcome(fresh: Boolean, answer: (Boolean) -> Unit, accept: () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (fresh) Progress(pages.size, page, Modifier.weight(1f)) else Spacer(Modifier.weight(1f))
             if (fresh && page > 0) IconTap(Icons.back, "Back", { page-- }, background = Ink.surfaceHigh)
-            if (page < last) NextPill("Next", { if (id == "updates") answer(check); page++ })
+            if (page < last) NextPill("Next", { page++ })
             else NextPill("Accept and continue", accept, enabled = agreed)
         }
     }
