@@ -9,6 +9,7 @@ import app.unbraid.ui.dataSummary
 import app.unbraid.ui.flowParts
 import app.unbraid.ui.heatAlpha
 import app.unbraid.ui.heatSummary
+import app.unbraid.ui.liveSummary
 import app.unbraid.ui.weekSummary
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -124,6 +125,13 @@ class StatsFixesTest {
         assertEquals(levels.sorted(), levels)
         assertEquals(levels.size, levels.toSet().size)
         assertTrue(levels.zipWithNext().all { (a, b) -> b - a >= 0.15f })
+    }
+
+    @Test fun liveNamesAnEarlierBurstAfterTheRouteGoesQuiet() {
+        val samples = FloatArray(60)
+        samples[39] = 4_000_000f
+        assertEquals("Now 0 kbps · peak 4.0 Mbps 20 s ago", liveSummary(samples))
+        assertEquals("Now 0 kbps · peak 0 kbps", liveSummary(FloatArray(60)))
     }
 
     @Test fun chartDescriptionsCarryFigures() {

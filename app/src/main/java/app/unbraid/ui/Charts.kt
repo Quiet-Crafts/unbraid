@@ -145,12 +145,13 @@ fun LiveArea(series: List<Pair<FloatArray, Color>>, cap: Float, unit: String, su
     val tm = rememberTextMeasurer()
     val reveal by drawIn() // sweeps in from the left once, like every chart; new samples then update in place
     Canvas(Modifier.fillMaxWidth().height(height).semantics { contentDescription = summary }.drawWithContent { if (reveal >= 1f) drawContent() else clipRect(right = size.width * reveal) { this@drawWithContent.drawContent() } }.graphicsLayer {}) {
-        val gutter = 48.dp.toPx()
-        val w = size.width - gutter
+        val scale = "${scaleText(cap)} $unit"
+        val top = tm.measure(scale, TextStyle(fontFamily = Mono, fontSize = 12.sp)).size.height + 4.dp.toPx()
+        val w = size.width - 24.dp.toPx()
         val n = series.firstOrNull()?.first?.size ?: return@Canvas
         val acc = FloatArray(n)
         val x = { i: Int -> w * i / (n - 1) }
-        val y = { v: Float -> size.height - size.height * (v / cap).coerceIn(0f, 1f) }
+        val y = { v: Float -> size.height - (size.height - top) * (v / cap).coerceIn(0f, 1f) }
         series.forEach { (s, c) ->
             val path = Path().apply {
                 moveTo(x(0), y(acc[0] + s[0]))
@@ -159,6 +160,7 @@ fun LiveArea(series: List<Pair<FloatArray, Color>>, cap: Float, unit: String, su
                 close()
             }
             drawPath(path, c.copy(alpha = 0.85f))
+            drawPath(path, Ink.hero, style = Stroke(1.dp.toPx()))
             for (i in 0 until n) acc[i] += s[i]
         }
         val outline = Path().apply { moveTo(x(0), y(acc[0])); for (i in 1 until n) lineTo(x(i), y(acc[i])) }
@@ -166,7 +168,7 @@ fun LiveArea(series: List<Pair<FloatArray, Color>>, cap: Float, unit: String, su
         drawCircle(Ink.text, 4.dp.toPx(), Offset(w, y(acc[n - 1])))
         drawLine(Ink.line, Offset(0f, size.height), Offset(w, size.height), 1.dp.toPx())
         // Unit on the top label, as on the bar charts; a bare 0 at the bottom keeps clear of the now-dot.
-        label(tm, "${scaleText(cap)} $unit", Offset(size.width, 0f), end = true)
+        label(tm, scale, Offset(size.width, 0f), end = true)
         label(tm, "0", Offset(size.width, size.height), end = true, above = true)
     }
 }

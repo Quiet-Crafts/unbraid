@@ -638,6 +638,14 @@ private fun niceCeil(x: Double): Double {
 /** The unit a chart of byte counts up to [max] reads best in, with its divisor. */
 private fun unitFor(max: Long): Pair<Double, String> = when { max >= GB -> GB to "GB"; max >= 1_000_000 -> 1e6 to "MB"; else -> 1e3 to "kB" }
 
+/** The last reading and the peak of the last minute, even after the route has gone quiet. */
+internal fun liveSummary(samples: FloatArray): String {
+    val speed = { bps: Float -> rate(bps.toLong()).let { "${it.first} ${it.second}" } }
+    val peak = samples.indices.maxBy { samples[it] }
+    val ago = samples.lastIndex - peak
+    return "Now ${speed(samples.last())} · peak ${speed(samples[peak])}" + if (ago > 0 && samples[peak] > 0f) " $ago s ago" else ""
+}
+
 @Composable
 private fun Live(v: View, go: (String?) -> Unit) {
     val live by Stats.live.collectAsStateWithLifecycle()
@@ -653,14 +661,26 @@ private fun Live(v: View, go: (String?) -> Unit) {
             val cap = niceCeil(maxTotal / 1e6).coerceAtLeast(1.0).toFloat()
             Hero("Download · now", rate(live.downNow).first, rate(live.downNow).second, "↑ ${rate(live.upNow).let { "${it.first} ${it.second}" }} upload · every second") {
                 LiveArea(ids.map { id -> down.getValue(id).let { a -> FloatArray(a.size) { a[it] / 1e6f } } to (v.exits[id]?.color ?: Ink.faint) }, cap, "Mbps",
-                    "Download per route, last minute: " + ids.joinToString { "${v.exits[it]?.name} ${mbps(down[it]?.last()?.toLong() ?: 0)} Mbps" })
-                Row(Modifier.fillMaxWidth().padding(end = 48.dp)) { listOf("−60 s", "−30 s", "now").forEachIndexed { i, t -> Text(t, style = Type.code.copy(fontSize = 12.sp), color = Ink.dim, modifier = Modifier.weight(1f), textAlign = when (i) { 0 -> TextAlign.Start; 1 -> TextAlign.Center; else -> TextAlign.End }) } }
+                    "Download per route, last minute: " + ids.joinToString { "${v.exits[it]?.name ?: it}: ${liveSummary(down.getValue(it))}" })
+                Row(Modifier.fillMaxWidth().padding(end = 24.dp)) { listOf("−60s", "−30s", "now").forEachIndexed { i, t -> Text(t, style = Type.code.copy(fontSize = 12.sp), color = Ink.dim, modifier = Modifier.weight(1f), textAlign = when (i) { 0 -> TextAlign.Start; 1 -> TextAlign.Center; else -> TextAlign.End }) } }
             }
         }
-        item(key = "perLabel") { SectionLabel("Per route · now") }
+        item(key = "perLabel") { SectionLabel("Per route · last minute") }
         items(ids.size) { i ->
             val ex = v.exits[ids[i]]
-            GroupRow(i, ids.size, ex?.name ?: ids[i], ex?.via, leading = { Chip(ex) }, trailing = { Num(listOf(rate(down[ids[i]]?.last()?.toLong() ?: 0)), 18) })
+            val samples = down.getValue(ids[i])
+            Column(Modifier.padding(horizontal = Gutter, vertical = 1.dp).fillMaxWidth().clip(groupShape(i, ids.size)).background(Ink.surface).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Chip(ex)
+                    Column {
+                        Text(ex?.name ?: ids[i], style = Type.body, color = Ink.text)
+                        ex?.let { Text(it.via, style = Type.caption, color = Ink.dim) }
+                    }
+                }
+                Spark(samples, ex?.color ?: Ink.text, Modifier.fillMaxWidth())
+                Text(liveSummary(samples), style = Type.sub, color = Ink.text)
+            }
         }
         item(key = "test") {
             Row(
