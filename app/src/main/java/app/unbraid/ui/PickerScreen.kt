@@ -113,6 +113,13 @@ internal fun nordOpening(l: Location?) = l?.group?.takeIf { it != "legacy_standa
 internal fun nordLabels(group: String?, protocol: String?) =
     (NordGroups.firstOrNull { it.first == group }?.second ?: "Other") to (Nord.protocols.firstOrNull { it.first == protocol }?.second ?: "Other")
 
+/** A refused phone needs to sign in again even for a new route or a node named by hand. */
+internal fun nbExitSignIn(home: app.unbraid.data.Home, nb: app.unbraid.vpn.NbStatus?, route: app.unbraid.data.Route?) = when {
+    home.netbirdReady && (home.nbRefused || nb?.needsLogin == true) -> "NetBird's server refused this phone. Sign in again"
+    !home.netbirdReady && route?.nbExit != null -> "This phone isn't signed in to NetBird. Sign in"
+    else -> null
+}
+
 /** A city saved before regions were stored: Mullvad, IVPN and PIA can't tell which city it was, so it must be picked again. */
 // Also a pinned favourite saved without its server's address and key (before favourites kept them): star it again.
 private fun stale(l: Location) = l.provider != "nord" && l.city != null && l.region == null || l.pinned?.host?.isEmpty() == true
@@ -526,18 +533,14 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     }
 
     fun LazyListScope.netbird(list: List<app.unbraid.vpn.NbStatus.ExitNode>, typed: String? = null) {
-        val ready = setup.home.netbirdReady
-        val refused = ready && route?.nbExit != null && (setup.home.nbRefused || vpn.nb?.needsLogin == true)
-        if (!ready || refused) {
-            // A NetBird route on a phone that isn't signed in: say why nothing is offered, and where the sign-in is.
-            if (route?.nbExit != null) {
-                item(key = "nbLabel") { SectionLabel("NetBird exit node") }
-                item(key = "nbNote") { Caption((if (refused) "NetBird's server refused this phone. Sign in again" else "This phone isn't signed in to NetBird. Sign in") + ", or pick another exit for this route.", color = Ink.text) }
-                // In this order: opening Settings goes to its first page, and this names NetBird's after.
-                item(key = "nbSignIn") { GroupRow(0, 1, "Sign in to NetBird", "Opens Settings", onClick = { settings(); settingsNetbird(false) }, trailing = { Chevron() }) }
-            }
+        nbExitSignIn(setup.home, vpn.nb, route)?.let { why ->
+            item(key = "nbLabel") { SectionLabel("NetBird exit node") }
+            item(key = "nbNote") { Caption("$why, or pick another exit for this route.", color = Ink.text) }
+            // In this order: opening Settings goes to its first page, and this names NetBird's after.
+            item(key = "nbSignIn") { GroupRow(0, 1, "Sign in to NetBird", "Opens Settings", onClick = { settings(); settingsNetbird(false) }, trailing = { Chevron() }) }
             return
         }
+        if (!setup.home.netbirdReady) return
         val used = setup.nbReplacements(target, draft)
         item(key = "nbLabel") { SectionLabel("NetBird exit node") }
         val note = listOfNotNull(

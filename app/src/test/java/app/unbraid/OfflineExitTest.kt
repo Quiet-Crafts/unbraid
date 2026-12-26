@@ -75,6 +75,16 @@ class OfflineExitTest {
         assertTrue(routeWarning(false, false, gone = "NetBird")!!.startsWith("NetBird doesn't offer this exit node"))
     }
 
+    @Test fun aRefusedPhoneNeedsSignInForAnyNetbirdExit() {
+        val home = app.unbraid.data.Home(nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k")
+        val refused = app.unbraid.vpn.NbStatus("failed", needsLogin = true)
+        for (r in listOf(null, Route("other"), Route("nb", nbExit = "exit-home"))) {
+            assertTrue("Sign in again" in app.unbraid.ui.nbExitSignIn(home.copy(nbRefused = true), null, r).orEmpty())
+            assertTrue("Sign in again" in app.unbraid.ui.nbExitSignIn(home, refused, r).orEmpty())
+            assertNull(app.unbraid.ui.nbExitSignIn(home, null, r))
+        }
+    }
+
     /** A NetBird exit route says so when NetBird failed (a refused sign-in), and only then. */
     @Test fun aFailedNetbirdIsSaid() {
         val nb = Route("nb", nbExit = "exit-home")
