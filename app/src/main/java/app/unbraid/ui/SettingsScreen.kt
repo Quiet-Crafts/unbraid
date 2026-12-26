@@ -237,11 +237,16 @@ internal fun nbPageNote(ready: Boolean) = "This feature is new and experimental.
     if (ready) "To send apps' internet through one of your devices, choose it as a route's exit node in Routes. Not possible yet: networks shared by website name or with public addresses, and reaching this phone from your other devices."
     else "It connects this phone to your own devices and networks. If you run your own NetBird, change the server first. A setup key works with any server; browser sign-in works if your server offers it."
 
+/** The first key turns Reach on. A replacement keeps it off if the user turned it off. */
+internal fun nbKeyWait(s: app.unbraid.data.Setup) = "To sign in, turn on “Reach your NetBird network” or use a NetBird exit route.".takeIf {
+    s.home.netbirdReady && !s.home.netbird && s.activeRoutes.none { it.nbExit != null && it.via == null }
+}
+
 /** NetBird's sign-in: which way, and where. */
-internal fun nbSignedIn(home: app.unbraid.data.Home) = when {
-    home.nbBrowserSignIn != null -> "Signed in with your browser" to nbServerName(home.nbManagementUrl)
-    home.nbSetupKey != null -> "Setup key saved" to "Signs in to ${nbServerName(home.nbManagementUrl)} when $APP connects"
-    else -> "Signed in with a setup key" to "${nbServerName(home.nbManagementUrl)} · the key was erased after sign-in"
+internal fun nbSignedIn(s: app.unbraid.data.Setup) = when {
+    s.home.nbBrowserSignIn != null -> "Signed in with your browser" to nbServerName(s.home.nbManagementUrl)
+    s.home.nbSetupKey != null -> "Setup key saved" to (nbKeyWait(s) ?: "Signs in to ${nbServerName(s.home.nbManagementUrl)} when $APP connects")
+    else -> "Signed in with a setup key" to "${nbServerName(s.home.nbManagementUrl)} · the key was erased after sign-in"
 }
 
 /** The filter after [id] is chosen: the first choice also switches it on for VPN routes, so it works at once. */
@@ -885,13 +890,13 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     )
                     // Its server no longer takes this phone, or never did (a wrong key): the same phone signs in there again.
                     !home.netbirdReady || home.nbNew || failed -> listOfNotNull(
-                        nbSignedIn(home).let { (t, sub) -> Item(t, sub, icon = Icons.vpnKey) }.takeIf { home.nbSetupKey != null && nb?.state != "failed" },
+                        nbSignedIn(setup).let { (t, sub) -> Item(t, sub, icon = Icons.vpnKey) }.takeIf { home.nbSetupKey != null && nb?.state != "failed" },
                         Item("Server", nbServerName(home.nbManagementUrl), { dialog = "nbserver" }.takeIf { !home.netbirdReady || home.nbNew }, icon = Icons.dns, trailing = if (home.netbirdReady && !home.nbNew) null else ({ Chevron() })),
                         Item(if (home.netbirdReady && !home.nbNew) "Sign in again with your browser" else "Sign in with your browser", nbSign?.error ?: "Opens the sign-in page of ${nbServerName(home.nbManagementUrl)}", { signInNetbird() }, cta = true, icon = Icons.phone) { Icon(Icons.external, null, Modifier.size(20.dp), tint = Ink.dim) },
                         Item(if (home.netbirdReady) "Use another setup key" else "Sign in with a setup key", "No browser: paste a key", { tsKeyOpened = true; dialog = "nbkey" }, icon = Icons.vpnKey) { Chevron() }.takeIf { home.nbBrowserSignIn == null },
                         Item("This phone's name", "${home.nbHost ?: "unbraid"} · the name it gets in your NetBird network", { dialog = "nbname" }, icon = Icons.edit) { Chevron() }.takeIf { !home.netbirdReady || home.nbNew },
                     )
-                    else -> nbSignedIn(home).let { (t, sub) -> listOfNotNull(
+                    else -> nbSignedIn(setup).let { (t, sub) -> listOfNotNull(
                         Item(t, sub, icon = Icons.vpnKey),
                         Item("Devices", devicesSub(nbDir, vpn.phase == Phase.On, "NetBird", "connected"), { go("nbdevices") }, icon = Icons.phone) { Chevron() }.takeIf { setup.netbird },
                     ) }
@@ -1251,8 +1256,10 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
         "nbkey" -> if (!tsKeyOpened) LaunchedEffect(Unit) { dialog = null } else {
             var key by remember { mutableStateOf("") }
             val off = vpn.phase != Phase.On
-            Prompt("Sign in with a setup key", if (off) "Save key" else "Sign in", { dialog = null; ui.setNetbird(key.trim()) }, { dialog = null }, enabled = key.isNotBlank(), secure = true) {
-                Text("Signs in to ${nbServerName(home.nbManagementUrl)}." + if (off) " $APP is off, so the key is saved and used when it connects." else "", style = Type.sub)
+            val wait = nbKeyWait(setup)
+            Prompt("Sign in with a setup key", if (off || wait != null) "Save key" else "Sign in", { dialog = null; ui.setNetbird(key.trim()) }, { dialog = null }, enabled = key.isNotBlank(), secure = true) {
+                if (wait != null) Text("The key is saved for ${nbServerName(home.nbManagementUrl)}. $wait", style = Type.sub)
+                else Text("Signs in to ${nbServerName(home.nbManagementUrl)}." + if (off) " $APP is off, so the key is saved and used when it connects." else "", style = Type.sub)
                 DialogField(key, { key = it }, "Setup key", "Paste the key", secret = true)
                 Text("Where to get one: NetBird dashboard › Setup Keys. On your own server, ask whoever runs it. A one-off key is enough.", style = Type.caption, color = Ink.dim)
             }

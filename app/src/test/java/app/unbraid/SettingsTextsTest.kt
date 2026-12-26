@@ -63,9 +63,21 @@ class SettingsTextsTest {
         assertEquals("NetBird", nbServerName("https://api.netbird.io/"))
         assertEquals("nb.example.org", nbServerName("https://nb.example.org:8443"))
         val home = app.unbraid.data.Home(nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k")
-        assertEquals("Signed in with your browser" to "nb.example.org", nbSignedIn(home.copy(nbBrowserSignIn = 1)))
-        assertEquals("Setup key saved" to "Signs in to nb.example.org when unbraid connects", nbSignedIn(home.copy(nbSetupKey = "K")))
-        assertEquals("Signed in with a setup key" to "nb.example.org · the key was erased after sign-in", nbSignedIn(home))
+        val s = app.unbraid.data.Setup(home = home)
+        assertEquals("Signed in with your browser" to "nb.example.org", nbSignedIn(s.copy(home = home.copy(nbBrowserSignIn = 1))))
+        assertEquals("Signed in with a setup key" to "nb.example.org · the key was erased after sign-in", nbSignedIn(s))
+    }
+
+    @Test fun aReplacementKeyWaitsForReachOrAnExit() {
+        val key = app.unbraid.data.Home(nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k", nbSetupKey = "K")
+        val exit = app.unbraid.data.Route("nb", nbExit = "home")
+        val s = app.unbraid.data.Setup(home = key, routes = listOf(exit), defaultRoute = DIRECT)
+        assertNull(app.unbraid.ui.nbKeyWait(s.copy(home = key.withoutNetbird()))) // a first key
+        assertTrue("Reach your NetBird network" in nbSignedIn(s).second)
+        val ready = "Setup key saved" to "Signs in to nb.example.org when unbraid connects"
+        assertEquals(ready, nbSignedIn(s.copy(home = key.copy(netbird = true))))
+        assertEquals(ready, nbSignedIn(s.copy(defaultRoute = exit.id)))
+        assertTrue("Reach your NetBird network" in nbSignedIn(s.copy(defaultRoute = exit.id, routes = listOf(exit.copy(via = "entry")))).second)
     }
 
     /** A name a rule of yours answers is reached as that rule goes, or not at all while the rule can't run. */
