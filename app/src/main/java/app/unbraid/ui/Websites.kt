@@ -203,6 +203,7 @@ private fun ImportSiteSheet(ui: Ui, setup: Setup, profile: String?, onDismiss: (
     var raw by rememberSaveable { mutableStateOf("") }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     var reading by remember { mutableStateOf(false) }
+    val limit = "${SiteImport.CAP / 1024} KiB"
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -210,13 +211,13 @@ private fun ImportSiteSheet(ui: Ui, setup: Setup, profile: String?, onDismiss: (
             reading = true
             val text = withContext(Dispatchers.IO) { readCapped(context.contentResolver, uri, SiteImport.CAP) }
             raw = text.orEmpty()
-            error = if (text == null) "Couldn't read that file. Choose a text file up to 128 KiB." else null
+            error = if (text == null) "Couldn't read that file. Choose a text file up to $limit." else null
             reading = false
         }
     }
     // Clear the old preview immediately so a tap can't confirm the previous text while a large list is checked.
     var preview by remember(raw, setup.sites) { mutableStateOf<SiteImport.Preview?>(null) }
-    val tooLarge = "This list is too large. The limit is 128 KiB."
+    val tooLarge = "This list is too large. The limit is $limit."
     LaunchedEffect(raw, setup.sites) {
         val text = raw
         preview = withContext(Dispatchers.Default) { SiteImport.parse(text, setup.sites) }
