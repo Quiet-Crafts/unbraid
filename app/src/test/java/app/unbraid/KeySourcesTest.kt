@@ -394,7 +394,8 @@ class KeySourcesTest {
         assertFalse(app.unbraid.data.AutoProtocol.matches(auto.copy(via = "e"), over))
         assertTrue(app.unbraid.data.AutoProtocol.matches(auto.copy(via = "e"), wg))
         assertEquals("openvpn_tcp", app.unbraid.data.AutoProtocol.of(auto.copy(loc = auto.loc.copy(pinned = app.unbraid.data.Server("x", "h", "1.2.3.4", "k", 40))))) // same route, whatever its server details
-        app.unbraid.data.AutoProtocol.reset()
+        assertTrue(app.unbraid.data.AutoProtocol.reset()) // the routes on TCP are picked again
+        assertFalse(app.unbraid.data.AutoProtocol.reset())
         assertEquals(null, app.unbraid.data.AutoProtocol.of(auto))
         // A profile that would dial anything else is refused: another address, the other entry, another port or transport, a second remote.
         fun refused(r: (Catalog.Entry, Boolean) -> String, proto: String = "openvpn_tcp") { remote = r; assertFailsWith("doesn't match") { AirVpn.connect(nl.copy(protocol = proto), blob) } }

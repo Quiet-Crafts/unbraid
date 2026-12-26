@@ -1628,8 +1628,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             if (basis != null && basis?.second != net.network) state.update { it.copy(notAnswering = emptySet()) }
             if (state.value.phase != VpnState.Phase.On || net.network == null || SpeedTest.testing) { if (now >= round) round = now + jitter(); continue }
             val network = net.network ?: continue
-            // Ports Automatic learned on another network don't hold here: back to each provider's first port.
-            if (network != portNet) { portNet = network; if (portStep.isNotEmpty()) { portStep = emptyMap(); reload(); continue } }
+            // What Automatic learned on another network doesn't hold here: back to WireGuard, on each provider's first port.
+            if (network != portNet) { portNet = network; if (app.unbraid.data.AutoProtocol.reset() || portStep.isNotEmpty()) { portStep = emptyMap(); reload(); continue } }
             var servers = emptyMap<String?, List<String>>() // tag → its servers as checked, before a reload can swap them
             var engine = 0
             var checkedGeneration = 0
@@ -1656,7 +1656,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 val newNetwork = !first && basis?.second != network
                 basis = engine to network
                 // What didn't work on the last network may work on this one.
-                if (newNetwork) { moves.clear(); holds.clear(); app.unbraid.data.AutoProtocol.reset(); if (state.value.stalled.isNotEmpty()) state.update { it.copy(stalled = emptySet()) } }
+                if (newNetwork) { moves.clear(); holds.clear(); if (state.value.stalled.isNotEmpty()) state.update { it.copy(stalled = emptySet()) } }
                 // A move's own restart keeps the history: otherwise a route that never works would never be shown failing.
                 if (!first) { slow = 1; restart(now, keep = !newNetwork && engine == moved); continue }
             }

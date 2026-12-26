@@ -53,7 +53,8 @@ object AutoProtocol {
     private val tcp = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     fun onTcp(route: String) = route in tcp
     fun toTcp(route: String) = tcp.add(route)
-    fun reset() = tcp.clear()
+    /** Whether any had switched. */
+    fun reset() = tcp.isNotEmpty().also { tcp.clear() }
 
     /** The protocol [r] connects with now: Automatic resolved to WireGuard (null) or OpenVPN TCP; always WireGuard with a Via. */
     fun of(r: Route) = if (r.loc.protocol == AUTO_PROTOCOL) "openvpn_tcp".takeIf { r.via == null && onTcp(r.id) } else r.loc.protocol
