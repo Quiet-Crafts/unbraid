@@ -342,6 +342,7 @@ object LinkPicker {
      */
     @OptIn(app.unbraid.data.SavedSites::class)
     fun leavesDirect(old: Setup?, new: Setup, routes: Set<String>, oldSuffix: String? = null, newSuffix: String? = null): Boolean = old != null && (old.home.nbSignIn != new.home.nbSignIn || DnsRules.all(old, oldSuffix) != DnsRules.all(new, newSuffix) ||
+        old.home.nbSuffixAllowed != new.home.nbSuffixAllowed || old.home.tsSuffixAllowed != new.home.tsSuffixAllowed ||
         new.apps.any { (pkg, to) -> to == BLOCK && old.apps[pkg] != BLOCK } || new.sites.any { (site, to) -> to == BLOCK && old.sites[site] != BLOCK } || // newly blocked: not a moment longer on what it had
         // So is one let through under a blocked site, once its own rule is gone: the nearest rule above it decides.
         old.sites.any { (site, to) -> to != BLOCK && site !in new.sites && generateSequence(site) { it.substringAfter('.', "").ifEmpty { null } }.firstNotNullOfOrNull(new.sites::get) == BLOCK } || routes.any { id ->

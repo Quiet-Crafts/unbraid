@@ -788,6 +788,16 @@ class LinkPickerTest {
         assertTrue("2" in LinkPicker.pick(setup(own), emptyMap(), null, emptyMap(), emptyMap(), emptyMap()) { null }.links)
     }
 
+    @Test fun changingWhoAnswersDeviceNamesNeverWaitsForAProvider() {
+        val s = Setup(routes = listOf(Route("v", Location("fake"))), defaultRoute = "v")
+        for (h in listOf(s.home.copy(nbSuffixAllowed = "home.example"), s.home.copy(tsSuffixAllowed = "home.example"))) {
+            val allowed = s.copy(home = h)
+            assertTrue(LinkPicker.leavesDirect(s, allowed, setOf("v")))
+            assertTrue(LinkPicker.leavesDirect(allowed, s, setOf("v")))
+            assertFalse(LinkPicker.leavesDirect(allowed, allowed, setOf("v")))
+        }
+    }
+
     /** A change of the tailnet's rules, or of the switch for them, applies at once like a change of your own. */
     @Test fun aTailnetRuleChangeLeavesDirectAtOnce() {
         val s = Setup(routes = listOf(Route("v", Location("fake"))), defaultRoute = "v", home = app.unbraid.data.Home(tailscale = true))
