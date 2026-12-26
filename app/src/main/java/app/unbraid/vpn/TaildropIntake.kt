@@ -111,19 +111,26 @@ object TaildropIntake {
     fun progressFor(p: SendProgress?, deviceId: String): SendProgress? = p?.takeIf { deviceId.isNotEmpty() && it.peer == deviceId }
 
     /** Two files called the same would overwrite each other on the peer: the later ones become "name (2)" before the extension. */
-    fun unique(names: List<String>): List<String> {
+    fun unique(names: List<String>, senderId: String): List<String> {
+        // The receiving engine adds this suffix while the file is in progress.
+        val limit = 255 - ".$senderId.partial".toByteArray().size
         val used = HashSet<String>()
         return names.map { n ->
-            var candidate = n
-            var k = 2
-            while (!used.add(candidate.lowercase())) {
-                val suffix = " ($k)"
-                val dot = n.lastIndexOf('.').takeIf { it > 0 && n.length - it < 32 }
-                val ext = dot?.let { n.substring(it) }.orEmpty()
-                val stem = (dot?.let { n.substring(0, it) } ?: n).take(255 - suffix.length - ext.length)
-                candidate = TaildropNames.clean(stem + suffix + ext) ?: "file$suffix"
+            val dot = n.lastIndexOf('.').takeIf { it > 0 && n.length - it < 32 }
+            val ext = dot?.let { n.substring(it) }.orEmpty()
+            var stem = dot?.let { n.substring(0, it) } ?: n
+            var candidate: String
+            var k = 1
+            do {
+                val suffix = if (k == 1) "" else " ($k)"
+                // Leave room for the number and extension in UTF-8 bytes, taking off whole characters.
+                while ((stem + suffix + ext).toByteArray().size > limit) {
+                    require(stem.isNotEmpty())
+                    stem = stem.dropLast(Character.charCount(stem.codePointBefore(stem.length)))
+                }
+                candidate = (stem + suffix + ext).trimEnd().takeIf(TaildropNames::ok) ?: "file$suffix"
                 k++
-            }
+            } while (!used.add(candidate.lowercase()))
             candidate
         }
     }

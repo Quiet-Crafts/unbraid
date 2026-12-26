@@ -171,16 +171,38 @@ class TaildropIntakeTest {
 
     @Test fun duplicateNamesThatAreAlreadyAsLongAsAllowedStillBecomeDifferent() {
         val long = "x".repeat(255)
-        val out = TaildropIntake.unique(listOf(long, long, long))
-        assertEquals(3, out.toSet().size); assertTrue(out.all { it.length <= 255 })
+        val out = TaildropIntake.unique(listOf(long, long, long), "node1")
+        assertEquals(3, out.toSet().size); assertTrue(out.all { it.length <= 241 })
         val ext = "y".repeat(250) + ".txt"
-        val o2 = TaildropIntake.unique(listOf(ext, ext))
-        assertEquals(2, o2.toSet().size); assertTrue(o2.all { it.length <= 255 && it.endsWith(".txt") })
+        val o2 = TaildropIntake.unique(listOf(ext, ext), "node1")
+        assertEquals(2, o2.toSet().size); assertTrue(o2.all { it.length <= 241 && it.endsWith(".txt") })
+    }
+
+    @Test(timeout = 2000) fun longNamesLeaveRoomForTheNumberInBytes() {
+        for ((stem, ext) in listOf("я".repeat(127) to "", "文".repeat(85) to "", "😀".repeat(62) to ".文")) {
+            val name = stem + ext
+            val out = TaildropIntake.unique(listOf(name, name, name), "node1")
+            assertEquals(3, out.toSet().size)
+            for (i in 0..2) {
+                val suffix = if (i == 0) ext else " (${i + 1})$ext"
+                assertTrue(out[i].endsWith(suffix))
+                assertTrue(stem.startsWith(out[i].removeSuffix(suffix)))
+                assertTrue(TaildropNames.ok(out[i]))
+                assertTrue("${out[i]}.node1.partial".toByteArray().size <= 255)
+            }
+        }
+    }
+
+    @Test fun theSenderAndDuplicateSuffixBothFitOnTheReceiver() {
+        val name = "я".repeat(127)
+        val out = TaildropIntake.unique(listOf(name, name), "ab文")
+        assertEquals(listOf("я".repeat(120), "я".repeat(118) + " (2)"), out)
+        assertEquals(listOf("x".repeat(241)), TaildropIntake.unique(listOf("x".repeat(241)), "node1"))
     }
 
     @Test fun twoFilesWithOneNameDoNotOverwriteEachOther() {
-        assertEquals(listOf("a.txt", "A (2).TXT", "a (3).txt", "B"), TaildropIntake.unique(listOf("a.txt", "A.TXT", "a.txt", "B")))
-        assertEquals(listOf("x", "x (2)"), TaildropIntake.unique(listOf("x", "x")))
+        assertEquals(listOf("a.txt", "A (2).TXT", "a (3).txt", "B"), TaildropIntake.unique(listOf("a.txt", "A.TXT", "a.txt", "B"), "node1"))
+        assertEquals(listOf("x", "x (2)"), TaildropIntake.unique(listOf("x", "x"), "node1"))
     }
 
     private fun p(s: SendState, files: Int = 1) = SendProgress(7, s, "f", "Pixel", files)

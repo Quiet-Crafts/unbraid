@@ -126,7 +126,8 @@ internal object TaildropShare {
             } catch (_: Exception) { return null }
             Triple(uri, TaildropIntake.name(name, i), TaildropIntake.size(size))
         }
-        val names = TaildropIntake.unique(raw.map { it.second })
+        val senderId = UnbraidVpn.tsDevices.flow.value?.self?.id ?: return null
+        val names = TaildropIntake.unique(raw.map { it.second }, senderId)
         return raw.mapIndexed { i, t -> ShareItem(t.first, names[i], t.third) }
     }
 
