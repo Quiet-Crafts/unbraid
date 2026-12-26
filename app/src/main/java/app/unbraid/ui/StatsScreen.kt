@@ -1548,7 +1548,7 @@ private fun MlabConsent(dismiss: () -> Unit, accept: () -> Unit) {
             Text("Speed tests use M-Lab", style = Type.title.copy(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.Medium))
             listOf(
                 Icons.speed to "Measurement Lab (M-Lab) is an open platform run by researchers. A test asks for one of its servers in the route's country; for your own servers and Tailscale or NetBird nodes M-Lab picks a nearby one. Ten seconds each way.",
-                Icons.history to "M-Lab publishes every test's results openly and keeps them, with the public IP address of the route you test: a VPN server's, or your home's for a home, Tailscale or NetBird route.",
+                Icons.history to "M-Lab publishes every test's results openly and keeps them, with the public IP address it sees for each route. This can differ from the server or node address saved on your phone.",
                 Icons.block to "Also sent: the time, the app's name and version, and the route's country when it's known. When routes are tested together, each test server is told how many. Nothing about your phone or accounts. Up to ${SpeedTest.PER_DAY} tests a day.",
             ).forEach { (i, t) -> Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) { Icon(i, null, Modifier.size(24.dp), tint = Ink.dim); Text(t, style = Type.sub, color = Ink.text) } }
             LinkButton(Icons.external, "M-Lab privacy policy") { context.openUrl("https://www.measurementlab.net/privacy/") }
@@ -1697,7 +1697,7 @@ fun StatsConsent(dismiss: () -> Unit, accept: () -> Unit) = ModalBottomSheet(dis
         listOf(
             Icons.phone to "Statistics stay on this phone. They are never uploaded.",
             Icons.clock to "Kept as hourly sums for today and the 8 days before, and as daily sums and time connected for 400 days (about 13 months). Your last 100 speed tests are kept, none older than 400 days. Apps are kept by their package name, with the name they show.",
-            Icons.block to "Only apps, the websites you gave a route of their own, routes, bytes, times, speeds and the public address each speed test went out from. Nothing else of where you browse, ever.",
+            Icons.block to "We keep apps, websites you gave a route of their own, routes, bytes, times and speeds. Speed tests also save the server or node address when available. M-Lab sees the public IP address.",
             Icons.deleteForever to "Turn off or delete everything in Settings at any time.",
         ).forEach { (i, t) -> Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) { Icon(i, null, Modifier.size(24.dp), tint = Ink.dim); Text(t, style = Type.sub, color = Ink.text) } }
         SheetButtons("Not now", dismiss, "Turn on", accept, Modifier.padding(top = 8.dp))
