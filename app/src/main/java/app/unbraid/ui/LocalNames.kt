@@ -263,10 +263,17 @@ internal fun tailnetSummary(
     return usedOf("your tailnet", routes.map { tailnetRuleLine(it, setup, vpn, reported, unusable) })
 }
 
+/** The summary and the rows share one list, with one set of tailnet rules to compare against. */
+internal fun netbirdLines(setup: Setup, vpn: VpnState, unusable: Set<String> = unusableRoutes(setup, vpn)): List<String> {
+    if (setup.home.nbDns.isEmpty()) return emptyList()
+    val tailnet = if (setup.home.netbird && setup.prefs.netbirdDns) tailnetRules(setup, vpn, unusable) else emptyList()
+    return setup.home.nbDns.map { netbirdRuleLine(it, setup, vpn, unusable, tailnet) }
+}
+
 /** [tailnetSummary] for "From your NetBird network". */
-internal fun netbirdSummary(setup: Setup, vpn: VpnState, unusable: Set<String> = unusableRoutes(setup, vpn)): String? =
-    if (!setup.home.netbird || !setup.prefs.netbirdDns || setup.home.nbDns.isEmpty()) null
-    else usedOf("your NetBird network", setup.home.nbDns.map { netbirdRuleLine(it, setup, vpn, unusable) })
+internal fun netbirdSummary(setup: Setup, lines: List<String>): String? =
+    if (!setup.home.netbird || !setup.prefs.netbirdDns || lines.isEmpty()) null
+    else usedOf("your NetBird network", lines)
 
 private fun usedOf(whose: String, lines: List<String>): String {
     val notUsed = lines.count { !it.startsWith(ANSWERED) }
@@ -290,9 +297,12 @@ private fun notApplied(names: String) = DnsRules.refusal(names)?.let { "Not appl
 internal fun netbirdRuleKey(route: TsDnsRoute) = "netbird:${route.servers.isEmpty()}:${route.names}"
 
 /** [tailnetRuleLine] for one of NetBird's own rules. */
-internal fun netbirdRuleLine(route: TsDnsRoute, setup: Setup, vpn: VpnState, unusable: Set<String> = unusableRoutes(setup, vpn)): String {
+internal fun netbirdRuleLine(
+    route: TsDnsRoute, setup: Setup, vpn: VpnState, unusable: Set<String> = unusableRoutes(setup, vpn),
+    tailnet: List<DnsRule> = tailnetRules(setup, vpn, unusable),
+): String {
     val own = setup.prefs.dnsRules.filter { Sites.under(route.names, it.names) }.maxByOrNull { it.names.length }
-    val ts = tailnetRules(setup, vpn, unusable).firstOrNull { Sites.under(route.names, it.names) }
+    val ts = tailnet.firstOrNull { Sites.under(route.names, it.names) }
     val carved = DnsRules.carved(setup, vpn.tsSuffix)
     return when {
         !setup.home.netbird -> "Not used while Reach your NetBird network is off"
@@ -552,7 +562,8 @@ private fun LazyListScope.localNames(
         val routes = setup.home.nbDns
         val switchOn = setup.home.netbird && setup.prefs.netbirdDns
         item("netbird-label") { SectionLabel("From your NetBird network") }
-        netbirdSummary(setup, vpn, unusable)?.let { summary ->
+        val lines = netbirdLines(setup, vpn, unusable)
+        netbirdSummary(setup, lines)?.let { summary ->
             item("netbird-summary") { Text(summary, style = Type.caption, color = Ink.dim, modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp)) }
         }
         item("netbird-switch") {
@@ -563,7 +574,7 @@ private fun LazyListScope.localNames(
             )
         }
         routes.forEachIndexed { i, route ->
-            item(netbirdRuleKey(route)) { GroupRow(i + 1, 1 + routes.size, route.names, netbirdRuleLine(route, setup, vpn, unusable)) }
+            item(netbirdRuleKey(route)) { GroupRow(i + 1, 1 + routes.size, route.names, lines[i]) }
         }
         if (routes.isEmpty()) item("netbird-empty") {
             Text(

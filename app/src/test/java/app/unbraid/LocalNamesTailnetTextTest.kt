@@ -112,7 +112,9 @@ class LocalNamesTailnetTextTest {
         assertEquals("Refused until you sign in to NetBird again", netbirdRuleLine(itself, refused, runs))
         assertEquals("Refused until NetBird connects", netbirdRuleLine(itself, refused, runs.copy(nb = app.unbraid.vpn.NbStatus("starting", registered = true))))
         assertEquals("These names won't resolve: 10.0.0.53 isn't reached through NetBird", netbirdRuleLine(lost, s, runs))
-        assertEquals("3 rules from your NetBird network, 1 not used", app.unbraid.ui.netbirdSummary(s, runs))
+        val lines = app.unbraid.ui.netbirdLines(s, runs)
+        assertEquals(s.home.nbDns.map { netbirdRuleLine(it, s, runs) }, lines)
+        assertEquals("3 rules from your NetBird network, 1 not used", app.unbraid.ui.netbirdSummary(s, lines))
         assertEquals(TAILNET_REVERSE, netbirdRuleLine(TsDnsRoute("10.in-addr.arpa", listOf(srv("100.101.0.53:53", tailnet = true)), applies = false), s, runs))
         assertEquals("Not applied: your tailnet's names are answered through Tailscale already", netbirdRuleLine(TsDnsRoute("x.ts.net", listOf(srv("9.9.9.9:53")), applies = false), s, runs))
         assertEquals("Not used: the switch is off", netbirdRuleLine(inside, s.copy(prefs = Prefs(netbirdDns = false)), runs))
@@ -139,7 +141,7 @@ class LocalNamesTailnetTextTest {
         val runs = on.copy(tsSuffix = "devices.corp.example", nb = app.unbraid.vpn.NbStatus("running"))
         assertEquals("Answered by 100.101.0.53 · Applied", netbirdRuleLine(inside, s, runs))
         assertEquals("Your tailnet's rule for corp.example is used instead", netbirdRuleLine(outside, s, runs))
-        assertEquals("2 rules from your NetBird network, 1 not used", app.unbraid.ui.netbirdSummary(s, runs))
+        assertEquals("2 rules from your NetBird network, 1 not used", app.unbraid.ui.netbirdSummary(s, app.unbraid.ui.netbirdLines(s, runs)))
     }
 
     @Test fun aRestartingTailscaleSaysStartingNotOff() {
