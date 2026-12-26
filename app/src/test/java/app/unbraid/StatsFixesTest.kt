@@ -25,6 +25,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StatsFixesTest {
+    @Test fun journalTicksFollowLocalClockChanges() {
+        val zone = java.time.ZoneId.of("America/New_York")
+        fun hours(date: String): List<Long> {
+            val ticks = app.unbraid.ui.journalTicks(LocalDate.parse(date), zone)
+            return ticks.map { (it - ticks.first()) / 3_600_000L }
+        }
+        assertEquals(listOf(0L, 6L, 12L, 18L, 24L), hours("2025-03-08"))
+        assertEquals(listOf(0L, 5L, 11L, 17L, 23L), hours("2025-03-09"))
+        assertEquals(listOf(0L, 7L, 13L, 19L, 25L), hours("2025-11-02"))
+    }
+
     /** Turning the phone (or dark mode, or the font size) recreates the screen; only a real leave cancels a running test. */
     @Test fun aConfigurationChangeDoesNotCancelTheSpeedTest() {
         assertFalse(leavesPage(changingConfigurations = true))

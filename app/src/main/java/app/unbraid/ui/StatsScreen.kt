@@ -86,6 +86,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.Role
@@ -845,6 +846,11 @@ private fun FilterPill(ex: Ex?, text: String, count: Int, on: Boolean, onClick: 
     }
 }
 
+/** Local clock labels and spans share the same two midnights, even on a 23 or 25 hour day. */
+internal fun journalTicks(date: LocalDate, zone: ZoneId) = (0..24 step 6).map { hour ->
+    date.atStartOfDay().plusHours(hour.toLong()).atZone(zone).toInstant().toEpochMilli()
+}
+
 @Composable
 private fun Journal(v: View, go: (String?) -> Unit) {
     // The chosen day as an epoch day (the 13-week window moves); until one is chosen, the last with data.
@@ -852,8 +858,9 @@ private fun Journal(v: View, go: (String?) -> Unit) {
     val last = v.heat.indexOfLast { it >= 0 }.coerceAtLeast(0)
     val day = if (picked == Long.MAX_VALUE) last else (picked - v.heatStart.toEpochDay()).coerceIn(0, last.toLong()).toInt()
     val date = v.heatStart.plusDays(day.toLong())
-    val dayStart = date.startMs()
-    val dayEnd = date.plusDays(1).startMs() // 23 or 25 h on DST days
+    val ticks = journalTicks(date, ZoneId.systemDefault())
+    val dayStart = ticks.first()
+    val dayEnd = ticks.last()
     val spans by produceState(emptyList<Triple<Long, Long, Boolean>>(), day, v) { value = withContext(Dispatchers.IO) { Stats.read { Stats.spans(dayStart, dayEnd) }.orEmpty() } }
     val dayLen = (dayEnd - dayStart).toFloat()
     val on = spans.filter { !it.third }
@@ -882,7 +889,18 @@ private fun Journal(v: View, go: (String?) -> Unit) {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Timeline(spans.map { (a, b, p) -> Triple((a - dayStart) / dayLen, (b - dayStart) / dayLen, p) },
                         "${hm(on.sumOf { it.second - it.first })} connected, ${pauses.size} $pause")
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { listOf("00", "06", "12", "18", "24").forEach { Text(it, style = Type.code.copy(fontSize = 12.sp), color = Ink.dim) } }
+                    Layout(content = {
+                        listOf("00", "06", "12", "18", "24").forEach { Text(it, style = Type.code.copy(fontSize = 12.sp), color = Ink.dim) }
+                    }) { children, constraints ->
+                        val labels = children.map { it.measure(constraints) }
+                        val width = constraints.maxWidth
+                        layout(width, labels.maxOf { it.height }) {
+                            labels.forEachIndexed { i, label ->
+                                val x = width * ((ticks[i] - dayStart) / dayLen)
+                                label.place((x.toInt() - label.width / 2).coerceIn(0, width - label.width), 0)
+                            }
+                        }
+                    }
                 }
                 androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Legend2("Connected", false); Legend2("Paused", true); Legend2("Off", null)
