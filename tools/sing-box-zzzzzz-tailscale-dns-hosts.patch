@@ -1,0 +1,51 @@
+Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
+A device's name isn't kept, as it may move to another device.
+
+diff --git a/protocol/tailscale/dns_hosts_test.go b/protocol/tailscale/dns_hosts_test.go
+new file mode 100644
+index 0000000..51cd579
+--- /dev/null
++++ b/protocol/tailscale/dns_hosts_test.go
+@@ -0,0 +1,28 @@
++//go:build with_gvisor
++
++package tailscale
++
++import (
++	"context"
++	"net/netip"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/dns"
++)
++
++// Unbraid: a device's name that passes to another device leads there from the next lookup on.
++func TestDeviceNameChangesHands(t *testing.T) {
++	client := dns.NewClient(dns.ClientOptions{Context: context.Background()})
++	client.Start()
++	tr := &DNSTransport{TransportAdapter: dns.NewTransportAdapter(C.DNSTypeTailscale, "ts", nil)}
++	for _, address := range []string{"100.90.1.3", "100.90.1.4"} {
++		want := netip.MustParseAddr(address)
++		tr.domains = tailnetDomains{hosts: map[string][]netip.Addr{"nas.example.ts.net.": {want}}}
++		got, err := client.Lookup(context.Background(), tr, "nas.example.ts.net", adapter.DNSQueryOptions{Strategy: C.DomainStrategyIPv4Only}, nil)
++		if err != nil || len(got) != 1 || got[0] != want {
++			t.Fatalf("want %s, got %v %v", want, got, err)
++		}
++	}
++}
+diff --git a/protocol/tailscale/dns_transport.go b/protocol/tailscale/dns_transport.go
+index 7539eac..a09a739 100644
+--- a/protocol/tailscale/dns_transport.go
++++ b/protocol/tailscale/dns_transport.go
+@@ -469,7 +469,8 @@ func (t *DNSTransport) exchangeOnce(ctx context.Context, message *mDNS.Msg, allo
+ 	if hostsLoaded {
+ 		switch question.Qtype {
+ 		case mDNS.TypeA, mDNS.TypeAAAA:
+-			callback(dns.FixedResponse(message.Id, question, addresses, C.DefaultDNSTTL), nil)
++			// Unbraid: never kept, as a name can pass to another device on the next map.
++			callback(dns.FixedResponse(message.Id, question, addresses, 0), nil)
+ 		default:
+ 			callback(dns.FixedResponseStatus(message, mDNS.RcodeSuccess), nil)
+ 		}
