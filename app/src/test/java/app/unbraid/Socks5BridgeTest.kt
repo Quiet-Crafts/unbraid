@@ -26,6 +26,14 @@ class Socks5BridgeTest {
     private fun server() = ServerSocket(0, 4, loopback).apply { soTimeout = 2_000 }
     private fun client(bridge: Socks5Bridge) = Socket(loopback, bridge.port).apply { soTimeout = 3_000 }
     private fun udp(port: Int = 0) = DatagramSocket(InetSocketAddress(loopback, port)).apply { soTimeout = 2_000 }
+    /** [port] is free again. A closed socket keeps it until the thread reading from it has returned. */
+    private fun assertFree(port: Int) {
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        while (true) try { return udp(port).close() } catch (e: java.net.BindException) {
+            if (System.nanoTime() > end) throw e
+            Thread.sleep(5)
+        }
+    }
     private fun portBytes(port: Int) = byteArrayOf((port ushr 8).toByte(), port.toByte())
     private fun ByteArray.portAtEnd() = ((this[size - 2].toInt() and 255) shl 8) or (last().toInt() and 255)
     private fun DatagramSocket.send(bytes: ByteArray, port: Int) =
@@ -559,9 +567,9 @@ class Socks5BridgeTest {
             proxy.pauseOwner.set(true)
             val replacement = proxy.executor.submit { runCatching { proxy.open(true) } }
             assertTrue(proxy.ownerEntered.await(3, TimeUnit.SECONDS))
-            udp(evictedPort).close()
+            assertFree(evictedPort)
             proxy.bridge.revoke()
-            udp(proxy.replacementPort.get()).close()
+            assertFree(proxy.replacementPort.get())
             proxy.ownerResume.countDown()
             replacement.get(5, TimeUnit.SECONDS)
             associations.forEach { assertEquals(-1, it.getInputStream().read()) }
