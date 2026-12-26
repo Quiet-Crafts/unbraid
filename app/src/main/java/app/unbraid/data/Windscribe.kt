@@ -83,7 +83,7 @@ object Windscribe : Provider {
     }
 
     override fun signIn(input: Map<String, String>): String {
-        val p = WgConf.parse(input["config"].orEmpty().trim(), name)
+        val p = WgConf.provider(input["config"].orEmpty().trim(), name)
         require(!isStatic(p.endpoint)) { "This looks like a Static IP config, which is tied to one server. Import it under \"Your own servers\" instead." }
         val psk = requireNotNull(p.presharedKey) { "This config has no PresharedKey. Generate a WireGuard config at windscribe.com and paste that" }
         val port = p.endpoint.substringAfterLast(':').toIntOrNull()?.takeIf { it in PORTS } ?: DEFAULT_PORT

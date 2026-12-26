@@ -31,6 +31,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 private const val CAP = 64 * 1024
+internal const val CONFIG_FORMATS = "WireGuard or AmneziaWG (.conf) · OpenVPN (.ovpn)"
 
 /** The text behind [uri], or null when it can't be read or is over [cap] bytes; never reads more than the cap plus one byte. */
 internal fun readCapped(cr: ContentResolver, uri: Uri, cap: Int = CAP): String? =
@@ -65,6 +66,7 @@ class ImportDraft {
     var proxySilent by mutableStateOf(false)
     /** A valid WireGuard config waiting for its name; null = no prompt. */
     var wg by mutableStateOf<String?>(null)
+    var wgProtocol by mutableStateOf("WireGuard")
     /** What the user calls this server, prefilled from the file name. */
     var name by mutableStateOf("")
     /** Why the open prompt's last import failed. */
@@ -200,7 +202,7 @@ class Importer(
             if (kind == "wg" || (kind == "any" && text.contains("[Interface]", ignoreCase = true))) {
                 draft.unlessReplaced({ withContext(Dispatchers.Default) { WgConf.parse(text, name).also(WgConf::requireFullTunnel) } }) { r ->
                     error = r.exceptionOrNull()?.let(::problem)
-                    if (error == null) draft.wg = text
+                    r.getOrNull()?.let { draft.wgProtocol = it.protocol; draft.wg = text }
                 }
             } else {
                 // Placeholder login: everything but the login is checked before the prompt asks for a name and login.
@@ -245,7 +247,7 @@ class Importer(
 
     // The prompt's fields are read here, on the main thread, before the parse runs elsewhere.
     private fun wg(text: String) {
-        val n = named("WireGuard")
+        val n = named(draft.wgProtocol)
         attempt(listOf(text), { WgConf.parse(text, n) }) { p -> save(OwnServer("", wg = p)) }
     }
 
@@ -334,7 +336,7 @@ class Importer(
     @Composable
     fun Dialogs() {
         draft.wg?.let { text ->
-            Prompt("Name this server", importLabel(), { wg(text) }, { dismiss() }, danger = draft.warning != null, secure = draft.refill != null) {
+            Prompt(if (draft.wgProtocol == "WireGuard") "Name this server" else "Name this AmneziaWG server", importLabel(), { wg(text) }, { dismiss() }, danger = draft.warning != null, secure = draft.refill != null) {
                 Problems()
                 if (draft.warning == null) Text("Shown on your routes and in Apps. You can rename it later.", style = Type.sub)
                 DialogField(draft.name, { draft.name = it; draft.error = null }, "Name", "e.g. Home VPS")

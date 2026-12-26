@@ -677,7 +677,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 })
                 item { Box(Modifier.padding(horizontal = Gutter, vertical = 16.dp)) { Tonal("Add connection", Icons.add) { importer.error = null; dialog = "add" } } }
                 importer.error?.let { e -> item { Text(e, style = Type.caption, color = Ink.bad, modifier = Modifier.padding(start = 24.dp, end = Gutter)) } }
-                caption("A provider sign-in, a proxy server, a WireGuard or OpenVPN file, or a Shadowsocks link. Tailscale and NetBird exit nodes are on their own pages in Settings.")
+                caption("Tailscale and NetBird exit nodes are on their own pages in Settings.")
             }
 
             p.startsWith("proxy:") -> {
@@ -1300,7 +1300,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 val opts = listOf(
                     Triple("Sign in to a provider", Providers.all.filter { it.id !in accounts }.take(4).joinToString(", ") { it.name } + " and more") { dialog = null; addProvider() },
                     Triple("Proxy server", "SOCKS5, from a proxy app on this phone") { dialog = null; ui.openProxy(null) },
-                    Triple("WireGuard or OpenVPN file", ".conf or .ovpn, from any provider or your own server") { dialog = null; importer.file("any") },
+                    Triple("Import a config file", CONFIG_FORMATS) { dialog = null; importer.file() },
                     Triple("Server link", "VLESS, Trojan or VMess · paste, open a file or scan a QR code") { dialog = null; importer.serverLink() },
                     Triple("Shadowsocks link", "Paste an ss:// access key") { dialog = null; importer.shadowsocks() },
                                         Triple("Provider without an app here?", Providers.imports.joinToString(", ") { it.name } + ": download, then import") { dialog = "guides" },

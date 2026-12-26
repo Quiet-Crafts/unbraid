@@ -27,6 +27,11 @@ class RedactCorpusTest {
         val b64 = Base64.getEncoder()
         val key = b64.encodeToString(ByteArray(32) { (it * 7 + 3).toByte() })
         val slashKey = b64.encodeToString(ByteArray(32) { if (it % 2 == 0) 251.toByte() else 255.toByte() })
+        add("awg-conf", "I1 = <b 0xbeef><r 27> <b cafe>", listOf("beef", "cafe"))
+        add("awg-json", q("""{"amnezia":{"I5":"<b cafe>","H1":"1234-5432"}}"""), listOf("cafe", "5432"))
+        add("awg-header", "HeaderProtectionKey = hideMe", "hideMe")
+        add("awg-ipc", "header_protection_key=${"bc".repeat(32)}", "bcbcbcbc")
+        add("awg-3-json", q("""{"amnezia":{"HeaderProtectionKey":"$key","PersistentKeepalive":"4567-6789"}}"""), listOf(key, "6789"))
         // 1. WireGuard keys in all encodings and surroundings
         for ((name, k) in listOf("standard" to key, "slash" to slashKey, "url-safe" to slashKey.replace('+', '-').replace('/', '_'))) {
             for (pad in listOf(true, false)) {

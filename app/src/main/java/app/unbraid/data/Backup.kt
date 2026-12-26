@@ -398,6 +398,7 @@ object Backup {
         if (setup.opts.values.any { it[DISGUISE_OPT] == "shadowsocks" }) need(setup.version >= 10, "Disguise: Shadowsocks needs the newer setup format")
         if (setup.prefs.dnsRules.isNotEmpty()) need(setup.version >= 11, "local name rules need the newer setup format")
         if (setup.perWifi || setup.onWifi.isNotEmpty()) need(setup.version >= 12, "profiles by Wi-Fi name need the newer setup format")
+        if (setup.hasAmnezia) need(setup.version >= 15 && c.keys, "AmneziaWG settings need the newer setup format with keys")
         if (netbird(setup)) need(setup.version >= 13, "NetBird needs the newer setup format")
         if (setup.servers.any { it.relay != null } || setup.routes.any { it.relay != null }) {
             need(setup.version >= 14, "a server link needs the newer setup format")
@@ -589,7 +590,7 @@ object Backup {
     /** A server saved without keys holds nothing secret, and the rest of it is as an import would leave it. */
     private fun keyless(name: String, wg: WgPeer?, ovpn: OvpnProfile?, ss: SsProfile?, socks5: Socks5Profile?, relay: RelayProfile?) {
         val ok = plainName(name) && when {
-            wg != null -> wg.privateKey.isEmpty() && wg.presharedKey == null && wg.endpoint.length <= 300 && wg.publicKey.length <= 64 &&
+            wg != null -> wg.amnezia.isEmpty() && wg.privateKey.isEmpty() && wg.presharedKey == null && wg.endpoint.length <= 300 && wg.publicKey.length <= 64 &&
                 wg.address.size <= 16 && wg.allowedIps.size <= 256 && wg.dns.size <= 16 && (wg.address + wg.allowedIps + wg.dns).all { it.length <= 64 && it.none(Char::isISOControl) }
             relay != null -> plainName(relay.name) && relay.protocol in setOf("vless", "trojan", "vmess") && relay == RelayProfile(relay.name, relay.protocol)
             ovpn != null -> ovpn == OvpnProfile(ovpn.name, "")

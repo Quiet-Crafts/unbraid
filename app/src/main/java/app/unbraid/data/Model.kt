@@ -53,7 +53,7 @@ data class Server(val name: String, val host: String, val ip: String, val public
     @kotlinx.serialization.Transient var flagged: Boolean = false
 }
 
-/** A plain WireGuard peer, e.g. a FRITZ!Box export. */
+/** A WireGuard peer, e.g. a FRITZ!Box export. */
 @Serializable
 data class WgPeer(
     val name: String,
@@ -73,12 +73,23 @@ data class WgPeer(
     val ss: SsHop? = null,
     /** Random packets the engine sends before each handshake ([app.unbraid.data.JUNK_OPT]); 0 = none. */
     val junk: Int = 0,
-)
+    /** Imported [Interface] fields, with the spelling [WgConf] writes. Omitted from backups without keys. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val amnezia: Map<String, String> = emptyMap(),
+    /** A restored server waiting for its AmneziaWG config has no [amnezia] fields yet. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val amneziaLabel: Boolean = false,
+) {
+    val transportPadding get() = amnezia["S4"]?.toIntOrNull() ?: 0
+    internal val isAmnezia get() = amneziaLabel || amnezia.isNotEmpty()
+    val protocol get() = if (isAmnezia) "AmneziaWG" else "WireGuard"
+}
 
 /** A WireGuard server label a backup can share. It contains no client configuration. */
 @Serializable
-data class WgIdentity(val name: String, val endpoint: String, val publicKey: String) {
-    fun waiting() = WgPeer(name, "", emptyList(), publicKey, endpoint = endpoint, allowedIps = emptyList())
+data class WgIdentity(
+    val name: String, val endpoint: String, val publicKey: String,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val amnezia: Boolean = false,
+) {
+    fun waiting() = WgPeer(name, "", emptyList(), publicKey, endpoint = endpoint, allowedIps = emptyList(), amneziaLabel = amnezia)
 }
 
 /** A provider's V2Ray server for a disguised WireGuard tunnel: address, TCP port and the account-wide user id. */
@@ -248,7 +259,7 @@ data class Route(
         else -> ovpn?.config?.lineSequence()?.any { it.trim().startsWith("redirect-gateway", ignoreCase = true) } == true
     }
     /** Who carries this route: the provider, or the kind of own server. */
-    val source get() = when { wg != null -> "WireGuard"; ovpn != null -> "OpenVPN"; ss != null -> "Shadowsocks"; relay != null -> relay.kind; socks5 != null -> "SOCKS5"; tsExit != null -> "Tailscale"; nbExit != null -> "NetBird"; else -> Providers.short(loc.provider) }
+    val source get() = when { wg != null -> wg.protocol; ovpn != null -> "OpenVPN"; ss != null -> "Shadowsocks"; relay != null -> relay.kind; socks5 != null -> "SOCKS5"; tsExit != null -> "Tailscale"; nbExit != null -> "NetBird"; else -> Providers.short(loc.provider) }
 }
 
 @Serializable
@@ -404,7 +415,7 @@ data class OwnServer(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val relay: RelayProfile? = null,
 ) {
     val name get() = wg?.name ?: ovpn?.name ?: ss?.label ?: relay?.label ?: socks5?.name.orEmpty()
-    val kind get() = when { wg != null -> "WireGuard"; ovpn != null -> "OpenVPN"; socks5 != null -> "SOCKS5"; relay != null -> relay.kind; else -> "Shadowsocks" }
+    val kind get() = when { wg != null -> wg.protocol; ovpn != null -> "OpenVPN"; socks5 != null -> "SOCKS5"; relay != null -> relay.kind; else -> "Shadowsocks" }
     val code get() = when { wg != null -> "WG"; ovpn != null -> "OVPN"; socks5 != null -> "S5"; relay != null -> relay.code; else -> "SS" }
     /** Only a complete historical WireGuard descriptor can identify a local config for automatic refill. */
     fun sameAs(o: OwnServer): Boolean {
@@ -420,7 +431,7 @@ data class OwnServer(
     }
 }
 
-fun WgPeer.identity() = WgIdentity(name, endpoint, publicKey)
+fun WgPeer.identity() = WgIdentity(name, endpoint, publicKey, isAmnezia)
 fun WgPeer.withoutSecrets() = identity().waiting()
 /** An OpenVPN profile holds its keys inside the config: only the name stays. */
 fun OvpnProfile.withoutSecrets() = OvpnProfile(name, "")
@@ -505,8 +516,9 @@ fun String.takeGraphemes(n: Int): String = chars(this).let { b -> var end = 0; r
  * only a setup with the switch on or a named rule is saved as 12.
  * 13: NetBird, whose exit routes a build from before them would take for provider routes; only a setup that uses it is saved as 13.
  * 14: a server link, which older builds would take for a provider route.
+ * 15: AmneziaWG, which older builds would connect to as plain WireGuard.
  */
-const val VERSION = 14
+const val VERSION = 15
 
 @Serializable
 data class Setup(
@@ -873,6 +885,7 @@ data class Setup(
      * server, drop the websites, and take a blocked app for one on a route that is gone.
      */
     val stamped get() = copy(version = when {
+        hasAmnezia -> 15
         routes.any { it.relay != null } || servers.any { it.relay != null } -> 14
         // An exit route a build from before NetBird would take for a provider route, or NetBird signed in in a way it
         // would drop: its key, or the switch that runs it.
@@ -890,6 +903,9 @@ data class Setup(
         (profiles + live).all { it.sites.isEmpty() && BLOCK !in it.apps.values } -> minOf(version, 2)
         else -> 3
     })
+
+    internal val hasAmnezia get() = !home.wg?.amnezia.isNullOrEmpty() || routes.any { !it.wg?.amnezia.isNullOrEmpty() } ||
+        servers.any { !it.wg?.amnezia.isNullOrEmpty() }
 
     /** The profiles (null: none) whose default is a proxy that can't work there, its app ([packageName]) not on Direct without the filter. */
     fun stuckDefaults(): Map<String?, String> = (listOf(profile) + profiles.map { it.name }).distinct().mapNotNull { name ->

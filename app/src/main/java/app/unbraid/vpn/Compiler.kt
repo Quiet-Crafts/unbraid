@@ -24,6 +24,7 @@ import app.unbraid.data.Route
 import app.unbraid.data.SavedSites
 import app.unbraid.data.Setup
 import app.unbraid.data.Sites
+import app.unbraid.data.WgConf
 import app.unbraid.data.WgPeer
 import java.security.MessageDigest
 import kotlinx.serialization.json.Json
@@ -1234,7 +1235,12 @@ object Compiler {
         put("type", "wireguard"); put("tag", tag)
         // 1280 fits every mobile path (cellular, 464XLAT); 1420 makes 1480-byte packets that stall big uploads there.
         // [LinkPicker.ported] sets it: a provider page's MTU, imports at most 1280.
-        put("mtu", minOf(p.mtu, app.unbraid.data.MTU_MAX))
+        // AmneziaWG adds S4 to every transport packet, including on the home tunnel.
+        put("mtu", minOf(p.mtu, app.unbraid.data.MTU_MAX) - p.transportPadding)
+        if (p.amnezia.isNotEmpty()) {
+            WgConf.checkAmnezia(p.amnezia)
+            putJsonObject("amnezia") { for ((k, v) in p.amnezia) put(k, v) }
+        }
         if (p.junk > 0) put("junk", minOf(p.junk, 16))
         put("address", JsonArray(p.address.map(::JsonPrimitive)))
         put("private_key", p.privateKey)
@@ -1250,7 +1256,7 @@ object Compiler {
                 p.presharedKey?.let { put("pre_shared_key", it) }
                 put("allowed_ips", arr("0.0.0.0/0"))
                 // Keeps the path's NAT open when idle; 25 s is WireGuard's own advice. An imported config's value wins.
-                put("persistent_keepalive_interval", keepalive(p))
+                if ("PersistentKeepalive" !in p.amnezia) put("persistent_keepalive_interval", keepalive(p))
             })
         }
         // A disguised tunnel goes through its V2Ray or Shadowsocks hop; Via with a disguise is refused before this ([LinkPicker]).
@@ -1437,7 +1443,10 @@ object Compiler {
     private fun wgIdentity(p: WgPeer) = listOf(p.endpoint.lowercase(), p.publicKey, sha(p.privateKey)).joinToString("|")
     // Address order too: the engine sends from the last IPv4 address.
     // With its disguise too: a disguised tunnel and a plain one to the same server are never one shared tunnel.
-    private fun wgKey(p: WgPeer) = listOf("wg", wgIdentity(p), sha(p.presharedKey.orEmpty()), p.address.joinToString(","), minOf(p.mtu, app.unbraid.data.MTU_MAX), keepalive(p), p.junk, p.vmess?.let { sha(it.toString()) }.orEmpty(), p.ss?.let { sha(it.toString()) }.orEmpty()).joinToString("|")
+    private fun wgKey(p: WgPeer) = listOf("wg", wgIdentity(p), sha(p.presharedKey.orEmpty()), p.address.joinToString(","),
+        minOf(p.mtu, app.unbraid.data.MTU_MAX), keepalive(p), p.junk, p.vmess?.let { sha(it.toString()) }.orEmpty(),
+        p.ss?.let { sha(it.toString()) }.orEmpty()).joinToString("|") +
+        if (p.amnezia.isEmpty()) "" else "|" + sha(p.amnezia.toSortedMap().toString())
     private fun keepalive(p: WgPeer) = p.keepalive ?: 25
 
     const val CLASH = "Another of your WireGuard connections uses this key on the same server with other settings. Use one config for both."

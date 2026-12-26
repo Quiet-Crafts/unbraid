@@ -36,6 +36,15 @@ class RedactTest {
         assertTrue(out.startsWith("decode config"))
     }
 
+    @Test fun amneziaFieldsKeepTheirNamesOnly() {
+        for (error in listOf("I1 = <b 0xcafe><r 4> <b beef>", """{"amnezia":{"H1":"1234-5432","I5":"<b cafe>"}}""", "HeaderProtectionKey = hideMe",
+            "header_protection_key=hideMe", "PersistentKeepalive = 5432-6543", """{"HeaderProtectionKey":"hideMe"}""")) {
+            val text = Redact.log(IllegalArgumentException(error))
+            for (value in listOf("cafe", "beef", "5432", "hideMe")) assertFalse(value in text)
+        }
+        assertEquals("Invalid AmneziaWG I3", Redact.clean("Invalid AmneziaWG I3"))
+    }
+
     @Test fun quotedSecretsGoWhole() {
         val out = Redact.clean("auth failed: password=\"alpha beta gamma\" for user x")
         assertFalse(out.contains("beta"))

@@ -344,7 +344,7 @@ object LinkPicker {
             if (l !is WgLink) return@mapValues l
             val via = setup.route(id)?.takeUnless { it.viaNative }?.via ?: return@mapValues l
             // The exit's packet and WireGuard's outer headers must fit inside the entry tunnel.
-            val mtu = (all[via] as? WgLink)?.peer?.mtu ?: app.unbraid.data.MTU_MIN
+            val mtu = (all[via] as? WgLink)?.peer?.let { it.mtu - it.transportPadding } ?: app.unbraid.data.MTU_MIN
             l.copy(peer = l.peer.copy(mtu = minOf(l.peer.mtu, mtu - 80)))
         }
     }

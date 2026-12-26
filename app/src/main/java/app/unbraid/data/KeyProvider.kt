@@ -91,7 +91,7 @@ abstract class KeyProvider : Provider {
 
     override fun signIn(input: Map<String, String>): String {
         val text = input["key"].orEmpty().trim()
-        val a = if ('[' in text) fromConf(text, WgConf.parse(text, name)) else fromKey(text.filterNot(Char::isWhitespace))
+        val a = if ('[' in text) fromConf(text, WgConf.provider(text, name)) else fromKey(text.filterNot(Char::isWhitespace))
         return NordApi.json.encodeToString(Account.serializer(), a)
     }
 

@@ -1643,6 +1643,29 @@ class CompilerTest {
         } finally { f.delete() }
     }
 
+    @Test fun importedAmneziaSettingsReachOneTunnelAndMustAllMatch() {
+        val fields = mapOf("Jc" to "2", "Jmin" to "31", "Jmax" to "57", "I1" to "<t>", "I2" to "<r 4>",
+            "I3" to "<rd 7>", "I4" to "<rc 6>", "I5" to "<b cafe>",
+            "S1" to "40", "S2" to "31", "S3" to "19", "S4" to "19",
+            "H1" to "14275981-14276012", "H2" to "3772225336-3772225400", "H3" to "43847", "H4" to "4294967295",
+            "HeaderProtectionKey" to key, "ContentPaddingAddition" to "10-100", "RekeyAfterTime" to "100-120",
+            "RekeyTimeout" to "3-7", "RejectAfterTime" to "150-180", "KeepaliveTimeout" to "5-15", "MaxHandshakeAttempts" to "15-20",
+            "RandomTrailers" to "on", "DisableCookies" to "on", "PersistentKeepalive" to "25-35")
+        val peer = Nord.peer(sv("a"), key).copy(amnezia = fields)
+        val s = Setup(routes = listOf(Route("a", wg = peer), Route("b", wg = peer)), defaultRoute = "a", apps = mapOf("com.b" to "b"))
+        fun links(other: WgPeer) = mapOf("a" to WgLink(sv("a"), peer), "b" to WgLink(sv("a"), other))
+        val same = links(peer.copy(amnezia = fields.entries.reversed().associate { it.key to it.value }))
+        val ep = compile(s, links = app.unbraid.vpn.LinkPicker.ported(s, same, emptyMap()))["endpoints"]!!.jsonArray.single().jsonObject
+        assertEquals(fields, ep["amnezia"]!!.jsonObject.mapValues { it.value.jsonPrimitive.content })
+        assertNull(ep["junk"])
+        assertNull(ep["peers"]!!.jsonArray.single().jsonObject["persistent_keepalive_interval"])
+        assertEquals("1261", ep["mtu"]!!.jsonPrimitive.content)
+        val via = s.copy(routes = listOf(s.routes.first(), s.routes.last().copy(via = "a")))
+        val inner = app.unbraid.vpn.LinkPicker.ported(via, same, emptyMap()).getValue("b") as WgLink
+        assertEquals(1200 - 19, inner.peer.mtu)
+        for (k in fields.keys) assertEquals(k, setOf("b"), Compiler.clashes(s, links(peer.copy(amnezia = fields - k))))
+    }
+
     @Test fun differentKeyOrServerIsNotShared() {
         val other = "5p4RkybdRU5uaDi90eu4KZPTFif0lKCg4Qp6t1c4F30="
         assertEquals(listOf("r-a", "r-b"), two(WgLink(sv("a"), Nord.peer(sv("a"), other))).first.endpointTags())

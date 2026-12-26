@@ -780,10 +780,118 @@ class ManualTest {
         // A gap of even one address, or the official app's "exclude private IPs" list, is not.
         rejects("leaves out some addresses") { WgConf.requireFullTunnel(WgConf.parse(conf("0.0.0.0/1, 128.0.0.0/2, 192.0.0.0/3, 224.0.0.0/4, 240.0.0.0/5, 248.0.0.0/6, 252.0.0.0/7, 254.0.0.0/8, 255.0.0.0/9, 255.128.0.0/10, 255.192.0.0/11, 255.224.0.0/12, 255.240.0.0/13, 255.248.0.0/14, 255.252.0.0/15, 255.254.0.0/16, 255.255.0.0/17, 255.255.128.0/18, 255.255.192.0/19, 255.255.224.0/20, 255.255.240.0/21, 255.255.248.0/22, 255.255.252.0/23, 255.255.254.0/24, 255.255.255.0/25, 255.255.255.128/26, 255.255.255.192/27, 255.255.255.224/28, 255.255.255.240/29, 255.255.255.248/30, 255.255.255.252/31, 255.255.255.254/32"), "x")) }
         rejects("leaves out some addresses") { WgConf.requireFullTunnel(WgConf.parse(conf("0.0.0.0/5, 8.0.0.0/7, 11.0.0.0/8, 12.0.0.0/6, 16.0.0.0/4, 32.0.0.0/3, 64.0.0.0/2, 128.0.0.0/3, 160.0.0.0/5, 168.0.0.0/6, 172.0.0.0/12, 172.32.0.0/11, 172.64.0.0/10, 172.128.0.0/9, 173.0.0.0/8, 174.0.0.0/7, 176.0.0.0/4, 192.0.0.0/9, 192.128.0.0/11, 192.160.0.0/13, 192.169.0.0/16, 192.170.0.0/15, 192.172.0.0/14, 192.176.0.0/12, 192.192.0.0/10, 193.0.0.0/8, 194.0.0.0/7, 196.0.0.0/6, 200.0.0.0/5, 208.0.0.0/4, 224.0.0.0/3"), "x")) }
-        for (k in listOf("Jc", "Jmin", "Jmax", "S1", "S2", "H1", "H2", "H3", "H4", "I1", "I5")) {
-            rejects("Obfuscated (AmneziaWG) configs aren't supported") { WgConf.parse(conf("0.0.0.0/0", "$k = 5"), "x") }
+        val burst = "jc = 4\nJmin = 30\nJmax = 80\nI1 = <b 0xaaff><r 5><t>\nI2 = <t>\nI3 = <rd 5>\nI4 = <rc 3>\nI5 = <rc 4> <rd 9>"
+        val awg = WgConf.parse(conf("0.0.0.0/0", burst), "x")
+        assertEquals("AmneziaWG", awg.protocol)
+        val disabled = "ContentPaddingAddition = (off)\nRekeyAfterTime = 0\nRekeyTimeout = (off)\n" +
+            "RejectAfterTime = 0-0\nKeepaliveTimeout = off\nMaxHandshakeAttempts = (off)"
+        assertEquals(awg, WgConf.parse(conf("0.0.0.0/0", "$burst\n$disabled"), "x"))
+        rejects("RekeyTimeout") { WgConf.parse(conf("0.0.0.0/0", "$disabled\nRekeyTimeout = 3-7"), "x") }
+        rejects("KeepaliveTimeout") { WgConf.parse(conf("0.0.0.0/0", "KeepaliveTimeout = 0-10"), "x") }
+        assertEquals("4", awg.amnezia["Jc"])
+        assertEquals(awg, WgConf.parse(conf("0.0.0.0/0", burst.replace("jc", "J c").replace("I1", "I\t1")), "x"))
+        rejects("I1") { WgConf.parse(conf("0.0.0.0/0", "I1 = <t>\nI 1 = <t>"), "x") }
+        assertEquals(awg, WgConf.parse(WgConf.text(awg), "x"))
+        val empty = "I1 =\nI2 =  \nI3 = # unused\ni4=\nI5 ="
+        assertEquals(full, WgConf.parse(conf("0.0.0.0/0", empty), "x"))
+        val large = WgConf.parse(conf("0.0.0.0/0", "Jc = 128\nJmin = 23\nJmax = 911\nI1 = <t>\n$empty"), "x")
+        assertEquals(mapOf("Jc" to "128", "Jmin" to "23", "Jmax" to "911", "I1" to "<t>"), large.amnezia)
+        assertEquals(large, WgConf.parse(WgConf.text(large), "x"))
+        rejects("I2") { WgConf.checkAmnezia(mapOf("I2" to "")) }
+        rejects("Use Import a config file for AmneziaWG") { WgConf.provider(conf("0.0.0.0/0", burst), "x") }
+        rejects("Itime") { WgConf.parse(conf("0.0.0.0/0", "Itime = 17\n$burst"), "x") }
+        val warp = "S1 = 0\nS2 = 0\nJc = 120\nJmin = 23\nJmax = 911\nH1 = 1\nH2 = 2\nH3 = 3\nH4 = 4\n" +
+            "MTU = 1280\nI1 = <b 0x${"aa".repeat(1252)}>\nDNS = 192.0.2.1, 2001:db8::1"
+        val dual = WgConf.parse(conf("0.0.0.0/0, ::/0", warp).replace("10.0.0.2/32", "10.0.0.2, 2001:db8::2"), "x")
+        assertEquals(full.address, dual.address)
+        assertEquals(full.allowedIps, dual.allowedIps)
+        assertEquals(listOf("192.0.2.1"), dual.dns)
+        assertEquals(1280, dual.mtu)
+        assertEquals(dual, WgConf.parse(WgConf.text(dual), "x"))
+        val wire = "S1 = 40\nS2 = 31\nS3 = 19\nS4 = 19\nH1 = 14275981-14276012\nH2 = 3772225336-3772225400\nH3 = 43847\nH4 = 4294967295"
+        val server = WgConf.parse(conf("0.0.0.0/0", "$burst\n$wire"), "x")
+        assertEquals(19, server.transportPadding)
+        assertEquals("37", WgConf.parse(conf("0.0.0.0/0", "Jc = 0\nS 1 = 37"), "x").amnezia["S1"])
+        assertEquals(server, WgConf.parse(WgConf.text(server), "x"))
+        for (bad in listOf("S1 = 1253", "S2 = -1", "S3 = 1337", "S4 = 257", "H1 = 4294967296", "H2 = 9-5", "H3 = 12-",
+            "H4 = 3", "H1 = 10-20\nH4 = 20-30", "H1 = 1-3-4", "H2 = 3\nH2 = 4")) {
+            rejects(bad.take(2)) { WgConf.parse(conf("0.0.0.0/0", bad), "x") }
+        }
+        for (k in listOf("HeaderProtectionKey", "ContentPaddingAddition",
+            "RandomTrailers", "DisableCookies", "KeepaliveTimeout", "RekeyTimeout", "RekeyAfterTime", "RejectAfterTime", "MaxHandshakeAttempts", "RelayKey", "RelayPath", "AdvancedSecurity", "I6")) {
+            val why = runCatching { WgConf.parse(conf("0.0.0.0/0", "$k = never-show-this"), "x") }.exceptionOrNull()?.message.orEmpty()
+            assertTrue(k, k in why && "never-show-this" !in why)
+        }
+        for (bad in listOf("Jc = 129\nJmin = 23\nJmax = 911", "Jc =", "Jmax = 1401", "Jmin = -1", "Jc = 2", "Jmin = 50\nJmax = 49", "I1 = <b 123>", "I2 = <t>junk",
+            "I3 = <r 1400><b aa>", "S1 17", "I4 = <r 9999999999>", "I5 = <unknown>", "I5 = <t>\ni5 = <t>")) {
+            rejects("AmneziaWG") { WgConf.parse(conf("0.0.0.0/0", bad), "x") }
         }
         rejects("AmneziaWG") { WgConf.parse(conf("0.0.0.0/0").replace("Endpoint", "jc = 4\nEndpoint"), "x") }
+    }
+
+    @Test fun amneziaKeepaliveRangeCanBeTheOnlyExtension() {
+        val key = "A".repeat(43) + "="
+        fun parse(value: String) = WgConf.parse(
+            "[Interface]\nPrivateKey = $key\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = $key\n" +
+                "Endpoint = 203.0.113.1:51820\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = $value", "x")
+        val p = parse("25-35")
+        assertEquals("AmneziaWG", p.protocol)
+        assertEquals(mapOf("PersistentKeepalive" to "25-35"), p.amnezia)
+        assertNull(p.keepalive)
+        assertEquals(p, WgConf.parse(WgConf.text(p), "x"))
+        assertEquals(parse("0"), parse("(off)"))
+        assertEquals(parse("0"), parse("0-0"))
+        assertEquals("WireGuard", parse("25").protocol)
+        for (bad in listOf("35-25", "0-25", "-1", "1-65536")) rejects("PersistentKeepalive") { parse(bad) }
+    }
+
+    @Test fun amnezia31NativeExport() {
+        val key = Base64.getEncoder().encodeToString(ByteArray(32) { (it + 1).toByte() })
+        val text = """
+            [Interface]
+            Address = 10.8.1.2/32
+            DNS = 192.0.2.1, 192.0.2.2
+            PrivateKey = $key
+            Jc = 5
+            Jmin = 10
+            Jmax = 50
+            S1 = 12
+            S2 = 12
+            S3 = 12
+            S4 = 12
+            H1 = 1
+            H2 = 2
+            H3 = 3
+            H4 = 4
+            HeaderProtectionKey = $key
+            ContentPaddingAddition = 10-100
+            RekeyAfterTime = 100-120
+            RekeyTimeout = 3-7
+            RejectAfterTime = 150-180
+            KeepaliveTimeout = 5-15
+            MaxHandshakeAttempts = 15-20
+            RandomTrailers = on
+            DisableCookies = on
+
+            [Peer]
+            PublicKey = $key
+            PresharedKey = $key
+            AllowedIPs = 0.0.0.0/0, ::/0
+            Endpoint = 203.0.113.1:51820
+            PersistentKeepalive = 25-35
+        """.trimIndent()
+        val p = WgConf.parse(text, "x")
+        assertEquals(21, p.amnezia.size)
+        assertEquals(key, p.amnezia["HeaderProtectionKey"])
+        assertEquals("25-35", p.amnezia["PersistentKeepalive"])
+        assertEquals(12, p.transportPadding)
+        assertNull(p.keepalive)
+        assertEquals(p, WgConf.parse(WgConf.text(p), "x"))
+        for ((old, bad) in listOf("S2 = 12" to "S2 = 11", "RekeyTimeout = 3-7" to "RekeyTimeout = 0-5",
+            "PersistentKeepalive = 25-35" to "PersistentKeepalive = 36-25", "RandomTrailers = on" to "RandomTrailers = yes",
+            "HeaderProtectionKey = $key" to "HeaderProtectionKey = ${"A".repeat(43)}=")) {
+            rejects(old.substringBefore(' ')) { WgConf.parse(text.replace(old, bad), "x") }
+        }
     }
 
     @Test fun ssSip002Base64() {

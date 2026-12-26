@@ -281,14 +281,14 @@ object AirVpn : KeyProvider() {
         return o.ownDevice && o.deviceId != null && id != null && id != o.deviceId
     }
 
-    /** AmneziaWG obfuscation keys: Unbraid's engine would drop them silently, so such a config is refused. */
+    /** The AirVPN account does not keep an imported peer's AmneziaWG settings. */
     private val AMNEZIA = Regex("(?im)^\\s*(jc|jmin|jmax|s[1-4]|h[1-4]|i[1-5])\\s*=")
 
     override fun signIn(input: Map<String, String>): String {
         val text = input["key"].orEmpty().trim()
         if (API_KEY.matches(text)) return fromApi(text, input[DEVICE]?.trim())
-        require(!AMNEZIA.containsMatchIn(text)) {
-            "This config uses Amnezia obfuscation (Jc, S1, H1 and similar lines), which $APP can't apply. Generate a standard WireGuard config in the AirVPN Config Generator."
+        AMNEZIA.find(text)?.let {
+            throw IllegalArgumentException("AirVPN sign-in can't use AmneziaWG ${it.groupValues[1]}. Generate a standard WireGuard config in the AirVPN Config Generator.")
         }
         return super.signIn(input)
     }

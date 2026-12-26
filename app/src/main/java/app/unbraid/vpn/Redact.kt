@@ -50,6 +50,8 @@ object Redact {
     private val NAME = Regex(
         """(?i)(?<![a-z0-9_])(?:[a-z0-9]{1,20}[_-]){0,3}?(authorization|cookie|auth-user-pass|http-proxy-user-pass|passphrase|passw(?:or)?d|pwd|""" +
             """(?:private|pre_?shared|auth|api|secret)[_-]?key|apikey|secrets?|psk|[a-z]*token|bearer|basic|uuid|pbk|sid|pqv|spx|spiderX|ps|short_?id|service_?name|path|sni|server_name|host|server|""" +
+            """jc|jmin|jmax|[sh][1-4]|i[1-5]|header[_-]?protection[_-]?key|content[_-]?padding[_-]?addition|relay[_-]?(?:key|path)|""" +
+            """rekey_?after_?time|rekey_?timeout|reject_?after_?time|keepalive_?timeout|persistent_?keepalive(?:_interval)?|max_?handshake_?attempts|random_?trailers|disable_?cookies|""" +
             """key|pass|pt|user(?:name)?|login|account(?:_?(?:number|id))?|auth|credentials?|session_?id|uid|sig(?:nature)?)""" +
             """(?![a-z0-9])(\\*["']?\s*[:=]\s*|\s+)""",
     )
@@ -58,7 +60,7 @@ object Redact {
     private val WEAK = Regex("path|host|server|ps|authorization|cookie|key|pass|pt|user(name)?|login|account.*|auth|credentials?|session_?id|uid|sig(nature)?")
 
     /** Names whose unquoted value is the rest of the line: headers, OpenVPN login lines, passwords with spaces. */
-    private val LINE = Regex("authorization|cookie|auth-user-pass|http-proxy-user-pass|passphrase|passw(or)?d|pwd")
+    private val LINE = Regex("i[1-5]|authorization|cookie|auth-user-pass|http-proxy-user-pass|passphrase|passw(or)?d|pwd")
 
     /** Credential shapes that need no name: tokens, ids, account numbers, hex key rows and key-like runs. */
     private val SHAPES = listOf(
