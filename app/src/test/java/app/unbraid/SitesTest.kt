@@ -204,6 +204,12 @@ class SitesTest {
         assertEquals("Not applied: NetBird answers this name itself while Reach your NetBird network is on, so only the names under it take the route", siteState(nb, "app.example"))
         assertEquals("Not applied: a DNS rule answers this name (names ending in dev.example)", siteState(nb, "a.dev.example"))
         assertEquals("Blocked, no traffic", siteState(nb, "box.netbird.cloud"))
+        val refused = nb.copy(home = nb.home.copy(nbRefused = true))
+        val why = "this name is refused until you sign in to NetBird again. Only the names under it take the route"
+        assertEquals("Not applied: $why", siteState(refused, "app.example"))
+        assertEquals("Covers app.example and every address under it. Not applied now: $why", app.unbraid.ui.siteHint(refused, "app.example", DIRECT))
+        assertEquals("Blocked, no traffic", siteState(refused.copy(sites = mapOf("app.example" to app.unbraid.data.BLOCK)), "app.example"))
+        assertEquals("Italy", siteState(refused.copy(sites = mapOf("x.app.example" to "it")), "x.app.example"))
         for (n in listOf("nas.netbird.cloud", "app.example")) assertEquals("Italy", siteState(nb.copy(home = nb.home.copy(netbird = false)), n))
     }
 

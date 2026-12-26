@@ -79,8 +79,10 @@ internal const val NO_ROUTE = "none"
 
 /** Why website [site] on route [id] doesn't apply now ([Sites.off]), or that one of NetBird's records is that very name. */
 private fun offWhy(s: Setup, site: String, id: String?, reported: String?) = Sites.off(site, id, s, reported = reported)?.why
-    ?: "NetBird answers this name itself while Reach your NetBird network is on, so only the names under it take the route"
-        .takeIf { id != BLOCK && DnsRules.answer(site, s, reported)?.let { DnsRules.record(it.rule) && it.placed } == true }
+    ?: if (id == BLOCK) null else DnsRules.answer(site, s, reported)?.takeIf { DnsRules.record(it.rule) }?.let {
+        if (it.placed) "NetBird answers this name itself while Reach your NetBird network is on, so only the names under it take the route"
+        else "this name is refused until you sign in to NetBird again. Only the names under it take the route"
+    }
 
 /** Where website [site] goes, for its row and for TalkBack, with the tailnet domain Tailscale [reported]. */
 internal fun siteState(s: Setup, site: String, reported: String? = null): String {
@@ -295,7 +297,7 @@ private fun SiteRow(ui: Ui, site: String, setup: Setup, offered: List<Route>, ex
                 val name = Sites.shown(site)
                 Text(if (expanded) name else shortName(name), style = Type.body, color = Ink.text, maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.semantics { contentDescription = name })
-                Text(state, style = Type.caption, color = if (!builtIn(id) && route == null) Ink.bad else Ink.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(state, style = Type.caption, color = if (!builtIn(id) && route == null) Ink.bad else Ink.dim, maxLines = if (expanded) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
             }
             RouteMark(route?.code ?: "··", route?.let { Ink.route(it.hue) } ?: if (id == BLOCK) Ink.bad else Ink.direct, Modifier.clearAndSetSemantics {}, direct = id == DIRECT, hops = route?.hops ?: 1, block = id == BLOCK)
         }
