@@ -514,7 +514,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     }
 
     // NetBird exit nodes, from the running client; one at a time, like Tailscale's.
-    val cachedNb = remember { ui.nbCachedExits() }
+    val cachedNb = rememberNbSaved(ui, setup.home).exitNodes
     // The live map when NetBird runs (no exit nodes there means none); what it last offered when it doesn't.
     val nbNodes = vpn.nb?.takeIf { it.running }?.exitNodes ?: cachedNb
     fun pickNb(id: String, name: String) {
@@ -531,7 +531,18 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     }
 
     fun LazyListScope.netbird(list: List<app.unbraid.vpn.NbStatus.ExitNode>, typed: String? = null) {
-        if (!setup.home.netbirdReady) return
+        val ready = setup.home.netbirdReady
+        val refused = ready && route?.nbExit != null && (setup.home.nbRefused || vpn.nb?.needsLogin == true)
+        if (!ready || refused) {
+            // A NetBird route on a phone that isn't signed in: say why nothing is offered, and where the sign-in is.
+            if (route?.nbExit != null) {
+                item(key = "nbLabel") { SectionLabel("NetBird exit node") }
+                item(key = "nbNote") { Caption((if (refused) "NetBird's server refused this phone. Sign in again" else "This phone isn't signed in to NetBird. Sign in") + ", or pick another exit for this route.", color = Ink.text) }
+                // In this order: opening Settings goes to its first page, and this names NetBird's after.
+                item(key = "nbSignIn") { GroupRow(0, 1, "Sign in to NetBird", "Opens Settings", onClick = { settings(); settingsNetbird(false) }, trailing = { Chevron() }) }
+            }
+            return
+        }
         val used = setup.nbReplacements(target, draft)
         item(key = "nbLabel") { SectionLabel("NetBird exit node") }
         val note = listOfNotNull(
@@ -541,9 +552,13 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
                 vpn.nb?.running == true -> "Your NetBird network offers this phone no exit nodes."
                 else -> "Connect to see your NetBird exit nodes, or type a network ID above."
             },
-            "One exit node at a time. Choosing another replaces ${used.joinToString { it.name }}.".takeIf { used.isNotEmpty() },
+            "One exit node at a time. Picking another moves ${used.joinToString { it.name }} to it.".takeIf { used.isNotEmpty() },
         ).joinToString(" ")
         if (note.isNotEmpty()) item(key = "nbNote") { Caption(note) }
+        // As the route's card says it: NetBird runs and no longer offers this route's node.
+        if (query.isEmpty() && exitGone(vpn, route) == "NetBird") item(key = "nbGone") {
+            Caption("NetBird no longer offers this route's exit node, ${route?.nbName ?: route?.nbExit}. Its apps have no internet until you pick another.", color = Ink.text)
+        }
         itemsIndexed(list, key = { _, n -> "nb:${n.id}" }) { i, n ->
             GroupRow(
                 i, list.size, n.label, n.id, Ink.text, { pickNb(n.id, n.label) },

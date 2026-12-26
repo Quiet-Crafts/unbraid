@@ -212,6 +212,41 @@ internal fun netbirdHubSub(reach: Boolean, exitOnly: Boolean, ready: Boolean, st
     else -> "Not signed in"
 }
 
+/** [Ui.nbSaved] for the sign-in [home] has now: nothing while another sign-in's map is still the one held. */
+@androidx.compose.runtime.Composable
+internal fun rememberNbSaved(ui: Ui, home: app.unbraid.data.Home): app.unbraid.vpn.NbStatus {
+    val saved by ui.nbSaved.collectAsStateWithLifecycle()
+    return saved.second.takeIf { saved.first == home.nbSignedInAs } ?: app.unbraid.vpn.NbStatus()
+}
+
+/** The domains NetBird itself hands out: device names under them need no yes. */
+private val NB_DOMAINS = listOf("netbird.cloud", "netbird.selfhosted")
+
+/**
+ * The NetBird [domain] whose device names need the user's yes ([app.unbraid.data.Home.nbSuffixAllowed]), as Headscale's
+ * do: a self-hosted server's own. Null for NetBird's own domains, for Tailscale's, and for one that holds or lies under the
+ * tailnet's ([tsSuffix] as announced now, [savedTsSuffix] as the user allowed it): a yes can't open those.
+ */
+internal fun nbAskedDomain(domain: String?, tsSuffix: String?, savedTsSuffix: String? = null): String? {
+    val d = domain?.trim()?.lowercase()?.trim('.')?.takeIf { '.' in it } ?: return null
+    val tailnet = listOfNotNull(tsSuffix, savedTsSuffix).mapNotNull(app.unbraid.vpn.Compiler::tsSuffix)
+    return d.takeIf { (NB_DOMAINS + "ts.net" + tailnet).none { t -> d == t || d.endsWith(".$t") } && tailnet.none { it.endsWith(".$d") } }
+}
+
+/** Under the sign-in code: what to do if the page differs, and ([letOut]) that the browser skips the VPN meanwhile. */
+internal fun nbCodeNote(letOut: Boolean) = "If it shows a different code, cancel the sign-in." + if (letOut) " Your browser connects directly until you're signed in." else ""
+
+/** The collapsed line, and the row, for device names under [domain]; [on]: the user allowed it. */
+internal fun nbDomainSummary(domain: String, on: Boolean) = "Device names under $domain · ${if (on) "On" else "Off"}"
+internal fun nbDomainSub(domain: String, on: Boolean) =
+    if (on) "On · your NetBird server answers every lookup for names ending in $domain"
+    else "Off · turn on to reach your devices by name. Your NetBird server then answers every lookup for names ending in $domain"
+
+/** What the NetBird page says under its first rows; [ready]: a sign-in or a saved key is there. */
+internal fun nbPageNote(ready: Boolean) = "This feature is new and experimental. " +
+    if (ready) "To send apps' internet through one of your devices, choose it as a route's exit node in Routes. Not possible yet: networks shared by website name or with public addresses, and reaching this phone from your other devices."
+    else "It connects this phone to your own devices and networks. If you run your own NetBird, change the server first. A setup key works with any server; browser sign-in works if your server offers it."
+
 /** NetBird's sign-in: which way, and where. */
 internal fun nbSignedIn(home: app.unbraid.data.Home) = when {
     home.nbBrowserSignIn != null -> "Signed in with your browser" to nbServerName(home.nbManagementUrl)
@@ -412,8 +447,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     var tsWaited by remember { mutableStateOf(false) }
     LaunchedEffect(tsKeyStuck) { tsSlow = false; if (tsKeyStuck) { delay(20_000); tsSlow = true } }
     LaunchedEffect(tsWant) { if (tsWant) { delay(45_000); tsWant = false } } // a start that never brings a link ends here
-    // NetBird's saved map (sealed: read and decrypted once per account, not on every recomposition).
-    val nbSaved = remember(home.nbAccount) { app.unbraid.vpn.NbStatus.parse(app.unbraid.Unbraid.store.nbMap(home.nbAccount)) }
+    val nbSaved = rememberNbSaved(ui, home)
     LaunchedEffect(stack, setup.tailscale) { ui.checkTailscale() } // a node left behind can be signed out of
     val page = stack.lastOrNull()
     val go = { p: String -> stack = stack + p; path = stack }
@@ -432,8 +466,8 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     LaunchedEffect(page) { if (page != "tsdevices") { devicesQuery = ""; devicesOpen = null } }
     // The same for NetBird's.
     val nbDir = remember(vpn.nb, vpn.phase) { vpn.nb?.takeIf { vpn.phase == Phase.On }?.directory(System.currentTimeMillis() / 1000) }
-    var nbQuery by remember(home.nbAccount) { mutableStateOf("") }
-    var nbOpen by remember(home.nbAccount) { mutableStateOf<String?>(null) }
+    var nbQuery by remember(home.nbSignedInAs) { mutableStateOf("") }
+    var nbOpen by remember(home.nbSignedInAs) { mutableStateOf<String?>(null) }
     LaunchedEffect(page) { if (page != "nbdevices") { nbQuery = ""; nbOpen = null } }
     BackHandler(page != null) { back() }
     // Tapping Settings again goes back to the hub, as Back does; on the hub, it scrolls to the top.
@@ -848,13 +882,15 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 val nb = vpn.nb
                 val failed = nb?.state == "failed" || home.nbRefused // the refusal outlives the connection it came on
                 val wait = nbSign?.takeIf { it.waiting }
+                val code = wait?.takeIf { it.page != null && it.code.isNotEmpty() } // large, on its own card
                 group(null, listOfNotNull(
                     Item("Reach your NetBird network", if (home.netbird || failed) nbStatus else if (setup.nbExit != null && home.netbirdReady) "Off · NetBird still runs for your exit-node route" else "Peers and their networks, from apps routed through $APP",
                         { setNetbird(!home.netbird) }, checked = home.netbird, icon = Icons.hub) { Toggle(home.netbird) }.takeIf { home.netbird || home.netbirdReady },
                 ) + when {
+                    code != null -> emptyList()
                     wait != null -> listOf(
                         if (wait.page == null) Item("Getting the sign-in page…", nbServerName(home.nbManagementUrl), icon = Icons.vpnKey)
-                        else Item("Waiting for your browser", (if (wait.code.isEmpty()) "" else "The page must show ${wait.code}. ") + (if (home.nbSignInApp == null) "" else "This browser connects directly until then. ") + "Tap to open it again", { nbLogin(wait.page) }, cta = true, icon = Icons.vpnKey) { Icon(Icons.external, null, Modifier.size(20.dp), tint = Ink.dim) },
+                        else Item("Waiting for your browser", (if (home.nbSignInApp == null) "" else "This browser connects directly until then. ") + "Tap to open it again", { nbLogin(wait.page) }, cta = true, icon = Icons.vpnKey) { Icon(Icons.external, null, Modifier.size(20.dp), tint = Ink.dim) },
                         Item("Cancel sign-in", null, { NbSignIn.cancel() }),
                     )
                     // Its server no longer takes this phone, or never did (a wrong key): the same phone signs in there again.
@@ -872,12 +908,32 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 } + listOfNotNull(
                     Item("Local names", localNamesSummary(setup, vpn), { go("localnames") }, icon = Icons.lan) { Chevron() }.takeIf { home.netbirdReady },
                 ))
-                if (!home.netbirdReady) caption("Running your own NetBird? Change the server first. A setup key works with any server; browser sign-in, if yours offers it.")
+                if (code != null) {
+                    item {
+                        Column(Modifier.padding(horizontal = Gutter).fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Ink.hero).padding(20.dp).semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("THE PAGE MUST SHOW", style = Type.overline, color = Ink.dim)
+                            Text(code.code, style = Type.code.copy(fontSize = 32.sp, lineHeight = 40.sp, letterSpacing = 2.sp), color = Ink.text)
+                            Text(nbCodeNote(home.nbSignInApp != null), style = Type.sub, color = Ink.dim)
+                        }
+                    }
+                    group(null, listOf(
+                        Item("Open the page again", null, { code.page?.let { nbLogin(it) } }, cta = true) { Icon(Icons.external, null, Modifier.size(20.dp), tint = Ink.dim) },
+                        Item("Cancel sign-in", null, { NbSignIn.cancel() }),
+                    ))
+                }
+                caption(nbPageNote(home.netbirdReady))
+                // A self-hosted server can name any domain: its devices' names answer apps only once the user allows it.
+                val asked = nbAskedDomain((nb?.takeIf { it.domain != null } ?: nbSaved).domain ?: home.nbSuffixAllowed, vpn.tsSuffix, home.tsSuffixAllowed)
+                if (asked != null && home.netbirdReady) {
+                    val on = home.nbSuffixAllowed == asked
+                    advanced(advOpen, { advOpen = !advOpen }, nbDomainSummary(asked, on), listOf(
+                        Item("Device names under $asked", nbDomainSub(asked, on), { ui.setHome { it.copy(nbSuffixAllowed = if (on) null else asked) } }, checked = on) { Toggle(on) },
+                    ))
+                }
                 nb?.exitNodes?.takeIf { it.isNotEmpty() }?.let { nodes -> group("Exit nodes", nodes.map { n ->
                     val used = setup.routes.count { it.nbExit == n.id }
                     Item(n.label, "${if (n.online) "Connected" else "Not connected"} · ${n.id} · ${if (used == 0) "not used" else "used by $used ${if (used == 1) "route" else "routes"}"}")
                 }) }
-                if (home.netbirdReady) caption("Pick an exit node for a route in Routes. Not yet: networks shared by domain name or with public addresses, and connections from other devices to this phone.")
                 val leave: () -> Unit = { if (home.netbirdReady) { dialog = "nbout" } else { ui.signOutNetbird() } }
                 if (home.netbird || home.netbirdReady) group(null, listOf(ui.signOutNetbirdRefused().let { no ->
                     Item(if (home.netbirdReady) "Sign out of NetBird" else "Stop using NetBird", no?.text ?: if (home.netbirdReady) "Its exit routes are removed; their apps follow the default route." + (if (home.nbNew) "" else " Sign out to change the server or this phone's name.") else "Not signed in",
@@ -1194,9 +1250,12 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             var own by rememberSaveable { mutableStateOf(nbServerName(home.nbManagementUrl) != "NetBird") }
             var url by rememberSaveable { mutableStateOf(home.nbManagementUrl?.takeIf { own }.orEmpty()) }
             val address = NbSignIn.server(url)
-            Prompt("Server", "Save", { dialog = null; ui.setNetbirdServer(address.takeIf { own }) }, { dialog = null }, enabled = !own || address != null) {
-                ServerChoice(own, { own = it }, url, { url = it }, !own || address != null, "NetBird", "A self-hosted NetBird management server", "https://netbird.example.com")
-                if (home.nbNew) Text("The saved setup key belongs to the server it was made on: another server asks for its own.", style = Type.caption, color = Ink.dim)
+            val ok = !own || address != null
+            val next = address.takeIf { own }
+            Prompt("Server", "Save", { dialog = null; ui.setNetbirdServer(next)?.let { ui.notice.value = it.text } }, { dialog = null }, enabled = ok) {
+                ServerChoice(own, { own = it }, url, { url = it }, ok, "NetBird", "NetBird running on your own server", "https://netbird.example.com")
+                if (ok && home.nbSetupKey != null && nbServerChanges(next, home.nbManagementUrl)) Text("Changing the server forgets the key you saved.", style = Type.caption, color = Ink.accent)
+                if (ok && nbServerDropsRoutes(next, home.nbManagementUrl, setup.nbRouteIds)) Text("Routes through the old server's exit nodes are removed; their apps follow the default route.", style = Type.caption, color = Ink.accent)
             }
         }
         "nbkey" -> if (!tsKeyOpened) LaunchedEffect(Unit) { dialog = null } else {

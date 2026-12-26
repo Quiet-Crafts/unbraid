@@ -548,7 +548,7 @@ private fun LazyListScope.localNames(
         item("netbird-switch") {
             GroupRow(
                 0, 1 + routes.size, "Use your NetBird network's rules",
-                if (setup.home.netbird) "Set in the NetBird dashboard. Read here, changed there" else "Off while Reach your NetBird network is off",
+                if (setup.home.netbird) "Change them in the NetBird dashboard" else "Off while Reach your NetBird network is off",
                 onClick = onToggleNetbird.takeIf { setup.home.netbird }, checked = switchOn, trailing = { Toggle(switchOn, enabled = setup.home.netbird) },
             )
         }

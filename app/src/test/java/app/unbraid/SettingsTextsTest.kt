@@ -147,4 +147,52 @@ class SettingsTextsTest {
         assertTrue(taildropRow(true, false, true, true, false)!!.sub.contains("arrive in Downloads"))
         assertTrue(taildropRow(true, false, true, false, false)!!.sub.contains("Send and receive"))
     }
+
+    /** A self-hosted network's own domain is asked about; NetBird's and the tailnet's never are. */
+    @Test fun netbirdAsksOnlyForADomainOfItsOwnServer() {
+        assertEquals("corp.example.com", app.unbraid.ui.nbAskedDomain("Corp.Example.com.", null))
+        for (d in listOf(null, "", "corp", "netbird.cloud", "netbird.selfhosted", "a.netbird.cloud", "tail1234.ts.net", "ts.net"))
+            assertNull(d, app.unbraid.ui.nbAskedDomain(d, null))
+        assertNull(app.unbraid.ui.nbAskedDomain("corp.example.com", "example.com"))
+        assertNull(app.unbraid.ui.nbAskedDomain("example.com", "team.example.com")) // it would cover the tailnet
+        assertNull(app.unbraid.ui.nbAskedDomain("example.com", null, "team.example.com"))
+        assertEquals("corp.example.org", app.unbraid.ui.nbAskedDomain("corp.example.org", "team.example.com"))
+        assertEquals("Device names under corp.example.com · Off", app.unbraid.ui.nbDomainSummary("corp.example.com", false))
+        assertEquals("Device names under corp.example.com · On", app.unbraid.ui.nbDomainSummary("corp.example.com", true))
+        assertTrue(app.unbraid.ui.nbDomainSub("corp.example.com", false).startsWith("Off · turn on"))
+        assertTrue(app.unbraid.ui.nbDomainSub("corp.example.com", true).startsWith("On · "))
+    }
+
+    /** The page calls itself experimental, and the code's note names the browser only when it was let out. */
+    @Test fun netbirdPageAndCodeNotes() {
+        for (ready in listOf(false, true)) assertTrue(app.unbraid.ui.nbPageNote(ready).startsWith("This feature is new and experimental. "))
+        assertTrue("Routes" in app.unbraid.ui.nbPageNote(true))
+        assertEquals("If it shows a different code, cancel the sign-in.", app.unbraid.ui.nbCodeNote(false))
+        assertTrue(app.unbraid.ui.nbCodeNote(true).endsWith("connects directly until you're signed in."))
+    }
+
+    /** Only a different server removes the exit routes, and only when there are any. */
+    @Test fun changingTheNetbirdServerDropsItsExitRoutes() {
+        val own = "https://nb.example.org"
+        assertFalse(app.unbraid.ui.nbServerChanges(null, null))
+        assertFalse(app.unbraid.ui.nbServerChanges("$own/", own))
+        assertTrue(app.unbraid.ui.nbServerChanges(own, null))
+        assertTrue(app.unbraid.ui.nbServerChanges(null, own))
+        assertTrue(app.unbraid.ui.nbServerDropsRoutes(null, own, setOf("nbx")))
+        assertFalse(app.unbraid.ui.nbServerDropsRoutes(null, own, emptySet()))
+        assertFalse(app.unbraid.ui.nbServerDropsRoutes(own, null, setOf("nbx"))) // restored routes, no server chosen yet
+        assertFalse(app.unbraid.ui.nbServerDropsRoutes(own, own, setOf("nbx")))
+    }
+
+    /** A route on a NetBird exit says why its apps are offline. */
+    @Test fun netbirdRouteCardSaysSignedOutOrRefused() {
+        val exit = app.unbraid.data.Route("nbx", nbExit = "exit-home")
+        val signed = app.unbraid.data.Home(nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k", nbSetupKey = "K")
+        assertNull(app.unbraid.ui.nbSignInWarning(app.unbraid.data.Home(), null))
+        assertNull(app.unbraid.ui.nbSignInWarning(app.unbraid.data.Home(), app.unbraid.data.Route("x")))
+        assertNull(app.unbraid.ui.nbSignInWarning(signed, exit))
+        assertTrue(app.unbraid.ui.nbSignInWarning(app.unbraid.data.Home(), exit)!!.startsWith("This phone isn't signed in"))
+        assertTrue(app.unbraid.ui.nbSignInWarning(signed, exit, needsLogin = true)!!.startsWith("NetBird's server refused"))
+        assertTrue(app.unbraid.ui.nbSignInWarning(signed.copy(nbRefused = true), exit)!!.startsWith("NetBird's server refused"))
+    }
 }

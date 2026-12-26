@@ -57,12 +57,15 @@ import app.unbraid.data.MAX_PROFILES
 import app.unbraid.vpn.Profiles
 import app.unbraid.data.WgConf
 import app.unbraid.vpn.NbSignIn
+import app.unbraid.vpn.NbStatus
 import app.unbraid.vpn.UnbraidVpn
 import app.unbraid.vpn.AutoSwitch
 import app.unbraid.vpn.VpnState
 import io.nekohasekai.libbox.Libbox
 import app.unbraid.vpn.TsLogin
 import java.io.File
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -71,6 +74,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
@@ -867,8 +872,24 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         return null
     }
 
-    /** The NetBird server to sign in at (null = NetBird's own) and the name this phone gives it. Both only before signing in: a server knows a phone by its first name. */
-    fun setNetbirdServer(url: String?) { NbSignIn.cancel(); setHome { if (it.netbirdReady && !it.nbNew) it else it.nbServer(url ?: NbSignIn.CLOUD.takeIf { _ -> it.nbNew }) } }
+    /**
+     * The NetBird server to sign in at (null = NetBird's own) and the name this phone gives it. Both only before signing in:
+     * a server knows a phone by its first name. A real change of server drops the old one's exit routes, as signing out does,
+     * and is refused while one of them is a default.
+     */
+    fun setNetbirdServer(url: String?): app.unbraid.data.CarriesDefault? {
+        val home = setup.value.home
+        if (home.netbirdReady && !home.nbNew || !nbServerChanges(url, home.nbManagementUrl)) return null
+        val gone = { s: Setup -> if (nbServerDropsRoutes(url, s.home.nbManagementUrl, s.nbRouteIds)) s.nbRouteIds else emptySet() }
+        val drops = gone(setup.value).isNotEmpty()
+        if (drops) store.reserve(gone, "NetBird")?.let { return it }
+        NbSignIn.cancel()
+        try {
+            // Looked at again: a sign-in can have finished before the cancel got through.
+            store.update { s -> if (s.home.netbirdReady && !s.home.nbNew) s else s.without(gone(s)).let { it.copy(home = it.home.nbServer(url ?: NbSignIn.CLOUD.takeIf { _ -> it.home.nbNew })) } }
+        } finally { if (drops) store.unreserve(gone) }
+        return null
+    }
     fun setNbHost(name: String?) { setHome { if (it.netbirdReady && !it.nbNew) it else it.copy(nbHost = name) } }
 
     /** Signs in to NetBird with the browser, at the chosen server: for the first time, or again once the server asks for it. */
@@ -890,23 +911,21 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** What an earlier sign-out left to do is of no use once this phone signs in again. */
     private fun nbSignedInAgain() = notice.update { n -> n?.split("\n")?.filter { it != NB_LEFT }?.joinToString("\n")?.ifEmpty { null } }
 
-    private val Setup.nbRoutes get() = routes.filter { it.nbExit != null }.map { it.id }.toSet()
-
     /** Why NetBird can't be signed out of now (an exit route of it is a default), or null. */
-    fun signOutNetbirdRefused() = setup.value.let { s -> s.refusesRemoving(s.nbRoutes, "NetBird") }
+    fun signOutNetbirdRefused() = setup.value.let { s -> s.refusesRemoving(s.nbRouteIds, "NetBird") }
 
     /**
      * Turns NetBird off, drops its exit routes (their apps follow the default), forgets this device's NetBird key and
      * removes the device from its server. Refused while an exit route is a default.
      */
     fun signOutNetbird(): app.unbraid.data.CarriesDefault? {
-        val gone = { s: Setup -> s.nbRoutes }
+        val gone = { s: Setup -> s.nbRouteIds }
         store.reserve(gone, "NetBird")?.let { return it }
         NbSignIn.cancel()
         val was = setup.value.home
         val saved = try {
             // The server stays chosen, as Tailscale's does: signing in again goes to the same one.
-            store.update { s -> s.without(s.nbRoutes).copy(home = s.home.withoutNetbird().copy(nbManagementUrl = s.home.nbManagementUrl)) }
+            store.update { s -> s.without(s.nbRouteIds).copy(home = s.home.withoutNetbird().copy(nbManagementUrl = s.home.nbManagementUrl)) }
         } finally { store.unreserve(gone) }
         // Signed out though the save failed (the banner retries it): the rest goes on.
         if (!saved && setup.value.home.netbirdReady) { notice.value = "Couldn't save the change to sign out of NetBird. Try again."; return null }
@@ -1429,8 +1448,14 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** [tsLock] for NetBird: while a profile not in use is edited, the live route through another NetBird exit node. */
     fun nbLock(id: String) = if (draft == null) null else setup.value.activeRoutes.firstOrNull { it.nbExit != null && it.nbExit != id }
 
-    /** NetBird's exit nodes as last seen running, for picking one while NetBird isn't running. */
-    fun nbCachedExits() = app.unbraid.vpn.NbStatus.parse(store.nbMap(setup.value.home.nbAccount)).exitNodes
+    /**
+     * NetBird's saved map ([app.unbraid.data.Store.nbMap]) with the sign-in it belongs to, for while NetBird isn't running.
+     * Read and opened off the main thread, again when the sign-in changes or NetBird stops or starts.
+     */
+    val nbSaved = combine(setup.map { it.home }.distinctUntilChangedBy { it.nbSignedInAs }, vpn.map { it.nb == null }.distinctUntilChanged()) { home, _ -> home }
+        .map { home -> home.nbSignedInAs to NbStatus.parse(store.nbMap(home.nbAccount)) } // one snapshot: a map never carries another sign-in's name
+        .flowOn(Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), (null to null) to NbStatus())
 
     /** Skips providers: Tailscale becomes the only network feature. A new install's unusable placeholder route goes (Direct is the default then); routes set up before stay. */
     fun useTailscaleOnly() {
@@ -1807,3 +1832,18 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
 /** Whether switching Tailscale to server [url] drops the old server's exit routes [tsRoutes]: a real change, with some. */
 internal fun tsServerDropsRoutes(url: String?, current: String?, tsRoutes: Set<String>) = url != current && tsRoutes.isNotEmpty()
+
+/** Whether [url] is another NetBird server than [current]; null is NetBird's own, however it was saved. */
+internal fun nbServerChanges(url: String?, current: String?) = (url ?: NbSignIn.CLOUD).trimEnd('/') != (current ?: NbSignIn.CLOUD).trimEnd('/')
+
+/**
+ * [tsServerDropsRoutes] for NetBird. A server that was never chosen ([current] null) has no routes of its own: those came
+ * with a restored backup, which doesn't carry the server.
+ */
+internal fun nbServerDropsRoutes(url: String?, current: String?, nbRoutes: Set<String>) = current != null && nbServerChanges(url, current) && nbRoutes.isNotEmpty()
+
+/** The routes through a NetBird exit node. */
+internal val Setup.nbRouteIds: Set<String> get() = routes.filter { it.nbExit != null }.mapTo(HashSet()) { it.id }
+
+/** What tells one NetBird sign-in from another without hashing [Home.nbAccount] on every screen update. */
+internal val Home.nbSignedInAs get() = nbManagementUrl to nbPrivateKey
