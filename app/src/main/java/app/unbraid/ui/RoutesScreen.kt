@@ -398,9 +398,9 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     val defaultPkgs = remember(apps, shown) { defaultApps(apps, shown) }
     // Of those, the apps that chose the default: they stay when the default changes.
     val chosenDefault = defaultPkgs.count { !shown.follows(it) }
-    // A new default moves the apps that follow the default: asked first when there are any.
-    var confirmDefault by rememberSaveable { mutableStateOf<String?>(null) }
-    fun makeDefault(id: String) { if (ui.moving(id) > 0) confirmDefault = id else ui.setDefault(id) }
+    // A new default moves the apps that follow the default: asked first when there are any, for the profile shown then.
+    var confirmDefault by rememberSaveable { mutableStateOf<Pair<String, String?>?>(null) }
+    fun makeDefault(id: String) { if (ui.moving(id) > 0) confirmDefault = id to appRoutes.profileName else ui.setDefault(id) }
     // A removal refused because the route carries a default: its sentence, and where that default lives ("" = in use).
     var refused by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
     val refuse = { r: app.unbraid.data.CarriesDefault -> refused = r.text to (if (r.live) "" else r.profiles.first()) }
@@ -806,7 +806,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
             Text(dropText(d, shown.apps.values.count { it == id }, elsewhere, removes, shown.sites.values.count { it == id }), style = Type.sub)
         }
     }
-    confirmDefault?.let { id ->
+    confirmDefault?.takeIf { it.second == appRoutes.profileName }?.let { (id) ->
         val name = if (id == DIRECT) null else shown.route(id)?.name ?: "this route"
         Prompt("Make ${name ?: "Direct"} the default?", "Make default", { ui.setDefault(id); confirmDefault = null }, { confirmDefault = null }) {
             Text(moveText(ui.moving(id), name), style = Type.sub)

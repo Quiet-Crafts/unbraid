@@ -186,7 +186,8 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     // The websites' own search and exit filter: the two lists work alike, each on what it lists.
     var siteQ by rememberSaveable { mutableStateOf("") }
     var siteFilter by rememberSaveable(viewing) { mutableStateOf<String?>(null) }
-    var addSite by rememberSaveable { mutableStateOf(false) }
+    // The profile it was opened for ("" = none): the sheet goes when another is in use.
+    var addSite by rememberSaveable { mutableStateOf<String?>(null) }
     var open by rememberSaveable(viewing) { mutableStateOf<String?>(null) }
     // The exit the open app had when it was opened: it keeps its place (and filter) until closed, then regroups.
     var openedAs by rememberSaveable(viewing) { mutableStateOf<String?>(null) }
@@ -297,7 +298,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
             if (scrollControls && !typing) listControls()
         },
         // Websites are added from the bar under their list, where Profiles has Add profile.
-        bottom = if (!sites) null else { { AddSiteBar(ui, setup, routes.profileName) { addSite = true } } },
+        bottom = if (!sites) null else { { AddSiteBar(ui, setup, routes.profileName) { addSite = routes.profileName.orEmpty() } } },
         belowSearch = {
             // A switch the engine refused is the whole setup's, not this list's: said over the list, as Routes says it, with
             // Try again — never as a row of it, where scrolling down and tapping Use would leave the news above the screen.
@@ -340,7 +341,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
         }
     }
 
-    if (addSite) SiteSheet(setup, siteRoutes, ui.vpn.collectAsStateWithLifecycle().value.tsSuffix, { site, to -> ui.site(site, to); addSite = false }, { addSite = false })
+    if (addSite == routes.profileName.orEmpty()) SiteSheet(setup, siteRoutes, ui.vpn.collectAsStateWithLifecycle().value.tsSuffix, { site, to -> ui.site(site, to); addSite = null }, { addSite = null })
 }
 
 @Composable

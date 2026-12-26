@@ -1582,7 +1582,8 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         val d = draft
         // Checked as it is saved: a connection-limit question may be answered later.
         val change = { s: Setup -> s.editing(d, f).let { if (strands(s, it)) s else it } }
-        if (d != null) store.edit(change) else guarded(f = change)
+        val active = setup.value.profile
+        if (d != null) store.edit(change) else guarded(stillValid = { appProfile() == active }, f = change)
     }
 
     // ---- viewing a profile ----
