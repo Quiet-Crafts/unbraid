@@ -259,7 +259,7 @@ object RestoreTraffic {
         val local = active.filter { it.socks5 != null }.mapTo(HashSet()) { it.id }
         // A NetBird exit whose NetBird can't sign in yet is still a VPN route here, as a Tailscale exit is: the picker
         // blocks it, and blocking it would say an app on it is blocked now rather than going through a tunnel.
-        val nb = { r: Route -> r.nbExit != null && !s.home.netbirdReady }
+        val nb = { r: Route -> r.nbExit != null && r.via == null && !s.home.netbirdReady }
         val providers = active.filter { it.id !in local && (!it.imported || given && p.blocked[it.id] is LinkPicker.KeyLeftOut || nb(it)) }
         val links = (p.links - local) + providers.mapIndexed { n, r -> r.id to standIn(r, n) }
         Config(Compiler.compile(Compiler.Input(s.copy(home = s.home.copy(nbSignInHost = null, nbSignInApp = null)), links, "app.unbraid", at.lockdown, "", "", at.suffix, blocked = (p.blocked.keys + local) - providers.map { it.id }.toSet(),
@@ -966,7 +966,7 @@ object RestoreTraffic {
         }).plus(next.routes.filter { it.nbExit != null }.mapNotNull { n ->
             val c = current.route(n.id)?.takeIf { it.nbExit != null && it.nbExit != n.nbExit } ?: return@mapNotNull null
             "\"${shown(Backup.label(n.name, n.source, 256))}\" exits through another ${n.source} device: ${devices(c, n)}."
-        }).plus(listOfNotNull(movedExit(current, next, kin))).distinct()
+        }).plus(movedExits(current, next, kin)).distinct()
     }
 
     /** Each device by its name, or by what its network is told, whole, when the names are the same; all cleaned for showing. */
@@ -978,17 +978,26 @@ object RestoreTraffic {
     }
 
     /**
-     * Two phones' own routes have their own ids: what goes through one Tailscale device now and through another after,
-     * on a route with another id (the same id is said by the route). One exit per setup, so one sentence says it all.
-     * A missed case is better than a wrong one: only two addresses, or two names, that can't be one device count.
+     * Two phones' own routes have their own ids: what goes through one Tailscale or NetBird device now and through
+     * another after, on a route with another id (the same id is said by the route). One sentence for each network.
+     * NetBird goes by network id. On Tailscale only two addresses, or two names, that can't be one device count.
      */
-    private fun movedExit(current: Setup, next: Setup, kin: (String) -> Set<String>): String? {
-        // The route [id] names, when it is the one Tailscale device the setup's active routes go out through.
-        fun exit(s: Setup, id: String) = s.route(id)?.takeIf { r -> r.via == null && r.tsExit != null && s.activeRoutes.mapNotNull { it.tsExit }.distinct() == listOf(r.tsExit) }
+    private fun movedExits(current: Setup, next: Setup, kin: (String) -> Set<String>): List<String> {
+        // Find each network's one active exit once per setup, not once per app and website.
+        fun exits(s: Setup): Map<String, Route> {
+            val active = s.activeRoutes.filter { it.meshExit && it.via == null }.groupBy { it.source }
+            return active.values.filter { rs -> rs.map { it.tsExit ?: it.nbExit }.distinct().size == 1 }
+                .flatten().associateBy { it.id }
+        }
+        val before = exits(current)
+        val after = exits(next)
+        if (before.isEmpty() || after.isEmpty()) return emptyList()
         fun moved(a: String, b: String): Pair<Route, Route>? {
-            val was = exit(current, a) ?: return null
-            val now = exit(next, b) ?: return null
-            return (was to now).takeIf { a != b && otherDevice(was.tsExit!!, now.tsExit!!) }
+            if (a == b) return null
+            val was = before[a] ?: return null
+            val now = after[b] ?: return null
+            if (was.source != now.source) return null
+            return (was to now).takeIf { if (was.nbExit != null) was.nbExit != now.nbExit else otherDevice(was.tsExit!!, now.tsExit!!) }
         }
         val default = moved(current.defaultRoute, next.defaultRoute)
         // Apps with an entry of their own in either setup. One sharing its Android identity with an app on another route is left out.
@@ -998,11 +1007,15 @@ object RestoreTraffic {
         // A name under a Headscale domain you allowed is left out: there the tailnet answers it, not the website's rule.
         val was = Sites.applied(current, reported = current.home.tsSuffixAllowed)
         val sites = Sites.applied(next, reported = next.home.tsSuffixAllowed).mapNotNull { (site, id) -> was[site]?.let { moved(it, id) } }
-        val (from, to) = default ?: apps.firstOrNull() ?: sites.firstOrNull() ?: return null
-        val what = listOfNotNull("the default route".takeIf { default != null }, apps.size.takeIf { it > 0 }?.let { count(it, "app") },
-            sites.size.takeIf { it > 0 }?.let { count(it, "website") })
-        val one = (if (default != null) 1 else 0) + apps.size + sites.size == 1
-        return "${list(what).replaceFirstChar(Char::uppercase)} ${if (one) "exits" else "exit"} through another Tailscale device: ${devices(from, to)}."
+        return (listOfNotNull(default) + apps + sites).distinctBy { it.first.source }.map { (from, to) ->
+            val main = default?.first?.source == from.source
+            val n = apps.count { it.first.source == from.source }
+            val m = sites.count { it.first.source == from.source }
+            val what = listOfNotNull("the default route".takeIf { main }, n.takeIf { it > 0 }?.let { count(it, "app") },
+                m.takeIf { it > 0 }?.let { count(it, "website") })
+            val one = (if (main) 1 else 0) + n + m == 1
+            "${list(what).replaceFirstChar(Char::uppercase)} ${if (one) "exits" else "exit"} through another ${from.source} device: ${devices(from, to)}."
+        }
     }
 
     /** One device saved by its address on one side and typed by its name on the other. */
