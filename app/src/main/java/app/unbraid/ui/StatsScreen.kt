@@ -39,6 +39,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.RowScope
@@ -1074,14 +1075,14 @@ private fun Speed(ui: Ui, v: View, go: (String?) -> Unit, from: String? = null) 
         if (allMode) { item(key = "all") { SpeedAll(v, routed, options.filter { it.id.startsWith(SpeedTest.NODE) }, setup) { go(from?.let { "history:$it" } ?: "history") } }; return@Section }
         item(key = "cards") {
             // Ping, then the two speeds, as Ookla orders them; the card being measured is outlined in the exit's colour.
-            Row(Modifier.padding(horizontal = Gutter, vertical = 12.dp).height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SpeedCards { card ->
                 listOf(
                     Triple(Icons.clock, "Ping", run?.ping?.let { "${it.median}" } to (run?.ping?.let { "ms · ${it.low}–${it.high}" } ?: "ms")), // median of five, then the range
                     Triple(Icons.down, "Download", run?.down?.let { mbps(it) } to "Mbps"),
                     Triple(Icons.up, "Upload", run?.up?.let { mbps(it) } to "Mbps"),
                 ).forEach { (icon, t, value) ->
                     val active = (t == "Download" && run?.phase == SpeedTest.Phase.Download) || (t == "Upload" && run?.phase == SpeedTest.Phase.Upload)
-                    SpeedCard(icon, t, value.first, value.second, active, color)
+                    SpeedCard(icon, t, value.first, value.second, active, color, card)
                 }
             }
         }
@@ -1159,12 +1160,21 @@ private fun Speed(ui: Ui, v: View, go: (String?) -> Unit, from: String? = null) 
 /** The screen stopped or went away: a real leave cancels a running test, a recreation for a new configuration does not. */
 internal fun leavesPage(changingConfigurations: Boolean) = !changingConfigurations
 
+/** Three equal cards, one to a line when the figures would no longer fit side by side. */
+@Composable
+private fun SpeedCards(content: @Composable (Modifier) -> Unit) = BoxWithConstraints(Modifier.padding(horizontal = Gutter, vertical = 12.dp).fillMaxWidth()) {
+    // Five mono characters at 22 sp (100.0), with room for the card's padding.
+    val width = 80.dp * LocalDensity.current.fontScale + 20.dp
+    if (maxWidth < width * 3 + 16.dp) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { content(Modifier.fillMaxWidth()) }
+    else Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) { content(Modifier.weight(1f).fillMaxHeight()) }
+}
+
 /** One of the speed test's number cards; the one being measured is outlined in [color]. */
 @Composable
-private fun androidx.compose.foundation.layout.RowScope.SpeedCard(icon: ImageVector, title: String, value: String?, unit: String, active: Boolean, color: Color) {
+private fun SpeedCard(icon: ImageVector, title: String, value: String?, unit: String, active: Boolean, color: Color, modifier: Modifier) {
     val motion = MaterialTheme.motionScheme
     val edge by animateColorAsState(if (active) color else Ink.line, motion.fastEffectsSpec(), label = "card")
-    Column(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(20.dp)).border(if (active) 2.dp else 1.dp, edge, RoundedCornerShape(20.dp)).padding(horizontal = 14.dp, vertical = 12.dp).semantics(mergeDescendants = true) {}) {
+    Column(modifier.clip(RoundedCornerShape(20.dp)).border(if (active) 2.dp else 1.dp, edge, RoundedCornerShape(20.dp)).padding(horizontal = 10.dp, vertical = 12.dp).semantics(mergeDescendants = true) {}) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Icon(icon, null, Modifier.size(16.dp), tint = Ink.dim); Text(title, style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim) }
         // A new value rises into place (spatial spring), the old one fades (effects spring).
         AnimatedContent(value, transitionSpec = {
@@ -1248,11 +1258,11 @@ private fun SpeedAll(v: View, exits: List<Ex>, nodes: List<Ex>, setup: app.unbra
     Column {
         val legs = a?.legs.orEmpty()
         val ok = legs.count { it.error == null }
-        Row(Modifier.padding(horizontal = Gutter, vertical = 12.dp).height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SpeedCards { card ->
             val d = a?.down?.let(::total); val u = a?.up?.let(::total)
-            SpeedCard(Icons.down, "Download", d?.first, "${d?.second ?: "Gbps"} total", phase == SpeedTest.Phase.Download, Ink.text)
-            SpeedCard(Icons.up, "Upload", u?.first, "${u?.second ?: "Gbps"} total", phase == SpeedTest.Phase.Upload, Ink.text)
-            SpeedCard(Icons.routes, "Routes", "${if (a == null) picked.size else ok}", if (done || phase == SpeedTest.Phase.Failed) "of ${exits.size} ran" else "of ${exits.size}", false, Ink.text)
+            SpeedCard(Icons.down, "Download", d?.first, "${d?.second ?: "Gbps"} total", phase == SpeedTest.Phase.Download, Ink.text, card)
+            SpeedCard(Icons.up, "Upload", u?.first, "${u?.second ?: "Gbps"} total", phase == SpeedTest.Phase.Upload, Ink.text, card)
+            SpeedCard(Icons.routes, "Routes", "${if (a == null) picked.size else ok}", if (done || phase == SpeedTest.Phase.Failed) "of ${exits.size} ran" else "of ${exits.size}", false, Ink.text, card)
         }
         when {
             measuring -> {
