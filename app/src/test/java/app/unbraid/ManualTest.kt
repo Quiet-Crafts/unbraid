@@ -22,6 +22,7 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -206,6 +207,46 @@ class ManualTest {
         rejects("path") { Manual.parseRelay("$vless&security=tls&type=httpupgrade&path=%2Fw%3Fed%3D2048") }
         rejects("host") { Manual.parseRelay("$vless&security=tls&type=ws&host=h%0D%0AX%3Avoid") }
         rejects("UUID") { Manual.parseRelay("vless://not-an-id@relay.example:443?security=tls") }
+    }
+
+    @Test fun trojanAlwaysChecksTlsAndKeepsThePassword() {
+        val link = "trojan://test+pass%401@127.0.0.1:443?sni=server.test"
+        val p = Manual.parseRelay(link)
+        val out = Manual.relayOutbound("r-a", p)
+        assertEquals(Json.parseToJsonElement("""{"type":"trojan","tag":"r-a","server":"127.0.0.1","server_port":443,
+            "password":"test+pass@1","tls":{"enabled":true,"server_name":"server.test","utls":{"enabled":true,"fingerprint":"chrome"}}}"""), out)
+        write("trojan", "r-a", outbound = out)
+        assertFalse(p.toString().contains("pass"))
+        val ws = Manual.parseRelay("$link&security=tls&type=ws&path=/one+two%2B#US+East")
+        val transport = Manual.relayOutbound("a", ws).obj("transport")
+        assertEquals("server.test", transport.obj("headers").str("Host"))
+        assertEquals("/one two+", transport.str("path"))
+        assertEquals("US+East", ws.name)
+        val base = "trojan://test%2Bpass%401@127.0.0.1:443?"
+        val noSni = Manual.parseRelay("${base}type=ws&host=server.test&path=/one+two%2B")
+        assertEquals(Manual.relayOutbound("a", ws), Manual.relayOutbound("a", noSni))
+        val remnawave = Manual.parseRelay("${base}type=grpc&serviceName=test&mode=gun&security=tls&sni=server.test&fp=chrome#My%20server")
+        val pasar = Manual.parseRelay("${base}security=tls&type=grpc&headerType=none&serviceName=test&mode=gun&sni=server.test&fp=chrome#My%20server")
+        assertEquals("My server", remnawave.name)
+        assertEquals(Manual.relayOutbound("a", remnawave), Manual.relayOutbound("a", pasar))
+        assertEquals(p, Manual.parseRelay("$link&insecure=0&flow=&allowInsecure=false"))
+        assertNotEquals(app.unbraid.vpn.Compiler.relayKey(p), app.unbraid.vpn.Compiler.relayKey(p.copy(credential = "other")))
+        rejects("password") { Manual.parseRelay("trojan://@relay.example:443") }
+        rejects("security") { Manual.parseRelay("$link&security=none") }
+        rejects("pbk") { Manual.parseRelay("$link&security=reality") }
+        rejects("allowInsecure") { Manual.parseRelay("$link&allowInsecure=1") }
+        rejects("flow") { Manual.parseRelay("$link&flow=xtls-rprx-vision") }
+    }
+
+    @Test fun trojanQueryErrorsUseFieldNames() {
+        fun error(pair: String) = runCatching {
+            Manual.parseRelay("trojan://Synthetic7@relay.test:443?type=ws&$pair")
+        }.exceptionOrNull()!!.let { app.unbraid.ui.problem(it) }
+        assertEquals("Invalid query in the server link", error("Synthetic7"))
+        assertFalse("Synthetic7" in error("Synthetic7=yes"))
+        assertEquals("Unsupported parameter in the server link", error("node.sYNTHETIC7=1"))
+        assertEquals("Repeated parameter in the link", error("node.Synthetic7=1&node.Synthetic7=2"))
+        assertTrue("other" in error("other=yes"))
     }
 
     @Test fun expressVpn() {

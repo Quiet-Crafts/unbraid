@@ -673,7 +673,7 @@ object Manual {
         require(text.length <= MAX_LINK) { "That server link is too long" }
         require(text.none { it.isISOControl() || it in BIDI || it == '\uFFFD' }) { "Enter one server link" }
         val protocol = text.substringBefore("://").lowercase()
-        require(protocol == "vless") { "Expected a VLESS link" }
+        require(protocol == "vless" || protocol == "trojan") { "Expected a VLESS or Trojan link" }
         val body = text.substringAfter("://", "").substringBefore('#')
         val address = body.substringBefore('?').removeSuffix("/")
         require(address.count { it == '@' } == 1) { "The link needs credentials and a server address" }
@@ -690,7 +690,8 @@ object Manual {
             opts[key] = unpercent(pair.substringAfter('=').replace('+', ' '))
         }
         val name = unpercent(text.substringAfter('#', ""))
-        val p = RelayProfile(relayName(name, credential, "VLESS", opts["pbk"]), protocol, server, endpoint.substringAfterLast(':').toInt(), credential, relayOptions(opts))
+        val fallback = if (protocol == "trojan") "Trojan" else "VLESS"
+        val p = RelayProfile(relayName(name, credential, fallback, opts["pbk"]), protocol, server, endpoint.substringAfterLast(':').toInt(), credential, relayOptions(opts))
         relayOutbound("check", p)
         return p
     }
@@ -717,7 +718,8 @@ object Manual {
 
     /** Consume only settings the engine gets. The same check applies to a server coming from a backup. */
     fun relayOutbound(tag: String, p: RelayProfile): JsonObject = buildJsonObject {
-        require(p.protocol == "vless") { "Unsupported server link" }
+        val trojan = p.protocol == "trojan"
+        require(p.protocol == "vless" || trojan) { "Unsupported server link" }
         WgConf.checkEndpoint(if (':' in p.server) "[${p.server}]:${p.port}" else "${p.server}:${p.port}")
         val opts = p.options.toMutableMap()
         require(opts.entries.sumOf { it.key.length + it.value.length } <= MAX_LINK) { "That server link is too long" }
@@ -731,25 +733,32 @@ object Manual {
         }
         require(xray == null) { "For $xray, use a separate proxy app through Proxy server." }
         require(type in setOf("tcp", "raw", "ws", "grpc", "httpupgrade")) { "Unsupported transport type" }
-        require(opts.remove("encryption") in listOf(null, "none")) { "Only VLESS encryption=none is supported" }
         require(opts.remove("headerType") in listOf(null, "none")) { "Unsupported headerType" }
         for (key in listOf("allowInsecure", "insecure")) {
             require(key !in opts) { "$key isn't supported. Use a link with certificate checks." }
         }
         val security = opts.remove("security")
         val reality = security == "reality"
-        require(reality || security == "tls") { "VLESS security must be TLS or REALITY" }
+        require(reality || security == "tls" || trojan && security == null) {
+            "${p.kind} security must be TLS or REALITY"
+        }
         val tcp = type == "tcp" || type == "raw"
         require(!reality || tcp || type == "grpc") { "REALITY needs TCP or gRPC" }
-        val flow = opts.remove("flow").orEmpty()
-        require(flow.isEmpty() || flow == "xtls-rprx-vision" && tcp) { "Unsupported flow. Vision needs TCP." }
-        require(UUID.matches(p.credential)) { "Invalid VLESS UUID" }
         put("type", p.protocol)
         put("tag", tag)
         put("server", p.server)
         put("server_port", p.port)
-        put("uuid", p.credential.lowercase())
-        if (flow.isNotEmpty()) put("flow", flow)
+        if (trojan) {
+            require(p.credential.length in 1..1024 && p.credential.none { it.isISOControl() || it == '\uFFFD' }) { "Invalid Trojan password" }
+            put("password", p.credential)
+        } else {
+            require(opts.remove("encryption") in listOf(null, "none")) { "Only VLESS encryption=none is supported" }
+            val flow = opts.remove("flow").orEmpty()
+            require(flow.isEmpty() || flow == "xtls-rprx-vision" && tcp) { "Unsupported flow. Vision needs TCP." }
+            require(UUID.matches(p.credential)) { "Invalid VLESS UUID" }
+            put("uuid", p.credential.lowercase())
+            if (flow.isNotEmpty()) put("flow", flow)
+        }
         val host = if (type == "ws" || type == "httpupgrade") opts.remove("host") else null
         require(host == null || WgConf.hostname(host)) { "Invalid host" }
         val sni = opts.remove("sni") ?: when {

@@ -71,6 +71,14 @@ class ReportTest {
         assertFalse(Report.build("<b>1.0</b>\nSECRET", "foss", "17", "Phone;rm -rf /", setup, vpn, null, null).let { it.contains("<") || it.contains(";") || it.contains("SECRET\n") })
     }
 
+    @Test fun aServerLinkReportsOnlyItsKind() {
+        val p = app.unbraid.data.Manual.parseRelay("trojan://private-pass@private.example:443?type=ws&path=/private#private%20label")
+        val s = setup.copy(routes = listOf(Route("a", relay = p)))
+        val report = build(running = s)
+        assertTrue(report.contains("Own Trojan"))
+        assertFalse(report.contains("private", ignoreCase = true))
+    }
+
     @Test fun localProxyReportsOnlyItsKind() {
         val proxy = Socks5Profile("private label", "127.0.0.1", 40982, "org.example.privateproxy",
             "a1".repeat(32), "private username", "private password")

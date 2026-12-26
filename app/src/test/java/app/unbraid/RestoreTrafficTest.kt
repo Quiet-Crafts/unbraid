@@ -69,6 +69,20 @@ class RestoreTrafficTest {
         assertTrue(added !in notes(base, base.restoredFrom(next, null, 0, keys = false)!!))
     }
 
+    @Test fun aServerLinkFollowsAppAndWebsiteRulesAndWaitsForItsKeys() {
+        val p = Manual.parseRelay("trojan://not-a-real-password@relay.example:443")
+        val s = base.copy(routes = base.routes + Route("a", relay = p, own = "x"),
+            servers = base.servers + OwnServer("x", relay = p), apps = mapOf("org.a" to "a", "org.b" to BLOCK),
+            sites = mapOf("work.example" to "a", "blocked.example" to BLOCK))
+        assertEquals(Outcome("r-a", Resolver.Route), walk(s, "org.a", OTHER_NAME))
+        assertEquals(Outcome("r-a", Resolver.Route), walk(s, null, "work.example"))
+        assertEquals(Outcome(REJECT), walk(s, "org.b", "work.example"))
+        assertEquals(Outcome(REJECT), walk(s, "org.a", "blocked.example"))
+        val waiting = Backup.contents(s, keys = false)
+        assertEquals(Outcome(REJECT), walk(waiting, "org.a", OTHER_NAME))
+        assertEquals(Outcome(REJECT), walk(waiting, null, "work.example"))
+    }
+
     @Test fun theWalkAgreesWithTheCompilersOwnRules() {
         val s = base.copy(apps = mapOf("org.b" to BLOCK, "org.d" to DIRECT, "org.f" to DIRECT, "org.w" to "w", "org.m" to "m1", "org.k" to "k1"),
             sites = mapOf("tracker.example" to BLOCK, "example.com" to DIRECT, "work.example" to "w"),

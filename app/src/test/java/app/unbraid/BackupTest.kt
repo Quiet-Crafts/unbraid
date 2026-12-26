@@ -689,6 +689,18 @@ class BackupTest {
         assertEquals(phone.servers, refilled.servers)
     }
 
+    @Test fun trojanBackupsKeepPasswordsOnlyWithKeys() {
+        val p = Manual.parseRelay("trojan://private-pass@secret.example:443?type=grpc&serviceName=private-service#Home-PRIVATE-pass")
+        assertEquals("Trojan", p.name)
+        val s = Setup(servers = listOf(OwnServer("s", relay = p)), routes = listOf(Route("a", relay = p, own = "s")), defaultRoute = "a")
+        assertEquals(p, Backup.read(Backup.export(s, "3.9.0", 0)).setup.servers.single().relay)
+        val without = Backup.export(s, "3.9.0", 0, keys = false)
+        assertFalse(String(without).contains("private-"))
+        val waiting = Backup.read(without).setup
+        assertTrue(waiting.route("a")!!.keyless)
+        assertNull(waiting.refilled("s", OwnServer("s", relay = p.copy(protocol = "vless"))))
+    }
+
     @Test fun shadowsocksUsesTheSameLabelOnTheServerAndRoute() {
         val old = ss.copy(name = "Oness://aes-256-gcm:pw@b.example:443#Two", plugin = "v2ray-plugin", pluginOpts = "tls;path=/one")
         val s = Setup(servers = listOf(OwnServer("s", ss = old)), routes = listOf(Route("r", own = "s", ss = old)), defaultRoute = "r")

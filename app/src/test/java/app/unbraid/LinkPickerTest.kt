@@ -27,6 +27,7 @@ import app.unbraid.data.WgPeer
 import app.unbraid.data.asListed
 import app.unbraid.vpn.Fail
 import app.unbraid.vpn.LinkPicker
+import app.unbraid.vpn.blockedText
 import app.unbraid.vpn.renewBlockedRetry
 import app.unbraid.vpn.retryNeeded
 import kotlinx.serialization.builtins.MapSerializer
@@ -78,6 +79,24 @@ class LinkPickerTest {
     private val b = server("bb", "203.0.113.9")
     /** Server [a]'s tunnel, as Automatic's port steps count it ([LinkPicker.serverKey]). */
     private val ka = "fake|${a.ip}"
+
+    @Test fun aServerLinkAtTheSameAddressDoesNotShareProviderPortSteps() {
+        val p = app.unbraid.data.Manual.parseRelay("trojan://private-pass@203.0.113.1:443")
+        val a = Route("a")
+        val b = Route("b", relay = p)
+        val c = Route("c", relay = p.withoutSecrets().copy(name = "Private label"), keyless = true)
+        val s = setup(a, b, c)
+        val host = server("a", ip = p.server)
+        val links = mapOf("a" to link(host), "b" to app.unbraid.data.RelayLink(host, p), "c" to app.unbraid.data.RelayLink(host, c.relay!!))
+        for (r in s.routes) assertTrue(LinkPicker.alone(s, links, r.id))
+        // Port selection never has to build a proxy outbound, even with no credential to build it with.
+        val ported = LinkPicker.ported(s, links, emptyMap())
+        assertTrue(ported["b"] === links["b"] && ported["c"] === links["c"])
+        val blocked = pick(setup(c), Fake(emptyList())).blocked
+        val shown = blockedText(setup(c), blocked).orEmpty()
+        assertTrue(shown.startsWith("Traffic via Trojan is blocked. "))
+        assertFalse("Private label" in shown)
+    }
 
     @Test fun unsupportedPluginModeBlocksOnlyItsOwnRoute() {
         val ss = SsProfile("App", "h.example", 443, "aes-256-gcm", "pw", "v2ray-plugin", "mode=quic")
