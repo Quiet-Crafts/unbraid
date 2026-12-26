@@ -266,8 +266,10 @@ peers. Networks shared by domain name only, or with public addresses, aren't rea
 route's exit. All NetBird routes in a profile share one exit node.
 
 NetBird answers every name under its own domains, such as netbird.cloud. If a server of your own uses another domain,
-NetBird answers names there only after you allow it in **Settings > NetBird > Advanced settings**. A network you set up
-yourself, such as your home WireGuard tunnel or your tailnet, comes first when NetBird shares the same addresses.
+NetBird answers names there only after you allow it in **Settings > NetBird > Advanced settings**. A MagicDNS name
+reaches your tailnet even when its address is in NetBird's peer range. By address alone, your home WireGuard tunnel
+comes first, then NetBird's own peer range (a /16 or smaller network within 100.64.0.0/10), then your tailnet and
+its subnets, then networks behind NetBird routing peers.
 
 Your NetBird network's own DNS rules apply the same safe way as a tailnet's, and *Local names* lists them. *Devices*
 lists your peers, with their addresses and a *Ping* button. Other devices can't open connections to your phone through

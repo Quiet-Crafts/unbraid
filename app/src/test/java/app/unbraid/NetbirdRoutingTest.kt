@@ -112,6 +112,23 @@ class NetbirdRoutingTest {
         assertEquals(Compiler.NB_TAG, kept(input(s), "www.example.org"))
     }
 
+    /** The same number names a NetBird peer by address and a Tailscale device by its MagicDNS name. */
+    @Test fun deviceNamesUseTheAnsweringNetwork() {
+        val s = setup.copy(home = home.copy(tailscale = true), sites = mapOf("ads.tail.ts.net" to BLOCK))
+        val i = input(s, NbNets("100.100.0.0/16"))
+        val c = config(i)
+        val dns = Json.parseToJsonElement(Compiler.compile(i)).jsonObject["dns"]!!.jsonObject
+        assertEquals("fake", RoutingProbe.lookup(dns, "com.a", "nas.tail.ts.net", "A"))
+        assertEquals("dns-tailnet", RoutingProbe.lookup(dns, "com.a", "nas.tail.ts.net", "A", inbound = ""))
+        assertEquals("nxdomain", RoutingProbe.lookup(dns, "com.a", "gone.tail.ts.net", "A") { _, _, _ -> RoutingProbe.Answer.Nxdomain })
+        for (net in listOf("tcp", "udp", "icmp")) {
+            assertEquals(Compiler.TS_TAG, RestoreTraffic.connect(c, app, "nas.tail.ts.net", "100.100.1.1", net)!!.exit)
+            assertEquals(Compiler.NB_TAG, RestoreTraffic.connect(c, app, null, "100.100.1.1", net)!!.exit)
+            assertEquals(RestoreTraffic.REJECT, RestoreTraffic.connect(c, app, "ads.tail.ts.net", "100.100.1.1", net)!!.exit)
+        }
+        assertEquals("dns-tailnet", RoutingProbe.lookup(Json.parseToJsonElement(Compiler.compile(input(s))).jsonObject["dns"]!!.jsonObject, "com.a", "nas.tail.ts.net", "A"))
+    }
+
     /** A tailnet's domain inside NetBird's stays the tailnet's, and the other way round. */
     @Test fun oneMeshesDomainInsideTheOthers() {
         fun both(nb: String, ts: String) = input(setup.copy(home = home.copy(nbSuffixAllowed = nb, tailscale = true, tsControlUrl = "https://hs.example.org", tsSuffixAllowed = ts)), suffix = ts)

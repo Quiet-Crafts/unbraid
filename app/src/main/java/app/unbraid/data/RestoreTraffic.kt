@@ -307,14 +307,15 @@ object RestoreTraffic {
         val answered = { name?.let { resolver ?: c.resolver } }
         if (name != null) {
             // The app's lookup: refused, a stand-in address (the name goes on with the connection), or the real one from another resolver.
-            val i = c.reach(true, pkgs).firstOrNull { match(c, c.dnsRules[it], pkgs, name, null, false, "A", net, null) ?: return null }
+            val i = c.reach(true, pkgs).firstOrNull {
+                val r = c.dnsRules[it]
+                if (!(match(c, r, pkgs, name, address, resolver != null, "A", net, touch) ?: return null)) false
+                else if (r.str("action") == "evaluate") { resolver = r.str("server"); false } else true
+            }
             val r = i?.let(c.dnsRules::get)
-            val server = r?.str("server") ?: if (r == null) c.dnsFinal else null
+            val server = r?.str("server") ?: if (r == null) c.dnsFinal else resolver.takeIf { r.str("action") == "respond" }
             when {
                 r?.str("action") == "reject" -> return Step(Outcome(if (c.heldDns[i]) HELD else REJECT), c.dnsBy[i], c.dnsBy[i])
-                // A rule's own server answered the name: the connection carries it on as a stand-in does, and the route side
-                // below resolves it again at that server and sends it only into that rule's tunnel (or refuses it there).
-                r?.str("action") == "evaluate" || r?.str("action") == "respond" -> { ip = c.fake; real = false; resolver = r.str("server") ?: resolver }
                 server == "fake" -> { ip = c.fake; real = false }
                 server != null -> { resolver = server; host = null; rby = i?.let(c.dnsBy::get) ?: By.None }
                 else -> return null
@@ -330,8 +331,13 @@ object RestoreTraffic {
             r.str("outbound")?.let { if (host != null && !real) rby = d; return Step(outcome(it), d, rby, answered()) }
             when (r.str("action")) {
                 "reject" -> return Step(Outcome(if (c.held[i]) HELD else REJECT), d, d)
-                // A rule's own server is taken to answer with an address its tunnel carries, as its own is (the rest is refused).
-                "resolve" -> if (host != null && !real) { resolver = r.str("server") ?: c.resolver; rby = d; ip = ruled(c, resolver) ?: address; real = true }
+                // A rule's server is taken to answer with an address its tunnel carries. A MagicDNS stand-in, only
+                // given to apps on the TUN, keeps the address tested at the lookup.
+                "resolve" -> if (host != null && !real) {
+                    resolver = r.str("server") ?: c.resolver; rby = d
+                    ip = if (resolver == "dns-tailnet" && "inbound" in r) address else ruled(c, resolver) ?: address
+                    real = true
+                }
                 "sniff", "route-options" -> Unit
                 else -> return null
             }
@@ -393,7 +399,7 @@ object RestoreTraffic {
             // Ports appear only on the lookups taken over at port 53: no connection walked here goes there.
             "port" -> hit = false
             "query_type" -> hit = hit && dns != null && dns in strings(v)
-            "ip_cidr" -> { if (dns != null || ip == null) return null; if (real) touch?.hit = true; hit = hit && c.ranges(v).has(ip) }
+            "ip_cidr" -> { if (real) touch?.hit = true; hit = hit && ip != null && c.ranges(v).has(ip) }
             "package_name" -> hit = hit && pkgs.any { it in c.set(v) }
             "package_name_regex" -> hit = hit && pkgs.any { p -> c.regexes(v).any { it.containsMatchIn(p) } }
             // The preview can't know which Wi-Fi the phone is on, so a Wi-Fi-gated rule never matches here.

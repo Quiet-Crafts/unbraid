@@ -70,19 +70,21 @@ object RoutingProbe {
         answer: (server: String, name: String, type: String) -> Answer = { _, _, _ -> Answer.Address },
     ): String {
         var evaluated: Answer? = null
+        var server: String? = null
         fun match(r: JsonObject): Boolean {
             if (r.text("type") == "logical") {
                 val all = r["rules"]!!.jsonArray.map { match(it.jsonObject) }
                 return (if (r.text("mode") == "and") all.all { it } else all.any { it }) != (r.text("invert") == "true")
             }
             val unknown = r.keys - setOf("domain", "domain_suffix", "domain_regex", "package_name", "package_name_regex", "invert", "inbound", "query_type",
-                "wifi_ssid", "server", "action", "rcode", "rewrite_ttl", "match_response", "ip_accept_any", "disable_cache", "disable_optimistic_cache")
+                "wifi_ssid", "server", "action", "rcode", "rewrite_ttl", "match_response", "ip_accept_any", "ip_cidr", "disable_cache", "disable_optimistic_cache")
             check(unknown.isEmpty()) { "DNS rule field the probe can't read: $unknown" }
             if (r.text("match_response") == "true" && (evaluated == null || evaluated == Answer.Timeout)) return r.text("invert") == "true"
             // As in sing-box, a rule's names and its address condition are one group: either matching is enough.
             val any = if (r.text("ip_accept_any") == "true") evaluated == Answer.Address else null
+            val inside = r.list("ip_cidr")?.let { ranges -> evaluated == Answer.Address && ranges.any { inCidr(address(server!!, name), it) } }
             val checks = listOfNotNull(
-                listOfNotNull(named(r, name), any).takeIf { it.isNotEmpty() }?.any { it },
+                listOfNotNull(named(r, name), any, inside).takeIf { it.isNotEmpty() }?.any { it },
                 r.list("package_name")?.contains(app),
                 r.list("query_type")?.contains(type),
                 r.list("package_name_regex")?.any { Regex(it).containsMatchIn(app) },
@@ -94,12 +96,12 @@ object RoutingProbe {
         for (r in dns["rules"]!!.jsonArray.map { it.jsonObject }) {
             if (!match(r)) continue
             when (r.text("action")) {
-                "evaluate" -> { evaluated = answer(r.text("server")!!, name, type); continue }
+                "evaluate" -> { val tag = r.text("server")!!; server = tag; evaluated = answer(tag, name, type); continue }
                 "respond" -> return when (evaluated) {
                     Answer.Nxdomain -> "nxdomain"
                     Answer.Empty -> "empty"
                     // A rule's name is the rule's to answer: an app must never get a real address for one.
-                    Answer.Address -> error("respond with an address answer for $name: a rule's name never gets one")
+                    Answer.Address -> server?.takeIf { it == "dns-tailnet" } ?: error("respond with an address answer for $name: a rule's name never gets one")
                     null, Answer.Timeout -> error("respond with no evaluated response")
                 }
                 null, "route" -> return r.text("server")!!

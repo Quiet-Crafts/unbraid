@@ -465,6 +465,7 @@ object Compiler {
         // the tailnet's where both have the same.
         val meshNames = listOfNotNull(nbNames?.to("dns-netbird"), obj("domain_suffix" to arr(*tsDomains.toTypedArray())).takeIf { homeTs && tsDomains.isNotEmpty() }?.to("dns-tailnet"))
             .let { l -> if (tsDomains.any { t -> nbDomains(s.home).any { Sites.under(t, it) } }) l.reversed() else l }
+        val overlap = nbNets.own?.takeIf { homeTs && tsDomains.isNotEmpty() }
         @OptIn(SavedSites::class) val retired = s.sites.filterValues { it != BLOCK }.keys
             .flatMap { n -> answered.mapNotNull { x -> if (Sites.under(n, x)) n else x.takeIf { Sites.under(it, n) } } }.distinct().sorted()
 
@@ -616,6 +617,16 @@ object Compiler {
                         // An unidentified app may be blocked. The tailnet's own lookups have no TUN inbound, nor have NetBird's.
                         if (barred.isNotEmpty()) add(obj("type" to "logical", "mode" to "and",
                             "rules" to JsonArray(unnamed + names), "action" to "reject"))
+                        // A tailnet address in NetBird's own range needs a stand-in to keep its name. An address the
+                        // app gives itself still goes to NetBird. The engine's own lookups need the real address.
+                        if (server == "dns-tailnet" && overlap != null) {
+                            val ask = JsonObject(names + obj("inbound" to arr("tun"), "query_type" to arr("A")))
+                            add(JsonObject(ask + obj("action" to "evaluate", "server" to server, "disable_optimistic_cache" to true)))
+                            add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(ask,
+                                obj("match_response" to true, "ip_cidr" to arr(overlap)))), "server" to "fake", "rewrite_ttl" to 1))
+                            add(JsonObject(ask + obj("match_response" to true, "action" to "respond")))
+                            add(JsonObject(ask + obj("action" to "reject")))
+                        }
                         add(JsonObject(names + ("server" to JsonPrimitive(server))))
                     }
                     // The user's own rules, after the tailnet's and before the local network's and the stand-ins: an
@@ -863,12 +874,16 @@ object Compiler {
                     val signIn = { id: String -> if (s.route(id)?.nbExit != null) nbLogin else emptyList() }
                     // A blocked website's names are refused before any rule for your own names has its say: one under it
                     // stays refused, its names with a route of their own aside (they reach their own rule below).
-                    if (ruled) for (block in blocks) add(JsonObject(block + ("no_drop" to JsonPrimitive(true))))
-                    // A stand-in an app kept for a tailnet name is refused so it looks the name up again, never at its exit.
-                    if (homeTs && tsDomains.isNotEmpty())
-                        add(obj("domain_suffix" to arr(*tsDomains.toTypedArray()), "action" to "reject", "no_drop" to true))
-                    // NetBird's names the same: never resolved elsewhere, nor by a rule of yours whose ending covers them.
-                    nbNames?.let { add(JsonObject(it + obj("action" to "reject", "no_drop" to true))) }
+                    if (ruled || overlap != null) for (block in blocks) add(JsonObject(block + ("no_drop" to JsonPrimitive(true))))
+                    // Only the tailnet gives out stand-ins here, for addresses NetBird would take. Ask it again,
+                    // in the same order as at the lookup. Any other stand-in is stale and refused before the app's exit.
+                    for ((names, server) in meshNames) {
+                        if (server == "dns-tailnet" && overlap != null) {
+                            add(JsonObject(names + obj("inbound" to arr("tun"), "action" to "resolve", "server" to server, "strategy" to "ipv4_only", "disable_optimistic_cache" to true)))
+                            add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(names, obj("ip_cidr" to arr(overlap)))), "outbound" to TS_TAG))
+                        }
+                        add(JsonObject(names + obj("action" to "reject", "no_drop" to true)))
+                    }
                     // A name you gave a rule is resolved again at that rule's own server and sent only into its own tunnel:
                     // never the route of its app or of a website, the home network by address or the LAN straight out. A
                     // rule that can't run refuses its names here, never leaving them to another resolver. An answer its
@@ -902,7 +917,7 @@ object Compiler {
                         for ((id, names) in sites) {
                             // A blocked website was refused above when rules of your own exist: its routed exceptions reach
                             // their own rule here.
-                            if (id == BLOCK && ruled) continue
+                            if (id == BLOCK && (ruled || overlap != null)) continue
                             // A website on a Tailscale or NetBird exit that is itself its sign-in page skips the exit, as for an app.
                             (if (id in refused) signIn(id) else login(id)).forEach { add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(obj(*names), obj(it))), "outbound" to "direct")) }
                             if (id in refused) { add(obj(*names, "action" to "reject", "no_drop" to true)); continue }
