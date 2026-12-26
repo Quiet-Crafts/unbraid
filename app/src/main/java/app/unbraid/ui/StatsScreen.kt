@@ -831,7 +831,6 @@ private fun Journal(v: View, go: (String?) -> Unit) {
     val pauses = spans.filter { it.third }
     val pause = if (pauses.size == 1) "pause" else "pauses"
     val goodDays = v.week.count { it >= 4f }
-    val hasNext = v.heat.getOrNull(day + 1)?.let { it >= 0 } == true
     Section("journal", "Last 13 weeks", "Journal", back = { go(null) }) {
         item(key = "hero") {
             Hero("This week", "", "", "$goodDays of 7 days with at least 4 h connected", parts = hmParts(v.weekMs)) {
@@ -844,9 +843,9 @@ private fun Journal(v: View, go: (String?) -> Unit) {
         }
         item(key = "day") {
             Row(Modifier.padding(horizontal = Gutter, vertical = 12.dp).fillMaxWidth().height(48.dp).clip(RoundedCornerShape(24.dp)).background(Ink.surface), verticalAlignment = Alignment.CenterVertically) {
-                IconTap(Icons.chevronLeft, "Previous day", { if (day > 0) picked = date.toEpochDay() - 1 })
+                IconTap(Icons.chevronLeft, "Previous day", { picked = date.toEpochDay() - 1 }, enabled = day > 0)
                 Text(date.format(DateTimeFormatter.ofPattern("EEEE d MMMM", locale())), style = Type.body, color = Ink.text, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
-                IconTap(Icons.chevron, "Next day", { if (hasNext) picked = date.toEpochDay() + 1 }, tint = if (hasNext) Ink.text else Ink.faint)
+                IconTap(Icons.chevron, "Next day", { picked = date.toEpochDay() + 1 }, enabled = day < last)
             }
         }
         item(key = "timeline") {

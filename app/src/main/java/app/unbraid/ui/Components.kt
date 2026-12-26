@@ -352,11 +352,12 @@ fun Toggle(on: Boolean, enabled: Boolean = true, onChange: ((Boolean) -> Unit)? 
 )
 
 @Composable
-fun IconTap(icon: ImageVector, label: String, onClick: () -> Unit, size: Dp = 48.dp, tint: Color = Ink.text, background: Color = Color.Transparent) = Box(
+fun IconTap(icon: ImageVector, label: String, onClick: () -> Unit, size: Dp = 48.dp, tint: Color = Ink.text, background: Color = Color.Transparent, enabled: Boolean = true) = Box(
     // A filled icon button is an M3E squircle; a bare one keeps the round ripple.
-    Modifier.size(size).clip(if (background == Color.Transparent) CircleShape else RoundedCornerShape(16.dp)).background(background).tap(onClick, label, Role.Button),
+    Modifier.size(size).clip(if (background == Color.Transparent) CircleShape else RoundedCornerShape(16.dp)).background(background)
+        .clickable(enabled = enabled, onClickLabel = label, role = Role.Button, onClick = onClick),
     contentAlignment = Alignment.Center,
-) { Icon(icon, label, tint = tint, modifier = Modifier.size(24.dp)) }
+) { Icon(icon, label, tint = if (enabled) tint else Ink.faint, modifier = Modifier.size(24.dp)) }
 
 /** A status dot; always beside words that say the same. */
 @Composable
