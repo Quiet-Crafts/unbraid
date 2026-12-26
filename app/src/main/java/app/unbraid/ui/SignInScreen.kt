@@ -11,6 +11,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.retain.retain
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.BackHandler
@@ -141,7 +142,7 @@ private fun ProtonSetup(ui: Ui, provider: ProtonVpn, onClose: (() -> Unit)?, bac
     val busy = provider.id in signing
     val startedWithoutConfig = rememberSaveable(provider.id) { saved == null }
     var manual by rememberSaveable(provider.id) { mutableStateOf(false) }
-    var login by remember(provider.id) { mutableStateOf(false) }
+    var login by retain(provider.id) { mutableStateOf(false) }
     val pendingConfig = ui.needsProtonConfig(provider.id)
     val added = startedWithoutConfig && !busy && saved?.let { provider.account(it).protonDirect != null } == true
     LaunchedEffect(added) { if (added && !manual) onClose?.invoke() }

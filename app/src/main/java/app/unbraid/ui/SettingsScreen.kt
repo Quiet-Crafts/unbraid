@@ -58,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -708,7 +709,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 val savedDirect = remember(proton, acc) { proton?.account(acc)?.protonDirect != null }
                 val direct = remember(proton, acc, protonUpdates) { proton?.account(acc)?.let { proton.directCountries(it) != null } == true }
                 var confirmCatalogue by remember(acc) { mutableStateOf(false) }
-                var protonLogin by remember(acc) { mutableStateOf(false) }
+                var protonLogin by retain(acc) { mutableStateOf(false) }
                 if (proton != null && protonLogin) ProtonDirectDialog(proton, acc) { protonLogin = false }
                 if (proton != null && confirmCatalogue) ProtonCatalogueWarning({
                     confirmCatalogue = false

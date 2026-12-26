@@ -10,11 +10,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.retain.RetainedEffect
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -53,9 +54,10 @@ internal fun ProtonLoginDialog(dismiss: () -> Unit, authorized: suspend (ProtonA
     var code by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var pending by remember { mutableStateOf<ProtonAuth.Session?>(null) }
-    DisposableEffect(Unit) {
-        onDispose { pending?.let(ProtonDirectory::closeLater) }
+    // Keep the challenge across a rotation, in memory only. Leave what was typed behind.
+    var pending by retain { mutableStateOf<ProtonAuth.Session?>(null) }
+    RetainedEffect(Unit) {
+        onRetire { pending?.let(ProtonDirectory::closeLater) }
     }
     val ready = if (pending == null) username.isNotBlank() && password.isNotEmpty() else code.length == 6 && code.all { it in '0'..'9' }
     fun submit() {

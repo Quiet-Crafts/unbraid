@@ -15,6 +15,13 @@ class ScreensWiringTest {
         assertTrue(src("ui/SettingsScreen.kt").contains("fun settingsProviders() { path = listOf(\"providers\") }"))
     }
 
+    @Test fun rotatingKeepsTheProtonQuestionButNotWhatWasTyped() {
+        val dialog = src("ui/ProtonDirectDialog.kt")
+        for (field in listOf("username", "password", "code")) assertTrue(dialog.contains("var $field by remember {"))
+        assertTrue(dialog.contains("var pending by retain {"))
+        assertTrue(dialog.contains("onRetire { pending?.let(ProtonDirectory::closeLater) }"))
+    }
+
     /** A browser sign-in may bring another account: this phone's own choices go before it is asked for. */
     @Test fun aBrowserSignInTakesThisPhonesChoicesFirst() {
         val steps = src("ui/Ui.kt").substringAfter("fun forgetTsKey() {").substringBefore("\n    }")
