@@ -1,8 +1,8 @@
 Changes to sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de (GPL-3.0-or-later),
-made by the unbraid authors, last on 2026-12-05:
+made by the unbraid authors, last on 2026-12-26:
 Wires ForwardDispatcher into ICMPForwarder (stack_gvisor.go, stack_gvisor_icmp.go) and adds
 stack_gvisor_icmp_translate.go (forwardTranslatedEcho, forwardCachedTranslation, translatedEchoPacket) so
-reassembled ICMPv4/ICMPv6 echoes with a translated verdict.Destination are rebuilt without the fragment header
+reassembled ICMPv4/ICMPv6 echoes with a translated source or destination are rebuilt without the fragment header
 and sent through the dispatcher's NAT table instead of answered locally (cross-family or portless translations
 are dropped). Through forwardCachedTranslation, later whole or reassembled echoes reuse an established DNAT
 entry in the dispatcher, sharing its idle timer, return selector, and reset behavior with raw dispatch. In
@@ -14,7 +14,7 @@ admission; without this, they lost the destination address chosen by the route, 
 translation with whole echoes, risked forged local replies, or let a late approval overwrite a live refusal.
 
 Tests: TestEchoKeepsLiveRefusal, TestEchoTranslatedOtherFamilyDrops, TestEchoTranslatedWithoutPortDrops,
-TestEchoTranslatedSameFamilyForwards, TestFragmentedEchoReject, TestFragmentedEchoInstallFailureRejects
+TestEchoTranslatedSameFamilyForwards, TestFragmentedEchoReject, TestFragmentedEchoInstallFailureRejects, TestFragmentedEchoToPeer
 
 diff --git a/flow_dispatch.go b/flow_dispatch.go
 index 26fcd6d..3a0e26c 100644
@@ -126,7 +126,7 @@ index 2248f61..cf52115 100644
  		icmpForwarder.decisions = &t.transportDecisions[2]
  	}
 diff --git a/stack_gvisor_icmp.go b/stack_gvisor_icmp.go
-index 25c99e7..6b7761e 100644
+index 25c99e7..7f3b53e 100644
 --- a/stack_gvisor_icmp.go
 +++ b/stack_gvisor_icmp.go
 @@ -21,10 +21,11 @@ import (
@@ -222,12 +222,27 @@ index 25c99e7..6b7761e 100644
  	now := time.Now()
  	f.flowAccess.Lock()
  	flow, loaded := f.flows[key]
+@@ -261,9 +276,13 @@ func (f *ICMPForwarder) installFlow(key icmpFlowKey, verdict FlowVerdict, pkt *s
+ 	if key.v6 {
+ 		portAddress = inet6Address
+ 	}
+-	if !portAddress.IsValid() || !portAddress.IsUnspecified() {
++	if !portAddress.IsValid() {
+ 		return false
+ 	}
++	if !portAddress.IsUnspecified() {
++		// The dispatcher translates the source even when the destination stays the same.
++		return f.dispatcher != nil && f.forwardTranslatedEcho(key, pkt, verdict)
++	}
+ 	f.flowAccess.Lock()
+ 	if !f.attachedPorts[port] {
+ 		err := port.AttachReturn(&f.returnPath)
 diff --git a/stack_gvisor_icmp_translate.go b/stack_gvisor_icmp_translate.go
 new file mode 100644
-index 0000000..dec0f29
+index 0000000..3ade0aa
 --- /dev/null
 +++ b/stack_gvisor_icmp_translate.go
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,92 @@
 +//go:build with_gvisor
 +
 +package tun
@@ -241,13 +256,14 @@ index 0000000..dec0f29
 +
 +// Forward only the transport's admitted echo. The active dispatcher owns the
 +// port's return path and assigns distinct echo IDs when aliases share an answer.
-+func (f *ICMPForwarder) forwardTranslatedEcho(key icmpFlowKey, pkt *stack.PacketBuffer, verdict FlowVerdict) {
++func (f *ICMPForwarder) forwardTranslatedEcho(key icmpFlowKey, pkt *stack.PacketBuffer, verdict FlowVerdict) bool {
 +	raw, packet, ok := translatedEchoPacket(key, pkt)
 +	if !ok {
-+		return
++		return false
 +	}
-+	f.dispatcher.installVerdict(packet.flowKey(), &packet, raw, verdict)
++	handled := f.dispatcher.installVerdict(packet.flowKey(), &packet, raw, verdict)
 +	f.dispatcher.Flush()
++	return handled
 +}
 +
 +// An established aliased echo may arrive whole or reassembled on later sends.
@@ -321,10 +337,10 @@ index 0000000..dec0f29
 +}
 diff --git a/stack_gvisor_icmp_translate_test.go b/stack_gvisor_icmp_translate_test.go
 new file mode 100644
-index 0000000..0c67241
+index 0000000..1b94111
 --- /dev/null
 +++ b/stack_gvisor_icmp_translate_test.go
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,288 @@
 +//go:build with_gvisor
 +
 +package tun
@@ -568,8 +584,8 @@ index 0000000..0c67241
 +	})
 +}
 +
-+// A port that refuses the install owes the sender of a reassembled echo exactly
-+// one unreachable too, and it must never see the packet.
++// Without a dispatcher a concrete source address cannot be installed. Send
++// one unreachable and leave the port alone.
 +func TestFragmentedEchoInstallFailureRejects(t *testing.T) {
 +	t.Run("v4", func(t *testing.T) {
 +		port := &icmpDeferredPort{v4: netip.MustParseAddr("192.0.2.99"), v6: netip.MustParseAddr("2001:db8::99")}
@@ -591,4 +607,25 @@ index 0000000..0c67241
 +		}
 +		assertFragmentedEchoRejectedV6(t, h.readSinglePacket(), fragmentedEchoIdent)
 +	})
++}
++
++// A port like NetBird's supplies its own source even when the app pinged the peer by address.
++func TestFragmentedEchoToPeer(t *testing.T) {
++	port := &echoTranslatePort{v4: netip.MustParseAddr("127.0.0.1")}
++	h := newICMPDeferredHarness(t, FlowVerdict{Action: ActionFlow, Port: port})
++	d := attachEchoTranslateDispatcher(t, h)
++	h.injectFragmentedEchoV4(fragmentedEchoIdent)
++	h.resolvePending()
++	forwarded := port.forwarded()
++	if len(forwarded) != 1 || h.ep.NumQueued() != 0 {
++		t.Fatalf("got %d packets forwarded and %d local replies", len(forwarded), h.ep.NumQueued())
++	}
++	ip := header.IPv4(forwarded[0])
++	if ip.SourceAddr() != port.v4 || ip.DestinationAddr().String() != "198.51.100.5" ||
++		ip.More() || ip.FragmentOffset() != 0 || len(header.ICMPv4(ip.Payload()).Payload()) != fragmentedEchoPayload {
++		t.Fatalf("forwarded %x", forwarded[0])
++	}
++	if echoTranslateTableSize(d) != 1 {
++		t.Fatal("no return path for the answer")
++	}
 +}
