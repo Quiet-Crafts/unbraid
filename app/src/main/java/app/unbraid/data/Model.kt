@@ -200,6 +200,8 @@ data class Route(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val socks5: Socks5Profile? = null,
 ) {
     val name get() = wg?.name ?: ovpn?.name ?: ss?.name ?: socks5?.name ?: tsName ?: tsExit ?: nbName ?: nbExit ?: loc.country ?: loc.automaticLabel
+    /** Two routes can pin different servers in the same country. */
+    internal val choiceName get() = loc.pinned?.name ?: name
     val code get() = when { wg != null -> "WG"; ovpn != null -> "OV"; ss != null -> "SS"; socks5 != null -> "S5"; tsExit != null -> "TS"; nbExit != null -> "NB"; else -> loc.code }
     /** Slashes on the route's chip: two when it goes through another route first, so a Via route reads at a glance. */
     val hops get() = if (via != null) 2 else 1

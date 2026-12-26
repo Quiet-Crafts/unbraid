@@ -263,7 +263,7 @@ private fun load(p: Period, ui: Ui): View {
     val exits = (stored.keys + current.keys + DIRECT).associateWith { id ->
         val r = current[id]; val s = stored[id]
         when {
-            r != null -> Ex(id, r.code, r.name, Stats.via(r), Ink.route(r.hue))
+            r != null -> Ex(id, r.code, r.choiceName, Stats.via(r), Ink.route(r.hue))
             id == DIRECT -> Ex(id, "··", "Direct", "outside the VPN", Ink.direct)
             // Older rows of a route sit beside its new history: their name says so, or both would read the same.
             s != null && Stats.legacy(id) -> Ex(id, s.code, "${s.name} (older data)", "Unknown (older data)", if (s.hue < 0) Ink.text else Ink.route(s.hue))
@@ -1037,7 +1037,10 @@ private fun Speed(ui: Ui, v: View, go: (String?) -> Unit, from: String? = null) 
     // Every route at once ("ALL") once there are two, with apps or without (those connect for the run); a Tailscale
     // node without a route can't join.
     // Two routes by the same name ("Fastest") are told apart by their provider.
-    val routed = setup.routes.map { r -> Ex(r.id, r.code, if (setup.routes.count { it.name == r.name } > 1) "${r.name} · ${r.source}" else r.name, r.source, Ink.route(r.hue)) }.sortedBy { it.name }
+    val routed = setup.routes.map { r ->
+        val name = r.choiceName
+        Ex(r.id, r.code, if (setup.routes.count { it.choiceName == name } > 1) "$name · ${r.source}" else name, r.source, Ink.route(r.hue))
+    }.sortedBy { it.name }
     val together by SpeedTest.all.collectAsStateWithLifecycle()
     var chosen by rememberSaveable { mutableStateOf(if (together != null) SpeedTest.ALL else null) }
     // Opened from an exit's page: that exit, once it runs; never another one in its place until one is picked.

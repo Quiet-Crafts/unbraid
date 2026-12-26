@@ -119,9 +119,6 @@ internal const val FOLLOW = "follow"
 /** The tile ticked in app [pkg]'s menu: [FOLLOW] when it has no route of its own, else the route it chose (the default too). */
 internal fun tickedTile(s: Setup, pkg: String) = s.apps[pkg] ?: FOLLOW
 
-/** Two routes can pin different servers in the same country. */
-internal val Route.choiceName get() = loc.pinned?.name ?: name
-
 /** The line under "Follow default": where the default goes. A Direct default still runs through the app (filter, home). */
 internal fun followSub(s: Setup): String? = if (s.defaultRoute == DIRECT) "Direct, through $APP" else s.route(s.defaultRoute)?.choiceName
 

@@ -16,6 +16,13 @@ import org.junit.Test
 class StatsIdentityTest {
     private val nl = Route("r1", Location("nord", 153, "nl", "Netherlands"))
 
+    @Test fun sameCountryPinsKeepDistinctLabels() {
+        fun pin(name: String) = nl.copy(loc = nl.loc.copy(pinned = Server(name, "$name.example", "", "", 0)))
+        assertEquals("Netherlands", nl.choiceName)
+        assertEquals("nl1", pin("nl1").choiceName)
+        assertEquals("nl2", pin("nl2").choiceName)
+    }
+
     @Test fun providerAndPlaceMakeANewHistory() {
         val id = Stats.idOf(nl)
         assertTrue(id.startsWith("r1@"))
