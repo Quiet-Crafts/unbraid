@@ -72,7 +72,11 @@ class StatsTest {
         assertEquals("example.com", Collector.siteOf("pc.office.example.com", sites, Collector.ruled("pc.office.example.com", s.copy(prefs = Prefs())) != null))
     }
 
-    /** During a Tailscale node test, the tested node carries everything but a rule's names: those stay the home's (round 2). */
+    @Test fun aTailnetAddressStaysHomeDuringANodeTest() {
+        assertEquals(Stats.HOME, Collector.exitOf(Compiler.TS_TAG, "ts", tags, byAddress = true, node = "ts:100.64.0.5"))
+    }
+
+    /** During a Tailscale node test, a rule's names stay the home's. */
     @Test fun aRulesNameStaysHomeDuringANodeTest() {
         assertEquals(Stats.HOME, Collector.exitOf(Compiler.TS_TAG, "ts", tags, ruled = true, node = "node:x"))
         assertEquals("node:x", Collector.exitOf(Compiler.TS_TAG, "ts", tags, node = "node:x"))

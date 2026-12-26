@@ -618,10 +618,10 @@ internal object Collector {
 
     /**
      * The tunnel tag says which tunnel; when routes share it, the app's or website's [own] route among them says which route.
-     * [node]: the exit a speed test puts it on (a Tailscale node carries all but a rule's names: they stay the home's).
+     * [node]: the exit a speed test puts it on (home addresses and a rule's names stay the home's).
      */
     internal fun exitOf(tag: String?, own: String, tags: Map<String, String>, byAddress: Boolean = false, ruled: Boolean = false, node: String? = null): String {
-        if (node != null && !ruled) return node
+        if (node != null && !ruled && !byAddress) return node
         if (tag == null || tag == "direct") return DIRECT
         // The home network over Tailscale shares its tunnel with a Tailscale exit: the rule that carried it tells them apart,
         // a home address or a name a rule of yours answers ([ruled]). The tag itself always says which tunnel. NetBird's
