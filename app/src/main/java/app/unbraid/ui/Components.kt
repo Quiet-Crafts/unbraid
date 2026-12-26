@@ -148,8 +148,8 @@ fun Screen(
 ) = Column(Modifier.fillMaxSize().background(Ink.ground).windowInsetsPadding(WindowInsets.statusBars)) {
     navigation?.let { Box(Modifier.padding(start = 4.dp, top = 4.dp).height(56.dp), contentAlignment = Alignment.CenterStart) { it() } }
     val header: @Composable () -> Unit = {
-        // Grows with large text instead of clipping it.
-        Row(
+        // Grows with large text instead of clipping it. An empty title leaves just the search.
+        if (title.isNotEmpty()) Row(
             Modifier.fillMaxWidth().heightIn(min = if (navigation != null) HeaderHeight - 40.dp else HeaderHeight)
                 .padding(start = 24.dp, end = Gutter, top = if (navigation != null) 0.dp else 24.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),

@@ -55,11 +55,19 @@ class AppsLandscapeTest {
             assertTrue("Expected a short landscape viewport, got ${configuration.screenWidthDp}x${configuration.screenHeightDp}dp",
                 configuration.orientation == Configuration.ORIENTATION_LANDSCAPE && configuration.screenHeightDp < 480)
             find(By.text("Apps")).click()
-            val search = find(By.clazz("android.widget.EditText"))
-            search.text = instrumentation.context.packageName
+            val search = By.clazz("android.widget.EditText")
+            find(search).click()
+            device.waitForIdle()
+            find(search).text = instrumentation.context.packageName
+            device.waitForIdle()
 
             val appRow = By.clickable(true).hasDescendant(By.text("Landscape test fixture"))
-            assertReachable(appRow)
+            var typing = false
+            instrumentation.runOnMainSync {
+                typing = activity.window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == true
+            }
+            if (typing) assertTrue("The match must show without a swipe", find(By.text("Landscape test fixture")).visibleBounds.height() > 0)
+            else assertReachable(appRow)
         } finally {
             device.unfreezeRotation()
         }

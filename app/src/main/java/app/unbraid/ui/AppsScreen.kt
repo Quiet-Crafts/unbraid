@@ -26,11 +26,14 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -191,6 +194,9 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     // A closed row that changed exit lands in its new group; follow it there if that is off-screen.
     val list = rememberLazyListState()
     val scrollControls = shortScreen()
+    // On a short screen the keyboard may leave room for just the search and a result.
+    @OptIn(ExperimentalLayoutApi::class) val typing = scrollControls && !sites && WindowInsets.isImeVisible
+    LaunchedEffect(typing) { if (typing) list.scrollToItem(0) }
     var land by remember(viewing) { mutableStateOf<String?>(null) }
     // Tapping Apps again closes the open app and the exit filter; the search stays. With neither, it scrolls to the top.
     OnReselect(Tab.Apps) {
@@ -238,7 +244,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     }
 
     val searchControls = @Composable {
-        if (viewing != null && viewing != setup.profile) Column(Modifier.padding(start = 24.dp, end = Gutter, bottom = 4.dp)) {
+        if (!typing && viewing != null && viewing != setup.profile) Column(Modifier.padding(start = 24.dp, end = Gutter, bottom = 4.dp)) {
             Text("Editing $viewing · not in use. ${setup.profile?.let { "$it is in use." } ?: "No profile is in use."}", style = Type.caption, color = Ink.dim)
             if (setup.defaultRoute.isEmpty()) Text("Choose a default route on Routes", style = Type.caption, color = Ink.dim, modifier = Modifier.padding(top = 4.dp))
             Row {
@@ -246,7 +252,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
                 if (setup.defaultRoute.isNotEmpty()) Secondary("Use $viewing", { switchTo(viewing.orEmpty()) })
             }
         }
-        AppsOrSites(sites) { sites = it }
+        if (!typing) AppsOrSites(sites) { sites = it }
         if (sites) SearchField(siteQ, { siteQ = it }, "Search websites") else SearchField(q, { q = it }, "Search apps")
     }
     val listControls = @Composable {
@@ -284,11 +290,11 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     Screen(
         state = list,
         // Before the app list may be read its counts are unknown, not 0.
-        overline = if (disclosed) "${apps.size} installed" else "", title = "Apps", sub = listOfNotNull("$routed routed · $direct direct".takeIf { disclosed }, "$blocked blocked".takeIf { disclosed && blocked > 0 }, setup.sites.size.takeIf { it > 0 }?.let { if (it == 1) "1 website" else "$it websites" }).joinToString(" · "),
+        overline = if (disclosed) "${apps.size} installed" else "", title = if (typing) "" else "Apps", sub = listOfNotNull("$routed routed · $direct direct".takeIf { disclosed }, "$blocked blocked".takeIf { disclosed && blocked > 0 }, setup.sites.size.takeIf { it > 0 }?.let { if (it == 1) "1 website" else "$it websites" }).joinToString(" · "),
         scrollHeader = scrollControls,
         search = {
             searchControls()
-            if (scrollControls) listControls()
+            if (scrollControls && !typing) listControls()
         },
         // Websites are added from the bar under their list, where Profiles has Add profile.
         bottom = if (!sites) null else { { AddSiteBar(ui, setup, routes.profileName) { addSite = true } } },
