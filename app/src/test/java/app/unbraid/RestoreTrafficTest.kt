@@ -437,6 +437,53 @@ class RestoreTrafficTest {
         assertTrue(moved(nb, nb.copy(nbExit = "exit-office")).contains("\"nas\" exits through another NetBird device: exit-office instead of exit-home."))
     }
 
+    /** Nothing is said of NetBird's server or sign-in pages, also with a page open now: they go Direct for minutes only, by the user's own tap. */
+    @Test fun aNetBirdSignInIsNotSaidToGoDirect() {
+        for (page in listOf(null, "login.example.org")) {
+            val home = Home(nbManagementUrl = "https://203.0.113.5:33073", nbPrivateKey = "A".repeat(43) + "=", nbSignInHost = page)
+            val here = base.copy(home = home, routes = base.routes + Route("nb", nbExit = "exit-home"), defaultRoute = "w")
+            assertEquals(emptyList<String>(), notes(here, here.copy(defaultRoute = "nb")))
+        }
+    }
+
+    /**
+     * A route on a NetBird exit that isn't signed in yet is a VPN route in the comparison, as a Tailscale exit is: what
+     * leaves it is said as going Direct, never as an app that is blocked now.
+     */
+    @Test fun aNetBirdExitWhileSignedOutIsAVpnRouteNotABlock() {
+        val here = base.copy(routes = base.routes + Route("nb", nbExit = "exit-home"), apps = mapOf("org.a" to "nb"))
+        assertEquals(listOf("1 app goes from a VPN route to Direct."), notes(here, here.copy(apps = mapOf("org.a" to DIRECT))))
+        // Moved to another VPN route, nothing is lost.
+        assertTrue(notes(here, here.copy(apps = mapOf("org.a" to "nl"))).none { "app" in it })
+    }
+
+    /** A route that changes from one network to the other is not another device of the one it picks. */
+    @Test fun aRouteSwitchedBetweenTailscaleAndNetBirdIsNotAnotherDevice() {
+        fun said(from: Route, to: Route) = base.copy(routes = base.routes + from, apps = mapOf("org.a" to from.id))
+            .let { notes(it, it.copy(routes = base.routes + to)) }
+        val ts = Route("r", tsExit = "100.101.102.103", tsName = "home")
+        val nb = Route("r", nbExit = "exit-1", nbName = "office")
+        assertTrue(said(ts, nb).toString(), said(ts, nb).none { "device" in it })
+        assertTrue(said(nb, ts).toString(), said(nb, ts).none { "device" in it })
+    }
+
+    /**
+     * A filter at a NetBird peer's private address that the restore replaces with one out on the internet sends its
+     * lookups Direct instead of through NetBird, and that is said, as it is when the peer is a Tailscale subnet. The
+     * preview has no NetBird map of its own, so the peer's network is handed to it.
+     */
+    @Test fun aFilterLeavingANetBirdNetworkIsSaid() {
+        val home = Home(netbird = true, nbManagementUrl = "https://api.netbird.io", nbPrivateKey = "A".repeat(43) + "=")
+        val here = base.copy(home = home, defaultRoute = DIRECT, routes = base.routes + Route("nb", nbExit = "exit-home"),
+            prefs = Prefs(filter = Filter(Filters.OWN, "192.168.50.53", direct = true)))
+        val out = here.copy(prefs = Prefs(filter = Filter(Filters.OWN, "203.0.113.53", direct = true)))
+        val peer = app.unbraid.vpn.Compiler.NbNets(routed = listOf("192.168.50.0/24"))
+        val said = RestoreTraffic.notes(here, out, nbNets = peer)
+        assertTrue(said.toString(), "The default route sends some DNS lookups Direct that don't go out Direct now." in said)
+        // Without the peer's network the preview can't tell the two filters apart: nothing of it is said.
+        assertTrue(RestoreTraffic.notes(here, out).toString(), RestoreTraffic.notes(here, out).none { "lookups" in it })
+    }
+
     /** Two phones' own Tailscale routes have their own ids: what used one device and will use another is still said. */
     @Test fun aTailscaleExitOnAnotherPhonesRouteIsSaid() {
         val nas = Route("t", tsExit = "100.101.102.103", tsName = "nas")

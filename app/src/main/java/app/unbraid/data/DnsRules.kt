@@ -147,9 +147,9 @@ object DnsRules {
      * NetBird's own ([netbird]) are listed between yours and the tailnet's.
      */
     fun all(s: Setup, reported: String? = null, unusable: Set<String> = emptySet()) =
-        s.prefs.dnsRules + netbird(s, unusable, reported) + tailnets(s, reported, unusable)
+        s.prefs.dnsRules + netbird(s, unusable, reported) + fromTailnet(s, reported, unusable)
 
-    private fun tailnets(s: Setup, reported: String?, unusable: Set<String>): List<DnsRule> {
+    private fun fromTailnet(s: Setup, reported: String?, unusable: Set<String>): List<DnsRule> {
         val copy = s.home.tsDns?.takeIf { s.prefs.tailnetDns && s.home.tailscale && TsDns.sameServer(s.home.tsControlUrl, it.controlUrl) } ?: return emptyList()
         val tsNames = listOfNotNull("ts.net", Compiler.tsSuffix(reported))
         return copy.routes.mapNotNull { r ->
@@ -165,12 +165,14 @@ object DnsRules {
 
     /**
      * NetBird's own rules as [all] runs them: with "Use your NetBird network's rules" and Reach your NetBird network on, but
-     * for names a rule of yours or the tailnet's covers: a NetBird server never takes a name from either. An explicit
-     * reverse lookup is refused, as a tailnet's is.
+     * for names a rule of yours or the tailnet's answers: a NetBird server never takes a name from either ([carved] ones
+     * the tailnet's leaves). An explicit reverse lookup is refused, as a tailnet's is.
      */
     fun netbird(s: Setup, unusable: Set<String> = emptySet(), reported: String? = null): List<DnsRule> =
         if (!s.prefs.netbirdDns || !s.home.netbird || !s.home.netbirdReady) emptyList()
-        else (s.prefs.dnsRules + tailnets(s, reported, unusable)).let { first -> s.home.nbDns.filter { r -> first.none { Sites.under(r.names, it.names) } } }.mapNotNull {
+        else (carved(s, reported) to fromTailnet(s, reported, unusable)).let { (cut, ts) -> s.home.nbDns.filter { r -> val n = r.names.removePrefix("*.")
+            s.prefs.dnsRules.none { Sites.under(r.names, it.names) } && ts.none { Sites.under(n, it.names) && !(cut != null && Sites.under(cut, it.names) && Sites.under(n, cut)) }
+        } }.mapNotNull {
             if (TsDns.isReverse(it.names)) DnsRule(it.names, "", "") else if (it.applies) tailnet(it, s, unusable, !s.home.nbRefused, VIA_NB).first else null
         }
 
@@ -214,10 +216,10 @@ object DnsRules {
      * Whether [r], of the rules [all] gives for [s], is the tailnet's rather than yours or NetBird's. After a failed change
      * [app.unbraid.vpn.FakePool.ruled] holds the networks' rules among yours: one on a tunnel no rule of yours can have is told by its names.
      */
-    fun tailnets(r: DnsRule, s: Setup, unusable: Set<String> = emptySet()) = when {
+    fun tailnets(r: DnsRule, s: Setup, reported: String?, unusable: Set<String> = emptySet()) = when {
         r.via == VIA_TAILNET -> true
         r in s.prefs.dnsRules -> r.via !in VIAS && s.home.nbDns.none { it.names == r.names } && s.home.tsDns?.routes.orEmpty().any { it.names == r.names }
-        else -> r !in netbird(s, unusable)
+        else -> r !in netbird(s, unusable, reported)
     }
 
     /** The default route a tailnet rule's outside server is asked through; null when the default is Direct, Block or has no tunnel. */
@@ -235,7 +237,7 @@ object DnsRules {
      */
     fun answer(name: String, s: Setup, reported: String? = null): Answer? = name.lowercase().trimEnd('.').let { n ->
         if (s.home.tailscale && Compiler.tsDomains(s.home, reported).any { Sites.under(n, it) } || Compiler.nbAnswers(s.home, n)) null
-        else all(s, reported).filter { covers(it, n) && carved(s, reported)?.takeIf { c -> tailnets(it, s) && Sites.under(n, c) } == null }.maxByOrNull(::rank)?.let { Answer(it, placeable(it, s)) }
+        else all(s, reported).filter { covers(it, n) && carved(s, reported)?.takeIf { c -> tailnets(it, s, reported) && Sites.under(n, c) } == null }.maxByOrNull(::rank)?.let { Answer(it, placeable(it, s)) }
     }
 
     /** The one range Tailscale always carries: an address in it is reached through the tailnet, an app's or a rule's. */

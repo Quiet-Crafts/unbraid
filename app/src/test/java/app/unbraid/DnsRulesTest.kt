@@ -326,11 +326,10 @@ class DnsRulesTest {
         val refused = s.copy(home = s.home.copy(nbRefused = true))
         for (name in listOf("app.example", "x.dev.example", "nas.corp.example")) assertFalse(name, DnsRules.answer(name, refused)!!.placed)
         assertNull(DnsRules.answer("x.app.example", refused))
-        // A record of a name the tailnet has a rule for takes that name; the names under it stay the tailnet's.
+        // A record of a name the tailnet has a rule for takes nothing: a NetBird server never answers for the tailnet.
         val copy = TailnetDns("https://controlplane.tailscale.com", "", "", listOf(TsDnsRoute("app.example", listOf(TsDnsServer("100.64.0.53", true, false)))))
         val both = s.copy(home = s.home.copy(tailscale = true, tsDns = copy))
-        assertEquals("nb", DnsRules.answer("app.example", both)!!.rule.via)
-        assertEquals("100.64.0.53", DnsRules.answer("db.app.example", both)!!.rule.server)
+        for (name in listOf("app.example", "db.app.example")) assertEquals(name, "100.64.0.53", DnsRules.answer(name, both)!!.rule.server)
     }
 
     /** Another management server gets neither key meant for the last one; the same one keeps them. */
@@ -346,7 +345,7 @@ class DnsRulesTest {
         fun srv(a: String) = TsDnsServer(a, true, false)
         val s = Setup(routes = emptyList(), defaultRoute = DIRECT, home = Home(tailscale = true, tsControlUrl = hs, netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k",
             nbDns = listOf(TsDnsRoute("example.net", listOf(srv("100.101.0.53")))), tsDns = TailnetDns(hs, "", "", listOf(TsDnsRoute("example.com", listOf(srv("100.64.0.53")))))))
-        assertEquals(listOf(false, true), DnsRules.all(s).map { DnsRules.tailnets(it, s) })
+        assertEquals(listOf(false, true), DnsRules.all(s).map { DnsRules.tailnets(it, s, null) })
         assertEquals("example.net", DnsRules.answer("nas.hs.example.net", s, reported = "hs.example.net")!!.rule.names)
         assertNull(DnsRules.answer("nas.hs.example.com", s, reported = "hs.example.com"))
     }

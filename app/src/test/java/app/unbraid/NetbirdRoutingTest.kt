@@ -114,6 +114,12 @@ class NetbirdRoutingTest {
         for (name in listOf("corp.example", "x.corp.example", "y.corp.example", "z.corp.example")) assertEquals(name, "100.100.0.53", DnsRules.answer(name, s)!!.rule.server)
         assertEquals("100.101.0.53", DnsRules.answer("other.example", s)!!.rule.server)
         assertEquals("100.101.0.55", DnsRules.answer("x.corp.example", s.copy(home = s.home.copy(tailscale = false)))!!.rule.server)
+        // Under device names the tailnet may not answer (a Headscale's, not allowed), its rule leaves them, and NetBird's stays.
+        val hs = s.copy(home = s.home.copy(tsControlUrl = "https://hs.example.org", tsDns = s.home.tsDns!!.copy(controlUrl = "https://hs.example.org")))
+        for ((name, server) in mapOf("x.corp.example" to "100.101.0.55", "z.corp.example" to "100.100.0.53")) {
+            assertEquals(name, server, DnsRules.answer(name, hs, "x.corp.example")!!.rule.server)
+            assertTrue(name, """"server":"$server"""" in asked(input(hs, suffix = "x.corp.example"), name).let { tag -> Compiler.compile(input(hs, suffix = "x.corp.example")).replace(" ", "").substringAfter(""""tag":"$tag"""").take(60) })
+        }
     }
 
     /** The networks the user set up come before what a NetBird server routes; its own network comes before the tailnet's range that holds it. */

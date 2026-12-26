@@ -170,9 +170,9 @@ data class Route(
     /** Display name of the [tsExit] node; [tsExit] itself holds its tailnet IP so similarly named nodes can't be confused. */
     val tsName: String? = null,
     /** A NetBird exit node by its network ID, reached through the built-in NetBird client. */
-    val nbExit: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val nbExit: String? = null,
     /** Display name of the [nbExit] node (its routing peer). */
-    val nbName: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val nbName: String? = null,
     val hue: Int = 0,
     /**
      * The provider's own blocking (NordVPN Threat Protection Lite, IVPN AntiTracker…) for this route only: null follows
@@ -242,38 +242,38 @@ data class Home(
      */
     val trustedWifi: List<String> = emptyList(),
     /** NetBird's peers and routed networks for every app; its exit nodes need sign-in only ([netbirdReady]). */
-    val netbird: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val netbird: Boolean = false,
     /** NetBird management server (https://), self-hosted or NetBird's own. */
-    val nbManagementUrl: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val nbManagementUrl: String? = null,
     /**
      * NetBird setup key: registers this device when its management server doesn't know it yet. Erased once NetBird ran
      * with it ([app.unbraid.vpn.UnbraidVpn]): from then on the device key alone signs in.
      */
-    val nbSetupKey: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val nbSetupKey: String? = null,
     /** Only a setup key is saved so far: no server has taken this phone yet, so the server, key and name can still change. */
-    val nbNew: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val nbNew: Boolean = false,
     /**
      * This device's NetBird WireGuard key, made on the phone ([WgKeys]). Kept here, sealed with the rest of the setup and
      * never in a backup, so NetBird itself keeps nothing on disk.
      */
-    val nbPrivateKey: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val nbPrivateKey: String? = null,
     /** When this phone last signed in to NetBird with a browser (epoch seconds); null = with a setup key. */
-    val nbBrowserSignIn: Long? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val nbBrowserSignIn: Long? = null,
     /** The host of the browser sign-in page the user has open now, which may be another than the server's own; null = no sign-in under way. Never saved: a sign-in ends with the process. */
     @kotlinx.serialization.Transient val nbSignInHost: String? = null,
     /** The browser that page is open in, when the user let it out directly until the sign-in ends: the page may send it on to any host. */
     @kotlinx.serialization.Transient val nbSignInApp: String? = null,
     /** The name this phone gives NetBird as it signs in; null = "unbraid". NetBird keeps the first one. */
-    val nbHost: String? = null,
-    /** NetBird's own DNS rules as last read from a running NetBird ([app.unbraid.vpn.NbStatus.dnsRoutes]). */
-    val nbDns: List<TsDnsRoute> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val nbHost: String? = null,
     /**
-     * The DNS domain of your own NetBird server whose every name the user said NetBird may answer ([app.unbraid.vpn.Compiler.nbDomains]);
-     * NetBird's own two need no yes. null = none, or not asked yet.
+     * A self-hosted NetBird server's DNS domain that the user allowed to answer every app's lookups under it; NetBird's
+     * own cloud needs none, as Tailscale's own needs no [tsSuffixAllowed]. Cleared with the server it belongs to.
      */
-    val nbSuffixAllowed: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val nbSuffixAllowed: String? = null,
+    /** NetBird's own DNS rules as last read from a running NetBird ([app.unbraid.vpn.NbStatus.dnsRoutes]). */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val nbDns: List<TsDnsRoute> = emptyList(),
     /** Its server doesn't accept this phone any more: the names of [nbDns] are refused until NetBird runs again. */
-    val nbRefused: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val nbRefused: Boolean = false,
 ) {
     /**
      * These settings with the pause kept only while [wg] is the same peer as in [old]: another peer (its public key
@@ -282,12 +282,15 @@ data class Home(
     fun trustFollowing(old: Home) = if (wg?.publicKey == old.wg?.publicKey) this else copy(pauseOnWifi = false, trustedWifi = emptyList())
     /** NetBird can start: a management server and this device's key are set (a setup key only until it is registered). */
     val netbirdReady get() = nbManagementUrl != null && nbPrivateKey != null
-    /** Before this phone is signed in: another management server gets neither the setup key nor the device key meant for the last one. */
+    /**
+     * Before this phone is signed in: another management server gets neither the setup key nor the device key meant for
+     * the last one, nor the domain the user let the last one answer under.
+     */
     fun nbServer(url: String?) = if (url == nbManagementUrl) this else copy(nbManagementUrl = url, nbSetupKey = null, nbPrivateKey = null, nbNew = false, nbSuffixAllowed = null)
     /** What a browser sign-in under way lets out past an exit that is down: its page, and its browser. */
     val nbSignIn get() = nbSignInHost to nbSignInApp
     /** Signed out of NetBird: its server, keys and rules go. */
-    fun withoutNetbird() = copy(netbird = false, nbManagementUrl = null, nbSetupKey = null, nbNew = false, nbPrivateKey = null, nbBrowserSignIn = null, nbSignInHost = null, nbSignInApp = null, nbHost = null, nbDns = emptyList(), nbSuffixAllowed = null, nbRefused = false)
+    fun withoutNetbird() = copy(netbird = false, nbManagementUrl = null, nbSetupKey = null, nbNew = false, nbPrivateKey = null, nbBrowserSignIn = null, nbSignInHost = null, nbSignInApp = null, nbHost = null, nbSuffixAllowed = null, nbDns = emptyList(), nbRefused = false)
     /** Which NetBird account (server and device) this is, without the key itself; null when signed out. */
     val nbAccount get() = if (!netbirdReady) null else java.security.MessageDigest.getInstance("SHA-256")
         .digest("$nbManagementUrl\n$nbPrivateKey".toByteArray()).take(12).joinToString("") { "%02x".format(it) }
@@ -344,7 +347,7 @@ data class Prefs(
     /** "Use your tailnet's rules": the tailnet's own DNS rules ([Home.tsDns]) apply too. On by default, as Tailscale does. */
     val tailnetDns: Boolean = true,
     /** "Use your NetBird network's rules": the same for NetBird's ([Home.nbDns]). */
-    val netbirdDns: Boolean = true,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val netbirdDns: Boolean = true,
     /**
      * "Ping over your normal connection": with Direct as the default, ping to the internet goes out on the phone's own
      * connection even while an app is on a VPN. Off, that ping is refused. Refused while an app is on [BLOCK] either way.
@@ -789,7 +792,9 @@ data class Setup(
     fun site(name: String?, site: String, routeId: String?) = editing(name) { it.copy(sites = if (routeId == null) it.sites - site else it.sites + (site to routeId)) }
 
     /**
-     * Format 13 with NetBird: an exit route, a sign-in or a local name rule through it.
+     * Format 13 with NetBird: an exit route, a local name rule through it, a key or the switch. Only what a build from
+     * before it would misread counts: a server address left behind after signing out is like a Tailscale one, which an
+     * older build reads as it always did.
      * Format 10 protects Disguise: Shadowsocks, which builds before it would run as plain WireGuard.
      * Format 9 protects a local proxy as a default, which builds before it refuse to load. Format 8 protects the UDP opt-in from older readers. Format 7 protects local proxy settings from being read as a provider route. Format 6 keeps restore deadlines.
      * Format 5 for signer-gated app choices, including legacy grants awaiting approval. Format 4 with a
@@ -798,8 +803,10 @@ data class Setup(
      * server, drop the websites, and take a blocked app for one on a route that is gone.
      */
     val stamped get() = copy(version = when {
-        // A rule through NetBird is refused as damaged by a build from before it.
-        routes.any { it.nbExit != null } || home.nbManagementUrl != null || prefs.dnsRules.any { it.via == "nb" } -> 13
+        // An exit route a build from before NetBird would take for a provider route, or NetBird signed in in a way it
+        // would drop: its key, or the switch that runs it.
+        routes.any { it.nbExit != null } || home.netbird || home.nbSetupKey != null || home.nbPrivateKey != null ||
+            prefs.dnsRules.any { it.via == "nb" } -> 13
         perWifi || onWifi.isNotEmpty() -> 12
         prefs.dnsRules.isNotEmpty() || home.tsDns?.routes.orEmpty().isNotEmpty() -> 11
         opts.values.any { it[DISGUISE_OPT] == "shadowsocks" } -> 10

@@ -171,6 +171,15 @@ object Backup {
     /** Passwords everyone tries first: each counts as one character wherever it appears. */
     private val COMMON = listOf("password", "passw0rd", "qwerty", "azerty", "letmein", "welcome", "iloveyou", "admin", "unbraid", "monkey", "dragon", "123456")
 
+    /**
+     * Whether [s] holds anything of NetBird at all: what a build from before it would read differently, drop, or, its key,
+     * keep in the clear. A server address on its own counts too here: a file claiming an older format has no business
+     * holding even that.
+     */
+    private fun netbird(s: Setup) = s.routes.any { it.nbExit != null } || s.prefs.dnsRules.any { it.via == "nb" } ||
+        s.home.let { h -> h.netbird || h.nbNew || h.nbRefused || h.nbDns.isNotEmpty() || h.nbBrowserSignIn != null ||
+            listOf(h.nbManagementUrl, h.nbSetupKey, h.nbPrivateKey, h.nbHost, h.nbSuffixAllowed).any { it != null } }
+
     /** Only format 2 carries compact labels. Earlier readers can deserialize it and ask the user to update. */
     private fun expandWgLabels(c: Contents): Setup {
         val s = c.setup
@@ -389,6 +398,9 @@ object Backup {
         if (setup.opts.values.any { it[DISGUISE_OPT] == "shadowsocks" }) need(setup.version >= 10, "Disguise: Shadowsocks needs the newer setup format")
         if (setup.prefs.dnsRules.isNotEmpty()) need(setup.version >= 11, "local name rules need the newer setup format")
         if (setup.perWifi || setup.onWifi.isNotEmpty()) need(setup.version >= 12, "profiles by Wi-Fi name need the newer setup format")
+        if (netbird(setup)) need(setup.version >= 13, "NetBird needs the newer setup format")
+        // No backup ever holds a sign-in, with keys or without.
+        need(setup.home.nbSetupKey == null && setup.home.nbPrivateKey == null, "it holds a NetBird key")
         if (!c.keys) {
             need(setup.servers.none { it.socks5 != null && !it.keyless } && setup.routes.none { it.socks5 != null && !it.keyless },
                 "a backup without keys holds a local proxy config")

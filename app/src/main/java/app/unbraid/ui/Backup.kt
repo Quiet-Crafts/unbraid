@@ -197,7 +197,8 @@ class RestoreGate {
                 return eligible.checkedApps(::signer).copy(profiles = eligible.profiles.map { it.checkedApps(::signer) })
             }
             val peers = mutableMapOf<String, Set<String>>()
-            val notes = RestoreTraffic.notes(checked(a.here), checked(next), { pkg -> peers.getOrPut(pkg) { kin(pkg) } }, tick)
+            val notes = RestoreTraffic.notes(checked(a.here), checked(next), { pkg -> peers.getOrPut(pkg) { kin(pkg) } }, tick,
+                app.unbraid.vpn.NbStatus.parse(Unbraid.store.nbMap(a.here.home.nbAccount)).networks)
             val pending = next.resolveWaiting(now, ::seen)
             val unresolved = (pending.profiles + pending.live).flatMap { profile ->
                 profile.appSigners.filter { (pkg, pin) ->

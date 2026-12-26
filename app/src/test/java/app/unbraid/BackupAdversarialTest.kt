@@ -4,6 +4,7 @@ import app.unbraid.data.BLOCK
 import app.unbraid.data.Backup
 import app.unbraid.data.Backup.Reason
 import app.unbraid.data.DIRECT
+import app.unbraid.data.DnsRule
 import app.unbraid.data.Filter
 import app.unbraid.data.Home
 import app.unbraid.data.Location
@@ -16,6 +17,8 @@ import app.unbraid.data.RestoreTraffic
 import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
+import app.unbraid.data.TsDnsRoute
+import app.unbraid.data.TsDnsServer
 import app.unbraid.data.VERSION
 import app.unbraid.data.WgConf
 import app.unbraid.data.favKey
@@ -26,6 +29,7 @@ import app.unbraid.ui.homeNote
 import app.unbraid.ui.passProblem
 import app.unbraid.ui.saveInto
 import app.unbraid.ui.weakCaption
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -382,6 +386,43 @@ class BackupAdversarialTest {
         val ts = Route("t", tsExit = "100.64.0.1", tsName = "node‮ ")
         assertEquals(ts, Backup.valid(s.copy(routes = s.routes + ts, favorites = listOf(Location("nord", country = "x".repeat(257))))).route("t"))
         assertEquals("The default route goes from node to Direct.", RestoreTraffic.notes(s.copy(routes = s.routes + ts, defaultRoute = "t"), s.copy(defaultRoute = DIRECT)).first())
+    }
+
+    /** A file of [s], written whole, so a version it never really said or a field a real export leaves out can be tried. */
+    private fun whole(s: Setup, version: Int = s.version, keys: Boolean = true) = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        .encodeToString(Backup.Contents.serializer(), Backup.Contents(Backup.CONTENTS, "3.0.2", 0, s.copy(version = version), keys)).toByteArray()
+
+    /**
+     * A file that says it comes from a build without NetBird can't hold any of it, as one from before local name rules
+     * or the profiles by Wi-Fi name can't hold those. Nor may any file carry NetBird's keys.
+     */
+    @Test fun netBirdInAnOlderFormatOrItsKeyIsRefused() {
+        val key = "A".repeat(43) + "="
+        val netbird = listOf(
+            "an exit route" to phone.copy(routes = phone.routes + Route("n", nbExit = "exit-home")),
+            "a rule through NetBird" to phone.copy(prefs = phone.prefs.copy(dnsRules = listOf(DnsRule("corp.example", "192.168.50.53", "nb")))),
+            "the switch" to phone.copy(home = Home(netbird = true)),
+            "a server" to phone.copy(home = Home(nbManagementUrl = "https://nb.example.org")),
+            "a setup key" to phone.copy(home = Home(nbSetupKey = key)),
+            "a device key" to phone.copy(home = Home(nbPrivateKey = key)),
+            "its own rules" to phone.copy(home = Home(nbDns = listOf(TsDnsRoute("corp.example", listOf(TsDnsServer("192.168.50.53:53", true, true)), true)))),
+        )
+        for ((what, s) in netbird) {
+            if (!what.endsWith("key")) Backup.read(whole(s))
+            // Below 13 it is refused, and at 12, just under NetBird, for NetBird itself.
+            for (old in listOf(12, 11, 2, 0)) assertEquals(what, Reason.Invalid, reason { Backup.read(whole(s, old)) })
+            val failed = try { Backup.read(whole(s, 12)); null } catch (e: Backup.Failed) { e }
+            assertEquals(what, "This backup can't be restored: NetBird needs the newer setup format", failed?.message)
+        }
+        // No backup holds a NetBird sign-in, whether it says it has keys or not.
+        for (s in listOf(phone.copy(home = Home(nbSetupKey = key)), phone.copy(home = Home(nbPrivateKey = key)))) for (keys in listOf(true, false)) {
+            val failed = try { Backup.read(whole(s, keys = keys)); null } catch (e: Backup.Failed) { e }
+            assertEquals("This backup can't be restored: it holds a NetBird key", failed?.message)
+        }
+        // A backup of a phone that is signed in never carries them either ([Backup.contents]), with keys or without.
+        val signedIn = phone.copy(home = phone.home.copy(nbManagementUrl = "https://nb.example.org", nbSetupKey = key, nbPrivateKey = key))
+        assertEquals(Home(wg = signedIn.home.wg), Backup.read(Backup.export(signedIn, "3.0.2", 0)).setup.home)
+        assertEquals(Home(), Backup.read(Backup.export(signedIn, "3.0.2", 0, keys = false)).setup.home)
     }
 
     @Test fun aBackupThatCouldNotBeRestoredIsNeverSaved() {

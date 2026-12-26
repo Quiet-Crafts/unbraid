@@ -484,7 +484,7 @@ object Compiler {
         // A tailnet rule above a Headscale MagicDNS domain the user hasn't allowed leaves that domain's names to their
         // usual way, at the lookup and at the connection: each of its rules matches its names and NOT that domain's.
         val carved = DnsRules.carved(s, i.tsSuffix)
-        val cuts = dnsRules.map { r -> carved?.takeIf { DnsRules.tailnets(r, s, refused) && Sites.under(it, r.names) } }
+        val cuts = dnsRules.map { r -> carved?.takeIf { DnsRules.tailnets(r, s, i.tsSuffix, refused) && Sites.under(it, r.names) } }
         // The longest ending first: a name under two of them is answered by the more specific rule, whatever the list order.
         val bySpecificity = dnsRules.indices.sortedByDescending { DnsRules.rank(dnsRules[it]) }
         // A filter reached by name is looked up as any app would look that name up: by the rule that answers it, never by a

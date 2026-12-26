@@ -333,7 +333,7 @@ internal fun deleteTakeoverNote(
     fun label(r: DnsRule) = if (r.server == DnsRules.TAILNET_DNS) "Tailscale" else r.server.ifEmpty { "NetBird" }
     fun whose(r: DnsRule) = if (r in nb) "NetBird's" else "Your tailnet's"
     val carved = DnsRules.carved(after, reported)?.takeIf { Sites.under(rule.names, it) }
-    val winner = allAfter.filter { DnsRules.covers(it, rule.names) && (carved == null || !DnsRules.tailnets(it, after, unusable)) }.maxByOrNull { it.names.length }
+    val winner = allAfter.filter { DnsRules.covers(it, rule.names) && (carved == null || !DnsRules.tailnets(it, after, reported, unusable)) }.maxByOrNull { it.names.length }
     if (winner != null) return "${whose(winner)} rule (${label(winner)}) will be used instead.".takeIf { runs(winner) }
     val under = allAfter.filter { runs(it) && Sites.under(it.names, rule.names) }
     return when (under.size) {

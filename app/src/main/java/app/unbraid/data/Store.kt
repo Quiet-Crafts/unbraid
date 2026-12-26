@@ -207,7 +207,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
      * For what the user chose (settings, update and support-card state): every value is written, defaults and nulls too,
      * so a default changed in a later version never changes a saved choice. Reads the same as [json].
      */
-    private val explicit = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    internal val explicit = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     // Declared before anything that loads sealed files at construction. A new key only while no sealed file exists: a
     // key missing beside them throws, and a failed lookup runs again on the next use, so those files are never orphaned.
