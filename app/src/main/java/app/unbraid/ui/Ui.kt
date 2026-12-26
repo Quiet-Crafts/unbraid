@@ -841,7 +841,8 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
             return null
         }
         // A real server change drops the old server's exit routes, like a sign-out: checked first, and held until done.
-        val gone = { s: Setup -> if (tsServerDropsRoutes(url, s.home.tsControlUrl, s.tsRoutes)) s.tsRoutes else emptySet() }
+        val stored = store.tsStored
+        val gone = { s: Setup -> if (tsServerDropsRoutes(url, s.home, stored, s.tsRoutes)) s.tsRoutes else emptySet() }
         val drops = gone(setup.value).isNotEmpty()
         if (drops) store.reserve(gone, "Tailscale")?.let { return it }
         viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) { switchTailscaleServer(url, authKey, drops) }.invokeOnCompletion { if (drops) store.unreserve(gone) }
@@ -849,7 +850,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     }
 
     private suspend fun switchTailscaleServer(url: String?, authKey: String?, drops: Boolean) {
-        if (authKey == null && url == store.setup.value.home.tsControlUrl) return // nothing changed: keep the sign-in
+        if (authKey == null && TsLogin.sameServer(url, store.setup.value.home.tsControlUrl)) return // nothing changed: keep the sign-in
         store.beginIdentityChange() // a new server or key is a new identity: the file choice goes before anything stops or is deleted
         store.finishIdentityChange { switchTailscaleIdentity(url, authKey, drops) }
     }
@@ -1867,8 +1868,9 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     }
 }
 
-/** Whether switching Tailscale to server [url] drops the old server's exit routes [tsRoutes]: a real change, with some. */
-internal fun tsServerDropsRoutes(url: String?, current: String?, tsRoutes: Set<String>) = url != current && tsRoutes.isNotEmpty()
+/** A backup brings exit routes but no control server. Keep them on the first choice, before any node or key. */
+internal fun tsServerDropsRoutes(url: String?, home: Home, stored: Boolean, tsRoutes: Set<String>) =
+    !TsLogin.sameServer(url, home.tsControlUrl) && (home.tsControlUrl != null || stored || home.tsAuthKey != null) && tsRoutes.isNotEmpty()
 
 /** Whether [url] is another NetBird server than [current]; null is NetBird's own, however it was saved. */
 internal fun nbServerChanges(url: String?, current: String?) = (url ?: NbSignIn.CLOUD).trimEnd('/') != (current ?: NbSignIn.CLOUD).trimEnd('/')

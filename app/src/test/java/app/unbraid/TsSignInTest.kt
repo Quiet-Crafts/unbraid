@@ -115,10 +115,14 @@ class TsSignInTest {
     /** Only a real change of server, with exit routes of the old one, drops routes; a key change on the same server keeps them. */
     @Test fun onlyARealServerChangeDropsRoutes() {
         val routes = setOf("r1")
-        assertEquals(true, tsServerDropsRoutes("https://hs.example.com", null, routes))
-        assertEquals(true, tsServerDropsRoutes(null, "https://hs.example.com", routes))
-        assertEquals(false, tsServerDropsRoutes("https://hs.example.com", "https://hs.example.com", routes))
-        assertEquals(false, tsServerDropsRoutes(null, null, routes))
-        assertEquals(false, tsServerDropsRoutes("https://hs.example.com", null, emptySet()))
+        val own = "https://hs.example.com"
+        val home = app.unbraid.data.Home()
+        assertEquals(false, tsServerDropsRoutes(own, home, false, routes))
+        assertEquals(true, tsServerDropsRoutes(own, home, true, routes))
+        assertEquals(true, tsServerDropsRoutes(own, home.copy(tsAuthKey = "k"), false, routes))
+        assertEquals(true, tsServerDropsRoutes(null, home.copy(tsControlUrl = own), false, routes))
+        assertEquals(false, tsServerDropsRoutes(own, home.copy(tsControlUrl = own), true, routes))
+        assertEquals(false, tsServerDropsRoutes(null, home, true, routes))
+        assertEquals(false, tsServerDropsRoutes(own, home, true, emptySet()))
     }
 }

@@ -1205,8 +1205,8 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             val ok = !own || app.unbraid.vpn.TsLogin.control(url) != null
             Prompt("Server", "Save", { dialog = null; ui.setTailscaleServer(url.trim().takeIf { own }, null)?.let { ui.notice.value = it.text } }, { dialog = null }, enabled = ok) {
                 ServerChoice(own, { own = it }, url, { url = it }, ok, "Tailscale", "Headscale or another compatible server", "https://headscale.example.com")
-                if (home.tsAuthKey != null && (if (own) url.trim() else null) != home.tsControlUrl) Text("Changing the server forgets the key you saved.", style = Type.caption, color = Ink.accent)
-                if (tsServerDropsRoutes(url.trim().takeIf { own }, home.tsControlUrl, setup.routes.filter { it.tsExit != null }.mapTo(HashSet()) { it.id })) Text("Routes through the old server's exit nodes are removed; their apps follow the default route.", style = Type.caption, color = Ink.accent)
+                if (home.tsAuthKey != null && !app.unbraid.vpn.TsLogin.sameServer(url.trim().takeIf { own }, home.tsControlUrl)) Text("Changing the server forgets the key you saved.", style = Type.caption, color = Ink.accent)
+                if (tsServerDropsRoutes(url.trim().takeIf { own }, home, tsStored, setup.routes.filter { it.tsExit != null }.mapTo(HashSet()) { it.id })) Text("Routes through the old server's exit nodes are removed; their apps follow the default route.", style = Type.caption, color = Ink.accent)
             }
         }
         "tskey" -> if (!tsKeyOpened) LaunchedEffect(Unit) { dialog = null } else {

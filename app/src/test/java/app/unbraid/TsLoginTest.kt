@@ -24,6 +24,13 @@ class TsLoginTest {
         assertEquals(false, TsLogin.pending("https://hs.example.net/login", "Running", true))
     }
 
+    @Test fun onlyTheHostsCaseCanChangeWithoutChangingServers() {
+        val own = "https://hs.example.net:8443/Team"
+        assertEquals(true, TsLogin.sameServer(own, "https://HS.example.net:8443/Team"))
+        assertEquals(false, TsLogin.sameServer(own, "https://hs.example.net:8443/team"))
+        assertEquals(false, TsLogin.sameServer(own, "https://hs.example.net:9443/Team"))
+    }
+
     @Test fun customLoginRequiresTheSameHttpsPortForAutomaticOpening() {
         val custom = "https://hs.example.net:8443/Team"
         assertEquals(OPEN, v("https://HS.example.net.:8443/login", custom))

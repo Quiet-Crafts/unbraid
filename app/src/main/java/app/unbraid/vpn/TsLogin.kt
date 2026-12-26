@@ -77,6 +77,9 @@ object TsLogin {
 
     internal fun control(url: String) = https(url, control = true)
 
+    /** A change of case in the host keeps the server. In a Headscale path it can mean another one. */
+    internal fun sameServer(a: String?, b: String?) = a == b || a != null && b != null && runCatching { URI(a) == URI(b) }.getOrDefault(false)
+
     private fun https(url: String, control: Boolean): HttpsEndpoint? {
         val text = url.trim()
         val uri = runCatching { URI(text) }.getOrNull() ?: return null
