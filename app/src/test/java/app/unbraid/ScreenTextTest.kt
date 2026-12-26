@@ -404,7 +404,7 @@ class ScreenTextTest {
         val runs = app.unbraid.vpn.NbStatus("running", peers = listOf(peer))
         assertEquals("NetBird · Sign-in needed ›", nbHomeLine(true, null))
         assertEquals("NetBird ›", nbHomeLine(false, null))
-        assertEquals("NetBird ›", nbHomeLine(false, app.unbraid.vpn.NbStatus("starting")))
+        assertEquals("NetBird · Connecting ›", nbHomeLine(false, app.unbraid.vpn.NbStatus("starting")))
         assertEquals("NetBird · 1 device ›", nbHomeLine(false, runs))
         assertEquals("NetBird · 0 devices ›", nbHomeLine(false, runs.copy(peers = emptyList())))
         assertEquals("NetBird · Couldn't connect ›", nbHomeLine(false, app.unbraid.vpn.NbStatus("failed")))

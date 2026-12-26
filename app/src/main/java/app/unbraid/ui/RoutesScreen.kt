@@ -683,7 +683,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                         // Settings has the sign-in and says what failed; otherwise a tap shows the devices.
                         val settings = signIn || nb?.state == "failed"
                         HomeRow(setup.home, tailscale = false, title = nb?.routes?.joinToString(", ")?.ifEmpty { null } ?: "Your NetBird network",
-                            lit = on, signIn = settings, devices = null, approval = false, via = nbHomeLine(signIn, nb)) { openNetbird(it) }
+                            lit = nb?.running == true, signIn = settings, devices = null, approval = false, via = nbHomeLine(signIn, nb)) { openNetbird(it) }
                     }
                 }
                 if (setup.activeRoutes.count { !it.imported && it.loc.provider == "nord" } > 6) item(key = "note") {
@@ -1172,6 +1172,7 @@ internal fun nbHomeLine(signIn: Boolean, nb: app.unbraid.vpn.NbStatus?): String 
     signIn -> "NetBird · Sign-in needed ›"
     nb?.state == "failed" || nb?.retrying == true -> "NetBird · Couldn't connect ›"
     nb?.running == true -> "NetBird · ${if (nb.peers.size == 1) "1 device" else "${nb.peers.size} devices"} ›"
+    nb?.state == "starting" -> "NetBird · Connecting ›"
     else -> "NetBird ›"
 }
 
@@ -1189,7 +1190,7 @@ internal fun homeRows(home: Home): List<Pair<Boolean, String>> {
     return if (home.tailscale) listOf(true to tailnet, false to tunnel) else listOf(false to tunnel)
 }
 
-/** The home network as one row, in the route rows' shape: every app reaches it, and the row says where it goes. */
+/** The home network as one row, in the route rows' shape. Apps left outside never reach it through unbraid. */
 @Composable
 private fun HomeRow(
     home: Home, tailscale: Boolean, title: String, lit: Boolean, signIn: Boolean, devices: Int?, approval: Boolean,
@@ -1199,12 +1200,12 @@ private fun HomeRow(
     val opens = tailscale || via != null
     val line = via ?: homeLine(tailscale, home.wg?.endpoint?.substringBeforeLast(':'), signIn, devices, approval, paused, wifiName)
     // Paused on a trusted Wi-Fi the Home tunnel carries nothing: the row is drawn as one that isn't lit.
-    val inUse = lit && !(paused && !tailscale)
+    val inUse = lit && !signIn && !(paused && !tailscale)
     val stacked = stackedRows()
     val shape = RoundedCornerShape(24.dp)
     val apps = @Composable {
         Box(Modifier.size(24.dp).clip(RoundedCornerShape(8.dp)).background(Ink.surfaceTop), Alignment.Center) { Icon(Icons.apps, null, Modifier.size(16.dp), tint = Ink.text) }
-        Text("Every app", style = Type.caption, color = Ink.text, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis)
+        Text("Home access", style = Type.caption, color = Ink.text, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis)
     }
     val where = @Composable { end: Boolean ->
         Text(title,
