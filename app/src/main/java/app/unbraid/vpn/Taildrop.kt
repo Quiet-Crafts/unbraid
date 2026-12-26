@@ -247,13 +247,13 @@ class TaildropMover(
     /** The sending device's name for a file name, as the transfer reported it while it arrived; empty when never seen. The engine's own file listing is not trusted for it. */
     @Volatile var senderOf: (String) -> String = { "" }
     @Volatile private var lastGen = -1L
-    @Volatile private var lastFiles: List<InboxFile> = emptyList()
+    private val retryAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val timerSet = java.util.concurrent.atomic.AtomicBoolean()
 
     /** While a file is held, the listing is offered again every few minutes: space may have come back, and the day must end without another update. */
     private fun arm() {
         if (closed || !timerSet.compareAndSet(false, true)) return
-        later(TaildropReceive.RETRY_MS) { timerSet.set(false); if (!closed) offer(lastGen, lastFiles) }
+        later(TaildropReceive.RETRY_MS) { timerSet.set(false); if (!closed) scan() }
     }
 
     /**
@@ -278,10 +278,15 @@ class TaildropMover(
 
     /** Queues every complete file not already queued. [gen] is the permission generation they arrive under. */
     fun offer(gen: Long, files: List<InboxFile>) {
-        lastGen = gen; lastFiles = files
+        lastGen = gen
         for (f in files) {
             if (closed) continue
+            // The folder scan and the subscription both see held files between retries.
+            val due = retryAt[f.name]
+            // Farther away than one retry: the clock was set back.
+            if (due != null && due - now() in 1..TaildropReceive.RETRY_MS) continue
             if (!TaildropReceive.claim(dir, f.name)) { arm(); continue } // another move has it now: looked at again later, never forgotten
+            if (due != null) retryAt.remove(f.name)
             run { try { move(gen, f) } finally { TaildropReceive.release(dir, f.name) } }
         }
     }
@@ -302,9 +307,8 @@ class TaildropMover(
         if (!TaildropReceive.fits(free(), size)) {
             // Refused for space: kept up to a day (the first refusal's time survives a restart), the person told once. Space is looked at first.
             val first = !held.known(f.name)
-            if (now() - held.since(f.name, now()) > TaildropReceive.HOLD_MS) { src.delete(); runCatching { engineDelete(f.name) }; held.clear(f.name); return }
+            heldAgain(f.name)
             if (first) emit(ReceiveEvent.NoSpace)
-            arm()
             return
         }
         val p = try { sink.begin(TaildropReceive.displayName(f.name), size) } catch (_: Exception) { heldAgain(f.name); return } // Android refused it: tried again, and gone after a day
@@ -346,7 +350,10 @@ class TaildropMover(
 
     /** Room went while it copied: it is held (the day counts from now if it was not held yet) and offered again later. */
     private fun heldAgain(name: String) {
-        if (now() - held.since(name, now()) > TaildropReceive.HOLD_MS) { runCatching { Files.deleteIfExists(File(dir, name).toPath()) }; runCatching { engineDelete(name) }; held.clear(name); return }
+        val at = now()
+        val expires = held.since(name, at) + TaildropReceive.HOLD_MS + 1
+        if (at >= expires) { runCatching { Files.deleteIfExists(File(dir, name).toPath()) }; runCatching { engineDelete(name) }; held.clear(name); return }
+        retryAt[name] = minOf(at + TaildropReceive.RETRY_MS, expires)
         arm()
     }
 

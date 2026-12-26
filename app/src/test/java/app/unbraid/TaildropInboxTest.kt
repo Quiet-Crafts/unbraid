@@ -310,7 +310,10 @@ class TaildropInboxTest {
         val m = TaildropMover(r.dir, r.sink, { r.perm }, { r.up }, { r.free }, { r.deleted += it }, TaildropReceive.Held(TaildropReceive.heldFile(r.files)), { r.events += it }, { r.clock }, { _, job -> tasks += job }, { it() })
         m.offer(1, listOf(InboxFile("big", "Ana")))
         assertTrue(r.sink.published.isEmpty()); assertEquals(1, tasks.size)
-        r.free = Long.MAX_VALUE; r.clock += 10 * 60 * 1000; tasks.removeAt(0)()
+        r.free = Long.MAX_VALUE; r.clock += TaildropReceive.SCAN_MS
+        m.scan()
+        assertTrue(r.sink.published.isEmpty())
+        r.clock += TaildropReceive.RETRY_MS - TaildropReceive.SCAN_MS; tasks.removeAt(0)()
         assertEquals(1, r.sink.published.size)
     }
 
@@ -435,13 +438,51 @@ class TaildropInboxTest {
     private fun timed(r: Rig, tasks: MutableList<() -> Unit>, sink: ExportSink = r.sink) =
         TaildropMover(r.dir, sink, { r.perm }, { r.up }, { r.free }, { r.deleted += it }, TaildropReceive.Held(TaildropReceive.heldFile(r.files)), { r.events += it }, { r.clock }, { _, job -> tasks += job }, { it() })
 
+    @Test fun scansAndUpdatesWaitForEachHeldFileButNewFilesMoveAtOnce() {
+        val r = rig(); val tasks = ArrayList<() -> Unit>()
+        var attempts = 0
+        val m = timed(r, tasks, object : ExportSink {
+            override fun begin(displayName: String, size: Long): ExportSink.Pending {
+                if (displayName == "old" && ++attempts < 3) throw java.io.IOException("no")
+                return r.sink.begin(displayName, size)
+            }
+        })
+        r.put("old")
+        val old = listOf(InboxFile("old", ""))
+        m.offer(1, old)
+        repeat(2) { i ->
+            r.clock += TaildropReceive.SCAN_MS
+            m.scan()
+            m.offer(1, old)
+            assertEquals(i + 1, attempts)
+            if (i == 0) {
+                r.put("new")
+                m.offer(1, listOf(InboxFile("new", "")))
+                assertEquals(listOf("new"), r.sink.published.map { it.first })
+            }
+            r.clock += TaildropReceive.RETRY_MS - TaildropReceive.SCAN_MS
+            tasks.removeAt(0)()
+            assertEquals(i + 2, attempts)
+        }
+        assertEquals(listOf("new", "old"), r.sink.published.map { it.first })
+    }
+
+    @Test fun aHeldFileIsNotKeptLongerWhenTheClockGoesBack() {
+        val r = rig(); val m = timed(r, ArrayList()); r.clock += TaildropReceive.HOLD_MS
+        r.free = 0; r.put("big")
+        m.offer(1, listOf(InboxFile("big", "")))
+        r.free = Long.MAX_VALUE; r.clock -= 3_600_000
+        m.scan()
+        assertEquals(listOf("big"), r.sink.published.map { it.first })
+    }
+
     @Test fun aFileAndroidRefusesIsTriedAgainAndGoesAfterADay() {
         val r = rig(); val tasks = ArrayList<() -> Unit>(); var refuse = true
         val sink = object : ExportSink { override fun begin(displayName: String, size: Long): ExportSink.Pending { if (refuse) throw java.io.IOException("no"); return r.sink.begin(displayName, size) } }
         val m = timed(r, tasks, sink); r.put("a.bin")
         m.offer(1, listOf(InboxFile("a.bin", "")))
         assertTrue(File(r.dir, "a.bin").exists()); assertEquals(1, tasks.size) // a timer is set
-        refuse = false; tasks.removeAt(0)() // the retry works once Android allows it
+        refuse = false; r.clock += TaildropReceive.RETRY_MS; tasks.removeAt(0)() // the retry works once Android allows it
         assertEquals(listOf("a.bin"), r.sink.published.map { it.first })
         // Never allowed: after a day it goes (and the engine is told).
         val r2 = rig(); val t2 = ArrayList<() -> Unit>(); val m2 = timed(r2, t2, object : ExportSink { override fun begin(displayName: String, size: Long): ExportSink.Pending = throw java.io.IOException("no") })
