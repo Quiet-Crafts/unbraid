@@ -1699,6 +1699,32 @@ class CompilerTest {
         assertTrue(used.contains("dns-ovpn-r-a"))
     }
 
+    @Test fun serverLinksShareOnlyTheSameTransportAndSecurity() {
+        val link = "vless://12345678-1234-4234-8234-1234567890ab@relay.example:443?security=tls&type=ws&fp=chrome&path=/one"
+        val p = Manual.parseRelay(link)
+        val routes = listOf(Route("a", relay = p), Route("b", relay = p.copy(name = "Other")))
+        val setup = Setup(routes = routes, defaultRoute = "a", apps = mapOf("com.test" to "b"))
+        val picked = app.unbraid.vpn.LinkPicker.pick(setup, emptyMap(), null, emptyMap(), emptyMap(), emptyMap(), offline = true) { null }
+        assertTrue(picked.blocked.isEmpty())
+        assertTrue(routes.all { it.imported && it.checksInternet })
+        assertEquals(0, app.unbraid.data.Limits.tunnels(setup, "nord"))
+        assertEquals(mapOf("a" to "r-a", "b" to "r-a"), Compiler.shared(setup, picked.links))
+        for (lockdown in listOf(false, true)) {
+            val c = compile(setup, lockdown, picked.links)
+            val expected = JsonObject(Manual.relayOutbound("r-a", p) + ("domain_resolver" to serverResolver))
+            assertEquals(expected, c["outbounds"]!!.jsonArray.single { it.jsonObject.str("type") == "vless" })
+            assertEquals("udp", c.dnsServer("dns-r-a").str("type"))
+            assertEquals("r-a", c.dnsServer("dns-r-b").str("detour"))
+            assertEquals("9.9.9.9", c.dnsServer("dns-r-a").str("server"))
+        }
+        assertEquals(Compiler.relayKey(p), Compiler.relayKey(Manual.parseRelay("$link&allowInsecure=0&alpn=#Different")))
+        for (other in listOf("$link?ed=2048", link.replace("/one", "/two"), link.replace("chrome", "firefox"), "$link&sni=other.test",
+            "$link&host=cdn.test", link.replace("12345678", "22345678"), link.replace("ws", "httpupgrade"))) {
+            assertNotEquals(Compiler.relayKey(p), Compiler.relayKey(Manual.parseRelay(other)))
+        }
+        assertNotNull(setup.viaProblem(Route("other", via = "a")))
+    }
+
     @Test fun shadowsocksRoutesWithOtherPluginOptionsAreNotShared() {
         val p = SsProfile("a", "h.example", 8388, "aes-256-gcm", "pw", "v2ray-plugin", "tls;host=a.example")
         fun key(q: SsProfile) = Compiler.linkKey(Route("a", ss = q), SsLink(sv("a"), q))

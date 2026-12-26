@@ -60,7 +60,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private const val KEYS_OFF = "Off: no server keys, passwords or home WireGuard. After restoring, add your WireGuard configs again, even on this phone. Other servers need their config on a new phone. Until then, traffic on those routes is blocked."
+private const val KEYS_OFF = "Off: no server keys, passwords or home WireGuard. After restoring, add your WireGuard configs and server links again, even on this phone. Other servers need their config on a new phone. Until then, traffic on those routes is blocked."
 private const val KEYS_ON = "The file holds your own servers' keys and passwords, so it needs a strong passphrase."
 private const val KEYS_NONE = "You have no own servers or home WireGuard, so there are no keys or passwords to include."
 private const val KEEP_TOO_MUCH = "Your current setup can't be kept beside this backup: together they hold more profiles, routes or own servers than unbraid keeps, or more than one backup file can hold."

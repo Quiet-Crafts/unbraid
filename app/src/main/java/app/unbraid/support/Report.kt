@@ -24,6 +24,7 @@ object Report {
     private fun plain(s: String) = s.filter { it.isLetterOrDigit() || it in " .-_()" }.take(40)
 
     private fun kind(r: Route) = when {
+        r.relay != null -> "Own ${r.relay.kind}"
         r.wg != null -> "Own WireGuard"; r.ovpn != null -> "Own OpenVPN"; r.ss != null -> "Own Shadowsocks"; r.socks5 != null -> "Own SOCKS5"; r.tsExit != null -> "Tailscale exit"; r.nbExit != null -> "NetBird exit"
         r.loc.provider == Nord.id -> "NordVPN " + when (Nord.tech(r.loc)) {
             "wireguard_udp" -> "NordLynx"

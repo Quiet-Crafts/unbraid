@@ -20,6 +20,7 @@ import app.unbraid.data.Setup
 import app.unbraid.data.Sites
 import app.unbraid.data.Socks5Link
 import app.unbraid.data.SsHop
+import app.unbraid.data.RelayLink
 import app.unbraid.data.SsLink
 import app.unbraid.data.TsLink
 import app.unbraid.data.NbLink
@@ -61,11 +62,11 @@ object LinkPicker {
      */
     fun stepOf(step: Map<String, Int>, r: Route, l: Link, alone: Boolean) = (step[serverKey(r, l)] ?: 0).let { s -> if (alone) maxOf(s, step[routeStepKey(r)] ?: 0) else s }
 
-    /** Whether route [id]'s tunnel is the only one of [links] on its server ([serverKey]). */
+    /** Whether route [id]'s WireGuard tunnel is alone on its server for port steps. */
     fun alone(setup: Setup, links: Map<String, Link>, id: String): Boolean {
         val r = setup.route(id) ?: return true
-        val key = links[id]?.let { serverKey(r, it) } ?: return true
-        return links.count { (o, l) -> setup.route(o)?.let { serverKey(it, l) } == key } <= 1
+        val key = (links[id] as? WgLink)?.let { serverKey(r, it) } ?: return true
+        return links.count { (o, l) -> l is WgLink && setup.route(o)?.let { serverKey(it, l) } == key } <= 1
     }
 
     /** A dead standard NordLynx pin can get a new address or key from the public list for the same host. */
@@ -191,7 +192,7 @@ object LinkPicker {
         for (r in setup.activeRoutes) {
             refused[r.id]?.let { blocked[r.id] = it; continue }
             // Also a route given a server still waiting for its config, however it got there.
-            if (r.keyless || setup.servers.any { it.id == r.own && it.keyless }) { blocked[r.id] = KeyLeftOut(r.name); continue }
+            if (r.keyless || setup.servers.any { it.id == r.own && it.keyless }) { blocked[r.id] = KeyLeftOut(r.relay?.kind ?: r.name); continue }
             if (!r.imported && r.loc.provider == Ivpn.id && providers(Ivpn.id) === Ivpn) {
                 accounts[Ivpn.id]?.let(Ivpn::renewalBlock)?.let { blocked[r.id] = it; continue }
             }
@@ -203,6 +204,7 @@ object LinkPicker {
                 r.socks5 != null -> Socks5Link(Server(r.socks5.name, "", "", "", 0))
                 r.wg != null -> WgLink(Server(r.wg.name, r.wg.endpoint.substringBeforeLast(':'), "", r.wg.publicKey, 0), r.wg)
                 r.ovpn != null -> OvpnLink(Server(r.ovpn.name, r.ovpn.name, "", "", 0), r.ovpn)
+                r.relay != null -> RelayLink(Server(r.relay.kind, r.relay.server, r.relay.server, "", 0), r.relay)
                 r.ss != null -> {
                     Manual.ssModeProblem(r.ss)?.let { throw AuthException(it) }
                     SsLink(Server(r.name, r.ss.server, r.ss.server, "", 0), r.ss)
@@ -359,11 +361,13 @@ object LinkPicker {
         // same port as its provider's others, and no route's order hides a port another tunnel knows.
         val lists = links.entries.groupBy({ provider(it.key) }, { (it.value as? WgLink)?.ports.orEmpty() }).mapValues { (_, l) -> l.flatten().distinct() }
         val only = links.entries.groupBy({ provider(it.key) }, { (it.value as? WgLink)?.portEntry.orEmpty() }).mapValues { (_, l) -> l.fold(emptyMap<Int, Int>()) { a, m -> m + a } }
-        return links.mapValues { (id, l) -> portedOne(setup, provider(id), l, lists, only, setup.route(id)?.let { stepOf(step, it, l, alone(setup, links, id)) } ?: 0) }
+        return links.mapValues { (id, l) ->
+            if (l !is WgLink) l
+            else portedOne(setup, provider(id), l, lists, only, setup.route(id)?.let { stepOf(step, it, l, alone(setup, links, id)) } ?: 0)
+        }
     }
 
-    private fun portedOne(setup: Setup, p: String?, l: Link, lists: Map<String?, List<Int>>, only: Map<String?, Map<Int, Int>>, step: Int): Link {
-        if (l !is WgLink) return l
+    private fun portedOne(setup: Setup, p: String?, l: WgLink, lists: Map<String?, List<Int>>, only: Map<String?, Map<Int, Int>>, step: Int): Link {
         if (p == null) return l.copy(peer = l.peer.copy(mtu = minOf(l.peer.mtu, app.unbraid.data.MTU_MIN)))
         // Disguised: the tunnel goes inside V2Ray or a Shadowsocks hop; the port setting doesn't apply.
         val mode = setup.disguise(p)

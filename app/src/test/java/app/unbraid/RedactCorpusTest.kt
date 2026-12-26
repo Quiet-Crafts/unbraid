@@ -288,6 +288,25 @@ class RedactCorpusTest {
         add("word-login-in-prose", "login $short failed", short)
     }
 
+    @Test fun serverLinksAndOutboundSettingsArePrivate() {
+        val secret = "Synthetic7"
+        for (text in listOf(
+            "x509: cannot validate certificate for $secret because it doesn't contain any IP SANs",
+            "x509: certificate is not valid for any names, but wanted to match $secret",
+            "tls: failed to verify certificate: x509: certificate is valid for $secret, not wrong.example",
+            "x509: certificate is valid for server.example, not $secret",
+            "VLESS://user@h:443?security=reality&sid=$secret",
+            "vless://user@h:443?path=/ws#$secret",
+            """{"credential":"$secret","path":"/$secret","service_name":"$secret"}""",
+            """{"short_id":"$secret","server_name":"$secret","pbk":"$secret","sid":"$secret"}""",
+            """{"spx":"$secret","spiderX":"$secret","pqv":"$secret"}""",
+            """{"serviceName":"$secret","host":"$secret","sni":"$secret"}""",
+        )) {
+            assertTrue(secret !in Redact.clean(text))
+            assertTrue(secret !in Redact.log(IllegalArgumentException(text)))
+        }
+    }
+
     /** Runs [f] on its own thread with a time limit so a runaway pattern cannot hang the test; returns ms, -1 on timeout, -2 on a crash. */
     private fun timed(limitMs: Long, f: () -> Unit): Long {
         var err: String? = null

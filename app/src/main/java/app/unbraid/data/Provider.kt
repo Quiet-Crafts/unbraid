@@ -168,6 +168,11 @@ data class Disguise(val vmess: Vmess, val wgPort: Int)
 data class OvpnLink(override val server: Server, val profile: OvpnProfile) : Link
 
 @Serializable
+data class RelayLink(override val server: Server, val profile: RelayProfile) : Link {
+    override fun toString() = profile.kind
+}
+
+@Serializable
 data class SsLink(override val server: Server, val profile: SsProfile) : Link
 
 /** Route metadata only. The running VPN supplies the verified listener through a local bridge. */

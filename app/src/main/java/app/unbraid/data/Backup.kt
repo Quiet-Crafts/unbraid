@@ -199,8 +199,8 @@ object Backup {
             return label.waiting()
         }
         return s.copy(
-            servers = s.servers.map { it.copy(wg = peer(it.wgIdentity, it.wg, it.keyless, it.ovpn != null || it.ss != null || it.socks5 != null), wgIdentity = null) },
-            routes = s.routes.map { it.copy(wg = peer(it.wgIdentity, it.wg, it.keyless, it.ovpn != null || it.ss != null || it.socks5 != null || it.tsExit != null || it.nbExit != null), wgIdentity = null) },
+            servers = s.servers.map { it.copy(wg = peer(it.wgIdentity, it.wg, it.keyless, it.ovpn != null || it.ss != null || it.relay != null || it.socks5 != null), wgIdentity = null) },
+            routes = s.routes.map { it.copy(wg = peer(it.wgIdentity, it.wg, it.keyless, it.ovpn != null || it.ss != null || it.relay != null || it.socks5 != null || it.tsExit != null || it.nbExit != null), wgIdentity = null) },
         )
     }
 
@@ -354,8 +354,8 @@ object Backup {
         var servers = s.servers
         val routes = s.routes.map { r ->
             if (localOnly && r.socks5 == null || !r.imported || r.meshExit || servers.any { it.id == r.own }) return@map r
-            val o = servers.firstOrNull { it.wg == r.wg && it.ovpn == r.ovpn && it.ss == r.ss && it.socks5 == r.socks5 }
-                ?: OwnServer(generateSequence { "s" + java.util.UUID.randomUUID().toString().take(8) }.first { id -> servers.none { it.id == id } }, r.wg, r.ovpn, r.ss, socks5 = r.socks5)
+            val o = servers.firstOrNull { it.wg == r.wg && it.ovpn == r.ovpn && it.ss == r.ss && it.relay == r.relay && it.socks5 == r.socks5 }
+                ?: OwnServer(generateSequence { "s" + java.util.UUID.randomUUID().toString().take(8) }.first { id -> servers.none { it.id == id } }, r.wg, r.ovpn, r.ss, socks5 = r.socks5, relay = r.relay)
                     .also { servers = servers + it }
             r.copy(own = o.id)
         }
@@ -399,6 +399,10 @@ object Backup {
         if (setup.prefs.dnsRules.isNotEmpty()) need(setup.version >= 11, "local name rules need the newer setup format")
         if (setup.perWifi || setup.onWifi.isNotEmpty()) need(setup.version >= 12, "profiles by Wi-Fi name need the newer setup format")
         if (netbird(setup)) need(setup.version >= 13, "NetBird needs the newer setup format")
+        if (setup.servers.any { it.relay != null } || setup.routes.any { it.relay != null }) {
+            need(setup.version >= 14, "a server link needs the newer setup format")
+            need(c.keys || setup.servers.none { it.relay != null && !it.keyless }, "a backup without keys holds a server link")
+        }
         // No backup ever holds a sign-in, with keys or without.
         need(setup.home.nbSetupKey == null && setup.home.nbPrivateKey == null, "it holds a NetBird key")
         if (!c.keys) {
@@ -509,11 +513,11 @@ object Backup {
         need(s.routes.all { ID.matches(it.id) && !builtIn(it.id) } && s.routes.map { it.id }.toSet().size == s.routes.size, "a route has a missing or repeated name")
         need(s.servers.all { ID.matches(it.id) } && s.servers.map { it.id }.toSet().size == s.servers.size, "an own server has a missing or repeated name")
         s.servers.forEach { sv ->
-            need(sv.wgIdentity == null && listOfNotNull(sv.wg, sv.ovpn, sv.ss, sv.socks5).size == 1, "an own server has no configuration")
-            if (sv.keyless) keyless(sv.name, sv.wg, sv.ovpn, sv.ss, sv.socks5) else server(sv.name, sv.wg, sv.ovpn, sv.ss, sv.socks5)
+            need(sv.wgIdentity == null && listOfNotNull(sv.wg, sv.ovpn, sv.ss, sv.socks5, sv.relay).size == 1, "an own server has no configuration")
+            if (sv.keyless) keyless(sv.name, sv.wg, sv.ovpn, sv.ss, sv.socks5, sv.relay) else server(sv.name, sv.wg, sv.ovpn, sv.ss, sv.socks5, sv.relay)
         }
         s.routes.forEach { r ->
-            val n = listOfNotNull(r.wg, r.ovpn, r.ss, r.socks5, r.tsExit, r.nbExit).size
+            val n = listOfNotNull(r.wg, r.ovpn, r.ss, r.socks5, r.relay, r.tsExit, r.nbExit).size
             need(r.wgIdentity == null && n <= 1, "a route has more than one exit")
             if (n == 0) need(Providers.get(r.loc.provider) != null, "a route uses a provider this unbraid doesn't know")
             // Its node's name and its place are never refused, as older versions kept them unchecked; what is only shown is cleaned ([shown]).
@@ -523,10 +527,11 @@ object Backup {
             val own = r.own?.let(serverById::get)
             need(r.keyless == (own?.keyless == true) && (!r.keyless || (n == 1 && !r.meshExit)), "a route and its own server don't match")
             if (r.socks5 != null || own?.socks5 != null) need(own != null && own.socks5 == r.socks5, "a local proxy and its route do not match")
-            if (r.keyless) keyless(r.name, r.wg, r.ovpn, r.ss, r.socks5) else server(r.name, r.wg, r.ovpn, r.ss, r.socks5)
+            need(r.relay == own?.relay, "a server link and its route do not match")
+            if (r.keyless) keyless(r.name, r.wg, r.ovpn, r.ss, r.socks5, r.relay) else server(r.name, r.wg, r.ovpn, r.ss, r.socks5, r.relay)
         }
         need(s.supportsSocks5Assignments(), "a local proxy can't be used for a website or with Via")
-        s.home.wg?.let { server(it.name, it, null, null, null) }
+        s.home.wg?.let { server(it.name, it, null, null, null, null) }
         // An app or a website may be on Block; a default route never is.
         val ok = { id: String -> builtIn(id) || id in routeIds }
         val pkgs = { m: Map<String, String> -> m.keys.all { it.length <= 255 && PKG.matches(it) } }
@@ -582,28 +587,30 @@ object Backup {
     }
 
     /** A server saved without keys holds nothing secret, and the rest of it is as an import would leave it. */
-    private fun keyless(name: String, wg: WgPeer?, ovpn: OvpnProfile?, ss: SsProfile?, socks5: Socks5Profile?) {
+    private fun keyless(name: String, wg: WgPeer?, ovpn: OvpnProfile?, ss: SsProfile?, socks5: Socks5Profile?, relay: RelayProfile?) {
         val ok = plainName(name) && when {
             wg != null -> wg.privateKey.isEmpty() && wg.presharedKey == null && wg.endpoint.length <= 300 && wg.publicKey.length <= 64 &&
                 wg.address.size <= 16 && wg.allowedIps.size <= 256 && wg.dns.size <= 16 && (wg.address + wg.allowedIps + wg.dns).all { it.length <= 64 && it.none(Char::isISOControl) }
+            relay != null -> relay.protocol == "vless" && relay == relay.withoutSecrets()
             ovpn != null -> ovpn == OvpnProfile(ovpn.name, "")
             socks5 != null -> socks5.username.isEmpty() && socks5.password.isEmpty() && socks5.needsConfirmation && runCatching { socks5.checked() }.isSuccess
             ss != null -> ss.password.isEmpty() && ss.pluginOpts == null && ss.server.length <= 253 && ss.method.length <= 64 && ss.port in 1..65535 &&
                 (ss.plugin?.length ?: 0) <= 64 && (ss.server + ss.method + ss.plugin.orEmpty()).none(Char::isISOControl)
             else -> false
         }
-        need(ok, "own server ${label(name, "with no visible name", 40)} is damaged")
+        need(ok, "own server ${relay?.kind ?: label(name, "with no visible name", 40)} is damaged")
     }
 
     /** Checks an own server's config as an import would; its reason names the server, never a key or a password. */
-    private fun server(name: String, wg: WgPeer?, ovpn: OvpnProfile?, ss: SsProfile?, socks5: Socks5Profile?) {
+    private fun server(name: String, wg: WgPeer?, ovpn: OvpnProfile?, ss: SsProfile?, socks5: Socks5Profile?, relay: RelayProfile?) {
         val why = runCatching {
             wg?.let { require(plainName(it.name) && WgConf.parse(WgConf.text(it), it.name) == it) { "its WireGuard settings are damaged" } }
             ovpn?.let { require(plainName(it.name) && it.config.length <= 256 * 1024 && it.username.length <= 1024 && it.password.length <= 1024) { "it is damaged" }; Manual.ovpnEndpoint("check", it) }
+            relay?.let { require(plainName(it.name)) { "its server name is damaged" }; Manual.relayOutbound("check", it) }
             socks5?.checked()
             ss?.let { require(plainName(it.name) && Manual.readSs(Manual.ssLink(it), it.name) == it) { "its Shadowsocks settings are damaged" } }
         }.exceptionOrNull() ?: return
-        bad("own server ${label(name, "with no visible name", 40)}:${(why.message ?: "it is damaged").replaceFirstChar(Char::lowercase).removeSuffix(".")}")
+        bad("own server ${relay?.kind ?: label(name, "with no visible name", 40)}:${(why.message ?: "it is damaged").replaceFirstChar(Char::lowercase).removeSuffix(".")}")
     }
 }
 
@@ -611,11 +618,11 @@ object Backup {
 private fun Setup.trimmedServerNames() = copy(
     servers = servers.map { v ->
         val n = v.name.trimEnd()
-        if (n == v.name) v else v.copy(wg = v.wg?.copy(name = n), ovpn = v.ovpn?.copy(name = n), ss = v.ss?.copy(name = n), socks5 = v.socks5?.copy(name = n))
+        if (n == v.name) v else v.copy(wg = v.wg?.copy(name = n), ovpn = v.ovpn?.copy(name = n), ss = v.ss?.copy(name = n), relay = v.relay?.copy(name = n), socks5 = v.socks5?.copy(name = n))
     },
     routes = routes.map { r ->
         val n = r.name.trimEnd()
-        if (n == r.name) r else r.copy(wg = r.wg?.copy(name = n), ovpn = r.ovpn?.copy(name = n), ss = r.ss?.copy(name = n), socks5 = r.socks5?.copy(name = n))
+        if (n == r.name) r else r.copy(wg = r.wg?.copy(name = n), ovpn = r.ovpn?.copy(name = n), ss = r.ss?.copy(name = n), relay = r.relay?.copy(name = n), socks5 = r.socks5?.copy(name = n))
     },
 )
 
@@ -624,6 +631,7 @@ fun Setup.refilled(id: String, server: OwnServer, expectedProxy: OwnServer? = nu
     val saved = servers.firstOrNull { it.id == id } ?: return null
     if (expectedProxy != null && (saved.socks5 == null || saved != expectedProxy)) return null
     if (!saved.keyless && saved.socks5?.needsConfirmation != true && expectedProxy == null) return null
+    if (saved.relay?.protocol != server.relay?.protocol) return null
     if (saved.socks5 != null || server.socks5 != null) {
         if (expectedProxy == null) return null
         val confirmed = server.socks5 ?: return null
@@ -639,7 +647,7 @@ fun Setup.refilled(id: String, server: OwnServer, expectedProxy: OwnServer? = nu
     }
     val sv = server.copy(id = id, keyless = false, socks5 = proxy)
     return copy(servers = servers.map { if (it.id == id) sv else it },
-        routes = routes.map { r -> if (r.own != id) r else r.copy(wg = sv.wg, ovpn = sv.ovpn, ss = sv.ss, socks5 = sv.socks5, keyless = false) })
+        routes = routes.map { r -> if (r.own != id) r else r.copy(wg = sv.wg, ovpn = sv.ovpn, ss = sv.ss, relay = sv.relay, socks5 = sv.socks5, keyless = false) })
 }
 
 /** Changes UDP on the saved proxy and all its route copies. */

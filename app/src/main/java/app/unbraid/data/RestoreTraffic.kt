@@ -933,19 +933,19 @@ object RestoreTraffic {
 
     /** Every own server, every route through one (it runs its own copy) and the home tunnel; none waiting for its config. */
     private fun exits(s: Setup): List<Exit> {
-        fun exit(key: String, name: String, wg: WgPeer?, ovpn: OvpnProfile?, ss: SsProfile?, socks5: Socks5Profile? = null): Exit {
+        fun exit(key: String, name: String, wg: WgPeer?, ovpn: OvpnProfile?, ss: SsProfile?, socks5: Socks5Profile? = null, relay: RelayProfile? = null): Exit {
             // OpenVPN: every remote the engine may pick, with the port and protocol it gets, as the import builds them.
             val endpoint = ovpn?.let { runCatching { Manual.ovpnEndpoint("check", it) }.getOrNull() }
-            val remotes = wg?.let { listOf(it.endpoint) } ?: ss?.let { listOf("${it.server}:${it.port}") } ?: socks5?.let { listOf("${it.host}:${it.port}") } ?: endpoint?.let { e ->
+            val remotes = wg?.let { listOf(it.endpoint) } ?: relay?.let { listOf("${it.server}:${it.port}") } ?: ss?.let { listOf("${it.server}:${it.port}") } ?: socks5?.let { listOf("${it.host}:${it.port}") } ?: endpoint?.let { e ->
                 ((e["servers"] as? JsonArray)?.map { it.jsonObject } ?: listOf(e))
                     .map { "${it.str("server")}:${it["server_port"]}/${it.str("network")}" }
             }.orEmpty()
-            val host = wg?.endpoint?.substringBeforeLast(':')?.trim('[', ']') ?: ss?.server ?: socks5?.host ?: remotes.firstOrNull()?.let(::hostOf)
-            return Exit(key, name, host, remotes.map { it.lowercase() }, wg?.publicKey ?: socks5?.let { "${it.packageName}/${it.identity}" }, wg?.dns.orEmpty(),
+            val host = wg?.endpoint?.substringBeforeLast(':')?.trim('[', ']') ?: relay?.server ?: ss?.server ?: socks5?.host ?: remotes.firstOrNull()?.let(::hostOf)
+            return Exit(key, name, host, remotes.map { it.lowercase() }, wg?.publicKey ?: relay?.let(Compiler::relayKey) ?: socks5?.let { "${it.packageName}/${it.identity}" }, wg?.dns.orEmpty(),
                 endpoint?.obj("tls")?.let(::openVpnTrust))
         }
-        return s.servers.filter { !it.keyless }.map { exit("s:" + it.id, it.name, it.wg, it.ovpn, it.ss, it.socks5) } +
-            s.routes.filter { it.imported && !it.meshExit && !it.keyless }.map { exit("r:" + it.id, it.name, it.wg, it.ovpn, it.ss, it.socks5) } +
+        return s.servers.filter { !it.keyless }.map { exit("s:" + it.id, it.name, it.wg, it.ovpn, it.ss, it.socks5, it.relay) } +
+            s.routes.filter { it.imported && !it.meshExit && !it.keyless }.map { exit("r:" + it.id, it.name, it.wg, it.ovpn, it.ss, it.socks5, it.relay) } +
             listOfNotNull(s.home.wg?.let { exit("home", "", it, null, null) })
     }
 

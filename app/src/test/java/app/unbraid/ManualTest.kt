@@ -63,6 +63,151 @@ class ManualTest {
         fail("expected rejection mentioning '$why'")
     }
 
+    private val id = "12345678-1234-4234-8234-1234567890ab"
+    private val vless = "vless://$id@127.0.0.1:443?encryption=none&sni=server.test"
+
+    @Test fun vlessRealityAndVision() {
+        val key = "a".repeat(42) + "A"
+        val p = Manual.parseRelay("$vless&security=reality&flow=xtls-rprx-vision&pbk=$key&sid=1a2b3c4d&fp=chrome#private")
+        assertEquals("private", p.name)
+        assertEquals("VLESS", p.toString())
+        assertEquals("REALITY · Vision", p.security)
+        val out = Manual.relayOutbound("r-a", p)
+        assertEquals(Json.parseToJsonElement("""{"type":"vless","tag":"r-a","server":"127.0.0.1","server_port":443,
+            "uuid":"$id","flow":"xtls-rprx-vision","tls":{"enabled":true,"server_name":"server.test",
+            "utls":{"enabled":true,"fingerprint":"chrome"},"reality":{"enabled":true,"public_key":"$key","short_id":"1a2b3c4d"}}}"""), out)
+        write("vless-vision", "r-a", outbound = out)
+        val grpc = Manual.parseRelay("$vless&security=reality&type=grpc&serviceName=test&pbk=$key")
+        assertEquals("chrome", Manual.relayOutbound("r-a", grpc).obj("tls").obj("utls").str("fingerprint"))
+        assertEquals("VLESS", Manual.parseRelay("$vless&security=reality&pbk=$key#Home-$key").name)
+        rejects("fp") { Manual.parseRelay("$vless&security=reality&pbk=$key&fp=android") }
+        rejects("REALITY") { Manual.parseRelay("$vless&security=reality&type=ws&pbk=$key") }
+    }
+
+    @Test fun realityLinksFromPanelsAndAmnezia() {
+        val key = "a".repeat(42) + "A"
+        val base = "vless://$id@127.0.0.1:443?"
+        val settings = "encryption=none&security=reality&flow=xtls-rprx-vision&sni=server.test&fp=firefox&pbk=$key&sid=1a2b3c4d"
+        val amnezia = Manual.parseRelay("$base$settings&spiderX=%2F#Home%20office")
+        val panel = Manual.parseRelay("$base$settings&type=tcp&spx=%2F123456789abcdef&support-x25519mlkem768=true#Home%20office")
+        assertEquals("Home office", amnezia.name)
+        assertEquals(amnezia.options + ("type" to "tcp"), panel.options)
+        assertFalse("spiderX" in amnezia.options)
+        assertEquals(Manual.relayOutbound("a", amnezia), Manual.relayOutbound("a", panel))
+        val proposal = Manual.parseRelay("$vless&security=reality&pbk=$key&sid=&pqv=&spx=&flow=&fp=&ech=&pcs=&vcn=")
+        assertEquals(Manual.parseRelay("$vless&security=reality&pbk=$key"), proposal)
+        rejects("sni") { Manual.parseRelay("${base}security=reality&pbk=$key&sni=") }
+        rejects("pbk") { Manual.parseRelay("$vless&security=reality&pbk=") }
+        rejects("pqv") { Manual.parseRelay("$base$settings&pqv=private") }
+        rejects("support-x25519mlkem768") { Manual.parseRelay("$base$settings&support-x25519mlkem768=false") }
+        rejects("support-x25519mlkem768") { Manual.parseRelay("$base${settings.replace("firefox", "edge")}&support-x25519mlkem768=true") }
+    }
+
+    @Test fun emptyPanelFieldsDoNotChangeTheServer() {
+        val base = "vless://$id@relay.example:443?security=tls"
+        val marzban = Manual.parseRelay("$base&type=tcp&headerType=none&path=&host=&sni=&fp=#Home")
+        assertEquals(Manual.parseRelay("$base&type=tcp&headerType=none#Home"), marzban)
+        for (value in listOf("0", "false")) {
+            assertEquals(Manual.parseRelay(base), Manual.parseRelay("$base&allowInsecure=$value&insecure=$value&alpn=&headerType="))
+        }
+        assertEquals("Work+WiFi", Manual.parseRelay("$base#%20Work+%0AWi%E2%80%AEFi").name)
+        assertEquals("x".repeat(40), Manual.parseRelay("$base#${"x".repeat(80)}").name)
+        assertEquals("VLESS", Manual.parseRelay("$base#$id").name)
+        for (bad in listOf("unknown=", "host=&host=x", "allowInsecure=1", "insecure=true", "pcs=pin", "vcn=x", "ech=x")) {
+            rejects(bad.substringBefore('=')) { Manual.parseRelay("$base&$bad#private") }
+        }
+    }
+
+    @Test fun webSocketEarlyData() {
+        val worker = Manual.parseRelay("vless://$id@server.test:443?encryption=none&security=tls&sni=server.test&fp=randomized" +
+            "&type=ws&host=server.test&path=%2F%3Fed%3D2048#server.test")
+        val out = Manual.relayOutbound("r-a", worker)
+        assertEquals("randomized", out.obj("tls").obj("utls").str("fingerprint"))
+        assertEquals("/", out.obj("transport").str("path"))
+        assertEquals("2048", out.obj("transport").str("max_early_data"))
+        val ws = "$vless&security=tls&type=ws&host=&path=/test"
+        fun early(suffix: String) = Manual.relayOutbound("r-a", Manual.parseRelay(ws + suffix))
+        val ed = early("?ed=2048")
+        assertEquals(Json.parseToJsonElement("""{"type":"vless","tag":"r-a","server":"127.0.0.1","server_port":443,
+            "uuid":"$id","tls":{"enabled":true,"server_name":"server.test","utls":{"enabled":true,"fingerprint":"chrome"}},
+            "transport":{"type":"ws","path":"/test","max_early_data":2048,"early_data_header_name":"Sec-WebSocket-Protocol",
+            "headers":{"Host":"server.test"}}}"""), ed)
+        write("vless-ws-early", "r-a", outbound = ed)
+        assertEquals(early(""), early("?ed=0"))
+        for (bad in listOf("?ed=", "?ed=-1", "?ed=4294967296", "?ed=2%26ed=3", "?other=1")) {
+            rejects("path") { early(bad) }
+        }
+    }
+
+    @Test fun vlessTransportsKeepTheHostAndPath() {
+        fun out(params: String) = Manual.relayOutbound("r-a", Manual.parseRelay("$vless&security=tls&$params"))
+        val ws = out("type=ws&path=%2Ftest")
+        assertEquals(Json.parseToJsonElement("""{"type":"vless","tag":"r-a","server":"127.0.0.1","server_port":443,
+            "uuid":"$id","tls":{"enabled":true,"server_name":"server.test","utls":{"enabled":true,"fingerprint":"chrome"}},
+            "transport":{"type":"ws","path":"/test","headers":{"Host":"server.test"}}}"""), ws)
+        write("vless-ws", "r-a", outbound = ws)
+        assertEquals(ws, out("type=ws&path=/test&host=server.test&fp="))
+        assertEquals("cdn.test", out("type=ws&host=cdn.test").obj("transport").obj("headers").str("Host"))
+        assertEquals("android", out("fp=android").obj("tls").obj("utls").str("fingerprint"))
+        for (fp in listOf("android", "randomized")) {
+            val error = runCatching { out("fp=$fp&alpn=h2") }.exceptionOrNull()!!.message.orEmpty()
+            assertTrue("fp" in error && !error.contains(fp, ignoreCase = true))
+            rejects("fp") { out("fp=$fp&type=grpc") }
+        }
+        rejects("authority") { out("type=grpc&authority=other.test") }
+        val grpc = out("type=grpc&serviceName=test&mode=gun&fp=firefox&alpn=h2")
+        assertEquals("test", grpc.obj("transport").str("service_name"))
+        assertEquals("firefox", grpc.obj("tls").obj("utls").str("fingerprint"))
+        assertEquals(listOf("h2"), grpc.obj("tls").strings("alpn"))
+        assertEquals(Json.parseToJsonElement("""{"type":"vless","tag":"r-a","server":"127.0.0.1","server_port":443,
+            "uuid":"$id","tls":{"enabled":true,"server_name":"server.test","utls":{"enabled":true,"fingerprint":"chrome"}},
+            "transport":{"type":"grpc","service_name":"test"}}"""), out("type=grpc&serviceName=test"))
+        val upgrade = out("type=httpupgrade&host=server.test&path=%2Fteam+one%2B%252Fb")
+        assertEquals(Json.parseToJsonElement("""{"type":"vless","tag":"r-a","server":"127.0.0.1","server_port":443,
+            "uuid":"$id","tls":{"enabled":true,"server_name":"server.test","utls":{"enabled":true,"fingerprint":"chrome"}},
+            "transport":{"type":"httpupgrade","path":"/team one+%252Fb","host":"server.test"}}"""), upgrade)
+        assertEquals("/a%25", out("type=httpupgrade&path=/a%25").obj("transport").str("path"))
+        assertEquals("/a%2Fb", out("type=ws&path=/a%252Fb").obj("transport").str("path"))
+        assertNull(out("type=tcp")["transport"])
+    }
+
+    @Test fun tlsNameWithoutAnExplicitSni() {
+        fun name(server: String, query: String) = Manual.relayOutbound("a",
+            Manual.parseRelay("vless://$id@$server:443?security=tls&$query")).obj("tls").str("server_name")
+        for (type in listOf("ws", "httpupgrade")) {
+            val host = "type=$type&host=server.test"
+            assertEquals("server.test", name("127.0.0.1", host))
+            assertEquals("server.test", name("relay.test", "$host&sni="))
+            assertEquals("other.test", name("relay.test", "$host&sni=other.test"))
+            assertEquals("relay.test", name("relay.test", "type=$type&host=127.0.0.2"))
+            assertEquals("relay.test", name("relay.test", "type=$type&host=local"))
+            assertEquals("127.0.0.2", name("127.0.0.1", "type=$type&host=127.0.0.2"))
+            assertEquals("127.0.0.1", name("127.0.0.1", "type=$type"))
+        }
+    }
+
+    @Test fun vlessNamesUnsupportedSettings() {
+        for (type in listOf("XHTTP", "SplitHTTP", "mKCP", "QUIC")) {
+            rejects(type) { Manual.parseRelay("$vless&type=$type&security=tls") }
+            rejects("Proxy server") { Manual.parseRelay("$vless&type=$type&security=tls") }
+        }
+        for (key in listOf("encryption", "security", "flow", "allowInsecure", "type", "fp", "pbk", "sid", "serviceName", "path", "spx", "other")) {
+            val text = "vless://$id@relay.example:443?" + (if (key == "security") "" else "security=tls&") + "$key=private-value#private-name"
+            val error = runCatching { Manual.parseRelay(text) }.exceptionOrNull()!!
+            assertTrue(error.message!!.contains(key))
+            assertFalse(error.message!!.contains("private"))
+        }
+        rejects("security") { Manual.parseRelay(vless) }
+        rejects("security") { Manual.parseRelay("$vless&security=none") }
+        rejects("security") { Manual.parseRelay("$vless&security=tls&security=none") }
+        rejects("flow") { Manual.parseRelay("$vless&security=tls&type=ws&flow=xtls-rprx-vision") }
+        rejects("pbk") { Manual.parseRelay("$vless&security=reality") }
+        rejects("sid") { Manual.parseRelay("$vless&security=reality&pbk=${"a".repeat(43)}&sid=abc") }
+        rejects("path") { Manual.parseRelay("$vless&security=tls&type=httpupgrade&path=%2Fw%3Fed%3D2048") }
+        rejects("host") { Manual.parseRelay("$vless&security=tls&type=ws&host=h%0D%0AX%3Avoid") }
+        rejects("UUID") { Manual.parseRelay("vless://not-an-id@relay.example:443?security=tls") }
+    }
+
     @Test fun expressVpn() {
         val e = ovpn("expressvpn", fixture("expressvpn.ovpn"))
         assertEquals("openvpn-client", e.str("type"))

@@ -13,6 +13,8 @@ import app.unbraid.data.Link
 import app.unbraid.data.Manual
 import app.unbraid.data.OvpnLink
 import app.unbraid.data.Socks5Link
+import app.unbraid.data.RelayLink
+import app.unbraid.data.RelayProfile
 import app.unbraid.data.SsLink
 import app.unbraid.data.TsLink
 import app.unbraid.data.NbLink
@@ -245,7 +247,7 @@ object Compiler {
         val routes = routed.filter { !it.meshExit && it.id !in blocked }
         require(clashes(s, links, routed).isEmpty()) { CLASH } // [LinkPicker] blocks them first
         return routes.associate { r ->
-            val link = links[r.id] ?: error("No server for ${r.name}")
+            val link = links[r.id] ?: error("No server for ${r.relay?.kind ?: r.name}")
             // A tunnel through another route is a tunnel of its own, never shared with one that goes straight there.
             r.id to owners.getOrPut(linkKey(r, link) + "|via=" + r.via.orEmpty()) { "r-${r.id}" }
         }
@@ -840,7 +842,7 @@ object Compiler {
                         is WgLink -> add(wg(tag(r.id), l.peer, r.name, r.via?.takeIf { !r.viaNative }?.let { v -> shared[v] ?: error("${r.name}: its Via isn't connected") }))
                         // Keep pushed DNS when a route on this tunnel uses it and the profile allows it.
                         is OvpnLink -> Manual.ovpnEndpoint(tag(r.id), l.profile).resolveServer().let { e -> add(if (tunnelDns[tag(r.id)]?.noPull == false) openVpn(e) else e) }
-                        is Socks5Link, is SsLink, is TsLink, is NbLink -> Unit
+                        is Socks5Link, is RelayLink, is SsLink, is TsLink, is NbLink -> Unit
                     }
                 }
                 homeWg?.let { add(wg("home-wg", it.copy(mtu = minOf(it.mtu, app.unbraid.data.MTU_MIN)), "the home network")) }
@@ -877,6 +879,9 @@ object Compiler {
                 add(obj("type" to "direct", "tag" to "direct"))
                 active.filter { shared[it.id] == "r-${it.id}" }.forEach { r -> (i.links[r.id] as? WgLink)?.peer?.vmess?.let { add(vmess(tag(r.id), it)) } }
                 active.filter { shared[it.id] == "r-${it.id}" }.forEach { r -> (i.links[r.id] as? WgLink)?.peer?.ss?.let { add(ss(tag(r.id), it)) } }
+                active.filter { shared[it.id] == "r-${it.id}" }.forEach { r -> (i.links[r.id] as? RelayLink)?.let {
+                    add(Manual.relayOutbound(tag(r.id), it.profile).resolveServer())
+                } }
                 active.filter { shared[it.id] == "r-${it.id}" }.forEach { r -> (i.links[r.id] as? SsLink)?.let {
                     add(Manual.ssOutbound(tag(r.id), it.profile).resolveServer().let { o -> if (tcpOnly(r.id)) JsonObject(o + ("network" to JsonPrimitive("tcp"))) else o })
                 } }
@@ -1420,10 +1425,14 @@ object Compiler {
         is OvpnLink -> listOf("ovpn", sha(l.profile.config), l.profile.username, sha(l.profile.password))
         // The plugin and its options (TLS, certificate, host) are part of the tunnel too.
         is SsLink -> listOf("ss", l.profile.server, l.profile.port.toString(), l.profile.method, sha(l.profile.password), l.profile.plugin.orEmpty(), sha(l.profile.pluginOpts.orEmpty()))
+        // Every transport and TLS setting, without the display name or route tag.
+        is RelayLink -> listOf("relay", relayKey(l.profile))
         is Socks5Link -> listOf("socks5", r.id)
         is TsLink -> listOf("ts")
         is NbLink -> listOf("nb")
     }.joinToString("|")
+
+    internal fun relayKey(p: RelayProfile) = sha(Manual.relayOutbound("", p).toString())
 
     private fun wgIdentity(p: WgPeer) = listOf(p.endpoint.lowercase(), p.publicKey, sha(p.privateKey)).joinToString("|")
     // Address order too: the engine sends from the last IPv4 address.

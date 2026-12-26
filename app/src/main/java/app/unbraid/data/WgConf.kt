@@ -15,19 +15,19 @@ object WgConf {
     internal fun checkEndpoint(endpoint: String) {
         val (host, port) = if (endpoint.startsWith("[")) {
             val close = endpoint.indexOf(']')
-            require(close > 0 && endpoint.startsWith("]:", close)) { "Endpoint needs host:port" }
+            require(close > 0 && endpoint.startsWith("]:", close)) { "Endpoint needs a host and a port" }
             require(ipv6(endpoint.substring(1, close))) { "Endpoint has an invalid host" }
             "" to endpoint.substring(close + 2)
         } else {
-            require(':' in endpoint) { "Endpoint needs host:port" }
+            require(':' in endpoint) { "Endpoint needs a host and a port" }
             endpoint.substringBeforeLast(':') to endpoint.substringAfterLast(':')
         }
-        require(port.isNotEmpty() && port.all { it in '0'..'9' } && port.toIntOrNull() in 1..65535) { "Endpoint needs host:port" }
+        require(port.isNotEmpty() && port.all { it in '0'..'9' } && port.toIntOrNull() in 1..65535) { "Endpoint needs a host and a port" }
         require(endpoint.startsWith("[") || hostname(host)) { "Endpoint has an invalid host" }
     }
 
     /** A dotted IPv4 address, or a DNS name (an all-numeric one is no name, so it must be a valid address). */
-    private fun hostname(h: String): Boolean = when {
+    internal fun hostname(h: String): Boolean = when {
         h.isEmpty() || h.length > 253 -> false
         h.all { it in '0'..'9' || it == '.' } -> app.unbraid.vpn.Compiler.ipv4(h) != null
         else -> h.removeSuffix(".").split('.').all(LABEL::matches)

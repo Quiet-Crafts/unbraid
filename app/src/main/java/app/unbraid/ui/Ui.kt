@@ -61,6 +61,7 @@ import app.unbraid.data.Limits
 import app.unbraid.data.Setup
 import app.unbraid.data.Store
 import app.unbraid.data.MAX_PROFILES
+import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.Profiles
 import app.unbraid.data.WgConf
 import app.unbraid.vpn.NbSignIn
@@ -249,7 +250,7 @@ internal fun Setup.nbReplacements(target: String, draft: String?): List<Route> {
 private fun Setup.newId() = generateSequence { "r" + java.util.UUID.randomUUID().toString().take(8) }.first { id -> routes.none { it.id == id } }
 private fun nextHue(s: Setup) = (0..6).firstOrNull { h -> s.routes.none { it.hue == h } } ?: s.routes.size
 
-private fun Setup.blankRoute(id: String) = route(id)?.copy(loc = Location(), wg = null, ovpn = null, ss = null, socks5 = null, tsExit = null, tsName = null, nbExit = null, nbName = null, own = null, keyless = false) ?: Route(id, hue = nextHue(this))
+private fun Setup.blankRoute(id: String) = route(id)?.copy(loc = Location(), wg = null, ovpn = null, ss = null, relay = null, socks5 = null, tsExit = null, tsName = null, nbExit = null, nbName = null, own = null, keyless = false) ?: Route(id, hue = nextHue(this))
 
 /** Whether anything but profile [d] uses route [id]: the setup in use or another profile, also as the entry of one of its routes. */
 internal fun Setup.sharedRoute(d: String?, id: String): Boolean {
@@ -1302,7 +1303,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
      */
     fun setLocation(id: String, loc: Location, blocking: Boolean? = null) = guarded { s ->
         // A route's blocking choice belongs to its provider: another provider starts from its own page.
-        s.copy(routes = s.routes.map { if (it.id == id) it.copy(loc = loc, wg = null, ovpn = null, ss = null, socks5 = null, tsExit = null, tsName = null, nbExit = null, nbName = null, own = null, keyless = false, filter = it.filter.takeIf { _ -> it.loc.provider == loc.provider && !it.imported }) else it })
+        s.copy(routes = s.routes.map { if (it.id == id) it.copy(loc = loc, wg = null, ovpn = null, ss = null, relay = null, socks5 = null, tsExit = null, tsName = null, nbExit = null, nbName = null, own = null, keyless = false, filter = it.filter.takeIf { _ -> it.loc.provider == loc.provider && !it.imported }) else it })
             .let { n -> if (blocking == null) n else n.blocking(id, blocking) }
     }
 
@@ -1359,8 +1360,12 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
      * does a new route for the first import into a new install ([Setup.importFor]). False if not written.
      */
     fun importServer(target: String?, server: OwnServer): Boolean {
+        server.relay?.let { p ->
+            val key = Compiler.relayKey(p)
+            require(setup.value.servers.none { !it.keyless && it.relay?.let(Compiler::relayKey) == key }) { "That server link is already saved" }
+        }
         val s = server.copy(id = newServerId(setup.value.servers))
-        val to = setup.value.importFor(target, alone = store.accounts.value.isEmpty() && draft == null)
+        val to = if (s.relay != null) target else setup.value.importFor(target, alone = store.accounts.value.isEmpty() && draft == null)
         val saved = store.update { it.copy(servers = it.servers + s) }
         _signedIn.value = true
         to?.let { useServer(it, s) }
@@ -1372,6 +1377,10 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
      * route already through [s] is reused, as a provider location's is, instead of adding another.
      */
     fun useServer(target: String, s: OwnServer): String {
+        if (s.relay != null && (setup.value.route(target)?.via != null || setup.value.routes.any { it.via == target })) {
+            refusal.value = "Clear Via before choosing a server link."
+            return ""
+        }
         if (s.socks5 != null && !setup.value.allowsLocalProxy(target, s.socks5.packageName)) {
             notice.value = "A proxy server can't be used there: not for its own app, a website route or Via."
             return ""
@@ -1386,7 +1395,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
                 // As saved now: a proxy server edited or removed meanwhile never comes back from an older copy.
                 val now = if (s.socks5 == null) s else setup.servers.firstOrNull { it.id == s.id && it.socks5 != null }
                 now?.takeIf { it.socks5 == null || setup.allowsLocalProxy(target, it.socks5.packageName) }
-                    ?.let { r.copy(wg = it.wg, ovpn = it.ovpn, ss = it.ss, socks5 = it.socks5, own = it.id, keyless = it.keyless) }
+                    ?.let { r.copy(wg = it.wg, ovpn = it.ovpn, ss = it.ss, relay = it.relay, socks5 = it.socks5, own = it.id, keyless = it.keyless) }
             }
         if (target.startsWith("app:")) assign(target.removePrefix("app:"), reuse) else if (target.isEmpty()) keep(reuse)
         return reuse
@@ -1502,11 +1511,11 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     /** Renames a saved server and every route using it. */
     fun renameServer(id: String, name: String) = Manual.cleanName(name, 40).takeIf { it.isNotEmpty() }?.let { n ->
-        fun OwnServer.named() = copy(wg = wg?.copy(name = n), ovpn = ovpn?.copy(name = n), ss = ss?.copy(name = n), socks5 = socks5?.copy(name = n))
+        fun OwnServer.named() = copy(wg = wg?.copy(name = n), ovpn = ovpn?.copy(name = n), ss = ss?.copy(name = n), relay = relay?.copy(name = n), socks5 = socks5?.copy(name = n))
         store.edit { s ->
             s.copy(
                 servers = s.servers.map { if (it.id == id) it.named() else it },
-                routes = s.routes.map { r -> if (r.own != id) r else r.copy(wg = r.wg?.copy(name = n), ovpn = r.ovpn?.copy(name = n), ss = r.ss?.copy(name = n), socks5 = r.socks5?.copy(name = n)) },
+                routes = s.routes.map { r -> if (r.own != id) r else r.copy(wg = r.wg?.copy(name = n), ovpn = r.ovpn?.copy(name = n), ss = r.ss?.copy(name = n), relay = r.relay?.copy(name = n), socks5 = r.socks5?.copy(name = n)) },
             )
         }
     }
@@ -1604,7 +1613,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         val n = Manual.cleanName(name, 40).ifEmpty { return }
         store.edit { s ->
             s.copy(routes = s.routes.map { r ->
-                if (r.id != id) r else r.copy(wg = r.wg?.copy(name = n), ovpn = r.ovpn?.copy(name = n), ss = r.ss?.copy(name = n), socks5 = r.socks5?.copy(name = n), tsName = r.tsExit?.let { n }, nbName = r.nbExit?.let { n })
+                if (r.id != id) r else r.copy(wg = r.wg?.copy(name = n), ovpn = r.ovpn?.copy(name = n), ss = r.ss?.copy(name = n), relay = r.relay?.copy(name = n), socks5 = r.socks5?.copy(name = n), tsName = r.tsExit?.let { n }, nbName = r.nbExit?.let { n })
             })
         }
     }

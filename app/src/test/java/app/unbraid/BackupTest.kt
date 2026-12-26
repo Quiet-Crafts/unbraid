@@ -656,6 +656,39 @@ class BackupTest {
         assertTrue(moved.restoredFrom(file.setup, null, 0, file.keys)!!.route("x")!!.keyless)
     }
 
+    @Test fun serverLinksStayBlockedUntilRefilledEvenOnTheSamePhone() {
+        val id = "12345678-1234-4234-8234-1234567890ab"
+        val link = "vless://$id@secret.example:443?security=tls&type=ws&path=/private#hidden-"
+        val p = Manual.parseRelay(link + id.uppercase().replace("-", ""))
+        assertEquals(p, Manual.parseRelay(link + id.uppercase()))
+        assertEquals("VLESS", p.name)
+        val sv = OwnServer("s", relay = p)
+        assertFalse(sv.sameAs(sv.copy(relay = p.copy(credential = id.replace('1', '2')))))
+        val phone = newSetup().copy(servers = listOf(sv)).imported("a", Route("a", relay = p, own = "s"), alone = true)
+        assertEquals("a", phone.defaultRoute)
+        assertEquals("s", phone.routes.single().own)
+        assertEquals(14, phone.stamped.version)
+        assertEquals(14, Setup(servers = listOf(sv)).stamped.version)
+        val full = Backup.export(phone, "3.9.0", 0)
+        assertEquals(p, Backup.read(full).setup.route("a")!!.relay)
+        assertEquals(Reason.Invalid, reason { Backup.read(String(full).replace("\"version\":14", "\"version\":13").toByteArray()) })
+        assertEquals(Reason.Invalid, reason { Backup.read(String(full).replace("\"security\":\"tls\"", "\"security\":\"none\"").toByteArray()) })
+        val bytes = Backup.export(phone, "3.9.0", 0, keys = false)
+        for (part in listOf(id, "secret.example", "/private", "hidden")) assertFalse(String(bytes).contains(part))
+        assertFalse(String(bytes).contains(id.replace("-", ""), ignoreCase = true))
+        assertEquals("VLESS", Backup.read(bytes).setup.servers.single().name)
+        val back = phone.restoredFrom(Backup.read(bytes).setup, null, 0, keys = false)!!
+        assertTrue(back.servers.single().keyless)
+        assertTrue(back.route("a")!!.keyless)
+        val picked = LinkPicker.pick(back, emptyMap(), null, emptyMap(), emptyMap(), emptyMap(), offline = true) { null }
+        assertTrue(picked.blocked["a"] is LinkPicker.KeyLeftOut)
+        assertTrue(picked.links.isEmpty())
+        assertNull(back.refilled("s", OwnServer("s", ss = ss)))
+        val refilled = back.refilled("s", sv)!!
+        assertEquals(phone.routes, refilled.routes)
+        assertEquals(phone.servers, refilled.servers)
+    }
+
     @Test fun shadowsocksUsesTheSameLabelOnTheServerAndRoute() {
         val old = ss.copy(name = "Oness://aes-256-gcm:pw@b.example:443#Two", plugin = "v2ray-plugin", pluginOpts = "tls;path=/one")
         val s = Setup(servers = listOf(OwnServer("s", ss = old)), routes = listOf(Route("r", own = "s", ss = old)), defaultRoute = "r")
@@ -810,6 +843,7 @@ class BackupTest {
         // An own server: the switch works and keeps its on and off captions.
         val (some, offText) = keysSwitch(Backup.hasSecrets(full()), on = false)
         assertTrue(some); assertTrue(offText, offText.startsWith("Off:"))
+        assertTrue(offText, "WireGuard configs and server links again, even on this phone" in offText)
         assertTrue(keysSwitch(true, on = true).second.contains("strong passphrase"))
         assertTrue(offText, "traffic on those routes is blocked" in offText)
         // Provider sign-ins are never offered: the texts say so and never suggest they can be included.

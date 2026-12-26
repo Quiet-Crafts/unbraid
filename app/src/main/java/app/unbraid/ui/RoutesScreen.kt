@@ -290,7 +290,7 @@ internal fun place(r: Route, live: Map<String, Server>, routes: List<Route> = em
 internal fun viaEntries(s: Setup, r: Route): List<Route> {
     // The setup in use counts even when no profile is (its profile deleted), as for Setup.unlisted.
     val listed = if (s.profiles.isEmpty()) null else s.live.own + s.saved.flatMap { it.own }
-    return s.routes.filter { it.id != r.id && it.via == null && !it.meshExit && it.socks5 == null && (listed == null || it.id in listed || it.id == r.via) }
+    return s.routes.filter { it.id != r.id && it.via == null && !it.meshExit && it.relay == null && it.socks5 == null && (listed == null || it.id in listed || it.id == r.via) }
 }
 
 /**
@@ -345,6 +345,7 @@ internal fun where(r: Route, live: Map<String, Server>) = when {
     r.wg != null -> "WireGuard"
     r.ovpn != null -> "OpenVPN"
     r.ss != null -> "Shadowsocks"
+    r.relay != null -> r.relay.kind
     r.socks5 != null -> if (r.socks5.allowUdp) "Proxy server" else "Proxy server · no UDP"
     r.tsExit != null -> "Tailscale exit node"
     r.nbExit != null -> "NetBird exit node"
@@ -780,7 +781,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                     // A Shadowsocks plugin carries TCP only: the engine sends nothing else through it.
                     if (shown.route(id)?.let { it.ss?.plugin != null || it.socks5?.allowUdp == false } == true) SheetNote("Calls and other UDP traffic don't go through this server.", sub = true)
                     // An own server may not reach the internet by design (a home network only): its check is the user's call.
-                    setup.route(id)?.takeIf { draft == null && (it.wg != null || it.ovpn != null || it.ss != null || it.socks5 != null) }?.let { r ->
+                    setup.route(id)?.takeIf { draft == null && (it.wg != null || it.ovpn != null || it.ss != null || it.relay != null || it.socks5 != null) }?.let { r ->
                         SheetSwitch("Check internet access", "Shows Not answering when this server stops reaching the internet. Turn off for a server that only reaches a private network.", r.checksInternet) { ui.setCheckInternet(id, it) }
                     }
                     if (draft == null && id != setup.defaultRoute) {

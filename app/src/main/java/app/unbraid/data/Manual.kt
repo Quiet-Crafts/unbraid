@@ -9,7 +9,7 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.util.Base64
 
-/** Manually configured servers: OpenVPN (.ovpn) and Shadowsocks (ss:// links) → sing-box JSON. */
+/** Manually configured servers: OpenVPN (.ovpn) and server links → sing-box JSON. */
 object Manual {
     private const val MAX_OVPN = 256 * 1024
     private val DEFAULT_CIPHERS = listOf("AES-256-GCM", "AES-128-GCM", "CHACHA20-POLY1305")
@@ -17,7 +17,7 @@ object Manual {
     private val DIGESTS = setOf("SHA1", "SHA224", "SHA256", "SHA384", "SHA512")
     private val TLS_VERSIONS = setOf("1.0", "1.1", "1.2", "1.3")
     private val PROFILES = setOf("legacy", "preferred", "insecure", "suiteb")
-    private const val MAX_SS_LINK = 8 * 1024
+    private const val MAX_LINK = 8 * 1024
     private const val MAX_SS_USERINFO = 1024
     private const val MAX_SS_NAME = 128
     private const val MAX_HOST = 253
@@ -27,7 +27,7 @@ object Manual {
     private fun plain(raw: String) = raw.filterNot { it.isISOControl() || it in BIDI }.trim()
 
     /** [plain], cut to at most [max] characters people see, never in the middle of one. */
-    fun cleanName(raw: String, max: Int): String = plain(raw).takeGraphemes(max).trimEnd()
+    fun cleanName(raw: String, max: Int): String = fitName(raw, 256).takeGraphemes(max).trimEnd()
 
     /**
      * [plain] [raw] cut to at most [max] UTF-16 characters, the measure a saved name is held to, and never in the middle
@@ -546,7 +546,7 @@ object Manual {
 
     // Older backups may contain modes the picker has to block. Keep those servers readable.
     internal fun readSs(link: String, name: String): SsProfile {
-        require(link.length <= MAX_SS_LINK) { "That link is too long to be a Shadowsocks key" }
+        require(link.length <= MAX_LINK) { "That link is too long to be a Shadowsocks key" }
         val s = link.trim()
         require(!s.startsWith("ssconf://", ignoreCase = true)) { "Dynamic ssconf:// keys aren't supported; use the ss:// key" }
         require(s.startsWith("ss://", ignoreCase = true)) { "Not a Shadowsocks link (expected ss://…)" }
@@ -653,5 +653,162 @@ object Manual {
         put("password", p.password)
         p.plugin?.let { put("plugin", it) }
         p.pluginOpts?.let { put("plugin_opts", it) }
+    }
+
+    private val UUID = Regex("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+    // The domain part of Android's Patterns.DOMAIN_NAME for hosts already checked by WgConf.
+    private val TLS_DOMAIN = Regex("(?:[a-zA-Z0-9](?:[\\w-]*[a-zA-Z0-9])?\\.)+(?:[a-zA-Z]{2,63}|xn--[\\w-]*\\w)")
+    private val FINGERPRINTS = setOf("chrome", "firefox", "edge", "safari", "360", "qq", "ios", "android", "random", "randomized")
+
+    // Use known parameter names in query errors.
+    private fun parameter(key: String, credential: String) =
+        key.takeIf { (credential.isEmpty() || !it.contains(credential, true)) && it.matches(Regex("[a-zA-Z][a-zA-Z0-9_.-]{0,39}")) } ?: "parameter"
+
+    private val EMPTY_FIELDS = setOf("sni", "host", "alpn", "fp", "headerType", "path", "flow", "sid",
+        "serviceName", "authority", "pqv", "spx", "spiderX", "ech", "pcs", "vcn", "cs", "pinSHA256")
+
+    /** One server per link. Show the suggested name before saving it. */
+    fun parseRelay(link: String): RelayProfile {
+        val text = link.trim()
+        require(text.length <= MAX_LINK) { "That server link is too long" }
+        require(text.none { it.isISOControl() || it in BIDI || it == '\uFFFD' }) { "Enter one server link" }
+        val protocol = text.substringBefore("://").lowercase()
+        require(protocol == "vless") { "Expected a VLESS link" }
+        val body = text.substringAfter("://", "").substringBefore('#')
+        val address = body.substringBefore('?').removeSuffix("/")
+        require(address.count { it == '@' } == 1) { "The link needs credentials and a server address" }
+        val endpoint = address.substringAfter('@')
+        WgConf.checkEndpoint(endpoint)
+        val server = endpoint.substringBeforeLast(':').removeSurrounding("[", "]")
+        val credential = unpercent(address.substringBefore('@'))
+        val opts = mutableMapOf<String, String>()
+        for (pair in body.substringAfter('?', "").split('&')) {
+            if (pair.isEmpty()) continue
+            require('=' in pair) { "Invalid query in the server link" }
+            val key = unpercent(pair.substringBefore('='))
+            require(key !in opts) { "Repeated ${parameter(key, credential)} in the link" }
+            opts[key] = unpercent(pair.substringAfter('=').replace('+', ' '))
+        }
+        val name = unpercent(text.substringAfter('#', ""))
+        val p = RelayProfile(relayName(name, credential, "VLESS", opts["pbk"]), protocol, server, endpoint.substringAfterLast(':').toInt(), credential, relayOptions(opts))
+        relayOutbound("check", p)
+        return p
+    }
+
+    private fun relayName(raw: String, credential: String, fallback: String, key: String?): String {
+        val name = plain(raw)
+        if (name.contains(credential, true) || key != null && name.contains(key, true) || "://" in name) return fallback
+        if (UUID.matches(credential) && name.replace("-", "").contains(credential.replace("-", ""), true)) return fallback
+        return cleanName(name, 40).ifEmpty { fallback }
+    }
+
+    // Drop panel defaults only after checking for repeated keys.
+    private fun relayOptions(opts: Map<String, String>) = opts.filterNot { (key, value) ->
+        when {
+            value.isEmpty() && key in EMPTY_FIELDS -> true
+            key == "allowInsecure" || key == "insecure" -> value == "0" || value == "false"
+            opts["security"] != "reality" -> false
+            key == "spx" || key == "spiderX" -> true // Xray's crawler only.
+            // These uTLS fingerprints already send a hybrid key share.
+            key == "support-x25519mlkem768" -> value == "true" && opts["fp"].orEmpty() in listOf("", "chrome", "firefox", "safari")
+            else -> false
+        }
+    }
+
+    /** Consume only settings the engine gets. The same check applies to a server coming from a backup. */
+    fun relayOutbound(tag: String, p: RelayProfile): JsonObject = buildJsonObject {
+        require(p.protocol == "vless") { "Unsupported server link" }
+        WgConf.checkEndpoint(if (':' in p.server) "[${p.server}]:${p.port}" else "${p.server}:${p.port}")
+        val opts = p.options.toMutableMap()
+        require(opts.entries.sumOf { it.key.length + it.value.length } <= MAX_LINK) { "That server link is too long" }
+        val type = opts.remove("type") ?: "tcp"
+        val xray = when (type.lowercase()) {
+            "xhttp" -> "XHTTP"
+            "splithttp" -> "SplitHTTP"
+            "mkcp", "kcp" -> "mKCP"
+            "quic" -> "QUIC"
+            else -> null
+        }
+        require(xray == null) { "For $xray, use a separate proxy app through Proxy server." }
+        require(type in setOf("tcp", "raw", "ws", "grpc", "httpupgrade")) { "Unsupported transport type" }
+        require(opts.remove("encryption") in listOf(null, "none")) { "Only VLESS encryption=none is supported" }
+        require(opts.remove("headerType") in listOf(null, "none")) { "Unsupported headerType" }
+        for (key in listOf("allowInsecure", "insecure")) {
+            require(key !in opts) { "$key isn't supported. Use a link with certificate checks." }
+        }
+        val security = opts.remove("security")
+        val reality = security == "reality"
+        require(reality || security == "tls") { "VLESS security must be TLS or REALITY" }
+        val tcp = type == "tcp" || type == "raw"
+        require(!reality || tcp || type == "grpc") { "REALITY needs TCP or gRPC" }
+        val flow = opts.remove("flow").orEmpty()
+        require(flow.isEmpty() || flow == "xtls-rprx-vision" && tcp) { "Unsupported flow. Vision needs TCP." }
+        require(UUID.matches(p.credential)) { "Invalid VLESS UUID" }
+        put("type", p.protocol)
+        put("tag", tag)
+        put("server", p.server)
+        put("server_port", p.port)
+        put("uuid", p.credential.lowercase())
+        if (flow.isNotEmpty()) put("flow", flow)
+        val host = if (type == "ws" || type == "httpupgrade") opts.remove("host") else null
+        require(host == null || WgConf.hostname(host)) { "Invalid host" }
+        val sni = opts.remove("sni") ?: when {
+            reality -> p.server
+            host != null && TLS_DOMAIN.matches(host) -> host
+            TLS_DOMAIN.matches(p.server) -> p.server
+            else -> host ?: p.server
+        }
+        putJsonObject("tls") {
+            put("enabled", true)
+            require(if (reality) WgConf.hostname(sni) && sni.any(Char::isLetter) else WgConf.hostname(sni) || WgConf.ipv6(sni)) { "Invalid or missing sni" }
+            put("server_name", sni)
+            val fp = opts.remove("fp") ?: "chrome"
+            require(fp in FINGERPRINTS) { "Unsupported fp (TLS fingerprint)" }
+            require(fp != "android" || !reality) { "This fp can't be used with REALITY" }
+            require(fp !in setOf("android", "randomized") || type != "grpc" && "alpn" !in opts) { "This fp can't be used with gRPC or alpn" }
+            putJsonObject("utls") { put("enabled", true); put("fingerprint", fp) }
+            opts.remove("alpn")?.let {
+                val protocols = it.split(',')
+                require(!reality && protocols.all { a -> a == "h2" || a == "http/1.1" } &&
+                    (tcp || it == if (type == "grpc") "h2" else "http/1.1")) { "Unsupported alpn for this transport" }
+                putJsonArray("alpn") { protocols.forEach { a -> add(a) } }
+            }
+            if (reality) {
+                val key = opts.remove("pbk").orEmpty()
+                val sid = opts.remove("sid").orEmpty()
+                require(key.length == 43 && runCatching { Base64.getUrlDecoder().decode(key).size == 32 }.getOrDefault(false)) { "Invalid or missing REALITY pbk" }
+                require(sid.matches(Regex("([0-9a-fA-F]{2}){0,8}"))) { "Invalid REALITY sid" }
+                putJsonObject("reality") { put("enabled", true); put("public_key", key); put("short_id", sid) }
+            }
+        }
+        if (!tcp) putJsonObject("transport") {
+            put("type", type)
+            if (type == "grpc") {
+                require(opts.remove("mode") in listOf(null, "gun")) { "Unsupported gRPC mode" }
+                val service = opts.remove("serviceName").orEmpty()
+                require(service.matches(Regex("[A-Za-z0-9_.-]*"))) { "Unsupported gRPC serviceName" }
+                put("service_name", service)
+            } else {
+                var path = opts.remove("path") ?: "/"
+                if (type == "ws" && "?ed=" in path) {
+                    val ed = path.substringAfter("?ed=")
+                    val size = ed.toLongOrNull()
+                    require(ed.all { it in '0'..'9' } && size != null && size in 0..UInt.MAX_VALUE.toLong()) { "Unsupported WebSocket path (ed)" }
+                    path = path.substringBefore("?ed=")
+                    if (size > 0) {
+                        put("max_early_data", size)
+                        put("early_data_header_name", "Sec-WebSocket-Protocol")
+                    }
+                }
+                // Xray takes the HTTPUpgrade path literally. sing-box expects an escaped path.
+                if (type == "httpupgrade") path = path.replace("%", "%25")
+                require(path.startsWith('/') && path.none { it.isISOControl() || it in "?#" || it == '\uFFFD' } &&
+                    runCatching { unpercent(path) }.isSuccess) { "Unsupported path" }
+                put("path", path)
+                if (type == "ws") putJsonObject("headers") { put("Host", host ?: if (':' in sni) "[$sni]" else sni) }
+                else if (host != null) put("host", host)
+            }
+        }
+        require(opts.isEmpty()) { "Unsupported ${parameter(opts.keys.first(), p.credential)} in the server link" }
     }
 }

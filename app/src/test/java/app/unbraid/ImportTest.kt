@@ -24,7 +24,8 @@ class ImportTest {
     }
 
     @Test fun wireguardOtherFieldsAreChecked() {
-        assertEquals("Endpoint needs host:port", refused(conf(endpoint = "203.0.113.1:0")))
+        assertEquals("Endpoint needs a host and a port", refused(conf(endpoint = "203.0.113.1:0")))
+        assertEquals("Endpoint needs a host and a port", app.unbraid.ui.problem(IllegalArgumentException("Endpoint needs a host and a port")))
         assertEquals("Endpoint has an invalid host", refused(conf(endpoint = "bad host:51820")))
         assertEquals("Endpoint has an invalid host", refused(conf(endpoint = ":51820")))
         WgConf.parse(conf(endpoint = "[2001:db8::1]:51820"), "x")
@@ -32,7 +33,7 @@ class ImportTest {
         for (good in listOf("203.0.113.1:51820", "[::1]:1", "[::ffff:192.0.2.1]:443", "[2001:db8:0:0:0:0:0:1]:51820", "x:1", "a-1.b_c.example.:65535"))
             WgConf.parse(conf(endpoint = good), "x")
         for (bad in listOf("51820", "[2001:db8::1]", "[2001:db8::1]51820", "203.0.113.1:+51", "203.0.113.1:"))
-            assertEquals(bad, "Endpoint needs host:port", refused(conf(endpoint = bad)))
+            assertEquals(bad, "Endpoint needs a host and a port", refused(conf(endpoint = bad)))
         for (bad in listOf("[2001:db8:::1]:51820", "[1:2:3:4:5:6:7:8:9]:1", "[fe80::1%wlan0]:1", "[::1.2.3.999]:1", "[]:1", "999.1.2.3:51820", "1.2.3:51820",
             "-a.example:1", "a..example:1", "a/b:1", "2001:db8::1:51820"))
             assertEquals(bad, "Endpoint has an invalid host", refused(conf(endpoint = bad)))
@@ -82,6 +83,8 @@ class ImportTest {
     }
 
     @Test fun serverNamesAreCleaned() {
+        val long = "a" + "\u0301".repeat(12)
+        assertEquals(long.repeat(19), Manual.cleanName(long.repeat(30), 40))
         assertEquals("ab", Manual.cleanName("\u202Ea\nb\u200F ", 40))
         // 39 letters then a family emoji (several code points) then more: the cut is before or after it, never inside.
         val cut = Manual.cleanName("a".repeat(39) + "\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67bcd", 40)

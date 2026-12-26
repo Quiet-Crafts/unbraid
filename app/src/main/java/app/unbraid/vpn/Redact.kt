@@ -34,6 +34,12 @@ object Redact {
             """The CA must be inline \(<ca> block\), not a file path|($TAGS) must be inline \(<\1> block\), not a file path""",
     )
 
+    /** A server link can carry keys in the query, path or label, even when there is no login part. */
+    private val SERVER_LINK = Regex("""(?i)vless://[^\r\n]*""")
+
+    /** A TLS name mismatch quotes both the requested name and those on the certificate. */
+    private val CERTIFICATE_NAMES = Regex("""x509: (?:certificate is valid for|cannot validate certificate for|certificate is not valid for any names, but wanted to match) [^\r\n]*""")
+
     /** The login part of a URL (`scheme://user:password@`), up to the last `@` of the address. */
     private val SCHEME = Regex("""(?i)(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,15}://""")
 
@@ -43,13 +49,13 @@ object Redact {
      */
     private val NAME = Regex(
         """(?i)(?<![a-z0-9_])(?:[a-z0-9]{1,20}[_-]){0,3}?(authorization|cookie|auth-user-pass|http-proxy-user-pass|passphrase|passw(?:or)?d|pwd|""" +
-            """(?:private|pre_?shared|auth|api|secret)[_-]?key|apikey|secrets?|psk|[a-z]*token|bearer|basic|uuid|""" +
+            """(?:private|pre_?shared|auth|api|secret)[_-]?key|apikey|secrets?|psk|[a-z]*token|bearer|basic|uuid|pbk|sid|pqv|spx|spiderX|short_?id|service_?name|path|sni|server_name|host|server|""" +
             """key|pass|pt|user(?:name)?|login|account(?:_?(?:number|id))?|auth|credentials?|session_?id|uid|sig(?:nature)?)""" +
             """(?![a-z0-9])(\\*["']?\s*[:=]\s*|\s+)""",
     )
 
     /** Names too common in plain text to hide what follows them without a `:` or `=`. */
-    private val WEAK = Regex("authorization|cookie|key|pass|pt|user(name)?|login|account.*|auth|credentials?|session_?id|uid|sig(nature)?")
+    private val WEAK = Regex("path|host|server|authorization|cookie|key|pass|pt|user(name)?|login|account.*|auth|credentials?|session_?id|uid|sig(nature)?")
 
     /** Names whose unquoted value is the rest of the line: headers, OpenVPN login lines, passwords with spaces. */
     private val LINE = Regex("authorization|cookie|auth-user-pass|http-proxy-user-pass|passphrase|passw(or)?d|pwd")
@@ -74,7 +80,8 @@ object Redact {
     private fun fragment(s: String) = mixed(s) || s.any(Char::isDigit) && ('+' in s || '/' in s)
 
     fun clean(s: String?): String {
-        var t = blocks(s ?: "")
+        var t = blocks((s ?: "").replace(SERVER_LINK, HIDDEN))
+        t = t.replace(CERTIFICATE_NAMES, "x509: certificate name mismatch")
         t = userinfo(t)
         t = named(t)
         for (r in SHAPES) t = t.replace(r, HIDDEN)

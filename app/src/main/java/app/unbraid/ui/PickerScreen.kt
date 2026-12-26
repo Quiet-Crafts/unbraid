@@ -555,15 +555,19 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     val eligibleServers = setup.servers.filter { it.socks5 == null || setup.allowsLocalProxy(target, it.socks5.packageName) }
     val (proxies, savedServers) = eligibleServers.partition { it.socks5 != null }
     val silent by rememberSilentProxies(ui, if (mine) proxies else emptyList())
+    fun useServer(s: OwnServer) {
+        if (closed) return
+        val id = ui.useServer(target, s)
+        if (id.isNotEmpty() && (target != "default" || ui.setDefault(id))) once(close)
+    }
+
     fun LazyListScope.proxies(list: List<OwnServer>, add: Boolean) {
         if (!setup.allowsLocalProxy(target) || list.isEmpty() && !add) return
         val n = list.size + if (add) 1 else 0
         item(key = "proxyLabel") { SectionLabel("Proxy servers") }
         itemsIndexed(list, key = { _, s -> "proxy:${s.id}" }) { i, s ->
             val (tone, words) = proxyStatus(setup.viewAs(draft), s, vpn, s.id in silent)
-            GroupRow(i, n, s.name, "SOCKS5 · $words", onClick = {
-                    if (!closed) ui.useServer(target, s).let { id -> if (id.isNotEmpty() && (target != "default" || ui.setDefault(id))) once(close) }
-                },
+            GroupRow(i, n, s.name, "SOCKS5 · $words", onClick = { useServer(s) },
                 leading = { ToneDot(tone) }, trailing = { if (route?.own == s.id) Icon(Icons.checkCircle, "Selected", tint = tint, modifier = Modifier.size(22.dp)) })
         }
         if (add) item(key = "proxyAdd") { GroupRow(n - 1, n, "Add a proxy server", titleColor = Ink.accent, onClick = { ui.openProxy(target) }, trailing = { Icon(Icons.add, null, Modifier.size(22.dp), tint = Ink.accent) }) }
@@ -622,7 +626,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         item(key = "savedLabel") { SectionLabel("Saved servers") }
         itemsIndexed(list, key = { _, s -> "own:${s.id}" }) { i, s ->
             GroupRow(
-                i, list.size, s.name, if (s.keyless) "${s.kind} · needs its config again" else s.kind, onClick = { once { ui.useServer(target, s).let { id -> if (target == "default" && id.isNotEmpty()) ui.setDefault(id) }; close() } },
+                i, list.size, s.name, if (s.keyless) "${s.kind} · needs its config again" else s.kind, onClick = { useServer(s) },
                 leading = { Code(s.code, Ink.dim, filled = false) },
                 trailing = { if (route?.own == s.id) Icon(Icons.checkCircle, "Selected", tint = tint, modifier = Modifier.size(22.dp)) },
             )
@@ -637,7 +641,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                if (empty) "No servers yet. Add a WireGuard, OpenVPN or Shadowsocks server, or turn on Tailscale or NetBird, in Settings."
+                if (empty) "No servers yet. In Settings, add a server from a file or link, or turn on Tailscale or NetBird."
                 else "Add or manage servers in Settings.",
                 style = Type.caption, color = Ink.dim, modifier = Modifier.weight(1f),
             )
