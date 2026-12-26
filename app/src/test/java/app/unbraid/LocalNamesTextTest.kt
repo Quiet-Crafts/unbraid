@@ -56,6 +56,19 @@ class LocalNamesTextTest {
         assertEquals("Answered by 192.168.1.1 through Home WireGuard · Applied", ruleLine(homeLan, wgHome, on))
     }
 
+    @Test fun aRuleUnderNetbirdsDomainLeavesTheNamesToNetbird() {
+        val rule = homeLan.copy(names = "office.mesh.example")
+        val home = wgHome.home.copy(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k")
+        val s = with(rule, setup = Setup(home = home))
+        assertEquals(" · 1 local name", localNamesHub(s, on))
+        val allowed = s.copy(home = home.copy(nbSuffixAllowed = "mesh.example"))
+        assertEquals("Not applied: NetBird answers these names itself", ruleLine(rule, allowed, on))
+        assertEquals("", localNamesHub(allowed, on))
+        // A tailnet's domain further inside NetBird's stays the tailnet's.
+        val both = allowed.copy(home = allowed.home.copy(tailscale = true, tsControlUrl = "https://hs.example.org", tsSuffixAllowed = rule.names))
+        assertEquals("Not applied: your tailnet's names are answered through Tailscale already", ruleLine(rule, both, on.copy(tsSuffix = rule.names)))
+    }
+
     @Test fun aTunnelThatIsOffSaysItsNamesDoNotResolve() {
         assertEquals("Tailscale is off, these names won't resolve", ruleState(lan, tsHome, VpnState(phase = Phase.On, tsState = "Stopped")))
         assertEquals("Tailscale is off, these names won't resolve", ruleState(lan, tsHome, VpnState(phase = Phase.On, tsState = "NeedsMachineAuth")))

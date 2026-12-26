@@ -106,6 +106,8 @@ internal fun starting(via: String, setup: Setup, vpn: VpnState): Boolean =
  * still coming up ([starting]) and says that instead.
  */
 internal fun ruleState(rule: DnsRule, setup: Setup, vpn: VpnState): String = when {
+    Compiler.nbFirst(setup.home, rule.names, Compiler.tsDomains(setup.home, vpn.tsSuffix)) -> NB_ALREADY
+    setup.home.tailscale && Compiler.tsDomains(setup.home, vpn.tsSuffix).any { Sites.under(rule.names, it) } -> TS_ALREADY
     !setUp(rule.via, setup) -> "${viaName(rule.via)} isn't set up, these names won't resolve"
     !DnsRules.placeable(rule, setup) || outsideNetbird(rule, vpn) -> "Not applied: ${rule.server} isn't reached through ${viaName(rule.via)}"
     else -> liveState(rule.via, setup, vpn)
@@ -130,8 +132,10 @@ private fun liveState(via: String, setup: Setup, vpn: VpnState) = when {
 private const val NB_UNREACHED = "NetBird can't reach its server yet"
 
 /** One rule's sub line: what answers those names, through what, then whether it applies. */
-internal fun ruleLine(rule: DnsRule, setup: Setup, vpn: VpnState) =
-    "Answered by ${rule.server} through ${viaName(rule.via)} · ${ruleState(rule, setup, vpn)}"
+internal fun ruleLine(rule: DnsRule, setup: Setup, vpn: VpnState) = when (val state = ruleState(rule, setup, vpn)) {
+    NB_ALREADY, TS_ALREADY -> state
+    else -> "Answered by ${rule.server} through ${viaName(rule.via)} · $state"
+}
 
 /**
  * The Edit sheet's accent line: why the names won't resolve through [via] — the tunnel picked in THROUGH, not the saved
@@ -201,6 +205,7 @@ internal fun tailnetCompiledApplies(rule: DnsRule, setup: Setup, vpn: VpnState):
 }
 
 private const val TS_ALREADY = "Not applied: your tailnet's names are answered through Tailscale already"
+private const val NB_ALREADY = "Not applied: NetBird answers these names itself"
 
 /** What "From your tailnet" says when the copy's sign-in is in doubt: its names are refused until a Running Tailscale reports them again. */
 internal const val TAILNET_SIGN_IN = "Waiting for Tailscale to sign in again. Until then these names are refused."
@@ -437,7 +442,7 @@ internal fun ruleReady(setup: Setup, rawNames: String, rawServer: String, via: S
         DnsRules.canonical(rawNames) != null && DnsRules.server(rawServer) != null
 
 /** What the page says under the rules: which rule wins, what an off tunnel means, and what these names skip. */
-internal const val LOCAL_NAMES_NOTE = "If you and a network of yours both have a rule for the same names, yours is used. " +
+internal const val LOCAL_NAMES_NOTE = "Tailscale and NetBird answer their own domains first. For other names your rules come before theirs. " +
     "When a tunnel is off, its names don't resolve: they never go to another server. These names skip $APP's filter; " +
     "blocked websites stay blocked. Apps kept outside $APP use the phone's DNS."
 

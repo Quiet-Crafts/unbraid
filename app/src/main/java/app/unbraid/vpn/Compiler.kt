@@ -1174,7 +1174,7 @@ object Compiler {
     fun nbAnswers(h: Home, name: String) = nbDomains(h).any { Sites.under(name, it) } && name !in nbHosts(h)
 
     /** Whether NetBird answers [name] rather than the tailnet, whose domains are [ts]: the one with the domain further inside does, the tailnet for the same one. */
-    private fun nbFirst(h: Home, name: String, ts: List<String>) = nbAnswers(h, name) &&
+    internal fun nbFirst(h: Home, name: String, ts: List<String>) = nbAnswers(h, name) &&
         (!h.tailscale || ts.none { t -> Sites.under(name, t) && nbDomains(h).none { it.length > t.length && Sites.under(name, it) } })
 
     /** A domain NetBird may answer whole once the user says so, or null: never ts.net nor an ending many websites share. */
