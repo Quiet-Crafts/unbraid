@@ -1595,11 +1595,10 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** Back up and restore; its steps outlive a rotation here. */
     val backup = BackupFlow(this)
 
-    /** After a restore: no other profile stays shown, and a setup that now has its own servers leaves the sign-in screen. */
+    /** After a restore, show the live profile and use the same setup check as on launch. */
     internal fun restored() {
         viewing.value = null
-        val s = setup.value
-        if (s.routes.any { it.imported } || s.servers.isNotEmpty()) _signedIn.value = true
+        if (store.hasSetup) _signedIn.value = true
     }
     /** The setup as the viewed profile routes it: what Routes and Apps show. */
     internal val appRoutes = combine(setup, viewing, apps) { s, v, installed ->

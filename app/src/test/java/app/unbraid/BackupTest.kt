@@ -316,6 +316,22 @@ class BackupTest {
         return s
     }
 
+    @Test fun aRestoredHomeTunnelAloneIsASetupEvenAfterRelaunch() {
+        val home = Home(tailscale = true, wg = wg.copy(name = "LAN", allowedIps = listOf("192.168.1.0/24")))
+        val source = Setup(routes = emptyList(), defaultRoute = DIRECT, home = home)
+        for (keys in listOf(true, false)) {
+            val dir = tmp.newFolder()
+            val s = Store(dir) { storeKey }
+            val b = Backup.read(Backup.export(source, "", 0, keys))
+            val expected = s.setup.value
+            assertTrue(s.restore(expected, expected.restoredFrom(b.setup, null, 0, b.keys)!!) { assertTrue(it) })
+            assertFalse(s.setup.value.home.tailscale)
+            assertEquals(keys, s.setup.value.home.wg != null)
+            assertEquals(keys, s.hasSetup)
+            assertEquals(keys, Store(dir) { storeKey }.hasSetup)
+        }
+    }
+
     @Test fun restoringAnotherHomePeerClearsTrustedWifi() {
         val s = trustedStore(wg.copy(name = "LAN", allowedIps = listOf("192.168.1.0/24")))
         val other = trusted(full()).let { x -> x.copy(home = x.home.copy(wg = x.home.wg!!.copy(publicKey = "C".repeat(42) + "E="))) }
