@@ -310,15 +310,16 @@ index 0000000..771e6cb
 +}
 diff --git a/protocol/netbird/dns_test.go b/protocol/netbird/dns_test.go
 new file mode 100644
-index 0000000..7c8e937
+index 0000000..125b0de
 --- /dev/null
 +++ b/protocol/netbird/dns_test.go
-@@ -0,0 +1,236 @@
+@@ -0,0 +1,320 @@
 +package netbird
 +
 +import (
 +	"context"
 +	"encoding/json"
++	"errors"
 +	"net"
 +	"net/netip"
 +	"strings"
@@ -326,9 +327,13 @@ index 0000000..7c8e937
 +	"time"
 +
 +	"github.com/netbirdio/netbird/client/embed"
++	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 +
 +	mDNS "github.com/miekg/dns"
 +	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/dns"
++	"github.com/sagernet/sing-box/log"
 +	"github.com/sagernet/sing-box/option"
 +)
 +
@@ -438,6 +443,85 @@ index 0000000..7c8e937
 +				t.Errorf("%s: changed NetBird's record", c.asked)
 +			}
 +		}
++	}
++}
++
++// Closed, NetBird's names fail: the last list read is no answer any more.
++func TestNamesAfterClose(t *testing.T) {
++	e := &Endpoint{hostsAt: time.Now(), hostsCache: map[string][]netip.Addr{"nas.netbird.cloud.": {netip.MustParseAddr("100.101.0.7")}}}
++	_ = e.Close()
++	message := new(mDNS.Msg).SetQuestion("nas.netbird.cloud.", mDNS.TypeA)
++	if r, err := (&DNSTransport{endpoint: e}).Exchange(context.Background(), message); err == nil {
++		t.Fatalf("answered after closing: %v", r)
++	}
++}
++
++// A start that ends because the endpoint was closed leaves it closed: not an error to try again.
++func TestStartEndedByClose(t *testing.T) {
++	key, err := wgtypes.GeneratePrivateKey()
++	if err != nil {
++		t.Fatal(err)
++	}
++	client, err := embed.New(embed.Options{PrivateKey: key.String(), ManagementURL: "https://127.0.0.1:1", DeviceName: "test"})
++	if err != nil {
++		t.Fatal(err)
++	}
++	ctx, cancel := context.WithCancel(context.Background())
++	cancel()
++	closed := errors.New("NetBird is closed")
++	e := &Endpoint{closed: true, err: closed, stopped: make(chan struct{})}
++	e.run(ctx, client)
++	if e.err != closed || e.retrying {
++		t.Fatalf("%v, retrying %v", e.err, e.retrying)
++	}
++}
++
++// loopTransport answers every name with a CNAME to the other one, which the router sends back to it.
++type loopTransport struct {
++	*DNSTransport
++	client *dns.Client
++	asked  int
++}
++
++func (t *loopTransport) Lookup(ctx context.Context, domain string, options adapter.DNSQueryOptions) ([]netip.Addr, error) {
++	return t.client.Lookup(ctx, t, domain, options, nil)
++}
++
++func (t *loopTransport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
++	t.asked++
++	name, target := message.Question[0].Name, "a.test."
++	if name == target {
++		target = "b.test."
++	}
++	answer := new(mDNS.Msg).SetRcode(message, mDNS.RcodeServerFailure)
++	answer.Answer = []mDNS.RR{&mDNS.CNAME{Hdr: mDNS.RR_Header{Name: name, Rrtype: mDNS.TypeCNAME, Class: mDNS.ClassINET}, Target: target}}
++	return t.follow(ctx, message.Question[0], answer)
++}
++
++type dnsRouterFunc struct {
++	adapter.DNSRouter
++	lookup func(context.Context, string, adapter.DNSQueryOptions) ([]netip.Addr, error)
++}
++
++func (r dnsRouterFunc) Lookup(ctx context.Context, domain string, options adapter.DNSQueryOptions) ([]netip.Addr, error) {
++	return r.lookup(ctx, domain, options)
++}
++
++// A CNAME chain that comes back to NetBird's resolver ends there: the engine refuses a lookup through the transport
++// that is already asking.
++func TestFollowLoop(t *testing.T) {
++	client := dns.NewClient(dns.ClientOptions{Context: context.Background(), Logger: log.NewNOPFactory().NewLogger("dns")})
++	client.Start()
++	loop := &loopTransport{client: client}
++	loop.DNSTransport = &DNSTransport{
++		TransportAdapter: dns.NewTransportAdapter(C.DNSTypeNetbird, "nb", nil),
++		endpoint:         &Endpoint{dnsRouter: dnsRouterFunc{lookup: loop.Lookup}},
++	}
++	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
++	defer cancel()
++	_, err := client.Lookup(ctx, loop, "a.test", adapter.DNSQueryOptions{Strategy: C.DomainStrategyIPv4Only}, nil)
++	if err == nil || !strings.Contains(err.Error(), "loopback") || loop.asked != 1 {
++		t.Fatalf("asked %d times: %v", loop.asked, err)
 +	}
 +}
 +
@@ -552,10 +636,10 @@ index 0000000..7c8e937
 +}
 diff --git a/protocol/netbird/endpoint.go b/protocol/netbird/endpoint.go
 new file mode 100644
-index 0000000..cac1abd
+index 0000000..654fa48
 --- /dev/null
 +++ b/protocol/netbird/endpoint.go
-@@ -0,0 +1,525 @@
+@@ -0,0 +1,532 @@
 +// Package netbird runs NetBird's embeddable client (userspace network stack) as a sing-box endpoint: connections
 +// sent to it go to NetBird peers, their routed networks, or the selected exit node.
 +package netbird
@@ -681,8 +765,11 @@ index 0000000..cac1abd
 +		discover = interfaces{e.network}
 +	}
 +	// With a real version the management server could turn on NetBird's own metrics upload: set, its word is ignored.
-+	if err := os.Setenv("NB_METRICS_PUSH_ENABLED", "false"); err != nil {
-+		return E.Cause(err, "turn off NetBird metrics")
++	// Set only when it differs: the app's C code reads the environment without a lock.
++	if os.Getenv("NB_METRICS_PUSH_ENABLED") != "false" {
++		if err := os.Setenv("NB_METRICS_PUSH_ENABLED", "false"); err != nil {
++			return E.Cause(err, "turn off NetBird metrics")
++		}
 +	}
 +	client, err := embed.New(embed.Options{
 +		// NetBird itself never selects another exit node, nor one while this one isn't offered or none is set.
@@ -726,7 +813,7 @@ index 0000000..cac1abd
 +		final := err == nil || refused(err)
 +		if err == nil && !closed {
 +			e.client, e.err, e.retrying = client, nil, false
-+		} else if err != nil {
++		} else if err != nil && !closed {
 +			e.err, e.retrying = err, !final
 +		}
 +		e.access.Unlock()
@@ -775,10 +862,14 @@ index 0000000..cac1abd
 +func (e *Endpoint) keep(ctx context.Context, client *embed.Client) {
 +	ticker := time.NewTicker(5 * time.Second)
 +	defer ticker.Stop()
++	var mapped any // the engine seen with a network map applied: until then its routes may not all be in place
 +	for {
 +		// NetBird selects the pinned exit node itself, on every map; this only follows whether it is in use.
 +		engine := client.EngineToken()
-+		ok := e.options.ExitNode == "" || exitSelected(client, e.options.ExitNode)
++		if client.MapToken() != nil {
++			mapped = engine
++		}
++		ok := e.options.ExitNode == "" || engine == mapped && exitSelected(client, e.options.ExitNode)
 +		local := reached(client)
 +		if client.EngineToken() != engine { // restarted while being read
 +			engine, local, ok = nil, nil, false
@@ -1370,15 +1461,16 @@ index 0000000..5f2f851
 +}
 diff --git a/protocol/netbird/status.go b/protocol/netbird/status.go
 new file mode 100644
-index 0000000..bd48504
+index 0000000..969aca2
 --- /dev/null
 +++ b/protocol/netbird/status.go
-@@ -0,0 +1,328 @@
+@@ -0,0 +1,338 @@
 +package netbird
 +
 +import (
 +	"context"
 +	"encoding/json"
++	"maps"
 +	"net/netip"
 +	"slices"
 +	"strings"
@@ -1557,6 +1649,9 @@ index 0000000..bd48504
 +	if err != nil || client.MapToken() != token {
 +		return Status{State: "starting"}
 +	}
++	e.access.Lock()
++	maps.DeleteFunc(e.heard, func(key string, _ int64) bool { _, listed := names[key]; return !listed })
++	e.access.Unlock()
 +	for _, n := range nodes {
 +		x := ExitNode{ID: n.ID, Selected: n.Selected}
 +		for _, k := range n.Peers {
@@ -1638,8 +1733,11 @@ index 0000000..bd48504
 +// only), from a snapshot at most a few seconds old; false while NetBird has no network map yet.
 +func (e *Endpoint) hosts() (map[string][]netip.Addr, bool) {
 +	e.access.Lock()
-+	cache, at, cachedToken, client := e.hostsCache, e.hostsAt, e.hostsToken, e.client
++	cache, at, cachedToken, client, closed := e.hostsCache, e.hostsAt, e.hostsToken, e.client, e.closed
 +	e.access.Unlock()
++	if closed || client != nil && client.Exited() { // gone for good: its names fail rather than answer from the old list
++		return nil, false
++	}
 +	var token any
 +	if client != nil {
 +		token = client.MapToken()
@@ -1698,6 +1796,9 @@ index 0000000..bd48504
 +	}
 +	client, err := e.ready()
 +	if err != nil {
++		return 0, err
++	}
++	if err := e.check(addr.Unmap(), client.EngineToken(), client.Routable); err != nil { // a ping is traffic too
 +		return 0, err
 +	}
 +	return client.Ping(ctx, addr)
