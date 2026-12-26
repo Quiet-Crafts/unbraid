@@ -527,7 +527,7 @@ private fun Hub(ui: Ui, v: View?, p: Period, recording: Boolean, periodPicker: L
                         // Each exit's fastest download test.
                         val fastest = v?.let { it.tests.keys.associateWith(it::fastestDown).filterValues { b -> b > 0 } }.orEmpty()
                         val best = fastest.maxByOrNull { it.value }
-                        if (v == null || best == null) Text("No speed tests yet", style = Type.sub, color = Ink.dim) else {
+                        if (v == null || best == null) Text("No single-route tests this period", style = Type.sub, color = Ink.dim) else {
                             Num(mbps(best.value), "Mbps", 28)
                             Text("best test · ${v.exits[best.key]?.name}", style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             // The two fastest, like Flows' legend: the hub fits one Pixel screen without scrolling.
@@ -955,7 +955,7 @@ private fun Tunnels(v: View, p: Period, periodPicker: LazyListScope.() -> Unit, 
         item(key = "hero") {
             when {
                 bestTest != null -> Hero("Fastest speed test", mbps(bestTest.down), "Mbps", "↓ download · ↑ ${mbps(bestTest.up)} Mbps upload · ${v.exits[bestTest.exit]?.name ?: bestTest.exit}")
-                else -> Empty("No speed tests yet. Run one to see what each route can do.")
+                else -> Empty("No single-route tests this period. Tests of all routes together are in History.")
             }
         }
         item(key = "label") { SectionLabel("Per route · Mbps") }
@@ -1008,7 +1008,7 @@ private fun Tunnel(v: View, p: Period, id: String, periodPicker: LazyListScope.(
     Section("tunnel:$id", "${ex?.via ?: ""} · ${rangeLabel(p, LocalDate.now())}", ex?.name ?: id, back = { go("tunnels") }) {
         periodPicker()
         item(key = "hero") {
-            if (t == null) Empty("No speed test of this route in this period yet.")
+            if (t == null) Empty("No test of this route alone in this period.")
             else Hero("Fastest speed test", mbps(t.down), "Mbps", "↓ download · ↑ ${if (t.up > 0) mbps(t.up) else "—"} Mbps upload")
         }
         item(key = "label") { SectionLabel("Servers · share of this route's data") }
