@@ -13,6 +13,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -154,13 +155,14 @@ internal fun AppsOrSites(sites: Boolean, onPick: (Boolean) -> Unit) =
         listOf(false to "Apps", true to "Websites").forEachIndexed { i, (s, label) ->
             val on = sites == s
             val bg by animateColorAsState(if (on) Ink.accentContainer else Ink.surfaceHigh, MaterialTheme.motionScheme.fastEffectsSpec(), label = "list")
-            Box(
+            BoxWithConstraints(
                 Modifier.weight(1f).heightIn(min = 48.dp).clip(segmentShape(i, 2)).background(bg).selectable(on, role = Role.Tab) { onPick(s) }.padding(horizontal = 12.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
+                val style = wholeWords("Websites", Label, maxWidth - 24.dp) // the check and its gap
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (on) Icon(Icons.check, null, Modifier.size(18.dp), tint = Ink.accent)
-                    Text(label, style = Label, color = if (on) Ink.accent else Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(label, style = style, color = if (on) Ink.accent else Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
