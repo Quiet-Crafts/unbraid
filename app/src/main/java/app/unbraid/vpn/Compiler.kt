@@ -461,9 +461,10 @@ object Compiler {
         // name came by a stand-in address handed out while a website rule covered it (the domain table outlives a reload):
         // refused, so the app looks the name up again and gets what applies now, never the route of a website above it.
         val answered = (if (homeTs) tsDomains else emptyList()) + (if (s.prefs.lan) LOCAL_NAMES else emptyList())
-        // Names the meshes answer themselves, with the server that does: one's domain under the other's comes first.
+        // Names the meshes answer themselves, with the server that does: one's domain under the other's comes first, and
+        // the tailnet's where both have the same.
         val meshNames = listOfNotNull(nbNames?.to("dns-netbird"), obj("domain_suffix" to arr(*tsDomains.toTypedArray())).takeIf { homeTs && tsDomains.isNotEmpty() }?.to("dns-tailnet"))
-            .let { l -> if (tsDomains.any { t -> nbDomains(s.home).any { it != t && Sites.under(t, it) } }) l.reversed() else l }
+            .let { l -> if (tsDomains.any { t -> nbDomains(s.home).any { Sites.under(t, it) } }) l.reversed() else l }
         @OptIn(SavedSites::class) val retired = s.sites.filterValues { it != BLOCK }.keys
             .flatMap { n -> answered.mapNotNull { x -> if (Sites.under(n, x)) n else x.takeIf { Sites.under(it, n) } } }.distinct().sorted()
 
@@ -1164,7 +1165,7 @@ object Compiler {
      * Domains whose lookups NetBird answers while Reach your NetBird network is on: its own two, and the one the user
      * allowed ([Home.nbSuffixAllowed]), as a server of your own can name any domain, even a public website's.
      */
-    fun nbDomains(h: Home) = if (h.netbird && h.netbirdReady) (NB_DOMAINS + listOfNotNull(nbSuffix(h.nbSuffixAllowed)?.takeIf { !h.tailscale || it != h.tsSuffixAllowed })).distinct() else emptyList()
+    fun nbDomains(h: Home) = if (h.netbird && h.netbirdReady) (NB_DOMAINS + listOfNotNull(nbSuffix(h.nbSuffixAllowed))).distinct() else emptyList()
 
     /** NetBird's own server, and the sign-in page open now: a domain of yours may hold them too, and NetBird's DNS doesn't know them. */
     private fun nbHosts(h: Home) = listOfNotNull(h.nbManagementUrl?.let(TsLogin::control)?.host, h.nbSignInHost).distinct()
@@ -1172,9 +1173,9 @@ object Compiler {
     /** Whether NetBird answers [name] itself, a peer's or not ([nbDomains]). */
     fun nbAnswers(h: Home, name: String) = nbDomains(h).any { Sites.under(name, it) } && name !in nbHosts(h)
 
-    /** Whether NetBird answers [name] rather than the tailnet, whose domains are [ts]: the one with the domain further inside does. */
+    /** Whether NetBird answers [name] rather than the tailnet, whose domains are [ts]: the one with the domain further inside does, the tailnet for the same one. */
     private fun nbFirst(h: Home, name: String, ts: List<String>) = nbAnswers(h, name) &&
-        (!h.tailscale || ts.none { t -> Sites.under(name, t) && nbDomains(h).none { it.length >= t.length && Sites.under(name, it) } })
+        (!h.tailscale || ts.none { t -> Sites.under(name, t) && nbDomains(h).none { it.length > t.length && Sites.under(name, it) } })
 
     /** A domain NetBird may answer whole once the user says so, or null: never ts.net nor an ending many websites share. */
     private fun nbSuffix(raw: String?) = raw?.trim()?.lowercase()?.trim('.')?.takeIf { it.matches(DOMAIN) && !Sites.under(it, "ts.net") && !Sites.shares(it) }

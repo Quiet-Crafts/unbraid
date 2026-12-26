@@ -269,6 +269,8 @@ class NetbirdRoutingTest {
     @Test fun aDomainBothMayAnswerIsTheTailnets() {
         val s = setup.copy(home = home.copy(nbSuffixAllowed = "mesh.example", tailscale = true, tsControlUrl = "https://hs.example.org", tsSuffixAllowed = "mesh.example"))
         assertEquals("dns-tailnet", asked(input(s, suffix = "mesh.example"), "nas.mesh.example"))
-        assertEquals("dns-netbird", asked(input(s.copy(home = s.home.copy(tailscale = false))), "nas.mesh.example"))
+        // Tailscale off, or not reporting it now: NetBird answers, never the route's resolver.
+        for (i in listOf(input(s.copy(home = s.home.copy(tailscale = false))), input(s))) assertEquals("dns-netbird", asked(i, "nas.mesh.example"))
+        assertEquals(Compiler.TS_TAG, Compiler.homeVia(s, Filters.Dns(Filters.OWN, "Own", "", "dns.mesh.example", "dns.mesh.example"), tsDomains = listOf("mesh.example")))
     }
 }
