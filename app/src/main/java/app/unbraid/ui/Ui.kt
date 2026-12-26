@@ -484,16 +484,25 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         // Admission and the increment run on the main thread, one at a time, so two asks never take the same attempt; and
         // none is taken for an engine, phase or network that stopped running meanwhile, whose answer would be about a
         // tunnel that no longer carries traffic.
-        val admitted = held || withContext(Dispatchers.Main) {
-            val v = vpn.value
-            when {
-                v.phase != VpnState.Phase.On || v.engine != now.engine || AutoSwitch.net.value?.id != net -> false
-                tried.first == key && tried.second >= 4 -> false
-                else -> { tried = key to (if (tried.first == key) tried.second + 1 else 1); true }
+        var charged = false
+        val seen = try {
+            val admitted = held || withContext(Dispatchers.Main) {
+                val v = vpn.value
+                when {
+                    v.phase != VpnState.Phase.On || v.engine != now.engine || AutoSwitch.net.value?.id != net -> false
+                    tried.first == key && tried.second >= 4 -> false
+                    else -> { charged = true; tried = key to (if (tried.first == key) tried.second + 1 else 1); true }
+                }
             }
+            if (!admitted) return@withContext false
+            app.unbraid.vpn.ExitCheck.ask(tags.values)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // Leaving Routes mid-check gives that round back to the same engine and network.
+            if (charged) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+                if (tried.first == key && tried.second > 0) tried = key to (tried.second - 1)
+            }
+            throw e
         }
-        if (!admitted) return@withContext false
-        val seen = app.unbraid.vpn.ExitCheck.ask(tags.values)
         val at = System.currentTimeMillis()
         // A test that started meanwhile may have switched it during the ask: that answer is dropped too.
         val late = switched() || tsRevision != app.unbraid.stats.SpeedTest.tsSwitchRevision ||

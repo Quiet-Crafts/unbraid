@@ -6,6 +6,8 @@ import app.unbraid.APP
 
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import android.provider.Settings
 import android.content.Intent
 import androidx.compose.animation.core.LinearEasing
@@ -442,12 +444,15 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     val testRun by app.unbraid.stats.SpeedTest.run.collectAsStateWithLifecycle()
     val testAll by app.unbraid.stats.SpeedTest.all.collectAsStateWithLifecycle()
     val testing = remember(testRun, testAll) { app.unbraid.stats.SpeedTest.testing }
+    val life = LocalLifecycleOwner.current
     var asking by remember(on, vpn.engine, net?.id, failedMullvad, activeIds, testing) { mutableStateOf(on && ui.exitTriesLeft()) }
     LaunchedEffect(on, vpn.engine, net?.id, failedMullvad, activeIds, testing) {
         if (!on) return@LaunchedEffect
-        delay(3_000)
-        for (wait in listOf(10_000L, 20_000L, 40_000L)) { if (ui.checkExits() || !ui.exitTriesLeft()) break; delay(wait) }
-        if (!ui.checkExits()) asking = false
+        life.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            delay(3_000)
+            for (wait in listOf(10_000L, 20_000L, 40_000L)) { if (ui.checkExits() || !ui.exitTriesLeft()) break; delay(wait) }
+            if (!ui.checkExits()) asking = false
+        }
     }
     // A route with a tunnel and no answer yet says it is being checked, so its card keeps its size meanwhile; it says it
     // couldn't be checked only once every attempt has failed. A route that fails its checks, or whose location changed
@@ -473,10 +478,12 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     val keyPending = remember(ivpnAccount) { ivpnKeyPending(ivpnAccount) }
     fun keyNote(route: Route?) = ivpnKeyNote(route, lit && route?.id in activeIds, keyPending, vpn)
     val settingUp by produceState(emptySet<String>(), on, setup, accounts) {
-        while (true) {
-            value = if (on) Providers.settingUp().filterTo(HashSet()) { p -> setup.activeRoutes.any { !it.imported && it.loc.provider == p } } else emptySet()
-            if (value.isEmpty()) break
-            delay(5_000)
+        life.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                value = if (on) Providers.settingUp().filterTo(HashSet()) { p -> setup.activeRoutes.any { !it.imported && it.loc.provider == p } } else emptySet()
+                if (value.isEmpty()) break
+                delay(5_000)
+            }
         }
     }
     val scroll = rememberLazyListState()
@@ -486,7 +493,11 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
 
     // The snooze ends while the screen may stay open: wake at its end, and look again on every return to the app.
     var tick by remember { mutableStateOf(0) }
-    LaunchedEffect(Onboarding.leakUntil) { (Onboarding.leakUntil - System.currentTimeMillis()).takeIf { it > 0 }?.let { delay(it); tick++ } }
+    LaunchedEffect(Onboarding.leakUntil) {
+        life.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            (Onboarding.leakUntil - System.currentTimeMillis()).takeIf { it > 0 }?.let { delay(it); tick++ }
+        }
+    }
     val leakDue = remember(resumed, tick, Onboarding.leak, Onboarding.leakUntil) { Onboarding.leakDue }
     val leakShown = leakDue && on && !(vpn.alwaysOn && (vpn.lockdown || setup.usesProxy))
 
@@ -945,7 +956,12 @@ internal fun connectedLabel(elapsed: String, waiting: Int) = if (waiting == 0) "
 @Composable
 private fun Status(vpn: VpnState, switching: Boolean = false, waiting: Int = 0) {
     val on = vpn.phase == Phase.On
-    val now by produceState(System.currentTimeMillis(), on) { while (on) { value = System.currentTimeMillis(); delay(1000) } }
+    val life = LocalLifecycleOwner.current
+    val now by produceState(System.currentTimeMillis(), on) {
+        life.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (on) { value = System.currentTimeMillis(); delay(1000) }
+        }
+    }
     val elapsed = ((now - vpn.since) / 1000).coerceAtLeast(0).let { "%02d:%02d:%02d".format(it / 3600, it / 60 % 60, it % 60) }
     val label = if (switching) "Switching profile" else when (vpn.phase) {
         Phase.On -> connectedLabel(elapsed, waiting)
@@ -992,10 +1008,13 @@ private fun PowerButton(vpn: VpnState, busy: Boolean = false, onClick: () -> Uni
     }
     // Only a live connection turns, slowly.
     val turn = if (phase == Phase.On) rememberInfiniteTransition(label = "spin").animateFloat(0f, 360f, infiniteRepeatable(tween(40_000, easing = LinearEasing)), label = "turn") else null
+    val life = LocalLifecycleOwner.current
     val left by produceState(1f, phase, vpn.pausedUntil) {
-        while (phase == Phase.Paused && vpn.pausedUntil > vpn.pausedAt) {
-            value = ((vpn.pausedUntil - System.currentTimeMillis()).toFloat() / (vpn.pausedUntil - vpn.pausedAt)).coerceIn(0f, 1f)
-            delay(1000)
+        life.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (phase == Phase.Paused && vpn.pausedUntil > vpn.pausedAt) {
+                value = ((vpn.pausedUntil - System.currentTimeMillis()).toFloat() / (vpn.pausedUntil - vpn.pausedAt)).coerceIn(0f, 1f)
+                delay(1000)
+            }
         }
     }
     Box(

@@ -98,6 +98,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.APP
@@ -331,7 +334,15 @@ fun StatsScreen(ui: Ui) {
     var section by rememberSaveable { mutableStateOf<String?>(null) }
     var period by rememberSaveable { mutableIntStateOf(Period.Week.ordinal) }
     var tick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) { while (true) { delay(30_000); tick++ } }
+    val life = LocalLifecycleOwner.current
+    LaunchedEffect(life) {
+        var first = true
+        life.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (!first) tick++
+            first = false
+            while (true) { delay(30_000); tick++ }
+        }
+    }
     // A rate change clears the live series. Keep it through a brief look at another section.
     val live = showsLiveStats(section)
     var fast by remember { mutableStateOf(live) }
