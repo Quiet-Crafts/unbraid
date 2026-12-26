@@ -160,6 +160,16 @@ class TsDnsTest {
         assertSame(Unchanged, pub(null, t, "Running", null, live = false))
     }
 
+    /** A tailnet with more than 64 domains still answers the last one, even if NetBird has a rule for it too. */
+    @Test fun aLargeTailnetKeepsItsOwnNames() {
+        val many = (1..64).map { route("n$it.test", res("100.64.0.53", true)) }
+        val copy = TsDns.parse(report(*(many + route("z.test", res("100.64.0.53", true))).toTypedArray()))!!
+        val h = Home(tailscale = true, tsDns = copy, netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k")
+        val other = TsDnsRoute("z.test", listOf(TsDnsServer("100.101.0.53", true, false)))
+        for (home in listOf(h, h.copy(nbDns = listOf(other))))
+            assertEquals("100.64.0.53", DnsRules.answer("box.z.test", Setup(home = home))?.rule?.server)
+    }
+
     @Test fun aReportIsCapped() {
         val many = (1..TsDns.MAX_ROUTES + 6).map { route("n%03d.test".format(it), res("192.0.2.1")) }
         assertEquals(TsDns.MAX_ROUTES, TsDns.parse(report(*many.toTypedArray()))!!.routes.size)
@@ -169,7 +179,7 @@ class TsDnsTest {
 
     /**
      * The cap is the ordinary routes' own: an explicit reverse-lookup route keeps a list of its own, capped on its own and
-     * listed after theirs, so 64 ordinary ones plus a reverse one keep all 64 (the reverse one takes no place of theirs).
+     * listed after theirs, so a reverse one takes no place of theirs.
      */
     @Test fun anExplicitReverseRouteNeverTakesAnOrdinaryRoutesPlaceAtTheCap() {
         val srv = listOf(TsDnsServer("192.0.2.53", false, false))

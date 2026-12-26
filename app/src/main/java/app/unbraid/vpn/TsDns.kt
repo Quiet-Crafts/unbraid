@@ -19,7 +19,7 @@ object TsDns {
      * Ordinary routes a copy keeps; an explicit reverse-lookup route gets a place under a second cap of the same size.
      * [MAX_SERVERS] is the resolvers kept per route.
      */
-    const val MAX_ROUTES = 64
+    const val MAX_ROUTES = 256
     const val MAX_SERVERS = 4
     private const val MAX_ADDR = 255
     /** Reverse-lookup endings: auto-generated ones (no resolvers) are dropped; explicit ones (with resolvers) are kept and refused. */
