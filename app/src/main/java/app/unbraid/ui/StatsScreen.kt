@@ -314,6 +314,7 @@ fun StatsScreen(ui: Ui) {
     val view by produceState<View?>(null, period, tick, section) { value = withContext(Dispatchers.IO) { Stats.read { load(Period.entries[period], ui) } } }
     BackHandler(section != null) {
         section = when { section == "history" -> "speed"; section?.startsWith("history:") == true -> "speed:" + section!!.removePrefix("history:"); section?.startsWith("tunnel:") == true -> "tunnels"; section == "speed" -> "live"
+            section?.startsWith("flows:") == true -> "tunnel:" + section!!.removePrefix("flows:")
             section?.startsWith("speed:") == true -> "tunnel:" + section!!.removePrefix("speed:"); else -> null }
     }
     OnReselect(Tab.Stats) { section = null }
@@ -322,7 +323,9 @@ fun StatsScreen(ui: Ui) {
         CompositionLocalProvider(LocalScreen provides this) {
             val v = view
             val p = Period.entries[period]
-            val go = { to: String? -> section = to }
+            val go = { to: String? ->
+                section = if (to == "flows" && s?.startsWith("tunnel:") == true) "flows:" + s.removePrefix("tunnel:") else to
+            }
             // Pinned under the header while the section scrolls, on the page's ground so nothing shows through.
             val periodPicker: LazyListScope.() -> Unit = { stickyHeader(key = "period") { Box(Modifier.background(Ink.ground).padding(bottom = 4.dp)) { PeriodPicker(p) { period = it.ordinal } } } }
             when {
@@ -330,7 +333,7 @@ fun StatsScreen(ui: Ui) {
                 v == null -> Unit
                 s == "usage" -> Usage(v, p, periodPicker, go)
                 s == "live" -> Live(v, go)
-                s == "flows" -> Flows(ui, v, p, periodPicker, go)
+                s == "flows" || s.startsWith("flows:") -> Flows(ui, v, p, periodPicker, go, s.substringAfter("flows:", "").ifEmpty { null })
                 s == "journal" -> Journal(v, go)
                 s == "tunnels" -> Tunnels(v, p, periodPicker, go)
                 s.startsWith("tunnel:") -> Tunnel(v, p, s.removePrefix("tunnel:"), periodPicker, go)
@@ -660,16 +663,16 @@ private fun Live(v: View, go: (String?) -> Unit) {
 }
 
 @Composable
-private fun Flows(ui: Ui, v: View, p: Period, periodPicker: LazyListScope.() -> Unit, go: (String?) -> Unit) {
+private fun Flows(ui: Ui, v: View, p: Period, periodPicker: LazyListScope.() -> Unit, go: (String?) -> Unit, from: String?) {
     val name = { pkg: String -> if (pkg == BuildConfig.APPLICATION_ID) APP /* its own: speed tests, health checks */ else v.appNames[pkg] ?: appLabel(pkg, null, null) }
     val apps = v.apps.filter { it.second != DIRECT }
     val exits = v.byExit.map { it.first }.filter { it != DIRECT }
     val total = v.total.total.coerceAtLeast(1) // of all the data, as in Usage
     val biggest = v.byExit.firstOrNull { it.first != DIRECT }?.second?.total?.coerceAtLeast(1) ?: 1
-    var picked by rememberSaveable { mutableStateOf<String?>(null) }
-    val only = picked?.takeIf { it in exits } // an exit with no data in this period filters nothing
+    var picked by rememberSaveable { mutableStateOf(from) }
+    val only = picked?.takeIf { it == from || it in exits }
     var all by rememberSaveable { mutableStateOf(false) }
-    Section("flows", rangeLabel(p, LocalDate.now()), "Flows", flowsSub(apps.map { it.first }.distinct(), exits.size), back = { go(null) }) {
+    Section("flows", rangeLabel(p, LocalDate.now()), "Flows", flowsSub(apps.map { it.first }.distinct(), exits.size), back = { go(from?.let { "tunnel:$it" }) }) {
         periodPicker()
         if (apps.isEmpty()) { item { Empty("No data in this period yet.") }; return@Section }
         item(key = "lanesLabel") { SectionLabel(if (apps.any { it.first.startsWith(Stats.SITE) }) "Routes · data, their apps and websites" else "Routes · data and their apps") }
@@ -691,6 +694,7 @@ private fun Flows(ui: Ui, v: View, p: Period, periodPicker: LazyListScope.() -> 
                 item { FilterPill(null, "All", apps.map { it.first }.distinct().size, only == null) { picked = null; all = false } }
                 items(exits) { e -> FilterPill(v.exits[e], v.exits[e]?.name ?: e, apps.count { it.second == e }, only == e) { picked = e; all = false } }
             }
+            if (only != null && shown.isEmpty()) Empty("No data for ${v.exits[only]?.name ?: only} in this period.")
             Gap(10.dp)
         }
         val list = if (all) shown else shown.take(LIST)
