@@ -461,10 +461,20 @@ class ScreenTextTest {
 
     /** The running notice says the Home tunnel is paused, in the route list's own separator, and never names the Wi-Fi. */
     @Test fun runningNoticeSaysOnlyThatTheHomeTunnelIsPaused() {
-        assertEquals("Home  ·  NL default  ·  US 3", runningNoticeText("Home", listOf("NL default", "US 3"), homePaused = false))
-        assertEquals("Home  ·  NL default  ·  US 3  ·  Home tunnel paused", runningNoticeText("Home", listOf("NL default", "US 3"), homePaused = true))
-        assertEquals("Only selected apps", runningNoticeText(null, emptyList(), homePaused = false))
-        assertEquals("Only selected apps  ·  Home tunnel paused", runningNoticeText(null, emptyList(), homePaused = true))
+        val home = Setup(profile = "Home")
+        assertEquals("Home  ·  NL default  ·  US 3", runningNoticeText(home, listOf("NL default", "US 3"), homePaused = false))
+        assertEquals("Home  ·  NL default  ·  US 3  ·  Home tunnel paused", runningNoticeText(home, listOf("NL default", "US 3"), homePaused = true))
+        val direct = Setup(defaultRoute = DIRECT, routes = emptyList())
+        assertEquals("Direct default", runningNoticeText(direct, emptyList(), homePaused = false))
+        assertEquals("Direct default  ·  Home tunnel paused", runningNoticeText(direct, emptyList(), homePaused = true))
+    }
+
+    @Test fun theRunningNoticeNamesTheHomeNetworkWithoutAnExitRoute() {
+        val nb = Home(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k")
+        fun notice(h: Home) = runningNoticeText(Setup(defaultRoute = DIRECT, routes = emptyList(), home = h), emptyList(), false)
+        assertEquals("Direct default  ·  NetBird", notice(nb))
+        assertEquals("Direct default  ·  Tailscale", notice(Home(tailscale = true)))
+        assertEquals("Direct default  ·  Tailscale  ·  NetBird", notice(nb.copy(tailscale = true)))
     }
 
     @Test fun usedByRowsSayHowTheTunnelGoes() {

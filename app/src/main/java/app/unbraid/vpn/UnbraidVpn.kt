@@ -176,9 +176,11 @@ internal fun signOutKeepsVpn(phase: VpnState.Phase, rest: Setup) = phase == VpnS
  * The running notice's text: the profile in use, its routes by code ([routes]), and the paused Home tunnel. A Wi-Fi name
  * never goes in it: the notice shows on the lock screen.
  */
-internal fun runningNoticeText(profile: String?, routes: List<String>, homePaused: Boolean): String =
-    profile?.let { "$it  ·  " }.orEmpty() + routes.joinToString("  ·  ").ifEmpty { "Only selected apps" } +
+internal fun runningNoticeText(setup: Setup, routes: List<String>, homePaused: Boolean): String {
+    val shown = routes.ifEmpty { listOfNotNull("Direct default", "Tailscale".takeIf { setup.tailscale }, "NetBird".takeIf { setup.netbird }) }
+    return setup.profile?.let { "$it  ·  " }.orEmpty() + shown.joinToString("  ·  ") +
         if (homePaused) "  ·  Home tunnel paused" else ""
+}
 
 /** An app gets its own DNS allocation budget only when its OS owner is unambiguous. */
 internal fun individualDnsOwner(isApp: Boolean, uid: Int, serviceUid: Int, names: List<String>, routingNames: List<String>): Boolean =
@@ -2923,7 +2925,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val routes = setup.activeRoutes.map { r ->
             if (r.id == setup.defaultRoute) "${r.code} default" else "${r.code} ${setup.apps.count { it.value == r.id } + sites.count { it.value == r.id }}" // its apps and websites
         }
-        notice(runningNoticeText(setup.profile, routes, homePaused = trusted != null), keepAlert)
+        notice(runningNoticeText(setup, routes, homePaused = trusted != null), keepAlert)
     }
 
     /** The running notice says [text]; a problem alert from before goes, unless [keepAlert] says this change is no news. */
