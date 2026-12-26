@@ -33,6 +33,7 @@ import androidx.compose.runtime.State
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -81,6 +82,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -830,7 +832,9 @@ private fun Journal(v: View, go: (String?) -> Unit) {
                 Timeline(spans.map { (a, b, p) -> Triple((a - dayStart) / dayLen, (b - dayStart) / dayLen, p) },
                     "${hm(on.sumOf { it.second - it.first })} connected, ${pauses.size} $pause")
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { listOf("00", "06", "12", "18", "24").forEach { Text(it, style = Type.code.copy(fontSize = 12.sp), color = Ink.dim) } }
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) { listOf(Ink.good to "Connected", Ink.accent to "Paused", Ink.surfaceTop to "Off").forEach { (c, t) -> Legend2(c, t) } }
+                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Legend2("Connected", false); Legend2("Paused", true); Legend2("Off", null)
+                }
             }
         }
         item(key = "facts") {
@@ -852,8 +856,12 @@ private fun Journal(v: View, go: (String?) -> Unit) {
 }
 
 @Composable
-private fun Legend2(c: Color, t: String) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-    Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(c)); Text(t, style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim)
+private fun Legend2(t: String, paused: Boolean?) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Canvas(Modifier.size(20.dp)) {
+        drawRoundRect(Ink.surfaceTop, cornerRadius = CornerRadius(6.dp.toPx()))
+        if (paused != null) interval(0f, size.width, paused)
+    }
+    Text(t, style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim)
 }
 
 @Composable

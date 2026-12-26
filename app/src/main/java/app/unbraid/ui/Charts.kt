@@ -232,7 +232,13 @@ fun Heatmap(hours: List<Float>, selected: Int, weekdays: List<String>, months: M
     }
 }
 
-/** A day as a 24 h track: protected in green, paused in the accent; fractions of the day. */
+/** Connected along the top, pauses on a thinner track below it, here and in the key. */
+internal fun DrawScope.interval(x: Float, width: Float, paused: Boolean) {
+    val h = size.height * if (paused) 0.3f else 0.6f
+    drawRoundRect(if (paused) Ink.accent else Ink.good, Offset(x, if (paused) size.height - h else 0f), Size(width, h), CornerRadius(h / 2))
+}
+
+/** A day as a 24 h track; fractions of the day. */
 @Composable
 fun Timeline(spans: List<Triple<Float, Float, Boolean>>, summary: String) {
     val p by drawIn()
@@ -240,7 +246,7 @@ fun Timeline(spans: List<Triple<Float, Float, Boolean>>, summary: String) {
         val r = CornerRadius(6.dp.toPx())
         drawRoundRect(Ink.surfaceTop, cornerRadius = r)
         spans.forEach { (a, b, paused) ->
-            drawRoundRect(if (paused) Ink.accent else Ink.good, Offset(size.width * a, 0f), Size((size.width * (b - a) * p).coerceAtLeast(2f), size.height), r)
+            interval(size.width * a, (size.width * (b - a) * p).coerceAtLeast(2.dp.toPx()), paused)
         }
     }
 }
