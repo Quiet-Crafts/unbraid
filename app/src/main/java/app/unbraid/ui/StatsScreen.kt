@@ -772,12 +772,14 @@ private fun Lane(
             .selectable(selected, source, ripple(), role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Chip(ex)
-            Text(ex?.name ?: "?", style = Type.body, color = Ink.text, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(laneCount(apps.map { it.first }), style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim)
-            Text(bytesText(bytes), style = Type.code.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium), color = Ink.text)
-            Text("${sharePct(bytes, total)}%", style = Type.code.copy(fontSize = 12.sp), color = Ink.dim, maxLines = 1, modifier = Modifier.widthIn(min = 34.dp), textAlign = TextAlign.End)
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Chip(ex)
+                Text(ex?.name ?: "?", style = Type.body, color = Ink.text)
+            }
+            Text(laneCount(apps.map { it.first }), style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim, modifier = Modifier.align(Alignment.CenterVertically))
+            Text(bytesText(bytes), style = Type.code.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium), color = Ink.text, modifier = Modifier.align(Alignment.CenterVertically))
+            Text("${sharePct(bytes, total)}%", style = Type.code.copy(fontSize = 12.sp), color = Ink.dim, modifier = Modifier.align(Alignment.CenterVertically))
         }
         // Segments: the five biggest apps, fading, then the rest; the bar's length is the exit's data.
         Row(
