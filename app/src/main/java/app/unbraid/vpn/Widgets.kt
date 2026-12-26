@@ -241,7 +241,7 @@ object Widgets {
 
     private fun act(g: Glance) = when {
         g.held -> Act("Open $APP", "Open", R.drawable.ic_w_error, BAD_TINT, BAD, null)
-        g.phase == Phase.On && g.down > 0 -> Act("View route", "View", R.drawable.ic_w_error, BAD_TINT, BAD, null)
+        g.phase == Phase.On && g.down > 0 -> Act("View route", "View", R.drawable.ic_w_error, BAD_TINT, BAD, "routes")
         g.phase == Phase.On -> Act("Pause $PAUSE min", "Pause", R.drawable.ic_w_pause, TOP, TEXT, "pause")
         g.phase == Phase.Connecting -> Act("Connecting", "Connecting", R.drawable.ic_w_power, TOP, DIM, null)
         g.phase == Phase.Paused -> Act("Resume", "Resume", R.drawable.ic_w_power, ACCENT, ON_ACCENT, "connect")
@@ -293,12 +293,15 @@ object Widgets {
         setContentDescription(android.R.id.background, "$APP: ${headline(g).lowercase()}$routes${g.profile?.let { ", profile $it" }.orEmpty()}$ts. Open $APP")
         val open = open(ctx)
         setOnClickPendingIntent(android.R.id.background, open)
-        // Without VPN consent only the app can ask for it, so the button opens it too.
-        setOnClickPendingIntent(R.id.actionArea, a.does?.takeIf { VpnService.prepare(ctx) == null }?.let { d ->
+        val d = a.does
+        setOnClickPendingIntent(R.id.actionArea, when {
+            d == "routes" -> PendingIntent.getActivity(ctx, 4, routesIntent(ctx), PendingIntent.FLAG_IMMUTABLE)
+            // Without VPN consent only the app can ask for it.
+            d == null || VpnService.prepare(ctx) != null -> open
             // A pause drops every connection: asked first, in a window of its own.
-            if (d == "pause") PendingIntent.getActivity(ctx, 2, Intent(ctx, app.unbraid.ui.PauseActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-            else PendingIntent.getBroadcast(ctx, d.hashCode(), Intent(ctx, StatusWidget.Action::class.java).putExtra("do", d), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        } ?: open)
+            d == "pause" -> PendingIntent.getActivity(ctx, 2, Intent(ctx, app.unbraid.ui.PauseActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+            else -> PendingIntent.getBroadcast(ctx, d.hashCode(), Intent(ctx, StatusWidget.Action::class.java).putExtra("do", d), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        })
     }
 
     /** The header of the larger widgets: the state line, the headline, the profile tag and the labelled button. */
