@@ -304,7 +304,7 @@ class ManualTest {
         assertEquals(listOf("0.0.0.0/0"), full.allowedIps)
         val subnet = WgConf.parse(conf("10.0.0.0/24, 192.168.1.0/24"), "x")
         assertEquals(listOf("10.0.0.0/24", "192.168.1.0/24"), subnet.allowedIps)
-        rejects("only reaches 10.0.0.0/24, 192.168.1.0/24; import it under Settings → Home") { WgConf.requireFullTunnel(subnet) }
+        rejects("only reaches 10.0.0.0/24, 192.168.1.0/24; import it under Settings → Local & home access → Home WireGuard tunnel") { WgConf.requireFullTunnel(subnet) }
         // Ranges that together cover every IPv4 address are a full tunnel too, in any order, overlapping or not.
         for (all in listOf("0.0.0.0/1, 128.0.0.0/1", "128.0.0.0/1, 0.0.0.0/1", "0.0.0.0/2, 64.0.0.0/2, 128.0.0.0/2, 192.0.0.0/2", "0.0.0.0/1, 0.0.0.0/0", "0.0.0.0/1, 64.0.0.0/2, 128.0.0.0/1"))
             WgConf.requireFullTunnel(WgConf.parse(conf(all), "x"))

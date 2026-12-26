@@ -115,7 +115,7 @@ object WgConf {
             .sortedBy { it.first }.forEach { (start, end) -> if (start <= covered) covered = maxOf(covered, end) }
         require(covered >= 1L shl 32) {
             if (p.allowedIps.any { it.startsWith("0.0.0.0/") || it.startsWith("1.0.0.0/") }) "This config leaves out some addresses (private ranges, for example). Use a config whose AllowedIPs is 0.0.0.0/0 for an app's exit"
-            else "This config only reaches ${p.allowedIps.joinToString(", ")}; import it under Settings → Home instead"
+            else "This config only reaches ${p.allowedIps.joinToString(", ")}; import it under Settings → Local & home access → Home WireGuard tunnel instead"
         }
     }
 }
