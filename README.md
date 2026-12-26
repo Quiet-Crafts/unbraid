@@ -460,7 +460,9 @@ Google can still be recognised as online. Each site asked sees your own IP addre
 
 If you use NetBird, unbraid connects to its management server (NetBird's or your own), and to the signal, relay and
 STUN servers that one names. As NetBird's own app does, it tells the management server this phone's name there, its
-model, its Android version and its NetBird version.
+model, its Android version and its NetBird version. For a browser sign-in with a device code, unbraid contacts the
+identity provider over your phone's normal connection to get the code and check for approval, even before you open
+the sign-in page.
 
 unbraid reads the list of installed apps on the phone so you can assign routes, and that list never leaves the
 phone. To read the name of the Wi-Fi you're on, for Wi-Fi profiles or *Pause on trusted Wi-Fi*, unbraid needs

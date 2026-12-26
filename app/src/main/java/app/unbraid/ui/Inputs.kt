@@ -44,7 +44,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import app.unbraid.vpn.TsLogin
 import app.unbraid.vpn.UnbraidVpn
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -200,7 +199,7 @@ fun rememberTsLogin(controlUrl: String?, netbird: Boolean = false): (String) -> 
                     else -> pending = r
                 }
             } }
-        }, { cutOff = null }) {
+        }, { cutOff = null; if (netbird) app.unbraid.vpn.NbSignIn.cancel() }) {
             if (netbird) Text("Until sign-in, for up to 10 minutes, this browser uses your own IP. Website and local name rules still apply. In every app, the sign-in host and NetBird server bypass this exit, even with a website rule. Block still applies.")
             else Text("It goes through your Tailscale exit node, which doesn't work until you sign in. Until then, for ten minutes at most, this browser uses your normal connection and your own IP address, except for websites and local names with a rule of their own.")
         }
@@ -209,7 +208,7 @@ fun rememberTsLogin(controlUrl: String?, netbird: Boolean = false): (String) -> 
         Text("Tailscale gave no sign-in link. Your browser stays on its route. Check your connection and try again.")
     }
     pending?.let { r ->
-        Prompt("Open this sign-in link?", "Open", { pending = null; open(r) }, { pending = null }) {
+        Prompt("Open this sign-in link?", "Open", { pending = null; open(r) }, { pending = null; if (netbird) app.unbraid.vpn.NbSignIn.cancel() }) {
             Text("Your ${if (netbird) "NetBird" else "control"} server sent a sign-in link to ${r.destination}. Open it only if you trust that address.")
         }
     }
