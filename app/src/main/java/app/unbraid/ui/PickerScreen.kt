@@ -899,6 +899,7 @@ private fun BarButton(label: String, value: String, modifier: Modifier, onClick:
 @Composable
 private fun Chip(label: String, on: Boolean, tint: Color, onClick: () -> Unit) = FilterChip(
     selected = on, onClick = onClick, label = { Text(label, style = Type.sub.copy(color = Ink.text)) },
+    leadingIcon = if (on) ({ Icon(Icons.check, null, Modifier.size(18.dp), tint = Ink.text) }) else null,
     shape = RoundedCornerShape(12.dp),
     colors = FilterChipDefaults.filterChipColors(containerColor = Color.Transparent, selectedContainerColor = tint.copy(alpha = 0.2f)),
     border = FilterChipDefaults.filterChipBorder(true, on, borderColor = Ink.line, selectedBorderColor = Ink.tint(tint, 0.2f)),
