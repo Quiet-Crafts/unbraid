@@ -340,7 +340,7 @@ object Backup {
      * servers and the routes through them keep only what isn't secret ([withoutSecrets]), and the home peer is left out.
      */
     fun contents(s: Setup, keys: Boolean = true): Setup {
-        val clean = s.tidyAppSigners()
+        val clean = s.tidyAppSigners().trimmedServerNames()
         val c = clean.copy(home = Home(wg = s.home.wg), prefs = s.prefs.copy(stats = false), pristine = false,
             waitOverrides = emptyMap(), profiles = clean.saved.map { it.copy(waitOverrides = emptyMap()) },
             waiting = emptySet(), waitingUntil = 0, waitingEach = emptyMap(), version = VERSION, testing = emptySet())
@@ -611,6 +611,18 @@ object Backup {
     }
 }
 
+/** Older imports could cut a name just after a space. Trim it alike when saving and when matching this phone's copies. */
+private fun Setup.trimmedServerNames() = copy(
+    servers = servers.map { v ->
+        val n = v.name.trimEnd()
+        if (n == v.name) v else v.copy(wg = v.wg?.copy(name = n), ovpn = v.ovpn?.copy(name = n), ss = v.ss?.copy(name = n), socks5 = v.socks5?.copy(name = n))
+    },
+    routes = routes.map { r ->
+        val n = r.name.trimEnd()
+        if (n == r.name) r else r.copy(wg = r.wg?.copy(name = n), ovpn = r.ovpn?.copy(name = n), ss = r.ss?.copy(name = n), socks5 = r.socks5?.copy(name = n))
+    },
+)
+
 /** Refills a waiting server and all of its route copies. Editing a confirmed proxy also requires the exact record shown. */
 fun Setup.refilled(id: String, server: OwnServer, expectedProxy: OwnServer? = null): Setup? {
     val saved = servers.firstOrNull { it.id == id } ?: return null
@@ -776,7 +788,7 @@ internal fun Setup.restoredWithInstalls(backup: Setup, keepAs: String?, now: Lon
                                         installed: (String) -> InstallState): Setup? {
     val snapshot = HashMap<String, InstallState>()
     val read = { pkg: String -> snapshot.getOrPut(pkg) { installed(pkg) } }
-    val kept = resolveWaiting(now, read)
+    val kept = resolveWaiting(now, read).trimmedServerNames()
     return kept.mergeBackup(backup, keepAs, now, keys)?.resolveWaiting(now, read)
 }
 

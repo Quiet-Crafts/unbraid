@@ -573,6 +573,33 @@ class BackupTest {
         assertNotNull(Backup.strength("").second)
     }
 
+    @Test fun aServerNameCutAfterASpaceStillBacksUp() {
+        val name = "North Office Gateway for Video Meetings"
+        assertEquals(name, Manual.cleanName("$name A", 40))
+        val old = "$name "
+        val w = wg.copy(name = old); val o = ovpn.copy(name = old); val x = ss.copy(name = old)
+        val here = Setup(servers = listOf(OwnServer("a", wg = w), OwnServer("b", ovpn = o), OwnServer("c", ss = x)),
+            routes = listOf(Route("w", wg = w, own = "a"), Route("o", ovpn = o, own = "b"), Route("x", ss = x, own = "c")), defaultRoute = DIRECT)
+        for (keys in listOf(true, false)) {
+            val saved = Backup.read(Backup.export(here, "3.9.0", 0, keys)).setup
+            assertEquals(listOf(name, name, name), saved.servers.map { it.name })
+            assertEquals(listOf(name, name, name), saved.routes.map { it.name })
+        }
+        // Without keys, the same phone can still fill in OpenVPN and Shadowsocks, even when keeping the old profile.
+        val phone = here.copy(apps = mapOf("org.example.a" to "o", "org.example.b" to "x"))
+        val file = Backup.read(Backup.export(phone, "3.9.0", 0, keys = false))
+        for (keep in listOf(null, PREVIOUS)) {
+            val back = phone.restoredFrom(file.setup, keep, 0, file.keys)!!
+            Backup.valid(back)
+            assertEquals(o.copy(name = name), back.route("o")!!.ovpn)
+            assertEquals(x.copy(name = name), back.route("x")!!.ss)
+            assertEquals(2, back.servers.count { it.ovpn != null || it.ss != null })
+            assertTrue(back.route("w")!!.keyless)
+        }
+        val moved = phone.copy(servers = phone.servers.map { if (it.id == "c") it.copy(ss = x.copy(port = 8389)) else it })
+        assertTrue(moved.restoredFrom(file.setup, null, 0, file.keys)!!.route("x")!!.keyless)
+    }
+
     @Test fun shadowsocksAndWireguardRoundTrip() {
         assertEquals(ss, Manual.parseSs(Manual.ssLink(ss), ss.name))
         assertEquals(wg, WgConf.parse(WgConf.text(wg), wg.name))

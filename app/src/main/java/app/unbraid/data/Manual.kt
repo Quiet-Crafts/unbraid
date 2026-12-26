@@ -27,7 +27,7 @@ object Manual {
     private fun plain(raw: String) = raw.filterNot { it.isISOControl() || it in BIDI }.trim()
 
     /** [plain], cut to at most [max] characters people see, never in the middle of one. */
-    fun cleanName(raw: String, max: Int): String = plain(raw).takeGraphemes(max)
+    fun cleanName(raw: String, max: Int): String = plain(raw).takeGraphemes(max).trimEnd()
 
     /**
      * [plain] [raw] cut to at most [max] UTF-16 characters, the measure a saved name is held to, and never in the middle
