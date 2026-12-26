@@ -2227,6 +2227,10 @@ class CompilerTest {
         assertEquals("reject", RoutingProbe.connect(route, dns, "com.proxy", "printer.lan", kept = "fake"))
         // Any other name still goes straight out for it, its own resolver answering.
         assertEquals("direct", RoutingProbe.connect(route, dns, "com.proxy", "example.com", kept = "fake"))
+        // Nor to a name under NetBird's domain, kept from before NetBird was on.
+        val nb = Json.parseToJsonElement(Compiler.compile(socksInput(setup.copy(prefs = Prefs(), home = Home(netbird = true, nbManagementUrl = "https://api.netbird.io", nbPrivateKey = WgKeys.generate().private))))).jsonObject
+        assertEquals("reject", RoutingProbe.connect(nb["route"]!!.jsonObject, nb["dns"]!!.jsonObject, "com.proxy", "nas.netbird.cloud", kept = "fake"))
+        assertEquals("direct", RoutingProbe.connect(nb["route"]!!.jsonObject, nb["dns"]!!.jsonObject, "com.proxy", "example.com", kept = "fake"))
     }
 
     /** A tailnet suffix under a rule stays with the tailnet at the connection too: a stand-in an app kept for its names is refused. */

@@ -216,10 +216,10 @@ class SitesAdversarialTest {
         val text = javaClass.getResource("/shared_suffixes.txt")!!.readText()
         assertEquals(rules, text.lines().filter { it.isNotBlank() && !it.startsWith("//") }.toSet())
         assertEquals("// RULES: ${rules.size}", text.trimEnd().lines().last())
-        // Its endings of one label too, which nobody's NetBird server may answer; a home's own ("lan") is none of them.
-        val one = icann.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("//") && '.' !in it }.map { java.net.IDN.toASCII(it, java.net.IDN.ALLOW_UNASSIGNED).lowercase() }
-        assertEquals(one.toSet(), text.lines().single { it.startsWith("// ONE LABEL: ") }.removePrefix("// ONE LABEL: ").split(' ').toSet())
-        assertTrue(one.size > 1000 && one.all(Sites::shares))
+        // And the last label of every rule, which nobody's NetBird server may answer: "ck" too, written only as "*.ck", and "za", only as "co.za".
+        val roots = icann.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("//") }.map { java.net.IDN.toASCII(it.substringAfterLast('.'), java.net.IDN.ALLOW_UNASSIGNED).lowercase() }.toSet()
+        assertEquals(roots, text.lines().single { it.startsWith("// ONE LABEL: ") }.removePrefix("// ONE LABEL: ").split(' ').toSet())
+        assertTrue(roots.size > 1000 && roots.containsAll(listOf("bank", "ck", "za")) && roots.all(Sites::shares))
         for (own in listOf("lan", "home", "corp", "internal", "local")) assertFalse(own, Sites.shares(own))
         assertTrue(rules.size > 5000)
         assertTrue(text.startsWith(psl.lines().take(3).joinToString("\n"))) // the list's MPL-2.0 notice, word for word

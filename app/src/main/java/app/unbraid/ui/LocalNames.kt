@@ -228,7 +228,6 @@ internal fun tailnetRuleLine(
 ): String {
     val magic = Compiler.tsSuffix(reported)
     val own = setup.prefs.dnsRules.filter { Sites.under(route.names, it.names) }.maxByOrNull { it.names.length }
-    val nb = DnsRules.netbird(setup, unusable).firstOrNull { DnsRules.overrides(it, route.names) }
     return when {
         !setup.home.tailscale -> "Not used while Reach your tailnet is off"
         !setup.prefs.tailnetDns -> "Not used: the switch is off"
@@ -238,7 +237,6 @@ internal fun tailnetRuleLine(
         Compiler.tsDomains(setup.home, reported).any { Sites.under(route.names, it) } ->
             if (route.servers.isEmpty()) "${ANSWERED}Tailscale · ${liveState("ts", setup, vpn)}" else TS_ALREADY
         own != null -> "Your rule for ${own.names} is used instead"
-        nb != null -> "NetBird's rule for ${nb.names} is used instead"
         Sites.under(route.names, "ts.net") -> TS_ALREADY
         magic != null && Sites.under(route.names, magic) -> "Not applied: device names under $magic are off in Tailscale › Advanced"
         else -> compiledLine(route, setup, vpn, unusable, tailnetCopy(setup)?.confirmed != false)
@@ -286,6 +284,7 @@ private fun notApplied(names: String) = DnsRules.refusal(names)?.let { "Not appl
 /** [tailnetRuleLine] for one of NetBird's own rules. */
 internal fun netbirdRuleLine(route: TsDnsRoute, setup: Setup, vpn: VpnState, unusable: Set<String> = unusableRoutes(setup, vpn)): String {
     val own = setup.prefs.dnsRules.filter { Sites.under(route.names, it.names) }.maxByOrNull { it.names.length }
+    val ts = tailnetRules(setup, vpn, unusable).firstOrNull { Sites.under(route.names, it.names) }
     return when {
         !setup.home.netbird -> "Not used while Reach your NetBird network is off"
         !setup.prefs.netbirdDns -> "Not used: the switch is off"
@@ -293,6 +292,7 @@ internal fun netbirdRuleLine(route: TsDnsRoute, setup: Setup, vpn: VpnState, unu
         !route.applies -> notApplied(route.names) ?: TS_ALREADY
         setup.home.tailscale && Compiler.tsDomains(setup.home, vpn.tsSuffix).any { Sites.under(route.names, it) } -> TS_ALREADY
         own != null -> "Your rule for ${own.names} is used instead"
+        ts != null -> "Your tailnet's rule for ${ts.names} is used instead"
         else -> compiledLine(route, setup, vpn, unusable, confirmed = !setup.home.nbRefused, via = DnsRules.VIA_NB)
     }
 }
@@ -329,7 +329,7 @@ internal fun deleteTakeoverNote(
     if (after.home.tailscale && Compiler.tsDomains(after.home, reported).any { Sites.under(rule.names, it) }) return null
     val allAfter = DnsRules.all(after, reported, unusable)
     fun runs(r: DnsRule) = r !in after.prefs.dnsRules && r.via.isNotEmpty()
-    val nb = DnsRules.netbird(after, unusable)
+    val nb = DnsRules.netbird(after, unusable, reported)
     fun label(r: DnsRule) = if (r.server == DnsRules.TAILNET_DNS) "Tailscale" else r.server.ifEmpty { "NetBird" }
     fun whose(r: DnsRule) = if (r in nb) "NetBird's" else "Your tailnet's"
     val carved = DnsRules.carved(after, reported)?.takeIf { Sites.under(rule.names, it) }
@@ -344,9 +344,8 @@ internal fun deleteTakeoverNote(
 }
 
 /** The tailnet's rules after yours and NetBird's, as [DnsRules.all] runs them for [setup] now. */
-private fun tailnetRules(setup: Setup, vpn: VpnState) = unusableRoutes(setup, vpn).let { unusable ->
-    DnsRules.all(setup, vpn.tsSuffix, unusable).drop(setup.prefs.dnsRules.size + DnsRules.netbird(setup, unusable).size)
-}
+private fun tailnetRules(setup: Setup, vpn: VpnState, unusable: Set<String> = unusableRoutes(setup, vpn)) =
+    DnsRules.all(setup, vpn.tsSuffix, unusable).drop(setup.prefs.dnsRules.size + DnsRules.netbird(setup, unusable, vpn.tsSuffix).size)
 
 /**
  * The entrance row's line: how many rules the user has, how many active rules come from the tailnet and NetBird ([DnsRules.all]),
@@ -356,7 +355,7 @@ private fun tailnetRules(setup: Setup, vpn: VpnState) = unusableRoutes(setup, vp
 internal fun localNamesSummary(setup: Setup, vpn: VpnState): String {
     val rules = setup.prefs.dnsRules
     val tailnet = tailnetRules(setup, vpn)
-    val netbird = DnsRules.netbird(setup, unusableRoutes(setup, vpn))
+    val netbird = DnsRules.netbird(setup, unusableRoutes(setup, vpn), vpn.tsSuffix)
     // Rules through Tailscale or NetBird aren't counted as failing for the few seconds it is still coming up after a restart
     // ([starting]); a WireGuard rule's problem still is.
     val coming = starting("ts", setup, vpn)
@@ -377,7 +376,7 @@ internal fun localNamesSummary(setup: Setup, vpn: VpnState): String {
 /** What the Settings hub's Protection row adds: how many local names apply now (" · 5 local names"), or nothing. */
 internal fun localNamesHub(setup: Setup, vpn: VpnState): String {
     val n = setup.prefs.dnsRules.count { ruleState(it, setup, vpn) == APPLIED } +
-        (DnsRules.netbird(setup, unusableRoutes(setup, vpn)) + tailnetRules(setup, vpn)).count { tailnetCompiledApplies(it, setup, vpn) }
+        (DnsRules.netbird(setup, unusableRoutes(setup, vpn), vpn.tsSuffix) + tailnetRules(setup, vpn)).count { tailnetCompiledApplies(it, setup, vpn) }
     return when (n) {
         0 -> ""
         1 -> " · 1 local name"

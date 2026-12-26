@@ -4,6 +4,7 @@ import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
 import app.unbraid.data.DnsRule
 import app.unbraid.data.DnsRules
+import app.unbraid.data.Filters
 import app.unbraid.data.Home
 import app.unbraid.data.Location
 import app.unbraid.data.NbLink
@@ -14,6 +15,7 @@ import app.unbraid.data.SavedSites
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
 import app.unbraid.data.Sites
+import app.unbraid.data.TailnetDns
 import app.unbraid.data.TsDnsRoute
 import app.unbraid.data.TsDnsServer
 import app.unbraid.data.WgKeys
@@ -27,6 +29,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -95,6 +98,22 @@ class NetbirdRoutingTest {
         fun both(nb: String, ts: String) = input(setup.copy(home = home.copy(nbSuffixAllowed = nb, tailscale = true, tsControlUrl = "https://hs.example.org", tsSuffixAllowed = ts)), suffix = ts)
         both("example.net", "ts.example.net").let { assertEquals("dns-tailnet", asked(it, "nas.ts.example.net")); assertEquals("dns-netbird", asked(it, "nas.example.net")) }
         both("nb.example.net", "example.net").let { assertEquals("dns-netbird", asked(it, "nas.nb.example.net")); assertEquals("dns-tailnet", asked(it, "nas.example.net")) }
+        // A DNS filter named there is asked through the same one.
+        val filter = Filters.Dns(Filters.OWN, "Own", "", "nas.ts.example.net", "nas.ts.example.net")
+        both("example.net", "ts.example.net").setup.let {
+            assertEquals(Compiler.TS_TAG, Compiler.homeVia(it, filter))
+            assertEquals(Compiler.NB_TAG, Compiler.homeVia(it.copy(home = it.home.copy(tailscale = false)), filter))
+        }
+    }
+
+    /** A NetBird server's rule takes no name the tailnet's own rules answer: not that ending, not one under it, nor by a wider one. */
+    @Test fun itsRulesLeaveTheTailnets() {
+        fun route(names: String, server: String) = TsDnsRoute(names, listOf(TsDnsServer(server, true, false)))
+        val s = setup.copy(home = home.copy(tailscale = true, tsDns = TailnetDns("https://controlplane.tailscale.com", "t", "u", listOf(route("corp.example", "100.100.0.53"))),
+            nbDns = listOf(route("example", "100.101.0.53"), route("corp.example", "100.101.0.54"), route("x.corp.example", "100.101.0.55"), TsDnsRoute("y.corp.example", emptyList()))))
+        for (name in listOf("corp.example", "x.corp.example", "y.corp.example", "z.corp.example")) assertEquals(name, "100.100.0.53", DnsRules.answer(name, s)!!.rule.server)
+        assertEquals("100.101.0.53", DnsRules.answer("other.example", s)!!.rule.server)
+        assertEquals("100.101.0.55", DnsRules.answer("x.corp.example", s.copy(home = s.home.copy(tailscale = false)))!!.rule.server)
     }
 
     /** The networks the user set up come before what a NetBird server routes; its own network comes before the tailnet's range that holds it. */
@@ -133,6 +152,12 @@ class NetbirdRoutingTest {
         assertEquals(RestoreTraffic.REJECT, asked(down, "nas.corp.example"))
         assertEquals(RestoreTraffic.REJECT, kept(down, "nas.corp.example"))
         assertEquals(RestoreTraffic.REJECT, asked(input(s.copy(sites = mapOf("corp.example" to BLOCK))), "nas.corp.example"))
+        // Nor for a name under such a website, from a record or from a DNS server of NetBird's.
+        for (to in listOf(emptyList(), listOf(TsDnsServer("100.101.0.53", true, false)))) for (names in listOf("x.nas.corp.example", "*.nas.corp.example")) {
+            val under = down.setup.copy(home = home.copy(nbDns = listOf(TsDnsRoute(names, to))))
+            assertEquals(names, RestoreTraffic.REJECT, asked(input(under, blocked = setOf("nb")), "x.nas.corp.example"))
+            assertNotEquals(names, RestoreTraffic.REJECT, asked(input(under), "x.nas.corp.example"))
+        }
     }
 
     /** The most specific rule answers: the longest ending whatever a wildcard's mark adds, and a record before a rule for its very name. */

@@ -394,8 +394,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         /** The browser that connects directly until Tailscale is signed in, by the user's own yes; never saved. */
         val tsLoginApp = MutableStateFlow<String?>(null)
         internal const val LET_OUT_MS = 10 * 60_000L
-        /** Milliseconds between two reloads for a change of NetBird's networks. */
+        /** NetBird's networks come in a few steps as it connects, so its changes may reload the engine [NB_RELOADS] times within [NB_SPACING] milliseconds. */
         private const val NB_SPACING = 60_000L
+        private const val NB_RELOADS = 3
 
         /**
          * Lets browser [app] out for a Tailscale sign-in, for ten minutes at most, and gives the link to open there: the engine
@@ -2291,7 +2292,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private fun watchNetbird() {
         nbWatch = scope.launch {
             val me = coroutineContext[Job]
-            var askedAt = -NB_SPACING
+            val asked = ArrayDeque<Long>()
             var cached: Any? = null
             class Ask(val gen: Int, val account: String, val key: String?)
             while (true) {
@@ -2327,10 +2328,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     if (map != cached && raw != null && store.saveNbMap(ask.account, raw)) cached = map
                     // Only a change the engine's rules use (home access on): one that leaves the config as it is asks
                     // nothing. A reload restarts every tunnel, so a server that keeps changing its networks, or a reload
-                    // that didn't apply, gets one a minute.
-                    moved = movedNb() && SystemClock.elapsedRealtime() - askedAt >= NB_SPACING
+                    // that didn't apply, gets a few a minute.
+                    moved = movedNb() && (asked.size < NB_RELOADS || SystemClock.elapsedRealtime() - asked.first() >= NB_SPACING)
                 }
-                if (moved) { askedAt = SystemClock.elapsedRealtime(); reload() } // takes the lock itself
+                if (moved) { if (asked.size == NB_RELOADS) asked.removeFirst(); asked += SystemClock.elapsedRealtime(); reload() } // takes the lock itself
                 delay(5_000)
             }
         }

@@ -39,7 +39,7 @@ object Sites {
      */
     private val LINES by lazy { runCatching { Sites::class.java.getResourceAsStream("/shared_suffixes.txt")!!.bufferedReader().readLines() }.getOrNull() }
     private val SHARED by lazy { rules(LINES) }
-    /** The list's endings of one label ("com", "bank"), on one line of that file; null when the file is damaged. */
+    /** The last label of every rule of the list ("com", "bank", "ck" from "*.ck"), on one line of that file; null when the file is damaged. */
     private val ONE_LABEL by lazy { LINES?.takeIf { SHARED != null }?.firstNotNullOfOrNull { it.substringAfter("// ONE LABEL: ", "").ifEmpty { null } }?.split(' ')?.toHashSet() }
 
     /** Whether many unrelated websites share the ending [name], or that can't be told. */

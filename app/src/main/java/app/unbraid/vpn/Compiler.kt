@@ -451,8 +451,8 @@ object Compiler {
         // left to its own rule, as a blocked name under a routed website is blocked. A website a rule of yours answers is
         // no website rule any more, but it stays a block's exception (the block never sees a name a rule answers), unless
         // its own route can't run: then the block stands, as it would for the website's own rule. So it does for a website
-        // on such a route whose own name NetBird answers with a record.
-        val routed = runs.filter { it.first != BLOCK }.flatMap { (id, names) -> names.filter { n -> id !in refused || dnsRules.none { DnsRules.record(it) && DnsRules.covers(it, n) } } } +
+        // on such a route when NetBird answers its name, or one under it.
+        val routed = runs.filter { it.first != BLOCK }.flatMap { (id, names) -> names.filter { n -> id !in refused || dnsRules.none { DnsRules.netbird(it) && (DnsRules.covers(it, n) || Sites.under(it.names.removePrefix("*."), n)) } } } +
             @OptIn(SavedSites::class) (s.sites.filter { (n, id) -> id !in refused && Sites.off(n, id, s, reported = i.tsSuffix)?.by == Sites.Off.By.RULE }.keys)
         val except = { names: List<String> -> routed.filter { r -> names.any { r.endsWith(".$it") } } }
         // Where a saved website and an ending the tailnet's or the local network's lookup rule answers overlap (the website
@@ -823,6 +823,7 @@ object Compiler {
                         // A companion's own connection to a rule's name is refused: only the rule's tunnel may reach it,
                         // never the phone's resolver this rule gives the companion just below.
                         if (ruled) add(obj("package_name" to companionPackages, *named(dnsRules), "action" to "reject", "no_drop" to true))
+                        if (nbNames != null) add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(obj("package_name" to companionPackages), nbNames)), "action" to "reject", "no_drop" to true))
                         add(obj("inbound" to arr("tun"), "package_name" to companionPackages, "action" to "resolve", "server" to "local"))
                         add(obj("inbound" to arr("tun"), "package_name" to companionPackages, "outbound" to "direct"))
                     }
@@ -1019,7 +1020,7 @@ object Compiler {
 
     /**
      * The home tunnel that reaches DNS server [d], or null when it is out on the internet: the home WireGuard tunnel,
-     * NetBird or the tailnet for an address inside it, NetBird or the tailnet for a name their DNS answers ([nbAnswers],
+     * NetBird or the tailnet for an address inside it, NetBird or the tailnet for a name their DNS answers ([nbFirst],
      * [tsDomains]), or the tunnel of the name rule that answers it ([rule]). The same order as for an app's connection to
      * that address. The local network is left out: there the address is whoever holds it. [reported] is the tailnet domain
      * Tailscale gave.
@@ -1029,7 +1030,7 @@ object Compiler {
                 nb: NbNets = NbNets(),
                 rule: app.unbraid.data.DnsRule? = filterRule(s, d, reported)?.takeIf { it.placed }?.rule): String? = when {
         inHomeWg(s, d.ip) -> "home-wg"
-        nb.own?.let { within(d.ip, it) } == true || Filters.byName(d) && nbAnswers(s.home, d.ip.lowercase().trimEnd('.')) -> NB_TAG
+        nb.own?.let { within(d.ip, it) } == true || Filters.byName(d) && nbFirst(s.home, d.ip.lowercase().trimEnd('.'), tsDomains) -> NB_TAG
         s.home.tailscale && ((homeSubnets(s) + TAILNET).any { within(d.ip, it) } || Filters.byName(d) && tsDomains.any { Sites.under(d.ip, it) }) -> TS_TAG
         nb.routed.any { within(d.ip, it) } -> NB_TAG
         else -> when (rule?.via) { "wg" -> "home-wg"; DnsRules.VIA_NB -> NB_TAG; "ts", DnsRules.VIA_TAILNET -> TS_TAG; else -> null }
@@ -1169,6 +1170,10 @@ object Compiler {
 
     /** Whether NetBird answers [name] itself, a peer's or not ([nbDomains]). */
     fun nbAnswers(h: Home, name: String) = nbDomains(h).any { Sites.under(name, it) } && name !in nbHosts(h)
+
+    /** Whether NetBird answers [name] rather than the tailnet, whose domains are [ts]: the one with the domain further inside does. */
+    private fun nbFirst(h: Home, name: String, ts: List<String>) = nbAnswers(h, name) &&
+        (!h.tailscale || ts.none { t -> Sites.under(name, t) && nbDomains(h).none { it.length >= t.length && Sites.under(name, it) } })
 
     /** A domain NetBird may answer whole once the user says so, or null: never ts.net nor an ending many websites share. */
     private fun nbSuffix(raw: String?) = raw?.trim()?.lowercase()?.trim('.')?.takeIf { it.matches(DOMAIN) && !Sites.under(it, "ts.net") && !Sites.shares(it) }

@@ -111,8 +111,11 @@ object DnsRules {
     /** The tunnels a rule can go through: this phone's Tailscale, its NetBird, or its home WireGuard. */
     private val VIAS = setOf("ts", VIA_NB, "wg")
 
+    /** Whether [r] goes through NetBird, yours or one of its own. */
+    fun netbird(r: DnsRule) = r.via == VIA_NB || r.via == VIA_NB_OFF
+
     /** One of NetBird's own records, which it answers itself: it covers the names it is written with ([covers]), none under them. */
-    fun record(r: DnsRule) = r.server.isEmpty() && (r.via == VIA_NB || r.via == VIA_NB_OFF)
+    fun record(r: DnsRule) = r.server.isEmpty() && netbird(r)
 
     /** Whether [r] answers [name]: its names and every name under them; a [record] only its own, and "*.dev.lan" the names under dev.lan. */
     fun covers(r: DnsRule, name: String) = if (r.names.startsWith("*.")) name.endsWith(r.names.drop(1)) else if (record(r)) name == r.names else Sites.under(name, r.names)
@@ -141,17 +144,19 @@ object DnsRules {
      * tailnet is passed over. A damaged one ("") or a tailnet one the app can't use (IPv6, a name, another port) before
      * that, or none usable, refuses the names (no tunnel, as [FakePool] marks one): never a later public server.
      * Never throws: a bad copy only refuses names.
-     * NetBird's own ([netbird]) stand between yours and the tailnet's, by the same rules.
+     * NetBird's own ([netbird]) are listed between yours and the tailnet's.
      */
-    fun all(s: Setup, reported: String? = null, unusable: Set<String> = emptySet()): List<DnsRule> {
-        val own = s.prefs.dnsRules + netbird(s, unusable)
-        val copy = s.home.tsDns?.takeIf { s.prefs.tailnetDns && s.home.tailscale && TsDns.sameServer(s.home.tsControlUrl, it.controlUrl) } ?: return own
+    fun all(s: Setup, reported: String? = null, unusable: Set<String> = emptySet()) =
+        s.prefs.dnsRules + netbird(s, unusable, reported) + tailnets(s, reported, unusable)
+
+    private fun tailnets(s: Setup, reported: String?, unusable: Set<String>): List<DnsRule> {
+        val copy = s.home.tsDns?.takeIf { s.prefs.tailnetDns && s.home.tailscale && TsDns.sameServer(s.home.tsControlUrl, it.controlUrl) } ?: return emptyList()
         val tsNames = listOfNotNull("ts.net", Compiler.tsSuffix(reported))
-        return own + copy.routes.mapNotNull { r ->
+        return copy.routes.mapNotNull { r ->
             when {
                 // Explicit reverse-lookup routes fail closed; auto-generated ones (no resolvers) stay skipped.
                 TsDns.isReverse(r.names) -> DnsRule(r.names, "", "").takeIf { r.servers.isNotEmpty() }
-                r.applies && r.names != "." && own.none { overrides(it, r.names) } && tsNames.none { Sites.under(r.names, it) } ->
+                r.applies && r.names != "." && s.prefs.dnsRules.none { Sites.under(r.names, it.names) } && tsNames.none { Sites.under(r.names, it) } ->
                     tailnet(r, s, unusable, copy.confirmed).first
                 else -> null
             }
@@ -160,11 +165,12 @@ object DnsRules {
 
     /**
      * NetBird's own rules as [all] runs them: with "Use your NetBird network's rules" and Reach your NetBird network on, but
-     * for names a rule of yours covers. An explicit reverse lookup is refused, as a tailnet's is.
+     * for names a rule of yours or the tailnet's covers: a NetBird server never takes a name from either. An explicit
+     * reverse lookup is refused, as a tailnet's is.
      */
-    fun netbird(s: Setup, unusable: Set<String> = emptySet()): List<DnsRule> =
+    fun netbird(s: Setup, unusable: Set<String> = emptySet(), reported: String? = null): List<DnsRule> =
         if (!s.prefs.netbirdDns || !s.home.netbird || !s.home.netbirdReady) emptyList()
-        else s.home.nbDns.filter { r -> s.prefs.dnsRules.none { Sites.under(r.names, it.names) } }.mapNotNull {
+        else (s.prefs.dnsRules + tailnets(s, reported, unusable)).let { first -> s.home.nbDns.filter { r -> first.none { Sites.under(r.names, it.names) } } }.mapNotNull {
             if (TsDns.isReverse(it.names)) DnsRule(it.names, "", "") else if (it.applies) tailnet(it, s, unusable, !s.home.nbRefused, VIA_NB).first else null
         }
 

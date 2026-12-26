@@ -114,9 +114,10 @@ class LocalNamesTailnetTextTest {
         assertEquals("3 from NetBird", localNamesSummary(s, off))
         assertEquals(" · 2 local names", localNamesHub(s, runs))
         assertEquals("NetBird's rule (100.101.0.53) will be used instead.", deleteTakeoverNote(mine, own, null))
-        // The same names from both networks: NetBird's rule is the one used, and the tailnet's row says so.
+        // The same names from both networks: the tailnet's rule is the one used, and NetBird's row says so.
         val both = setupWith(inside).let { it.copy(home = it.home.copy(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k", nbDns = listOf(inside))) }
-        assertEquals("NetBird's rule for a.example is used instead", tailnetRuleLine(inside, both, on))
+        assertEquals("Your tailnet's rule for a.example is used instead", netbirdRuleLine(inside, both, runs))
+        assertTrue(tailnetRuleLine(inside, both, on).startsWith("Answered by "))
     }
 
     @Test fun aRestartingTailscaleSaysStartingNotOff() {
