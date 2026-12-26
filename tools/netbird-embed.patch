@@ -947,6 +947,86 @@ index 0000000..acd2ad4
 +	_, err = ping(short, nobody)
 +	require.Error(t, err)
 +}
+diff --git a/client/firewall/uspfilter/filter.go b/client/firewall/uspfilter/filter.go
+index 5e2ca62..bd2087f 100644
+--- a/client/firewall/uspfilter/filter.go
++++ b/client/firewall/uspfilter/filter.go
+@@ -936,11 +936,8 @@ func (m *Manager) filterOutbound(packetData []byte, size int) bool {
+ 	d := m.decoders.Get().(*decoder)
+ 	defer m.decoders.Put(d)
+ 
+-	if err := d.decodePacket(packetData); err != nil {
+-		return false
+-	}
+-
+-	if len(d.decoded) < 2 {
++	valid, fragment := m.isValidPacket(d, packetData)
++	if !valid {
+ 		return false
+ 	}
+ 
+@@ -952,6 +949,15 @@ func (m *Manager) filterOutbound(packetData []byte, size int) bool {
+ 		return false
+ 	}
+ 
++	// Only the first fragment carries the ports or echo ID needed to recognise the reply.
++	if fragment {
++		meta, ok := fragmentMetadata(d, srcIP, dstIP)
++		if ok && meta.offset == 0 && meta.proto != layers.IPProtocolTCP && d.decodeTransport(meta.proto, meta.l4payload) {
++			m.trackOutbound(d, srcIP, dstIP, packetData, size)
++		}
++		return false
++	}
++
+ 	switch d.decoded[1] {
+ 	case layers.LayerTypeUDP:
+ 		if m.udpHooksDrop(uint16(d.udp.DstPort), dstIP, packetData) {
+diff --git a/client/firewall/uspfilter/fragment_test.go b/client/firewall/uspfilter/fragment_test.go
+index 8f99864..3a72541 100644
+--- a/client/firewall/uspfilter/fragment_test.go
++++ b/client/firewall/uspfilter/fragment_test.go
+@@ -334,6 +334,41 @@ func TestFragment_ConntrackAllowsFirstFragment(t *testing.T) {
+ 		"trailing fragment of a tracked flow should pass")
+ }
+ 
++// At MTU 1280 the first fragment carries 1248 of a 1253-byte message after the UDP or echo header.
++func TestFragment_Outbound(t *testing.T) {
++	first := func(src, dst string, proto layers.IPProtocol, header gopacket.SerializableLayer) []byte {
++		t.Helper()
++		ip := &layers.IPv4{
++			Version: 4, IHL: 5, Length: 1276, TTL: 64, Id: 1, Protocol: proto,
++			SrcIP: net.ParseIP(src), DstIP: net.ParseIP(dst), Flags: layers.IPv4MoreFragments,
++		}
++		buf := gopacket.NewSerializeBuffer()
++		require.NoError(t, gopacket.SerializeLayers(buf, gopacket.SerializeOptions{}, ip, header, gopacket.Payload(make([]byte, 1248))))
++		return buf.Bytes()
++	}
++	t.Run("UDP", func(t *testing.T) {
++		m := newFragmentTestManager(t)
++		out := first(fragTestDst, fragTestSrc, layers.IPProtocolUDP, &layers.UDP{SrcPort: 12345, DstPort: 40000, Length: 1261})
++		reply := normalUDPPacket(t, 12345, 2)
++		// The same bytes in a later fragment are just data.
++		out[7] = 1
++		require.False(t, m.filterOutbound(out, len(out)))
++		require.True(t, m.filterInbound(reply, len(reply)))
++		out[7] = 0
++		require.False(t, m.filterOutbound(out, len(out)))
++		require.False(t, m.filterInbound(reply, len(reply)))
++	})
++	t.Run("echo", func(t *testing.T) {
++		m := newFragmentTestManager(t)
++		out := first(fragTestDst, fragTestSrc, layers.IPProtocolICMPv4, &layers.ICMPv4{TypeCode: layers.CreateICMPv4TypeCode(layers.ICMPv4TypeEchoRequest, 0), Id: 7})
++		require.False(t, m.filterOutbound(out, len(out)))
++		reply := first(fragTestSrc, fragTestDst, layers.IPProtocolICMPv4, &layers.ICMPv4{TypeCode: layers.CreateICMPv4TypeCode(layers.ICMPv4TypeEchoReply, 0), Id: 7})
++		require.False(t, m.filterInbound(reply, len(reply)))
++		last := trailingFragmentTo(t, fragTestDst, layers.IPProtocolICMPv4, 1, 157, false, 5)
++		require.False(t, m.filterInbound(last, len(last)))
++	})
++}
++
+ // TestFragment_RoutingDisabledDropsFragment verifies routed first fragments are
+ // dropped when routing is disabled.
+ func TestFragment_RoutingDisabledDropsFragment(t *testing.T) {
 diff --git a/client/firewall/uspfilter/log/log.go b/client/firewall/uspfilter/log/log.go
 index 03e7d48..1dde4ab 100644
 --- a/client/firewall/uspfilter/log/log.go
