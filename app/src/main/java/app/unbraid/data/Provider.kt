@@ -1,5 +1,6 @@
 package app.unbraid.data
 
+import android.os.SystemClock
 import app.unbraid.APP
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
@@ -303,10 +304,11 @@ object Plans {
 data class ImportGuide(val id: String, val name: String, val openVpn: Boolean, val where: String, val url: String, val note: String? = null)
 
 object Providers {
-    /** Provider id → when it was last signed in to (ms), in this process: its new key may still be spreading ([Provider.keySetup]). */
+    /** Provider id → sign-in or completed rotation on the elapsed clock. Only this process waits for [Provider.keySetup]. */
     val signedInAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    internal fun keyChanged(id: String) { signedInAt[id] = SystemClock.elapsedRealtime() }
     /** Providers whose key is still being set up at [now]. */
-    fun settingUp(now: Long = System.currentTimeMillis()) = signedInAt.filter { (id, t) -> now - t < (get(id)?.keySetup ?: 0) }.keys
+    fun settingUp(now: Long = SystemClock.elapsedRealtime()) = signedInAt.filter { (id, t) -> now - t < (get(id)?.keySetup ?: 0) }.keys
 
     /** A provider page setting's saved value, for choices made outside [Provider.connect]'s arguments; set by the app at start. */
     @Volatile var opt: (provider: String, key: String) -> String? = { p, k -> get(p)?.defaults?.get(k) }

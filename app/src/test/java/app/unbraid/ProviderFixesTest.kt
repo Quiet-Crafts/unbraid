@@ -1,5 +1,6 @@
 package app.unbraid
 
+import android.os.SystemClock
 import app.unbraid.data.AirVpn
 import app.unbraid.data.Catalog
 import app.unbraid.data.ExpressVpn
@@ -13,6 +14,7 @@ import app.unbraid.data.NordApi
 import app.unbraid.data.Pia
 import app.unbraid.data.Proton
 import app.unbraid.data.ProtonFree
+import app.unbraid.data.Providers
 import app.unbraid.data.Server
 import app.unbraid.data.Surfshark
 import app.unbraid.data.Windscribe
@@ -36,6 +38,24 @@ class ProviderFixesTest {
     private val key1 = "vOgsnvam/Xc6w8zfQeGcynOr8RMxYzpki3b0EaOkEoI="
     private val key2 = "PyLCXAQT8KkM4T+dUsOQfn+Ub3pGxfGlxkIApuig+hk="
     private val account = KeyProvider.Account(priv, listOf("10.2.0.2/32"), listOf("10.2.0.1"), 51820, 1420)
+
+    @Test fun keySetupUsesOnlyElapsedTime() {
+        val previous = Providers.signedInAt.toMap()
+        try {
+            SystemClock.overrideElapsedRealtime(5_000L)
+            Providers.keyChanged(Mullvad.id)
+            Providers.keyChanged(Ivpn.id)
+            assertFalse(Mullvad.id in Providers.settingUp())
+            SystemClock.overrideElapsedRealtime(94_999L)
+            assertTrue(Ivpn.id in Providers.settingUp())
+            SystemClock.overrideElapsedRealtime(95_000L)
+            assertFalse(Ivpn.id in Providers.settingUp())
+        } finally {
+            SystemClock.clearElapsedRealtime()
+            Providers.signedInAt.clear()
+            Providers.signedInAt.putAll(previous)
+        }
+    }
 
     // ---- load is shown only where it is real
 

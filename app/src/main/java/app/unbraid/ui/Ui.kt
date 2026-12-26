@@ -674,7 +674,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     private fun finishSignIn(location: Location) {
         val before = store.accounts.value.keys - location.provider
-        Providers.signedInAt[location.provider] = System.currentTimeMillis()
+        Providers.keyChanged(location.provider)
         // First provider on a fresh install: its placeholder route goes there. Nothing else moves.
         store.update { it.signedIn(location, before) }
         _signedIn.value = true
