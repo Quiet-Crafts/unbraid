@@ -233,6 +233,9 @@ class SitesTest {
         val nb = app.unbraid.data.Home(netbird = true, nbManagementUrl = "https://nb.example.org")
         assertTrue(s.copy(home = nb).directOnly)
         assertFalse(s.copy(home = nb.copy(nbPrivateKey = "k")).directOnly)
+        // Nor with a setup key no server has taken yet, nor once its server refuses this phone.
+        assertTrue(s.copy(home = nb.copy(nbPrivateKey = "k", nbNew = true)).directOnly)
+        assertTrue(s.copy(home = nb.copy(nbPrivateKey = "k", nbRefused = true)).directOnly)
         assertFalse(app.unbraid.vpn.glance(app.unbraid.vpn.VpnState(app.unbraid.vpn.VpnState.Phase.On), s).protects)
         assertEquals(emptyMap<String, List<String>>(), app.unbraid.ui.sitesBy(s))
         assertEquals("Direct · no apps elsewhere · 1 website, 1 not applied", summary(s, Profile("P", DIRECT, sites = s.sites)))
