@@ -97,6 +97,30 @@ index 0000000..31ced3a
 +func NetbirdSignOut(managementURL string, privateKey string) error {
 +	return embed.SignOut(context.Background(), managementURL, privateKey)
 +}
+diff --git a/experimental/libbox/netbird_test.go b/experimental/libbox/netbird_test.go
+new file mode 100644
+index 0000000..93e17aa
+--- /dev/null
++++ b/experimental/libbox/netbird_test.go
+@@ -0,0 +1,18 @@
++package libbox
++
++import (
++	"testing"
++
++	"google.golang.org/protobuf/reflect/protoreflect"
++	"google.golang.org/protobuf/reflect/protoregistry"
++)
++
++// NetBird's protocol files and the engine's own are both in the library: under one package name their types clash,
++// and Go's protobuf stops the app as the library loads.
++func TestProtoNames(t *testing.T) {
++	for _, name := range []string{"daemon.LogLevel", "netbrd.LogLevel"} {
++		if _, err := protoregistry.GlobalTypes.FindEnumByName(protoreflect.FullName(name)); err != nil {
++			t.Error(name, err)
++		}
++	}
++}
 diff --git a/include/registry.go b/include/registry.go
 index 9bb9220..6dcd4c6 100644
 --- a/include/registry.go

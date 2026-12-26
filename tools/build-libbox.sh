@@ -60,6 +60,19 @@ NB_PIN=499a86f4bc4795310ead5f06ecd5907e585acef4
 git -C "$WORK/netbird" checkout -q -f $NB_PIN && git -C "$WORK/netbird" clean -qfd
 [ "$(git -C "$WORK/netbird" rev-parse HEAD)" = $NB_PIN ] || { echo "netbird checkout is not v0.83.1"; exit 1; }
 git -C "$WORK/netbird" apply "$ROOT/tools/netbird-embed.patch"
+# NetBird's daemon.proto and sing-box's own protocol file are both proto package "daemon" and both define
+# daemon.LogLevel: Go's protobuf stops the app as the library loads. NetBird's is renamed, to a name of the same length
+# so the compiled-in description needs no other change. The service it describes is never run here.
+python3 - "$WORK/netbird/client/proto" <<'PY'
+import pathlib, sys
+proto = pathlib.Path(sys.argv[1])
+pb, grpc = proto / "daemon.pb.go", proto / "daemon_grpc.pb.go"
+text, package = pb.read_text(), r"\x12\x06daemon\x1a"
+if text.count(package) != 1:
+    sys.exit("NetBird's daemon.proto no longer reads as expected: check the rename of its package")
+pb.write_text(text.replace(package, r"\x12\x06netbrd\x1a").replace(".daemon.", ".netbrd."))
+grpc.write_text(grpc.read_text().replace('"/daemon.', '"/netbrd.').replace('"daemon.DaemonService"', '"netbrd.DaemonService"'))
+PY
 # Relative: an absolute path would end up in the built engine and differ between machines.
 # NetBird's Rosenpass needs an old fork of circl that would replace circl for the whole engine, IVPN's Kyber-1024 too.
 # Nothing here turns Rosenpass on, so the patch leaves it out and circl stays sing-box's.
@@ -78,44 +91,26 @@ done
 # Every other version follows from the pinned go.mod files; this lets the bind record their checksums.
 export GOFLAGS=-mod=mod
 TAGS=with_gvisor,with_wireguard,with_utls,with_tailscale,ts_omit_logtail,ts_omit_cachenetmap,ts_omit_ssh,ts_omit_drive,ts_omit_taildrop,ts_omit_webclient,ts_omit_doctor,ts_omit_capture,ts_omit_kube,ts_omit_aws,ts_omit_synology,ts_omit_bird,with_openvpn,badlinkname,tfogo_checklinkname0
-# NetBird's daemon.proto and sing-box's started_service.proto are both proto package "daemon" and both define
-# daemon.LogLevel. Go's protobuf panics on such a clash while the library loads (the app would crash at start), unless
-# told to only warn. Each side's generated code uses its own descriptors, so nothing reads the other's by that name.
-PROTO="-X google.golang.org/protobuf/reflect/protoregistry.conflictPolicy=warn"
-# The engine's packages initialised once on this host, as the phone does when it loads the library: a panic there, or
-# any name clash beyond that known one, stops the build here instead of on a phone.
-# The environment's own protobuf policy would override the flag: left out.
-out=$(env -u GOLANG_PROTOBUF_REGISTRATION_CONFLICT go test -count=1 -v -run '^$' -tags "$TAGS" -ldflags "$PROTO -checklinkname=0" ./experimental/libbox 2>&1) || { echo "$out"; echo "engine init failed"; exit 1; }
-# Each clash warning must be the known one, with both its origin lines, word for word. protobuf-go writes a plain or a
-# no-break space after "proto:" by a hash of the binary (so nobody matches its texts): both count as a space here.
-INIT_OUT="$out" python3 - <<'PY'
-import os, re, sys
-lines = os.environ["INIT_OUT"].replace("\u00a0", " ").splitlines()
-origin = ['\tpreviously from: "github.com/netbirdio/netbird/client/proto"', '\tcurrently from:  "github.com/sagernet/sing-box/daemon"']
-known = {'WARNING: proto: file "daemon/started_service.proto" has a name conflict over daemon.' + n
-         for n in ("LogLevel", "TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL", "PANIC")}
-known.add("WARNING: proto: enum daemon.LogLevel is already registered")
-bad, i = [], 0
-while i < len(lines):
-    l = lines[i]
-    if l.startswith("WARNING: proto:"):
-        if l not in known or lines[i + 1:i + 3] != origin:
-            bad.append(l)
-        i += 3 if lines[i + 1:i + 3] == origin else 1
-        continue
-    if re.match(r"\s+(previously|currently) from:", l):
-        bad.append(l)  # an origin line without its warning
-    i += 1
-if bad:
-    print("\n".join(bad) + "\na new protobuf name clash")
-    sys.exit(1)
-PY
+# The engine's packages initialised once on this host, as the phone does when it loads the library: a panic there (two
+# protocol files with one name, say) stops the build here instead of on a phone. The environment's own protobuf policy
+# could let such a clash pass: left out.
+out=$(env -u GOLANG_PROTOBUF_REGISTRATION_CONFLICT go test -count=1 -run '^TestProtoNames$' -tags "$TAGS" -ldflags -checklinkname=0 ./experimental/libbox 2>&1) || { echo "$out"; echo "engine init failed"; exit 1; }
+# That is this host's build of the engine: a protocol file that only Android's holds would be missed, so none may be.
+protos() {
+  local all
+  all=$(go list -deps -tags "$TAGS" -f '{{$p := .ImportPath}}{{range .GoFiles}}{{$p}}/{{.}}{{"\n"}}{{end}}' ./experimental/libbox) || return
+  grep '\.pb\.go$' <<<"$all" | sort || true
+}
+host=$(protos)
+phone=$(GOOS=android GOARCH=arm64 CGO_ENABLED=1 protos)
+only=$(comm -13 <(echo "$host") <(echo "$phone"))
+[ -z "$only" ] || { echo "$only"; echo "protocol files only Android's build holds: their names are not checked"; exit 1; }
 # Build beside the real AAR and swap only on success: a failed bind truncates its output file.
 OUT="$ROOT/app/libs/libbox.new.aar" # gomobile insists on the .aar suffix
 # Go marks freed heap pages for lazy release on Android. Use madvdontneed=1 so Android
 # stops counting them immediately instead of showing a huge app after heavy traffic until memory pressure.
 "$BIN/gomobile" bind -o "$OUT" -target android/arm64 -androidapi 33 -javapkg=io.nekohasekai -libname=box -trimpath -buildvcs=false \
-  -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.14.7 -X github.com/netbirdio/netbird/version.version=0.83.1 -X runtime.godebugDefault=multipathtcp=0,tlssha1=1,madvdontneed=1 $PROTO -checklinkname=0 -s -w -buildid=" \
+  -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.14.7 -X github.com/netbirdio/netbird/version.version=0.83.1 -X runtime.godebugDefault=multipathtcp=0,tlssha1=1,madvdontneed=1 -checklinkname=0 -s -w -buildid=" \
   -tags "$TAGS" ./experimental/libbox
 # The NDK's start-up object (crtbegin_so.o) carries the label of the compiler that built that NDK, and the macOS and
 # Linux NDKs differ in it, so the same source gave a different libbox.so on each. Drop that label (.comment, unused at
