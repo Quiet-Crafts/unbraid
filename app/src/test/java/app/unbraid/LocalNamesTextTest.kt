@@ -4,6 +4,7 @@ import app.unbraid.data.DnsRule
 import app.unbraid.data.DnsRules
 import app.unbraid.data.Home
 import app.unbraid.data.Prefs
+import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.data.TailnetDns
 import app.unbraid.data.TsDnsRoute
@@ -22,6 +23,7 @@ import app.unbraid.ui.saveError
 import app.unbraid.ui.serverError
 import app.unbraid.ui.tunnelNote
 import app.unbraid.ui.viaName
+import app.unbraid.vpn.NbStatus
 import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.VpnState.Phase
 import org.junit.Assert.assertEquals
@@ -85,6 +87,17 @@ class LocalNamesTextTest {
         // A peer that routes every address reaches any of them.
         val all = Setup(home = Home(wg = router.copy(allowedIps = listOf("0.0.0.0/0"))))
         assertEquals("Applied", ruleState(DnsRule("lan", "10.0.0.53", "wg"), all, on))
+    }
+
+    @Test fun aNetbirdExitDoesNotReachAPrivateServerOutsideItsNetworks() {
+        val rule = DnsRule("lan", "192.168.1.1", "nb")
+        val s = with(rule, setup = Setup(home = Home(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k"),
+            routes = listOf(Route("nb", nbExit = "exit")), apps = mapOf("com.browser" to "nb")))
+        val nb = NbStatus("running", network = "100.101.0.0/16")
+        assertEquals("exit", s.nbExit)
+        assertEquals("Not applied: 192.168.1.1 isn't reached through NetBird", ruleState(rule, s, on.copy(nb = nb)))
+        assertEquals("", localNamesHub(s, on.copy(nb = nb)))
+        assertEquals("Applied", ruleState(rule, s, on.copy(nb = nb.copy(routes = listOf("192.168.1.0/24")))))
     }
 
     @Test fun theEditSheetSaysWhyNamesEndingInThisWontResolve() {
