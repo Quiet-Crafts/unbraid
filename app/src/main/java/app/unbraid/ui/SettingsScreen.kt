@@ -261,10 +261,14 @@ internal fun filterChosen(f: app.unbraid.data.Filter, id: String, value: String 
 internal fun ownDnsSub(s: app.unbraid.data.Setup, reported: String? = null, nb: app.unbraid.vpn.NbStatus? = null): String {
     val d = s.prefs.filter.server()
     // NetBird's networks as the engine gets them ([app.unbraid.vpn.Compiler.compile]).
-    val via = { s: app.unbraid.data.Setup -> d?.let { app.unbraid.vpn.Compiler.homeVia(s, it, reported = reported, nb = app.unbraid.vpn.Compiler.nbHome(s, nb?.networks ?: app.unbraid.vpn.Compiler.NbNets())) } }
+    val networks = nb?.networks ?: app.unbraid.vpn.Compiler.NbNets()
+    val via = { s: app.unbraid.data.Setup -> d?.let { app.unbraid.vpn.Compiler.homeVia(s, it, reported = reported, nb = app.unbraid.vpn.Compiler.nbHome(s, networks)) } }
     val now = via(s)
     return s.prefs.filter.value + when {
         now == app.unbraid.vpn.Compiler.TS_TAG -> " · through Tailscale"
+        now == app.unbraid.vpn.Compiler.NB_TAG && d != null && s.home.nbFilter == d.ip &&
+            app.unbraid.vpn.Compiler.nbHome(s, networks).all.none { app.unbraid.vpn.Compiler.within(d.ip, it) } ->
+            " · through NetBird only · the route is gone, so choose another server or turn off Reach your NetBird network"
         now == app.unbraid.vpn.Compiler.NB_TAG -> " · through NetBird"
         now != null -> " · through your home tunnel"
         via(s.copy(home = s.home.copy(netbird = true))) == app.unbraid.vpn.Compiler.NB_TAG -> " · needs Reach your NetBird network on, under NetBird"

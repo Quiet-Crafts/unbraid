@@ -27,6 +27,7 @@ import app.unbraid.vpn.Compiler.NbNets
 import app.unbraid.vpn.FakePool
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -299,6 +300,25 @@ class NetbirdRoutingTest {
         val tag = asked(i, "www.example.com")
         val server = Json.parseToJsonElement(Compiler.compile(i)).jsonObject["dns"]!!.jsonObject["servers"].toString()
         assertTrue("$tag in $server", Json.parseToJsonElement(server).let { a -> (a as kotlinx.serialization.json.JsonArray).any { val o = it.jsonObject; o["tag"].toString() == "\"$tag\"" && o["detour"].toString() == "\"${Compiler.NB_TAG}\"" && "192.168.77.53" in o.toString() } })
+    }
+
+    /** A router that stops offering a subnet never hands the filter there to the phone's Wi-Fi. */
+    @Test fun filterSelectionFollowsNetworkUpdates() {
+        val filter = Filter(Filters.OWN, "192.168.77.53", routes = true, direct = true)
+        val s = setup.copy(defaultRoute = DIRECT, apps = mapOf("com.vpn" to "nl"), prefs = Prefs(lan = true, filter = filter))
+        val ran = input(s, NbNets("100.101.0.0/16", listOf("192.168.77.0/24")))
+        val saved = s.copy(home = home.copy(nbFilter = Compiler.nbFilter(ran)))
+        assertEquals(filter.value, saved.home.nbFilter)
+        val back = FakePool.restoreInput(ran, null, 0, 2 to "p", null, null, false, false, false, nbNets = NbNets()) { emptySet() }
+        for (i in listOf(ran, input(saved), input(saved, NbNets()), back)) {
+            val servers = config(i).servers
+            for (tag in listOf("dns-filter", "dns-r-nl")) assertEquals(tag, JsonPrimitive(Compiler.NB_TAG), servers.getValue(tag)["detour"])
+        }
+        // A filter that has only ever been on the LAN, another address, or Reach turned off.
+        assertNull(Compiler.nbFilter(input(s)))
+        assertNull(Compiler.nbFilter(input(s.copy(prefs = Prefs(filter = filter.copy(routes = false, direct = false))), ran.nbNets)))
+        for (local in listOf(s, saved.copy(prefs = s.prefs.copy(filter = filter.copy(value = "192.168.77.1"))),
+            saved.copy(home = saved.home.copy(netbird = false)))) assertNull(config(input(local)).servers.getValue("dns-filter")["detour"])
     }
 
     /** A sign-in page saved as a website on the NetBird exit skips that exit while it is open, and only then. */

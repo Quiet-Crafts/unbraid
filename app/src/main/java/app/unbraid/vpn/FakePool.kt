@@ -90,7 +90,7 @@ object FakePool {
         val sameNb = nbAccount == last.setup.home.nbAccount
         val nbGone = if (sameNb) emptySet() else last.setup.routes.filter { it.nbExit != null }.mapTo(HashSet()) { it.id }
         val home = (if (move) checked.home else checked.home.copy(tsSuffixAllowed = tsSuffixAllowed, nbSuffixAllowed = nbSuffixAllowed))
-            .let { if (sameNb) it else it.withoutNetbird() }.let { if (it.nbSignIn == nbSignIn) it else it.copy(nbSignInHost = null, nbSignInApp = null) }
+            .let { if (sameNb) it.copy(nbFilter = Compiler.nbFilter(last)) else it.withoutNetbird() }.let { if (it.nbSignIn == nbSignIn) it else it.copy(nbSignInHost = null, nbSignInApp = null) }
         val setup = checked.copy(home = home)
         val blockNetwork = if (move) last.lockdown || lockdown && last.socksBridges.isNotEmpty() else lockdown
         return Compiler.Input(setup, last.links - nbGone, last.selfPackage, blockNetwork, last.tsDir, last.cacheFile, if (move) last.tsSuffix else tsSuffix, probe,

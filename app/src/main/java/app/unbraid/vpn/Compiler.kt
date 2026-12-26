@@ -1059,6 +1059,16 @@ object Compiler {
     /** Whether IPv4 address [ip] lies in the NetBird network [i] routes to NetBird ahead of the tailnet's range. */
     internal fun inNetbird(i: Input, ip: String) = nbHome(i.setup, i.nbNets).own?.let { within(ip, it) } == true
 
+    /** The filter address to keep on NetBird when its map changes, never an address on the local network alone. */
+    internal fun nbFilter(i: Input): String? {
+        val s = i.setup
+        val f = s.prefs.filter
+        val d = f.server()?.takeIf { isPrivate(it.ip) } ?: return null
+        if (homeVia(s, d, nb = nbHome(s, i.nbNets)) != NB_TAG) return null
+        return d.ip.takeIf { s.home.nbFilter == it || f.routes && s.activeRoutes.any { r -> r.id !in i.blocked } ||
+            f.direct && s.defaultRoute == DIRECT || s.apps.any { (p, r) -> r == DIRECT && f.through(p) } }
+    }
+
     /**
      * The home tunnel that reaches DNS server [d], or null when it is out on the internet: the home WireGuard tunnel,
      * NetBird or the tailnet for an address inside it, NetBird or the tailnet for a name their DNS answers ([nbFirst],
@@ -1070,6 +1080,7 @@ object Compiler {
                 tsDomains: List<String> = if (reported != null) tsDomains(s.home, reported) else listOfNotNull(if (officialTs(s.home)) "ts.net" else s.home.tsSuffixAllowed),
                 nb: NbNets = NbNets(),
                 rule: app.unbraid.data.DnsRule? = filterRule(s, d, reported)?.takeIf { it.placed }?.rule): String? = when {
+        s.home.netbird && s.home.netbirdReady && s.home.nbFilter == d.ip -> NB_TAG
         inHomeWg(s, d.ip) -> "home-wg"
         nb.own?.let { within(d.ip, it) } == true || Filters.byName(d) && nbFirst(s.home, d.ip.lowercase().trimEnd('.'), tsDomains) -> NB_TAG
         s.home.tailscale && ((homeSubnets(s) + TAILNET).any { within(d.ip, it) } || Filters.byName(d) && tsDomains.any { Sites.under(d.ip, it) }) -> TS_TAG

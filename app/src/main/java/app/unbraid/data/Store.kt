@@ -447,7 +447,9 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
 
     /** Apply the same route cleanup, signer cleanup and reservations to an edit or restore. Caller holds [changing]. */
     private fun acceptedSetup(old: Setup, new: Setup): Setup? =
-        new.copy(home = new.home.trustFollowing(old.home)).tidy(old.routes.map { it.id }.toSet() - new.routes.map { it.id }.toSet())
+        new.copy(home = new.home.trustFollowing(old.home).let { h ->
+            if (h.nbFilter == null || h.netbird && h.netbirdReady && h.nbFilter == new.prefs.filter.server()?.ip) h else h.copy(nbFilter = null)
+        }).tidy(old.routes.map { it.id }.toSet() - new.routes.map { it.id }.toSet())
             .after(old).tidyAppSigners()
             .takeIf { next ->
                 if (next.conflictingNbExits(old)) {

@@ -274,6 +274,8 @@ data class Home(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val nbDns: List<TsDnsRoute> = emptyList(),
     /** Its server doesn't accept this phone any more: the names of [nbDns] are refused until NetBird runs again. */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val nbRefused: Boolean = false,
+    /** A private DNS filter reached through NetBird stays there even if its routing peer withdraws the network. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val nbFilter: String? = null,
 ) {
     /**
      * These settings with the pause kept only while [wg] is the same peer as in [old]: another peer (its public key
@@ -286,11 +288,11 @@ data class Home(
      * Before this phone is signed in: another management server gets neither the setup key nor the device key meant for
      * the last one, nor the domain the user let the last one answer under.
      */
-    fun nbServer(url: String?) = if (url == nbManagementUrl) this else copy(nbManagementUrl = url, nbSetupKey = null, nbPrivateKey = null, nbNew = false, nbSuffixAllowed = null, nbRefused = false)
+    fun nbServer(url: String?) = if (url == nbManagementUrl) this else copy(nbManagementUrl = url, nbSetupKey = null, nbPrivateKey = null, nbNew = false, nbSuffixAllowed = null, nbRefused = false, nbFilter = null)
     /** What a browser sign-in under way lets out past an exit that is down: its page, and its browser. */
     val nbSignIn get() = nbSignInHost to nbSignInApp
     /** Signed out of NetBird: its server, keys and rules go. */
-    fun withoutNetbird() = copy(netbird = false, nbManagementUrl = null, nbSetupKey = null, nbNew = false, nbPrivateKey = null, nbBrowserSignIn = null, nbSignInHost = null, nbSignInApp = null, nbHost = null, nbSuffixAllowed = null, nbDns = emptyList(), nbRefused = false)
+    fun withoutNetbird() = copy(netbird = false, nbManagementUrl = null, nbSetupKey = null, nbNew = false, nbPrivateKey = null, nbBrowserSignIn = null, nbSignInHost = null, nbSignInApp = null, nbHost = null, nbSuffixAllowed = null, nbDns = emptyList(), nbRefused = false, nbFilter = null)
     /** Which NetBird account (server and device) this is, without the key itself; null when signed out. */
     val nbAccount get() = if (!netbirdReady) null else java.security.MessageDigest.getInstance("SHA-256")
         .digest("$nbManagementUrl\n$nbPrivateKey".toByteArray()).take(12).joinToString("") { "%02x".format(it) }

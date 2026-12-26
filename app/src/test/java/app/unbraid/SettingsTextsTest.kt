@@ -43,6 +43,18 @@ class SettingsTextsTest {
         assertEquals("100.101.0.53 · needs Reach your NetBird network on, under NetBird", nbLine(false, exit = false))
     }
 
+    @Test fun ownDnsServerSaysWhenNetbirdLosesItsRoute() {
+        val ip = "192.168.1.53"
+        val s = app.unbraid.data.Setup(
+            home = app.unbraid.data.Home(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k", nbFilter = ip),
+            prefs = app.unbraid.data.Prefs(filter = Filter(app.unbraid.data.Filters.OWN, ip)))
+        val nb = app.unbraid.vpn.NbStatus("running", network = "100.101.0.0/16")
+        assertEquals("$ip · through NetBird", app.unbraid.ui.ownDnsSub(s, nb = nb.copy(routes = listOf("192.168.1.0/24"))))
+        assertEquals("$ip · through NetBird only · the route is gone, so choose another server or turn off Reach your NetBird network",
+            app.unbraid.ui.ownDnsSub(s, nb = nb))
+        assertEquals("$ip · not encrypted", app.unbraid.ui.ownDnsSub(s.copy(home = s.home.copy(nbFilter = null)), nb = nb))
+    }
+
     @Test fun netbirdSaysItsStateAndItsSignIn() {
         val runs = app.unbraid.vpn.NbStatus("running", management = true)
         assertEquals("Sign-in needed", netbirdSub(false, true, null))

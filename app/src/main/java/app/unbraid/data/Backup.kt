@@ -178,7 +178,7 @@ object Backup {
      */
     private fun netbird(s: Setup) = s.routes.any { it.nbExit != null } || s.prefs.dnsRules.any { it.via == "nb" } ||
         s.home.let { h -> h.netbird || h.nbNew || h.nbRefused || h.nbDns.isNotEmpty() || h.nbBrowserSignIn != null ||
-            listOf(h.nbManagementUrl, h.nbSetupKey, h.nbPrivateKey, h.nbHost, h.nbSuffixAllowed).any { it != null } }
+            listOf(h.nbManagementUrl, h.nbSetupKey, h.nbPrivateKey, h.nbHost, h.nbSuffixAllowed, h.nbFilter).any { it != null } }
 
     /** Only format 2 carries compact labels. Earlier readers can deserialize it and ask the user to update. */
     private fun expandWgLabels(c: Contents): Setup {

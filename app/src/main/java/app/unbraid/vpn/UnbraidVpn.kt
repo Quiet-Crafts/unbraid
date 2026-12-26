@@ -2324,6 +2324,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     ask.key?.takeIf { it == store.setup.value.home.nbSetupKey }?.let { used -> store.update { s -> if (s.home.nbSetupKey == used && s.home.nbAccount == ask.account) s.copy(home = s.home.copy(nbSetupKey = null, nbNew = false)) else s } }
                     // Its own DNS rules, saved before anything below may ask for a reload, so that one restart takes both.
                     st.dnsRoutes.let { dns -> if (dns != store.setup.value.home.nbDns || store.setup.value.home.nbRefused) store.update { s -> if (s.home.nbAccount == ask.account) s.copy(home = s.home.copy(nbDns = dns, nbRefused = false)) else s } }
+                    // Remember the running filter's way before replacing the map that gave it.
+                    lastInput?.let(Compiler::nbFilter)?.takeIf { ip -> store.setup.value.let { it.home.netbird && it.home.nbFilter != ip && it.prefs.filter.server()?.ip == ip } }?.let { ip ->
+                        store.update { s -> if (s.home.nbAccount == ask.account) s.copy(home = s.home.copy(nbFilter = ip)) else s }
+                    }
                     nbNets = st.networks
                     // Kept for the next start (routed from its first packet) and the picker; written only when it changed.
                     val map = listOf(ask.account, st.networks, st.exitNodes.map { it.id to it.name })

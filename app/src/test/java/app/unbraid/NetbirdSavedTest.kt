@@ -2,6 +2,8 @@ package app.unbraid
 
 import app.unbraid.data.Backup
 import app.unbraid.data.DnsRule
+import app.unbraid.data.Filter
+import app.unbraid.data.Filters
 import app.unbraid.data.Home
 import app.unbraid.data.Location
 import app.unbraid.data.Prefs
@@ -83,6 +85,26 @@ class NetbirdSavedTest {
             assertNull(kept.nbSuffixAllowed)
             assertNull(kept.tsSuffixAllowed)
         }
+    }
+
+    /** Only this phone remembers a filter reached through NetBird, until the server changes or Reach is turned off. */
+    @Test fun filterSelectionSurvivesRestart() {
+        val dir = tmp.newFolder()
+        val ip = "192.168.77.53"
+        val h = Home(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "A".repeat(43) + "=", nbFilter = ip)
+        val s = plain.copy(home = h, prefs = Prefs(filter = Filter(Filters.OWN, ip, routes = true)))
+        assertTrue(Store(dir) { key }.update { s })
+        val again = Store(dir) { key }
+        assertEquals(ip, again.setup.value.home.nbFilter)
+        assertEquals(13, again.setup.value.stamped.version)
+        assertNull(Backup.read(Backup.export(s, "3.5.0", 0)).setup.home.nbFilter)
+        assertTrue(again.update { it.copy(prefs = Prefs(filter = Filter(Filters.OWN, "192.168.77.1", routes = true))) })
+        assertNull(again.setup.value.home.nbFilter)
+        assertTrue(again.update { s })
+        assertTrue(again.update { it.copy(home = h.copy(netbird = false)) })
+        assertNull(again.setup.value.home.nbFilter)
+        assertNull(h.withoutNetbird().nbFilter)
+        assertNull(h.nbServer("https://other.example.org").nbFilter)
     }
 
     /**
