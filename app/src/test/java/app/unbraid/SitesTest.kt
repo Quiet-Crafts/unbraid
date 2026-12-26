@@ -351,8 +351,10 @@ class SitesTest {
         // A website under a blocked one keeps its own route: the most specific rule wins.
         assertEquals(siteState(setup.copy(sites = mapOf("api.example.com" to "us")), "api.example.com"), siteState(setup.copy(sites = mapOf("example.com" to app.unbraid.data.BLOCK, "api.example.com" to "us")), "api.example.com"))
         assertEquals("Blocked, no traffic", siteState(setup.copy(sites = mapOf("example.com" to app.unbraid.data.BLOCK)), "example.com"))
-        assertTrue(sitesNote(true).endsWith("Apps set to Direct are outside unbraid: websites opened in them aren't re-routed."))
+        assertTrue(sitesNote(true).endsWith("Website rules don't apply to Direct apps kept outside unbraid."))
         assertFalse("Direct" in sitesNote(false))
+        assertTrue(app.unbraid.ui.siteNote(app.unbraid.data.BLOCK)!!.contains("apps that pass through it, even on Direct"))
+        assertTrue(app.unbraid.ui.TourStop.Websites.body.startsWith("In apps that pass through unbraid"))
         // A route's row names its apps and websites while they fit, then counts them.
         assertEquals("No apps assigned", appsLabel(emptyList(), emptyMap()))
         assertEquals("Mail, example.com", appsLabel(listOf("org.mail"), mapOf("org.mail" to "Mail"), listOf("example.com")))
@@ -374,7 +376,7 @@ class SitesTest {
         assertEquals(listOf("api.example.com"), shownSites(s, "example", "us"))
         assertEquals(listOf("bank.example"), shownSites(s, "", DIRECT))
         assertTrue(shownSites(s, "nothing", null).isEmpty())
-        assertEquals("No websites yet. Add one to send it through a route of its own, in any browser or app." to false, emptySites(false, "", null))
+        assertEquals("No websites yet. Give one its own route in apps that pass through unbraid." to false, emptySites(false, "", null))
         assertEquals("No websites use Italy." to true, emptySites(true, "", "Italy"))
         assertEquals("No websites on Italy match \"x\"." to true, emptySites(true, "x", "Italy"))
         assertEquals("No websites match \"x\"." to false, emptySites(true, "x", null))

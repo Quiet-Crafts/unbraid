@@ -151,7 +151,7 @@ enum class TourStop(val tab: Tab, val title: String, val body: String) {
     DefaultRoute(Tab.Routes, "The default route", "Every app goes here unless you give it its own route. Tap it to change the location."),
     AddRoute(Tab.Routes, "Add a route", "The + button adds a route: your provider's countries, or your own servers, Tailscale and NetBird. It saves profiles too, and a profile can switch by itself on Wi-Fi or mobile data."),
     AppsList(Tab.Apps, "Choose per app", "$PICK_ROUTE Apps you move show on Routes."),
-    Websites(Tab.Apps, "Websites too", "Give a website its own route, in any browser. Its route beats the app's. Block works here too."),
+    Websites(Tab.Apps, "Websites too", "In apps that pass through $APP, a website's own route beats the app's. Block works here too."),
     StatsIntro(Tab.Stats, "Your numbers, if you want them", "Data per app, website and route, flows and speed tests. Off until you turn it on. Statistics stay on this phone; M-Lab publishes speed test results."),
     Connections(Tab.Settings, "Add connections", "Sign in to VPN providers or import servers here. Tailscale and NetBird each have their own row in Settings."),
     LocalHome(Tab.Settings, "Home and local", "Printers and casting stay reachable. Reach home through Tailscale, NetBird or your router's WireGuard."),

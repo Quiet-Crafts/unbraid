@@ -115,7 +115,7 @@ internal fun shortName(name: String) = if (name.length <= 56) name else name.tak
 /** Said under a website's choices when it is on Direct or on Block: what that means for every app. */
 internal fun siteNote(id: String) = when (id) {
     DIRECT -> "Direct: skips the VPN in every app that passes through $APP."
-    BLOCK -> "Block: apps that pass through $APP can't look this website up or reach it by name while it is connected. An app on Direct, or one using its own secure DNS, is not covered."
+    BLOCK -> "Block: while $APP is connected, apps that pass through it, even on Direct, can't look this website up or reach it by name. Apps using their own secure DNS aren't covered."
     else -> null
 }
 
@@ -127,8 +127,8 @@ internal fun siteError(s: Setup, raw: String): String? = if (raw.isBlank()) null
 }
 
 /** Said under the websites: what a rule covers and what it can't reach. [outside] = some app is left outside unbraid by Android. */
-internal fun sitesNote(outside: Boolean) = "A website's route beats its app's, and covers every address under it (example.com and www.example.com). " +
-    "A service that uses other addresses too needs each added. A browser set to its own secure DNS keeps its app's route." + if (outside) " Apps set to Direct are outside $APP: websites opened in them aren't re-routed." else ""
+internal fun sitesNote(outside: Boolean) = "In apps that pass through $APP, a website's route beats the app's and covers every address under it (example.com and www.example.com). " +
+    "A service that uses other addresses too needs each added. A browser set to its own secure DNS keeps its app's route." + if (outside) " Website rules don't apply to Direct apps kept outside $APP." else ""
 
 /**
  * The websites the list shows: those on route [filter] (null = all) whose address has [query] in it, grouped like the
@@ -142,7 +142,7 @@ internal fun shownSites(s: Setup, query: String, filter: String?): List<String> 
 
 /** The Websites list when nothing shows: why, and whether "Show all" brings websites back (a route filter hides them). */
 internal fun emptySites(any: Boolean, query: String, filter: String?): Pair<String, Boolean> = when {
-    !any -> "No websites yet. Add one to send it through a route of its own, in any browser or app." to false
+    !any -> "No websites yet. Give one its own route in apps that pass through $APP." to false
     filter != null -> (if (query.isEmpty()) "No websites use $filter." else "No websites on $filter match \"$query\".") to true
     else -> "No websites match \"$query\"." to false
 }
@@ -329,7 +329,7 @@ internal fun SiteSheet(setup: Setup, offered: List<Route>, reported: String?, on
                 Box(Modifier.size(48.dp).clip(RoundedCornerShape(16.dp)).background(Ink.accentContainer), contentAlignment = Alignment.Center) { Icon(Icons.link, null, Modifier.size(24.dp), tint = Ink.accent) }
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("Add website", style = Type.title.copy(fontSize = Type.headline.fontSize * 0.5f))
-                    Text("It goes through its own route, whatever app opens it", style = Type.caption, color = Ink.dim)
+                    Text("It gets its own route in apps that pass through $APP", style = Type.caption, color = Ink.dim)
                 }
             }
             Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
