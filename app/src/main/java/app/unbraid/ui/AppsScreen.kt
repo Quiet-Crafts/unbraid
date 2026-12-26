@@ -355,7 +355,8 @@ private fun FilterChip(label: String, dot: Color?, on: Boolean, direct: Boolean 
             Modifier.heightIn(min = 36.dp).clip(shape).background(bg).border(1.dp, edge, shape).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            if (direct) Icon(Icons.direct, null, Modifier.size(14.dp), tint = Ink.direct)
+            if (on) Icon(Icons.check, null, Modifier.size(16.dp), tint = Ink.text)
+            else if (direct) Icon(Icons.direct, null, Modifier.size(14.dp), tint = Ink.direct)
             else dot?.let { Box(Modifier.size(8.dp).clip(CircleShape).background(it)) }
             Text(label, style = Type.sub.copy(fontWeight = FontWeight.Medium), color = if (on) Ink.text else Ink.dim, maxLines = 1)
         }
