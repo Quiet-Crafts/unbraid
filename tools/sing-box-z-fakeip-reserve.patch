@@ -1,4 +1,4 @@
-Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
+Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-27:
 inside the low-water reserve of a fake-IP range (from the app's quarter-left watermark to the range's end, at most 4095 addresses)
 each Android app may take an eighth and the callers without an app identity a quarter between them, of the reserve's
 size when its first mapping was charged, at least one each, not of what is left (adapter/fakeip.go
@@ -8,14 +8,17 @@ survive a reload. No raw UID or package is saved, only a per-table transformed c
 counts for its own exchange only, shared for a bootstrap or another transport. A refusal answers SERVFAIL, writes
 nothing, is not trouble: counter, reserved block, forward and reverse mapping share one commit, no checkpoint left.
 
+The allocator serializes reservations and mapping writes. Commit each without waiting for a batch.
+
 Why: one app flooding lookups could use up the reserve the other apps still need (the patch's comment: "so that one
 app flooding lookups cannot use the reserve up for the others"). A refusal must cost no address, so a refused
 lookup rolls back its charge and writes neither a mapping nor a checkpoint.
 
 Tests: TestFakeIPReserveAcrossReload, TestFakeIPReserveSharedNamesAndFamilies, TestFakeIPReserveSizes,
 TestFakeIPReserveConcurrentSharedName, TestARefusedBlockIsNotSavedByTheOtherFamilysCheckpoint,
-TestFakeIPReserveFailureRollsBackMappingAndCharge, TestFakeIPCallerIsScopedToTheInboundExchange, and 8 more
-(dns/transport/fakeip/reserve_test.go, experimental/cachefile/fakeip_test.go, route/dns_caller_test.go).
+TestFakeIPReserveFailureRollsBackMappingAndCharge, TestFakeIPCallerIsScopedToTheInboundExchange, TestFakeIPAllocationSkipsBatchDelay, and 8 more
+(dns/transport/fakeip/reserve_test.go, experimental/cachefile/fakeip_test.go, experimental/cachefile/fakeip_update_test.go,
+route/dns_caller_test.go).
 
 diff --git a/adapter/dns.go b/adapter/dns.go
 index 2cd726e..246a4a7 100644
@@ -825,7 +828,7 @@ index 7d959f6..c5cd1bc 100644
  	}
  	return address, nil
 diff --git a/experimental/cachefile/fakeip.go b/experimental/cachefile/fakeip.go
-index e8d9b8f..98b3625 100644
+index e8d9b8f..0eaabd3 100644
 --- a/experimental/cachefile/fakeip.go
 +++ b/experimental/cachefile/fakeip.go
 @@ -2,7 +2,11 @@ package cachefile
@@ -840,15 +843,17 @@ index e8d9b8f..98b3625 100644
  	"net/netip"
  	"os"
  
-@@ -79,14 +83,18 @@ func (c *CacheFile) FakeIPRemoveMetadata() error {
+@@ -78,15 +82,19 @@ func (c *CacheFile) FakeIPRemoveMetadata() error {
+ // FakeIPReserve writes the position ahead of allocation, and only when the block (current, reservedEnd] holds no
  // mapping: an address that still names a domain is never handed out again, so nothing is ever deleted here.
  func (c *CacheFile) FakeIPReserve(metadata *adapter.FakeIPMetadata, current netip.Addr, reservedEnd netip.Addr) error {
- 	return c.fakeIPFailed(c.batch(func(tx *bbolt.Tx) error {
+-	return c.fakeIPFailed(c.batch(func(tx *bbolt.Tx) error {
 -		err := checkFakeIPRangeFree(tx, current, reservedEnd)
 -		if err != nil {
 -			return err
 -		}
 -		return putFakeIPMetadata(tx, metadata)
++	return c.fakeIPFailed(c.update(func(tx *bbolt.Tx) error {
 +		return reserveFakeIP(tx, metadata, current, reservedEnd)
  	}))
  }
@@ -864,13 +869,15 @@ index e8d9b8f..98b3625 100644
  // checkFakeIPRangeFree: the addresses (current, reservedEnd] name no domain.
  func checkFakeIPRangeFree(tx *bbolt.Tx, current netip.Addr, reservedEnd netip.Addr) error {
  	from, to := current.AsSlice(), reservedEnd.AsSlice()
-@@ -154,36 +162,124 @@ func putFakeIPMetadata(tx *bbolt.Tx, metadata *adapter.FakeIPMetadata) error {
+@@ -153,37 +161,125 @@ func putFakeIPMetadata(tx *bbolt.Tx, metadata *adapter.FakeIPMetadata) error {
+ }
  
  func (c *CacheFile) FakeIPStore(address netip.Addr, domain string) error {
- 	return c.fakeIPFailed(c.batch(func(tx *bbolt.Tx) error {
+-	return c.fakeIPFailed(c.batch(func(tx *bbolt.Tx) error {
 -		bucket, err := tx.CreateBucketIfNotExists(bucketFakeIP)
 -		if err != nil {
 -			return err
++	return c.fakeIPFailed(c.update(func(tx *bbolt.Tx) error {
 +		return storeFakeIP(tx, address, domain)
 +	}))
 +}
@@ -1304,4 +1311,53 @@ index 0000000..86e7f22
 +	_, err = client.Exchange(prior, fake, msg.Copy(), adapter.DNSQueryOptions{}, nil)
 +	require.NoError(t, err)
 +	require.Zero(t, <-fake.calls)
++}
+diff --git a/experimental/cachefile/fakeip_update_test.go b/experimental/cachefile/fakeip_update_test.go
+new file mode 100644
+index 0000000..841654e
+--- /dev/null
++++ b/experimental/cachefile/fakeip_update_test.go
+@@ -0,0 +1,43 @@
++package cachefile
++
++import (
++	"net/netip"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++)
++
++func TestFakeIPAllocationSkipsBatchDelay(t *testing.T) {
++	path := t.TempDir() + "/cache.db"
++	addr := netip.MustParseAddr("198.18.0.2")
++	synctest.Test(t, func(t *testing.T) {
++		c := open(t, path)
++		defer c.database().Close()
++		c.database().MaxBatchDelay = time.Minute
++		metadata := &adapter.FakeIPMetadata{Inet4Range: netip.MustParsePrefix("198.18.0.0/28"), Inet4Current: addr}
++		start := time.Now()
++		if err := c.FakeIPReserve(metadata, addr.Prev(), addr); err != nil {
++			t.Fatal(err)
++		}
++		if delay := time.Since(start); delay != 0 {
++			t.Errorf("reserve waited %v", delay)
++		}
++		start = time.Now()
++		if err := c.FakeIPStore(addr, "a.example"); err != nil {
++			t.Fatal(err)
++		}
++		if delay := time.Since(start); delay != 0 {
++			t.Errorf("store waited %v", delay)
++		}
++	})
++	c := open(t, path)
++	defer c.database().Close()
++	if m := c.FakeIPMetadata(); m == nil || m.Inet4Current != addr {
++		t.Fatal("missing reservation after reopen")
++	}
++	if name, ok := c.FakeIPLoad(addr); !ok || name != "a.example" {
++		t.Fatal("missing mapping after reopen")
++	}
 +}
