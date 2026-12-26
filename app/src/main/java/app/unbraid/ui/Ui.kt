@@ -369,7 +369,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** Signed-in provider accounts, keyed by provider id. */
     val accounts = store.accounts
     // A running VPN keeps its controls, also after its last provider signed out (its routes' apps wait blocked).
-    private val _signedIn = MutableStateFlow(store.accounts.value.isNotEmpty() || store.setup.value.routes.any { it.imported } || store.setup.value.servers.isNotEmpty() || store.setup.value.home.tailscale || store.setup.value.home.netbird || store.setup.value.home.netbirdReady || vpn.value.phase != VpnState.Phase.Off)
+    private val _signedIn = MutableStateFlow(store.hasSetup || vpn.value.phase != VpnState.Phase.Off)
     val signedIn = _signedIn.asStateFlow()
     private val _countries = MutableStateFlow<Map<String, List<app.unbraid.data.Country>>>(emptyMap())
     /** Server catalog per provider id. */
@@ -830,7 +830,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     /** Nothing left to route through: back to the first-run screen, but never by stopping a running VPN (its apps stay blocked). */
     private fun resetIfEmpty() {
-        if (vpn.value.phase == VpnState.Phase.Off && store.accounts.value.isEmpty() && store.setup.value.routes.none { it.imported } && store.setup.value.servers.isEmpty() && !store.setup.value.home.tailscale && !store.setup.value.home.netbird && !store.setup.value.home.netbirdReady) signOut()
+        if (vpn.value.phase == VpnState.Phase.Off && !store.hasSetup) signOut()
     }
 
     /** A new control server or auth key means a new node: drop the old Tailscale state and reconnect fresh. */

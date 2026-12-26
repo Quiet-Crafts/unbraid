@@ -1092,6 +1092,13 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     /** A Tailscale node is kept on this phone (sealed or from an older version), signed in or not. No decryption. */
     val tsStored get() = File(dir, TS_STATE).exists() || File(dir, TS_PLAIN).exists()
 
+    /** Back to first run only when nothing is left. Turning Reach off keeps the phone's name and sign-in. */
+    internal val hasSetup get() = setup.value.let { s ->
+        accounts.value.isNotEmpty() || s.routes.any { it.imported } || s.servers.isNotEmpty() ||
+            s.home.netbird || s.home.netbirdReady || s.home.nbHost != null ||
+            s.home.tailscale || s.home.tsAuthKey != null || tsStored || File(dir, TS_NAME).exists()
+    }
+
     /** Older versions left the state, and a cache of the tailnet map, in plaintext: sealed, and deleted only once sealed. */
     private fun migrateTs(): String {
         val plain = File(dir, TS_PLAIN).takeIf { it.exists() }?.readText() ?: return ""

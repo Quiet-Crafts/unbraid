@@ -1226,6 +1226,24 @@ class StoreTest {
         assertEquals("new", Store(dir) { key }.tsName)
     }
 
+    @Test fun signingOutOfOneNetworkLeavesTheOtherEvenWithReachOff() {
+        val dir = tmp.newFolder()
+        val s = Store(dir) { key }
+        val both = Home(nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k", tsAuthKey = "K")
+        s.update { Setup(routes = emptyList(), defaultRoute = DIRECT, home = both.withoutNetbird()) }
+        assertTrue(s.hasSetup)
+        s.update { app.unbraid.ui.withoutTailscale(it.copy(home = both)) }
+        assertTrue(s.hasSetup)
+        s.update { it.copy(home = it.home.withoutNetbird()) }
+        assertFalse(s.hasSetup)
+        assertTrue(s.saveTsName("my-phone", s.tsNameGen))
+        assertTrue(s.hasSetup)
+        s.forgetTsName()
+        File(dir, "tailscale").mkdir()
+        s.tsState = "{}"
+        assertTrue(Store(dir) { key }.hasSetup)
+    }
+
     /** Signing out of everything forgets the name: it named an identity this phone no longer has. */
     @Test fun signingOutOfEverythingForgetsTheName() {
         val dir = tmp.newFolder()
