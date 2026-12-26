@@ -2335,7 +2335,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     // Its own DNS rules, saved before the reload is asked for, so that one restart takes both; else they wait with its networks.
                     if (home.nbRefused || dns != home.nbDns && (moved || !movedNb())) store.update { s -> if (s.home.nbAccount == ask.account) s.copy(home = s.home.copy(nbDns = dns, nbRefused = false)) else s }
                 }
-                if (moved) reload() // takes the lock itself
+                if (moved) scope.launch { reload() } // not awaited: a slow provider never holds up the next poll
                 delay(5_000)
             }
         }
