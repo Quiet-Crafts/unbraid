@@ -848,7 +848,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 if (setup.tailscale) caption("Pick an exit node for a route in Routes. Reaching your home network through Tailscale is under Local & home access.")
                 // A Headscale server can name any domain: its devices' names answer apps only once the user allows that suffix.
                 val sfx = vpn.tsAnnounced?.takeIf { home.tailscale && !app.unbraid.vpn.Compiler.officialTs(home) }
-                if (sfx != null) advanced(advOpen, { advOpen = !advOpen }, "Device names under $sfx", listOfNotNull(
+                if (sfx != null) advanced(advOpen, { advOpen = !advOpen }, nbDomainSummary(sfx, home.tsSuffixAllowed == sfx), listOfNotNull(
                     sfx.let { d ->
                         val on = home.tsSuffixAllowed == d
                         Item("Device names under $d", if (on) "On · your server answers every lookup under $d" else "Off · allow to reach devices by name; your server then answers every lookup under $d",
