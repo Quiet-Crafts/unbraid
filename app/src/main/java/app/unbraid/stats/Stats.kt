@@ -364,7 +364,7 @@ object Stats {
     internal val _live = MutableStateFlow(Live())
     val live = _live.asStateFlow()
 
-    /** Stats is on screen with the app in the foreground: sample every second (live chart), else every 15 s. */
+    /** The foreground screen needs live samples every second. Otherwise record every 15 s. */
     @Volatile var watching = false
         set(v) { if (field != v) { field = v; post { Collector.retimeNow() } } }
 }

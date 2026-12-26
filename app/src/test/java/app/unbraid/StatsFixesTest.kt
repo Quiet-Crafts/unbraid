@@ -25,6 +25,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StatsFixesTest {
+    @Test fun onlyTheHubAndLiveUseFastSamples() {
+        assertTrue(app.unbraid.ui.showsLiveStats(null))
+        assertTrue(app.unbraid.ui.showsLiveStats("live"))
+        for (page in listOf("flows", "journal", "usage", "tunnels", "speed:x", "history")) {
+            assertFalse(app.unbraid.ui.showsLiveStats(page))
+        }
+    }
+
     @Test fun aRefusedCombinedRunHasNoReadings() {
         val legs = listOf(SpeedTest.Leg("a"), SpeedTest.Leg("b"))
         assertEquals(0, app.unbraid.ui.failedRunCount(legs))

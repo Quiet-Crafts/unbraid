@@ -317,6 +317,8 @@ private fun load(p: Period, ui: Ui, flows: Boolean): View {
     )
 }
 
+internal fun showsLiveStats(section: String?) = section == null || section == "live"
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun StatsScreen(ui: Ui) {
@@ -330,8 +332,14 @@ fun StatsScreen(ui: Ui) {
     var period by rememberSaveable { mutableIntStateOf(Period.Week.ordinal) }
     var tick by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) { while (true) { delay(30_000); tick++ } }
-    // Peaks and the live chart need one-second samples: only while Stats is on screen and the app in front.
-    LifecycleStartEffect(Unit) { Stats.watching = true; onStopOrDispose { Stats.watching = false } }
+    // A rate change clears the live series. Keep it through a brief look at another section.
+    val live = showsLiveStats(section)
+    var fast by remember { mutableStateOf(live) }
+    LaunchedEffect(live) {
+        if (!live && fast) delay(3_000)
+        fast = live
+    }
+    if (fast) LifecycleStartEffect(Unit) { Stats.watching = true; onStopOrDispose { Stats.watching = false } }
     val flows = needsAppNames(section)
     val view by produceState<View?>(null, period, tick, section) { value = withContext(Dispatchers.IO) { Stats.read { load(Period.entries[period], ui, flows) } } }
     BackHandler(section != null) {
