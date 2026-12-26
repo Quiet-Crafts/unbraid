@@ -221,8 +221,9 @@ fun TourOverlay(step: Int, appsShown: Boolean, inbound: Boolean, back: () -> Uni
             drawRoundRect(Ink.accent, hole.topLeft, hole.size, r, style = Stroke(2f.px()))
             val from = if (below) hole.bottom else hole.top
             val to = if (below) y else y + noteH
-            drawLine(Ink.accent, Offset(leaderX, from), Offset(leaderX, to), 2f.px())
-            drawCircle(Ink.accent, 4f.px(), Offset(leaderX, from))
+            val pointer = if (Ink.light) Ink.onAccent else Ink.accent
+            drawLine(pointer, Offset(leaderX, from), Offset(leaderX, to), 2f.px())
+            drawCircle(pointer, 4f.px(), Offset(leaderX, from))
         }
         val scroll = key(step) { rememberScrollState() }
         Column(
