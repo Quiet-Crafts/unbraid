@@ -212,6 +212,12 @@ internal fun weekSummary(days: List<String>, hours: List<Float>): String =
 /** [part] of [total] as a whole percent, rounded to the nearest. Every share on the Stats pages divides by the same total. */
 internal fun sharePct(part: Long, total: Long): Int = ((part * 100.0 / total.coerceAtLeast(1)) + 0.5).toInt()
 
+/** The ring and the bar leave Direct's share empty, so each route takes the share printed beside it. */
+internal fun flowParts(byExit: List<Pair<String, Stats.Bytes>>, color: (String) -> Color) =
+    byExit.filter { it.second.total > 0 }.sortedBy { it.first == DIRECT }.map { (id, b) ->
+        b.total.toFloat() to if (id == DIRECT) Color.Transparent else color(id)
+    }
+
 private fun bytesText(b: Long) = bytes(b).let { "${it.first} ${it.second}" }
 /** A live speed: kbps under 1 Mbps so small transfers don't read as zero. */
 private fun rate(bps: Long): Pair<String, String> = when {
@@ -480,7 +486,7 @@ private fun Hub(ui: Ui, v: View?, p: Period, recording: Boolean, periodPicker: L
                         val exits = v?.byExit?.filter { it.first != DIRECT }.orEmpty()
                         if (v == null || exits.isEmpty()) Text("No data yet", style = Type.sub, color = Ink.dim) else {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Ring(exits.map { (id, b) -> b.total.toFloat() to (v.exits[id]?.color ?: Ink.faint) }, "Share by route: " + exits.joinToString { (id, b) -> "${v.exits[id]?.name} ${bytesText(b.total)}" }, size = 56.dp, stroke = 8.dp)
+                                Ring(flowParts(v.byExit) { v.exits[it]?.color ?: Ink.faint }, "Share by route: " + exits.joinToString { (id, b) -> "${v.exits[id]?.name} ${bytesText(b.total)}" }, size = 56.dp, stroke = 8.dp)
                                 Column {
                                     // Apps only: a website with a route of its own is no app.
                                     Num(v.apps.filter { it.second != DIRECT && !it.first.startsWith(Stats.SITE) }.map { it.first }.distinct().size.toString(), "apps", 26)
@@ -679,7 +685,7 @@ private fun Flows(ui: Ui, v: View, p: Period, periodPicker: LazyListScope.() -> 
         // The exits' shares of all data, as one thin bar.
         item(key = "share") {
             Row(Modifier.padding(horizontal = Gutter).padding(bottom = 10.dp).fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp)), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                exits.forEach { e -> Box(Modifier.weight(v.byExit.first { it.first == e }.second.total.coerceAtLeast(1).toFloat()).fillMaxHeight().background(v.exits[e]?.color ?: Ink.faint)) }
+                flowParts(v.byExit) { v.exits[it]?.color ?: Ink.faint }.forEach { (bytes, color) -> Box(Modifier.weight(bytes).fillMaxHeight().background(color)) }
             }
         }
         items(exits.size, key = { "lane:" + exits[it] }) { i ->

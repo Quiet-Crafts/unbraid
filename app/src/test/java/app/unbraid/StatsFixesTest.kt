@@ -1,9 +1,12 @@
 package app.unbraid
 
+import androidx.compose.ui.graphics.Color
+import app.unbraid.data.DIRECT
 import app.unbraid.stats.SpeedTest
 import app.unbraid.stats.Stats
 import app.unbraid.ui.appLabel
 import app.unbraid.ui.dataSummary
+import app.unbraid.ui.flowParts
 import app.unbraid.ui.heatAlpha
 import app.unbraid.ui.heatSummary
 import app.unbraid.ui.weekSummary
@@ -87,6 +90,12 @@ class StatsFixesTest {
         assertEquals(75, sharePct(6_000_000_000, 8_000_000_000))
         assertEquals(67, sharePct(2, 3)) // 66.7, not 66
         assertEquals(0, sharePct(0, 0))
+    }
+
+    @Test fun theRingAndBarLeaveDirectsShareEmpty() {
+        val parts = flowParts(listOf(DIRECT to Stats.Bytes(0, 90), "r1" to Stats.Bytes(4, 6))) { Color.White }
+        assertEquals(listOf(10f to Color.White, 90f to Color.Transparent), parts)
+        assertEquals(10, sharePct(parts.first().first.toLong(), parts.sumOf { it.first.toLong() }))
     }
 
     @Test fun removedUidOnlyAndSharedAppsAreNamedPlainly() {
