@@ -148,15 +148,8 @@ class SettingsTextsTest {
         assertTrue(taildropRow(true, false, true, false, false)!!.sub.contains("Send and receive"))
     }
 
-    /** A self-hosted network's own domain is asked about; NetBird's and the tailnet's never are. */
-    @Test fun netbirdAsksOnlyForADomainOfItsOwnServer() {
-        assertEquals("corp.example.com", app.unbraid.ui.nbAskedDomain("Corp.Example.com.", null))
-        for (d in listOf(null, "", "corp", "netbird.cloud", "netbird.selfhosted", "a.netbird.cloud", "tail1234.ts.net", "ts.net"))
-            assertNull(d, app.unbraid.ui.nbAskedDomain(d, null))
-        assertNull(app.unbraid.ui.nbAskedDomain("corp.example.com", "example.com"))
-        assertNull(app.unbraid.ui.nbAskedDomain("example.com", "team.example.com")) // it would cover the tailnet
-        assertNull(app.unbraid.ui.nbAskedDomain("example.com", null, "team.example.com"))
-        assertEquals("corp.example.org", app.unbraid.ui.nbAskedDomain("corp.example.org", "team.example.com"))
+    /** The switch for a self-hosted network's own domain says what it does ([app.unbraid.vpn.Compiler.nbSuffixAsk] says when there is one). */
+    @Test fun netbirdsDomainSwitchSaysWhatItDoes() {
         assertEquals("Device names under corp.example.com · Off", app.unbraid.ui.nbDomainSummary("corp.example.com", false))
         assertEquals("Device names under corp.example.com · On", app.unbraid.ui.nbDomainSummary("corp.example.com", true))
         assertTrue(app.unbraid.ui.nbDomainSub("corp.example.com", false).startsWith("Off · turn on"))

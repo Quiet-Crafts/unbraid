@@ -170,9 +170,15 @@ object DnsRules {
      */
     fun netbird(s: Setup, unusable: Set<String> = emptySet(), reported: String? = null): List<DnsRule> =
         if (!s.prefs.netbirdDns || !s.home.netbird || !s.home.netbirdReady) emptyList()
-        else (carved(s, reported) to fromTailnet(s, reported, unusable)).let { (cut, ts) -> s.home.nbDns.filter { r -> val n = r.names.removePrefix("*.")
-            s.prefs.dnsRules.none { Sites.under(r.names, it.names) } && ts.none { Sites.under(n, it.names) && !(cut != null && Sites.under(cut, it.names) && Sites.under(n, cut)) }
-        } }.mapNotNull {
+        else (carved(s, reported) to fromTailnet(s, reported, unusable)).let { (cut, ts) ->
+            fun ends(r: TsDnsRoute) = r.names.removePrefix("*.")
+            fun mine(n: String) = s.prefs.dnsRules.any { Sites.under(n, it.names) }
+            val kept = s.home.nbDns.filter { r -> !mine(r.names) && ts.none { Sites.under(ends(r), it.names) && !(cut != null && Sites.under(cut, it.names) && Sites.under(ends(r), cut)) } }
+            // The part of a rule the tailnet's leaves stays NetBird's; a wildcard record, which can't be cut, refuses it.
+            val rest = cut?.takeIf { !mine(it) }?.let { c -> s.home.nbDns.filter { Sites.under(c, ends(it)) && (it.servers.isNotEmpty() || it.names.startsWith("*.")) }.maxByOrNull { ends(it).length }
+                ?.takeIf { it !in kept }?.let { it.copy(names = c, servers = it.servers.ifEmpty { listOf(TsDnsServer("", true, false)) }) } }
+            kept + listOfNotNull(rest)
+        }.mapNotNull {
             if (TsDns.isReverse(it.names)) DnsRule(it.names, "", "") else if (it.applies) tailnet(it, s, unusable, !s.home.nbRefused, VIA_NB).first else null
         }
 

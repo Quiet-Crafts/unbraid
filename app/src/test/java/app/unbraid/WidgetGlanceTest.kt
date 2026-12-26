@@ -190,6 +190,8 @@ class WidgetGlanceTest {
         assertEquals(true to Glance.Ts.Down, tag(nb, "failed"))
         assertEquals(true to Glance.Ts.Idle, tag(nb, "starting"))
         assertEquals(true to Glance.Ts.Idle, tag(nb, null, phase = Phase.Off))
+        // Still trying a server it can't reach: down, not on its way up.
+        assertEquals(Glance.Ts.Down, glance(VpnState(Phase.On, nb = app.unbraid.vpn.NbStatus("starting", error = "dial tcp: i/o timeout")), nb).ts)
         assertEquals(false to Glance.Ts.Up, tag(both, "running", "Running"))
         assertEquals(true to Glance.Ts.Down, tag(both, "failed", "Running"))
         assertEquals(false to Glance.Ts.Down, tag(both, "failed", "NeedsLogin"))

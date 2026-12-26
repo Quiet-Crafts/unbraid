@@ -246,11 +246,11 @@ class BackupAdversarialTest {
             Character.getType(it) == Character.LINE_SEPARATOR.toInt() || Character.getType(it) == Character.PARAGRAPH_SEPARATOR.toInt() } && app.unbraid.data.graphemes(t) <= Backup.SHOWN) }
         for (n in listOf("Den\u0000Haag\n", "‮Haag⁦", "Ha\u200Bag\uFEFF", "Den\u2028Haag\u2029", "x".repeat(10_000))) {
             val l = Location("mullvad", countryCode = "S$n", country = "Sweden$n", city = n, region = "se-got", pinned = evil.copy(name = n, city = n, country = n))
-            val b = phone.copy(routes = phone.routes + Route("p", l) + Route("t", tsExit = "100.101.102.103", tsName = n), favorites = listOf(l))
+            val b = phone.copy(routes = phone.routes + Route("p", l) + Route("t", tsExit = "100.101.102.103", tsName = n) + Route("nb", nbExit = "exit-home", nbName = n), favorites = listOf(l))
             for (keys in listOf(true, false)) for (keep in listOf(null, PREVIOUS)) {
                 val c = Backup.read(Backup.export(b, "3.0.2", 0, keys))
                 val r = phone.restoredFrom(c.setup, keep, 0, c.keys)!!
-                val texts = (r.routes.map { it.loc } + r.favorites).flatMap { listOfNotNull(it.pinned).flatMap { p -> listOf(p.city, p.country) } } + r.routes.map { it.tsName }
+                val texts = (r.routes.map { it.loc } + r.favorites).flatMap { listOfNotNull(it.pinned).flatMap { p -> listOf(p.city, p.country) } } + r.routes.map { it.tsName } + r.routes.map { it.nbName }
                 assertTrue(texts.filterNot(clean).toString().take(200), texts.all(clean))
                 assertEquals(listOf("Sweden$n", n, n), r.route("p")!!.loc.let { listOf(it.country, it.city, it.pinned!!.name) })
                 assertEquals("se-got", r.route("p")!!.loc.region)
@@ -414,6 +414,8 @@ class BackupAdversarialTest {
             val failed = try { Backup.read(whole(s, 12)); null } catch (e: Backup.Failed) { e }
             assertEquals(what, "This backup can't be restored: NetBird needs the newer setup format", failed?.message)
         }
+        // An exit's id goes to the engine: one that can't be an id is refused.
+        for (bad in listOf("", "a\u0007b", "x".repeat(254))) assertEquals(Reason.Invalid, reason { Backup.read(whole(phone.copy(routes = phone.routes + Route("n", nbExit = bad)))) })
         // No backup holds a NetBird sign-in, whether it says it has keys or not.
         for (s in listOf(phone.copy(home = Home(nbSetupKey = key)), phone.copy(home = Home(nbPrivateKey = key)))) for (keys in listOf(true, false)) {
             val failed = try { Backup.read(whole(s, keys = keys)); null } catch (e: Backup.Failed) { e }

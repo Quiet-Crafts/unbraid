@@ -451,8 +451,9 @@ object Compiler {
         // left to its own rule, as a blocked name under a routed website is blocked. A website a rule of yours answers is
         // no website rule any more, but it stays a block's exception (the block never sees a name a rule answers), unless
         // its own route can't run: then the block stands, as it would for the website's own rule. So it does for a website
-        // on such a route when NetBird answers its name, or one under it.
-        val routed = runs.filter { it.first != BLOCK }.flatMap { (id, names) -> names.filter { n -> id !in refused || dnsRules.none { DnsRules.netbird(it) && (DnsRules.covers(it, n) || Sites.under(it.names.removePrefix("*."), n)) } } } +
+        // on such a route when, with NetBird on, a rule or a NetBird domain answers its name or one under it.
+        val routed = runs.filter { it.first != BLOCK }.flatMap { (id, names) -> names.filter { n -> id !in refused || nbNames == null ||
+                (nbDomains(s.home) + dnsRules.map { it.names.removePrefix("*.") }).none { Sites.under(n, it) || Sites.under(it, n) } } } +
             @OptIn(SavedSites::class) (s.sites.filter { (n, id) -> id !in refused && Sites.off(n, id, s, reported = i.tsSuffix)?.by == Sites.Off.By.RULE }.keys)
         val except = { names: List<String> -> routed.filter { r -> names.any { r.endsWith(".$it") } } }
         // Where a saved website and an ending the tailnet's or the local network's lookup rule answers overlap (the website
@@ -1163,7 +1164,7 @@ object Compiler {
      * Domains whose lookups NetBird answers while Reach your NetBird network is on: its own two, and the one the user
      * allowed ([Home.nbSuffixAllowed]), as a server of your own can name any domain, even a public website's.
      */
-    fun nbDomains(h: Home) = if (h.netbird && h.netbirdReady) (NB_DOMAINS + listOfNotNull(nbSuffix(h.nbSuffixAllowed))).distinct() else emptyList()
+    fun nbDomains(h: Home) = if (h.netbird && h.netbirdReady) (NB_DOMAINS + listOfNotNull(nbSuffix(h.nbSuffixAllowed)?.takeIf { !h.tailscale || it != h.tsSuffixAllowed })).distinct() else emptyList()
 
     /** NetBird's own server, and the sign-in page open now: a domain of yours may hold them too, and NetBird's DNS doesn't know them. */
     private fun nbHosts(h: Home) = listOfNotNull(h.nbManagementUrl?.let(TsLogin::control)?.host, h.nbSignInHost).distinct()
@@ -1178,9 +1179,12 @@ object Compiler {
     /** A domain NetBird may answer whole once the user says so, or null: never ts.net nor an ending many websites share. */
     private fun nbSuffix(raw: String?) = raw?.trim()?.lowercase()?.trim('.')?.takeIf { it.matches(DOMAIN) && !Sites.under(it, "ts.net") && !Sites.shares(it) }
 
-    /** The domain [reported] by NetBird that waits for the user's yes; null when there is nothing to ask ([tsReported]: the tailnet's). */
-    fun nbSuffixAsk(reported: String?, s: Setup, tsReported: String? = null) = nbSuffix(reported)
-        ?.takeIf { d -> (NB_DOMAINS + listOfNotNull(s.home.nbSuffixAllowed)).none { Sites.under(d, it) } && d != tsSuffix(tsReported) && d != s.home.tsSuffixAllowed }
+    /**
+     * The domain [reported] by NetBird that needs the user's yes, given or not ([Home.nbSuffixAllowed]); null for NetBird's
+     * own, one a yes can't open ([nbSuffix]) and the tailnet's ([tsReported] now, or allowed before).
+     */
+    fun nbSuffixAsk(reported: String?, h: Home, tsReported: String? = null) = nbSuffix(reported)
+        ?.takeIf { d -> NB_DOMAINS.none { Sites.under(d, it) } && d != tsSuffix(tsReported) && d != h.tsSuffixAllowed }
 
     /** Tailscale's own control server (none set, or one on tailscale.com) rather than a Headscale. */
     fun officialTs(h: Home) = h.tsControlUrl == null ||

@@ -4,6 +4,7 @@ import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
 import app.unbraid.data.DnsRule
 import app.unbraid.data.DnsRules
+import app.unbraid.data.Filter
 import app.unbraid.data.Filters
 import app.unbraid.data.Home
 import app.unbraid.data.Location
@@ -75,11 +76,11 @@ class NetbirdRoutingTest {
         val yes = setup.copy(home = home.copy(nbSuffixAllowed = "mesh.example"))
         assertEquals("dns-netbird", asked(input(yes), "nas.mesh.example"))
         for (d in listOf("ts.net", "tail1.ts.net", "com", "bank", "co.uk", "not a name")) assertEquals(d, 2, Compiler.nbDomains(home.copy(nbSuffixAllowed = d)).size)
-        assertEquals("mesh.example", Compiler.nbSuffixAsk("Mesh.Example.", setup))
-        assertNull(Compiler.nbSuffixAsk("mesh.example", yes))
-        for (d in listOf(null, "", "netbird.cloud", "eu.netbird.cloud", "co.uk", "zip", "tail1.ts.net", "single")) assertNull(d, Compiler.nbSuffixAsk(d, setup))
-        assertNull(Compiler.nbSuffixAsk("hs.example", setup, tsReported = "hs.example"))
-        assertNull(Compiler.nbSuffixAsk("hs.example", setup.copy(home = home.copy(tsSuffixAllowed = "hs.example"))))
+        assertEquals("mesh.example", Compiler.nbSuffixAsk("Mesh.Example.", home))
+        assertEquals("mesh.example", Compiler.nbSuffixAsk("mesh.example", yes.home))
+        for (d in listOf(null, "", "netbird.cloud", "eu.netbird.cloud", "co.uk", "zip", "tail1.ts.net", "single")) assertNull(d, Compiler.nbSuffixAsk(d, home))
+        assertNull(Compiler.nbSuffixAsk("hs.example", home, tsReported = "hs.example"))
+        assertNull(Compiler.nbSuffixAsk("hs.example", home.copy(tsSuffixAllowed = "hs.example")))
         // The yes is for that account: gone with it, and with a change of server.
         assertNull(yes.home.withoutNetbird().nbSuffixAllowed); assertNull(yes.home.nbServer("https://other.example").nbSuffixAllowed)
     }
@@ -212,5 +213,62 @@ class NetbirdRoutingTest {
         assertEquals("dns-netbird", asked(input(s), "nas.netbird.cloud"))
         assertEquals(RestoreTraffic.REJECT, asked(input(s), "ads.netbird.cloud"))
         assertEquals("direct", kept(input(s), "example.org"))
+    }
+
+    /** A blocked app reaches nothing of NetBird either: not a name, a peer, a routed network, nor its server. */
+    @Test fun aBlockedAppGetsNothingOfNetBird() {
+        val i = input(setup.copy(apps = mapOf("com.b" to BLOCK)), NbNets("100.101.0.0/16", listOf("192.168.77.0/24")))
+        val c = RestoreTraffic.Config(Compiler.compile(i), i.setup)
+        val blocked = setOf("com.b")
+        for ((name, ip) in listOf("nas.netbird.cloud" to "100.101.0.7", "nb.example.org" to "93.184.216.34", null to "100.101.0.7", null to "192.168.77.9"))
+            assertEquals("$name $ip", RestoreTraffic.REJECT, RestoreTraffic.connect(c, blocked, name, ip)!!.exit)
+        assertEquals(Compiler.NB_TAG, RestoreTraffic.connect(c, app, null, "100.101.0.7")!!.exit)
+    }
+
+    /** A DNS filter inside a network behind NetBird is asked through NetBird, not at the route's own resolver. */
+    @Test fun aFilterBehindNetBirdIsAskedThroughIt() {
+        val filter = Filter(Filters.OWN, "192.168.77.53", routes = true)
+        val i = input(setup.copy(prefs = setup.prefs.copy(filter = filter)), NbNets("100.101.0.0/16", listOf("192.168.77.0/24")))
+        val tag = asked(i, "www.example.com")
+        val server = Json.parseToJsonElement(Compiler.compile(i)).jsonObject["dns"]!!.jsonObject["servers"].toString()
+        assertTrue("$tag in $server", Json.parseToJsonElement(server).let { a -> (a as kotlinx.serialization.json.JsonArray).any { val o = it.jsonObject; o["tag"].toString() == "\"$tag\"" && o["detour"].toString() == "\"${Compiler.NB_TAG}\"" && "192.168.77.53" in o.toString() } })
+    }
+
+    /** A sign-in page saved as a website on the NetBird exit skips that exit while it is open, and only then. */
+    @Test fun aSignInPageOnTheExitItselfIsReachedWhileOpen() {
+        val exit = setup.copy(routes = listOf(nl, Route("nbx", nbExit = "exit-home")), sites = mapOf("sso.example.com" to "nbx"))
+        fun out(s: Setup) = input(s).let { RestoreTraffic.connect(RestoreTraffic.Config(Compiler.compile(it), s), app, "sso.example.com", "93.184.216.34")!!.exit }
+        assertNotEquals("direct", out(exit))
+        assertEquals("direct", out(exit.copy(home = home.copy(nbSignInHost = "sso.example.com"))))
+    }
+
+    /** No way past a block for a website on a route that can't run, also when NetBird's group is asked through the default route, or its domain holds the name. */
+    @Test fun noNetBirdNameOpensABlock() {
+        val group = home.copy(nbDns = listOf(TsDnsRoute("db.app.corp.example", listOf(TsDnsServer("9.9.9.9:53", false, false)))))
+        for ((h, top) in listOf(group to "corp.example", home to "netbird.cloud")) {
+            val i = input(setup.copy(home = h, routes = listOf(nl, Route("down", Location("nord", 9, "DE", "Germany"))), sites = mapOf(top to BLOCK, "app.$top" to "down")), blocked = setOf("down"))
+            for (n in listOf("db.app.$top", "app.$top")) assertEquals(n, RestoreTraffic.REJECT, asked(i, n))
+        }
+    }
+
+    /** Both networks have a group for one domain, and the tailnet may not answer its device names under it: NetBird's group does, never the route's resolver. */
+    @Test fun whatTheTailnetLeavesOfADomainIsNetBirds() {
+        val hs = "https://hs.example.org"
+        fun srv(a: String) = TsDnsServer(a, true, true)
+        val s = setup.copy(home = home.copy(tailscale = true, tsControlUrl = hs, nbDns = listOf(TsDnsRoute("corp.example", listOf(srv("100.101.0.53:53")))),
+            tsDns = TailnetDns(hs, "", "", listOf(TsDnsRoute("corp.example", listOf(srv("100.64.0.53:53"))))).copy(confirmed = true)))
+        for ((name, server) in mapOf("db.hs.corp.example" to "100.101.0.53", "db.corp.example" to "100.64.0.53"))
+            assertEquals(name, server, DnsRules.answer(name, s, "hs.corp.example")!!.rule.server)
+        assertTrue(asked(input(s, suffix = "hs.corp.example"), "db.hs.corp.example").startsWith("dns-rule-"))
+        // A wildcard record NetBird answers itself can't be cut to it: refused, never asked elsewhere.
+        val wild = s.copy(home = s.home.copy(nbDns = listOf(TsDnsRoute("*.corp.example", emptyList()))))
+        assertEquals(RestoreTraffic.REJECT, asked(input(wild, suffix = "hs.corp.example"), "db.hs.corp.example"))
+    }
+
+    /** One domain allowed for both networks is the tailnet's, whichever was allowed first. */
+    @Test fun aDomainBothMayAnswerIsTheTailnets() {
+        val s = setup.copy(home = home.copy(nbSuffixAllowed = "mesh.example", tailscale = true, tsControlUrl = "https://hs.example.org", tsSuffixAllowed = "mesh.example"))
+        assertEquals("dns-tailnet", asked(input(s, suffix = "mesh.example"), "nas.mesh.example"))
+        assertEquals("dns-netbird", asked(input(s.copy(home = s.home.copy(tailscale = false))), "nas.mesh.example"))
     }
 }

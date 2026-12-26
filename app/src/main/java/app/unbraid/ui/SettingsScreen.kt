@@ -219,20 +219,6 @@ internal fun rememberNbSaved(ui: Ui, home: app.unbraid.data.Home): app.unbraid.v
     return saved.second.takeIf { saved.first == home.nbSignedInAs } ?: app.unbraid.vpn.NbStatus()
 }
 
-/** The domains NetBird itself hands out: device names under them need no yes. */
-private val NB_DOMAINS = listOf("netbird.cloud", "netbird.selfhosted")
-
-/**
- * The NetBird [domain] whose device names need the user's yes ([app.unbraid.data.Home.nbSuffixAllowed]), as Headscale's
- * do: a self-hosted server's own. Null for NetBird's own domains, for Tailscale's, and for one that holds or lies under the
- * tailnet's ([tsSuffix] as announced now, [savedTsSuffix] as the user allowed it): a yes can't open those.
- */
-internal fun nbAskedDomain(domain: String?, tsSuffix: String?, savedTsSuffix: String? = null): String? {
-    val d = domain?.trim()?.lowercase()?.trim('.')?.takeIf { '.' in it } ?: return null
-    val tailnet = listOfNotNull(tsSuffix, savedTsSuffix).mapNotNull(app.unbraid.vpn.Compiler::tsSuffix)
-    return d.takeIf { (NB_DOMAINS + "ts.net" + tailnet).none { t -> d == t || d.endsWith(".$t") } && tailnet.none { it.endsWith(".$d") } }
-}
-
 /** Under the sign-in code: what to do if the page differs, and ([letOut]) that the browser skips the VPN meanwhile. */
 internal fun nbCodeNote(letOut: Boolean) = "If it shows a different code, cancel the sign-in." + if (letOut) " Your browser connects directly until you're signed in." else ""
 
@@ -923,7 +909,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 }
                 caption(nbPageNote(home.netbirdReady))
                 // A self-hosted server can name any domain: its devices' names answer apps only once the user allows it.
-                val asked = nbAskedDomain((nb?.takeIf { it.domain != null } ?: nbSaved).domain ?: home.nbSuffixAllowed, vpn.tsSuffix, home.tsSuffixAllowed)
+                val asked = app.unbraid.vpn.Compiler.nbSuffixAsk((nb?.takeIf { it.domain != null } ?: nbSaved).domain ?: home.nbSuffixAllowed, home, vpn.tsSuffix)
                 if (asked != null && home.netbirdReady) {
                     val on = home.nbSuffixAllowed == asked
                     advanced(advOpen, { advOpen = !advOpen }, nbDomainSummary(asked, on), listOf(
