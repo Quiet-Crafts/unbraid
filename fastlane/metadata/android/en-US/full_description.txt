@@ -49,7 +49,7 @@ No ads and no unbraid account. We add no analytics of our own. unbraid has no se
 - DNS from your provider or config, the DNS you set, or Quad9 as a fallback (your phone's own DNS for server addresses, local names and Direct apps);
 - Tailscale's servers and relays, if you turn Tailscale on;
 - NetBird's servers and relays, or your own, if you use NetBird;
-- Google and Cloudflare, for connection checks through the provider tunnels it picks (Google also over your own connection if all fail);
+- Google and Cloudflare, for checks through the provider tunnels it picks (if all fail, it tries Google over your phone's own connection, then Cloudflare if that fails);
 - GitHub, for some public server lists;
 - unbraid.app, once a day, for update checks unless you turn them off (GitHub version);
 - M-Lab, only when you start a speed test.

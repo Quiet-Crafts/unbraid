@@ -108,8 +108,8 @@ object Health {
     private suspend fun https(tag: String) = runCatching { Probe.cancellable { raw -> Probe.open(tag, "www.google.com", timeoutMs = 5_000, raw = raw).close(); true } }.getOrDefault(false)
 
     /**
-     * Tunnels a round's failures may be blamed on: none when every checked tunnel failed and so did a plain HTTPS
-     * request over the phone's own network ([direct]), since then it is that network that is down, not the servers.
+     * Tunnels a round's failures may be blamed on: none when every checked tunnel failed and neither site answered
+     * over the phone's own network ([direct]), since then it is likely that network that is down.
      */
     suspend fun blame(down: Set<String>, checked: Set<String>, direct: suspend () -> Boolean): Set<String>? =
         if (down.isNotEmpty() && down == checked && !direct()) null else down
@@ -246,15 +246,20 @@ object Health {
      */
     fun ends(m: Moves?, history: List<Boolean>) = settled(history) && m?.let(::doesntWork) != true
 
-    /** One HTTPS request over [network] itself, past every tunnel. */
+    /** HTTPS over [network] itself, past every tunnel. A cached answer says nothing about the network now. */
     suspend fun direct(network: android.net.Network?) = withContext(Dispatchers.IO) {
-        runCatching {
-            (network!!.openConnection(java.net.URL("https://www.google.com/generate_204")) as java.net.HttpURLConnection).run {
+        direct { url ->
+            (network!!.openConnection(java.net.URL(url)) as java.net.HttpURLConnection).run {
                 connectTimeout = 10_000; readTimeout = 10_000
+                useCaches = false
                 try { responseCode in 200..399 } finally { disconnect() }
             }
-        }.getOrDefault(false)
+        }
     }
+
+    /** Where Google is blocked, another site can still show that the phone is online. */
+    internal fun direct(check: (String) -> Boolean) = listOf("https://www.google.com/generate_204", "https://www.cloudflare.com/robots.txt")
+        .any { url -> runCatching { check(url) }.getOrDefault(false) }
 
     /**
      * STUN checks open now. One already past its TCP-only test must not reach a tunnel that a reload turns TCP-only (a

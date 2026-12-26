@@ -454,7 +454,9 @@ Your provider logins are encrypted with an Android Keystore key and are only sen
 The app's own requests use your phone's normal connection, not the VPN, so those services see your own IP address.
 These are provider sign-ins and key changes, server lists, the update check (on by default from 3.2.2, once a day,
 sending only the app's name and version; off in Settings, About & support), a server's history from AirVPN when you
-tap to ask, and the direct connectivity check when every tunnel checked in a round fails.
+tap to ask, and the direct connectivity check when every tunnel checked in a round fails. For that check unbraid
+asks www.google.com over HTTPS. Only if that fails does it ask www.cloudflare.com too, so a network that blocks
+Google can still be recognised as online. Each site asked sees your own IP address.
 
 If you use NetBird, unbraid connects to its management server (NetBird's or your own), and to the signal, relay and
 STUN servers that one names. As NetBird's own app does, it tells the management server this phone's name there, its

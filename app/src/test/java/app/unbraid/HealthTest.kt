@@ -31,6 +31,20 @@ class HealthTest {
 
     @Test fun everyTunnelDownWhileTheNetworkWorksBlamesThem() = assertEquals(setOf("a"), blame(setOf("a"), setOf("a"), direct = true))
 
+    @Test fun aNetworkWithoutGoogleCanStillBeOnline() {
+        val all = setOf("a", "b")
+        val asked = mutableListOf<String>()
+        fun round(answer: (String) -> Boolean) = blame(all, all, Health.direct { url -> asked += url; answer(url) })
+        assertEquals(all, round { true })
+        assertEquals(listOf("https://www.google.com/generate_204"), asked)
+        asked.clear()
+        assertEquals(all, round { if ("google" in it) throw java.net.UnknownHostException() else true })
+        assertEquals(listOf("https://www.google.com/generate_204", "https://www.cloudflare.com/robots.txt"), asked)
+        assertEquals(all, round { "cloudflare" in it })
+        assertNull(round { false })
+        assertNull(round { throw java.net.SocketTimeoutException() })
+    }
+
     @Test fun somePartialOrNoFailuresNeedNoNetworkCheck() {
         assertEquals(setOf("a"), blame(setOf("a"), setOf("a", "b"), direct = false))
         assertEquals(emptySet<String>(), blame(emptySet(), setOf("a"), direct = false))
