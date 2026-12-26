@@ -558,7 +558,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         }
         itemsIndexed(list, key = { _, n -> "nb:${n.id}" }) { i, n ->
             GroupRow(
-                i, list.size, n.label, n.id, Ink.text, { pickNb(n.id, n.label) },
+                i, list.size, n.label, n.id.takeIf { it != n.label }, Ink.text, { pickNb(n.id, n.label) },
                 trailing = { if (route?.nbExit == n.id) Icon(Icons.checkCircle, "Selected", tint = tint, modifier = Modifier.size(22.dp)) },
             )
         }

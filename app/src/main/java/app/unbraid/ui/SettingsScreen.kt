@@ -932,7 +932,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 }
                 nb?.exitNodes?.takeIf { it.isNotEmpty() }?.let { nodes -> group("Exit nodes", nodes.map { n ->
                     val used = setup.routes.count { it.nbExit == n.id }
-                    Item(n.label, "${if (n.online) "Connected" else "Not connected"} · ${n.id} · ${if (used == 0) "not used" else "used by $used ${if (used == 1) "route" else "routes"}"}")
+                    Item(n.label, "${if (n.online) "Connected" else "Not connected"} · ${if (n.id == n.label) "" else "${n.id} · "}${if (used == 0) "not used" else "used by $used ${if (used == 1) "route" else "routes"}"}")
                 }) }
                 val leave: () -> Unit = { if (home.netbirdReady) { dialog = "nbout" } else { ui.signOutNetbird() } }
                 if (home.netbird || home.netbirdReady) group(null, listOf(ui.signOutNetbirdRefused().let { no ->
