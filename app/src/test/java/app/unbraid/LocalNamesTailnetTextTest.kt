@@ -157,6 +157,15 @@ class LocalNamesTailnetTextTest {
         )
     }
 
+    @Test fun netbirdsSharedEndingsSayWhyTheyAreOnlyListed() {
+        val nb = app.unbraid.vpn.NbStatus("running", dns = listOf(
+            app.unbraid.vpn.NbStatus.Dns("co.uk", listOf("100.101.0.53:53")), app.unbraid.vpn.NbStatus.Dns("*.bank"),
+        ))
+        val s = Setup(home = Home(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k", nbDns = nb.dnsRoutes))
+        assertEquals(2, s.home.nbDns.size)
+        for (r in s.home.nbDns) assertEquals("Not applied: many unrelated websites share this ending", netbirdRuleLine(r, s, on.copy(nb = nb)))
+    }
+
     @Test fun emptyResolversAreAnsweredByTailscaleItself() {
         val route = TsDnsRoute("corp.example", emptyList())
         val s = setupWith(route)

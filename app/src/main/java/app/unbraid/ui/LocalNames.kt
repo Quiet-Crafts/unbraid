@@ -298,7 +298,7 @@ internal fun netbirdRuleLine(route: TsDnsRoute, setup: Setup, vpn: VpnState, unu
         !setup.home.netbird -> "Not used while Reach your NetBird network is off"
         !setup.prefs.netbirdDns -> "Not used: the switch is off"
         TsDns.isReverse(route.names) -> TAILNET_REVERSE
-        !route.applies -> notApplied(route.names) ?: TS_ALREADY
+        !route.applies -> notApplied(route.names) ?: "Not applied: many unrelated websites share this ending"
         setup.home.tailscale && Compiler.tsDomains(setup.home, vpn.tsSuffix).any { Sites.under(route.names, it) } -> TS_ALREADY
         own != null -> "Your rule for ${own.names} is used instead"
         ts != null && (carved == null || !Sites.under(route.names, carved)) -> "Your tailnet's rule for ${ts.names} is used instead"
