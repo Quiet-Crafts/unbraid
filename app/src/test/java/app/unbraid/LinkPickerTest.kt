@@ -19,6 +19,7 @@ import app.unbraid.data.WgPeer
 import app.unbraid.data.asListed
 import app.unbraid.vpn.Fail
 import app.unbraid.vpn.LinkPicker
+import app.unbraid.vpn.retryNeeded
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -416,6 +417,19 @@ class LinkPickerTest {
         assertEquals(fresh, a.asListed(listOf(fresh)))
         assertEquals(a, a.asListed(null))
         try { a.asListed(listOf(b.copy(host = "elsewhere.example"))); fail() } catch (e: app.unbraid.data.NoLongerOffered) {}
+    }
+
+    @Test fun onlyCachedRemovalsAndAccountRefusalsWaitForAnEdit() {
+        val pin = Route("1", Location("ivpn", pinned = a))
+        val exit = Route("2", Location("ivpn"), via = pin.id)
+        val s = setup(pin, exit)
+        val gone = app.unbraid.data.NoLongerOffered(a)
+        val blocked = mapOf(pin.id to gone, exit.id to LinkPicker.EntryGone("entry", gone))
+        assertFalse(retryNeeded(s, blocked) { it == pin.loc })
+        assertTrue(retryNeeded(s, blocked) { false })
+        assertFalse(retryNeeded(s, blocked + ("3" to AuthException("sign in"))) { it == pin.loc })
+        assertTrue(retryNeeded(s, blocked + ("3" to java.io.IOException("timeout"))) { it == pin.loc })
+        assertFalse(retryNeeded(s, emptyMap()) { false })
     }
 
     /** A pinned server the provider no longer lists is blocked, never brought back from the cache. */

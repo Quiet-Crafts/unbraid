@@ -1266,12 +1266,14 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /**
      * Routes blocked for a passing reason (no network, provider unreachable) try again after 5 s, 15 s, 30 s, 1 min,
-     * then every 5 min; signed-out or refused ones wait for a sign-in, which reloads by itself.
+     * then every 5 min. Refused accounts and removed pins wait for a change that reloads by itself.
      */
     private fun retryBlocked(blocked: Map<String, Exception>) {
         retry?.cancel(); retry = null
         retrying = blocked
-        if (blocked.values.all { it is AuthException }) { retries = 0; net.onChange = null; retryTicket++; return }
+        if (!retryNeeded(applied, blocked) { goneKey(it, appliedAccounts)?.let(gone::containsKey) == true }) {
+            retries = 0; net.onChange = null; retryTicket++; return
+        }
         val wait = listOf(5, 15, 30, 60, 300)[minOf(retries++, 4)] * 1000L
         // Every try, timed or for a new network, runs on one worker, one at a time with the newest asked for last: an older
         // try that fails after a newer one worked can't put its blocked result over it. The timer only asks.
@@ -3199,6 +3201,17 @@ internal object LookupTable {
     /** The table's size in [dir], 0 when there is none; throws when it can't be read (neither missing nor fine). */
     fun bytes(dir: File): Long = try { java.nio.file.Files.size(File(dir, "cache.db").toPath()) } catch (e: java.nio.file.NoSuchFileException) { 0 }
 }
+
+/** A cached removal answers the next pick without asking the provider, including a one-tunnel Via's entry. */
+internal fun retryNeeded(setup: Setup?, blocked: Map<String, Exception>, removed: (app.unbraid.data.Location) -> Boolean) =
+    blocked.any { (id, e) ->
+        when (e) {
+            is AuthException -> false
+            is app.unbraid.data.NoLongerOffered -> setup?.route(id)?.loc?.let(removed) != true
+            is LinkPicker.EntryGone -> setup?.let { it.route(it.route(id)?.via) }?.loc?.let(removed) != true
+            else -> true
+        }
+    }
 
 /** One line for Routes: which routes' apps are blocked and why, and that apps on a route that is gone are blocked too. */
 internal fun blockedText(setup: Setup, blocked: Map<String, Exception>): String? = listOfNotNull(
