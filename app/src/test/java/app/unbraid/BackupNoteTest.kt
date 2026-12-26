@@ -1,15 +1,26 @@
 package app.unbraid
 
+import app.unbraid.data.DnsRule
+import app.unbraid.data.Prefs
 import app.unbraid.data.Profile
 import app.unbraid.data.Setup
+import app.unbraid.ui.backupNeedsTailscale
 import app.unbraid.ui.backupWifiNote
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The save step's caption for the profiles by Wi-Fi name a backup holds: how many, never which. */
 class BackupNoteTest {
+    @Test fun aNameRuleAloneCanNeedATailscaleSignIn() {
+        fun through(via: String) = Setup(prefs = Prefs(dnsRules = listOf(DnsRule("home.example", "100.101.102.103", via))))
+        assertTrue(backupNeedsTailscale(through("ts")))
+        assertFalse(backupNeedsTailscale(through("nb")))
+        assertFalse(backupNeedsTailscale(through("wg")))
+    }
+
+    /** The save step's caption for the profiles by Wi-Fi name a backup holds: how many, never which. */
     private fun setup(onWifi: Map<String, String>, perWifi: Boolean) =
         Setup(profiles = listOf(Profile("Home", "nl"), Profile("Work", "us")), perWifi = perWifi, onWifi = onWifi)
 
