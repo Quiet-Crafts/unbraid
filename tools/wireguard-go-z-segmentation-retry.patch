@@ -1,0 +1,73 @@
+Changes to wireguard-go v0.0.8-0.20261125120826-afd160a056dc (MIT), made by the unbraid authors on 2026-12-27:
+Retry a failed segmented send with just the original datagrams and their source control.
+
+diff --git a/conn/bind_std.go b/conn/bind_std.go
+index ad0dc45..00a2f79 100644
+--- a/conn/bind_std.go
++++ b/conn/bind_std.go
+@@ -550,11 +550,7 @@ retry:
+ 			goto retry
+ 		}
+ 	} else {
+-		for i := range bufs {
+-			(*msgs)[i].Addr = ua
+-			(*msgs)[i].Buffers[0] = bufs[i][offset:]
+-			setSrcControl(&(*msgs)[i].OOB, standardEndpoint)
+-		}
++		prepareMessages(ua, standardEndpoint, bufs, offset, *msgs)
+ 		err = s.send(conn, br, (*msgs)[:len(bufs)])
+ 	}
+ 	if retried {
+@@ -610,6 +606,18 @@ const (
+ 
+ type setGSOFunc func(control *[]byte, gsoSize uint16)
+ 
++func prepareMessages(addr *net.UDPAddr, ep *StdNetEndpoint, bufs [][]byte, offset int, msgs []ipv6.Message) {
++	for i := range bufs {
++		// A retry reuses the coalesced messages, including their control data.
++		clear(msgs[i].Buffers[1:])
++		msgs[i].Buffers = msgs[i].Buffers[:1]
++		msgs[i].OOB = msgs[i].OOB[:0]
++		msgs[i].Addr = addr
++		msgs[i].Buffers[0] = bufs[i][offset:]
++		setSrcControl(&msgs[i].OOB, ep)
++	}
++}
++
+ func coalesceMessages(addr *net.UDPAddr, ep *StdNetEndpoint, bufs [][]byte, offset int, msgs []ipv6.Message, setGSO setGSOFunc) int {
+ 	var (
+ 		base     = -1 // index of msg we are currently coalescing into
+diff --git a/conn/gso_retry_test.go b/conn/gso_retry_test.go
+new file mode 100644
+index 0000000..b08d649
+--- /dev/null
++++ b/conn/gso_retry_test.go
+@@ -0,0 +1,28 @@
++package conn
++
++import (
++	"bytes"
++	"net"
++	"net/netip"
++	"testing"
++)
++
++func TestDatagramsAfterCoalescing(t *testing.T) {
++	bind := NewStdNetBind(nil).(*StdNetBind)
++	msgs := bind.getMessages()
++	defer bind.putMessages(msgs)
++	ep := &StdNetEndpoint{AddrPort: netip.MustParseAddrPort("192.0.2.1:51820")}
++	addr := net.UDPAddrFromAddrPort(ep.AddrPort)
++	bufs := [][]byte{{0, 1, 2}, {0, 3, 4}, {0, 5}}
++	mark := func(oob *[]byte, _ uint16) { *oob = append(*oob, 1) }
++	if n := coalesceMessages(addr, ep, bufs, 1, *msgs, mark); n != 1 || len((*msgs)[0].OOB) == 0 {
++		t.Fatal("expected one segmented message")
++	}
++	prepareMessages(addr, ep, bufs, 1, *msgs)
++	for i, buf := range bufs {
++		m := (*msgs)[i]
++		if len(m.Buffers) != 1 || !bytes.Equal(m.Buffers[0], buf[1:]) || len(m.OOB) != 0 {
++			t.Fatalf("retry %d: buffers %v, control %v", i, m.Buffers, m.OOB)
++		}
++	}
++}
