@@ -265,6 +265,10 @@ through unbraid then reach your NetBird peers by address and by name, and the pr
 peers. Networks shared by domain name only, or with public addresses, aren't reached yet. A NetBird exit node can be a
 route's exit. All NetBird routes share one exit node.
 
+NetBird answers every name under its own domains, such as netbird.cloud. If a server of your own uses another domain,
+unbraid asks you once before it lets NetBird answer names there. A network you set up yourself, such as your home
+WireGuard tunnel or your tailnet, comes first when NetBird shares the same addresses.
+
 Your NetBird network's own DNS rules apply the same safe way as a tailnet's, and *Local names* lists them. *Devices*
 lists your peers, with their addresses and a *Ping* button. Other devices can't open connections to your phone through
 NetBird, and it has no file transfer.
@@ -405,35 +409,35 @@ tools/build-libbox.sh                 # builds app/libs/libbox.aar from sing-box
 ```
 
 The build script keeps its work files in `~/.cache/unbraid-libbox`. Set `WORK` to use another folder. The patches in
-`tools/` stop libbox from writing the running configuration, which holds private keys, to disk, seal the Tailscale
-node state with an Android Keystore key, refuse files sent through Taildrop unless you turn on receiving them, let
-tailnet devices connect to the phone's apps once you turn that on, add NetBird's client as an endpoint, let the tunnel stay in place when the engine
-restarts, give an OpenVPN tunnel a resolver inside it when its server pushes none, add the Kyber key exchange IVPN
-uses for its extra WireGuard key, send optional junk packets
-before each WireGuard handshake, let the app's connection checks look up their servers through the tunnel being
-checked, release every network part a tunnel built when it stops or fails to start, send a connection that the local
-network or home rules take to only the addresses those rules cover, and never hand a stand-in (fake) address to a
-second name while its table lives: a used-up block of them answers new names with a failure, and the app moves to the
-next of eight blocks, with a new table, when less than a quarter of the block is left, at most once every 10 minutes
-(a block that runs low sooner moves at the first check after those 10 minutes). While a block is low, each app Android
-can identify has a limited share of new addresses. Lookups from shared or unidentified callers draw from one larger
-share. A caller that uses its share can still look up names already in the table. While the table has free addresses,
-other callers can resolve new names up to their own limits. The no-reuse guarantee holds across crashes and across any
-error the engine's cache reports (a failed read or write, a damaged file): the table then hands out no more addresses,
-as if used up. After such an error within 10 minutes of the last block change, new names fail until those 10 minutes
-are up; then the app moves to a new block. A fresh connect is not affected: it always starts on the next block. A
-cache file changed without any error is not covered: it is the app's own private file, deleted at every connect, app
-start and new block (only the engine that keeps apps offline while the saved settings can't be read starts even when
-that delete failed). A block apps were using comes back only after the seven others, so an address an app kept longer
-than that (across eight moves, reconnects or pauses) can name another site by then; apps that keep an old block's
-address are refused until they look the name up again. A move restarts the setup the engine runs on the next block, so
-a change it refused before stays refused; one that can't get ready (the old table not deleted, its block not saved)
-leaves the current engine running and is tried again at the next check, 15 seconds later; if the old table was deleted
-but the block could not be saved, a settings change made meanwhile takes a new block. If the app is killed in the
-instant between saving a new block's number and starting on it, that block is skipped, so in that rare case a block
-can come back after six others, not seven. After a cache error, new names fail until the next block move, except that
-if removing the cache's saved position also fails and the storage recovers at once, a settings change may resume
-handing out addresses on the same block sooner (still never giving an address to a second name).
+`tools/` stop libbox from writing the running configuration, which holds private keys, to disk, seal the Tailscale node
+state with an Android Keystore key, refuse files sent through Taildrop unless you turn on receiving them, let tailnet
+devices connect to the phone's apps once you turn that on, add NetBird's client as an endpoint, let the tunnel stay in
+place when the engine restarts, give an OpenVPN tunnel a resolver inside it when its server pushes none, add the Kyber
+key exchange IVPN uses for its extra WireGuard key, send optional junk packets before each WireGuard handshake, let the
+app's connection checks look up their servers through the tunnel being checked, release every network part a tunnel
+built when it stops or fails to start, send a connection that the local network or home rules take to only the addresses
+those rules cover, and never hand a stand-in (fake) address to a second name while its table lives: a used-up block of
+them answers new names with a failure, and the app moves to the next of eight blocks, with a new table, when less than a
+quarter of the block is left, at most once every 10 minutes (a block that runs low sooner moves at the first check after
+those 10 minutes). While a block is low, each app Android can identify has a limited share of new addresses. Lookups
+from shared or unidentified callers draw from one larger share. A caller that uses its share can still look up names
+already in the table. While the table has free addresses, other callers can resolve new names up to their own limits.
+The no-reuse guarantee holds across crashes and across any error the engine's cache reports (a failed read or write, a
+damaged file): the table then hands out no more addresses, as if used up. After such an error within 10 minutes of the
+last block change, new names fail until those 10 minutes are up; then the app moves to a new block. A fresh connect is
+not affected: it always starts on the next block. A cache file changed without any error is not covered: it is the app's
+own private file, deleted at every connect, app start and new block (only the engine that keeps apps offline while the
+saved settings can't be read starts even when that delete failed). A block apps were using comes back only after the
+seven others, so an address an app kept longer than that (across eight moves, reconnects or pauses) can name another
+site by then; apps that keep an old block's address are refused until they look the name up again. A move restarts the
+setup the engine runs on the next block, so a change it refused before stays refused; one that can't get ready (the old
+table not deleted, its block not saved) leaves the current engine running and is tried again at the next check, 15
+seconds later; if the old table was deleted but the block could not be saved, a settings change made meanwhile takes a
+new block. If the app is killed in the instant between saving a new block's number and starting on it, that block is
+skipped, so in that rare case a block can come back after six others, not seven. After a cache error, new names fail
+until the next block move, except that if removing the cache's saved position also fails and the storage recovers at
+once, a settings change may resume handing out addresses on the same block sooner (still never giving an address to a
+second name).
 
 A release build is signed only if `.secrets/signing.properties` exists, so a plain checkout builds an unsigned APK.
 

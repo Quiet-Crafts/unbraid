@@ -10,6 +10,7 @@ import app.unbraid.ui.shortName
 import app.unbraid.ui.shownSites
 import app.unbraid.ui.siteError
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -215,6 +216,11 @@ class SitesAdversarialTest {
         val text = javaClass.getResource("/shared_suffixes.txt")!!.readText()
         assertEquals(rules, text.lines().filter { it.isNotBlank() && !it.startsWith("//") }.toSet())
         assertEquals("// RULES: ${rules.size}", text.trimEnd().lines().last())
+        // Its endings of one label too, which nobody's NetBird server may answer; a home's own ("lan") is none of them.
+        val one = icann.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("//") && '.' !in it }.map { java.net.IDN.toASCII(it, java.net.IDN.ALLOW_UNASSIGNED).lowercase() }
+        assertEquals(one.toSet(), text.lines().single { it.startsWith("// ONE LABEL: ") }.removePrefix("// ONE LABEL: ").split(' ').toSet())
+        assertTrue(one.size > 1000 && one.all(Sites::shares))
+        for (own in listOf("lan", "home", "corp", "internal", "local")) assertFalse(own, Sites.shares(own))
         assertTrue(rules.size > 5000)
         assertTrue(text.startsWith(psl.lines().take(3).joinToString("\n"))) // the list's MPL-2.0 notice, word for word
         assertTrue(Regex("VERSION: ${Regex("VERSION: (\\S+)").find(psl)!!.groupValues[1]}").containsMatchIn(text))

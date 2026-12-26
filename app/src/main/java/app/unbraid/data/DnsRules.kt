@@ -45,12 +45,6 @@ object DnsRules {
         else -> null
     }
 
-    /** The public top-level endings a name is written with: any two-letter country one, and the generic ones below. */
-    private val PUBLIC = setOf(
-        "com", "net", "org", "info", "biz", "edu", "gov", "mil", "int", "app", "dev", "xyz", "online", "site", "shop",
-        "store", "cloud", "tech", "blog", "me", "io", "ai",
-    )
-
     /**
      * Why [name] (as [canonical] gives it) answers every name there is on the internet, in the sheet's words; null when it
      * answers the home's own names. One label that is a public top-level ending answers every name ending in it, which is
@@ -58,7 +52,7 @@ object DnsRules {
      * ending, or the home's own ("lan", "home.arpa"), is what a rule is for.
      */
     fun publicEnding(name: String): String? {
-        if ('.' in name || name !in PUBLIC && !(name.length == 2 && name.all { it in 'a'..'z' })) return null
+        if ('.' in name || !Sites.shares(name)) return null
         return "Every name ending in .$name would be answered by this server. Use a longer ending, such as example.$name, " +
             "unless that is what you want."
     }
@@ -128,9 +122,6 @@ object DnsRules {
 
     /** How specific [r] is, the highest answering a name: the longest ending, and a [record] before a rule for the same one. */
     fun rank(r: DnsRule) = r.names.removePrefix("*.").length * 2 + if (record(r)) 1 else 0
-
-    /** Whether [name] holds other people's websites too, a public ending ([publicEnding]) or one registries share out: no server but yours may answer it. */
-    fun wide(name: String) = publicEnding(name) != null || Sites.shares(name)
 
     /** The server of a tailnet rule that Tailscale answers itself: its own resolver, the compiler's `dns-tailnet`. */
     const val TAILNET_DNS = QUAD_100

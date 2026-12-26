@@ -34,10 +34,10 @@ class NbStatusTest {
         val s = NbStatus.parse("""{"state":"running","network":"100.101.0.0/16","routes":["192.168.1.0/24","8.8.8.0/24"],"dns":[
             {"names":"Corp.Example.","servers":["100.101.0.53:53"]},{"names":"lan","servers":["192.168.1.1:53","10.9.0.1:53"]},{"names":"pub.example","servers":["8.8.8.8:53"]},
             {"names":"own.example"},{"names":"corp.example","servers":["1.1.1.1:53"]},{"names":"corp.example"},{"names":""},
-            {"names":"com","servers":["100.101.0.53:53"]},{"names":"co.uk","servers":["100.101.0.53:53"]}]}""")
+            {"names":"com","servers":["100.101.0.53:53"]},{"names":"co.uk","servers":["100.101.0.53:53"]},{"names":"*.bank","servers":[]}]}""")
         fun srv(a: String, inside: Boolean) = TsDnsServer(a, inside, false)
         assertEquals(listOf(
-            TsDnsRoute("co.uk", listOf(srv("100.101.0.53:53", true)), applies = false), TsDnsRoute("com", listOf(srv("100.101.0.53:53", true)), applies = false),
+            TsDnsRoute("*.bank", emptyList(), applies = false), TsDnsRoute("co.uk", listOf(srv("100.101.0.53:53", true)), applies = false), TsDnsRoute("com", listOf(srv("100.101.0.53:53", true)), applies = false),
             // A record of the very name a group answers is kept beside it.
             TsDnsRoute("corp.example", emptyList()), TsDnsRoute("corp.example", listOf(srv("100.101.0.53:53", true))),
             TsDnsRoute("lan", listOf(srv("192.168.1.1:53", true), srv("10.9.0.1:53", false))),

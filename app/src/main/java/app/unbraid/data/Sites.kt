@@ -37,10 +37,13 @@ object Sites {
      * of a "*." rule. Its last line gives the number of rules: a file that is missing, cut short or damaged reads as null,
      * and then no new website is accepted ([refusal]).
      */
-    private val SHARED by lazy { rules(runCatching { Sites::class.java.getResourceAsStream("/shared_suffixes.txt")!!.bufferedReader().readLines() }.getOrNull()) }
+    private val LINES by lazy { runCatching { Sites::class.java.getResourceAsStream("/shared_suffixes.txt")!!.bufferedReader().readLines() }.getOrNull() }
+    private val SHARED by lazy { rules(LINES) }
+    /** The list's endings of one label ("com", "bank"), on one line of that file; null when the file is damaged. */
+    private val ONE_LABEL by lazy { LINES?.takeIf { SHARED != null }?.firstNotNullOfOrNull { it.substringAfter("// ONE LABEL: ", "").ifEmpty { null } }?.split(' ')?.toHashSet() }
 
     /** Whether many unrelated websites share the ending [name], or that can't be told. */
-    fun shares(name: String) = SHARED?.let { shared(name, it) } ?: true
+    fun shares(name: String) = if ('.' in name) SHARED?.let { shared(name, it) } ?: true else ONE_LABEL?.contains(name) ?: true
 
     /** The rules in [lines] of that file, or null unless they are all there (as many as its last line says, and more than 5,000). */
     internal fun rules(lines: List<String>?): Set<String>? =

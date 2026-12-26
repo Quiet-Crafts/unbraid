@@ -1,6 +1,7 @@
 package app.unbraid.vpn
 
 import app.unbraid.data.DnsRules
+import app.unbraid.data.Sites
 import app.unbraid.data.TsDnsRoute
 import app.unbraid.data.TsDnsServer
 import kotlinx.serialization.SerialName
@@ -62,7 +63,7 @@ data class NbStatus(
         return dns.mapNotNull { d ->
             val any = if (d.servers.isEmpty() && d.names.startsWith("*.")) "*." else ""
             val names = DnsRules.canonical(d.names.removePrefix(any))?.let { any + it }?.takeIf { d.servers.isNotEmpty() || !TsDns.isReverse(it) } ?: return@mapNotNull null
-            TsDnsRoute(names, d.servers.map { a -> TsDnsServer(a, inside.any { Compiler.within(a.substringBefore(':'), it) }, withExitNode = false) }, DnsRules.refusal(names) == null && !DnsRules.wide(names.removePrefix("*.")))
+            TsDnsRoute(names, d.servers.map { a -> TsDnsServer(a, inside.any { Compiler.within(a.substringBefore(':'), it) }, withExitNode = false) }, DnsRules.refusal(names) == null && !Sites.shares(names.removePrefix("*.")))
         }.distinctBy { it.names to it.servers.isEmpty() }.sortedWith(compareBy({ it.names }, { it.servers.size }))
     }
 

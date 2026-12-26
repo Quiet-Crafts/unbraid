@@ -1171,7 +1171,7 @@ object Compiler {
     fun nbAnswers(h: Home, name: String) = nbDomains(h).any { Sites.under(name, it) } && name !in nbHosts(h)
 
     /** A domain NetBird may answer whole once the user says so, or null: never ts.net nor an ending many websites share. */
-    private fun nbSuffix(raw: String?) = raw?.trim()?.lowercase()?.trim('.')?.takeIf { it.matches(DOMAIN) && !Sites.under(it, "ts.net") && !DnsRules.wide(it) }
+    private fun nbSuffix(raw: String?) = raw?.trim()?.lowercase()?.trim('.')?.takeIf { it.matches(DOMAIN) && !Sites.under(it, "ts.net") && !Sites.shares(it) }
 
     /** The domain [reported] by NetBird that waits for the user's yes; null when there is nothing to ask ([tsReported]: the tailnet's). */
     fun nbSuffixAsk(reported: String?, s: Setup, tsReported: String? = null) = nbSuffix(reported)

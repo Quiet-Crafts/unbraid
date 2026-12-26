@@ -71,10 +71,10 @@ class NetbirdRoutingTest {
     @Test fun anotherDomainNeedsTheUsersYes() {
         val yes = setup.copy(home = home.copy(nbSuffixAllowed = "mesh.example"))
         assertEquals("dns-netbird", asked(input(yes), "nas.mesh.example"))
-        for (d in listOf("ts.net", "tail1.ts.net", "com", "co.uk", "not a name")) assertEquals(d, 2, Compiler.nbDomains(home.copy(nbSuffixAllowed = d)).size)
+        for (d in listOf("ts.net", "tail1.ts.net", "com", "bank", "co.uk", "not a name")) assertEquals(d, 2, Compiler.nbDomains(home.copy(nbSuffixAllowed = d)).size)
         assertEquals("mesh.example", Compiler.nbSuffixAsk("Mesh.Example.", setup))
         assertNull(Compiler.nbSuffixAsk("mesh.example", yes))
-        for (d in listOf(null, "", "netbird.cloud", "eu.netbird.cloud", "co.uk", "tail1.ts.net", "single")) assertNull(d, Compiler.nbSuffixAsk(d, setup))
+        for (d in listOf(null, "", "netbird.cloud", "eu.netbird.cloud", "co.uk", "zip", "tail1.ts.net", "single")) assertNull(d, Compiler.nbSuffixAsk(d, setup))
         assertNull(Compiler.nbSuffixAsk("hs.example", setup, tsReported = "hs.example"))
         assertNull(Compiler.nbSuffixAsk("hs.example", setup.copy(home = home.copy(tsSuffixAllowed = "hs.example"))))
         // The yes is for that account: gone with it, and with a change of server.

@@ -1,4 +1,4 @@
-=== Public Suffix List (shared_suffixes.txt inside the app: its rules of two labels or more, in ASCII form)
+=== Public Suffix List (shared_suffixes.txt inside the app: the rules of its ICANN section, in ASCII form)
 This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. The extract ships in the app as
 it is, with the list's own notice; its source is https://publicsuffix.org/list/public_suffix_list.dat (the version
 and commit are named in the extract's header).

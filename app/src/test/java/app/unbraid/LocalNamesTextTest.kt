@@ -136,7 +136,7 @@ class LocalNamesTextTest {
         val com = "Every name ending in .com would be answered by this server. Use a longer ending, such as example.com, unless that is what you want."
         assertEquals(com, DnsRules.publicEnding("com"))
         // The names typed are read as the rule keeps them, and a save that works is never blocked by the warning.
-        for ((typed, want) in listOf("com" to com, "NL" to com.replace("com", "nl"), "io" to com.replace("com", "io"))) {
+        for ((typed, want) in listOf("com" to com, "NL" to com.replace("com", "nl"), "io" to com.replace("com", "io"), "Bank" to com.replace("com", "bank"))) {
             assertEquals(typed, want, DnsRules.canonical(typed)?.let(DnsRules::publicEnding))
             assertNull(typed, namesError(tsHome, typed))
             assertTrue(typed, ruleReady(tsHome, typed, "192.168.1.1", "ts"))
