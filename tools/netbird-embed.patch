@@ -330,10 +330,10 @@ index 30ad346..40527d4 100644
  
 diff --git a/client/embed/exitnode.go b/client/embed/exitnode.go
 new file mode 100644
-index 0000000..0354607
+index 0000000..071b667
 --- /dev/null
 +++ b/client/embed/exitnode.go
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,170 @@
 +package embed
 +
 +import (
@@ -466,6 +466,11 @@ index 0000000..0354607
 +type mapToken struct {
 +	engine any
 +	count  uint64
++}
++
++// LocalPeerState reads this peer alone without refreshing the others' WireGuard statistics.
++func (c *Client) LocalPeerState() peer.LocalPeerState {
++	return c.recorder.GetLocalPeerState()
 +}
 +
 +// Snapshot is the client's last known state without running health probes (no network calls), unlike Status.

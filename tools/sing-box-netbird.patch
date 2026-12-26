@@ -314,10 +314,10 @@ index 0000000..1bba8b6
 +}
 diff --git a/protocol/netbird/dns_test.go b/protocol/netbird/dns_test.go
 new file mode 100644
-index 0000000..f2665ed
+index 0000000..c8dcfc3
 --- /dev/null
 +++ b/protocol/netbird/dns_test.go
-@@ -0,0 +1,382 @@
+@@ -0,0 +1,397 @@
 +package netbird
 +
 +import (
@@ -700,12 +700,27 @@ index 0000000..f2665ed
 +		}
 +	}
 +}
++
++// The first map comes after the engine starts. Only the chosen exit opens the route.
++func TestFirstMap(t *testing.T) {
++	nodes := []embed.ExitNode{{ID: "A", Selected: true}, {ID: "B"}}
++	list := func() ([]embed.ExitNode, error) { return nodes, nil }
++	if ok, pause := exitSelected("A", 1, nil, list); ok || pause > time.Second {
++		t.Fatalf("before the map: selected %v, next check in %v", ok, pause)
++	}
++	for _, c := range []struct{ a, b, want bool }{{true, false, true}, {false, true, false}, {true, true, false}, {false, false, false}} {
++		nodes[0].Selected, nodes[1].Selected = c.a, c.b
++		if ok, pause := exitSelected("A", 1, 1, list); ok != c.want || pause != 5*time.Second {
++			t.Fatalf("%+v: selected %v, next check in %v", nodes, ok, pause)
++		}
++	}
++}
 diff --git a/protocol/netbird/endpoint.go b/protocol/netbird/endpoint.go
 new file mode 100644
-index 0000000..c4dbd62
+index 0000000..e101c32
 --- /dev/null
 +++ b/protocol/netbird/endpoint.go
-@@ -0,0 +1,535 @@
+@@ -0,0 +1,547 @@
 +// Package netbird runs NetBird's embeddable client (userspace network stack) as a sing-box endpoint: connections
 +// sent to it go to NetBird peers, their routed networks, or the selected exit node.
 +package netbird
@@ -928,8 +943,9 @@ index 0000000..c4dbd62
 +// keep tracks what the engine reaches on its own (its network and routed networks) and whether the configured exit
 +// node is the one in use, for [check].
 +func (e *Endpoint) keep(ctx context.Context, client *embed.Client) {
-+	ticker := time.NewTicker(5 * time.Second)
-+	defer ticker.Stop()
++	if e.options.ExitNode == "" {
++		return
++	}
 +	var mapped any // the engine seen with a network map applied: until then its routes may not all be in place
 +	for {
 +		// NetBird selects the pinned exit node itself, on every map; this only follows whether it is in use.
@@ -937,8 +953,11 @@ index 0000000..c4dbd62
 +		if client.MapToken() != nil {
 +			mapped = engine
 +		}
-+		ok := e.options.ExitNode == "" || engine == mapped && exitSelected(client, e.options.ExitNode)
-+		local := reached(client)
++		ok, pause := exitSelected(e.options.ExitNode, engine, mapped, client.ExitNodes)
++		var local map[netip.Prefix][]string
++		if engine != nil && engine == mapped {
++			local = reached(client)
++		}
 +		if client.EngineToken() != engine { // restarted while being read
 +			engine, local, ok = nil, nil, false
 +		}
@@ -948,26 +967,34 @@ index 0000000..c4dbd62
 +		select {
 +		case <-ctx.Done():
 +			return
-+		case <-ticker.C:
++		case <-time.After(pause):
 +		case <-e.stale:
 +		}
 +	}
 +}
 +
 +// exitSelected: [id] is the exit node in use, and no other one is.
-+func exitSelected(client *embed.Client, id string) bool {
-+	nodes, err := client.ExitNodes()
++// Until this engine has its first map, look again soon: it can arrive just after the client starts.
++func exitSelected(id string, engine, mapped any, list func() ([]embed.ExitNode, error)) (bool, time.Duration) {
++	const usual = 5 * time.Second
++	if engine == nil {
++		return false, usual
++	}
++	if engine != mapped {
++		return false, 200 * time.Millisecond
++	}
++	nodes, err := list()
 +	if err != nil {
-+		return false
++		return false, usual
 +	}
 +	found := false
 +	for _, n := range nodes {
 +		if n.Selected && n.ID != id {
-+			return false
++			return false, usual
 +		}
 +		found = found || n.Selected && n.ID == id
 +	}
-+	return found
++	return found, usual
 +}
 +
 +// reached lists NetBird's own networks (no routing peers) and the networks its routing peers serve, with their keys.
@@ -976,7 +1003,7 @@ index 0000000..c4dbd62
 +	if routes, err := client.RoutedNetworks(); err == nil {
 +		local = routes
 +	}
-+	self := client.Snapshot().LocalPeerState
++	self := client.LocalPeerState()
 +	for _, own := range []string{self.IP, self.IPv6} {
 +		if p, err := netip.ParsePrefix(own); err == nil {
 +			local[p.Masked()] = nil
@@ -1909,6 +1936,34 @@ index 0000000..b696ab5
 +		s.addExitNodes([]embed.ExitNode{{Peers: []string{"b"}}}, nil, nil)
 +		if s.Peers[0].Exit || !s.Peers[1].Exit {
 +			t.Fatalf("with exit: %v", s.Peers)
++		}
++	}
++}
+diff --git a/protocol/netbird/endpoint_test.go b/protocol/netbird/endpoint_test.go
+new file mode 100644
+index 0000000..321b675
+--- /dev/null
++++ b/protocol/netbird/endpoint_test.go
+@@ -0,0 +1,22 @@
++package netbird
++
++import (
++	"context"
++	"testing"
++
++	"github.com/netbirdio/netbird/client/embed"
++)
++
++func TestExitWatchBeforeMap(t *testing.T) {
++	ctx, cancel := context.WithCancel(context.Background())
++	cancel() // one pass at most
++	for _, id := range []string{"", "pinned"} {
++		e := &Endpoint{}
++		e.options.ExitNode = id
++		// No engine, no recorder: neither case should ask for a snapshot.
++		e.keep(ctx, &embed.Client{})
++		if e.engine != nil || e.local != nil || e.exitOK {
++			t.Fatal("published routes without a map")
 +		}
 +	}
 +}
