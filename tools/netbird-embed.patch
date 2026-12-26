@@ -653,10 +653,10 @@ index 0000000..b32d934
 +}
 diff --git a/client/embed/signin.go b/client/embed/signin.go
 new file mode 100644
-index 0000000..e23ccc6
+index 0000000..bc3b1e9
 --- /dev/null
 +++ b/client/embed/signin.go
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,155 @@
 +package embed
 +
 +import (
@@ -779,6 +779,9 @@ index 0000000..e23ccc6
 +		info, e := flow.RequestAuthInfo(ctx)
 +		if e == nil {
 +			return flow, info, nil
++		}
++		if errors.Is(e, auth.ErrSignInHTTPS) {
++			return nil, auth.AuthFlowInfo{}, e
 +		}
 +		err = fmt.Errorf("start the sign-in: %w", e)
 +	}
@@ -1056,11 +1059,152 @@ index 03e7d48..1dde4ab 100644
  }
  
  // worker is the main goroutine that processes log messages
+diff --git a/client/internal/auth/auth.go b/client/internal/auth/auth.go
+index 7c156b5..5356349 100644
+--- a/client/internal/auth/auth.go
++++ b/client/internal/auth/auth.go
+@@ -473,7 +473,7 @@ func (a *Auth) withRetry(ctx context.Context, operation func(client *mgm.GrpcCli
+ 			}
+ 
+ 			// For authentication errors, don't retry
+-			if isAuthenticationError(err) {
++			if isAuthenticationError(err) || err == ErrSignInHTTPS {
+ 				return backoff.Permanent(err)
+ 			}
+ 
+diff --git a/client/internal/auth/device_flow.go b/client/internal/auth/device_flow.go
+index c2b8d34..d4d3fc7 100644
+--- a/client/internal/auth/device_flow.go
++++ b/client/internal/auth/device_flow.go
+@@ -101,6 +101,9 @@ type TokenRequestResponse struct {
+ 
+ // NewDeviceAuthorizationFlow returns device authorization flow client
+ func NewDeviceAuthorizationFlow(config DeviceAuthProviderConfig) (*DeviceAuthorizationFlow, error) {
++	if !signInHTTPS(config.DeviceAuthEndpoint) || !signInHTTPS(config.TokenEndpoint) {
++		return nil, ErrSignInHTTPS
++	}
+ 	httpTransport := http.DefaultTransport.(*http.Transport).Clone()
+ 	httpTransport.MaxIdleConns = 5
+ 
+@@ -117,8 +120,9 @@ func NewDeviceAuthorizationFlow(config DeviceAuthProviderConfig) (*DeviceAuthori
+ 	}
+ 
+ 	httpClient := &http.Client{
+-		Timeout:   10 * time.Second,
+-		Transport: httpTransport,
++		Timeout:       10 * time.Second,
++		Transport:     httpTransport,
++		CheckRedirect: signInRedirect,
+ 	}
+ 
+ 	return &DeviceAuthorizationFlow{
+@@ -151,6 +155,9 @@ func (d *DeviceAuthorizationFlow) RequestAuthInfo(ctx context.Context) (AuthFlow
+ 	req.Header.Add("Content-Type", "application/x-www-form-urlencoded")
+ 
+ 	res, err := d.HTTPClient.Do(req)
++	if errors.Is(err, ErrSignInHTTPS) {
++		return AuthFlowInfo{}, ErrSignInHTTPS
++	}
+ 	if err != nil {
+ 		return AuthFlowInfo{}, fmt.Errorf("doing request failed with error: %v", err)
+ 	}
+@@ -218,7 +225,7 @@ func (d *DeviceAuthorizationFlow) requestToken(info AuthFlowInfo) (TokenRequestR
+ 
+ 	res, err := d.HTTPClient.Do(req)
+ 	if err != nil {
+-		return TokenRequestResponse{}, fmt.Errorf("failed to request access token with error: %v", err)
++		return TokenRequestResponse{}, fmt.Errorf("failed to request access token with error: %w", err)
+ 	}
+ 
+ 	defer func() {
+@@ -272,6 +279,9 @@ func (d *DeviceAuthorizationFlow) WaitToken(ctx context.Context, info AuthFlowIn
+ 
+ 			polls++
+ 			tokenResponse, err := d.requestToken(info)
++			if errors.Is(err, ErrSignInHTTPS) {
++				return TokenInfo{}, ErrSignInHTTPS
++			}
+ 			if err != nil {
+ 				return TokenInfo{}, fmt.Errorf("parsing token response failed with error: %v", err)
+ 			}
+diff --git a/client/internal/auth/device_flow_test.go b/client/internal/auth/device_flow_test.go
+index 6a433cb..b8c5b20 100644
+--- a/client/internal/auth/device_flow_test.go
++++ b/client/internal/auth/device_flow_test.go
+@@ -5,6 +5,7 @@ import (
+ 	"fmt"
+ 	"io"
+ 	"net/http"
++	"net/http/httptest"
+ 	"net/url"
+ 	"strings"
+ 	"testing"
+@@ -117,8 +118,8 @@ func TestHosted_RequestDeviceCode(t *testing.T) {
+ 				Audience:           expectedAudience,
+ 				ClientID:           expectedClientID,
+ 				Scope:              expectedScope,
+-				TokenEndpoint:      "test.hosted.com/token",
+-				DeviceAuthEndpoint: "test.hosted.com/device/auth",
++				TokenEndpoint:      "https://test.hosted.com/token",
++				DeviceAuthEndpoint: "https://test.hosted.com/device/auth",
+ 				UseIDToken:         false,
+ 			}
+ 
+@@ -282,8 +283,8 @@ func TestHosted_WaitToken(t *testing.T) {
+ 			config := DeviceAuthProviderConfig{
+ 				Audience:           testCase.inputAudience,
+ 				ClientID:           clientID,
+-				TokenEndpoint:      "test.hosted.com/token",
+-				DeviceAuthEndpoint: "test.hosted.com/device/auth",
++				TokenEndpoint:      "https://test.hosted.com/token",
++				DeviceAuthEndpoint: "https://test.hosted.com/device/auth",
+ 				Scope:              "openid",
+ 				UseIDToken:         false,
+ 			}
+@@ -306,3 +307,28 @@ func TestHosted_WaitToken(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestDeviceSignInServiceURL(t *testing.T) {
++	const plain, secure = "http://id.example.org", "https://id.example.org"
++	_, err := NewDeviceAuthorizationFlow(DeviceAuthProviderConfig{DeviceAuthEndpoint: plain, TokenEndpoint: secure})
++	require.ErrorContains(t, err, "HTTPS")
++	_, err = NewDeviceAuthorizationFlow(DeviceAuthProviderConfig{DeviceAuthEndpoint: secure, TokenEndpoint: plain})
++	require.ErrorContains(t, err, "HTTPS")
++}
++
++func TestDeviceSignInRedirect(t *testing.T) {
++	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("followed the redirect to HTTP") }))
++	defer other.Close()
++	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
++	}))
++	defer provider.Close()
++	flow, err := NewDeviceAuthorizationFlow(DeviceAuthProviderConfig{DeviceAuthEndpoint: provider.URL, TokenEndpoint: provider.URL})
++	require.NoError(t, err)
++	flow.HTTPClient.(*http.Client).Transport = provider.Client().Transport
++	_, err = flow.RequestAuthInfo(context.Background())
++	require.ErrorContains(t, err, "HTTPS")
++	_, err = flow.WaitToken(context.Background(), AuthFlowInfo{DeviceCode: "d", Interval: 1, ExpiresIn: 5})
++	require.ErrorContains(t, err, "HTTPS")
++	require.NotContains(t, err.Error(), "parsing token response failed", "the app retries a lost poll")
++}
 diff --git a/client/internal/auth/pkce_flow.go b/client/internal/auth/pkce_flow.go
-index ebb0d4f..f32f071 100644
+index ebb0d4f..5902519 100644
 --- a/client/internal/auth/pkce_flow.go
 +++ b/client/internal/auth/pkce_flow.go
-@@ -218,7 +218,13 @@ func (p *PKCEAuthorizationFlow) WaitToken(ctx context.Context, info AuthFlowInfo
+@@ -96,6 +96,9 @@ type PKCEAuthorizationFlow struct {
+ 
+ // NewPKCEAuthorizationFlow returns new PKCE authorization code flow.
+ func NewPKCEAuthorizationFlow(config PKCEAuthProviderConfig) (*PKCEAuthorizationFlow, error) {
++	if !signInHTTPS(config.TokenEndpoint) {
++		return nil, ErrSignInHTTPS
++	}
+ 	var availableRedirectURL string
+ 
+ 	excludedRanges := getSystemExcludedPortRanges()
+@@ -218,7 +221,13 @@ func (p *PKCEAuthorizationFlow) WaitToken(ctx context.Context, info AuthFlowInfo
  		return TokenInfo{}, fmt.Errorf("failed to parse redirect URL: %v", err)
  	}
  
@@ -1075,7 +1219,7 @@ index ebb0d4f..f32f071 100644
  	defer func() {
  		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
  		defer cancel()
-@@ -228,7 +234,11 @@ func (p *PKCEAuthorizationFlow) WaitToken(ctx context.Context, info AuthFlowInfo
+@@ -228,7 +237,11 @@ func (p *PKCEAuthorizationFlow) WaitToken(ctx context.Context, info AuthFlowInfo
  		}
  	}()
  
@@ -1088,7 +1232,7 @@ index ebb0d4f..f32f071 100644
  
  	select {
  	case <-waitCtx.Done():
-@@ -240,9 +250,9 @@ func (p *PKCEAuthorizationFlow) WaitToken(ctx context.Context, info AuthFlowInfo
+@@ -240,23 +253,21 @@ func (p *PKCEAuthorizationFlow) WaitToken(ctx context.Context, info AuthFlowInfo
  	}
  }
  
@@ -1098,10 +1242,39 @@ index ebb0d4f..f32f071 100644
 -	mux.HandleFunc("/", func(w http.ResponseWriter, req *http.Request) {
 +	mux.HandleFunc(path, func(w http.ResponseWriter, req *http.Request) {
  		log.Infof("pkce flow: received authorization callback from IdP")
- 		cert := p.providerConfig.ClientCertPair
- 		if cert != nil {
+-		cert := p.providerConfig.ClientCertPair
+-		if cert != nil {
+-			tr := &http.Transport{
++		client := &http.Client{CheckRedirect: signInRedirect}
++		if cert := p.providerConfig.ClientCertPair; cert != nil {
++			client.Transport = &http.Transport{
+ 				TLSClientConfig: &tls.Config{
+ 					Certificates: []tls.Certificate{*cert},
+ 				},
+ 			}
+-			sslClient := &http.Client{Transport: tr}
+-			ctx := context.WithValue(req.Context(), oauth2.HTTPClient, sslClient)
+-			req = req.WithContext(ctx)
+ 		}
+ 
+-		token, err := p.handleRequest(req)
++		ctx := context.WithValue(req.Context(), oauth2.HTTPClient, client)
++		token, err := p.handleRequest(req.WithContext(ctx))
+ 		if err != nil {
+ 			renderPKCEFlowTmpl(w, err)
+ 			errChan <- fmt.Errorf("PKCE authorization flow failed: %v", err)
+@@ -300,6 +311,9 @@ func (p *PKCEAuthorizationFlow) handleRequest(req *http.Request) (*oauth2.Token,
+ 		code,
+ 		oauth2.SetAuthURLParam("code_verifier", p.codeVerifier),
+ 	)
++	if errors.Is(err, ErrSignInHTTPS) {
++		return nil, ErrSignInHTTPS
++	}
+ 	if err != nil {
+ 		return nil, err
+ 	}
 diff --git a/client/internal/auth/pkce_flow_test.go b/client/internal/auth/pkce_flow_test.go
-index ccbca10..1302b39 100644
+index ccbca10..527e260 100644
 --- a/client/internal/auth/pkce_flow_test.go
 +++ b/client/internal/auth/pkce_flow_test.go
 @@ -4,7 +4,11 @@ import (
@@ -1116,26 +1289,61 @@ index ccbca10..1302b39 100644
  
  	"github.com/stretchr/testify/assert"
  	"github.com/stretchr/testify/require"
-@@ -245,3 +249,43 @@ func TestIsRedirectURLPortUsed(t *testing.T) {
+@@ -245,3 +249,71 @@ func TestIsRedirectURLPortUsed(t *testing.T) {
  		})
  	}
  }
++
++func TestPKCEServiceURL(t *testing.T) {
++	_, err := NewPKCEAuthorizationFlow(PKCEAuthProviderConfig{
++		TokenEndpoint: "http://id.example.org/token", RedirectURLs: []string{"http://127.0.0.1:33992/"},
++	})
++	require.ErrorContains(t, err, "HTTPS")
++}
 +
 +// A sign-in cancelled while the provider is slow to give the token ends at once.
 +func TestWaitTokenCancelledInTheExchange(t *testing.T) {
 +	asked := make(chan struct{})
 +	release := make(chan struct{})
-+	provider := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { close(asked); <-release }))
++	provider := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { close(asked); <-release }))
 +	defer provider.Close()
 +	defer close(release)
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	ended := startExchange(t, ctx, provider)
++	<-asked
++	cancel()
++	select {
++	case err := <-ended:
++		require.ErrorIs(t, err, context.Canceled)
++	case <-time.After(3 * time.Second):
++		t.Fatal("still waiting for the provider")
++	}
++}
++
++func TestPKCETokenRedirect(t *testing.T) {
++	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("followed the redirect to HTTP") }))
++	defer other.Close()
++	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
++	}))
++	defer provider.Close()
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++	defer cancel()
++	require.ErrorContains(t, <-startExchange(t, ctx, provider), "HTTPS")
++}
++
++func startExchange(t *testing.T, ctx context.Context, provider *httptest.Server) <-chan error {
++	t.Helper()
++	previous := http.DefaultTransport
++	http.DefaultTransport = provider.Client().Transport
++	t.Cleanup(func() { http.DefaultTransport = previous })
 +	l, err := net.Listen("tcp", "127.0.0.1:0")
 +	require.NoError(t, err)
 +	redirect := "http://" + l.Addr().String() + "/"
 +	require.NoError(t, l.Close())
 +	flow, err := NewPKCEAuthorizationFlow(PKCEAuthProviderConfig{ClientID: "c", TokenEndpoint: provider.URL, AuthorizationEndpoint: provider.URL, Scope: "openid", RedirectURLs: []string{redirect}})
 +	require.NoError(t, err)
-+	ctx, cancel := context.WithCancel(context.Background())
-+	defer cancel()
 +	info, err := flow.RequestAuthInfo(ctx)
 +	require.NoError(t, err)
 +	page, err := url.Parse(info.VerificationURIComplete)
@@ -1151,25 +1359,21 @@ index ccbca10..1302b39 100644
 +			time.Sleep(10 * time.Millisecond)
 +		}
 +	}()
-+	<-asked
-+	cancel()
-+	select {
-+	case err := <-ended:
-+		require.ErrorIs(t, err, context.Canceled)
-+	case <-time.After(3 * time.Second):
-+		t.Fatal("still waiting for the provider")
-+	}
++	return ended
 +}
 diff --git a/client/internal/auth/signin.go b/client/internal/auth/signin.go
 new file mode 100644
-index 0000000..c29b490
+index 0000000..f05d827
 --- /dev/null
 +++ b/client/internal/auth/signin.go
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,80 @@
 +package auth
 +
 +import (
 +	"context"
++	"errors"
++	"net/http"
++	"net/url"
 +	"strings"
 +
 +	"google.golang.org/grpc/codes"
@@ -1178,6 +1382,23 @@ index 0000000..c29b490
 +	"github.com/netbirdio/netbird/client/ssh"
 +	mgm "github.com/netbirdio/netbird/shared/management/client"
 +)
++
++var ErrSignInHTTPS = errors.New("NetBird needs HTTPS for the device code and token")
++
++func signInHTTPS(endpoint string) bool {
++	u, err := url.Parse(endpoint)
++	return err == nil && u.Scheme == "https" && u.Hostname() != ""
++}
++
++func signInRedirect(req *http.Request, via []*http.Request) error {
++	if req.URL.Scheme != "https" {
++		return ErrSignInHTTPS
++	}
++	if len(via) >= 10 { // net/http's usual limit
++		return errors.New("stopped after 10 redirects")
++	}
++	return nil
++}
 +
 +// SignInFlows lists the browser sign-ins the management server offers, the device code flow first: it needs nothing
 +// of this process while the user is in the browser, where the PKCE one must answer on localhost. Empty when the
@@ -1199,7 +1420,7 @@ index 0000000..c29b490
 +		pkce, err := a.getPKCEFlow(client, false)
 +		if err == nil {
 +			flows = append(flows, pkce)
-+		} else if len(flows) == 0 && !flowMissing(err) { // with a device flow in hand, a taken localhost port is no matter
++		} else if err == ErrSignInHTTPS || len(flows) == 0 && !flowMissing(err) { // with a device flow in hand, a taken localhost port is no matter
 +			return err
 +		}
 +		return nil
