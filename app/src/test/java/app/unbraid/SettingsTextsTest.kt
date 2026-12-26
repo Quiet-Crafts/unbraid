@@ -171,10 +171,12 @@ class SettingsTextsTest {
         assertFalse(app.unbraid.ui.nbServerChanges("$own/", own))
         assertTrue(app.unbraid.ui.nbServerChanges(own, null))
         assertTrue(app.unbraid.ui.nbServerChanges(null, own))
-        assertTrue(app.unbraid.ui.nbServerDropsRoutes(null, own, setOf("nbx")))
-        assertFalse(app.unbraid.ui.nbServerDropsRoutes(null, own, emptySet()))
-        assertFalse(app.unbraid.ui.nbServerDropsRoutes(own, null, setOf("nbx"))) // restored routes, no server chosen yet
-        assertFalse(app.unbraid.ui.nbServerDropsRoutes(own, own, setOf("nbx")))
+        val home = app.unbraid.data.Home(nbManagementUrl = own, nbPrivateKey = "k", nbNew = true, nbSetupKey = "K")
+        assertTrue(app.unbraid.ui.nbServerDropsRoutes(null, home, setOf("nbx")))
+        assertFalse(app.unbraid.ui.nbServerDropsRoutes(null, home, emptySet()))
+        assertFalse(app.unbraid.ui.nbServerDropsRoutes(own, home.withoutNetbird(), setOf("nbx")))
+        assertFalse(app.unbraid.ui.nbServerDropsRoutes(null, home.withoutNetbird().copy(nbManagementUrl = own), setOf("nbx")))
+        assertFalse(app.unbraid.ui.nbServerDropsRoutes(own, home, setOf("nbx")))
     }
 
     /** A route on a NetBird exit says why its apps are offline. */

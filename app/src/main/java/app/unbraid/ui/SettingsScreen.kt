@@ -1245,7 +1245,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             Prompt("Server", "Save", { dialog = null; ui.setNetbirdServer(next)?.let { ui.notice.value = it.text } }, { dialog = null }, enabled = ok) {
                 ServerChoice(own, { own = it }, url, { url = it }, ok, "NetBird", "NetBird running on your own server", "https://netbird.example.com")
                 if (ok && home.nbSetupKey != null && nbServerChanges(next, home.nbManagementUrl)) Text("Changing the server forgets the key you saved.", style = Type.caption, color = Ink.accent)
-                if (ok && nbServerDropsRoutes(next, home.nbManagementUrl, setup.nbRouteIds)) Text("Routes through the old server's exit nodes are removed; their apps follow the default route.", style = Type.caption, color = Ink.accent)
+                if (ok && nbServerDropsRoutes(next, home, setup.nbRouteIds)) Text("Routes through the old server's exit nodes are removed; their apps follow the default route.", style = Type.caption, color = Ink.accent)
             }
         }
         "nbkey" -> if (!tsKeyOpened) LaunchedEffect(Unit) { dialog = null } else {

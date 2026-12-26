@@ -941,7 +941,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     fun setNetbirdServer(url: String?): app.unbraid.data.CarriesDefault? {
         val home = setup.value.home
         if (home.netbirdReady && !home.nbNew || !nbServerChanges(url, home.nbManagementUrl)) return null
-        val gone = { s: Setup -> if (nbServerDropsRoutes(url, s.home.nbManagementUrl, s.nbRouteIds)) s.nbRouteIds else emptySet() }
+        val gone = { s: Setup -> if (nbServerDropsRoutes(url, s.home, s.nbRouteIds)) s.nbRouteIds else emptySet() }
         val drops = gone(setup.value).isNotEmpty()
         if (drops) store.reserve(gone, "NetBird")?.let { return it }
         NbSignIn.cancel()
@@ -1873,11 +1873,8 @@ internal fun tsServerDropsRoutes(url: String?, current: String?, tsRoutes: Set<S
 /** Whether [url] is another NetBird server than [current]; null is NetBird's own, however it was saved. */
 internal fun nbServerChanges(url: String?, current: String?) = (url ?: NbSignIn.CLOUD).trimEnd('/') != (current ?: NbSignIn.CLOUD).trimEnd('/')
 
-/**
- * [tsServerDropsRoutes] for NetBird. A server that was never chosen ([current] null) has no routes of its own: those came
- * with a restored backup, which doesn't carry the server.
- */
-internal fun nbServerDropsRoutes(url: String?, current: String?, nbRoutes: Set<String>) = current != null && nbServerChanges(url, current) && nbRoutes.isNotEmpty()
+/** A server remembered after sign-out doesn't own the exit routes a backup brought. */
+internal fun nbServerDropsRoutes(url: String?, home: Home, nbRoutes: Set<String>) = home.netbirdReady && nbServerChanges(url, home.nbManagementUrl) && nbRoutes.isNotEmpty()
 
 /** The routes through a NetBird exit node. */
 internal val Setup.nbRouteIds: Set<String> get() = routes.filter { it.nbExit != null }.mapTo(HashSet()) { it.id }
