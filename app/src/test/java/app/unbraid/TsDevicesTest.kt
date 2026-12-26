@@ -78,6 +78,19 @@ class TsDevicesTest {
         assertNull(slot.flow.value)
     }
 
+    @Test fun anExpiredExitNeedsToSignInEvenIfLastReportedOnline() {
+        val exit = peer("pc", "desk", online = true, exit = true, option = true)
+        fun exits(p: TsPeer) = TsDevices.exitNodes(listOf(TsGroup("ana", "", listOf(p))))
+        val expired = exit.copy(expired = true)
+        assertTrue(exits(expired).isEmpty())
+        val device = TsDevices.device(expired)
+        assertFalse(device.online)
+        assertFalse(device.exitOption)
+        assertEquals("Needs to sign in again", device.status)
+        assertTrue(exits(exit).single().online)
+        assertNull(TsDevices.device(exit).status)
+    }
+
     @Test fun exitListIsUnchanged() {
         val groups = listOf(TsGroup("ana", "", listOf(
             // Two addresses: the first is the one the lists use.

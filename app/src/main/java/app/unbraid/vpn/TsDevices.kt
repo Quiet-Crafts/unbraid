@@ -12,6 +12,7 @@ data class TsPeer(
     val canReceiveFiles: Boolean = false,
     /** Whose device it is, by Tailscale's own user data (never a name the device sets), when it is not this phone's own user's; else null. */
     val sharedFrom: String? = null,
+    val expired: Boolean = false,
 )
 
 /** The peers of one tailnet member (a login), as libbox groups them. */
@@ -25,7 +26,7 @@ data class TsDevice(
     val canReceiveFiles: Boolean = false,
     /** Whose device it is, by Tailscale's own user data (never a name the device sets), when it is not this phone's own user's; else null. */
     val sharedFrom: String? = null,
-    /** What the page says instead of Online or Offline (NetBird's devices). */
+    /** What the page says instead of Online or Offline. */
     val status: String? = null,
 )
 
@@ -61,7 +62,7 @@ object TsDevices {
 
     /** The peers that offer themselves as exit nodes: what the exit lists, the routes and the widgets already judge by. */
     fun exitNodes(groups: List<TsGroup>): List<TsNode> = groups.flatMap { it.peers }
-        .filter { it.exitNodeOption && it.ips.isNotEmpty() }
+        .filter { it.exitNodeOption && !it.expired && it.ips.isNotEmpty() }
         .map { TsNode(shownName(it), it.ips.first(), it.online, it.id, it.exitNode, it.dnsName.trim().trimEnd('.'), it.ips.firstOrNull { a -> ':' in a }.orEmpty()) }
         .sortedBy { it.name.lowercase() }
 
@@ -72,7 +73,8 @@ object TsDevices {
         dns = p.dnsName.trimEnd('.').takeIf { it.isNotBlank() },
         ipv4 = p.ips.firstOrNull { ':' !in it },
         ipv6 = p.ips.firstOrNull { ':' in it },
-        online = p.online, exitOption = p.exitNodeOption, lastSeen = p.lastSeen, os = p.os, canReceiveFiles = p.canReceiveFiles,
+        online = p.online && !p.expired, exitOption = p.exitNodeOption && !p.expired, lastSeen = p.lastSeen, os = p.os,
+        canReceiveFiles = p.canReceiveFiles, status = if (p.expired) "Needs to sign in again" else null,
     )
 
     /**

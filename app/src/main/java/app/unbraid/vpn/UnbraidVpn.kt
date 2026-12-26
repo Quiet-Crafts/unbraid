@@ -2111,7 +2111,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     /** A libbox peer as plain [TsPeer] values: the status converts each one once, so nothing holds a libbox object. */
     private fun peer(p: io.nekohasekai.libbox.TailscalePeer) = TsPeer(
         p.stableID, p.hostName, p.dnsName, p.os, buildList { val ips = p.tailscaleIPs(); while (ips.hasNext()) add(ips.next()) },
-        p.online, p.exitNode, p.exitNodeOption, p.shareeNode, p.lastSeen, p.canReceiveFiles,
+        p.online, p.exitNode, p.exitNodeOption, p.shareeNode, p.lastSeen, p.canReceiveFiles, expired = p.expired,
     )
 
     /** The command server, started and kept where none runs yet; a start that fails releases the new one, as the teardown would, before it propagates. */
