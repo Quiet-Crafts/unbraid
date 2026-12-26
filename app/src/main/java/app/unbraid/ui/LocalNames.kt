@@ -302,6 +302,7 @@ internal fun netbirdRuleLine(route: TsDnsRoute, setup: Setup, vpn: VpnState, unu
         setup.home.tailscale && Compiler.tsDomains(setup.home, vpn.tsSuffix).any { Sites.under(route.names, it) } -> TS_ALREADY
         own != null -> "Your rule for ${own.names} is used instead"
         ts != null && (carved == null || !Sites.under(route.names, carved)) -> "Your tailnet's rule for ${ts.names} is used instead"
+        setup.home.nbRefused && !setup.home.nbLoginRefused(vpn.nb) -> "Refused until NetBird connects"
         else -> compiledLine(route, setup, vpn, unusable, confirmed = !setup.home.nbRefused, via = DnsRules.VIA_NB)
     }
 }

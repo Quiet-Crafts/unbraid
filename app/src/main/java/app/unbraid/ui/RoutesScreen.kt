@@ -165,14 +165,18 @@ internal fun dropLabel(draft: String, removes: Boolean) = if (removes) "Remove r
 /** What a switch the engine refused says, on Routes and on Apps: which profile it kept, when it kept one. */
 internal fun switchFailedText(to: String, kept: String?) = "Couldn't switch to $to.${kept?.let { " $it is still in use." }.orEmpty()}"
 
+/** Management may already have accepted a replacement key while the first map (and its DNS rules) still waits. */
+internal fun Home.nbLoginRefused(nb: app.unbraid.vpn.NbStatus?) =
+    nb?.needsLogin == true || nbRefused && !(nb?.state == "starting" && nb.registered)
+
 /**
  * The warning on the card of a NetBird exit route this phone can't use until it signs in: signed out, or its server takes
- * it no longer ([needsLogin]: the running client says so). Known without connecting; null otherwise.
+ * it no longer ([nb]: the running client). Known without connecting; null otherwise.
  */
-internal fun nbSignInWarning(home: Home, r: Route?, needsLogin: Boolean = false) = when {
+internal fun nbSignInWarning(home: Home, r: Route?, nb: app.unbraid.vpn.NbStatus? = null) = when {
     r?.nbExit == null -> null
     !home.netbirdReady -> "This phone isn't signed in to NetBird: its apps have no internet. Sign in under Settings › NetBird."
-    home.nbRefused || needsLogin -> "NetBird's server refused this phone: its apps have no internet. Sign in again under Settings › NetBird."
+    home.nbLoginRefused(nb) -> "NetBird's server refused this phone: its apps have no internet. Sign in again under Settings › NetBird."
     else -> null
 }
 
@@ -626,7 +630,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                             ui, setup, displayed, live, if (hideApps || !disclosed) emptyList() else defaultPkgs, labels, lit, RoundedCornerShape(24.dp),
                             exit = exitOf(shown.defaultRoute)?.takeIf { !exitDown(vpn, route) }?.let { it to pendingOf(it) },
                             keyNote = keyNote(route),
-                            warning = nbSignInWarning(shown.home, route, lit && vpn.nb?.needsLogin == true) ?: routeWarning(lit && shown.defaultRoute in vpn.stalled, lit && shown.defaultRoute in vpn.notAnswering, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null, lit && nbFailed(vpn, route), lit && tsDown(vpn, route), exitGone(vpn, route)?.takeIf { lit }) ?: mullvadWarning(shown.defaultRoute),
+                            warning = nbSignInWarning(shown.home, route, vpn.nb.takeIf { lit }) ?: routeWarning(lit && shown.defaultRoute in vpn.stalled, lit && shown.defaultRoute in vpn.notAnswering, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null, lit && nbFailed(vpn, route), lit && tsDown(vpn, route), exitGone(vpn, route)?.takeIf { lit }) ?: mullvadWarning(shown.defaultRoute),
                             appsLabel = defaultLabel(defaultPkgs.size.takeIf { disclosed && !hideApps }, chosenDefault),
                             meta = displayed?.let { place(it, live, setup.routes) } ?: "No VPN for these apps",
                             outline = tint ?: Ink.line, soft = tint?.copy(alpha = 0.12f)?.compositeOver(Ink.surface),
@@ -658,7 +662,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                         ui, setup, route?.let(::placeRoute), live, byRoute[id].orEmpty(), labels, lit, groupShape(i, exceptions.size), sites = sitesBy[id].orEmpty(), hideApps = hideApps,
                         exit = if (route == null || exitDown(vpn, route)) null else exitOf(id)?.let { it to pendingOf(it) },
                         keyNote = keyNote(route),
-                        warning = nbSignInWarning(shown.home, route, lit && vpn.nb?.needsLogin == true) ?: routeWarning(lit && id in vpn.stalled, lit && id in vpn.notAnswering, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null, lit && nbFailed(vpn, route), lit && tsDown(vpn, route), exitGone(vpn, route)?.takeIf { lit }) ?: mullvadWarning(id), blocked = id == BLOCK,
+                        warning = nbSignInWarning(shown.home, route, vpn.nb.takeIf { lit }) ?: routeWarning(lit && id in vpn.stalled, lit && id in vpn.notAnswering, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null, lit && nbFailed(vpn, route), lit && tsDown(vpn, route), exitGone(vpn, route)?.takeIf { lit }) ?: mullvadWarning(id), blocked = id == BLOCK,
                     ) { sheet = id } }
                 }
                 if (hideApps) item(key = "verifyApps") {
@@ -679,7 +683,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                     }
                     if (setup.home.netbird) {
                         val nb = vpn.nb.takeIf { on }
-                        val signIn = !setup.home.netbirdReady || setup.home.nbRefused || nb?.needsLogin == true
+                        val signIn = !setup.home.netbirdReady || setup.home.nbLoginRefused(nb)
                         // Settings has the sign-in and says what failed; otherwise a tap shows the devices.
                         val settings = signIn || nb?.state == "failed"
                         HomeRow(setup.home, tailscale = false, title = nb?.routes?.joinToString(", ")?.ifEmpty { null } ?: "Your NetBird network",

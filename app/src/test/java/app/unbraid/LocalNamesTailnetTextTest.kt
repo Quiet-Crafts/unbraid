@@ -108,7 +108,9 @@ class LocalNamesTailnetTextTest {
         assertEquals("Answered by NetBird · NetBird is off, these names won't resolve", netbirdRuleLine(itself, s, VpnState(phase = Phase.On, nb = app.unbraid.vpn.NbStatus("failed"))))
         assertEquals("Answered by NetBird · NetBird can't reach its server yet, these names won't resolve",
             netbirdRuleLine(itself, s, VpnState(phase = Phase.On, nb = app.unbraid.vpn.NbStatus("starting", error = "x"))))
-        assertEquals("Refused until you sign in to NetBird again", netbirdRuleLine(itself, s.copy(home = s.home.copy(nbRefused = true)), runs))
+        val refused = s.copy(home = s.home.copy(nbRefused = true))
+        assertEquals("Refused until you sign in to NetBird again", netbirdRuleLine(itself, refused, runs))
+        assertEquals("Refused until NetBird connects", netbirdRuleLine(itself, refused, runs.copy(nb = app.unbraid.vpn.NbStatus("starting", registered = true))))
         assertEquals("These names won't resolve: 10.0.0.53 isn't reached through NetBird", netbirdRuleLine(lost, s, runs))
         assertEquals("3 rules from your NetBird network, 1 not used", app.unbraid.ui.netbirdSummary(s, runs))
         assertEquals(TAILNET_REVERSE, netbirdRuleLine(TsDnsRoute("10.in-addr.arpa", listOf(srv("100.101.0.53:53", tailnet = true)), applies = false), s, runs))

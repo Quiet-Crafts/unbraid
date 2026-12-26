@@ -218,7 +218,15 @@ class SettingsTextsTest {
         assertNull(app.unbraid.ui.nbSignInWarning(app.unbraid.data.Home(), app.unbraid.data.Route("x")))
         assertNull(app.unbraid.ui.nbSignInWarning(signed, exit))
         assertTrue(app.unbraid.ui.nbSignInWarning(app.unbraid.data.Home(), exit)!!.startsWith("This phone isn't signed in"))
-        assertTrue(app.unbraid.ui.nbSignInWarning(signed, exit, needsLogin = true)!!.startsWith("NetBird's server refused"))
-        assertTrue(app.unbraid.ui.nbSignInWarning(signed.copy(nbRefused = true), exit)!!.startsWith("NetBird's server refused"))
+        assertTrue(app.unbraid.ui.nbSignInWarning(signed, exit, app.unbraid.vpn.NbStatus("failed", needsLogin = true))!!.startsWith("NetBird's server refused"))
+        val previous = signed.copy(nbRefused = true, nbSetupKey = null)
+        assertTrue(app.unbraid.ui.nbSignInWarning(previous, exit)!!.startsWith("NetBird's server refused"))
+        val accepted = app.unbraid.vpn.NbStatus("starting", registered = true)
+        assertNull(app.unbraid.ui.nbSignInWarning(previous, exit, accepted))
+        assertNull(app.unbraid.ui.nbExitSignIn(previous, accepted, exit))
+        for (nb in listOf(accepted.copy(registered = false), accepted.copy(state = "failed", needsLogin = true))) {
+            assertTrue(app.unbraid.ui.nbSignInWarning(previous, exit, nb)!!.startsWith("NetBird's server refused"))
+            assertTrue("Sign in again" in app.unbraid.ui.nbExitSignIn(previous, nb, exit).orEmpty())
+        }
     }
 }

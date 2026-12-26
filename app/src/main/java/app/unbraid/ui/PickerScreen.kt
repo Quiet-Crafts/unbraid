@@ -115,7 +115,7 @@ internal fun nordLabels(group: String?, protocol: String?) =
 
 /** A refused phone needs to sign in again even for a new route or a node named by hand. */
 internal fun nbExitSignIn(home: app.unbraid.data.Home, nb: app.unbraid.vpn.NbStatus?, route: app.unbraid.data.Route?) = when {
-    home.netbirdReady && (home.nbRefused || nb?.needsLogin == true) -> "NetBird's server refused this phone. Sign in again"
+    home.netbirdReady && home.nbLoginRefused(nb) -> "NetBird's server refused this phone. Sign in again"
     !home.netbirdReady && route?.nbExit != null -> "This phone isn't signed in to NetBird. Sign in"
     else -> null
 }

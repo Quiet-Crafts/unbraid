@@ -575,7 +575,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     val running = vpn.phase == Phase.On || vpn.phase == Phase.Paused
     val onOff = { b: Boolean -> if (b) "on" else "off" }
     val tsStatus = tailscaleSub(home.tailscale, vpn.phase == Phase.On, vpn.tsState, keySaved = home.tsAuthKey != null && tsShown == null)
-    val nbStatus = netbirdSub(home.netbirdReady && !home.nbRefused, vpn.phase == Phase.On, vpn.nb)
+    val nbStatus = netbirdSub(home.netbirdReady && !home.nbLoginRefused(vpn.nb), vpn.phase == Phase.On, vpn.nb)
     val homeVia = listOfNotNull("Tailscale".takeIf { home.tailscale }, "NetBird".takeIf { home.netbird && home.netbirdReady }, "WireGuard".takeIf { home.wg != null }).joinToString(" and ").ifEmpty { null }
 
     // A key's setup minute ends while Providers & servers may stay open.
@@ -880,7 +880,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             p == "netbird" -> Page("NetBird", back) {
                 notice(ui, notice)
                 val nb = vpn.nb
-                val failed = nb?.state == "failed" || home.nbRefused // the refusal outlives the connection it came on
+                val failed = nb?.state == "failed" || home.nbLoginRefused(nb) // the refusal outlives the connection it came on
                 val wait = nbSign?.takeIf { it.waiting }
                 val code = wait?.takeIf { it.page != null && it.code.isNotEmpty() } // large, on its own card
                 group(null, listOfNotNull(
@@ -942,7 +942,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             }
 
             p == "nbdevices" -> Page("Devices", back, over = "NetBird") {
-                devicesPage(nbDir, nbDevicesWait(home.netbirdReady && !home.nbRefused, vpn.phase, vpn.nb), nbQuery, { nbQuery = it }, connect) { nbOpen = it.id }
+                devicesPage(nbDir, nbDevicesWait(home.netbirdReady && !home.nbLoginRefused(vpn.nb), vpn.phase, vpn.nb), nbQuery, { nbQuery = it }, connect) { nbOpen = it.id }
             }
 
             p == "local" -> {
