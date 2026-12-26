@@ -92,7 +92,7 @@ internal fun siteState(s: Setup, site: String, reported: String? = null): String
         id == BLOCK -> "Blocked, no traffic"
         off != null -> "Not applied: $off"
         id == DIRECT -> "Direct, skips the VPN"
-        else -> s.route(id)?.name ?: "A route that no longer exists"
+        else -> s.route(id)?.choiceName ?: "A route that no longer exists"
     }
 }
 
@@ -268,7 +268,7 @@ internal fun LazyListScope.websites(
     open: String?, onOpen: (String?) -> Unit, outside: Boolean,
 ) {
     if (shown.isEmpty()) item("sites-empty") {
-        val name = when (filter) { null -> null; DIRECT -> "Direct"; BLOCK -> "Block"; else -> setup.route(filter)?.name ?: "this route" }
+        val name = when (filter) { null -> null; DIRECT -> "Direct"; BLOCK -> "Block"; else -> setup.route(filter)?.choiceName ?: "this route" }
         val (text, all) = emptySites(setup.sites.isNotEmpty(), query, name)
         Column(Modifier.padding(horizontal = 24.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(text, style = Type.sub, color = Ink.dim)

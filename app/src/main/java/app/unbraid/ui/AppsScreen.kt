@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
+import app.unbraid.data.Route
 import app.unbraid.data.Setup
 
 private fun Setup.codeOf(id: String) = route(id)?.code ?: "··"
@@ -115,8 +116,11 @@ internal const val FOLLOW = "follow"
 /** The tile ticked in app [pkg]'s menu: [FOLLOW] when it has no route of its own, else the route it chose (the default too). */
 internal fun tickedTile(s: Setup, pkg: String) = s.apps[pkg] ?: FOLLOW
 
+/** Two routes can pin different servers in the same country. */
+internal val Route.choiceName get() = loc.pinned?.name ?: name
+
 /** The line under "Follow default": where the default goes. A Direct default still runs through the app (filter, home). */
-internal fun followSub(s: Setup): String? = if (s.defaultRoute == DIRECT) "Direct, through $APP" else s.route(s.defaultRoute)?.name
+internal fun followSub(s: Setup): String? = if (s.defaultRoute == DIRECT) "Direct, through $APP" else s.route(s.defaultRoute)?.choiceName
 
 /** The apps of [kin], the others of app [pkg]'s Android user id, that keep it from going Direct on its own, by label. */
 internal fun keptWith(s: Setup, pkg: String, kin: List<AppInfo>) = kin.filter { s.apps[pkg] == DIRECT && app.unbraid.vpn.Compiler.keeps(s, pkg, it.pkg) }.map { it.label }
@@ -143,7 +147,7 @@ internal fun routeState(s: Setup, pkg: String): String {
         id.isEmpty() -> "Not set"
         id == DIRECT -> "Direct"
         id == BLOCK -> "Blocked"
-        else -> s.route(id)?.name ?: "A route that no longer exists"
+        else -> s.route(id)?.choiceName ?: "A route that no longer exists"
     }
     return "$where, " + if (s.follows(pkg)) "follows default" else "chosen"
 }
@@ -258,7 +262,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
                 val label = when {
                     filterRoutes.count { it.code == r.code } == 1 -> r.code
                     filterRoutes.count { it.code == r.code && it.source == r.source } == 1 -> "${r.code} · ${r.source}"
-                    else -> "${r.code} · ${r.name}"
+                    else -> "${r.code} · ${r.choiceName}"
                 }
                 FilterChip(label, Ink.route(r.hue), chosen == r.id) { choose(r.id) }
             }
@@ -310,7 +314,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
         } else if (shown.isEmpty()) item("empty") {
             // Say what hides them (a filter whose chip may be off-screen, or the system-apps filter) and undo it in one tap.
             val hidden = if (showSystem) 0 else system
-            val name = when (filter) { null -> null; DIRECT -> "Direct"; BLOCK -> "Block"; "" -> "no route yet"; else -> setup.route(filter)?.name ?: "this route" }
+            val name = when (filter) { null -> null; DIRECT -> "Direct"; BLOCK -> "Block"; "" -> "no route yet"; else -> setup.route(filter)?.choiceName ?: "this route" }
             val (text, action) = emptyApps(query, name, hidden)
             Column(Modifier.padding(horizontal = 24.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(text, style = Type.sub, color = Ink.dim)
@@ -442,7 +446,7 @@ internal fun RouteTiles(tiles: List<Tile>, ticked: String?, note: String?, inden
                         onCheckedChange = { haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); onPick(t.id) },
                         // One width for every route, whatever its name; taller when the text is large.
                         modifier = Modifier.width(tileWidth).heightIn(min = 72.dp),
-                        // Selection changes the colour only; a press squishes and springs back.
+                        // The check marks the choice; a press squishes and springs back.
                         shapes = when {
                             i == 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
                             i == line.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
@@ -455,11 +459,11 @@ internal fun RouteTiles(tiles: List<Tile>, ticked: String?, note: String?, inden
                         contentPadding = PaddingValues(horizontal = 8.dp),
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(t.icon, null, Modifier.size(16.dp), tint = if (!on && t.tinted) t.color else LocalContentColor.current)
+                            Icon(if (on) Icons.check else t.icon, null, Modifier.size(16.dp), tint = if (!on && t.tinted) t.color else LocalContentColor.current)
                             // Centred, so a wrapped line keeps clear of the tile's rounded ends.
                             Text(
                                 t.label, style = Type.caption.copy(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium),
-                                color = if (!on && t.tinted) Ink.text else LocalContentColor.current, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                color = if (!on && t.tinted) Ink.text else LocalContentColor.current, maxLines = 1, overflow = TextOverflow.MiddleEllipsis,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             )
                             t.sub?.let {
@@ -479,6 +483,6 @@ internal fun RouteTiles(tiles: List<Tile>, ticked: String?, note: String?, inden
 }
 
 /** A route as a tile: the tiles of every profile route, in the order an app's menu shows them. */
-internal fun routeTiles(setup: Setup, offered: List<app.unbraid.data.Route>) = offered.sortedByDescending { it.id == setup.defaultRoute }.map {
-    Tile(it.id, if (it.imported) it.name else it.loc.city ?: it.name, if (it.meshExit) Icons.home else Icons.tunnel, Ink.route(it.hue), sub = it.source.takeIf { s -> s != it.name })
+internal fun routeTiles(setup: Setup, offered: List<Route>) = offered.sortedByDescending { it.id == setup.defaultRoute }.map {
+    Tile(it.id, if (it.imported) it.name else it.loc.pinned?.name ?: it.loc.city ?: it.name, if (it.meshExit) Icons.home else Icons.tunnel, Ink.route(it.hue), sub = it.source.takeIf { s -> s != it.name })
 } + Tile(DIRECT, "Direct", Icons.direct, Ink.direct, tinted = false) + Tile(BLOCK, "Block", Icons.block, Ink.bad, tinted = false, sub = "No traffic")

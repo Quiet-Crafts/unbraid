@@ -65,6 +65,8 @@ import app.unbraid.data.Profile
 import app.unbraid.ui.removeText
 import app.unbraid.ui.moveText
 import app.unbraid.ui.routeState
+import app.unbraid.ui.routeTiles
+import app.unbraid.ui.siteState
 import app.unbraid.ui.tickedTile
 import app.unbraid.ui.followSub
 import app.unbraid.ui.outsideNote
@@ -93,6 +95,16 @@ class ScreenTextTest {
         assertEquals("Netherlands, chosen", routeState(setup, "chose.nl"))
         assertEquals("Direct, chosen", routeState(setup, "chose.direct"))
         assertEquals("A route that no longer exists, chosen", routeState(setup.copy(apps = mapOf("x" to "gone")), "x"))
+    }
+
+    @Test fun twoServersInOneCountryHaveTheirOwnNames() {
+        fun pin(n: Int) = Route("nl$n", nl.loc.copy(pinned = Server("Netherlands #$n", "nl$n.example", "", "", 0)))
+        val s = Setup(routes = listOf(pin(1), pin(2)), defaultRoute = "nl1", apps = mapOf("app" to "nl2"), sites = mapOf("example.com" to "nl2"))
+        assertEquals(listOf("Netherlands #1", "Netherlands #2"), routeTiles(s, s.routes).take(2).map { it.label })
+        assertEquals("Netherlands #1", followSub(s))
+        assertEquals("Netherlands #1, follows default", routeState(s, "other"))
+        assertEquals("Netherlands #2, chosen", routeState(s, "app"))
+        assertEquals("Netherlands #2", siteState(s, "example.com"))
     }
 
     @Test fun defaultCardCountsChosenApart() {
