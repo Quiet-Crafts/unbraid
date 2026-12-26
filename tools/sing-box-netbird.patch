@@ -173,10 +173,10 @@ index 0000000..3c5b50c
 +}
 diff --git a/protocol/netbird/dns.go b/protocol/netbird/dns.go
 new file mode 100644
-index 0000000..041d6ec
+index 0000000..1bba8b6
 --- /dev/null
 +++ b/protocol/netbird/dns.go
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,135 @@
 +package netbird
 +
 +import (
@@ -270,7 +270,8 @@ index 0000000..041d6ec
 +
 +// follow finishes an answer from NetBird's records, on a copy: NetBird's resolver answers others with the same ones.
 +// NetBird keeps A addresses as 16 bytes, which sing-box would read as IPv6 (::ffff:…) that no IPv4 rule matches. And a
-+// CNAME to a name outside the records is completed: the app's own rules say who answers that one.
++// CNAME to a name outside the records is completed: the app's own rules say who answers that one. As that depends on the
++// app asking, the completed answer is never kept for another one (its resolver keeps its own).
 +func (t *DNSTransport) follow(ctx context.Context, question mDNS.Question, answer *mDNS.Msg) (*mDNS.Msg, error) {
 +	answer = answer.Copy()
 +	for _, record := range answer.Answer {
@@ -292,10 +293,13 @@ index 0000000..041d6ec
 +	for _, a := range addresses {
 +		if a = a.Unmap(); a.Is4() {
 +			answer.Answer = append(answer.Answer, &mDNS.A{
-+				Hdr: mDNS.RR_Header{Name: alias.Target, Rrtype: mDNS.TypeA, Class: mDNS.ClassINET, Ttl: C.DefaultDNSTTL},
++				Hdr: mDNS.RR_Header{Name: alias.Target, Rrtype: mDNS.TypeA, Class: mDNS.ClassINET},
 +				A:   a.AsSlice(),
 +			})
 +		}
++	}
++	for _, record := range answer.Answer {
++		record.Header().Ttl = 0
 +	}
 +	answer.Rcode = mDNS.RcodeSuccess
 +	return answer, nil
@@ -310,10 +314,10 @@ index 0000000..041d6ec
 +}
 diff --git a/protocol/netbird/dns_test.go b/protocol/netbird/dns_test.go
 new file mode 100644
-index 0000000..1611ee3
+index 0000000..f2665ed
 --- /dev/null
 +++ b/protocol/netbird/dns_test.go
-@@ -0,0 +1,376 @@
+@@ -0,0 +1,382 @@
 +package netbird
 +
 +import (
@@ -408,11 +412,17 @@ index 0000000..1611ee3
 +	tr := &DNSTransport{endpoint: &Endpoint{dnsRouter: router}}
 +	message := new(mDNS.Msg).SetQuestion("out.example.com.", mDNS.TypeA)
 +	answer := new(mDNS.Msg).SetRcode(message, mDNS.RcodeServerFailure)
-+	answer.Answer = []mDNS.RR{&mDNS.CNAME{Hdr: mDNS.RR_Header{Name: "out.example.com."}, Target: "elsewhere.test."}}
++	answer.Answer = []mDNS.RR{&mDNS.CNAME{Hdr: mDNS.RR_Header{Name: "out.example.com.", Ttl: 300}, Target: "elsewhere.test."}}
 +	got, err := tr.follow(context.Background(), message.Question[0], answer)
 +	if err != nil || router.asked != "elsewhere.test." || got.Rcode != mDNS.RcodeSuccess || len(got.Answer) != 2 ||
 +		got.Answer[1].(*mDNS.A).A.String() != "192.0.2.1" {
 +		t.Fatalf("%v %v, asked %q", got, err, router.asked)
++	}
++	// Whoever asks next may have another resolver for that name: no record of this answer is kept.
++	for _, record := range got.Answer {
++		if record.Header().Ttl != 0 {
++			t.Fatalf("kept: %v", record)
++		}
 +	}
 +	missing := new(mDNS.Msg).SetRcode(message, mDNS.RcodeNameError)
 +	if got, _ := tr.follow(context.Background(), message.Question[0], missing); got.Rcode != mDNS.RcodeNameError || len(got.Answer) != 0 {
