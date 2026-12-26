@@ -808,17 +808,19 @@ object RestoreTraffic {
         // A new install's placeholder isn't the user's: there is no traffic to compare.
         if (current.untouched) return listOfNotNull(Note(FILTER_OFF).takeIf { filterOff }) + out + listOfNotNull(wifi)
         val first = found(current, next, kin, budget, nbNets)
-        val others = pairs(current, next).map { (header, a, b) -> Triple(header, a, found(a, b, kin, budget, nbNets)) }
+        val others = pairs(current, next).map { it to found(it.second, it.third, kin, budget, nbNets) }
         // A provider's blocking is said where it answered traffic, in any of the setups compared.
-        val answered = (listOf(first) + others.map { it.third }).filterNotNull().flatMap { it.answered.entries }.groupBy({ it.key }, { it.value }).mapValues { it.value.flatten().toSet() }
+        val answered = (listOf(first) + others.map { it.second }).filterNotNull().flatMap { it.answered.entries }.groupBy({ it.key }, { it.value }).mapValues { it.value.flatten().toSet() }
         out += providerWeakens(current, next, answered).map(::Note)
         var cut = first?.cut == true
         val traffic = first?.let { trafficNotes(it, current, filterOff) } ?: (listOfNotNull(Note(FILTER_OFF).takeIf { filterOff }) + Note(UNKNOWN))
         out.addAll(0, traffic.filter { it.text == FILTER_OFF })
         out += traffic.filter { it.text != FILTER_OFF && it.text != CUT }
-        for ((header, a, f) in others) {
+        for ((pair, f) in others) {
+            val (header, a, b) = pair
             cut = cut || f?.cut == true
-            val said = (f?.let { trafficNotes(it, a, filterOff) } ?: listOf(Note(UNKNOWN))).filter { it.text != FILTER_OFF && it.text != CUT }
+            val said = movedExits(a, b, kin).map(::Note) +
+                (f?.let { trafficNotes(it, a, filterOff) } ?: listOf(Note(UNKNOWN))).filter { it.text != FILTER_OFF && it.text != CUT }
             if (said.isNotEmpty()) { out += Note(header); out += said }
         }
         wifi?.let { out += it }

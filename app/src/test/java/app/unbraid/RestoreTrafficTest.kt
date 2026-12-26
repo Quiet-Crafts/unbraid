@@ -846,6 +846,20 @@ class RestoreTrafficTest {
     private val desk = app.unbraid.data.Profile("Desk", DIRECT)
     private val work = app.unbraid.data.Profile("Work", "nl")
 
+    @Test fun anExitThatMovesOnlyInTheWifiProfileIsSaidThere() {
+        fun on(r: Route) = Setup(routes = listOf(r), defaultRoute = DIRECT, profiles = listOf(desk, Profile("Work", r.id)),
+            profile = "Desk", onNet = mapOf(app.unbraid.data.WIFI to "Work"))
+        for ((here, next) in listOf(
+            Route("a", tsExit = "100.101.102.103") to Route("b", tsExit = "100.101.102.104"),
+            Route("a", nbExit = "exit-home") to Route("b", nbExit = "exit-office"),
+        )) {
+            val said = notes(on(here), on(next))
+            val at = said.indexOf("On Wi-Fi unbraid runs the restored profile Work. Compared with now there:")
+            assertTrue(said.toString(), at >= 0 && said[at + 1].startsWith("The default route exits through another ${here.source} device:"))
+            assertTrue(notes(on(here), on(here)).none { "another ${here.source} device" in it })
+        }
+    }
+
     /** A network with no rule keeps the profile the last one switched to: the pair after Wi-Fi then mobile data is judged too. */
     @Test fun aNetworkWithNoRuleKeepsTheProfileBefore() {
         val here = base.copy(defaultRoute = DIRECT, profiles = listOf(desk, work), profile = "Desk", onNet = mapOf(app.unbraid.data.WIFI to "Work"))
