@@ -50,7 +50,7 @@ provider sign-in screens (their logins, tokens and device keys), Tailscale state
 - **Wrong passphrase or damaged file:** a SHA-256 checksum at the end catches accidental damage or a cut file before
   any key is made. A 16-byte HMAC-SHA256 check value checks the key made from the passphrase, so a wrong passphrase
   gets its own message. A deliberately changed file can be reported as a wrong passphrase; AES-GCM still refuses it.
-- **Limits:** files are at most 4 MiB. The scrypt settings a file may ask for are capped at a 128 MiB working array
+- **Limits:** files are at most 8 MiB. The scrypt settings a file may ask for are capped at a 128 MiB working array
   and twice the default work. Opening a file needs some memory beyond that, and fails with a message if the phone
   has too little. The header carries a format version; an older app refuses a newer file instead of misreading it.
 - **Where the code comes from:** scrypt was written for unbraid (`data/Scrypt.kt`) and is checked against the RFC's
