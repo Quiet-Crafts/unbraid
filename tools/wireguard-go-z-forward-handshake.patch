@@ -1,21 +1,24 @@
 Changes to wireguard-go v0.0.8-0.20261125120826-afd160a056dc (MIT), made by the unbraid authors on 2026-12-27:
 The peer's sender starts a handshake for forwarded packets so that a lookup cannot stall other routes.
+The TUN reader only keeps as many buffers as the TUN can fill. Socket batches stay the same.
 
 diff --git a/device/forward_handshake_test.go b/device/forward_handshake_test.go
 new file mode 100644
-index 0000000..fb5d253
+index 0000000..b328171
 --- /dev/null
 +++ b/device/forward_handshake_test.go
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,88 @@
 +package device_test
 +
 +import (
++	"context"
 +	"sync/atomic"
 +	"testing"
 +	"time"
 +
 +	"github.com/sagernet/wireguard-go/conn"
 +	"github.com/sagernet/wireguard-go/device"
++	"github.com/sagernet/wireguard-go/tun"
 +)
 +
 +func TestForwardWhileResolvingPeer(t *testing.T) {
@@ -58,6 +61,41 @@ index 0000000..fb5d253
 +		t.Fatalf("got %d simultaneous lookups, want 1", n)
 +	}
 +}
++
++type batchBind struct{ conn.Bind }
++
++func (batchBind) BatchSize() int { return conn.IdealBatchSize }
++
++type batchTUN struct {
++	testTUN
++	slots chan [2]int
++}
++
++func (t *batchTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
++	t.slots <- [2]int{len(bufs), len(sizes)}
++	return t.testTUN.Read(bufs, sizes, offset)
++}
++
++func TestTUNReadBatch(t *testing.T) {
++	reader := &batchTUN{
++		testTUN: testTUN{events: make(chan tun.Event), done: make(chan struct{})},
++		slots:   make(chan [2]int, 1),
++	}
++	bind := batchBind{conn.NewStdNetBind(nil)}
++	d := device.NewDevice(context.Background(), reader, bind, device.NewLogger(device.LogLevelSilent, ""), 1)
++	defer d.Close()
++	if d.BatchSize() != bind.BatchSize() {
++		t.Fatal("device lost the larger socket batch")
++	}
++	select {
++	case slots := <-reader.slots:
++		if slots != [2]int{1, 1} {
++			t.Fatalf("TUN received %d buffers and %d sizes, want one of each", slots[0], slots[1])
++		}
++	case <-time.After(time.Second):
++		t.Fatal("TUN read did not start")
++	}
++}
 diff --git a/device/peer.go b/device/peer.go
 index 1606eeb..3be179f 100644
 --- a/device/peer.go
@@ -85,9 +123,18 @@ index 1606eeb..3be179f 100644
  
  	// map public key
 diff --git a/device/send.go b/device/send.go
-index 22403dc..fb204a0 100644
+index 22403dc..0559429 100644
 --- a/device/send.go
 +++ b/device/send.go
+@@ -298,7 +298,7 @@ func (device *Device) RoutineReadFromTUN() {
+ 	device.log.Verbosef("Routine: TUN reader - started")
+ 
+ 	var (
+-		batchSize   = device.BatchSize()
++		batchSize   = device.tun.device.BatchSize()
+ 		readErr     error
+ 		elems       = make([]*QueueOutboundElement, batchSize)
+ 		bufs        = make([][]byte, batchSize)
 @@ -481,7 +481,7 @@ func (device *Device) InputPacket(destination []byte, packetSlices [][]byte) {
  	if peer.isRunning.Load() {
  		elemsForPeer.elems = append(elemsForPeer.elems, elem)
