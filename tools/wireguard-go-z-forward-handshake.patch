@@ -1,0 +1,160 @@
+Changes to wireguard-go v0.0.8-0.20261125120826-afd160a056dc (MIT), made by the unbraid authors on 2026-12-27:
+The peer's sender starts a handshake for forwarded packets so that a lookup cannot stall other routes.
+
+diff --git a/device/forward_handshake_test.go b/device/forward_handshake_test.go
+new file mode 100644
+index 0000000..fb5d253
+--- /dev/null
++++ b/device/forward_handshake_test.go
+@@ -0,0 +1,51 @@
++package device_test
++
++import (
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sagernet/wireguard-go/conn"
++	"github.com/sagernet/wireguard-go/device"
++)
++
++func TestForwardWhileResolvingPeer(t *testing.T) {
++	clientKey, _ := generateTestKeyPair(t)
++	_, peerKey := generateTestKeyPair(t)
++	client, _ := startTestDevice(t, "client", clientKey, peerKey, "10.0.0.1/32")
++	defer client.Close()
++
++	started := make(chan struct{})
++	release := make(chan struct{})
++	defer close(release)
++	var calls atomic.Int32
++	client.SetEndpointResolverFunc(func(device.NoisePublicKey) ([]conn.Endpoint, error) {
++		if calls.Add(1) == 1 {
++			close(started)
++		}
++		<-release
++		return nil, nil
++	})
++	packet := buildTestPacket()
++	refs := []*device.InputPacketRef{{Destination: packet[16:20], PacketSlices: [][]byte{packet}}}
++	done := make(chan struct{})
++	go func() {
++		for range 32 {
++			client.InputPackets(refs)
++		}
++		close(done)
++	}()
++	select {
++	case <-started:
++	case <-time.After(time.Second):
++		t.Fatal("no handshake initiated")
++	}
++	select {
++	case <-done:
++	case <-time.After(time.Second):
++		t.Fatal("forwarding waited for endpoint resolution")
++	}
++	if n := calls.Load(); n != 1 {
++		t.Fatalf("got %d simultaneous lookups, want 1", n)
++	}
++}
+diff --git a/device/peer.go b/device/peer.go
+index 1606eeb..3be179f 100644
+--- a/device/peer.go
++++ b/device/peer.go
+@@ -73,9 +73,10 @@ type Peer struct {
+ 	}
+ 
+ 	queue struct {
+-		staged   chan *QueueOutboundElementsContainer // staged packets before a handshake is available
+-		outbound *autodrainingOutboundQueue           // sequential ordering of udp transmission
+-		inbound  *autodrainingInboundQueue            // sequential ordering of tun writing
++		handshake chan struct{}
++		staged    chan *QueueOutboundElementsContainer // staged packets before a handshake is available
++		outbound  *autodrainingOutboundQueue           // sequential ordering of udp transmission
++		inbound   *autodrainingInboundQueue            // sequential ordering of tun writing
+ 	}
+ 
+ 	cookieGenerator             CookieGenerator
+@@ -107,6 +108,7 @@ func (device *Device) NewPeer(pk NoisePublicKey) (*Peer, error) {
+ 	peer.device = device
+ 	peer.queue.outbound = newAutodrainingOutboundQueue(device)
+ 	peer.queue.inbound = newAutodrainingInboundQueue(device)
++	peer.queue.handshake = make(chan struct{}, 1)
+ 	peer.queue.staged = make(chan *QueueOutboundElementsContainer, QueueStagedSize)
+ 
+ 	// map public key
+diff --git a/device/send.go b/device/send.go
+index 22403dc..fb204a0 100644
+--- a/device/send.go
++++ b/device/send.go
+@@ -481,7 +481,7 @@ func (device *Device) InputPacket(destination []byte, packetSlices [][]byte) {
+ 	if peer.isRunning.Load() {
+ 		elemsForPeer.elems = append(elemsForPeer.elems, elem)
+ 		peer.StagePackets(elemsForPeer)
+-		peer.SendStagedPackets()
++		peer.sendStagedPackets(true)
+ 	} else {
+ 		device.PutOutboundBuffer(elem.buffer)
+ 		device.PutOutboundElement(elem)
+@@ -542,7 +542,7 @@ func (device *Device) InputPackets(packets []*InputPacketRef) []*InputPacketRef
+ 			for _, elemsForPeer := range containers {
+ 				peer.StagePackets(elemsForPeer)
+ 			}
+-			peer.SendStagedPackets()
++			peer.sendStagedPackets(true)
+ 		} else {
+ 			for _, elemsForPeer := range containers {
+ 				for _, elem := range elemsForPeer.elems {
+@@ -578,6 +578,10 @@ func (peer *Peer) StagePackets(elems *QueueOutboundElementsContainer) {
+ }
+ 
+ func (peer *Peer) SendStagedPackets() {
++	peer.sendStagedPackets(false)
++}
++
++func (peer *Peer) sendStagedPackets(forwarded bool) {
+ top:
+ 	if len(peer.queue.staged) == 0 || !peer.device.isUp() {
+ 		return
+@@ -585,7 +589,16 @@ top:
+ 
+ 	keypair := peer.keypairs.Current()
+ 	if keypair == nil || keypair.sendNonce.Load() >= RejectAfterMessages || sinceIncludingSleep(keypair.created) >= RejectAfterTime {
+-		peer.SendHandshakeInitiation(false)
++		if forwarded {
++			// Coalesce requests on the peer's sender. Endpoint resolution must
++			// not hold up the shared forwarding path.
++			select {
++			case peer.queue.handshake <- struct{}{}:
++			default:
++			}
++		} else {
++			peer.SendHandshakeInitiation(false)
++		}
+ 		return
+ 	}
+ 
+@@ -734,11 +747,18 @@ func (peer *Peer) RoutineSequentialSender(maxBatchSize int) {
+ 
+ 	bufs := make([][]byte, 0, max(maxBatchSize, conn.IdealBatchSize))
+ 
+-	for elemsContainer := range peer.queue.outbound.c {
+-		if elemsContainer == nil {
+-			return
++	for {
++		select {
++		case <-peer.queue.handshake:
++			if peer.timersActive() && len(peer.queue.staged) != 0 {
++				peer.SendHandshakeInitiation(false)
++			}
++		case elemsContainer := <-peer.queue.outbound.c:
++			if elemsContainer == nil {
++				return
++			}
++			peer.processOutboundContainer(elemsContainer, bufs[:0])
+ 		}
+-		peer.processOutboundContainer(elemsContainer, bufs[:0])
+ 	}
+ }
+ 
