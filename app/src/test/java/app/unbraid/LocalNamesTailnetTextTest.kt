@@ -19,6 +19,7 @@ import app.unbraid.ui.TAILNET_SIGN_IN
 import app.unbraid.ui.deleteTakeoverNote
 import app.unbraid.ui.localNamesHub
 import app.unbraid.ui.localNamesSummary
+import app.unbraid.ui.netbirdRuleKey
 import app.unbraid.ui.netbirdRuleLine
 import app.unbraid.ui.ruleState
 import app.unbraid.ui.tailnetCopy
@@ -34,6 +35,7 @@ import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.VpnState.Phase
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -84,6 +86,12 @@ class LocalNamesTailnetTextTest {
         assertEquals("Answered by 100.64.0.53 · Applied", tailnetRuleLine(withPort, s, on))
         assertEquals("Answered by 10.1.0.53 · Applied when unbraid is on", tailnetRuleLine(route, s, off))
         assertEquals("Answered by 10.1.0.53 · Tailscale is off, these names won't resolve", tailnetRuleLine(route, s, tsStopped))
+    }
+
+    @Test fun aNetbirdRecordAndAGroupForTheSameNameHaveDifferentRowKeys() {
+        val record = TsDnsRoute("corp.example", emptyList())
+        val group = TsDnsRoute("corp.example", listOf(srv("100.101.0.53:53", tailnet = true)))
+        assertNotEquals(netbirdRuleKey(record), netbirdRuleKey(group))
     }
 
     /** NetBird's rows say who answers and through what, or why the names don't resolve, as the tailnet's do. */

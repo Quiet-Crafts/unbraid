@@ -281,6 +281,9 @@ internal fun tailnetSignInDue(setup: Setup, vpn: VpnState, unusable: Set<String>
 /** Why a network's rule for [names] is only listed: a rule can never have them; null when it can. */
 private fun notApplied(names: String) = DnsRules.refusal(names)?.let { "Not applied: ${it.replaceFirstChar(Char::lowercase)}" }
 
+/** A record and a group for the very same name each have a row. */
+internal fun netbirdRuleKey(route: TsDnsRoute) = "netbird:${route.servers.isEmpty()}:${route.names}"
+
 /** [tailnetRuleLine] for one of NetBird's own rules. */
 internal fun netbirdRuleLine(route: TsDnsRoute, setup: Setup, vpn: VpnState, unusable: Set<String> = unusableRoutes(setup, vpn)): String {
     val own = setup.prefs.dnsRules.filter { Sites.under(route.names, it.names) }.maxByOrNull { it.names.length }
@@ -553,7 +556,7 @@ private fun LazyListScope.localNames(
             )
         }
         routes.forEachIndexed { i, route ->
-            item("netbird:${route.names}") { GroupRow(i + 1, 1 + routes.size, route.names, netbirdRuleLine(route, setup, vpn, unusable)) }
+            item(netbirdRuleKey(route)) { GroupRow(i + 1, 1 + routes.size, route.names, netbirdRuleLine(route, setup, vpn, unusable)) }
         }
         if (routes.isEmpty()) item("netbird-empty") {
             Text(
