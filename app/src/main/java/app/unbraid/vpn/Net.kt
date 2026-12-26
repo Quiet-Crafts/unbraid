@@ -287,7 +287,8 @@ class LocalDns(private val net: NetMonitor) : LocalDNSTransport {
         ctx.onCancel { signal.cancel(); done.countDown() }
         DnsResolver.getInstance().rawQuery(n, message, DnsResolver.FLAG_NO_RETRY, dnsPool, signal, object : DnsResolver.Callback<ByteArray> {
             override fun onAnswer(answer: ByteArray, rcode: Int) {
-                if (rcode == 0) ctx.rawSuccess(answer) else ctx.errorCode(rcode)
+                // "No such name" (3) is passed on whole too: it says how long that holds.
+                if (rcode == 0 || rcode == 3) ctx.rawSuccess(answer) else ctx.errorCode(rcode)
                 done.countDown()
             }
             override fun onError(e: DnsResolver.DnsException) {

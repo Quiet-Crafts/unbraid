@@ -1,0 +1,172 @@
+Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
+An answer that may not be kept replaces the one kept before it; a missing alias target is kept as its SOA says.
+
+diff --git a/dns/client.go b/dns/client.go
+index 407cb00..d63e429 100644
+--- a/dns/client.go
++++ b/dns/client.go
+@@ -219,6 +219,17 @@ func computeTimeToLive(response *dns.Msg) uint32 {
+ 			return soaTTL
+ 		}
+ 	}
++	// Unbraid: one record that may not be kept makes the whole answer one, as an alias is only as good as its address.
++	if common.Any(response.Answer, func(it dns.RR) bool { return it.Header().Ttl == 0 }) {
++		return 0
++	}
++	// Unbraid: an alias to a name that doesn't exist is kept no longer than its SOA allows, and not at all without one.
++	if response.Rcode == dns.RcodeNameError && len(response.Answer) > 0 {
++		timeToLive, _ = extractNegativeTTL(response)
++		if timeToLive == 0 {
++			return 0
++		}
++	}
+ 	for _, recordList := range [][]dns.RR{response.Answer, response.Ns, response.Extra} {
+ 		for _, record := range recordList {
+ 			if record.Header().Rrtype == dns.TypeOPT {
+@@ -544,6 +555,10 @@ func sortAddresses(response4 []netip.Addr, response6 []netip.Addr, strategy C.Do
+ 
+ func (c *Client) storeCache(key dnsCacheKey, message *dns.Msg, timeToLive uint32) {
+ 	if timeToLive == 0 {
++		// Unbraid: an answer that isn't kept still replaces the one kept before it.
++		if c.dnsCache == nil && c.cache != nil {
++			c.cache.Remove(key)
++		}
+ 		return
+ 	}
+ 	if c.dnsCache != nil {
+diff --git a/dns/client_unkept_test.go b/dns/client_unkept_test.go
+new file mode 100644
+index 0000000..dbd4f10
+--- /dev/null
++++ b/dns/client_unkept_test.go
+@@ -0,0 +1,130 @@
++package dns
++
++import (
++	"context"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/miekg/dns"
++	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing/common"
++	"github.com/stretchr/testify/require"
++)
++
++// answersDNS answers with the records in zone-file form that answers[n] holds for the n-th question, the last from there on.
++type answersDNS struct {
++	fakeDNSTransport
++	answers [][]string
++}
++
++func (a *answersDNS) Exchange(_ context.Context, message *dns.Msg) (*dns.Msg, error) {
++	n := int(a.queryCount.Add(1)) - 1
++	records := a.answers[min(n, len(a.answers)-1)]
++	reply := new(dns.Msg).SetReply(message)
++	if records == nil {
++		reply.Rcode = dns.RcodeNameError
++	}
++	for _, text := range records {
++		record, err := dns.NewRR(text)
++		if err != nil {
++			return nil, err
++		}
++		reply.Answer = append(reply.Answer, record)
++	}
++	return reply, nil
++}
++
++// An alias with a lifetime ending at an address that has none: the whole answer is asked for again each time.
++func TestAliasOfAnUnkeptAddress(t *testing.T) {
++	ctx := context.Background()
++	c := NewClient(ClientOptions{Context: ctx})
++	c.Start()
++	upstream := &answersDNS{answers: [][]string{
++		{"alias.example. 300 IN CNAME web.example.", "web.example. 0 IN A 192.0.2.1"},
++		{"alias.example. 300 IN CNAME web.example.", "web.example. 0 IN A 192.0.2.2"},
++	}}
++	upstream.tag = "test"
++	for _, want := range []string{"192.0.2.1", "192.0.2.2"} {
++		reply, err := c.Exchange(ctx, upstream, new(dns.Msg).SetQuestion("alias.example.", dns.TypeA), adapter.DNSQueryOptions{Strategy: C.DomainStrategyIPv4Only}, nil)
++		require.NoError(t, err)
++		require.Equal(t, want, MessageToAddresses(reply)[0].Unmap().String())
++		for _, record := range reply.Answer {
++			require.Zero(t, record.Header().Ttl)
++		}
++	}
++}
++
++// An expired answer is given once while it is refreshed. The new one takes its place also when it isn't kept itself.
++func TestAnUnkeptAnswerReplacesTheKeptOne(t *testing.T) {
++	for name, next := range map[string][]string{"no such name": nil, "no lifetime": {"web.example. 0 IN A 192.0.2.2"}} {
++		t.Run(name, func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				ctx := context.Background()
++				c := NewClient(ClientOptions{Context: ctx, OptimisticTimeout: time.Hour})
++				c.Start()
++				upstream := &answersDNS{answers: [][]string{{"web.example. 30 IN A 192.0.2.1"}, next}}
++				upstream.tag = "test"
++				old := func() bool {
++					addresses, _ := c.Lookup(ctx, upstream, "web.example", adapter.DNSQueryOptions{Strategy: C.DomainStrategyIPv4Only}, nil)
++					synctest.Wait()
++					return len(addresses) == 1 && addresses[0].Unmap().String() == "192.0.2.1"
++				}
++				require.True(t, old())
++				time.Sleep(31 * time.Second)
++				require.True(t, old()) // answered at once, and asked for again
++				require.False(t, old())
++			})
++		})
++	}
++}
++
++type missingTargetDNS struct {
++	fakeDNSTransport
++	soa string
++}
++
++func (m *missingTargetDNS) Exchange(_ context.Context, message *dns.Msg) (*dns.Msg, error) {
++	reply := new(dns.Msg).SetReply(message)
++	if m.queryCount.Add(1) > 1 {
++		reply.Answer = []dns.RR{common.Must1(dns.NewRR("alias.example. 300 IN A 192.0.2.1"))}
++		return reply, nil
++	}
++	reply.Rcode = dns.RcodeNameError
++	reply.Answer = []dns.RR{common.Must1(dns.NewRR("alias.example. 300 IN CNAME web.example."))}
++	if m.soa != "" {
++		reply.Ns = []dns.RR{common.Must1(dns.NewRR(m.soa))}
++	}
++	return reply, nil
++}
++
++// The alias has a lifetime of its own, but its target is missing only for as long as the SOA says.
++func TestAnAliasToAMissingName(t *testing.T) {
++	for name, tc := range map[string]struct {
++		soa  string
++		kept uint32
++	}{
++		"no SOA":       {"", 0},
++		"zero TTL":     {"example. 0 IN SOA ns.example. admin.example. 1 2 3 4 60", 0},
++		"zero minimum": {"example. 60 IN SOA ns.example. admin.example. 1 2 3 4 0", 0},
++		"both set":     {"example. 60 IN SOA ns.example. admin.example. 1 2 3 4 30", 30},
++	} {
++		t.Run(name, func(t *testing.T) {
++			ctx := context.Background()
++			c := NewClient(ClientOptions{Context: ctx})
++			c.Start()
++			upstream := &missingTargetDNS{soa: tc.soa}
++			upstream.tag = "test"
++			ask := func() *dns.Msg {
++				return common.Must1(c.Exchange(ctx, upstream, new(dns.Msg).SetQuestion("alias.example.", dns.TypeA), adapter.DNSQueryOptions{Strategy: C.DomainStrategyIPv4Only}, nil))
++			}
++			require.Equal(t, tc.kept, ask().Answer[0].Header().Ttl)
++			want := dns.RcodeSuccess
++			if tc.kept > 0 {
++				want = dns.RcodeNameError
++			}
++			require.Equal(t, want, ask().Rcode)
++		})
++	}
++}
