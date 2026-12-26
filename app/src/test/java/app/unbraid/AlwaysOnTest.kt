@@ -1,6 +1,7 @@
 package app.unbraid
 
 import app.unbraid.vpn.TileTap
+import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.offersDisconnect
 import app.unbraid.vpn.tileTap
 import org.junit.Assert.assertEquals
@@ -12,6 +13,14 @@ import org.junit.Test
 class AlwaysOnTest {
     @Test fun theTileOpensAndroidsSettingsInsteadOfStopping() {
         assertEquals(TileTap.VpnSettings, tileTap(true, true) { true })
+    }
+
+    @Test fun aPauseKeepsBothSettingsAfterTheInterfaceCloses() {
+        val on = VpnState(VpnState.Phase.On).flags(true, true)
+        val paused = on.copy(phase = VpnState.Phase.Paused).flags(false, false)
+        assertTrue(paused.lockdown)
+        assertFalse(offersDisconnect(paused.alwaysOn))
+        assertEquals(VpnState(VpnState.Phase.On), on.flags(false, false))
     }
 
     @Test fun theNotificationOffersNoDisconnect() = assertFalse(offersDisconnect(true))

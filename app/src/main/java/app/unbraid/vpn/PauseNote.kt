@@ -15,9 +15,16 @@ object PauseNote {
     private const val MAX = 24 * 3_600_000L
 
     /** Notes a pause ending at [wake] on the elapsed clock. */
-    fun note(c: Context, wake: Long) {
-        runCatching { prefs(c).edit().putLong("wake", wake).putInt("boot", boot(c)).putBoolean("on", true).commit() }
+    fun note(c: Context, wake: Long, flags: VpnState) {
+        runCatching { prefs(c).edit().putLong("wake", wake).putInt("boot", boot(c)).putBoolean("on", true)
+            .putBoolean("alwaysOn", flags.alwaysOn).putBoolean("lockdown", flags.lockdown).commit() }
     }
+
+    /** The settings Android last reported before a pause that outlived its service. */
+    internal fun flags(c: Context, state: VpnState) = runCatching {
+        val p = prefs(c)
+        state.copy(alwaysOn = p.getBoolean("alwaysOn", state.alwaysOn), lockdown = p.getBoolean("lockdown", state.lockdown))
+    }.getOrDefault(state)
 
     fun clear(c: Context) {
         runCatching { prefs(c).edit().clear().commit() }

@@ -152,6 +152,9 @@ data class VpnState(
 ) {
     enum class Phase { Off, Connecting, On, Paused }
 
+    /** Once paused there is no interface for Android to report either setting on. */
+    internal fun flags(alwaysOn: Boolean, lockdown: Boolean) = if (phase == Phase.Paused) this else copy(alwaysOn = alwaysOn, lockdown = lockdown)
+
     /** After every engine start, numbered [engine]: nothing checked through the old engine holds for this one. */
     fun restarted(engine: Int) = copy(engine = engine, passed = null, notAnswering = emptySet(), nb = null)
 
@@ -350,7 +353,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         private const val EXTRA_UPDATED = "updated"
         fun stop(ctx: Context) = ask(false) { ctx.startService(Intent(ctx, UnbraidVpn::class.java).setAction(ACTION_STOP).putExtra(EXTRA_ASK, it)) }
         /** Android's Always-on as it is now; [VpnState.alwaysOn] is only as fresh as the last time the app was opened. */
-        fun alwaysOnNow() = current?.let { runCatching { it.isAlwaysOn }.getOrNull() } ?: state.value.alwaysOn
+        fun alwaysOnNow() = state.value.takeIf { it.phase == VpnState.Phase.Paused }?.alwaysOn
+            ?: current?.let { runCatching { it.isAlwaysOn }.getOrNull() } ?: state.value.alwaysOn
         /** Reads Android's Always-on and Block-connections settings again (they can change while connected). Only while running. */
         fun refreshFlags(ctx: Context) { if (state.value.phase == VpnState.Phase.On || state.value.phase == VpnState.Phase.Paused) runCatching { ctx.startService(Intent(ctx, UnbraidVpn::class.java).setAction(ACTION_FLAGS)) } }
 
@@ -723,14 +727,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     /** Android's Always-on, Block connections, and location/permission state, which can change while connected. Caller holds [lock]. */
     private fun readFlags() {
         val had = state.value.alwaysOn
-        state.update { it.copy(alwaysOn = isAlwaysOn, lockdown = isLockdownEnabled) }
+        state.update { it.flags(isAlwaysOn, isLockdownEnabled) }
         noteBlock()
         // The notification offers Disconnect only without Always-on: shown again when that changed. A held block keeps its own words.
-        if (state.value.alwaysOn != had) when (state.value.phase) {
-            VpnState.Phase.On -> if (!holding) notify(lastInput?.setup ?: store.setup.value, keepAlert = true)
-            VpnState.Phase.Paused -> getSystemService(NotificationManager::class.java).notify(1, pausedNotice(state.value))
-            else -> {}
-        }
+        if (state.value.alwaysOn != had && state.value.phase == VpnState.Phase.On && !holding) notify(lastInput?.setup ?: store.setup.value, keepAlert = true)
         // Lockdown decides which apps and networks the interface excludes, and the name is what the tailnet sees: both
         // need a rebuilt engine, so either change reloads once.
         if (state.value.phase == VpnState.Phase.On) {
@@ -2504,8 +2504,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         if (if (again) phase != VpnState.Phase.Off && phase != VpnState.Phase.Paused else phase != VpnState.Phase.On) return
         AfterUpdate.off(this) // paused by the user: an update never turns it back on
         // Read now: what the pause notice promises (apps offline or not) depends on them.
-        val lockdown = isLockdownEnabled
-        val alwaysOn = isAlwaysOn
+        val flags = if (again) PauseNote.flags(this, state.value) else state.value.flags(isAlwaysOn, isLockdownEnabled)
         // A pause restored keeps the start it already had, so its countdown doesn't begin again.
         val began = state.value.takeIf { again }?.pausedAt?.takeIf { it > 0 }
         val pause = ++pauses
@@ -2518,7 +2517,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // written, or clears them after. One it ended, even a restored one, is not recorded or scheduled again.
         val exact = synchronized(durable) {
             if (stopDelivered || revokedBySystem) { endPause(); return }
-            if (wake > 0) PauseNote.note(this, wake) else PauseNote.clear(this)
+            if (wake > 0) PauseNote.note(this, wake, flags) else PauseNote.clear(this)
             // The coroutine stalls while the phone sleeps; this alarm wakes this process so background traffic doesn't
             // stay unprotected. On time when Android allows exact alarms; otherwise it may come somewhat later, and the
             // notice says so.
@@ -2533,7 +2532,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             // A Stop or a revoke handed to this instance meanwhile ends the pause: this timer connects past neither.
             lock.withLock { if (state.value.phase == VpnState.Phase.Paused && pauses == pause && !stopDelivered && !revokedBySystem) connect() }
         }
-        val paused = VpnState(VpnState.Phase.Paused, pausedUntil = until, pausedAt = began ?: System.currentTimeMillis(), pausedAbout = !exact, lockdown = lockdown, alwaysOn = alwaysOn)
+        val paused = VpnState(VpnState.Phase.Paused, pausedUntil = until, pausedAt = began ?: System.currentTimeMillis(), pausedAbout = !exact, lockdown = flags.lockdown, alwaysOn = flags.alwaysOn)
         cancelPausedNotice() // the service's own notice, under its own id, speaks for the pause from here
         getSystemService(NotificationManager::class.java).notify(1, pausedNotice(paused))
         // Last: whoever sees Paused (a resume refused for lack of consent) finds the alarm and notice to cancel.
@@ -2543,18 +2542,18 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     /** The notice of pause [p]: until when, on time or about. */
     private fun pausedNotice(p: VpnState): Notification {
         val at = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(p.pausedUntil))
-        return notification(if (p.pausedUntil <= 0) "Paused" else if (!p.pausedAbout) "Paused until $at" else "Paused until about $at", paused = true)
+        return notification(if (p.pausedUntil <= 0) "Paused" else if (!p.pausedAbout) "Paused until $at" else "Paused until about $at", paused = p)
     }
 
     /**
      * The pause a service that ended before showing it left only its note of ([onDestroy]): its end on the elapsed clock
-     * put on the wall clock, with Android's flags as they are now. About: nothing certifies an exact alarm for a pause
+     * put on the wall clock, with the flags noted then. About: nothing certifies an exact alarm for a pause
      * no instance is timing.
      */
     private fun restated(held: Long): VpnState {
         val now = System.currentTimeMillis()
-        return VpnState(VpnState.Phase.Paused, pausedUntil = now + (held - SystemClock.elapsedRealtime()), pausedAt = now,
-            pausedAbout = true, lockdown = isLockdownEnabled, alwaysOn = isAlwaysOn)
+        return PauseNote.flags(this, VpnState(VpnState.Phase.Paused, pausedUntil = now + (held - SystemClock.elapsedRealtime()), pausedAt = now,
+            pausedAbout = true))
     }
 
     override fun onRevoke() {
@@ -2894,22 +2893,22 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     // ---- notification -------------------------------------------------------------------------
 
-    private fun notification(text: String, paused: Boolean = false): Notification {
+    private fun notification(text: String, paused: VpnState? = null): Notification {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Connection", NotificationManager.IMPORTANCE_LOW))
         fun service(code: Int, i: Intent) = PendingIntent.getService(this, code, i.setClass(this, UnbraidVpn::class.java), PendingIntent.FLAG_IMMUTABLE)
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         // Pausing and disconnecting turn protection off, so neither works from the lock screen; resuming does.
-        val action = if (paused) Notification.Action.Builder(null, "Resume", service(2, Intent())).build()
+        val action = if (paused != null) Notification.Action.Builder(null, "Resume", service(2, Intent())).build()
         else Notification.Action.Builder(null, "Pause 15 min", service(3, Intent(ACTION_PAUSE).putExtra(EXTRA_MINUTES, 15))).setAuthenticationRequired(true).build()
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_tile)
-            .setContentTitle(if (paused) "$APP paused" else APP)
+            .setContentTitle(if (paused != null) "$APP paused" else APP)
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(action)
-            .apply { if (offersDisconnect(isAlwaysOn)) addAction(Notification.Action.Builder(null, "Disconnect", service(1, Intent(ACTION_STOP))).setAuthenticationRequired(true).build()) }
+            .apply { if (offersDisconnect(paused?.alwaysOn ?: isAlwaysOn)) addAction(Notification.Action.Builder(null, "Disconnect", service(1, Intent(ACTION_STOP))).setAuthenticationRequired(true).build()) }
             .build()
     }
 

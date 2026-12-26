@@ -4,6 +4,7 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.os.SystemClock
 import app.unbraid.vpn.PauseNote
+import app.unbraid.vpn.VpnState
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.lang.reflect.InvocationHandler
@@ -27,6 +28,15 @@ class PauseNoteTest {
         } finally {
             SystemClock.clearElapsedRealtime()
         }
+    }
+
+    @Test fun aRestoredPauseKeepsBothSettings() {
+        val pause = sharedPreferences(mapOf("alwaysOn" to true, "lockdown" to true))
+        val context = object : ContextWrapper(null) {
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = pause
+        }
+        val state = VpnState(VpnState.Phase.Paused)
+        assertEquals(state.copy(alwaysOn = true, lockdown = true), PauseNote.flags(context, state))
     }
 
     /** A pause preferences file holding [values], answering the reads [PauseNote] makes the way the file would. */
