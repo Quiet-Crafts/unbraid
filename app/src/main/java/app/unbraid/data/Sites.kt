@@ -97,9 +97,9 @@ object Sites {
      * reports counts (all of ts.net on Tailscale's own server, local names), so it never leaves out more than the compiler.
      */
     fun off(name: String, id: String?, s: Setup, reported: String? = null): Off? {
+        if (id == BLOCK) return null
         val ruled = DnsRules.answer(name, s, reported)
         return when {
-            id == BLOCK -> null
             s.home.tailscale && Compiler.tsDomains(s.home, reported).any { under(name, it) } ->
                 Off(Off.By.TAILNET, if (Compiler.officialTs(s.home)) "Tailscale answers ts.net names while Reach your tailnet is on" else "your tailnet answers this name while Reach your tailnet is on")
             Compiler.nbAnswers(s.home, name) -> Off(Off.By.NETBIRD, "NetBird answers this name while Reach your NetBird network is on")

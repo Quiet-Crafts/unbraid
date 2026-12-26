@@ -402,6 +402,7 @@ internal object Collector {
     private var engineNo = 0
     /** The tailnet domain that engine was given: a Headscale tailnet's own names are its, never a rule's. */
     private var suffix: String? = null
+    private var appliedSites: Map<String, String>? = null
     private var interval = 0L
     private val seen = HashMap<String, Conn>()
     private var lastFlush = 0L
@@ -454,6 +455,7 @@ internal object Collector {
     private fun stopClient() {
         client?.let { c -> client = null; clients.submit { runCatching { c.disconnect() } } }
         Stats.gen++
+        appliedSites = null
         lastTick = 0; heard = 0; window.clear(); windowUp = 0; closing.clear(); closingUp = 0
         Stats._live.value = Stats.Live()
     }
@@ -514,13 +516,13 @@ internal object Collector {
         val (setup, tags, servers) = engine
         uidPackages.clear() // a uid can change hands between batches
         val ids = HashMap<String, String>() // the recorded id of each exit, worked out once per batch (a replay lists hundreds)
-        val applied = Sites.applied(setup, reported = suffix) // a rule the engine's setup leaves out takes no traffic
-        val sites = applied.keys
         val open = { e: Ev ->
+            // The setup and tailnet domain stay the same for this subscription.
+            val applied = appliedSites ?: Sites.applied(setup, reported = suffix).also { appliedSites = it }
             // A connection to a website with a route of its own counts under that website, not under the app that opened it.
             val rule = if (e.probe != null) null else ruled(e.host, setup, suffix)
             val byRule = rule != null
-            val site = if (e.probe != null) null else siteOf(e.host, sites, byRule)
+            val site = if (e.probe != null) null else siteOf(e.host, applied.keys, byRule)
             val app = if (e.probe != null) Stats.ctx.packageName else site?.let { Stats.SITE + it } ?: appOf(e).also(Stats::noteApp).pkg
             val tested = if (e.probe != null) SpeedTest.exitOn(e.tag, engineNo, e.probe) else SpeedTest.nodeExitOn(e.tag, engineNo)
             val exit = exitOf(e.tag, site?.let(applied::get) ?: setup.routeOf(app), rule, setup, tags, e.byAddress, tested)
