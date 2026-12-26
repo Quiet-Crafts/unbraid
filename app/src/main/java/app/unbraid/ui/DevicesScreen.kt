@@ -111,8 +111,7 @@ internal fun deviceDot(d: TsDevice, self: Boolean) = self || d.online
 @Composable
 private fun DeviceRow(d: TsDevice, sub: String, i: Int, n: Int, online: Boolean, onClick: () -> Unit) {
     val ip = d.ipv4
-    val trailing: (@Composable () -> Unit)? = if (ip == null) null else { { Ip(ip) } }
-    GroupRow(i, n, d.name, sub, onClick = onClick, leading = { StatusDot(online) }, trailing = trailing)
+    GroupRow(i, n, d.name, if (ip == null) sub else "$sub\n$ip", onClick = onClick, leading = { StatusDot(online) })
 }
 
 /**
@@ -123,10 +122,6 @@ private fun DeviceRow(d: TsDevice, sub: String, i: Int, n: Int, online: Boolean,
 private fun StatusDot(online: Boolean) = Box(
     Modifier.size(8.dp).clip(CircleShape).then(if (online) Modifier.background(Ink.good) else Modifier.border(1.5.dp, Ink.faint, CircleShape)),
 )
-
-/** An address, in the mono face every address is set in. */
-@Composable
-private fun Ip(ip: String) = Text(ip, style = Type.code, color = Ink.dim)
 
 /** The device's own [TsDevice.status], else "Online" or "Offline · seen …" (Tailscale may not say when), then whether it offers itself as an exit node. */
 private fun state(d: TsDevice, now: Long) =
