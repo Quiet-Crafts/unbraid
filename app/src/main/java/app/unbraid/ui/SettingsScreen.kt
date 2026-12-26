@@ -919,12 +919,12 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 }
                 caption(nbPageNote(home.netbirdReady))
                 // A self-hosted server can name any domain: its devices' names answer apps only once the user allows it.
-                val asked = app.unbraid.vpn.Compiler.nbSuffixAsk((nb?.takeIf { it.domain != null } ?: nbSaved).domain ?: home.nbSuffixAllowed, home, vpn.tsSuffix)
-                if (asked != null && home.netbirdReady) {
-                    val on = home.nbSuffixAllowed == asked
-                    advanced(advOpen, { advOpen = !advOpen }, nbDomainSummary(asked, on), listOf(
-                        Item("Device names under $asked", nbDomainSub(asked, on), { ui.setHome { it.copy(nbSuffixAllowed = if (on) null else asked) } }, checked = on) { Toggle(on) },
-                    ))
+                val domains = app.unbraid.vpn.Compiler.nbSwitches(nb?.domain ?: nbSaved.domain, home, vpn.tsSuffix)
+                if (domains.isNotEmpty() && home.netbirdReady) {
+                    advanced(advOpen, { advOpen = !advOpen }, nbDomainSummary(domains.first(), home.nbSuffixAllowed == domains.first()), domains.map { domain ->
+                        val on = home.nbSuffixAllowed == domain
+                        Item("Device names under $domain", nbDomainSub(domain, on), { ui.setHome { it.copy(nbSuffixAllowed = if (on) null else domain) } }, checked = on) { Toggle(on) }
+                    })
                 }
                 nb?.exitNodes?.takeIf { it.isNotEmpty() }?.let { nodes -> group("Exit nodes", nodes.map { n ->
                     val used = setup.routes.count { it.nbExit == n.id }

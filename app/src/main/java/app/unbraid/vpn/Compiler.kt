@@ -1192,6 +1192,10 @@ object Compiler {
     fun nbSuffixAsk(reported: String?, h: Home, tsReported: String? = null) = nbSuffix(reported)
         ?.takeIf { d -> NB_DOMAINS.none { Sites.under(d, it) } && d != tsSuffix(tsReported) && d != h.tsSuffixAllowed }
 
+    /** The domains to show a switch for: the one allowed stays until taken back, even when the server reports another. */
+    fun nbSwitches(reported: String?, h: Home, tsReported: String?) =
+        listOfNotNull(nbSuffix(h.nbSuffixAllowed), nbSuffixAsk(reported, h, tsReported)).distinct()
+
     /** Tailscale's own control server (none set, or one on tailscale.com) rather than a Headscale. */
     fun officialTs(h: Home) = h.tsControlUrl == null ||
         TsLogin.control(h.tsControlUrl)?.host?.let(TsLogin::tailscaleHost) == true

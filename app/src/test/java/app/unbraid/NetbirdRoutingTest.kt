@@ -85,6 +85,17 @@ class NetbirdRoutingTest {
         assertNull(yes.home.withoutNetbird().nbSuffixAllowed); assertNull(yes.home.nbServer("https://other.example").nbSuffixAllowed)
     }
 
+    /** The user can take a domain back even after the server changes it, also to NetBird's own. */
+    @Test fun anAllowedDomainKeepsItsSwitch() {
+        val h = home.copy(nbSuffixAllowed = "mesh.example")
+        for (now in listOf(null, "netbird.cloud", "mesh.example"))
+            assertEquals(listOf("mesh.example"), Compiler.nbSwitches(now, h, null))
+        assertEquals(listOf("mesh.example", "new.example"), Compiler.nbSwitches("new.example", h, null))
+        val off = h.copy(nbSuffixAllowed = null)
+        assertEquals(listOf("new.example"), Compiler.nbSwitches("new.example", off, null))
+        assertEquals("dns-r-nl", asked(input(setup.copy(home = off)), "nas.mesh.example"))
+    }
+
     /** NetBird's own server and the sign-in page open now keep their way, also under the domain NetBird answers: its DNS doesn't know them. */
     @Test fun itsServerKeepsItsWayUnderItsDomain() {
         val h = home.copy(nbSuffixAllowed = "example.org", nbSignInHost = "login.example.org")
