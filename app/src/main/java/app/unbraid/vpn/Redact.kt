@@ -35,7 +35,7 @@ object Redact {
     )
 
     /** A server link can carry keys in the query, path or label, even when there is no login part. */
-    private val SERVER_LINK = Regex("""(?i)(?:vless|trojan)://[^\r\n]*""")
+    private val SERVER_LINK = Regex("""(?i)(?:vless|trojan|vmess)://[^\r\n]*""")
 
     /** A TLS name mismatch quotes both the requested name and those on the certificate. */
     private val CERTIFICATE_NAMES = Regex("""x509: (?:certificate is valid for|cannot validate certificate for|certificate is not valid for any names, but wanted to match) [^\r\n]*""")
@@ -49,13 +49,13 @@ object Redact {
      */
     private val NAME = Regex(
         """(?i)(?<![a-z0-9_])(?:[a-z0-9]{1,20}[_-]){0,3}?(authorization|cookie|auth-user-pass|http-proxy-user-pass|passphrase|passw(?:or)?d|pwd|""" +
-            """(?:private|pre_?shared|auth|api|secret)[_-]?key|apikey|secrets?|psk|[a-z]*token|bearer|basic|uuid|pbk|sid|pqv|spx|spiderX|short_?id|service_?name|path|sni|server_name|host|server|""" +
+            """(?:private|pre_?shared|auth|api|secret)[_-]?key|apikey|secrets?|psk|[a-z]*token|bearer|basic|uuid|pbk|sid|pqv|spx|spiderX|ps|short_?id|service_?name|path|sni|server_name|host|server|""" +
             """key|pass|pt|user(?:name)?|login|account(?:_?(?:number|id))?|auth|credentials?|session_?id|uid|sig(?:nature)?)""" +
             """(?![a-z0-9])(\\*["']?\s*[:=]\s*|\s+)""",
     )
 
     /** Names too common in plain text to hide what follows them without a `:` or `=`. */
-    private val WEAK = Regex("path|host|server|authorization|cookie|key|pass|pt|user(name)?|login|account.*|auth|credentials?|session_?id|uid|sig(nature)?")
+    private val WEAK = Regex("path|host|server|ps|authorization|cookie|key|pass|pt|user(name)?|login|account.*|auth|credentials?|session_?id|uid|sig(nature)?")
 
     /** Names whose unquoted value is the rest of the line: headers, OpenVPN login lines, passwords with spaces. */
     private val LINE = Regex("authorization|cookie|auth-user-pass|http-proxy-user-pass|passphrase|passw(or)?d|pwd")

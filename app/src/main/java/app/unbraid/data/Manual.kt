@@ -1,7 +1,9 @@
 package app.unbraid.data
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -669,12 +671,18 @@ object Manual {
 
     /** One server per link. Show the suggested name before saving it. */
     fun parseRelay(link: String): RelayProfile {
-        val text = link.trim()
+        val text = link.removePrefix("\uFEFF").trim()
         require(text.length <= MAX_LINK) { "That server link is too long" }
         require(text.none { it.isISOControl() || it in BIDI || it == '\uFFFD' }) { "Enter one server link" }
         val protocol = text.substringBefore("://").lowercase()
-        require(protocol == "vless" || protocol == "trojan") { "Expected a VLESS or Trojan link" }
         val body = text.substringAfter("://", "").substringBefore('#')
+        require(protocol in setOf("vless", "trojan", "vmess")) { "Expected a VLESS, Trojan or VMess link" }
+        val p = if (protocol == "vmess" && '@' !in body) vmessLink(body) else serverUri(protocol, body, text.substringAfter('#', ""))
+        relayOutbound("check", p)
+        return p
+    }
+
+    private fun serverUri(protocol: String, body: String, fragment: String): RelayProfile {
         val address = body.substringBefore('?').removeSuffix("/")
         require(address.count { it == '@' } == 1) { "The link needs credentials and a server address" }
         val endpoint = address.substringAfter('@')
@@ -689,11 +697,68 @@ object Manual {
             require(key !in opts) { "Repeated ${parameter(key, credential)} in the link" }
             opts[key] = unpercent(pair.substringAfter('=').replace('+', ' '))
         }
-        val name = unpercent(text.substringAfter('#', ""))
-        val fallback = if (protocol == "trojan") "Trojan" else "VLESS"
-        val p = RelayProfile(relayName(name, credential, fallback, opts["pbk"]), protocol, server, endpoint.substringAfterLast(':').toInt(), credential, relayOptions(opts))
-        relayOutbound("check", p)
-        return p
+        if (protocol == "vmess") {
+            require("scy" !in opts) { "Use encryption instead of scy in a VMess URI" }
+            opts.remove("encryption")?.let { opts["scy"] = it }
+        }
+        val fallback = when (protocol) { "trojan" -> "Trojan"; "vmess" -> "VMess"; else -> "VLESS" }
+        val name = relayName(unpercent(fragment), credential, fallback, opts["pbk"])
+        return RelayProfile(name, protocol, server, endpoint.substringAfterLast(':').toInt(), credential, relayOptions(opts))
+    }
+
+    /** The Base64 JSON form. No raw JSON, even in a parse error: it holds the user's id. */
+    private fun vmessLink(body: String): RelayProfile {
+        val text = runCatching {
+            String(Base64.getUrlDecoder().decode(body.replace('+', '-').replace('/', '_')), Charsets.UTF_8)
+        }.getOrNull()
+        require(text != null && '\uFFFD' !in text) { "Can't decode the VMess link" }
+        val obj = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()
+        require(obj != null) { "Invalid VMess JSON" }
+        // Panels include nested transport settings for XHTTP.
+        (obj["net"] as? JsonPrimitive)?.content?.let { checkTransport(it) }
+        // A flat object has one colon outside strings per field. JsonObject alone keeps the last value of a repeated key.
+        var quoted = false
+        var escape = false
+        var fields = 0
+        for (c in text) when {
+            escape -> escape = false
+            c == '\\' -> escape = true
+            c == '"' -> quoted = !quoted
+            !quoted && c == ':' -> fields++
+        }
+        require(fields == obj.size) { "Repeated or nested VMess field" }
+        val values = relayOptions(obj.mapValues { (key, value) ->
+            require(value is JsonPrimitive && (value.isString || key in setOf("v", "port", "aid") && value.content.all(Char::isDigit) ||
+                key in setOf("allowInsecure", "insecure") && value.content in setOf("false", "true", "0", "1"))) {
+                "Invalid VMess ${parameter(key, (obj["id"] as? JsonPrimitive)?.content.orEmpty())}"
+            }
+            value.content
+        }).toMutableMap()
+        val name = values.remove("ps").orEmpty()
+        require(values.remove("v") in listOf(null, "2")) { "Unsupported VMess version (v)" }
+        require(values.remove("aid") in listOf(null, "", "0")) { "Only VMess aid 0 is supported" }
+        val server = values.remove("add").orEmpty().removeSurrounding("[", "]")
+        require(WgConf.hostname(server) || WgConf.ipv6(server)) { "Invalid VMess address (add)" }
+        val port = values.remove("port")?.takeIf { it.all(Char::isDigit) }?.toIntOrNull()
+        require(port != null && port in 1..65535) { "Invalid VMess port" }
+        val id = values.remove("id").orEmpty()
+        val net = values.remove("net") ?: "tcp"
+        val opts = mutableMapOf("type" to net, "security" to values.remove("tls").orEmpty())
+        fun take(key: String, asKey: String = key) {
+            values.remove(key)?.takeIf { it.isNotEmpty() }?.let { opts[asKey] = it }
+        }
+        for (key in listOf("host", "sni", "fp", "alpn", "scy")) take(key)
+        if (opts["security"] == "reality") {
+            take("pbk")
+            take("sid")
+            values.remove("spx") // Xray's crawler only.
+        }
+        if (net == "grpc") require(values.remove("mode") in listOf(null, "gun")) { "Unsupported gRPC mode" }
+        take("path", if (net == "grpc") "serviceName" else "path")
+        val type = values.remove("type")
+        if (!type.isNullOrEmpty() && type != "none") opts[if (net == "grpc") "mode" else "headerType"] = type
+        require(values.isEmpty()) { "Unsupported ${parameter(values.keys.first(), id)} in the VMess link" }
+        return RelayProfile(relayName(name, id, "VMess", opts["pbk"]), "vmess", server, port, id, opts)
     }
 
     private fun relayName(raw: String, credential: String, fallback: String, key: String?): String {
@@ -716,14 +781,7 @@ object Manual {
         }
     }
 
-    /** Consume only settings the engine gets. The same check applies to a server coming from a backup. */
-    fun relayOutbound(tag: String, p: RelayProfile): JsonObject = buildJsonObject {
-        val trojan = p.protocol == "trojan"
-        require(p.protocol == "vless" || trojan) { "Unsupported server link" }
-        WgConf.checkEndpoint(if (':' in p.server) "[${p.server}]:${p.port}" else "${p.server}:${p.port}")
-        val opts = p.options.toMutableMap()
-        require(opts.entries.sumOf { it.key.length + it.value.length } <= MAX_LINK) { "That server link is too long" }
-        val type = opts.remove("type") ?: "tcp"
+    private fun checkTransport(type: String) {
         val xray = when (type.lowercase()) {
             "xhttp" -> "XHTTP"
             "splithttp" -> "SplitHTTP"
@@ -732,7 +790,21 @@ object Manual {
             else -> null
         }
         require(xray == null) { "For $xray, use a separate proxy app through Proxy server." }
-        require(type in setOf("tcp", "raw", "ws", "grpc", "httpupgrade")) { "Unsupported transport type" }
+    }
+
+    /** Consume only settings the engine gets. The same check applies to a server coming from a backup. */
+    fun relayOutbound(tag: String, p: RelayProfile): JsonObject = buildJsonObject {
+        val trojan = p.protocol == "trojan"
+        val vmess = p.protocol == "vmess"
+        require(p.protocol == "vless" || trojan || vmess) { "Unsupported server link" }
+        WgConf.checkEndpoint(if (':' in p.server) "[${p.server}]:${p.port}" else "${p.server}:${p.port}")
+        val opts = p.options.toMutableMap()
+        require(opts.entries.sumOf { it.key.length + it.value.length } <= MAX_LINK) { "That server link is too long" }
+        val type = opts.remove("type") ?: "tcp"
+        checkTransport(type)
+        require(type in setOf("tcp", "raw", "ws", "grpc", "httpupgrade")) {
+            if (vmess) "Unsupported VMess transport (net)" else "Unsupported transport type"
+        }
         require(opts.remove("headerType") in listOf(null, "none")) { "Unsupported headerType" }
         for (key in listOf("allowInsecure", "insecure")) {
             require(key !in opts) { "$key isn't supported. Use a link with certificate checks." }
@@ -740,7 +812,7 @@ object Manual {
         val security = opts.remove("security")
         val reality = security == "reality"
         require(reality || security == "tls" || trojan && security == null) {
-            "${p.kind} security must be TLS or REALITY"
+            if (vmess) "VMess security (tls) must be TLS or REALITY" else "${p.kind} security must be TLS or REALITY"
         }
         val tcp = type == "tcp" || type == "raw"
         require(!reality || tcp || type == "grpc") { "REALITY needs TCP or gRPC" }
@@ -752,12 +824,19 @@ object Manual {
             require(p.credential.length in 1..1024 && p.credential.none { it.isISOControl() || it == '\uFFFD' }) { "Invalid Trojan password" }
             put("password", p.credential)
         } else {
-            require(opts.remove("encryption") in listOf(null, "none")) { "Only VLESS encryption=none is supported" }
-            val flow = opts.remove("flow").orEmpty()
-            require(flow.isEmpty() || flow == "xtls-rprx-vision" && tcp) { "Unsupported flow. Vision needs TCP." }
-            require(UUID.matches(p.credential)) { "Invalid VLESS UUID" }
+            require(UUID.matches(p.credential)) { if (vmess) "Invalid VMess UUID (id)" else "Invalid VLESS UUID" }
             put("uuid", p.credential.lowercase())
-            if (flow.isNotEmpty()) put("flow", flow)
+            if (vmess) {
+                val cipher = opts.remove("scy") ?: "auto"
+                require(cipher in setOf("auto", "aes-128-gcm", "chacha20-poly1305")) { "Unsupported VMess encryption (scy)" }
+                // With TLS, sing-box turns auto into zero, which Xray refuses.
+                put("security", if (cipher == "auto") "aes-128-gcm" else cipher)
+            } else {
+                require(opts.remove("encryption") in listOf(null, "none")) { "Only VLESS encryption=none is supported" }
+                val flow = opts.remove("flow").orEmpty()
+                require(flow.isEmpty() || flow == "xtls-rprx-vision" && tcp) { "Unsupported flow. Vision needs TCP." }
+                if (flow.isNotEmpty()) put("flow", flow)
+            }
         }
         val host = if (type == "ws" || type == "httpupgrade") opts.remove("host") else null
         require(host == null || WgConf.hostname(host)) { "Invalid host" }

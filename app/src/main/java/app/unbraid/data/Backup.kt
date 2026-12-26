@@ -591,7 +591,7 @@ object Backup {
         val ok = plainName(name) && when {
             wg != null -> wg.privateKey.isEmpty() && wg.presharedKey == null && wg.endpoint.length <= 300 && wg.publicKey.length <= 64 &&
                 wg.address.size <= 16 && wg.allowedIps.size <= 256 && wg.dns.size <= 16 && (wg.address + wg.allowedIps + wg.dns).all { it.length <= 64 && it.none(Char::isISOControl) }
-            relay != null -> relay.protocol in setOf("vless", "trojan") && relay == relay.withoutSecrets()
+            relay != null -> relay.protocol in setOf("vless", "trojan", "vmess") && relay == relay.withoutSecrets()
             ovpn != null -> ovpn == OvpnProfile(ovpn.name, "")
             socks5 != null -> socks5.username.isEmpty() && socks5.password.isEmpty() && socks5.needsConfirmation && runCatching { socks5.checked() }.isSuccess
             ss != null -> ss.password.isEmpty() && ss.pluginOpts == null && ss.server.length <= 253 && ss.method.length <= 64 && ss.port in 1..65535 &&

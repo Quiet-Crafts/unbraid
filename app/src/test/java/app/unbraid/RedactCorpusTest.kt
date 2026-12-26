@@ -298,6 +298,8 @@ class RedactCorpusTest {
             "trojan://$secret@h:443?security=tls",
             "trojan://${"a".repeat(600)}$secret@h:443",
             "trojan://user@h:443?type=ws&path=/$secret",
+            "vmess://$secret",
+            """{"ps":"private $secret"}""",
             "VLESS://user@h:443?security=reality&sid=$secret",
             "vless://user@h:443?path=/ws#$secret",
             """{"credential":"$secret","path":"/$secret","service_name":"$secret"}""",

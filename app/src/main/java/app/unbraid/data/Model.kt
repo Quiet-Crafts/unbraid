@@ -114,8 +114,8 @@ data class RelayProfile(
     val name: String, val protocol: String, val server: String = "", val port: Int = 0,
     val credential: String = "", val options: Map<String, String> = emptyMap(),
 ) {
-    val kind get() = if (protocol == "trojan") "Trojan" else "VLESS"
-    val code get() = if (protocol == "trojan") "TR" else "VL"
+    val kind get() = when (protocol) { "trojan" -> "Trojan"; "vmess" -> "VMess"; else -> "VLESS" }
+    val code get() = when (protocol) { "trojan" -> "TR"; "vmess" -> "VM"; else -> "VL" }
     val transport get() = when (options["type"]) {
         "ws" -> "WebSocket"
         "grpc" -> "gRPC"

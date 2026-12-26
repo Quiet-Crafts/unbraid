@@ -701,6 +701,27 @@ class BackupTest {
         assertNull(waiting.refilled("s", OwnServer("s", relay = p.copy(protocol = "vless"))))
     }
 
+    @Test fun vmessBackupUsesTheDisplayName() {
+        val id = "12345678-1234-4234-8234-1234567890ab"
+        fun link(label: String): String {
+            val json = """{"ps":"US-$label","add":"relay.example","port":"443","id":"$id","net":"ws","path":"/hidden","tls":"tls"}"""
+            return "vmess://" + java.util.Base64.getEncoder().encodeToString(json.toByteArray())
+        }
+        val compact = link(id.uppercase().replace("-", ""))
+        val p = Manual.parseRelay(compact)
+        assertEquals(p, Manual.parseRelay(link(id.uppercase())))
+        assertEquals("VMess", p.name)
+        val s = Setup(servers = listOf(OwnServer("s", relay = p)), routes = listOf(Route("a", relay = p, own = "s")), defaultRoute = "a")
+        for (keys in listOf(true, false)) {
+            val bytes = Backup.export(s, "3.9.0", 0, keys)
+            assertFalse(String(bytes).contains(compact))
+            if (!keys) assertFalse(String(bytes).replace("-", "").contains(id.replace("-", ""), ignoreCase = true))
+            val back = Backup.read(bytes).setup
+            assertEquals(if (keys) p else p.withoutSecrets(), back.route("a")!!.relay)
+            assertEquals(!keys, back.servers.single().keyless)
+        }
+    }
+
     @Test fun shadowsocksUsesTheSameLabelOnTheServerAndRoute() {
         val old = ss.copy(name = "Oness://aes-256-gcm:pw@b.example:443#Two", plugin = "v2ray-plugin", pluginOpts = "tls;path=/one")
         val s = Setup(servers = listOf(OwnServer("s", ss = old)), routes = listOf(Route("r", own = "s", ss = old)), defaultRoute = "r")
