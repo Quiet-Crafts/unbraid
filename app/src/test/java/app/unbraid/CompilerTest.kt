@@ -955,16 +955,19 @@ class CompilerTest {
         val unknown = """{"package_name_regex":["."],"invert":true,"action":"reject"}"""
         // A lookup's: from the phone's apps only, as the tailnet's own lookups name no app either. Addresses pass (a
         // stand-in, as for every app: Android often can't name the app of an ordinary app's lookup); HTTPS and SVCB are
-        // answered empty; the rest is refused.
+        // answered empty; the rest is refused. Without an app on Block these rules come last: an address asked there is
+        // the engine's own question, which gets no stand-in, and is refused too.
         val who = """[{"inbound":["tun"]},{"package_name_regex":["."],"invert":true}"""
         val unknownLookups = listOf(
             """{"type":"logical","mode":"and","rules":$who,{"query_type":["HTTPS","SVCB"]}],"action":"predefined","rcode":"NOERROR"}""",
-            """{"type":"logical","mode":"and","rules":$who,{"query_type":["A","AAAA"],"invert":true}],"action":"reject"}""")
+            """{"type":"logical","mode":"and","rules":$who,{"query_type":["A","AAAA"],"invert":true}],"action":"reject"}""",
+            """{"type":"logical","mode":"and","rules":$who],"action":"reject"}""")
         fun rules(s: Setup) = compile(s).rules()
         fun dnsOf(c: JsonObject) = c["dns"]!!.jsonObject["rules"]!!.jsonArray.map { it.toString() }
         fun conns(s: Setup, lockdown: Boolean = false, blocked: Set<String> = emptySet()) = compile(s, lockdown, blocked = blocked).rules().count { it.toString() == unknown }
         fun lookups(s: Setup, lockdown: Boolean = false, blocked: Set<String> = emptySet()) =
-            dnsOf(compile(s, lockdown, blocked = blocked)).filter { it in unknownLookups }.also { assertTrue(it.isEmpty() || it == unknownLookups) }.isNotEmpty()
+            dnsOf(compile(s, lockdown, blocked = blocked)).filter { it in unknownLookups }
+                .also { assertTrue(it.isEmpty() || it == unknownLookups - unknownLookups[if (app.unbraid.data.BLOCK in s.apps.values) 2 else 1]) }.isNotEmpty()
         val directDefault = example.copy(defaultRoute = DIRECT)
         assertEquals(1, conns(directDefault))
         assertTrue(lookups(directDefault))
@@ -979,7 +982,7 @@ class CompilerTest {
         // A lookup with no known app: after the stand-in addresses and every app's own rule.
         val dns = dnsOf(compile(directDefault))
         val asked = dns.indexOf(unknownLookups[0])
-        assertEquals(asked + 1, dns.indexOf(unknownLookups[1]))
+        assertEquals(asked + 1, dns.indexOf(unknownLookups[2]))
         val dnsObjs = compile(directDefault)["dns"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
         assertTrue(asked > dnsObjs.indexOfFirst { it.str("server") == "fake" })
         assertTrue(asked > dnsObjs.indexOfLast { it["package_name"] != null })
@@ -990,6 +993,10 @@ class CompilerTest {
         assertEquals("fake", RoutingProbe.lookup(probe, "", "example.org", "A"))
         assertEquals("reject", RoutingProbe.lookup(probe, "", "example.org", "TXT"))
         assertEquals("empty", RoutingProbe.lookup(probe, "", "example.org", "HTTPS"))
+        // A question the engine asks to complete a lookup skips the stand-ins: a known app's goes to its route's resolver.
+        val engine = JsonObject(probe + ("rules" to JsonArray(probe["rules"]!!.jsonArray.filter { it.jsonObject["server"] != JsonPrimitive("fake") })))
+        assertEquals("dns-r-us", RoutingProbe.lookup(engine, "com.a", "example.org", "A"))
+        assertEquals("reject", RoutingProbe.lookup(engine, "", "example.org", "A"))
         val walked = app.unbraid.data.RestoreTraffic.compile(directDefault.copy(home = Home()), { emptySet() })!!
         assertEquals(app.unbraid.data.RestoreTraffic.HELD, app.unbraid.data.RestoreTraffic.lookup(walked, emptySet(), "example.org", "TXT")!!.out.exit)
         // An app on a route that is blocked or missing still counts (its apps are refused).

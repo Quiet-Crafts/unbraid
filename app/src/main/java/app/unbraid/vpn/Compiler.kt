@@ -725,8 +725,13 @@ object Compiler {
                     for ((id, pkgs) in perApp) if (id in refused) add(obj("package_name" to pkgs, "action" to "reject"))
                     else byWifi(obj("package_name" to pkgs, "server" to dnsFor(id)), dnsFor(id)).forEach { add(it) }
                     // A lookup Android names no app for matches no app rule: an address one got a stand-in above (its connection
-                    // is decided by the app it is from); any other type would go to the default's resolver.
-                    if (unnamedOdd && barred.isEmpty()) unnamedLookups.forEach { add(it) }
+                    // is decided by the app it is from); any other type would go to the default's resolver. An address asked
+                    // here is one the engine looks up itself to complete such a lookup (a NetBird record that points to
+                    // another name). It gets no stand-in, and no app is known to choose its resolver: refused too.
+                    if (unnamedOdd && barred.isEmpty()) {
+                        add(unnamedLookups[0])
+                        add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(unnamed), "action" to "reject"))
+                    }
                     // A blocked default never falls back to another resolver: the phone's network would see the names.
                     if (defaultBlocked) add(obj("action" to "reject"))
                     // `final` can't choose by Wi-Fi: where it names a server with a twin, the same two rules stand here instead.
