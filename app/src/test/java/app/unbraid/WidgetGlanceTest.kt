@@ -168,6 +168,18 @@ class WidgetGlanceTest {
         assertEquals(Glance.Ts.Idle, glance(VpnState(Phase.Paused, tsState = "Running"), ts).ts)
     }
 
+    @Test fun aPausedHomeTunnelAloneProtectsNothing() {
+        val wg = WgPeer("Home", "k", listOf("10.0.0.2/32"), "p", endpoint = "h:1", allowedIps = listOf("192.168.1.0/24"))
+        val only = Setup(defaultRoute = DIRECT, home = Home(wg = wg, pauseOnWifi = true))
+        val on = VpnState(Phase.On)
+        assertTrue(glance(on, only).protects)
+        assertFalse(glance(on, only, homePaused = true).protects)
+        assertTrue(glance(on, setup.copy(home = only.home), homePaused = true).protects)
+        // The trusted Wi-Fi never takes addresses in the tailnet range.
+        val mixed = only.copy(home = only.home.copy(wg = wg.copy(allowedIps = wg.allowedIps + "100.100.0.0/16")))
+        assertTrue(glance(on, mixed, homePaused = true).protects)
+    }
+
     /** Reach your tailnet switched on but not signed in carries nothing: alone it protects nothing. */
     @Test fun tailscaleNotSignedInProtectsNothing() {
         val only = Setup(defaultRoute = DIRECT, apps = mapOf("b" to DIRECT), home = Home(tailscale = true))

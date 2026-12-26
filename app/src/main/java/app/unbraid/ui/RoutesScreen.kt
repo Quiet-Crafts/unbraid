@@ -521,7 +521,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                 overline = "",
                 overlineContent = { Status(vpn, switching != null, setup.activeRoutes.count { exitDown(vpn, it) }) },
                 title = if (switching != null) "Switching" else when (vpn.phase) {
-                    Phase.On -> if (setup.directOnly(vpn.tsState in TS_DOWN)) "Connected" else "Protected"
+                    Phase.On -> if (setup.directOnly(vpn.tsState in TS_DOWN, wifi.paused)) "Connected" else "Protected"
                     Phase.Paused -> "Paused"; Phase.Connecting -> "Connecting"; Phase.Off -> "Unprotected"
                 },
                 subColor = if (vpn.error != null) Ink.bad else Ink.dim,

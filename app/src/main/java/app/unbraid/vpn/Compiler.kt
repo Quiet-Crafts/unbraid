@@ -1011,6 +1011,9 @@ object Compiler {
     /** [homeCidrs] that a trusted Wi-Fi may be the home of: never Tailscale's own range, whose addresses stay in a tunnel on any network. */
     private fun lanCidrs(p: WgPeer) = homeCidrs(p).filterNot { within(it, TAILNET) }
 
+    /** Does a trusted Wi-Fi take every network from this tunnel? */
+    internal fun pausesInFull(p: WgPeer) = homeCidrs(p).none { within(it, TAILNET) }
+
     /** Whether IPv4 address [ip] lies in the home WireGuard networks of [s], as the rules have them. */
     internal fun inHomeWg(s: Setup, ip: String) = s.home.wg?.let(::homeCidrs).orEmpty().any { within(ip, it) }
 

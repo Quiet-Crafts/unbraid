@@ -102,7 +102,7 @@ fun usesLabel(apps: Int, sites: Int, short: Boolean = false) = listOfNotNull(
  * A route works only on evidence: a check answered on this network and engine ([VpnState.passed]), or for a Tailscale
  * or NetBird exit, its client saying it runs.
  */
-fun glance(vpn: VpnState, setup: Setup, net: Long? = null, held: Boolean = false): Glance {
+fun glance(vpn: VpnState, setup: Setup, net: Long? = null, held: Boolean = false, homePaused: Boolean = false): Glance {
     // What the store holds then are defaults, not the user's setup: none of it shows.
     if (held) return Glance(vpn.phase, until = if (vpn.phase == Phase.Paused) vpn.pausedUntil else 0, held = vpn.phase == Phase.On)
     val on = vpn.phase == Phase.On
@@ -169,7 +169,7 @@ fun glance(vpn: VpnState, setup: Setup, net: Long? = null, held: Boolean = false
     }
     val nb = nbTs != Glance.Ts.None && (ts == Glance.Ts.None || nbTs == Glance.Ts.Down && ts != Glance.Ts.Down)
     return Glance(
-        vpn.phase, !setup.directOnly(tsDown), known.count { it.working }, known.size, setup.profile,
+        vpn.phase, !setup.directOnly(tsDown, homePaused), known.count { it.working }, known.size, setup.profile,
         if (nb) nbTs else ts,
         if (vpn.phase == Phase.Paused) vpn.pausedUntil else 0, default, setup.home.tsControlUrl != null, others, if (on) tunnels.size - known.size else 0,
         missing = known.count { it.missing }, nb = nb,
@@ -200,7 +200,7 @@ object Widgets {
 
     private val all = listOf(StatusWidget::class.java to ::small, HealthWidget::class.java to ::health, RoutesWidget::class.java to ::routes, BoardWidget::class.java to ::board)
 
-    fun now() = glance(UnbraidVpn.state.value, Unbraid.store.setup.value, AutoSwitch.net.value?.id, Unbraid.store.unreadable.value)
+    fun now() = glance(UnbraidVpn.state.value, Unbraid.store.setup.value, AutoSwitch.net.value?.id, Unbraid.store.unreadable.value, UnbraidVpn.wifiStatus.value.paused)
 
     /** Redraws every placed widget. */
     fun update(ctx: Context) {

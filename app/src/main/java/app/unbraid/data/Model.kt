@@ -785,8 +785,8 @@ data class Setup(
     val directOnly get() = directOnly(tsDown = false)
 
     /** As [directOnly], with Tailscale counting for nothing while it says it isn't signed in or is stopped ([tsDown]), and NetBird until its server takes this phone. */
-    fun directOnly(tsDown: Boolean) = defaultRoute == DIRECT && (apps.values + Sites.applied(this).values).all { it == DIRECT } &&
-        home.wg == null && (!home.tailscale || tsDown) && !(home.netbird && home.netbirdReady && !home.nbNew && !home.nbRefused)
+    fun directOnly(tsDown: Boolean, homePaused: Boolean = false) = defaultRoute == DIRECT && (apps.values + Sites.applied(this).values).all { it == DIRECT } &&
+        (home.wg == null || homePaused && app.unbraid.vpn.Compiler.pausesInFull(home.wg)) && (!home.tailscale || tsDown) && !(home.netbird && home.netbirdReady && !home.nbNew && !home.nbRefused)
 
     /** Website [site] (as [Sites.clean] gives it) on route [routeId], or with no route of its own (null), in profile [name] ([editing]). */
     fun site(name: String?, site: String, routeId: String?) = editing(name) { it.copy(sites = if (routeId == null) it.sites - site else it.sites + (site to routeId)) }
