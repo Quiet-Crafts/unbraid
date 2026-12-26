@@ -28,6 +28,8 @@ data class NbStatus(
     /** Networks behind routing peers that this device reaches. */
     val routes: List<String> = emptyList(),
     val dns: List<Dns> = emptyList(),
+    /** Management accepted this phone. An older engine tells us only once it runs. */
+    val registered: Boolean = state == "running",
 ) {
     @Serializable
     data class Peer(val fqdn: String = "", val ip: String = "", val connected: Boolean = false, val relayed: Boolean = false,

@@ -16,10 +16,22 @@ class NbStatusTest {
             "routes":["192.168.1.0/24"],"peers":[{"fqdn":"nas.netbird.cloud","ip":"100.101.0.7","connected":true,"relayed":false},{"fqdn":"","ip":"100.101.0.8"}],
             "exit_nodes":[{"id":"exit-home","name":"box.netbird.cloud","selected":true,"online":true},{"id":"exit-2"}],"extra":1}""")
         assertTrue(s.running)
+        assertTrue(s.registered) // an engine before this field
         assertEquals(app.unbraid.vpn.Compiler.NbNets("100.101.0.0/16", listOf("192.168.1.0/24")), s.networks)
         assertEquals("netbird.cloud", s.domain)
         assertEquals(listOf("box", "exit-2"), s.exitNodes.map { it.label })
         assertEquals(listOf(true, false), s.exitNodes.map { it.online }) // an engine before this field: not known online
+    }
+
+    @Test fun registrationDoesNotWaitForSignal() {
+        val s = NbStatus.parse("""{"state":"starting","error":"signal unavailable","registered":true}""")
+        assertTrue(s.registered)
+        assertTrue(s.retrying)
+        assertFalse(s.running)
+        assertNull(s.directory(0))
+        assertFalse(NbStatus.parse("""{"state":"starting"}""").registered)
+        assertFalse(NbStatus.parse("""{"state":"failed","needs_login":true}""").registered)
+        assertFalse(NbStatus.parse(null).registered)
     }
 
     @Test fun aFailedStartKeepsItsError() {

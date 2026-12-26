@@ -100,10 +100,18 @@ index 0000000..32740aa
 +	return reply, nil
 +}
 diff --git a/client/embed/embed.go b/client/embed/embed.go
-index 5905c1c..f77a5d8 100644
+index 5905c1c..6d686d9 100644
 --- a/client/embed/embed.go
 +++ b/client/embed/embed.go
-@@ -21,6 +21,7 @@ import (
+@@ -10,6 +10,7 @@ import (
+ 	"net/netip"
+ 	"os"
+ 	"sync"
++	"sync/atomic"
+ 
+ 	"github.com/sirupsen/logrus"
+ 
+@@ -21,6 +22,7 @@ import (
  	"github.com/netbirdio/netbird/client/internal/peer"
  	"github.com/netbirdio/netbird/client/internal/profilemanager"
  	"github.com/netbirdio/netbird/client/mdm"
@@ -111,7 +119,7 @@ index 5905c1c..f77a5d8 100644
  	nbssh "github.com/netbirdio/netbird/client/ssh"
  	"github.com/netbirdio/netbird/client/system"
  	"github.com/netbirdio/netbird/shared/management/domain"
-@@ -43,23 +44,48 @@ const (
+@@ -43,23 +45,49 @@ const (
  // PeerConnStatus is a peer's connection status.
  type PeerConnStatus = peer.ConnStatus
  
@@ -146,6 +154,7 @@ index 5905c1c..f77a5d8 100644
 +	recorder          *peer.Status
 +	// loginStatus reads the run loop's state: whether management turned this peer's login down.
 +	loginStatus func() internal.StatusType
++	registered  atomic.Bool
  	// inMemoryState is set when no StatePath was given in netstack mode,
  	// where the client changes nothing on the host that needs restoring.
  	inMemoryState bool
@@ -168,7 +177,7 @@ index 5905c1c..f77a5d8 100644
  	// DeviceName is this peer's name in the network
  	DeviceName string
  	// SetupKey is used for authentication
-@@ -142,26 +168,15 @@ type Performance struct {
+@@ -142,26 +170,15 @@ type Performance struct {
  	MaxBatchSize *uint32
  }
  
@@ -200,7 +209,7 @@ index 5905c1c..f77a5d8 100644
  	return nil
  }
  
-@@ -190,16 +205,16 @@ func New(opts Options) (*Client, error) {
+@@ -190,16 +207,16 @@ func New(opts Options) (*Client, error) {
  	}
  
  	if !opts.NoUserspace {
@@ -220,7 +229,7 @@ index 5905c1c..f77a5d8 100644
  			return nil, fmt.Errorf("setenv: %w", err)
  		}
  	}
-@@ -261,12 +276,16 @@ func New(opts Options) (*Client, error) {
+@@ -261,18 +278,27 @@ func New(opts Options) (*Client, error) {
  		wgbackend.SetMaxBatchSizeOverride(*opts.Performance.MaxBatchSize)
  	}
  
@@ -242,7 +251,18 @@ index 5905c1c..f77a5d8 100644
  		// Without a path the default would be the installed agent's state
  		// file, which this client must neither read nor overwrite.
  		inMemoryState: opts.StatePath == "" && !opts.NoUserspace,
-@@ -283,6 +302,9 @@ func (c *Client) Start(startCtx context.Context) error {
+ 	}, nil
+ }
+ 
++// Registered reports whether management has accepted this device, even if the engine is still starting or trying again.
++func (c *Client) Registered() bool {
++	return c.registered.Load()
++}
++
+ // Start begins client operation and blocks until the engine has been started successfully or a startup error occurs.
+ // Pass a context with a deadline to limit the time spent waiting for the engine to start.
+ func (c *Client) Start(startCtx context.Context) error {
+@@ -283,6 +309,9 @@ func (c *Client) Start(startCtx context.Context) error {
  	}
  
  	ctx, cancel := context.WithCancel(internal.CtxInitState(context.Background()))
@@ -252,11 +272,12 @@ index 5905c1c..f77a5d8 100644
  	defer func() {
  		if c.connect == nil {
  			cancel()
-@@ -301,7 +323,10 @@ func (c *Client) Start(startCtx context.Context) error {
+@@ -301,7 +330,11 @@ func (c *Client) Start(startCtx context.Context) error {
  	if err, _ := authClient.Login(ctx, c.setupKey, c.jwtToken); err != nil {
  		return fmt.Errorf("login: %w", err)
  	}
 -	var connectOpts []internal.ConnectClientOption
++	c.registered.Store(true)
 +	connectOpts := []internal.ConnectClientOption{internal.WithNetEvents(c.netEvents), internal.WithPinnedExitNode(c.pinnedExit)}
 +	if c.interfaceDiscover != nil {
 +		connectOpts = append(connectOpts, internal.WithInterfaceDiscover(c.interfaceDiscover))
@@ -264,7 +285,7 @@ index 5905c1c..f77a5d8 100644
  	if c.inMemoryState {
  		connectOpts = append(connectOpts, internal.WithInMemoryState())
  	}
-@@ -337,6 +362,7 @@ func (c *Client) Start(startCtx context.Context) error {
+@@ -337,6 +370,7 @@ func (c *Client) Start(startCtx context.Context) error {
  
  	c.connect = client
  	c.cancel = cancel
@@ -273,7 +294,7 @@ index 5905c1c..f77a5d8 100644
  	return nil
  }
 diff --git a/client/embed/embed_test.go b/client/embed/embed_test.go
-index 30ad346..e52045a 100644
+index 30ad346..40527d4 100644
 --- a/client/embed/embed_test.go
 +++ b/client/embed/embed_test.go
 @@ -15,6 +15,7 @@ import (
@@ -284,7 +305,19 @@ index 30ad346..e52045a 100644
  	"github.com/netbirdio/netbird/management/internals/server/config"
  	nbgrpc "github.com/netbirdio/netbird/management/internals/shared/grpc"
  	mgmt "github.com/netbirdio/netbird/management/server"
-@@ -151,6 +152,10 @@ func startManagement(t *testing.T, signalAddr string) string {
+@@ -60,9 +61,11 @@ func TestClientStartTimeoutRollback(t *testing.T) {
+ 		startErr <- client.Start(startCtx)
+ 	}()
+ 
++	require.Eventually(t, client.Registered, 5*time.Second, 50*time.Millisecond, "management accepted this device before signal connected")
+ 	select {
+ 	case err := <-startErr:
+ 		require.ErrorIs(t, err, context.DeadlineExceeded)
++		require.True(t, client.Registered(), "a failed start keeps the registration")
+ 	case <-time.After(60 * time.Second):
+ 		t.Fatal("client.Start did not return after its context expired: Engine.Stop deadlocked against Engine.Start waiting for the signal stream")
+ 	}
+@@ -151,6 +154,10 @@ func startManagement(t *testing.T, signalAddr string) string {
  	accountManager, err := mgmt.BuildManager(context.Background(), cfg, testStore, networkMapController, jobManager, nil, "", eventStore, nil, false, iv, metrics, settingsMockManager, permissionsManager, false, cacheStore, peerLiveness)
  	require.NoError(t, err)
  
@@ -527,10 +560,10 @@ index 0000000..c5d6158
 +}
 diff --git a/client/embed/running_test.go b/client/embed/running_test.go
 new file mode 100644
-index 0000000..b32d934
+index 0000000..6d89d89
 --- /dev/null
 +++ b/client/embed/running_test.go
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,122 @@
 +package embed
 +
 +import (
@@ -579,6 +612,7 @@ index 0000000..b32d934
 +	}
 +	client, err := start(testSetupKey)
 +	require.NoError(t, err)
++	require.True(t, client.Registered())
 +	require.Eventually(t, func() bool { return client.MapToken() != nil }, 20*time.Second, 50*time.Millisecond)
 +
 +	name := client.recorder.GetLocalPeerState().FQDN
@@ -598,8 +632,9 @@ index 0000000..b32d934
 +	require.NoError(t, SignOut(context.Background(), url, key.String()))
 +	require.NoError(t, SignOut(context.Background(), url, key.String()), "already gone")
 +	require.NoError(t, client.Stop(context.Background()))
-+	_, err = start("")
++	client, err = start("")
 +	require.Error(t, err, "a removed device needs a sign-in")
++	require.False(t, client.Registered())
 +}
 +
 +func TestDNSRoutes(t *testing.T) {

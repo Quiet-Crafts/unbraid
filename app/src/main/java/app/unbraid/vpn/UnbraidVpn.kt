@@ -2319,9 +2319,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     state.update { it.copy(nb = st.takeIf { s -> s.state != "off" }) }
                     // Its server doesn't take this phone any more: its rules are asked of nobody until it does again.
                     if (st.needsLogin && !store.setup.value.home.nbRefused) store.update { s -> if (s.home.nbAccount == ask.account) s.copy(home = s.home.copy(nbRefused = true)) else s }
+                    // The setup key is used once management takes this phone, even if signal hasn't connected yet.
+                    if (st.registered) ask.key?.takeIf { it == store.setup.value.home.nbSetupKey }?.let { used -> store.update { s -> if (s.home.nbSetupKey == used && s.home.nbAccount == ask.account) s.copy(home = s.home.copy(nbSetupKey = null, nbNew = false)) else s } }
                     if (!st.running) return@withLock
-                    // Registered: the setup key that this engine signed in with isn't needed again, so it isn't kept.
-                    ask.key?.takeIf { it == store.setup.value.home.nbSetupKey }?.let { used -> store.update { s -> if (s.home.nbSetupKey == used && s.home.nbAccount == ask.account) s.copy(home = s.home.copy(nbSetupKey = null, nbNew = false)) else s } }
                     // Its own DNS rules, saved before anything below may ask for a reload, so that one restart takes both.
                     st.dnsRoutes.let { dns -> if (dns != store.setup.value.home.nbDns || store.setup.value.home.nbRefused) store.update { s -> if (s.home.nbAccount == ask.account) s.copy(home = s.home.copy(nbDns = dns, nbRefused = false)) else s } }
                     // Remember the running filter's way before replacing the map that gave it.

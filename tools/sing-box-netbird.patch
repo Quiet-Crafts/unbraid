@@ -310,10 +310,10 @@ index 0000000..041d6ec
 +}
 diff --git a/protocol/netbird/dns_test.go b/protocol/netbird/dns_test.go
 new file mode 100644
-index 0000000..fbbc3b8
+index 0000000..1611ee3
 --- /dev/null
 +++ b/protocol/netbird/dns_test.go
-@@ -0,0 +1,348 @@
+@@ -0,0 +1,376 @@
 +package netbird
 +
 +import (
@@ -616,6 +616,34 @@ index 0000000..fbbc3b8
 +	}
 +}
 +
++func TestRegistrationWhileStarting(t *testing.T) {
++	check := func(state string, registered bool) {
++		t.Helper()
++		var s Status
++		raw := StatusJSON()
++		if err := json.Unmarshal([]byte(raw), &s); err != nil || s.State != state || s.Registered != registered {
++			t.Fatal(raw)
++		}
++	}
++	accepted := false
++	first := &Endpoint{registered: func() bool { return accepted }}
++	register(first)
++	defer unregister(first)
++	check("starting", false)
++	accepted = true
++	check("starting", true)
++	first.err, first.retrying = errors.New("signal unavailable"), true
++	check("starting", true)
++
++	next := &Endpoint{}
++	register(next)
++	defer unregister(next)
++	unregister(first)
++	check("starting", false)
++	unregister(next)
++	check("off", false)
++}
++
 +// An unusable nameserver reads "" in its place; NetBird's own network is not one of the routed ones.
 +func TestStatusLists(t *testing.T) {
 +	b, err := json.Marshal([]DNSRoute{dnsRoute(embed.DNSRoute{Domain: "corp.lan", Servers: []netip.AddrPort{{}, netip.MustParseAddrPort("10.1.0.53:53")}}),
@@ -664,10 +692,10 @@ index 0000000..fbbc3b8
 +}
 diff --git a/protocol/netbird/endpoint.go b/protocol/netbird/endpoint.go
 new file mode 100644
-index 0000000..654fa48
+index 0000000..c4dbd62
 --- /dev/null
 +++ b/protocol/netbird/endpoint.go
-@@ -0,0 +1,532 @@
+@@ -0,0 +1,535 @@
 +// Package netbird runs NetBird's embeddable client (userspace network stack) as a sing-box endpoint: connections
 +// sent to it go to NetBird peers, their routed networks, or the selected exit node.
 +package netbird
@@ -736,6 +764,8 @@ index 0000000..654fa48
 +	wake     chan struct{} // a network change ends a wait between start attempts
 +	// changed tells the client about a network change, from before its start is over.
 +	changed func()
++	// registered reads the login result while Start is still waiting for signal.
++	registered func() bool
 +	// pings holds a slot for every app's ping still waiting for its answer ([maxPings]).
 +	pings chan struct{}
 +	// What the engine reaches without an exit node (its network and routed networks, by their routing peers' keys), and whether the configured
@@ -821,7 +851,7 @@ index 0000000..654fa48
 +	// Tied to the box: closing it (a stop or a reload) closes this endpoint and ends a start in progress.
 +	ctx, cancel := context.WithCancel(scope.Context())
 +	e.access.Lock()
-+	e.cancel, e.changed = cancel, client.NetworkChanged
++	e.cancel, e.changed, e.registered = cancel, client.NetworkChanged, client.Registered
 +	e.access.Unlock()
 +	scope.Add(e.Close)
 +	register(e)
@@ -955,7 +985,8 @@ index 0000000..654fa48
 +	}
 +	e.closed = true
 +	cancel, client := e.cancel, e.client
-+	e.client, e.changed, e.err, e.retrying = nil, nil, E.New("NetBird is closed"), false
++	e.client, e.changed, e.registered = nil, nil, nil
++	e.err, e.retrying = E.New("NetBird is closed"), false
 +	e.access.Unlock()
 +	if cancel == nil { // never started
 +		return nil
@@ -1489,10 +1520,10 @@ index 0000000..5f2f851
 +}
 diff --git a/protocol/netbird/status.go b/protocol/netbird/status.go
 new file mode 100644
-index 0000000..fde7a76
+index 0000000..f373384
 --- /dev/null
 +++ b/protocol/netbird/status.go
-@@ -0,0 +1,342 @@
+@@ -0,0 +1,347 @@
 +package netbird
 +
 +import (
@@ -1550,6 +1581,8 @@ index 0000000..fde7a76
 +	// State is "off", "starting", "running" or "failed".
 +	State string `json:"state"`
 +	Error string `json:"error,omitempty"`
++	// Registered: management has accepted this device, even before its first network map.
++	Registered bool `json:"registered"`
 +	// NeedsLogin: the management server doesn't accept this device's key (its login expired, or it was removed there).
 +	NeedsLogin bool   `json:"needs_login,omitempty"`
 +	IP         string `json:"ip,omitempty"`
@@ -1608,10 +1641,13 @@ index 0000000..fde7a76
 +	return string(b)
 +}
 +
-+func (e *Endpoint) status() Status {
++func (e *Endpoint) status() (s Status) {
 +	e.access.Lock()
-+	client, startErr, retrying := e.client, e.err, e.retrying
++	client, startErr, retrying, registered := e.client, e.err, e.retrying, e.registered
 +	e.access.Unlock()
++	if registered != nil {
++		defer func() { s.Registered = registered() }()
++	}
 +	if client == nil {
 +		switch {
 +		case startErr == nil:
@@ -1637,7 +1673,7 @@ index 0000000..fde7a76
 +	}
 +	// The recorder's state, without the health probes Status runs: polling must not wait on the network.
 +	full := client.Snapshot()
-+	s := Status{
++	s = Status{
 +		State:      "running",
 +		IP:         bareIP(full.LocalPeerState.IP),
 +		IPv6:       bareIP(full.LocalPeerState.IPv6),
