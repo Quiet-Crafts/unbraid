@@ -173,10 +173,10 @@ index 0000000..3c5b50c
 +}
 diff --git a/protocol/netbird/dns.go b/protocol/netbird/dns.go
 new file mode 100644
-index 0000000..9dc335e
+index 0000000..771e6cb
 --- /dev/null
 +++ b/protocol/netbird/dns.go
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,131 @@
 +package netbird
 +
 +import (
@@ -268,9 +268,16 @@ index 0000000..9dc335e
 +	}
 +}
 +
-+// follow completes a record that is a CNAME to a name outside NetBird's records: the app's own rules say who answers
-+// that one.
++// follow finishes an answer from NetBird's records, on a copy: NetBird's resolver answers others with the same ones.
++// NetBird keeps A addresses as 16 bytes, which sing-box would read as IPv6 (::ffff:…) that no IPv4 rule matches. And a
++// CNAME to a name outside the records is completed: the app's own rules say who answers that one.
 +func (t *DNSTransport) follow(ctx context.Context, question mDNS.Question, answer *mDNS.Msg) (*mDNS.Msg, error) {
++	answer = answer.Copy()
++	for _, record := range answer.Answer {
++		if a, ok := record.(*mDNS.A); ok {
++			a.A = a.A.To4()
++		}
++	}
 +	if question.Qtype != mDNS.TypeA || answer.Rcode != mDNS.RcodeServerFailure || len(answer.Answer) == 0 {
 +		return answer, nil
 +	}
@@ -303,10 +310,10 @@ index 0000000..9dc335e
 +}
 diff --git a/protocol/netbird/dns_test.go b/protocol/netbird/dns_test.go
 new file mode 100644
-index 0000000..ae04f1f
+index 0000000..7c8e937
 --- /dev/null
 +++ b/protocol/netbird/dns_test.go
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,236 @@
 +package netbird
 +
 +import (
@@ -388,8 +395,49 @@ index 0000000..ae04f1f
 +		t.Fatalf("%v %v, asked %q", got, err, router.asked)
 +	}
 +	missing := new(mDNS.Msg).SetRcode(message, mDNS.RcodeNameError)
-+	if got, _ := tr.follow(context.Background(), message.Question[0], missing); got != missing {
++	if got, _ := tr.follow(context.Background(), message.Question[0], missing); got.Rcode != mDNS.RcodeNameError || len(got.Answer) != 0 {
 +		t.Fatalf("a missing name: %v", got)
++	}
++}
++
++// NetBird keeps the A records from management as 16 bytes. Read as they are, that is an IPv6 address (::ffff:…), which
++// no IPv4 rule matches, so the connection is refused.
++func TestRecordAddresses(t *testing.T) {
++	tr := &DNSTransport{endpoint: &Endpoint{dnsRouter: &fixedRouter{}}}
++	for _, c := range []struct {
++		asked   string
++		records []string
++		rcode   int
++	}{
++		{"intra.lab.example.", []string{"intra.lab.example. 30 IN A 172.31.50.10"}, mDNS.RcodeSuccess},
++		// A wildcard's record, under the name asked for.
++		{"x.apps.lab.example.", []string{"x.apps.lab.example. 30 IN A 172.31.50.10"}, mDNS.RcodeSuccess},
++		{"web.lab.example.", []string{"web.lab.example. 30 IN CNAME intra.lab.example.", "intra.lab.example. 30 IN A 172.31.50.10"}, mDNS.RcodeSuccess},
++		// A name outside the records, filled in by follow.
++		{"out.lab.example.", []string{"out.lab.example. 30 IN CNAME elsewhere.test."}, mDNS.RcodeServerFailure},
++	} {
++		message := new(mDNS.Msg).SetQuestion(c.asked, mDNS.TypeA)
++		answer := new(mDNS.Msg).SetRcode(message, c.rcode)
++		for _, text := range c.records {
++			record, err := mDNS.NewRR(text) // as NetBird makes its own
++			if err != nil {
++				t.Fatal(err)
++			}
++			answer.Answer = append(answer.Answer, record)
++		}
++		got, err := tr.follow(context.Background(), message.Question[0], answer)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if a := adapter.DNSResponseAddresses(got); len(a) != 1 || !a[0].Is4() {
++			t.Errorf("%s: %v", c.asked, a)
++		}
++		// NetBird's own resolver hands out the same records: they are left as they are.
++		for _, record := range answer.Answer {
++			if a, ok := record.(*mDNS.A); ok && len(a.A) != net.IPv6len {
++				t.Errorf("%s: changed NetBird's record", c.asked)
++			}
++		}
 +	}
 +}
 +
