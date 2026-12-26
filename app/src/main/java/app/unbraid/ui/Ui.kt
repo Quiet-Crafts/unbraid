@@ -37,6 +37,7 @@ import app.unbraid.data.Home
 import app.unbraid.data.WgKeys
 import app.unbraid.data.Http
 import app.unbraid.data.Location
+import app.unbraid.data.Mullvad
 import app.unbraid.data.Manual
 import app.unbraid.data.OwnServer
 import app.unbraid.data.refilled
@@ -113,6 +114,10 @@ sealed interface Fetch {
 
 /** [fetches] with [provider]'s marked as loading, or null while one is under way already (a Retry then starts no second one). */
 internal fun startFetch(fetches: Map<String, Fetch>, provider: String) = if (fetches[provider] == Fetch.Loading) null else fetches + (provider to Fetch.Loading)
+
+/** Mullvad filters countries by ownership and reads a different relay list with Disguise on. */
+internal fun changesCountries(provider: String, key: String) =
+    provider == Mullvad.id && (key == Mullvad.OWNED || key == app.unbraid.data.DISGUISE_OPT)
 
 /** [uid]: its Android user id, which Android and the engine decide by: apps that share one go together. */
 internal data class AppInfo(val pkg: String, val label: String, val system: Boolean, val uid: Int, val identity: AppIdentity? = null, val firstInstallTime: Long? = null)
@@ -1829,10 +1834,9 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     fun setFilter(id: String, on: Boolean) = store.update { it.blocking(id, on) }
 
     /** One setting on [provider]'s page. */
-    /** A page setting can change which servers a provider lists (Mullvad-owned only), so its countries are read again. */
     fun setOpt(provider: String, key: String, value: String) {
         store.update { s -> s.copy(opts = s.opts + (provider to (s.opts[provider].orEmpty() + (key to value)))) }
-        refreshCountries(provider)
+        if (changesCountries(provider, key)) refreshCountries(provider)
     }
 
     fun setFavorite(loc: Location, on: Boolean) = store.edit { s ->

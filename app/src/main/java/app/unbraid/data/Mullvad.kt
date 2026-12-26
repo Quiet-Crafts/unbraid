@@ -488,7 +488,7 @@ object Mullvad : Provider {
     private const val SS_PASSWORD = "mullvad"
     /** Automatic's order: the standard port, then ones restrictive networks tend to leave open. All inside Mullvad's ranges. */
     private val PORTS = listOf(PORT, 53, 123, 4500)
-    private const val OWNED = "owned"
+    internal const val OWNED = "owned"
     /** Categories added to the base ads, trackers and malware (7), with their bit in the blocking address. */
     private val EXTRA = listOf(Triple("adult", 8, "Adult content"), Triple("gambling", 16, "Gambling"), Triple("social", 32, "Social media"))
     private const val SLOTS = 5
