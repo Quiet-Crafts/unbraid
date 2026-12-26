@@ -100,7 +100,7 @@ index 0000000..32740aa
 +	return reply, nil
 +}
 diff --git a/client/embed/embed.go b/client/embed/embed.go
-index 5905c1c..6d686d9 100644
+index 5905c1c..1c21b2a 100644
 --- a/client/embed/embed.go
 +++ b/client/embed/embed.go
 @@ -10,6 +10,7 @@ import (
@@ -272,20 +272,39 @@ index 5905c1c..6d686d9 100644
  	defer func() {
  		if c.connect == nil {
  			cancel()
-@@ -301,7 +330,11 @@ func (c *Client) Start(startCtx context.Context) error {
- 	if err, _ := authClient.Login(ctx, c.setupKey, c.jwtToken); err != nil {
- 		return fmt.Errorf("login: %w", err)
- 	}
--	var connectOpts []internal.ConnectClientOption
-+	c.registered.Store(true)
-+	connectOpts := []internal.ConnectClientOption{internal.WithNetEvents(c.netEvents), internal.WithPinnedExitNode(c.pinnedExit)}
+@@ -292,16 +321,23 @@ func (c *Client) Start(startCtx context.Context) error {
+ 	// nolint:staticcheck
+ 	ctx = context.WithValue(ctx, system.DeviceNameCtxKey, c.deviceName)
+ 
+-	authClient, err := auth.NewAuth(ctx, c.config.PrivateKey, c.config.ManagementURL, c.config)
+-	if err != nil {
+-		return fmt.Errorf("create auth client: %w", err)
+-	}
+-	defer authClient.Close()
++	// A saved identity logs in through the engine itself. Only registration needs a separate client.
++	if c.setupKey != "" || c.jwtToken != "" {
++		authClient, err := auth.NewAuth(ctx, c.config.PrivateKey, c.config.ManagementURL, c.config)
++		if err != nil {
++			return fmt.Errorf("create auth client: %w", err)
++		}
++		defer authClient.Close()
+ 
+-	if err, _ := authClient.Login(ctx, c.setupKey, c.jwtToken); err != nil {
+-		return fmt.Errorf("login: %w", err)
++		if err, _ := authClient.Login(ctx, c.setupKey, c.jwtToken); err != nil {
++			return fmt.Errorf("login: %w", err)
++		}
++		c.registered.Store(true)
++	}
++	connectOpts := []internal.ConnectClientOption{internal.WithNetEvents(c.netEvents), internal.WithPinnedExitNode(c.pinnedExit), internal.WithRegistration(&c.registered)}
 +	if c.interfaceDiscover != nil {
 +		connectOpts = append(connectOpts, internal.WithInterfaceDiscover(c.interfaceDiscover))
-+	}
+ 	}
+-	var connectOpts []internal.ConnectClientOption
  	if c.inMemoryState {
  		connectOpts = append(connectOpts, internal.WithInMemoryState())
  	}
-@@ -337,6 +370,7 @@ func (c *Client) Start(startCtx context.Context) error {
+@@ -337,6 +373,7 @@ func (c *Client) Start(startCtx context.Context) error {
  
  	c.connect = client
  	c.cancel = cancel
@@ -1488,7 +1507,7 @@ index 0000000..f05d827
 +		strings.HasPrefix(err.Error(), "invalid provider configuration")
 +}
 diff --git a/client/internal/connect.go b/client/internal/connect.go
-index fa6808b..7e6694c 100644
+index fa6808b..5aad2dc 100644
 --- a/client/internal/connect.go
 +++ b/client/internal/connect.go
 @@ -44,6 +44,7 @@ import (
@@ -1499,10 +1518,11 @@ index fa6808b..7e6694c 100644
  	mgm "github.com/netbirdio/netbird/shared/management/client"
  	mgmProto "github.com/netbirdio/netbird/shared/management/proto"
  	"github.com/netbirdio/netbird/shared/relay/auth/hmac"
-@@ -58,6 +59,10 @@ import (
+@@ -58,6 +59,11 @@ import (
  var androidRunOverride func(c *ConnectClient, runningChan chan struct{}, logPath string) error
  
  type ConnectClient struct {
++	registered *atomic.Bool
 +	// interfaceDiscover lists the host's interfaces for an embedded client on Android; nil lists none.
 +	interfaceDiscover stdnet.ExternalIFaceDiscover
 +	// pinnedExit is the only exit node an embedded client may use ([WithPinnedExitNode]).
@@ -1510,7 +1530,7 @@ index fa6808b..7e6694c 100644
  	ctx            context.Context
  	runCancel      context.CancelFunc
  	runExited      chan struct{}
-@@ -93,6 +98,26 @@ func WithInMemoryState() ConnectClientOption {
+@@ -93,6 +99,31 @@ func WithInMemoryState() ConnectClientOption {
  	return func(c *ConnectClient) { c.inMemoryState = true }
  }
  
@@ -1522,6 +1542,11 @@ index fa6808b..7e6694c 100644
 +	default:
 +		return false
 +	}
++}
++
++// WithRegistration tells the embedder when management has accepted the device, before signal connects.
++func WithRegistration(registered *atomic.Bool) ConnectClientOption {
++	return func(c *ConnectClient) { c.registered = registered }
 +}
 +
 +// WithPinnedExitNode makes network ID id the only exit node the engine may use.
@@ -1537,7 +1562,23 @@ index fa6808b..7e6694c 100644
  // WithNetEvents injects the OS network event handling.
  func WithNetEvents(events *netevents.Manager) ConnectClientOption {
  	return func(c *ConnectClient) { c.netMgr = events }
-@@ -448,6 +473,9 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan
+@@ -392,8 +423,15 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan
+ 				c.runCancel()
+ 				return backoff.Permanent(wrapErr(err)) // unrecoverable error
+ 			}
++			if c.registered != nil && !c.registered.Load() {
++				// The embedder decides which first-login errors to retry.
++				return backoff.Permanent(wrapErr(err))
++			}
+ 			return wrapErr(err)
+ 		}
++		if c.registered != nil {
++			c.registered.Store(true)
++		}
+ 		c.clientMetrics.RecordLoginDuration(engineCtx, time.Since(loginStarted), true)
+ 		c.statusRecorder.MarkManagementConnected()
+ 
+@@ -448,6 +486,9 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan
  		peerConfig := loginResp.GetPeerConfig()
  
  		engineConfig, err := createEngineConfig(myPrivateKey, c.config, peerConfig, logPath)
@@ -2394,3 +2435,38 @@ index 61cd96b..32cc760 100644
  		defer cancel()
  
  		var err error
+diff --git a/client/embed/login_test.go b/client/embed/login_test.go
+new file mode 100644
+index 0000000..663cdfe
+--- /dev/null
++++ b/client/embed/login_test.go
+@@ -0,0 +1,29 @@
++package embed
++
++import (
++	"context"
++	"strings"
++	"testing"
++
++	"github.com/netbirdio/netbird/client/internal/peer"
++	"github.com/netbirdio/netbird/client/internal/profilemanager"
++)
++
++func TestLoginPath(t *testing.T) {
++	// An invalid device key stops each path before any dial.
++	for _, tc := range []struct{ setup, jwt, want string }{
++		{"", "", "startup:"},
++		{"setup", "", "create auth client:"},
++		{"", "jwt", "create auth client:"},
++	} {
++		c := &Client{
++			config:   &profilemanager.Config{PrivateKey: "invalid"},
++			recorder: peer.NewRecorder(""),
++			setupKey: tc.setup,
++			jwtToken: tc.jwt,
++		}
++		if err := c.Start(context.Background()); err == nil || !strings.HasPrefix(err.Error(), tc.want) || c.Registered() {
++			t.Fatalf("want %s, got %v, registered %t", tc.want, err, c.Registered())
++		}
++	}
++}
