@@ -1055,7 +1055,7 @@ private fun Speed(ui: Ui, v: View, go: (String?) -> Unit, from: String? = null) 
     LifecycleStartEffect(Unit) { onStopOrDispose { if (leavesPage(activity?.isChangingConfigurations == true)) SpeedTest.cancel() } }
     DisposableEffect(Unit) { onDispose { if (leavesPage(activity?.isChangingConfigurations == true)) SpeedTest.clear() } }
     val server = if (node) null else vpn.servers[exit]?.name
-    val over = if (allMode) "All routes · together" else listOfNotNull(ex?.name, server ?: ex?.via?.takeIf { node }).joinToString(" · ")
+    val over = if (allMode) "All routes · together" else listOfNotNull(ex?.name, server ?: ex?.via?.takeIf { node }).distinct().joinToString(" · ")
     Section("speed", over, "Speed test", back = { go(from?.let { "tunnel:$it" } ?: "live") }) {
         if (vpn.phase != Phase.On || options.isEmpty()) { item { Empty(offText(vpn.phase, "test a route's speed")) }; return@Section }
         item(key = "exits") {
