@@ -35,21 +35,28 @@
 
             <TextView
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="15dp"
+                android:autoSizeTextType="uniform"
+                android:autoSizeMinTextSize="6dp"
+                android:autoSizeMaxTextSize="9sp"
                 android:fontFamily="monospace"
+                android:gravity="center_vertical"
                 android:includeFontPadding="false"
                 android:letterSpacing="0.08"
                 android:maxLines="1"
                 android:text="@string/widget_all_other"
                 android:textAllCaps="true"
                 android:textColor="#FF9AA5AD"
-                android:textSize="9dp" />
+                android:textSize="9sp" />
 
             <TextView
                 android:id="@+id/name"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="30dp"
                 android:layout_marginTop="1dp"
+                android:autoSizeTextType="uniform"
+                android:autoSizeMinTextSize="11dp"
+                android:autoSizeMaxTextSize="16sp"
                 android:ellipsize="end"
                 android:fontFamily="sans-serif-medium"
                 android:includeFontPadding="false"
@@ -106,14 +113,19 @@
 
         <TextView
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_height="18dp"
+            android:autoSizeTextType="uniform"
+            android:autoSizeMinTextSize="6dp"
+            android:autoSizeMaxTextSize="9sp"
             android:fontFamily="monospace"
+            android:gravity="center_vertical"
             android:includeFontPadding="false"
             android:letterSpacing="0.08"
+            android:maxLines="1"
             android:text="@string/widget_profile"
             android:textAllCaps="true"
             android:textColor="#FF9AA5AD"
-            android:textSize="9dp" />
+            android:textSize="9sp" />
 
         <TextView
             android:id="@+id/profileName"

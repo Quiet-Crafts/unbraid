@@ -29,6 +29,9 @@
                 android:layout_width="wrap_content"
                 android:layout_height="18dp"
                 android:layout_marginBottom="4dp"
+                android:autoSizeTextType="uniform"
+                android:autoSizeMinTextSize="7dp"
+                android:autoSizeMaxTextSize="9.5sp"
                 android:background="@drawable/widget_tag_fill"
                 android:backgroundTint="#FF3A2A1F"
                 android:ellipsize="end"
@@ -42,7 +45,7 @@
                 android:paddingHorizontal="7dp"
                 android:textAllCaps="true"
                 android:textColor="#FFFFA66B"
-                android:textSize="9.5dp"
+                android:textSize="9.5sp"
                 android:visibility="gone" />
 
             <include layout="@layout/widget_ts" />
@@ -52,31 +55,37 @@
     <TextView
         android:id="@+id/over"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="18dp"
         android:layout_marginTop="9dp"
+        android:autoSizeTextType="uniform"
+        android:autoSizeMinTextSize="7dp"
+        android:autoSizeMaxTextSize="9.5sp"
         android:ellipsize="end"
         android:fontFamily="monospace"
+        android:gravity="center_vertical"
         android:includeFontPadding="false"
         android:letterSpacing="0.08"
         android:maxLines="1"
         android:textAllCaps="true"
         android:textColor="#FFFF8A80"
-        android:textSize="9.5dp" />
+        android:textSize="9.5sp" />
 
     <TextView
         android:id="@+id/head"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="0dp"
+        android:layout_weight="1"
         android:layout_marginTop="2dp"
+        android:autoSizeTextType="uniform"
+        android:autoSizeMinTextSize="10dp"
+        android:autoSizeMaxTextSize="25sp"
         android:fontFamily="sans-serif-condensed"
         android:textStyle="bold"
         android:includeFontPadding="false"
         android:maxLines="1"
         android:textAllCaps="true"
         android:textColor="#FFECEFF1"
-        android:textSize="25dp" />
-
-    <FrameLayout android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="1" />
+        android:textSize="25sp" />
 
     <include layout="@layout/widget_action" />
 </LinearLayout>
