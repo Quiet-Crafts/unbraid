@@ -32,6 +32,9 @@ data class WidgetRoute(val code: String, val name: String, val hue: Int, val app
     /** Listed in the live profile but not in use, even when the VPN is on. */
     val savedOnly: Boolean = false) {
     internal fun uses(short: Boolean = false) = if (savedOnly) "" else usesLabel(apps, sites, short)
+
+    /** What the dot alone says on the board, for a live VPN route with no failure. */
+    internal val check get() = if (working) "Working" else "Not checked"
 }
 
 /**
@@ -341,9 +344,9 @@ object Widgets {
             r.failing -> "Not answering" to BAD
             !r.live -> (when (g.phase) { Phase.Paused -> "Paused"; Phase.Connecting -> "Starting"; else -> "Off" }) to DIM
             r.direct -> "No VPN" to DIM
-            r.working -> (if (word) "Working" else "") to DIM
-            else -> (if (word) "Not checked" else "") to DIM
+            else -> (if (word) r.check else "") to DIM
         }
+        if (!word) setContentDescription(R.id.name, if (text.isEmpty()) "${r.name}, ${r.check}" else r.name)
         setTextViewText(R.id.health, text)
         setTextColor(R.id.health, color)
         // Green only on evidence: a route not checked keeps the hollow ring.

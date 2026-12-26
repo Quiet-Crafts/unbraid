@@ -313,8 +313,10 @@ class WidgetGlanceTest {
         val own = setup.copy(routes = setup.routes + wg, apps = mapOf("a" to "wg"))
         val checked = VpnState(Phase.On, servers = mapOf("nl" to srv, "wg" to srv), passed = passed(own, "nl", "wg"))
         assertTrue(glance(checked, own, NET).others.single().working)
+        assertEquals("Working", glance(checked, own, NET).others.single().check)
         val off = own.copy(routes = own.routes.map { if (it.id == "wg") it.copy(checkInternet = false) else it })
         assertFalse(glance(checked, off, NET).others.single().working)
+        assertEquals("Not checked", glance(checked, off, NET).others.single().check)
     }
 
     /** A count never reads as "all well" while a route in use isn't checked, and TalkBack claims only checks that happened. */
