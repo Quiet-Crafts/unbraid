@@ -255,7 +255,9 @@ internal fun rangeLabel(p: Period, today: LocalDate): String {
     }.uppercase()
 }
 
-private fun load(p: Period, ui: Ui): View {
+internal fun needsAppNames(section: String?) = section == "flows" || section?.startsWith("flows:") == true
+
+private fun load(p: Period, ui: Ui, flows: Boolean): View {
     val today = LocalDate.now()
     val (a, b) = range(p, today)
     val from = a.toEpochDay(); val to = b.toEpochDay()
@@ -275,10 +277,13 @@ private fun load(p: Period, ui: Ui): View {
         }
     }
     val apps = Stats.apps(from, to)
-    val saved = Stats.appNames()
-    val pm = Stats.ctx.packageManager
-    val appNames = apps.map { it.first }.distinct().associateWith { pkg ->
-        appLabel(pkg, runCatching { pm.getApplicationInfo(pkg, 0).loadLabel(pm).toString() }.getOrNull().takeIf { Stats.isPackage(pkg) }, saved[pkg])
+    val appNames = if (!flows) emptyMap() else {
+        val saved = Stats.appNames()
+        val pm = Stats.ctx.packageManager
+        apps.map { it.first }.distinct().associateWith { pkg ->
+            val installed = if (Stats.isPackage(pkg)) runCatching { pm.getApplicationInfo(pkg, 0).loadLabel(pm).toString() }.getOrNull() else null
+            appLabel(pkg, installed, saved[pkg])
+        }
     }
     val days = Stats.perDay(from, to)
     val byExit = HashMap<String, Stats.Bytes>()
@@ -327,7 +332,8 @@ fun StatsScreen(ui: Ui) {
     LaunchedEffect(Unit) { while (true) { delay(30_000); tick++ } }
     // Peaks and the live chart need one-second samples: only while Stats is on screen and the app in front.
     LifecycleStartEffect(Unit) { Stats.watching = true; onStopOrDispose { Stats.watching = false } }
-    val view by produceState<View?>(null, period, tick, section) { value = withContext(Dispatchers.IO) { Stats.read { load(Period.entries[period], ui) } } }
+    val flows = needsAppNames(section)
+    val view by produceState<View?>(null, period, tick, section) { value = withContext(Dispatchers.IO) { Stats.read { load(Period.entries[period], ui, flows) } } }
     BackHandler(section != null) {
         section = when { section == "history" -> "speed"; section?.startsWith("history:") == true -> "speed:" + section!!.removePrefix("history:"); section?.startsWith("tunnel:") == true -> "tunnels"; section == "speed" -> "live"
             section?.startsWith("flows:") == true -> "tunnel:" + section!!.removePrefix("flows:")
@@ -723,6 +729,7 @@ private fun Live(v: View, go: (String?) -> Unit) {
 
 @Composable
 private fun Flows(ui: Ui, v: View, p: Period, periodPicker: LazyListScope.() -> Unit, go: (String?) -> Unit, from: String?) {
+    if (v.apps.isNotEmpty() && v.appNames.isEmpty()) return // still loading the names for this section
     val name = { pkg: String -> if (pkg == BuildConfig.APPLICATION_ID) APP /* its own: speed tests, health checks */ else v.appNames[pkg] ?: appLabel(pkg, null, null) }
     val apps = v.apps.filter { it.second != DIRECT }
     val exits = v.byExit.map { it.first }.filter { it != DIRECT }

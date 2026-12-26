@@ -25,6 +25,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StatsFixesTest {
+    @Test fun onlyFlowsNeedsInstalledAppLabels() {
+        for (page in listOf(null, "usage", "journal", "history", "tunnel:x")) assertFalse(app.unbraid.ui.needsAppNames(page))
+        for (page in listOf("flows", "flows:x")) assertTrue(app.unbraid.ui.needsAppNames(page))
+    }
+
     @Test fun journalTicksFollowLocalClockChanges() {
         val zone = java.time.ZoneId.of("America/New_York")
         fun hours(date: String): List<Long> {
