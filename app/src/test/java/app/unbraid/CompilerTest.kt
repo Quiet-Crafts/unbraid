@@ -32,6 +32,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -1155,6 +1156,15 @@ class CompilerTest {
         assertEquals("nas", ts["exit_node"]!!.jsonPrimitive.content)
         assertTrue(c.rules().any { it["outbound"]?.jsonPrimitive?.content == "home-ts" && it["package_name"]?.jsonArray?.any { p -> p.jsonPrimitive.content == "com.n" } == true })
         assertFalse(c.endpointTags().contains("r-ts"))
+    }
+
+    @Test fun tailscaleKeepsItsPortFromOneEngineToTheNext() {
+        val ports = listOf(true, false).map { lan ->
+            compile(Setup(routes = emptyList(), defaultRoute = DIRECT, home = Home(tailscale = true), prefs = Prefs(lan = lan)))["endpoints"]!!.jsonArray
+                .map { it.jsonObject }.single { it["tag"]?.jsonPrimitive?.content == Compiler.TS_TAG }["listen_port"]!!.jsonPrimitive.int
+        }
+        assertEquals(ports[0], ports[1])
+        assertTrue(ports[0] in 49_152..65_535)
     }
 
     @Test fun homeOnlyTailscaleKeepsTheLanPreferenceForATemporaryExit() {
@@ -2389,7 +2399,8 @@ class CompilerTest {
 
     @Test fun noRulesCompileAsBefore() {
         val raw = Compiler.compile(Compiler.Input(golden, links(golden), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db"))
-        assertEquals(javaClass.getResource("/no-rules.json")!!.readText(), raw)
+        // Tailscale's own port is drawn once per run of the app.
+        assertEquals(javaClass.getResource("/no-rules.json")!!.readText(), raw.replaceFirst(Regex("\"listen_port\":\\d{5},"), ""))
     }
 
     // ---- the tailnet's DNS rules ----

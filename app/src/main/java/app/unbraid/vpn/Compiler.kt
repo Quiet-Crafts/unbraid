@@ -47,6 +47,8 @@ object Compiler {
     const val NORD_DNS = "103.86.96.100"
     const val NORD_TP = "103.86.96.108"
     const val TS_TAG = "home-ts"
+    /** Tailscale's UDP port, the same for every engine: after a reload the other devices still send to the last one for some seconds. Another is used if it is taken. */
+    private val TS_PORT = kotlin.random.Random.nextInt(49_152, 65_536)
     /** The engine's own floor too (1 GiB): a received file never leaves the phone with less. */
     const val TAILDROP_MIN_FREE = 1L shl 30
     /** Marker the app hands the engine only on a trusted Wi-Fi; real network names never enter the config. */
@@ -790,6 +792,7 @@ object Compiler {
                 if (ts) add(buildJsonObject {
                     put("type", "tailscale"); put("tag", TS_TAG)
                     put("state_directory", i.tsDir)
+                    put("listen_port", TS_PORT)
                     put("hostname", i.tsName ?: "unbraid")
                     put("accept_routes", true)
                     s.home.tsAuthKey?.let { put("auth_key", it) }
