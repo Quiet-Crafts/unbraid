@@ -109,7 +109,10 @@ object TsDevices {
         dir?.owners?.flatMap { it.devices }.orEmpty().filter { it.canReceiveFiles && it.id.isNotBlank() }
 
     /** The device [id] names, only while it is still an eligible target in the directory shown now; null otherwise (never by name or address). */
-    fun sendTarget(dir: TsDirectory?, id: String): TsDevice? = id.takeIf { it.isNotBlank() }?.let { sendTargets(dir).firstOrNull { d -> d.id == it } }
+    fun sendTarget(dir: TsDirectory?, id: String): TsDevice? {
+        if (dir == null || id.isBlank()) return null
+        return dir.owners.firstNotNullOfOrNull { owner -> owner.devices.firstOrNull { it.id == id && it.canReceiveFiles } }
+    }
 
     /** Whether [d] answers [query]: its name, its MagicDNS name or either address. A blank query matches everything. */
     fun matches(d: TsDevice, query: String) =

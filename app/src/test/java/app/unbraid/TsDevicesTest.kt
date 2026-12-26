@@ -5,6 +5,7 @@ import app.unbraid.vpn.TsDeviceSlot
 import app.unbraid.vpn.TsDevices
 import app.unbraid.vpn.TsDirectory
 import app.unbraid.vpn.TsGroup
+import app.unbraid.vpn.TsOwner
 import app.unbraid.vpn.TsPeer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -161,6 +162,16 @@ class TsDevicesTest {
         assertEquals("seen 1 h ago", TsDevices.seen(now - 3_600, now))
         assertEquals("seen 47 h ago", TsDevices.seen(now - 47 * 3_600, now))
         assertEquals("seen 2 days ago", TsDevices.seen(now - 48 * 3_600, now))
+    }
+
+    @Test fun checkingOneChunkStopsAtTheTarget() {
+        val target = device("desk", "100.64.0.2").copy(canReceiveFiles = true)
+        val devices = object : AbstractList<TsDevice>() {
+            override val size = 2
+            override fun get(index: Int) = if (index == 0) target else error("Read past the target")
+        }
+        val dir = TsDirectory(null, listOf(TsOwner("ana", devices)), null)
+        assertEquals(target, TsDevices.sendTarget(dir, target.id))
     }
 
     /** Sending follows Tailscale's own verdict (canReceiveFiles); this phone, shared-out and id-less peers are never targets. */
