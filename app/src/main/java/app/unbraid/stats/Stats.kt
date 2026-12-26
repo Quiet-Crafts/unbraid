@@ -384,7 +384,7 @@ internal class ClientWorker {
  */
 internal object Collector {
     private class Conn(val app: String, val exit: String, val server: String?, var up: Long, var down: Long)
-    private class Ev(val type: Long, val id: String, val total: Pair<Long, Long>?, val delta: Pair<Long, Long>, val uid: Int, val tag: String?, val closed: Boolean, val created: Long, val own: Boolean, val pkg: String?,
+    private class Ev(val type: Long, val id: String, val total: Pair<Long, Long>?, val delta: Pair<Long, Long>, val uid: Int, val tag: String?, val closed: Boolean, val created: Long, val probe: String?, val pkg: String?,
         /** The name the connection goes to, when the engine knows one. Only compared with the user's websites, never kept. */
         val host: String?,
         /** An address rule carried it (the home network or the LAN), not an app's or a website's route. */
@@ -473,7 +473,7 @@ internal object Collector {
                 val e = it.next()
                 val c = e.connection
                 list += Ev(e.type.toLong(), e.id, c?.let { x -> x.uplinkTotal to x.downlinkTotal }, e.uplinkDelta to e.downlinkDelta,
-                    c?.processInfo?.userID ?: -1, c?.let { x -> first(x.chain()) }, (c?.closedAt ?: 0) > 0, c?.createdAt ?: 0, c?.inbound == Compiler.PROBE,
+                    c?.processInfo?.userID ?: -1, c?.let { x -> first(x.chain()) }, (c?.closedAt ?: 0) > 0, c?.createdAt ?: 0, c?.takeIf { it.inbound == Compiler.PROBE }?.user,
                     c?.processInfo?.packageNames()?.let { p -> buildList { while (p.hasNext()) add(p.next()) }.minOrNull() },
                     c?.let { x -> x.domain.ifEmpty { x.destination.substringBeforeLast(':') } }, c?.rule?.startsWith("ip_cidr") == true)
             }
@@ -518,11 +518,11 @@ internal object Collector {
         val sites = applied.keys
         val open = { e: Ev ->
             // A connection to a website with a route of its own counts under that website, not under the app that opened it.
-            val rule = if (e.own) null else ruled(e.host, setup, suffix)
+            val rule = if (e.probe != null) null else ruled(e.host, setup, suffix)
             val byRule = rule != null
-            val site = if (e.own) null else siteOf(e.host, sites, byRule)
-            val app = if (e.own) Stats.ctx.packageName else site?.let { Stats.SITE + it } ?: appOf(e).also(Stats::noteApp).pkg
-            val tested = if (e.own) SpeedTest.exitOn(e.tag, engineNo) else SpeedTest.nodeExitOn(e.tag, engineNo)
+            val site = if (e.probe != null) null else siteOf(e.host, sites, byRule)
+            val app = if (e.probe != null) Stats.ctx.packageName else site?.let { Stats.SITE + it } ?: appOf(e).also(Stats::noteApp).pkg
+            val tested = if (e.probe != null) SpeedTest.exitOn(e.tag, engineNo, e.probe) else SpeedTest.nodeExitOn(e.tag, engineNo)
             val exit = exitOf(e.tag, site?.let(applied::get) ?: setup.routeOf(app), rule, setup, tags, e.byAddress, tested)
             Conn(app, ids.getOrPut(exit) { Stats.note(exit, setup) }, servers[exit]?.name, 0, 0)
         }

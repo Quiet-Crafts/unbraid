@@ -51,7 +51,7 @@ object Ndt7 {
 
         internal fun bindTailscale(probe: () -> Pair<Int, String>) { tailscaleProbe = probe }
 
-        internal fun proxy(tag: String): Pair<Int, String>? = if (tag == Compiler.TS_TAG)
+        internal fun proxy(tag: String): Pair<Int, String>? = if (tag.substringBefore('/') == Compiler.TS_TAG)
             checkNotNull(tailscaleProbe) { "Tailscale connection changed" }.invoke()
         else UnbraidVpn.probe
 

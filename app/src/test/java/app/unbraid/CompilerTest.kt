@@ -457,6 +457,22 @@ class CompilerTest {
         for ((t, d) in dns.filterKeys { it.startsWith("r-") }) assertEquals(t, servers.single { it["tag"]!!.jsonPrimitive.content == d }["detour"]!!.jsonPrimitive.content)
     }
 
+    @Test fun twoRoutesOnOneNetbirdExitCanTestUnderTheirOwnNames() {
+        val home = example.home.copy(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = key)
+        val s = example.copy(home = home, routes = example.routes + listOf(Route("a", nbExit = "box"), Route("b", nbExit = "box")),
+            apps = example.apps + mapOf("com.one" to "a", "com.two" to "b"))
+        val raw = Compiler.compile(Compiler.Input(s, links(s), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", probe = 40000 to "pw"))
+        val c = Json.parseToJsonElement(raw).jsonObject
+        val tag = Compiler.NB_TAG
+        val users = listOf(tag, "$tag/a", "$tag/b")
+        val probe = c["inbounds"]!!.jsonArray.map { it.jsonObject }.single { it.str("tag") == Compiler.PROBE }
+        assertTrue(probe["users"]!!.jsonArray.map { it.jsonObject.str("username") }.containsAll(users))
+        val rules = c.rules().filter { it["auth_user"]?.jsonArray?.first()?.jsonPrimitive?.content == tag }
+        assertEquals(tag, rules.single { it["outbound"] != null }.str("outbound"))
+        for (rule in rules) assertEquals(users, rule["auth_user"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals("dns-r-a", Compiler.probeDns(raw)[tag])
+    }
+
     /** A new probe pair always changes the config (so every engine start gets one), the same pair never. */
     @Test fun theProbePairIsPartOfTheConfig() {
         fun raw(p: Pair<Int, String>?) = Compiler.compile(Compiler.Input(example, links(example), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", null, p))

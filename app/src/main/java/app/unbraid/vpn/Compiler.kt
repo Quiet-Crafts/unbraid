@@ -392,8 +392,14 @@ object Compiler {
         val directSitesFiltered = directFiltered || through.isNotEmpty() || i.setup.apps.any { (p, r) -> r == DIRECT && s.prefs.filter.through(p) }
         val defaultDns = if (directFiltered && !defaultBlocked) "dns-filter" else if (s.defaultRoute == DIRECT || defaultBlocked || active.isEmpty()) "local" else dnsFor(s.defaultRoute)
         // Every tunnel the app can test, with the DNS of a route on it; Tailscale even without an exit route (its nodes).
-        val probeTags = active.groupBy { tag(it.id) }.mapValues { (_, rs) -> dnsFor(rs.first().id) }.toMutableMap()
+        val byTunnel = active.groupBy { tag(it.id) }
+        val probeTags = byTunnel.mapValues { (_, rs) -> dnsFor(rs.first().id) }.toMutableMap()
             .apply { if (s.tailscale) putIfAbsent(TS_TAG, defaultDns); if (nb) putIfAbsent(NB_TAG, defaultDns); if (app.unbraid.BuildConfig.DEBUG) put("direct", "local") } // debug: the line itself, for comparisons
+        // On a shared tunnel each leg of a combined test names its own route in the connection events.
+        val probeUsers = probeTags.keys.associateWith { t ->
+            val routes = byTunnel[t].orEmpty()
+            if (routes.size > 1) listOf(t) + routes.map { "$t/${it.id}" } else listOf(t)
+        }
         // Apps with their own route, grouped. Direct only appears here under lockdown (otherwise excluded at OS level); also
         // on the Direct default while that asks the filter, as those apps' lookups go to the phone's DNS.
         val perApp = s.apps.entries.groupBy({ if (it.key in through) FILTERED else it.value }, { it.key }).toSortedMap()
@@ -766,7 +772,7 @@ object Compiler {
                 i.probe?.takeIf { probeTags.isNotEmpty() }?.let { (port, password) ->
                     add(buildJsonObject {
                         put("type", "mixed"); put("tag", PROBE); put("listen", "127.0.0.1"); put("listen_port", port)
-                        putJsonArray("users") { probeTags.keys.forEach { t -> add(obj("username" to t, "password" to password)) } }
+                        putJsonArray("users") { probeUsers.values.flatten().forEach { t -> add(obj("username" to t, "password" to password)) } }
                     })
                 }
             }
@@ -866,8 +872,9 @@ object Compiler {
                     }
                     // The app's own tests: each proxy user goes out through its exit only, names resolved there too.
                     if (i.probe != null) probeTags.forEach { (t, dns) -> // nothing to add when there is no tunnel
-                        byWifi(obj("inbound" to PROBE, "auth_user" to arr(t), "action" to "resolve", "server" to dns), dns).forEach { add(it) }
-                        add(obj("inbound" to PROBE, "auth_user" to arr(t), "outbound" to t))
+                        val users = arr(*probeUsers.getValue(t).toTypedArray())
+                        byWifi(obj("inbound" to PROBE, "auth_user" to users, "action" to "resolve", "server" to dns), dns).forEach { add(it) }
+                        add(obj("inbound" to PROBE, "auth_user" to users, "outbound" to t))
                     }
                     // The home and LAN address rules stand here only without rules of your own: with some, they wait until
                     // below them, so a name is resolved at its own rule's server before any address decides where it goes.

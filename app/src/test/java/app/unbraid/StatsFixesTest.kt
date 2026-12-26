@@ -92,7 +92,21 @@ class StatsFixesTest {
             assertNull(SpeedTest.exitOn(tag, 4))
         } finally { run.value = null }
         val stats = java.io.File("src/main/java/app/unbraid/stats/Stats.kt").readText()
-        assertTrue(stats.contains("SpeedTest.exitOn(e.tag, engineNo) else SpeedTest.nodeExitOn(e.tag, engineNo)"))
+        assertTrue(stats.contains("SpeedTest.exitOn(e.tag, engineNo, e.probe) else SpeedTest.nodeExitOn(e.tag, engineNo)"))
+    }
+
+    @Test fun aCombinedTestCountsEachRouteOnTheSameNetbirdExit() {
+        val tag = app.unbraid.vpn.Compiler.NB_TAG
+        val tags = mapOf("a" to tag, "b" to tag)
+        val transfers = listOf("a" to 100L, "b" to 200L)
+        val counted = transfers.associate { (id, bytes) ->
+            val user = SpeedTest.combinedUser(tag, id, tags)
+            val route = SpeedTest.exitOn(tag, 3, user)
+            app.unbraid.stats.Collector.exitOf(tag, "a", tags, node = route) to bytes
+        }
+        assertEquals(mapOf("a" to 100L, "b" to 200L), counted)
+        assertEquals(tag, SpeedTest.combinedUser(tag, "a", tags - "b"))
+        assertNull(SpeedTest.exitOn(tag, 3, tag))
     }
 
     /** 6 GB through one exit and 2 GB direct: the exit is 75% everywhere; shares round to the nearest percent. */

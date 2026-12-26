@@ -108,6 +108,10 @@ object SpeedTest {
         fun clear() { note = null }
     }
 
+    /** A tunnel's usual probe name, with the route too when two routes use the same tunnel. */
+    internal fun combinedUser(tag: String, exit: String, tags: Map<String, String>) =
+        if (tags.values.count { it == tag } > 1) "$tag/$exit" else tag
+
     /** A Tailscale tag is ready only after the actual exit and route eligibility have been published. */
     internal fun combinedRouteReady(route: String, expectedExit: String?, tag: String?, routing: Compiler.TailscaleRouting?): Boolean =
         if (expectedExit == null) tag != null && tag != Compiler.TS_TAG
@@ -377,9 +381,10 @@ object SpeedTest {
         val tsLegs = legs.filter { setup.route(it)?.tsExit != null }.toSet()
         var tsBound: (() -> Boolean)? = null
         val tag = { exit: String ->
-            val t = UnbraidVpn.tags[exit] ?: error("The route isn't connected")
+            val tags = UnbraidVpn.tags
+            val t = tags[exit] ?: error("The route isn't connected")
             if ((t == Compiler.TS_TAG) != (exit in tsLegs) || exit in tsLegs && tsBound?.invoke() != true) throw Moved()
-            t
+            combinedUser(t, exit, tags)
         }
         val failed = { why: String -> set { it.copy(phase = Phase.Failed, now = 0, error = why) } }
         val armed = { f: (Set<String>) -> Unit -> synchronized(lock) { if (!stop()) proceed = mine to f } }
@@ -543,12 +548,15 @@ object SpeedTest {
 
     /**
      * The exit a running test measures through tunnel [tag], so its traffic is counted there; null = none. [engine]: the
-     * engine the event came from (the running one unless it was queued before a restart).
+     * engine the event came from (the running one unless it was queued before a restart). On a shared tunnel the
+     * probe [user] names the route too, even if the event is read after the test.
      */
-    fun exitOn(tag: String?, engine: Int = UnbraidVpn.state.value.engine): String? = if (!testing) null
+    fun exitOn(tag: String?, engine: Int, user: String = ""): String? =
+        if (user.startsWith("$tag/")) user.substringAfter('/')
+        else if (!testing) null
         else nodeExitOn(tag, engine) // a node only on the engine it switched
             ?: _run.value?.exit?.takeIf { e -> !e.startsWith(NODE) && tag == UnbraidVpn.tags[e] }
-            ?: _all.value?.legs?.firstOrNull { UnbraidVpn.tags[it.exit] == tag }?.exit
+            ?: _all.value?.legs?.singleOrNull { UnbraidVpn.tags[it.exit] == tag }?.exit
 
     /**
      * The tested node's exit id while a Tailscale node test runs and [tag] is Tailscale's tunnel: whatever goes through
