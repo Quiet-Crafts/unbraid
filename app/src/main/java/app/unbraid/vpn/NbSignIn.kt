@@ -63,7 +63,7 @@ object NbSignIn {
                     kept = true
                     s.copy(home = h.copy(netbird = h.netbird || !h.netbirdReady, nbManagementUrl = url, nbPrivateKey = key, nbSetupKey = null, nbNew = false, nbSignInHost = null, nbSignInApp = null, nbRefused = false, nbBrowserSignIn = System.currentTimeMillis() / 1000))
                 }
-                if (running === run) { running = null; state.value = null }
+                if (running === run) finish(null)
             }
             if (!kept && home.nbPrivateKey == null) runCatching { Libbox.netbirdSignOut(url, key) }
         }
@@ -94,13 +94,19 @@ object NbSignIn {
     }
 
     @Synchronized
-    fun cancel() { running?.cancel(); running = null; state.value = null; page(null) }
+    fun cancel() { running?.cancel(); finish(null); page(null) }
 
     @Synchronized
     private fun set(run: NetbirdSignIn, next: State) {
         if (running !== run) return // cancelled, or another began
+        if (next.waiting) state.value = next else { finish(next); page(null) }
+    }
+
+    private fun finish(next: State?) {
+        letOut?.cancel()
+        letOut = null
+        running = null
         state.value = next
-        if (!next.waiting) { running = null; page(null) }
     }
 
     /** The engine's error without its technical head: what the server or the network said is at the end. */
