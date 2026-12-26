@@ -230,6 +230,18 @@ class WidgetGlanceTest {
         assertTrue(glance(VpnState(Phase.On, servers = mapOf("nl" to srv)), own).others.single().failing)
     }
 
+    @Test fun aWithdrawnTailscaleExitCountsAsDown() {
+        val ip = "100.64.0.9"
+        val s = Setup(routes = listOf(Route("ts", tsExit = ip)), defaultRoute = "ts")
+        val vpn = VpnState(Phase.On, servers = mapOf("ts" to Server("nas", ip, "", "", 0)), tsState = "Running",
+            tsRouting = app.unbraid.vpn.Compiler.TailscaleRouting(ip, setOf("ts")))
+        val g = glance(vpn, s, NET)
+        assertTrue(g.default!!.failing)
+        assertEquals(1 to 0, g.down to g.unchecked)
+        // The list also empties as the engine stops.
+        assertFalse(glance(vpn.copy(tsRouting = null), s, NET).default!!.failing)
+    }
+
     @Test fun aTailscaleExitFailsWhileTailscaleIsNotConnected() {
         val ts = setup.copy(routes = setup.routes + Route("ts", tsExit = "100.64.0.9", tsName = "nas"), apps = mapOf("a" to "ts"))
         val all = mapOf("nl" to srv, "ts" to Server("nas", "100.64.0.9", "", "", 0))
