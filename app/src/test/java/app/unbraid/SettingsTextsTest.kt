@@ -169,6 +169,9 @@ class SettingsTextsTest {
         val own = "https://nb.example.org"
         assertFalse(app.unbraid.ui.nbServerChanges(null, null))
         assertFalse(app.unbraid.ui.nbServerChanges("$own/", own))
+        assertFalse(app.unbraid.ui.nbServerChanges("https://NB.example.org/", own))
+        assertTrue(app.unbraid.ui.nbServerChanges("https://NB.example.org:8443", own))
+        assertEquals("NetBird", nbServerName("https://API.netbird.io"))
         assertTrue(app.unbraid.ui.nbServerChanges(own, null))
         assertTrue(app.unbraid.ui.nbServerChanges(null, own))
         val home = app.unbraid.data.Home(nbManagementUrl = own, nbPrivateKey = "k", nbNew = true, nbSetupKey = "K")

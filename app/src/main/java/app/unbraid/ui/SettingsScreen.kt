@@ -196,7 +196,7 @@ internal fun tailscaleSub(enabled: Boolean, connected: Boolean, state: String?, 
 }
 
 /** The server a NetBird sign-in goes to, as the rows name it: NetBird's own, or yours. */
-internal fun nbServerName(url: String?) = if (url == null || url.trimEnd('/') == NbSignIn.CLOUD) "NetBird" else tsServerName(url)
+internal fun nbServerName(url: String?) = if (nbServerChanges(url, null)) tsServerName(url) else "NetBird"
 
 /** NetBird's state while it is in use. */
 internal fun netbirdSub(ready: Boolean, on: Boolean, nb: app.unbraid.vpn.NbStatus?) = when {

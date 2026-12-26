@@ -1873,7 +1873,7 @@ internal fun tsServerDropsRoutes(url: String?, home: Home, stored: Boolean, tsRo
     !TsLogin.sameServer(url, home.tsControlUrl) && (home.tsControlUrl != null || stored || home.tsAuthKey != null) && tsRoutes.isNotEmpty()
 
 /** Whether [url] is another NetBird server than [current]; null is NetBird's own, however it was saved. */
-internal fun nbServerChanges(url: String?, current: String?) = (url ?: NbSignIn.CLOUD).trimEnd('/') != (current ?: NbSignIn.CLOUD).trimEnd('/')
+internal fun nbServerChanges(url: String?, current: String?) = !(url ?: NbSignIn.CLOUD).trimEnd('/').equals((current ?: NbSignIn.CLOUD).trimEnd('/'), ignoreCase = true)
 
 /** A server remembered after sign-out doesn't own the exit routes a backup brought. */
 internal fun nbServerDropsRoutes(url: String?, home: Home, nbRoutes: Set<String>) = home.netbirdReady && nbServerChanges(url, home.nbManagementUrl) && nbRoutes.isNotEmpty()
