@@ -100,7 +100,7 @@ index 0000000..32740aa
 +	return reply, nil
 +}
 diff --git a/client/embed/embed.go b/client/embed/embed.go
-index 5905c1c..df0dd02 100644
+index 5905c1c..f77a5d8 100644
 --- a/client/embed/embed.go
 +++ b/client/embed/embed.go
 @@ -21,6 +21,7 @@ import (
@@ -111,8 +111,18 @@ index 5905c1c..df0dd02 100644
  	nbssh "github.com/netbirdio/netbird/client/ssh"
  	"github.com/netbirdio/netbird/client/system"
  	"github.com/netbirdio/netbird/shared/management/domain"
-@@ -45,21 +46,38 @@ type PeerConnStatus = peer.ConnStatus
+@@ -43,23 +44,48 @@ const (
+ // PeerConnStatus is a peer's connection status.
+ type PeerConnStatus = peer.ConnStatus
  
++// setenv sets [key] only when it differs: an app's C code reads the environment without a lock.
++func setenv(key, value string) error {
++	if os.Getenv(key) == value {
++		return nil
++	}
++	return os.Setenv(key, value)
++}
++
  // Client manages a netbird embedded client instance.
  type Client struct {
 -	deviceName string
@@ -158,7 +168,7 @@ index 5905c1c..df0dd02 100644
  	// DeviceName is this peer's name in the network
  	DeviceName string
  	// SetupKey is used for authentication
-@@ -142,26 +160,15 @@ type Performance struct {
+@@ -142,26 +168,15 @@ type Performance struct {
  	MaxBatchSize *uint32
  }
  
@@ -172,12 +182,12 @@ index 5905c1c..df0dd02 100644
 -	}
 -	if opts.JWTToken != "" {
 -		credentialsProvided++
--	}
--	if opts.PrivateKey != "" {
--		credentialsProvided++
 +	if opts.SetupKey != "" && opts.JWTToken != "" {
 +		return fmt.Errorf("only one of SetupKey or JWTToken can be specified")
  	}
+-	if opts.PrivateKey != "" {
+-		credentialsProvided++
+-	}
 -
 -	if credentialsProvided == 0 {
 +	if opts.SetupKey == "" && opts.JWTToken == "" && opts.PrivateKey == "" {
@@ -190,7 +200,27 @@ index 5905c1c..df0dd02 100644
  	return nil
  }
  
-@@ -261,12 +268,16 @@ func New(opts Options) (*Client, error) {
+@@ -190,16 +205,16 @@ func New(opts Options) (*Client, error) {
+ 	}
+ 
+ 	if !opts.NoUserspace {
+-		if err := os.Setenv(netstack.EnvUseNetstackMode, "true"); err != nil {
++		if err := setenv(netstack.EnvUseNetstackMode, "true"); err != nil {
+ 			return nil, fmt.Errorf("setenv: %w", err)
+ 		}
+-		if err := os.Setenv(netstack.EnvSkipProxy, "true"); err != nil {
++		if err := setenv(netstack.EnvSkipProxy, "true"); err != nil {
+ 			return nil, fmt.Errorf("setenv: %w", err)
+ 		}
+ 	}
+ 
+ 	if opts.StatePath != "" {
+-		if err := os.Setenv("NB_DNS_STATE_FILE", opts.StatePath); err != nil {
++		if err := setenv("NB_DNS_STATE_FILE", opts.StatePath); err != nil {
+ 			return nil, fmt.Errorf("setenv: %w", err)
+ 		}
+ 	}
+@@ -261,12 +276,16 @@ func New(opts Options) (*Client, error) {
  		wgbackend.SetMaxBatchSizeOverride(*opts.Performance.MaxBatchSize)
  	}
  
@@ -212,7 +242,7 @@ index 5905c1c..df0dd02 100644
  		// Without a path the default would be the installed agent's state
  		// file, which this client must neither read nor overwrite.
  		inMemoryState: opts.StatePath == "" && !opts.NoUserspace,
-@@ -283,6 +294,9 @@ func (c *Client) Start(startCtx context.Context) error {
+@@ -283,6 +302,9 @@ func (c *Client) Start(startCtx context.Context) error {
  	}
  
  	ctx, cancel := context.WithCancel(internal.CtxInitState(context.Background()))
@@ -222,7 +252,7 @@ index 5905c1c..df0dd02 100644
  	defer func() {
  		if c.connect == nil {
  			cancel()
-@@ -301,7 +315,10 @@ func (c *Client) Start(startCtx context.Context) error {
+@@ -301,7 +323,10 @@ func (c *Client) Start(startCtx context.Context) error {
  	if err, _ := authClient.Login(ctx, c.setupKey, c.jwtToken); err != nil {
  		return fmt.Errorf("login: %w", err)
  	}
@@ -234,7 +264,7 @@ index 5905c1c..df0dd02 100644
  	if c.inMemoryState {
  		connectOpts = append(connectOpts, internal.WithInMemoryState())
  	}
-@@ -337,6 +354,7 @@ func (c *Client) Start(startCtx context.Context) error {
+@@ -337,6 +362,7 @@ func (c *Client) Start(startCtx context.Context) error {
  
  	c.connect = client
  	c.cancel = cancel
@@ -623,17 +653,16 @@ index 0000000..b32d934
 +}
 diff --git a/client/embed/signin.go b/client/embed/signin.go
 new file mode 100644
-index 0000000..64629d8
+index 0000000..e23ccc6
 --- /dev/null
 +++ b/client/embed/signin.go
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,152 @@
 +package embed
 +
 +import (
 +	"context"
 +	"errors"
 +	"fmt"
-+	"os"
 +	"strings"
 +	"time"
 +
@@ -718,7 +747,7 @@ index 0000000..64629d8
 +
 +func signInConfig(managementURL, privateKey string) (*profilemanager.Config, error) {
 +	// As New does: on Android every connection to the server is refused without it, and no client may have run yet.
-+	if err := os.Setenv(netstack.EnvUseNetstackMode, "true"); err != nil {
++	if err := setenv(netstack.EnvUseNetstackMode, "true"); err != nil {
 +		return nil, fmt.Errorf("setenv: %w", err)
 +	}
 +	block := true
@@ -1337,7 +1366,7 @@ index 0000000..341b696
 +	require.Len(t, config.NameServerGroups[0].NameServers, 1)
 +}
 diff --git a/client/internal/engine.go b/client/internal/engine.go
-index 4de0209..f13fb48 100644
+index 4de0209..0114906 100644
 --- a/client/internal/engine.go
 +++ b/client/internal/engine.go
 @@ -110,6 +110,9 @@ var ErrResetConnection = fmt.Errorf("reset connection")
@@ -1375,15 +1404,24 @@ index 4de0209..f13fb48 100644
  
  	// Populate DNS cache with NetbirdConfig and management URL for early resolution
  	if err := e.PopulateNetbirdConfig(netbirdConfig, mgmtURL); err != nil {
-@@ -644,6 +658,7 @@ func (e *Engine) Start(netbirdConfig *mgmProto.NetbirdConfig, mgmtURL *url.URL)
+@@ -644,6 +658,8 @@ func (e *Engine) Start(netbirdConfig *mgmProto.NetbirdConfig, mgmtURL *url.URL)
  		PeerStore:           e.peerStore,
  		DisableClientRoutes: e.config.DisableClientRoutes,
  		DisableServerRoutes: e.config.DisableServerRoutes,
 +		PinnedExitNode:      e.config.PinnedExitNode,
++		BeforeClientRoutes:  e.keepFromExit,
  	})
  	if err := e.routeManager.Init(); err != nil {
  		log.Errorf("Failed to initialize route manager: %s", err)
-@@ -1615,6 +1630,8 @@ func (e *Engine) updateNetworkMap(networkMap *mgmProto.NetworkMap) error {
+@@ -677,6 +693,7 @@ func (e *Engine) Start(netbirdConfig *mgmProto.NetbirdConfig, mgmtURL *url.URL)
+ 		return fmt.Errorf("up wg interface: %w", err)
+ 	}
+ 	e.wgDevice.Store(e.wgInterface.GetWGDevice())
++	e.keepFromExit(nil) // NetBird's own network, before any peer is there to have it
+ 
+ 	// Start after interface is up since port may have been resolved from 0 or changed if occupied
+ 	e.shutdownWg.Add(1)
+@@ -1615,6 +1632,8 @@ func (e *Engine) updateNetworkMap(networkMap *mgmProto.NetworkMap) error {
  		log.Debugf("received outdated NetworkMap with serial %d, ignoring", serial)
  		return nil
  	}
@@ -1392,7 +1430,7 @@ index 4de0209..f13fb48 100644
  
  	// Only update the flag when the sync carries a peer config; a nil peer config
  	// (e.g. a partial update) must not reset the cached flag to false.
-@@ -1669,9 +1686,12 @@ func (e *Engine) updateNetworkMap(networkMap *mgmProto.NetworkMap) error {
+@@ -1669,8 +1688,10 @@ func (e *Engine) updateNetworkMap(networkMap *mgmProto.NetworkMap) error {
  
  	done = e.phase("routes_apply")
  	dnsRouteFeatureFlag := toDNSFeatureFlag(networkMap)
@@ -1401,11 +1439,9 @@ index 4de0209..f13fb48 100644
  		log.Errorf("failed to update routes: %v", err)
 +		routesFailed = true
  	}
-+	e.keepFromExit()
  	done()
  
- 	done = e.phase("filtering")
-@@ -1702,6 +1722,12 @@ func (e *Engine) updateNetworkMap(networkMap *mgmProto.NetworkMap) error {
+@@ -1702,6 +1723,12 @@ func (e *Engine) updateNetworkMap(networkMap *mgmProto.NetworkMap) error {
  	done()
  
  	e.networkSerial = serial
@@ -1418,7 +1454,7 @@ index 4de0209..f13fb48 100644
  
  	return nil
  }
-@@ -1870,8 +1896,14 @@ func toDNSConfig(protoDNSConfig *mgmProto.DNSConfig, addr wgaddr.Address) nbdns.
+@@ -1870,8 +1897,14 @@ func toDNSConfig(protoDNSConfig *mgmProto.DNSConfig, addr wgaddr.Address) nbdns.
  			SearchDomainsEnabled: nsGroup.GetSearchDomainsEnabled(),
  		}
  		for _, ns := range nsGroup.GetNameServers() {
@@ -1434,7 +1470,7 @@ index 4de0209..f13fb48 100644
  				NSType: nbdns.NameServerType(ns.GetNSType()),
  				Port:   int(ns.GetPort()),
  			}
-@@ -2503,6 +2535,7 @@ func (e *Engine) stopDNSServer() {
+@@ -2503,6 +2536,7 @@ func (e *Engine) stopDNSServer() {
  	if e.dnsServer == nil {
  		return
  	}
@@ -1442,7 +1478,7 @@ index 4de0209..f13fb48 100644
  	e.dnsServer.Stop()
  	e.dnsServer = nil
  	err := fmt.Errorf("DNS server stopped")
-@@ -2717,6 +2750,57 @@ func (e *Engine) GetNet() (*wgbackend.NetstackNet, error) {
+@@ -2717,6 +2751,58 @@ func (e *Engine) GetNet() (*wgbackend.NetstackNet, error) {
  	return nsnet, nil
  }
  
@@ -1467,8 +1503,9 @@ index 4de0209..f13fb48 100644
 +}
 +
 +// keepFromExit: with an exit node pinned, what is meant for NetBird's own network or a routing peer's never goes to
-+// the exit node instead when that peer is gone, expired or still connecting. It is dropped.
-+func (e *Engine) keepFromExit() {
++// the exit node instead when that peer is gone, expired or still connecting. It is dropped. [selected] are the client
++// routes about to be installed, so nothing is sent between the route and this.
++func (e *Engine) keepFromExit(selected route.HAMap) {
 +	device := e.wgDevice.Load()
 +	if e.config.PinnedExitNode == "" || device == nil {
 +		return
@@ -1478,7 +1515,7 @@ index 4de0209..f13fb48 100644
 +	if address.HasIPv6() {
 +		networks = append(networks, address.IPv6Net)
 +	}
-+	for _, routes := range e.routeManager.GetSelectedClientRoutes() {
++	for _, routes := range selected {
 +		if len(routes) > 0 && !routes[0].IsDynamic() && routes[0].Network.IsValid() && routes[0].Network.Bits() > 0 {
 +			networks = append(networks, routes[0].Network)
 +		}
@@ -1500,7 +1537,7 @@ index 4de0209..f13fb48 100644
  func (e *Engine) Address() (netip.Addr, error) {
  	e.syncMsgMux.Lock()
  	intf := e.wgInterface
-@@ -2725,7 +2809,8 @@ func (e *Engine) Address() (netip.Addr, error) {
+@@ -2725,7 +2811,8 @@ func (e *Engine) Address() (netip.Addr, error) {
  		return netip.Addr{}, errors.New("wireguard interface not initialized")
  	}
  
@@ -1605,10 +1642,10 @@ index 0000000..bb8b3a8
 +func (*Manager) OnConnected(string, []byte, string, string) {}
 +func (*Manager) IsPresharedKeyInitialized(string) bool      { return false }
 diff --git a/client/internal/routemanager/manager.go b/client/internal/routemanager/manager.go
-index 7d699fb..efa9b85 100644
+index 7d699fb..16e28d0 100644
 --- a/client/internal/routemanager/manager.go
 +++ b/client/internal/routemanager/manager.go
-@@ -81,6 +81,10 @@ type ManagerConfig struct {
+@@ -81,6 +81,12 @@ type ManagerConfig struct {
  	PeerStore           *peerstore.Store
  	DisableClientRoutes bool
  	DisableServerRoutes bool
@@ -1616,35 +1653,42 @@ index 7d699fb..efa9b85 100644
 +	// management auto-applies, and none while management doesn't offer it. Other peers' networks are then used only
 +	// where private: a public one, or a domain's, would take internet traffic from the pinned node.
 +	PinnedExitNode route.NetID
++	// BeforeClientRoutes, when set, is told the client routes a network map is about to install.
++	BeforeClientRoutes func(route.HAMap)
  }
  
  // DefaultManager is the default instance of a route manager
-@@ -110,6 +114,7 @@ type DefaultManager struct {
+@@ -110,6 +116,8 @@ type DefaultManager struct {
  	useNewDNSRoute      bool
  	disableClientRoutes bool
  	disableServerRoutes bool
 +	pinnedExit          route.NetID
++	beforeClientRoutes  func(route.HAMap)
  	activeRoutes        map[route.HAUniqueID]client.RouteHandler
  	fakeIPManager       *fakeip.Manager
  	dnsForwarderPort    atomic.Uint32
-@@ -140,6 +145,7 @@ func NewManager(config ManagerConfig) *DefaultManager {
+@@ -140,6 +148,8 @@ func NewManager(config ManagerConfig) *DefaultManager {
  		peerStore:           config.PeerStore,
  		disableClientRoutes: config.DisableClientRoutes,
  		disableServerRoutes: config.DisableServerRoutes,
 +		pinnedExit:          config.PinnedExitNode,
++		beforeClientRoutes:  config.BeforeClientRoutes,
  		activeRoutes:        make(map[route.HAUniqueID]client.RouteHandler),
  	}
  	dm.dnsForwarderPort.Store(uint32(nbdns.ForwarderClientPort))
-@@ -436,7 +442,7 @@ func (m *DefaultManager) UpdateRoutes(
+@@ -436,7 +446,10 @@ func (m *DefaultManager) UpdateRoutes(
  		// Update route selector based on management server's isSelected status
  		m.updateRouteSelectorFromManagement(clientRoutes)
  
 -		filteredClientRoutes := m.routeSelector.FilterSelectedExitNodes(clientRoutes)
 +		filteredClientRoutes := m.selected(clientRoutes)
++		if m.beforeClientRoutes != nil {
++			m.beforeClientRoutes(filteredClientRoutes)
++		}
  
  		if err := m.updateSystemRoutes(filteredClientRoutes); err != nil {
  			merr = multierror.Append(merr, fmt.Errorf("update system routes: %w", err))
-@@ -502,7 +508,7 @@ func (m *DefaultManager) GetSelectedClientRoutes() route.HAMap {
+@@ -502,7 +515,7 @@ func (m *DefaultManager) GetSelectedClientRoutes() route.HAMap {
  	m.mux.Lock()
  	defer m.mux.Unlock()
  
@@ -1653,7 +1697,7 @@ index 7d699fb..efa9b85 100644
  }
  
  // GetActiveClientRoutes returns the subset of selected client routes
-@@ -510,7 +516,7 @@ func (m *DefaultManager) GetSelectedClientRoutes() route.HAMap {
+@@ -510,7 +523,7 @@ func (m *DefaultManager) GetSelectedClientRoutes() route.HAMap {
  // the one actively carrying the route (not just an HA sibling).
  func (m *DefaultManager) GetActiveClientRoutes() route.HAMap {
  	m.mux.Lock()
@@ -1662,7 +1706,7 @@ index 7d699fb..efa9b85 100644
  	recorder := m.statusRecorder
  	m.mux.Unlock()
  
-@@ -555,7 +561,7 @@ func (m *DefaultManager) TriggerSelection(networks route.HAMap) {
+@@ -555,7 +568,7 @@ func (m *DefaultManager) TriggerSelection(networks route.HAMap) {
  	m.mux.Lock()
  	defer m.mux.Unlock()
  
@@ -1671,7 +1715,7 @@ index 7d699fb..efa9b85 100644
  
  	m.notifier.OnNewRoutes(networks)
  
-@@ -730,6 +736,11 @@ func (m *DefaultManager) updateRouteSelectorFromManagement(clientRoutes route.HA
+@@ -730,6 +743,11 @@ func (m *DefaultManager) updateRouteSelectorFromManagement(clientRoutes route.HA
  		return
  	}
  
@@ -1683,7 +1727,7 @@ index 7d699fb..efa9b85 100644
  	info := m.collectExitNodeInfo(clientRoutes)
  	if len(info.allIDs) == 0 {
  		return
-@@ -758,6 +769,69 @@ func (m *DefaultManager) mirrorV6ExitPairSelections(clientRoutes route.HAMap) {
+@@ -758,6 +776,71 @@ func (m *DefaultManager) mirrorV6ExitPairSelections(clientRoutes route.HAMap) {
  	}
  }
  
@@ -1707,7 +1751,9 @@ index 7d699fb..efa9b85 100644
 +			}
 +			continue
 +		}
-+		if n := id.NetID(); n == m.pinnedExit || base && n == pinnedV6 && route.IsV6DefaultRoute(routes[0].Network) {
++		// A NUL is in no network's ID but in the pin to none: a server that sends it anyway gets no exit node.
++		n := id.NetID()
++		if !strings.ContainsRune(string(n), 0) && (n == m.pinnedExit || base && n == pinnedV6 && route.IsV6DefaultRoute(routes[0].Network)) {
 +			continue
 +		}
 +		delete(out, id)
@@ -1753,7 +1799,7 @@ index 7d699fb..efa9b85 100644
  type exitNodeInfo struct {
  	allIDs               []route.NetID
  	selectedByManagement []route.NetID
-@@ -864,7 +938,7 @@ func (m *DefaultManager) overlayNetworks() []string {
+@@ -864,7 +947,7 @@ func (m *DefaultManager) overlayNetworks() []string {
  
  // clientRouteRange returns the static client route networks of the selected exit nodes together with the fake IP blocks.
  func (m *DefaultManager) clientRouteRange() []string {
@@ -1901,6 +1947,52 @@ index 0000000..bbef07b
 +	if !free.routeSelector.IsSelected("B") || free.routeSelector.IsSelected("A") {
 +		t.Fatal("without a pin, management's auto-applied exit node is used")
 +	}
++}
+diff --git a/client/internal/routemanager/pinned_test.go b/client/internal/routemanager/pinned_test.go
+new file mode 100644
+index 0000000..d52924a
+--- /dev/null
++++ b/client/internal/routemanager/pinned_test.go
+@@ -0,0 +1,40 @@
++package routemanager
++
++import (
++	"context"
++	"net/netip"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++
++	"github.com/netbirdio/netbird/client/internal/routeselector"
++	"github.com/netbirdio/netbird/route"
++)
++
++// The engine hears of the routes before any is installed: what must never reach the exit node is kept from it first.
++func TestBeforeClientRoutes(t *testing.T) {
++	var told route.HAMap
++	m := &DefaultManager{ctx: context.Background(), routeSelector: routeselector.NewRouteSelector(), pinnedExit: "exit",
++		beforeClientRoutes: func(routes route.HAMap) {
++			told = routes
++			panic("told") // nothing may follow in this test: it has no interface to install on
++		}}
++	lan := []*route.Route{{NetID: "lan", Network: netip.MustParsePrefix("10.1.0.0/24")}}
++	public := []*route.Route{{NetID: "web", Network: netip.MustParsePrefix("203.0.113.0/24")}}
++	require.PanicsWithValue(t, "told", func() {
++		_ = m.UpdateRoutes(1, nil, route.HAMap{"lan|10.1.0.0/24": lan, "web|203.0.113.0/24": public}, false)
++	})
++	require.Equal(t, route.HAMap{"lan|10.1.0.0/24": lan}, told)
++	require.Empty(t, m.activeRoutes)
++}
++
++// "No exit node" is pinned as a name no network can have: a server that uses it anyway gets no exit node out of it.
++func TestNoExitNodeCantBeOffered(t *testing.T) {
++	m := &DefaultManager{routeSelector: routeselector.NewRouteSelector(), pinnedExit: "\x00"}
++	routes := route.HAMap{
++		"\x00|0.0.0.0/0": {{NetID: "\x00", Network: netip.MustParsePrefix("0.0.0.0/0")}},
++		"\x00-v6|::/0":   {{NetID: "\x00-v6", Network: netip.MustParsePrefix("::/0")}},
++	}
++	m.enforcePinnedExit(routes)
++	require.Empty(t, m.selected(routes))
 +}
 diff --git a/client/internal/stdnet/stdnet.go b/client/internal/stdnet/stdnet.go
 index 32f0306..1bbc815 100644
