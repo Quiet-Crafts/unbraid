@@ -1,5 +1,5 @@
 diff --git a/device/allowedips.go b/device/allowedips.go
-index 5e809a1..eed7487 100644
+index 5e809a1..b2f6724 100644
 --- a/device/allowedips.go
 +++ b/device/allowedips.go
 @@ -12,6 +12,7 @@ import (
@@ -10,7 +10,31 @@ index 5e809a1..eed7487 100644
  	"sync"
  	"unsafe"
  )
-@@ -208,6 +209,8 @@ type AllowedIPs struct {
+@@ -188,12 +189,12 @@ func (trie parentIndirection) insert(ip []byte, cidr uint8, peer *Peer) {
+ 	}
+ }
+ 
+-func (node *trieEntry) lookup(ip []byte) *Peer {
+-	var found *Peer
++// lookup is the longest match: its peer and the length of its prefix.
++func (node *trieEntry) lookup(ip []byte) (found *Peer, cidr uint8) {
+ 	size := uint8(len(ip))
+ 	for node != nil && commonBits(node.bits, ip) >= node.cidr {
+ 		if node.peer != nil {
+-			found = node.peer
++			found, cidr = node.peer, node.cidr
+ 		}
+ 		if node.bitAtByte == size {
+ 			break
+@@ -201,13 +202,15 @@ func (node *trieEntry) lookup(ip []byte) *Peer {
+ 		bit := node.choose(ip)
+ 		node = node.child[bit]
+ 	}
+-	return found
++	return found, cidr
+ }
+ 
+ type AllowedIPs struct {
  	IPv4  *trieEntry
  	IPv6  *trieEntry
  	mutex sync.RWMutex
@@ -19,13 +43,13 @@ index 5e809a1..eed7487 100644
  }
  
  func (table *AllowedIPs) EntriesForPeer(peer *Peer, cb func(prefix netip.Prefix) bool) {
-@@ -319,14 +322,39 @@ func (table *AllowedIPs) insertLocked(prefix netip.Prefix, peer *Peer) {
+@@ -319,14 +322,40 @@ func (table *AllowedIPs) insertLocked(prefix netip.Prefix, peer *Peer) {
  	}
  }
  
-+// SetNoDefault names networks that a default route (0.0.0.0/0, ::/0) never stands in for: an address in one with no
-+// closer entry has no peer. A network stays named for the device's life: what was already under way to one that is gone
-+// must not move to the default route either.
++// SetNoDefault names networks that no wider entry, a default route (0.0.0.0/0, ::/0) included, ever stands in for: an
++// address in one with no entry at least as close has no peer. A network stays named for the device's life: what was
++// already under way to one that is gone must not move to the default route, or to another router's wider network.
 +func (device *Device) SetNoDefault(networks []netip.Prefix) {
 +	device.allowedips.mutex.Lock()
 +	defer device.allowedips.mutex.Unlock()
@@ -37,15 +61,16 @@ index 5e809a1..eed7487 100644
 +}
 +
 +func (table *AllowedIPs) lookup(root *trieEntry, ip []byte) *Peer {
-+	if root != nil && root.cidr == 0 && root.peer != nil {
++	peer, cidr := root.lookup(ip)
++	if peer != nil && len(table.noDefault) > 0 {
 +		addr, _ := netip.AddrFromSlice(ip)
 +		for _, network := range table.noDefault {
-+			if network.Contains(addr) {
-+				return root.child[root.choose(ip)].lookup(ip)
++			if int(cidr) < network.Bits() && network.Contains(addr) {
++				return nil
 +			}
 +		}
 +	}
-+	return root.lookup(ip)
++	return peer
 +}
 +
  func (table *AllowedIPs) Lookup(ip []byte) *Peer {
@@ -62,10 +87,10 @@ index 5e809a1..eed7487 100644
  		panic(errors.New("looking up unknown address type"))
  	}
 diff --git a/device/allowedips_test.go b/device/allowedips_test.go
-index a4b08a3..f2febb2 100644
+index a4b08a3..07ae85f 100644
 --- a/device/allowedips_test.go
 +++ b/device/allowedips_test.go
-@@ -302,3 +302,29 @@ func TestTrieIPv6(t *testing.T) {
+@@ -302,3 +302,59 @@ func TestTrieIPv6(t *testing.T) {
  	remove(a, 0x24446800, 0xf0e40800, 0xeeaebeef, 0, 98)
  	assertNEQ(a, 0x24446800, 0xf0e40800, 0xeeaebeef, 0x10101010)
  }
@@ -94,6 +119,36 @@ index a4b08a3..f2febb2 100644
 +	check("10.1.1.7", exit)
 +	device.SetNoDefault([]netip.Prefix{netip.MustParsePrefix("100.64.0.0/16")}) // the network itself is gone
 +	check("10.1.0.7", nil)
++}
++
++// A router that is gone leaves its network to nobody: not to a wider network's router either.
++func TestLookupNoWiderNetwork(t *testing.T) {
++	device := &Device{}
++	table := &device.allowedips
++	wide, narrow, exit := &Peer{}, &Peer{}, &Peer{}
++	table.Insert(netip.MustParsePrefix("0.0.0.0/0"), exit)
++	table.Insert(netip.MustParsePrefix("10.0.0.0/8"), wide)
++	table.Insert(netip.MustParsePrefix("10.1.0.0/16"), wide)
++	table.Insert(netip.MustParsePrefix("10.1.2.0/24"), narrow)
++	table.Insert(netip.MustParsePrefix("fd00:1::/64"), narrow)
++	table.Insert(netip.MustParsePrefix("fd00::/16"), wide)
++	device.SetNoDefault([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("10.1.2.0/24"), netip.MustParsePrefix("fd00:1::/64")})
++	check := func(ip string, want *Peer) {
++		t.Helper()
++		if got := table.Lookup(netip.MustParseAddr(ip).AsSlice()); got != want {
++			t.Errorf("%s: wrong peer", ip)
++		}
++	}
++	check("10.1.2.3", narrow)
++	check("10.1.9.9", wide)
++	check("10.9.9.9", wide)
++	check("fd00:1::5", narrow)
++	table.Remove(netip.MustParsePrefix("10.1.2.0/24"), narrow)
++	table.Remove(netip.MustParsePrefix("fd00:1::/64"), narrow)
++	check("10.1.2.3", nil)
++	check("fd00:1::5", nil)
++	check("10.1.9.9", wide)
++	check("fd00:2::5", wide)
 +}
 diff --git a/tun/netstack/tun.go b/tun/netstack/tun.go
 index eb4d2a7..27ac9ed 100644

@@ -1,9 +1,9 @@
 diff --git a/client/embed/dns.go b/client/embed/dns.go
 new file mode 100644
-index 0000000..99fc44e
+index 0000000..32740aa
 --- /dev/null
 +++ b/client/embed/dns.go
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,95 @@
 +package embed
 +
 +import (
@@ -16,8 +16,10 @@ index 0000000..99fc44e
 +	mgmProto "github.com/netbirdio/netbird/shared/management/proto"
 +)
 +
-+// DNSRoute says who answers Domain and the names under it: the first usable of Servers. Without any it is a record kept
-+// in management, which NetBird answers itself: Domain alone then, or with "*." in front the names under it.
++// DNSRoute says who answers Domain and the names under it: Servers, in the order the administrator gave them. One that
++// can't be used stays in its place as the zero AddrPort, so that a group of them is never taken for a record. Without
++// any it is a record kept in management, which NetBird answers itself: Domain alone then, or with "*." in front the
++// names under it.
 +type DNSRoute struct {
 +	Domain  string
 +	Servers []netip.AddrPort
@@ -47,7 +49,26 @@ index 0000000..99fc44e
 +		return nil
 +	}
 +	var routes []DNSRoute
-+	// By record, not by zone: a zone may be a public domain with a few names of its own in it.
++	for _, group := range config.GetNameServerGroups() {
++		var servers []netip.AddrPort
++		for _, ns := range group.GetNameServers() {
++			var server netip.AddrPort
++			ip, err := netip.ParseAddr(ns.GetIP())
++			if ip = ip.Unmap(); err == nil && ip.Zone() == "" && !ip.IsUnspecified() && !ip.IsMulticast() &&
++				ns.GetPort() > 0 && ns.GetPort() <= 65535 {
++				server = netip.AddrPortFrom(ip, uint16(ns.GetPort()))
++			}
++			servers = append(servers, server)
++		}
++		if len(servers) == 0 {
++			servers = []netip.AddrPort{{}}
++		}
++		for _, domain := range group.GetDomains() {
++			routes = append(routes, DNSRoute{Domain: domain, Servers: servers})
++		}
++	}
++	// By record, not by zone: a zone may be a public domain with a few names of its own in it. A record of a group's very
++	// name is listed too: it answers that name alone, the group the names under it.
 +	seen := map[string]bool{}
 +	for _, zone := range config.GetCustomZones() {
 +		for _, record := range zone.GetRecords() {
@@ -55,20 +76,6 @@ index 0000000..99fc44e
 +				seen[name] = true
 +				routes = append(routes, DNSRoute{Domain: name})
 +			}
-+		}
-+	}
-+	for _, group := range config.GetNameServerGroups() {
-+		var servers []netip.AddrPort
-+		for _, ns := range group.GetNameServers() {
-+			if ip, err := netip.ParseAddr(ns.GetIP()); err == nil {
-+				servers = append(servers, netip.AddrPortFrom(ip, uint16(ns.GetPort())))
-+			}
-+		}
-+		if len(servers) == 0 {
-+			continue
-+		}
-+		for _, domain := range group.GetDomains() {
-+			routes = append(routes, DNSRoute{Domain: domain, Servers: servers})
 +		}
 +	}
 +	return routes
@@ -260,10 +267,10 @@ index 30ad346..e52045a 100644
  
 diff --git a/client/embed/exitnode.go b/client/embed/exitnode.go
 new file mode 100644
-index 0000000..ac9d797
+index 0000000..0354607
 --- /dev/null
 +++ b/client/embed/exitnode.go
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,165 @@
 +package embed
 +
 +import (
@@ -383,6 +390,16 @@ index 0000000..ac9d797
 +	return mapToken{engine, n}
 +}
 +
++// EngineToken names the running engine, nil while none runs: what was read from one engine says nothing of the next,
++// whose WireGuard device starts with no protected networks.
++func (c *Client) EngineToken() any {
++	engine, err := c.getEngine()
++	if err != nil {
++		return nil
++	}
++	return engine
++}
++
 +type mapToken struct {
 +	engine any
 +	count  uint64
@@ -480,10 +497,10 @@ index 0000000..c5d6158
 +}
 diff --git a/client/embed/running_test.go b/client/embed/running_test.go
 new file mode 100644
-index 0000000..9ef309f
+index 0000000..b32d934
 --- /dev/null
 +++ b/client/embed/running_test.go
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,120 @@
 +package embed
 +
 +import (
@@ -570,16 +587,39 @@ index 0000000..9ef309f
 +		},
 +	}
 +	require.Equal(t, []DNSRoute{
++		{Domain: "corp.lan", Servers: []netip.AddrPort{netip.MustParseAddrPort("192.168.1.53:53"), {}}},
 +		{Domain: "files.netbird.cloud"},
 +		{Domain: "app.example.com"},
 +		{Domain: "*.dev.example.com"},
-+		{Domain: "corp.lan", Servers: []netip.AddrPort{netip.MustParseAddrPort("192.168.1.53:53")}},
 +	}, dnsRoutes(config, peers))
 +	// An account's own zone, as the only one there is.
 +	config.CustomZones = config.CustomZones[1:]
 +	require.Len(t, dnsRoutes(config, peers), 3)
 +	config.ServiceEnable = false
 +	require.Empty(t, dnsRoutes(config, peers))
++}
++
++// A server that can't be used keeps its place, so a group is never listed without any (that is a record NetBird
++// answers); and a record of a group's very name is listed beside it: it covers that name alone, the group those under it.
++func TestDNSRoutesUnusableAndShared(t *testing.T) {
++	config := &mgmProto.DNSConfig{
++		ServiceEnable: true,
++		CustomZones:   []*mgmProto.CustomZone{{Domain: "corp.lan", Records: []*mgmProto.SimpleRecord{{Name: "corp.lan."}, {Name: "shut.lan."}}}},
++		NameServerGroups: []*mgmProto.NameServerGroup{
++			{Domains: []string{"Corp.lan."}, NameServers: []*mgmProto.NameServer{{IP: "dns.corp.lan", Port: 53}, {IP: "10.1.0.53", Port: 53}}},
++			{Domains: []string{"shut.lan"}, NameServers: []*mgmProto.NameServer{{IP: "10.1.0.53"}, {IP: "10.1.0.53", Port: 65589}}},
++			{Domains: []string{"odd.lan"}, NameServers: []*mgmProto.NameServer{{IP: "0.0.0.0", Port: 53}, {IP: "224.0.0.251", Port: 53}, {IP: "fe80::1%eth0", Port: 53}, {IP: "::ffff:10.1.0.54", Port: 53}}},
++			{Domains: []string{"none.lan"}},
++		},
++	}
++	require.Equal(t, []DNSRoute{
++		{Domain: "Corp.lan.", Servers: []netip.AddrPort{{}, netip.MustParseAddrPort("10.1.0.53:53")}},
++		{Domain: "shut.lan", Servers: []netip.AddrPort{{}, {}}},
++		{Domain: "odd.lan", Servers: []netip.AddrPort{{}, {}, {}, netip.MustParseAddrPort("10.1.0.54:53")}},
++		{Domain: "none.lan", Servers: []netip.AddrPort{{}}},
++		{Domain: "corp.lan"},
++		{Domain: "shut.lan"},
++	}, dnsRoutes(config, map[string]bool{}))
 +}
 diff --git a/client/embed/signin.go b/client/embed/signin.go
 new file mode 100644
@@ -1272,8 +1312,32 @@ index 3af9127..e957e65 100644
  // Stop stops the server
  func (s *DefaultServer) Stop() {
  	s.ctxCancel()
+diff --git a/client/internal/dns_address_test.go b/client/internal/dns_address_test.go
+new file mode 100644
+index 0000000..341b696
+--- /dev/null
++++ b/client/internal/dns_address_test.go
+@@ -0,0 +1,18 @@
++package internal
++
++import (
++	"testing"
++
++	"github.com/stretchr/testify/require"
++
++	"github.com/netbirdio/netbird/client/iface/wgaddr"
++	mgmProto "github.com/netbirdio/netbird/shared/management/proto"
++)
++
++// A nameserver address the server got wrong is left out; it never stops the app.
++func TestUnreadableNameServer(t *testing.T) {
++	config := toDNSConfig(&mgmProto.DNSConfig{NameServerGroups: []*mgmProto.NameServerGroup{
++		{Domains: []string{"corp.lan"}, NameServers: []*mgmProto.NameServer{{IP: "dns.corp.lan", Port: 53}, {IP: "10.1.0.53", Port: 53}}},
++	}}, wgaddr.Address{})
++	require.Len(t, config.NameServerGroups[0].NameServers, 1)
++}
 diff --git a/client/internal/engine.go b/client/internal/engine.go
-index 4de0209..0cb6f45 100644
+index 4de0209..f13fb48 100644
 --- a/client/internal/engine.go
 +++ b/client/internal/engine.go
 @@ -110,6 +110,9 @@ var ErrResetConnection = fmt.Errorf("reset connection")
@@ -1354,7 +1418,23 @@ index 4de0209..0cb6f45 100644
  
  	return nil
  }
-@@ -2503,6 +2529,7 @@ func (e *Engine) stopDNSServer() {
+@@ -1870,8 +1896,14 @@ func toDNSConfig(protoDNSConfig *mgmProto.DNSConfig, addr wgaddr.Address) nbdns.
+ 			SearchDomainsEnabled: nsGroup.GetSearchDomainsEnabled(),
+ 		}
+ 		for _, ns := range nsGroup.GetNameServers() {
++			// From the server: one it can't read is left out, never a crash of the whole app.
++			ip, err := netip.ParseAddr(ns.GetIP())
++			if err != nil {
++				log.Warnf("skipping nameserver with an unreadable address")
++				continue
++			}
+ 			dnsNS := nbdns.NameServer{
+-				IP:     netip.MustParseAddr(ns.GetIP()),
++				IP:     ip,
+ 				NSType: nbdns.NameServerType(ns.GetNSType()),
+ 				Port:   int(ns.GetPort()),
+ 			}
+@@ -2503,6 +2535,7 @@ func (e *Engine) stopDNSServer() {
  	if e.dnsServer == nil {
  		return
  	}
@@ -1362,7 +1442,7 @@ index 4de0209..0cb6f45 100644
  	e.dnsServer.Stop()
  	e.dnsServer = nil
  	err := fmt.Errorf("DNS server stopped")
-@@ -2717,6 +2744,57 @@ func (e *Engine) GetNet() (*wgbackend.NetstackNet, error) {
+@@ -2717,6 +2750,57 @@ func (e *Engine) GetNet() (*wgbackend.NetstackNet, error) {
  	return nsnet, nil
  }
  
@@ -1420,7 +1500,7 @@ index 4de0209..0cb6f45 100644
  func (e *Engine) Address() (netip.Addr, error) {
  	e.syncMsgMux.Lock()
  	intf := e.wgInterface
-@@ -2725,7 +2803,8 @@ func (e *Engine) Address() (netip.Addr, error) {
+@@ -2725,7 +2809,8 @@ func (e *Engine) Address() (netip.Addr, error) {
  		return netip.Addr{}, errors.New("wireguard interface not initialized")
  	}
  

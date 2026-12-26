@@ -74,6 +74,13 @@ class Helpers(unittest.TestCase):
         # patch_dependency applies $ROOT/tools/<name>-*.patch, so the fake repo needs one per module.
         for name in ("sing-tun", "gvisor", "wireguard-go", "tailscale"):
             open(os.path.join(t, "repo/tools", name + "-stub.patch"), "w").close()
+        # NetBird's generated protocol files, as far as the script's rename reads them.
+        self.proto = os.path.join(t, "work/netbird/client/proto")
+        os.makedirs(self.proto)
+        with open(os.path.join(self.proto, "daemon.pb.go"), "w") as f:
+            f.write('"\\fdaemon.proto\\x12\\x06daemon\\x1a .daemon.LogLevel"\n')
+        with open(os.path.join(self.proto, "daemon_grpc.pb.go"), "w") as f:
+            f.write('"/daemon.DaemonService/Up" "daemon.DaemonService"\n')
         # The module source `go mod download -json` reports and patch_dependency copies.
         self.module = os.path.join(t, "module")
         os.makedirs(self.module)
@@ -98,7 +105,7 @@ class Helpers(unittest.TestCase):
             '   chmod +x "$GOBIN/$h"; done ;;\n'
             ' version) case "$3" in */libbox.so) cat "$STUB_ENGINE" ;;\n'
             '   *) printf "\\tmod\\tgithub.com/sagernet/gomobile\\t%%s\\th1:x\\n" "${STUB_VERSION:-v0.1.13}" ;; esac ;;\n'
-            ' list) echo v1.0.0 ;;\n'
+            ' list) [ "$GOOS" = android ] && [ -n "$STUB_PHONE_ONLY" ] && echo "$STUB_PHONE_ONLY"; echo v1.0.0 ;;\n'
             ' mod) case "$2" in download) printf \'{"Dir": "%%s"}\\n\' \'%s\' ;; edit) : ;; esac ;;\n'
             ' test) [ -n "$STUB_TEST_OUT" ] && cat "$STUB_TEST_OUT"; exit "${STUB_TEST_EXIT:-0}" ;;\n'
             'esac\n' % (self.log, self.module))
@@ -168,51 +175,37 @@ class Helpers(unittest.TestCase):
         self.assertIn("libbox was not built with " + toolchain, r.stdout)
         self.assertEqual(installed, b"previous engine")
 
-    # The engine's init check before the bind: what NetBird's and sing-box's daemon.proto clash on goes on; anything else stops.
-    KNOWN = "".join(
-        'WARNING: proto: file "daemon/started_service.proto" has a name conflict over daemon.%s\n'
-        '\tpreviously from: "github.com/netbirdio/netbird/client/proto"\n'
-        '\tcurrently from:  "github.com/sagernet/sing-box/daemon"\n'
-        'See https://protobuf.dev/reference/go/faq#namespace-conflict\n\n' % n
-        for n in ("LogLevel", "TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL", "PANIC")) + (
-        'WARNING: proto: enum daemon.LogLevel is already registered\n'
-        '\tpreviously from: "github.com/netbirdio/netbird/client/proto"\n'
-        '\tcurrently from:  "github.com/sagernet/sing-box/daemon"\n'
-        'ok  \tgithub.com/sagernet/sing-box/experimental/libbox\t0.6s [no tests to run]\n')
+    def test_netbird_protocol_package_is_renamed(self):
+        self.run_script()
+        with open(os.path.join(self.proto, "daemon.pb.go")) as f:
+            self.assertEqual(f.read(), '"\\fdaemon.proto\\x12\\x06netbrd\\x1a .netbrd.LogLevel"\n')
+        with open(os.path.join(self.proto, "daemon_grpc.pb.go")) as f:
+            self.assertEqual(f.read(), '"/netbrd.DaemonService/Up" "netbrd.DaemonService"\n')
 
-    def init_check(self, out, code=0):
-        p = os.path.join(self.tmp.name, "test.out")
-        with open(p, "w") as f:
-            f.write(out)
-        return self.run_script(STUB_TEST_OUT=p, STUB_TEST_EXIT=str(code))
+    def test_an_unreadable_protocol_file_stops_the_build(self):
+        with open(os.path.join(self.proto, "daemon.pb.go"), "w") as f:
+            f.write("something else\n")
+        r = self.run_script()
+        self.assertIn("check the rename of its package", r.stderr)
+        self.assertFalse(os.path.exists(self.log), "bind must not run")
 
-    def test_known_clash_goes_on_to_bind(self):
-        # protobuf-go writes a plain or a no-break space after "proto:", by a hash of the binary.
-        for out in (self.KNOWN, self.KNOWN.replace("proto: ", "proto: ")):
-            if os.path.exists(self.log):
-                os.remove(self.log)
-            r = self.init_check(out)
-            self.assertNotIn("protobuf name clash", r.stdout)
-            self.assertTrue(os.path.exists(self.log), "bind must run")
-
-    def test_any_other_clash_stops_before_bind(self):
-        for extra in ('WARNING: proto: file "daemon/started_service.proto" has a name conflict over daemon.Version\n',
-                      'WARNING: proto: message daemon.Version is already registered\n',
-                      'WARNING: proto: file "other.proto" has a name conflict over daemon.LogLevel\n',
-                      '\tpreviously from: "example.com/other/proto"\n',
-                      # a known name, but without the origin lines protobuf-go leaves out for an unknown package
-                      'WARNING: proto: enum daemon.LogLevel is already registered\n',
-                      # a known name from another pair of packages
-                      'WARNING: proto: enum daemon.LogLevel is already registered\n'
-                      '\tpreviously from: "example.com/other/proto"\n'
-                      '\tcurrently from:  "github.com/sagernet/sing-box/daemon"\n'):
-            r = self.init_check(self.KNOWN + extra)
-            self.assertIn("a new protobuf name clash", r.stdout, extra)
-            self.assertFalse(os.path.exists(self.log), "bind must not run")
+    def test_no_protobuf_clash_is_allowed(self):
+        with open(SCRIPT) as script:
+            self.assertNotIn("conflictPolicy", script.read())
+        self.run_script()
+        self.assertTrue(os.path.exists(self.log), "bind must run")
 
     def test_a_panic_at_init_stops_before_bind(self):
-        r = self.init_check('panic: proto: file "daemon/started_service.proto" has a name conflict\nFAIL\n', 1)
+        p = os.path.join(self.tmp.name, "test.out")
+        with open(p, "w") as f:
+            f.write('panic: proto: file "daemon/started_service.proto" has a name conflict\nFAIL\n')
+        r = self.run_script(STUB_TEST_OUT=p, STUB_TEST_EXIT="1")
         self.assertIn("engine init failed", r.stdout)
+        self.assertFalse(os.path.exists(self.log), "bind must not run")
+
+    def test_a_protocol_file_of_androids_alone_stops_before_bind(self):
+        r = self.run_script(STUB_PHONE_ONLY="example.com/only/only.pb.go")
+        self.assertIn("only Android's build holds", r.stdout)
         self.assertFalse(os.path.exists(self.log), "bind must not run")
 
 
