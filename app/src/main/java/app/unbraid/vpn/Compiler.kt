@@ -864,10 +864,8 @@ object Compiler {
                     // A blocked website's names are refused before any rule for your own names has its say: one under it
                     // stays refused, its names with a route of their own aside (they reach their own rule below).
                     if (ruled) for (block in blocks) add(JsonObject(block + ("no_drop" to JsonPrimitive(true))))
-                    // The tailnet's names are the tailnet's to answer, its own lookup rule above any rule of yours: a
-                    // stand-in an app kept for one is refused, so the app looks the name up again instead of reaching it
-                    // through a rule's tunnel (a Headscale suffix under a rule for the name above it).
-                    if (ruled && homeTs && tsDomains.isNotEmpty())
+                    // A stand-in an app kept for a tailnet name is refused so it looks the name up again, never at its exit.
+                    if (homeTs && tsDomains.isNotEmpty())
                         add(obj("domain_suffix" to arr(*tsDomains.toTypedArray()), "action" to "reject", "no_drop" to true))
                     // NetBird's names the same: never resolved elsewhere, nor by a rule of yours whose ending covers them.
                     nbNames?.let { add(JsonObject(it + obj("action" to "reject", "no_drop" to true))) }

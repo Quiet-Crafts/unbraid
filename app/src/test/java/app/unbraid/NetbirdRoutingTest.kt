@@ -105,6 +105,13 @@ class NetbirdRoutingTest {
         for (n in listOf("nas.example.org", "x.nb.example.org")) { assertEquals(n, "dns-netbird", asked(i, n)); assertEquals(n, RestoreTraffic.REJECT, kept(i, n)) }
     }
 
+    /** A stand-in kept from before the user turned on tailnet access never gets resolved at the NetBird exit. */
+    @Test fun savedDeviceAddressesFollowCurrentNameRules() {
+        val s = setup.copy(home = home.copy(netbird = false, tailscale = true), routes = listOf(Route("nb", nbExit = "exit")), defaultRoute = "nb")
+        assertEquals(RestoreTraffic.REJECT, kept(input(s), "nas.tail.ts.net"))
+        assertEquals(Compiler.NB_TAG, kept(input(s), "www.example.org"))
+    }
+
     /** A tailnet's domain inside NetBird's stays the tailnet's, and the other way round. */
     @Test fun oneMeshesDomainInsideTheOthers() {
         fun both(nb: String, ts: String) = input(setup.copy(home = home.copy(nbSuffixAllowed = nb, tailscale = true, tsControlUrl = "https://hs.example.org", tsSuffixAllowed = ts)), suffix = ts)

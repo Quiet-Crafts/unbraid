@@ -2259,9 +2259,9 @@ class CompilerTest {
         assertEquals("reject", RoutingProbe.connect(route, dns, "com.a", "host.hs.example.com", kept = "fake"))
         // A name beside the suffix still goes by the rule's tunnel.
         assertEquals("home-wg", RoutingProbe.connect(route, dns, "com.a", "nas.example.com", kept = "fake"))
-        // Without rules of your own no such refusal is there: a setup without them compiles as it always did.
-        val plain = compile(s.copy(prefs = s.prefs.copy(dnsRules = emptyList())), tsSuffix = "hs.example.com")
-        assertTrue(plain.rules().none { r -> r["domain_suffix"]?.jsonArray.orEmpty().any { it.jsonPrimitive.content == "hs.example.com" } })
+        // Without rules of your own the app's exit never gets the name either.
+        val (plain, exits) = RoutingProbe.compiled(s.copy(prefs = s.prefs.copy(dnsRules = emptyList())), "hs.example.com")
+        assertEquals("reject", RoutingProbe.connect(exits, plain, "com.a", "host.hs.example.com", kept = "fake"))
     }
 
     /** A name a rule answers is never refused as a website's stale stand-in, though a local ending covers it too. */
