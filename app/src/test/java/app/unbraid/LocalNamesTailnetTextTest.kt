@@ -128,6 +128,18 @@ class LocalNamesTailnetTextTest {
         assertTrue(tailnetRuleLine(inside, both, on).startsWith("Answered by "))
     }
 
+    @Test fun netbirdsRuleUnderAHeadscaleDomainLeftOffIsUsed() {
+        val parent = TsDnsRoute("corp.example", listOf(srv("100.100.0.53", tailnet = true)))
+        val inside = TsDnsRoute("office.devices.corp.example", listOf(srv("100.101.0.53", tailnet = true)))
+        val outside = inside.copy(names = "other.corp.example")
+        val hs = setupWith(parent, controlUrl = "https://hs.example.org")
+        val s = hs.copy(home = hs.home.copy(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k", nbDns = listOf(inside, outside)))
+        val runs = on.copy(tsSuffix = "devices.corp.example", nb = app.unbraid.vpn.NbStatus("running"))
+        assertEquals("Answered by 100.101.0.53 · Applied", netbirdRuleLine(inside, s, runs))
+        assertEquals("Your tailnet's rule for corp.example is used instead", netbirdRuleLine(outside, s, runs))
+        assertEquals("2 rules from your NetBird network, 1 not used", app.unbraid.ui.netbirdSummary(s, runs))
+    }
+
     @Test fun aRestartingTailscaleSaysStartingNotOff() {
         // Every rule change restarts the engine: while Tailscale comes back up its rows don't say it is off.
         val server = TsDnsRoute("internal.example.net", listOf(srv("10.1.0.53", tailnet = true)))

@@ -293,6 +293,7 @@ internal fun netbirdRuleKey(route: TsDnsRoute) = "netbird:${route.servers.isEmpt
 internal fun netbirdRuleLine(route: TsDnsRoute, setup: Setup, vpn: VpnState, unusable: Set<String> = unusableRoutes(setup, vpn)): String {
     val own = setup.prefs.dnsRules.filter { Sites.under(route.names, it.names) }.maxByOrNull { it.names.length }
     val ts = tailnetRules(setup, vpn, unusable).firstOrNull { Sites.under(route.names, it.names) }
+    val carved = DnsRules.carved(setup, vpn.tsSuffix)
     return when {
         !setup.home.netbird -> "Not used while Reach your NetBird network is off"
         !setup.prefs.netbirdDns -> "Not used: the switch is off"
@@ -300,7 +301,7 @@ internal fun netbirdRuleLine(route: TsDnsRoute, setup: Setup, vpn: VpnState, unu
         !route.applies -> notApplied(route.names) ?: TS_ALREADY
         setup.home.tailscale && Compiler.tsDomains(setup.home, vpn.tsSuffix).any { Sites.under(route.names, it) } -> TS_ALREADY
         own != null -> "Your rule for ${own.names} is used instead"
-        ts != null -> "Your tailnet's rule for ${ts.names} is used instead"
+        ts != null && (carved == null || !Sites.under(route.names, carved)) -> "Your tailnet's rule for ${ts.names} is used instead"
         else -> compiledLine(route, setup, vpn, unusable, confirmed = !setup.home.nbRefused, via = DnsRules.VIA_NB)
     }
 }
