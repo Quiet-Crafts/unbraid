@@ -1333,8 +1333,9 @@ private fun SpeedAll(v: View, exits: List<Ex>, nodes: List<Ex>, setup: app.unbra
                     }
                 }
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Go(150, Ink.text, "GO", "Test ${minOf(picked.size, SpeedTest.MAX_TOGETHER)} routes together", preparing = working) {
-                        if (picked.size >= 2) { if (Unbraid.store.mlabConsent) begin() else asking = true }
+                    val ready = picked.size >= 2
+                    Go(150, if (ready) Ink.text else Ink.faint, "GO", if (ready) "Test ${picked.size} routes together" else "Tick at least two routes", preparing = working, enabled = ready) {
+                        if (Unbraid.store.mlabConsent) begin() else asking = true
                     }
                 }
                 Text(
@@ -1524,7 +1525,7 @@ private fun Reading(speed: State<Float>) {
 /** The GO button: an M3E cookie in the exit's colour. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun Go(size: Int, color: Color, text: String, label: String, preparing: Boolean = false, bloom: Boolean = false, onClick: () -> Unit) {
+private fun Go(size: Int, color: Color, text: String, label: String, preparing: Boolean = false, bloom: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     // The power button's motion, same specs: press 0.96 (fastSpatial), cookie ↔ circle while working (defaultSpatial)
     // with a loader, and one bloom in the exit's colour when a test succeeds (slowEffects, 1 → 1.22, fading out).
     val motion = MaterialTheme.motionScheme
@@ -1540,7 +1541,7 @@ private fun Go(size: Int, color: Color, text: String, label: String, preparing: 
         if (ring.value < 1f) Box(Modifier.fillMaxSize().graphicsLayer { val b = ring.value; scaleX = 1f + 0.22f * b; scaleY = scaleX; alpha = 0.7f * (1f - b) }.background(color, CircleShape))
         Box(
             Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale }.clip(MorphShape(morph, round)).background(color)
-                .clickable(source, ripple(), enabled = !preparing, onClickLabel = label, role = Role.Button, onClick = onClick).semantics { contentDescription = label },
+                .clickable(source, ripple(), enabled = enabled && !preparing, onClickLabel = label, role = Role.Button, onClick = onClick).semantics { contentDescription = label },
             contentAlignment = Alignment.Center,
         ) {
             if (preparing) LoadingIndicator(Modifier.size(side * 0.4f), color = Ink.ground)
