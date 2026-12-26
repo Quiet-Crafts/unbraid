@@ -159,6 +159,9 @@ object LinkPicker {
         providers: (String) -> Provider?,
     ): Result {
         val used = avoid.toMutableSet()
+        // The provider's own multi-hop runs on as it was built while its route still goes by it to an unchanged entry.
+        fun sameHop(r: Route, l: Link) = (l as? WgLink)?.hopEntry == null ||
+            r.viaNative && applied?.route(r.id)?.let { it.viaNative && it.via == r.via } == true && applied?.route(r.via)?.loc == setup.route(r.via)?.loc
         val out = linkedMapOf<String, Link>()
         val blocked = linkedMapOf<String, Exception>()
         for (r in setup.activeRoutes) {
@@ -187,7 +190,7 @@ object LinkPicker {
                     val previous = keep[r.id]
                     previous?.takeIf {
                         applied?.route(r.id)?.let { a -> !a.imported && a.loc == r.loc } == true && (before == now || sameProtonAccount) &&
-                            trusted(it, r, accounts, providers) && Addr.usable(it) && app.unbraid.data.AutoProtocol.matches(r, it) && disguised(setup, r, it) && (it as? WgLink)?.hopEntry == null
+                            trusted(it, r, accounts, providers) && Addr.usable(it) && app.unbraid.data.AutoProtocol.matches(r, it) && disguised(setup, r, it) && sameHop(r, it)
                     } ?: if (offline) throw when {
                         now == null -> AuthException("Sign in to ${provider?.name ?: r.loc.provider} for ${r.name}")
                         previous != null && (!suits(previous, r, providers) || sameProtonAccount && !trusted(previous, r, accounts, providers)) -> Unsuited()
@@ -219,7 +222,7 @@ object LinkPicker {
             .forEach { r -> out.remove(r.id); blocked[r.id] = unsuited(providers(r.loc.provider)?.name ?: r.loc.provider, r) }
         // The provider's own multi-hop: the exit's tunnel goes to its forwarding port at the entry's server. The entry needs
         // no tunnel of its own: its server is asked for when no app uses it. Anything missing blocks the route.
-        val bases = HashMap<String, Link>() // the exits as picked, for the fallback cache: a multi-hop is never reused
+        val bases = HashMap<String, Link>() // the exits as picked, for the fallback cache: a multi-hop is never kept there
         setup.activeRoutes.filter { it.viaNative && it.id in out }.forEach { r ->
             try {
                 val e = setup.route(r.via!!)!!
@@ -228,6 +231,8 @@ object LinkPicker {
                 val goneMsg = "${r.name}: its entry ${e.name} is on a server that's no longer offered. Choose another for ${e.name}"
                 // Found gone once, it stays gone: also while the list can't be read and the saved pin would stand in.
                 refused[e.id]?.takeIf { it is app.unbraid.data.NoLongerOffered }?.let { throw EntryGone(goneMsg, it) }
+                // Running as it was built ([sameHop]): built again only if the entry's own tunnel is on another server now.
+                if (l.hopEntry != null && (out[e.id] as? WgLink)?.server?.ip.let { it == null || it == l.hopEntry }) return@forEach
                 // Asked for only online: an offline pass blocks the route until then, never leaves it straight.
                 val entry = (out[e.id] as? WgLink)?.server ?: if (offline) throw Waiting() else try {
                     providers(e.loc.provider)!!.connect(e.loc, accounts[e.loc.provider]!!).server
@@ -255,7 +260,7 @@ object LinkPicker {
             if (why != null) { out.remove(r.id); blocked[r.id] = Fail(why) }
         }
         val remember = setup.activeRoutes.filter { !it.imported }.mapNotNull { r ->
-            (bases[r.id]?.takeIf { r.id in out } ?: out[r.id])?.takeUnless { it is WgLink && it.ssRetryPending }?.let { cacheKey(r) to it }
+            (bases[r.id]?.takeIf { r.id in out } ?: out[r.id])?.takeUnless { it is WgLink && (it.ssRetryPending || it.hopEntry != null) }?.let { cacheKey(r) to it }
         }.toMap()
         return Result(out, remember, blocked)
     }

@@ -225,7 +225,20 @@ class IvpnTest {
         val twin = setup.copy(routes = setup.routes + app.unbraid.data.Route("se2", se), apps = mapOf("x" to "nl", "y" to "se2"))
         val t = app.unbraid.vpn.LinkPicker.pick(twin, keep + ("se2" to keep.getValue("se")), twin, mapOf("ivpn" to blob), mapOf("ivpn" to blob), emptyMap(), offline = true) { Ivpn }
         assertTrue("se" in t.blocked && "se2" in t.links)
-        // Never kept: the next pick builds it again from the current Via, so a changed or removed one never lingers.
+        // Kept as it runs while nothing about it changed, also when its entry has no tunnel of its own; not saved as a fallback.
+        fun next(s: app.unbraid.data.Setup, ran: app.unbraid.data.Setup, links: Map<String, app.unbraid.data.Link>) = app.unbraid.vpn.LinkPicker.pick(s, links, ran,
+            mapOf("ivpn" to blob), mapOf("ivpn" to blob), emptyMap(), offline = true) { Ivpn }
+        val runs = next(alone, alone, mapOf("se" to l))
+        assertEquals(l, runs.links["se"])
+        assertTrue(runs.remember.isEmpty())
+        // Another entry, or two tunnels instead: never the old path.
+        assertTrue("se" in next(alone.copy(routes = listOf(setup.routes[0].copy(loc = Location("ivpn", countryCode = "US")), setup.routes[1])), alone, mapOf("se" to l)).blocked)
+        assertTrue("se" in next(alone.copy(routes = listOf(setup.routes[0], setup.routes[1].copy(viaNative = false))), alone, mapOf("se" to l)).blocked)
+        // Its entry's own tunnel moved to another server: through that one.
+        val movedTo = list.wireguard.filter { it.countryCode == "NL" }.flatMap { it.hosts }.first { it.host != l.hopEntry }
+        val moved = (keep.getValue("nl") as app.unbraid.data.WgLink).let { it.copy(server = it.server.copy(ip = movedTo.host)) }
+        assertEquals(movedTo.host, (next(setup, setup, mapOf("nl" to moved, "se" to l)).links["se"] as app.unbraid.data.WgLink).hopEntry)
+        // Never kept past its Via: the next pick builds it again from the current one, so a changed or removed one never lingers.
         val again = app.unbraid.vpn.LinkPicker.pick(setup.copy(routes = listOf(setup.routes[0], setup.routes[1].copy(via = null, viaNative = false))), keep + ("se" to l), setup,
             mapOf("ivpn" to blob), mapOf("ivpn" to blob), emptyMap(), offline = true) { Ivpn }
         assertTrue("se" in again.blocked || (again.links["se"] as? app.unbraid.data.WgLink)?.hopEntry == null)
