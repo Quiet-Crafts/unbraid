@@ -1459,20 +1459,21 @@ private fun TestProgress(elapsedMs: Long, color: Color, status: String) {
 /** A finished run's exits: download, upload and ping with the M-Lab server each used; one that stopped, in red. */
 @Composable
 private fun LegRows(legs: List<SpeedTest.Leg>, ex: (String) -> Ex?, setup: app.unbraid.data.Setup) {
-    Row(Modifier.padding(start = 24.dp, end = Gutter + 16.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    HistoryRow(Modifier.padding(horizontal = Gutter + 16.dp).padding(top = 12.dp, bottom = 8.dp), label = {
         Text("EACH EXIT", style = Type.overline, color = Ink.dim, modifier = Modifier.weight(1f))
+    }) {
         HistoryCols({ Icon(Icons.down, null, Modifier.size(14.dp), tint = Ink.dim) }, { Icon(Icons.up, null, Modifier.size(14.dp), tint = Ink.dim) }, { Text("ms", style = Type.small, color = Ink.dim) })
     }
     Column(Modifier.padding(horizontal = Gutter), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         legs.forEachIndexed { i, l ->
             val shape = groupShape(i, legs.size)
-            Row(Modifier.fillMaxWidth().clip(shape).then(if (l.error != null) Modifier.border(1.dp, Ink.tint(Ink.bad, 0.4f), shape) else Modifier.background(Ink.surface)).padding(horizontal = 16.dp, vertical = 10.dp).semantics(mergeDescendants = true) {},
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            HistoryRow(Modifier.fillMaxWidth().clip(shape).then(if (l.error != null) Modifier.border(1.dp, Ink.tint(Ink.bad, 0.4f), shape) else Modifier.background(Ink.surface)).padding(horizontal = 16.dp, vertical = 10.dp).semantics(mergeDescendants = true) {}, label = {
                 Chip(ex(l.exit))
                 Column(Modifier.weight(1f)) {
                     Text(ex(l.exit)?.name ?: l.exit, style = Type.body, color = Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(l.error ?: "M-Lab ${l.server?.city.orEmpty()}${if (l.missing) " (nearest)" else ""}", style = Type.caption.copy(fontSize = 12.sp), color = if (l.error != null) Ink.bad else Ink.dim)
                 }
+            }) {
                 if (l.error == null) HistoryCols(
                     { Text(l.down?.let(::mbps) ?: "—", style = Type.code.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium), color = Ink.text) },
                     { Text(l.up?.let(::mbps) ?: "—", style = Type.code.copy(fontSize = 13.sp), color = Ink.text) },
@@ -1636,9 +1637,10 @@ private fun History(v: View, go: (String?) -> Unit, from: String? = null) {
             else if (tests.isEmpty()) Empty("No speed tests yet.")
         }
         if (tests.isNotEmpty()) item(key = "label") {
-            // Column heads over the three numbers, aligned with the rows' first line.
-            Row(Modifier.padding(start = 24.dp, end = Gutter + 16.dp, top = 20.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Headings use the same space as the readings.
+            HistoryRow(Modifier.padding(horizontal = Gutter + 16.dp).padding(top = 20.dp, bottom = 8.dp), label = {
                 Text("ALL TESTS", style = Type.overline, color = Ink.dim, modifier = Modifier.weight(1f))
+            }) {
                 HistoryCols({ Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.down, null, Modifier.size(14.dp), tint = Ink.dim); Text("Mbps", style = Type.small, color = Ink.dim) } },
                     { Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.up, null, Modifier.size(14.dp), tint = Ink.dim); Text("Mbps", style = Type.small, color = Ink.dim) } },
                     { Text("ping", style = Type.small, color = Ink.dim) })
@@ -1648,15 +1650,16 @@ private fun History(v: View, go: (String?) -> Unit, from: String? = null) {
             val t = shown[i]
             val ex = v.exits[t.exit]
             val together = if (t.exit == SpeedTest.ALL) tests.filter { it.grp == t.grp && it.exit != SpeedTest.ALL } else emptyList()
-            // Two lines: when and the numbers, then the whole VPN server name across the row, never cut short.
+            // Keep the whole VPN server name across the row.
             Column(
                 Modifier.padding(horizontal = Gutter, vertical = 1.dp).fillMaxWidth().clip(groupShape(i, shown.size)).background(Ink.surface)
                     .padding(horizontal = 16.dp, vertical = 12.dp).semantics(mergeDescendants = true) {},
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                HistoryRow(label = {
                     if (t.exit == SpeedTest.ALL) Code("ALL", Ink.text) else Chip(ex)
                     Text(t.at.local(f), style = Type.body, color = Ink.text, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }) {
                     HistoryCols({ Text(mbps(t.down), style = Type.code.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium), color = Ink.text) },
                         { Text(mbps(t.up), style = Type.code.copy(fontSize = 14.sp), color = Ink.text) },
                         { Text(if (t.idle > 0) "${t.idle}" else "—", style = Type.code.copy(fontSize = 14.sp), color = Ink.dim) })
@@ -1664,9 +1667,10 @@ private fun History(v: View, go: (String?) -> Unit, from: String? = null) {
                 if (t.exit == SpeedTest.ALL) {
                     Text("${t.n} routes together", style = Type.caption.copy(fontSize = 13.sp, lineHeight = 18.sp), color = Ink.dim)
                     together.forEach { m ->
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        HistoryRow(label = {
                             Chip(v.exits[m.exit])
                             Text(v.exits[m.exit]?.name ?: m.exit, style = Type.caption.copy(fontSize = 13.sp), color = Ink.dim, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }) {
                             HistoryCols({ Text(mbps(m.down), style = Type.code.copy(fontSize = 13.sp), color = Ink.text) }, { Text(mbps(m.up), style = Type.code.copy(fontSize = 13.sp), color = Ink.text) },
                                 { Text("${m.idle}", style = Type.code.copy(fontSize = 13.sp), color = Ink.dim) })
                         }
@@ -1683,10 +1687,28 @@ private fun History(v: View, go: (String?) -> Unit, from: String? = null) {
  */
 internal fun historyBest(tests: List<Stats.Test>): Stats.Test? = tests.filter { it.exit != SpeedTest.ALL }.maxByOrNull { it.down }
 
+/** Keep the three readings together under the label at large font sizes or in a narrow pane. */
+@Composable
+private fun HistoryRow(modifier: Modifier = Modifier, label: @Composable RowScope.() -> Unit, readings: @Composable () -> Unit) =
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val scale = LocalDensity.current.fontScale
+        if (scale > 1f || maxWidth < 280.dp) {
+            Column {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), content = label)
+                readings()
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), content = label)
+                Box(Modifier.widthIn(max = 168.dp)) { readings() }
+            }
+        }
+    }
+
 /** History's three number columns, right-aligned so heads and values line up. */
 @Composable
 private fun HistoryCols(down: @Composable () -> Unit, up: @Composable () -> Unit, ms: @Composable () -> Unit) = Row(verticalAlignment = Alignment.CenterVertically) {
-    listOf(56.dp to down, 56.dp to up, 44.dp to ms).forEach { (w, c) -> Box(Modifier.width(w), Alignment.CenterEnd) { c() } }
+    listOf(39f to down, 35f to up, 26f to ms).forEach { (w, c) -> Box(Modifier.weight(w), Alignment.CenterEnd) { c() } }
 }
 
 // ---- off, paused, consent --------------------------------------------------------------------------------------
