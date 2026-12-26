@@ -224,7 +224,7 @@ internal fun rememberNbSaved(ui: Ui, home: app.unbraid.data.Home): app.unbraid.v
 }
 
 /** Under the sign-in code: what to do if the page differs, and ([letOut]) that the browser skips the VPN meanwhile. */
-internal fun nbCodeNote(letOut: Boolean) = "If it shows a different code, cancel the sign-in." + if (letOut) " Your browser connects directly until you're signed in." else ""
+internal fun nbCodeNote(letOut: Boolean) = "If the page asks for a code, enter this one. If it shows a different code, cancel the sign-in." + if (letOut) " Your browser connects directly until you're signed in." else ""
 
 /** The collapsed line, and the row, for device names under [domain]; [on]: the user allowed it. */
 internal fun nbDomainSummary(domain: String, on: Boolean) = "Device names under $domain · ${if (on) "On" else "Off"}"
@@ -906,7 +906,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 if (code != null) {
                     item {
                         Column(Modifier.padding(horizontal = Gutter).fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Ink.hero).padding(20.dp).semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("THE PAGE MUST SHOW", style = Type.overline, color = Ink.dim)
+                            Text("SIGN-IN CODE", style = Type.overline, color = Ink.dim)
                             Text(code.code, style = Type.code.copy(fontSize = 32.sp, lineHeight = 40.sp, letterSpacing = 2.sp), color = Ink.text)
                             Text(nbCodeNote(home.nbSignInApp != null), style = Type.sub, color = Ink.dim)
                         }

@@ -176,7 +176,7 @@ class SettingsTextsTest {
     @Test fun netbirdPageAndCodeNotes() {
         for (ready in listOf(false, true)) assertTrue(app.unbraid.ui.nbPageNote(ready).startsWith("This feature is new and experimental. "))
         assertTrue("Routes" in app.unbraid.ui.nbPageNote(true))
-        assertEquals("If it shows a different code, cancel the sign-in.", app.unbraid.ui.nbCodeNote(false))
+        assertEquals("If the page asks for a code, enter this one. If it shows a different code, cancel the sign-in.", app.unbraid.ui.nbCodeNote(false))
         assertTrue(app.unbraid.ui.nbCodeNote(true).endsWith("connects directly until you're signed in."))
     }
 

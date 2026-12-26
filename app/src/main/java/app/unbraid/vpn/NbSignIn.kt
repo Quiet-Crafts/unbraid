@@ -22,7 +22,7 @@ object NbSignIn {
     /** NetBird's own management server, used while the user set none. */
     const val CLOUD = "https://api.netbird.io"
 
-    /** One sign-in: [page] once the server gave it, [code] what that page must show ("" = none), [opened] once shown, [error] why it ended. */
+    /** One sign-in: [page] once the server gave it, [code] what to enter or check there ("" = none), [opened] once shown, [error] why it ended. */
     data class State(val page: String? = null, val code: String = "", val opened: Boolean = false, val error: String? = null) {
         val waiting get() = error == null
     }
