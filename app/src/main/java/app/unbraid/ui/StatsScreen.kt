@@ -803,6 +803,8 @@ private fun Journal(v: View, go: (String?) -> Unit) {
     val spans by produceState(emptyList<Triple<Long, Long, Boolean>>(), day, v) { value = withContext(Dispatchers.IO) { Stats.read { Stats.spans(dayStart, dayEnd) }.orEmpty() } }
     val dayLen = (dayEnd - dayStart).toFloat()
     val on = spans.filter { !it.third }
+    val pauses = spans.filter { it.third }
+    val pause = if (pauses.size == 1) "pause" else "pauses"
     val goodDays = v.week.count { it >= 4f }
     val hasNext = v.heat.getOrNull(day + 1)?.let { it >= 0 } == true
     Section("journal", "Last 13 weeks", "Journal", back = { go(null) }) {
@@ -825,22 +827,22 @@ private fun Journal(v: View, go: (String?) -> Unit) {
         item(key = "timeline") {
             Column(Modifier.padding(horizontal = Gutter).clip(RoundedCornerShape(24.dp)).background(Ink.surface).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Timeline(spans.map { (a, b, p) -> Triple((a - dayStart) / dayLen, (b - dayStart) / dayLen, p) },
-                    "${hm(on.sumOf { it.second - it.first })} connected, ${spans.count { it.third }} pauses")
+                    "${hm(on.sumOf { it.second - it.first })} connected, ${pauses.size} $pause")
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { listOf("00", "06", "12", "18", "24").forEach { Text(it, style = Type.code.copy(fontSize = 12.sp), color = Ink.dim) } }
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) { listOf(Ink.good to "Connected", Ink.accent to "Paused", Ink.surfaceTop to "Off").forEach { (c, t) -> Legend2(c, t) } }
             }
         }
         item(key = "facts") {
-            Row(Modifier.padding(Gutter), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val pauses = spans.filter { it.third }
+            androidx.compose.foundation.layout.FlowRow(Modifier.padding(Gutter), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(
                     hmParts(on.sumOf { it.second - it.first }) to "connected",
                     hmParts(on.maxOfOrNull { it.second - it.first } ?: 0) to "longest",
-                    listOf("${pauses.size}" to "") to if (pauses.isEmpty()) "pauses" else "pauses · ${hm(pauses.sumOf { it.second - it.first })}",
+                    listOf("${pauses.size}" to "") to if (pauses.isEmpty()) pause else "$pause · ${hm(pauses.sumOf { it.second - it.first })}",
                 ).forEach { (a, b) ->
-                    Column(Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(Ink.surface).padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    val card = if (LocalDensity.current.fontScale >= 1.5f) Modifier.fillMaxWidth() else Modifier.weight(1f)
+                    Column(card.clip(RoundedCornerShape(20.dp)).background(Ink.surface).padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Num(a, 20)
-                        Text(b, style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim, maxLines = 2)
+                        Text(b, style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim)
                     }
                 }
             }
