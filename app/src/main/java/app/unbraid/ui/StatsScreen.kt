@@ -86,6 +86,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -628,10 +630,12 @@ private fun Usage(v: View, p: Period, periodPicker: LazyListScope.() -> Unit, go
         bytes(v.total.total).let { (n, u) ->
             Hero("${p.label} · per ${if (p == Period.Day) "hour" else "day"}", n, u, "↓ ${bytesText(v.total.down)} down · ↑ ${bytesText(v.total.up)} up", if (p == Period.Day) "now ${bytesText(sel)}" else "today ${bytesText(sel)}", subLines = 1) {
                 // How much, when: neutral bars (which exit is Flows' subject, in the exits' colours).
-                StackedBars(
-                    v.columns.map { c -> listOf((c.values.sumOf { it.total } / div).toFloat() to Ink.text.copy(alpha = 0.75f)) },
-                    v.labels, cap.toFloat(), "${scaleText(cap.toFloat())} $unit", dataSummary(if (p == Period.Day) "hour" else "day", v.columns.map { c -> c.values.sumOf { it.total } }, v.selected, ::bytesText), v.selected,
-                )
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    StackedBars(
+                        v.columns.map { c -> listOf((c.values.sumOf { it.total } / div).toFloat() to Ink.text.copy(alpha = 0.75f)) },
+                        v.labels, cap.toFloat(), "${scaleText(cap.toFloat())} $unit", dataSummary(if (p == Period.Day) "hour" else "day", v.columns.map { c -> c.values.sumOf { it.total } }, v.selected, ::bytesText), v.selected,
+                    )
+                }
             }
         }
     }
@@ -683,9 +687,11 @@ private fun Live(v: View, go: (String?) -> Unit) {
             val maxTotal = (0 until 60).maxOfOrNull { i -> ids.sumOf { (down[it]?.get(i) ?: 0f).toDouble() } } ?: 0.0
             val cap = niceCeil(maxTotal / 1e6).coerceAtLeast(1.0).toFloat()
             Hero("Download · now", rate(live.downNow).first, rate(live.downNow).second, "↑ ${rate(live.upNow).let { "${it.first} ${it.second}" }} upload · every second") {
-                LiveArea(ids.map { id -> down.getValue(id).let { a -> FloatArray(a.size) { a[it] / 1e6f } } to (v.exits[id]?.color ?: Ink.faint) }, cap, "Mbps",
-                    "Download per route, last minute: " + ids.joinToString { "${v.exits[it]?.name ?: it}: ${liveSummary(down.getValue(it))}" })
-                Row(Modifier.fillMaxWidth().padding(end = 24.dp)) { listOf("−60s", "−30s", "now").forEachIndexed { i, t -> Text(t, style = Type.code.copy(fontSize = 12.sp), color = Ink.dim, modifier = Modifier.weight(1f), textAlign = when (i) { 0 -> TextAlign.Start; 1 -> TextAlign.Center; else -> TextAlign.End }) } }
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    LiveArea(ids.map { id -> down.getValue(id).let { a -> FloatArray(a.size) { a[it] / 1e6f } } to (v.exits[id]?.color ?: Ink.faint) }, cap, "Mbps",
+                        "Download per route, last minute: " + ids.joinToString { "${v.exits[it]?.name ?: it}: ${liveSummary(down.getValue(it))}" })
+                    Row(Modifier.fillMaxWidth().padding(end = 24.dp)) { listOf("−60s", "−30s", "now").forEachIndexed { i, t -> Text(t, style = Type.code.copy(fontSize = 12.sp), color = Ink.dim, modifier = Modifier.weight(1f), textAlign = when (i) { 0 -> TextAlign.Start; 1 -> TextAlign.Center; else -> TextAlign.End }) } }
+                }
             }
         }
         item(key = "perLabel") { SectionLabel("Per route · last minute") }
@@ -873,9 +879,11 @@ private fun Journal(v: View, go: (String?) -> Unit) {
         }
         item(key = "timeline") {
             Column(Modifier.padding(horizontal = Gutter).clip(RoundedCornerShape(24.dp)).background(Ink.surface).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Timeline(spans.map { (a, b, p) -> Triple((a - dayStart) / dayLen, (b - dayStart) / dayLen, p) },
-                    "${hm(on.sumOf { it.second - it.first })} connected, ${pauses.size} $pause")
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { listOf("00", "06", "12", "18", "24").forEach { Text(it, style = Type.code.copy(fontSize = 12.sp), color = Ink.dim) } }
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Timeline(spans.map { (a, b, p) -> Triple((a - dayStart) / dayLen, (b - dayStart) / dayLen, p) },
+                        "${hm(on.sumOf { it.second - it.first })} connected, ${pauses.size} $pause")
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { listOf("00", "06", "12", "18", "24").forEach { Text(it, style = Type.code.copy(fontSize = 12.sp), color = Ink.dim) } }
+                }
                 androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Legend2("Connected", false); Legend2("Paused", true); Legend2("Off", null)
                 }
