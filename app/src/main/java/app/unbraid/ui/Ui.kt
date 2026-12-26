@@ -15,6 +15,8 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -1101,6 +1103,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     private fun loadApps() = (++appsAsked).let { n -> viewModelScope.launch {
         val self = getApplication<Application>().packageName
         val listedAt = System.currentTimeMillis()
+        val versions = HashMap<String, Long>()
         // A failed read keeps the list's entries and order, but clears their identities.
         val (list, known) = withContext(Dispatchers.IO) {
             runCatching {
@@ -1112,6 +1115,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
                 online.mapNotNull { info ->
                     val a = info.applicationInfo ?: return@mapNotNull null
                     if (a.packageName == self || a.flags and ApplicationInfo.FLAG_INSTALLED == 0) return@mapNotNull null
+                    versions[a.packageName] = info.lastUpdateTime
                     AppInfo(a.packageName, a.loadLabel(pm).toString(), a.flags and ApplicationInfo.FLAG_SYSTEM != 0 && pm.getLaunchIntentForPackage(a.packageName) == null,
                         a.uid, runCatching { AppIdentity.from(info) }.getOrNull(), info.firstInstallTime.takeIf { it > 0 })
                 }.sortedBy { it.label.lowercase() } to knownApps(all.map { it.packageName }, archived)
@@ -1132,6 +1136,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         val read = { pkg: String -> observed[pkg] ?: InstallState.Unknown }
         if (keepKnown(store.setup.value, known, listedAt, observed = read) != store.setup.value)
             store.edit { keepKnown(it, known, listedAt, observed = read) }
+        iconVersions = versions
         _apps.value = list
         withContext(Dispatchers.IO) { store.refreshAppSigners { online[it]?.identity } }
     } }
@@ -1163,10 +1168,12 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         }.also { job -> job.invokeOnCompletion { photo?.close() } }
     }
 
-    private val icons = LruCache<String, Bitmap>(200)
+    internal var iconVersions by mutableStateOf<Map<String, Long>>(emptyMap())
+        private set
+    private val icons = LruCache<Pair<String, Long?>, Bitmap>(200)
 
-    suspend fun icon(pkg: String): Bitmap? = icons.get(pkg) ?: withContext(Dispatchers.IO) {
-        runCatching { pm.getApplicationIcon(pkg).toBitmap(96, 96) }.getOrNull()?.also { icons.put(pkg, it) }
+    suspend fun icon(pkg: String, version: Long?): Bitmap? = icons.get(pkg to version) ?: withContext(Dispatchers.IO) {
+        runCatching { pm.getApplicationIcon(pkg).toBitmap(96, 96) }.getOrNull()?.also { icons.put(pkg to version, it) }
     }
 
     // ---- connection ----

@@ -60,6 +60,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.flow.MutableSharedFlow
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -366,7 +367,10 @@ fun ToneDot(tone: Tone) = Box(Modifier.size(10.dp).clip(androidx.compose.foundat
 /** App icon, loaded off the main thread and cached. Falls back to an initial on a tinted tile. */
 @Composable
 fun AppIcon(ui: Ui, pkg: String, label: String, size: Dp = 40.dp) {
-    val bmp by produceState<android.graphics.Bitmap?>(null, pkg) { value = ui.icon(pkg) }
+    val version = ui.iconVersions[pkg]
+    val bmp by key(pkg, version) {
+        produceState<android.graphics.Bitmap?>(null) { value = ui.icon(pkg, version) }
+    }
     Box(Modifier.size(size).clip(RoundedCornerShape(size * 0.32f)).background(Ink.surfaceTop), contentAlignment = Alignment.Center) {
         bmp?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize()) }
             ?: Text(label.take(1).uppercase(), style = Type.title, color = Ink.dim)
