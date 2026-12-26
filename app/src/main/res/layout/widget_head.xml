@@ -46,11 +46,16 @@
 
             <TextView
                 android:id="@+id/over"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+                android:layout_width="0dp"
+                android:layout_height="18dp"
                 android:layout_marginStart="5dp"
+                android:layout_weight="1"
+                android:autoSizeTextType="uniform"
+                android:autoSizeMinTextSize="7dp"
+                android:autoSizeMaxTextSize="10dp"
                 android:ellipsize="end"
                 android:fontFamily="monospace"
+                android:gravity="center_vertical"
                 android:includeFontPadding="false"
                 android:letterSpacing="0.08"
                 android:maxLines="1"
@@ -61,9 +66,11 @@
 
         <TextView
             android:id="@+id/head"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="1dp"
+            android:layout_width="match_parent"
+            android:layout_height="29dp"
+            android:autoSizeTextType="uniform"
+            android:autoSizeMinTextSize="12dp"
+            android:autoSizeMaxTextSize="24dp"
             android:fontFamily="sans-serif-condensed"
         android:textStyle="bold"
             android:includeFontPadding="false"

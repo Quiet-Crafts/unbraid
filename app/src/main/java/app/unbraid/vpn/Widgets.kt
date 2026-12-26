@@ -257,7 +257,7 @@ object Widgets {
         Phase.Off -> if (g.protects) "Not protected" else "Off"
     }
 
-    /** The line above the headline and its colour; [short] where the profile and Tailscale share the line. */
+    /** The line above the headline and its colour; [short] where the profile, Tailscale or NetBird share the line. */
     private fun status(ctx: Context, g: Glance, short: Boolean): Pair<String, Int> = when (g.phase) {
         Phase.On -> when {
             g.held -> "Settings won't open" to BAD
@@ -393,7 +393,7 @@ object Widgets {
     }
 
     private fun board(ctx: Context, g: Glance, @Suppress("UNUSED_PARAMETER") height: Int) = RemoteViews(ctx.packageName, R.layout.widget_board).apply {
-        head(ctx, g, act(g), short = false, tag = false)
+        head(ctx, g, act(g), short = g.ts != Glance.Ts.None, tag = false)
         route(ctx, g, g.default ?: WidgetRoute("", "Not set", 0, 0, direct = true, live = false, failing = false), word = false)
         val items = RemoteViews.RemoteCollectionItems.Builder().setHasStableIds(true).setViewTypeCount(1)
         g.others.forEachIndexed { i, r ->
