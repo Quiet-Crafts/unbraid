@@ -2195,6 +2195,18 @@ class CompilerTest {
         assertEquals(Compiler.TS_TAG, RoutingProbe.connect(route, dns, "com.a", "ok.ads.example", kept = "fake"))
     }
 
+    /** A website a rule answers under a blocked one can itself have a blocked website under it. */
+    @Test fun nestedWebsiteRulesKeepTheirOrder() {
+        val s = ruled(DnsRule("home.example.org", "192.168.1.1", "ts"), sites = mapOf(
+            "example.org" to app.unbraid.data.BLOCK, "home.example.org" to DIRECT, "ads.home.example.org" to app.unbraid.data.BLOCK))
+        val (dns, route) = RoutingProbe.compiled(s, null)
+        for (name in listOf("example.org", "ads.home.example.org", "x.ads.home.example.org")) {
+            assertEquals(name, "reject", RoutingProbe.lookup(dns, "com.a", name, "A"))
+            assertEquals(name, "reject", RoutingProbe.connect(route, dns, "com.a", name, kept = "fake"))
+        }
+        assertEquals(Compiler.TS_TAG, RoutingProbe.connect(route, dns, "com.a", "box.home.example.org"))
+    }
+
     /** A website under a blocked one whose route can't run is no exception: a rule above it never lifts the block. */
     @Test fun aBlockedWebsitesUnrunnableExceptionStaysRefused() {
         val s = ruled(DnsRule("example", "192.168.1.1", "ts"), sites = mapOf("ads.example" to app.unbraid.data.BLOCK, "ok.ads.example" to "gone"))

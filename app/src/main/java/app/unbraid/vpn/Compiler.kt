@@ -548,6 +548,9 @@ object Compiler {
             else obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(obj(*match(names)), obj(*match(own), "invert" to true))), "action" to "reject")
         } }
 
+        // A routed exception separates two blocks even where a DNS rule answers it: the block under it has no such exception.
+        @OptIn(SavedSites::class) val blocks = Sites.runs(s.sites).filter { it.first == BLOCK }.map { banned(it.second) }
+
         return buildJsonObject {
             putJsonObject("log") { put("level", "warn"); put("timestamp", false) }
             putJsonObject("dns") {
@@ -604,7 +607,7 @@ object Compiler {
                     if (socksCompanions.isNotEmpty() && nbNames != null)
                         add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(obj("package_name" to companionPackages), nbNames)), "action" to "reject"))
                     if (socksCompanions.isNotEmpty()) add(obj("package_name" to companionPackages, "server" to "local"))
-                    for ((id, names) in runs) if (id == BLOCK) add(banned(names))
+                    blocks.forEach { add(it) }
                     // The tailnet's own names, and NetBird's, come before any rule's: a MagicDNS suffix a rule's ending covers
                     // (a Headscale suffix under a rule for the name above it) stays with the tailnet, which answers those names
                     // already. Every name under NetBird's domain too, a peer's or not: one it doesn't know has no address, and
@@ -861,7 +864,7 @@ object Compiler {
                     val signIn = { id: String -> if (s.route(id)?.nbExit != null) nbLogin else emptyList() }
                     // A blocked website's names are refused before any rule for your own names has its say: one under it
                     // stays refused, its names with a route of their own aside (they reach their own rule below).
-                    if (ruled) for ((id, names) in runs) if (id == BLOCK) add(JsonObject(banned(names) + ("no_drop" to JsonPrimitive(true))))
+                    if (ruled) for (block in blocks) add(JsonObject(block + ("no_drop" to JsonPrimitive(true))))
                     // The tailnet's names are the tailnet's to answer, its own lookup rule above any rule of yours: a
                     // stand-in an app kept for one is refused, so the app looks the name up again instead of reaching it
                     // through a rule's tunnel (a Headscale suffix under a rule for the name above it).
