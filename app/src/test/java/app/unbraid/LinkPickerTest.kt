@@ -451,8 +451,6 @@ class LinkPickerTest {
         // The service remembers a server no longer offered by the same key, so a later pick doesn't block the namesake either.
         assertTrue(LinkPicker.pinKey("airvpn", pin("Aladfar").pinned!!) != LinkPicker.pinKey("airvpn", pin("Aquila").pinned!!))
         assertEquals(LinkPicker.pinKey("nord", a), LinkPicker.pinKey("nord", a.copy(name = "renamed")))
-        val vpn = java.io.File("src/main/java/app/unbraid/vpn/UnbraidVpn.kt").readText()
-        assertEquals(2, Regex("""LinkPicker\.goneKey\(""").findAll(vpn).count())
         // Gone for its protocol only: a Nord server missing from one protocol's list leaves routes on another running.
         val nord = Location("nord", pinned = a)
         assertTrue(LinkPicker.goneKey(nord.copy(protocol = "wireguard_udp")) != LinkPicker.goneKey(nord.copy(protocol = "openvpn_udp")))

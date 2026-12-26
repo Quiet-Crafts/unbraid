@@ -1873,20 +1873,24 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // The entry of a one-tunnel multi-hop too: it isn't an active route, but its server is used.
         val routes = setup.activeRoutes.let { a -> (a + a.filter { it.viaNative }.mapNotNull { setup.route(it.via) }).distinct() }
         return routes.filter { !it.imported }.mapNotNull { r ->
-            (refusals[r.loc.provider]?.second ?: LinkPicker.goneKey(r.loc)?.let { gone[it] })?.let { r.id to it }
+            (refusals[r.loc.provider]?.second ?: goneKey(r.loc, accounts)?.let { gone[it] })?.let { r.id to it }
         }.toMap()
     }
 
     private fun noteRefusals(setup: Setup, accounts: Map<String, String>, r: LinkPicker.Result) = r.blocked.forEach { (id, e) ->
         setup.route(id)?.takeIf { !it.imported }?.let {
             if (e is AuthException) refusals = refusals + (it.loc.provider to (accounts[it.loc.provider] to e))
-            if (e is app.unbraid.data.NoLongerOffered) LinkPicker.goneKey(it.loc)?.let { k -> gone = gone + (k to e) }
-            if (e is LinkPicker.EntryGone) setup.route(it.via)?.loc?.let(LinkPicker::goneKey)?.let { k -> gone = gone + (k to e.gone) }
+            if (e is app.unbraid.data.NoLongerOffered) goneKey(it.loc, accounts)?.let { k -> gone = gone + (k to e) }
+            if (e is LinkPicker.EntryGone) setup.route(it.via)?.loc?.let { l -> goneKey(l, accounts) }?.let { k -> gone = gone + (k to e.gone) }
         }
     }
 
-    /** Pinned servers ([LinkPicker.pinKey]) their provider's list no longer has, while connected. */
-    private var gone: Map<String, Exception> = emptyMap()
+    /** Pinned servers ([goneKey]) their provider's list no longer has, while connected. */
+    private var gone: Map<Pair<String, String?>, Exception> = emptyMap()
+
+    /** [LinkPicker.goneKey]; on Proton's own list with the account, which changes with that list: it leaves out a server that is down, until it is back. */
+    private fun goneKey(l: app.unbraid.data.Location, accounts: Map<String, String>) =
+        LinkPicker.goneKey(l)?.let { it to accounts[l.provider].takeIf { l.isProton && l.group == app.unbraid.data.PROTON_DIRECT } }
 
     /** Tailscale gave a sign-in link and waits for the user ([Compiler.Input.tsLoginPending]). */
     @Volatile private var tsLoginPending = false
