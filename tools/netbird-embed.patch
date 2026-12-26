@@ -1,9 +1,9 @@
 diff --git a/client/embed/dns.go b/client/embed/dns.go
 new file mode 100644
-index 0000000..c12cb0f
+index 0000000..32740aa
 --- /dev/null
 +++ b/client/embed/dns.go
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,95 @@
 +package embed
 +
 +import (
@@ -49,9 +49,6 @@ index 0000000..c12cb0f
 +		return nil
 +	}
 +	var routes []DNSRoute
-+	// A name with a nameserver group is the group's, records of that very name left out: a group answers the names
-+	// under it too.
-+	seen := map[string]bool{}
 +	for _, group := range config.GetNameServerGroups() {
 +		var servers []netip.AddrPort
 +		for _, ns := range group.GetNameServers() {
@@ -67,11 +64,12 @@ index 0000000..c12cb0f
 +			servers = []netip.AddrPort{{}}
 +		}
 +		for _, domain := range group.GetDomains() {
-+			seen[recordName(domain)] = true
 +			routes = append(routes, DNSRoute{Domain: domain, Servers: servers})
 +		}
 +	}
-+	// By record, not by zone: a zone may be a public domain with a few names of its own in it.
++	// By record, not by zone: a zone may be a public domain with a few names of its own in it. A record of a group's very
++	// name is listed too: it answers that name alone, the group the names under it.
++	seen := map[string]bool{}
 +	for _, zone := range config.GetCustomZones() {
 +		for _, record := range zone.GetRecords() {
 +			if name := recordName(record.GetName()); !peers[name] && !seen[name] {
@@ -499,10 +497,10 @@ index 0000000..c5d6158
 +}
 diff --git a/client/embed/running_test.go b/client/embed/running_test.go
 new file mode 100644
-index 0000000..db2542d
+index 0000000..b32d934
 --- /dev/null
 +++ b/client/embed/running_test.go
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,120 @@
 +package embed
 +
 +import (
@@ -602,8 +600,8 @@ index 0000000..db2542d
 +}
 +
 +// A server that can't be used keeps its place, so a group is never listed without any (that is a record NetBird
-+// answers); and a group wins over a record of its own name, which covers that name alone.
-+func TestDNSRoutesUnusableAndShadowed(t *testing.T) {
++// answers); and a record of a group's very name is listed beside it: it covers that name alone, the group those under it.
++func TestDNSRoutesUnusableAndShared(t *testing.T) {
 +	config := &mgmProto.DNSConfig{
 +		ServiceEnable: true,
 +		CustomZones:   []*mgmProto.CustomZone{{Domain: "corp.lan", Records: []*mgmProto.SimpleRecord{{Name: "corp.lan."}, {Name: "shut.lan."}}}},
@@ -619,6 +617,8 @@ index 0000000..db2542d
 +		{Domain: "shut.lan", Servers: []netip.AddrPort{{}, {}}},
 +		{Domain: "odd.lan", Servers: []netip.AddrPort{{}, {}, {}, netip.MustParseAddrPort("10.1.0.54:53")}},
 +		{Domain: "none.lan", Servers: []netip.AddrPort{{}}},
++		{Domain: "corp.lan"},
++		{Domain: "shut.lan"},
 +	}, dnsRoutes(config, map[string]bool{}))
 +}
 diff --git a/client/embed/signin.go b/client/embed/signin.go
