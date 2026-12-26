@@ -263,7 +263,7 @@ Yes, alone, with a VPN or next to Tailscale. In **Settings > NetBird**, sign in 
 If you run your own NetBird server, choose it first; browser sign-in works there if your server offers it. Apps routed
 through unbraid then reach your NetBird peers by address and by name, and the private networks behind your routing
 peers. Networks shared by domain name only, or with public addresses, aren't reached yet. A NetBird exit node can be a
-route's exit. All NetBird routes share one exit node.
+route's exit. All NetBird routes in a profile share one exit node.
 
 NetBird answers every name under its own domains, such as netbird.cloud. If a server of your own uses another domain,
 NetBird answers names there only after you allow it in **Settings > NetBird > Advanced settings**. A network you set up

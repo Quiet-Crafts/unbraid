@@ -53,6 +53,7 @@ import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Limits
 import app.unbraid.data.Setup
+import app.unbraid.data.Store
 import app.unbraid.data.MAX_PROFILES
 import app.unbraid.vpn.Profiles
 import app.unbraid.data.WgConf
@@ -186,14 +187,72 @@ internal fun Setup.allowsLocalProxy(target: String?, proxyPackage: String? = nul
 /** Said while a device signed out of here is still listed there. */
 private const val NB_LEFT = "Couldn't remove this phone from your NetBird network. Remove it in the NetBird dashboard."
 
+/** Picking the same node again keeps the name the user gave this route. */
+internal fun Route.nbNode(exit: String, name: String) = if (nbExit == exit) this else copy(nbExit = exit, nbName = name)
+
 /** The NetBird routes the picker says will change. A route only another profile lists stays there. */
 internal fun Setup.nbReplacements(target: String, draft: String?): List<Route> {
     val listed = offered(draft).filter { it.nbExit != null }
-    if (draft != null) return listed // draftNbExit gives the profile its own copies of shared routes
+    if (draft != null) return listed // pickNbExit gives the profile its own copies of shared routes
     val active = activeRoutes.filter { it.nbExit != null && it in listed }
     // Editing an idle route changes it alone. Adding a route reuses an idle one when none is in use.
     listed.firstOrNull { it.id == target && it !in active }?.let { return listOf(it) }
     return active.ifEmpty { listed.take(1) }
+}
+
+/** Unique even for two routes added in the same millisecond (ids key the route lists). */
+private fun Setup.newId() = generateSequence { "r" + java.util.UUID.randomUUID().toString().take(8) }.first { id -> routes.none { it.id == id } }
+private fun nextHue(s: Setup) = (0..6).firstOrNull { h -> s.routes.none { it.hue == h } } ?: s.routes.size
+
+private fun Setup.blankRoute(id: String) = route(id)?.copy(loc = Location(), wg = null, ovpn = null, ss = null, socks5 = null, tsExit = null, tsName = null, nbExit = null, nbName = null, own = null, keyless = false) ?: Route(id, hue = nextHue(this))
+
+private fun Setup.sharedRoute(d: String, id: String) = activeRoutes.any { it.id == id } || id in added || saved.any { it.name != d && id in it.own }
+
+private fun Setup.copyRoute(d: String, id: String, copy: String): Setup {
+    val r = route(id) ?: return this
+    return this.copy(routes = routes + r.copy(id = copy, hue = nextHue(this))).editing(d) { p ->
+        p.copy(defaultRoute = if (p.defaultRoute == id) copy else p.defaultRoute, apps = p.apps.mapValues { (_, v) -> if (v == id) copy else v }, added = p.added.map { if (it == id) copy else it },
+            sites = p.sites.mapValues { (_, v) -> if (v == id) copy else v })
+    }
+}
+
+/** Move the exits and give the chosen route its new source in one edit. Another profile can refuse the whole change. */
+internal fun Store.pickNbExit(target: String, exit: String, name: String, draft: String?, identity: AppIdentity?, save: ((Setup) -> Setup) -> Unit): String? {
+    var picked: String? = null
+    var changedFrom: Setup? = null
+    save { s ->
+        var next = s
+        val replace = s.nbReplacements(target, draft)
+        val move = replace.associate { r ->
+            val id = if (draft != null && r.nbExit != exit && s.sharedRoute(draft, r.id)) {
+                val copy = next.newId()
+                next = next.copyRoute(draft, r.id, copy)
+                copy
+            } else r.id
+            r.id to id
+        }
+        val route = move[target] ?: s.route(target)?.id
+            ?: replace.firstOrNull { draft != null && it.nbExit == exit }?.id
+            ?: move.values.firstOrNull()
+            ?: s.routes.firstOrNull { draft != null && it.nbExit == exit }?.id
+            ?: next.newId()
+        if (move.isNotEmpty()) next = next.copy(routes = next.routes.map { if (it.id in move.values) it.nbNode(exit, name) else it })
+        if (next.route(route)?.nbExit == null) {
+            val r = next.blankRoute(route).copy(nbExit = exit, nbName = name)
+            next = next.imported(route, r, alone = accounts.value.isEmpty() && draft == null)
+        }
+        next = when {
+            target.startsWith("app:") -> next.chooseAppRoute(draft, target.removePrefix("app:"), route, identity)
+            target == "default" -> next.editing(draft) { it.copy(defaultRoute = route) }
+            target.isEmpty() -> next.editing(draft) { if (route in it.added) it else it.copy(added = it.added + route) }
+            else -> next
+        }
+        picked = route
+        changedFrom = s.takeIf { next != s }
+        next
+    }
+    // A refused edit leaves the old setup in place. Picking the same node again is still a choice.
+    return picked.takeUnless { setup.value === changedFrom }
 }
 
 /** Removed routes' apps follow the default. The default itself never moves: check [Setup.refusesRemoving] first. */
@@ -1109,17 +1168,13 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** The route exiting at [loc]: an existing one, or a new one. */
     private fun routeAt(loc: Location): String {
         setup.value.routes.firstOrNull { !it.imported && it.loc.ident() == loc.ident() }?.let { return it.id }
-        val id = newId()
+        val id = setup.value.newId()
         store.edit { it.copy(routes = it.routes + Route(id, loc, hue = nextHue(it))) }
         return id
     }
 
     /** Keeps route [id] on the profile shown, which then lists it even while no app uses it. */
     private fun keep(id: String) = store.edit { it.editing(draft) { p -> if (id in p.added) p else p.copy(added = p.added + id) } }
-
-    /** Unique even for two routes added in the same millisecond (ids key the route lists). */
-    private fun newId() = generateSequence { "r" + java.util.UUID.randomUUID().toString().take(8) }.first { id -> setup.value.routes.none { it.id == id } }
-    private fun nextHue(s: Setup) = (0..6).firstOrNull { h -> s.routes.none { it.hue == h } } ?: s.routes.size
 
     /**
      * Points route [id] at a provider location, dropping any imported source it had. [blocking], when set, is the
@@ -1136,7 +1191,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         val identity = currentChoice(pkg, pickerPin(pkg)) ?: return
         val d = draft
         val f = { s: Setup ->
-            val r = s.routes.firstOrNull { !it.imported && it.loc.ident() == loc.ident() } ?: Route(newId(), loc, hue = nextHue(s))
+            val r = s.routes.firstOrNull { !it.imported && it.loc.ident() == loc.ident() } ?: Route(s.newId(), loc, hue = nextHue(s))
             // As [assign]: the app chose this route, also when it is the default.
             s.copy(routes = if (r in s.routes) s.routes else s.routes + r).chooseAppRoute(d, pkg, r.id, identity)
         }
@@ -1376,10 +1431,10 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     /** [source] null: refused, nothing is written and "" returned. */
     private fun addImported(target: String, source: (Setup, Route) -> Route?): String {
-        val id = target.takeIf { setup.value.route(it) != null } ?: newId()
+        val id = target.takeIf { setup.value.route(it) != null } ?: setup.value.newId()
         var refused = false
         store.edit { s ->
-            val blank = s.route(id)?.copy(loc = Location(), wg = null, ovpn = null, ss = null, socks5 = null, tsExit = null, tsName = null, nbExit = null, nbName = null, own = null, keyless = false) ?: Route(id, hue = nextHue(s))
+            val blank = s.blankRoute(id)
             val made = source(s, blank)
             val next = made?.let { s.imported(id, it, alone = store.accounts.value.isEmpty() && draft == null) }?.takeIf { !strands(s, it) }
             refused = next == null
@@ -1415,38 +1470,22 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /**
      * NetBird uses one exit node at a time, as Tailscale does: an existing NetBird exit route is pointed at [id] instead
      * of adding another. [id] is the exit node's network ID (what NetBird is told); [name] is only for display.
+     * Returns the route id, or null if the change wasn't made.
      */
     fun addNbExit(target: String, id: String, name: String): String? {
         if (nbLock(id) != null) return null
-        draft?.let { d -> return draftNbExit(d, target, id, name) }
-        val replace = setup.value.nbReplacements(target, null)
-        val old = replace.firstOrNull()
-        if (old != null) store.edit { s -> s.copy(routes = s.routes.map { if (it in replace) it.copy(nbExit = id, nbName = name) else it }) }
-        val t = setup.value.route(target)
-        return when {
-            t != null && t.nbExit == null -> addImported(target) { it.copy(nbExit = id, nbName = name) }
-            old != null -> { if (target.startsWith("app:")) assign(target.removePrefix("app:"), old.id) else if (target.isEmpty()) keep(old.id); old.id }
-            else -> addImported(target) { it.copy(nbExit = id, nbName = name) }
-        }
-    }
-
-    /** [draftTsExit] for NetBird: a profile not in use gets its own route through [exit]; the live one stays as it is. */
-    private fun draftNbExit(d: String, target: String, exit: String, name: String): String {
-        val s = setup.value
-        val replace = s.nbReplacements(target, d)
-        val via = { id: String -> addImported(id) { it.copy(nbExit = exit, nbName = name) } }
-        val id = s.route(target)?.id?.also { via(it) }
-            ?: replace.firstOrNull { it.nbExit == exit }?.id
-            ?: replace.firstOrNull()?.id?.let(::ownRoute)?.also { via(it) }
-            ?: s.routes.firstOrNull { it.nbExit == exit }?.id
-            ?: addImported(target) { it.copy(nbExit = exit, nbName = name) }
-        setup.value.nbReplacements(target, d).filter { it.nbExit != exit && it.id != id }.forEach { via(ownRoute(it.id)) }
-        when {
-            target.startsWith("app:") -> assign(target.removePrefix("app:"), id)
-            target == "default" -> setDefault(id)
-            target.isEmpty() -> keep(id)
-        }
-        return id
+        val pkg = target.removePrefix("app:")
+        val identity = if (target.startsWith("app:")) currentChoice(pkg, pickerPin(pkg)) ?: return null else null
+        val d = draft
+        val picked = store.pickNbExit(target, id, name, d, identity) { choice ->
+            if (identity != null) saveAppChoice(d, pkg, identity, choice)
+            else {
+                val change = { s: Setup -> choice(s).let { if (strands(s, it)) s else it } }
+                if (d == null && target == "default") guarded(f = change) else store.edit(change)
+            }
+        } ?: return null
+        _signedIn.value = true
+        return picked
     }
 
     /** [tsLock] for NetBird: while a profile not in use is edited, the live route through another NetBird exit node. */
@@ -1519,7 +1558,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     fun moving(id: String) = setup.value.viewAs(draft).let { s -> if (id == s.defaultRoute) 0 else s.followers(apps.value.map { it.pkg }) }
 
     /** Why a change wasn't made, shown over any screen. */
-    val refusal = MutableStateFlow<String?>(null)
+    val refusal = store.refusal
 
     /** Whether [next] would leave a proxy default unusable, every app on it offline, where [now] doesn't: its own app not on Direct, or Android's blocking on. Says so ([refusal]). */
     private fun strands(now: Setup, next: Setup): Boolean {
@@ -1576,15 +1615,9 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     fun ownRoute(id: String): String {
         val d = draft ?: return id
         val s = setup.value
-        // Shared with the live setup or another profile: those keep theirs.
-        val r = s.route(id)?.takeIf { s.activeRoutes.any { it.id == id } || id in s.added || s.saved.any { p -> p.name != d && id in p.own } } ?: return id
-        val copy = newId()
-        store.edit { c ->
-            c.copy(routes = c.routes + r.copy(id = copy, hue = nextHue(c))).editing(d) { p ->
-                p.copy(defaultRoute = if (p.defaultRoute == id) copy else p.defaultRoute, apps = p.apps.mapValues { (_, v) -> if (v == id) copy else v }, added = p.added.map { if (it == id) copy else it },
-                    sites = p.sites.mapValues { (_, v) -> if (v == id) copy else v })
-            }
-        }
+        if (s.route(id) == null || !s.sharedRoute(d, id)) return id
+        val copy = s.newId()
+        store.edit { it.copyRoute(d, id, copy) }
         return copy
     }
 

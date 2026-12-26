@@ -779,6 +779,16 @@ data class Setup(
     val tailscale get() = home.tailscale || tsExit != null
     /** The NetBird exit node in use, if any active route goes out through one (NetBird uses one at a time). */
     val nbExit get() = activeRoutes.firstNotNullOfOrNull { it.nbExit }
+    /** One NetBird exit per profile. An exit with a Via stays blocked until the Via is cleared. */
+    internal fun conflictingNbExits(old: Setup): Boolean {
+        if (routes.none { it.nbExit != null } || routes.mapNotNull { it.nbExit }.distinct().size <= 1) return false
+        fun Setup.clash(name: String?): Boolean {
+            // A speed test brings up extra routes only in the setup in use.
+            val s = if (name == profile) this else viewAs(name).copy(testing = emptySet())
+            return s.activeRoutes.filter { it.via == null }.mapNotNull { it.nbExit }.distinct().size > 1
+        }
+        return (listOf(profile) + profiles.map { it.name }).distinct().any { name -> clash(name) && !old.clash(name) }
+    }
     /** NetBird runs for its peers and networks or for an exit-node route, once it can sign in. */
     val netbird get() = (home.netbird || nbExit != null) && home.netbirdReady
     /** Nothing goes through a VPN (Direct default, no app on a route, no home tunnel): running protects nothing. */

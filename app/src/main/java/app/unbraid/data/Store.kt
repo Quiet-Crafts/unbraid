@@ -442,11 +442,19 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         }
     }
 
+    /** Why a route change wasn't made, shown over the screen it came from. */
+    val refusal = MutableStateFlow<String?>(null)
+
     /** Apply the same route cleanup, signer cleanup and reservations to an edit or restore. Caller holds [changing]. */
     private fun acceptedSetup(old: Setup, new: Setup): Setup? =
         new.copy(home = new.home.trustFollowing(old.home)).tidy(old.routes.map { it.id }.toSet() - new.routes.map { it.id }.toSet())
             .after(old).tidyAppSigners()
-            .takeIf { next -> next.supportsSocks5Assignments() && reserved.none { g -> next.refusesRemoving(g(next), "") != null } }
+            .takeIf { next ->
+                if (next.conflictingNbExits(old)) {
+                    refusal.value = "NetBird uses one exit node at a time. Choose the same node for every NetBird route in a profile."
+                    false
+                } else next.supportsSocks5Assignments() && reserved.none { g -> next.refusesRemoving(g(next), "") != null }
+            }
 
     /** Routes about to be removed, each set as [reserve] named it: no change makes one of them a default meanwhile. */
     private val reserved = java.util.concurrent.CopyOnWriteArrayList<(Setup) -> Set<String>>()

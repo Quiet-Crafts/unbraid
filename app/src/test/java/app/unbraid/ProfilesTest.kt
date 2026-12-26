@@ -12,6 +12,7 @@ import app.unbraid.data.graphemes
 import app.unbraid.data.newSetup
 import app.unbraid.data.takeGraphemes
 import app.unbraid.ui.nbReplacements
+import app.unbraid.ui.nbNode
 import app.unbraid.vpn.switchDone
 import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.VpnState.Phase
@@ -38,6 +39,14 @@ class ProfilesTest {
         assertEquals(listOf(b), s.nbReplacements("", null))
         assertEquals(listOf(b), s.copy(defaultRoute = DIRECT, sites = mapOf("example.org" to b.id)).nbReplacements("", null))
         assertEquals(listOf(a), s.nbReplacements(a.id, null)) // editing the idle route itself
+    }
+
+    @Test fun anotherRouteThroughTheSameNetbirdNodeKeepsTheFirstOnesName() {
+        val a = Route("a", nbExit = "exit-a", nbName = "Home")
+        val s = Setup(routes = listOf(a, nl), defaultRoute = a.id)
+        val active = s.nbReplacements(nl.id, null).single()
+        assertEquals(a, active.nbNode("exit-a", "Router"))
+        assertEquals("Office", active.nbNode("exit-b", "Office").nbName)
     }
 
     @Test fun aNetbirdExitOnlyAnotherProfileListsIsNotReplaced() {

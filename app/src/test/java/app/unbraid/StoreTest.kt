@@ -33,6 +33,7 @@ import app.unbraid.data.newSetup
 import app.unbraid.data.UpdateState
 import app.unbraid.data.Release
 import app.unbraid.support.NudgeState
+import app.unbraid.ui.pickNbExit
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -1532,6 +1533,89 @@ class StoreTest {
         val r = app.unbraid.data.PendingRelease("ivpn", "b", since = 1_000, tries = 1)
         assertEquals(null, r.failedAt(1_000 + app.unbraid.data.RELEASE_FOR))
         assertEquals(2, r.failedAt(1_000 + 60_000)!!.tries)
+    }
+
+    @Test fun aRefusedChangeOfASharedDefaultKeepsBothNetbirdExits() {
+        val s = Store(tmp.newFolder()) { key }
+        val a = Route("a", nbExit = "x", nbName = "Home")
+        val b = Route("b", nbExit = "x", nbName = "Work")
+        s.update {
+            Setup(routes = listOf(Route("r"), a, b), defaultRoute = "r", apps = mapOf("one" to "a"))
+                .saveAs("Home").add("Work", true).editing("Work") { Profile("Work", "r", mapOf("two" to "b")) }
+        }
+        val before = s.setup.value
+        assertNull(s.pickNbExit("r", "y", "Y", null, null, s::edit))
+        assertEquals(before, s.setup.value)
+        assertTrue(s.refusal.value.orEmpty().contains("one exit node"))
+        assertEquals("r", s.pickNbExit("r", "x", "X", null, null, s::edit))
+        assertEquals("x", s.setup.value.route("r")?.nbExit)
+        assertEquals(a, s.setup.value.route("a"))
+        s.flush()
+    }
+
+    @Test fun aRefusedDraftExitLeavesNoCopyOrAssignment() {
+        val s = Store(tmp.newFolder()) { key }
+        val a = Route("a", nbExit = "x")
+        val b = Route("b", nbExit = "x")
+        // Work uses b only as an entry. The picker offers a, also listed at Home.
+        s.update {
+            Setup(routes = listOf(Route("r"), a, b, Route("via", via = "b")), defaultRoute = DIRECT)
+                .saveAs("Home").add("Work", true).editing("Work") { Profile("Work", "r", mapOf("one" to "via"), added = listOf("a")) }
+        }
+        val before = s.setup.value
+        for (target in listOf("r", "default", "app:two")) {
+            assertNull(s.pickNbExit(target, "y", "Y", "Work", installedSigner, s::edit))
+            assertEquals(before, s.setup.value)
+        }
+        s.update { it.editing("Work") { p -> p.assigned("one", null) } }
+        val id = s.pickNbExit("app:two", "y", "Y", "Work", installedSigner, s::edit)
+        assertNotNull(id)
+        assertEquals(id, s.setup.value.viewAs("Work").apps["two"])
+        assertEquals("y", s.setup.value.route(id)?.nbExit)
+        assertEquals(a, s.setup.value.route("a"))
+        s.flush()
+    }
+
+    @Test fun aSpeedTestUsesANetbirdExitOnlyInTheProfileInUse() {
+        val s = Store(tmp.newFolder()) { key }
+        val a = Route("a", nbExit = "exit-a")
+        val b = Route("b", nbExit = "exit-b")
+        s.update { Setup(routes = listOf(Route("w"), a, b), defaultRoute = "w").saveAs("Home").add("Trip", true).editing("Trip") { Profile("Trip", "b") } }
+        s.update { it.copy(testing = setOf("a")) }
+        assertEquals(setOf("a"), s.setup.value.testing)
+        assertNull(s.refusal.value)
+        s.update { it.editing("Trip") { p -> p.assigned("app", "a") } }
+        assertTrue(s.setup.value.viewAs("Trip").apps.isEmpty())
+        s.update { it.copy(testing = setOf("a", "b")) }
+        assertEquals(setOf("a"), s.setup.value.testing)
+    }
+
+    @Test fun aProfileUsesOnlyOneNetbirdExitAtATime() {
+        val s = Store(tmp.newFolder()) { key }
+        val a = Route("a", nbExit = "exit-a")
+        val b = Route("b", nbExit = "exit-b")
+        val same = a.copy(id = "same")
+        val via = Route("via", via = "b")
+        s.update { Setup(routes = listOf(a, b, same, via), defaultRoute = "a", apps = mapOf("one" to "same")).saveAs("Home").add("Trip", false) }
+        val before = s.setup.value
+        assertEquals("same", before.apps["one"])
+        for (name in listOf(null, "Trip")) {
+            s.update { it.editing(name) { p -> p.assigned("two", "b") } }
+            assertEquals(before, s.setup.value)
+            assertTrue(s.refusal.value.orEmpty().contains("one exit node"))
+            s.update { it.site(name, "example.org", "b") }
+            assertEquals(before, s.setup.value)
+            s.update { it.editing(name) { p -> p.copy(defaultRoute = "b") } }
+            assertEquals(before, s.setup.value)
+            s.update { it.editing(name) { p -> p.assigned("two", "via") } }
+            assertEquals(before, s.setup.value)
+        }
+        s.update { it.copy(routes = listOf(a, b.copy(via = "via"), same, Route("via")), defaultRoute = "b") }
+        s.update { it.copy(routes = before.routes) }
+        assertEquals("via", s.setup.value.route("b")?.via)
+        s.update { before.editing("Trip") { Profile("Trip", "b") } }
+        assertEquals("b", s.setup.value.viewAs("Trip").defaultRoute)
+        assertEquals("a", s.setup.value.defaultRoute)
     }
 
     /** While a removal is under way (Tailscale's log-out), no edit can make one of its routes a default. */

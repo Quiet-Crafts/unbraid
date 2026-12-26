@@ -522,12 +522,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
             tsNote = "${setup.profile ?: "The setup in use"} uses the NetBird exit node ${lock.name}. NetBird uses one exit node at a time: pick that one here, or this one once this profile is in use."
             return
         }
-        once {
-            val route = ui.addNbExit(target, id, name)
-            // The setup in use: the route just given that node becomes its default (a profile not in use does that itself).
-            if (target == "default" && draft == null) route?.let(ui::setDefault)
-            close()
-        }
+        if (!closed && ui.addNbExit(target, id, name) != null) once(close)
     }
 
     fun LazyListScope.netbird(list: List<app.unbraid.vpn.NbStatus.ExitNode>, typed: String? = null) {
