@@ -571,7 +571,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         item(key = "savedLabel") { SectionLabel("Saved servers") }
         itemsIndexed(list, key = { _, s -> "own:${s.id}" }) { i, s ->
             GroupRow(
-                i, list.size, s.name, s.kind, onClick = { once { ui.useServer(target, s).let { id -> if (target == "default" && id.isNotEmpty()) ui.setDefault(id) }; close() } },
+                i, list.size, s.name, if (s.keyless) "${s.kind} · needs its config again" else s.kind, onClick = { once { ui.useServer(target, s).let { id -> if (target == "default" && id.isNotEmpty()) ui.setDefault(id) }; close() } },
                 leading = { Code(s.code, Ink.dim, filled = false) },
                 trailing = { if (route?.own == s.id) Icon(Icons.checkCircle, "Selected", tint = tint, modifier = Modifier.size(22.dp)) },
             )
