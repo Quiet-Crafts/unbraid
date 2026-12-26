@@ -597,6 +597,24 @@ private fun Section(key: String, over: String, title: String, sub: String = "", 
         Screen(overline = over, title = title, sub = sub, navigation = { Back(back) }, scrollHeader = shortScreen(), content = { content(); item { Gap(24.dp) } })
     }
 
+/** A provider or route and its figures. The meter moves below the name before it can split a word. */
+@Composable
+private fun StatsRow(i: Int, n: Int, title: String, sub: String?, leading: (@Composable () -> Unit)? = null, trailing: @Composable () -> Unit) {
+    androidx.compose.foundation.layout.FlowRow(
+        Modifier.padding(horizontal = Gutter, vertical = 1.dp).fillMaxWidth().heightIn(min = 64.dp).clip(groupShape(i, n)).background(Ink.surface).padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+    ) {
+        Row(Modifier.align(Alignment.CenterVertically).padding(end = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            leading?.invoke()
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(wordmarked(title), style = Type.body, color = Ink.text)
+                sub?.let { Text(it, style = Type.caption, color = Ink.dim) }
+            }
+        }
+        Box(Modifier.align(Alignment.CenterVertically)) { trailing() }
+    }
+}
+
 // ---- sections --------------------------------------------------------------------------------------------------
 
 @Composable
@@ -622,8 +640,8 @@ private fun Usage(v: View, p: Period, periodPicker: LazyListScope.() -> Unit, go
     if (providers.isEmpty()) item { Empty("No data in this period yet.") }
     items(providers.size) { i ->
         val (name, b) = providers[i]
-        GroupRow(i, providers.size, name, null, trailing = {
-            Column(Modifier.width(150.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        StatsRow(i, providers.size, name, null, trailing = {
+            Column(Modifier.width(150.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("${bytesText(b)}  ${sharePct(b, v.total.total)}%", style = Type.code.copy(fontSize = 14.sp), color = Ink.text)
                 Meter(b.toFloat() / v.total.total.coerceAtLeast(1), Ink.text.copy(alpha = 0.75f), Modifier.fillMaxWidth())
             }
@@ -735,12 +753,12 @@ private fun Flows(ui: Ui, v: View, p: Period, periodPicker: LazyListScope.() -> 
         items(list.size, key = { "app:" + list[it].first + list[it].second }) { i ->
             val (pkg, exit, b) = list[i]
             val ex = v.exits[exit]
-            GroupRow(i, list.size, name(pkg), null, leading = {
+            StatsRow(i, list.size, name(pkg), null, leading = {
                 // A website wears the mark it has on Apps, in an app icon's place.
                 if (pkg.startsWith(Stats.SITE)) Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(Ink.surfaceTop), contentAlignment = Alignment.Center) { Icon(Icons.link, null, Modifier.size(18.dp), tint = Ink.text) }
                 else AppIcon(ui, pkg, name(pkg), 32.dp)
             }, trailing = {
-                Column(Modifier.width(150.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.width(150.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Chip(ex); Text(bytesText(b), style = Type.code.copy(fontSize = 14.sp), color = Ink.text) }
                     Meter(b.toFloat() / shown.first().third.coerceAtLeast(1), ex?.color ?: Ink.faint, Modifier.fillMaxWidth())
                 }
@@ -914,8 +932,8 @@ private fun Tunnels(v: View, p: Period, periodPicker: LazyListScope.() -> Unit, 
             val ex = v.exits[id]
             // The row grows into its tunnel page (container transform), as the hub tiles do into their sections.
             Column(Modifier.then(sharedRoute("stats:tunnel:$id", groupShape(i, ids.size))).clickable(onClickLabel = "Open ${ex?.name}") { go("tunnel:$id") }) {
-                GroupRow(i, ids.size, ex?.name ?: id, ex?.via, leading = { Chip(ex) }, trailing = {
-                    Column(Modifier.width(168.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                StatsRow(i, ids.size, ex?.name ?: id, ex?.via, leading = { Chip(ex) }, trailing = {
+                    Column(Modifier.width(168.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (t == null) Text("—", style = Type.code.copy(fontSize = 16.sp), color = Ink.dim)
                         else { SpeedPair("test", t.down, t.up, Ink.text); Meter(fastest(id).toFloat() / top, ex?.color ?: Ink.faint, Modifier.fillMaxWidth()) }
                     }
@@ -964,8 +982,8 @@ private fun Tunnel(v: View, p: Period, id: String, periodPicker: LazyListScope.(
         val total = servers.sumOf { it.second }.coerceAtLeast(1)
         items(servers.size) { i ->
             val (name, b) = servers[i]
-            GroupRow(i, servers.size, name, null, trailing = {
-                Row(Modifier.width(150.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StatsRow(i, servers.size, name, null, trailing = {
+                Row(Modifier.width(150.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Meter(b.toFloat() / total, ex?.color ?: Ink.faint, Modifier.weight(1f)); Text("${sharePct(b, total)}%", style = Type.code.copy(fontSize = 14.sp), color = Ink.text)
                 }
             })
