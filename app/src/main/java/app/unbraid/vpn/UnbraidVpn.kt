@@ -2335,7 +2335,17 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     // Its server doesn't take this phone any more: its rules are asked of nobody until it does again.
                     if (st.needsLogin && !store.setup.value.home.nbRefused) store.update { s -> if (s.home.nbAccount == ask.account) s.copy(home = s.home.copy(nbRefused = true)) else s }
                     // The setup key is used once management takes this phone, even if signal hasn't connected yet.
-                    if (st.registered) ask.key?.takeIf { it == store.setup.value.home.nbSetupKey }?.let { used -> store.update { s -> if (s.home.nbSetupKey == used && s.home.nbAccount == ask.account) s.copy(home = s.home.copy(nbSetupKey = null, nbNew = false)) else s } }
+                    if (st.registered && ask.key != null) {
+                        if (store.setup.value.home.nbSetupKey == ask.key) store.update { it.afterNbRegistration(ask.account, ask.key) }
+                        // Forget it on a rollback too. Erasing it alone needn't interrupt a start waiting for signal.
+                        lastInput?.let { input ->
+                            val accepted = input.afterNbRegistration(ask.account, ask.key)
+                            if (accepted !== input) {
+                                lastInput = accepted
+                                lastGood = lastGood?.let { Compiler.compile(accepted) }
+                            }
+                        }
+                    }
                     if (!st.running) return@withLock
                     // Remember the running filter's way before replacing the map that gave it.
                     lastInput?.let(Compiler::nbFilter)?.takeIf { ip -> store.setup.value.let { it.home.netbird && it.home.nbFilter != ip && it.prefs.filter.server()?.ip == ip } }?.let { ip ->

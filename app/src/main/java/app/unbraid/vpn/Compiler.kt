@@ -138,6 +138,14 @@ object Compiler {
         /** NetBird's networks as its server reports them. */
         val nbNets: NbNets = NbNets(),
     ) {
+        /** Keep exactly what ran for comparison and rollback, with the accepted key gone. */
+        internal fun afterNbRegistration(account: String, key: String): Input {
+            val accepted = setup.afterNbRegistration(account, key)
+            if (accepted === setup) return this
+            return Input(accepted, links, selfPackage, lockdown, tsDir, cacheFile, tsSuffix, probe, fakeBlock, blocked,
+                tsLoginPending, blockedKin, socksBridges, tsName, taildrop, taildropMinFree, inbound, tsLoginApp, nbNets)
+        }
+
         private val socksPolicy by lazy {
             if (setup.routes.none { it.socks5 != null }) SocksPolicy()
             else socksPolicy(this, setup.activeRoutes)

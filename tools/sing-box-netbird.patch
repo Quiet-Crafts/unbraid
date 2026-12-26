@@ -1573,10 +1573,10 @@ index 0000000..5f2f851
 +}
 diff --git a/protocol/netbird/status.go b/protocol/netbird/status.go
 new file mode 100644
-index 0000000..e3c0f32
+index 0000000..74dd158
 --- /dev/null
 +++ b/protocol/netbird/status.go
-@@ -0,0 +1,349 @@
+@@ -0,0 +1,352 @@
 +package netbird
 +
 +import (
@@ -1696,11 +1696,14 @@ index 0000000..e3c0f32
 +
 +func (e *Endpoint) status() (s Status) {
 +	e.access.Lock()
-+	client, startErr, retrying, registered := e.client, e.err, e.retrying, e.registered
-+	e.access.Unlock()
-+	if registered != nil {
-+		defer func() { s.Registered = registered() }()
++	client, startErr, retrying := e.client, e.err, e.retrying
++	registered := e.registered != nil && e.registered()
++	if registered {
++		e.options.SetupKey = ""
 +	}
++	setup := e.options.SetupKey != ""
++	e.access.Unlock()
++	defer func() { s.Registered = registered }()
 +	if client == nil {
 +		switch {
 +		case startErr == nil:
@@ -1709,7 +1712,7 @@ index 0000000..e3c0f32
 +			return Status{State: "starting", Error: startErr.Error()}
 +		default:
 +			// With a setup key the server judged that key; without one, this device.
-+			return Status{State: "failed", Error: startErr.Error(), NeedsLogin: e.options.SetupKey == "" && refused(startErr)}
++			return Status{State: "failed", Error: startErr.Error(), NeedsLogin: !setup && refused(startErr)}
 +		}
 +	}
 +	if client.Exited() {
@@ -1926,41 +1929,12 @@ index 0000000..e3c0f32
 +	}
 +	return client.Ping(ctx, addr)
 +}
-diff --git a/protocol/netbird/status_test.go b/protocol/netbird/status_test.go
-new file mode 100644
-index 0000000..b696ab5
---- /dev/null
-+++ b/protocol/netbird/status_test.go
-@@ -0,0 +1,23 @@
-+package netbird
-+
-+import (
-+	"slices"
-+	"testing"
-+
-+	"github.com/netbirdio/netbird/client/embed"
-+)
-+
-+func TestPeerOrder(t *testing.T) {
-+	a, b := Peer{Key: "a", Connected: true}, Peer{Key: "b", Handshake: 123}
-+	for _, peers := range [][]Peer{{b, a}, {a, b}} {
-+		s := Status{Peers: peers}
-+		s.addExitNodes(nil, nil, nil)
-+		if !slices.Equal(s.Peers, []Peer{a, b}) {
-+			t.Fatalf("no exits: %v", s.Peers)
-+		}
-+		s.addExitNodes([]embed.ExitNode{{Peers: []string{"b"}}}, nil, nil)
-+		if s.Peers[0].Exit || !s.Peers[1].Exit {
-+			t.Fatalf("with exit: %v", s.Peers)
-+		}
-+	}
-+}
 diff --git a/protocol/netbird/endpoint_test.go b/protocol/netbird/endpoint_test.go
 new file mode 100644
-index 0000000..293d572
+index 0000000..f8d663a
 --- /dev/null
 +++ b/protocol/netbird/endpoint_test.go
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,96 @@
 +package netbird
 +
 +import (
@@ -1973,6 +1947,8 @@ index 0000000..293d572
 +	tun "github.com/sagernet/sing-tun"
 +	"github.com/sagernet/sing/common/control"
 +	"github.com/sagernet/sing/common/x/list"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
 +)
 +
 +func TestExitWatchBeforeMap(t *testing.T) {
@@ -2019,5 +1995,39 @@ index 0000000..293d572
 +	}
 +	if err := scope.Close(); err != nil || len(monitor.callbacks.Array()) != 0 {
 +		t.Fatal("still watching", err)
++	}
++}
++
++func TestPeerOrder(t *testing.T) {
++	a, b := Peer{Key: "a", Connected: true}, Peer{Key: "b", Handshake: 123}
++	for _, peers := range [][]Peer{{b, a}, {a, b}} {
++		s := Status{Peers: peers}
++		s.addExitNodes(nil, nil, nil)
++		if !slices.Equal(s.Peers, []Peer{a, b}) {
++			t.Fatalf("no exits: %v", s.Peers)
++		}
++		s.addExitNodes([]embed.ExitNode{{Peers: []string{"b"}}}, nil, nil)
++		if s.Peers[0].Exit || !s.Peers[1].Exit {
++			t.Fatalf("with exit: %v", s.Peers)
++		}
++	}
++}
++
++func TestSetupKeyAccepted(t *testing.T) {
++	accepted := false
++	e := &Endpoint{registered: func() bool { return accepted }}
++	e.options.SetupKey = "setup"
++	e.err = status.Error(codes.PermissionDenied, "denied")
++	if s := e.status(); s.Registered || s.NeedsLogin {
++		t.Fatal("the setup key itself was refused")
++	}
++	e.err = nil
++	accepted = true
++	if s := e.status(); !s.Registered || s.State != "starting" || e.options.SetupKey != "" {
++		t.Fatal("the accepted key stayed with the endpoint")
++	}
++	e.err = status.Error(codes.PermissionDenied, "denied")
++	if !e.status().NeedsLogin {
++		t.Fatal("the registered phone was refused")
 +	}
 +}

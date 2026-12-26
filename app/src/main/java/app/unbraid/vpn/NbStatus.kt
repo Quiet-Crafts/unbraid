@@ -1,12 +1,17 @@
 package app.unbraid.vpn
 
 import app.unbraid.data.DnsRules
+import app.unbraid.data.Setup
 import app.unbraid.data.Sites
 import app.unbraid.data.TsDnsRoute
 import app.unbraid.data.TsDnsServer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+
+/** Management took this key. An edit made while the poll ran may already name another one. */
+internal fun Setup.afterNbRegistration(account: String, key: String) =
+    if (home.nbSetupKey == key && home.nbAccount == account) copy(home = home.copy(nbSetupKey = null, nbNew = false)) else this
 
 /**
  * Each reload restarts every tunnel. Apply additions and the first removal at once. Space out later removals

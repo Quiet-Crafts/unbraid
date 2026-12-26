@@ -25,6 +25,7 @@ import app.unbraid.data.WgPeer
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.Compiler.NbNets
 import app.unbraid.vpn.FakePool
+import app.unbraid.vpn.afterNbRegistration
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -188,6 +189,28 @@ class NetbirdRoutingTest {
         for ((name, server) in mapOf("x.corp.example" to "100.101.0.55", "z.corp.example" to "100.100.0.53")) {
             assertEquals(name, server, DnsRules.answer(name, hs, "x.corp.example")!!.rule.server)
             assertTrue(name, """"server":"$server"""" in asked(input(hs, suffix = "x.corp.example"), name).let { tag -> Compiler.compile(input(hs, suffix = "x.corp.example")).replace(" ", "").substringAfter(""""tag":"$tag"""").take(60) })
+        }
+    }
+
+    @Test fun acceptingASetupKeyKeepsTheEndpointAndForgetsTheKeyOnRollback() {
+        val starting = setup.copy(home = home.copy(nbNew = true, nbSetupKey = "first"))
+        val account = home.nbAccount!!
+        val links = input(starting).links
+        fun run(s: Setup) = Compiler.Input(s, links, "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", probe = 1 to "p",
+            fakeBlock = 2, tsLoginApp = "browser", nbNets = NbNets("100.101.0.0/16"))
+        val before = run(starting)
+        val accepted = before.afterNbRegistration(account, "first")
+        assertEquals(setup, accepted.setup)
+        assertEquals(Compiler.compile(run(setup)), Compiler.compile(accepted))
+        assertEquals(before.tsLoginApp, accepted.tsLoginApp)
+        val another = starting.copy(home = starting.home.copy(nbSetupKey = "another"))
+        assertEquals(another, another.afterNbRegistration(account, "first"))
+        assertEquals(starting, starting.afterNbRegistration("another account", "first"))
+        assertNotEquals(Compiler.compile(run(another)), Compiler.compile(accepted))
+        for (move in listOf(false, true)) {
+            val back = FakePool.restoreInput(accepted, null, 2, 3 to "q", null, null, false, false, move) { emptySet() }
+            assertNull(back.setup.home.nbSetupKey)
+            assertFalse("setup_key" in Compiler.compile(back))
         }
     }
 

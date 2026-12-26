@@ -100,7 +100,7 @@ index 0000000..32740aa
 +	return reply, nil
 +}
 diff --git a/client/embed/embed.go b/client/embed/embed.go
-index 5905c1c..4a002fa 100644
+index 5905c1c..f165813 100644
 --- a/client/embed/embed.go
 +++ b/client/embed/embed.go
 @@ -10,6 +10,7 @@ import (
@@ -272,7 +272,7 @@ index 5905c1c..4a002fa 100644
  	defer func() {
  		if c.connect == nil {
  			cancel()
-@@ -292,16 +321,27 @@ func (c *Client) Start(startCtx context.Context) error {
+@@ -292,16 +321,28 @@ func (c *Client) Start(startCtx context.Context) error {
  	// nolint:staticcheck
  	ctx = context.WithValue(ctx, system.DeviceNameCtxKey, c.deviceName)
  
@@ -298,6 +298,7 @@ index 5905c1c..4a002fa 100644
 +		if err, _ := authClient.Login(ctx, c.setupKey, c.jwtToken); err != nil {
 +			return fmt.Errorf("login: %w", err)
 +		}
++		c.setupKey = "" // a later start retries with this device's own key
 +		c.registered.Store(true)
 +	}
 +	connectOpts := []internal.ConnectClientOption{internal.WithNetEvents(c.netEvents), internal.WithPinnedExitNode(c.pinnedExit), internal.WithRegistration(&c.registered)}
@@ -308,7 +309,7 @@ index 5905c1c..4a002fa 100644
  	if c.inMemoryState {
  		connectOpts = append(connectOpts, internal.WithInMemoryState())
  	}
-@@ -337,6 +377,7 @@ func (c *Client) Start(startCtx context.Context) error {
+@@ -337,6 +378,7 @@ func (c *Client) Start(startCtx context.Context) error {
  
  	c.connect = client
  	c.cancel = cancel
