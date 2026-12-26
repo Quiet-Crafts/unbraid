@@ -91,6 +91,9 @@ go get github.com/netbirdio/netbird@v0.86.0 github.com/libdns/route53@v1.6.3
 go mod verify # NetBird's too
 # NetBird's own fork of wireguard-go, apart from sing-box's.
 patch_dependency github.com/netbirdio/wireguard-go netbird-wireguard-go
+# Imported AmneziaWG peers use their own device on sing-box's socket.
+go mod edit -require github.com/amnezia-vpn/amneziawg-go/v3@v3.1.20261221
+patch_dependency github.com/amnezia-vpn/amneziawg-go/v3 amneziawg-go
 export ANDROID_HOME=${ANDROID_HOME:-$HOME/Library/Android/sdk} ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$HOME/Library/Android/sdk/ndk/28.2.13676358}
 # gomobile needs a JDK; Android Studio ships one.
 export JAVA_HOME=${JAVA_HOME:-"/Applications/Android Studio.app/Contents/jbr/Contents/Home"}

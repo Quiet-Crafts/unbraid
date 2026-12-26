@@ -1,0 +1,68 @@
+Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors on 2026-12-27:
+Copy each AmneziaWG packet into pooled storage until the stack reads it or the enqueue is cancelled.
+TestAmneziaPacketOwnership checks the copy, release and full-queue close.
+
+diff --git a/transport/wireguard/device_stack.go b/transport/wireguard/device_stack.go
+index 0798806..1252dc2 100644
+--- a/transport/wireguard/device_stack.go
++++ b/transport/wireguard/device_stack.go
+@@ -3,7 +3,6 @@
+ package wireguard
+ 
+ import (
+-	"bytes"
+ 	"context"
+ 	"net"
+ 	"net/netip"
+@@ -196,9 +195,12 @@ func (w *stackDevice) File() *os.File {
+ 
+ // AmneziaWG reads packets from the TUN instead of taking InputPacketRefs.
+ func (w *stackDevice) writePacket(packet []byte) {
++	queued := buf.NewSize(len(packet))
++	copy(queued.Extend(len(packet)), packet)
+ 	select {
+-	case w.packetOutbound <- buf.As(bytes.Clone(packet)):
++	case w.packetOutbound <- queued:
+ 	case <-w.done:
++		queued.Release()
+ 	}
+ }
+ 
+diff --git a/transport/wireguard/device_stack_amnezia_test.go b/transport/wireguard/device_stack_amnezia_test.go
+new file mode 100644
+index 0000000..d6349aa
+--- /dev/null
++++ b/transport/wireguard/device_stack_amnezia_test.go
+@@ -0,0 +1,32 @@
++//go:build with_gvisor
++
++package wireguard
++
++import (
++	"bytes"
++	"testing"
++
++	"github.com/sagernet/sing/common/buf"
++)
++
++func TestAmneziaPacketOwnership(t *testing.T) {
++	w := &stackDevice{packetOutbound: make(chan *buf.Buffer, 1), done: make(chan struct{})}
++	packet := bytes.Repeat([]byte{7}, 1268)
++	w.writePacket(packet)
++	packet[0] = 9
++	queued := <-w.packetOutbound
++	w.packetOutbound <- queued
++	dst := make([]byte, len(packet)+4)
++	sizes := []int{0}
++	n, err := w.Read([][]byte{dst}, sizes, 4)
++	if err != nil || n != 1 || sizes[0] != len(packet) || dst[4] != 7 || !bytes.Equal(dst[5:], packet[1:]) {
++		t.Fatal("lost the queued packet or reused the caller's bytes")
++	}
++	if queued.Cap() != 0 {
++		t.Fatal("read did not return packet storage to the pool")
++	}
++	w.writePacket(packet)
++	close(w.done)
++	w.writePacket(packet) // a full queue is cancelled on close
++	(<-w.packetOutbound).Release()
++}

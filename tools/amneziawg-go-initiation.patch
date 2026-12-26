@@ -1,0 +1,62 @@
+Changes to amneziawg-go v3.1.20261221 (MIT), made by the unbraid authors on 2026-12-27:
+Let a bind send handshake initiations separately, even before it has the peer's address.
+Only these packets go to every address of a named server. With header protection the bind
+cannot tell an initiation from other packets by looking at the bytes.
+
+diff --git a/device/peer.go b/device/peer.go
+index de9660b..4b08c70 100644
+--- a/device/peer.go
++++ b/device/peer.go
+@@ -119,6 +119,10 @@ func (device *Device) NewPeer(pk NoisePublicKey) (*Peer, error) {
+ }
+ 
+ func (peer *Peer) SendBuffers(buffers [][]byte) error {
++	return peer.sendBuffers(buffers, false)
++}
++
++func (peer *Peer) sendBuffers(buffers [][]byte, initiation bool) error {
+ 	peer.device.net.RLock()
+ 	defer peer.device.net.RUnlock()
+ 
+@@ -128,17 +132,22 @@ func (peer *Peer) SendBuffers(buffers [][]byte) error {
+ 
+ 	peer.endpoint.Lock()
+ 	endpoint := peer.endpoint.val
+-	if endpoint == nil {
+-		peer.endpoint.Unlock()
+-		return errors.New("no known endpoint for peer")
+-	}
+-	if peer.endpoint.clearSrcOnTx {
++	if endpoint != nil && peer.endpoint.clearSrcOnTx {
+ 		endpoint.ClearSrc()
+ 		peer.endpoint.clearSrcOnTx = false
+ 	}
+ 	peer.endpoint.Unlock()
+ 
+-	err := peer.device.net.bind.Send(buffers, endpoint)
++	var err error
++	if b, ok := peer.device.net.bind.(interface {
++		SendInitiation([][]byte, conn.Endpoint) error
++	}); initiation && ok {
++		err = b.SendInitiation(buffers, endpoint)
++	} else if endpoint == nil {
++		return errors.New("no known endpoint for peer")
++	} else {
++		err = peer.device.net.bind.Send(buffers, endpoint)
++	}
+ 	if err == nil {
+ 		var totalLen uint64
+ 		for _, b := range buffers {
+diff --git a/device/send.go b/device/send.go
+index 198814f..a15d183 100644
+--- a/device/send.go
++++ b/device/send.go
+@@ -179,7 +179,7 @@ func (peer *Peer) SendHandshakeInitiation(isRetry bool) error {
+ 	}
+ 
+ 	sendBuffer = append(sendBuffer, buf)
+-	err = peer.SendBuffers(sendBuffer)
++	err = peer.sendBuffers(sendBuffer, true)
+ 	if err != nil {
+ 		peer.device.log.Errorf("%v - Failed to send handshake initiation: %v", peer, err)
+ 	}

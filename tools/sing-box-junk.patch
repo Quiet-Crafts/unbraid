@@ -1,4 +1,4 @@
-Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
+Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-27:
 a new WireGuard endpoint option Junk (option/wireguard.go, transport/wireguard/endpoint_options.go,
 protocol/wireguard/endpoint.go) sends that many random packets of 30 to 100 bytes to the peer on the same socket
 just before each handshake initiation (type 1, 148 bytes), in transport/wireguard/client_bind.go (ClientBind.Send).
@@ -8,6 +8,12 @@ off or a listen port, and Endpoint.newClientBind caps the burst at 16 and counts
 1.14.7 port this socket is unconnected (ListenPacket) where 1.14.4 dialed it connected: junk and the handshake
 still share one socket and its source port, but an ICMP error no longer comes back as a write error.
 
+Imported AmneziaWG profiles use amneziawg-go on the same userspace stack and dialer. Only a single peer,
+without reserved bytes or a listen port. Signature packets and up to 128 junk packets go out before the
+initiation on the same socket. A failed write stops this handshake. Keep IPC keys out of errors.
+Resolve a named peer for each initiation. Other packets go only to its authenticated address.
+The device handles S1 to S4, H1 to H4 and the 3.1 settings, including the peer's keepalive range.
+
 Why: junk packets get a connection past some VPN blocking, the way AmneziaWG's compatible mode does, and the peer
 needs nothing changed because WireGuard drops what it cannot read. Off by default.
 
@@ -16,33 +22,382 @@ TestBindSelection, TestJunkCappedAt16, TestConnectConcurrent, and 3 more (transp
 TestConnectConcurrent is the -race proof of the socket race upstream fixes with an atomic pointer).
 
 diff --git a/option/wireguard.go b/option/wireguard.go
-index d25d0d2..9095494 100644
+index d25d0d2..1c118d9 100644
 --- a/option/wireguard.go
 +++ b/option/wireguard.go
-@@ -19,6 +19,9 @@ type WireGuardEndpointOptions struct {
+@@ -19,6 +19,10 @@ type WireGuardEndpointOptions struct {
  	UDPFiltering UDPNATBehavior                   `json:"udp_filtering,omitempty"`
  	UDPNATMax    uint32                           `json:"udp_nat_max,omitempty"`
  	Workers      int                              `json:"workers,omitempty"`
 +	// Junk: random packets sent to the peer before each handshake initiation (unbraid; AmneziaWG-style, server side
 +	// needs nothing: WireGuard drops what it can't read).
-+	Junk int `json:"junk,omitempty"`
++	Junk    int               `json:"junk,omitempty"`
++	Amnezia map[string]string `json:"amnezia,omitempty"`
  	DialerOptions
  }
  
 diff --git a/protocol/wireguard/endpoint.go b/protocol/wireguard/endpoint.go
-index c31a2b0..32b1c07 100644
+index c31a2b0..c01c9fb 100644
 --- a/protocol/wireguard/endpoint.go
 +++ b/protocol/wireguard/endpoint.go
-@@ -100,6 +100,7 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
+@@ -99,7 +99,9 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
+ 				return networkManager.AutoRedirectOutputMark() != 0
  			},
  		},
- 		Dialer: outboundDialer,
-+		Junk:   options.Junk,
+-		Dialer: outboundDialer,
++		Dialer:  outboundDialer,
++		Junk:    options.Junk,
++		Amnezia: options.Amnezia,
  		CreateDialer: func(interfaceName string) N.Dialer {
  			return common.Must1(dialer.NewDefault(ctx, option.DialerOptions{
  				AbstractDialerOptions: option.AbstractDialerOptions{
+@@ -113,7 +115,7 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
+ 		Address:    options.Address,
+ 		PrivateKey: options.PrivateKey,
+ 		ListenPort: options.ListenPort,
+-		ResolvePeer: func(domain string) ([]netip.Addr, error) {
++		ResolvePeer: func(ctx context.Context, domain string) ([]netip.Addr, error) {
+ 			return ep.dnsRouter.Lookup(ctx, domain, outboundDialer.(dialer.ResolveDialer).QueryOptions())
+ 		},
+ 		Peers: common.Map(options.Peers, func(it option.WireGuardPeer) wireguard.PeerOptions {
+@@ -340,5 +342,5 @@ func (w *Endpoint) PreferredAddress(metadata *adapter.InboundContext, address ne
+ 	if !w.started.Load() {
+ 		return false
+ 	}
+-	return w.endpoint.Lookup(address) != nil
++	return w.endpoint.Contains(address)
+ }
+diff --git a/transport/wireguard/amnezia.go b/transport/wireguard/amnezia.go
+new file mode 100644
+index 0000000..af1ca8e
+--- /dev/null
++++ b/transport/wireguard/amnezia.go
+@@ -0,0 +1,323 @@
++package wireguard
++
++import (
++	"bytes"
++	"context"
++	"encoding/base64"
++	"encoding/hex"
++	"errors"
++	"fmt"
++	"net"
++	"net/netip"
++	"strconv"
++	"strings"
++	"sync"
++	"sync/atomic"
++
++	awgConn "github.com/amnezia-vpn/amneziawg-go/v3/conn"
++	awg "github.com/amnezia-vpn/amneziawg-go/v3/device"
++	awgTun "github.com/amnezia-vpn/amneziawg-go/v3/tun"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/wireguard-go/conn"
++	"github.com/sagernet/wireguard-go/device"
++)
++
++// Only allow fields and values we can pass to the device as one IPC line.
++func parseAmnezia(fields map[string]string) (string, error) {
++	var ipc strings.Builder
++	var count, minSize, maxSize int
++	var headers [4]awg.UintRange
++	for i := range headers {
++		headers[i].FromUint32(uint32(i+1), uint32(i+1))
++	}
++	for k, v := range fields {
++		name := strings.ToLower(k)
++		invalid := func() error { return fmt.Errorf("invalid AmneziaWG %s", k) }
++		var r awg.UintRange
++		switch k {
++		case "Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4":
++			n, err := strconv.ParseUint(v, 10, 16)
++			limit := map[string]uint64{"Jc": 128, "Jmin": 1400, "Jmax": 1400, "S1": 1400 - 148, "S2": 1400 - 92, "S3": 1400 - 64, "S4": 256}
++			if err != nil || n > limit[k] {
++				return "", invalid()
++			}
++			switch k {
++			case "Jc":
++				count = int(n)
++			case "Jmin":
++				minSize = int(n)
++			case "Jmax":
++				maxSize = int(n)
++			}
++		case "I1", "I2", "I3", "I4", "I5":
++			if !validSignature(v) {
++				return "", invalid()
++			}
++		case "H1", "H2", "H3", "H4":
++			if headers[k[1]-'1'].FromString(v) != nil {
++				return "", invalid()
++			}
++		case "HeaderProtectionKey":
++			key, err := base64.StdEncoding.DecodeString(v)
++			if err != nil || len(v) != 44 || len(key) != 32 || bytes.Equal(key, make([]byte, 32)) {
++				return "", invalid()
++			}
++			name, v = "header_protection_key", hex.EncodeToString(key)
++			for i := 1; i <= 4; i++ {
++				size, _ := strconv.Atoi(fields["S"+strconv.Itoa(i)])
++				if size < awg.HeaderCipherNonceSize {
++					return "", fmt.Errorf("AmneziaWG HeaderProtectionKey needs S%d of at least 12", i)
++				}
++			}
++		case "RandomTrailers", "DisableCookies":
++			name = map[string]string{"RandomTrailers": "random_trailers", "DisableCookies": "disable_cookies"}[k]
++			switch strings.ToLower(v) {
++			case "on", "true", "1":
++				v = "true"
++			case "off", "false", "0":
++				v = "false"
++			default:
++				return "", invalid()
++			}
++		case "ContentPaddingAddition", "RekeyAfterTime", "RekeyTimeout", "RejectAfterTime", "KeepaliveTimeout", "MaxHandshakeAttempts", "PersistentKeepalive":
++			if r.FromString(v) != nil || r.Hi() > 65535 || k != "ContentPaddingAddition" && r.Lo() == 0 {
++				return "", invalid()
++			}
++			if k == "PersistentKeepalive" {
++				continue
++			}
++			name = map[string]string{
++				"ContentPaddingAddition": "content_padding_addition", "RekeyAfterTime": "rekey_after_time", "RekeyTimeout": "rekey_timeout",
++				"RejectAfterTime": "reject_after_time", "KeepaliveTimeout": "keepalive_timeout", "MaxHandshakeAttempts": "max_handshake_attempts",
++			}[k]
++		case "RelayKey", "RelayPath", "AdvancedSecurity":
++			return "", fmt.Errorf("unsupported AmneziaWG %s", k)
++		default:
++			return "", errors.New("unsupported AmneziaWG field")
++		}
++		ipc.WriteString("\n" + name + "=" + v)
++	}
++	if minSize > maxSize || count > 0 && minSize == 0 {
++		return "", errors.New("invalid AmneziaWG Jmin or Jmax")
++	}
++	for i, h := range headers {
++		for j, other := range headers[:i] {
++			if h.Overlap(other) {
++				return "", fmt.Errorf("AmneziaWG H%d and H%d overlap", j+1, i+1)
++			}
++		}
++	}
++	return ipc.String(), nil
++}
++
++func validSignature(spec string) bool {
++	size := 0
++	for spec != "" {
++		tag, rest, ok := strings.Cut(spec, ">")
++		if !ok || !strings.HasPrefix(tag, "<") {
++			return false
++		}
++		spec = strings.TrimLeft(rest, " \t")
++		op, arg, _ := strings.Cut(tag[1:], " ")
++		switch op {
++		case "b":
++			data, err := hex.DecodeString(strings.TrimPrefix(arg, "0x"))
++			if err != nil || len(data) == 0 {
++				return false
++			}
++			size += len(data)
++		case "r", "rc", "rd":
++			n, err := strconv.ParseUint(arg, 10, 16)
++			if err != nil || n == 0 {
++				return false
++			}
++			size += int(n)
++		case "t":
++			if tag != "<t" {
++				return false
++			}
++			size += 4
++		default:
++			return false
++		}
++		if size > 1400 {
++			return false
++		}
++	}
++	return size > 0
++}
++
++type amneziaDevice struct {
++	*awg.Device
++	endpoint *Endpoint
++}
++
++func (d *amneziaDevice) InputPackets(packets []*device.InputPacketRef) []*device.InputPacketRef {
++	stack := d.endpoint.tunDevice.(interface{ writePacket([]byte) })
++	unmatched := packets[:0]
++	for _, p := range packets {
++		dst, _ := netip.AddrFromSlice(p.Destination)
++		if !d.endpoint.Contains(dst) {
++			unmatched = append(unmatched, p)
++			continue
++		}
++		stack.writePacket(p.PacketSlices[0])
++	}
++	return unmatched
++}
++
++type amneziaTun struct{ *returnDeviceWrapper }
++
++// The userspace stack sends only EventUp. Bring it up explicitly after IpcSet.
++func (t amneziaTun) Events() <-chan awgTun.Event {
++	events := make(chan awgTun.Event)
++	close(events)
++	return events
++}
++
++func (e *Endpoint) startAmnezia(client *ClientBind) error {
++	peer := e.peers[0]
++	bind := &amneziaBind{ClientBind: client, endpoint: e}
++	d := awg.NewDevice(amneziaTun{e.returnDevice}, bind, awg.NewLogger(awg.LogLevelSilent, ""))
++	ipc := e.ipcConf + peer.GenerateIpcLines()
++	if v := e.options.Amnezia["PersistentKeepalive"]; v != "" {
++		ipc += "\npersistent_keepalive_interval=" + v
++	}
++	if err := d.IpcSet(ipc); err != nil {
++		d.Close()
++		return errors.New("could not configure AmneziaWG")
++	}
++	var key awg.NoisePublicKey
++	_ = key.FromHex(peer.publicKeyHex)
++	if d.LookupPeer(key) == nil {
++		d.Close()
++		return errors.New("invalid AmneziaWG peer")
++	}
++	if err := d.Up(); err != nil {
++		d.Close()
++		return err
++	}
++	e.device = &amneziaDevice{d, e}
++	return nil
++}
++
++// Use sing-box's dialer (including Via), never the reference device's system bind.
++type amneziaBind struct {
++	*ClientBind
++	endpoint *Endpoint
++	opening  sync.WaitGroup
++	waiting  atomic.Pointer[[][]byte]
++}
++
++func (b *amneziaBind) Close() error {
++	err := b.ClientBind.Close()
++	// A queued initiation must finish acquiring its socket before Open can reuse this bind.
++	b.opening.Wait()
++	return err
++}
++
++func (b *amneziaBind) Open(port uint16) ([]awgConn.ReceiveFunc, uint16, error) {
++	_, port, err := b.ClientBind.Open(port)
++	return []awgConn.ReceiveFunc{b.read}, port, err
++}
++
++func (b *amneziaBind) read(packets [][]byte, sizes []int, eps []awgConn.Endpoint) (int, error) {
++	var src [1]conn.Endpoint
++	n, err := b.receive(packets, sizes, src[:])
++	if err != nil && b.bindCtx.Err() != nil {
++		return 0, net.ErrClosed
++	}
++	if n > 0 {
++		eps[0] = src[0]
++	}
++	return n, err
++}
++
++func (b *amneziaBind) ParseEndpoint(s string) (awgConn.Endpoint, error) {
++	return b.ClientBind.ParseEndpoint(s)
++}
++
++func (b *amneziaBind) Send(bufs [][]byte, ep awgConn.Endpoint) error {
++	// Send holds the device network read lock. Leave opening the socket to
++	// the receiver and initiations so a rebind can cancel a slow entry lookup.
++	socket := b.conn.Load()
++	if socket == nil {
++		return net.ErrClosed
++	}
++	select {
++	case <-socket.done:
++		return net.ErrClosed
++	default:
++	}
++	dst := net.UDPAddrFromAddrPort(netip.AddrPort(ep.(remoteEndpoint)))
++	for _, p := range bufs {
++		if _, err := socket.WriteTo(p, dst); err != nil {
++			socket.Close()
++			return err
++		}
++	}
++	return nil
++}
++
++// Only initiations try every address. The device learns the one to use from authenticated replies.
++func (b *amneziaBind) SendInitiation(bufs [][]byte, ep awgConn.Endpoint) error {
++	dst := b.endpoint.peers[0].destination
++	if !dst.IsDomain() && ep == nil {
++		return errors.New("missing AmneziaWG endpoint")
++	}
++	// Even a single packet can need DNS to open a socket through a named entry.
++	ctx := b.bindCtx
++	packets := make([][]byte, len(bufs))
++	for i, p := range bufs {
++		packets[i] = bytes.Clone(p)
++	}
++	b.waiting.Store(&packets)
++	b.opening.Add(1)
++	go func() {
++		socket, err := b.connect()
++		b.opening.Done()
++		if err != nil || ctx.Err() != nil {
++			return
++		}
++		var peers []netip.AddrPort
++		if dst.IsDomain() {
++			ctx, cancel := context.WithTimeout(ctx, C.DNSTimeout)
++			defer cancel()
++			ips, err := b.endpoint.options.ResolvePeer(ctx, dst.Fqdn)
++			if err != nil || ctx.Err() != nil {
++				return
++			}
++			for _, ip := range ips {
++				peers = append(peers, netip.AddrPortFrom(ip, dst.Port))
++			}
++		} else {
++			peers = []netip.AddrPort{netip.AddrPort(ep.(remoteEndpoint))}
++		}
++		select {
++		case <-socket.done: // closed during the lookup: the retry belongs to the next socket
++			return
++		default:
++		}
++		// Of the retries that waited, only the newest can still be answered.
++		packets := b.waiting.Swap(nil)
++		if packets == nil {
++			return
++		}
++		failed := 0
++		for _, addr := range peers {
++			dst := net.UDPAddrFromAddrPort(addr)
++			for _, p := range *packets {
++				if _, err := socket.WriteTo(p, dst); err != nil {
++					b.logger.Error("failed to send AmneziaWG handshake")
++					failed++
++					break
++				}
++			}
++		}
++		// No address took it: the next retry needs a new socket.
++		if failed > 0 && failed == len(peers) {
++			socket.Close()
++		}
++	}()
++	return nil
++}
 diff --git a/transport/wireguard/client_bind.go b/transport/wireguard/client_bind.go
-index fa9d382..009b384 100644
+index fa9d382..c8d2f02 100644
 --- a/transport/wireguard/client_bind.go
 +++ b/transport/wireguard/client_bind.go
 @@ -2,6 +2,8 @@ package wireguard
@@ -54,20 +409,29 @@ index fa9d382..009b384 100644
  	"net"
  	"net/netip"
  	"sync"
-@@ -32,6 +34,7 @@ type ClientBind struct {
+@@ -32,6 +34,8 @@ type ClientBind struct {
  	done                chan struct{}
  	destination         M.Socksaddr
  	reserved            [3]uint8
 +	junk                int
++	amnezia             bool
  }
  
  func NewClientBind(ctx context.Context, logger logger.Logger, dialer N.Dialer, destination M.Socksaddr, reserved [3]uint8) *ClientBind {
-@@ -168,6 +171,16 @@ func (c *ClientBind) Send(bufs [][]byte, ep conn.Endpoint, offset int) error {
+@@ -120,7 +124,7 @@ func (c *ClientBind) receive(packets [][]byte, sizes []int, eps []conn.Endpoint)
+ 		return
+ 	}
+ 	sizes[0] = n
+-	if n > 3 {
++	if n > 3 && !c.amnezia {
+ 		b := packets[0]
+ 		clear(b[1:4])
+ 	}
+@@ -168,6 +172,15 @@ func (c *ClientBind) Send(bufs [][]byte, ep conn.Endpoint, offset int) error {
  			}
  			copy(buf[1:4], reserved[:])
  		}
-+		// Unbraid: a handshake initiation (type 1, 148 bytes) goes after a burst of random packets on the same socket to
-+		// the same peer. Best effort: a failed junk send is dropped and never stops the handshake.
++		// The provider switch is best effort. A failed junk send never stops the handshake.
 +		if c.junk > 0 && len(buf) == 148 && buf[0] == 1 {
 +			peerAddr := M.SocksaddrFromNetIP(destination).UDPAddr()
 +			for i := 0; i < c.junk; i++ {
@@ -81,26 +445,33 @@ index fa9d382..009b384 100644
  			udpConn.Close()
 diff --git a/transport/wireguard/client_bind_junk_test.go b/transport/wireguard/client_bind_junk_test.go
 new file mode 100644
-index 0000000..a566b55
+index 0000000..c2d53f8
 --- /dev/null
 +++ b/transport/wireguard/client_bind_junk_test.go
-@@ -0,0 +1,480 @@
+@@ -0,0 +1,918 @@
 +package wireguard
 +
 +import (
 +	"bytes"
 +	"context"
++	"encoding/base64"
++	"encoding/binary"
 +	"errors"
 +	"net"
 +	"net/netip"
++	"strings"
 +	"sync"
++	"sync/atomic"
 +	"testing"
 +	"time"
 +
++	awg "github.com/amnezia-vpn/amneziawg-go/v3/device"
 +	"github.com/sagernet/sing/common/logger"
 +	M "github.com/sagernet/sing/common/metadata"
 +	N "github.com/sagernet/sing/common/network"
 +	"github.com/sagernet/wireguard-go/conn"
++	"github.com/sagernet/wireguard-go/device"
++	"golang.org/x/crypto/chacha20"
 +)
 +
 +func listenLoopback(t *testing.T) (*net.UDPConn, netip.AddrPort) {
@@ -565,11 +936,524 @@ index 0000000..a566b55
 +	}
 +	wg.Wait()
 +}
++
++func startTestPeer(t *testing.T, dialer N.Dialer, peer netip.AddrPort, fields map[string]string) *Endpoint {
++	t.Helper()
++	keepalive := uint16(25)
++	if fields["PersistentKeepalive"] != "" {
++		keepalive = 0
++	}
++	e, err := NewEndpoint(EndpointOptions{
++		Context: context.Background(), Logger: logger.NOP(), Dialer: dialer,
++		Amnezia: fields, Address: []netip.Prefix{netip.MustParsePrefix("10.55.1.2/32")},
++		PrivateKey: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)),
++		Peers: []PeerOptions{{PublicKey: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)),
++			Endpoint: M.SocksaddrFromNetIP(peer), AllowedIPs: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}, PersistentKeepaliveInterval: keepalive}},
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { e.Close() })
++	if err = e.Start(false); err != nil {
++		t.Fatal(err)
++	}
++	return e
++}
++
++func TestPlainWireGuardFraming(t *testing.T) {
++	listener, peer := listenLoopback(t)
++	socket, _ := listenLoopback(t)
++	e := startTestPeer(t, &fixedPacketDialer{conn: socket}, peer, nil)
++	if _, ok := e.device.(*device.Device); !ok {
++		t.Fatal("ordinary WireGuard changed device")
++	}
++	p := readPayloads(t, listener, 1)[0]
++	if len(p) != 148 || binary.LittleEndian.Uint32(p) != 1 {
++		t.Fatal("ordinary initiation changed")
++	}
++}
++
++func TestAmneziaBurst(t *testing.T) {
++	listener, peer := listenLoopback(t)
++	socket, _ := listenLoopback(t)
++	fields := map[string]string{"Jc": "2", "Jmin": "31", "Jmax": "31", "I5": "<b 0x3456>", "I1": "<b ab><rd 1><rc 1><r 2><t>"}
++	startTestPeer(t, &fixedPacketDialer{conn: socket}, peer, fields)
++	p := readPayloads(t, listener, 5)
++	if len(p[0]) != 9 || p[0][0] != 0xab || p[0][1] < '0' || p[0][1] > '9' || !bytes.Equal(p[1], []byte{0x34, 0x56}) ||
++		len(p[2]) != 31 || len(p[3]) != 31 || len(p[4]) != 148 || binary.LittleEndian.Uint32(p[4]) != 1 {
++		t.Fatal("want I1, I5, two junk packets and the initiation")
++	}
++	refused, _ := listenLoopback(t)
++	startTestPeer(t, &fixedPacketDialer{conn: &junkRefusingConn{PacketConn: refused}}, peer, fields)
++	expectNoPacket(t, listener)
++}
++
++// Keep the first write pending while taking the device's network lock.
++type pausedBurst struct {
++	net.PacketConn
++	writes chan []byte
++}
++
++func (c *pausedBurst) WriteTo(p []byte, addr net.Addr) (int, error) {
++	select {
++	case c.writes <- p:
++		return len(p), nil
++	case <-time.After(2 * time.Second):
++		return 0, errors.New("burst blocked")
++	}
++}
++func TestAmneziaLargeBurst(t *testing.T) {
++	socket, peer := listenLoopback(t)
++	fake := &pausedBurst{socket, make(chan []byte)}
++	e := startTestPeer(t, &fixedPacketDialer{conn: fake}, peer, map[string]string{"Jc": "128", "Jmin": "23", "Jmax": "911"})
++	if e.device.(*amneziaDevice).Bind() == nil {
++		t.Fatal("missing bind")
++	}
++	for i := 0; i <= 128; i++ {
++		select {
++		case p := <-fake.writes:
++			if i < 128 && (len(p) < 23 || len(p) >= 911) || i == 128 && (len(p) != 148 || binary.LittleEndian.Uint32(p) != 1) {
++				t.Fatalf("bad packet %d", i)
++			}
++		case <-time.After(2 * time.Second):
++			t.Fatalf("missing packet %d", i)
++		}
++	}
++}
++
++type pendingEntry struct {
++	N.Dialer
++	t       *testing.T
++	lookups chan context.Context
++}
++
++// Opening a Shadowsocks socket can need a DNS answer for the entry.
++func (d pendingEntry) ListenPacket(ctx context.Context, dst M.Socksaddr) (net.PacketConn, error) {
++	d.lookups <- ctx
++	select {
++	case <-ctx.Done():
++		return nil, ctx.Err()
++	case <-time.After(2 * time.Second):
++		d.t.Error("waiting for entry DNS held the device lock")
++	}
++	return nil, net.ErrClosed
++}
++
++func TestAmneziaEntryOutage(t *testing.T) {
++	for name, fields := range map[string]map[string]string{"single": {"Jc": "0"}, "burst": {"I1": "<t>"}} {
++		t.Run(name, func(t *testing.T) {
++			entry := pendingEntry{N.SystemDialer, t, make(chan context.Context, 4)}
++			lookup := func() context.Context {
++				t.Helper()
++				select {
++				case ctx := <-entry.lookups:
++					return ctx
++				case <-time.After(2 * time.Second):
++					t.Fatal("no entry lookup")
++					return nil
++				}
++			}
++			e := startTestPeer(t, entry, netip.MustParseAddrPort("127.0.0.1:51820"), fields)
++			first := lookup()
++			if err := e.BindUpdate(); err != nil {
++				t.Fatal(err)
++			}
++			second := lookup()
++			if first.Err() == nil || second.Err() != nil {
++				t.Fatal("rebind didn't replace the pending lookup")
++			}
++			if err := e.Close(); err != nil || second.Err() == nil {
++				t.Fatal("close didn't cancel entry lookup")
++			}
++		})
++	}
++}
++
++type nextSocket struct {
++	N.Dialer
++	sockets chan net.PacketConn
++}
++
++func (d nextSocket) ListenPacket(ctx context.Context, dst M.Socksaddr) (net.PacketConn, error) {
++	select {
++	case socket := <-d.sockets:
++		return socket, nil
++	case <-ctx.Done():
++		return nil, ctx.Err()
++	}
++}
++
++// An established peer uses SendBuffers with the device network read lock held.
++func TestAmneziaDataDuringRebind(t *testing.T) {
++	listener, addr := listenLoopback(t)
++	socket, _ := listenLoopback(t)
++	entry := nextSocket{N.SystemDialer, make(chan net.PacketConn, 1)}
++	entry.sockets <- socket
++	next, _ := listenLoopback(t)
++	e := startTestPeer(t, entry, addr, map[string]string{"Jc": "0"})
++	readPackets(t, listener, 1)
++	d := e.device.(*amneziaDevice)
++	bind := d.Bind().(*amneziaBind)
++	peer := d.LookupPeer(awg.NoisePublicKey(bytes.Repeat([]byte{1}, 32)))
++	if err := e.BindUpdate(); err != nil {
++		t.Fatal(err)
++	}
++	// The receiver can't open the replacement socket yet.
++	data := [][]byte{{4, 3, 2, 1}}
++	sent := make(chan error, 1)
++	go func() { sent <- peer.SendBuffers(data) }()
++	select {
++	case err := <-sent:
++		if !errors.Is(err, net.ErrClosed) {
++			t.Fatalf("send without a socket: %v", err)
++		}
++	case <-time.After(500 * time.Millisecond):
++		entry.sockets <- next
++		<-sent
++		t.Fatal("data waited for the entry while holding the network lock")
++	}
++	if err := e.BindUpdate(); err != nil {
++		t.Fatal(err)
++	}
++	entry.sockets <- next
++	active, err := bind.connect()
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := peer.SendBuffers(data); err != nil {
++		t.Fatal(err)
++	}
++	if !bytes.Equal(readPayloads(t, listener, 1)[0], data[0]) {
++		t.Fatal("changed the data packet")
++	}
++	next.SetWriteDeadline(time.Now())
++	if err := peer.SendBuffers(data); err == nil {
++		t.Fatal("missing write failure")
++	}
++	select {
++	case <-active.done:
++	default:
++		t.Fatal("kept the failed socket")
++	}
++}
++
++func TestAmneziaRetriesDuringEntryOutage(t *testing.T) {
++	listener, peer := listenLoopback(t)
++	socket, _ := listenLoopback(t)
++	entry := nextSocket{N.SystemDialer, make(chan net.PacketConn, 1)}
++	bind := startTestPeer(t, entry, peer, map[string]string{"Jc": "0"}).device.(*amneziaDevice).Bind().(*amneziaBind)
++	for i := byte(1); i <= 3; i++ {
++		if err := bind.SendInitiation([][]byte{{i}}, remoteEndpoint(peer)); err != nil {
++			t.Fatal(err)
++		}
++	}
++	entry.sockets <- socket
++	if p := readPayloads(t, listener, 1)[0]; !bytes.Equal(p, []byte{3}) {
++		t.Fatal("want the newest retry")
++	}
++	expectNoPacket(t, listener)
++}
++
++func TestAmneziaReplacesFailedSocket(t *testing.T) {
++	listener, peer := listenLoopback(t)
++	broken, _ := listenLoopback(t)
++	broken.SetWriteDeadline(time.Now())
++	socket, _ := listenLoopback(t)
++	entry := nextSocket{N.SystemDialer, make(chan net.PacketConn)}
++	bind := startTestPeer(t, entry, peer, map[string]string{"Jc": "0"}).device.(*amneziaDevice).Bind().(*amneziaBind)
++	entry.sockets <- broken
++	select {
++	case entry.sockets <- socket:
++	case <-time.After(2 * time.Second):
++		t.Fatal("kept the failed socket")
++	}
++	if err := bind.SendInitiation([][]byte{{1}}, remoteEndpoint(peer)); err != nil {
++		t.Fatal(err)
++	}
++	if p := readPayloads(t, listener, 1)[0]; !bytes.Equal(p, []byte{1}) {
++		t.Fatal("lost the retry")
++	}
++}
++
++func TestAmneziaLookupOutlivesSocket(t *testing.T) {
++	listener, peer := listenLoopback(t)
++	entry := nextSocket{N.SystemDialer, make(chan net.PacketConn, 2)}
++	for range 2 {
++		socket, _ := listenLoopback(t)
++		entry.sockets <- socket
++	}
++	dst := M.Socksaddr{Fqdn: "peer.test", Port: peer.Port()}
++	lookups := make(chan chan struct{})
++	bind := &amneziaBind{ClientBind: NewClientBind(context.Background(), logger.NOP(), entry, dst, [3]uint8{}), endpoint: &Endpoint{
++		peers: []peerConfig{{destination: dst}},
++		options: EndpointOptions{ResolvePeer: func(context.Context, string) ([]netip.Addr, error) {
++			answer := make(chan struct{})
++			lookups <- answer
++			<-answer
++			return []netip.Addr{peer.Addr()}, nil
++		}},
++	}}
++	if _, _, err := bind.Open(0); err != nil {
++		t.Fatal(err)
++	}
++	defer bind.Close()
++	bind.SendInitiation([][]byte{{1}}, nil)
++	old := <-lookups
++	bind.conn.Load().Close()
++	bind.SendInitiation([][]byte{{2}}, nil)
++	next := <-lookups
++	close(old)
++	time.Sleep(50 * time.Millisecond)
++	close(next)
++	if p := readPayloads(t, listener, 1)[0]; !bytes.Equal(p, []byte{2}) {
++		t.Fatal("lost the retry on the new socket")
++	}
++}
++
++type namedPeerDialer struct {
++	N.Dialer
++	writes chan netip.AddrPort
++}
++
++func (d namedPeerDialer) ListenPacket(ctx context.Context, dst M.Socksaddr) (net.PacketConn, error) {
++	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
++	return namedPeerSocket{c, d.writes}, err
++}
++
++type namedPeerSocket struct {
++	net.PacketConn
++	writes chan netip.AddrPort
++}
++
++func (c namedPeerSocket) WriteTo(p []byte, addr net.Addr) (int, error) {
++	c.writes <- addr.(*net.UDPAddr).AddrPort()
++	return len(p), nil
++}
++
++func TestAmneziaNamedPeer(t *testing.T) {
++	check := func(err error) {
++		t.Helper()
++		if err != nil {
++			t.Fatal(err)
++		}
++	}
++	first := netip.MustParseAddrPort("127.0.0.2:51820")
++	second := netip.MustParseAddrPort("127.0.0.1:51820")
++	writes := make(chan netip.AddrPort, 10)
++	lookups := make(chan context.Context, 10)
++	var count atomic.Int32
++	key := awg.NoisePublicKey(bytes.Repeat([]byte{1}, 32))
++	e, err := NewEndpoint(EndpointOptions{
++		Context: context.Background(), Logger: logger.NOP(), Dialer: namedPeerDialer{N.SystemDialer, writes},
++		Amnezia: map[string]string{"Jc": "0"}, Address: []netip.Prefix{netip.MustParsePrefix("10.55.1.2/32")},
++		PrivateKey: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)),
++		Peers: []PeerOptions{{PublicKey: base64.StdEncoding.EncodeToString(key[:]), Endpoint: M.ParseSocksaddr("peer.test:51820"),
++			AllowedIPs: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}, PersistentKeepaliveInterval: 25}},
++		ResolvePeer: func(ctx context.Context, domain string) ([]netip.Addr, error) {
++			n := count.Add(1)
++			lookups <- ctx
++			switch n {
++			case 1:
++				return nil, errors.New("DNS unavailable")
++			case 3:
++				<-ctx.Done()
++			case 4:
++				return nil, nil
++			case 5:
++				return []netip.Addr{second.Addr()}, nil
++			}
++			return []netip.Addr{first.Addr(), second.Addr()}, nil
++		},
++	})
++	check(err)
++	defer e.Close()
++	lookup := func() context.Context {
++		t.Helper()
++		select {
++		case ctx := <-lookups:
++			if _, ok := ctx.Deadline(); !ok {
++				t.Fatal("lookup without timeout")
++			}
++			return ctx
++		case <-time.After(2 * time.Second):
++			t.Fatal("no lookup")
++			return nil
++		}
++	}
++	want := func(addr netip.AddrPort) {
++		t.Helper()
++		select {
++		case got := <-writes:
++			if got != addr {
++				t.Fatalf("sent to %v, want %v", got, addr)
++			}
++		case <-time.After(2 * time.Second):
++			t.Fatal("no packet")
++		}
++	}
++	check(e.Start(true))
++	lookup()
++	d := e.device.(*amneziaDevice)
++	peer := d.LookupPeer(key)
++	retry := func() {
++		peer.ExpireCurrentKeypairs()
++		check(peer.SendHandshakeInitiation(false))
++	}
++	retry()
++	lookup()
++	want(first)
++	want(second)
++	// An authenticated packet selected the second address. Rebind during a lookup.
++	peer.SetEndpointFromPacket(remoteEndpoint(second))
++	retry()
++	pending := lookup()
++	check(e.BindUpdate())
++	if pending.Err() != context.Canceled {
++		t.Fatal("old bind still resolving")
++	}
++	_, err = d.Bind().(*amneziaBind).connect()
++	check(err)
++	check(peer.SendBuffers([][]byte{packetOfLength(92, 4)}))
++	want(second)
++	check(d.Down())
++	check(d.Up())
++	lookup()
++	retry()
++	lookup()
++	want(second)
++	if len(writes) != 0 || count.Load() != 5 {
++		t.Fatal("duplicate send or lookup")
++	}
++}
++
++func TestAmneziaRejectsBadFields(t *testing.T) {
++	for _, fields := range []map[string]string{
++		{"I1": "<r 1400><b 00>"}, {"I2": "<bad>"}, {"I3": "<b 1>"}, {"Jc": "129", "Jmin": "23", "Jmax": "911"},
++		{"Jmax": "1401"}, {"I2": ""}, {"Jc": "1", "Jmin": "2", "Jmax": "1"}, {"HeaderProtectionKey": "secret"},
++		{"H1": "1-2"}, {"H4": "4294967296"}, {"S3": "1337"}, {"S4": "257"}, {"RekeyTimeout": "5-3"}, {"RelayKey": "secret"},
++		{"DisableCookies": "maybe"}, {"RandomTrailers": "bad"}, {"PersistentKeepalive": "0-1"}, {"MaxHandshakeAttempts": "-1"},
++		{"HeaderProtectionKey": base64.StdEncoding.EncodeToString(make([]byte, 32)), "S1": "12", "S2": "12", "S3": "12", "S4": "12"},
++	} {
++		if _, err := parseAmnezia(fields); err == nil || strings.Contains(err.Error(), "secret") {
++			t.Fatal("accepted invalid option or echoed its value")
++		}
++	}
++}
++
++func TestAmneziaHeaderProtection(t *testing.T) {
++	listener, peer := listenLoopback(t)
++	socket, _ := listenLoopback(t)
++	key := bytes.Repeat([]byte{3}, 32)
++	fields := map[string]string{
++		"S1": "12", "S2": "12", "S3": "12", "S4": "12", "H1": "5000-5010", "HeaderProtectionKey": base64.StdEncoding.EncodeToString(key),
++		"RekeyTimeout": "3-7", "DisableCookies": "on", "RandomTrailers": "on", "PersistentKeepalive": "25-35",
++	}
++	e := startTestPeer(t, &fixedPacketDialer{conn: socket}, peer, fields)
++	p := readPayloads(t, listener, 1)[0]
++	if len(p) < 12+148 {
++		t.Fatal("missing prefix")
++	}
++	cipher, err := chacha20.NewUnauthenticatedCipher(key, p[:12])
++	if err != nil {
++		t.Fatal(err)
++	}
++	header := p[12:16]
++	cipher.XORKeyStream(header, header)
++	if h := binary.LittleEndian.Uint32(header); h < 5000 || h > 5010 {
++		t.Fatal("wrong protected header")
++	}
++	config, err := e.device.(*amneziaDevice).IpcGet()
++	if err != nil || !strings.Contains(config, "persistent_keepalive_interval=25-35\n") || !strings.Contains(config, "rekey_timeout=3-7\n") {
++		t.Fatal("lost timer range")
++	}
++}
+diff --git a/transport/wireguard/device_stack.go b/transport/wireguard/device_stack.go
+index 3321ef8..3b53618 100644
+--- a/transport/wireguard/device_stack.go
++++ b/transport/wireguard/device_stack.go
+@@ -3,6 +3,7 @@
+ package wireguard
+ 
+ import (
++	"bytes"
+ 	"context"
+ 	"net"
+ 	"net/netip"
+@@ -190,6 +191,14 @@ func (w *stackDevice) File() *os.File {
+ 	return nil
+ }
+ 
++// AmneziaWG reads packets from the TUN instead of taking InputPacketRefs.
++func (w *stackDevice) writePacket(packet []byte) {
++	select {
++	case w.packetOutbound <- buf.As(bytes.Clone(packet)):
++	case <-w.done:
++	}
++}
++
+ func (w *stackDevice) Read(bufs [][]byte, sizes []int, offset int) (count int, err error) {
+ 	select {
+ 	case packet, ok := <-w.outbound:
 diff --git a/transport/wireguard/endpoint.go b/transport/wireguard/endpoint.go
-index bc1ea64..63d1a31 100644
+index bc1ea64..5899c05 100644
 --- a/transport/wireguard/endpoint.go
 +++ b/transport/wireguard/endpoint.go
-@@ -143,7 +143,7 @@ func (e *Endpoint) Start(postStart bool) error {
+@@ -27,6 +27,14 @@ import (
+ 	"go4.org/netipx"
+ )
+ 
++type wireDevice interface {
++	Up() error
++	Down() error
++	Close()
++	BindUpdate() error
++	InputPackets([]*device.InputPacketRef) []*device.InputPacketRef
++}
++
+ type Endpoint struct {
+ 	options        EndpointOptions
+ 	peers          []peerConfig
+@@ -34,7 +42,7 @@ type Endpoint struct {
+ 	allowedAddress []netip.Prefix
+ 	tunDevice      Device
+ 	returnDevice   *returnDeviceWrapper
+-	device         *device.Device
++	device         wireDevice
+ 	allowedIPs     *device.AllowedIPs
+ 	egressPool     *tun.UDPEgressPool
+ 	pause          pause.Manager
+@@ -46,12 +54,29 @@ func NewEndpoint(options EndpointOptions) (*Endpoint, error) {
+ 	if options.PrivateKey == "" {
+ 		return nil, E.New("missing private key")
+ 	}
++	var awg string
++	if options.Amnezia != nil {
++		if options.System || len(options.Peers) != 1 || len(options.Peers[0].Reserved) != 0 || options.ListenPort != 0 || options.Junk != 0 {
++			return nil, E.New("AmneziaWG needs one userspace peer without reserved bytes, listen port or extra junk")
++		}
++		if options.Workers != 0 {
++			return nil, E.New("AmneziaWG does not support workers")
++		}
++		if options.Amnezia["PersistentKeepalive"] != "" && options.Peers[0].PersistentKeepaliveInterval != 0 {
++			return nil, E.New("AmneziaWG PersistentKeepalive is set twice")
++		}
++		var err error
++		awg, err = parseAmnezia(options.Amnezia)
++		if err != nil {
++			return nil, err
++		}
++	}
+ 	privateKeyBytes, err := base64.StdEncoding.DecodeString(options.PrivateKey)
+ 	if err != nil {
+ 		return nil, E.Cause(err, "decode private key")
+ 	}
+ 	privateKey := hex.EncodeToString(privateKeyBytes)
+-	ipcConf := "private_key=" + privateKey
++	ipcConf := "private_key=" + privateKey + awg
+ 	if options.ListenPort != 0 {
+ 		ipcConf += "\nlisten_port=" + F.ToString(options.ListenPort)
+ 	}
+@@ -143,7 +168,7 @@ func (e *Endpoint) Start(postStart bool) error {
  	}
  	var bind conn.Bind
  	udpListener, isUDPListener := common.Cast[dialer.UDPListener](e.options.Dialer)
@@ -578,7 +1462,7 @@ index bc1ea64..63d1a31 100644
  		listenerControl, egressEnabled := udpListener.UDPListenerControl()
  		standardBind := conn.NewStdNetBind(listenerControl).(*conn.StdNetBind)
  		if e.options.ListenPort == 0 && len(e.peers) == 1 && e.peers[0].endpoint.IsValid() {
-@@ -182,7 +182,7 @@ func (e *Endpoint) Start(postStart bool) error {
+@@ -182,7 +207,7 @@ func (e *Endpoint) Start(postStart bool) error {
  				destination = M.SocksaddrFromNetIP(e.peers[0].endpoint)
  			}
  		}
@@ -587,19 +1471,76 @@ index bc1ea64..63d1a31 100644
  	}
  	if isUDPListener || len(e.peers) > 1 {
  		for _, peer := range e.peers {
-@@ -262,6 +262,19 @@ func (e *Endpoint) Start(postStart bool) error {
+@@ -195,6 +220,21 @@ func (e *Endpoint) Start(postStart bool) error {
+ 	if err != nil {
+ 		return err
+ 	}
++	if e.options.Amnezia != nil {
++		if err := e.startAmnezia(bind.(*ClientBind)); err != nil {
++			return err
++		}
++	} else if err := e.startWireGuard(bind); err != nil {
++		return err
++	}
++	e.pause = service.FromContext[pause.Manager](e.options.Context)
++	if e.pause != nil {
++		e.pauseCallback = e.pause.RegisterCallback(e.onPauseUpdated)
++	}
++	return nil
++}
++
++func (e *Endpoint) startWireGuard(bind conn.Bind) error {
+ 	logger := &device.Logger{
+ 		Verbosef: func(format string, args ...any) {
+ 			e.options.Logger.Debug(fmt.Sprintf(strings.ToLower(format), args...))
+@@ -211,7 +251,7 @@ func (e *Endpoint) Start(postStart bool) error {
+ 			continue
+ 		}
+ 		var publicKey device.NoisePublicKey
+-		err = publicKey.FromHex(peer.publicKeyHex)
++		err := publicKey.FromHex(peer.publicKeyHex)
+ 		if err != nil {
+ 			wgDevice.Close()
+ 			return E.Cause(err, "decode public key for peer ", peerIndex)
+@@ -224,7 +264,7 @@ func (e *Endpoint) Start(postStart bool) error {
+ 			if !found {
+ 				return nil, nil
+ 			}
+-			addresses, lookupErr := e.options.ResolvePeer(peer.destination.Fqdn)
++			addresses, lookupErr := e.options.ResolvePeer(e.options.Context, peer.destination.Fqdn)
+ 			if lookupErr != nil {
+ 				return nil, lookupErr
+ 			}
+@@ -248,20 +288,30 @@ func (e *Endpoint) Start(postStart bool) error {
+ 	for _, peer := range e.peers {
+ 		ipcConf.WriteString(peer.GenerateIpcLines())
+ 	}
+-	err = wgDevice.IpcSet(ipcConf.String())
++	err := wgDevice.IpcSet(ipcConf.String())
+ 	if err != nil {
+ 		wgDevice.Close()
+-		return E.Cause(err, "setup wireguard: \n", ipcConf.String())
++		return E.New("could not configure WireGuard")
+ 	}
+ 	e.device = wgDevice
+-	e.pause = service.FromContext[pause.Manager](e.options.Context)
+-	if e.pause != nil {
+-		e.pauseCallback = e.pause.RegisterCallback(e.onPauseUpdated)
+-	}
+ 	e.allowedIPs = wgDevice.AllowedIPs()
  	return nil
  }
  
 +// Unbraid: junk packets are sent by the client bind, so with them on it is used whatever the dialer, unless we listen.
 +// A negative junk counts as off, as it does in newClientBind.
 +func (e *Endpoint) useStdNetBind(isUDPListener bool) bool {
-+	return isUDPListener && (e.options.Junk <= 0 || e.options.ListenPort != 0)
++	return e.options.Amnezia == nil && isUDPListener && (e.options.Junk <= 0 || e.options.ListenPort != 0)
 +}
 +
 +// Unbraid: the client bind carries the junk burst, capped so a bad config can't flood the peer.
 +func (e *Endpoint) newClientBind(destination M.Socksaddr, reserved [3]uint8) *ClientBind {
 +	clientBind := NewClientBind(e.options.Context, e.options.Logger, e.options.Dialer, destination, reserved)
++	clientBind.amnezia = e.options.Amnezia != nil
 +	clientBind.junk = min(max(e.options.Junk, 0), 16)
 +	return clientBind
 +}
@@ -607,15 +1548,34 @@ index bc1ea64..63d1a31 100644
  func (e *Endpoint) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
  	if !destination.Addr.IsValid() {
  		return nil, E.Cause(os.ErrInvalid, "invalid non-IP destination")
+@@ -296,6 +346,13 @@ func (e *Endpoint) Close() error {
+ 	return e.tunDevice.Close()
+ }
+ 
++func (e *Endpoint) Contains(address netip.Addr) bool {
++	if e.options.Amnezia != nil {
++		return common.Any(e.allowedAddress, func(p netip.Prefix) bool { return p.Contains(address) })
++	}
++	return e.Lookup(address) != nil
++}
++
+ func (e *Endpoint) Lookup(address netip.Addr) *device.Peer {
+ 	if e.allowedIPs == nil {
+ 		return nil
 diff --git a/transport/wireguard/endpoint_options.go b/transport/wireguard/endpoint_options.go
-index 006010a..92354ff 100644
+index 006010a..60d3725 100644
 --- a/transport/wireguard/endpoint_options.go
 +++ b/transport/wireguard/endpoint_options.go
-@@ -36,6 +36,7 @@ type EndpointOptions struct {
- 	ResolvePeer       func(domain string) ([]netip.Addr, error)
+@@ -33,9 +33,11 @@ type EndpointOptions struct {
+ 	Address           []netip.Prefix
+ 	PrivateKey        string
+ 	ListenPort        uint16
+-	ResolvePeer       func(domain string) ([]netip.Addr, error)
++	ResolvePeer       func(ctx context.Context, domain string) ([]netip.Addr, error)
  	Peers             []PeerOptions
  	Workers           int
 +	Junk              int
++	Amnezia           map[string]string
  }
  
  type PeerOptions struct {
