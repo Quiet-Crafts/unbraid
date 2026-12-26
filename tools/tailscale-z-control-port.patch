@@ -1,0 +1,121 @@
+Changes to Tailscale v1.102.1-sing-box-1.14-mod.5.0.20261019070639-79c1732442a9 (BSD-3-Clause), made by the unbraid authors on 2026-12-27:
+Use the configured HTTPS port for an explicit HTTPS URL.
+
+diff --git a/control/controlhttp/client.go b/control/controlhttp/client.go
+index 7a9e4d5..c644c3b 100644
+--- a/control/controlhttp/client.go
++++ b/control/controlhttp/client.go
+@@ -259,6 +259,12 @@ func (a *Dialer) dialHostOpt(ctx context.Context, optAddr netip.Addr, optACEHost
+ 	if a.HTTPSPort == NoPort || optACEHost != "" {
+ 		u443 = nil
+ 	}
++	if a.HTTPPort == NoPort {
++		if u443 == nil {
++			return nil, feature.ErrUnavailable
++		}
++		return a.dialURL(ctx, u443, optAddr, optACEHost)
++	}
+ 
+ 	type tryURLRes struct {
+ 		u    *url.URL    // input (the URL conn+err are for/from)
+diff --git a/control/controlhttp/constants.go b/control/controlhttp/constants.go
+index 1e93e6f..feae2f2 100644
+--- a/control/controlhttp/constants.go
++++ b/control/controlhttp/constants.go
+@@ -26,9 +26,7 @@
+ 	serverUpgradePath = "/ts2021"
+ )
+ 
+-// NoPort is a sentinel value for Dialer.HTTPSPort to indicate that HTTPS
+-// should not be tried on any port. It exists primarily for some localhost
+-// tests where the control plane only runs on HTTP.
++// NoPort disables the specified protocol in Dialer.HTTPPort or Dialer.HTTPSPort.
+ const NoPort = "none"
+ 
+ // Dialer contains configuration on how to dial the Tailscale control server.
+diff --git a/control/ts2021/client.go b/control/ts2021/client.go
+index 01f8740..a89aa8d 100644
+--- a/control/ts2021/client.go
++++ b/control/ts2021/client.go
+@@ -245,7 +245,7 @@ func (nc *Client) dial(ctx context.Context) (*Conn, error) {
+ 
+ 	chd := &controlhttp.Dialer{
+ 		Hostname:        nc.host,
+-		HTTPPort:        nc.httpPort,
++		HTTPPort:        cmp.Or(nc.httpPort, controlhttp.NoPort),
+ 		HTTPSPort:       cmp.Or(nc.httpsPort, controlhttp.NoPort),
+ 		MachineKey:      nc.opts.PrivKey,
+ 		ControlKey:      nc.opts.ServerPubKey,
+diff --git a/control/ts2021/port_test.go b/control/ts2021/port_test.go
+new file mode 100644
+index 0000000..8455b3e
+--- /dev/null
++++ b/control/ts2021/port_test.go
+@@ -0,0 +1,67 @@
++package ts2021
++
++import (
++	"context"
++	"net"
++	"slices"
++	"sync"
++	"testing"
++
++	"github.com/sagernet/sing/common/metadata"
++	"github.com/sagernet/sing/common/network"
++	"github.com/sagernet/tailscale/net/netmon"
++	"github.com/sagernet/tailscale/net/tsdial"
++	"github.com/sagernet/tailscale/types/key"
++	"github.com/sagernet/tailscale/types/logger"
++)
++
++type portRecorder struct {
++	network.Dialer
++	mu    sync.Mutex
++	ports []uint16
++}
++
++func (r *portRecorder) DialContext(_ context.Context, _ string, addr metadata.Socksaddr) (net.Conn, error) {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	r.ports = append(r.ports, addr.Port)
++	return nil, net.ErrClosed
++}
++
++func TestControlURLPorts(t *testing.T) {
++	for _, tc := range []struct {
++		url  string
++		want []uint16
++	}{
++		{"https://127.0.0.1:8443", []uint16{8443}},
++		{"https://127.0.0.1:443", []uint16{443}},
++		{"https://127.0.0.1", []uint16{80, 443}},
++	} {
++		t.Run(tc.url, func(t *testing.T) {
++			r := new(portRecorder)
++			mon := netmon.NewStatic()
++			defer mon.Close()
++			d := new(tsdial.Dialer)
++			d.SetNetMon(mon)
++			d.Dialer = r
++			defer d.Close()
++			c, err := NewClient(ClientOpts{
++				ServerURL: tc.url, PrivKey: key.NewMachine(), ServerPubKey: key.NewMachine().Public(),
++				Dialer: d, NetMon: mon, Logf: logger.Discard,
++			})
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer c.Close()
++			_, err = c.dial(t.Context())
++			if err == nil {
++				t.Fatal("expected the recorder to stop the dial")
++			}
++			r.mu.Lock()
++			defer r.mu.Unlock()
++			if !slices.Equal(r.ports, tc.want) {
++				t.Errorf("ports %v, want %v: %v", r.ports, tc.want, err)
++			}
++		})
++	}
++}
