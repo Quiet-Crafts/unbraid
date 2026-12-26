@@ -316,6 +316,12 @@ class LinkPickerTest {
         assertTrue(LinkPicker.leavesDirect(directDefault, site, emptySet()))
         assertFalse(LinkPicker.leavesDirect(site, site, emptySet()))
         assertFalse(LinkPicker.leavesDirect(site, directDefault, emptySet())) // unblocking may wait
+        // The local network and pings: what is let through no more stops at once, the other way may wait.
+        val open = directDefault.copy(prefs = directDefault.prefs.copy(lan = true, blockLan = false, directPing = true))
+        for (closed in listOf(open.prefs.copy(lan = false), open.prefs.copy(blockLan = true), open.prefs.copy(directPing = false))) {
+            assertTrue(LinkPicker.leavesDirect(open, open.copy(prefs = closed), emptySet()))
+            assertFalse(LinkPicker.leavesDirect(open.copy(prefs = closed), open, emptySet()))
+        }
         // So is the end of a NetBird sign-in that let the browser out, or another browser in its place.
         val letOut = directDefault.copy(home = directDefault.home.copy(nbSignInHost = "login.netbird.io", nbSignInApp = "a"))
         assertTrue(LinkPicker.leavesDirect(letOut, directDefault, emptySet()))
