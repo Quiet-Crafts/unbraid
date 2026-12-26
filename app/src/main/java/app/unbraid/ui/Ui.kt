@@ -209,9 +209,11 @@ private inline fun Setup.removing(gone: Set<String>, name: String, refused: (app
  */
 internal fun keepKnown(s: Setup, known: Set<String>, now: Long = System.currentTimeMillis(), observed: ((String) -> InstallState)? = null,
                        installedAt: (String) -> Long? = { null }): Setup {
-    val next = s.resolveWaiting(now, { pkg -> if (pkg in known) observed?.invoke(pkg) ?: InstallState.Present(installedAt(pkg)) else InstallState.Absent })
-    fun keep(p: app.unbraid.data.Profile) = p.copy(apps = p.apps.filterKeys { it in known || next.deadline(p, it) != null },
-        waitOverrides = p.waitOverrides.filterKeys { it in known || next.deadline(p, it) != null })
+    fun state(pkg: String) = observed?.invoke(pkg) ?: if (pkg in known) InstallState.Present(installedAt(pkg)) else InstallState.Absent
+    val next = s.resolveWaiting(now, ::state)
+    fun stays(p: app.unbraid.data.Profile, pkg: String) = pkg in known || state(pkg) != InstallState.Absent || next.deadline(p, pkg) != null
+    fun keep(p: app.unbraid.data.Profile) = p.copy(apps = p.apps.filterKeys { stays(p, it) },
+        waitOverrides = p.waitOverrides.filterKeys { stays(p, it) })
     val live = keep(next.live)
     return next.copy(apps = live.apps, waitOverrides = live.waitOverrides, profiles = next.profiles.map(::keep)).tidyAppSigners()
 }
@@ -1047,8 +1049,10 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         if (n != appsAsked) return@launch // a newer read is under way (checked and applied here, on the main thread)
         val observedAt = System.currentTimeMillis()
         val online = list.associate { it.pkg to InstallState.Present(it.firstInstallTime, it.identity, observedAt) }
-        val otherWaiting = store.setup.value.waiting.filter { it in known && it !in online }
-        val observed = withContext(Dispatchers.IO) { online + otherWaiting.associateWith(installation()) }
+        // Some phones list only part of what's installed. Ask for each missing app by name before dropping its choice.
+        val setup = store.setup.value
+        val missing = (setup.profiles + setup.live).flatMapTo(HashSet()) { it.apps.keys } - known
+        val observed = withContext(Dispatchers.IO) { online + ((missing + setup.waiting) - online.keys).associateWith(installation()) }
         if (n != appsAsked) return@launch
         // An absence in this list cannot prove the app was still absent after a deadline crossed during the read.
         val read = { pkg: String -> observed[pkg] ?: InstallState.Unknown }

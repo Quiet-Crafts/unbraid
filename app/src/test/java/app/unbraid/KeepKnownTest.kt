@@ -54,6 +54,21 @@ class KeepKnownTest {
         }
     }
 
+    @Test fun aShortListDoesNotRemoveAnAppsChoices() {
+        val raw = s.copy(apps = s.apps + ("org.example.archived" to BLOCK))
+        val kept = keepKnown(raw, emptySet(), observed = { pkg ->
+            when (pkg) {
+                "org.example.kept" -> InstallState.Present(1)
+                "org.example.archived" -> InstallState.Unknown
+                else -> InstallState.Absent
+            }
+        })
+        assertEquals(mapOf("org.example.kept" to "us", "org.example.archived" to BLOCK), kept.apps)
+        assertEquals(mapOf("org.example.archived" to "nl"), kept.profiles.single().apps)
+        val waiting = raw.copy(waiting = setOf("org.example.archived"), waitingUntil = 100)
+        assertEquals(waiting, keepKnown(waiting, emptySet(), now = 101, observed = { InstallState.Unknown }))
+    }
+
     /** An archived app is still known to Android: its choices stay, in the setup and every profile. A removed app's go. */
     @Test fun archivedAppsKeepTheirRoute() {
         val known = setOf("org.example.kept", "org.example.archived")

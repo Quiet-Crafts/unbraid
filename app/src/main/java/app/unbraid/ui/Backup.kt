@@ -2,8 +2,6 @@
 package app.unbraid.ui
 
 import android.net.Uri
-import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -303,29 +301,24 @@ class BackupFlow(private val ui: Ui) {
         }
     }
 
-    private class Inventory(val at: Long, val observed: Map<String, InstallState>, val uid: Map<String, Int>) {
-        private val packages = uid.entries.groupBy({ it.value }, { it.key }).mapValues { it.value.toSet() }
-        fun peers(pkg: String) = uid[pkg]?.let(packages::get).orEmpty()
+    private class Inventory(val at: Long, val observed: Map<String, InstallState>, val packages: Map<String, Set<String>>) {
+        fun peers(pkg: String) = packages[pkg].orEmpty()
     }
 
-    /** One list read establishes absence, even for large backups. Only installed or archived names in the setups need signing data. */
+    /** Ask for the apps in both setups by name: Android's list of installed apps can be incomplete. */
     private suspend fun restoreInventory(here: Setup, backup: Setup, disclosed: Boolean): Inventory {
         val scope = kotlinx.coroutines.currentCoroutineContext()
         val at = System.currentTimeMillis()
-        val all = if (!disclosed) null else runCatching {
-            if (android.os.Build.VERSION.SDK_INT >= 35) app.packageManager.getInstalledApplications(
-                PackageManager.ApplicationInfoFlags.of(PackageManager.MATCH_ARCHIVED_PACKAGES))
-            else app.packageManager.getInstalledApplications(0)
-        }.getOrNull()
-        val installed = all.orEmpty().filter { it.flags and ApplicationInfo.FLAG_INSTALLED != 0 &&
-            !(android.os.Build.VERSION.SDK_INT >= 35 && it.isArchived) }.associate { it.packageName to it.uid }
-        val known = installed.keys + all.orEmpty().filter { android.os.Build.VERSION.SDK_INT >= 35 && it.isArchived }.map { it.packageName }
+        val pm = app.packageManager
+        val packages = mutableMapOf<String, Set<String>>()
         val read = ui.installation()
         val observed = RestoreGate.inventory(here, backup) { pkg ->
             scope.ensureActive()
-            when { all == null -> InstallState.Unknown; pkg in known -> read(pkg); else -> InstallState.Absent }
+            val state = if (disclosed) read(pkg) else InstallState.Unknown
+            if (state is InstallState.Present) runCatching { pm.getPackagesForUid(pm.getPackageUid(pkg, 0))?.toSet() }.getOrNull()?.let { packages[pkg] = it }
+            state
         }
-        return Inventory(at, observed, installed)
+        return Inventory(at, observed, packages)
     }
 
     /** Restore may go: the check is in for this backup, this setup and this keep choice, and weak servers are accepted. */
