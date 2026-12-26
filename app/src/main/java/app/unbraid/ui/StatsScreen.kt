@@ -1042,7 +1042,8 @@ private fun Speed(ui: Ui, v: View, go: (String?) -> Unit, from: String? = null) 
     var chosen by rememberSaveable { mutableStateOf(if (together != null) SpeedTest.ALL else null) }
     // Opened from an exit's page: that exit, once it runs; never another one in its place until one is picked.
     val pick = chosen ?: if (from != null) options.firstOrNull { Stats.idOf(it.id, UnbraidVpn.running ?: setup) == from }?.id else options.firstOrNull()?.id
-    val allMode = routed.size >= 2 && chosen == SpeedTest.ALL
+    val allMode = routed.size >= 2 && (chosen == SpeedTest.ALL || together != null || options.isEmpty())
+    val history = { go(from?.let { "history:$it" } ?: "history") }
     val ex = options.firstOrNull { it.id == (run?.exit ?: pick) }
     val exit = ex?.id
     val color = ex?.color ?: Ink.accent
@@ -1057,7 +1058,13 @@ private fun Speed(ui: Ui, v: View, go: (String?) -> Unit, from: String? = null) 
     val server = if (node) null else vpn.servers[exit]?.name
     val over = if (allMode) "All routes · together" else listOfNotNull(ex?.name, server ?: ex?.via?.takeIf { node }).distinct().joinToString(" · ")
     Section("speed", over, "Speed test", back = { go(from?.let { "tunnel:$it" } ?: "live") }) {
-        if (vpn.phase != Phase.On || options.isEmpty()) { item { Empty(offText(vpn.phase, "test a route's speed")) }; return@Section }
+        if (vpn.phase != Phase.On || (options.isEmpty() && !allMode)) {
+            item {
+                Empty(if (vpn.phase == Phase.On) "No route is running to test." else offText(vpn.phase, "test a route's speed"))
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { LinkButton(Icons.history, "History", history) }
+            }
+            return@Section
+        }
         item(key = "exits") {
             LazyRow(Modifier.fillMaxWidth().selectableGroup(), contentPadding = PaddingValues(horizontal = Gutter), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (routed.size >= 2) item(key = SpeedTest.ALL) {
@@ -1089,8 +1096,8 @@ private fun Speed(ui: Ui, v: View, go: (String?) -> Unit, from: String? = null) 
                 }
             }
         }
-        if (ex == null && !allMode) { item(key = "gone") { Empty("${v.exits[from]?.name ?: "This route"} isn't running now. Choose a route to test.") }; return@Section }
-        if (allMode) { item(key = "all") { SpeedAll(v, routed, options.filter { it.id.startsWith(SpeedTest.NODE) }, setup) { go(from?.let { "history:$it" } ?: "history") } }; return@Section }
+        if (ex == null && !allMode) { item(key = "gone") { Empty("${v.exits[from]?.name ?: "This route"} isn't running now. Choose a route to test."); LinkButton(Icons.history, "History", history) }; return@Section }
+        if (allMode) { item(key = "all") { SpeedAll(v, routed, options.filter { it.id.startsWith(SpeedTest.NODE) }, setup, history) }; return@Section }
         item(key = "cards") {
             // Ping, then the two speeds, as Ookla orders them; the card being measured is outlined in the exit's colour.
             SpeedCards { card ->
@@ -1167,7 +1174,7 @@ private fun Speed(ui: Ui, v: View, go: (String?) -> Unit, from: String? = null) 
                         },
                         style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp), textAlign = TextAlign.Center,
                     )
-                    LinkButton(Icons.history, "History") { go(from?.let { "history:$it" } ?: "history") }
+                    LinkButton(Icons.history, "History", history)
                 }
             }
           }
@@ -1380,7 +1387,10 @@ private fun SpeedAll(v: View, exits: List<Ex>, nodes: List<Ex>, setup: app.unbra
                     },
                     style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp), textAlign = TextAlign.Center,
                 )
-                if (working) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Secondary("Cancel", { SpeedTest.cancel() }, color = Ink.text) }
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    if (working) Secondary("Cancel", { SpeedTest.cancel() }, color = Ink.text)
+                    else LinkButton(Icons.history, "History", history)
+                }
             }
         }
     }
