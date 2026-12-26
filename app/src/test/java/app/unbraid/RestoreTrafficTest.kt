@@ -778,6 +778,17 @@ class RestoreTrafficTest {
         assertEquals(listOf("1 DNS rule removed: home.example.com.", "1 name your DNS rules answer is no longer refused."), notes(here, here.copy(prefs = Prefs())))
     }
 
+    @Test fun restoringTheSwitchesForTheNetworksOwnDnsRulesIsSaidEvenWithoutRules() {
+        val here = Setup(defaultRoute = DIRECT, prefs = Prefs(tailnetDns = false, netbirdDns = false))
+        val old = Backup.read(Backup.export(Setup(defaultRoute = DIRECT), "3.8.2", 0))
+        val next = here.restoredFrom(old.setup, "Before", 0, old.keys)!!
+        val on = listOf("In Local names, \"Use your tailnet's rules\" is turned on.",
+            "In Local names, \"Use your NetBird network's rules\" is turned on.")
+        assertEquals(on, notes(here, next))
+        assertEquals(on.map { it.replace("turned on", "turned off") }, notes(next, here))
+        assertTrue(notes(here, here).isEmpty())
+    }
+
     /** A name a tailnet rule covers is said for that rule too, ahead of a website above it: here a refused one the switch opens. */
     @Test fun aTailnetRulesNameIsSaidForItsRule() {
         val copy = app.unbraid.data.TailnetDns("https://controlplane.tailscale.com", "", "", listOf(app.unbraid.data.TsDnsRoute("home.example.com", listOf(app.unbraid.data.TsDnsServer("", false, false)))))

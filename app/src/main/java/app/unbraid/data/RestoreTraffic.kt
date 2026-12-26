@@ -1042,6 +1042,8 @@ object RestoreTraffic {
         val now = next.prefs.dnsRules.associateBy { it.names }
         val names = { rs: Collection<DnsRule> -> rs.map { it.names } }
         return listOfNotNull(
+            if (current.prefs.tailnetDns == next.prefs.tailnetDns) null else "In Local names, \"Use your tailnet's rules\" is turned ${if (next.prefs.tailnetDns) "on" else "off"}.",
+            if (current.prefs.netbirdDns == next.prefs.netbirdDns) null else "In Local names, \"Use your NetBird network's rules\" is turned ${if (next.prefs.netbirdDns) "on" else "off"}.",
             names(now.values.filter { it.names !in was }).takeIf { it.isNotEmpty() }?.let { "${count(it.size, "DNS rule")} added for ${list(it)}." },
             names(was.values.filter { it.names !in now }).takeIf { it.isNotEmpty() }?.let { "${count(it.size, "DNS rule")} removed: ${list(it)}." },
             names(now.values.filter { r -> was[r.names]?.let { it != r } == true }).takeIf { it.isNotEmpty() }
