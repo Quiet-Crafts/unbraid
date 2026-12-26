@@ -2,6 +2,7 @@ package app.unbraid
 
 import app.unbraid.data.TsDnsRoute
 import app.unbraid.data.TsDnsServer
+import app.unbraid.vpn.NbReloads
 import app.unbraid.vpn.NbSignIn
 import app.unbraid.vpn.NbStatus
 import org.junit.Assert.assertEquals
@@ -32,6 +33,35 @@ class NbStatusTest {
         assertFalse(NbStatus.parse("""{"state":"starting"}""").registered)
         assertFalse(NbStatus.parse("""{"state":"failed","needs_login":true}""").registered)
         assertFalse(NbStatus.parse(null).registered)
+    }
+
+    @Test fun newNetworksNeverWaitForAnotherTry() {
+        val reloads = NbReloads()
+        fun map(n: Int) = NbStatus("running", routes = (1..n).map { "192.168.$it.0/24" }).networks
+        val t = 1_000_000L
+        for (n in 1..4) assertTrue(reloads.due(map(n - 1), map(n), t + n * 5_000L))
+        // One gone waits after the first. Another reload may leave it out before that: back again, it is new.
+        assertTrue(reloads.due(map(4), map(3), t + 25_000L))
+        assertTrue(reloads.due(map(3), map(4), t + 26_000L))
+        assertFalse(reloads.due(map(4), map(3), t + 30_000L))
+        assertTrue(reloads.due(map(3), map(4), t + 31_000L))
+    }
+
+    @Test fun aRoutingPeerThatComesAndGoesRestartsLessAndLess() {
+        val reloads = NbReloads()
+        val on = NbStatus("running", routes = listOf("192.168.1.0/24")).networks
+        val off = NbStatus("running").networks
+        var running = on
+        // Gone for 15 seconds, back for 15, for an hour.
+        val asked = (1_000_000L until 4_600_000L step 5_000L).filter { now ->
+            val reported = if (now / 15_000L % 2 == 0L) off else on
+            (reported != running && reloads.due(running, reported, now)).also { if (it) running = reported }
+        }
+        assertEquals(1_000_000L, asked.first())
+        assertTrue("${asked.size}", asked.size < 40)
+        // Quiet for a while: the next change is applied at once again.
+        running = on
+        assertTrue(reloads.due(running, off, 6_000_000L))
     }
 
     @Test fun aFailedStartKeepsItsError() {

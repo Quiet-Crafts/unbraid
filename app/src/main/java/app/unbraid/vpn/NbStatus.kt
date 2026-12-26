@@ -8,6 +8,25 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
+/**
+ * Each reload restarts every tunnel. Apply additions and the first removal at once. Space out later removals
+ * so a peer that returns in time needs no restart.
+ */
+internal class NbReloads {
+    private var at = 0L
+    private var wait = 0L
+
+    fun due(running: Compiler.NbNets, reported: Compiler.NbNets, now: Long): Boolean {
+        if (now - at >= 600_000L) wait = 0
+        if (Compiler.nbUsed(running).all.containsAll(Compiler.nbUsed(reported).all)) {
+            if (now - at < wait) return false
+            wait = (wait * 2).coerceIn(10_000L, 300_000L)
+        }
+        at = now
+        return true
+    }
+}
+
 /** The built-in NetBird client as the engine reports it (`Libbox.netbirdStatus()`). */
 @Serializable
 data class NbStatus(
