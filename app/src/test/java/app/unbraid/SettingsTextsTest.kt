@@ -147,4 +147,16 @@ class SettingsTextsTest {
         assertTrue(taildropRow(true, false, true, true, false)!!.sub.contains("arrive in Downloads"))
         assertTrue(taildropRow(true, false, true, false, false)!!.sub.contains("Send and receive"))
     }
+
+    /** A route on a NetBird exit says why its apps are offline. */
+    @Test fun netbirdRouteCardSaysSignedOutOrRefused() {
+        val exit = app.unbraid.data.Route("nbx", nbExit = "exit-home")
+        val signed = app.unbraid.data.Home(nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k", nbSetupKey = "K")
+        assertNull(app.unbraid.ui.nbSignInWarning(app.unbraid.data.Home(), null))
+        assertNull(app.unbraid.ui.nbSignInWarning(app.unbraid.data.Home(), app.unbraid.data.Route("x")))
+        assertNull(app.unbraid.ui.nbSignInWarning(signed, exit))
+        assertTrue(app.unbraid.ui.nbSignInWarning(app.unbraid.data.Home(), exit)!!.startsWith("This phone isn't signed in"))
+        assertTrue(app.unbraid.ui.nbSignInWarning(signed, exit, needsLogin = true)!!.startsWith("NetBird's server refused"))
+        assertTrue(app.unbraid.ui.nbSignInWarning(signed.copy(nbRefused = true), exit)!!.startsWith("NetBird's server refused"))
+    }
 }
