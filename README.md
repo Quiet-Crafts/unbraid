@@ -273,6 +273,9 @@ Your NetBird network's own DNS rules apply the same safe way as a tailnet's, and
 lists your peers, with their addresses and a *Ping* button. Other devices can't open connections to your phone through
 NetBird, and it has no file transfer.
 
+NetBird in unbraid is new and experimental. Your own server needs a certificate from a public authority, such as Let's
+Encrypt: one you signed yourself isn't accepted, even after you install it in Android.
+
 ### Can my other devices connect to apps on my phone?
 
 Yes, if you turn it on. In **Settings > Tailscale**, turn on **Reach your tailnet**, then **Let devices reach this
