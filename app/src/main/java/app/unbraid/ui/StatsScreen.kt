@@ -489,7 +489,8 @@ private fun Hub(ui: Ui, v: View?, p: Period, recording: Boolean, periodPicker: L
                                 Ring(flowParts(v.byExit) { v.exits[it]?.color ?: Ink.faint }, "Share by route: " + exits.joinToString { (id, b) -> "${v.exits[id]?.name} ${bytesText(b.total)}" }, size = 56.dp, stroke = 8.dp)
                                 Column {
                                     // Apps only: a website with a route of its own is no app.
-                                    Num(v.apps.filter { it.second != DIRECT && !it.first.startsWith(Stats.SITE) }.map { it.first }.distinct().size.toString(), "apps", 26)
+                                    val apps = v.apps.filter { it.second != DIRECT && !it.first.startsWith(Stats.SITE) }.map { it.first }.distinct().size
+                                    Num("$apps", if (apps == 1) "app" else "apps", 26)
                                     Text("into ${exits.size} ${if (exits.size == 1) "route" else "routes"}", style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
@@ -1247,7 +1248,7 @@ private fun SpeedAll(v: View, exits: List<Ex>, nodes: List<Ex>, setup: app.unbra
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Go(150, Ink.text, "AGAIN", "Test all routes together again", bloom = done) { if (Unbraid.store.mlabConsent) begin() else asking = true }
                 }
-                Text(if (done) "Combined throughput on this phone. " + (if (setup.prefs.stats) "Saved: each route as a test marked \"with ${ran(legs) - 1} others\", and one History row." else "Not saved: statistics are off.") else "",
+                Text(if (done) "Combined throughput on this phone. " + (if (setup.prefs.stats) "Saved: each route as a test marked \"with ${ok - 1} ${if (ok == 2) "other" else "others"}\", and one History row." else "Not saved: statistics are off.") else "",
                     style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp), textAlign = TextAlign.Center)
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { LinkButton(Icons.history, "History", history) }
             }
@@ -1348,8 +1349,6 @@ private fun TestProgress(elapsedMs: Long, color: Color, status: String) {
         Secondary("Cancel", { SpeedTest.cancel() }, color = Ink.text)
     }
 }
-
-private fun ran(legs: List<SpeedTest.Leg>) = legs.count { it.error == null }
 
 /** A finished run's exits: download, upload and ping with the M-Lab server each used; one that stopped, in red. */
 @Composable
@@ -1521,7 +1520,8 @@ private fun Go(size: Int, color: Color, text: String, label: String, preparing: 
 private fun History(v: View, go: (String?) -> Unit, from: String? = null) {
     val tests by produceState(emptyList<Stats.Test>()) { value = withContext(Dispatchers.IO) { Stats.read { Stats.tests() }.orEmpty() } }
     val f = DateTimeFormatter.ofPattern("d MMM · HH:mm", locale())
-    Section("history", "${tests.count { it.exit != SpeedTest.ALL }} tests", "History", back = { go(from?.let { "speed:$it" } ?: "speed") }) {
+    val count = tests.count { it.exit != SpeedTest.ALL }
+    Section("history", if (count == 1) "1 test" else "$count tests", "History", back = { go(from?.let { "speed:$it" } ?: "speed") }) {
         // A combined run is one row with its exits listed under it; their own rows aren't repeated.
         val shown = tests.filter { it.grp == 0L || it.exit == SpeedTest.ALL }
         val best = historyBest(tests)
