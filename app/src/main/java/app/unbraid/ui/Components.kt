@@ -74,6 +74,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
@@ -225,9 +226,9 @@ fun NavBar(tab: Tab, onTab: (Tab) -> Unit) = ShortNavigationBar(containerColor =
     Tab.entries.forEach { t ->
         ShortNavigationBarItem(
             selected = t == tab, onClick = { onTab(t) },
-            icon = { Icon(t.icon, null) }, label = { Text(t.label, style = labelStyle) },
+            icon = { Icon(t.icon, null) }, label = { Text(t.label, style = labelStyle, textDecoration = if (t == tab) TextDecoration.Underline else null) },
             colors = ShortNavigationBarItemDefaults.colors(
-                selectedIconColor = Ink.accent, selectedTextColorTopIconPosition = Ink.text, selectedIndicatorColor = Ink.accentContainer,
+                selectedIconColor = Ink.onAccent, selectedTextColorTopIconPosition = Ink.text, selectedIndicatorColor = Ink.accent,
                 unselectedIconColor = Ink.dim, unselectedTextColor = Ink.dim,
             ),
         )
