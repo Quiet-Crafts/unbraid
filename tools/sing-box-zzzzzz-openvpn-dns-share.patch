@@ -1,0 +1,112 @@
+Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
+The second pushed DNS server gets its share of the time when the first one is silent.
+
+diff --git a/protocol/openvpn/dns_resolvers_test.go b/protocol/openvpn/dns_resolvers_test.go
+new file mode 100644
+index 0000000..8d61a51
+--- /dev/null
++++ b/protocol/openvpn/dns_resolvers_test.go
+@@ -0,0 +1,53 @@
++package openvpn
++
++import (
++	"context"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	dnsTransport "github.com/sagernet/sing-box/dns/transport"
++
++	mDNS "github.com/miekg/dns"
++)
++
++type pushedResolver struct {
++	adapter.DNSTransport
++	rcode int // -1: silent
++	asked int
++}
++
++func (r *pushedResolver) ExchangeAsync(ctx context.Context, message *mDNS.Msg, callback func(response *mDNS.Msg, err error)) {
++	r.asked++
++	if r.rcode < 0 {
++		context.AfterFunc(ctx, func() { callback(nil, ctx.Err()) })
++		return
++	}
++	callback(new(mDNS.Msg).SetRcode(message, r.rcode), nil)
++}
++
++// Unbraid: of two resolvers the server pushed, the second answers when the first is silent or fails to look the name up,
++// within the lookup's own time. "No such name" is an answer.
++func TestSecondPushedResolver(t *testing.T) {
++	for _, c := range []struct{ first, asked, rcode int }{
++		{-1, 1, mDNS.RcodeSuccess},
++		{mDNS.RcodeServerFailure, 1, mDNS.RcodeSuccess},
++		{mDNS.RcodeNameError, 0, mDNS.RcodeNameError},
++	} {
++		synctest.Test(t, func(t *testing.T) {
++			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++			defer cancel()
++			first, second := &pushedResolver{rcode: c.first}, &pushedResolver{}
++			var response *mDNS.Msg
++			var err error
++			dnsTransport.ExchangeSequential(ctx, openVPNResolverExchangers([]adapter.DNSTransport{first, second},
++				new(mDNS.Msg).SetQuestion("a.example.", mDNS.TypeA)), openVPNAnswered, func(r *mDNS.Msg, e error) { response, err = r, e })
++			time.Sleep(4 * time.Second)
++			synctest.Wait()
++			if err != nil || response == nil || response.Rcode != c.rcode || second.asked != c.asked {
++				t.Fatalf("first %d: %v, %v, second asked %d times", c.first, response, err, second.asked)
++			}
++		})
++	}
++}
+diff --git a/protocol/openvpn/dns_transport.go b/protocol/openvpn/dns_transport.go
+index 5395222..561ea13 100644
+--- a/protocol/openvpn/dns_transport.go
++++ b/protocol/openvpn/dns_transport.go
+@@ -11,6 +11,7 @@ import (
+ 	"strconv"
+ 	"strings"
+ 	"sync"
++	"time"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
+ 	boxTLS "github.com/sagernet/sing-box/common/tls"
+@@ -393,19 +394,34 @@ func (t *DNSTransport) exchangeOnce(ctx context.Context, message *mDNS.Msg, allo
+ 	defaultResolvers := slices.Clone(t.defaultResolvers)
+ 	t.access.RUnlock()
+ 	if len(matchedResolvers) > 0 {
+-		dnsTransport.ExchangeSequential(ctx, openVPNResolverExchangers(matchedResolvers, message), nil, callback)
++		dnsTransport.ExchangeSequential(ctx, openVPNResolverExchangers(matchedResolvers, message), openVPNAnswered, callback)
+ 		return
+ 	}
+ 	if allowDefaultResolvers && len(defaultResolvers) > 0 {
+-		dnsTransport.ExchangeSequential(ctx, openVPNResolverExchangers(defaultResolvers, message), nil, callback)
++		dnsTransport.ExchangeSequential(ctx, openVPNResolverExchangers(defaultResolvers, message), openVPNAnswered, callback)
+ 		return
+ 	}
+ 	callback(nil, boxDNS.RcodeNameError)
+ }
+ 
++// Unbraid: a resolver that fails to look the name up leaves it to the next one the server pushed.
++func openVPNAnswered(response *mDNS.Msg, err error) bool {
++	return err == nil && response.Rcode != mDNS.RcodeServerFailure
++}
++
++// Unbraid: the pushed resolvers share the lookup's time, so a silent one leaves the next ones their part.
+ func openVPNResolverExchangers(resolvers []adapter.DNSTransport, message *mDNS.Msg) []dnsTransport.AsyncExchanger {
+-	return common.Map(resolvers, func(resolver adapter.DNSTransport) dnsTransport.AsyncExchanger {
++	return common.MapIndexed(resolvers, func(index int, resolver adapter.DNSTransport) dnsTransport.AsyncExchanger {
+ 		return func(ctx context.Context, callback func(response *mDNS.Msg, err error)) {
++			deadline, limited := ctx.Deadline()
++			if left := len(resolvers) - index; limited && left > 1 {
++				part, cancel := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(left))
++				resolver.ExchangeAsync(part, message, func(response *mDNS.Msg, err error) {
++					cancel()
++					callback(response, err)
++				})
++				return
++			}
+ 			resolver.ExchangeAsync(ctx, message, callback)
+ 		}
+ 	})
