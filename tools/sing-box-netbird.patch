@@ -310,10 +310,10 @@ index 0000000..041d6ec
 +}
 diff --git a/protocol/netbird/dns_test.go b/protocol/netbird/dns_test.go
 new file mode 100644
-index 0000000..8d5d1e9
+index 0000000..fbbc3b8
 --- /dev/null
 +++ b/protocol/netbird/dns_test.go
-@@ -0,0 +1,335 @@
+@@ -0,0 +1,348 @@
 +package netbird
 +
 +import (
@@ -647,6 +647,19 @@ index 0000000..8d5d1e9
 +	}
 +	if len(e.stale) != 1 {
 +		t.Fatal("not read again")
++	}
++}
++
++// An exit served by two peers keeps the same label whichever is connected.
++func TestSharedExit(t *testing.T) {
++	names := map[string]string{"a": "one.example", "b": "two.example"}
++	nodes := []embed.ExitNode{{ID: "home", Peers: []string{"a", "b"}, Selected: true}, {ID: "office", Peers: []string{"a"}}}
++	for _, up := range []string{"a", "b", ""} {
++		s := Status{}
++		s.addExitNodes(nodes, names, map[string]bool{up: true})
++		if s.ExitNodes[0] != (ExitNode{ID: "home", Selected: true, Online: up != ""}) || s.ExitNodes[1].Name != names["a"] {
++			t.Fatalf("connected %q: %+v", up, s.ExitNodes)
++		}
 +	}
 +}
 diff --git a/protocol/netbird/endpoint.go b/protocol/netbird/endpoint.go
@@ -1476,10 +1489,10 @@ index 0000000..5f2f851
 +}
 diff --git a/protocol/netbird/status.go b/protocol/netbird/status.go
 new file mode 100644
-index 0000000..969aca2
+index 0000000..fde7a76
 --- /dev/null
 +++ b/protocol/netbird/status.go
-@@ -0,0 +1,338 @@
+@@ -0,0 +1,342 @@
 +package netbird
 +
 +import (
@@ -1575,7 +1588,7 @@ index 0000000..969aca2
 +
 +type ExitNode struct {
 +	ID string `json:"id"`
-+	// Name is the routing peer's DNS name: a connected one's, when several serve it.
++	// Name is the routing peer's DNS name, empty when several serve the same exit node.
 +	Name     string `json:"name"`
 +	Selected bool   `json:"selected"`
 +	// Online: a routing peer that serves it is connected.
@@ -1667,10 +1680,15 @@ index 0000000..969aca2
 +	e.access.Lock()
 +	maps.DeleteFunc(e.heard, func(key string, _ int64) bool { _, listed := names[key]; return !listed })
 +	e.access.Unlock()
++	s.addExitNodes(nodes, names, connected)
++	return s
++}
++
++func (s *Status) addExitNodes(nodes []embed.ExitNode, names map[string]string, connected map[string]bool) {
 +	for _, n := range nodes {
 +		x := ExitNode{ID: n.ID, Selected: n.Selected}
 +		for _, k := range n.Peers {
-+			if x.Name == "" || connected[k] && !x.Online {
++			if len(n.Peers) == 1 {
 +				x.Name = names[k]
 +			}
 +			x.Online = x.Online || connected[k]
@@ -1680,7 +1698,6 @@ index 0000000..969aca2
 +		}
 +		s.ExitNodes = append(s.ExitNodes, x)
 +	}
-+	return s
 +}
 +
 +// lastHeard remembers when a peer was heard from ([at], 0 for not in this connection) and returns the last time known.
