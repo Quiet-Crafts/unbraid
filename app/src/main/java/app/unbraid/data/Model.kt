@@ -229,6 +229,8 @@ data class Home(
     val wg: WgPeer? = null,
     /** A Headscale server's DNS suffix the user allowed to answer every app's lookups under it; Tailscale's own needs none. */
     val tsSuffixAllowed: String? = null,
+    /** [tsSuffixAllowed] for NetBird: the domain of a self-hosted server that the user allowed; NetBird's own domains need none. Written only when set. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class) @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val nbSuffixAllowed: String? = null,
     /** The tailnet's own DNS rules as last read from a running Tailscale ([app.unbraid.vpn.TsDns]); null = none read yet. */
     val tsDns: TailnetDns? = null,
     /**
