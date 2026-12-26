@@ -62,6 +62,7 @@ object CallingNames {
         val site = Sites.match(name, sites.keys)
         return when {
             site != null && sites[site] == BLOCK -> "Your rule for $site blocks this name"
+            DnsRules.answer(name, s, reported)?.let { it.rule.names == name && DnsRules.record(it.rule) } == true -> "Not used: a NetBird record comes first"
             else -> Sites.off(name, null, s, reported)?.let { "Not used: ${it.why}" }
                 ?: "Not used: this is your Tailscale server".takeIf { s.tailscale && name == server(s) }
                 ?: site?.let { "Your rule for $it comes first" }
