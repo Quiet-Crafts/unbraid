@@ -1673,6 +1673,23 @@ class CompilerTest {
         assertEquals(setOf("r-s"), Compiler.tcpOnly(c.toString()))
     }
 
+    @Test fun aWebsiteOnATcpOnlyRouteRefusesUdp() {
+        val sites = mapOf("example.com" to "s", "api.example.com" to DIRECT)
+        fun rules(p: SsProfile) = compile(ssSetup(p).copy(defaultRoute = DIRECT, sites = sites),
+            links = mapOf("s" to SsLink(sv("s"), p))).rules().filter { "domain" in it }
+        val plugin = rules(ssPlain.copy(plugin = "obfs-local", pluginOpts = "obfs=http;obfs-host=a.example"))
+        val reject = plugin.single { it.str("network") == "udp" }
+        assertTrue(reject.refuses())
+        assertEquals(JsonPrimitive(true), reject["no_drop"])
+        assertEquals(JsonArray(listOf(JsonPrimitive("example.com"))), reject["domain"])
+        assertEquals(JsonArray(listOf(JsonPrimitive(".example.com"))), reject["domain_suffix"])
+        assertTrue(plugin.indexOfFirst { it.str("outbound") == "direct" } in 0 until plugin.indexOf(reject))
+        // After its lookup, as the home and LAN rules between them still take the name's UDP there; right before its exit.
+        assertTrue(plugin.indexOfFirst { it.str("server") == "dns-r-s" } in 0 until plugin.indexOf(reject))
+        assertEquals("r-s", plugin[plugin.indexOf(reject) + 1].str("outbound"))
+        assertTrue(rules(ssPlain).none { it.str("network") == "udp" })
+    }
+
     /** A Shadowsocks route without a plugin compiles exactly as it always has. */
     @Test fun shadowsocksRouteWithoutAPluginIsUnchanged() {
         assertEquals(

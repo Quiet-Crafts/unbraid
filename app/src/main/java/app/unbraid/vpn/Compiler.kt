@@ -954,6 +954,7 @@ object Compiler {
                             if (id in refused) { add(obj(*names, "action" to "reject", "no_drop" to true)); continue }
                             byWifi(obj(*names, "action" to "resolve", "server" to siteDns(id)), siteDns(id)).forEach { add(it) }
                             network.forEach { add(it) }
+                            if (tcpOnly(id)) add(obj(*names, "network" to "udp", "action" to "reject", "no_drop" to true))
                             add(obj(*names, "outbound" to tag(id)))
                         }
                     }

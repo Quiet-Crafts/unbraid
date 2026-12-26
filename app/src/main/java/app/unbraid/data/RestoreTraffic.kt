@@ -156,11 +156,13 @@ object RestoreTraffic {
         val routeBy = decided(rules)
         /** Refusals of what no app is named for, or of pings: there to keep a VPN app's traffic off Direct, they count as a tunnel ([level]). */
         val held = rules.map { r -> r.str("action") == "reject" && ("network" in keys(r) || unnamed(r)) }
+        /** UDP refused for a website whose exit carries TCP only. */
+        val udpRefused = rules.map(::refusesUdp)
         /** The same for lookups: those of what no app is named for. */
         val heldDns = dnsRules.map { r -> r.str("action") == "reject" && unnamed(r) }
         private fun unnamed(r: JsonObject): Boolean = ((r["invert"] as? JsonPrimitive)?.booleanOrNull == true && "package_name_regex" in r) ||
             (r["rules"] as? JsonArray).orEmpty().any { it is JsonObject && unnamed(it) }
-        /** Every network and port a rule tests is one the walk knows: TCP, UDP, a ping, and UDP to port 53 taken over as a lookup. */
+        /** Every network and port a rule tests is one the walk knows: TCP, UDP refused by a TCP-only exit, a ping, and UDP to port 53 taken over as a lookup. */
         val known = (dnsRules + rules).all(::transports)
         // By the list itself, then by what it holds: the address rules come again after every app group, as equal lists.
         private val sets = IdentityHashMap<JsonElement, Set<String>>()
@@ -242,8 +244,10 @@ object RestoreTraffic {
         val ok = net.all { it in setOf("tcp", "udp", "icmp") } && (r["rules"] as? JsonArray).orEmpty().all { it is JsonObject && transports(it) }
         // Port 53 appears twice: taken over as a lookup over UDP, and refused over TCP at the tunnel's own DNS address.
         val fiftyThree = port == listOf("53") && (net == listOf("udp") && r.str("action") == "hijack-dns" || net == listOf("tcp") && r.str("action") == "reject")
-        return ok && ("udp" !in net && port.isEmpty() || fiftyThree)
+        return ok && ("udp" !in net && port.isEmpty() || fiftyThree || refusesUdp(r))
     }
+
+    private fun refusesUdp(r: JsonObject) = r.str("action") == "reject" && "port" !in r && strings(r["network"]) == listOf("udp")
 
     /**
      * [s] compiled with stand-in tunnels for its provider routes (and, [given], for routes waiting for their config, as
@@ -330,7 +334,7 @@ object RestoreTraffic {
             // Sent on with its name not yet looked up: the exit looks it up, as this rule decided.
             r.str("outbound")?.let { if (host != null && !real) rby = d; return Step(outcome(it), d, rby, answered()) }
             when (r.str("action")) {
-                "reject" -> return Step(Outcome(if (c.held[i]) HELD else REJECT), d, d)
+                "reject" -> return if (c.udpRefused[i]) Step(Outcome(TCP_ONLY), d, rby, answered()) else Step(Outcome(if (c.held[i]) HELD else REJECT), d, d)
                 // A rule's server is taken to answer with an address its tunnel carries. A MagicDNS stand-in, only
                 // given to apps on the TUN, keeps the address tested at the lookup.
                 "resolve" -> if (host != null && !real) {
