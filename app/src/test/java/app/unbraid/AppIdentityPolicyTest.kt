@@ -3,6 +3,7 @@ package app.unbraid
 import app.unbraid.data.*
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.individualDnsOwner
+import app.unbraid.vpn.unchangedBlockUpdate
 import app.unbraid.vpn.FakePool
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -37,6 +38,25 @@ class AppIdentityPolicyTest {
     private val replacement = AppIdentity(c, emptySet())
     private fun setup(route: String = DIRECT) = Setup(defaultRoute = DIRECT, apps = mapOf(pkg to route), appSigners = mapOf(pkg to a))
     private fun input(s: Setup) = Compiler.Input(s, emptyMap(), "app.unbraid", false, "", "")
+
+    @Test fun onlyASameUidUpdateAloneOnBlockKeepsTheTunnel() {
+        val blocked = setup(BLOCK).copy(appSigners = emptyMap())
+        fun keeps(replaced: Int? = 10101, owners: Array<String>? = arrayOf(pkg), saved: Setup = blocked,
+                  tunnel: Setup? = blocked, excluded: Map<String, Int> = emptyMap()) =
+            unchangedBlockUpdate(pkg, 10101, replaced, owners, saved, tunnel, excluded)
+        assertTrue(keeps())
+        assertFalse(keeps(replaced = null))
+        assertFalse(keeps(replaced = 10102))
+        assertFalse(keeps(owners = null))
+        assertFalse(keeps(owners = arrayOf(other)))
+        assertFalse(keeps(owners = arrayOf(pkg, other)))
+        assertFalse(keeps(saved = blocked.copy(waiting = setOf(pkg))))
+        assertFalse(keeps(saved = setup()))
+        assertFalse(keeps(tunnel = null))
+        assertFalse(keeps(tunnel = setup()))
+        assertFalse(keeps(excluded = mapOf(pkg to 10102)))
+        assertFalse(keeps(excluded = mapOf(other to 10101)))
+    }
 
     @Test fun onlyTheExpectedTimelyHolderCanConsumeAnInstallationWait() {
         val waiting = setup().copy(waiting = setOf(pkg), waitingUntil = 100)

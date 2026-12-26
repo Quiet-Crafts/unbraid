@@ -34,6 +34,7 @@ import app.unbraid.R
 import app.unbraid.Unbraid
 import app.unbraid.data.Socks5Profile
 import app.unbraid.data.AppIdentity
+import app.unbraid.data.BLOCK
 import app.unbraid.data.permitsApp
 import app.unbraid.data.InstallState
 import app.unbraid.data.deadline
@@ -185,6 +186,11 @@ internal fun runningNoticeText(setup: Setup, routes: List<String>, homePaused: B
 /** An app gets its own DNS allocation budget only when its OS owner is unambiguous. */
 internal fun individualDnsOwner(isApp: Boolean, uid: Int, serviceUid: Int, names: List<String>, routingNames: List<String>): Boolean =
     isApp && uid != serviceUid && names.size == 1 && names[0].isNotEmpty() && routingNames == names
+
+/** Block grants nothing to a signer, and the engine looks up the package on each connection. */
+internal fun unchangedBlockUpdate(pkg: String, uid: Int, replaced: Int?, owners: Array<out String>?, saved: Setup, tunnel: Setup?, excluded: Map<String, Int>) =
+    uid >= 0 && uid == replaced && owners?.singleOrNull() == pkg && pkg !in saved.waiting &&
+        saved.apps[pkg] == BLOCK && tunnel?.apps?.get(pkg) == BLOCK && pkg !in excluded.keys && uid !in excluded.values
 
 class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     companion object {
@@ -637,20 +643,26 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
      * install came while connecting. Counted, not flagged, so no install is ever lost to another.
      */
     private val installed = object : android.content.BroadcastReceiver() {
+        private val replacing = HashMap<String, Int>() // both halves of an update, on the main thread
+
         override fun onReceive(c: Context, intent: Intent) {
             if (destroyed) return
             val pkg = intent.data?.schemeSpecificPart ?: return
             val uid = intent.getIntExtra(Intent.EXTRA_UID, -1)
             val added = intent.action == Intent.ACTION_PACKAGE_ADDED
-            if (!added && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return // recheck the completed update
+            val update = intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
+            if (!added && update) { replacing[pkg] = uid; return }
+            val replaced = replacing.remove(pkg)?.takeIf { added && update }
             scope.launch {
                 // Removed: the apps left in its user id may now go otherwise (a Direct one no longer kept inside by it).
-                val others = runCatching { packageManager.getPackagesForUid(uid)?.size ?: 0 }.getOrDefault(-1)
+                val owners = runCatching { packageManager.getPackagesForUid(uid) }
+                val others = owners.map { it?.size ?: 0 }.getOrDefault(-1)
                 val shared = uid < 0 || others < 0 || if (added) others > 1 else others > 0
                 val setup = store.setup.value
                 if (pkg in setup.waiting) store.refreshWaiting(System.currentTimeMillis(), ::installation)
                 if (added && (pkg in setup.appSigners || setup.profiles.any { pkg in it.appSigners })) store.refreshAppSigners(::identity)
                 if (!shared && pkg !in setup.apps && pkg !in tunInput?.setup?.apps.orEmpty() && pkg !in knownIds.keys) return@launch
+                if (setup === store.setup.value && unchangedBlockUpdate(pkg, uid, replaced, owners.getOrNull(), setup, tunInput?.setup, knownIds)) return@launch
                 installs.incrementAndGet()
                 if (state.value.phase == VpnState.Phase.On) reload()
             }
