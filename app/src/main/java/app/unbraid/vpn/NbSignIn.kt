@@ -1,5 +1,6 @@
 package app.unbraid.vpn
 
+import android.os.SystemClock
 import app.unbraid.Unbraid
 import app.unbraid.data.WgKeys
 import io.nekohasekai.libbox.Libbox
@@ -7,7 +8,9 @@ import io.nekohasekai.libbox.NetbirdSignIn
 import io.nekohasekai.libbox.NetbirdSignInHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
@@ -30,6 +33,8 @@ object NbSignIn {
     val state = MutableStateFlow<State?>(null)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var running: NetbirdSignIn? = null
+    /** Ends the way out of the page open now. */
+    private var letOut: Job? = null
 
     /** Asks the chosen server for its sign-in page and waits for the user there; signs in again with the same key when there is one. */
     @Synchronized
@@ -68,11 +73,21 @@ object NbSignIn {
     fun opened() { synchronized(this) { state.value = state.value?.copy(opened = true) } }
 
     /**
-     * The user opens page [url]: until this sign-in ends, a browser on a NetBird exit that is gone reaches it outside that exit,
+     * The user opens page [url]: until this sign-in ends, ten minutes at most, a browser on a NetBird exit that is gone reaches it outside that exit,
      * and everything else too when the user agreed to that for browser [app]: the page may send it on to Google or a company's own sign-in.
      */
     @Synchronized
-    fun opening(url: String, app: String?) { if (running != null) page(TsLogin.control(url.substringBefore('?').substringBefore('#'))?.host, app) }
+    fun opening(url: String, app: String?) {
+        val run = running ?: return
+        page(TsLogin.control(url.substringBefore('?').substringBefore('#'))?.host, app)
+        val until = SystemClock.elapsedRealtime() + UnbraidVpn.LET_OUT_MS
+        letOut?.cancel()
+        letOut = scope.launch {
+            // In steps, as one long wait stands still while the phone sleeps.
+            while (SystemClock.elapsedRealtime() < until) delay(1_000)
+            synchronized(this@NbSignIn) { if (running === run) page(null) }
+        }
+    }
 
     private fun page(host: String?, app: String? = null) {
         if (Unbraid.store.setup.value.home.nbSignIn != host to app) Unbraid.store.update { it.copy(home = it.home.copy(nbSignInHost = host, nbSignInApp = app)) }

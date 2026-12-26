@@ -113,7 +113,7 @@ internal fun ruleState(rule: DnsRule, setup: Setup, vpn: VpnState): String = whe
 
 /** NetBird runs, and none of its networks has [rule]'s server. An exit node might still reach it. */
 private fun outsideNetbird(rule: DnsRule, setup: Setup, vpn: VpnState) =
-    rule.via == DnsRules.VIA_NB && setup.nbExit == null && vpn.nb?.running == true && vpn.nb.networks.none { Compiler.within(rule.server, it) }
+    rule.via == DnsRules.VIA_NB && setup.nbExit == null && vpn.nb?.running == true && vpn.nb.networks.all.none { Compiler.within(rule.server, it) }
 
 /**
  * A rule that can run, as it stands now: waiting for unbraid ([WAITING]), its tunnel coming up or off, or [APPLIED]. A

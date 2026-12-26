@@ -330,7 +330,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
         }
     }
 
-    if (addSite) SiteSheet(setup, siteRoutes, ui.vpn.collectAsStateWithLifecycle().value.tsSuffix, ui.vpn.collectAsStateWithLifecycle().value.nb?.names.orEmpty(), { site, to -> ui.site(site, to); addSite = false }, { addSite = false })
+    if (addSite) SiteSheet(setup, siteRoutes, ui.vpn.collectAsStateWithLifecycle().value.tsSuffix, { site, to -> ui.site(site, to); addSite = false }, { addSite = false })
 }
 
 @Composable

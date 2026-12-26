@@ -229,14 +229,14 @@ internal fun filterChosen(f: app.unbraid.data.Filter, id: String, value: String 
  */
 internal fun ownDnsSub(s: app.unbraid.data.Setup, reported: String? = null, nb: app.unbraid.vpn.NbStatus? = null): String {
     val d = s.prefs.filter.server()
-    // NetBird's networks and peer names as the engine gets them ([app.unbraid.vpn.Compiler.compile]), with or without its home toggle.
-    val (nbNets, nbNames) = nb?.takeIf { s.home.netbirdReady }?.let { app.unbraid.vpn.Compiler.nbUsed(it.networks, it.names) } ?: (emptyList<String>() to emptyList())
-    val via = d?.let { if (s.home.netbird) app.unbraid.vpn.Compiler.homeVia(s, it, nbNets = nbNets, nbNames = nbNames, reported = reported) else app.unbraid.vpn.Compiler.homeVia(s, it, reported = reported) }
+    // NetBird's networks as the engine gets them ([app.unbraid.vpn.Compiler.compile]).
+    val via = { s: app.unbraid.data.Setup -> d?.let { app.unbraid.vpn.Compiler.homeVia(s, it, reported = reported, nb = app.unbraid.vpn.Compiler.nbHome(s, nb?.networks ?: app.unbraid.vpn.Compiler.NbNets())) } }
+    val now = via(s)
     return s.prefs.filter.value + when {
-        via == app.unbraid.vpn.Compiler.TS_TAG -> " · through Tailscale"
-        via == app.unbraid.vpn.Compiler.NB_TAG -> " · through NetBird"
-        via != null -> " · through your home tunnel"
-        d != null && !s.home.netbird && app.unbraid.vpn.Compiler.homeVia(s, d, nbNets = nbNets, nbNames = nbNames, reported = reported) == app.unbraid.vpn.Compiler.NB_TAG -> " · needs Reach your NetBird network on, under NetBird"
+        now == app.unbraid.vpn.Compiler.TS_TAG -> " · through Tailscale"
+        now == app.unbraid.vpn.Compiler.NB_TAG -> " · through NetBird"
+        now != null -> " · through your home tunnel"
+        via(s.copy(home = s.home.copy(netbird = true))) == app.unbraid.vpn.Compiler.NB_TAG -> " · needs Reach your NetBird network on, under NetBird"
         d != null && app.unbraid.vpn.Compiler.homeVia(s.copy(home = s.home.copy(tailscale = true)), d, reported = reported) != null -> " · needs Reach your tailnet on, under Tailscale"
         d != null && app.unbraid.vpn.Compiler.filterRule(s, d, reported)?.placed == false -> " · its rule in Local names can't run now"
         d?.tls == null && d?.path == null -> " · not encrypted"
@@ -997,11 +997,11 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     val on = filter.id == d.id
                     Item(d.name, d.blocks + if (d.id == "nextdns") " · profile ${if (on) filter.value.ifBlank { "not set" } else "needed"}" else "",
                         { if (d.id == "nextdns") dialog = "filter:nextdns" else setFilter { filterChosen(it, d.id) } }, selected = on) { Radio(on) }
-                } + Item("Own DNS server", if (filter.id == app.unbraid.data.Filters.OWN) ownDnsSub(setup, vpn.tsSuffix, vpn.nb?.takeIf { it.networks.isNotEmpty() } ?: nbSaved) else "https://… (DNS over HTTPS) or tls://… (DNS over TLS)",
+                } + Item("Own DNS server", if (filter.id == app.unbraid.data.Filters.OWN) ownDnsSub(setup, vpn.tsSuffix, vpn.nb?.takeIf { it.networks.all.isNotEmpty() } ?: nbSaved) else "https://… (DNS over HTTPS) or tls://… (DNS over TLS)",
                     { dialog = "filter:own" }, selected = filter.id == app.unbraid.data.Filters.OWN) { Radio(filter.id == app.unbraid.data.Filters.OWN) })
                 if (filterDns != null) {
                     // Your own server at home is asked through the home tunnel, whatever the route.
-                    val atHome = filter.id == app.unbraid.data.Filters.OWN && " · through " in ownDnsSub(setup, vpn.tsSuffix, vpn.nb?.takeIf { it.networks.isNotEmpty() } ?: nbSaved)
+                    val atHome = filter.id == app.unbraid.data.Filters.OWN && " · through " in ownDnsSub(setup, vpn.tsSuffix, vpn.nb?.takeIf { it.networks.all.isNotEmpty() } ?: nbSaved)
                     val providers = signedIn.mapNotNull { pr -> pr.protection?.takeIf { setup.opt(pr.id, app.unbraid.data.PROTECT) == "on" }?.label }
                     group("Where it applies", listOf(
                         Item("VPN routes", if (filter.routes) "Replaces each provider's own blocking" + (if (providers.isNotEmpty()) " (${providers.joinToString()})" else "")

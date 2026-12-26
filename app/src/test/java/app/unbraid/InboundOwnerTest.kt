@@ -137,7 +137,7 @@ class InboundOwnerTest {
     @Test fun udpFromAnAddressOfTheNetbirdNetworkIsRefused() {
         fun from(peer: String, proto: Int = UDP, homeAccess: Boolean = true): Int {
             val s = setup().let { it.copy(home = it.home.copy(netbird = homeAccess, nbManagementUrl = "https://nb.example.net", nbPrivateKey = "k")) }
-            val run = Compiler.Input(s, emptyMap(), "app.unbraid", false, "", "", nbNetworks = listOf("100.101.0.0/16"))
+            val run = Compiler.Input(s, emptyMap(), "app.unbraid", false, "", "", nbNets = Compiler.NbNets("100.101.0.0/16"))
             return InboundOwner.of(proto, "100.64.0.5", peer, run, { s }, 10001, { 10123 }, { listOf("com.a") }) { _, _ -> mine }
         }
         assertEquals(NO, from("100.101.1.2")); assertEquals(10123, from("100.101.1.2", TCP))

@@ -197,12 +197,14 @@ class SitesTest {
         // Adding one now says it won't apply, unless it is blocked.
         assertEquals("Covers nas.lan and every address under it. Not applied now: your network answers this name while Local network bypasses the VPN is on", app.unbraid.ui.siteHint(s, "nas.lan", "it"))
         assertEquals("Covers nas.lan and every address under it", app.unbraid.ui.siteHint(s, "nas.lan", app.unbraid.data.BLOCK))
-        // A NetBird peer's own name: NetBird answers it ahead of the website's rule, unless that is Block.
-        val nb = s.copy(home = app.unbraid.data.Home(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k"), sites = mapOf("nas.netbird.cloud" to "it", "box.netbird.cloud" to app.unbraid.data.BLOCK))
-        val peers = listOf("nas.netbird.cloud", "box.netbird.cloud")
-        assertEquals("Not applied: NetBird answers this name itself while Reach your NetBird network is on, so only the names under it take the route", siteState(nb, "nas.netbird.cloud", peers = peers))
-        assertEquals("Blocked, no traffic", siteState(nb, "box.netbird.cloud", peers = peers))
-        assertEquals("Italy", siteState(nb.copy(home = nb.home.copy(netbird = false)), "nas.netbird.cloud", peers = peers))
+        // A name under NetBird's domain, or one of its records' own: NetBird answers it ahead of the website's rule, unless that is Block.
+        val nb = s.copy(home = app.unbraid.data.Home(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k", nbDns = listOf(app.unbraid.data.TsDnsRoute("app.example", emptyList()), app.unbraid.data.TsDnsRoute("*.dev.example", emptyList()))),
+            sites = mapOf("app.example" to "it", "a.dev.example" to "it", "nas.netbird.cloud" to "it", "box.netbird.cloud" to app.unbraid.data.BLOCK))
+        assertEquals("Not applied: NetBird answers this name while Reach your NetBird network is on", siteState(nb, "nas.netbird.cloud"))
+        assertEquals("Not applied: NetBird answers this name itself while Reach your NetBird network is on, so only the names under it take the route", siteState(nb, "app.example"))
+        assertEquals("Not applied: a DNS rule answers this name (names ending in dev.example)", siteState(nb, "a.dev.example"))
+        assertEquals("Blocked, no traffic", siteState(nb, "box.netbird.cloud"))
+        for (n in listOf("nas.netbird.cloud", "app.example")) assertEquals("Italy", siteState(nb.copy(home = nb.home.copy(netbird = false)), n))
     }
 
     /**

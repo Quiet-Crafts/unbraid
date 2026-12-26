@@ -16,19 +16,10 @@ class NbStatusTest {
             "routes":["192.168.1.0/24"],"peers":[{"fqdn":"nas.netbird.cloud","ip":"100.101.0.7","connected":true,"relayed":false},{"fqdn":"","ip":"100.101.0.8"}],
             "exit_nodes":[{"id":"exit-home","name":"box.netbird.cloud","selected":true,"online":true},{"id":"exit-2"}],"extra":1}""")
         assertTrue(s.running)
-        assertEquals(listOf("100.101.0.0/16", "192.168.1.0/24"), s.networks)
-        assertEquals(listOf("nas.netbird.cloud", "phone.netbird.cloud"), s.names)
+        assertEquals(app.unbraid.vpn.Compiler.NbNets("100.101.0.0/16", listOf("192.168.1.0/24")), s.networks)
+        assertEquals("netbird.cloud", s.domain)
         assertEquals(listOf("box", "exit-2"), s.exitNodes.map { it.label })
         assertEquals(listOf(true, false), s.exitNodes.map { it.online }) // an engine before this field: not known online
-    }
-
-    @Test fun onlyNamesUnderItsOwnDomain() {
-        // A peer named "accounts" in a domain an admin set to google.com must not take accounts.google.com.
-        val s = NbStatus.parse("""{"state":"running","fqdn":"phone.netbird.cloud.","peers":[{"fqdn":"nas.netbird.cloud"},{"fqdn":"accounts.google.com"},{"fqdn":"x.notnetbird.cloud"}]}""")
-        assertEquals(listOf("nas.netbird.cloud", "phone.netbird.cloud"), s.names)
-        assertEquals("netbird.cloud", s.domain)
-        // No usable own name (a single label, or none): no names at all.
-        assertEquals(emptyList<String>(), NbStatus.parse("""{"state":"running","fqdn":"phone","peers":[{"fqdn":"nas.netbird.cloud"}]}""").names)
     }
 
     @Test fun aFailedStartKeepsItsError() {
@@ -42,10 +33,13 @@ class NbStatusTest {
     @Test fun itsDnsRulesSayWhichServersNetbirdReaches() {
         val s = NbStatus.parse("""{"state":"running","network":"100.101.0.0/16","routes":["192.168.1.0/24","8.8.8.0/24"],"dns":[
             {"names":"Corp.Example.","servers":["100.101.0.53:53"]},{"names":"lan","servers":["192.168.1.1:53","10.9.0.1:53"]},{"names":"pub.example","servers":["8.8.8.8:53"]},
-            {"names":"own.example"},{"names":"corp.example","servers":["1.1.1.1:53"]},{"names":""}]}""")
+            {"names":"own.example"},{"names":"corp.example","servers":["1.1.1.1:53"]},{"names":"corp.example"},{"names":""},
+            {"names":"com","servers":["100.101.0.53:53"]},{"names":"co.uk","servers":["100.101.0.53:53"]}]}""")
         fun srv(a: String, inside: Boolean) = TsDnsServer(a, inside, false)
         assertEquals(listOf(
-            TsDnsRoute("corp.example", listOf(srv("100.101.0.53:53", true))),
+            TsDnsRoute("co.uk", listOf(srv("100.101.0.53:53", true)), applies = false), TsDnsRoute("com", listOf(srv("100.101.0.53:53", true)), applies = false),
+            // A record of the very name a group answers is kept beside it.
+            TsDnsRoute("corp.example", emptyList()), TsDnsRoute("corp.example", listOf(srv("100.101.0.53:53", true))),
             TsDnsRoute("lan", listOf(srv("192.168.1.1:53", true), srv("10.9.0.1:53", false))),
             TsDnsRoute("own.example", emptyList()),
             TsDnsRoute("pub.example", listOf(srv("8.8.8.8:53", false))),

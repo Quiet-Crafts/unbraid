@@ -96,7 +96,7 @@ object DnsRules {
     fun placeable(rule: DnsRule, setup: Setup, unusable: Set<String> = emptySet()): Boolean {
         val h = setup.home
         if (rule.via == VIA_TAILNET) return h.tailscale
-        if (record(rule)) return h.netbird && h.netbirdReady && !h.nbRefused
+        if (record(rule)) return rule.via == VIA_NB && h.netbird && h.netbirdReady && !h.nbRefused
         val ip = rule.server.takeIf { server(it) == it } ?: return false
         return when (rule.via) {
             "ts" -> h.tailscale && reaches(ip, listOf(TAILNET) + h.subnets.mapNotNull(Compiler::canonical).filter(Compiler::isPrivate))
@@ -112,17 +112,25 @@ object DnsRules {
     const val VIA_EXIT = "exit"
     /** Through NetBird: yours, or one of its own ([Home.nbDns]). */
     const val VIA_NB = "nb"
+    /** One of NetBird's own records that can't be asked now ([app.unbraid.vpn.FakePool.ruled]): its names are refused, those under them are not. */
+    const val VIA_NB_OFF = "nb-off"
     /** The tunnels a rule can go through: this phone's Tailscale, its NetBird, or its home WireGuard. */
     private val VIAS = setOf("ts", VIA_NB, "wg")
 
     /** One of NetBird's own records, which it answers itself: it covers the names it is written with ([covers]), none under them. */
-    fun record(r: DnsRule) = r.via == VIA_NB && r.server.isEmpty()
+    fun record(r: DnsRule) = r.server.isEmpty() && (r.via == VIA_NB || r.via == VIA_NB_OFF)
 
     /** Whether [r] answers [name]: its names and every name under them; a [record] only its own, and "*.dev.lan" the names under dev.lan. */
     fun covers(r: DnsRule, name: String) = if (r.names.startsWith("*.")) name.endsWith(r.names.drop(1)) else if (record(r)) name == r.names else Sites.under(name, r.names)
 
     /** Whether [r] answers everything a rule for [names] would: a [record] of that very name leaves the names under it. */
     fun overrides(r: DnsRule, names: String) = covers(r, names) && (!record(r) || r.names.startsWith("*."))
+
+    /** How specific [r] is, the highest answering a name: the longest ending, and a [record] before a rule for the same one. */
+    fun rank(r: DnsRule) = r.names.removePrefix("*.").length * 2 + if (record(r)) 1 else 0
+
+    /** Whether [name] holds other people's websites too, a public ending ([publicEnding]) or one registries share out: no server but yours may answer it. */
+    fun wide(name: String) = publicEnding(name) != null || Sites.shares(name)
 
     /** The server of a tailnet rule that Tailscale answers itself: its own resolver, the compiler's `dns-tailnet`. */
     const val TAILNET_DNS = QUAD_100
@@ -189,9 +197,10 @@ object DnsRules {
         var noExit = false
         var outside: String? = null
         for (x in r.servers) {
-            val ip = resolver(x.addr) ?: if (x.addr.isEmpty() || x.tailnet) break else continue
+            val ip = resolver(x.addr) ?: if (x.addr.isEmpty() || x.tailnet || via == VIA_NB) break else continue
             if (x.tailnet) return DnsRule(r.names, ip, via) to null
-            if (Compiler.isPrivate(ip)) outside = outside ?: ip
+            // A private server NetBird doesn't reach (now): its names are private too, so no later public one is asked them.
+            if (Compiler.isPrivate(ip)) { outside = outside ?: ip; if (via == VIA_NB) break }
             else if (exit(s, unusable) != null) return DnsRule(r.names, ip, VIA_EXIT) to null
             else noExit = true
         }
@@ -223,13 +232,13 @@ object DnsRules {
     /**
      * The rule of [s] that answers [name], and whether it can run there, for everything that says where a name goes
      * without running the engine. The longest ending first, as the compiler emits the rules; null when no rule's names
-     * cover [name], or when the tailnet's own lookup rule answers it first (a Headscale suffix under a rule's ending):
+     * cover [name], or when the tailnet's own lookup rule, or NetBird's, answers it first (a Headscale suffix under a rule's ending):
      * the compiler puts the tailnet's names ahead of every rule of yours. [reported] is the tailnet domain Tailscale gave.
      * [name] is read as [Sites.match] reads one: any case, a final dot or not.
      */
     fun answer(name: String, s: Setup, reported: String? = null): Answer? = name.lowercase().trimEnd('.').let { n ->
-        if (s.home.tailscale && Compiler.tsDomains(s.home, reported).any { Sites.under(n, it) }) null
-        else all(s, reported).filter { covers(it, n) && carved(s, reported)?.takeIf { c -> tailnets(it, s) && Sites.under(n, c) } == null }.maxByOrNull { it.names.length }?.let { Answer(it, placeable(it, s)) }
+        if (s.home.tailscale && Compiler.tsDomains(s.home, reported).any { Sites.under(n, it) } || Compiler.nbAnswers(s.home, n)) null
+        else all(s, reported).filter { covers(it, n) && carved(s, reported)?.takeIf { c -> tailnets(it, s) && Sites.under(n, c) } == null }.maxByOrNull(::rank)?.let { Answer(it, placeable(it, s)) }
     }
 
     /** The one range Tailscale always carries: an address in it is reached through the tailnet, an app's or a rule's. */

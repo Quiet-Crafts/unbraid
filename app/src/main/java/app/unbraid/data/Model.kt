@@ -267,6 +267,11 @@ data class Home(
     val nbHost: String? = null,
     /** NetBird's own DNS rules as last read from a running NetBird ([app.unbraid.vpn.NbStatus.dnsRoutes]). */
     val nbDns: List<TsDnsRoute> = emptyList(),
+    /**
+     * The DNS domain of your own NetBird server whose every name the user said NetBird may answer ([app.unbraid.vpn.Compiler.nbDomains]);
+     * NetBird's own two need no yes. null = none, or not asked yet.
+     */
+    val nbSuffixAllowed: String? = null,
     /** Its server doesn't accept this phone any more: the names of [nbDns] are refused until NetBird runs again. */
     val nbRefused: Boolean = false,
 ) {
@@ -278,11 +283,11 @@ data class Home(
     /** NetBird can start: a management server and this device's key are set (a setup key only until it is registered). */
     val netbirdReady get() = nbManagementUrl != null && nbPrivateKey != null
     /** Before this phone is signed in: another management server gets neither the setup key nor the device key meant for the last one. */
-    fun nbServer(url: String?) = if (url == nbManagementUrl) this else copy(nbManagementUrl = url, nbSetupKey = null, nbPrivateKey = null, nbNew = false)
+    fun nbServer(url: String?) = if (url == nbManagementUrl) this else copy(nbManagementUrl = url, nbSetupKey = null, nbPrivateKey = null, nbNew = false, nbSuffixAllowed = null)
     /** What a browser sign-in under way lets out past an exit that is down: its page, and its browser. */
     val nbSignIn get() = nbSignInHost to nbSignInApp
     /** Signed out of NetBird: its server, keys and rules go. */
-    fun withoutNetbird() = copy(netbird = false, nbManagementUrl = null, nbSetupKey = null, nbNew = false, nbPrivateKey = null, nbBrowserSignIn = null, nbSignInHost = null, nbSignInApp = null, nbHost = null, nbDns = emptyList(), nbRefused = false)
+    fun withoutNetbird() = copy(netbird = false, nbManagementUrl = null, nbSetupKey = null, nbNew = false, nbPrivateKey = null, nbBrowserSignIn = null, nbSignInHost = null, nbSignInApp = null, nbHost = null, nbDns = emptyList(), nbSuffixAllowed = null, nbRefused = false)
     /** Which NetBird account (server and device) this is, without the key itself; null when signed out. */
     val nbAccount get() = if (!netbirdReady) null else java.security.MessageDigest.getInstance("SHA-256")
         .digest("$nbManagementUrl\n$nbPrivateKey".toByteArray()).take(12).joinToString("") { "%02x".format(it) }

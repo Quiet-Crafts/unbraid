@@ -829,9 +829,9 @@ class RestoreTrafficTest {
         val wgDefault = base.copy(routes = base.routes + exit, defaultRoute = "w", home = Home())
         assertEquals(listOf("While Tailscale waits for you to sign in, its sign-in pages go Direct."), notes(wgDefault, wgDefault.copy(defaultRoute = "t")))
         assertEquals(setOf(false, true), RestoreTraffic.situations(wgDefault, wgDefault.copy(defaultRoute = "t")).map { it.signIn }.toSet())
-        // NetBird's skip its exit at all times, and are never called Tailscale's.
+        // NetBird's go Direct only while the user has one open, never by a restore: nothing to say, and nothing of Tailscale's.
         val nbDefault = wgDefault.copy(routes = wgDefault.routes + Route("n", nbExit = "exit-home"), home = Home(nbManagementUrl = "https://api.netbird.io", nbPrivateKey = "A".repeat(43) + "="))
-        assertEquals(listOf("NetBird's sign-in pages go Direct, not through its exit node."), notes(nbDefault, nbDefault.copy(defaultRoute = "n")))
+        assertEquals(emptyList<String>(), notes(nbDefault, nbDefault.copy(defaultRoute = "n")))
     }
 
     /** Now and once a waiting route gets its config are compared apart, each said in its own sentences. */

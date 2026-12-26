@@ -393,7 +393,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
         /** The browser that connects directly until Tailscale is signed in, by the user's own yes; never saved. */
         val tsLoginApp = MutableStateFlow<String?>(null)
-        private const val LET_OUT_MS = 10 * 60_000L
+        internal const val LET_OUT_MS = 10 * 60_000L
+        /** Milliseconds between two reloads for a change of NetBird's networks. */
+        private const val NB_SPACING = 60_000L
 
         /**
          * Lets browser [app] out for a Tailscale sign-in, for ten minutes at most, and gives the link to open there: the engine
@@ -568,8 +570,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private var mullvadHook: (() -> Unit)? = null
     private var nbWatch: Job? = null
     /** NetBird's networks and peer names as last reported while running: kept through its restart on each reload. */
-    @Volatile private var nbNetworks: List<String> = emptyList()
-    @Volatile private var nbNames: List<String> = emptyList()
+    @Volatile private var nbNets = Compiler.NbNets()
     private var resume: Job? = null
 
     /** The marker handed to the engine while on a trusted Wi-Fi ([Compiler.TRUSTED_WIFI]), or null. Read on the engine's thread. */
@@ -1298,7 +1299,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             store.refreshWaiting(System.currentTimeMillis(), ::installation)
             val restored = FakePool.restoreInput(lastInput ?: error("nothing ran"), block, spent, newProbe(),
                 if (move) null else store.setup.value.home.tsSuffixAllowed, if (move) null else store.tsSuffix, isLockdownEnabled, tsLoginPending, move, ::verifiedSetup, socksEndpoints(),
-                store.taildropSnapshot(), store.inboundSnapshot(), store.setup.value.home.nbAccount, nbMap(store.setup.value), store.setup.value.home.nbSignIn) { blockedKin(it) }
+                store.taildropSnapshot(), store.inboundSnapshot(), store.setup.value.home.nbAccount, nbMap(store.setup.value), if (move) null else store.setup.value.home.nbSuffixAllowed, store.setup.value.home.nbSignIn) { blockedKin(it) }
             // Local-name rules as saved now: one new or changed since never answers the old way, its names are refused.
             val disguised = FakePool.blockedPlain(restored, store.setup.value)
             val consent = FakePool.blockedProton(disguised, links, appliedAccounts, store.accounts.value)
@@ -1361,9 +1362,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     /** The engine runs a NetBird account signed out of or replaced since ([FakePool.restoreInput] leaves it out). Caller holds [lock]. */
     private fun staleNb() = lastInput?.setup?.let { it.netbird && it.home.nbAccount != store.setup.value.home.nbAccount } == true
 
-    /** The running rules use other NetBird networks or names than its account reports now. Caller holds [lock]. */
+    /** The running rules use other NetBird networks than its account reports now. Caller holds [lock]. */
     private fun movedNb() = lastInput?.let { i ->
-        nbMap(store.setup.value).let { (nets, names) -> Compiler.nbHome(i.setup, nets, names) } != Compiler.nbHome(i.setup, i.nbNetworks, i.nbNames)
+        Compiler.nbHome(i.setup, nbMap(store.setup.value)) != Compiler.nbHome(i.setup, i.nbNets)
     } == true
 
     private var pool: Job? = null
@@ -1904,18 +1905,18 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     /** The network [portStep] was learned on. */
     private var portNet: android.net.Network? = null
 
-    /** The NetBird account [nbNetworks] belong to: another one starts from what it reported itself, or from nothing. */
+    /** The NetBird account [nbNets] belong to: another one starts from what it reported itself, or from nothing. */
     private var nbAccount: String? = "none yet"
 
-    /** The networks and names [setup]'s NetBird account reported last. Caller holds [lock]. */
-    private fun nbMap(setup: Setup): Pair<List<String>, List<String>> {
+    /** The networks [setup]'s NetBird account reported last. Caller holds [lock]. */
+    private fun nbMap(setup: Setup): Compiler.NbNets {
         val account = setup.home.nbAccount
         if (account != nbAccount) {
             nbAccount = account
             // What this account last reported, so its networks are routed from the first packet; another's never.
-            NbStatus.parse(store.nbMap(account)).let { nbNetworks = it.networks; nbNames = it.names }
+            nbNets = NbStatus.parse(store.nbMap(account)).networks
         }
-        return nbNetworks to nbNames
+        return nbNets
     }
 
     private fun input(setup: Setup, links: Map<String, Link>, blocked: Set<String>, p: Pair<Int, String>? = probe): Compiler.Input {
@@ -1923,7 +1924,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         return verifiedSetup(setup).let { checked ->
             Compiler.Input(checked, LinkPicker.ported(checked, links, portStep), packageName, blockSetting(isLockdownEnabled, tun != null, checked.usesProxy) { store.blockOn }, File(filesDir, "tailscale").path, File(filesDir, "cache.db").path, store.tsSuffix, p, fakeBlock(), blocked, tsLoginPending, blockedKin(checked), socksBridges = socksEndpoints(), tsName = store.tsName, taildrop = store.taildropSnapshot(), inbound = store.inboundSnapshot(),
                 // Alone with its Android user id, looked at again each time: another app installed with it would go out too.
-                tsLoginApp = letOutNow(), nbNetworks = nbNetworks, nbNames = nbNames)
+                tsLoginApp = letOutNow(), nbNets = nbNets)
         }
     }
 
@@ -1987,7 +1988,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         for (route in routes) {
             val profile = route.socks5!!
             val uid = companionUid(profile)
-            val reason = Compiler.socksPolicyProblem(checked, route, packageName, isLockdownEnabled, kin, store.tsSuffix, nbMap(checked).let { (nets, names) -> Compiler.nbHome(checked, nets, names) })
+            val reason = Compiler.socksPolicyProblem(checked, route, packageName, isLockdownEnabled, kin, store.tsSuffix, Compiler.nbHome(checked, nbMap(checked)))
                 ?: if (uid == null) "The proxy app could not be verified on this phone" else null
             if (reason != null || uid == null) {
                 blocked[route.id] = Fail(reason ?: "Proxy app unavailable")
@@ -2284,15 +2285,13 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     }
 
     /**
-     * Polls the NetBird client while the engine runs: its peers and exit nodes for the screens, and its networks and
-     * peer names for the engine, which reloads when they change (they are known only once NetBird runs).
+     * Polls the NetBird client while the engine runs: its peers and exit nodes for the screens, and its networks
+     * for the engine, which reloads when they change (they are known only once NetBird runs).
      */
     private fun watchNetbird() {
         nbWatch = scope.launch {
             val me = coroutineContext[Job]
-            var asked: Pair<List<String>, List<String>>? = null
-            var retryAt = 0L
-            var namesAt = 0L
+            var askedAt = -NB_SPACING
             var cached: Any? = null
             class Ask(val gen: Int, val account: String, val key: String?)
             while (true) {
@@ -2310,7 +2309,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 if (ask == null) { delay(5_000); continue } // the engine doesn't run this account (yet)
                 val raw = runCatching { Libbox.netbirdStatus() }.getOrNull()
                 val st = NbStatus.parse(raw)
-                var want: Pair<List<String>, List<String>>? = null
+                var moved = false
                 lock.withLock {
                     // Applied only to the engine it was asked of: a reload or a change of account since drops it.
                     if (ask.gen != generation || store.setup.value.home.nbAccount != ask.account) return@withLock
@@ -2322,26 +2321,16 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     ask.key?.takeIf { it == store.setup.value.home.nbSetupKey }?.let { used -> store.update { s -> if (s.home.nbSetupKey == used && s.home.nbAccount == ask.account) s.copy(home = s.home.copy(nbSetupKey = null, nbNew = false)) else s } }
                     // Its own DNS rules, saved before anything below may ask for a reload, so that one restart takes both.
                     st.dnsRoutes.let { dns -> if (dns != store.setup.value.home.nbDns || store.setup.value.home.nbRefused) store.update { s -> if (s.home.nbAccount == ask.account) s.copy(home = s.home.copy(nbDns = dns, nbRefused = false)) else s } }
-                    nbNetworks = st.networks
-                    nbNames = st.names
+                    nbNets = st.networks
                     // Kept for the next start (routed from its first packet) and the picker; written only when it changed.
-                    val map = listOf(ask.account, st.networks, st.names, st.exitNodes.map { it.id to it.name })
+                    val map = listOf(ask.account, st.networks, st.exitNodes.map { it.id to it.name })
                     if (map != cached && raw != null && store.saveNbMap(ask.account, raw)) cached = map
                     // Only a change the engine's rules use (home access on): one that leaves the config as it is asks
-                    // nothing, and a reload that didn't apply is tried again later, not on every poll.
-                    val used = Compiler.nbUsed(nbNetworks, nbNames)
-                    val runs = lastInput?.let { Compiler.nbUsed(it.nbNetworks, it.nbNames) }
-                    // A change of names alone (peers come and go) restarts every tunnel too: at most every few minutes, but
-                    // once a minute for a new name, which the engine asks of other servers until then.
-                    val now = System.currentTimeMillis()
-                    val soon = runs == null || used.first != runs.first || now - namesAt >= (if (used.second.any { it !in runs.second }) 60_000L else 5 * 60_000L)
-                    if (store.setup.value.home.netbird && used != runs && soon && (used != asked || now >= retryAt)) { want = used; namesAt = now }
+                    // nothing. A reload restarts every tunnel, so a server that keeps changing its networks, or a reload
+                    // that didn't apply, gets one a minute.
+                    moved = movedNb() && SystemClock.elapsedRealtime() - askedAt >= NB_SPACING
                 }
-                want?.let { w ->
-                    asked = w
-                    reload() // takes the lock itself
-                    if (lastInput?.let { Compiler.nbUsed(it.nbNetworks, it.nbNames) } != w) retryAt = System.currentTimeMillis() + 60_000
-                }
+                if (moved) { askedAt = SystemClock.elapsedRealtime(); reload() } // takes the lock itself
                 delay(5_000)
             }
         }

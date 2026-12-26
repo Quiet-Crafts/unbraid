@@ -39,6 +39,9 @@ object Sites {
      */
     private val SHARED by lazy { rules(runCatching { Sites::class.java.getResourceAsStream("/shared_suffixes.txt")!!.bufferedReader().readLines() }.getOrNull()) }
 
+    /** Whether many unrelated websites share the ending [name], or that can't be told. */
+    fun shares(name: String) = SHARED?.let { shared(name, it) } ?: true
+
     /** The rules in [lines] of that file, or null unless they are all there (as many as its last line says, and more than 5,000). */
     internal fun rules(lines: List<String>?): Set<String>? =
         lines?.filter { it.isNotBlank() && !it.startsWith("//") }?.toHashSet()?.takeIf { lines.lastOrNull() == "// RULES: ${it.size}" && it.size > 5000 }
@@ -79,9 +82,9 @@ object Sites {
      * Why a website's rule doesn't apply now, in its row's words: one of the engine's earlier lookup rules answers the
      * name itself, so no connection carries a name a website rule
      * could match: the tailnet's while Reach your tailnet is on ([By.TAILNET]), one of your own DNS rules' ([By.RULE]),
-     * the local network's while it bypasses the VPN ([By.LOCAL]). The compiler's own domains, from its own functions.
+     * NetBird's ([By.NETBIRD]), the local network's while it bypasses the VPN ([By.LOCAL]). The compiler's own domains, from its own functions.
      */
-    class Off(val by: By, val why: String) { enum class By { TAILNET, RULE, LOCAL } }
+    class Off(val by: By, val why: String) { enum class By { TAILNET, NETBIRD, RULE, LOCAL } }
 
     /**
      * The one decision whether website [name], set to route [id], applies now;
@@ -96,8 +99,9 @@ object Sites {
             id == BLOCK -> null
             s.home.tailscale && Compiler.tsDomains(s.home, reported).any { under(name, it) } ->
                 Off(Off.By.TAILNET, if (Compiler.officialTs(s.home)) "Tailscale answers ts.net names while Reach your tailnet is on" else "your tailnet answers this name while Reach your tailnet is on")
+            Compiler.nbAnswers(s.home, name) -> Off(Off.By.NETBIRD, "NetBird answers this name while Reach your NetBird network is on")
             // One of NetBird's records answers that name alone: the names under it keep the website's rule.
-            ruled != null && !DnsRules.record(ruled.rule) -> Off(Off.By.RULE, "a DNS rule answers this name (names ending in ${ruled.rule.names})")
+            ruled != null && DnsRules.overrides(ruled.rule, name) -> Off(Off.By.RULE, "a DNS rule answers this name (names ending in ${ruled.rule.names.removePrefix("*.")})")
             s.prefs.lan && Compiler.LOCAL_NAMES.any { under(name, it) } -> Off(Off.By.LOCAL, "your network answers this name while Local network bypasses the VPN is on")
             else -> null
         }

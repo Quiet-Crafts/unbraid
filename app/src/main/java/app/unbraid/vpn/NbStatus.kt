@@ -47,16 +47,8 @@ data class NbStatus(
     val running get() = state == "running"
     /** Its server couldn't be reached; the engine keeps trying. */
     val retrying get() = state == "starting" && !error.isNullOrEmpty()
-    /** NetBird's network and its routed networks, for the engine's rules ([Compiler.Input.nbNetworks]). */
-    val networks get() = (listOfNotNull(network) + routes).sorted()
-    /**
-     * DNS names of this device and its peers ([Compiler.Input.nbNames]): only those under this device's own NetBird
-     * domain ("netbird.cloud", a self-hosted one), so a peer named after another site's name can't take its lookups.
-     */
-    val names get(): List<String> {
-        val domain = fqdn?.trim('.')?.lowercase()?.substringAfter('.', "")?.takeIf { '.' in it } ?: return emptyList()
-        return (listOfNotNull(fqdn) + peers.map { it.fqdn }).map { it.trim('.').lowercase() }.filter { it.endsWith(".$domain") }.distinct().sorted()
-    }
+    /** NetBird's network and its routed networks, for the engine's rules ([Compiler.Input.nbNets]). */
+    val networks get() = Compiler.NbNets(network, routes.sorted())
     /** The DNS domain NetBird's names are under, as the device's own name shows it. */
     val domain get() = fqdn?.trim('.')?.substringAfter('.', "")?.takeIf { '.' in it }
 
@@ -66,12 +58,12 @@ data class NbStatus(
      * its own may stand for every name under one ("*.dev.lan").
      */
     val dnsRoutes get(): List<TsDnsRoute> {
-        val inside = networks.filter(Compiler::isPrivate)
+        val inside = networks.all.filter(Compiler::isPrivate)
         return dns.mapNotNull { d ->
             val any = if (d.servers.isEmpty() && d.names.startsWith("*.")) "*." else ""
             val names = DnsRules.canonical(d.names.removePrefix(any))?.let { any + it }?.takeIf { d.servers.isNotEmpty() || !TsDns.isReverse(it) } ?: return@mapNotNull null
-            TsDnsRoute(names, d.servers.map { a -> TsDnsServer(a, inside.any { Compiler.within(a.substringBefore(':'), it) }, withExitNode = false) }, DnsRules.refusal(names) == null)
-        }.distinctBy { it.names }.sortedBy { it.names }
+            TsDnsRoute(names, d.servers.map { a -> TsDnsServer(a, inside.any { Compiler.within(a.substringBefore(':'), it) }, withExitNode = false) }, DnsRules.refusal(names) == null && !DnsRules.wide(names.removePrefix("*.")))
+        }.distinctBy { it.names to it.servers.isEmpty() }.sortedWith(compareBy({ it.names }, { it.servers.size }))
     }
 
     /**
