@@ -1,15 +1,25 @@
 package app.unbraid
 
+import android.app.UiModeManager
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import app.unbraid.ui.Dark
 import app.unbraid.ui.Light
 import app.unbraid.ui.Palette
+import app.unbraid.ui.darkTheme
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ThemeTest {
     private fun contrast(a: Color, b: Color): Float = (maxOf(a.luminance(), b.luminance()) + 0.05f) / (minOf(a.luminance(), b.luminance()) + 0.05f)
+
+    @Test fun onlySystemFollowsThePhonesTheme() {
+        assertTrue(darkTheme(UiModeManager.MODE_NIGHT_YES, false))
+        assertFalse(darkTheme(UiModeManager.MODE_NIGHT_NO, true))
+        assertTrue(darkTheme(UiModeManager.MODE_NIGHT_AUTO, true))
+        assertFalse(darkTheme(UiModeManager.MODE_NIGHT_AUTO, false))
+    }
 
     /** Text reads on what it stands on in both themes: 4.5 to 1, the accessibility minimum (3 to 1 for the dark theme's faintest greys). */
     @Test fun textReadsInBothThemes() {

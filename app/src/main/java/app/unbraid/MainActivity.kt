@@ -98,6 +98,7 @@ import app.unbraid.ui.settingsProxy
 import app.unbraid.ui.settingsTailscale
 import app.unbraid.ui.settingsWifiProfiles
 import app.unbraid.ui.ProxyScreen
+import app.unbraid.ui.darkTheme
 import app.unbraid.ui.dropAbandonedCapture
 import app.unbraid.ui.importTarget
 import app.unbraid.ui.reselected
@@ -227,10 +228,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         savedInstanceState?.let { sheet = it.getString("sheet"); connectAfter = it.getBoolean("connectAfter"); nearbyAfter = it.getBoolean("nearbyAfter") }
         window.setHideOverlayWindows(true) // no tapjacking over sign-in or connect
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
-        )
+        val bars = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) {
+            darkTheme(Unbraid.themeMode.value, !it.getBoolean(R.bool.light_system_bars))
+        }
+        enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
         super.onCreate(savedInstanceState)
         // A camera picture the killed process never came back for would sit in the cache for good: a start that restored
         // nothing has no camera result on its way, so it goes now, not only when the import form is opened again. A start

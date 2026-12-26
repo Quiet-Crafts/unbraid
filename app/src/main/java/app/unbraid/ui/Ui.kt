@@ -343,7 +343,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     val disclosed = MutableStateFlow(uiPrefs.getBoolean("disclosure_accepted", false))
 
     /** Light, dark or as the phone. Android applies and keeps it for this app, but can't be asked which it is. */
-    val theme = MutableStateFlow(uiPrefs.getInt("theme", UiModeManager.MODE_NIGHT_YES))
+    val theme = Unbraid.themeMode
     fun setTheme(mode: Int) {
         theme.value = mode
         uiPrefs.edit { putInt("theme", mode) }

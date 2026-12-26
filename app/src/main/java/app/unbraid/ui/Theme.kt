@@ -1,5 +1,6 @@
 package app.unbraid.ui
 
+import android.app.UiModeManager
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MotionScheme
@@ -20,7 +21,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.R
+import app.unbraid.Unbraid
 
 internal class Palette(
     val ground: Color, val surface: Color, val surfaceHigh: Color, val surfaceTop: Color, val hero: Color, val bar: Color,
@@ -105,10 +108,18 @@ object Type {
     val caption = TextStyle(fontFamily = Sans, fontSize = 13.sp, lineHeight = 18.sp)
 }
 
+/** The first activity may still have the phone's theme when Android was just asked for Dark. */
+internal fun darkTheme(mode: Int, systemDark: Boolean) = when (mode) {
+    UiModeManager.MODE_NIGHT_YES -> true
+    UiModeManager.MODE_NIGHT_NO -> false
+    else -> systemDark
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun UnbraidTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
+    val mode by Unbraid.themeMode.collectAsStateWithLifecycle()
+    val dark = darkTheme(mode, isSystemInDarkTheme())
     palette = if (dark) Dark else Light
     MaterialExpressiveTheme(
         colorScheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(
