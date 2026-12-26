@@ -1225,7 +1225,7 @@ index b05e91f..9591ceb 100644
  			[]netip.AddrPort{},
  			noopDnsReadyListener{},
 diff --git a/client/internal/dns/local/local.go b/client/internal/dns/local/local.go
-index fef35fd..dfdca96 100644
+index fef35fd..84677e3 100644
 --- a/client/internal/dns/local/local.go
 +++ b/client/internal/dns/local/local.go
 @@ -83,6 +83,9 @@ type Resolver struct {
@@ -1238,7 +1238,27 @@ index fef35fd..dfdca96 100644
  	// peerConn, when non-nil, is consulted on every A/AAAA answer to
  	// drop records pointing at disconnected peers. nil disables the
  	// filter and preserves the legacy "return whatever is registered"
-@@ -476,6 +479,10 @@ func (d *Resolver) resolveExternal(logger *log.Entry, name string, qtype uint16)
+@@ -259,16 +262,14 @@ func (d *Resolver) hasRecordsForDomain(domainName domain.Domain, qType uint16) b
+ 	return exists
+ }
+ 
+-// isInManagedZone checks if the given name falls within any of our managed zones.
+-// This is used to avoid unnecessary external resolution for CNAME targets that
+-// are within zones we manage - if we don't have a record for it, it doesn't exist.
++// Only an authoritative zone can say that a missing CNAME target doesn't exist.
+ // Caller must NOT hold the lock.
+ func (d *Resolver) isInManagedZone(name string) bool {
+ 	d.mu.RLock()
+ 	defer d.mu.RUnlock()
+ 
+-	_, found := d.findZone(name)
+-	return found
++	nonAuth, found := d.findZone(name)
++	return found && !nonAuth
+ }
+ 
+ // lookupResult contains the result of a DNS lookup operation.
+@@ -476,6 +477,10 @@ func (d *Resolver) resolveExternal(logger *log.Entry, name string, qtype uint16)
  		return lookupResult{rcode: dns.RcodeNotImplemented}
  	}
  
@@ -1251,10 +1271,10 @@ index fef35fd..dfdca96 100644
  		resolver = net.DefaultResolver
 diff --git a/client/internal/dns/local_answer_test.go b/client/internal/dns/local_answer_test.go
 new file mode 100644
-index 0000000..21fe5f6
+index 0000000..4c46a4f
 --- /dev/null
 +++ b/client/internal/dns/local_answer_test.go
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,46 @@
 +package dns
 +
 +import (
@@ -1281,7 +1301,9 @@ index 0000000..21fe5f6
 +	s.localResolver.Update([]nbdns.CustomZone{{Domain: "example.com", NonAuthoritative: true, Records: []nbdns.SimpleRecord{
 +		{Name: "app.example.com.", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 60, RData: "10.0.0.1"},
 +		{Name: "out.example.com.", Type: int(dns.TypeCNAME), Class: nbdns.DefaultClass, TTL: 60, RData: "elsewhere.test."},
-+	}}})
++		{Name: "alias.example.com.", Type: int(dns.TypeCNAME), Class: nbdns.DefaultClass, TTL: 60, RData: "other.example.com."},
++		{Name: "closed.example.com.", Type: int(dns.TypeCNAME), Class: nbdns.DefaultClass, TTL: 60, RData: "missing.home.example.com."},
++	}}, {Domain: "home.example.com"}})
 +	ask := func(name string) *dns.Msg { return s.LocalAnswer(new(dns.Msg).SetQuestion(name, dns.TypeA)) }
 +	answer := ask("app.example.com.").Answer
 +	require.Len(t, answer, 1)
@@ -1293,6 +1315,11 @@ index 0000000..21fe5f6
 +	out := ask("out.example.com.")
 +	require.Equal(t, dns.RcodeServerFailure, out.Rcode)
 +	require.Equal(t, "elsewhere.test.", out.Answer[0].(*dns.CNAME).Target)
++	alias := ask("alias.example.com.")
++	require.Equal(t, dns.RcodeServerFailure, alias.Rcode)
++	require.Len(t, alias.Answer, 1)
++	require.Equal(t, "other.example.com.", alias.Answer[0].(*dns.CNAME).Target)
++	require.Equal(t, dns.RcodeNameError, ask("closed.example.com.").Rcode)
 +}
 diff --git a/client/internal/dns/server.go b/client/internal/dns/server.go
 index 3af9127..e957e65 100644
