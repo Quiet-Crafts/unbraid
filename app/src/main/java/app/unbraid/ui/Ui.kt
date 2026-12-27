@@ -1157,16 +1157,19 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** Each provider's server-list fetch under way or failed ([Fetch]); the picker says "loading" or why, never both. */
     val fetches = MutableStateFlow<Map<String, Fetch>>(emptyMap())
 
-    fun refreshCountries(provider: String = "nord") = viewModelScope.launch(Dispatchers.IO) {
+    fun refreshCountries(provider: String = "nord"): kotlinx.coroutines.Job = viewModelScope.launch(Dispatchers.IO) {
         val p = Providers.get(provider) ?: return@launch
         val acc = store.accounts.value[provider] ?: return@launch
         if (p is app.unbraid.data.ProtonVpn && !p.usesCatalogue(acc)) return@launch
         var mine = false
         fetches.update { m -> startFetch(m, provider).also { mine = it != null } ?: m }
         if (!mine) return@launch
+        val asked = setup.value
         runCatching { p.countries(acc).ifEmpty { throw app.unbraid.vpn.Fail("No locations returned.") } }.onSuccess { c ->
-            _countries.update { it + (provider to c) }
             fetches.update { it - provider }
+            // A restore changed what this list depends on while it loaded (its own refresh was refused): ask again.
+            if (provider == Mullvad.id && mullvadCountriesChanged(asked, setup.value)) { refreshCountries(provider); return@onSuccess }
+            _countries.update { it + (provider to c) }
             // A fetched list is shown even when its cache can't be written; only a saved one counts as refreshed.
             if (runCatching { store.countries(provider, c) }.isSuccess) refreshed.update { it + 1 }
         }.onFailure { e -> fetches.update { it + (provider to Fetch.Failed(Http.explainList(e, p.name))) } }
