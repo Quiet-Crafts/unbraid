@@ -1,8 +1,10 @@
 package app.unbraid
 
+import app.unbraid.data.Backup
 import app.unbraid.data.Manual
 import app.unbraid.data.OvpnProfile
 import app.unbraid.data.Route
+import app.unbraid.data.Setup
 import app.unbraid.data.WgConf
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -115,6 +117,19 @@ class ManualTest {
         assertEquals("1.2", tls.str("version_min"))
         assertEquals("client", tls.obj("control_wrap").str("direction"))
         assertNull(e["redirect_gateway"])
+    }
+
+    @Test fun ovpnRequiresTheNasAddressBeforeLogin() {
+        val text = "tls-client\npull\ndev tun\nremote YOUR_SERVER_IP 1194\nauth-user-pass\n<ca>\n-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n</ca>\n"
+        rejects("Replace YOUR_SERVER_IP") { Manual.parseOvpn(text, "NAS", "check", "check") }
+        rejects("NAS address") { Manual.parseOvpn(text, "NAS", "", "") }
+        val ready = text.replace("YOUR_SERVER_IP", "nas.example")
+        rejects("YOUR_SERVER_IP") { Manual.parseOvpn(ready + "remote your_server_ip 443\n", "NAS", "u", "p") }
+        rejects("username and password") { Manual.parseOvpn(ready, "NAS", "", "") }
+        assertEquals(listOf("nas.example"), Manual.ovpnHosts(Manual.parseOvpn(ready, "NAS", "u", "p")))
+        val old = OvpnProfile("NAS", text, "u", "p")
+        val s = Setup(routes = listOf(Route("r", ovpn = old)), defaultRoute = "r")
+        assertEquals(old, Backup.read(Backup.export(s, "3.9", 0)).setup.routes.single().ovpn)
     }
 
     @Test fun ovpnRejections() {

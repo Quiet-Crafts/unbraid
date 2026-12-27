@@ -242,7 +242,7 @@ object Manual {
 
     /** Validates a .ovpn and keeps it with its login. Throws IllegalArgumentException with a readable reason. */
     fun parseOvpn(text: String, name: String, username: String, password: String): OvpnProfile =
-        OvpnProfile(name, text, username, password).also { build("check", it) }
+        OvpnProfile(name, text, username, password).also { build("check", it, importing = true) }
 
     private const val RISK = " Someone between you and this server may be able to read or change your traffic. Import it only if the server can't be updated."
 
@@ -273,7 +273,7 @@ object Manual {
         if ("gcm" in p.method || "poly1305" in p.method) null else "${p.method} has no integrity check.$RISK"
 
     /** A sing-box `openvpn-client` endpoint for [p]. */
-    fun ovpnEndpoint(tag: String, p: OvpnProfile): JsonObject = build(tag, p)
+    fun ovpnEndpoint(tag: String, p: OvpnProfile): JsonObject = build(tag, p, importing = false)
 
     /** The host of every `remote` line of [p], as the engine is given them; empty when it won't read. */
     fun ovpnHosts(p: OvpnProfile): List<String> = runCatching { read(p.config).d["remote"].orEmpty().map { it.getOrNull(0).orEmpty() } }.getOrDefault(emptyList())
@@ -312,7 +312,7 @@ object Manual {
         return if (lines.size >= 2) lines[0].trim() to lines[1] else "" to ""
     }
 
-    private fun build(tag: String, p: OvpnProfile): JsonObject {
+    private fun build(tag: String, p: OvpnProfile, importing: Boolean): JsonObject {
         require(p.config.length <= MAX_OVPN) { "That file is too large for an OpenVPN config" }
         val c = read(p.config)
         for (k in c.d.keys) {
@@ -334,6 +334,10 @@ object Manual {
         val remotes = c.d["remote"].orEmpty().map { a ->
             val host = a.getOrNull(0).orEmpty()
             require(host.isNotBlank()) { "Empty remote host" }
+            // An older saved profile must still build alongside the other routes.
+            if (importing) require(!host.equals("YOUR_SERVER_IP", ignoreCase = true)) {
+                "Replace YOUR_SERVER_IP in the file with your NAS address or DDNS name"
+            }
             val port = a.getOrNull(1)?.let { it.toIntOrNull() ?: throw IllegalArgumentException("Invalid remote port") } ?: defaultPort
             require(port in 1..65535) { "Remote port out of range" }
             Triple(host, port, a.getOrNull(2)?.let(::network) ?: defaultNet)
