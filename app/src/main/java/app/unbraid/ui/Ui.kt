@@ -14,6 +14,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.util.LruCache
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -1852,7 +1853,10 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         if (!added || store.unreadable.value) return false
         siteUndo.value = batch
         viewModelScope.launch {
-            delay(10_000)
+            val baseline = 10_000
+            val manager = getApplication<Application>().getSystemService(AccessibilityManager::class.java)
+            val timeout = manager?.getRecommendedTimeoutMillis(baseline, AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS) ?: baseline
+            delay(timeout.toLong())
             siteUndo.compareAndSet(batch, null)
         }
         return true
