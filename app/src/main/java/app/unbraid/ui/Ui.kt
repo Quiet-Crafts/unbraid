@@ -830,7 +830,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
      */
     private suspend fun stopVpn(logoutTailscale: Boolean): Boolean? {
         val out = if (logoutTailscale) UnbraidVpn.tailscaleLogout() else null
-        UnbraidVpn.stop(getApplication())
+        UnbraidVpn.stop(getApplication(), required = true)
         withTimeoutOrNull(5_000) { vpn.first { it.phase == VpnState.Phase.Off } }
         return out
     }

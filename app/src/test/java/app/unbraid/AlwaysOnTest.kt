@@ -20,10 +20,25 @@ class AlwaysOnTest {
         val paused = on.copy(phase = VpnState.Phase.Paused).flags(false, false)
         assertTrue(paused.lockdown)
         assertFalse(offersDisconnect(paused.alwaysOn))
+        val resuming = paused.copy(pausedUntil = 42L).connecting()
+        assertEquals(VpnState(VpnState.Phase.Connecting, alwaysOn = true, lockdown = true), resuming)
+        assertFalse(offersDisconnect(resuming.alwaysOn))
         assertEquals(VpnState(VpnState.Phase.On), on.flags(false, false))
     }
 
     @Test fun theNotificationOffersNoDisconnect() = assertFalse(offersDisconnect(true))
+
+    @Test fun disconnectChecksAgainWhenTapped() {
+        var alwaysOn = false
+        assertTrue(offersDisconnect(alwaysOn))
+        assertTrue(app.unbraid.vpn.acceptsStop(required = false) { alwaysOn })
+        alwaysOn = true
+        assertFalse(app.unbraid.vpn.acceptsStop(required = false) { alwaysOn })
+        assertTrue(app.unbraid.vpn.acceptsStop(required = true) { alwaysOn })
+        // Turned away after it was accepted: another start makes the service one Android brings back again.
+        val vpn = java.io.File("src/main/java/app/unbraid/vpn/UnbraidVpn.kt").readText()
+        assertTrue(vpn.substringAfter("if (mayStop(intent)) teardown(null) else {").substringBefore("inboundGate.wake()").contains("setAction(ACTION_FLAGS)"))
+    }
 
     @Test fun withoutAlwaysOnTheTileAndTheNotificationStopAsBefore() {
         assertEquals(TileTap.Stop, tileTap(true, false) { true })

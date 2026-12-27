@@ -38,6 +38,9 @@ internal fun tileTap(running: Boolean, alwaysOn: Boolean, prepared: () -> Boolea
 /** With Always-on, disconnecting is left to Android's settings, as the Routes page does: that is where Always-on itself is turned off. */
 internal fun offersDisconnect(alwaysOn: Boolean) = !alwaysOn
 
+/** Only a stop required for an identity change can override Always-on. */
+internal fun acceptsStop(required: Boolean, alwaysOn: () -> Boolean) = required || offersDisconnect(alwaysOn())
+
 /**
  * "On", "Connecting", "Off", "Paused", agreeing with the tile's on or off look ([vpnOn]): a start not yet under way
  * already reads as connecting, a stop or pause not yet done as disconnecting.

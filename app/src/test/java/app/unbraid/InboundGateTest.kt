@@ -442,7 +442,7 @@ class InboundGateTest {
         before("override fun onRevoke(", "synchronized(durable)", "stoppedOutside(")
         assertTrue("mine = mine" in body("override fun onRevoke("))
         // One that starts from off has its own number, taken before it can be seen as a connection.
-        before("private fun connect(", "if (state.value.phase == VpnState.Phase.Off) session++", "VpnState(VpnState.Phase.Connecting)")
+        before("private fun connect(", "if (state.value.phase == VpnState.Phase.Off) session++", "state.value = state.value.connecting()")
         assertTrue("inboundGate.reported(if (running && node != null) ep.inbound == INBOUND_OPEN else null)" in vpn)
         assertTrue("inboundGate.signInDue(lastInput?.tsLoginPending, tsLoginPending, tsLoginTurns, store.setup.value, store.accounts.value, rejected)" in vpn)
         assertFalse("rejected = null" in body("private fun restoreLastGood(")) // the last good engine back is no answer to what was refused

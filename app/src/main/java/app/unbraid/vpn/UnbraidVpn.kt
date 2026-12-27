@@ -153,6 +153,9 @@ data class VpnState(
 ) {
     enum class Phase { Off, Connecting, On, Paused }
 
+    /** On resume Android won't report these again until the tunnel opens. */
+    internal fun connecting() = VpnState(Phase.Connecting, alwaysOn = alwaysOn, lockdown = lockdown)
+
     /** Once paused there is no interface for Android to report either setting on. */
     internal fun flags(alwaysOn: Boolean, lockdown: Boolean) = if (phase == Phase.Paused) this else copy(alwaysOn = alwaysOn, lockdown = lockdown)
 
@@ -279,6 +282,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         private var blockSince: Long? = null
         private fun openTable(open: Boolean) = LookupTable.open(open)
         private const val ACTION_STOP = "app.unbraid.STOP"
+        private const val EXTRA_REQUIRED = "required"
         private const val ACTION_PAUSE = "app.unbraid.PAUSE"
         private const val ACTION_FLAGS = "app.unbraid.FLAGS"
         private const val EXTRA_MINUTES = "minutes"
@@ -359,9 +363,11 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         /** The start after the app was replaced ([AfterUpdate]): if it fails, the notice says so and offers a reconnect. */
         fun startAfterUpdate(ctx: Context) = ask(true) { ctx.startForegroundService(Intent(ctx, UnbraidVpn::class.java).putExtra(EXTRA_ASK, it).putExtra(EXTRA_UPDATED, true)) }
         private const val EXTRA_UPDATED = "updated"
-        fun stop(ctx: Context) = ask(false) { ctx.startService(Intent(ctx, UnbraidVpn::class.java).setAction(ACTION_STOP).putExtra(EXTRA_ASK, it)) }
+        fun stop(ctx: Context, required: Boolean = false) = ask(false) {
+            ctx.startService(Intent(ctx, UnbraidVpn::class.java).setAction(ACTION_STOP).putExtra(EXTRA_ASK, it).putExtra(EXTRA_REQUIRED, required))
+        }
         /** Android's Always-on as it is now; [VpnState.alwaysOn] is only as fresh as the last time the app was opened. */
-        fun alwaysOnNow() = state.value.takeIf { it.phase == VpnState.Phase.Paused }?.alwaysOn
+        fun alwaysOnNow() = state.value.takeIf { it.phase == VpnState.Phase.Paused || (it.phase == VpnState.Phase.Connecting && it.alwaysOn) }?.alwaysOn
             ?: current?.let { runCatching { it.isAlwaysOn }.getOrNull() } ?: state.value.alwaysOn
         /** Reads Android's Always-on and Block-connections settings again (they can change while connected). Only while running. */
         fun refreshFlags(ctx: Context) { if (state.value.phase == VpnState.Phase.On || state.value.phase == VpnState.Phase.Paused) runCatching { ctx.startService(Intent(ctx, UnbraidVpn::class.java).setAction(ACTION_FLAGS)) } }
@@ -682,12 +688,16 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     /** The newest request ([Ask.n]) Android handed this instance. */
     private var delivered = 0
 
+    private fun mayStop(intent: Intent) = acceptsStop(intent.getBooleanExtra(EXTRA_REQUIRED, false)) { alwaysOnNow() }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         delivered = maxOf(delivered, intent?.getIntExtra(EXTRA_ASK, 0) ?: 0)
         // Disconnecting and pausing drop protection: never from a locked phone, whoever holds the PendingIntent
         // (a notification listener, the widget host). The in-app controls are only reachable unlocked anyway.
         lastStartId = startId
         val locked = getSystemService(KeyguardManager::class.java).isDeviceLocked
+        // A Disconnect posted before Always-on was turned on only refreshes the notice.
+        if (intent?.action == ACTION_STOP && !mayStop(intent)) intent.setAction(ACTION_FLAGS)
         // An unlocked Stop ends the pause now, even if the process dies before [handle] runs: its note, its alarm and the
         // notice a pause that outlived its service left are invalidated here, under [durable].
         if (intent?.action == ACTION_STOP && !locked) {
@@ -761,7 +771,15 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             }
             // Refused while locked: the tunnel keeps running and keeps its restart policy. Handled here and no longer
             // waiting: the cleanup that may follow no longer reads it as a Stop still to come.
-            ACTION_STOP -> if (!locked) { stopDelivered = false; teardown(null) }
+            ACTION_STOP -> if (!locked) {
+                stopDelivered = false
+                // A connect ahead of this command may only now have learned of Always-on. Reading the flags by a new
+                // start gives the service its restart policy back, which this command had ended.
+                if (mayStop(intent)) teardown(null) else {
+                    runCatching { startService(Intent(this, UnbraidVpn::class.java).setAction(ACTION_FLAGS)) }
+                    inboundGate.wake()
+                }
+            }
             // Nothing to pause (stale widget or sheet): don't leave an idle sticky service that a restart would turn into a connect.
             ACTION_PAUSE -> {
                 if (state.value.phase == VpnState.Phase.Off) stopWanted = true else if (!locked) pause(intent.getIntExtra(EXTRA_MINUTES, 15))
@@ -882,7 +900,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         if (state.value.phase == VpnState.Phase.Off) session++ // what was said of the connection before isn't about this one
         // Automatic routes start on WireGuard again with every connection.
         app.unbraid.data.AutoProtocol.reset()
-        state.value = VpnState(VpnState.Phase.Connecting)
+        state.value = state.value.connecting()
         var from = -1L // the restores the setup being started was read after
         try {
             net.start()
@@ -1085,7 +1103,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 if (!block()) { teardown(lost); return@withLock }
                 holding = false
                 watch = null
-                state.value = VpnState(VpnState.Phase.Connecting)
+                state.value = state.value.connecting()
                 connect()
             }
         }
@@ -1148,7 +1166,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 openTable(false)
                 forgetLookups(this@UnbraidVpn)
                 net.stop()
-                state.value = VpnState(VpnState.Phase.Connecting)
+                state.value = state.value.connecting()
                 lost = "Could not connect" // offline until now: a start that fails leaves apps so
                 connect()
             }
