@@ -465,7 +465,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     var devicesOpen by remember(tsDirLast?.tailnet) { mutableStateOf<String?>(null) } // the open device's id
     LaunchedEffect(page) { if (page != "tsdevices") { devicesQuery = ""; devicesOpen = null } }
     // The same for NetBird's.
-    val nbDir = remember(vpn.nb, vpn.phase) { vpn.nb?.takeIf { vpn.phase == Phase.On }?.directory(System.currentTimeMillis() / 1000) }
+    val nbDir = remember(vpn.nb, vpn.phase) { vpn.nb?.takeIf { vpn.phase == Phase.On }?.directory() }
     var nbQuery by remember(home.nbSignedInAs) { mutableStateOf("") }
     var nbOpen by remember(home.nbSignedInAs) { mutableStateOf<String?>(null) }
     LaunchedEffect(page) { if (page != "nbdevices") { nbQuery = ""; nbOpen = null } }

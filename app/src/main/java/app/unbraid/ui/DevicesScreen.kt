@@ -100,7 +100,7 @@ fun LazyListScope.devicesPage(
     }
     owners.forEachIndexed { g, (o, list) ->
         item("devices-owner:$g") { SectionLabel("${o.label} · ${list.size}") }
-        itemsIndexed(list, key = { _, d -> "device:${d.id}" }) { i, d -> DeviceRow(d, state(d, now), i, list.size, online = deviceDot(d, self = false)) { open(d) } }
+        itemsIndexed(list, key = { _, d -> "device:${d.id}" }) { i, d -> DeviceRow(d, deviceState(d, now), i, list.size, online = deviceDot(d, self = false)) { open(d) } }
     }
 }
 
@@ -125,10 +125,12 @@ private fun StatusDot(online: Boolean) = Box(
     Modifier.size(8.dp).clip(CircleShape).then(if (online) Modifier.background(Ink.good) else Modifier.border(1.5.dp, Ink.faint, CircleShape)),
 )
 
-/** The device's own [TsDevice.status], else "Online" or "Offline · seen …" (Tailscale may not say when), then whether it offers itself as an exit node. */
-private fun state(d: TsDevice, now: Long) =
-    (d.status ?: if (d.online) "Online" else listOfNotNull("Offline", TsDevices.seen(d.lastSeen, now)).joinToString(" · ")) +
-        if (d.exitOption) " · Exit node" else ""
+/** The directory can outlive the page. Work out the age when showing the row or sheet. */
+internal fun deviceState(d: TsDevice, now: Long): String {
+    val status = d.status ?: if (d.online) "Online" else "Offline"
+    val seen = if (!d.online && (d.status == null || d.status == app.unbraid.vpn.NbStatus.NOT_CONNECTED)) TsDevices.seen(d.lastSeen, now) else null
+    return listOfNotNull(status, seen, "Exit node".takeIf { d.exitOption }).joinToString(" · ")
+}
 
 /** One device's card: what it is, then every address it has, each with its own copy button; a ping where it can answer one. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -147,7 +149,7 @@ fun DeviceSheet(
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(d.name, style = Type.title.copy(fontSize = Type.headline.fontSize * 0.5f))
-                Text(listOfNotNull(state(d, now), d.os.takeIf { it.isNotBlank() }, owner).joinToString(" · "), style = Type.caption, color = Ink.dim)
+                Text(listOfNotNull(deviceState(d, now), d.os.takeIf { it.isNotBlank() }, owner).joinToString(" · "), style = Type.caption, color = Ink.dim)
                 d.sharedFrom?.let { Text("Shared from $it", style = Type.caption, color = Ink.dim) }
             }
             listOfNotNull(

@@ -97,7 +97,7 @@ data class NbStatus(
      * The Devices page's list while NetBird runs. NetBird only says which peers this phone is connected to: one that isn't
      * may be asleep, off, or simply not used yet, so none is ever called offline.
      */
-    fun directory(now: Long): TsDirectory? {
+    fun directory(): TsDirectory? {
         if (!running) return null
         fun name(fqdn: String, ip: String) = TaildropNames.label(fqdn.substringBefore('.')).ifEmpty { ip }
         val me = TsDevice("self", name(fqdn.orEmpty(), ip.orEmpty()), fqdn?.trim('.')?.ifBlank { null }, ip, ipv6?.ifBlank { null }, online = true,
@@ -105,12 +105,14 @@ data class NbStatus(
         val others = peers.filter { it.ip.isNotBlank() }.distinctBy { it.ip }.map { p ->
             TsDevice(p.key.ifEmpty { p.ip }, name(p.fqdn, p.ip), p.fqdn.trim('.').ifBlank { null }, p.ip, p.ipv6.ifBlank { null }, online = p.connected,
                 exitOption = p.exit, lastSeen = p.handshake, os = "",
-                status = if (p.connected) "Connected · ${if (p.relayed) "relayed" else "direct"}" else listOfNotNull("Not connected", TsDevices.seen(p.handshake, now)).joinToString(" · "))
+                status = if (p.connected) "Connected · ${if (p.relayed) "relayed" else "direct"}" else NOT_CONNECTED)
         }.sortedWith(compareByDescending<TsDevice> { it.online }.thenBy { it.name.lowercase() })
         return TsDirectory(me, if (others.isEmpty()) emptyList() else listOf(TsOwner("Devices", others)), domain)
     }
 
     companion object {
+        internal const val NOT_CONNECTED = "Not connected"
+
         // The engine writes null for an empty list (a failed or starting client): read as the default, keeping the error.
         private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 

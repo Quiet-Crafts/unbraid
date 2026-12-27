@@ -2,6 +2,7 @@ package app.unbraid
 
 import app.unbraid.data.TsDnsRoute
 import app.unbraid.data.TsDnsServer
+import app.unbraid.ui.deviceState
 import app.unbraid.vpn.NbReloads
 import app.unbraid.vpn.NbSignIn
 import app.unbraid.vpn.NbStatus
@@ -29,7 +30,7 @@ class NbStatusTest {
         assertTrue(s.registered)
         assertTrue(s.retrying)
         assertFalse(s.running)
-        assertNull(s.directory(0))
+        assertNull(s.directory())
         assertFalse(NbStatus.parse("""{"state":"starting"}""").registered)
         assertFalse(NbStatus.parse("""{"state":"failed","needs_login":true}""").registered)
         assertFalse(NbStatus.parse(null).registered)
@@ -107,7 +108,7 @@ class NbStatusTest {
         val s = NbStatus.parse("""{"state":"running","ip":"100.101.0.9","ipv6":"fd00::9","fqdn":"phone.netbird.cloud","management":true,"peers":[
             {"fqdn":"zed.netbird.cloud","ip":"100.101.0.6","key":"Z","handshake":0},{"fqdn":"nas.netbird.cloud","ip":"100.101.0.7","key":"N","connected":true,"exit":true},
             {"fqdn":"","ip":"100.101.0.8","key":"X","connected":true,"relayed":true},{"fqdn":"gone.netbird.cloud","ip":""}]}""")
-        val d = s.directory(1_000)!!
+        val d = s.directory()!!
         assertEquals("phone", d.self!!.name); assertEquals("fd00::9", d.self!!.ipv6); assertEquals("netbird.cloud", d.tailnet)
         val devices = d.owners.single().devices
         assertEquals(listOf("100.101.0.8", "nas", "zed"), devices.map { it.name })
@@ -115,8 +116,16 @@ class NbStatusTest {
         assertEquals(listOf(false, true, false), devices.map { it.exitOption })
         assertEquals("nas.netbird.cloud", devices[1].dns)
         assertEquals(3, d.others); assertEquals(2, d.online)
-        assertEquals("Connected · management server unreachable", s.copy(management = false).directory(1_000)!!.self!!.status)
-        assertNull(s.copy(state = "starting").directory(1_000))
+        assertEquals("Not connected", deviceState(devices.last(), 1_000))
+        assertEquals("Connected · management server unreachable", s.copy(management = false).directory()!!.self!!.status)
+        assertNull(s.copy(state = "starting").directory())
+    }
+
+    @Test fun theSameDirectoryShowsTheAgeWhenOpened() {
+        val peer = NbStatus.Peer(ip = "100.101.0.6", handshake = 1_000)
+        val device = NbStatus("running", peers = listOf(peer)).directory()!!.owners.single().devices.single()
+        assertEquals("Not connected · seen just now", deviceState(device, 1_060))
+        assertEquals("Not connected · seen 6 min ago", deviceState(device, 1_360))
     }
 
     /** A record's wildcard stays one: it answers the names under it, not its own. */
