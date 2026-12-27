@@ -4,9 +4,11 @@ import app.unbraid.data.Location
 import app.unbraid.data.OvpnProfile
 import app.unbraid.data.Route
 import app.unbraid.data.Server
+import app.unbraid.data.Setup
 import app.unbraid.data.SsProfile
 import app.unbraid.data.WgPeer
 import app.unbraid.stats.Stats
+import app.unbraid.ui.statsExits
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -21,6 +23,8 @@ class StatsIdentityTest {
         assertEquals("Netherlands", nl.choiceName)
         assertEquals("nl1", pin("nl1").choiceName)
         assertEquals("nl2", pin("nl2").choiceName)
+        val exits = statsExits(Setup(routes = listOf(pin("nl1"))), Setup(routes = listOf(pin("nl2"))), emptyMap())
+        for (name in listOf("nl1", "nl2")) assertEquals(name, exits.getValue(Stats.idOf(pin(name))).name)
     }
 
     @Test fun providerAndPlaceMakeANewHistory() {
@@ -35,6 +39,61 @@ class StatsIdentityTest {
         val via = Stats.idOf(nl.copy(via = "r9"))
         assertNotEquals(id, via)
         assertNotEquals(via, Stats.idOf(nl.copy(via = "r9", viaNative = true)))
+    }
+
+    private val entry = WgPeer("Entry", "private", listOf("10.0.0.2/32"), "A", endpoint = "192.0.2.1:51820", allowedIps = listOf("0.0.0.0/0"))
+    private val exit = Route("exit", wg = entry.copy(name = "Exit", endpoint = "192.0.2.3:51820", publicKey = "X"), via = "entry")
+    private fun through(peer: WgPeer) = Setup(routes = listOf(Route("entry", wg = peer), exit), defaultRoute = exit.id)
+
+    @Test fun changingTheEntryServerInPlaceStartsANewViaHistory() {
+        val first = through(entry)
+        val id = Stats.note(exit.id, first)
+        assertEquals(id, Stats.idOf(exit.id, first))
+        assertNotEquals(id, Stats.idOf(exit.id, through(entry.copy(endpoint = "192.0.2.2:51820"))))
+        assertNotEquals(id, Stats.idOf(exit.id, through(entry.copy(publicKey = "B"))))
+        assertEquals(id, Stats.note(exit.id, through(entry.copy(name = "Renamed", privateKey = "another"))))
+        assertEquals("entry@e7eaaca6b2", Stats.idOf("entry", first)) // unchanged direct history
+    }
+
+    @Test fun pinsSharingAHostHaveSeparateViaHistoriesButKeepTheirDirectId() {
+        fun pin(name: String) = Location("airvpn", countryCode = "US", pinned = Server(name, "us.vpn.airdns.org", "", "", 0))
+        fun via(name: String) = Setup(routes = listOf(Route("entry", pin(name)), exit), defaultRoute = exit.id)
+        val first = via("Aladfar")
+        val second = via("Aquila")
+        assertEquals("entry@b6526e5b1e", Stats.idOf("entry", first))
+        assertEquals("entry@b6526e5b1e", Stats.idOf("entry", second))
+        assertNotEquals(Stats.note(exit.id, first), Stats.idOf(exit.id, second))
+
+        fun pinnedExit(name: String) = Setup(routes = listOf(Route("entry", wg = entry), Route("exit", pin(name), via = "entry")), defaultRoute = exit.id)
+        assertNotEquals(Stats.idOf(exit.id, pinnedExit("Aladfar")), Stats.idOf(exit.id, pinnedExit("Aquila")))
+    }
+
+    @Test fun viaHistoryKeepsEarlierRowsApartFromTheSavedAndRunningPaths() {
+        val previous = "exit@54247ea22a" // recorded with only the entry id
+        val running = through(entry)
+        val saved = through(entry.copy(endpoint = "192.0.2.2:51820", publicKey = "B"))
+        val before = Stats.idOf(exit.id, running)
+        val after = Stats.idOf(exit.id, saved)
+        val stored = listOf(previous, before).associateWith { Stats.Exit(it, "WG", "Exit", 0, "WireGuard") }
+        val during = statsExits(saved, running, stored)
+        assertEquals("Exit", during.getValue(before).name)
+        assertEquals("Exit", during.getValue(after).name)
+        val settled = statsExits(saved, saved, stored)
+        assertFalse(after in stored)
+        assertEquals("Exit", settled.getValue(after).name)
+        for (old in listOf(previous, before)) {
+            assertEquals("Exit (older data)", settled.getValue(old).name)
+            assertEquals("Server (older data)", settled.getValue(old).label("Server"))
+        }
+        val direct = saved.copy(routes = saved.routes.map { it.copy(via = null) })
+        val reopened = statsExits(direct, null, stored)
+        assertEquals("Exit", reopened.getValue(Stats.idOf(exit.id, direct)).name)
+        assertEquals("Exit (older data)", reopened.getValue(previous).name)
+        assertEquals("Server (older data)", reopened.getValue(before).label("Server"))
+        assertEquals("WireGuard", reopened.getValue(before).via)
+        // Another name already tells the earlier rows apart.
+        val renamed = direct.copy(routes = direct.routes.map { if (it.id == exit.id) it.copy(wg = it.wg?.copy(name = "Other")) else it })
+        assertEquals("Exit", statsExits(renamed, null, stored).getValue(before).name)
     }
 
     /** One route's histories by protocol read apart: the protocol joins the provider in the label. */

@@ -108,6 +108,8 @@ import app.unbraid.APP
 import app.unbraid.BuildConfig
 import app.unbraid.Unbraid
 import app.unbraid.data.DIRECT
+import app.unbraid.data.Route
+import app.unbraid.data.Setup
 import app.unbraid.data.Sites
 import app.unbraid.stats.SpeedTest
 import app.unbraid.stats.Stats
@@ -130,7 +132,10 @@ import java.util.Locale
 internal enum class Period(val label: String) { Day("Day"), Week("Week"), Month("Month") }
 
 /** An exit as stats show it: the route's current look if it still exists, else the label it had when used. */
-private data class Ex(val id: String, val code: String, val name: String, val via: String, val color: Color)
+internal data class Ex(val id: String, val code: String, val title: String, val via: String, val color: Color, val older: Boolean = false) {
+    val name get() = label(title)
+    fun label(server: String) = if (older) "$server (older data)" else server
+}
 
 /** Everything the hub and the sections read for one period, loaded off the main thread. */
 private class View(
@@ -261,25 +266,30 @@ internal fun rangeLabel(p: Period, today: LocalDate): String {
 
 internal fun needsAppNames(section: String?) = section == "flows" || section?.startsWith("flows:") == true
 
-private fun load(p: Period, ui: Ui, flows: Boolean): View {
-    val today = LocalDate.now()
-    val (a, b) = range(p, today)
-    val from = a.toEpochDay(); val to = b.toEpochDay()
-    val setup = ui.setup.value
-    val stored = Stats.exits()
-    // History is keyed by what carried it: today's routes label only their own ids, older ones keep their stored label.
-    val current = (setup.routes + UnbraidVpn.running?.routes.orEmpty()).associateBy { Stats.idOf(it) }
-    val exits = (stored.keys + current.keys + DIRECT).associateWith { id ->
+/** During a reload the saved and running copies of a route can have different Via entries. */
+internal fun statsExits(setup: Setup, running: Setup?, stored: Map<String, Stats.Exit>): Map<String, Ex> {
+    val current = buildMap<String, Route> {
+        for (s in listOfNotNull(setup, running)) for (r in s.routes) put(Stats.idOf(r, s), r)
+    }
+    val named = current.values.mapTo(HashSet()) { it.id to it.choiceName }
+    return (stored.keys + current.keys + DIRECT).associateWith { id ->
         val r = current[id]; val s = stored[id]
         when {
             r != null -> Ex(id, r.code, r.choiceName, Stats.via(r), Ink.route(r.hue))
             id == DIRECT -> Ex(id, "··", "Direct", "outside the VPN", Ink.direct)
-            // Older rows of a route sit beside its new history: their name says so, or both would read the same.
-            s != null && Stats.legacy(id) -> Ex(id, s.code, "${s.name} (older data)", "Unknown (older data)", if (s.hue < 0) Ink.text else Ink.route(s.hue))
-            s != null -> Ex(id, s.code, s.name, s.via, if (s.hue < 0) Ink.text else Ink.route(s.hue))
+            // An earlier path under the name the route still has would read as the current one, also after Via is cleared.
+            s != null -> Ex(id, s.code, s.name, if (Stats.legacy(id)) "Unknown (older data)" else s.via,
+                if (s.hue < 0) Ink.text else Ink.route(s.hue), older = Stats.legacy(id) || (id.substringBefore('@') to s.name) in named)
             else -> Ex(id, "?", id, "", Ink.faint)
         }
     }
+}
+
+private fun load(p: Period, ui: Ui, flows: Boolean): View {
+    val today = LocalDate.now()
+    val (a, b) = range(p, today)
+    val from = a.toEpochDay(); val to = b.toEpochDay()
+    val exits = statsExits(ui.setup.value, UnbraidVpn.running, Stats.exits())
     val apps = Stats.apps(from, to)
     val appNames = if (!flows) emptyMap() else {
         val saved = Stats.appNames()
@@ -1015,8 +1025,9 @@ private fun Tunnel(v: View, p: Period, id: String, periodPicker: LazyListScope.(
     // What the provider itself measured on the server that carried most of this route's data (AirVPN publishes it).
     // History ids carry a digest of what carried them: only today's route with that very id has a provider here.
     val provider = remember(id) {
-        val s = app.unbraid.Unbraid.store.setup.value
-        (s.routes + UnbraidVpn.running?.routes.orEmpty()).firstOrNull { Stats.idOf(it) == id }?.takeIf { !it.imported }?.loc?.provider?.let(app.unbraid.data.Providers::get)
+        listOfNotNull(Unbraid.store.setup.value, UnbraidVpn.running).firstNotNullOfOrNull { s ->
+            s.route(id.substringBefore('@'))?.takeIf { Stats.idOf(it, s) == id }
+        }?.takeIf { !it.imported }?.loc?.provider?.let(app.unbraid.data.Providers::get)
     }
     val top = servers.maxByOrNull { it.second }?.first
     // Asked only when the user taps: it tells the provider the server's name, and Stats otherwise stays on the phone.
@@ -1714,7 +1725,10 @@ private fun History(v: View, go: (String?) -> Unit, from: String? = null) {
                                 { Text("${m.idle}", style = Type.code.copy(fontSize = 13.sp), color = Ink.dim) })
                         }
                     }
-                } else Text(listOf(t.via, t.server.ifEmpty { ex?.name ?: t.exit }).filter(String::isNotEmpty).joinToString(" · "), style = Type.caption.copy(fontSize = 13.sp, lineHeight = 18.sp), color = Ink.dim)
+                } else {
+                    val server = t.server.ifEmpty { ex?.title ?: t.exit }
+                    Text(listOf(t.via, ex?.label(server) ?: server).filter(String::isNotEmpty).joinToString(" · "), style = Type.caption.copy(fontSize = 13.sp, lineHeight = 18.sp), color = Ink.dim)
+                }
             }
         }
     }

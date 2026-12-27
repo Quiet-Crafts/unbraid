@@ -14,6 +14,7 @@ import app.unbraid.data.Sites
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.vpn.Compiler
+import app.unbraid.vpn.LinkPicker
 import app.unbraid.vpn.UnbraidVpn
 import app.unbraid.vpn.VpnState.Phase
 import io.nekohasekai.libbox.CommandClient
@@ -185,7 +186,7 @@ object Stats {
     /** Notes the label of exit [routeId] as [setup] has it, and returns the id its usage is recorded under ([idOf]). */
     fun note(routeId: String, setup: Setup): String {
         val r = setup.route(routeId)
-        val id = r?.let(::idOf) ?: routeId
+        val id = r?.let { idOf(it, setup) } ?: routeId
         when {
             r != null -> Exit(id, r.code, r.choiceName, r.hue, via(r))
             id == HOME -> Exit(id, "HM", "Home network", 3, listOfNotNull("Tailscale".takeIf { setup.home.tailscale }, "NetBird".takeIf { setup.home.netbird && setup.home.netbirdReady }, "WireGuard".takeIf { setup.home.wg != null }).joinToString(" & ").ifEmpty { "Tailscale" })
@@ -201,14 +202,14 @@ object Stats {
     }).joinToString(" · ")
 
     /** The id route [routeId] of [setup] is recorded under. */
-    fun idOf(routeId: String, setup: Setup) = setup.route(routeId)?.let(::idOf) ?: routeId
+    fun idOf(routeId: String, setup: Setup) = setup.route(routeId)?.let { idOf(it, setup) } ?: routeId
 
     /**
      * A route's id plus a digest of what carries it (provider and place, or the imported server), so a route moved to
      * another provider or server, or given a Via, starts a new history instead of relabelling the old one. Name, colour and the filter
      * don't count. Only addresses, names and public keys go in, never a private key or password.
      */
-    internal fun idOf(r: Route): String {
+    internal fun idOf(r: Route, setup: Setup? = null): String {
         val l = r.loc
         val what = when {
             r.wg != null -> listOf("wg", r.wg.endpoint, r.wg.publicKey)
@@ -219,8 +220,13 @@ object Stats {
             r.nbExit != null -> listOf("nb", r.nbExit)
             else -> listOf(l.provider, l.countryCode, l.countryId, l.cityId, l.city, l.region, l.group, l.protocol, l.pinned?.host).map { "$it" }
         }
-        // Through another route its speeds are another tunnel's: a new history. Without a Via the digest stays as it was.
-        val via = r.via?.let { listOf("via", it, if (r.viaNative) "one" else "two") }.orEmpty()
+        // A Via entry can change server in place. Use its own fingerprint from the same setup, one hop only.
+        val via = r.via?.let { entry ->
+            val first = setup?.route(entry)
+            // Either hop can share a host with another pin. Keep single-hop history IDs unchanged.
+            fun pin(hop: Route) = if (hop.imported) null else hop.loc.pinned?.let { LinkPicker.pinKey(hop.loc.provider, it) }
+            listOfNotNull("via", first?.let { idOf(it) } ?: entry, first?.let(::pin), if (r.viaNative) "one" else "two", pin(r))
+        }.orEmpty()
         val digest = java.security.MessageDigest.getInstance("SHA-256").digest((what + via).joinToString("\u0000").toByteArray())
         return r.id + "@" + digest.take(5).joinToString("") { "%02x".format(it) }
     }
