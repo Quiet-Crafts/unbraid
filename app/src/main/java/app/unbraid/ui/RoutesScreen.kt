@@ -235,8 +235,15 @@ internal fun mullvadLocationChanging(route: Route?, previous: Route?): Boolean =
     route != null && previous != null && !route.imported && !previous.imported && route.id == previous.id &&
         route.loc.provider == Mullvad.id && previous.loc.provider == Mullvad.id && route.loc != previous.loc
 
+/**
+ * Whether an exit's answer taken on server [was] still holds for [live]. An imported WireGuard peer has a key but no
+ * provider IP: renaming it leaves its tunnel in place.
+ */
+internal fun sameExit(was: Server?, live: Server?) =
+    was == live || was != null && live != null && live.ip.isEmpty() && live.publicKey.isNotEmpty() && was.copy(name = live.name) == live
+
 internal fun currentExitReport(report: ExitReport?, vpn: VpnState, id: String, net: Long?, hidden: Boolean): ExitReport? =
-    report?.takeIf { !hidden && vpn.phase == Phase.On && it.engine == vpn.engine && it.server == vpn.servers[id] && it.net == net }
+    report?.takeIf { !hidden && vpn.phase == Phase.On && it.engine == vpn.engine && sameExit(it.server, vpn.servers[id]) && it.net == net }
 
 /** Removing routes affects every profile. Count the one in use only once. */
 internal fun Setup.removedSiteCount(gone: Set<String>) = sites.values.count { it in gone } +

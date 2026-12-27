@@ -6,7 +6,9 @@ import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
 import app.unbraid.data.newSetup
+import app.unbraid.ui.currentExitReport
 import app.unbraid.ui.exitText
+import app.unbraid.ui.sameExit
 import app.unbraid.vpn.ExitReport
 import app.unbraid.vpn.Health
 import app.unbraid.vpn.VpnState
@@ -62,6 +64,17 @@ class MullvadRouteStatusTest {
         assertEquals("No answer through this exit yet", exitText(ExitReport(null, 5, 2, server), pending = true))
         assertEquals("Couldn't check this exit's address", exitText(ExitReport(null, 5, 2, server), pending = false))
         assertEquals("192.0.2.20", exitText(ExitReport("192.0.2.20", 5, 2, server), pending = true))
+    }
+
+    @Test fun aWireGuardRenameKeepsTheExitAddressOnlyForTheSameTunnel() {
+        val own = Server("Old", "192.0.2.1", "", "peer", 0)
+        assertTrue(sameExit(own, own.copy(name = "New")))
+        for (other in listOf(own.copy(name = "New", host = "192.0.2.2"), own.copy(name = "New", publicKey = "other"), null)) assertFalse(sameExit(own, other))
+        assertFalse(sameExit(server, server.copy(name = "other relay")))
+        val report = ExitReport("192.0.2.10", 1, 2, own, 11L)
+        val vpn = state.copy(servers = mapOf(route.id to own.copy(name = "New")))
+        assertEquals(report, currentExitReport(report, vpn, route.id, 11L, false))
+        assertNull(currentExitReport(report, vpn.copy(engine = 3), route.id, 11L, false))
     }
 
     @Test fun pickerNamesTheMullvadWrapper() {
