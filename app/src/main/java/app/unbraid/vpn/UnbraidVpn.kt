@@ -346,8 +346,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         @Volatile var tunnelDns: Map<String, String> = emptyMap()
         /** Tunnel tags that carry TCP only ([Compiler.tcpOnly]): health checks send no UDP through them. */
         @Volatile var tcpOnly: Set<String> = emptySet()
-        /** The setup the engine runs (not the one being edited): stats attribute traffic against it. */
+        /** The saved choices on the running engine. Stats follow the server each route actually uses. */
         @Volatile var running: Setup? = null
+        internal val runningForStats get() = running?.onSpares(state.value.servers)
         /** Verified app choices and Direct rules omitted for shared Android user IDs. */
         internal val runningApps get() = current?.lastInput?.let { it.setup.apps to it.blockedKin }
         /** Loopback port and password of the app's own way into each exit ([Compiler.PROBE]); see [Probe]. */

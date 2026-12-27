@@ -1,11 +1,18 @@
 package app.unbraid
 
+import app.unbraid.data.OvpnProfile
 import app.unbraid.data.OwnServer
 import app.unbraid.data.Route
+import app.unbraid.data.Server
 import app.unbraid.data.Setup
 import app.unbraid.data.Store
 import app.unbraid.data.WgPeer
 import app.unbraid.stats.SpeedTest
+import app.unbraid.stats.Stats
+import app.unbraid.ui.spareLabel
+import app.unbraid.ui.statsExits
+import app.unbraid.ui.viaSpoken
+import app.unbraid.ui.viaTag
 import app.unbraid.vpn.TsNode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -100,5 +107,32 @@ class SpeedTestTest {
         assertNull(SpeedTest.restoreTo("nas.one.example", "nas.one.example", left))
         assertEquals("nStable1", SpeedTest.restoreTo("nas.one.example", "nas.one.example\nnStable1", left))
         assertEquals("nStable2", SpeedTest.restoreTo("nas.two.example", "nas.one.example\nnStable1", left))
+    }
+
+    @Test fun historyCountsTheActualServerAndViaEntry() {
+        val wg = WgPeer("Main", "k", listOf("10.0.0.2/32"), "p", endpoint = "192.0.2.1:51820", allowedIps = listOf("0.0.0.0/0"))
+        val main = Route("r", own = "a", wg = wg, spare = "b")
+        val ovpn = OvpnProfile("Second", "client\nremote 192.0.2.2 1194")
+        val exit = Route("out", wg = wg.copy(endpoint = "192.0.2.3:51820"), via = main.id)
+        val other = Route("other", own = "b", ovpn = ovpn)
+        val s = Setup(routes = listOf(main, exit, other), defaultRoute = exit.id, servers = listOf(OwnServer("a", wg = wg), OwnServer("b", ovpn = ovpn)))
+        val live = Server("Second", "Second", "", "", 0, spare = "b")
+        val actual = s.onSpares(mapOf("r" to live))
+        assertEquals("OV", viaTag(exit, actual.routes))
+        assertEquals(", via Second", viaSpoken(exit, actual.routes))
+        val manual = s.copy(routes = listOf(other.copy(id = "r"), exit, other))
+        val ids = actual.routes.associate { it.id to Stats.idOf(it, actual) }
+        for (id in listOf("r", "out")) {
+            assertEquals(Stats.idOf(id, manual), ids[id])
+            assertTrue(Stats.idOf(id, s) != ids[id])
+        }
+        assertEquals("Second", SpeedTest.historyServer(actual.route("r"), live))
+        assertEquals(main, s.route("r"))
+
+        val choices = statsExits(s, actual, emptyMap())
+        assertEquals("Main on spare Second", choices.getValue(ids.getValue("r")).name)
+        assertEquals("Second", choices.getValue(ids.getValue("other")).name)
+        assertEquals("Main on spare Second", s.spareLabel(actual.route("r")!!))
+        assertNull(s.spareLabel(other))
     }
 }

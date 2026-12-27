@@ -494,7 +494,7 @@ internal object Collector {
             countFrom = Long.MAX_VALUE // A fresh start baselines what's open.
         }
         stopClient()
-        engine = Triple(UnbraidVpn.running ?: Unbraid.store.setup.value, UnbraidVpn.tags, UnbraidVpn.state.value.servers)
+        engine = Triple(UnbraidVpn.runningForStats ?: Unbraid.store.setup.value, UnbraidVpn.tags, UnbraidVpn.state.value.servers)
         engineNo = UnbraidVpn.state.value.engine
         suffix = UnbraidVpn.state.value.tsSuffix
         startedAt = now

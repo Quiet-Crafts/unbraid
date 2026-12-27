@@ -290,7 +290,7 @@ internal fun statsExits(setup: Setup, running: Setup?, stored: Map<String, Stats
     return (stored.keys + current.keys + DIRECT).associateWith { id ->
         val r = current[id]; val s = stored[id]
         when {
-            r != null -> Ex(id, r.code, r.choiceName, Stats.via(r), Ink.route(r.hue),
+            r != null -> Ex(id, r.code, setup.spareLabel(r) ?: r.choiceName, Stats.via(r), Ink.route(r.hue),
                 sharedPin = !r.imported && r.via == null && r.loc.pinned != null && LinkPicker.sharedHost(r.loc.provider))
             id == DIRECT -> Ex(id, "··", "Direct", "outside the VPN", Ink.direct)
             // An earlier path under the name the route still has would read as the current one, also after Via is cleared.
@@ -305,7 +305,7 @@ private fun load(p: Period, ui: Ui, flows: Boolean, previousMonth: Boolean): Vie
     val today = LocalDate.now()
     val (a, b) = range(p, today, previousMonth)
     val from = a.toEpochDay(); val to = b.toEpochDay()
-    val exits = statsExits(ui.setup.value, UnbraidVpn.running, Stats.exits())
+    val exits = statsExits(ui.setup.value, UnbraidVpn.runningForStats, Stats.exits())
     val apps = Stats.apps(from, to)
     val appNames = if (!flows) emptyMap() else {
         val saved = Stats.appNames()
@@ -381,7 +381,8 @@ fun StatsScreen(ui: Ui) {
     }
     if (fast) LifecycleStartEffect(Unit) { Stats.watching = true; onStopOrDispose { Stats.watching = false } }
     val flows = needsAppNames(section)
-    val view by produceState<View?>(null, period, tick, section, previousMonth) { value = withContext(Dispatchers.IO) { Stats.read { load(Period.entries[period], ui, flows, previousMonth) } } }
+    val vpn by ui.vpn.collectAsStateWithLifecycle()
+    val view by produceState<View?>(null, period, tick, section, previousMonth, vpn.servers) { value = withContext(Dispatchers.IO) { Stats.read { load(Period.entries[period], ui, flows, previousMonth) } } }
     BackHandler(section != null) {
         section = when { section == "history" -> "speed"; section?.startsWith("history:") == true -> "speed:" + section!!.removePrefix("history:"); section?.startsWith("tunnel:") == true -> "tunnels"; section == "speed" -> "live"
             section?.startsWith("flows:") == true -> "tunnel:" + section!!.removePrefix("flows:")
@@ -1010,7 +1011,7 @@ internal fun tunnelIds(inUse: List<String>, tested: Set<String>, byExit: List<Pa
 private fun Tunnels(v: View, p: Period, periodPicker: LazyListScope.() -> Unit, go: (String?) -> Unit) {
     // Fastest download test first, the rest by name.
     val fastest = v::fastestDown
-    val inUse = UnbraidVpn.running?.let { r -> UnbraidVpn.tags.keys.filter { it != DIRECT }.map { Stats.idOf(it, r) } }.orEmpty()
+    val inUse = UnbraidVpn.runningForStats?.let { r -> UnbraidVpn.tags.keys.filter { it != DIRECT }.map { Stats.idOf(it, r) } }.orEmpty()
     val ids = tunnelIds(inUse, v.tests.keys, v.byExit)
         .sortedWith(compareByDescending<String> { fastest(it) }.thenBy { v.exits[it]?.name ?: it })
     val top = ids.maxOfOrNull(fastest)?.coerceAtLeast(1) ?: 1
@@ -1060,7 +1061,7 @@ private fun Tunnel(v: View, p: Period, id: String, periodPicker: LazyListScope.(
     // What the provider itself measured on the server that carried most of this route's data (AirVPN publishes it).
     // History ids carry a digest of what carried them: only today's route with that very id has a provider here.
     val provider = remember(id) {
-        listOfNotNull(Unbraid.store.setup.value, UnbraidVpn.running).firstNotNullOfOrNull { s ->
+        listOfNotNull(Unbraid.store.setup.value, UnbraidVpn.runningForStats).firstNotNullOfOrNull { s ->
             s.route(id.substringBefore('@'))?.takeIf { Stats.idOf(it, s) == id }
         }?.takeIf { !it.imported }?.loc?.provider?.let(app.unbraid.data.Providers::get)
     }
@@ -1119,17 +1120,21 @@ private fun Tunnel(v: View, p: Period, id: String, periodPicker: LazyListScope.(
 
 // ---- speed test ------------------------------------------------------------------------------------------------
 
+internal fun Setup.spareLabel(r: Route) = route(r.id)?.takeIf { it.spare != null && it.spare == r.own }
+    ?.let { "${it.choiceName} on spare ${r.choiceName}" }
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 /** [from]: the history id of the exit page it was opened from, preselected, and where Back returns. */
 private fun Speed(ui: Ui, v: View, go: (String?) -> Unit, from: String? = null) {
     val run by SpeedTest.run.collectAsStateWithLifecycle()
     val vpn by ui.vpn.collectAsStateWithLifecycle()
-    val setup by ui.setup.collectAsStateWithLifecycle()
+    val saved by ui.setup.collectAsStateWithLifecycle()
+    val setup = remember(saved, vpn.servers) { saved.onSpares(vpn.servers) }
     // Routed exits by name, then the tailnet's other exit nodes (tested by switching Tailscale to them for the test).
     val options = remember(vpn.phase, vpn.tsRouting, vpn.tsExitNodes, vpn.servers, v.exits) {
         // Tests start by route id; the label is that of the route's current history.
-        val running = UnbraidVpn.running ?: setup
+        val running = UnbraidVpn.runningForStats ?: setup
         UnbraidVpn.tags.keys.filter { it != DIRECT }.map { (v.exits[Stats.idOf(it, running)] ?: Ex(it, "?", it, "", Ink.faint)).copy(id = it) }.sortedBy { it.name } +
             SpeedTest.nodes().map { Ex(SpeedTest.NODE + it.ip, "TS", it.name, "Tailscale", Ink.text) }
     }
@@ -1137,13 +1142,13 @@ private fun Speed(ui: Ui, v: View, go: (String?) -> Unit, from: String? = null) 
     // node without a route can't join.
     // Two routes by the same name ("Fastest") are told apart by their provider.
     val routed = setup.routes.map { r ->
-        val name = r.choiceName
+        val name = saved.spareLabel(r) ?: r.choiceName
         Ex(r.id, r.code, if (setup.routes.count { it.choiceName == name } > 1) "$name · ${r.source}" else name, r.source, Ink.route(r.hue))
     }.sortedBy { it.name }
     val together by SpeedTest.all.collectAsStateWithLifecycle()
     var chosen by rememberSaveable { mutableStateOf(if (together != null) SpeedTest.ALL else null) }
     // Opened from an exit's page: that exit, once it runs; never another one in its place until one is picked.
-    val pick = chosen ?: if (from != null) options.firstOrNull { Stats.idOf(it.id, UnbraidVpn.running ?: setup) == from }?.id else options.firstOrNull()?.id
+    val pick = chosen ?: if (from != null) options.firstOrNull { Stats.idOf(it.id, UnbraidVpn.runningForStats ?: setup) == from }?.id else options.firstOrNull()?.id
     val allMode = routed.size >= 2 && (chosen == SpeedTest.ALL || together != null || options.isEmpty())
     val history = { go(from?.let { "history:$it" } ?: "history") }
     val ex = options.firstOrNull { it.id == (run?.exit ?: pick) }
@@ -1157,7 +1162,7 @@ private fun Speed(ui: Ui, v: View, go: (String?) -> Unit, from: String? = null) 
     val activity = androidx.activity.compose.LocalActivity.current
     LifecycleStartEffect(Unit) { onStopOrDispose { if (leavesPage(activity?.isChangingConfigurations == true)) SpeedTest.cancel() } }
     DisposableEffect(Unit) { onDispose { if (leavesPage(activity?.isChangingConfigurations == true)) SpeedTest.clear() } }
-    val server = if (node) null else vpn.servers[exit]?.name
+    val server = if (node) null else vpn.servers[exit]?.takeIf { it.spare == null }?.name
     val over = if (allMode) "All routes · together" else listOfNotNull(ex?.name, server ?: ex?.via?.takeIf { node }).distinct().joinToString(" · ")
     Section("speed", over, "Speed test", back = { go(from?.let { "tunnel:$it" } ?: "live") }) {
         if (vpn.phase != Phase.On || (options.isEmpty() && !allMode)) {
@@ -1625,7 +1630,7 @@ private fun BeforeTogether(a: SpeedTest.All, ex: (String) -> Ex?, setup: app.unb
                 }
             }
             val estimate = if (a.metered && going.isNotEmpty()) {
-                val running = UnbraidVpn.running ?: setup
+                val running = UnbraidVpn.runningForStats ?: setup
                 meteredEstimate(going.map { v.tests[Stats.idOf(it, running)] }, v.from, v.to) + " "
             } else ""
             Text(

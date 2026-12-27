@@ -179,7 +179,7 @@ object SpeedTest {
         cancel()
         val ndt = ndt7Run() // this run's own cancel: the one above stays cancelled, and this one starts alive
         if (Unbraid.store.testsToday >= PER_DAY) { _run.value = Run(exit, Phase.Failed, error = DAY_LIMIT); return false }
-        val setup = UnbraidVpn.running ?: Unbraid.store.setup.value // what the engine runs, for the label and the record
+        val setup = UnbraidVpn.runningForStats ?: Unbraid.store.setup.value // what the engine runs, for the label and the record
         val route = setup.route(exit)
         val vpnServer = UnbraidVpn.state.value.servers[exit]
         val via = node?.let { "Tailscale" } ?: route?.source.orEmpty()
@@ -233,7 +233,7 @@ object SpeedTest {
                 val up = Ndt7.upload(ndt, tag, server.upload, halt) { bps -> set { it.copy(now = bps, elapsedMs = elapsed()) } }
                 if (stop()) return@Runnable
                 // Moved to another provider or server meanwhile: the numbers belong to neither.
-                if (Stats.idOf(exit, UnbraidVpn.running ?: setup) != recordAs) { set { it.copy(phase = Phase.Failed, error = "The route changed during the test. Try again.") }; return@Runnable }
+                if (Stats.idOf(exit, UnbraidVpn.runningForStats ?: setup) != recordAs) { set { it.copy(phase = Phase.Failed, error = "The route changed during the test. Try again.") }; return@Runnable }
                 if (moved()) throw Moved()
                 set { it.copy(phase = Phase.Done, up = up, now = 0, elapsedMs = MAX_SECONDS * 1000L) }
                 val done = _run.value ?: return@Runnable
@@ -401,7 +401,7 @@ object SpeedTest {
      * Every exit first finds its M-Lab server; then, after [go], all download together and then all upload together.
      */
     fun startAll(exits: List<String>, metered: Boolean): Boolean {
-        val setup = Unbraid.store.setup.value
+        val setup = Unbraid.store.setup.value.onSpares(UnbraidVpn.state.value.servers)
         val legs = togetherRun(exits.filter { setup.route(it) != null })
         if (legs.size < 2 || UnbraidVpn.probe == null) return false
         cancel()
@@ -489,7 +489,7 @@ object SpeedTest {
             val up = phase(Phase.Upload, ok(), t0, flowed) { e, sample, rate -> Ndt7.upload(ndt, tag(e), used.getValue(e).upload, stop, extra, sample, rate) }
             if (stop()) return
             // An exit moved to another provider or server meanwhile: its numbers belong to neither.
-            val running = UnbraidVpn.running ?: setup
+            val running = UnbraidVpn.runningForStats ?: setup
             set { a -> a.copy(legs = a.legs.map {
                 if (it.error == null && (Stats.idOf(it.exit, running) != recordAs[it.exit] || it.exit in tsLegs && tsBound?.invoke() != true))
                     it.copy(error = "The route changed during the test. Not counted.") else it
