@@ -3,6 +3,7 @@ package app.unbraid.support
 import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
 import app.unbraid.data.Filters
+import app.unbraid.data.Nord
 import app.unbraid.data.Providers
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
@@ -24,6 +25,12 @@ object Report {
 
     private fun kind(r: Route) = when {
         r.wg != null -> "Own WireGuard"; r.ovpn != null -> "Own OpenVPN"; r.ss != null -> "Own Shadowsocks"; r.socks5 != null -> "Own SOCKS5"; r.tsExit != null -> "Tailscale exit"; r.nbExit != null -> "NetBird exit"
+        r.loc.provider == Nord.id -> "NordVPN " + when (Nord.tech(r.loc)) {
+            "wireguard_udp" -> "NordLynx"
+            "openvpn_udp" -> "OpenVPN UDP"
+            "openvpn_tcp" -> "OpenVPN TCP"
+            else -> "unknown protocol"
+        }
         else -> Providers.get(r.loc.provider)?.name ?: "Other provider"
     }
 
@@ -35,7 +42,7 @@ object Report {
      * Count [verifiedApps] as installed, but compare the saved choices when looking for unapplied edits.
      */
     fun build(app: String, flavor: String, android: String, device: String, setup: Setup, vpn: VpnState, running: Setup?, installed: Int?,
-              verifiedApps: Map<String, String>? = null, blockedKin: Set<String> = emptySet()): String {
+              verifiedApps: Map<String, String>? = null, nearby: Boolean? = null, blockedKin: Set<String> = emptySet()): String {
         val s = if (running != null && verifiedApps != null) running.copy(apps = verifiedApps) else running ?: setup
         val held = if (running == null) 0 else s.apps.count { (pkg, id) -> id == BLOCK && running.apps[pkg] != BLOCK }
         // Websites whose rule applies in what runs: a saved one a lookup rule answers first carries nothing.
@@ -72,7 +79,7 @@ object Report {
             VpnState.Phase.On, VpnState.Phase.Paused -> on(value)
             VpnState.Phase.Off, VpnState.Phase.Connecting -> "unknown"
         }
-        return (listOf(
+        return (listOfNotNull(
             "unbraid report",
             "App: ${plain(app)} (${plain(flavor)} build)",
             "Android: ${plain(android)}",
@@ -82,6 +89,7 @@ object Report {
             "",
             "Settings",
             "Local network bypasses the VPN: ${on(s.prefs.lan)}",
+            nearby?.let { "Nearby devices: " + if (it) "granted" else "not granted" },
             "Protection filter: $filterKind" + if (filter.id == null) "" else
                 " (VPN routes ${on(filter.routes)}, Direct default ${on(directDefault)}, filtered Direct apps: $directApps$directSites)",
             "Block connections without VPN: ${flag(vpn.lockdown)}",

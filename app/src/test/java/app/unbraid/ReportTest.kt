@@ -83,7 +83,7 @@ class ReportTest {
 
     @Test fun routesAndStatuses() {
         val lines = build().lines()
-        assertEquals("1. NordVPN, NL, active, the rest of the apps (16)", lines.first { it.startsWith("1.") })
+        assertEquals("1. NordVPN NordLynx, NL, active, the rest of the apps (16)", lines.first { it.startsWith("1.") })
         assertEquals("2. Own WireGuard, n/a, no tunnel, 2 apps", lines.first { it.startsWith("2.") })
         assertEquals("3. Own OpenVPN, n/a, not answering, 0 apps", lines.first { it.startsWith("3.") })
         assertEquals("4. Own Shadowsocks, n/a, no tunnel, 1 app", lines.first { it.startsWith("4.") })
@@ -97,7 +97,7 @@ class ReportTest {
     @Test fun appsChosenOnTheDefaultCount() {
         val chosen = setup.copy(apps = setup.apps + ("com.secret.five" to "a"))
         val text = Report.build("1", "foss", "17", "Pixel", chosen, vpn, chosen, 20)
-        assertTrue(text.lines().contains("1. NordVPN, NL, active, the rest of the apps (16)"))
+        assertTrue(text.lines().contains("1. NordVPN NordLynx, NL, active, the rest of the apps (16)"))
     }
 
     @Test fun defaultAndDirect() {
@@ -105,7 +105,7 @@ class ReportTest {
         val text = Report.build("1", "foss", "17", "Pixel", direct, VpnState(), null, null)
         assertTrue(text.contains("Routes (default: Direct)"))
         assertTrue(text.contains("- Direct, active, the rest of the apps"))
-        assertTrue(text.contains("1. NordVPN, NL, unused, 0 apps"))
+        assertTrue(text.contains("1. NordVPN NordLynx, NL, unused, 0 apps"))
         assertTrue(text.contains("VPN: off"))
         // Without the app list nothing is guessed.
         assertFalse(build(installed = null).contains("the rest of the apps ("))
@@ -115,11 +115,26 @@ class ReportTest {
         for (auth in listOf(true, false)) {
             val state = vpn.copy(servers = emptyMap(), stuck = mapOf("nord" to auth))
             val text = Report.build("1", "foss", "17", "Phone", setup, state, setup, 20)
-            assertTrue(text.contains("NordVPN, NL, no tunnel"))
+            assertTrue(text.contains("NordVPN NordLynx, NL, no tunnel"))
             assertTrue(text.contains("Providers needing sign-in: ${if (auth) 1 else 0}, without a tunnel: 1"))
         }
         val dropping = vpn.copy(dropping = setOf("a"))
-        assertTrue(Report.build("1", "foss", "17", "Phone", setup, dropping, setup, 20).contains("NordVPN, NL, dropping"))
+        assertTrue(Report.build("1", "foss", "17", "Phone", setup, dropping, setup, 20).contains("NordVPN NordLynx, NL, dropping"))
+    }
+
+    @Test fun nordUsesOnlyKnownProtocolLabelsAndNearbyIsOptional() {
+        fun report(loc: Location, nearby: Boolean? = null): String {
+            val s = setup.copy(routes = listOf(Route("a", loc)), apps = emptyMap())
+            return Report.build("1", "foss", "17", "Phone", s, vpn, s, 20, nearby = nearby)
+        }
+        assertFalse(report(Location()).contains("Nearby devices:"))
+        assertTrue(report(Location(), true).contains("Nearby devices: granted"))
+        assertTrue(report(Location(), false).contains("Nearby devices: not granted"))
+        assertTrue(report(Location(group = "legacy_double_vpn")).contains("NordVPN OpenVPN UDP"))
+        assertTrue(report(Location(protocol = "openvpn_tcp")).contains("NordVPN OpenVPN TCP"))
+        val other = report(Location(protocol = "unknown_tech"))
+        assertTrue(other.contains("NordVPN unknown protocol"))
+        assertFalse(other.contains("unknown_tech"))
     }
 
     @Test fun anAutomaticStartFailureHasAFixedReasonUntilTheNextStart() {
