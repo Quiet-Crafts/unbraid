@@ -7,8 +7,10 @@ import app.unbraid.data.Country
 import app.unbraid.data.DIRECT
 import app.unbraid.data.Disguise
 import app.unbraid.data.Field
+import app.unbraid.data.Http
 import app.unbraid.data.Link
 import app.unbraid.data.Location
+import app.unbraid.data.Nord
 import app.unbraid.data.NordApi
 import app.unbraid.data.OvpnLink
 import app.unbraid.data.OvpnProfile
@@ -23,6 +25,7 @@ import app.unbraid.data.WgPeer
 import app.unbraid.data.asListed
 import app.unbraid.vpn.Fail
 import app.unbraid.vpn.LinkPicker
+import app.unbraid.vpn.renewBlockedRetry
 import app.unbraid.vpn.retryNeeded
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -316,6 +319,59 @@ class LinkPickerTest {
         val dead = LinkPicker.serverKey(r, link(a))
         val picked = LinkPicker.pick(setup(r), emptyMap(), null, emptyMap(), mapOf("fake" to "acc"), emptyMap(), setOf(dead)) { p }
         assertEquals("bb", picked.links.getValue("1").server.name)
+    }
+
+    @Test fun onlyDeadStandardNordLynxPinsCheckThePublicList() {
+        val loc = Location("nord", pinned = a)
+        val s = setup(Route("pin", loc), Route("legacy", loc.copy(group = "legacy_standard")),
+            Route("dedicated", loc.copy(group = Nord.DEDICATED_IP)), Route("p2p", loc.copy(group = "legacy_p2p")),
+            Route("tcp", loc.copy(protocol = "openvpn_tcp")), Route("healthy", loc), Route("auto", Location("nord")),
+            Route("other", loc.copy(provider = "mullvad")))
+        val links = s.routes.associate { it.id to link(a) } + ("tcp" to OvpnLink(a, OvpnProfile("a", "")))
+        assertEquals(setOf("pin", "legacy"), LinkPicker.nordPinsToRefresh(s, links, links.keys - "healthy"))
+    }
+
+    @Test fun aDeadNordLynxPinRefreshesOnlyItsOwnAddressAndKey() {
+        val key = java.util.Base64.getEncoder().encodeToString(ByteArray(32) { 1 })
+        val pin = a.copy(host = "one.example", publicKey = key)
+        val route = Route("pin", Location("nord", countryId = 153, pinned = pin))
+        val dedicated = Route("dedicated", Location("nord", group = Nord.DEDICATED_IP))
+        val setup = setup(route, dedicated)
+        val retrying = mapOf(dedicated.id to java.io.IOException("timeout"))
+        val accounts = mapOf("nord" to NordApi.json.encodeToString(Nord.Account.serializer(), Nord.Account("t", "priv")))
+        val running = mapOf(route.id to link(pin))
+        val cache = mapOf(LinkPicker.cacheKey(route) to link(pin))
+        val refresh = LinkPicker.nordPinsToRefresh(setup, running, running.keys)
+        fun row(s: Server) = """{"name":"${s.name}","hostname":"${s.host}","station":"${s.ip}","load":5,
+            "technologies":[{"identifier":"wireguard_udp","metadata":[{"name":"public_key","value":"${s.publicKey}"}]}]}"""
+        val original = Http.open
+        val calls = mutableListOf<FakeHttps>()
+        var body = ""
+        Http.open = { u -> FakeHttps(u, 200, body).also { calls += it } }
+        try {
+            fun pick(answer: Server?): LinkPicker.Result {
+                body = listOfNotNull(b.copy(host = "other.example", publicKey = key), answer).joinToString(",", "[", "]", transform = ::row)
+                return LinkPicker.pick(setup, running - refresh, setup, accounts, accounts, cache, refused = retrying) { Nord }
+            }
+            fun peer(answer: Server): WgPeer {
+                val picked = pick(answer)
+                assertEquals(retrying, picked.blocked)
+                assertFalse(renewBlockedRetry(true, retrying, picked.blocked))
+                assertTrue(renewBlockedRetry(false, retrying, picked.blocked))
+                val link = picked.links.getValue(route.id) as WgLink
+                assertEquals(5, link.server.load)
+                return link.peer
+            }
+            assertEquals(link(pin).peer, peer(pin))
+            assertEquals("203.0.113.8:51820", peer(pin.copy(ip = "203.0.113.8")).endpoint)
+            val changed = java.util.Base64.getEncoder().encodeToString(ByteArray(32) { 2 })
+            assertEquals(changed, peer(pin.copy(publicKey = changed)).publicKey)
+            val gone = pick(null)
+            assertTrue(gone.blocked[route.id] is app.unbraid.data.NoLongerOffered)
+            assertTrue(renewBlockedRetry(true, retrying, gone.blocked))
+            assertEquals(4, calls.size)
+            assertTrue(calls.all { it.url.path == "/v1/servers" && "Authorization" !in it.headers })
+        } finally { Http.open = original }
     }
 
     @Test fun aFreshConnectKeepsTheLastServerWhileItIsStillOffered() {

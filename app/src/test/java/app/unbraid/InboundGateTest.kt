@@ -458,7 +458,7 @@ class InboundGateTest {
             "            shutInbound() // wakes this again, with nothing open\n            return\n        }\n" in body("private fun letIn("))
         before("private fun letIn(", "store.settledSetup() // a change closes", "inboundAsked.of(wanted")
         assertTrue("if (!due) { if (moved) inboundAsked.of(null); inboundGate.wake() }" in vpn); assertTrue("val moved = rejected?.same(s, a) == false\n" in vpn) // what was refused was put back
-        assertTrue("if (pending != tsLoginPending) { tsLoginPending = pending; tsLoginTurns++ }" in vpn); assertTrue("login: Int = tsLoginTurns)" in vpn)
+        assertTrue("if (pending != tsLoginPending) { tsLoginPending = pending; tsLoginTurns++ }" in vpn); assertTrue("login: Int = tsLoginTurns" in vpn)
         before("override fun onDestroy(", "destroyed = true", "shutInbound()")
         before("override fun onDestroy(", "shutInbound()", "current = null")
         before("override fun openTun(", "check(listOf(o.inet6Address, o.inet6RouteAddress, o.inet6RouteExcludeAddress).none { it.hasNext() })", "Builder()")

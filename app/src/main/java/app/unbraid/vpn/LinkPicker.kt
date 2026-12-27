@@ -66,6 +66,14 @@ object LinkPicker {
         return links.count { (o, l) -> setup.route(o)?.let { serverKey(it, l) } == key } <= 1
     }
 
+    /** A dead standard NordLynx pin can get a new address or key from the public list for the same host. */
+    internal fun nordPinsToRefresh(setup: Setup, links: Map<String, Link>, dead: Collection<String>) =
+        dead.filterTo(mutableSetOf()) { id ->
+            val r = setup.route(id) ?: return@filterTo false
+            !r.imported && links[id] is WgLink && r.loc.provider == "nord" && r.loc.pinned != null &&
+                (r.loc.group == null || r.loc.group == "legacy_standard")
+        }
+
     /** A failed pinned Mullvad tunnel changes only its Shadowsocks hop. All routes sharing it move together. */
     internal fun retryPinnedMullvad(
         running: Setup,
