@@ -1689,6 +1689,40 @@ class StoreTest {
         assertEquals(setOf("a"), s.setup.value.testing)
     }
 
+    /** Two devices of one network can be held (the engine blocks the second with its reason): both networks alike. */
+    @Test fun aSetupWithTwoExitDevicesCanBeRenamedCopiedAndRestoredButGetsNoThird() {
+        for (ts in listOf(false, true)) {
+            fun exit(id: String, node: String) = if (ts) Route(id, tsExit = node) else Route(id, nbExit = node)
+            val network = if (ts) "Tailscale" else "NetBird"
+            val old = Setup(version = 13, routes = listOf(exit("a", "100.64.0.1"), exit("b", "100.64.0.2"), exit("c", "100.64.0.3")),
+                defaultRoute = "a", apps = mapOf("one" to "b")).saveAs("Trip").add("Home", false).use("Home")
+            val dir = tmp.newFolder()
+            File(dir, "setup.bin").writeBytes(sealed(NordApi.json.encodeToString(Setup.serializer(), old)))
+            val s = Store(dir) { key }
+            s.update { it.rename("Trip", "Away") }
+            s.update { it.rename("Home", "Base") }
+            assertEquals(listOf("Base", "Away").toSet(), (s.setup.value.profiles.map { it.name } + s.setup.value.profile).toSet())
+            s.update { it.add("Copy", false) }
+            assertTrue(s.setup.value.profiles.any { it.name == "Copy" })
+            assertNull(s.refusal.value)
+            val held = s.setup.value
+            s.update { it.editing(null) { p -> p.assigned("two", "c") } }
+            assertEquals(held, s.setup.value)
+            assertTrue(s.refusal.value.orEmpty(), s.refusal.value.orEmpty().startsWith("$network uses one exit node"))
+
+            val fresh = Store(tmp.newFolder()) { key }
+            assertTrue(fresh.restore(fresh.setup.value, held) { assertTrue(it) })
+            assertEquals(held.routes, fresh.setup.value.routes)
+            assertNull(fresh.refusal.value)
+            // A new clash is still refused, with its network named.
+            fresh.update { Setup(routes = listOf(exit("a", "100.64.0.1"), exit("b", "100.64.0.2")), defaultRoute = "a") }
+            fresh.update { it.copy(apps = mapOf("two" to "b")) }
+            assertTrue(fresh.setup.value.apps.isEmpty())
+            assertTrue(fresh.refusal.value.orEmpty().startsWith("$network uses one exit node"))
+            s.flush(); fresh.flush()
+        }
+    }
+
     @Test fun aProfileUsesOnlyOneNetbirdExitAtATime() {
         val s = Store(tmp.newFolder()) { key }
         val a = Route("a", nbExit = "exit-a")

@@ -561,10 +561,6 @@ object Backup {
         // Built as the engine would get it with no provider signed in: own servers get their tunnels, the rest is blocked.
         // Every ready profile too: one that can't run would only fail once the user switches to it.
         for ((name, v) in listOf<Pair<String?, Setup>>(null to s) + s.profiles.filter { it.ready && it.name != s.profile }.map { it.name to s.viewAs(it.name) }) runCatching {
-            // Without keys NetBird's routes are blocked before the engine sees them: their one exit node is checked here,
-            // among those the picker wouldn't block for their Via anyway.
-            require(v.activeRoutes.filter { r -> (app.unbraid.vpn.Compiler.socksRouteProblem(v, r) ?: v.viaProblem(r)) == null }
-                .mapNotNull { it.nbExit }.distinct().size <= 1) { "NetBird uses one exit node at a time" }
             val p = app.unbraid.vpn.LinkPicker.pick(v, emptyMap(), null, emptyMap(), emptyMap(), emptyMap(), offline = true) { Providers.get(it) }
             app.unbraid.vpn.Compiler.compile(app.unbraid.vpn.Compiler.Input(v, p.links, "app.unbraid", false, "", "", blocked = p.blocked.keys))
         }.onFailure { bad("${name?.let { "profile $it" } ?: "its setup"} can't run (${it.message ?: "unknown reason"})") }

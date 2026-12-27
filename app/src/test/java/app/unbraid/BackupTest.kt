@@ -506,9 +506,8 @@ class BackupTest {
         val f = full()
         val two = f.copy(routes = f.routes + Route("t1", nbExit = "exit-1") + Route("t2", nbExit = "exit-2"),
             profiles = f.profiles + Profile("Odd", "t1", mapOf("org.example.a" to "t2")))
-        assertEquals(Reason.Invalid, reason { Backup.valid(two) })
-        Backup.valid(two.copy(profiles = f.profiles + Profile("Fine", "t1", mapOf("org.example.a" to "t1"))))
-        // Tailscale routes on two nodes run: one of them is blocked.
+        // Routes on two nodes of one network run: the second one is blocked. Both networks alike.
+        Backup.valid(two)
         Backup.valid(two.copy(routes = f.routes + Route("t1", tsExit = "100.64.0.1") + Route("t2", tsExit = "100.64.0.2")))
     }
 

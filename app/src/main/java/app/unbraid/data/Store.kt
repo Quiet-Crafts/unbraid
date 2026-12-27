@@ -394,7 +394,8 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         var migrating = false
         val accepted = synchronized(changing) {
             if (_unreadable.value || _setup.value !== expected) return@synchronized false
-            val next = acceptedSetup(expected, target)?.withImportedServers() ?: return@synchronized false
+            // A backup may hold two exit devices of a network: it comes back as saved, the second one blocked.
+            val next = acceptedSetup(expected, target, restoring = true)?.withImportedServers() ?: return@synchronized false
             if (next != expected) synchronized(publishingRestore) {
                 val stale = choices.any { it.now.value.choice }
                 told(expected, next)
@@ -446,14 +447,15 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     val refusal = MutableStateFlow<String?>(null)
 
     /** Apply the same route cleanup, signer cleanup and reservations to an edit or restore. Caller holds [changing]. */
-    private fun acceptedSetup(old: Setup, new: Setup): Setup? =
+    private fun acceptedSetup(old: Setup, new: Setup, restoring: Boolean = false): Setup? =
         new.copy(home = new.home.trustFollowing(old.home).let { h ->
             if (h.nbFilter == null || h.netbird && h.netbirdReady && h.nbFilter == new.prefs.filter.server()?.ip) h else h.copy(nbFilter = null)
         }).tidy(old.routes.map { it.id }.toSet() - new.routes.map { it.id }.toSet())
             .after(old).tidyAppSigners()
             .takeIf { next ->
-                if (next.conflictingNbExits(old)) {
-                    refusal.value = "NetBird uses one exit node at a time. Choose the same node for every NetBird route in a profile."
+                val clash = if (restoring) null else next.newExitClash(old)
+                if (clash != null) {
+                    refusal.value = "$clash uses one exit node at a time. Choose the same node for every $clash route in a profile."
                     false
                 } else next.supportsSocks5Assignments() && reserved.none { g -> next.refusesRemoving(g(next), "") != null }
             }
