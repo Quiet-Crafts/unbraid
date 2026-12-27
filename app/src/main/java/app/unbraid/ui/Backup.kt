@@ -435,7 +435,7 @@ class BackupFlow(private val ui: Ui) {
             finish(false, "Couldn't restore: your settings are busy. Try again.")
             return
         }
-        ui.restored()
+        ui.restored(here)
         // The switch by network decided and picked for the setup that is gone: the restored rules apply afresh.
         AutoSwitch.replaced()
         Profiles.refresh(app)

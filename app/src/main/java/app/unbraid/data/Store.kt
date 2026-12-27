@@ -496,6 +496,9 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     @Synchronized
     fun countries(provider: String, v: List<Country>) = write("countries-$provider.json", json.encodeToString(countriesSer, v))
 
+    @Synchronized
+    internal fun forgetCountries(provider: String) { File(dir, "countries-$provider.json").delete() }
+
     /** When each gluetun catalogue last read was published (epoch seconds, [Catalog.published]); kept across restarts. */
     val catalogDates = MutableStateFlow(runCatching { read("catalog-dates.json")?.let { json.decodeFromString(datesSer, it) } }.getOrNull().orEmpty())
 

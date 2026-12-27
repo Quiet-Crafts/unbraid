@@ -1807,6 +1807,16 @@ class StoreTest {
         assertEquals(emptyList<String>(), after.trustedWifi)
     }
 
+    @Test fun aForgottenCatalogueStaysGoneAfterRestart() {
+        val dir = tmp.newFolder()
+        val s = Store(dir) { key }
+        assertTrue(s.countries("mullvad", listOf(app.unbraid.data.Country(1, "Sweden", "SE"))))
+        s.forgetCountries("mullvad")
+        val reopened = Store(dir) { key }
+        assertTrue(reopened.countries("mullvad").isEmpty())
+        assertFalse(reopened.countriesFresh("mullvad"))
+    }
+
     /** A catalogue counts as fresh for a day; one dated in the future (the clock was ahead) is refreshed. */
     @Test fun catalogueFromTheFutureIsNotFresh() {
         val dir = tmp.newFolder()

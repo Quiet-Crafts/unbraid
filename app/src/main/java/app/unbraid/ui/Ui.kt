@@ -118,8 +118,13 @@ sealed interface Fetch {
 internal fun startFetch(fetches: Map<String, Fetch>, provider: String) = if (fetches[provider] == Fetch.Loading) null else fetches + (provider to Fetch.Loading)
 
 /** Mullvad filters countries by ownership and reads a different relay list with Disguise on. */
+private val mullvadCountryOptions = setOf(Mullvad.OWNED, app.unbraid.data.DISGUISE_OPT)
+
 internal fun changesCountries(provider: String, key: String) =
-    provider == Mullvad.id && (key == Mullvad.OWNED || key == app.unbraid.data.DISGUISE_OPT)
+    provider == Mullvad.id && key in mullvadCountryOptions
+
+internal fun mullvadCountriesChanged(before: Setup, after: Setup) =
+    mullvadCountryOptions.any { before.opt(Mullvad.id, it) != after.opt(Mullvad.id, it) }
 
 /** [uid]: its Android user id, which Android and the engine decide by: apps that share one go together. */
 internal data class AppInfo(val pkg: String, val label: String, val system: Boolean, val uid: Int, val identity: AppIdentity? = null, val firstInstallTime: Long? = null)
@@ -1618,9 +1623,15 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     val backup = BackupFlow(this)
 
     /** After a restore, show the live profile and use the same setup check as on launch. */
-    internal fun restored() {
+    internal fun restored(before: Setup) {
         viewing.value = null
         if (store.hasSetup) _signedIn.value = true
+        if (mullvadCountriesChanged(before, setup.value)) {
+            // The previous list no longer fits, even if the new fetch fails.
+            _countries.update { it + (Mullvad.id to emptyList()) }
+            store.forgetCountries(Mullvad.id)
+            refreshCountries(Mullvad.id)
+        }
     }
     /** The setup as the viewed profile routes it: what Routes and Apps show. */
     internal val appRoutes = combine(setup, viewing, apps) { s, v, installed ->
