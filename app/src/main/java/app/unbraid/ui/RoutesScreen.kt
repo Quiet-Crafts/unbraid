@@ -1293,9 +1293,11 @@ private fun RouteRow(
         }
         val line = spare?.let { "On spare server ${it.name} · ${it.source}" } ?: meta ?: route?.let { place(it, live, routes) } ?: if (blocked) "No internet" else "Your normal connection"
         val broken = route?.let { setup.viaProblem(it) } != null
-        val tag = route?.let { viaTag(it, routes) }
+        // The entry can be on its spare too.
+        val running = setup.onSpares(live)
+        val tag = route?.let { viaTag(it, running.routes) }
         val text = if (broken && tag != "?") "Via unavailable · $line" else line
-        PlaceLine(text, tag, route?.let { setup.viaSpoken(it) }.orEmpty(), if (broken) Int.MAX_VALUE else lines, end,
+        PlaceLine(text, tag, route?.let { running.viaSpoken(it) }.orEmpty(), if (broken) Int.MAX_VALUE else lines, end,
             color = if (spare == null) Ink.dim else Ink.text, broken = broken)
         // The server it exits through, under the place it reads beside.
         extra?.let { Text(it, style = Type.code, color = Ink.dim, maxLines = if (stacked) Int.MAX_VALUE else 1, textAlign = if (end) TextAlign.End else null, overflow = TextOverflow.Ellipsis) }
