@@ -238,10 +238,40 @@ class ManualTest {
             "transport":{"type":"ws","path":"/test","max_early_data":2048,"early_data_header_name":"Sec-WebSocket-Protocol",
             "headers":{"Host":"server.test"}}}"""), ed)
         write("vless-ws-early", "r-a", outbound = ed)
+        assertEquals(ed, Manual.relayOutbound("r-a", Manual.parseRelay("$vless&security=tls&type=ws&path=test%3Fed%3D2048")))
         assertEquals(early(""), early("?ed=0"))
         for (bad in listOf("?ed=", "?ed=-1", "?ed=4294967296", "?ed=2%26ed=3", "?other=1")) {
             rejects("path") { early(bad) }
         }
+    }
+
+    @Test fun webSocketAndHttpUpgradeRecogniseTheSamePathWithOrWithoutTheFirstSlash() {
+        for (type in listOf("ws", "httpupgrade")) {
+            val base = "$vless&security=tls&type=$type&path="
+            val saved = Manual.parseServer(base + "%2Fchat")
+            val rows = Manual.parseServers("${base}chat\n${base}test\n${base}/test", listOf(saved))
+            assertEquals(listOf("Already saved", null, "Same as line 2"), rows.map { it.problem })
+        }
+        rejects("path") { Manual.parseRelay("$vless&security=tls&type=http&path=chat") }
+    }
+
+    @Test fun webSocketKeepsTheHostPortOutOfTheTlsNameAndServerAddress() {
+        val base = "vless://$id@127.0.0.1:443?security=tls&type=ws&host="
+        fun out(link: String) = Manual.relayOutbound("a", Manual.parseRelay(link))
+        val link = base + "cdn.test%3A8443"
+        val ws = out(link)
+        assertEquals("127.0.0.1", ws.str("server"))
+        assertEquals("443", ws.str("server_port"))
+        assertEquals("cdn.test:8443", ws.obj("transport").obj("headers").str("Host"))
+        assertEquals("cdn.test", ws.obj("tls").str("server_name"))
+        assertEquals("other.test", out("$link&sni=other.test").obj("tls").str("server_name"))
+        val ipv6 = out(base + "[2001:db8::1]:8443")
+        assertEquals("[2001:db8::1]:8443", ipv6.obj("transport").obj("headers").str("Host"))
+        assertEquals("2001:db8::1", ipv6.obj("tls").str("server_name"))
+        for (bad in listOf("cdn.test:", "cdn.test:0", "cdn.test:65536", "cdn.test:abc", "cdn.test:443:80", "bad%20host:80")) {
+            assertEquals("Invalid host", runCatching { out(base + bad) }.exceptionOrNull()?.message)
+        }
+        rejects("host") { Manual.parseRelay("$vless&security=tls&type=httpupgrade&host=cdn.test:8443") }
     }
 
     @Test fun vlessTransportsKeepTheHostAndPath() {

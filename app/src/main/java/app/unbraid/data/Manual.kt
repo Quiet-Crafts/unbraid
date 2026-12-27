@@ -1050,13 +1050,19 @@ object Manual {
         }
         val host = if (!tcp && type != "grpc") opts.remove("host") else null
         val hosts = if (type == "http") host?.split(',') else null
-        require(host == null || (hosts ?: listOf(host)).all(WgConf::hostname)) { "Invalid host" }
+        val hostName = if (type == "ws" && host != null && ':' in host) {
+            require(runCatching { WgConf.checkEndpoint(host) }.isSuccess) { "Invalid host" }
+            host.substringBeforeLast(':').removeSurrounding("[", "]")
+        } else {
+            require(host == null || (hosts ?: listOf(host)).all(WgConf::hostname)) { "Invalid host" }
+            host
+        }
         val sni = opts.remove("sni") ?: when {
             reality -> p.server
-            host != null && TLS_DOMAIN.matches(host) -> host
+            hostName != null && TLS_DOMAIN.matches(hostName) -> hostName
             hosts != null -> p.server
             TLS_DOMAIN.matches(p.server) -> p.server
-            else -> host ?: p.server
+            else -> hostName ?: p.server
         }
         putJsonObject("tls") {
             put("enabled", true)
@@ -1131,6 +1137,7 @@ object Manual {
                         put("early_data_header_name", "Sec-WebSocket-Protocol")
                     }
                 }
+                if ((type == "ws" || type == "httpupgrade") && !path.startsWith('/')) path = "/$path"
                 // Xray takes the HTTPUpgrade path literally. sing-box expects an escaped path.
                 if (type == "httpupgrade") path = path.replace("%", "%25")
                 require(path.startsWith('/') && path.none { it.isISOControl() || it in "?#" || it == '\uFFFD' } &&
