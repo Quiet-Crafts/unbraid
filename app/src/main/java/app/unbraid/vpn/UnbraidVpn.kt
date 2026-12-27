@@ -884,6 +884,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             }
             return
         }
+        val resuming = state.value.phase == VpnState.Phase.Paused
         cancelResume()
         if (state.value.phase == VpnState.Phase.Off) session++ // what was said of the connection before isn't about this one
         // Automatic routes start on WireGuard again with every connection.
@@ -891,6 +892,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         state.value = state.value.connecting()
         var from = -1L // the restores the setup being started was read after
         try {
+            if (resuming) notice("Connecting…", keepAlert = true)
             net.start()
             // Saved settings that won't open would start on defaults, another routing policy: the app offers to recover
             // them. Meanwhile no app goes online at all, rather than on the normal connection.
@@ -2983,7 +2985,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(action)
-            .apply { if (offersDisconnect(paused?.alwaysOn ?: isAlwaysOn)) addAction(Notification.Action.Builder(null, "Disconnect", service(1, Intent(ACTION_STOP))).setAuthenticationRequired(true).build()) }
+            .apply { if (offersDisconnect(paused?.alwaysOn ?: alwaysOnNow())) addAction(Notification.Action.Builder(null, "Disconnect", service(1, Intent(ACTION_STOP))).setAuthenticationRequired(true).build()) }
             .build()
     }
 
