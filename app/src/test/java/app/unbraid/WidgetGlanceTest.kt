@@ -12,6 +12,7 @@ import app.unbraid.vpn.Health
 import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.VpnState.Phase
 import app.unbraid.vpn.glance
+import app.unbraid.vpn.shortWidgetAction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -36,6 +37,15 @@ class WidgetGlanceTest {
 
     /** Every VPN route in use answered its check on this engine and network ([NET]). */
     private val all = passed(setup, "nl", "us", "it", "br")
+
+    @Test fun pauseKeepsTheDurationWhereItFits() {
+        assertTrue(shortWidgetAction(122, 1f, health = true))
+        assertTrue(shortWidgetAction(192, 1f, health = false))
+        assertFalse(shortWidgetAction(192, 1f, health = true))
+        assertFalse(shortWidgetAction(250, 1f, health = false))
+        assertTrue(shortWidgetAction(250, 2f, health = false))
+        assertFalse(shortWidgetAction(360, 2f, health = false))
+    }
 
     @Test fun bothWidgetSizesQualifyAnInexactResume() {
         val pause = VpnState(Phase.Paused, pausedUntil = 99L, pausedAbout = true)

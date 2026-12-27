@@ -8,7 +8,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.os.Build
+import android.os.Bundle
+import android.util.TypedValue
 import android.view.View
+import android.view.ViewGroup
 import android.widget.RemoteViews
 import app.unbraid.APP
 import app.unbraid.MainActivity
@@ -183,6 +186,13 @@ fun glance(vpn: VpnState, setup: Setup, net: Long? = null, held: Boolean = false
     )
 }
 
+/** Allow 80 dp for "Pause 15 min" at 13 sp, beside the icon and the button's padding. */
+internal fun shortWidgetAction(width: Int, fontScale: Float, health: Boolean): Boolean {
+    // Health has a whole row. Routes and Board share theirs with the cookie and two gaps.
+    val row = width - if (health) 28 else 24 + 42 + 10 + 8
+    return row - 28 - 18 - 6 < 80 * fontScale
+}
+
 /** Draws every home-screen widget from one [Glance]. The cards open the app; only Connect, Resume and Pause act from the home screen. */
 object Widgets {
     // Ink tokens.
@@ -213,9 +223,9 @@ object Widgets {
     fun update(ctx: Context) {
         val m = AppWidgetManager.getInstance(ctx)
         val g = now()
-        // Each placed widget by itself: one is drawn for the height its place gives it.
+        // Each placed widget gets the space its launcher gives it.
         for ((cls, draw) in all) for (id in m.getAppWidgetIds(ComponentName(ctx, cls)))
-            m.updateAppWidget(id, draw(ctx, g, m.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, TYPICAL))) // its height upright
+            m.updateAppWidget(id, draw(ctx, g, m.getAppWidgetOptions(id)))
     }
 
     /** What the widget picker shows for each widget: a typical setup, not the user's (Android 15 and later; earlier ones show the plain layout). */
@@ -225,7 +235,7 @@ object Widgets {
         fun r(code: String, name: String, hue: Int, apps: Int) = WidgetRoute(code, name, hue, apps, direct = false, live = true, failing = false, working = true)
         val g = Glance(Phase.On, true, 3, 3, "Home", default = r("NL", "Netherlands", 0, 0), others = listOf(r("IT", "Italy", 2, 2), r("US", "United States", 1, 3)))
         // Android limits how often previews may be set; a refusal only keeps the plain layout.
-        for ((cls, draw) in all) runCatching { m.setWidgetPreview(ComponentName(ctx, cls), android.appwidget.AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN, draw(ctx, g, TYPICAL)) }
+        for ((cls, draw) in all) runCatching { m.setWidgetPreview(ComponentName(ctx, cls), android.appwidget.AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN, draw(ctx, g, Bundle.EMPTY)) }
     }
 
     private val GHOSTS = intArrayOf(R.drawable.widget_chip_ghost_0, R.drawable.widget_chip_ghost_1, R.drawable.widget_chip_ghost_2, R.drawable.widget_chip_ghost_3, R.drawable.widget_chip_ghost_4, R.drawable.widget_chip_ghost_5, R.drawable.widget_chip_ghost_6)
@@ -240,14 +250,14 @@ object Widgets {
     private fun open(ctx: Context) = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
     private fun routesIntent(ctx: Context) = Intent(ctx, MainActivity::class.java).setAction(app.unbraid.WIDGET_ROUTES)
 
-    /** The button: what it says ([short] on the 1x1), its icon and colours, and what it does (null = it opens the app). */
+    /** The button: what it says ([short] in tight spaces), its icon and colours, and what it does (null = it opens the app). */
     private class Act(val label: String, val short: String, val icon: Int, val fill: Int, val ink: Int, val does: String?)
 
     private fun act(g: Glance) = when {
         g.held -> Act("Open $APP", "Open", R.drawable.ic_w_error, BAD_TINT, BAD, null)
         g.phase == Phase.On && g.down > 0 -> Act("View route", "View", R.drawable.ic_w_error, BAD_TINT, BAD, "routes")
         g.phase == Phase.On -> Act("Pause $PAUSE min", "Pause", R.drawable.ic_w_pause, TOP, TEXT, "pause")
-        g.phase == Phase.Connecting -> Act("Connecting", "Connecting", R.drawable.ic_w_power, TOP, DIM, null)
+        g.phase == Phase.Connecting -> Act("Connecting", "Starting", R.drawable.ic_w_power, TOP, DIM, null)
         g.phase == Phase.Paused -> Act("Resume", "Resume", R.drawable.ic_w_power, ACCENT, ON_ACCENT, "connect")
         else -> Act("Connect", "Connect", R.drawable.ic_w_power, ACCENT, ON_ACCENT, "connect")
     }
@@ -309,8 +319,8 @@ object Widgets {
     }
 
     /** The header of the larger widgets: the state line, the headline, the profile tag and the labelled button. */
-    private fun RemoteViews.head(ctx: Context, g: Glance, a: Act, short: Boolean, tag: Boolean, spelled: Boolean = false) {
-        common(ctx, g, a, spelled)
+    private fun RemoteViews.head(ctx: Context, g: Glance, a: Act, options: Bundle, short: Boolean, tag: Boolean, health: Boolean = false) {
+        common(ctx, g, a, spelled = health)
         val (line, color) = status(ctx, g, short)
         setTextViewText(R.id.over, line)
         setTextColor(R.id.over, color)
@@ -323,7 +333,14 @@ object Widgets {
         bg(R.id.actionArea, a.fill)
         setImageViewResource(R.id.actionIcon, a.icon)
         tint(R.id.actionIcon, a.ink)
-        setTextViewText(R.id.action, a.label)
+        val compact = shortWidgetAction(options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, Int.MAX_VALUE), ctx.resources.configuration.fontScale, health)
+        // Bound the button beside the cookie so even the short label can size itself to fit.
+        if (!health) {
+            if (compact) setViewLayoutWidth(R.id.actionArea, 96f, TypedValue.COMPLEX_UNIT_DIP)
+            else setViewLayoutWidth(R.id.actionArea, ViewGroup.LayoutParams.WRAP_CONTENT.toFloat(), TypedValue.COMPLEX_UNIT_PX)
+        }
+        setTextViewText(R.id.action, if (compact) a.short else a.label)
+        setContentDescription(R.id.actionArea, a.label)
         setTextColor(R.id.action, a.ink)
     }
 
@@ -361,7 +378,7 @@ object Widgets {
         dot(R.id.dot, when { r.failing -> BAD; r.working -> GOOD; else -> null })
     }
 
-    private fun small(ctx: Context, g: Glance, @Suppress("UNUSED_PARAMETER") height: Int) = RemoteViews(ctx.packageName, R.layout.widget_status).apply {
+    private fun small(ctx: Context, g: Glance, @Suppress("UNUSED_PARAMETER") options: Bundle) = RemoteViews(ctx.packageName, R.layout.widget_status).apply {
         val a = act(g)
         common(ctx, g, a)
         show(R.id.profile, g.profile != null)
@@ -376,15 +393,16 @@ object Widgets {
         setTextColor(R.id.action, a.ink)
     }
 
-    private fun health(ctx: Context, g: Glance, @Suppress("UNUSED_PARAMETER") height: Int) = RemoteViews(ctx.packageName, R.layout.widget_health).apply {
-        head(ctx, g, act(g), short = g.phase == Phase.Paused, tag = true, spelled = true)
+    private fun health(ctx: Context, g: Glance, options: Bundle) = RemoteViews(ctx.packageName, R.layout.widget_health).apply {
+        head(ctx, g, act(g), options, short = g.phase == Phase.Paused, tag = true, health = true)
     }
 
-    /** Every route as a tile, three to a line: the default first, the rest reached by scrolling. A tile is as tall as the widget leaves ([height] dp). */
-    private fun routes(ctx: Context, g: Glance, height: Int) = RemoteViews(ctx.packageName, R.layout.widget_routes).apply {
-        head(ctx, g, act(g), short = true, tag = true)
+    /** Every route as a tile, three to a line: the default first, the rest reached by scrolling. A tile is as tall as the widget leaves. */
+    private fun routes(ctx: Context, g: Glance, options: Bundle) = RemoteViews(ctx.packageName, R.layout.widget_routes).apply {
+        head(ctx, g, act(g), options, short = true, tag = true)
         val all = listOfNotNull(g.default) + g.others
         // The card's padding, the header and the gap under it; never less than a tile needs.
+        val height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, TYPICAL)
         val tile = (height - 24 - 44 - 10).coerceAtLeast(84)
         val items = RemoteViews.RemoteCollectionItems.Builder().setHasStableIds(true).setViewTypeCount(1)
         all.forEachIndexed { i, r ->
@@ -401,8 +419,8 @@ object Widgets {
         setPendingIntentTemplate(R.id.tiles, PendingIntent.getActivity(ctx, 2, routesIntent(ctx), PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
     }
 
-    private fun board(ctx: Context, g: Glance, @Suppress("UNUSED_PARAMETER") height: Int) = RemoteViews(ctx.packageName, R.layout.widget_board).apply {
-        head(ctx, g, act(g), short = g.ts != Glance.Ts.None, tag = false)
+    private fun board(ctx: Context, g: Glance, options: Bundle) = RemoteViews(ctx.packageName, R.layout.widget_board).apply {
+        head(ctx, g, act(g), options, short = g.ts != Glance.Ts.None, tag = false)
         route(ctx, g, g.default ?: WidgetRoute("", "Not set", 0, 0, direct = true, live = false, failing = false), word = false)
         val items = RemoteViews.RemoteCollectionItems.Builder().setHasStableIds(true).setViewTypeCount(1)
         g.others.forEachIndexed { i, r ->
