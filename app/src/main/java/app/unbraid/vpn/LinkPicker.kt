@@ -308,11 +308,16 @@ object LinkPicker {
      * A port the server takes on one entry only ([WgLink.portEntry]) goes to that entry; a tunnel without it skips the port.
      * Imported configs keep their own MTU, at most [app.unbraid.data.MTU_MIN].
      */
-    fun ported(setup: Setup, links: Map<String, Link>, step: Map<String, Int>): Map<String, Link> =
-        portedAll(setup, links, step).mapValues { (id, l) -> if (l is WgLink && setup.route(id)?.let { it.via != null && !it.viaNative } == true) l.copy(peer = l.peer.copy(mtu = minOf(l.peer.mtu, VIA_MTU))) else l }
-
-    /** A tunnel inside another one loses its outer headers' room: 1280 less WireGuard's 80. */
-    const val VIA_MTU = 1200
+    fun ported(setup: Setup, links: Map<String, Link>, step: Map<String, Int>): Map<String, Link> {
+        val all = portedAll(setup, links, step)
+        return all.mapValues { (id, l) ->
+            if (l !is WgLink) return@mapValues l
+            val via = setup.route(id)?.takeUnless { it.viaNative }?.via ?: return@mapValues l
+            // The exit's packet and WireGuard's outer headers must fit inside the entry tunnel.
+            val mtu = (all[via] as? WgLink)?.peer?.mtu ?: app.unbraid.data.MTU_MIN
+            l.copy(peer = l.peer.copy(mtu = minOf(l.peer.mtu, mtu - 80)))
+        }
+    }
 
     private fun portedAll(setup: Setup, links: Map<String, Link>, step: Map<String, Int>): Map<String, Link> {
         // The provider's multi-hop has its own forwarding port at the entry: no port or entry setting moves it.

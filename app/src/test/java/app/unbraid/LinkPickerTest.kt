@@ -936,6 +936,19 @@ class LinkPickerTest {
         assertEquals("auto", s.opt("anything", "mtu"))
     }
 
+    @Test fun viaUsesTheEntryTunnelAfterPortAndProtocolChanges() {
+        val s = setup(Route("out", Location("nord"), via = "in"), Route("in", Location("fake", protocol = AUTO_PROTOCOL)))
+            .copy(opts = mapOf("fake" to mapOf("mtu" to "1400"), "nord" to mapOf("mtu" to "1400")))
+        val links = mapOf<String, Link>("out" to link(b), "in" to link(a).copy(ports = listOf(51820, 443)))
+        val stepped = LinkPicker.ported(s, links, mapOf(ka to 1))
+        assertEquals("${a.ip}:443", (stepped.getValue("in") as WgLink).peer.endpoint)
+        assertEquals(1320, (stepped.getValue("out") as WgLink).peer.mtu)
+        val tcp = OvpnLink(a, OvpnProfile("a", "client\ndev tun\nremote ${a.ip} 443 tcp-client\n"))
+        for (changed in listOf(links + ("in" to tcp), links - "in")) {
+            assertEquals(1200, (LinkPicker.ported(s, changed, emptyMap()).getValue("out") as WgLink).peer.mtu)
+        }
+    }
+
     /**
      * A tunnel saved by an older version at an address this one refuses (a private one): a cached copy never stands in
      * when the provider can't be reached, a kept one is replaced, and the route says to pick the server again rather

@@ -1497,6 +1497,19 @@ class CompilerTest {
         }
     }
 
+    @Test fun viaRecomputesTheExitMtuWhenOnlyTheEntrySettingChanges() {
+        val s = Setup(routes = listOf(Route("a"), Route("b", Location("mullvad"), via = "a")), defaultRoute = "b")
+        val kept = links(s)
+        fun mtus(entry: String, exit: String = "1400"): Map<String?, String?> {
+            val next = s.copy(opts = mapOf("nord" to mapOf("mtu" to entry), "mullvad" to mapOf("mtu" to exit)))
+            val c = compile(next, links = app.unbraid.vpn.LinkPicker.ported(next, kept, emptyMap()))
+            return c["endpoints"]!!.jsonArray.map { it.jsonObject }.associate { it.str("tag") to it.str("mtu") }
+        }
+        assertEquals(mapOf("r-a" to "1280", "r-b" to "1200"), mtus("auto"))
+        assertEquals(mapOf("r-a" to "1400", "r-b" to "1320"), mtus("1400"))
+        assertEquals(mapOf("r-a" to "1400", "r-b" to "1280"), mtus("1400", "1280"))
+    }
+
     /** Via: route b's tunnel goes through route a's; a runs even with no app of its own; the engine accepts it. */
     @Test fun viaGoesThroughTheEntryTunnel() {
         val s = Setup(
