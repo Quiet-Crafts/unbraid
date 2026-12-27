@@ -143,7 +143,7 @@ class Unbraid : Application() {
             app.unbraid.vpn.glance(v, s, n?.id, u, wifi.paused)
         }.distinctUntilChanged().onEach { Widgets.update(this) }.launchIn(scope)
         Widgets.previews(this)
-        // The launcher shortcuts and quick-settings tiles follow the first three profiles and the one in use.
+        // The launcher shortcuts follow the first three profiles and the one in use.
         // Not while the saved settings won't open (defaults would remove the user's shortcuts); again once they do.
         combine(store.setup.map { s -> s.profiles.take(Profiles.SLOTS).map { it.name } to s.profile }, store.unreadable) { p, u -> p to u }
             .distinctUntilChanged().onEach { (_, u) -> if (!u) Profiles.refresh(this) }.launchIn(scope)

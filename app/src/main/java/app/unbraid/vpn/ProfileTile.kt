@@ -1,7 +1,6 @@
 package app.unbraid.vpn
 
 import android.app.PendingIntent
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ShortcutInfo
@@ -61,7 +60,7 @@ object Profiles {
     /** Opens the app on Routes with profile [name] shown; Use there switches. */
     fun intent(ctx: Context, name: String) = Intent(ctx, MainActivity::class.java).setAction(ACTION).putExtra("name", name)
 
-    /** Brings the shortcuts and the tiles in line with the saved profiles. */
+    /** Updates launcher shortcuts. Visible tiles follow the saved profiles directly. */
     fun refresh(ctx: Context) {
         val s = Unbraid.store.setup.value
         // Keyed by profile, not by place: a pinned shortcut never comes to open another profile after a reorder.
@@ -76,9 +75,6 @@ object Profiles {
             // A pinned shortcut of a profile now gone (deleted, renamed or not among the first three) stops working.
             val gone = m.pinnedShortcuts.map { it.id }.filter { it.startsWith("profile:") && shortcuts.none { sc -> sc.id == it } }
             if (gone.isNotEmpty()) m.disableShortcuts(gone, "This profile isn't among the first three any more")
-        }
-        listOf(ProfileTile1::class.java, ProfileTile2::class.java, ProfileTile3::class.java).forEach {
-            TileService.requestListeningState(ctx, ComponentName(ctx, it))
         }
     }
 }
