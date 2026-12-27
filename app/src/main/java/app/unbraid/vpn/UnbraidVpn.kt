@@ -100,6 +100,17 @@ import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
 
+/** Only a successful null result means Android has granted VPN access. */
+internal fun Context.vpnReady(blocked: () -> Unit = {}, ask: (Intent) -> Unit = {}): Boolean {
+    val question = try { VpnService.prepare(this) } catch (_: IllegalStateException) {
+        blocked()
+        return false
+    }
+    if (question == null) return true
+    ask(question)
+    return false
+}
+
 /**
  * A Tailscale exit node; [inUse]: Tailscale reports it as the exit it sends through now; [dns]: its MagicDNS name
  * without the trailing dot, which a route may name it by ("nas.one.example"), "" when Tailscale doesn't report one.
@@ -703,7 +714,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // On automatic restarts and alarms, establish checks whether the VPN is still ours.
         val requested = intent?.action == ACTION_RESUME || intent?.action == VpnService.SERVICE_INTERFACE
         if ((intent?.action == null || requested) && !timedWhilePaused) {
-            val consent = !requested || prepare(this) == null
+            val consent = !requested || vpnReady()
             // Even a refused start must try to go foreground before the service stops.
             val allowed = runCatching {
                 // The systemExempted type exists from Android 14; on 13 a foreground service needs no type.

@@ -662,7 +662,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                 }
                 // Android refused the VPN: most often another VPN app holds Always-on.
                 if (Onboarding.consentFailed && vpn.phase == Phase.Off) item(key = "consent") {
-                    Notice(Icons.block, Ink.bad, "Android didn't start $APP's VPN. If another VPN app is set to Always-on, turn that off in Android's VPN settings.", "Open Android VPN settings") {
+                    Notice(Icons.block, Ink.bad, "Android didn't start $APP's VPN. If another VPN is set to Always-on, turn that off in Android's VPN settings.", "Open Android VPN settings") {
                         openSettings(Settings.ACTION_VPN_SETTINGS)
                     }
                 }

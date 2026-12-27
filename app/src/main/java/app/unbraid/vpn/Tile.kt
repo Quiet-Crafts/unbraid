@@ -1,10 +1,10 @@
 package app.unbraid.vpn
 
 import android.content.Intent
-import android.net.VpnService
 import android.provider.Settings
 import android.service.quicksettings.Tile as QsTile
 import app.unbraid.MainActivity
+import app.unbraid.ui.vpnBlocked
 import app.unbraid.vpn.VpnState.Phase
 import kotlinx.coroutines.flow.combine
 
@@ -19,10 +19,10 @@ class Tile : LiveTile<VpnState>({ combine(UnbraidVpn.state, UnbraidVpn.asked) { 
     override fun onClick() = unlockAndRun(::toggle)
 
     private fun toggle() {
-        when (tileTap(running(), UnbraidVpn.alwaysOnNow()) { VpnService.prepare(this) == null }) {
+        when (tileTap(running(), UnbraidVpn.alwaysOnNow()) { vpnReady(blocked = { vpnBlocked() }) }) {
             TileTap.Stop -> UnbraidVpn.stop(this)
             TileTap.Start -> UnbraidVpn.start(this)
-            TileTap.OpenApp -> openApp(Intent(this, MainActivity::class.java))
+            TileTap.OpenApp -> openApp(Intent(this, MainActivity::class.java).setAction(app.unbraid.WIDGET_ROUTES))
             TileTap.VpnSettings -> runCatching { openApp(Intent(Settings.ACTION_VPN_SETTINGS)) }
         }
     }

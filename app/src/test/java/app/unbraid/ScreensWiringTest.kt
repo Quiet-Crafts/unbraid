@@ -9,6 +9,26 @@ import org.junit.Test
 class ScreensWiringTest {
     private fun src(p: String) = java.io.File("src/main/java/app/unbraid/$p").readText()
 
+    @Test fun onlySuccessfulPreparationLetsTheVpnStart() {
+        val check = src("vpn/UnbraidVpn.kt").substringAfter("fun Context.vpnReady(").substringBefore("\n}")
+        assertTrue("try { VpnService.prepare(this) } catch (_: IllegalStateException)" in check)
+        assertTrue("blocked()\n        return false" in check)
+        assertTrue("if (question == null) return true\n    ask(question)\n    return false" in check)
+        for (page in listOf("MainActivity.kt", "ui/ConnectActivity.kt", "vpn/Tile.kt", "vpn/ProfileTile.kt")) {
+            val text = src(page)
+            assertFalse("VpnService.prepare(" in text)
+            assertTrue("vpnReady(" in text && "vpnBlocked()" in text)
+        }
+    }
+
+    @Test fun aMissingVpnPermissionScreenStopsBothConnectActions() {
+        val main = src("MainActivity.kt")
+        assertTrue("openSystemScreen(NO_VPN_SCREEN) { vpnConsent.launch(intent) }" in main && "if (ready) ui.connect()" in main)
+        val tap = src("ui/ConnectActivity.kt")
+        assertTrue("if (!openSystemScreen(NO_VPN_SCREEN) { consent.launch(intent) }) finish()" in tap)
+        assertTrue("if (ready) { UnbraidVpn.start(this); finish() }" in tap)
+    }
+
     @Test fun serverAndRouteNamesKeepWholeCharacters() {
         val office = "Office WireGuard – Amsterdam gateway 1 🏢"
         assertTrue(office.takeGraphemes(40) == office)

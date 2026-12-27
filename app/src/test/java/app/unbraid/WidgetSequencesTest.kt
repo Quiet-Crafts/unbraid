@@ -100,8 +100,12 @@ class WidgetSequencesTest {
         val root = File("src/main/java/app/unbraid")
         val widgets = root.resolve("vpn/Widgets.kt").readText()
         assertFalse("prepare(" in widgets)
+        val tap = root.resolve("ui/ConnectActivity.kt").readText()
         val claim = root.resolve("vpn/AfterUpdate.kt").readText()
         assertTrue("if (sent == widgetTap) { widgetTap = null; return true }" in claim)
+        val result = tap.substringAfter("registerForActivityResult").substringBefore("finish()")
+        assertTrue("if (it.resultCode == RESULT_OK) UnbraidVpn.start(this)" in result)
+        assertTrue("else vpnBlocked()" in result)
     }
 
     @Test fun thePauseQuestionExplainsWhatHappensToApps() {

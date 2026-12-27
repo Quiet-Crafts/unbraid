@@ -37,7 +37,6 @@ import androidx.compose.animation.SharedTransitionLayout
 import androidx.activity.compose.PredictiveBackHandler
 import android.Manifest
 import android.content.pm.PackageManager
-import android.net.VpnService
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -94,6 +93,10 @@ import app.unbraid.ui.Onboarding
 import app.unbraid.ui.TourStop
 import app.unbraid.ui.TourOverlay
 import app.unbraid.ui.VpnDisclosure
+import app.unbraid.ui.NO_VPN_SCREEN
+import app.unbraid.ui.openSystemScreen
+import app.unbraid.ui.vpnBlocked
+import app.unbraid.vpn.vpnReady
 import app.unbraid.ui.Welcome
 import app.unbraid.ui.settingsHub
 import app.unbraid.ui.settingsNetbird
@@ -176,7 +179,10 @@ class MainActivity : ComponentActivity() {
         if (ask.isNotEmpty()) permissions.launch(ask.toTypedArray())
         // While unbraid is off it can't know Block connections without VPN: asked once the connect is up, if needed then.
         nearbyAfter = LOCAL_NETWORK !in ask
-        VpnService.prepare(this)?.let { vpnConsent.launch(it) } ?: ui.connect()
+        val ready = vpnReady({ vpnBlocked() }) { intent ->
+            openSystemScreen(NO_VPN_SCREEN) { vpnConsent.launch(intent) }
+        }
+        if (ready) ui.connect()
     }
 
     // Android's Always-on and Block connections, and the installed apps, can change while unbraid is in the background.
@@ -204,7 +210,7 @@ class MainActivity : ComponentActivity() {
     private fun reconnectAfterUpdate(intent: Intent) {
         if (!app.unbraid.vpn.AfterUpdate.claim(this, intent)) return
         // Settings that won't open: the service keeps apps offline, which needs no question from here.
-        if (!Unbraid.store.unreadable.value) connect() else if (VpnService.prepare(this) == null) UnbraidVpn.start(this)
+        if (!Unbraid.store.unreadable.value) connect() else if (vpnReady(blocked = { vpnBlocked() })) UnbraidVpn.start(this)
     }
 
     /** The saved settings won't open: try again, or (confirmed) start fresh. */

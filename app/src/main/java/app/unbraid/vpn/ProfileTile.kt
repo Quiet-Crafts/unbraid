@@ -6,11 +6,11 @@ import android.content.Intent
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.graphics.drawable.Icon
-import android.net.VpnService
 import android.os.Build
 import android.service.quicksettings.Tile as QsTile
 import android.service.quicksettings.TileService
 import app.unbraid.MainActivity
+import app.unbraid.ui.vpnBlocked
 import app.unbraid.R
 import app.unbraid.Unbraid
 import app.unbraid.data.Limits
@@ -141,7 +141,7 @@ abstract class ProfileTile(private val slot: Int) : LiveTile<Setup>({ combine(Un
         when {
             // An empty profile has no default route yet: the app shows it, to be given one. With no room to keep the
             // setup in use (or this tile's profile is "Previous" itself), the app asks instead.
-            ask || !profile.ready || next.profile != name || (!active && VpnService.prepare(this) != null) -> openApp(Profiles.intent(this, name), slot, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            ask || !profile.ready || next.profile != name || (!active && !vpnReady(blocked = { vpnBlocked() })) -> openApp(Profiles.intent(this, name), slot, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             else -> {
                 // Noted first: a switch by network decided just before doesn't then replace this one.
                 AutoSwitch.pickedByHand()

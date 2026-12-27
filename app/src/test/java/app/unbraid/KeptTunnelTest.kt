@@ -372,7 +372,7 @@ class KeptTunnelTest {
             "if (destroyed || taken || tunPolicy !== policy) pfd.close()", "if (stays != null && made != null) {", "checkPolicy()", "return stays.fd")
         assertEquals(1, Regex("""\bprepare\(""").findAll(vpn).count())
         inOrder("start", body("override fun onStartCommand("), "val requested = intent?.action == ACTION_RESUME || intent?.action == VpnService.SERVICE_INTERFACE",
-            "val consent = !requested || prepare(this) == null")
+            "val consent = !requested || vpnReady()")
         assertTrue("service(2, Intent(ACTION_RESUME))" in vpn)
         assertTrue("connect(AfterUpdate.RESUME)" in body("private fun pause("))
         assertTrue("connect(AfterUpdate.refused(" in body("private fun handle("))

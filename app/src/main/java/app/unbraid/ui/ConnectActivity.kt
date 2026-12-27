@@ -1,8 +1,9 @@
 package app.unbraid.ui
 
+import android.content.Context
 import android.content.Intent
-import android.net.VpnService
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import app.unbraid.MainActivity
@@ -10,6 +11,14 @@ import app.unbraid.Unbraid
 import app.unbraid.vpn.AfterUpdate
 import app.unbraid.vpn.UnbraidVpn
 import app.unbraid.vpn.VpnState.Phase
+import app.unbraid.vpn.vpnReady
+
+internal const val NO_VPN_SCREEN = "Android's VPN permission screen is unavailable."
+
+internal fun Context.vpnBlocked() {
+    Onboarding.consentFailed = true
+    Toast.makeText(this, "VPN permission wasn't granted. Another VPN may be set to Always-on.", Toast.LENGTH_LONG).show()
+}
 
 internal enum class WidgetStart { OpenApp, ConnectInApp, Here }
 
@@ -24,6 +33,7 @@ internal fun widgetStart(phase: Phase, hasSetup: Boolean, unreadable: Boolean, t
 class ConnectActivity : ComponentActivity() {
     private val consent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == RESULT_OK) UnbraidVpn.start(this)
+        else vpnBlocked()
         finish()
     }
 
@@ -44,6 +54,9 @@ class ConnectActivity : ComponentActivity() {
     }
 
     private fun connect() {
-        VpnService.prepare(this)?.let { consent.launch(it) } ?: run { UnbraidVpn.start(this); finish() }
+        val ready = vpnReady({ vpnBlocked(); finish() }) { intent ->
+            if (!openSystemScreen(NO_VPN_SCREEN) { consent.launch(intent) }) finish()
+        }
+        if (ready) { UnbraidVpn.start(this); finish() }
     }
 }
