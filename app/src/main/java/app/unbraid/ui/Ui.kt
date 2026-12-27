@@ -326,6 +326,23 @@ internal fun Setup.withVia(id: String, via: String?, native: Boolean, refused: (
     return this
 }
 
+/** Everything stored about [pkg]'s choice: its route and wait in the setup in use and in each profile. */
+private fun Setup.choiceOf(pkg: String) = listOf(live.apps[pkg], live.waitOverrides[pkg], pkg in waiting, waitingEach[pkg]) +
+    profiles.map { Triple(it.name, it.apps[pkg], it.waitOverrides[pkg]) }
+
+/**
+ * What an app list read may say when it is written. The read is older than [now], so it calls an app absent only if its
+ * choice is still the one [asked] about and Android says absent again: the app may have been installed meanwhile.
+ */
+internal fun refreshState(asked: Setup, now: Setup, observed: Map<String, InstallState>, askNow: (String) -> InstallState): (String) -> InstallState = { pkg ->
+    val seen = observed[pkg] ?: InstallState.Unknown
+    when {
+        seen != InstallState.Absent -> seen
+        asked.choiceOf(pkg) != now.choiceOf(pkg) -> InstallState.Unknown
+        else -> askNow(pkg)
+    }
+}
+
 /**
  * [s] without the choices of apps Android no longer knows ([known]: installed or archived), in the setup and every saved
  * profile: an uninstalled app must not keep a route (and a tunnel) alive, nor bring it back with a profile used later.
@@ -1207,9 +1224,9 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         val observed = withContext(Dispatchers.IO) { online + ((missing + setup.waiting) - online.keys).associateWith(installation()) }
         if (n != appsAsked) return@launch
         // An absence in this list cannot prove the app was still absent after a deadline crossed during the read.
-        val read = { pkg: String -> observed[pkg] ?: InstallState.Unknown }
-        if (keepKnown(store.setup.value, known, listedAt, observed = read) != store.setup.value)
-            store.edit { keepKnown(it, known, listedAt, observed = read) }
+        val askNow = installation()
+        fun refreshed(now: Setup) = keepKnown(now, known, listedAt, observed = refreshState(setup, now, observed, askNow))
+        if (refreshed(store.setup.value) != store.setup.value) store.edit { refreshed(it) }
         iconVersions = versions
         _apps.value = list
         withContext(Dispatchers.IO) { store.refreshAppSigners { online[it]?.identity } }
