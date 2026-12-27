@@ -10,6 +10,7 @@ import app.unbraid.ui.nbServerName
 import app.unbraid.ui.nbSignedIn
 import app.unbraid.ui.netbirdHubSub
 import app.unbraid.ui.netbirdSub
+import app.unbraid.ui.tailscaleHomeSub
 import app.unbraid.ui.tailscaleHubSub
 import app.unbraid.ui.taildropRow
 import app.unbraid.data.CarriesDefault
@@ -164,6 +165,12 @@ class SettingsTextsTest {
         assertEquals("Connected", tailscaleHubSub(true, false, "Connected"))
         assertEquals("Exit node only · Sign-in needed", tailscaleHubSub(false, true, "Sign-in needed"))
         assertEquals("Off", tailscaleHubSub(false, false, "Reach your tailnet from every app"))
+    }
+
+    @Test fun savedHomeSubnetsAreCountedEvenWithTailscaleOff() {
+        assertEquals("Off", tailscaleHomeSub("Off", 0))
+        assertEquals("Off · 1 home subnet saved", tailscaleHomeSub("Off", 1))
+        assertEquals("Connected · 2 home subnets saved", tailscaleHomeSub("Connected", 2))
     }
 
     /** File sharing needs Reach your tailnet; an exit node alone never turns it on, and the text says nothing of transfers until the switch is on. */

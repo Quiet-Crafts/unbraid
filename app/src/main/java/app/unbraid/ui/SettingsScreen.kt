@@ -297,6 +297,12 @@ internal fun tailscaleHubSub(reach: Boolean, exitOnly: Boolean, state: String) =
     else -> "Off"
 }
 
+internal fun tailscaleHomeSub(state: String, subnets: Int) = when (subnets) {
+    0 -> state
+    1 -> "$state · 1 home subnet saved"
+    else -> "$state · $subnets home subnets saved"
+}
+
 /** The file-sharing row on the Tailscale page: [enabled] only with Reach your tailnet on (an exit node alone is not enough). */
 internal class TaildropRow(val enabled: Boolean, val checked: Boolean, val sub: String)
 
@@ -833,13 +839,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 ) + when {
                     !setup.tailscale -> emptyList()
                     // Signed in: one row says how and where. Changing either is a sign-out first (its caption says so).
-                    tsShown != null -> tsSignedIn(tsShown, home.tsControlUrl).let { (t, sub) -> listOf(
-                        Item(t, sub, icon = Icons.vpnKey),
-                        // Read-only: the tailnet's own list, so a device can be found or its address copied.
-                        Item("Devices", devicesSub(tsDir, vpn.phase == Phase.On), { go("tsdevices") }, icon = Icons.phone) { Chevron() },
-                        // The names the user's own tunnels answer: the same page Protection opens.
-                        Item("Local names", localNamesSummary(setup, vpn), { go("localnames") }, icon = Icons.lan) { Chevron() },
-                    ) }
+                    tsShown != null -> tsSignedIn(tsShown, home.tsControlUrl).let { (t, sub) -> listOf(Item(t, sub, icon = Icons.vpnKey)) }
                     // Signed in, waiting for the server's approval: nothing to do on the phone.
                     vpn.phase == Phase.On && vpn.tsState == "NeedsMachineAuth" -> emptyList()
                     else -> listOf(
@@ -859,10 +859,12 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 } + listOfNotNull(
                     // Chosen before signing in too: it is what the tailnet shows once this phone joins it.
                     (Item("This phone's name", "${tsName ?: "unbraid"} · the name it asks your tailnet for", { dialog = "tsname" }, icon = Icons.edit) { Chevron() }).takeIf { setup.tailscale },
-                    // Under Devices above when signed in; here otherwise, so a Tailscale that isn't signed in still finds it.
-                    Item("Local names", localNamesSummary(setup, vpn), { go("localnames") }, icon = Icons.lan) { Chevron() }
-                        .takeIf { setup.tailscale && tsShown == null },
+                    Item("Devices", devicesSub(tsDir, vpn.phase == Phase.On), { go("tsdevices") }, icon = Icons.phone) { Chevron() }
+                        .takeIf { setup.tailscale && tsShown != null },
+                    Item("Local names", localNamesSummary(setup, vpn), { go("localnames") }, icon = Icons.lan) { Chevron() }.takeIf { setup.tailscale },
+                    Item("Home subnets", home.subnets.joinToString(", ").ifEmpty { "None" }, { dialog = "subnets" }, icon = Icons.router) { Chevron() },
                 ))
+                caption("Enter the private ranges your Tailscale subnet router advertises. Your internet exit stays the same.")
                 if (vpn.tsState != "NeedsMachineAuth") tsSignInExitNote(setup.tsExit != null, tsShown != null, tsLetOut != null)?.let { caption(it) }
                 taildropRow(home.tailscale, setup.tsExit != null, tsShown != null, taildrop.choice, taildropFailed, shareOff = tsDir?.canShareFiles == false)?.let { r ->
                     group("Files", listOf(Item("Send and receive files", r.sub, { ui.setTaildrop(!r.checked) }.takeIf { r.enabled }, checked = r.checked, icon = Icons.file) { Toggle(r.checked, enabled = r.enabled) }))
@@ -881,7 +883,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     val used = setup.routes.count { it.tsExit == n.ip }
                     Item(n.name, "${if (n.online) "Online" else "Offline"} · ${if (used == 0) "not used" else "used by $used ${if (used == 1) "route" else "routes"}"}")
                 })
-                if (setup.tailscale) caption("Pick an exit node for a route in Routes. Reaching your home network through Tailscale is under Local & home access.")
+                if (setup.tailscale) caption("Pick an exit node for a route in Routes.")
                 // A Headscale server can name any domain: its devices' names answer apps only once the user allows that suffix.
                 val sfx = tsDeviceDomain(home, vpn)
                 if (sfx != null) advanced(advOpen, { advOpen = !advOpen }, nbDomainSummary(sfx, home.tsSuffixAllowed == sfx), listOfNotNull(
@@ -995,7 +997,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         ) { Chevron() }.takeIf { needsLan },
                     ))
                     group("Home, from anywhere", listOfNotNull(
-                        Item("Through Tailscale", if (home.tailscale) tsStatus else "Off", { go("tailscale") }, icon = Icons.hub) { Chevron() },
+                        Item("Through Tailscale", tailscaleHomeSub(if (home.tailscale) tsStatus else "Off", home.subnets.size), { go("tailscale") }, icon = Icons.hub) { Chevron() },
                         Item("Through NetBird", if (home.netbird) nbStatus else "Off", { go("netbird") }, icon = Icons.hub) { Chevron() },
                         Item("Home ${home.wg?.protocol ?: "WireGuard"} tunnel", home.wg?.let { "${it.name} · ${it.endpoint}" } ?: "Not set up · import your router's .conf", { context.openSystemScreen(NO_FILE_PICKER) { pickConfig.launch(arrayOf("*/*")) } }, icon = Icons.tunnel) {
                             if (home.wg != null) Secondary("Remove", { dialog = "wgremove" }, color = Ink.bad) else Chevron()
@@ -1006,9 +1008,6 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     ))
                     wgError?.let { e -> item { Text(e, style = Type.caption, color = Ink.bad, modifier = Modifier.padding(start = 24.dp, end = Gutter, top = 8.dp)) } }
                     caption("Reach home from anywhere through Tailscale, NetBird, or a WireGuard tunnel to your router (e.g. a FRITZ!Box).")
-                    advanced(advOpen, { advOpen = !advOpen }, "Home subnets through Tailscale: ${home.subnets.joinToString(", ").ifEmpty { "none" }}", listOf(
-                        Item("Home subnets through Tailscale", home.subnets.joinToString(", ").ifEmpty { "None" } + " · a WireGuard tunnel uses its own config's ranges", { dialog = "subnets" }, icon = Icons.router) { Chevron() },
-                    ))
                 }
             }
 

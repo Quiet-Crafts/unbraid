@@ -363,6 +363,9 @@ Yes. With Tailscale, NetBird, or with your router's WireGuard config added as a 
 and still use their VPN exit for everything else. When you're on your home Wi-Fi itself, *Pause on trusted Wi-Fi*
 reaches home devices directly instead of through the home WireGuard tunnel, while the rest of the VPN stays on.
 
+In **Settings > Tailscale > Home subnets**, enter the private ranges your subnet router advertises, such as
+`192.168.1.0/24`. You can save them while **Reach your tailnet** is off. Turn it on to use them.
+
 ### Does it have a kill switch?
 
 A kill switch keeps apps offline when the VPN isn't running. unbraid works with Android's own "Always-on VPN" and "Block
