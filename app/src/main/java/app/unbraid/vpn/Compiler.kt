@@ -775,7 +775,7 @@ object Compiler {
                     if (s.prefs.lan && !i.lockdown && (barred.isEmpty() || !s.prefs.blockLan)) {
                         // LAN never enters the tunnel: Android sends it straight to Wi-Fi. Home subnets reached
                         // through a tunnel stay routed, because the more specific route wins.
-                        val home = (if (homeTs) homeSubnets(s) else emptyList()) + nbNets.all + (homeWg?.let(::homeCidrs) ?: emptyList())
+                        val home = homeSubnets(s) + nbNets.all + (homeWg?.let(::homeCidrs) ?: emptyList())
                         put("route_address", JsonArray((listOf("0.0.0.0/0") + home).map(::JsonPrimitive)))
                         // Android applies exclusions after inclusions, so an exclusion equal to a home prefix would win.
                         put("route_exclude_address", JsonArray((LAN - home.toSet()).map(::JsonPrimitive)))
@@ -1056,7 +1056,7 @@ object Compiler {
     }
 
     /** Home subnets behind Tailscale, private only, as Android will route them. */
-    private fun homeSubnets(s: Setup) = s.home.subnets.mapNotNull(::canonical).filter(::isPrivate).distinct()
+    internal fun homeSubnets(s: Setup) = if (s.home.tailscale) s.home.subnets.mapNotNull(::canonical).filter(::isPrivate).distinct() else emptyList()
 
     /** True when the whole of [cidr] lies inside a private IPv4 range. */
     fun isPrivate(cidr: String) = PRIVATE.any { within(cidr, it) }

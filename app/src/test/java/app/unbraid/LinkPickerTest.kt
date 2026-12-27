@@ -467,6 +467,23 @@ class LinkPickerTest {
         assertFalse(LinkPicker.leavesDirect(s, s.copy(sites = s.sites - "ok.a.example.com"), emptySet()))
     }
 
+    @Test fun tailscaleHomeSubnetsApplyAtOnce() {
+        val s = setup(Route("v", wg = link(a).peer), Route("wait", Location("fake")))
+        fun home(vararg nets: String) = s.copy(home = s.home.copy(tailscale = true, subnets = nets.toList()))
+        val before = home("10.0.0.0/8")
+        val after = home("10.0.0.0/8", "192.168.1.0/24")
+        val ready = LinkPicker.pick(after, emptyMap(), before, emptyMap(), mapOf("fake" to "acc"), emptyMap(), offline = true) { Fake(listOf(a)) }
+        assertTrue(ready.blocked["wait"] is LinkPicker.Waiting)
+        for (routes in listOf(setOf("v", "wait"), emptySet())) {
+            assertTrue(LinkPicker.leavesDirect(before, after, routes))
+            assertTrue(LinkPicker.leavesDirect(after, before, routes))
+        }
+        assertFalse(LinkPicker.leavesDirect(after, home("192.168.1.7/24", "10.0.0.0/8"), setOf("wait")))
+        val off = after.copy(home = after.home.copy(tailscale = false))
+        assertFalse(LinkPicker.leavesDirect(s, off, setOf("wait")))
+        assertTrue(LinkPicker.leavesDirect(off, after, setOf("wait")))
+    }
+
     /** A rule of your own added, moved to another tunnel or removed applies at once, like a website's: its names leave Direct. */
     @Test fun aRuleChangeLeavesDirectAtOnce() {
         val s = Setup(routes = listOf(Route("v", Location("fake"))), defaultRoute = "v",
