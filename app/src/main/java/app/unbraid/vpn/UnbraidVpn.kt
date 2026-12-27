@@ -2414,11 +2414,15 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     if (map != cached && raw != null && store.saveNbMap(ask.account, raw)) cached = map
                     val dns = st.dnsRoutes
                     val home = store.setup.value.home
-                    // A name that is new, or answered by other servers, never waits for a network that is gone.
+                    // A name that is new, or answered by other servers, doesn't wait as long as a network that is gone.
                     fun answers(l: List<app.unbraid.data.TsDnsRoute>) = l.map { r -> r.names to r.servers.map { it.addr } }
-                    moved = lastInput?.let { movedNb() && (answers(dns) != answers(home.nbDns) || reloads.due(it.nbNets, nbNets, SystemClock.elapsedRealtime())) } == true
-                    // Its own DNS rules, saved before the reload is asked for, so that one restart takes both; else they wait with its networks.
-                    if (home.nbRefused || dns != home.nbDns && (moved || !movedNb())) store.update { s -> if (s.home.nbAccount == ask.account) s.copy(home = s.home.copy(nbDns = dns, nbRefused = false)) else s }
+                    val nets = movedNb()
+                    val named = if (nets) answers(dns) != answers(home.nbDns) else dns != home.nbDns
+                    val due = (nets || named) && lastInput?.let { reloads.due(it.nbNets, nbNets, SystemClock.elapsedRealtime(), named) } == true
+                    moved = nets && due
+                    // Its own DNS rules, saved before the reload is asked for, so that one restart takes both; else they wait with its networks,
+                    // and a name NetBird answers already keeps its rule.
+                    if (home.nbRefused || dns != home.nbDns && due) store.update { s -> if (s.home.nbAccount == ask.account) s.copy(home = s.home.copy(nbDns = dns, nbRefused = false)) else s }
                 }
                 if (moved) scope.launch { reload() } // not awaited: a slow provider never holds up the next poll
                 delay(5_000)

@@ -1,5 +1,6 @@
 package app.unbraid
 
+import app.unbraid.data.Home
 import app.unbraid.data.TsDnsRoute
 import app.unbraid.data.TsDnsServer
 import app.unbraid.ui.deviceState
@@ -37,16 +38,63 @@ class NbStatusTest {
         assertFalse(NbStatus.parse(null).registered)
     }
 
-    @Test fun newNetworksNeverWaitForAnotherTry() {
+    @Test fun newNetworksDontWaitForOnesThatAreGone() {
         val reloads = NbReloads()
         fun map(n: Int) = NbStatus("running", routes = (1..n).map { "192.168.$it.0/24" }).networks
         val t = 1_000_000L
-        for (n in 1..4) assertTrue(reloads.due(map(n - 1), map(n), t + n * 5_000L))
+        for (n in 1..4) assertTrue(reloads.due(map(n - 1), map(n), t + n * 30_000L))
         // One gone waits after the first. Another reload may leave it out before that: back again, it is new.
-        assertTrue(reloads.due(map(4), map(3), t + 25_000L))
-        assertTrue(reloads.due(map(3), map(4), t + 26_000L))
-        assertFalse(reloads.due(map(4), map(3), t + 30_000L))
-        assertTrue(reloads.due(map(3), map(4), t + 31_000L))
+        assertTrue(reloads.due(map(4), map(3), t + 145_000L))
+        assertTrue(reloads.due(map(3), map(4), t + 146_000L))
+        assertFalse(reloads.due(map(4), map(3), t + 150_000L))
+        assertTrue(reloads.due(map(3), map(4), t + 151_000L))
+    }
+
+    @Test fun aNetworkThatKeepsGrowingRestartsLessAndLess() {
+        fun map(n: Int) = NbStatus("running", routes = (1..n).map { "192.168.$it.0/24" }).networks
+        val reloads = NbReloads()
+        var running = 0
+        val asked = (0 until 60).filter { n -> reloads.due(map(running), map(n + 1), 1_000_000L + n * 5_000L).also { if (it) running = n + 1 } }.map { it * 5 }
+        assertEquals(listOf(0, 5, 10, 20, 40, 80, 140, 200, 260), asked)
+        // Ten quiet minutes: at once again.
+        assertTrue(reloads.due(map(1), map(2), 1_000_000L + 860_000L))
+        assertTrue(reloads.due(map(2), map(3), 1_000_000L + 865_000L))
+    }
+
+    @Test fun dnsAnswersThatKeepChangingRestartLessAndLess() {
+        val same = NbStatus("running", routes = listOf("192.168.1.0/24")).networks
+        val reloads = NbReloads()
+        val asked = (0 until 20).count { reloads.due(same, same, 1_000_000L + it * 5_000L, dns = true) }
+        assertTrue("$asked", asked in 3..9)
+    }
+
+    @Test fun networksThatGoOneByOneWaitLongerEachTime() {
+        fun map(n: Int) = NbStatus("running", routes = (1..n).map { "192.168.$it.0/24" }).networks
+        val reloads = NbReloads()
+        var left = 20
+        val asked = (0 until 1_000 step 5).filter { s -> reloads.due(map(left), map(left - 1), 1_000_000L + s * 1_000L).also { if (it) left-- } }
+        assertEquals(listOf(0, 10, 30, 70, 150, 310, 610, 910), asked)
+    }
+
+    @Test fun aSignInThatEndsNeverLeavesTheBrowserOut() {
+        val began = Home(nbManagementUrl = "https://nb.example.org", nbPrivateKey = "old")
+        val open = began.copy(nbSignInHost = "login.example.org", nbSignInApp = "com.browser")
+        for (other in listOf(open.copy(nbPrivateKey = "restored"), open.copy(nbManagementUrl = "https://other.example.org"), open.copy(nbManagementUrl = null)))
+            assertEquals(other.copy(nbSignInHost = null, nbSignInApp = null), NbSignIn.signedIn(began, other, "new", 7))
+    }
+
+    @Test fun aPageOfAnotherServersSignInLetsNoBrowserOut() {
+        val began = Home(nbManagementUrl = "https://nb.example.org", nbPrivateKey = "old")
+        fun out(now: Home) = NbSignIn.wayOut(began, now, "login.example.org", "com.browser").nbSignIn
+        assertEquals("login.example.org" to "com.browser", out(began))
+        assertEquals(null to null, out(began.copy(nbPrivateKey = "restored")))
+        assertEquals(null to null, out(began.copy(nbManagementUrl = "https://other.example.org")))
+    }
+
+    @Test fun aSignInOnTheSameServerIsKept() {
+        val began = Home(nbSetupKey = "setup", nbRefused = true)
+        val now = NbSignIn.signedIn(began, began.copy(nbSignInHost = "login.netbird.io", nbSignInApp = "com.browser"), "new", 7)
+        assertEquals(Home(netbird = true, nbManagementUrl = NbSignIn.CLOUD, nbPrivateKey = "new", nbBrowserSignIn = 7), now)
     }
 
     @Test fun aRoutingPeerThatComesAndGoesRestartsLessAndLess() {
@@ -169,6 +217,9 @@ class NbStatusTest {
         assertEquals("Couldn't sign in", NbSignIn.said("sign in: "))
         assertEquals("Couldn't sign in: access denied", NbSignIn.said("sign in: access denied"))
         assertEquals("The sign-in page expired. Start again.", NbSignIn.said("the sign-in page expired: start again"))
+        assertEquals("This server's certificate isn't trusted. unbraid needs one from a public certificate authority.",
+            NbSignIn.said("reach the management server: dial context: certificate not trusted: x509: certificate signed by unknown authority"))
+        assertEquals("Couldn't reach the server. Check its address and your connection.", NbSignIn.said("reach the management server: dial context: context deadline exceeded"))
         assertEquals("This server's sign-in provider doesn't use HTTPS. Ask whoever runs the server to turn it on.",
             NbSignIn.said("ask the management server: NetBird needs HTTPS for the device code and token"))
         assertEquals("This phone belongs to another NetBird user. Sign out of NetBird first.", NbSignIn.said("register: rpc error: code = PermissionDenied desc = peer is already registered by a different User or a Setup Key"))

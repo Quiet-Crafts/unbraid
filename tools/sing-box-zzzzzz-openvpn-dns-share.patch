@@ -7,10 +7,10 @@ Stop on a login challenge that the app cannot answer.
 
 diff --git a/protocol/openvpn/dns_resolvers_test.go b/protocol/openvpn/dns_resolvers_test.go
 new file mode 100644
-index 0000000..602ff97
+index 0000000..174c4a1
 --- /dev/null
 +++ b/protocol/openvpn/dns_resolvers_test.go
-@@ -0,0 +1,241 @@
+@@ -0,0 +1,251 @@
 +package openvpn
 +
 +import (
@@ -20,6 +20,7 @@ index 0000000..602ff97
 +	"net/netip"
 +	"slices"
 +	"strings"
++	"sync"
 +	"testing"
 +	"testing/synctest"
 +	"time"
@@ -88,10 +89,19 @@ index 0000000..602ff97
 +
 +type remoteDialer struct {
 +	N.Dialer
-+	dials []string
++	access sync.Mutex // the client dials on its own goroutine
++	dials  []string
++}
++
++func (d *remoteDialer) dialed() []string {
++	d.access.Lock()
++	defer d.access.Unlock()
++	return slices.Clone(d.dials)
 +}
 +
 +func (d *remoteDialer) DialContext(_ context.Context, _ string, dest M.Socksaddr) (net.Conn, error) {
++	d.access.Lock()
++	defer d.access.Unlock()
 +	d.dials = append(d.dials, dest.String())
 +	return nil, errors.New("offline")
 +}
@@ -122,13 +132,13 @@ index 0000000..602ff97
 +		}
 +		time.Sleep(999 * time.Millisecond)
 +		synctest.Wait()
-+		if len(dialer.dials) != 0 {
++		if len(dialer.dialed()) != 0 {
 +			t.Fatal("skipped the retry delay")
 +		}
 +		time.Sleep(time.Millisecond)
 +		synctest.Wait()
-+		if len(dialer.dials) != 1 || dialer.dials[0] != "192.0.2.1:443" {
-+			t.Fatalf("want backup after one retry, got %v", dialer.dials)
++		if dials := dialer.dialed(); len(dials) != 1 || dials[0] != "192.0.2.1:443" {
++			t.Fatalf("want backup after one retry, got %v", dials)
 +		}
 +		_, err = c.transportDialContextWithAddressIndex(t.Context(), "udp", "gone.example:1194", 0)
 +		if !errors.Is(err, missing) || !errors.Is(err, ovpn.ErrRemoteAddressExhausted) {

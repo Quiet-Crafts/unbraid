@@ -560,8 +560,8 @@ class RestoreTrafficTest {
     }
 
     @Test fun aSetupThatCanNotBeCompiledIsSaidSo() {
-        val two = base.copy(routes = base.routes + Route("t1", tsExit = "100.64.0.1") + Route("t2", tsExit = "100.64.0.2"), apps = mapOf("org.a" to "t1", "org.b" to "t2"))
-        assertEquals(listOf(RestoreTraffic.UNKNOWN), notes(two, base))
+        val broken = base.copy(home = base.home.copy(tailscale = true, tsControlUrl = "http://hs.example.org"))
+        assertEquals(listOf(RestoreTraffic.UNKNOWN), notes(broken, base))
     }
 
     @Test fun theLargestSetupIsComparedQuickly() {
