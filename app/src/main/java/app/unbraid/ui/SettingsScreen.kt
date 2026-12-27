@@ -72,6 +72,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.BuildConfig
+import app.unbraid.data.DISGUISE_OPT
 import app.unbraid.data.Providers
 import app.unbraid.data.disguise
 import app.unbraid.data.takeGraphemes
@@ -318,6 +319,10 @@ internal fun defaultHolder(refused: app.unbraid.data.CarriesDefault) = if (refus
 /** Port and Junk packets don't apply while a disguise carries the tunnel: their rows keep the value and take no taps. */
 internal fun disguiseIdle(key: String, mode: String?): Boolean =
     mode != null && (key == app.unbraid.data.PORT_OPT || key == app.unbraid.data.JUNK_OPT)
+
+/** Even if IVPN's list fails, the common options arrive once the request finishes. */
+internal fun offerDisguiseOff(provider: String, mode: String?, opts: List<app.unbraid.data.Opt>) =
+    provider == app.unbraid.data.Ivpn.id && mode != null && opts.isNotEmpty() && opts.none { it.key == DISGUISE_OPT }
 
 /** How a disguised route's tunnel goes, said after its server name; null when no disguise is on. */
 internal fun disguiseLabel(mode: String?) = when (mode) {
@@ -774,7 +779,10 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         }
                     }
                     val shownOpts = opts.filter { it.key != app.unbraid.data.PROTECT }
-                    group("${pr.name} settings", listOf(blocking) + shownOpts.filter { !it.advanced }.map(optItem))
+                    val off = if (offerDisguiseOff(pr.id, disguiseMode, shownOpts))
+                        Item("Turn Disguise off", "Use WireGuard without V2Ray on all IVPN routes.",
+                            { ui.setOpt(pr.id, DISGUISE_OPT, "off") }, cta = true) else null
+                    group("${pr.name} settings", listOfNotNull(blocking, off) + shownOpts.filter { !it.advanced }.map(optItem))
                     if (routes.isNotEmpty()) group("Used by", routes.map { r ->
                         val apps = setup.apps.count { it.value == r.id }
                         val sites = app.unbraid.data.Sites.applied(setup, reported = vpn.tsSuffix).count { it.value == r.id }

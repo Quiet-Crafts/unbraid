@@ -12,6 +12,7 @@ import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.ui.ivpnKeyNote
 import app.unbraid.ui.ivpnKeyPending
+import app.unbraid.ui.offerDisguiseOff
 import app.unbraid.vpn.LinkPicker
 import app.unbraid.vpn.VpnState
 import org.junit.Assert.assertEquals
@@ -158,6 +159,13 @@ class IvpnTest {
         val v2 = list.copy(config = list.config.copy(ports = list.config.ports.copy(v2ray = Ivpn.V2ray(id, listOf(Ivpn.Port("UDP", 15351))))))
         assertTrue(Ivpn.options(v2).any { it.key == app.unbraid.data.DISGUISE_OPT })
         assertFalse(Ivpn.options(list).any { it.key == app.unbraid.data.DISGUISE_OPT }) // the list names no V2Ray id
+        val common = listOf(app.unbraid.data.MTU, app.unbraid.data.JUNK)
+        assertFalse(offerDisguiseOff(Ivpn.id, "v2ray", emptyList())) // still loading
+        assertTrue(offerDisguiseOff(Ivpn.id, "v2ray", common))
+        assertTrue(offerDisguiseOff(Ivpn.id, "v2ray", Ivpn.options(list)))
+        assertFalse(offerDisguiseOff(Ivpn.id, "v2ray", Ivpn.options(v2)))
+        assertFalse(offerDisguiseOff(Ivpn.id, null, common))
+        assertFalse(offerDisguiseOff("mullvad", "shadowsocks", common))
         val loc = Location("ivpn", countryCode = "NL")
         val l = Ivpn.link(v2, loc, acct)
         val host = v2.wireguard.flatMap { it.hosts }.single { it.hostname == l.server.host }
