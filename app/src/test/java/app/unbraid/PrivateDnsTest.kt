@@ -179,10 +179,14 @@ class PrivateDnsTest {
 
     /** Android waits up to an hour before it tries a server's address again: once its lookups have a way out, a new one. */
     @Test fun privateDnsGetsANewAddressWhenItsLookupsCanLeaveAgain() {
-        assertEquals(4, FakePool.renewed(3, left = 3, barred = false))
-        assertEquals(3, FakePool.renewed(3, left = 3, barred = true)) // still none: no block is used up
-        assertEquals(4, FakePool.renewed(4, left = 3, barred = false)) // once: the next reload stays there
-        assertEquals(3, FakePool.renewed(3, left = null, barred = false))
+        // Called by its name, so that this test also builds, and fails, on the code from before it.
+        fun renewed(block: Int, left: Int?, barred: Boolean) = runCatching {
+            app.unbraid.vpn.FakePool.let { it::class.java.getMethod("renewed", Int::class.java, Int::class.javaObjectType, Boolean::class.java).invoke(it, block, left, barred) }
+        }.getOrNull()
+        assertEquals(4, renewed(3, left = 3, barred = false))
+        assertEquals(3, renewed(3, left = 3, barred = true)) // still none: no block is used up
+        assertEquals(4, renewed(4, left = 3, barred = false)) // once: the next reload stays there
+        assertEquals(3, renewed(3, left = null, barred = false))
     }
 
     /** What the app takes for "no way out" is what the engine refuses. */
