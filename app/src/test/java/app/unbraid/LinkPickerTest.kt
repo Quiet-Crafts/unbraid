@@ -33,6 +33,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -327,6 +328,45 @@ class LinkPickerTest {
     @Test fun aFailedRetryOfTheLastServerPicksAsUsual() {
         val r = Route("1", Location("fake", countryCode = "NL"))
         assertEquals("a", pick(setup(r), Fake(listOf(a, b), listed = false), mapOf(LinkPicker.cacheKey(r) to link(b))).links.getValue("1").server.name)
+    }
+
+    @Test fun nordUsesAnEligibleCachedTunnelAfterOneRecommendationTimeout() {
+        val standard = Location("nord", countryCode = "NL")
+        val timeout = java.net.SocketTimeoutException()
+        val calls = mutableListOf<String>()
+        fun pick(error: Exception?, loc: Location = standard, cached: Server? = b, trusted: Boolean = true, offered: List<Server> = listOf(a)): Server? {
+            calls.clear()
+            val r = Route("1", loc)
+            val nord = object : Provider by Fake(offered, trusted = trusted) {
+                override val id = "nord"
+                override fun servers(loc: Location, account: String, limit: Int): List<Server> {
+                    calls += "list $limit"
+                    if (error != null) throw error
+                    return offered
+                }
+                override fun connect(loc: Location, account: String): Link {
+                    if (loc.pinned != null) { calls += "pin"; throw timeout }
+                    calls += "fresh"
+                    return link(a)
+                }
+            }
+            val last = cached?.let { mapOf(LinkPicker.cacheKey(r) to link(it)) }.orEmpty()
+            return LinkPicker.pick(setup(r), emptyMap(), null, emptyMap(), mapOf("nord" to "acc"), last) { nord }.links[r.id]?.server
+        }
+        assertEquals(b, pick(timeout))
+        assertEquals(listOf("list 10"), calls)
+        assertEquals(b, pick(java.net.UnknownHostException(), standard.copy(group = "legacy_standard", protocol = "wireguard_udp")))
+        assertEquals(listOf("list 10"), calls)
+        assertEquals(a, pick(timeout, cached = null))
+        assertEquals(listOf("fresh"), calls)
+        assertEquals(a, pick(timeout, cached = b.copy(ip = "127.0.0.1")))
+        assertEquals(a, pick(timeout, trusted = false))
+        assertEquals(a, pick(timeout, standard.copy(group = "legacy_dedicated_ip")))
+        assertEquals(a, pick(java.io.IOException()))
+        assertEquals(a, pick(null))
+        assertEquals(a, pick(null, offered = listOf(b)))
+        assertEquals(listOf("list 10", "pin", "fresh"), calls)
+        assertNull(pick(AuthException("Refused")))
     }
 
     @Test fun theLastServerIsLeftWhenAvoidedOrTakenByAnotherRoute() {

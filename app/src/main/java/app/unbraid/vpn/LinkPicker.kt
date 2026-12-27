@@ -467,13 +467,22 @@ object LinkPicker {
     /**
      * An unpinned route's last WireGuard server once more, while the provider still lists it among its ten best and it isn't
      * avoided: NordVPN gives an account one key ([Provider.oneKey]), and moving it can leave the tunnel dead for minutes.
-     * Null, also when that fails for any reason but the account, picks as usual.
+     * Null picks as usual. On a Nord timeout that would ask the same endpoint again before using the cached tunnel.
      */
     private fun again(p: Provider, r: Route, acc: String, last: Map<String, Link>, used: Set<String>): Link? {
         if (!p.oneKey || r.loc.pinned != null) return null
-        val id = (last[cacheKey(r)] as? WgLink)?.server?.let(::serverId)?.takeIf { "${p.id}|$it" !in used } ?: return null
+        val cached = last[cacheKey(r)] as? WgLink ?: return null
+        val id = serverId(cached.server)
+        if ("${p.id}|$id" in used) return null
+        val offered = try { p.servers(r.loc, acc, 10) } catch (e: Exception) {
+            if (e is AuthException) throw e
+            if ((e is java.net.SocketTimeoutException || e is java.net.UnknownHostException) &&
+                p.id == "nord" && (r.loc.group == null || r.loc.group == "legacy_standard") && app.unbraid.data.Nord.tech(r.loc) == "wireguard_udp" &&
+                cached.hopEntry == null && Addr.usable(cached) && p.suits(cached.server) && p.trusts(cached, acc)) throw e
+            return null
+        }
         return try {
-            p.servers(r.loc, acc, 10).firstOrNull { serverId(it) == id }?.let { p.connect(r.loc.copy(pinned = it), acc) }
+            offered.firstOrNull { serverId(it) == id }?.let { p.connect(r.loc.copy(pinned = it), acc) }
         } catch (e: Exception) {
             if (e is AuthException) throw e
             null
