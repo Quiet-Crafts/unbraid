@@ -15,6 +15,7 @@ import app.unbraid.data.Socks5Profile
 import app.unbraid.data.SsProfile
 import app.unbraid.data.WgPeer
 import app.unbraid.support.Report
+import app.unbraid.vpn.AfterUpdate
 import app.unbraid.vpn.VpnState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -119,6 +120,19 @@ class ReportTest {
         }
         val dropping = vpn.copy(dropping = setOf("a"))
         assertTrue(Report.build("1", "foss", "17", "Phone", setup, dropping, setup, 20).contains("NordVPN, NL, dropping"))
+    }
+
+    @Test fun anAutomaticStartFailureHasAFixedReasonUntilTheNextStart() {
+        fun report(v: VpnState) = Report.build("1", "foss", "17", "Phone", setup, v, null, null)
+        assertTrue(report(VpnState(error = AfterUpdate.RESUME)).contains("Current error: automatic resume failed"))
+        assertTrue(report(VpnState(error = AfterUpdate.OFF)).contains("Current error: reconnect after update failed"))
+        assertTrue(report(VpnState()).contains("Current error: none"))
+        for (phase in VpnState.Phase.entries) {
+            val text = report(VpnState(phase, alwaysOn = true))
+            val known = phase == VpnState.Phase.On || phase == VpnState.Phase.Paused
+            assertTrue(text.contains("Always-on VPN: " + if (known) "on" else "unknown"))
+            assertTrue(text.contains("Block connections without VPN: " + if (known) "off" else "unknown"))
+        }
     }
 
     @Test fun problemsAndSettings() {

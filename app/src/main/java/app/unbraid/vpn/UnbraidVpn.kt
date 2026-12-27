@@ -996,7 +996,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             Log.e(TAG, "connect: ${logLine(e)}")
             // A setup restored meanwhile refused this one: Android may have the VPN up already, so apps wait for the restored one.
             if (FakePool.waits(lost != null, from, store.restoreGeneration)) lose(Redact.message(e, "Could not connect"))
-            else if (failureNotice != null) { teardown(null); AfterUpdate.tell(this, failureNotice) }
+            else if (failureNotice != null) { teardown(null, reconnect = failureNotice); AfterUpdate.tell(this, failureNotice) }
             else teardown(Redact.message(e, "Could not connect"))
         }
     }
@@ -2468,13 +2468,13 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         running = null; tags = emptyMap(); tunnelDns = emptyMap(); tcpOnly = emptySet()
     }
 
-    /** Caller holds [lock]. */
-    private fun teardown(why: String?) {
+    /** Caller holds [lock]. A failed automatic start has its own [reconnect] notice. */
+    private fun teardown(why: String?, reconnect: String? = null) {
         val error = if (why != null && taken) TAKEN else why // not what failed because of it
         AfterUpdate.off(this)
         cancelResume()
         stopEngine()
-        state.value = VpnState(error = error)
+        state.value = VpnState(error = reconnect ?: error)
         // A failure in the background (resume after a pause, a revoked account) must not pass unnoticed.
         if (error != null) alert(error)
         // The service goes once no command is pending: a connect after this one keeps it and its notification.

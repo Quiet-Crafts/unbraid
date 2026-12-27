@@ -7,6 +7,7 @@ import app.unbraid.data.Providers
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.data.Sites
+import app.unbraid.vpn.AfterUpdate
 import app.unbraid.vpn.VpnState
 
 /**
@@ -67,6 +68,10 @@ object Report {
         val directApps = filtered.keys.count { it !in blockedKin }
         val directSites = if (DIRECT in sites.values) ", Direct websites ${on(directDefault || filtered.isNotEmpty())}" else ""
         val filterKind = when (filter.id) { null -> "off"; Filters.OWN -> "own server"; "nextdns" -> "personal profile"; else -> "public resolver" }
+        fun flag(value: Boolean) = when (vpn.phase) {
+            VpnState.Phase.On, VpnState.Phase.Paused -> on(value)
+            VpnState.Phase.Off, VpnState.Phase.Connecting -> "unknown"
+        }
         return (listOf(
             "unbraid report",
             "App: ${plain(app)} (${plain(flavor)} build)",
@@ -79,8 +84,8 @@ object Report {
             "Local network bypasses the VPN: ${on(s.prefs.lan)}",
             "Protection filter: $filterKind" + if (filter.id == null) "" else
                 " (VPN routes ${on(filter.routes)}, Direct default ${on(directDefault)}, filtered Direct apps: $directApps$directSites)",
-            "Block connections without VPN: ${on(vpn.lockdown)}",
-            "Always-on VPN: ${on(vpn.alwaysOn)}",
+            "Block connections without VPN: ${flag(vpn.lockdown)}",
+            "Always-on VPN: ${flag(vpn.alwaysOn)}",
             "Tailscale: ${on(s.tailscale)}" + vpn.tsState?.takeIf { it in tailscale }?.let { " ($it)" }.orEmpty(),
             "NetBird: ${on(s.netbird)}" + vpn.nb?.state?.takeIf { it in setOf("starting", "running", "failed") }?.let { " ($it${if (vpn.nb?.needsLogin == true) ", needs sign-in" else ""})" }.orEmpty(),
             "Home WireGuard: ${on(s.home.wg != null)}",
@@ -88,7 +93,12 @@ object Report {
             "Local name rules: ${s.prefs.dnsRules.size}", // a count only, never a name, a server or a tunnel
             "",
             "Problems",
-            "Current error: " + if (vpn.error != null) "yes" else "none",
+            "Current error: " + when (vpn.error) {
+                AfterUpdate.RESUME -> "automatic resume failed"
+                AfterUpdate.OFF -> "reconnect after update failed"
+                null -> "none"
+                else -> "yes"
+            },
             "Providers needing sign-in: ${vpn.stuck.values.count { it }}, without a tunnel: ${vpn.stuck.size}",
             "",
             "Routes (default: " + (if (s.defaultRoute == DIRECT) "Direct" else s.routes.indexOfFirst { it.id == s.defaultRoute }.let { if (it >= 0) "#${it + 1}" else "none" }) + ")",
