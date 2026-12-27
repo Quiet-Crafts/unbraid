@@ -1018,7 +1018,11 @@ object RestoreTraffic {
         }
         // A name under a Headscale domain you allowed is left out: there the tailnet answers it, not the website's rule.
         val was = Sites.applied(current, reported = current.home.tsSuffixAllowed)
-        val sites = Sites.applied(next, reported = next.home.tsSuffixAllowed).mapNotNull { (site, id) -> was[site]?.let { moved(it, id) } }
+        val now = Sites.applied(next, reported = next.home.tsSuffixAllowed)
+        // A narrower or wider rule covers the same name too: compare by each setup's closest one.
+        fun closest(rules: Map<String, String>, name: String) =
+            generateSequence(name) { it.substringAfter('.', "").ifEmpty { null } }.firstNotNullOfOrNull(rules::get)
+        val sites = (was.keys + now.keys).mapNotNull { site -> closest(was, site)?.let { a -> closest(now, site)?.let { moved(a, it) } } }
         return (listOfNotNull(default) + apps + sites).distinctBy { it.first.source }.map { (from, to) ->
             val main = default?.first?.source == from.source
             val n = apps.count { it.first.source == from.source }
