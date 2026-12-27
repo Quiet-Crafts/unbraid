@@ -291,7 +291,7 @@ class ScreenTextTest {
     @Test fun routeCardWarnings() {
         assertEquals("Doesn't work on this network", routeWarning(stalled = true, notAnswering = true))
         assertEquals("Not answering. Check that its proxy app is running.", routeWarning(stalled = false, notAnswering = true, proxy = true))
-        assertEquals("Not answering. If this file came from a provider, it may have expired: download a new one.", routeWarning(stalled = false, notAnswering = true))
+        assertEquals("Not answering. Check this server or choose Change location.", routeWarning(stalled = false, notAnswering = true))
         assertEquals(null, routeWarning(stalled = false, notAnswering = false))
         assertEquals("home-mac is offline. Tap to choose another exit for this route.", routeWarning(stalled = false, notAnswering = false, offline = "home-mac"))
         assertEquals("Connected · 00:01:02", connectedLabel("00:01:02", 0))

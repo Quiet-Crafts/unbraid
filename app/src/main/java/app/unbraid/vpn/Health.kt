@@ -41,8 +41,11 @@ object Health {
         val failed: Map<String, app.unbraid.data.Route> = emptyMap(),
     )
 
-    /** What of route [r] its check is about: everything but its colour. */
-    fun checkedAs(r: app.unbraid.data.Route) = r.copy(hue = 0)
+    /** What of route [r] its check is about: everything but its colour and the label of its own server. */
+    fun checkedAs(r: app.unbraid.data.Route) = r.copy(
+        hue = 0, wg = r.wg?.copy(name = ""), ovpn = r.ovpn?.copy(name = ""), ss = r.ss?.copy(name = ""),
+        relay = r.relay?.copy(name = ""), socks5 = r.socks5?.copy(name = ""),
+    )
 
     /** Route [r], as saved now, is the one [p] holds an answer for. */
     fun answered(p: Passed, r: app.unbraid.data.Route) = eligible(r) && p.routes[r.id] == checkedAs(r)

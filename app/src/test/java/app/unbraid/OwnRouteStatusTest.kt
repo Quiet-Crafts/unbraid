@@ -1,0 +1,90 @@
+package app.unbraid
+
+import app.unbraid.data.OvpnProfile
+import app.unbraid.data.Route
+import app.unbraid.data.Server
+import app.unbraid.data.Setup
+import app.unbraid.ui.currentExitReport
+import app.unbraid.ui.defaultAlert
+import app.unbraid.ui.failedExits
+import app.unbraid.ui.ownFailures
+import app.unbraid.ui.ownWarning
+import app.unbraid.ui.publishExits
+import app.unbraid.ui.recoveredExit
+import app.unbraid.vpn.ExitCheck
+import app.unbraid.vpn.ExitReport
+import app.unbraid.vpn.Health
+import app.unbraid.vpn.VpnState
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class OwnRouteStatusTest {
+    private val own = Route("one", ovpn = OvpnProfile("Home", "remote 192.0.2.1 443"), checkInternet = true)
+    private val other = Route("two", ovpn = OvpnProfile("Work", "remote 192.0.2.2 443"), checkInternet = true)
+    private val running = Setup(routes = listOf(own, other), defaultRoute = own.id, apps = mapOf("app" to other.id))
+    private val servers = running.routes.associate { it.id to Server(it.name, it.name, "", "", 0) }
+    private val checked = running.routes.associate { it.id to listOf(it.id) }
+    private val missed = checkNotNull(Health.round(null, 2, 11L, checked, setOf(own.id), running::route))
+    private val down = VpnState(VpnState.Phase.On, engine = 2, servers = servers, notAnswering = setOf(own.id), passed = missed)
+
+    @Test fun onlyAConfirmedFailureOfTheCurrentExitCounts() {
+        fun failed(v: VpnState = down, s: Setup = running, net: Long? = 11L) = ownFailures(v, s, net)
+        assertEquals(setOf(own.id), failed())
+        assertTrue(failed(down.copy(notAnswering = emptySet())).isEmpty())
+        assertTrue(failed(down.copy(passed = null)).isEmpty())
+        assertTrue(failed(down.copy(phase = VpnState.Phase.Paused)).isEmpty())
+        assertTrue(failed(down.copy(servers = servers - own.id)).isEmpty())
+        assertTrue(failed(down.copy(engine = 3)).isEmpty())
+        assertTrue(failed(net = 12L).isEmpty())
+        assertTrue(failed(down.copy(passed = missed.copy(net = 0L)), net = 0L).isEmpty())
+        assertTrue(failed(s = running.copy(defaultRoute = other.id)).isEmpty())
+        val disabled = own.copy(checkInternet = false)
+        val sample = missed.copy(failed = mapOf(own.id to Health.checkedAs(disabled)))
+        assertTrue(failed(down.copy(passed = sample), running.copy(routes = listOf(disabled))).isEmpty())
+        val renamed = own.copy(ovpn = own.ovpn?.copy(name = "New name"))
+        assertEquals(setOf(own.id), failed(s = running.copy(routes = listOf(renamed))))
+        assertTrue(ownWarning(true, renamed, failed(), down))
+        val replacement = own.copy(ovpn = other.ovpn)
+        assertTrue(failed(s = running.copy(routes = listOf(replacement))).isEmpty())
+        assertFalse(ownWarning(true, replacement, failed(), down))
+        assertFalse(ownWarning(false, own, failed(), down))
+    }
+
+    @Test fun onlyTheLiveDefaultChangesTheHeader() {
+        val failed = ownFailures(down, running, 11L)
+        val warning = ownWarning(true, own, failed, down)
+        assertTrue(warning)
+        assertFalse(ownWarning(true, other, failed, down))
+        assertEquals("VPN on" to "⚠ Default route isn’t answering", defaultAlert(own.id, running, warning, null))
+        assertNull(defaultAlert(own.id, running, warning, "Changing Mullvad location…"))
+        val exception = running.copy(defaultRoute = other.id, apps = mapOf("app" to own.id))
+        assertEquals(failed, ownFailures(down, exception, 11L))
+        assertNull(defaultAlert(own.id, exception, warning, null))
+        assertNull(defaultAlert(other.id, exception, ownWarning(true, other, failed, down), null))
+    }
+
+    @Test fun retireTheCachedAddressAndRejectALateAnswerUntilRecovery() = runBlocking {
+        val cached = servers.mapValues { (id, server) -> ExitReport(if (id == own.id) "192.0.2.10" else "192.0.2.20", 1L, 2, server, 11L) }
+        val hidden = failedExits(down, running, 11L)
+        assertNull(currentExitReport(cached[own.id], down, own.id, 11L, own.id in hidden))
+        assertEquals(cached[other.id], currentExitReport(cached[other.id], down, other.id, 11L, other.id in hidden))
+        var exits = cached
+        suspend fun reply(v: VpnState, address: String) {
+            ExitCheck.ask(mapOf(own.id to "tunnel"), request = { _, _ -> address }) { _, ids, ip ->
+                exits = publishExits(exits, ids.associateWith { ExitReport(ip, 2L, 2, servers[it], 11L) }, v, running, 11L)
+            }
+        }
+        reply(down, "192.0.2.11")
+        assertEquals(cached - own.id, exits)
+        val recovered = down.copy(passed = Health.round(missed, 2, 11L, checked, emptySet(), running::route))
+        assertTrue(failedExits(recovered, running, 11L).isEmpty())
+        assertTrue(recoveredExit(missed, recovered.passed, exits))
+        reply(recovered, "192.0.2.12")
+        assertEquals("192.0.2.12", currentExitReport(exits[own.id], recovered, own.id, 11L, false)?.ip)
+        assertEquals(cached[other.id], exits[other.id])
+    }
+}

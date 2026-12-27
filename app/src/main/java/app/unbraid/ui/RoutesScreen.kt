@@ -122,6 +122,7 @@ import app.unbraid.data.Server
 import app.unbraid.data.Sites
 import app.unbraid.data.WgPeer
 import app.unbraid.vpn.ExitReport
+import app.unbraid.vpn.Health
 import app.unbraid.vpn.UnbraidVpn
 import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.VpnState.Phase
@@ -198,8 +199,7 @@ internal fun routeWarning(stalled: Boolean, notAnswering: Boolean, offline: Stri
     nbFailed -> "NetBird couldn't connect. This route is offline. Check NetBird in Settings."
     stalled -> "Doesn't work on this network"
     notAnswering && proxy -> "Not answering. Check that its proxy app is running."
-    // Own servers only: a provider's downloaded file (PureVPN's, unused for a while) may simply have expired.
-    notAnswering -> "Not answering. If this file came from a provider, it may have expired: download a new one."
+    notAnswering -> "Not answering. Check this server or choose Change location."
     else -> null
 }
 
@@ -224,9 +224,25 @@ internal fun mullvadFailures(vpn: VpnState, running: Setup?, net: Long?): Set<St
     if (running == null || running.disguise(Mullvad.id) != "shadowsocks" || vpn.phase != Phase.On) return emptySet()
     val checked = vpn.passed?.takeIf { it.engine == vpn.engine && it.net == net && it.net != 0L } ?: return emptySet()
     return running.activeRoutes.filter { route ->
-        route.id in vpn.servers && !route.imported && route.loc.provider == Mullvad.id && app.unbraid.vpn.Health.failed(checked, route)
+        route.id in vpn.servers && !route.imported && route.loc.provider == Mullvad.id && Health.failed(checked, route)
     }.mapTo(HashSet()) { it.id }
 }
+
+/** A missed check alone can mean the phone lost service. Wait for the service to confirm the failure. */
+internal fun ownFailures(vpn: VpnState, running: Setup?, net: Long?): Set<String> {
+    if (running == null || vpn.phase != Phase.On || vpn.notAnswering.isEmpty()) return emptySet()
+    val checked = vpn.passed?.takeIf { it.engine == vpn.engine && it.net == net && it.net != 0L } ?: return emptySet()
+    return running.activeRoutes.filter { route ->
+        route.imported && route.id in vpn.servers && route.id in vpn.notAnswering && Health.failed(checked, route)
+    }.mapTo(HashSet()) { it.id }
+}
+
+/** A draft or a replacement under the same id has no warning from the running tunnel. */
+internal fun ownWarning(lit: Boolean, route: Route?, failed: Set<String>, vpn: VpnState) =
+    lit && route != null && route.id in failed && vpn.passed?.let { Health.failed(it, route) } == true
+
+internal fun defaultAlert(id: String, running: Setup?, failed: Boolean, notice: String?) =
+    if (failed && id == running?.defaultRoute && notice == null) "VPN on" to "⚠ Default route isn’t answering" else null
 
 /**
  * Whether route [route], as saved now, is a Mullvad route whose location was changed from [previous], the route the
@@ -447,10 +463,12 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     val exits by ui.exits.collectAsStateWithLifecycle()
     // The network the phone is on: a report holds only for the network it was asked on too.
     val net by app.unbraid.vpn.AutoSwitch.net.collectAsStateWithLifecycle()
-    // Mullvad routes whose tunnel stopped answering on this network: not asked, and no address of theirs shows.
+    // Tunnels that stopped answering on this network: not asked, and no address of theirs shows.
     val running = UnbraidVpn.running
     val failedMullvad = mullvadFailures(vpn, running, net?.id)
-    val failedExits = failedMullvad + offlineTsExits(vpn, running)
+    val failedOwn = ownFailures(vpn, running, net?.id)
+    val failedExits = failedMullvad + failedOwn + offlineTsExits(vpn, running)
+    val defaultFailed = ownWarning(lit, setup.route(shown.defaultRoute), failedOwn, vpn)
     val changedMullvad: Set<String> = if (!lit) emptySet() else
         shown.activeRoutes.mapNotNullTo(HashSet()) { saved -> saved.id.takeIf { mullvadLocationChanging(saved, running?.route(saved.id)) } }
     val pendingMullvad = if (vpn.refused == setup.hashCode()) emptySet() else changedMullvad
@@ -550,6 +568,15 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     } else Box(Modifier.fillMaxSize().background(Ink.ground)) {
         val currentWifiLine = rememberCurrentWifiLine(setup, on, net, resumed)
         val fabEnd = LocalConfiguration.current.run { routesFabEndClearance(screenWidthDp, screenHeightDp, fontScale) }
+        val notice = switching?.let { "To $it · apps reconnect for a moment" } ?: shownError ?: settingUp.takeIf { it.isNotEmpty() }?.let { ps ->
+            "${ps.joinToString(" and ") { Providers.get(it)?.name ?: it }} is setting up your key. Its routes can take a minute to work"
+        } ?: when {
+            !on -> null
+            failedMullvad.isNotEmpty() -> if (failedMullvad.size == 1) "A Mullvad route isn't answering" else "Mullvad routes aren't answering"
+            pendingMullvad.isNotEmpty() -> "Changing Mullvad location…"
+            else -> null
+        }
+        val alert = defaultAlert(shown.defaultRoute, running, defaultFailed, notice)
         BackHandler(adding) { adding = false }
         Box(Modifier.padding(end = fabEnd.dp).then(if (adding) Modifier.clearAndSetSemantics {} else Modifier)) {
             Screen(
@@ -558,16 +585,12 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                 overline = "",
                 overlineContent = { Status(vpn, switching != null, setup.activeRoutes.count { exitDown(vpn, it) }) },
                 title = if (switching != null) "Switching" else when (vpn.phase) {
-                    Phase.On -> if (setup.directOnly(vpn.tsState in TS_DOWN, wifi.paused)) "Connected" else "Protected"
+                    Phase.On -> alert?.first ?: if (setup.directOnly(vpn.tsState in TS_DOWN, wifi.paused)) "Connected" else "Protected"
                     Phase.Paused -> "Paused"; Phase.Connecting -> "Connecting"; Phase.Off -> "Unprotected"
                 },
                 subColor = if (vpn.error != null) Ink.bad else Ink.dim,
-                sub = switching?.let { "To $it · apps reconnect for a moment" } ?: shownError ?: settingUp.takeIf { it.isNotEmpty() }?.let { ps -> "${ps.joinToString(" and ") { Providers.get(it)?.name ?: it }} is setting up your key. Its routes can take a minute to work" } ?: when (vpn.phase) {
-                    Phase.On -> when {
-                        failedMullvad.isNotEmpty() -> if (failedMullvad.size == 1) "A Mullvad route isn't answering" else "Mullvad routes aren't answering"
-                        pendingMullvad.isNotEmpty() -> "Changing Mullvad location…"
-                        else -> "Tap to pause or disconnect"
-                    }
+                sub = notice ?: when (vpn.phase) {
+                    Phase.On -> alert?.second ?: "Tap to pause or disconnect"
                     Phase.Paused -> if (vpn.lockdown) "Apps are offline (Block connections without VPN) · tap to resume" else "Apps skip the VPN · tap to resume"
                     Phase.Connecting -> "Setting up your routes"
                     Phase.Off -> "Tap to connect"
@@ -663,7 +686,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                             ui, setup, displayed, live, if (hideApps || !disclosed) emptyList() else defaultPkgs, labels, lit, RoundedCornerShape(24.dp),
                             exit = exitOf(shown.defaultRoute)?.takeIf { !exitDown(vpn, route) }?.let { it to pendingOf(it) },
                             keyNote = keyNote(route),
-                            warning = nbSignInWarning(shown.home, route, vpn.nb.takeIf { lit }) ?: routeWarning(lit && shown.defaultRoute in vpn.stalled, lit && shown.defaultRoute in vpn.notAnswering, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null, lit && nbFailed(vpn, route), lit && tsDown(vpn, route), exitGone(vpn, route)?.takeIf { lit }) ?: mullvadWarning(shown.defaultRoute),
+                            warning = nbSignInWarning(shown.home, route, vpn.nb.takeIf { lit }) ?: routeWarning(lit && shown.defaultRoute in vpn.stalled, defaultFailed, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null, lit && nbFailed(vpn, route), lit && tsDown(vpn, route), exitGone(vpn, route)?.takeIf { lit }) ?: mullvadWarning(shown.defaultRoute),
                             appsLabel = defaultLabel(defaultPkgs.size.takeIf { disclosed && !hideApps }, chosenDefault),
                             meta = displayed?.let { place(it, live, setup.routes) } ?: "No VPN for these apps",
                             outline = tint ?: Ink.line, soft = tint?.copy(alpha = 0.12f)?.compositeOver(Ink.surface),
@@ -695,7 +718,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                         ui, setup, route?.let(::placeRoute), live, byRoute[id].orEmpty(), labels, lit, groupShape(i, exceptions.size), sites = sitesBy[id].orEmpty(), hideApps = hideApps,
                         exit = if (route == null || exitDown(vpn, route)) null else exitOf(id)?.let { it to pendingOf(it) },
                         keyNote = keyNote(route),
-                        warning = nbSignInWarning(shown.home, route, vpn.nb.takeIf { lit }) ?: routeWarning(lit && id in vpn.stalled, lit && id in vpn.notAnswering, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null, lit && nbFailed(vpn, route), lit && tsDown(vpn, route), exitGone(vpn, route)?.takeIf { lit }) ?: mullvadWarning(id), blocked = id == BLOCK,
+                        warning = nbSignInWarning(shown.home, route, vpn.nb.takeIf { lit }) ?: routeWarning(lit && id in vpn.stalled, ownWarning(lit, route, failedOwn, vpn), offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null, lit && nbFailed(vpn, route), lit && tsDown(vpn, route), exitGone(vpn, route)?.takeIf { lit }) ?: mullvadWarning(id), blocked = id == BLOCK,
                     ) { sheet = id } }
                 }
                 if (hideApps) item(key = "verifyApps") {
@@ -783,7 +806,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                     if (shown.route(id)?.let { it.ss?.plugin != null || it.socks5?.allowUdp == false } == true) SheetNote("Calls and other UDP traffic don't go through this server.", sub = true)
                     // An own server may not reach the internet by design (a home network only): its check is the user's call.
                     setup.route(id)?.takeIf { draft == null && (it.wg != null || it.ovpn != null || it.ss != null || it.relay != null || it.socks5 != null) }?.let { r ->
-                        SheetSwitch("Check internet access", if (lit && id in vpn.notAnswering && setup.servers.any { it.id == r.own && it.plainWireGuard && !it.junkPackets }) "Not answering. Try Junk packets in this server's settings." else "Shows Not answering when this server stops reaching the internet. Turn off for a server that only reaches a private network.", r.checksInternet) { ui.setCheckInternet(id, it) }
+                        SheetSwitch("Check internet access", if (ownWarning(lit, r, failedOwn, vpn) && setup.servers.any { it.id == r.own && it.plainWireGuard && !it.junkPackets }) "Not answering. Try Junk packets in this server's settings." else "Shows Not answering when this server stops reaching the internet. Turn off for a server that only reaches a private network.", r.checksInternet) { ui.setCheckInternet(id, it) }
                     }
                     if (draft == null && id != setup.defaultRoute) {
                         SheetAction("Make default") { act { makeDefault(id) } }
