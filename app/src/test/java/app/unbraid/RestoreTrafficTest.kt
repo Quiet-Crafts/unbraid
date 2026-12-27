@@ -522,6 +522,19 @@ class RestoreTrafficTest {
         assertTrue(notes(here, on("b", "exit-home", "100.101.102.103")).none { "device:" in it })
     }
 
+    /** A setup that holds two devices of one network uses the default route's: only the blocked one is left out. */
+    @Test fun aSecondExitDeviceDoesNotHideTheOneTheDefaultMovesTo() {
+        fun on(vararg r: Route, apps: Map<String, String> = emptyMap()) = Setup(routes = r.toList(), defaultRoute = r.first().id, apps = apps)
+        fun said(a: Setup, b: Setup) = notes(a, b).filter { "device:" in it }
+        val home = on(Route("a", nbExit = "exit-home", nbName = "home"))
+        val two = on(Route("b", nbExit = "exit-office", nbName = "office"), Route("c", nbExit = "exit-lab", nbName = "lab"), apps = mapOf("org.a" to "c"))
+        assertEquals(listOf("The default route exits through another NetBird device: office instead of home."), said(home, two))
+        assertEquals(listOf("The default route exits through another NetBird device: home instead of office."), said(two, home))
+        val nas = on(Route("a", tsExit = "100.101.102.103", tsName = "nas"))
+        val both = on(Route("b", tsExit = "100.101.102.104", tsName = "box"), Route("c", tsExit = "100.101.102.105", tsName = "lab"), apps = mapOf("org.a" to "c"))
+        assertEquals(listOf("The default route exits through another Tailscale device: box instead of nas."), said(nas, both))
+    }
+
     /** Two phones' own Tailscale routes have their own ids: what used one device and will use another is still said. */
     @Test fun aTailscaleExitOnAnotherPhonesRouteIsSaid() {
         val nas = Route("t", tsExit = "100.101.102.103", tsName = "nas")

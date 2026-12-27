@@ -995,11 +995,10 @@ object RestoreTraffic {
      * NetBird goes by network id. On Tailscale only two addresses, or two names, that can't be one device count.
      */
     private fun movedExits(current: Setup, next: Setup, kin: (String) -> Set<String>): List<String> {
-        // Find each network's one active exit once per setup, not once per app and website.
+        // Each network's one node in use, found once per setup and not once per app and website. Routes on another node are blocked.
         fun exits(s: Setup): Map<String, Route> {
-            val active = s.activeRoutes.filter { it.meshExit && it.via == null }.groupBy { it.source }
-            return active.values.filter { rs -> rs.map { it.tsExit ?: it.nbExit }.distinct().size == 1 }
-                .flatten().associateBy { it.id }
+            val blocked = Compiler.otherNodes(s)
+            return s.activeRoutes.filter { it.meshExit && it.via == null && it.id !in blocked }.associateBy { it.id }
         }
         val before = exits(current)
         val after = exits(next)
