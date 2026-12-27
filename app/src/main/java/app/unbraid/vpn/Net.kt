@@ -16,6 +16,7 @@ import io.nekohasekai.libbox.ExchangeContext
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.LocalDNSTransport
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.net.NetworkInterface
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -40,6 +41,11 @@ internal fun AtomicReference<InterfaceUpdateListener?>.detach(
 
 /** Tracks the underlying (non-VPN) default network and tells sing-box which interface to bind to. */
 class NetMonitor(private val cm: ConnectivityManager) : ConnectivityManager.NetworkCallback() {
+    companion object {
+        /** The followed network if Android asks for a Wi-Fi sign-in there. */
+        internal val wifiSignInOn = MutableStateFlow<Long?>(null)
+    }
+
     @Volatile var network: Network? = null
         private set
     private val listener = AtomicReference<InterfaceUpdateListener?>()
@@ -79,7 +85,7 @@ class NetMonitor(private val cm: ConnectivityManager) : ConnectivityManager.Netw
         )
     }
 
-    fun stop() { handler.removeCallbacks(lose); runCatching { cm.unregisterNetworkCallback(this) }; AutoSwitch.unwatched() }
+    fun stop() { handler.removeCallbacks(lose); runCatching { cm.unregisterNetworkCallback(this) }; AutoSwitch.unwatched(); wifiSignInOn.value = null }
 
     fun quit() { stop(); thread.quitSafely() }
 
@@ -129,6 +135,7 @@ class NetMonitor(private val cm: ConnectivityManager) : ConnectivityManager.Netw
         pendingCapabilities = null
         pendingLink = null
         network = n
+        wifiSignInOn.value = null
         // Profiles and trusted Wi-Fi must stop using the previous handle immediately.
         AutoSwitch.seen(profileNet(n.networkHandle))
         if (networkMoved(was?.networkHandle, n.networkHandle)) onNetworkMoved?.invoke()
@@ -144,6 +151,7 @@ class NetMonitor(private val cm: ConnectivityManager) : ConnectivityManager.Netw
     override fun onLost(n: Network) {
         if (n != network || n == lost) return
         lost = n
+        wifiSignInOn.value = null
         AutoSwitch.lost(n.networkHandle)
         handler.postDelayed(lose, 3_000)
     }
@@ -151,6 +159,7 @@ class NetMonitor(private val cm: ConnectivityManager) : ConnectivityManager.Netw
     // The VPN itself is never metered (Android would warn about every app); a combined speed test asks first on a metered one.
     override fun onCapabilitiesChanged(n: Network, caps: NetworkCapabilities) {
         if (n != network || n == lost) return
+        wifiSignInOn.value = wifiSignInNetwork(n.networkHandle, caps::hasTransport, caps::hasCapability)
         UnbraidVpn.metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
         if (UnbraidVpn.metered) app.unbraid.stats.SpeedTest.onMetered()
         AutoSwitch.seen(link(n, caps).net)
@@ -251,6 +260,15 @@ internal fun own(active: Boolean, default: Link?, all: List<Link>) = choose(defa
 
 /** Whether the followed network handle changed ([was] → [now]); false when equal, including both null. */
 internal fun networkMoved(was: Long?, now: Long?): Boolean = was != now
+
+/** An unvalidated connection alone says nothing about a sign-in. */
+internal fun wifiSignInNetwork(handle: Long, hasTransport: (Int) -> Boolean, hasCapability: (Int) -> Boolean) =
+    handle.takeIf {
+        hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) &&
+            !hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+            hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) && !hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+            hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+    }
 
 /** Only a transition on an already confirmed network. A handoff has its own retry. */
 internal fun gainedValidation(was: Long?, now: Long, before: Boolean?, after: Boolean) =

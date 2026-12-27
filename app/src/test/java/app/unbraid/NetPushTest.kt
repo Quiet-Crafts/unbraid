@@ -1,8 +1,10 @@
 package app.unbraid
 
+import android.net.NetworkCapabilities
 import app.unbraid.vpn.InterfacePush
 import app.unbraid.vpn.gainedValidation
 import app.unbraid.vpn.netMoved
+import app.unbraid.vpn.wifiSignInNetwork
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -70,6 +72,34 @@ class NetPushTest {
         assertEquals(1, deliveries)
         assertFalse(gainedValidation(null, 101L, null, true))
         assertFalse(gainedValidation(101L, 102L, false, true))
+    }
+
+    @Test fun wifiSignInNeedsAPortalAndEndsOnValidationOrWhenThePortalGoesAway() {
+        val caps = mutableSetOf(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        fun signIn() = wifiSignInNetwork(101L, { it == NetworkCapabilities.TRANSPORT_WIFI }, caps::contains)
+        assertNull(signIn()) // not validated yet
+        caps += NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL
+        assertEquals(101L, signIn())
+        caps += NetworkCapabilities.NET_CAPABILITY_VALIDATED
+        assertNull(signIn())
+        caps -= NetworkCapabilities.NET_CAPABILITY_VALIDATED
+        assertEquals(101L, signIn())
+        caps -= NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL
+        assertNull(signIn())
+    }
+
+    @Test fun aVpnOverWifiAndOtherTransportsNeverAskForAWifiSignIn() {
+        val wifi = NetworkCapabilities.TRANSPORT_WIFI
+        val cell = NetworkCapabilities.TRANSPORT_CELLULAR
+        val caps = mutableSetOf(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+        fun signIn(vararg transports: Int) = wifiSignInNetwork(101L, transports::contains, caps::contains)
+        assertNull(signIn(wifi))
+        caps += NetworkCapabilities.NET_CAPABILITY_NOT_VPN
+        assertNull(signIn(wifi, NetworkCapabilities.TRANSPORT_VPN))
+        assertNull(signIn(NetworkCapabilities.TRANSPORT_ETHERNET))
+        assertNull(signIn(cell))
+        assertNull(signIn(cell, wifi))
+        assertEquals(101L, signIn(wifi))
     }
 
     /**
