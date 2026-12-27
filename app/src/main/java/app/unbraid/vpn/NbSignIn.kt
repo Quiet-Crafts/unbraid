@@ -122,5 +122,5 @@ object NbSignIn {
 
     /** What the server or the network said, at the end of the engine's [error]. */
     internal fun reason(error: String) = Redact.clean(error.substringAfterLast("desc = ").removePrefix("sign in: ").trim().trimEnd(':'))
-        .let { if ("setup key" in it) "the server refused this setup key" else it }
+        .let { if (Regex("setup key (is|was|has) ").containsMatchIn(it)) "the server refused this setup key" else it }
 }
