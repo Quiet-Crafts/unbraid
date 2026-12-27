@@ -468,7 +468,8 @@ The update check sends only the app's name and version. [When it runs and how to
 
 If you use NetBird, unbraid connects to its management server (NetBird's or your own), and to the signal, relay and
 STUN servers that one names. As NetBird's own app does, it tells the management server this phone's name there, its
-maker and model, its Android, kernel and NetBird versions. For a browser sign-in with a device code, unbraid
+maker and model, its Android, kernel and NetBird versions. It doesn't report your traffic or usage timings, also when
+the server asks for them. For a browser sign-in with a device code, unbraid
 contacts the identity provider over your phone's normal connection to get the code and check for approval, even
 before you open the sign-in page. Once you open it and until sign-in ends, for ten minutes at most, the sign-in host
 and the NetBird server skip a NetBird exit in every app. If you let your browser connect directly, all its tabs use
