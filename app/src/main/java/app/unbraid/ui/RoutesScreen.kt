@@ -236,8 +236,12 @@ internal fun mullvadLocationChanging(route: Route?, previous: Route?): Boolean =
 internal fun currentExitReport(report: ExitReport?, vpn: VpnState, id: String, net: Long?, hidden: Boolean): ExitReport? =
     report?.takeIf { !hidden && vpn.phase == Phase.On && it.engine == vpn.engine && it.server == vpn.servers[id] && it.net == net }
 
-/** Said before a route goes that [n] websites are set to: they go with their app again. Null for none. */
-internal fun sitesLose(n: Int) = when (n) { 0 -> null; 1 -> "1 website on it goes with its app again."; else -> "$n websites on it go with their app again." }
+/** Removing routes affects every profile. Count the one in use only once. */
+internal fun Setup.removedSiteCount(gone: Set<String>) = sites.values.count { it in gone } +
+    profiles.filter { it.name != profile }.sumOf { p -> p.sites.values.count { it in gone } }
+
+internal fun sitesLose(n: Int) = if (n == 0) null else
+    "${if (n == 1) "1 website rule is" else "$n website rules are"} removed. A broader rule like Direct or Block takes over. Otherwise the app's route applies."
 
 internal fun missingSitesText(n: Int) =
     "${if (n == 1) "1 website is on a route that no longer exists, so it's" else "$n websites are on a route that no longer exists, so they're"} blocked. Remove ${if (n == 1) "it" else "them"}, or choose a route on Apps."
@@ -808,7 +812,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     removing?.let { id ->
         val others = setup.saved.filter { p -> p.name != setup.profile && id in p.own }.map { it.name }
         Prompt("Remove ${setup.route(id)?.name ?: "this route"}?", "Remove", { removing = null; ui.removeRoute(id)?.let(refuse) }, { removing = null }, danger = true) {
-            Text(removeText(setup.apps.values.count { it == id }, others, setup.sites.values.count { it == id }), style = Type.sub)
+            Text(removeText(setup.apps.values.count { it == id }, others, setup.removedSiteCount(setOf(id))), style = Type.sub)
         }
     }
     dropping?.let { id ->

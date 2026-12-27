@@ -23,6 +23,7 @@ import app.unbraid.ui.emptySites
 import app.unbraid.ui.shownSites
 import app.unbraid.ui.missingSitesText
 import app.unbraid.ui.removeText
+import app.unbraid.ui.removedSiteCount
 import app.unbraid.ui.siteError
 import app.unbraid.ui.siteState
 import app.unbraid.ui.sitesNote
@@ -361,10 +362,20 @@ class SitesTest {
         assertEquals("example.com", appsLabel(emptyList(), emptyMap(), listOf("example.com")))
         assertEquals("3 apps · 1 website", appsLabel(listOf("a", "b", "c"), emptyMap(), listOf("example.com")))
         assertEquals("4 websites", appsLabel(emptyList(), emptyMap(), listOf("a.com", "b.com", "c.com", "d.com")))
-        assertEquals("No app chose it. 1 website on it goes with its app again. You can add the route again, but not those choices.", removeText(0, emptyList(), 1))
-        assertEquals("No app in Work chose it. 2 websites on it go with their app again. The route stays for other profiles.", dropText("Work", 0, sites = 2))
+        val next = "A broader rule like Direct or Block takes over. Otherwise the app's route applies."
+        assertEquals("No app chose it. 1 website rule is removed. $next You can add the route again, but not those choices.", removeText(0, emptyList(), 1))
+        assertEquals("No app in Work chose it. 2 website rules are removed. $next The route stays for other profiles.", dropText("Work", 0, sites = 2))
         assertEquals("1 website is on a route that no longer exists, so it's blocked. Remove it, or choose a route on Apps.", missingSitesText(1))
         assertEquals("Netherlands · 1 app elsewhere · 3 websites", summary(setup, Profile("P", "nl", setup.apps, sites = setup.sites)))
+    }
+
+    @Test fun removalCountsEachWebsiteRuleOnceAcrossProfiles() {
+        val live = mapOf("example.com" to DIRECT, "shop.example.com" to "it")
+        val work = Profile("Work", "nl", sites = mapOf("shop.example.com" to "it", "news.example.com" to "us"))
+        val s = setup.copy(profile = "Home", sites = live, profiles = listOf(Profile("Home", "nl", sites = live), work))
+        assertEquals(2, s.removedSiteCount(setOf("it")))
+        assertEquals(3, s.removedSiteCount(setOf("it", "us")))
+        assertEquals(3, s.copy(profile = null, profiles = listOf(work)).removedSiteCount(setOf("it", "us")))
     }
 
     /** The Websites list filters and searches like the Apps list, and groups the same way: other exits A to Z, Direct, then the default. */

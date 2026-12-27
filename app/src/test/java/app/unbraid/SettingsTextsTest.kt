@@ -145,7 +145,9 @@ class SettingsTextsTest {
     @Test fun removingTheServerThatCarriesTheDefaultSaysSo() {
         assertEquals("Home carries your default route. Choose another default route first.", removeServerText(2, CarriesDefault("Home", true, emptyList())))
         assertEquals("It isn't used by any route.", removeServerText(0, null))
-        assertEquals("The routes using it are removed too; their apps follow the default route.", removeServerText(1, null))
+        assertEquals("Its routes are removed. Their apps follow the default route.", removeServerText(1, null))
+        assertEquals("Its routes are removed. Their apps follow the default route. 2 website rules are removed. A broader rule like Direct or Block takes over. Otherwise the app's route applies.",
+            removeServerText(2, null, sites = 2))
     }
 
     /** A refused removal leads to the default picker of the setup that carries it: the one in use, or the saved profile named. */
