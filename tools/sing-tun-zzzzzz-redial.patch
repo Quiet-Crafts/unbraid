@@ -1,9 +1,10 @@
 Changes to sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de (GPL-3.0-or-later),
 made by the unbraid authors on 2026-12-27:
 A fresh SYN on a reset connection goes through policy again. Late data and policy drops stay put.
+Start the UDP port search at the same slot for each peer of a local socket.
 
 diff --git a/flow_dispatch.go b/flow_dispatch.go
-index 88d09ee..07b62aa 100644
+index 88d09ee..0fbd4f7 100644
 --- a/flow_dispatch.go
 +++ b/flow_dispatch.go
 @@ -263,6 +263,10 @@ func (d *ForwardDispatcher) dispatchParsed(packet []byte, parsed forwardPacket,
@@ -17,17 +18,27 @@ index 88d09ee..07b62aa 100644
  	}
  	if loaded {
  		handled := d.handleHit(key, entry, &parsed, packet, now)
+@@ -491,7 +495,7 @@ func (d *ForwardDispatcher) createFlow(packet *forwardPacket, verdict FlowVerdic
+ 	if nat == nil {
+ 		return nil, createFlowUnsupported
+ 	}
+-	selector, reverseKey, allocated := nat.allocateSelector(packet.protocol, portAddress, serverAddress, serverPort, packet.source.Port())
++	selector, reverseKey, allocated := nat.allocateSelector(packet.protocol, portAddress, serverAddress, serverPort, packet.source)
+ 	if !allocated {
+ 		return nil, createFlowExhausted
+ 	}
 diff --git a/flow_redial_test.go b/flow_redial_test.go
 new file mode 100644
-index 0000000..4ee5293
+index 0000000..e94f7a8
 --- /dev/null
 +++ b/flow_redial_test.go
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,103 @@
 +//go:build with_gvisor
 +
 +package tun
 +
 +import (
++	"net/netip"
 +	"testing"
 +
 +	"github.com/sagernet/sing-tun/gtcpip/header"
@@ -70,5 +81,58 @@ index 0000000..4ee5293
 +	d.Dispatch(noticeSegment{flags: header.TCPFlagSyn}.packet(h.key, 0, 0))
 +	if d.table[h.key] != drop {
 +		t.Fatal("SYN displaced a policy drop")
++	}
++}
++
++func TestUDPSocketKeepsPortAcrossPeers(t *testing.T) {
++	for _, test := range []struct{ client, start, count uint16 }{
++		{40000, 0, 0}, {53000, 0, 0}, {40000, 63000, 2536}, {63001, 63000, 2536},
++	} {
++		h := newNoticeTest(t, false)
++		nat := h.dispatcher.natFor(&h.port)
++		nat.selectorStart, nat.selectorCount = test.start, test.count
++		h.key.protocol = uint8(header.UDPProtocolNumber)
++		h.key.source = netip.AddrPortFrom(h.key.source.Addr(), test.client)
++		h.key.destination = netip.MustParseAddrPort("198.51.100.1:3478")
++		mapped := h.install(t, false).reverseKey.destination
++		minimum := max(uint16(natSelectorMin), test.start)
++		if mapped.Port() < minimum || (test.client >= minimum && mapped.Port() != test.client) {
++			t.Fatalf("client %d mapped to %v in range starting at %d", test.client, mapped, minimum)
++		}
++		h.key.destination = netip.MustParseAddrPort("198.51.100.2:41000")
++		if other := h.install(t, false).reverseKey.destination; mapped != other {
++			t.Fatalf("one socket mapped to %v and %v", mapped, other)
++		}
++
++		// The same advertised port admits only peers this socket contacted.
++		for _, peer := range []netip.AddrPort{netip.MustParseAddrPort("198.51.100.2:41001"), h.key.destination} {
++			raw := append(make([]byte, h.writer.ReturnHeadroom()), inUDP(peer, mapped, 8)...)
++			h.dispatcher.returnPath.ReturnPackets([][]byte{raw})
++		}
++		replies := h.writer.forwarded()
++		if len(replies) != 1 {
++			t.Fatalf("got %d replies", len(replies))
++		}
++		reply, ok := parseForwardPacket(replies[0][h.writer.ReturnHeadroom():])
++		if !ok || reply.flowKey() != h.key.reversed() {
++			t.Fatal("reply went to the wrong socket")
++		}
++	}
++}
++
++func TestUDPSocketsSharingAPeerStayDistinct(t *testing.T) {
++	h := newNoticeTest(t, false)
++	nat := h.dispatcher.natFor(&h.port)
++	nat.selectorStart, nat.selectorCount = 63000, 2
++	h.key.protocol = uint8(header.UDPProtocolNumber)
++	h.key.source = netip.MustParseAddrPort("192.0.2.1:63000")
++	first := h.install(t, false)
++	h.key.source = netip.MustParseAddrPort("192.0.2.3:63000")
++	second := h.install(t, false)
++	if first.reverseKey == second.reverseKey || nat.lookup(first.reverseKey) != first || nat.lookup(second.reverseKey) != second {
++		t.Fatal("one socket displaced the other")
++	}
++	if second.reverseKey.destination.Port() != 63001 {
++		t.Fatal("did not take the only free port")
 +	}
 +}

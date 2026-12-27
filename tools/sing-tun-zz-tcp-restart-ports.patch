@@ -1,8 +1,8 @@
 Changes to sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de (GPL-3.0-or-later),
-made by the unbraid authors, last on 2026-12-05:
+made by the unbraid authors, last on 2026-12-27:
 Adds a random per-instance tcpOffset field to portNAT in flow_nat.go (initialized with rand.Uint32N over the
 TCP selector range in newPortNAT) and uses it to offset TCP fallback scans in allocateSelector while still
-visiting every slot in the range. Preferred source ports, UDP, and ICMP fallback selection are unchanged.
+visiting every slot in the range. For UDP, start the fallback scan at the same slot for each peer of a local socket.
 
 Why: After a WireGuard reconnect or tunnel restart rebuilds portNAT, starting TCP fallback port allocation from
 the same initial counter can make new TCP connections collide with tuples the remote peer still holds from an
@@ -12,7 +12,7 @@ offset).
 Tests: TestTCPFallbackVisitsEverySlot, TestTCPFallbackAcrossPortNATs
 
 diff --git a/flow_nat.go b/flow_nat.go
-index 4d2bca3..b46979b 100644
+index 4d2bca3..5aba1a6 100644
 --- a/flow_nat.go
 +++ b/flow_nat.go
 @@ -1,6 +1,7 @@
@@ -45,7 +45,18 @@ index 4d2bca3..b46979b 100644
  	for i := range nat.shards {
  		nat.shards[i].flows = make(map[flowKey]*forwardFlow)
  	}
-@@ -109,9 +114,15 @@ func (n *portNAT) allocateSelector(protocol uint8, portAddress, serverAddress ne
+@@ -100,8 +105,9 @@ func (n *portNAT) selectorRange(protocol uint8) (uint16, uint32) {
+ 	return n.selectorStart, uint32(n.selectorCount)
+ }
+ 
+-func (n *portNAT) allocateSelector(protocol uint8, portAddress, serverAddress netip.Addr, serverPort, clientSelector uint16) (uint16, flowKey, bool) {
++func (n *portNAT) allocateSelector(protocol uint8, portAddress, serverAddress netip.Addr, serverPort uint16, client netip.AddrPort) (uint16, flowKey, bool) {
+ 	rangeStart, rangeCount := n.selectorRange(protocol)
++	clientSelector := client.Port()
+ 	if clientSelector != 0 &&
+ 		clientSelector >= rangeStart && uint32(clientSelector-rangeStart) < rangeCount {
+ 		key := n.reverseKeyFor(protocol, portAddress, serverAddress, serverPort, clientSelector)
+@@ -109,9 +115,18 @@ func (n *portNAT) allocateSelector(protocol uint8, portAddress, serverAddress ne
  			return clientSelector, key, true
  		}
  	}
@@ -53,6 +64,9 @@ index 4d2bca3..b46979b 100644
 +	if protocol == uint8(header.TCPProtocolNumber) {
 +		// Bound the start before scanning so even a wrapping counter visits every slot in a custom range.
 +		offset = offset%rangeCount + n.tcpOffset
++	} else if protocol == uint8(header.UDPProtocolNumber) {
++		// Start at the same slot for every peer of this socket. Each peer still has its own reverse key.
++		offset = n.hasher.Hash32(flowKey{source: client}) % rangeCount
 +	}
  	for range rangeCount {
  		n.counter++
@@ -64,10 +78,10 @@ index 4d2bca3..b46979b 100644
  			return candidate, key, true
 diff --git a/flow_nat_tcp_test.go b/flow_nat_tcp_test.go
 new file mode 100644
-index 0000000..5d74aed
+index 0000000..416a2c9
 --- /dev/null
 +++ b/flow_nat_tcp_test.go
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,82 @@
 +package tun
 +
 +import (
@@ -99,16 +113,16 @@ index 0000000..5d74aed
 +					nat.insert(nat.reverseKeyFor(tcp, local, remote, 443, start+index), &forwardFlow{})
 +				}
 +			}
-+			port, key, ok := nat.allocateSelector(tcp, local, remote, 443, 80)
++			port, key, ok := nat.allocateSelector(tcp, local, remote, 443, netip.AddrPortFrom(local, 80))
 +			if !ok || port != start+available {
 +				t.Fatalf("width %d: free %d, selected %d, ok %v", width, start+available, port, ok)
 +			}
 +			nat.insert(key, &forwardFlow{})
-+			if _, _, ok := nat.allocateSelector(tcp, local, remote, 443, 80); ok {
++			if _, _, ok := nat.allocateSelector(tcp, local, remote, 443, netip.AddrPortFrom(local, 80)); ok {
 +				t.Fatal("allocated over an occupied tuple")
 +			}
 +			// The same translated source is still free to another remote port.
-+			if p, _, ok := nat.allocateSelector(tcp, local, remote, 444, port); !ok || p != port {
++			if p, _, ok := nat.allocateSelector(tcp, local, remote, 444, netip.AddrPortFrom(local, port)); !ok || p != port {
 +				t.Fatal("distinct destination lost its preferred port")
 +			}
 +		}
@@ -126,23 +140,25 @@ index 0000000..5d74aed
 +		}
 +		// Control the offset on each new map. Two real starts can legitimately draw the same value.
 +		nat.tcpOffset = offset
-+		port, preferred, ok := nat.allocateSelector(tcp, local, remote, 443, 55003)
++		port, preferred, ok := nat.allocateSelector(tcp, local, remote, 443, netip.AddrPortFrom(local, 55003))
 +		if !ok || port != 55003 || nat.counter != 0 {
 +			t.Fatal("free preferred source consumed a fallback")
 +		}
 +		nat.insert(preferred, &forwardFlow{})
 +		want := uint16(55000 + (offset+1)%7)
-+		port, _, ok = nat.allocateSelector(tcp, local, remote, 443, 55003)
++		port, _, ok = nat.allocateSelector(tcp, local, remote, 443, netip.AddrPortFrom(local, 55003))
 +		if !ok || port != want {
 +			t.Fatalf("offset %d: fallback got %d, want %d", offset, port, want)
 +		}
-+		port, _, ok = nat.allocateSelector(uint8(header.UDPProtocolNumber), local, remote, 443, 80)
-+		if !ok || port != 55002 {
++		port, _, ok = nat.allocateSelector(uint8(header.UDPProtocolNumber), local, remote, 443, netip.AddrPortFrom(local, 80))
++		nat.tcpOffset = (offset + 1) % 7
++		same, _, again := nat.allocateSelector(uint8(header.UDPProtocolNumber), local, remote, 443, netip.AddrPortFrom(local, 80))
++		if !ok || !again || port != same {
 +			t.Fatal("TCP offset changed next UDP fallback")
 +		}
 +		for i, protocol := range []uint8{uint8(header.ICMPv4ProtocolNumber), uint8(header.ICMPv6ProtocolNumber)} {
-+			port, _, ok = nat.allocateSelector(protocol, local, remote, 0, 1)
-+			if !ok || port != uint16(natSelectorMin+3+i) {
++			port, _, ok = nat.allocateSelector(protocol, local, remote, 0, netip.AddrPortFrom(local, 1))
++			if !ok || port != uint16(natSelectorMin+4+i) {
 +				t.Fatal("TCP offset changed echo identifier fallback")
 +			}
 +		}
