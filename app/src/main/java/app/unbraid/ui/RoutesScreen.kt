@@ -446,8 +446,8 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     val testAll by app.unbraid.stats.SpeedTest.all.collectAsStateWithLifecycle()
     val testing = remember(testRun, testAll) { app.unbraid.stats.SpeedTest.testing }
     val life = LocalLifecycleOwner.current
-    var asking by remember(on, vpn.engine, net?.id, failedMullvad, activeIds, testing) { mutableStateOf(on && ui.exitTriesLeft()) }
-    LaunchedEffect(on, vpn.engine, net?.id, failedMullvad, activeIds, testing) {
+    var asking by remember(on, vpn.engine, net?.id, failedMullvad, activeIds, testing, ui.exitRecovery) { mutableStateOf(on && ui.exitTriesLeft()) }
+    LaunchedEffect(on, vpn.engine, net?.id, failedMullvad, activeIds, testing, ui.exitRecovery) {
         if (!on) return@LaunchedEffect
         life.repeatOnLifecycle(Lifecycle.State.STARTED) {
             delay(3_000)

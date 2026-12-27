@@ -1,6 +1,9 @@
 package app.unbraid
 
 import app.unbraid.vpn.Health
+import app.unbraid.vpn.ExitReport
+import app.unbraid.ui.recoveredExit
+import app.unbraid.data.Location
 import app.unbraid.data.Route
 import app.unbraid.data.WgPeer
 import app.unbraid.data.WgLink
@@ -16,6 +19,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HealthTest {
+    @Test fun onlyARecoveredRouteStillMissingItsAddressGetsAnotherExitCheck() {
+        val route = Route("one", Location(provider = "nord"))
+        val routes = mapOf(route.id to route)
+        val failed = Health.Passed(2, 11L, emptyMap(), routes)
+        val passed = Health.Passed(2, 11L, routes)
+        val report = ExitReport(null, 100L, 2, null, 11L)
+        assertTrue(recoveredExit(failed, passed, mapOf(route.id to report)))
+        assertFalse(recoveredExit(passed, passed, emptyMap()))
+        assertFalse(recoveredExit(failed, passed.copy(net = 12L), emptyMap()))
+        assertFalse(recoveredExit(failed, passed.copy(engine = 3), emptyMap()))
+        assertFalse(recoveredExit(failed, passed, mapOf(route.id to report.copy(ip = "192.0.2.1"))))
+    }
+
     private fun blame(down: Set<String>, checked: Set<String>, direct: Boolean): Set<String>? {
         var asked = false
         return runBlocking { Health.blame(down, checked) { asked = true; direct } }.also {

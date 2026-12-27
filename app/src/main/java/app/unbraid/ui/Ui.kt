@@ -64,6 +64,7 @@ import app.unbraid.vpn.NbSignIn
 import app.unbraid.vpn.NbStatus
 import app.unbraid.vpn.UnbraidVpn
 import app.unbraid.vpn.AutoSwitch
+import app.unbraid.vpn.Health
 import app.unbraid.vpn.VpnState
 import io.nekohasekai.libbox.Libbox
 import app.unbraid.vpn.TsLogin
@@ -106,6 +107,11 @@ internal fun mergeUpdates(read: UpdateState, held: UpdateState) =
  * ([available]) and once the terms are accepted. The welcome page asks before that; its check runs on accepting.
  */
 internal fun checkAtOnce(available: Boolean, was: Boolean, now: Boolean, termsOk: Boolean) = available && now && !was && termsOk
+
+/** A route still missing its exit address has just answered on the same engine and network. */
+internal fun recoveredExit(before: Health.Passed?, now: Health.Passed?, exits: Map<String, app.unbraid.vpn.ExitReport>) =
+    before != null && now != null && before.engine == now.engine && before.net == now.net &&
+        now.routes.any { (id, route) -> before.failed[id] == route && exits[id]?.ip == null }
 
 /** A provider's server list being fetched, or why the last fetch failed. None: no fetch under way, the list shown is the latest. */
 sealed interface Fetch {
@@ -426,10 +432,11 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     val exits = MutableStateFlow<Map<String, app.unbraid.vpn.ExitReport>>(emptyMap())
 
     /**
-     * The engine start and network handle that attempts were asked of, and how many: four at most, also when Routes is
-     * opened again. A restart or a new network starts the count over.
+     * Four attempts per engine and network, also when Routes is opened again. A recovered route gets one more.
      */
     @Volatile private var tried: Pair<Pair<Int, Long?>, Int> = (0 to null) to 0
+    var exitRecovery by mutableStateOf(0)
+        private set
 
     /** Whether the engine and network that run now may still be asked. */
     fun exitTriesLeft(): Boolean {
@@ -452,13 +459,19 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         viewModelScope.launch {
             // The failures the answers were retired for, as the last emission found them: only a change asks again.
             var previousFailures = emptySet<String>()
+            var previous: Health.Passed? = null
             combine(vpn, AutoSwitch.net) { v, n -> v to n?.id }.collect { (v, net) ->
                 val failed = mullvadFailures(v, UnbraidVpn.running, net)
+                val checked = v.passed?.takeIf { v.phase == VpnState.Phase.On && it.engine == v.engine && it.net == net }
                 // The count starts over for the engine and network that run now, not for the one an older answer was about.
                 if (failed != previousFailures) {
                     previousFailures = failed
                     tried = (v.engine to net) to 0
+                } else if (tried.second == 4 && tried.first == (v.engine to net) && recoveredExit(previous, checked, exits.value)) {
+                    tried = tried.first to 3
+                    exitRecovery++
                 }
+                previous = checked
                 val running = UnbraidVpn.running?.activeRoutes.orEmpty().mapTo(HashSet()) { it.id }
                 val kept = exits.value.filter { (id, r) -> v.phase == VpnState.Phase.On && r.engine == v.engine && r.net == net && id in running && id !in failed }
                 if (kept.size != exits.value.size) exits.value = kept
