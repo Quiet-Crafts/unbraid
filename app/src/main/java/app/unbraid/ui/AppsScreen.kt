@@ -172,6 +172,16 @@ private fun directLockdown(who: String) =
 internal fun directSheetNote(lockdown: Boolean) =
     (if (lockdown) directLockdown("apps here") else "Apps here skip the VPN.") + " Assign them in Apps."
 
+/** Only when the two Direct choices would put this app on different sides of the VPN. */
+internal fun directChoiceNote(routes: AppRoutes, app: AppInfo, lockdown: Boolean, sharedUid: Boolean): String? {
+    val s = routes.saved
+    val pkg = app.pkg
+    if (lockdown || sharedUid || app.identity == null || routes.profileName != s.profile) return null
+    if (s.defaultRoute != DIRECT || !s.follows(pkg) || s.isProxyApp(pkg) || pkg in s.prefs.filter.apps) return null
+    if (!s.chooseAppRoute(null, pkg, DIRECT, app.identity).outside(pkg)) return null
+    return "‘Follow default’ keeps website rules and home access. Direct takes this app out of $APP."
+}
+
 /** Said under a Direct app's routes, including when apps of its Android user id keep it inside. */
 internal fun outsideNote(s: Setup, pkg: String, lockdown: Boolean, keptBy: List<String> = emptyList(), filterName: String? = null, draft: Boolean = false): String? = when {
     keptBy.isNotEmpty() -> "Shares its Android user id with ${keptBy.joinToString()}, so it can't be Direct on its own: it goes as ${if (keptBy.size == 1) "that app does" else "those apps do"}."
@@ -519,7 +529,15 @@ private fun AppRow(ui: Ui, a: AppInfo, routes: AppRoutes, offered: List<app.unbr
                 Tile(FOLLOW, "Follow default", Icons.layers, d?.let { Ink.route(it.hue) } ?: Ink.direct, tinted = false,
                     sub = followSub(setup), wrap = d?.loc?.pinCity != null).takeIf { setup.defaultRoute.isNotEmpty() },
             ) + routeTiles(setup, offered.filter { it.socks5?.packageName != a.pkg }) + Tile("", "More locations", Icons.more, Ink.dim, tinted = false)
-            RouteTiles(tiles, tickedTile(setup, a.pkg), if (held) "Choose a route below to authorize this installed app." else outsideNote(setup, a.pkg, lockdown, keptBy, filterName, draft) ?: blockNote(BLOCK_NOTE, ui.inbound.collectAsStateWithLifecycle().value.choice, setup.prefs, lockdown).takeIf { explicit == BLOCK }) { id ->
+            val note = when {
+                held -> "Choose a route below to authorize this installed app."
+                explicit == null && !draft && setup.defaultRoute == DIRECT -> remember(routes, a, kin, lockdown) {
+                    directChoiceNote(routes, a, lockdown, kin.isNotEmpty() || ui.sharesUid(a.pkg))
+                }
+                else -> outsideNote(setup, a.pkg, lockdown, keptBy, filterName, draft)
+                    ?: blockNote(BLOCK_NOTE, ui.inbound.collectAsStateWithLifecycle().value.choice, setup.prefs, lockdown).takeIf { explicit == BLOCK }
+            }
+            RouteTiles(tiles, tickedTile(setup, a.pkg), note) { id ->
                 when (id) { "" -> ui.appPicker(a, routes.profileName)?.let(openPicker); FOLLOW -> ui.followDefault(a, routes.profileName); else -> ui.assign(a.pkg, id, a.identity?.current, routes.profileName) }
             }
         }

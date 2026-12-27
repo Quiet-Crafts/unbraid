@@ -3,6 +3,7 @@ package app.unbraid
 import app.unbraid.data.AppIdentity
 import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
+import app.unbraid.data.Filter
 import app.unbraid.data.Location
 import app.unbraid.data.Prefs
 import app.unbraid.data.Profile
@@ -22,12 +23,15 @@ import app.unbraid.ui.appRouteLabels
 import app.unbraid.ui.appRowChoice
 import app.unbraid.ui.appRuleSummary
 import app.unbraid.ui.appRules
+import app.unbraid.ui.chooseAppRoute
+import app.unbraid.ui.directChoiceNote
 import app.unbraid.ui.duplicateAppLabels
 import app.unbraid.ui.routeState
 import app.unbraid.ui.savedAppChoice
 import app.unbraid.ui.savedOnly
 import app.unbraid.ui.showAppPackage
 import app.unbraid.vpn.AppExplanation
+import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.Health
 import app.unbraid.vpn.NbStatus
 import app.unbraid.vpn.TsNode
@@ -63,6 +67,39 @@ class AppConnectionTest {
         val installed = listOf(AppInfo(reader, "Reader", false, 1))
         assertTrue(s.appRules(installed).isEmpty())
         assertEquals("1 app rule", routes.appRuleSummary(routes.saved.appRules(installed)))
+    }
+
+    @Test fun onlyChoosingDirectTakesAnOrdinaryFollowerOutside() {
+        val signer = AppIdentity("current", emptySet())
+        val app = AppInfo(reader, "Reader", false, 1, signer)
+        val direct = s.copy(defaultRoute = DIRECT)
+        fun note(setup: Setup) = directChoiceNote(AppRoutes(setup) { signer }, app, lockdown = false, sharedUid = false)
+        fun excluded(setup: Setup) = Compiler.mayExclude(setup, reader, setOf(reader)) { signer }
+        assertNull(note(s))
+        assertFalse(excluded(direct))
+        assertEquals("‘Follow default’ keeps website rules and home access. Direct takes this app out of unbraid.", note(direct))
+        val chosen = direct.chooseAppRoute(null, reader, DIRECT, signer)
+        assertTrue(excluded(chosen))
+        assertNull(note(chosen))
+        assertEquals(note(direct), note(chosen.chooseAppRoute(null, reader, null, signer)))
+    }
+
+    @Test fun noDirectNoteWhenExclusionIsUncertain() {
+        val signer = AppIdentity("current", emptySet())
+        val app = AppInfo(reader, "Reader", false, 1, signer)
+        val direct = s.copy(defaultRoute = DIRECT)
+        fun note(setup: Setup = direct, shown: AppInfo = app, profile: String? = null, lockdown: Boolean = false, shared: Boolean = false) =
+            directChoiceNote(AppRoutes(setup, profile) { shown.identity }, shown, lockdown, shared)
+        assertNull(note(shared = true))
+        assertNull(note(lockdown = true))
+        assertNull(note(shown = app.copy(identity = null)))
+        assertNull(note(direct.copy(apps = mapOf(reader to DIRECT))))
+        assertNull(note(direct.copy(profiles = listOf(Profile("Trip", DIRECT))), profile = "Trip"))
+        val filter = Filter(id = "quad9", directApps = true)
+        assertNull(note(direct.copy(prefs = Prefs(filter = filter))))
+        for (on in listOf(true, false)) assertNull(note(direct.copy(prefs = Prefs(filter = filter.copy(apps = mapOf(reader to on))))))
+        val proxy = Socks5Profile("Proxy", "127.0.0.1", 10808, reader, "a".repeat(64))
+        assertNull(note(direct.copy(routes = listOf(r.copy(socks5 = proxy)), apps = mapOf("other" to r.id))))
     }
 
     @Test fun appRowsShowTheSavedChoiceUnlessTheAppIsHeld() {

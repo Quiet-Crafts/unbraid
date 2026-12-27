@@ -1466,7 +1466,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** Set once a proxy server is saved: where it was opened from and its id. */
     internal val proxySaved = MutableStateFlow<Pair<String?, String>?>(null)
 
-    private fun sharesUid(pkg: String) = runCatching { pm.getPackagesForUid(pm.getPackageUid(pkg, 0))?.size }.getOrNull() != 1
+    internal fun sharesUid(pkg: String) = runCatching { pm.getPackagesForUid(pm.getPackageUid(pkg, 0))?.size }.getOrNull() != 1
 
     /** What saving the open proxy page does to its app's own route. */
     internal fun proxyDirect(app: AppInfo) = setup.value.proxyDirect(importDraft.proxyProfile, app, sharesUid(app.pkg))
