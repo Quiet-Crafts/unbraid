@@ -3336,3 +3336,217 @@ index 518a4a5..375b8c0 100644
  }
  
  // openConnOnTrack opens a peer connection through an existing relay track,
+diff --git a/shared/relay/client/dialer/quic/conn.go b/shared/relay/client/dialer/quic/conn.go
+index e5ad77b..5d343ab 100644
+--- a/shared/relay/client/dialer/quic/conn.go
++++ b/shared/relay/client/dialer/quic/conn.go
+@@ -5,15 +5,20 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"net"
++	"os"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/quic-go/quic-go"
++	log "github.com/sirupsen/logrus"
+ 
+ 	netErr "github.com/netbirdio/netbird/shared/relay/client/dialer/net"
+ )
+ 
+ const (
+ 	Network = "quic"
++
++	writeTimeout = 10 * time.Second
+ )
+ 
+ type Addr struct {
+@@ -31,13 +36,21 @@ func (a Addr) String() string {
+ type Conn struct {
+ 	session *quic.Conn
+ 	ctx     context.Context
++
++	writeMu      sync.Mutex
++	writeTimeout time.Duration
++	writeTimer   *time.Timer
+ }
+ 
+ func NewConn(session *quic.Conn) net.Conn {
+-	return &Conn{
+-		session: session,
+-		ctx:     context.Background(),
++	c := &Conn{
++		session:      session,
++		ctx:          context.Background(),
++		writeTimeout: writeTimeout,
+ 	}
++	c.writeTimer = time.AfterFunc(writeTimeout, c.closeOnWriteTimeout)
++	c.writeTimer.Stop()
++	return c
+ }
+ 
+ func (c *Conn) Read(b []byte) (n int, err error) {
+@@ -51,10 +64,19 @@ func (c *Conn) Read(b []byte) (n int, err error) {
+ }
+ 
+ func (c *Conn) Write(b []byte) (int, error) {
+-	if err := c.session.SendDatagram(b); err != nil {
+-		return 0, c.writeErrHandling(err, len(b))
++	c.writeMu.Lock()
++	defer c.writeMu.Unlock()
++
++	c.writeTimer.Reset(c.writeTimeout)
++	err := c.session.SendDatagram(b)
++	timedOut := !c.writeTimer.Stop()
++	if err == nil {
++		return len(b), nil
++	}
++	if timedOut {
++		return 0, fmt.Errorf("write timed out after %s: %w", c.writeTimeout, os.ErrDeadlineExceeded)
+ 	}
+-	return len(b), nil
++	return 0, c.writeErrHandling(err, len(b))
+ }
+ 
+ // Protocol returns the transport name for this connection.
+@@ -91,7 +113,7 @@ func (c *Conn) Close() error {
+ 
+ func (c *Conn) remoteCloseErrHandling(err error) error {
+ 	var appErr *quic.ApplicationError
+-	if errors.As(err, &appErr) && appErr.ErrorCode == 0x0 {
++	if errors.As(err, &appErr) && appErr.ErrorCode == 0x0 && appErr.Remote {
+ 		return netErr.ErrClosedByServer
+ 	}
+ 	return err
+@@ -108,3 +130,9 @@ func (c *Conn) writeErrHandling(err error, size int) error {
+ 	}
+ 	return c.remoteCloseErrHandling(err)
+ }
++
++func (c *Conn) closeOnWriteTimeout() {
++	if err := c.session.CloseWithError(0, "write timeout"); err != nil {
++		log.Debugf("failed to close relay quic connection after a write timeout: %v", err)
++	}
++}
+diff --git a/shared/relay/client/dialer/ws/conn.go b/shared/relay/client/dialer/ws/conn.go
+index 5dc147f..caf93e7 100644
+--- a/shared/relay/client/dialer/ws/conn.go
++++ b/shared/relay/client/dialer/ws/conn.go
+@@ -4,15 +4,24 @@ import (
+ 	"context"
+ 	"fmt"
+ 	"net"
++	"os"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/coder/websocket"
++	log "github.com/sirupsen/logrus"
+ )
+ 
++const writeTimeout = 10 * time.Second
++
+ type Conn struct {
+ 	ctx context.Context
+ 	*websocket.Conn
+ 	remoteAddr net.Addr
++
++	writeMu      sync.Mutex
++	writeTimeout time.Duration
++	writeTimer   *time.Timer
+ }
+ 
+ // NewConn builds a relay ws.Conn. underlying is the raw TCP/TLS conn captured
+@@ -26,11 +35,15 @@ func NewConn(wsConn *websocket.Conn, serverAddress string, underlying net.Conn)
+ 			addr = ra
+ 		}
+ 	}
+-	return &Conn{
+-		ctx:        context.Background(),
+-		Conn:       wsConn,
+-		remoteAddr: addr,
++	c := &Conn{
++		ctx:          context.Background(),
++		Conn:         wsConn,
++		remoteAddr:   addr,
++		writeTimeout: writeTimeout,
+ 	}
++	c.writeTimer = time.AfterFunc(writeTimeout, c.closeOnWriteTimeout)
++	c.writeTimer.Stop()
++	return c
+ }
+ 
+ // Protocol returns the transport name for this connection.
+@@ -53,7 +66,15 @@ func (c *Conn) Read(b []byte) (n int, err error) {
+ }
+ 
+ func (c *Conn) Write(b []byte) (n int, err error) {
+-	return 0, c.Conn.Write(c.ctx, websocket.MessageBinary, b)
++	c.writeMu.Lock()
++	defer c.writeMu.Unlock()
++
++	c.writeTimer.Reset(c.writeTimeout)
++	err = c.Conn.Write(c.ctx, websocket.MessageBinary, b)
++	if !c.writeTimer.Stop() && err != nil {
++		return 0, fmt.Errorf("write timed out after %s: %w", c.writeTimeout, os.ErrDeadlineExceeded)
++	}
++	return 0, err
+ }
+ 
+ func (c *Conn) RemoteAddr() net.Addr {
+@@ -79,3 +100,9 @@ func (c *Conn) SetDeadline(t time.Time) error {
+ func (c *Conn) Close() error {
+ 	return c.closeConn()
+ }
++
++func (c *Conn) closeOnWriteTimeout() {
++	if err := c.closeConn(); err != nil {
++		log.Debugf("failed to close relay websocket after a write timeout: %v", err)
++	}
++}
+diff --git a/shared/relay/client/dialer/ws/ws_test.go b/shared/relay/client/dialer/ws/ws_test.go
+index 5f04284..0337da8 100644
+--- a/shared/relay/client/dialer/ws/ws_test.go
++++ b/shared/relay/client/dialer/ws/ws_test.go
+@@ -5,8 +5,12 @@ import (
+ 	"net"
+ 	"net/http"
+ 	"net/http/httptest"
++	"os"
+ 	"testing"
+ 	"time"
++
++	"github.com/coder/websocket"
++	"github.com/stretchr/testify/require"
+ )
+ 
+ func TestPrepareURL(t *testing.T) {
+@@ -171,3 +175,28 @@ func TestDialByIPSendsServerNameAsHost(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestWriteTimesOutWhenPeerStopsReading(t *testing.T) {
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		peer, err := websocket.Accept(w, r, nil)
++		if err == nil {
++			t.Cleanup(func() { peer.CloseNow() }) // Leave the socket open without reading.
++		}
++	}))
++	defer srv.Close()
++	conn, err := (Dialer{}).Dial(t.Context(), "rel://"+srv.Listener.Addr().String(), "")
++	require.NoError(t, err)
++	defer conn.Close()
++	conn.(*Conn).writeTimeout = 200 * time.Millisecond
++
++	// Unblock the test even if the write timer never fires.
++	stop := time.AfterFunc(5*time.Second, func() { conn.Close() })
++	payload := make([]byte, 64*1024)
++	for err == nil {
++		_, err = conn.Write(payload)
++	}
++	require.True(t, stop.Stop(), "write stayed blocked")
++	require.ErrorIs(t, err, os.ErrDeadlineExceeded)
++	_, err = conn.Write(payload)
++	require.ErrorIs(t, err, net.ErrClosed)
++}
