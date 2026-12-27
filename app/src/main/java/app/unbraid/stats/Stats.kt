@@ -334,13 +334,24 @@ object Stats {
         if (wasOn && recording) Collector.startNow()
     }
 
-    /** Saves a test, or a combined run's tests, together; a key already taken moves to the next free millisecond. */
+    /** A combined run starts with its total, then one row per exit in consecutive milliseconds. Move it as a unit. */
+    internal fun placeTests(ts: List<Test>, taken: Set<Long>): List<Test> {
+        var start = ts.first().at
+        while (ts.indices.any { start + it in taken }) start++
+        return ts.mapIndexed { i, t -> t.copy(at = start + i, grp = if (t.grp == 0L) 0L else start) }
+    }
+
+    /** Saves a test, or a combined run's tests, together at the first free time from the supplied start. */
     fun saveTests(ts: List<Test>, startedIn: Int) = post {
         if (!recording || startedIn != epoch) return@post
         val d = db
         d.transaction {
-            ts.forEach { t ->
-                d.execSQL("INSERT INTO test(at, exit, via, server, ip, down, up, idle, busy_down, busy_up, grp, n) VALUES((SELECT MAX(?, IFNULL(MAX(at), 0) + 1) FROM test),?,?,?,?,?,?,?,?,?,?,?)",
+            // Older runs can have a group id different from the time of their total.
+            val taken = d.rawQuery("SELECT at FROM test UNION SELECT grp FROM test WHERE grp != 0", null).use { c ->
+                buildSet { while (c.moveToNext()) add(c.getLong(0)) }
+            }
+            placeTests(ts, taken).forEach { t ->
+                d.execSQL("INSERT INTO test(at, exit, via, server, ip, down, up, idle, busy_down, busy_up, grp, n) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                     arrayOf<Any>(t.at, t.exit, t.via, t.server, t.ip, t.down, t.up, t.idle, t.busyDown, t.busyUp, t.grp, t.n))
             }
             labelExits(d, ts.map { it.exit })

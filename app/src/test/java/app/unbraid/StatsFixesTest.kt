@@ -51,6 +51,26 @@ class StatsFixesTest {
         } finally { all.value = previous; ndt.set(null, saved) }
     }
 
+    @Test fun laterTestsKeepTheirOwnDatesAfterAClockCorrection() {
+        fun solo(time: String) = Stats.Test(java.time.Instant.parse(time).toEpochMilli(), "r", "", "", "", 1, 1, 0, 0, 0)
+        val january = solo("2026-01-01T00:30:00Z")
+        val first = solo("2025-12-31T23:40:00Z")
+        val second = solo("2025-12-31T23:55:00Z")
+        assertEquals(first, Stats.placeTests(listOf(first), setOf(january.at)).single())
+        assertEquals(second, Stats.placeTests(listOf(second), setOf(january.at, first.at)).single())
+        assertEquals(first.copy(at = first.at + 2), Stats.placeTests(listOf(first), setOf(january.at, first.at, first.at + 1)).single())
+    }
+
+    @Test fun aCombinedTestMovesTogetherToTheFirstFreeRange() {
+        val run = listOf(SpeedTest.ALL, "one", "two").mapIndexed { i, exit ->
+            Stats.Test(100L + i, exit, "", "", "", 1, 1, 0, 0, 0, grp = 100L, n = 2)
+        }
+        val placed = Stats.placeTests(run, setOf(101L, 104L, 108L, 1000L))
+        assertEquals(listOf(105L, 106L, 107L), placed.map { it.at })
+        assertTrue(placed.all { it.grp == 105L })
+        assertEquals(run.map { it.exit }, placed.map { it.exit })
+    }
+
     @Test fun dailyMaintenanceFollowsLocalMidnight() {
         val zone = java.time.ZoneId.of("America/New_York")
         val spring = LocalDate.parse("2026-03-08").atStartOfDay(zone)
