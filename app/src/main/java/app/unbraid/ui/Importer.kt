@@ -172,12 +172,12 @@ class Importer(
     internal fun picked(uri: Uri?) {
         if (uri == null) return
         val kind = draft.kind; val prefix = draft.prefix; val refill = draft.refill // as the picker was opened, whatever is opened meanwhile
+        val opened = draft.generation
         scope.launch {
             // A backup picked here is restored, not imported.
             if (withContext(Dispatchers.IO) { runCatching { context.contentResolver.openInputStream(uri)?.use { app.unbraid.data.Backup.looksLike(it.readNBytes(32)) } }.getOrNull() } == true) {
                 ui.backup.restoreFrom(uri); return@launch
             }
-            val opened = draft.generation
             val (text, file) = withContext(Dispatchers.IO) { read(uri) }
             if (draft.generation != opened) return@launch // a prompt closed or opened during a slow read wins
             if (text == null) { error = "Couldn't read that file. Config files can be up to 64 KiB."; return@launch }
