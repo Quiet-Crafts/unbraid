@@ -168,9 +168,10 @@ Apps that go through unbraid use IPv4 only (the older, most common kind of inter
 for them. Apps that Android leaves outside the VPN can still use your normal IPv6.
 
 The app needs Android 13 or later on a 64-bit ARM phone. To update, download the new APK from the releases page and
-install it over the old one; your settings stay. The GitHub version can also check for a newer version about once a
-day. From 3.2.2 that's on by default, also where it was off before, and it shows a notification when one is out.
-Turn it off in Settings, About & support. It asks unbraid.app for a small file and identifies itself only as
+install it over the old one. Your settings stay. The GitHub version can check for updates about once a day.
+If a check fails, it can retry after an hour. From 3.2.2 checks are on by default, even if previously off.
+The app shows a notification when a new version is out. Turn checks off in Settings, About & support.
+The app asks unbraid.app for a small file and identifies itself only as
 "unbraid" and its version, such as "unbraid/3.2.2".
 
 ## Questions
@@ -452,12 +453,13 @@ unbraid has no advertising or analytics of its own, and you don't need an unbrai
 
 Your provider logins are encrypted with an Android Keystore key and are only sent to the service they belong to.
 The app's own requests use your phone's normal connection, not the VPN, so those services see your own IP address.
-These are provider sign-ins and key changes, server lists, the update check (on by default from 3.2.2, once a day,
-sending only the app's name and version; off in Settings, About & support), a server's history from AirVPN when you
+These are provider sign-ins and key changes, server lists, the update check, a server's history from AirVPN when you
 tap to ask, and the direct connectivity check when every tunnel checked in a round fails. For that check unbraid
 asks www.google.com over HTTPS. Only if that fails does it ask www.cloudflare.com too, so a network that blocks
 Google can still be recognised as online. Each site asked sees your own IP address. The regular check of a route goes
 through that route's own tunnel instead: Google's or Cloudflare's servers then see the exit's address.
+
+The update check sends only the app's name and version. [When it runs and how to turn it off](#good-to-know).
 
 If you use NetBird, unbraid connects to its management server (NetBird's or your own), and to the signal, relay and
 STUN servers that one names. As NetBird's own app does, it tells the management server this phone's name there, its

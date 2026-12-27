@@ -51,7 +51,7 @@ No ads and no unbraid account. We add no analytics of our own. unbraid has no se
 - NetBird's servers and relays, or your own, if you use NetBird;
 - Google and Cloudflare, for checks through the provider tunnels it picks (if all fail, it tries Google over your phone's own connection, then Cloudflare if that fails);
 - GitHub, for some public server lists;
-- unbraid.app, once a day, for update checks unless you turn them off (GitHub version);
+- unbraid.app for update checks unless you turn them off (GitHub version), normally daily with a possible retry after an hour if a check fails;
 - M-Lab, only when you start a speed test.
 
 Logins and keys are encrypted with an Android Keystore key and sent only to the service they belong to. Your installed-app list stays on your phone. Privacy policy: https://unbraid.app/privacy

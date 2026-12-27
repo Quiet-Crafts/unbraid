@@ -1166,7 +1166,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     group(null, listOfNotNull(
                         Item("Updates", line, newer?.let { { context.openUrl(app.unbraid.data.Updates.DOWNLOAD) } },
                             trailing = newer?.let { { Icon(Icons.external, null, Modifier.size(20.dp), tint = Ink.dim) } }).takeIf { updates.enabled },
-                        Item("Check for updates", "Once a day, asks unbraid.app for the newest version number",
+                        Item("Check for updates", "Checks unbraid.app for the latest version about once a day. If a check fails, $APP can retry after an hour.",
                             { ui.setUpdateCheck(!updates.enabled) }, checked = updates.enabled) { Toggle(updates.enabled) },
                     ))
                     caption("The check uses your normal connection, not your VPN, so the site sees your own IP address.")
