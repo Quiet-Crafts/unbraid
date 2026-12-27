@@ -21,6 +21,18 @@ class StatsReplayTest {
         assertEquals(23_000L, Collector.replayFrom(10_000, 32_000, gap))
     }
 
+    @Test fun liveTakesFreshOpeningBytesOnceAndSkipsBacklog() {
+        fun live(created: Long, reset: Boolean = false, exit: String = "route") =
+            Collector.liveEvent(Libbox.ConnectionEventNew, created, 10_000L, 10_500L, reset, exit)
+        assertTrue(live(10_400L))
+        assertFalse(live(10_400L, reset = true))
+        assertFalse(live(10_400L, exit = app.unbraid.data.DIRECT))
+        assertFalse(live(9_999L))
+        assertFalse(Collector.liveEvent(Libbox.ConnectionEventNew, 10_400L, 10_000L, 11_401L, false, "route"))
+        assertTrue(Collector.liveEvent(Libbox.ConnectionEventUpdate, 0L, 10_000L, 11_401L, false, "route"))
+        assertTrue(Collector.liveEvent(Libbox.ConnectionEventClosed, 10_400L, 10_000L, 11_401L, false, "route"))
+    }
+
     @Test fun aCloseWithoutTotalsRetiresAKnownConnection() {
         val owner = Collector::class.java
         val event = owner.declaredClasses.single { it.simpleName == "Ev" }.declaredConstructors.single { !it.isSynthetic }

@@ -1,12 +1,13 @@
 Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
 A scan recovers final byte counts even after cleanup has cleared the closed connections.
+Use the opening event totals as the baseline for subsequent traffic updates.
 
 diff --git a/daemon/connection_close_test.go b/daemon/connection_close_test.go
 new file mode 100644
-index 0000000..01e6f52
+index 0000000..1c7a0e2
 --- /dev/null
 +++ b/daemon/connection_close_test.go
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,83 @@
 +package daemon
 +
 +import (
@@ -20,28 +21,55 @@ index 0000000..01e6f52
 +	"github.com/gofrs/uuid/v5"
 +)
 +
++// Count data while the opening event is being built, just before it reads the totals.
++type openingRule struct {
++	adapter.Rule
++	flow tun.FlowTracker
++}
++
++func (r *openingRule) String() string {
++	if r.flow != nil {
++		r.flow.CountForward(128)
++		r.flow.CountReverse(8192)
++		r.flow = nil
++	}
++	return ""
++}
++
 +func TestMissedClosesAfterHistoryClear(t *testing.T) {
 +	manager := trafficcontrol.NewManager()
 +	service := new(StartedService)
 +	snapshots := make(map[uuid.UUID]connectionSnapshot)
 +	inbound := adapter.InboundContext{OutboundChain: []adapter.Outbound{&probe{}}}
 +	flows := make([]tun.FlowTracker, 200)
++	var opened []*ConnectionEvent
 +	for i := range flows {
 +		flows[i] = manager.RoutedFlow(t.Context(), inbound, nil, nil)
++		m := flows[i].(trafficcontrol.Tracker).Metadata()
++		m.Rule = &openingRule{flow: flows[i]}
 +		flows[i].AttachFlow(nil)
 +		// Learn the first two from the initial replay and a New, the rest from the next scan.
 +		switch i {
 +		case 0:
-+			service.buildInitialConnectionState(manager, snapshots)
++			opened = service.buildInitialConnectionState(manager, snapshots)
 +		case 1:
-+			m := flows[i].(trafficcontrol.Tracker).Metadata()
-+			service.applyConnectionEvent(trafficcontrol.ConnectionEvent{Type: trafficcontrol.ConnectionEventNew, ID: m.ID, Metadata: m}, snapshots)
++			event := trafficcontrol.ConnectionEvent{Type: trafficcontrol.ConnectionEventNew, ID: m.ID, Metadata: m}
++			opened = append(opened, service.applyConnectionEvent(event, snapshots))
 +		}
 +	}
-+	service.buildTrafficUpdates(manager, snapshots)
++	opened = append(opened, service.buildTrafficUpdates(manager, snapshots)...)
++	for _, event := range opened {
++		c := event.Connection
++		if c == nil || c.UplinkTotal != 128 || c.DownlinkTotal != 8192 {
++			t.Errorf("unexpected event during discovery: %v", event)
++		}
++	}
++	if extra := service.buildTrafficUpdates(manager, snapshots); len(extra) != 0 {
++		t.Fatalf("%d extra updates after discovery, first: %v", len(extra), extra[0])
++	}
 +	for _, flow := range flows {
-+		flow.CountForward(400)
-+		flow.CountReverse(100_000)
++		flow.CountForward(400 - 128)
++		flow.CountReverse(100_000 - 8192)
 +		flow.CloseFlow(tun.FlowCloseFinished)
 +	}
 +	// The stream missed the close events. Check its next scan both before and after GC's cleanup.
@@ -64,7 +92,7 @@ index 0000000..01e6f52
 +	check(snapshots)
 +}
 diff --git a/daemon/started_service.go b/daemon/started_service.go
-index 8616a9c..46689d0 100644
+index 8616a9c..3d4242f 100644
 --- a/daemon/started_service.go
 +++ b/daemon/started_service.go
 @@ -1017,6 +1017,7 @@ func (s *StartedService) SubscribeConnections(request *SubscribeConnectionsReque
@@ -75,31 +103,76 @@ index 8616a9c..46689d0 100644
  	uplink     int64
  	downlink   int64
  	hadTraffic bool
-@@ -1032,6 +1033,7 @@ func (s *StartedService) buildInitialConnectionState(manager *trafficcontrol.Man
- 			Connection: buildConnectionProto(metadata),
+@@ -1026,14 +1027,16 @@ func (s *StartedService) buildInitialConnectionState(manager *trafficcontrol.Man
+ 	var events []*ConnectionEvent
+ 
+ 	for _, metadata := range manager.Connections() {
++		conn := buildConnectionProto(metadata)
+ 		events = append(events, &ConnectionEvent{
+ 			Type:       ConnectionEventType_CONNECTION_EVENT_NEW,
+ 			Id:         metadata.ID.String(),
+-			Connection: buildConnectionProto(metadata),
++			Connection: conn,
  		})
  		snapshots[metadata.ID] = connectionSnapshot{
+-			uplink:   metadata.Upload.Load(),
+-			downlink: metadata.Download.Load(),
 +			metadata: metadata,
- 			uplink:   metadata.Upload.Load(),
- 			downlink: metadata.Download.Load(),
++			uplink:   conn.UplinkTotal,
++			downlink: conn.DownlinkTotal,
  		}
-@@ -1057,6 +1059,7 @@ func (s *StartedService) applyConnectionEvent(event trafficcontrol.ConnectionEve
+ 	}
+ 
+@@ -1056,14 +1059,16 @@ func (s *StartedService) applyConnectionEvent(event trafficcontrol.ConnectionEve
+ 		if _, exists := snapshots[event.ID]; exists {
  			return nil
  		}
++		conn := buildConnectionProto(event.Metadata)
  		snapshots[event.ID] = connectionSnapshot{
+-			uplink:   event.Metadata.Upload.Load(),
+-			downlink: event.Metadata.Download.Load(),
 +			metadata: event.Metadata,
- 			uplink:   event.Metadata.Upload.Load(),
- 			downlink: event.Metadata.Download.Load(),
++			uplink:   conn.UplinkTotal,
++			downlink: conn.DownlinkTotal,
  		}
-@@ -1102,6 +1105,7 @@ func (s *StartedService) buildTrafficUpdates(manager *trafficcontrol.Manager, sn
+ 		return &ConnectionEvent{
+ 			Type:       ConnectionEventType_CONNECTION_EVENT_NEW,
+ 			Id:         event.ID.String(),
+-			Connection: buildConnectionProto(event.Metadata),
++			Connection: conn,
+ 		}
+ 	case trafficcontrol.ConnectionEventClosed:
+ 		delete(snapshots, event.ID)
+@@ -1097,21 +1102,23 @@ func (s *StartedService) buildTrafficUpdates(manager *trafficcontrol.Manager, sn
+ 
+ 	for _, metadata := range activeConnections {
+ 		activeIndex[metadata.ID] = metadata
+-		currentUpload := metadata.Upload.Load()
+-		currentDownload := metadata.Download.Load()
  		snapshot, exists := snapshots[metadata.ID]
  		if !exists {
++			conn := buildConnectionProto(metadata)
  			snapshots[metadata.ID] = connectionSnapshot{
+-				uplink:   currentUpload,
+-				downlink: currentDownload,
 +				metadata: metadata,
- 				uplink:   currentUpload,
- 				downlink: currentDownload,
++				uplink:   conn.UplinkTotal,
++				downlink: conn.DownlinkTotal,
  			}
-@@ -1167,22 +1171,16 @@ func (s *StartedService) buildTrafficUpdates(manager *trafficcontrol.Manager, sn
+ 			events = append(events, &ConnectionEvent{
+ 				Type:       ConnectionEventType_CONNECTION_EVENT_NEW,
+ 				Id:         metadata.ID.String(),
+-				Connection: buildConnectionProto(metadata),
++				Connection: conn,
+ 			})
+ 			continue
+ 		}
++		currentUpload := metadata.Upload.Load()
++		currentDownload := metadata.Download.Load()
+ 		uplinkDelta := currentUpload - snapshot.uplink
+ 		downlinkDelta := currentDownload - snapshot.downlink
+ 		if uplinkDelta < 0 || downlinkDelta < 0 {
+@@ -1167,22 +1174,16 @@ func (s *StartedService) buildTrafficUpdates(manager *trafficcontrol.Manager, sn
  				closedIndex[metadata.ID] = metadata
  			}
  		}

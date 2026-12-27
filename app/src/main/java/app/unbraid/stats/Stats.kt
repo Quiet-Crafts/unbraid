@@ -652,18 +652,19 @@ internal object Collector {
             }
             // What a proxy app sends on for others was counted as theirs already.
             if (c.exit != DIRECT || c.app !in relays) Stats.add(now, c.app, c.exit, c.server, up, down)
-            // The live window takes only what flowed just now: never a replay's catch-up or a New's backlog.
-            // unbraid's own traffic (speed tests, health checks) is drawn but counted apart: the live chart is your apps'.
-            val own = c.app == Stats.ctx.packageName
-            if (fast && !reset && c.exit != DIRECT) when {
-                own || e.type == Libbox.ConnectionEventClosed -> { closing.merge(c.exit, down, Long::plus); closingUp += up }
-                e.type == Libbox.ConnectionEventUpdate -> { window.merge(c.exit, down, Long::plus); windowUp += up }
+            if (fast && liveEvent(e.type, e.created, startedAt, now, reset, c.exit)) when {
+                c.app == Stats.ctx.packageName || e.type == Libbox.ConnectionEventClosed -> { closing.merge(c.exit, down, Long::plus); closingUp += up }
+                up > 0 || down > 0 -> { window.merge(c.exit, down, Long::plus); windowUp += up }
             }
         }
         // After a reload the old engine's connections never close: a full replay says which ones still exist.
         if (reset) { seen.keys.retainAll(replayed); countFrom = Long.MAX_VALUE }
         if (fast && batch) sample(now, 1)
     }
+
+    /** New may already carry the entire transfer. Only take it if it began within this subscription's last second. */
+    internal fun liveEvent(type: Long, created: Long, started: Long, now: Long, reset: Boolean, exit: String) =
+        !reset && exit != DIRECT && (type != Libbox.ConnectionEventNew || created >= started && now - created in 0L..1_000L)
 
     /**
      * Closes the live window: the series and headline come from it. The engine sends one traffic batch per
