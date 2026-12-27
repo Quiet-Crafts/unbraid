@@ -529,6 +529,11 @@ object Manual {
         ssModeProblem(p)?.let { throw IllegalArgumentException(it) }
     }
 
+    private val LINK = Regex("(?i)(?<!https?)://")
+
+    /** Distinguish a server link in [s] from a web address. */
+    internal fun hasLink(s: String) = LINK.containsMatchIn(s)
+
     // Older backups may contain modes the picker has to block. Keep those servers readable.
     internal fun readSs(link: String, name: String): SsProfile {
         require(link.length <= MAX_SS_LINK) { "That link is too long to be a Shadowsocks key" }
@@ -537,6 +542,7 @@ object Manual {
         require(s.startsWith("ss://", ignoreCase = true)) { "Not a Shadowsocks link (expected ss://…)" }
         val rest = s.substring(5)
         val tag = rest.substringAfter('#', "").let(::unpercent).let(::plain)
+        require(!hasLink(rest) && !hasLink(tag)) { "Paste one Shadowsocks link at a time" }
         val noFrag = rest.substringBefore('#')
         val query = noFrag.substringAfter('?', "")
         val body = noFrag.substringBefore('?').trimEnd('/')

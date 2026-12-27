@@ -192,7 +192,7 @@ object LinkPicker {
                 r.ovpn != null -> OvpnLink(Server(r.ovpn.name, r.ovpn.name, "", "", 0), r.ovpn)
                 r.ss != null -> {
                     Manual.ssModeProblem(r.ss)?.let { throw AuthException(it) }
-                    SsLink(Server(r.ss.name, r.ss.server, r.ss.server, "", 0), r.ss)
+                    SsLink(Server(r.name, r.ss.server, r.ss.server, "", 0), r.ss)
                 }
                 r.tsExit != null -> TsLink(Server(r.name, r.tsExit, "", "", 0))
                 // Signed out of NetBird: the route waits for it, as one of a provider signed out of.

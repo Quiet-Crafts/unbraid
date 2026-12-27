@@ -640,6 +640,29 @@ class BackupTest {
         assertTrue(moved.restoredFrom(file.setup, null, 0, file.keys)!!.route("x")!!.keyless)
     }
 
+    @Test fun shadowsocksUsesTheSameLabelOnTheServerAndRoute() {
+        val old = ss.copy(name = "Oness://aes-256-gcm:pw@b.example:443#Two", plugin = "v2ray-plugin", pluginOpts = "tls;path=/one")
+        val s = Setup(servers = listOf(OwnServer("s", ss = old)), routes = listOf(Route("r", own = "s", ss = old)), defaultRoute = "r")
+        assertEquals("Shadowsocks", s.servers.single().name)
+        assertEquals("Shadowsocks", s.routes.single().name)
+        val picked = LinkPicker.pick(s, emptyMap(), null, emptyMap(), emptyMap(), emptyMap()) { null }
+        assertEquals("Shadowsocks", picked.links.getValue("r").server.name)
+        val saved = Backup.read(Backup.export(s, "3.9", 0, keys = false)).setup
+        assertEquals("Shadowsocks", saved.servers.single().ss!!.name)
+        assertEquals("Shadowsocks", saved.routes.single().ss!!.name)
+        val first = old.copy(password = "", pluginOpts = null)
+        val earlier = saved.copy(servers = listOf(saved.servers.single().copy(ss = first)), routes = listOf(saved.routes.single().copy(ss = first)))
+        for (name in listOf("Shadowsocks", "Twoss://example")) {
+            val second = old.copy(name = name, password = "other", pluginOpts = "tls;path=/two")
+            val phone = saved.refilled("s", OwnServer("", ss = second))!!
+            for (file in listOf(saved, earlier)) {
+                val restored = phone.restoredFrom(file, null, 0, keys = false)!!
+                assertTrue(restored.servers.single().keyless)
+                assertTrue(restored.routes.single().keyless)
+            }
+        }
+    }
+
     @Test fun shadowsocksAndWireguardRoundTrip() {
         assertEquals(ss, Manual.parseSs(Manual.ssLink(ss), ss.name))
         assertEquals(wg, WgConf.parse(WgConf.text(wg), wg.name))

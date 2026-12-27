@@ -351,6 +351,17 @@ class ManualTest {
         assertEquals("tls;host=a.example", Manual.parseSs("ss://$userinfo@ss.example.net:8388/?plugin=v2ray-plugin%3Btls%3Bhost%3Da.example#x").pluginOpts)
     }
 
+    @Test fun ssTakesOneLinkAtATime() {
+        val first = "ss://aes-256-gcm:pw@a.example:443"
+        val second = "ss://aes-256-gcm:pw@b.example:443#Two"
+        for (pair in listOf("$first#One\r\n$second", "$first#One $second", "$first\n$second", "$first#One%20ss%3A%2F%2Ftwo")) {
+            val error = runCatching { Manual.parseSs(pair) }.exceptionOrNull()
+            assertEquals("Paste one Shadowsocks link at a time", error?.message)
+        }
+        assertEquals("One box", Manual.parseSs("$first#One%20box").name)
+        for (name in listOf("https://example.org/one", "HTTPS%3A%2F%2Fone.example")) assertEquals(name.replace("%3A", ":").replace("%2F", "/"), Manual.parseSs("$first#$name").label)
+    }
+
     @Test fun ssV2rayPluginUsesFirstMode() {
         val link = "ss://aes-256-gcm:pw@h.example:443/?plugin=v2ray-plugin%3B"
         for (opts in listOf("mode%3Dquic", "tls;mode=quic", "mode=hysteria2", "m%5Code=quic;mode=websocket", "mode")) {

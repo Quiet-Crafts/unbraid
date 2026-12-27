@@ -107,7 +107,9 @@ data class TaildropPermission(val choice: Boolean, val generation: Long)
 data class TaildropSnapshot(val allowed: Boolean, val generation: Long)
 
 @Serializable
-data class SsProfile(val name: String, val server: String, val port: Int, val method: String, val password: String, val plugin: String? = null, val pluginOpts: String? = null)
+data class SsProfile(val name: String, val server: String, val port: Int, val method: String, val password: String, val plugin: String? = null, val pluginOpts: String? = null) {
+    val label get() = if (Manual.hasLink(name)) "Shadowsocks" else name
+}
 
 /** A TCP proxy owned by a signed Android app on this phone. Trust in the local listener never transfers in a backup. */
 @Serializable
@@ -199,7 +201,7 @@ data class Route(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val wgIdentity: WgIdentity? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val socks5: Socks5Profile? = null,
 ) {
-    val name get() = wg?.name ?: ovpn?.name ?: ss?.name ?: socks5?.name ?: tsName ?: tsExit ?: nbName ?: nbExit ?: loc.country ?: loc.automaticLabel
+    val name get() = wg?.name ?: ovpn?.name ?: ss?.label ?: socks5?.name ?: tsName ?: tsExit ?: nbName ?: nbExit ?: loc.country ?: loc.automaticLabel
     /** Two routes can pin different servers in the same country. */
     internal val choiceName get() = loc.pinned?.name ?: name
     val code get() = when { wg != null -> "WG"; ovpn != null -> "OV"; ss != null -> "SS"; socks5 != null -> "S5"; tsExit != null -> "TS"; nbExit != null -> "NB"; else -> loc.code }
@@ -371,11 +373,13 @@ data class OwnServer(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val wgIdentity: WgIdentity? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val socks5: Socks5Profile? = null,
 ) {
-    val name get() = wg?.name ?: ovpn?.name ?: ss?.name ?: socks5?.name.orEmpty()
+    val name get() = wg?.name ?: ovpn?.name ?: ss?.label ?: socks5?.name.orEmpty()
     val kind get() = when { wg != null -> "WireGuard"; ovpn != null -> "OpenVPN"; socks5 != null -> "SOCKS5"; else -> "Shadowsocks" }
     val code get() = when { wg != null -> "WG"; ovpn != null -> "OVPN"; socks5 != null -> "S5"; else -> "SS" }
     /** Only a complete historical WireGuard descriptor can identify a local config for automatic refill. */
     fun sameAs(o: OwnServer): Boolean {
+        // Ask for a configuration when the Shadowsocks label is generic.
+        if (ss != null && (ss.name != o.ss?.name || ss.label == "Shadowsocks")) return false
         val peer = wg ?: return withoutSecrets() == o.withoutSecrets()
         val local = o.wg ?: return false
         return peer.address.isNotEmpty() && peer.allowedIps.isNotEmpty() &&
@@ -388,7 +392,7 @@ fun WgPeer.identity() = WgIdentity(name, endpoint, publicKey)
 fun WgPeer.withoutSecrets() = identity().waiting()
 /** An OpenVPN profile holds its keys inside the config: only the name stays. */
 fun OvpnProfile.withoutSecrets() = OvpnProfile(name, "")
-fun SsProfile.withoutSecrets() = copy(password = "", pluginOpts = null)
+fun SsProfile.withoutSecrets() = copy(name = label, password = "", pluginOpts = null)
 fun Socks5Profile.withoutSecrets() = copy(username = "", password = "", needsConfirmation = true)
 fun OwnServer.withoutSecrets() = copy(wg = wg?.withoutSecrets(), ovpn = ovpn?.withoutSecrets(), ss = ss?.withoutSecrets(), socks5 = socks5?.withoutSecrets(), keyless = true)
 fun Route.withoutSecrets() = if (!imported || meshExit) this else copy(wg = wg?.withoutSecrets(), ovpn = ovpn?.withoutSecrets(), ss = ss?.withoutSecrets(), socks5 = socks5?.withoutSecrets(), keyless = true)
