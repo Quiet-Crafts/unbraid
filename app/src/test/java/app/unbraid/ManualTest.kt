@@ -407,6 +407,15 @@ class ManualTest {
         rejects("too long") { Manual.subscription(url + "a".repeat(8192)) }
     }
 
+    @Test fun rowsThatAreNotServersHereSayWhatToDo() {
+        val good = "trojan://test@server.test:443"
+        val note = "trojan://1@18.32--2026.12.27.time:1832?sni=fake_ip_for_sub_link&security=tls#name%20%E2%8F%B3%203.1%2F50GB"
+        val rows = servers("$note\nss://aes-256-gcm:pw@a.example:443\nwireguard://key@a.example:51820\nwg://key@a.example:51820\nother://a\n$good", emptyList())
+        assertEquals(listOf("Hiddify's note about your plan, not a server", "Import this Shadowsocks link on its own",
+            "Import this server's .conf file", "Import this server's .conf file",
+            "Expected a VLESS, Trojan, VMess, Hysteria2 or AnyTLS link", null), rows.map { it.problem })
+    }
+
     @Test fun atMostFiftyNonblankLinesAreAcceptedTogether() {
         val link = "trojan://test@server.test:443"
         val text = "$link\n\n".repeat(50)

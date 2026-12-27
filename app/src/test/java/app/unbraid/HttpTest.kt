@@ -91,8 +91,10 @@ class HttpTest {
             refused(body, "Expected a list of server links, one per line or in Base64.")
         }
         refused("\r\n ", "The server list is empty.")
-        refused("$link\n".repeat(51), "You can import up to 50 server links at a time.")
+        refused("$link\n".repeat(201), "The server list has more than 200 links.")
         refused("x".repeat(2 * 50 * 8192 + 1), "The server list is too large.")
+        answer(200, "$link\n".repeat(200))
+        assertEquals(200, Manual.fetchSubscription(address, emptyList()).size)
     }
 
     @Test fun aSubscriptionNeverFollowsRedirectsOrNestedAddressesOrQuotesFailures() = runBlocking {

@@ -35,6 +35,7 @@ object Manual {
     private val PROFILES = setOf("legacy", "preferred", "insecure", "suiteb")
     private const val MAX_LINK = 8 * 1024
     private const val MAX_LINKS = 50
+    private const val MAX_SUBSCRIPTION = 200
     internal const val MAX_LIST = 2 * MAX_LINKS * MAX_LINK
     private const val MAX_SS_USERINFO = 1024
     private const val MAX_SS_NAME = 128
@@ -889,13 +890,14 @@ object Manual {
     internal fun parseServers(text: String, saved: List<OwnServer>, subscription: Boolean = false): List<ServerLine> {
         if (!subscription && isWgConfig(text)) return listOf(ServerLine(1, parseServer(text)))
         val raw = text.removePrefix("\uFEFF")
+        val most = if (subscription) MAX_SUBSCRIPTION else MAX_LINKS
         val input = if (':' in raw || raw.length > MAX_LIST) raw
             else b64(raw.filterNot(Char::isWhitespace))?.takeIf { "://" in it } ?: raw
         // Panels put notes about the list on lines of their own.
         val lines = input.removePrefix("\uFEFF").lineSequence().withIndex().filterNot { (_, line) ->
             line.isBlank() || subscription && line.trimStart().let { it.startsWith("#") || it.startsWith("//") }
-        }.take(MAX_LINKS + 1).toList()
-        require(lines.size <= MAX_LINKS) { "You can import up to $MAX_LINKS server links at a time." }
+        }.take(most + 1).toList()
+        require(lines.size <= most) { if (subscription) "The server list has more than $most links." else "You can import up to $most server links at a time." }
         if (subscription) {
             require(lines.isNotEmpty()) { "The server list is empty." }
             val link = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
@@ -915,6 +917,7 @@ object Manual {
             val key = Compiler.relayKey(p)
             val previous = seen.putIfAbsent(key, number)
             val problem = when {
+                p.options["sni"] == "fake_ip_for_sub_link" -> "Hiddify's note about your plan, not a server"
                 key in keys -> "Already saved"
                 previous != null -> "Same as line $previous"
                 else -> null
@@ -939,7 +942,14 @@ object Manual {
         val scheme = text.substringBefore("://").lowercase()
         val protocol = if (scheme == "hy2") "hysteria2" else scheme
         val body = text.substringAfter("://", "").substringBefore('#')
-        require(protocol in RELAY_KINDS) { "Expected a VLESS, Trojan, VMess, Hysteria2 or AnyTLS link" }
+        require(protocol in RELAY_KINDS) {
+            when (protocol) {
+                "ss" -> "Import this Shadowsocks link on its own"
+                "vpn" -> "Import this Amnezia key on its own"
+                "wireguard", "wg" -> "Import this server's .conf file"
+                else -> "Expected a VLESS, Trojan, VMess, Hysteria2 or AnyTLS link"
+            }
+        }
         val p = if (protocol == "vmess" && '@' !in body) vmessLink(body) else serverUri(protocol, body, text.substringAfter('#', ""))
         relayOutbound("check", p)
         return p

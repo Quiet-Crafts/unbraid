@@ -287,7 +287,7 @@ and tap **Import**. A list encoded in Base64 works too.
 If you have an HTTPS subscription address, paste it on its own and tap **Preview**, or scan its QR code.
 Check the site and tap **Get list**. The site sees your IP address. unbraid asks once, without following
 redirects, and doesn't save the address. Paste it again to see what's new. Servers you already have are
-marked **Already saved**.
+marked **Already saved**. A list can hold up to 200 links. Add Shadowsocks links from it one at a time.
 
 Saving from Settings leaves your routes alone. On first launch, **Sign in > Server link or QR code** sets up your
 default route. For a list, it uses the first ticked server.
