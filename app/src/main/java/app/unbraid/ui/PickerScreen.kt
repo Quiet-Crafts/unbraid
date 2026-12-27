@@ -554,7 +554,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         if (note.isNotEmpty()) item(key = "nbNote") { Caption(note) }
         // As the route's card says it: NetBird runs and no longer offers this route's node.
         if (query.isEmpty() && exitGone(vpn, route) == "NetBird") item(key = "nbGone") {
-            Caption("NetBird no longer offers this route's exit node, ${route?.nbName ?: route?.nbExit}. Its apps have no internet until you pick another.", color = Ink.text)
+            Caption("NetBird no longer offers this route's exit node, ${route?.nbName ?: route?.nbExit}. This route is offline until you pick another.", color = Ink.text)
         }
         itemsIndexed(list, key = { _, n -> "nb:${n.id}" }) { i, n ->
             GroupRow(

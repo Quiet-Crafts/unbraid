@@ -33,7 +33,7 @@ class ServiceTextTest {
         assertEquals(gone, blockedText(setup.copy(apps = mapOf("com.a" to "gone")), emptyMap()))
         assertNull(blockedText(setup.copy(apps = mapOf("com.a" to DIRECT, "com.b" to "nl")), emptyMap()))
         val both = blockedText(setup.copy(apps = mapOf("com.a" to "gone")), mapOf("nl" to AuthException("Sign in again")))!!
-        assertTrue(both.startsWith("Apps on ${nl.name} are blocked: Sign in again"))
+        assertTrue(both.startsWith("Traffic via ${nl.name} is blocked. Sign in again"))
         assertTrue(both.endsWith(gone))
     }
 

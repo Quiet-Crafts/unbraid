@@ -1381,7 +1381,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         Text("${s.kind}${if (used > 0) " · used by ${if (used == 1) "1 route" else "$used routes"}" else ""}", style = Type.sub)
                         DialogField(name, { name = it.takeGraphemes(40) }, "Name", "e.g. Home VPS")
                         if (s.keyless) {
-                            Text("Restored from a backup saved without keys. Its apps stay offline until you add its config file or link again.", style = Type.caption, color = Ink.bad)
+                            Text("Restored without its config. Traffic on its routes is blocked until you add the file or link again.", style = Type.caption, color = Ink.bad)
                             Secondary("Add its config again", { dialog = null; if (s.ss != null) importer.shadowsocks(refill = s.id) else importer.file(if (s.wg != null) "wg" else "ovpn", refill = s.id) })
                         }
                         ui.removeServerRefused(s.id).let { no ->

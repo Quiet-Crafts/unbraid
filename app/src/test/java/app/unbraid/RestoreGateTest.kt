@@ -13,6 +13,7 @@ import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.data.VERSION
 import app.unbraid.ui.RestoreGate
+import app.unbraid.ui.missingConfigNote
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -163,10 +164,20 @@ class RestoreGateTest {
         val keyless = Backup.read(Backup.export(withServer, "3.0.2", 0, keys = false))
         val fresh = RestoreGate.check(RestoreGate.Ask(Setup(pristine = true), keyless, true))
         assertEquals(1, fresh.missing)
+        assertEquals("No server keys or passwords. Add 1 server config. Those routes stay blocked. Website, home and local rules still apply.",
+            missingConfigNote(keyless.keys, fresh.missing))
         // Keeping the phone’s setup gives that profile its local server. The incoming WireGuard route still needs its config.
         assertFalse(fresh.keepable)
         val same = RestoreGate.check(RestoreGate.Ask(withServer, keyless, true))
         assertTrue(same.keepable)
         assertEquals(1, same.missing)
+
+        val waiting = keyless.setup.servers.single()
+        val mixed = open(withServer.copy(servers = withServer.servers + listOf(waiting.copy(id = "a"), waiting.copy(id = "b"))))
+        val preview = RestoreGate.check(RestoreGate.Ask(Setup(pristine = true), mixed, false))
+        assertEquals(2, preview.missing)
+        assertEquals("Keys and passwords included where available. Add 2 server configs. Those routes stay blocked. Website, home and local rules still apply.",
+            missingConfigNote(mixed.keys, preview.missing))
+        assertNull(missingConfigNote(keys = true, missing = 0))
     }
 }

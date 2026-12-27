@@ -60,7 +60,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private const val KEYS_OFF = "Off: own servers are saved without keys or passwords, and home WireGuard is left out. After restoring, add each WireGuard server’s config again, even on this phone. Other own servers need their config on a new phone. Their apps stay offline until then."
+private const val KEYS_OFF = "Off: no server keys, passwords or home WireGuard. After restoring, add your WireGuard configs again, even on this phone. Other servers need their config on a new phone. Until then, traffic on those routes is blocked."
 private const val KEYS_ON = "The file holds your own servers' keys and passwords, so it needs a strong passphrase."
 private const val KEYS_NONE = "You have no own servers or home WireGuard, so there are no keys or passwords to include."
 private const val KEEP_TOO_MUCH = "Your current setup can't be kept beside this backup: together they hold more profiles, routes or own servers than unbraid keeps, or more than one backup file can hold."
@@ -443,7 +443,7 @@ class BackupFlow(private val ui: Ui) {
         finish(true, listOfNotNull(
             if (saved) "Settings restored." else "Settings restored, but they couldn't be saved yet. Keep unbraid open and try again from the notice.",
             if (kept) "Your current setup is kept as the profile ${t.profiles.last().name}." else null,
-            t.servers.filter { it.keyless && it.socks5 == null }.takeIf { it.isNotEmpty() }?.let { "Add the config again for ${it.joinToString { s -> Backup.label(s.name, "an own server") }} in Settings, Providers & servers. Until then, ${if (it.size == 1) "its" else "their"} apps stay offline." },
+            t.servers.filter { it.keyless && it.socks5 == null }.takeIf { it.isNotEmpty() }?.let { "Add the config again for ${it.joinToString { s -> Backup.label(s.name, "an own server") }} in Settings, Providers & servers. Until then, traffic on those routes is blocked." },
             "Confirm the proxy app in Settings, Providers & servers before using its proxy server.".takeIf { t.servers.any { it.socks5?.needsConfirmation == true } },
             signIns(t)?.let { "Sign in to $it: what goes through there is blocked until then." },
             "unbraid is reconnecting with them.".takeIf { UnbraidVpn.state.value.phase == VpnState.Phase.On },
@@ -544,8 +544,7 @@ private fun Confirm(ui: Ui, flow: BackupFlow) {
         "${count(here.apps.size, "app choice")}, ${websites(here)}${count(here.profiles.size, "profile")}, ${count(here.servers.size, "own server")}, your favourites and settings.", style = Type.sub)
     Text("Your sign-ins to providers, Tailscale and NetBird stay as they are." + (flow.signIns(b)?.let { " What goes through $it stays blocked until you sign in." } ?: ""), style = Type.caption, color = Ink.dim)
     sharedSitesNote(c.droppedSharedSites)?.let { Text(it, style = Type.caption, color = Ink.bad) }
-    val missing = flow.missing
-    if (missing > 0) Text("Saved without server keys: ${count(missing, "own server")} will need ${if (missing == 1) "its" else "their"} config added again. Until then, ${if (missing == 1) "its" else "their"} apps stay offline.", style = Type.caption, color = Ink.bad)
+    missingConfigNote(c.keys, flow.missing)?.let { Text(it, style = Type.caption, color = Ink.bad) }
     if (here.home.wg != null && !(c.keys && b.home.wg == here.home.wg)) Text(homeNote(c.keys, b.home.wg != null), style = Type.caption, color = if (c.keys && b.home.wg == null) Ink.bad else Ink.dim)
     // What gets less protected, worked out for this backup, this setup and the keep choice; Restore waits for it.
     LaunchedEffect(c, here, flow.keep, apps, disclosed) { flow.judge(here) }
@@ -593,6 +592,13 @@ fun sharedSitesNote(names: List<String>): String? {
  */
 internal fun backupWifiNote(setup: Setup): String? =
     setup.onWifi.size.takeIf { it > 0 }?.let { "Includes the profiles of ${count(it, "Wi-Fi network")}, by name." }
+
+/** A backup saved with keys can still have servers waiting for their config from an earlier restore. */
+internal fun missingConfigNote(keys: Boolean, missing: Int): String? {
+    if (missing == 0) return null
+    val saved = if (keys) "Keys and passwords included where available." else "No server keys or passwords."
+    return "$saved Add ${count(missing, "server config")}. Those routes stay blocked. Website, home and local rules still apply."
+}
 
 /** What happens to this phone's home WireGuard, when it has one: a backup with keys brings its own, or none. */
 fun homeNote(keys: Boolean, backupHas: Boolean) = when {

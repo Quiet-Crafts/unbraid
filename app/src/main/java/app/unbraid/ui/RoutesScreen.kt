@@ -178,8 +178,8 @@ internal fun Home.nbLoginRefused(nb: app.unbraid.vpn.NbStatus?) =
  */
 internal fun nbSignInWarning(home: Home, r: Route?, nb: app.unbraid.vpn.NbStatus? = null) = when {
     r?.nbExit == null -> null
-    !home.netbirdReady -> "This phone isn't signed in to NetBird: its apps have no internet. Sign in under Settings › NetBird."
-    home.nbLoginRefused(nb) -> "NetBird's server refused this phone: its apps have no internet. Sign in again under Settings › NetBird."
+    !home.netbirdReady -> "This phone isn't signed in to NetBird. This route is offline. Sign in under Settings › NetBird."
+    home.nbLoginRefused(nb) -> "NetBird's server refused this phone. This route is offline. Sign in again under Settings › NetBird."
     else -> null
 }
 
@@ -189,10 +189,10 @@ internal fun nbSignInWarning(home: Home, r: Route?, nb: app.unbraid.vpn.NbStatus
  * fails ([notAnswering]); null when none.
  */
 internal fun routeWarning(stalled: Boolean, notAnswering: Boolean, offline: String? = null, proxy: Boolean = false, nbFailed: Boolean = false, tsDown: Boolean = false, gone: String? = null) = when {
-    offline != null -> "$offline is offline: its apps have no internet. Tap to choose another exit."
-    tsDown -> "Tailscale isn't connected: its apps have no internet. Check Tailscale in Settings."
-    gone != null -> "$gone doesn't offer this exit node: its apps have no internet. Tap to choose another exit."
-    nbFailed -> "NetBird couldn't connect: its apps have no internet. Check NetBird in Settings."
+    offline != null -> "$offline is offline. Tap to choose another exit for this route."
+    tsDown -> "Tailscale isn't connected. This route is offline. Check Tailscale in Settings."
+    gone != null -> "$gone doesn't offer this exit node. This route is offline. Tap to choose another exit."
+    nbFailed -> "NetBird couldn't connect. This route is offline. Check NetBird in Settings."
     stalled -> "Doesn't work on this network"
     notAnswering && proxy -> "Not answering. Check that its proxy app is running."
     // Own servers only: a provider's downloaded file (PureVPN's, unused for a while) may simply have expired.

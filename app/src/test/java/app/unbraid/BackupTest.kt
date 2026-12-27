@@ -772,6 +772,7 @@ class BackupTest {
         val (some, offText) = keysSwitch(Backup.hasSecrets(full()), on = false)
         assertTrue(some); assertTrue(offText, offText.startsWith("Off:"))
         assertTrue(keysSwitch(true, on = true).second.contains("strong passphrase"))
+        assertTrue(offText, "traffic on those routes is blocked" in offText)
         // Provider sign-ins are never offered: the texts say so and never suggest they can be included.
         assertTrue(BACKUP_LEAVES.startsWith("Provider sign-ins are never saved"))
         assertFalse(BACKUP_HOLDS.contains("sign-in", ignoreCase = true))

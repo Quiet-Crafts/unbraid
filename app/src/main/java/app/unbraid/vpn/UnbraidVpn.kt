@@ -3246,9 +3246,9 @@ internal fun retryNeeded(setup: Setup?, blocked: Map<String, Exception>, removed
         }
     }
 
-/** One line for Routes: which routes' apps are blocked and why, and that apps on a route that is gone are blocked too. */
+/** One line for Routes: which routes are blocked and why, and that apps on a route that is gone are blocked too. */
 internal fun blockedText(setup: Setup, blocked: Map<String, Exception>): String? = listOfNotNull(
-    blocked.entries.firstOrNull()?.let { (_, e) -> "Apps on ${blocked.keys.joinToString { setup.route(it)?.name ?: it }} are blocked: ${Redact.message(e, "no connection")}" },
+    blocked.entries.firstOrNull()?.let { (_, e) -> "Traffic via ${blocked.keys.joinToString { setup.route(it)?.name ?: it }} is blocked. ${Redact.message(e, "no connection")}" },
     "Apps on a route that no longer exists are blocked. Choose a route for them in $APP.".takeIf { Compiler.missing(setup).isNotEmpty() },
 ).joinToString(" ").ifEmpty { null }
 
