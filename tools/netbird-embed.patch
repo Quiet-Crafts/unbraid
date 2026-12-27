@@ -2546,3 +2546,228 @@ index 0000000..7de1bca
 +		}
 +	})
 +}
+diff --git a/client/iface/bind/ice_bind.go b/client/iface/bind/ice_bind.go
+index 28f8cec..e98248e 100644
+--- a/client/iface/bind/ice_bind.go
++++ b/client/iface/bind/ice_bind.go
+@@ -171,11 +171,13 @@ func (b *ICEBind) SetEndpoint(fakeIP netip.Addr, conn net.Conn) {
+ 	b.endpointsMu.Unlock()
+ }
+ 
+-func (b *ICEBind) RemoveEndpoint(fakeIP netip.Addr) {
++func (b *ICEBind) RemoveEndpoint(fakeIP netip.Addr, conn net.Conn) {
+ 	b.endpointsMu.Lock()
+ 	defer b.endpointsMu.Unlock()
+ 
+-	delete(b.endpoints, fakeIP)
++	if b.endpoints[fakeIP] == conn {
++		delete(b.endpoints, fakeIP)
++	}
+ }
+ 
+ func (b *ICEBind) ReceiveFromEndpoint(ctx context.Context, ep *Endpoint, buf []byte) {
+diff --git a/client/iface/bind/relay_bind.go b/client/iface/bind/relay_bind.go
+index 2f962e6..ad51385 100644
+--- a/client/iface/bind/relay_bind.go
++++ b/client/iface/bind/relay_bind.go
+@@ -108,11 +108,13 @@ func (b *RelayBindJS) SetEndpoint(fakeIP netip.Addr, conn net.Conn) {
+ 	b.endpointsMu.Unlock()
+ }
+ 
+-func (s *RelayBindJS) RemoveEndpoint(fakeIP netip.Addr) {
++func (s *RelayBindJS) RemoveEndpoint(fakeIP netip.Addr, conn net.Conn) {
+ 	s.endpointsMu.Lock()
+ 	defer s.endpointsMu.Unlock()
+ 
+-	delete(s.endpoints, fakeIP)
++	if s.endpoints[fakeIP] == conn {
++		delete(s.endpoints, fakeIP)
++	}
+ }
+ 
+ // GetICEMux returns the ICE UDPMux that was created and used by ICEBind
+diff --git a/client/iface/device/endpoint_manager.go b/client/iface/device/endpoint_manager.go
+index b53888b..54403ab 100644
+--- a/client/iface/device/endpoint_manager.go
++++ b/client/iface/device/endpoint_manager.go
+@@ -9,5 +9,5 @@ import (
+ // Implemented by bind.ICEBind and bind.RelayBindJS.
+ type EndpointManager interface {
+ 	SetEndpoint(fakeIP netip.Addr, conn net.Conn)
+-	RemoveEndpoint(fakeIP netip.Addr)
++	RemoveEndpoint(fakeIP netip.Addr, conn net.Conn)
+ }
+diff --git a/client/iface/wgproxy/bind/proxy.go b/client/iface/wgproxy/bind/proxy.go
+index fcaee15..ae92a3a 100644
+--- a/client/iface/wgproxy/bind/proxy.go
++++ b/client/iface/wgproxy/bind/proxy.go
+@@ -18,7 +18,7 @@ import (
+ 
+ type Bind interface {
+ 	SetEndpoint(addr netip.Addr, conn net.Conn)
+-	RemoveEndpoint(addr netip.Addr)
++	RemoveEndpoint(addr netip.Addr, conn net.Conn)
+ 	ReceiveFromEndpoint(ctx context.Context, ep *bind.Endpoint, buf []byte)
+ }
+ 
+@@ -164,7 +164,7 @@ func (p *ProxyBind) close() error {
+ 	p.pausedCond.Signal()
+ 	p.pausedCond.L.Unlock()
+ 
+-	p.bind.RemoveEndpoint(p.wgRelayedEndpoint.Addr())
++	p.bind.RemoveEndpoint(p.wgRelayedEndpoint.Addr(), p.remoteConn)
+ 
+ 	if rErr := p.remoteConn.Close(); rErr != nil && !errors.Is(rErr, net.ErrClosed) {
+ 		return rErr
+diff --git a/client/iface/wgproxy/bind/proxy_test.go b/client/iface/wgproxy/bind/proxy_test.go
+new file mode 100644
+index 0000000..c5a94a9
+--- /dev/null
++++ b/client/iface/wgproxy/bind/proxy_test.go
+@@ -0,0 +1,88 @@
++package bind
++
++import (
++	"net"
++	"testing"
++	"time"
++
++	"github.com/stretchr/testify/require"
++
++	"github.com/netbirdio/netbird/client/iface/bind"
++	"github.com/netbirdio/netbird/client/iface/wgaddr"
++)
++
++func TestProxyBind_Handover(t *testing.T) {
++	peer := &net.UDPAddr{IP: net.IPv4(100, 64, 79, 126), Port: 51820}
++	for _, tc := range []struct {
++		name                           string
++		unused, early, drop, closeTurn bool
++	}{
++		{name: "close standby"},
++		{name: "drop standby", drop: true},
++		{name: "close unused", unused: true},
++		{name: "close before takeover", early: true},
++		{name: "close active", closeTurn: true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			ice := bind.NewICEBind(nil, wgaddr.Address{}, 1280)
++			newPath := func() (*ProxyBind, net.Conn) {
++				local, remote := net.Pipe()
++				p := NewProxyBind(ice, 1280)
++				require.NoError(t, p.AddRelayedConn(t.Context(), peer, local))
++				t.Cleanup(func() {
++					p.CloseConn()
++					remote.Close()
++				})
++				require.NoError(t, local.SetWriteDeadline(time.Now().Add(5*time.Second)))
++				return p, remote
++			}
++			send := func(p *ProxyBind, remote net.Conn) {
++				t.Helper()
++				got := make(chan []byte, 1)
++				go func() {
++					buf := make([]byte, 1)
++					n, _ := remote.Read(buf)
++					got <- buf[:n]
++				}()
++				require.NoError(t, ice.Send([][]byte{{42}}, p.wgRelayedEndpoint))
++				require.Equal(t, []byte{42}, <-got)
++			}
++
++			relay, relayPeer := newPath()
++			turn, turnPeer := newPath()
++			if !tc.unused {
++				relay.Work()
++				relay.Pause()
++			}
++			if tc.early {
++				require.NoError(t, relay.CloseConn())
++			}
++			turn.Work()
++			if !tc.early && !tc.unused {
++				relay.RedirectAs(turn.EndpointAddr())
++			}
++			send(turn, turnPeer)
++
++			switch {
++			case tc.closeTurn:
++				require.NoError(t, turn.CloseConn())
++				relay.Work()
++				send(relay, relayPeer)
++				return
++			case tc.early:
++				return
++			case tc.drop:
++				dropped := make(chan struct{})
++				relay.SetDisconnectListener(func() { close(dropped) })
++				require.NoError(t, relayPeer.Close())
++				select {
++				case <-dropped:
++				case <-time.After(5 * time.Second):
++					t.Fatal("relay missed disconnect")
++				}
++			}
++			require.NoError(t, relay.CloseConn())
++			send(turn, turnPeer)
++		})
++	}
++}
+diff --git a/client/internal/lazyconn/activity/listener_bind.go b/client/internal/lazyconn/activity/listener_bind.go
+index 72a0cfc..2951afd 100644
+--- a/client/internal/lazyconn/activity/listener_bind.go
++++ b/client/internal/lazyconn/activity/listener_bind.go
+@@ -120,7 +120,7 @@ func (d *BindListener) ReadPackets() {
+ 
+ 	d.peerCfg.Log.Debugf("removing lazy endpoint for peer %s", d.peerCfg.PublicKey)
+ 	_ = d.lazyConn.Close()
+-	d.bind.RemoveEndpoint(d.fakeIP)
++	d.bind.RemoveEndpoint(d.fakeIP, d.lazyConn)
+ 	d.done.Done()
+ }
+ 
+diff --git a/client/internal/lazyconn/activity/listener_bind_test.go b/client/internal/lazyconn/activity/listener_bind_test.go
+index 7026a9c..14886f1 100644
+--- a/client/internal/lazyconn/activity/listener_bind_test.go
++++ b/client/internal/lazyconn/activity/listener_bind_test.go
+@@ -3,6 +3,7 @@ package activity
+ import (
+ 	"net"
+ 	"net/netip"
++	"sync"
+ 	"testing"
+ 	"time"
+ 
+@@ -19,6 +20,7 @@ import (
+ 
+ // mockEndpointManager implements device.EndpointManager for testing
+ type mockEndpointManager struct {
++	mu        sync.Mutex
+ 	endpoints map[netip.Addr]net.Conn
+ }
+ 
+@@ -29,14 +31,22 @@ func newMockEndpointManager() *mockEndpointManager {
+ }
+ 
+ func (m *mockEndpointManager) SetEndpoint(fakeIP netip.Addr, conn net.Conn) {
++	m.mu.Lock()
++	defer m.mu.Unlock()
+ 	m.endpoints[fakeIP] = conn
+ }
+ 
+-func (m *mockEndpointManager) RemoveEndpoint(fakeIP netip.Addr) {
+-	delete(m.endpoints, fakeIP)
++func (m *mockEndpointManager) RemoveEndpoint(fakeIP netip.Addr, conn net.Conn) {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	if m.endpoints[fakeIP] == conn {
++		delete(m.endpoints, fakeIP)
++	}
+ }
+ 
+ func (m *mockEndpointManager) GetEndpoint(fakeIP netip.Addr) net.Conn {
++	m.mu.Lock()
++	defer m.mu.Unlock()
+ 	return m.endpoints[fakeIP]
+ }
+ 
