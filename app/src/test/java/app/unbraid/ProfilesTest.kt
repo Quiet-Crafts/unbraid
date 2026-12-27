@@ -13,6 +13,7 @@ import app.unbraid.data.newSetup
 import app.unbraid.data.takeGraphemes
 import app.unbraid.ui.nbReplacements
 import app.unbraid.ui.nbNode
+import app.unbraid.ui.sharedRoute
 import app.unbraid.vpn.switchDone
 import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.VpnState.Phase
@@ -89,6 +90,25 @@ class ProfilesTest {
         val none = base.saveAs("Home").forget("Home")
         assertEquals(base.routes, none.routes)
         assertEquals(emptySet<String>(), base.unlisted(setOf("it")))
+    }
+
+    /** The route another one goes through is in use with it, also when only another profile lists it. */
+    @Test fun anEntryIsKeptAndSharedLikeItsRoute() {
+        val s = base.copy(routes = listOf(nl.copy(via = "it"), us, it), apps = emptyMap()).saveAs("Home").copy(added = emptyList()).add("Trip", true)
+            .editing("Trip") { p -> p.copy(defaultRoute = "it", added = listOf("us")) }
+        assertEquals(true, s.sharedRoute("Trip", "it")) // changed for Trip, it is copied first
+        assertEquals(false, s.sharedRoute("Trip", "us"))
+        assertEquals(listOf("nl", "it"), s.forget("Trip").routes.map { r -> r.id })
+    }
+
+    /** An entry that stayed for the last route going through it goes with that route. */
+    @Test fun anEntryGoesWithItsLastRoute() {
+        val s = base.copy(routes = listOf(nl.copy(via = "it"), us, it), apps = emptyMap(), defaultRoute = "us").saveAs("Home").copy(added = emptyList())
+            .add("Trip", true).editing("Trip") { p -> p.copy(defaultRoute = "it") }
+            .add("Work", true).editing("Work") { p -> p.copy(defaultRoute = "nl") }
+        val work = s.forget("Trip")
+        assertEquals(setOf("nl", "us", "it"), work.routes.map { r -> r.id }.toSet())
+        assertEquals(listOf("us"), work.forget("Work").routes.map { r -> r.id })
     }
 
     /** A route's blocking chosen with its location is part of that one change; one equal to the provider page's follows the page. */

@@ -616,11 +616,15 @@ data class Setup(
     /**
      * Of routes [ids], those no profile lists any more (not the setup in use, nor a saved one): with profiles, a page
      * shows only what a profile lists, so such a route is offered nowhere. Without profiles every route shows: none.
+     * Nor is one a listed route goes through ([Route.via]).
      */
-    fun unlisted(ids: Set<String>): Set<String> = if (profiles.isEmpty()) emptySet() else ids - live.own - saved.flatMap { it.own }.toSet()
+    fun unlisted(ids: Set<String>): Set<String> = if (profiles.isEmpty()) emptySet() else ids - withEntries(live.own + saved.flatMap { it.own })
 
-    /** Routes [ids] that no profile lists any more go with their last listing: none is a default, nor used by an app. */
-    fun withoutUnlisted(ids: Set<String>) = unlisted(ids).let { g -> if (g.isEmpty()) this else copy(routes = routes.filter { it.id !in g }) }
+    /** Routes [ids] and those they go through. */
+    internal fun withEntries(ids: Set<String>) = ids + ids.mapNotNull { route(it)?.via }
+
+    /** Routes [ids], and those only they went through, that no profile lists any more go with their last listing: none is a default, nor used by an app. */
+    fun withoutUnlisted(ids: Set<String>) = unlisted(withEntries(ids)).let { g -> if (g.isEmpty()) this else copy(routes = routes.filter { it.id !in g }) }
 
     /**
      * Back to what [ran] (the setup the engine still runs after refusing a switch) uses: its profile when still saved, its

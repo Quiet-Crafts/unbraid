@@ -213,7 +213,8 @@ private fun nextHue(s: Setup) = (0..6).firstOrNull { h -> s.routes.none { it.hue
 
 private fun Setup.blankRoute(id: String) = route(id)?.copy(loc = Location(), wg = null, ovpn = null, ss = null, socks5 = null, tsExit = null, tsName = null, nbExit = null, nbName = null, own = null, keyless = false) ?: Route(id, hue = nextHue(this))
 
-private fun Setup.sharedRoute(d: String, id: String) = activeRoutes.any { it.id == id } || id in added || saved.any { it.name != d && id in it.own }
+/** Whether anything but profile [d] uses route [id]: the setup in use or another profile, also as the entry of one of its routes. */
+internal fun Setup.sharedRoute(d: String, id: String) = id in withEntries(activeRoutes.map { it.id }.toSet() + added + saved.filter { it.name != d }.flatMap { it.own })
 
 private fun Setup.copyRoute(d: String, id: String, copy: String): Setup {
     val r = route(id) ?: return this
