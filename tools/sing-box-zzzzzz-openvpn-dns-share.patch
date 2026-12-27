@@ -3,13 +3,14 @@ The second pushed DNS server gets its share of the time when the first one is si
 Move on to the next remote at the usual retry interval after a failed lookup.
 Build resolver lists and preferred routes from all the numbered DNS groups.
 Keep scoped resolver setup errors local to their suffixes.
+Stop on a login challenge that the app cannot answer.
 
 diff --git a/protocol/openvpn/dns_resolvers_test.go b/protocol/openvpn/dns_resolvers_test.go
 new file mode 100644
-index 0000000..248c5fc
+index 0000000..602ff97
 --- /dev/null
 +++ b/protocol/openvpn/dns_resolvers_test.go
-@@ -0,0 +1,206 @@
+@@ -0,0 +1,241 @@
 +package openvpn
 +
 +import (
@@ -216,6 +217,41 @@ index 0000000..248c5fc
 +		}
 +	}
 +}
++
++func TestUnsupportedLoginChallenge(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		client, err := ovpn.NewClient(ovpn.ClientOptions{
++			Mode: ovpn.ModeTLS,
++			TLS:  ovpn.ClientTLSOptions{PeerFingerprint: []string{strings.Repeat("0", 64)}},
++			Transport: ovpn.ClientTransportOptions{
++				Protocol: "tcp",
++				Remotes:  []ovpn.Remote{{Host: "192.0.2.1", Port: 443}},
++				DialContext: func(context.Context, string, string) (net.Conn, error) {
++					return nil, &ovpn.AuthChallengeError{Challenge: ovpn.CRV1Challenge{ChallengeText: "sample prompt"}}
++				},
++			},
++		})
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer client.Close()
++		c := &ClientEndpoint{client: client, statusUpdated: make(chan struct{})}
++		c.logger = log.NewNOPFactory().NewLogger("test")
++		c.state.Store(new(clientState))
++		ctx, cancel := context.WithCancel(t.Context())
++		defer cancel()
++		if err = client.Start(); err != nil {
++			t.Fatal(err)
++		}
++		go c.watchChallenges(ctx)
++		go c.readLoop(ctx)
++		synctest.Wait()
++		status := c.OpenVPNStatus()
++		if status.State != adapter.OpenVPNStateError || status.Challenge != nil || !strings.Contains(status.Error, "authentication failed") || strings.Contains(status.Error, "sample prompt") {
++			t.Fatalf("want terminal login failure, got %v", status)
++		}
++	})
++}
 diff --git a/protocol/openvpn/dns_transport.go b/protocol/openvpn/dns_transport.go
 index 5395222..934f365 100644
 --- a/protocol/openvpn/dns_transport.go
@@ -368,7 +404,7 @@ index 5395222..934f365 100644
  		}
  	})
 diff --git a/protocol/openvpn/client.go b/protocol/openvpn/client.go
-index 65f7d8a..a084aeb 100644
+index 65f7d8a..1ea52bc 100644
 --- a/protocol/openvpn/client.go
 +++ b/protocol/openvpn/client.go
 @@ -480,7 +480,11 @@ func (c *ClientEndpoint) transportDialContextWithAddressIndex(ctx context.Contex
@@ -399,6 +435,16 @@ index 65f7d8a..a084aeb 100644
  	}
  	c.updateState(func(state *clientState) {
  		state.tunnelConfigured = true
+@@ -645,6 +645,9 @@ func (c *ClientEndpoint) readLoop(ctx context.Context) {
+ 			if E.IsClosedOrCanceled(err) || ctx.Err() != nil {
+ 				return
+ 			}
++			if E.IsMulti(err, ovpn.ErrChallengeCanceled) {
++				err = E.Extend(ovpn.ErrAuthenticationFailed, "this server requires an extra login step that unbraid doesn't support")
++			}
+ 			c.logger.Error(E.Cause(err, "client terminated"))
+ 			c.setTerminalError(err)
+ 			return
 diff --git a/protocol/openvpn/endpoint.go b/protocol/openvpn/endpoint.go
 index 33cd43a1..218e0c5c 100644
 --- a/protocol/openvpn/endpoint.go
@@ -422,3 +468,41 @@ index 33cd43a1..218e0c5c 100644
  			}
  		}
  	} else {
+diff --git a/protocol/openvpn/status.go b/protocol/openvpn/status.go
+index 6e4032ef..c8aef646 100644
+--- a/protocol/openvpn/status.go
++++ b/protocol/openvpn/status.go
+@@ -83,13 +83,11 @@ func (c *ClientEndpoint) setTerminalError(err error) {
+ }
+ 
+ func (c *ClientEndpoint) watchChallenges(ctx context.Context) {
+-	var loggedChallengeID string
+ 	for {
+ 		challengeUpdated := c.client.ChallengeUpdated()
+-		challenge := c.client.PendingChallenge()
+-		if challenge != nil && challenge.ID != loggedChallengeID {
+-			loggedChallengeID = challenge.ID
+-			c.logChallenge(challenge)
++		// Unbraid has no interactive login during a connection. Informational messages need no reply.
++		if challenge := c.client.PendingChallenge(); challenge != nil && challenge.Kind != ovpn.ChallengeMessage {
++			_ = c.client.CancelChallenge(challenge.ID)
+ 		}
+ 		c.notifyStatusUpdated()
+ 		select {
+@@ -99,16 +97,3 @@ func (c *ClientEndpoint) watchChallenges(ctx context.Context) {
+ 		}
+ 	}
+ }
+-
+-func (c *ClientEndpoint) logChallenge(challenge *ovpn.Challenge) {
+-	switch challenge.Kind {
+-	case ovpn.ChallengeCredentials:
+-		c.logger.Info("waiting for credentials")
+-	case ovpn.ChallengeSecret:
+-		c.logger.Info("waiting for challenge response: ", challenge.Message)
+-	case ovpn.ChallengeMessage:
+-		c.logger.Info("authentication message: ", challenge.Message)
+-	case ovpn.ChallengeOpenURL:
+-		c.logger.Info("waiting for authentication: ", challenge.URL)
+-	}
+-}
