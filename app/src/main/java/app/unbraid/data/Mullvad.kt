@@ -662,11 +662,12 @@ object Mullvad : Provider {
 
     /** The relays Mullvad owns (host name, address, key), as the last list read said; null until one is read. */
     @Volatile internal var ownedRelays: Set<Triple<String, String, String>>? = null
+    @Volatile private var inactiveRelays = emptySet<String>()
 
     /** With Mullvad-owned only, a server suits only as the last list confirmed a relay Mullvad owns: name, address and key. */
     override fun suits(server: Server) = !ownedOnly() || ownedRelays?.contains(Triple(server.host, server.ip, server.publicKey)) == true
 
-    /** A pinned server is looked up in the fresh list so a changed IP or key is picked up; if the first list read fails with [IOException], the pinned values are used only with Disguise off, else the error is thrown. */
+    /** A fresh list can change a pin's IP or key. On a failed read only a plain pin not known to be offline can use its saved values. */
     override fun connect(loc: Location, account: String): Link = connect(loc, account, emptySet())
 
     /** Updates a pin's failure history with the result of a current health check. */
@@ -703,15 +704,17 @@ object Mullvad : Provider {
         // Use the same mode to choose the catalogue and interpret its reply, even if settings change during the request.
         val disguise = disguised()
         val network = if (disguise) pinNetwork() else null
+        val pin = loc.pinned
         var list = try { fetch(disguise) } catch (e: IOException) {
+            // An outage cannot make the saved peer or the picker's cached tunnel usable again.
+            if (pin != null && pin.host in inactiveRelays) throw offline(pin)
             // A disguised pin can use the picker's cache, but a failed optional alternate must leave the working relay in place.
-            if (loc.pinned != null && !disguise) null else throw e
+            if (pin != null && !disguise) null else throw e
         }
         // A list that leaves the pinned relay out is read once more: one glitch there would otherwise block the pin,
         // which the running VPN remembers for the rest of its session. Only a second read that came back without the
         // relay confirms it is gone; one that fails says nothing, so its failure stands as when the list can't be read.
-        val pin = loc.pinned
-        if (list != null && pin != null && list.usable.none { it.hostname == pin.host || it.ip == pin.ip }) list = fetch(disguise)
+        if (list != null && pin != null && current(list, pin) == null) list = fetch(disguise)
         val signedIn = account(account)
         val chosen = link(list, loc, signedIn, disguise = disguise, avoidIps = avoidIps)
         // A fresh negative cannot use the saved disguised link. A list we couldn't read says nothing about that hop.
@@ -740,8 +743,12 @@ object Mullvad : Provider {
         }
         return list.also { l ->
             val owned = l.usable.filter { it.owned }.mapTo(HashSet()) { Triple(it.hostname, it.ip, it.publicKey) }
+            val inactive = l.wireguard.relays.filterNot { it.active }.mapTo(HashSet()) { it.hostname }
             // Compared and published as one, so two reads finishing together can't hide a change from each other.
-            val changed = synchronized(this) { (owned != ownedRelays).also { ownedRelays = owned; if (it) listVersion++ } }
+            val changed = synchronized(this) {
+                inactiveRelays = inactive
+                (owned != ownedRelays).also { ownedRelays = owned; if (it) listVersion++ }
+            }
             if (changed) listChanged?.invoke()
         }
     }
@@ -787,7 +794,7 @@ object Mullvad : Provider {
                 r = null
                 sv = pinned
             } else {
-                r = current(l, pinned)
+                r = current(l, pinned) ?: throw NoLongerOffered(pinned)
                 sv = server(r, l)
             }
         } else {
@@ -818,11 +825,14 @@ object Mullvad : Provider {
         )
     }
 
-    /** [p] as the fresh list has it, found by host name, else by IP. */
-    private fun current(l: RelayList, p: Server): Relay {
-        return l.usable.firstOrNull { it.hostname == p.host } ?: l.usable.firstOrNull { it.ip == p.ip }
-            ?: throw NoLongerOffered(p)
+    /** An offline relay can come back. Match it by hostname. */
+    private fun current(l: RelayList, p: Server): Relay? {
+        l.usable.firstOrNull { it.hostname == p.host }?.let { return it }
+        if (l.wireguard.relays.any { it.hostname == p.host && !it.active }) throw offline(p)
+        return null
     }
+
+    private fun offline(p: Server) = Unsupported("${p.name} is offline. Trying again soon")
 
     /** Mullvad's `weight` is a selection weight (higher = preferred), not a load; the app picks weighted at random. */
     private fun pick(rs: List<Relay>, rnd: Random): Relay {

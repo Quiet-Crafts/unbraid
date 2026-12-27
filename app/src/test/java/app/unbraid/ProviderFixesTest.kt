@@ -3,6 +3,7 @@ package app.unbraid
 import android.os.SystemClock
 import app.unbraid.data.AirVpn
 import app.unbraid.data.Catalog
+import app.unbraid.data.DISGUISE_OPT
 import app.unbraid.data.ExpressVpn
 import app.unbraid.data.Http
 import app.unbraid.data.Ivpn
@@ -15,12 +16,17 @@ import app.unbraid.data.Pia
 import app.unbraid.data.Proton
 import app.unbraid.data.ProtonFree
 import app.unbraid.data.Providers
+import app.unbraid.data.Route
 import app.unbraid.data.Server
+import app.unbraid.data.Setup
+import app.unbraid.data.SsHop
 import app.unbraid.data.Surfshark
 import app.unbraid.data.Windscribe
 import app.unbraid.data.WgLink
 import app.unbraid.data.WgPeer
 import app.unbraid.vpn.LinkPicker
+import app.unbraid.vpn.blockedText
+import app.unbraid.vpn.retryNeeded
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -108,10 +114,53 @@ class ProviderFixesTest {
             try { Mullvad.link(null, Location("mullvad", pinned = stale.copy(ip = saved)), mullvad); fail(saved) }
             catch (e: app.unbraid.vpn.Fail) { assertEquals("se-got-wg-001 has a saved address that can't be used. Pick the server again", e.message) }
         }
-        // A relay the list no longer offers is an error, not a stale endpoint.
-        for (gone in listOf(stale.copy(name = "se-got-wg-002", host = "se-got-wg-002", ip = "185.65.135.10"), stale.copy(name = "se-got-wg-777", host = "se-got-wg-777"))) {
-            try { Mullvad.link(Mullvad.parse(relays), Location("mullvad", pinned = gone), mullvad); fail() } catch (e: IOException) { }
+    }
+
+    @Test fun anOfflineMullvadPinWaitsForItsOwnRelayToReturn() {
+        val pin = Server("se-got-wg-002", "se-got-wg-002", "185.65.135.9", key1, 0) // match the relay by hostname
+        val route = Route("se", Location("mullvad", country = "Sweden", pinned = pin))
+        val setup = Setup(routes = listOf(route), defaultRoute = route.id)
+        val accounts = mapOf("mullvad" to NordApi.json.encodeToString(Mullvad.Account.serializer(), mullvad))
+        val saved = Mullvad.link(null, route.loc, mullvad)
+        fun pick(config: Setup = setup, peer: WgLink = saved): LinkPicker.Result {
+            Providers.opt = config::opt
+            val cache = mapOf(LinkPicker.cacheKey(route) to peer)
+            return LinkPicker.pick(config, emptyMap(), null, emptyMap(), accounts, cache) { Mullvad }
         }
+        val original = Http.open
+        val options = Providers.opt
+        var status = 200
+        var body = relays.replace(pin.ip, "185.65.135.8")
+        Http.open = { u: URL -> FakeHttps(u, status, body) as URLConnection }
+        try {
+            val offline = pick()
+            assertTrue(offline.links.isEmpty())
+            assertTrue(retryNeeded(setup, offline.blocked) { true })
+            assertEquals("Traffic via Sweden is blocked. se-got-wg-002 is offline. Trying again soon", blockedText(setup, offline.blocked))
+            body = relays
+            assertTrue(pick().links.isEmpty())
+            status = 503
+            val disguised = setup.copy(opts = mapOf("mullvad" to mapOf(DISGUISE_OPT to "shadowsocks")))
+            val cached = saved.copy(ss = SsHop(pin.ip, 443, "aes-256-gcm", "mullvad"))
+            for (outage in listOf(pick(), pick(disguised, cached))) {
+                assertTrue(outage.links.isEmpty())
+                assertTrue(retryNeeded(setup, outage.blocked) { true })
+                assertEquals(blockedText(setup, offline.blocked), blockedText(setup, outage.blocked))
+            }
+            status = 200
+            body = relays.replace("\"active\":false", "\"active\":true")
+            val back = pick().links.getValue(route.id) as WgLink
+            assertEquals(pin.host, back.server.host)
+            assertEquals("185.65.135.10", back.server.ip)
+            status = 503
+            assertEquals(back.server, pick(peer = back).links.getValue(route.id).server)
+            status = 200
+            body = relays.replace(pin.host, "se-got-wg-003")
+            val gone = pick()
+            assertTrue(gone.links.isEmpty())
+            assertFalse(retryNeeded(setup, gone.blocked) { true })
+            assertEquals("Traffic via Sweden is blocked. se-got-wg-002 is no longer offered. Pick another server", blockedText(setup, gone.blocked))
+        } finally { Http.open = original; Providers.opt = options }
     }
 
     @Test fun protonRejectsUnverifiedPinsAndCache() {
