@@ -1343,9 +1343,6 @@ private fun SpeedAll(v: View, exits: List<Ex>, nodes: List<Ex>, setup: app.unbra
     val working = phase == SpeedTest.Phase.Preparing || phase == SpeedTest.Phase.Deciding
     val done = phase == SpeedTest.Phase.Done
     val ex = { id: String -> exits.firstOrNull { it.id == id } }
-    // Data a run may use: each exit's best test this period both ways for ten seconds, else 500 Mbps each way.
-    val running = UnbraidVpn.running ?: setup
-    val gb = { ids: List<String> -> ids.sumOf { id -> v.tests[Stats.idOf(id, running)]?.let { it.down + it.up } ?: 1_000_000_000L } * 10 / 8 / 1e9 }
     var asking by rememberSaveable { mutableStateOf(false) }
     var startError by rememberSaveable { mutableStateOf<String?>(null) }
     val begin = {
@@ -1353,7 +1350,7 @@ private fun SpeedAll(v: View, exits: List<Ex>, nodes: List<Ex>, setup: app.unbra
             else "The test couldn't start. Check the connection and try again."
     }
     if (asking) MlabConsent({ asking = false }) { asking = false; begin() }
-    a?.takeIf { phase == SpeedTest.Phase.Deciding }?.let { BeforeTogether(it, ex, setup, gb, SpeedTest.PER_DAY - Unbraid.store.testsToday) }
+    a?.takeIf { phase == SpeedTest.Phase.Deciding }?.let { BeforeTogether(it, ex, setup, v, SpeedTest.PER_DAY - Unbraid.store.testsToday) }
 
     Column {
         val legs = a?.legs.orEmpty()
@@ -1534,6 +1531,22 @@ private fun LegRows(legs: List<SpeedTest.Leg>, ex: (String) -> Ex?, downloadByte
     }
 }
 
+/** One solo result per route in the run, null where the selected period has none. Ten seconds each way. */
+internal fun meteredEstimate(tests: List<Stats.Test?>, from: Long, to: Long): String {
+    var missing = 0
+    val bps = tests.sumOf { if (it == null) { missing++; 1_000_000_000L } else it.down + it.up }
+    val gb = String.format(Locale.US, "%.1f", bps * 10 / 8 / GB)
+    val date = DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())
+    val dates = LocalDate.ofEpochDay(from).format(date) + if (from == to) "" else "–${LocalDate.ofEpochDay(to).format(date)}"
+    val assumed = "Assuming 500 Mbps each way for $missing ${if (missing == 1) "route" else "routes"}"
+    val basis = when (missing) {
+        0 -> "Based on each route's fastest solo test ($dates)"
+        tests.size -> "No solo tests ($dates). $assumed"
+        else -> "Based on the fastest solo tests ($dates). $assumed without one"
+    }
+    return "About $gb GB in 20 seconds on this metered connection. $basis."
+}
+
 /**
  * Before a combined run, only when something needs a decision: an exit without an M-Lab server in its country (via
  * the nearest one, together with the others, or left out), one M-Lab is limiting or can't reach (left out), and the
@@ -1541,7 +1554,7 @@ private fun LegRows(legs: List<SpeedTest.Leg>, ex: (String) -> Ex?, downloadByte
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BeforeTogether(a: SpeedTest.All, ex: (String) -> Ex?, setup: app.unbraid.data.Setup, gb: (List<String>) -> Double, left: Int) {
+private fun BeforeTogether(a: SpeedTest.All, ex: (String) -> Ex?, setup: app.unbraid.data.Setup, v: View, left: Int) {
     var leaveOut by rememberSaveable { mutableStateOf(setOf<String>()) }
     val nearest = a.legs.filter { it.missing && it.usable && it.exit !in leaveOut }.map { it.exit }.toSet()
     val going = a.legs.filter { it.usable && (!it.missing || it.exit in nearest) }.map { it.exit }
@@ -1576,9 +1589,12 @@ private fun BeforeTogether(a: SpeedTest.All, ex: (String) -> Ex?, setup: app.unb
                     }
                 }
             }
+            val estimate = if (a.metered && going.isNotEmpty()) {
+                val running = UnbraidVpn.running ?: setup
+                meteredEstimate(going.map { v.tests[Stats.idOf(it, running)] }, v.from, v.to) + " "
+            } else ""
             Text(
-                (if (a.metered) "On a metered connection: about ${String.format(Locale.US, "%.1f", gb(going))} GB in 20 seconds, from each route's best test. " else "") +
-                    "Uses ${going.size} of about $left tests left today, as counted on this phone. Leaving the page stops the test.",
+                estimate + "Uses ${going.size} of about $left tests left today, as counted on this phone. Leaving the page stops the test.",
                 style = Type.caption.copy(fontSize = 13.sp, lineHeight = 18.sp), color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp),
             )
             SheetButtons("Cancel", { SpeedTest.cancel() }, if (going.size < 2) "Needs two routes" else if (going.size > left) "Not enough tests left" else "Start ${going.size} together", { SpeedTest.go(nearest) },

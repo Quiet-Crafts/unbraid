@@ -13,6 +13,7 @@ import app.unbraid.ui.heatAlpha
 import app.unbraid.ui.heatSummary
 import app.unbraid.ui.historySummary
 import app.unbraid.ui.liveSummary
+import app.unbraid.ui.meteredEstimate
 import app.unbraid.ui.weekSummary
 import app.unbraid.vpn.VpnState.Phase
 import java.time.LocalDate
@@ -107,6 +108,25 @@ class StatsFixesTest {
         sessions.reset(30)
         sessions.flushClosed { _, _, _ -> error("deleted span") }
         assertEquals(30L to true, sessions.open)
+    }
+
+    @Test fun meteredEstimateNamesThePeriodAndCountsOnlyMissingSoloTests() {
+        val first = LocalDate.of(2026, 12, 1)
+        val last = first.plusDays(30)
+        val f = DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())
+        val a = Stats.Test(1L, "a", "", "", "", 20_000_000L, 20_000_000L, 0, 0, 0)
+        fun estimate(vararg tests: Stats.Test?) = meteredEstimate(tests.toList(), first.toEpochDay(), last.toEpochDay())
+
+        val none = estimate(null, null)
+        assertTrue(none.startsWith("About 2.5 GB in 20 seconds on this metered connection.") && none.endsWith("Assuming 500 Mbps each way for 2 routes."))
+        assertFalse("fastest" in none)
+        val mixed = estimate(a, null)
+        assertTrue("1.3 GB" in mixed && "solo tests" in mixed && mixed.endsWith("Assuming 500 Mbps each way for 1 route without one."))
+        val both = estimate(a, a.copy(exit = "b"))
+        assertTrue("0.1 GB" in both && "each route's fastest solo test" in both)
+        assertFalse("Assuming" in both)
+        for (text in listOf(none, mixed, both)) assertTrue("${first.format(f)}–${last.format(f)}" in text)
+        assertTrue("(${first.format(f)})" in meteredEstimate(listOf(a, null), first.toEpochDay(), first.toEpochDay()))
     }
 
     @Test fun onlyTheHubAndLiveUseFastSamples() {
