@@ -165,17 +165,23 @@ object Ndt7 {
         val count = { n: Long -> if (got == 0L && n > 0) firstData(); got += n; val now = SystemClock.elapsedRealtime(); if (now - noted >= 20) { noted = now; sample(now, got) } }
         sample(start, 0)
         try {
+            var data = false
+            var close = 0L
             while (!stop() && SystemClock.elapsedRealtime() - start < (SECONDS + 3) * 1000) {
                 val (op, len) = header(input) ?: break
                 when (op) {
-                    8 -> break
+                    8 -> { close = len; break }
                     1 -> textReport(input, len, count) // the server's own reports: the phone counts them once their body is here
                     9 -> { val p = ByteArray(len.toInt()).also(input::readFully); frame(c.output, 10, p, p.size) }
-                    else -> { var left = len; while (left > 0 && !stop()) { val n = input.read(scratch, 0, minOf(left, scratch.size.toLong()).toInt()); if (n < 0) break; left -= n; count(n.toLong()) } }
+                    else -> {
+                        downloadBody(input, len, scratch, stop, count)
+                        if (len > 0 && (op == 2 || op == 0)) data = true
+                    }
                 }
                 val now = SystemClock.elapsedRealtime()
                 if (now - told >= 250) { told = now; rate(got * 8000 / (now - start).coerceAtLeast(1)) }
             }
+            if (!stop()) downloadEnd(input, close, data)
             sample(SystemClock.elapsedRealtime(), got)
             return got * 8000 / (SystemClock.elapsedRealtime() - start).coerceAtLeast(1)
         } finally { c.close(); run.forget(c) }
@@ -302,4 +308,23 @@ internal fun textReport(input: DataInputStream, len: Long, count: (Long) -> Unit
     val body = ByteArray(len.toInt())
     input.readFully(body)
     count(body.size.toLong())
+}
+
+/** Count bytes as they arrive, even when the frame ends early and the test fails. */
+internal fun downloadBody(input: DataInputStream, len: Long, scratch: ByteArray, stop: () -> Boolean, count: (Long) -> Unit) {
+    var left = len
+    while (left > 0 && !stop()) {
+        val n = input.read(scratch, 0, minOf(left, scratch.size.toLong()).toInt())
+        if (n < 0) throw java.io.EOFException()
+        left -= n
+        count(n.toLong())
+    }
+}
+
+/** Reports alone aren't a download. A close with a status must say it ended normally. */
+internal fun downloadEnd(input: DataInputStream, close: Long, data: Boolean) {
+    if (!data) throw java.io.IOException("No download data from the test server")
+    if (close == 0L) return
+    if (close !in 2L..125L || input.readUnsignedShort() != 1000) throw java.io.IOException("The test server stopped the download")
+    input.readFully(ByteArray(close.toInt() - 2))
 }

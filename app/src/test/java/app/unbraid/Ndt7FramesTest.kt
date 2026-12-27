@@ -1,6 +1,8 @@
 package app.unbraid
 
 import app.unbraid.stats.Ndt7
+import app.unbraid.stats.downloadBody
+import app.unbraid.stats.downloadEnd
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -23,6 +25,36 @@ class Ndt7FramesTest {
     }
 
     private fun header(vararg b: Int) = Ndt7.header(DataInputStream(b.map { it.toByte() }.toByteArray().inputStream()))
+
+    @Test fun aShortDownloadFrameCountsItsBytesButFailsTheTest() {
+        val scratch = ByteArray(4096)
+        var got = 0L
+        val input = DataInputStream(ByteArray(8192).inputStream())
+        try {
+            downloadBody(input, 16384, scratch, { false }) { got += it }
+            fail("accepted a partial frame")
+        } catch (_: java.io.EOFException) {}
+        assertEquals(8192L, got)
+        downloadBody(input, 1, scratch, { true }) { fail("read after cancellation") }
+        got = 0
+        downloadBody(DataInputStream(ByteArray(16384).inputStream()), 16384, scratch, { false }) { got += it }
+        assertEquals(16384L, got)
+    }
+
+    @Test fun aDownloadNeedsDataAndANormalEnd() {
+        fun end(data: Boolean, len: Long, vararg bytes: Int) =
+            downloadEnd(DataInputStream(bytes.map { it.toByte() }.toByteArray().inputStream()), len, data)
+        fun rejected(data: Boolean, len: Long, vararg bytes: Int) {
+            try { end(data, len, *bytes); fail("accepted a failed download") } catch (_: IOException) {}
+        }
+        rejected(false, 0)
+        rejected(false, 2, 3, 232) // 1000, no data
+        rejected(true, 2, 3, 243) // 1011
+        rejected(true, 1, 3)
+        rejected(true, 3, 3, 232) // missing reason byte
+        end(true, 0)
+        end(true, 2, 3, 232)
+    }
 
     /** The opcode and the 7, 16 or 64-bit length of a server frame; a masked frame's key is skipped; the end of the stream is null. */
     @Test fun headersCarryOpcodeAndLength() {
