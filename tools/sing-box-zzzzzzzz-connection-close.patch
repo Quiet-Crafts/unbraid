@@ -1,18 +1,21 @@
 Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
 A scan recovers final byte counts even after cleanup has cleared the closed connections.
 Use the opening event totals as the baseline for subsequent traffic updates.
+Keep each connection stream's pending closes across notification drops and history cleanup.
 
 diff --git a/daemon/connection_close_test.go b/daemon/connection_close_test.go
 new file mode 100644
-index 0000000..1c7a0e2
+index 0000000..10638c4
 --- /dev/null
 +++ b/daemon/connection_close_test.go
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,147 @@
 +package daemon
 +
 +import (
++	"context"
 +	"maps"
 +	"testing"
++	"time"
 +
 +	"github.com/sagernet/sing-box/adapter"
 +	"github.com/sagernet/sing-box/common/trafficcontrol"
@@ -91,11 +94,141 @@ index 0000000..1c7a0e2
 +	manager.Clear()
 +	check(snapshots)
 +}
++
++type flowStream struct {
++	testStream[ConnectionEvents]
++	send func(*ConnectionEvents)
++}
++
++func (s flowStream) Send(batch *ConnectionEvents) error {
++	s.send(batch)
++	return nil
++}
++
++func TestShortFlowsAfterHistoryClear(t *testing.T) {
++	service, _ := startTestService(t)
++	manager := service.instance.trafficManager
++	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
++	defer cancel()
++	inbound := adapter.InboundContext{OutboundChain: []adapter.Outbound{&probe{}}}
++	// A surviving connection gives us a tick to check for duplicate repairs.
++	live := manager.RoutedFlow(ctx, inbound, nil, nil)
++	live.AttachFlow(nil)
++	defer live.CloseFlow(tun.FlowCloseFinished)
++	want := make(map[string]int64)
++	seen := make(map[string]bool)
++	ticks := 0
++	send := func(batch *ConnectionEvents) {
++		if batch.Reset_ {
++			// While the initial Send is busy, fill the listener and clear history as GC does.
++			for i := 0; i < 100; i++ {
++				flow := manager.RoutedFlow(ctx, inbound, nil, nil)
++				flow.AttachFlow(nil)
++				m := flow.(trafficcontrol.Tracker).Metadata()
++				want[m.ID.String()] = m.CreatedAt.UnixMilli()
++				flow.CountForward(512)
++				flow.CountReverse(8192)
++				flow.CloseFlow(tun.FlowCloseFinished)
++			}
++			manager.Clear()
++			live.CountForward(1)
++			return
++		}
++		for _, event := range batch.Events {
++			switch event.Type {
++			case ConnectionEventType_CONNECTION_EVENT_CLOSED:
++				c := event.Connection
++				if seen[event.Id] || c == nil || c.Id != event.Id || c.CreatedAt == 0 || c.CreatedAt != want[event.Id] ||
++					c.UplinkTotal != 512 || c.DownlinkTotal != 8192 || c.ClosedAt == 0 || c.ClosedAt != event.ClosedAt {
++					t.Fatalf("duplicate or incomplete close: %v", event)
++				}
++				seen[event.Id] = true
++			case ConnectionEventType_CONNECTION_EVENT_UPDATE:
++				ticks++
++				if ticks == 2 {
++					cancel()
++				}
++			}
++		}
++	}
++	err := service.SubscribeConnections(&SubscribeConnectionsRequest{Interval: int64(50 * time.Millisecond)}, flowStream{stream[ConnectionEvents](ctx), send})
++	if ticks != 2 || len(seen) != 100 {
++		t.Fatalf("%d ticks, %d of 100 distinct closes: %v", ticks, len(seen), err)
++	}
++}
 diff --git a/daemon/started_service.go b/daemon/started_service.go
-index 8616a9c..3d4242f 100644
+index 8616a9c..eb88892 100644
 --- a/daemon/started_service.go
 +++ b/daemon/started_service.go
-@@ -1017,6 +1017,7 @@ func (s *StartedService) SubscribeConnections(request *SubscribeConnectionsReque
+@@ -972,6 +972,7 @@ func (s *StartedService) SubscribeConnections(request *SubscribeConnectionsReque
+ 	defer ticker.Stop()
+ 
+ 	for {
++		var events []*ConnectionEvent
+ 		select {
+ 		case <-s.ctx.Done():
+ 			return s.ctx.Err()
+@@ -981,34 +982,42 @@ func (s *StartedService) SubscribeConnections(request *SubscribeConnectionsReque
+ 			return nil
+ 
+ 		case event := <-subscription:
+-			var pendingEvents []*ConnectionEvent
+-			if protoEvent := s.applyConnectionEvent(event, connectionSnapshots); protoEvent != nil {
+-				pendingEvents = append(pendingEvents, protoEvent)
+-			}
+ 		drain:
+ 			for {
+-				select {
+-				case event = <-subscription:
++				// A late New must not reopen an already drained close. Close notifications just wake us.
++				if event.Type == trafficcontrol.ConnectionEventNew && trafficManager.Connection(event.ID) != nil {
+ 					if protoEvent := s.applyConnectionEvent(event, connectionSnapshots); protoEvent != nil {
+-						pendingEvents = append(pendingEvents, protoEvent)
++						events = append(events, protoEvent)
+ 					}
++				}
++				select {
++				case event = <-subscription:
+ 				default:
+ 					break drain
+ 				}
+ 			}
+-			if len(pendingEvents) > 0 {
+-				err = server.Send(&ConnectionEvents{Events: pendingEvents})
+-				if err != nil {
+-					return err
++		case <-ticker.C:
++			events = s.buildTrafficUpdates(trafficManager, connectionSnapshots)
++		}
++
++		// A scan already closes known IDs. Also deliver those that came and went between scans.
++		if pending := trafficManager.TakeCloses(subscription); len(pending) != 0 {
++			repaired := make(map[string]bool)
++			for _, event := range events {
++				if event.Type == ConnectionEventType_CONNECTION_EVENT_CLOSED {
++					repaired[event.Id] = true
+ 				}
+ 			}
+-
+-		case <-ticker.C:
+-			protoEvents := s.buildTrafficUpdates(trafficManager, connectionSnapshots)
+-			if len(protoEvents) == 0 {
+-				continue
++			for _, metadata := range pending {
++				if !repaired[metadata.ID.String()] {
++					events = append(events, s.applyConnectionEvent(trafficcontrol.ConnectionEvent{
++						Type: trafficcontrol.ConnectionEventClosed, ID: metadata.ID, Metadata: metadata,
++					}, connectionSnapshots))
++				}
+ 			}
+-			err = server.Send(&ConnectionEvents{Events: protoEvents})
++		}
++		if len(events) > 0 {
++			err = server.Send(&ConnectionEvents{Events: events})
+ 			if err != nil {
+ 				return err
+ 			}
+@@ -1017,6 +1026,7 @@ func (s *StartedService) SubscribeConnections(request *SubscribeConnectionsReque
  }
  
  type connectionSnapshot struct {
@@ -103,7 +236,7 @@ index 8616a9c..3d4242f 100644
  	uplink     int64
  	downlink   int64
  	hadTraffic bool
-@@ -1026,14 +1027,16 @@ func (s *StartedService) buildInitialConnectionState(manager *trafficcontrol.Man
+@@ -1026,14 +1036,16 @@ func (s *StartedService) buildInitialConnectionState(manager *trafficcontrol.Man
  	var events []*ConnectionEvent
  
  	for _, metadata := range manager.Connections() {
@@ -123,7 +256,7 @@ index 8616a9c..3d4242f 100644
  		}
  	}
  
-@@ -1056,14 +1059,16 @@ func (s *StartedService) applyConnectionEvent(event trafficcontrol.ConnectionEve
+@@ -1056,14 +1068,16 @@ func (s *StartedService) applyConnectionEvent(event trafficcontrol.ConnectionEve
  		if _, exists := snapshots[event.ID]; exists {
  			return nil
  		}
@@ -143,7 +276,7 @@ index 8616a9c..3d4242f 100644
  		}
  	case trafficcontrol.ConnectionEventClosed:
  		delete(snapshots, event.ID)
-@@ -1097,21 +1102,23 @@ func (s *StartedService) buildTrafficUpdates(manager *trafficcontrol.Manager, sn
+@@ -1097,21 +1111,23 @@ func (s *StartedService) buildTrafficUpdates(manager *trafficcontrol.Manager, sn
  
  	for _, metadata := range activeConnections {
  		activeIndex[metadata.ID] = metadata
@@ -172,7 +305,7 @@ index 8616a9c..3d4242f 100644
  		uplinkDelta := currentUpload - snapshot.uplink
  		downlinkDelta := currentDownload - snapshot.downlink
  		if uplinkDelta < 0 || downlinkDelta < 0 {
-@@ -1167,22 +1174,16 @@ func (s *StartedService) buildTrafficUpdates(manager *trafficcontrol.Manager, sn
+@@ -1167,22 +1183,16 @@ func (s *StartedService) buildTrafficUpdates(manager *trafficcontrol.Manager, sn
  				closedIndex[metadata.ID] = metadata
  			}
  		}
@@ -204,3 +337,66 @@ index 8616a9c..3d4242f 100644
  	}
  
  	return events
+diff --git a/common/trafficcontrol/manager.go b/common/trafficcontrol/manager.go
+index 5e938cf..74dc30e 100644
+--- a/common/trafficcontrol/manager.go
++++ b/common/trafficcontrol/manager.go
+@@ -43,11 +43,14 @@ type Manager struct {
+ 
+ 	eventSubscriber *observable.Subscriber[ConnectionEvent]
+ 	eventObserver   *observable.Observer[ConnectionEvent]
++	// Notifications can fill up. Keep each stream's final records until its next drain, even across Clear.
++	pendingCloses map[observable.Subscription[ConnectionEvent]][]*TrackerMetadata
+ }
+ 
+ func NewManager() *Manager {
+ 	return &Manager{
+ 		eventSubscriber: observable.NewSubscriber[ConnectionEvent](256),
++		pendingCloses:   make(map[observable.Subscription[ConnectionEvent]][]*TrackerMetadata),
+ 	}
+ }
+ 
+@@ -69,13 +72,30 @@ func (m *Manager) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+ }
+ 
+ func (m *Manager) SubscribeEvents() (observable.Subscription[ConnectionEvent], <-chan struct{}, error) {
+-	return m.eventObserver.Subscribe()
++	m.closedConnectionsAccess.Lock()
++	defer m.closedConnectionsAccess.Unlock()
++	subscription, done, err := m.eventObserver.Subscribe()
++	if err == nil {
++		m.pendingCloses[subscription] = nil
++	}
++	return subscription, done, err
+ }
+ 
+ func (m *Manager) UnSubscribeEvents(subscription observable.Subscription[ConnectionEvent]) {
++	m.closedConnectionsAccess.Lock()
++	delete(m.pendingCloses, subscription)
++	m.closedConnectionsAccess.Unlock()
+ 	m.eventObserver.UnSubscribe(subscription)
+ }
+ 
++func (m *Manager) TakeCloses(subscription observable.Subscription[ConnectionEvent]) []*TrackerMetadata {
++	m.closedConnectionsAccess.Lock()
++	defer m.closedConnectionsAccess.Unlock()
++	pending := m.pendingCloses[subscription]
++	m.pendingCloses[subscription] = nil
++	return pending
++}
++
+ func (m *Manager) join(tracker Tracker) {
+ 	metadata := tracker.Metadata()
+ 	m.connections.Store(metadata.ID, tracker)
+@@ -103,6 +123,11 @@ func (m *Manager) leave(tracker Tracker) {
+ 		m.closedDownloadTotal += evicted.Download.Load()
+ 	}
+ 	m.closedConnections.PushBack(metadataCopy)
++	for subscription, pending := range m.pendingCloses {
++		if len(pending) < closedConnectionsLimit {
++			m.pendingCloses[subscription] = append(pending, &metadataCopy)
++		}
++	}
+ 	m.closedConnectionsAccess.Unlock()
+ 	m.eventSubscriber.Emit(ConnectionEvent{
+ 		Type:     ConnectionEventClosed,
