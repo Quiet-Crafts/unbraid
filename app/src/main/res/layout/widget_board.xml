@@ -102,18 +102,23 @@
     <LinearLayout
         android:id="@+id/profileRow"
         android:layout_width="match_parent"
-        android:layout_height="34dp"
+        android:layout_height="wrap_content"
+        android:minHeight="34dp"
         android:layout_marginTop="4dp"
         android:background="@drawable/widget_pill"
         android:backgroundTint="#FF3A2A1F"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="12dp"
-        android:paddingEnd="6dp">
+        android:paddingEnd="6dp"
+        android:paddingTop="4dp"
+        android:paddingBottom="4dp">
 
         <TextView
+            android:id="@+id/profileLabel"
             android:layout_width="wrap_content"
             android:layout_height="18dp"
+            android:layout_marginEnd="8dp"
             android:autoSizeTextType="uniform"
             android:autoSizeMinTextSize="6dp"
             android:autoSizeMaxTextSize="9sp"
@@ -131,7 +136,7 @@
             android:id="@+id/profileName"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            android:layout_marginEnd="6dp"
             android:layout_weight="1"
             android:ellipsize="end"
             android:fontFamily="sans-serif-medium"
@@ -141,10 +146,12 @@
             android:textSize="13sp" />
 
         <TextView
+            android:id="@+id/profileSwitch"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:fontFamily="sans-serif-medium"
             android:includeFontPadding="false"
+            android:maxLines="1"
             android:text="@string/widget_switch"
             android:textColor="#FFECEFF1"
             android:textSize="11sp" />

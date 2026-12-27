@@ -7,10 +7,12 @@ import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
 import app.unbraid.data.WgPeer
+import app.unbraid.vpn.BoardProfileLayout
 import app.unbraid.vpn.Glance
 import app.unbraid.vpn.Health
 import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.VpnState.Phase
+import app.unbraid.vpn.boardProfileLayout
 import app.unbraid.vpn.glance
 import app.unbraid.vpn.shortWidgetAction
 import org.junit.Assert.assertEquals
@@ -45,6 +47,16 @@ class WidgetGlanceTest {
         assertFalse(shortWidgetAction(250, 1f, health = false))
         assertTrue(shortWidgetAction(250, 2f, health = false))
         assertFalse(shortWidgetAction(360, 2f, health = false))
+    }
+
+    @Test fun boardProfileRowAdaptsOnNarrowAndLargeText() {
+        assertEquals(BoardProfileLayout(showLabel = true), boardProfileLayout(250, 1f))
+        assertEquals(BoardProfileLayout(showLabel = true), boardProfileLayout(Int.MAX_VALUE, 2f))
+        assertEquals(BoardProfileLayout(showLabel = false), boardProfileLayout(250, 1.5f))
+        assertEquals(BoardProfileLayout(showLabel = false), boardProfileLayout(360, 2f))
+        assertEquals(BoardProfileLayout(showLabel = false, nameDp = 16f, switchDp = 14f), boardProfileLayout(250, 2f))
+        assertEquals(BoardProfileLayout(showLabel = false, nameDp = 16f, switchDp = 14f), boardProfileLayout(180, 2f))
+        assertEquals(BoardProfileLayout(showLabel = false, nameDp = 13f, switchDp = 11f), boardProfileLayout(160, 1f))
     }
 
     @Test fun bothWidgetSizesQualifyAnInexactResume() {
