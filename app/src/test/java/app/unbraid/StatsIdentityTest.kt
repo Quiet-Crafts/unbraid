@@ -162,6 +162,9 @@ class StatsIdentityTest {
 
     @Test fun importedServersByAddressNotSecret() {
         val wg = Route("r1", wg = WgPeer("home", "PRIVATE", listOf("10.0.0.2/32"), "PUB", null, "1.2.3.4:51820", listOf("0.0.0.0/0")))
+        assertEquals("r1@87f9bc57d1", Stats.idOf(wg))
+        val awg = wg.copy(wg = wg.wg!!.copy(amnezia = mapOf("Jc" to "3")))
+        assertNotEquals(Stats.idOf(wg), Stats.idOf(awg))
         assertEquals(Stats.idOf(wg), Stats.idOf(wg.copy(wg = wg.wg!!.copy(privateKey = "OTHER", name = "renamed"))))
         assertNotEquals(Stats.idOf(wg), Stats.idOf(wg.copy(wg = wg.wg!!.copy(endpoint = "5.6.7.8:51820"))))
         val ov = Route("r1", ovpn = OvpnProfile("x", "client\nremote a.example 1194\n<auth-user-pass>\nremote x\nSECRET\n</auth-user-pass>", "u", "p"))

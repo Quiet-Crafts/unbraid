@@ -773,6 +773,52 @@ class BackupTest {
         }
     }
 
+    @Test fun amneziaSettingsStayWithTheKeys() {
+        val headerKey = "D".repeat(42) + "E="
+        val fields = "I1 = <b 0xcafefeed>\nH1 = 12345678-22222222\nS1 = 12\nS2 = 12\nS3 = 12\nS4 = 19\nHeaderProtectionKey = $headerKey"
+        val peer = WgConf.parse(wgText.replace("[Peer]", "$fields\n[Peer]").replace(" = 15", " = 25-35"), wg.name)
+        val server = OwnServer("s", wg = peer)
+        val route = Route("r", wg = peer, own = "s")
+        val phone = Setup(routes = listOf(route), defaultRoute = "r", servers = listOf(server), version = VERSION)
+        assertEquals("AmneziaWG", server.kind)
+        assertEquals("AmneziaWG", route.source)
+        assertEquals(15, phone.copy(servers = emptyList()).stamped.version)
+        assertEquals(15, Setup(servers = listOf(server)).stamped.version)
+        assertEquals(15, Setup(home = Home(wg = peer)).stamped.version)
+        val full = Backup.export(phone, "", 0)
+        val read = Backup.read(full).setup
+        assertEquals(peer, read.servers.single().wg)
+        assertEquals(peer, read.routes.single().wg)
+        assertEquals(Reason.Invalid, reason { Backup.read(String(full).replace("\"version\":15", "\"version\":14").toByteArray()) })
+        assertEquals(Reason.Invalid, reason { Backup.read(String(full).replace("\"keys\":true", "\"keys\":false").toByteArray()) })
+        val template = Backup.export(phone, "", 0, keys = false)
+        assertFalse(String(template).contains(headerKey))
+        assertFalse(String(template).contains("cafefeed"))
+        assertFalse(String(template).contains("12345678-22222222"))
+        val waiting = phone.restoredFrom(Backup.read(template).setup, null, 0, keys = false)!!
+        assertTrue(waiting.servers.single().keyless && waiting.routes.single().keyless)
+        val dir = tmp.newFolder()
+        assertTrue(Store(dir) { storeKey }.update { waiting })
+        val reopened = Store(dir) { storeKey }.setup.value
+        for (s in listOf(waiting, reopened, Backup.read(Backup.export(reopened, "", 0, keys = false)).setup,
+            Backup.read(Backup.export(reopened, "", 0, keys = true)).setup)) {
+            assertEquals("AmneziaWG", s.servers.single().kind)
+            assertEquals("AmneziaWG", s.routes.single().source)
+            assertTrue(s.servers.single().wg!!.amnezia.isEmpty())
+            assertTrue(s.routes.single().wg!!.amnezia.isEmpty())
+            assertTrue(s.stamped.version < 15)
+        }
+        // An older reader ignores the extra label and still sees a blocked WireGuard server.
+        val legacy = Backup.read(String(template).replace(",\"amnezia\":true", "").toByteArray()).setup
+        assertEquals("WireGuard", legacy.servers.single().kind)
+        assertTrue(legacy.routes.single().keyless)
+        fun pick(s: Setup) = LinkPicker.pick(s, emptyMap(), null, emptyMap(), emptyMap(), emptyMap(), offline = true) { null }
+        assertTrue(pick(waiting).blocked["r"] is LinkPicker.KeyLeftOut)
+        val ready = waiting.refilled("s", server)!!
+        assertEquals(peer, ready.routes.single().wg)
+        assertTrue("r" in pick(ready).links)
+    }
+
     @Test fun sharedWireGuardTemplatesContainOnlyThePublicServerLabel() {
         val peer = wg.copy(address = listOf("10.123.0.4/32"), dns = listOf("10.123.0.1"), allowedIps = listOf("10.123.0.0/24"),
             mtu = 1392, keepalive = 17, junk = 9, presharedKey = key, vmess = app.unbraid.data.Vmess("private.invalid", 3456, "private-user"))
@@ -893,7 +939,7 @@ class BackupTest {
         // An own server: the switch works and keeps its on and off captions.
         val (some, offText) = keysSwitch(Backup.hasSecrets(full()), on = false)
         assertTrue(some); assertTrue(offText, offText.startsWith("Off:"))
-        assertTrue(offText, "WireGuard configs and server links again, even on this phone" in offText)
+        assertTrue(offText, "WireGuard and AmneziaWG configs and server links again, even on this phone" in offText)
         assertTrue(keysSwitch(true, on = true).second.contains("strong passphrase"))
         assertTrue(offText, "traffic on those routes is blocked" in offText)
         // Provider sign-ins are never offered: the texts say so and never suggest they can be included.

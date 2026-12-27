@@ -134,6 +134,17 @@ You can also import your own WireGuard or OpenVPN config, paste a Shadowsocks ke
 add a SOCKS5 proxy that another app runs on the phone, or join a Tailscale or NetBird network (a self-hosted
 Headscale or NetBird server works as well).
 
+For AmneziaWG, pick the .conf file with **Import a config file**. One peer with AllowedIPs covering all IPv4
+addresses can serve as an app route. Jc, Jmin, Jmax and I1 to I5 send extra packets before each handshake and work with
+a regular WireGuard server. Use at most 128 junk packets, with Jmin and Jmax set, and up to 1400 bytes per
+packet. Signature packets can use the b, r, rc, rd and t tags.
+
+For an AmneziaWG server, keep its S1 to S4 padding and H1 to H4 headers in [Interface]. Headers can be single
+numbers or ranges such as 10000-20000. They mustn't overlap. The app leaves room for S4 (up to 256 bytes)
+in the tunnel MTU. The native .conf from AmneziaWG 3.1 also works, including header protection, random
+trailers and keepalive ranges. Header protection needs at least 12 bytes in each of S1 to S4. Keep the
+file private. The picker doesn't accept vpn:// links or relay settings.
+
 ## Getting started
 
 1. Download the APK from the [releases page](https://github.com/quiet-crafts/unbraid/releases/latest) and open it

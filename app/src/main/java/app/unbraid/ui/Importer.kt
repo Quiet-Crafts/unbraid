@@ -90,10 +90,12 @@ class ImportDraft {
                 val old = saved.wg
                 val new = next.wg
                 val key = old.publicKey != new.publicKey
-                if (!key && old.endpoint == new.endpoint) null else {
+                val name = Backup.label(saved.name, "this server")
+                val protocol = if (old.protocol == new.protocol) null else "This file changes “$name” from ${old.protocol} to ${new.protocol}."
+                if (!key && old.endpoint == new.endpoint) protocol else {
                     val what = if (!key) "address" else if (old.endpoint == new.endpoint) "public key" else "address and public key"
-                    "The WireGuard $what changed for “${Backup.label(saved.name, "this server")}”.\n" +
-                        "Saved: ${Backup.label(old.endpoint, "unknown", 300)}\nNew: ${new.endpoint}" +
+                    (protocol ?: "The ${old.protocol} $what changed for “$name”.") +
+                        "\nSaved: ${Backup.label(old.endpoint, "unknown", 300)}\nNew: ${new.endpoint}" +
                         if (key) "\nSaved public key: ${Backup.label(old.publicKey, "unknown", 64)}\nNew public key: ${new.publicKey}" else ""
                 }
             }

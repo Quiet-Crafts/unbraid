@@ -112,9 +112,10 @@ class BackupAdversarialTest {
     }
 
     @Test fun homeTunnelAndAppChoiceLimits() {
-        assertEquals("Your home WireGuard on this phone is removed: this backup has none.", homeNote(keys = true, backupHas = false))
-        assertEquals("Your home WireGuard stays as it is on this phone.", homeNote(keys = false, backupHas = false))
-        assertEquals("Your home WireGuard is replaced by the one in this backup.", homeNote(keys = true, backupHas = true))
+        assertEquals("Your home WireGuard on this phone is removed: this backup has none.", homeNote(keys = true, backupHas = false, protocol = "WireGuard"))
+        assertEquals("Your home WireGuard stays as it is on this phone.", homeNote(keys = false, backupHas = false, protocol = "WireGuard"))
+        assertEquals("Your home WireGuard is replaced by the one in this backup.", homeNote(keys = true, backupHas = true, protocol = "WireGuard"))
+        assertEquals("Your home AmneziaWG is replaced by the one in this backup.", homeNote(keys = true, backupHas = true, protocol = "AmneziaWG"))
         val s = Setup(routes = listOf(Route("nl", Location("nord"))), defaultRoute = "nl", version = VERSION)
         // More app choices than the restore sheet checks in full still open, as 3.0.2 opened them; the sheet says it was cut.
         val many = (0..Backup.MAX_APPS).associate { "org.example.a$it" to DIRECT }

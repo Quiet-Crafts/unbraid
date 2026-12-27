@@ -25,7 +25,7 @@ object Report {
 
     private fun kind(r: Route) = when {
         r.relay != null -> "Own ${r.relay.kind}"
-        r.wg != null -> "Own WireGuard"; r.ovpn != null -> "Own OpenVPN"; r.ss != null -> "Own Shadowsocks"; r.socks5 != null -> "Own SOCKS5"; r.tsExit != null -> "Tailscale exit"; r.nbExit != null -> "NetBird exit"
+        r.wg != null -> "Own ${r.wg.protocol}"; r.ovpn != null -> "Own OpenVPN"; r.ss != null -> "Own Shadowsocks"; r.socks5 != null -> "Own SOCKS5"; r.tsExit != null -> "Tailscale exit"; r.nbExit != null -> "NetBird exit"
         r.loc.provider == Nord.id -> "NordVPN " + when (Nord.tech(r.loc)) {
             "wireguard_udp" -> "NordLynx"
             "openvpn_udp" -> "OpenVPN UDP"
@@ -103,7 +103,7 @@ object Report {
             "Always-on VPN: ${flag(vpn.alwaysOn)}",
             "Tailscale: ${on(s.tailscale)}" + vpn.tsState?.takeIf { it in tailscale }?.let { " ($it)" }.orEmpty(),
             "NetBird: ${on(s.netbird)}" + vpn.nb?.state?.takeIf { it in setOf("starting", "running", "failed") }?.let { " ($it${if (vpn.nb?.needsLogin == true) ", needs sign-in" else ""})" }.orEmpty(),
-            "Home WireGuard: ${on(s.home.wg != null)}",
+            "Home ${s.home.wg?.protocol ?: "WireGuard"}: ${on(s.home.wg != null)}",
             "Profiles: ${s.profiles.size}",
             "Local name rules: ${s.prefs.dnsRules.size}", // a count only, never a name, a server or a tunnel
             "",

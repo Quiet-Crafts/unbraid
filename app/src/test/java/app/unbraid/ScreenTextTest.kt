@@ -463,15 +463,20 @@ class ScreenTextTest {
         assertFalse(disguiseIdle(MTU_OPT, "shadowsocks"))
     }
 
+    private val tunnel = WgPeer("Home", "private", listOf("10.0.0.2/32"), "peer", endpoint = "home.example.org:51820", allowedIps = listOf("192.168.1.0/24"))
+
     /** The home network's row says where it goes, and what tapping it opens: the sign-in, its devices, or the tailnet. */
     @Test fun homeRowSaysWhereATapGoes() {
-        assertEquals("WireGuard · home.example.org", homeLine(tailscale = false, wgHost = "home.example.org", signIn = false, devices = null))
-        assertEquals("Tailscale · Sign-in needed ›", homeLine(tailscale = true, wgHost = null, signIn = true, devices = null))
-        assertEquals("Tailscale · 0 devices ›", homeLine(tailscale = true, wgHost = null, signIn = false, devices = 0))
-        assertEquals("Tailscale · 1 device ›", homeLine(tailscale = true, wgHost = null, signIn = false, devices = 1))
-        assertEquals("Tailscale · 5 devices ›", homeLine(tailscale = true, wgHost = null, signIn = false, devices = 5))
+        assertEquals("WireGuard · home.example.org", homeLine(tailscale = false, wg = tunnel, signIn = false, devices = null))
+        val awg = tunnel.copy(amnezia = mapOf("I1" to "<t>"))
+        assertEquals("AmneziaWG · home.example.org", homeLine(false, awg, false, null))
+        assertEquals("Home tunnel paused · Direct on trusted Wi-Fi", homeLine(false, awg, false, null, paused = true))
+        assertEquals("Tailscale · Sign-in needed ›", homeLine(tailscale = true, wg = null, signIn = true, devices = null))
+        assertEquals("Tailscale · 0 devices ›", homeLine(tailscale = true, wg = null, signIn = false, devices = 0))
+        assertEquals("Tailscale · 1 device ›", homeLine(tailscale = true, wg = null, signIn = false, devices = 1))
+        assertEquals("Tailscale · 5 devices ›", homeLine(tailscale = true, wg = null, signIn = false, devices = 5))
         // Nothing reported yet (or not connected): the row still says where it goes.
-        assertEquals("Tailscale ›", homeLine(tailscale = true, wgHost = null, signIn = false, devices = null))
+        assertEquals("Tailscale ›", homeLine(tailscale = true, wg = null, signIn = false, devices = null))
         // Signed in, waiting for the server to approve this phone: no sign-in to offer.
         assertEquals("Tailscale · Waiting for approval ›", homeLine(true, null, true, null, approval = true))
         assertEquals("Tailscale · 5 devices ›", homeLine(true, null, false, 5, approval = true))
@@ -501,17 +506,17 @@ class ScreenTextTest {
     @Test fun homeRowSaysWhenTheHomeTunnelIsPaused() {
         assertEquals(
             "Home tunnel paused · Direct on Home-5G",
-            homeLine(tailscale = false, wgHost = "home.example.org", signIn = false, devices = null, paused = true, wifiName = "Home-5G"),
+            homeLine(tailscale = false, wg = tunnel, signIn = false, devices = null, paused = true, wifiName = "Home-5G"),
         )
         // Android didn't let the name be read: the row still says where the traffic goes.
         assertEquals(
             "Home tunnel paused · Direct on trusted Wi-Fi",
-            homeLine(tailscale = false, wgHost = "home.example.org", signIn = false, devices = null, paused = true, wifiName = null),
+            homeLine(tailscale = false, wg = tunnel, signIn = false, devices = null, paused = true, wifiName = null),
         )
         // Not paused, whatever Wi-Fi was last read: the line is the one it always was.
         assertEquals(
             "WireGuard · home.example.org",
-            homeLine(tailscale = false, wgHost = "home.example.org", signIn = false, devices = null, paused = false, wifiName = "Home-5G"),
+            homeLine(tailscale = false, wg = tunnel, signIn = false, devices = null, paused = false, wifiName = "Home-5G"),
         )
         // A Tailscale home is never paused by the Wi-Fi: its own lines stay as they are.
         assertEquals("Tailscale · 3 devices ›", homeLine(true, null, false, 3, paused = true, wifiName = "Home-5G"))
@@ -523,7 +528,6 @@ class ScreenTextTest {
      * it reaches instead of the tailnet's LANs. A home alone keeps the single row and title it always had.
      */
     @Test fun homeRowsShowEachHomeTheSetupHas() {
-        val tunnel = WgPeer("Home", "private", listOf("10.0.0.2/32"), "peer", endpoint = "home.example.org:51820", allowedIps = listOf("192.168.1.0/24"))
         // Tailscale alone: the one row it always had, titled with the LANs behind its subnet router or the tailnet.
         assertEquals(listOf(true to "Your tailnet"), homeRows(Home(tailscale = true)))
         assertEquals(listOf(true to "192.168.178.0/24"), homeRows(Home(tailscale = true, subnets = listOf("192.168.178.0/24"))))

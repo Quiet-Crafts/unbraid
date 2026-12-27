@@ -875,7 +875,8 @@ object RestoreTraffic {
     }
 
     /** One exit the user set up: its key (a server's or route's id), name, where it connects and the DNS servers it sets. */
-    private data class Exit(val key: String, val name: String, val host: String?, val remotes: List<String>, val peer: String?, val dns: List<String>, val openVpnTrust: OpenVpnTrust?)
+    private data class Exit(val key: String, val name: String, val host: String?, val remotes: List<String>, val peer: String?, val dns: List<String>,
+                            val openVpnTrust: OpenVpnTrust?, val wgProtocol: String?)
 
     private data class OpenVpnTrust(
         val authorities: Set<String>, val fingerprints: Set<String>, val name: String?, val nameType: String?,
@@ -942,7 +943,7 @@ object RestoreTraffic {
             }.orEmpty()
             val host = wg?.endpoint?.substringBeforeLast(':')?.trim('[', ']') ?: relay?.server ?: ss?.server ?: socks5?.host ?: remotes.firstOrNull()?.let(::hostOf)
             return Exit(key, name, host, remotes.map { it.lowercase() }, wg?.publicKey ?: relay?.let(Compiler::relayKey) ?: socks5?.let { "${it.packageName}/${it.identity}" }, wg?.dns.orEmpty(),
-                endpoint?.obj("tls")?.let(::openVpnTrust))
+                endpoint?.obj("tls")?.let(::openVpnTrust), wg?.protocol)
         }
         return s.servers.filter { !it.keyless }.map { exit("s:" + it.id, it.name, it.wg, it.ovpn, it.ss, it.socks5, it.relay) } +
             s.routes.filter { it.imported && !it.meshExit && !it.keyless }.map { exit("r:" + it.id, it.name, it.wg, it.ovpn, it.ss, it.socks5, it.relay) } +
@@ -958,8 +959,8 @@ object RestoreTraffic {
         val was = exits(current)
         return exits(next).flatMap { n ->
             val c = was.firstOrNull { it.key == n.key } ?: was.firstOrNull { n.key != "home" && it.key != "home" && it.name == n.name }
-                ?: return@flatMap if (n.key == "home" && n.host != null) listOf("Your home WireGuard is added and connects to ${shown(n.host)}.") else emptyList()
-            val who = if (n.key == "home") "Your home WireGuard" else Backup.label(n.name, "", 256).let { if (it.isEmpty()) "An own server" else "\"${shown(it)}\"" }
+                ?: return@flatMap if (n.key == "home" && n.host != null) listOf("Your home ${n.wgProtocol} is added and connects to ${shown(n.host)}.") else emptyList()
+            val who = if (n.key == "home") "Your home ${n.wgProtocol}" else Backup.label(n.name, "", 256).let { if (it.isEmpty()) "An own server" else "\"${shown(it)}\"" }
             listOfNotNull(
                 when {
                     // Compared whole, shown shortened: two long names that differ only at their start are still two servers.
@@ -968,6 +969,8 @@ object RestoreTraffic {
                         "$who connects to another server at ${shown((n.remotes.firstOrNull { it !in c.remotes }?.let(::hostOf) ?: n.host).orEmpty())}."
                     else -> null
                 },
+                if (n.wgProtocol != null && c.wgProtocol != null && n.wgProtocol != c.wgProtocol)
+                    "${if (n.key == "home") "Your home tunnel" else who} uses ${n.wgProtocol} instead of ${c.wgProtocol}." else null,
                 if (n.openVpnTrust != null && c.openVpnTrust != null && n.openVpnTrust != c.openVpnTrust)
                     "$who changes how it verifies the OpenVPN server's identity." else null,
                 if (n.dns == c.dns) null else if (n.dns.isEmpty()) "$who no longer sets its own DNS servers." else "$who uses other DNS servers: ${n.dns.joinToString(", ") { shown(it) }}.",

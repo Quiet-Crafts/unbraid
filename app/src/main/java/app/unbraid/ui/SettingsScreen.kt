@@ -582,7 +582,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     val onOff = { b: Boolean -> if (b) "on" else "off" }
     val tsStatus = tailscaleSub(home.tailscale, vpn.phase == Phase.On, vpn.tsState, keySaved = home.tsAuthKey != null && tsShown == null)
     val nbStatus = netbirdSub(home.netbirdReady && !home.nbLoginRefused(vpn.nb), vpn.phase == Phase.On, vpn.nb)
-    val homeVia = listOfNotNull("Tailscale".takeIf { home.tailscale }, "NetBird".takeIf { home.netbird && home.netbirdReady }, "WireGuard".takeIf { home.wg != null }).joinToString(" and ").ifEmpty { null }
+    val homeVia = listOfNotNull("Tailscale".takeIf { home.tailscale }, "NetBird".takeIf { home.netbird && home.netbirdReady }, home.wg?.protocol).joinToString(" and ").ifEmpty { null }
 
     // A key's setup minute ends while Providers & servers may stay open.
     var tick by remember { mutableStateOf(0) }
@@ -984,7 +984,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     group("Home, from anywhere", listOfNotNull(
                         Item("Through Tailscale", if (home.tailscale) tsStatus else "Off", { go("tailscale") }, icon = Icons.hub) { Chevron() },
                         Item("Through NetBird", if (home.netbird) nbStatus else "Off", { go("netbird") }, icon = Icons.hub) { Chevron() },
-                        Item("Home WireGuard tunnel", home.wg?.let { "${it.name} · ${it.endpoint}" } ?: "Not set up · import your router's .conf", { context.openSystemScreen(NO_FILE_PICKER) { pickConfig.launch(arrayOf("*/*")) } }, icon = Icons.tunnel) {
+                        Item("Home ${home.wg?.protocol ?: "WireGuard"} tunnel", home.wg?.let { "${it.name} · ${it.endpoint}" } ?: "Not set up · import your router's .conf", { context.openSystemScreen(NO_FILE_PICKER) { pickConfig.launch(arrayOf("*/*")) } }, icon = Icons.tunnel) {
                             if (home.wg != null) Secondary("Remove", { dialog = "wgremove" }, color = Ink.bad) else Chevron()
                         },
                         trustedRow?.let { (sub, problem) ->

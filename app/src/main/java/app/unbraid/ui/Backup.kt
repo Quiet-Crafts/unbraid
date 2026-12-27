@@ -60,7 +60,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private const val KEYS_OFF = "Off: no server keys, passwords or home WireGuard. After restoring, add your WireGuard configs and server links again, even on this phone. Other servers need their config on a new phone. Until then, traffic on those routes is blocked."
+private const val KEYS_OFF = "Off: no server keys, passwords or home WireGuard. After restoring, add your WireGuard and AmneziaWG configs and server links again, even on this phone. Other servers need their config on a new phone. Until then, traffic on those routes is blocked."
 private const val KEYS_ON = "The file holds your own servers' keys and passwords, so it needs a strong passphrase."
 private const val KEYS_NONE = "You have no own servers or home WireGuard, so there are no keys or passwords to include."
 private const val KEEP_TOO_MUCH = "Your current setup can't be kept beside this backup: together they hold more profiles, routes or own servers than unbraid keeps, or more than one backup file can hold."
@@ -548,7 +548,8 @@ private fun Confirm(ui: Ui, flow: BackupFlow) {
     Text("Your sign-ins to providers, Tailscale and NetBird stay as they are." + (flow.signIns(b)?.let { " What goes through $it stays blocked until you sign in." } ?: ""), style = Type.caption, color = Ink.dim)
     sharedSitesNote(c.droppedSharedSites)?.let { Text(it, style = Type.caption, color = Ink.bad) }
     missingConfigNote(c.keys, flow.missing)?.let { Text(it, style = Type.caption, color = Ink.bad) }
-    if (here.home.wg != null && !(c.keys && b.home.wg == here.home.wg)) Text(homeNote(c.keys, b.home.wg != null), style = Type.caption, color = if (c.keys && b.home.wg == null) Ink.bad else Ink.dim)
+    val homePeer = here.home.wg
+    if (homePeer != null && !(c.keys && b.home.wg == homePeer)) Text(homeNote(c.keys, b.home.wg != null, homePeer.protocol), style = Type.caption, color = if (c.keys && b.home.wg == null) Ink.bad else Ink.dim)
     // What gets less protected, worked out for this backup, this setup and the keep choice; Restore waits for it.
     LaunchedEffect(c, here, flow.keep, apps, disclosed) { flow.judge(here) }
     val notes = flow.notes
@@ -604,10 +605,10 @@ internal fun missingConfigNote(keys: Boolean, missing: Int): String? {
 }
 
 /** What happens to this phone's home WireGuard, when it has one: a backup with keys brings its own, or none. */
-fun homeNote(keys: Boolean, backupHas: Boolean) = when {
-    !keys -> "Your home WireGuard stays as it is on this phone."
-    backupHas -> "Your home WireGuard is replaced by the one in this backup."
-    else -> "Your home WireGuard on this phone is removed: this backup has none."
+fun homeNote(keys: Boolean, backupHas: Boolean, protocol: String) = when {
+    !keys -> "Your home $protocol stays as it is on this phone."
+    backupHas -> "Your home $protocol is replaced by the one in this backup."
+    else -> "Your home $protocol on this phone is removed: this backup has none."
 }
 
 /** One choice per app and profile. A setup in use outside the saved profiles counts once too. */

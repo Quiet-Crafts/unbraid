@@ -200,7 +200,7 @@ object Stats {
         val id = r?.let { idOf(it, setup) } ?: routeId
         when {
             r != null -> Exit(id, r.code, r.choiceName, r.hue, via(r))
-            id == HOME -> Exit(id, "HM", "Home network", 3, listOfNotNull("Tailscale".takeIf { setup.home.tailscale }, "NetBird".takeIf { setup.home.netbird && setup.home.netbirdReady }, "WireGuard".takeIf { setup.home.wg != null }).joinToString(" & ").ifEmpty { "Tailscale" })
+            id == HOME -> Exit(id, "HM", "Home network", 3, listOfNotNull("Tailscale".takeIf { setup.home.tailscale }, "NetBird".takeIf { setup.home.netbird && setup.home.netbirdReady }, setup.home.wg?.protocol).joinToString(" & ").ifEmpty { "Tailscale" })
             id.startsWith(SpeedTest.NODE) -> Exit(id, "TS", UnbraidVpn.state.value.tsExitNodes.firstOrNull { SpeedTest.NODE + it.ip == id }?.name ?: id.removePrefix(SpeedTest.NODE), -1, "Tailscale")
             else -> null
         }?.let { labels[id] = it }
@@ -223,7 +223,7 @@ object Stats {
     internal fun idOf(r: Route, setup: Setup? = null): String {
         val l = r.loc
         val what = when {
-            r.wg != null -> listOf("wg", r.wg.endpoint, r.wg.publicKey)
+            r.wg != null -> listOf(if (r.wg.isAmnezia) "awg" else "wg", r.wg.endpoint, r.wg.publicKey)
             r.ovpn != null -> listOf("ovpn") + app.unbraid.data.Manual.ovpnServers(r.ovpn)
             r.relay != null -> listOf(r.relay.kind, r.own.orEmpty(), r.relay.server, "${r.relay.port}", r.relay.transport, r.relay.security)
             r.ss != null -> listOf("ss", r.ss.server, "${r.ss.port}")

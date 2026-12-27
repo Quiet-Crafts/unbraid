@@ -77,6 +77,28 @@ class ImportDraftTest {
         assertNull(draft.warning)
     }
 
+    @Test fun wireGuardRefillNamesAmneziaAndConfirmsEitherProtocolChange() {
+        val peer = WgPeer("Office", "client", emptyList(), "public-A", "shared", "one.example:123", emptyList())
+        val plain = OwnServer("s", wg = peer)
+        val awg = plain.copy(wg = peer.copy(amnezia = mapOf("Jc" to "0")))
+        val saved = awg.withoutSecrets()
+        val draft = ImportDraft()
+        assertTrue(draft.accepts(saved, awg))
+        assertFalse(draft.accepts(saved, awg.copy(wg = awg.wg!!.copy(publicKey = "public-B"))))
+        assertTrue("AmneziaWG public key" in draft.warning!!)
+        for ((old, next) in listOf(plain to awg, awg to plain)) {
+            draft.clear()
+            val waiting = old.withoutSecrets()
+            assertFalse(draft.accepts(waiting, next))
+            assertTrue("from ${old.kind} to ${next.kind}" in draft.warning!!)
+            assertTrue(draft.accepts(waiting, next))
+        }
+        draft.clear()
+        assertFalse(draft.accepts(saved, plain.copy(wg = peer.copy(publicKey = "public-B", endpoint = "two.example:123"))))
+        val warning = draft.warning!!
+        for (part in listOf("AmneziaWG", "WireGuard", "one.example", "two.example", "public-A", "public-B")) assertTrue(part in warning)
+    }
+
     @Test fun shadowsocksRefillConfirmsTheAddressAndAnyCipherWarningTogether() {
         val ss = SsProfile("Office", "one.example", 123, "aes-256-gcm", "login")
         val saved = OwnServer("s", ss = ss).withoutSecrets()

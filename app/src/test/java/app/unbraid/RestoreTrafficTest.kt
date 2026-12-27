@@ -67,6 +67,11 @@ class RestoreTrafficTest {
         val added = "Your home WireGuard is added and connects to 203.0.113.7."
         assertTrue(notes(base, base.restoredFrom(next, null, 0, keys = true)!!).contains(added))
         assertTrue(added !in notes(base, base.restoredFrom(next, null, 0, keys = false)!!))
+        val peer = next.home.wg!!.copy(amnezia = mapOf("I1" to "<t>"))
+        val awg = next.copy(home = Home(wg = peer))
+        assertTrue("Your home AmneziaWG is added and connects to 203.0.113.7." in notes(base, awg))
+        val moved = awg.copy(home = Home(wg = peer.copy(endpoint = "203.0.113.8:51820")))
+        assertTrue("Your home AmneziaWG connects to 203.0.113.8 instead of 203.0.113.7." in notes(awg, moved))
     }
 
     @Test fun aServerLinkFollowsAppAndWebsiteRulesAndWaitsForItsKeys() {
@@ -321,6 +326,13 @@ class RestoreTrafficTest {
         val home = base.copy(home = Home(wg = wg(7, allowed = "10.20.0.0/16", dns = "10.20.0.1").copy(name = "Home")))
         assertEquals(listOf("Your home WireGuard uses other DNS servers: 9.9.9.9."), notes(home, home.copy(home = Home(wg = home.home.wg!!.copy(dns = listOf("9.9.9.9"))))))
         assertEquals(listOf("Your home WireGuard connects to another server at 203.0.113.7."), notes(home, home.copy(home = Home(wg = home.home.wg!!.copy(publicKey = "C".repeat(42) + "E=")))))
+    }
+
+    @Test fun aChangeBetweenWireGuardAndAmneziaOnTheSameServerIsShown() {
+        val awg = wg(1).copy(amnezia = mapOf("I1" to "<t>"))
+        val next = base.copy(routes = base.routes.map { if (it.id == "w") it.copy(wg = awg) else it })
+        assertEquals(listOf("\"Box 1\" uses AmneziaWG instead of WireGuard."), notes(base, next))
+        assertEquals(listOf("\"Box 1\" uses WireGuard instead of AmneziaWG."), notes(next, base))
     }
 
     @Test fun openVpnServerTrustChangesAreShown() {

@@ -79,6 +79,13 @@ class ReportTest {
         assertFalse(report.contains("private", ignoreCase = true))
     }
 
+    @Test fun amneziaOnARouteAndAtHome() {
+        val peer = wg.copy(amnezia = mapOf("I1" to "<t>"))
+        val report = build(running = setup.copy(routes = listOf(Route("a", wg = peer)), home = Home(wg = peer)))
+        assertTrue("Own AmneziaWG" in report)
+        assertTrue("Home AmneziaWG: on" in report)
+    }
+
     @Test fun localProxyReportsOnlyItsKind() {
         val proxy = Socks5Profile("private label", "127.0.0.1", 40982, "org.example.privateproxy",
             "a1".repeat(32), "private username", "private password")

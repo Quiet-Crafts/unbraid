@@ -120,6 +120,7 @@ import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.data.Server
 import app.unbraid.data.Sites
+import app.unbraid.data.WgPeer
 import app.unbraid.vpn.ExitReport
 import app.unbraid.vpn.UnbraidVpn
 import app.unbraid.vpn.VpnState
@@ -342,7 +343,7 @@ private fun PlaceLine(text: String, tag: String?, spoken: String, maxLines: Int 
 }
 
 internal fun where(r: Route, live: Map<String, Server>) = when {
-    r.wg != null -> "WireGuard"
+    r.wg != null -> r.wg.protocol
     r.ovpn != null -> "OpenVPN"
     r.ss != null -> "Shadowsocks"
     r.relay != null -> r.relay.kind
@@ -1238,10 +1239,10 @@ private fun AppStack(ui: Ui, pkgs: List<String>, labels: Map<String, String>, ed
  * for, the devices it has through this phone, or the tailnet itself. WireGuard has nowhere to tap. [paused] is the
  * trusted-Wi-Fi pause of the Home tunnel ([wifiName] the Wi-Fi it runs on, when Android let it be read).
  */
-internal fun homeLine(tailscale: Boolean, wgHost: String?, signIn: Boolean, devices: Int?, approval: Boolean = false, paused: Boolean = false, wifiName: String? = null): String = when {
+internal fun homeLine(tailscale: Boolean, wg: WgPeer?, signIn: Boolean, devices: Int?, approval: Boolean = false, paused: Boolean = false, wifiName: String? = null): String = when {
     // Paused on a trusted Wi-Fi, the Home tunnel is not used: the row says where its traffic goes instead.
     !tailscale && paused -> "Home tunnel paused · Direct on ${wifiName ?: "trusted Wi-Fi"}"
-    !tailscale -> "WireGuard · ${wgHost.orEmpty()}"
+    !tailscale -> wg?.let { "${it.protocol} · ${it.endpoint.substringBeforeLast(':')}" } ?: "WireGuard"
     // Signed in, the server still has to let this phone in: nothing to sign in to, Settings says so.
     signIn && approval -> "Tailscale · Waiting for approval ›"
     signIn -> "Tailscale · Sign-in needed ›"
@@ -1280,7 +1281,7 @@ private fun HomeRow(
 ) {
     // [via]: the line of a home [homeLine] doesn't know (NetBird), which opens as Tailscale's does.
     val opens = tailscale || via != null
-    val line = via ?: homeLine(tailscale, home.wg?.endpoint?.substringBeforeLast(':'), signIn, devices, approval, paused, wifiName)
+    val line = via ?: homeLine(tailscale, home.wg, signIn, devices, approval, paused, wifiName)
     // Paused on a trusted Wi-Fi the Home tunnel carries nothing: the row is drawn as one that isn't lit.
     val inUse = lit && !signIn && !(paused && !tailscale)
     val stacked = stackedRows()
