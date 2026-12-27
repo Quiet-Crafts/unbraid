@@ -157,7 +157,9 @@ class IvpnTest {
     @Test fun disguiseUsesV2Ray() {
         val id = "27de860d-5601-412d-8b71-baa048a94b98"
         val v2 = list.copy(config = list.config.copy(ports = list.config.ports.copy(v2ray = Ivpn.V2ray(id, listOf(Ivpn.Port("UDP", 15351))))))
-        assertTrue(Ivpn.options(v2).any { it.key == app.unbraid.data.DISGUISE_OPT })
+        val option = Ivpn.options(v2).single { it.key == app.unbraid.data.DISGUISE_OPT }
+        assertFalse(option.advanced)
+        assertTrue("all IVPN routes" in option.sub && "slower" in option.sub)
         assertFalse(Ivpn.options(list).any { it.key == app.unbraid.data.DISGUISE_OPT }) // the list names no V2Ray id
         val common = listOf(app.unbraid.data.MTU, app.unbraid.data.JUNK)
         assertFalse(offerDisguiseOff(Ivpn.id, "v2ray", emptyList())) // still loading

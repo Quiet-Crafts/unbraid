@@ -113,6 +113,9 @@ object AirVpn : KeyProvider() {
         Triple("openvpn_tcp", "OpenVPN TCP", "For networks that block VPNs. Much slower than the others. Needs the API key sign-in"),
         Triple(AUTO_PROTOCOL, "Automatic", "WireGuard, then the slower OpenVPN TCP when a network blocks it. TCP needs the API key sign-in"),
     )
+    /** A pasted WireGuard config has no sign-in for the OpenVPN generator. */
+    internal fun offersOpenVpn(blob: String) = runCatching { account(blob).let { it.apiKey != null && it.device != null } }.getOrDefault(false)
+
     /** Generator protocol per route protocol: entry number (1 standard, 2 alternative in [WgLink.entries] order), transport, wrapper. */
     private class Ovpn(val generator: String, val entry: Int, val transport: String, val wrap: String)
     private val OPENVPN = mapOf("openvpn_udp" to Ovpn("openvpn_1_udp_443", 1, "udp", "tls-auth"), "openvpn_tcp" to Ovpn("openvpn_3_tcp_443", 2, "tcp", "tls-crypt"))

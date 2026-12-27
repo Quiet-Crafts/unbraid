@@ -107,6 +107,8 @@ import app.unbraid.data.disguise
 import app.unbraid.data.takeGraphemes
 import app.unbraid.stats.SpeedTest
 import app.unbraid.support.Nudges
+import app.unbraid.data.AirVpn
+import app.unbraid.data.AutoProtocol
 import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
 import app.unbraid.data.MAX_PROFILES
@@ -187,16 +189,31 @@ internal fun nbSignInWarning(home: Home, r: Route?, nb: app.unbraid.vpn.NbStatus
     else -> null
 }
 
+internal enum class RouteAlternative { Disguise, OpenVpnTcp }
+
+/** What the sheet can offer on this route, even before the service stops trying other servers. */
+internal fun Setup.routeAlternative(route: Route?, draft: Boolean, signedIn: Set<String>, airOpenVpn: Boolean): RouteAlternative? {
+    if (draft || route == null || route.imported || route.via != null || route.loc.provider !in signedIn) return null
+    return when (val p = route.loc.provider) {
+        // Disguise doesn't work at either end of a Via.
+        Mullvad.id, Ivpn.id -> RouteAlternative.Disguise.takeIf { disguise(p) == null &&
+            activeRoutes.none { r -> r.via != null && listOf(r, route(r.via)).any { it?.imported == false && it.loc.provider == p } } }
+        Nord.id, AirVpn.id -> RouteAlternative.OpenVpnTcp.takeIf { AutoProtocol.of(route) != "openvpn_tcp" && (p == Nord.id || airOpenVpn) }
+        else -> null
+    }
+}
+
 /**
  * The warning on a route's card: its Tailscale exit device is offline ([offline], the device's name), a provider route
  * the service stopped moving because no server works on this network ([stalled]), or an own server whose internet check
  * fails ([notAnswering]); null when none.
  */
-internal fun routeWarning(stalled: Boolean, notAnswering: Boolean, offline: String? = null, proxy: Boolean = false, nbFailed: Boolean = false, tsDown: Boolean = false, gone: String? = null) = when {
+internal fun routeWarning(stalled: Boolean, notAnswering: Boolean, offline: String? = null, proxy: Boolean = false, nbFailed: Boolean = false, tsDown: Boolean = false, gone: String? = null, alternative: Boolean = false) = when {
     offline != null -> "$offline is offline. Tap to choose another exit for this route."
     tsDown -> "Tailscale isn't connected. This route is offline. Check Tailscale in Settings."
     gone != null -> "$gone doesn't offer this exit node. This route is offline. Tap to choose another exit."
     nbFailed -> "NetBird couldn't connect. This route is offline. Check NetBird in Settings."
+    stalled && alternative -> "Doesn't work on this network. Tap for another way to connect."
     stalled -> "Doesn't work on this network"
     notAnswering && proxy -> "Not answering. Check that its proxy app is running."
     notAnswering -> "Not answering. Check this server or choose Change location."
@@ -392,7 +409,7 @@ internal fun where(r: Route, live: Map<String, Server>) = when {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 /** [quiet]: no sheet, dialog or tour is open over the app (the support card waits for that). [openTailscale], [openNetbird]: Settings on that network, or on its Devices page. [openWifiProfiles]: Settings on Profiles by Wi-Fi. */
-fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Boolean = true, openProxy: (String) -> Unit = {}, openTailscale: (Boolean) -> Unit = {}, openNetbird: (Boolean) -> Unit = {}, openWifiProfiles: () -> Unit = {}, openPicker: (String) -> Unit) {
+fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Boolean = true, openProxy: (String) -> Unit = {}, openProvider: (String) -> Unit = {}, openTailscale: (Boolean) -> Unit = {}, openNetbird: (Boolean) -> Unit = {}, openWifiProfiles: () -> Unit = {}, openPicker: (String) -> Unit) {
     val reveal = firstShow("routes")
     val context = LocalContext.current
     val openSettings = { action: String -> runCatching { context.startActivity(Intent(action)) } }
@@ -526,6 +543,14 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     val ivpnAccount = accounts[Ivpn.id]
     val keyPending = remember(ivpnAccount) { ivpnKeyPending(ivpnAccount) }
     fun keyNote(route: Route?) = ivpnKeyNote(route, lit && route?.id in activeIds, keyPending, vpn)
+    val airAccount = accounts[AirVpn.id]
+    val airOpenVpn = remember(airAccount) { airAccount?.let(AirVpn::offersOpenVpn) == true }
+    fun alternative(route: Route?) = setup.routeAlternative(route, draft != null, accounts.keys, airOpenVpn)
+    fun warning(id: String, route: Route?, notAnswering: Boolean) =
+        nbSignInWarning(shown.home, route, vpn.nb.takeIf { lit }) ?: routeWarning(
+            lit && id in vpn.stalled, notAnswering, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null,
+            lit && nbFailed(vpn, route), lit && tsDown(vpn, route), exitGone(vpn, route)?.takeIf { lit }, alternative(route) != null,
+        ) ?: mullvadWarning(id)
     val settingUp by produceState(emptySet<String>(), on, setup, accounts) {
         life.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
@@ -697,7 +722,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                             ui, setup, displayed, live, if (hideApps || !disclosed) emptyList() else defaultPkgs, labels, lit, RoundedCornerShape(24.dp),
                             exit = exitOf(shown.defaultRoute)?.takeIf { !exitDown(vpn, route) }?.let { it to pendingOf(it) },
                             keyNote = keyNote(route),
-                            warning = nbSignInWarning(shown.home, route, vpn.nb.takeIf { lit }) ?: routeWarning(lit && shown.defaultRoute in vpn.stalled, defaultFailed, offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null, lit && nbFailed(vpn, route), lit && tsDown(vpn, route), exitGone(vpn, route)?.takeIf { lit }) ?: mullvadWarning(shown.defaultRoute),
+                            warning = warning(shown.defaultRoute, route, defaultFailed),
                             appsLabel = defaultLabel(defaultPkgs.size.takeIf { disclosed && !hideApps }, chosenDefault),
                             meta = displayed?.let { place(it, live, setup.routes) } ?: "No VPN for these apps",
                             outline = tint ?: Ink.line, soft = tint?.copy(alpha = 0.12f)?.compositeOver(Ink.surface),
@@ -729,7 +754,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                         ui, setup, route?.let(::placeRoute), live, byRoute[id].orEmpty(), labels, lit, groupShape(i, exceptions.size), sites = sitesBy[id].orEmpty(), hideApps = hideApps,
                         exit = if (route == null || exitDown(vpn, route)) null else exitOf(id)?.let { it to pendingOf(it) },
                         keyNote = keyNote(route),
-                        warning = nbSignInWarning(shown.home, route, vpn.nb.takeIf { lit }) ?: routeWarning(lit && id in vpn.stalled, ownWarning(lit, route, failedOwn, vpn), offlineExit(vpn, route)?.name?.takeIf { lit }, route?.socks5 != null, lit && nbFailed(vpn, route), lit && tsDown(vpn, route), exitGone(vpn, route)?.takeIf { lit }) ?: mullvadWarning(id), blocked = id == BLOCK,
+                        warning = warning(id, route, ownWarning(lit, route, failedOwn, vpn)), blocked = id == BLOCK,
                     ) { sheet = id } }
                 }
                 if (hideApps) item(key = "verifyApps") {
@@ -798,6 +823,13 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                 } else {
                     // In a profile not in use, a route the live setup uses too is copied first: nothing live changes.
                     SheetAction("Change location") { act { openPicker(ui.ownRoute(id)) } }
+                    shown.route(id)?.let { r ->
+                        when (alternative(r)) {
+                            RouteAlternative.Disguise -> SheetAction("VPN blocked? Try Disguise") { act { openProvider(r.loc.provider) } }
+                            RouteAlternative.OpenVpnTcp -> SheetAction("VPN blocked? Try OpenVPN TCP under Protocol") { act { openPicker(id) } }
+                            null -> Unit
+                        }
+                    }
                     if (id == shown.defaultRoute) SheetAction("Make Direct the default") { act { makeDefault(DIRECT) } }
                     // Editing a profile not in use never reaches what is shared: no rename, no removal of the route itself.
                     if (draft != null) {

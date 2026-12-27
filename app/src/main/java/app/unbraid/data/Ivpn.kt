@@ -311,8 +311,8 @@ object Ivpn : Provider {
         Opt(HARDCORE, "Hardcore mode", "Also blocks Google and Facebook, and sites that need them", advanced = true),
         Opt(ROTATE_OPT, "New key", "How often $APP gives this phone a new WireGuard and quantum-safe key, when it connects",
             ROTATE_CHOICES, advanced = true),
-        Opt(DISGUISE_OPT, "Disguise", "V2Ray wraps the tunnel so it looks like ordinary web traffic, for networks that block VPNs. A little slower",
-            listOf("off" to "Off", "v2ray" to "V2Ray"), advanced = true).takeIf { l.config.ports.v2ray.id.isNotBlank() },
+        Opt(DISGUISE_OPT, "Disguise", "V2Ray wraps the tunnel so it looks like ordinary web traffic, for networks that block VPNs. A little slower. Applies to all IVPN routes",
+            listOf("off" to "Off", "v2ray" to "V2Ray")).takeIf { l.config.ports.v2ray.id.isNotBlank() },
         Opt(PORT_OPT, "Port", "Automatic tries 2049 first, then other ports when a network blocks it",
             listOf(AUTO to "Automatic") + l.ports.sorted().map { "$it" to "UDP $it" }, advanced = true, custom = PORT_RANGES),
     )

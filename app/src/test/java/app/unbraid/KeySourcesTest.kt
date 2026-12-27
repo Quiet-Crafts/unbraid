@@ -393,6 +393,7 @@ class KeySourcesTest {
     @Test fun airvpnOpenVpnRoutesUseAProfileMadeForTheDevice() {
         val air = FakeAir("Default")
         val blob = airSignIn()
+        assertTrue(AirVpn.offersOpenVpn(blob))
         val status = AirVpn.parse(res("airvpn_status.json"), "")
         val fake = AirVpn.api
         var asked = emptyMap<String, String>()
@@ -466,6 +467,7 @@ class KeySourcesTest {
         var calls = 0
         AirVpn.api = { _, _, _ -> calls++; "" }
         val pasted = AirVpn.signed(conf("10.164.20.6/32"))
+        assertFalse(AirVpn.offersOpenVpn(pasted))
         val e = runCatching { AirVpn.connect(nl.copy(protocol = "openvpn_udp"), pasted) }.exceptionOrNull()
         assertTrue(e is app.unbraid.data.Unsupported && "API key" in e.message.orEmpty())
         assertEquals(0, calls)

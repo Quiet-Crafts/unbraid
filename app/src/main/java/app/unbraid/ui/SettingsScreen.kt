@@ -392,6 +392,9 @@ fun settingsHub() { path = emptyList() }
 /** The next time Settings opens, it opens on Providers & servers (VPN providers, proxy and own servers). */
 fun settingsProviders() { path = listOf("providers") }
 
+/** The next time Settings opens, it opens on provider [id]'s page. */
+fun settingsProvider(id: String) { path = listOf("providers", "provider:$id") }
+
 /** The next time Settings opens, it opens on proxy server [id]'s page. */
 fun settingsProxy(id: String) { path = listOf("providers", "proxy:$id") }
 

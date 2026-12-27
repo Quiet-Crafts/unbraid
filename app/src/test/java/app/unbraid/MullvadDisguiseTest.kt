@@ -46,9 +46,10 @@ class MullvadDisguiseTest {
         return try { block() } finally { Providers.opt = before }
     }
 
-    @Test fun pageOffersDisguiseOffAndShadowsocks() {
+    @Test fun mainSettingsOfferDisguiseForAllMullvadRoutes() {
         val d = Mullvad.options("").single { it.key == DISGUISE_OPT }
-        assertTrue(d.advanced)
+        assertFalse(d.advanced)
+        assertTrue("all Mullvad routes" in d.sub && "slower" in d.sub && "UDP" in d.sub && "disconnected" in d.sub)
         assertEquals(listOf("off" to "Off", "shadowsocks" to "Shadowsocks"), d.choices)
         assertEquals("off", Mullvad.defaults[DISGUISE_OPT])
     }

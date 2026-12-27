@@ -76,7 +76,9 @@ without a VPN. Every app follows the *default route* unless you give it one of i
 - Get through networks that block VPNs: IVPN's V2Ray disguise, Mullvad's Shadowsocks disguise (for routes made
   through the Mullvad sign-in), junk packets before each WireGuard connection starts,
   and OpenVPN over TCP for AirVPN and NordVPN (much slower). AirVPN's *Automatic* can switch to it by itself when
-  WireGuard stops answering, with an API-key sign-in and on routes without a Via.
+  WireGuard stops answering, with an API-key sign-in and on routes without a Via. Tap a route to see what you can
+  try. *Disguise* applies to all routes through that provider. To use *OpenVPN TCP* for just that route, choose it
+  under *Protocol* and tap a location.
 - With IVPN, each sign-in adds a Kyber key, which protects recorded traffic against future quantum computers. By
   default unbraid asks for a new key when it connects and the key is a week old.
 - Reach your home network through Tailscale, Headscale (a Tailscale server you run yourself) or your router's

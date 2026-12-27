@@ -1,6 +1,7 @@
 package app.unbraid
 
 import app.unbraid.data.DIRECT
+import app.unbraid.data.AutoProtocol
 import app.unbraid.data.Ivpn
 import app.unbraid.data.JUNK_OPT
 import app.unbraid.data.MTU_OPT
@@ -46,6 +47,8 @@ import app.unbraid.ui.nordLabels
 import app.unbraid.ui.nordOpening
 import app.unbraid.ui.ticked
 import app.unbraid.ui.toSave
+import app.unbraid.ui.RouteAlternative
+import app.unbraid.ui.routeAlternative
 import app.unbraid.ui.routeWarning
 import app.unbraid.ui.connectedLabel
 import app.unbraid.ui.homeLine
@@ -288,7 +291,55 @@ class ScreenTextTest {
         assertFalse(ivpnKeyPending(null))
     }
 
+    @Test fun onlySignedInRoutesWithoutViaOfferAnotherWayToConnect() {
+        fun offer(r: Route?, draft: Boolean = false, signedIn: Set<String> = setOf("nord", "pia")) =
+            setup.routeAlternative(r, draft, signedIn, airOpenVpn = false)
+        assertEquals(RouteAlternative.OpenVpnTcp, offer(nl))
+        assertNull(offer(nl, draft = true))
+        assertNull(offer(nl, signedIn = emptySet()))
+        assertNull(offer(nl.copy(via = us.id)))
+        assertNull(offer(nl.copy(wg = tunnel, own = "home")))
+        assertNull(offer(nl.copy(tsExit = "100.64.0.1")))
+        assertNull(offer(nl.copy(loc = Location("pia"))))
+        assertNull(offer(null))
+    }
+
+    @Test fun disguiseIsOfferedWhileItIsOff() {
+        val mullvad = Route("m", Location("mullvad"))
+        val ivpn = Route("i", Location("ivpn"))
+        fun offer(r: Route, s: Setup = setup) =
+            s.routeAlternative(r, false, setOf("mullvad", "ivpn"), airOpenVpn = false)
+        assertEquals(RouteAlternative.Disguise, offer(mullvad))
+        assertEquals(RouteAlternative.Disguise, offer(mullvad.copy(loc = mullvad.loc.copy(pinned = Server("one", "one", "", "", 0)))))
+        assertEquals(RouteAlternative.Disguise, offer(ivpn))
+        val on = setup.copy(opts = mapOf("mullvad" to mapOf("disguise" to "shadowsocks"), "ivpn" to mapOf("disguise" to "v2ray")))
+        assertNull(offer(mullvad, on))
+        assertNull(offer(ivpn, on))
+        val chained = Setup(routes = listOf(mullvad, Route("out", wg = tunnel, via = mullvad.id)), defaultRoute = "out")
+        assertNull(offer(mullvad, chained))
+        assertEquals(RouteAlternative.Disguise, offer(ivpn, chained))
+    }
+
+    @Test fun openVpnTcpNeedsAnEligibleRouteThatIsNotAlreadyOnTcp() {
+        fun offer(r: Route, api: Boolean = false) =
+            setup.routeAlternative(r, false, setOf("airvpn", "nord"), airOpenVpn = api)
+        assertEquals(RouteAlternative.OpenVpnTcp, offer(nl.copy(loc = nl.loc.copy(protocol = "openvpn_udp"))))
+        assertNull(offer(nl.copy(loc = nl.loc.copy(protocol = "openvpn_tcp"))))
+        val air = Route("air", Location("airvpn"))
+        assertNull(offer(air))
+        assertEquals(RouteAlternative.OpenVpnTcp, offer(air, api = true))
+        assertNull(offer(air.copy(loc = air.loc.copy(protocol = "openvpn_tcp")), api = true))
+        val auto = air.copy(loc = air.loc.copy(protocol = app.unbraid.data.AUTO_PROTOCOL))
+        try {
+            assertEquals(RouteAlternative.OpenVpnTcp, offer(auto, api = true))
+            AutoProtocol.toTcp(auto.id)
+            assertNull(offer(auto, api = true))
+        } finally { AutoProtocol.reset() }
+    }
+
     @Test fun routeCardWarnings() {
+        assertEquals("Doesn't work on this network. Tap for another way to connect.", routeWarning(true, false, alternative = true))
+        assertNull(routeWarning(false, false, alternative = true))
         assertEquals("Doesn't work on this network", routeWarning(stalled = true, notAnswering = true))
         assertEquals("Not answering. Check that its proxy app is running.", routeWarning(stalled = false, notAnswering = true, proxy = true))
         assertEquals("Not answering. Check this server or choose Change location.", routeWarning(stalled = false, notAnswering = true))
