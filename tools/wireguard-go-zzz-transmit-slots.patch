@@ -1,0 +1,49 @@
+Changes to wireguard-go v0.0.8-0.20261125120826-afd160a056dc (MIT), made by the unbraid authors on 2026-12-27:
+Reset only the message slots a transmit batch can use. Receive still resets the full pool entry.
+
+diff --git a/conn/bind_std.go b/conn/bind_std.go
+index 00a2f79..cc68404 100644
+--- a/conn/bind_std.go
++++ b/conn/bind_std.go
+@@ -312,8 +312,8 @@ func (s *StdNetBind) SetIOActivityFuncs(onRead func(size int), onWrite func(size
+ 	s.onWrite = onWrite
+ }
+ 
+-func (s *StdNetBind) putMessages(msgs *[]ipv6.Message) {
+-	for i := range *msgs {
++func (s *StdNetBind) putMessages(msgs *[]ipv6.Message, used int) {
++	for i := range used {
+ 		buffers := (*msgs)[i].Buffers
+ 		for j := range buffers {
+ 			buffers[j] = nil
+@@ -351,7 +351,7 @@ func (s *StdNetBind) receiveIP(
+ 		(*msgs)[i].Buffers[0] = bufs[i]
+ 		(*msgs)[i].OOB = (*msgs)[i].OOB[:cap((*msgs)[i].OOB)]
+ 	}
+-	defer s.putMessages(msgs)
++	defer s.putMessages(msgs, len(*msgs))
+ 	var numMsgs int
+ 	if runtime.GOOS == "linux" || runtime.GOOS == "android" {
+ 		if rxOffload {
+@@ -496,7 +496,7 @@ func (s *StdNetBind) Send(bufs [][]byte, endpoint Endpoint, offset int) error {
+ 	}
+ 
+ 	msgs := s.getMessages()
+-	defer s.putMessages(msgs)
++	defer s.putMessages(msgs, len(bufs))
+ 	ua := s.udpAddrPool.Get().(*net.UDPAddr)
+ 	defer s.udpAddrPool.Put(ua)
+ 	if is6 {
+diff --git a/conn/gso_retry_test.go b/conn/gso_retry_test.go
+index b08d649..2ce321c 100644
+--- a/conn/gso_retry_test.go
++++ b/conn/gso_retry_test.go
+@@ -10,7 +10,7 @@ import (
+ func TestDatagramsAfterCoalescing(t *testing.T) {
+ 	bind := NewStdNetBind(nil).(*StdNetBind)
+ 	msgs := bind.getMessages()
+-	defer bind.putMessages(msgs)
++	defer bind.putMessages(msgs, len(*msgs))
+ 	ep := &StdNetEndpoint{AddrPort: netip.MustParseAddrPort("192.0.2.1:51820")}
+ 	addr := net.UDPAddrFromAddrPort(ep.AddrPort)
+ 	bufs := [][]byte{{0, 1, 2}, {0, 3, 4}, {0, 5}}
