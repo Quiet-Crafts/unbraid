@@ -94,7 +94,7 @@ open class ProtonVpn(private val free: Boolean) : KeyProvider() {
     private fun key(a: Account) = a.publicKey?.takeIf(::validWgKey) ?: throw Unsupported(reimport)
 
     // Without consent, the list can only find the address of a key already in an older config.
-    override fun entries(a: Account) = filtered(Catalog.fetch("protonvpn", "wireguard"))
+    override fun entries(a: Account) = filtered(Catalog.protonServers())
     internal fun filtered(all: List<Catalog.Entry>) = all.filter { e ->
         val n = e.serverName.orEmpty()
         (e.free || !free) && standard(n)

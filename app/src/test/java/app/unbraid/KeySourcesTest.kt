@@ -95,7 +95,7 @@ class KeySourcesTest {
         assertEquals(listOf("East"), country.cities.map { it.name })
         val loc = Location("surfshark", country = "Cyprus")
         try { Surfshark.connect(loc, account); fail() } catch (e: app.unbraid.vpn.Fail) {
-            assertTrue("Cyprus" in e.message.orEmpty())
+            assertEquals("No Surfshark server for ${loc.label}", e.message)
         }
         surfsharkAt(rows)
         assertEquals(2, Surfshark.countries(account).size)

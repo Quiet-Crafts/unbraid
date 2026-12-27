@@ -41,6 +41,9 @@ object Catalog {
     /** Told when a catalogue was published (its `timestamp`, epoch seconds) each time one is read, to keep the date. */
     @Volatile var published: (name: String, epochSeconds: Long) -> Unit = { _, _ -> }
 
+    @Volatile internal var recentProton: Pair<Long, List<Entry>>? = null
+    internal fun protonServers() = recentProton?.takeIf { System.nanoTime() - it.first < 30_000_000_000L }?.second
+        ?: fetch("protonvpn", "wireguard").also { if (it.isNotEmpty()) recentProton = System.nanoTime() to it }
     /** [name] is the gluetun file name, e.g. "protonvpn". [vpn] keeps "wireguard" or "openvpn" servers with an IPv4. */
     fun fetch(name: String, vpn: String): List<Entry> =
         file(Http.get(BASE + Http.enc(name) + ".json")).also { f ->

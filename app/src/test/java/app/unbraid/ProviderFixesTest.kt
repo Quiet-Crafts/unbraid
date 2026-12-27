@@ -171,6 +171,16 @@ class ProviderFixesTest {
         } finally { Http.open = original; Providers.opt = options }
     }
 
+    @Test fun protonRoutesShareOneSuccessfulListRead() {
+        val original = Http.open; var reads = 0
+        val blob = NordApi.json.encodeToString(KeyProvider.Account.serializer(), account.copy(protonCatalogue = true))
+        val body = """{"servers":[{"vpn":"wireguard","country":"Germany","server_name":"DE#1","hostname":"one.example","wgpubkey":"$key1","ips":["203.0.113.1"]}]}"""
+        Http.open = { u -> FakeHttps(u, if (++reads == 1) 503 else 200, body) }
+        try {
+            assertEquals(listOf(null, 1, 0, 1), listOf(Proton, Proton, ProtonFree, Proton).map { runCatching { it.countries(blob).size }.getOrNull() })
+            assertEquals(2, reads)
+        } finally { Http.open = original; Catalog.recentProton = null }
+    }
     @Test fun protonRejectsUnverifiedPinsAndCache() {
         val pin = Server("DE#1", "node-de-01.protonvpn.net", "1.1.1.1", key2, 0, "Berlin", "DE")
         for (p in listOf(Proton, ProtonFree)) {
@@ -433,7 +443,7 @@ class ProviderFixesTest {
                 for (status in listOf(200, 503)) {
                     Http.open = { u ->
                         assertEquals("/v1/servers", u.path)
-                        assertTrue("servers_groups%5D%5Bidentifier%5D=$group" in u.query)
+                        assertTrue(u.query.contains("filters%5Bservers_groups%5D%5Bidentifier%5D=$group"))
                         FakeHttps(u, status, """[{"name":"Other","hostname":"other.nordvpn.com","station":"203.0.113.2"}]""")
                     }
                     val result = LinkPicker.pick(setup, emptyMap(), null, emptyMap(), accounts, cache) { Nord }
