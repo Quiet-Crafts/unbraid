@@ -456,7 +456,8 @@ These are provider sign-ins and key changes, server lists, the update check (on 
 sending only the app's name and version; off in Settings, About & support), a server's history from AirVPN when you
 tap to ask, and the direct connectivity check when every tunnel checked in a round fails. For that check unbraid
 asks www.google.com over HTTPS. Only if that fails does it ask www.cloudflare.com too, so a network that blocks
-Google can still be recognised as online. Each site asked sees your own IP address.
+Google can still be recognised as online. Each site asked sees your own IP address. The regular check of a route goes
+through that route's own tunnel instead: Google's or Cloudflare's servers then see the exit's address.
 
 If you use NetBird, unbraid connects to its management server (NetBird's or your own), and to the signal, relay and
 STUN servers that one names. As NetBird's own app does, it tells the management server this phone's name there, its

@@ -282,6 +282,16 @@ class HealthTest {
         assertEquals(2, stun.get())
     }
 
+    /** An exit where one of the two sites is blocked still works. */
+    @Test fun aSecondSiteIsAskedWhenTheFirstDoesNotAnswer() = runBlocking {
+        val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+        assertTrue(Health.reachable(udp = false, stun = { false }) { asked += it; it == "www.cloudflare.com" })
+        assertEquals(listOf("www.google.com", "www.cloudflare.com"), asked)
+        asked.clear()
+        assertTrue(Health.reachable(udp = false, stun = { false }) { asked += it; true })
+        assertEquals(listOf("www.google.com"), asked)
+    }
+
     @Test fun routeEligibilityAndMovement() {
         val wg = WgPeer("wg", "private", listOf("10.0.0.2/32"), "public", endpoint = "host:1", allowedIps = listOf("10.0.0.0/8"))
         val provider = Route("provider")

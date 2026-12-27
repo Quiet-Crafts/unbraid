@@ -73,6 +73,7 @@ object Health {
     }
 
     private val SERVERS = listOf("stun.l.google.com:19302", "stun.cloudflare.com:3478")
+    private val SITES = listOf("www.google.com", "www.cloudflare.com")
 
     /** One check's whole budget; a slower answer counts as none. */
     const val BUDGET = 8_000L
@@ -91,21 +92,22 @@ object Health {
     const val KEPT = 3_600_000L
 
     /**
-     * Some networks and providers block STUN, so HTTPS is tried too, from 3 s on; the first answer wins and stops the
-     * others. Never takes much longer than [BUDGET]. A tunnel that carries TCP only (a Shadowsocks plugin) gets HTTPS
-     * alone: the engine would send STUN straight to its server, past the plugin.
+     * Some networks and providers block STUN, so HTTPS is tried too, from 3 s on, and a second site 2 s after the first,
+     * for an exit where one of them is blocked; the first answer wins and stops the others. Never takes much longer than
+     * [BUDGET]. A tunnel that carries TCP only (a Shadowsocks plugin) gets HTTPS alone: the engine would send STUN
+     * straight to its server, past the plugin.
      */
-    suspend fun reachable(tag: String) = reachable(tag !in UnbraidVpn.tcpOnly, { binding(it, tag) }) { https(tag) }
+    suspend fun reachable(tag: String) = reachable(tag !in UnbraidVpn.tcpOnly, { binding(it, tag) }) { https(tag, it) }
 
-    internal suspend fun reachable(udp: Boolean, stun: suspend (String) -> Boolean, https: suspend () -> Boolean) = withTimeoutOrNull(BUDGET) {
+    internal suspend fun reachable(udp: Boolean, stun: suspend (String) -> Boolean, https: suspend (String) -> Boolean) = withTimeoutOrNull(BUDGET) {
         channelFlow {
             if (udp) SERVERS.forEach { launch { send(stun(it)) } }
-            launch { if (udp) delay(3_000); send(https()) }
+            SITES.forEachIndexed { i, site -> launch { delay((if (udp) 3_000L else 0) + i * 2_000L); send(https(site)) } }
         }.firstOrNull { it }
     } == true
 
-    /** A TLS handshake with a well-known site through [tag], over the app's own way into that exit ([Probe]). */
-    private suspend fun https(tag: String) = runCatching { Probe.cancellable { raw -> Probe.open(tag, "www.google.com", timeoutMs = 5_000, raw = raw).close(); true } }.getOrDefault(false)
+    /** A TLS handshake with [site] through [tag], over the app's own way into that exit ([Probe]). */
+    private suspend fun https(tag: String, site: String) = runCatching { Probe.cancellable { raw -> Probe.open(tag, site, timeoutMs = 5_000, raw = raw).close(); true } }.getOrDefault(false)
 
     /**
      * Tunnels a round's failures may be blamed on: none when every checked tunnel failed and neither site answered
