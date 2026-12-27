@@ -721,8 +721,8 @@ object Manual {
         "ECDHE_(ECDSA|RSA)_WITH_(AES_(128|256)_CBC_SHA|AES_128_GCM_SHA256|AES_256_GCM_SHA384|CHACHA20_POLY1305_SHA256))")
 
     // Use known parameter names in query errors.
-    private fun parameter(key: String, credential: String) =
-        key.takeIf { (credential.isEmpty() || !it.contains(credential, true)) && it.matches(Regex("[a-zA-Z][a-zA-Z0-9_.-]{0,39}")) } ?: "parameter"
+    private fun parameter(key: String, vararg secrets: String?) =
+        key.takeIf { it.matches(Regex("[a-zA-Z][a-zA-Z0-9_.-]{0,39}")) && secrets.none { s -> !s.isNullOrEmpty() && key.contains(s, true) } } ?: "parameter"
 
     private val EMPTY_FIELDS = setOf("sni", "host", "alpn", "fp", "headerType", "path", "flow", "sid",
         "serviceName", "authority", "pqv", "spx", "spiderX", "ech", "pcs", "vcn", "cs", "pinSHA256")
@@ -933,37 +933,85 @@ object Manual {
         require(!text.startsWith("https://", true)) { "Enter a subscription address on its own." }
         require(text.length <= MAX_LINK) { "That server link is too long" }
         require(text.none { it.isISOControl() || it in BIDI || it == '\uFFFD' }) { "Enter one server link" }
-        val protocol = text.substringBefore("://").lowercase()
+        val scheme = text.substringBefore("://").lowercase()
+        val protocol = if (scheme == "hy2") "hysteria2" else scheme
         val body = text.substringAfter("://", "").substringBefore('#')
-        require(protocol in setOf("vless", "trojan", "vmess")) { "Expected a VLESS, Trojan or VMess link" }
+        require(protocol in RELAY_KINDS) { "Expected a VLESS, Trojan, VMess, Hysteria2 or AnyTLS link" }
         val p = if (protocol == "vmess" && '@' !in body) vmessLink(body) else serverUri(protocol, body, text.substringAfter('#', ""))
         relayOutbound("check", p)
         return p
     }
 
+    private fun linkPassword(credential: String) = credential.substringAfter(':').ifEmpty { credential }
+
     private fun serverUri(protocol: String, body: String, fragment: String): RelayProfile {
         val address = body.substringBefore('?').removeSuffix("/")
         require(address.count { it == '@' } == 1) { "The link needs credentials and a server address" }
-        val endpoint = address.substringAfter('@')
+        val tlsLink = protocol == "hysteria2" || protocol == "anytls"
+        var endpoint = address.substringAfter('@')
+        require(!tlsLink || '/' !in endpoint) { "Unsupported path in the server link" }
+        if (tlsLink && (':' !in endpoint || endpoint.endsWith(']'))) endpoint += ":443"
+        val portText = endpoint.substringAfter(']').substringAfter(':')
+        var ports = portText.takeIf { protocol == "hysteria2" && (',' in it || '-' in it || ':' in it) }
+        if (ports != null) endpoint = endpoint.removeSuffix(ports) + ports.takeWhile { it.isDigit() }
         WgConf.checkEndpoint(endpoint)
         val server = endpoint.substringBeforeLast(':').removeSurrounding("[", "]")
+        val port = endpoint.substringAfterLast(':').toInt()
         val credential = unpercent(address.substringBefore('@'))
+        val secret = if (tlsLink) linkPassword(credential) else credential
         val opts = mutableMapOf<String, String>()
         for (pair in body.substringAfter('?', "").split('&')) {
             if (pair.isEmpty()) continue
             require('=' in pair) { "Invalid query in the server link" }
             val key = unpercent(pair.substringBefore('='))
-            require(key !in opts) { "Repeated ${parameter(key, credential)} in the link" }
+            require(key !in opts) { "Repeated ${parameter(key, secret, opts["obfs-password"])} in the link" }
             opts[key] = unpercent(pair.substringAfter('=').replace('+', ' '))
+        }
+        val fallback = RELAY_KINDS.getValue(protocol)
+        if (tlsLink) {
+            opts.values.removeAll { it.isEmpty() }
+            opts.remove("security", "tls")
+            opts.remove("hiddify", "1")
+            opts.remove("fp", "unsafe") // Xray's name for standard TLS.
+            opts.remove("udp", "1")
+            opts.remove("udp", "true")
+            for (key in listOf("insecure", "allowInsecure", "allow_insecure", "disable_sni", "fastopen")) {
+                if (opts[key] == "0" || opts[key] == "false") opts.remove(key)
+            }
+            val name = relayName(unpercent(fragment.substringBefore("?serverDescription=")), secret, fallback, opts["obfs-password"])
+            if (protocol == "anytls") {
+                opts.remove("type", "tcp")
+                opts.remove("headerType", "none")
+                return RelayProfile(name, protocol, server, port, credential, opts)
+            }
+            // QUIC uses HTTP/3. TCP Fast Open and TCP browser fingerprints don't apply.
+            opts.remove("alpn", "h3")
+            opts.remove("fastopen", "1")
+            opts.remove("fp")?.let {
+                require(it in FINGERPRINTS || it in setOf("randomizednoalpn", "hellofirefox_148", "hellochrome_131",
+                    "hellochrome_133", "hellochrome_155", "hellosafari_26_3")) { "Unsupported fp (TLS fingerprint)" }
+            }
+            opts.remove("fm")?.let { checkHysteriaMask(it, opts) }
+            var field = ""
+            for (key in listOf("mport", "mports")) {
+                val list = opts.remove(key) ?: continue
+                require(ports == null) { "Repeated Hysteria2 ports ($key)" }
+                ports = list
+                field = " ($key)"
+            }
+            val list = ports?.replace(':', '-') ?: return RelayProfile(name, protocol, server, port, credential, opts)
+            val ranges = portRanges(list, field)
+            val firstRange = ranges.first()
+            val hopping = ranges.size > 1 || firstRange.first != firstRange.last
+            return RelayProfile(name, protocol, server, firstRange.first, credential, opts, list.takeIf { hopping })
         }
         if (protocol == "vmess") {
             require("scy" !in opts) { "Use encryption instead of scy in a VMess URI" }
             opts.remove("encryption")?.let { opts["scy"] = it }
         } else opts.remove("hiddify", "1")
         if (protocol == "vless") opts.remove("packetEncoding", "xudp") // sing-box's VLESS default
-        val fallback = when (protocol) { "trojan" -> "Trojan"; "vmess" -> "VMess"; else -> "VLESS" }
         val name = relayName(unpercent(fragment), credential, fallback, opts["pbk"])
-        return RelayProfile(name, protocol, server, endpoint.substringAfterLast(':').toInt(), credential, relayOptions(opts))
+        return RelayProfile(name, protocol, server, port, credential, relayOptions(opts))
     }
 
     /** The Base64 JSON form. No raw JSON, even in a parse error: it holds the user's id. */
@@ -1063,15 +1111,14 @@ object Manual {
                 }
                 "vmess://" + Base64.getEncoder().encodeToString(json.toString().toByteArray())
             }
-            p.protocol in setOf("vless", "trojan", "vmess") -> {
+            else -> {
                 val query = p.options.entries.joinToString("&") { (k, v) ->
                     val key = if (k == "scy") "encryption" else k
                     "$key=${percent(v)}"
                 }
-                "${p.protocol}://${percent(p.credential)}@${linkHost(p.server)}:${p.port}" +
+                "${p.protocol}://${percent(p.credential)}@${linkHost(p.server)}:${p.portText}" +
                     (if (query.isEmpty()) "" else "?$query") + "#${percent(p.name)}"
             }
-            else -> throw IllegalArgumentException("Unsupported server link")
         }
         val read = parseRelay(link)
         require(read.name == p.name) { "Choose another server name before sharing" }
@@ -1116,14 +1163,121 @@ object Manual {
         require(xray == null) { "For $xray, use a separate proxy app through Proxy server." }
     }
 
+    // Remnawave and PasarGuard repeat the link settings in fm. Accept only an exact copy.
+    private fun checkHysteriaMask(fm: String, opts: Map<String, String>) {
+        fun mask(interval: JsonPrimitive?) = buildJsonObject {
+            if (opts["obfs"] == "salamander") putJsonArray("udp") {
+                add(buildJsonObject {
+                    put("type", "salamander")
+                    putJsonObject("settings") { put("password", opts["obfs-password"]) }
+                })
+            }
+            opts["mports"]?.let { ports ->
+                putJsonObject("quicParams") {
+                    putJsonObject("udpHop") {
+                        put("ports", ports)
+                        if (interval != null) put("interval", interval)
+                    }
+                }
+            }
+        }
+        require(listOf(null, JsonPrimitive("30"), JsonPrimitive(30)).any { fm == mask(it).toString() }) {
+            "Unsupported Hysteria2 FinalMask (fm)"
+        }
+    }
+
+    // A link lists 443,5000-6000. sing-box takes inclusive ranges, including 443:443 for one port.
+    private fun portRanges(ports: String, field: String = ""): List<IntRange> {
+        val error = "Invalid Hysteria2 ports$field"
+        require(ports.length <= MAX_LINK) { error }
+        var count = 0
+        return ports.split(',').map { range ->
+            val start = range.substringBefore('-').toIntOrNull()
+            val end = range.substringAfter('-').toIntOrNull()
+            require(range.all { it in '0'..'9' || it == '-' } && start != null && end != null && start in 1..65535 && end in start..65535) { error }
+            // sing-quic expands the ranges into a list.
+            count += end - start + 1
+            require(count <= 65535) { "Too many Hysteria2 ports$field" }
+            start..end
+        }
+    }
+
+    private fun validPassword(value: String) = value.length in 1..1024 && value.none { it.isISOControl() || it == '\uFFFD' }
+
     /** Consume only settings the engine gets. The same check applies to a server coming from a backup. */
     fun relayOutbound(tag: String, p: RelayProfile): JsonObject = buildJsonObject {
         val trojan = p.protocol == "trojan"
         val vmess = p.protocol == "vmess"
-        require(p.protocol == "vless" || trojan || vmess) { "Unsupported server link" }
+        val hysteria = p.protocol == "hysteria2"
+        require(p.protocol in RELAY_KINDS) { "Unsupported server link" }
+        require(p.ports == null || hysteria) { "Only Hysteria2 supports port hopping" }
         WgConf.checkEndpoint(if (':' in p.server) "[${p.server}]:${p.port}" else "${p.server}:${p.port}")
         val opts = p.options.toMutableMap()
         require(opts.entries.sumOf { it.key.length + it.value.length } <= MAX_LINK) { "That server link is too long" }
+        put("type", p.protocol)
+        put("tag", tag)
+        put("server", p.server)
+        if (p.ports == null) put("server_port", p.port)
+        else putJsonArray("server_ports") {
+            val ranges = portRanges(p.ports)
+            require(ranges.first().first == p.port) { "Invalid Hysteria2 ports" }
+            ranges.forEach { add("${it.first}:${it.last}") }
+        }
+        if (hysteria || p.protocol == "anytls") {
+            for (key in listOf("allowInsecure", "insecure")) {
+                require(key !in opts) { "$key isn't supported. Use a link with certificate checks." }
+            }
+            require(validPassword(p.credential)) { "Invalid ${p.kind} password" }
+            put("password", p.credential)
+            require("pinSHA256" !in opts) { "Unsupported certificate pin (pinSHA256)" }
+            val sni = opts.remove("sni") ?: p.server
+            require(WgConf.hostname(sni) || WgConf.ipv6(sni)) { "Invalid or missing sni" }
+            putJsonObject("tls") {
+                put("enabled", true)
+                put("server_name", sni)
+                if (!hysteria) {
+                    opts.remove("fp")?.let { fp ->
+                        require(fp in FINGERPRINTS) { "Unsupported fp (TLS fingerprint)" }
+                        require(fp !in setOf("android", "randomized") || "alpn" !in opts) { "This fp can't be used with alpn" }
+                        putJsonObject("utls") { put("enabled", true); put("fingerprint", fp) }
+                    }
+                    opts.remove("alpn")?.let {
+                        val protocols = it.split(',')
+                        require(protocols.all { a -> a.length in 1..255 && a.all { c -> c in '!'..'~' } }) { "Invalid alpn" }
+                        putJsonArray("alpn") { protocols.forEach { a -> add(a) } }
+                    }
+                }
+            }
+            if (hysteria) for (key in listOf("up", "down")) {
+                val value = opts.remove("${key}mbps") ?: continue
+                val rate = value.toIntOrNull()
+                require(rate != null && rate >= 0) { "Invalid ${key}mbps" }
+                if (rate > 0) put("${key}_mbps", rate)
+            }
+            if (hysteria && "obfs" in opts) {
+                val obfs = opts.remove("obfs")
+                require(obfs == "salamander" || obfs == "gecko") { "Unsupported obfs. Use salamander or gecko." }
+                val secret = opts.remove("obfs-password").orEmpty()
+                require(validPassword(secret)) { "Invalid or missing obfs-password" }
+                putJsonObject("obfs") {
+                    put("type", obfs)
+                    put("password", secret)
+                    if (obfs == "gecko") {
+                        val min = (opts.remove("minPacketSize") ?: "512").toIntOrNull()
+                        val max = (opts.remove("maxPacketSize") ?: "1200").toIntOrNull()
+                        require(min != null && max != null && min in 1..2048 && max in min..2048) { "Invalid minPacketSize or maxPacketSize" }
+                        put("min_packet_size", min)
+                        put("max_packet_size", max)
+                    }
+                }
+            }
+            require("obfs-password" !in opts) { "Unsupported obfs-password in the server link" }
+            require(opts.isEmpty()) {
+                val key = parameter(opts.keys.first(), linkPassword(p.credential), p.options["obfs-password"])
+                "Unsupported $key in the server link"
+            }
+            return@buildJsonObject
+        }
         val type = when (val network = opts.remove("type")) {
             null -> "tcp"
             "h2" -> "http"
@@ -1146,12 +1300,8 @@ object Manual {
         val tcp = type == "tcp" || type == "raw"
         val http2 = type == "grpc" || type == "http"
         require(!reality || tcp || type == "grpc") { "REALITY needs TCP or gRPC" }
-        put("type", p.protocol)
-        put("tag", tag)
-        put("server", p.server)
-        put("server_port", p.port)
         if (trojan) {
-            require(p.credential.length in 1..1024 && p.credential.none { it.isISOControl() || it == '\uFFFD' }) { "Invalid Trojan password" }
+            require(validPassword(p.credential)) { "Invalid Trojan password" }
             put("password", p.credential)
         } else {
             require(UUID.matches(p.credential)) { if (vmess) "Invalid VMess UUID (id)" else "Invalid VLESS UUID" }

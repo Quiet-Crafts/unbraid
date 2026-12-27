@@ -977,7 +977,7 @@ object RestoreTraffic {
         fun exit(key: String, name: String, wg: WgPeer?, ovpn: OvpnProfile?, ss: SsProfile?, socks5: Socks5Profile? = null, relay: RelayProfile? = null): Exit {
             // OpenVPN: every remote the engine may pick, with the port and protocol it gets, as the import builds them.
             val endpoint = ovpn?.let { runCatching { Manual.ovpnEndpoint("check", it) }.getOrNull() }
-            val remotes = wg?.let { listOf(it.endpoint) } ?: relay?.let { listOf("${it.server}:${it.port}") } ?: ss?.let { listOf("${it.server}:${it.port}") } ?: socks5?.let { listOf("${it.host}:${it.port}") } ?: endpoint?.let { e ->
+            val remotes = wg?.let { listOf(it.endpoint) } ?: relay?.let { listOf("${it.server}:${it.portText}") } ?: ss?.let { listOf("${it.server}:${it.port}") } ?: socks5?.let { listOf("${it.host}:${it.port}") } ?: endpoint?.let { e ->
                 ((e["servers"] as? JsonArray)?.map { it.jsonObject } ?: listOf(e))
                     .map { "${it.str("server")}:${it["server_port"]}/${it.str("network")}" }
             }.orEmpty()

@@ -55,7 +55,9 @@ private const val CAP = 64 * 1024
 private const val ONE_SERVER = "Use one link or config to restore this server."
 internal const val CONFIG_FORMATS = "WireGuard or AmneziaWG (.conf) · Amnezia key (.vpn) · OpenVPN (.ovpn)"
 internal const val SERVER_INPUT = "Server link or QR code"
-internal const val SERVER_FORMATS = "VLESS, Trojan or VMess links · Shadowsocks QR code · HTTPS subscription · WireGuard or AmneziaWG config · Amnezia key"
+internal const val SERVER_FORMATS = "VLESS, Trojan, VMess, Hysteria2 or AnyTLS links · Shadowsocks QR code · HTTPS subscription · WireGuard or AmneziaWG config · Amnezia key"
+
+private val RelayProfile.address get() = if (ports == null) "$server · port $port" else "$server · ports $ports"
 
 /** The text behind [uri], or null when it can't be read or is over [cap] bytes; never reads more than the cap plus one byte. */
 internal fun readCapped(cr: ContentResolver, uri: Uri, cap: Int = CAP): String? =
@@ -425,7 +427,7 @@ class Importer(
                         Column(Modifier.weight(1f)) {
                             val relay = line.server?.relay
                             Text("Line ${line.number}" + if (relay == null) "" else " · ${relay.label}", style = Type.body, color = Ink.text)
-                            if (relay != null) Text("${relay.kind} · ${relay.server} · port ${relay.port}", style = Type.caption)
+                            if (relay != null) Text("${relay.kind} · ${relay.address}", style = Type.caption)
                             line.problem?.let { Text(it, style = Type.sub) }
                         }
                         Checkbox(checked, null, enabled = enabled, colors = CheckboxDefaults.colors(
@@ -464,7 +466,7 @@ class Importer(
                 val server = OwnServer("", relay = p.copy(name = named(unnamed(p))))
                 attempt(listOf(link), { server }) { save(it) }
             }, { dismiss() }, secure = true) {
-                Text("${p.server} · port ${p.port}", style = Type.sub)
+                Text(p.address, style = Type.sub)
                 Text("${p.kind} · ${p.transport} · ${p.security}", style = Type.sub)
                 DialogField(draft.name, { draft.name = it }, "Name (optional)", p.kind)
                 Text(when {

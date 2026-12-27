@@ -399,6 +399,7 @@ object Backup {
         if (setup.prefs.dnsRules.isNotEmpty()) need(setup.version >= 11, "local name rules need the newer setup format")
         if (setup.perWifi || setup.onWifi.isNotEmpty()) need(setup.version >= 12, "profiles by Wi-Fi name need the newer setup format")
         if (setup.hasAmnezia) need(setup.version >= 15 && c.keys, "AmneziaWG settings need the newer setup format with keys")
+        if (setup.hasHysteriaOrAnyTls) need(setup.version >= 17, "Hysteria2 and AnyTLS need the newer setup format")
         if (setup.routes.any { it.spare != null }) need(setup.version >= 16, "a spare server needs the newer setup format")
         if (netbird(setup)) need(setup.version >= 13, "NetBird needs the newer setup format")
         if (setup.servers.any { it.relay != null } || setup.routes.any { it.relay != null }) {
@@ -598,7 +599,7 @@ object Backup {
         val ok = plainName(name) && when {
             wg != null -> wg.amnezia.isEmpty() && wg.privateKey.isEmpty() && wg.presharedKey == null && wg.endpoint.length <= 300 && wg.publicKey.length <= 64 &&
                 wg.address.size <= 16 && wg.allowedIps.size <= 256 && wg.dns.size <= 16 && (wg.address + wg.allowedIps + wg.dns).all { it.length <= 64 && it.none(Char::isISOControl) }
-            relay != null -> plainName(relay.name) && relay.protocol in setOf("vless", "trojan", "vmess") && relay == RelayProfile(relay.name, relay.protocol)
+            relay != null -> plainName(relay.name) && relay.protocol in RELAY_KINDS && relay == RelayProfile(relay.name, relay.protocol)
             ovpn != null -> ovpn == OvpnProfile(ovpn.name, "")
             socks5 != null -> socks5.username.isEmpty() && socks5.password.isEmpty() && socks5.needsConfirmation && runCatching { socks5.checked() }.isSuccess
             ss != null -> ss.password.isEmpty() && ss.pluginOpts == null && ss.server.length <= 253 && ss.method.length <= 64 && ss.port in 1..65535 &&

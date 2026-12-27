@@ -1414,7 +1414,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                                 }
                             })
                         }
-                        if (!s.keyless && (s.ss != null || s.relay?.protocol.orEmpty() in listOf("vless", "trojan", "vmess"))) {
+                        if (!s.keyless && (s.ss != null || s.relay != null)) {
                             Secondary("Show QR code", { showQr = true })
                         }
                         if (s.plainWireGuard) {

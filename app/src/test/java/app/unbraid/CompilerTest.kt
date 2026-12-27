@@ -1788,6 +1788,23 @@ class CompilerTest {
         assertEquals(Compiler.CHECK, ovpn.dnsServer("dns-ovpn-r-check").str("endpoint"))
     }
 
+    @Test fun hysteria2AndAnyTlsCarryDnsAndCannotBeUsedWithVia() {
+        for (scheme in listOf("hysteria2", "anytls")) {
+            val p = Manual.parseRelay("$scheme://test@server.test#Home")
+            val route = Route("a", own = "s", relay = p)
+            val setup = Setup(routes = listOf(route, Route("other")), servers = listOf(OwnServer("s", relay = p)), defaultRoute = "a")
+            val picked = app.unbraid.vpn.LinkPicker.pick(setup, emptyMap(), null, emptyMap(), emptyMap(), emptyMap(), offline = true) { null }
+            assertTrue(route.checksInternet)
+            assertNotNull(setup.viaProblem(Route("other", via = "a")))
+            assertNotNull(setup.viaProblem(route.copy(via = "other")))
+            val c = compile(setup, true, picked.links)
+            val expected = JsonObject(Manual.relayOutbound("r-a", p) + ("domain_resolver" to serverResolver))
+            assertEquals(expected, c["outbounds"]!!.jsonArray.single { it.jsonObject.str("type") == scheme })
+            assertEquals("udp", c.dnsServer("dns-r-a").str("type"))
+            assertEquals("r-a", c.dnsServer("dns-r-a").str("detour"))
+        }
+    }
+
     @Test fun serverLinksShareOnlyTheSameTransportAndSecurity() {
         val link = "vless://12345678-1234-4234-8234-1234567890ab@relay.example:443?security=tls&type=ws&fp=chrome&path=/one"
         val p = Manual.parseRelay(link)

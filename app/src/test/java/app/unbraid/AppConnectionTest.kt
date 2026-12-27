@@ -200,6 +200,17 @@ class AppConnectionTest {
         assertEquals("TCP · Blocked\nUDP · Blocked", s.appProtocols(reader, AppPath(AppRule.Block, BLOCK, true, false, false)))
     }
 
+    @Test fun bothProtocolsFollowTheSpareServerLink() {
+        val main = app.unbraid.data.Manual.parseRelay("hy2://demo@home.test#Home")
+        val spare = app.unbraid.data.Manual.parseRelay("anytls://demo@work.test#Work")
+        val route = Route("a", own = "one", relay = main, spare = "two")
+        val setup = Setup(routes = listOf(route), defaultRoute = "a", servers = listOf(OwnServer("one", relay = main), OwnServer("two", relay = spare)))
+        val path = AppPath(AppRule.App, "a", false, false, false)
+        assertEquals("TCP · Route Home\nUDP · Route Home", setup.appProtocols(reader, path))
+        val way = "Route Home on spare Work · AnyTLS"
+        assertEquals("TCP · $way\nUDP · $way", setup.appProtocols(reader, path, mapOf("a" to server.copy(spare = "two"))))
+    }
+
     @Test fun anIdenticalLabelCannotHideASiblingsChoice() {
         val box = SsProfile("Home", "203.0.113.1", 8388, "aes-256-gcm", "test")
         val setup = s.copy(routes = listOf(r.copy(ss = box), Route("two", ss = box.copy(server = "203.0.113.2"))))

@@ -723,6 +723,31 @@ class BackupTest {
         assertEquals(phone.servers, refilled.servers)
     }
 
+    @Test fun hysteria2AndAnyTlsNeedFormat17EvenWithoutKeysOrOnlyAsASpare() {
+        val main = Manual.parseRelay("trojan://demo@home.test:443")
+        val route = Route("r", own = "s", relay = main, spare = "b")
+        for (link in listOf("hy2://private-auth@private.test:443,5000-6000?obfs=salamander&obfs-password=private-cover", "anytls://private-auth@private.test")) {
+            val p = Manual.parseRelay("$link#Work")
+            val other = OwnServer("b", relay = p)
+            val s = Setup(servers = listOf(OwnServer("s", relay = main), other), routes = listOf(route), defaultRoute = "r")
+            assertEquals(17, s.stamped.version)
+            assertEquals(17, Setup(routes = listOf(Route("r", relay = p))).stamped.version)
+            assertEquals(16, s.copy(servers = listOf(s.servers.first(), other.copy(relay = main))).stamped.version)
+            assertEquals(p, s.spareRoute(route)!!.relay)
+            val full = Backup.export(s, "", 0)
+            assertEquals(p, Backup.read(full).setup.spareRoute(route)!!.relay)
+            assertEquals(Reason.Invalid, reason { Backup.read(String(full).replace("\"version\":17", "\"version\":16").toByteArray()) })
+            val bytes = Backup.export(s, "", 0, keys = false)
+            assertFalse("private-" in String(bytes) || "private.test" in String(bytes) || "5000-6000" in String(bytes))
+            val waiting = Backup.read(bytes).setup
+            assertEquals(p.withoutSecrets(), waiting.servers.single { it.id == "b" }.relay)
+            assertEquals(17, waiting.stamped.version)
+            assertNull(waiting.spareRoute(route))
+            assertNull(waiting.refilled("b", other.copy(relay = main)))
+            assertEquals(p, waiting.refilled("b", other)!!.spareRoute(route)!!.relay)
+        }
+    }
+
     @Test fun trojanBackupsKeepPasswordsOnlyWithKeys() {
         val p = Manual.parseRelay("trojan://private-pass@secret.example:443?type=grpc&serviceName=private-service#Home-PRIVATE-pass")
         assertEquals("Trojan", p.name)

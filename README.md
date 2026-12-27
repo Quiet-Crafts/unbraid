@@ -274,11 +274,12 @@ at home.
 
 ### How do I add a server link?
 
-In **Settings > Providers & servers > Add connection > Server link or QR code**, paste a `vless://`, `trojan://` or `vmess://`
-link, open a text file or scan a QR code. Check the server, transport and security, edit the suggested name if needed
+In **Settings > Providers & servers > Add connection > Server link or QR code**, paste a `vless://`, `trojan://`, `vmess://`,
+`hysteria2://` (`hy2://`) or `anytls://` link, open a text file or scan a QR code.
+Check the server, transport and security, edit the suggested name if needed
 and tap **Save**.
 
-To share a VLESS, Trojan, VMess or Shadowsocks server, open it under **Providers & servers > Own servers** and tap **Show QR code**. Anyone who scans it can use the server.
+To share a server added from a link, open it under **Providers & servers > Own servers** and tap **Show QR code**. Anyone who scans it can use the server.
 
 To add several servers, paste up to 50 links, one per line, and tap **Preview**. Leave the servers you want ticked
 and tap **Import**. A list encoded in Base64 works too.
@@ -299,7 +300,13 @@ WebSocket paths can include early data, for example `/chat?ed=2048`. REALITY lin
 (`pqv`) need a client that supports it. For ECH, use an inline configuration with standard TLS or a Chrome or Firefox fingerprint.
 Set VLESS encryption to `none`. For VMess use an Xray
 URI or a Base64 JSON link with alter ID 0. Choose Auto, AES-128-GCM or ChaCha20-Poly1305. Certificate checks stay on.
-For XHTTP, SplitHTTP, mKCP or QUIC, run a separate proxy app and add it under **Proxy server**.
+For XHTTP, SplitHTTP, mKCP or Xray's QUIC transport, run a separate proxy app and add it under **Proxy server**.
+
+Hysteria2 uses QUIC and supports Salamander, Gecko and port hopping. AnyTLS uses TCP. Both default to port 443
+and check the server certificate. Use `sni` if the name on the certificate differs from the server address.
+
+While an app or a DNS filter over HTTPS or TLS keeps an idle connection open, Hysteria2 sends a small packet
+every 10 seconds, which uses more battery on mobile data.
 
 Keep your link private. A backup saved without keys keeps only the name and protocol. To restore the link,
 open the server under **Settings > Providers & servers** and tap **Add its config again**.

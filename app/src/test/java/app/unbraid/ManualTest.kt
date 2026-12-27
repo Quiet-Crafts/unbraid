@@ -116,6 +116,173 @@ class ManualTest {
         assertEquals("Unsupported extra in the server link", error?.message)
     }
 
+    @Test fun transportAndSecurityErrorsComeBeforeCredentials() {
+        rejects("For XHTTP, use a separate proxy app through Proxy server.") {
+            Manual.parseRelay("trojan://demo@edge.test:443?type=xhttp&insecure=1")
+        }
+        rejects("Unsupported headerType") { Manual.parseRelay("$vless&headerType=http&insecure=1") }
+        rejects("insecure isn't supported") { Manual.parseRelay("vmess://bad@edge.test:443?insecure=1&security=none") }
+        rejects("Trojan security must be TLS or REALITY") { Manual.parseRelay("trojan://@edge.test:443?security=none") }
+    }
+
+    @Test fun aPasswordEndingInAColonKeepsTheNameWhenShared() {
+        for (scheme in listOf("anytls", "hy2")) {
+            val link = "$scheme://demo%3A@edge.test"
+            val p = relay("$link#Office")
+            assertEquals("Office", p.name)
+            assertEquals(p.kind, Manual.parseRelay("$link#demo%3A").name)
+            val renamed = p.copy(name = "Work")
+            assertEquals(renamed, Manual.parseRelay(Manual.serverLink(OwnServer("", relay = renamed))))
+        }
+    }
+
+    @Test fun aSingleHysteria2PortDoesNotStartPortHopping() {
+        for (host in listOf("edge.test", "[2001:db8::1]")) {
+            val link = "hy2://demo@$host"
+            val single = relay("$link:8443")
+            for (range in listOf("8443-8443", "8443:8443")) {
+                assertEquals(single, relay("$link:$range"))
+                assertEquals(single, relay("$link:443?mport=$range"))
+            }
+        }
+    }
+
+    @Test fun zeroHysteria2RatesMatchASavedServerWithoutRates() {
+        val link = "hy2://demo@edge.test"
+        val rows = servers("$link?upmbps=0&downmbps=0\n$link?upmbps=10", listOf(Manual.parseServer(link)))
+        assertEquals(listOf("Already saved", null), rows.map { it.problem })
+    }
+
+    @Test fun hysteria2KeepsUserAndPasswordAndHopsOnlyOnTheListedPorts() {
+        val link = "hy2://test:local%2Bauth@127.0.0.1:443,5000-6000/?sni=server.test&obfs=salamander&obfs-password=cover%2Btest#Home%20VPN"
+        val p = relay(link)
+        assertEquals("Home VPN", p.name)
+        assertEquals("Hysteria2", p.kind)
+        assertEquals("QUIC", p.transport)
+        assertEquals("TLS · Salamander", p.security)
+        assertEquals("443,5000-6000", p.portText)
+        val out = Manual.relayOutbound("r-a", p)
+        assertEquals(Json.parseToJsonElement("""{"type":"hysteria2","tag":"r-a","server":"127.0.0.1","server_ports":["443:443","5000:6000"],
+            "password":"test:local+auth","tls":{"enabled":true,"server_name":"server.test"},"obfs":{"type":"salamander","password":"cover+test"}}"""), out)
+        write("hysteria2", "r-a", outbound = out)
+        for (secret in listOf("local+auth", "cover+test")) assertEquals(p.kind, Manual.parseRelay(link.substringBefore('#') + "#Home-$secret").name)
+        val rows = Manual.parseServers("$link\n${link.replace("hy2:", "hysteria2:")}\n${link.replace("cover", "other")}", emptyList())
+        assertEquals(listOf(null, "Same as line 1", null), rows.map { it.problem })
+        rejects("ports") { Manual.relayOutbound("a", p.copy(ports = "8443,5000-6000")) }
+        rejects("obfs") { Manual.relayOutbound("a", p.copy(options = p.options + ("obfs" to "unknown"))) }
+    }
+
+    @Test fun anyTlsChecksTheCertificateAndDefaultsToPort443() {
+        val p = relay("anytls://test%3Alocal%2Bauth@127.0.0.1/?sni=server.test&insecure=0#Office")
+        assertEquals("Office", p.name)
+        assertEquals("AnyTLS", p.kind)
+        assertEquals("TCP", p.transport)
+        val out = Manual.relayOutbound("r-a", p)
+        assertEquals(Json.parseToJsonElement("""{"type":"anytls","tag":"r-a","server":"127.0.0.1","server_port":443,
+            "password":"test:local+auth","tls":{"enabled":true,"server_name":"server.test"}}"""), out)
+        write("anytls", "r-a", outbound = out)
+        val ip = relay("anytls://test@[2001:db8::1]:8443?sni=192.0.2.1")
+        assertEquals(8443, ip.port)
+        assertEquals("192.0.2.1", Manual.relayOutbound("a", ip).obj("tls").str("server_name"))
+    }
+
+    @Test fun threeXUiKeepsGeckoPacketSizesAndThePortList() {
+        val p = relay("hysteria2://test@192.0.2.1:443?alpn=h3&fp=&maxPacketSize=1100&minPacketSize=600" +
+            "&mport=5000-5010%2C8443&obfs=gecko&obfs-password=cover&security=tls&sni=server.test#Home%20VPN")
+        assertEquals("Home VPN", p.name)
+        assertEquals("TLS · Gecko", p.security)
+        assertEquals("5000-5010,8443", p.portText)
+        val out = Manual.relayOutbound("r-a", p)
+        assertEquals(Json.parseToJsonElement("""{"type":"hysteria2","tag":"r-a","server":"192.0.2.1","server_ports":["5000:5010","8443:8443"],
+            "password":"test","tls":{"enabled":true,"server_name":"server.test"},
+            "obfs":{"type":"gecko","password":"cover","min_packet_size":600,"max_packet_size":1100}}"""), out)
+        write("hysteria2-gecko", "r-a", outbound = out)
+    }
+
+    @Test fun sUiKeepsHysteria2RatesAndAnyTlsBrowserSettings() {
+        val hy = relay("hysteria2://test@192.0.2.1:443?downmbps=80&upmbps=20&security=tls&fp=chrome&sni=server.test" +
+            "&alpn=h3&obfs=salamander&obfs-password=cover&fastopen=1&mport=5000:5010,8443#Home")
+        val out = Manual.relayOutbound("r-a", hy)
+        assertEquals("5000-5010,8443", hy.portText)
+        assertEquals("80", out.str("down_mbps"))
+        assertEquals("20", out.str("up_mbps"))
+        assertEquals(setOf("enabled", "server_name"), out.obj("tls").keys)
+        write("hysteria2-rates", "r-a", outbound = out)
+        val any = relay("anytls://test%3Apass@192.0.2.1:443?security=tls&fp=chrome&sni=server.test&alpn=h2,http/1.1#Work")
+        val tcp = Manual.relayOutbound("r-a", any)
+        assertEquals("test:pass", tcp.str("password"))
+        assertEquals(Json.parseToJsonElement("""{"enabled":true,"server_name":"server.test","alpn":["h2","http/1.1"],
+            "utls":{"enabled":true,"fingerprint":"chrome"}}"""), tcp.obj("tls"))
+        write("anytls-utls", "r-a", outbound = tcp)
+    }
+
+    @Test fun hiddifyLinksMatchTheSameServersWithoutPanelDefaults() {
+        val hy = relay("hy2://$id@edge.test:443,5000-5010/?sni=server.test&obfs=salamander&obfs-password=cover#Home")
+        assertEquals("443,5000-5010", hy.portText)
+        val old = relay("hysteria2://$id@edge.test:443?hiddify=1&obfs=salamander&obfs-password=cover&sni=server.test#Home")
+        assertEquals(old, hy.copy(ports = null))
+        assertEquals(old.copy(port = 8443), relay("hy2://$id@edge.test:443?mport=8443&obfs=salamander&obfs-password=cover&sni=server.test#Home"))
+        val any = relay("anytls://$id@edge.test:443/?sni=server.test&insecure=0#Work")
+        assertEquals(Manual.parseRelay("anytls://$id@edge.test?sni=server.test#Work"), any)
+        assertEquals(any, Manual.parseRelay("anytls://$id@edge.test?hiddify=1&sni=server.test&type=tcp&alpn=&headerType=none&security=tls#Work"))
+    }
+
+    @Test fun pasarGuardAndRemnawaveAcceptOnlyMasksThatRepeatTheLinkSettings() {
+        val pg = "hysteria2://test:pass@edge.test:443?mports=20000-20010&fm=" +
+            "%7B%22quicParams%22%3A%7B%22udpHop%22%3A%7B%22ports%22%3A%2220000-20010%22%2C%22interval%22%3A%2230%22%7D%7D%7D" +
+            "&sni=server.test#Home"
+        assertEquals(Manual.parseRelay("hy2://test:pass@edge.test:20000-20010?sni=server.test#Home"), Manual.parseRelay(pg))
+        rejects("fm") { Manual.parseRelay(pg.replaceFirst("20000", "20001")) }
+        rejects("fm") { Manual.parseRelay(pg.replace("30", "60")) }
+        val rw = "hysteria2://test@edge.test:443/?obfs=salamander&obfs-password=cover&sni=server.test&fm=" +
+            "%7B%22udp%22%3A%5B%7B%22type%22%3A%22salamander%22%2C%22settings%22%3A%7B%22password%22%3A%22cover%22%7D%7D%5D%7D#Work"
+        assertEquals(Manual.parseRelay(rw.substringBefore("&fm=") + "#Work"), Manual.parseRelay(rw))
+        assertEquals("Work", Manual.parseRelay("$rw?serverDescription=SG9tZQ==").name)
+        rejects("fm") { Manual.parseRelay(rw.replaceFirst("cover", "other")) }
+        rejects("fm") { Manual.parseRelay(rw.replace("salamander%22", "other%22")) }
+    }
+
+    @Test fun hysteria2AndAnyTlsRefuseUncheckedCertificatesAndUnusedOptionsByName() {
+        for (scheme in listOf("anytls", "hysteria2", "hy2")) {
+            val base = "$scheme://private-auth@[2001:db8::1]"
+            val p = Manual.parseRelay(base)
+            assertEquals(443, p.port)
+            assertEquals("2001:db8::1", Manual.relayOutbound("a", p).obj("tls").str("server_name"))
+            for (bad in listOf("insecure=1", "insecure=0&insecure=1", "allowInsecure=true", "pinSHA256=private-pin", "sni=%00",
+                "obfs=private-mode", "obfs-password=private-key", "type=ws", "host=ignored", "path=/", "alpn=,", "ech=private-data",
+                "security=none", "security=reality", "fp=private-mode", "pcs=private-pin", "vcn=private-host", "disable_sni=1",
+                "allow_insecure=1", "udp=0", "fm=private-data")) {
+                val why = runCatching { Manual.parseRelay("$base?$bad") }.exceptionOrNull()!!.message!!
+                assertTrue(bad.substringBefore('=') in why)
+                assertFalse("private" in why)
+            }
+            rejects("password") { Manual.parseRelay("$scheme://%00@server.test") }
+            rejects("port") { Manual.parseRelay("$base:65536") }
+        }
+        val hy = "hy2://test@server.test"
+        assertEquals(Manual.parseRelay(hy), Manual.parseRelay("$hy?fastopen=0&security=tls&insecure=0&fp=&alpn=h3&udp=1"))
+        assertEquals(Manual.parseRelay(hy), Manual.parseRelay("$hy?fp=hellochrome_133"))
+        for (bad in listOf("alpn=h2", "up=20", "down=80", "upmbps=-1", "downmbps=fast", "fastopen=2",
+            "mport=20-10", "mports=0", "mport=443&mports=8443")) {
+            rejects(bad.substringBefore('=')) { Manual.parseRelay("$hy?$bad") }
+        }
+        rejects("mport") { Manual.parseRelay("$hy:443,8443?mport=5000") }
+        rejects("minPacketSize") { Manual.parseRelay("$hy?obfs=gecko&obfs-password=cover&minPacketSize=1300") }
+        rejects("maxPacketSize") { Manual.parseRelay("$hy?obfs=salamander&obfs-password=cover&maxPacketSize=900") }
+        rejects("fastopen") { Manual.parseRelay("anytls://test@server.test?fastopen=1") }
+        rejects("alpn") { Manual.parseRelay("anytls://test@server.test?fp=android&alpn=h2") }
+        rejects("obfs-password") { Manual.parseRelay("hy2://test@server.test?obfs=salamander") }
+        val hidden = "hy2://user:private@server.test?obfs=salamander&obfs-password=cover"
+        for (key in listOf("private", "cover")) {
+            rejects("Unsupported parameter") { Manual.parseRelay("$hidden&$key=value") }
+            rejects("Repeated parameter") { Manual.parseRelay("$hidden&$key=value&$key=value") }
+        }
+        rejects("port") { Manual.parseRelay("anytls://test@server.test:1-2") }
+        for (ports in listOf("0-10", "20-10", "443,1-65536", "443,", "1--2", "1-65535,1")) {
+            rejects("port") { Manual.parseRelay("hy2://test@server.test:$ports") }
+        }
+    }
+
     @Test fun vlessRealityAndVision() {
         val key = "a".repeat(42) + "A"
         val p = relay("$vless&security=reality&flow=xtls-rprx-vision&pbk=$key&sid=1a2b3c4d&fp=chrome#private")

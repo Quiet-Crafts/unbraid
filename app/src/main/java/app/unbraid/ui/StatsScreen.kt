@@ -175,7 +175,7 @@ internal fun providerOf(id: String, ex: Ex?): String = when {
     id == DIRECT -> "Direct, no VPN" // apps following a Direct default, and Direct apps under lockdown
     id == Stats.HOME -> "Home network"
     ex == null || ex.via.isEmpty() -> "Other"
-    ex.via in setOf("WireGuard", "AmneziaWG", "OpenVPN", "Shadowsocks", "VLESS", "Trojan", "VMess", "SOCKS5") -> "Own servers"
+    ex.via in setOf("WireGuard", "AmneziaWG", "OpenVPN", "Shadowsocks", "SOCKS5") || ex.via in app.unbraid.data.RELAY_KINDS.values -> "Own servers"
     else -> {
         val provider = ex.via.substringBefore(" · ")
         app.unbraid.data.Providers.all.firstOrNull { app.unbraid.data.Providers.short(it.id) == provider }?.name ?: ex.via

@@ -225,7 +225,7 @@ object Stats {
         val what = when {
             r.wg != null -> listOf(if (r.wg.isAmnezia) "awg" else "wg", r.wg.endpoint, r.wg.publicKey)
             r.ovpn != null -> listOf("ovpn") + app.unbraid.data.Manual.ovpnServers(r.ovpn)
-            r.relay != null -> listOf(r.relay.kind, r.own.orEmpty(), r.relay.server, "${r.relay.port}", r.relay.transport, r.relay.security)
+            r.relay != null -> listOf(r.relay.kind, r.own.orEmpty(), r.relay.server, r.relay.portText, r.relay.transport, r.relay.security)
             r.ss != null -> listOf("ss", r.ss.server, "${r.ss.port}")
             r.tsExit != null -> listOf("ts", r.tsExit)
             r.socks5 != null -> listOf("socks", r.socks5.packageName, r.socks5.identity, r.socks5.host, "${r.socks5.port}")

@@ -120,15 +120,21 @@ data class TaildropPermission(val choice: Boolean, val generation: Long)
 /** What a Taildrop use may rely on: the saved choice, only while Reach your tailnet is on (an exit node alone never counts). */
 data class TaildropSnapshot(val allowed: Boolean, val generation: Long)
 
+internal val RELAY_KINDS = mapOf("vless" to "VLESS", "trojan" to "Trojan", "vmess" to "VMess", "hysteria2" to "Hysteria2", "anytls" to "AnyTLS")
+private val FORMAT_17_LINKS = setOf("hysteria2", "anytls")
+
 /** A server link. Its name and protocol are all a backup without keys keeps. */
 @Serializable
 data class RelayProfile(
     val name: String, val protocol: String, val server: String = "", val port: Int = 0,
     val credential: String = "", val options: Map<String, String> = emptyMap(),
+    /** Hysteria2 port hopping. [port] is the first port in this list. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val ports: String? = null,
 ) {
-    val kind get() = when (protocol) { "trojan" -> "Trojan"; "vmess" -> "VMess"; else -> "VLESS" }
-    val code get() = when (protocol) { "trojan" -> "TR"; "vmess" -> "VM"; else -> "VL" }
-    val transport get() = when (options["type"]) {
+    val kind get() = RELAY_KINDS[protocol] ?: "Server link"
+    val code get() = when (protocol) { "trojan" -> "TR"; "vmess" -> "VM"; "hysteria2" -> "HY"; "anytls" -> "AT"; else -> "VL" }
+    val portText get() = ports ?: port.toString()
+    val transport get() = if (protocol == "hysteria2") "QUIC" else when (options["type"]) {
         "http", "h2" -> "HTTP/2"
         "ws", "websocket" -> "WebSocket"
         "grpc" -> "gRPC"
@@ -136,7 +142,12 @@ data class RelayProfile(
         else -> "TCP"
     }
     val security get() = (if (options["security"] == "reality") "REALITY" else "TLS") +
-        (if (options["flow"] == "xtls-rprx-vision") " · Vision" else "")
+        when {
+            options["flow"] == "xtls-rprx-vision" -> " · Vision"
+            options["obfs"] == "salamander" -> " · Salamander"
+            options["obfs"] == "gecko" -> " · Gecko"
+            else -> ""
+        }
     /** For a link without a name: its kind, numbered once a server in [taken] has that name. */
     fun unnamed(taken: List<String>) = (sequenceOf(kind) + generateSequence(2) { it + 1 }.map { "$kind $it" }).first { it !in taken }
     /** A link typed into the name field never shows, or reaches a backup without keys. */
@@ -525,8 +536,9 @@ fun String.takeGraphemes(n: Int): String = chars(this).let { b -> var end = 0; r
  * 14: a server link, which older builds would take for a provider route.
  * 15: AmneziaWG, which older builds would connect to as plain WireGuard.
  * 16: a spare server, which older builds would drop.
+ * 17: Hysteria2 and AnyTLS server links.
  */
-const val VERSION = 16
+const val VERSION = 17
 
 @Serializable
 data class Setup(
@@ -924,6 +936,7 @@ data class Setup(
      * server, drop the websites, and take a blocked app for one on a route that is gone.
      */
     val stamped get() = copy(version = when {
+        hasHysteriaOrAnyTls -> 17
         routes.any { it.spare != null } -> 16
         hasAmnezia -> 15
         routes.any { it.relay != null } || servers.any { it.relay != null } -> 14
@@ -943,6 +956,9 @@ data class Setup(
         (profiles + live).all { it.sites.isEmpty() && BLOCK !in it.apps.values } -> minOf(version, 2)
         else -> 3
     })
+
+    internal val hasHysteriaOrAnyTls get() = routes.any { it.relay != null && it.relay.protocol in FORMAT_17_LINKS } ||
+        servers.any { it.relay != null && it.relay.protocol in FORMAT_17_LINKS }
 
     internal val hasAmnezia get() = !home.wg?.amnezia.isNullOrEmpty() || routes.any { !it.wg?.amnezia.isNullOrEmpty() } ||
         servers.any { !it.wg?.amnezia.isNullOrEmpty() }

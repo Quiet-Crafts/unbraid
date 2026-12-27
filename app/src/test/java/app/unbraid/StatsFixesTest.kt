@@ -33,7 +33,7 @@ import org.junit.Test
 
 class StatsFixesTest {
     @Test fun aLinkRelaySkipsOnlyThePingInSoloAndCombinedTests() {
-        for (protocol in listOf("vless", "vmess", "trojan")) {
+        for (protocol in listOf("vless", "vmess", "trojan", "hysteria2", "anytls")) {
             assertFalse(SpeedTest.canPing(Route("r", relay = RelayProfile("Relay", protocol))))
         }
         assertTrue(SpeedTest.canPing(Route("r")))

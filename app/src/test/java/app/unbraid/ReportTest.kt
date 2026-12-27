@@ -72,11 +72,17 @@ class ReportTest {
     }
 
     @Test fun aServerLinkReportsOnlyItsKind() {
-        val p = app.unbraid.data.Manual.parseRelay("trojan://private-pass@private.example:443?type=ws&path=/private#private%20label")
-        val s = setup.copy(routes = listOf(Route("a", relay = p)))
-        val report = build(running = s)
-        assertTrue(report.contains("Own Trojan"))
-        assertFalse(report.contains("private", ignoreCase = true))
+        for ((link, kind) in listOf(
+            "trojan://private-pass@private.example:443?type=ws&path=/private" to "Trojan",
+            "hy2://private-pass@private.example?obfs=salamander&obfs-password=private-cover" to "Hysteria2",
+            "anytls://private-pass@private.example" to "AnyTLS",
+        )) {
+            val p = app.unbraid.data.Manual.parseRelay("$link#private%20label")
+            val s = setup.copy(routes = listOf(Route("a", relay = p)))
+            val report = build(running = s)
+            assertTrue(report.contains("Own $kind"))
+            assertFalse(report.contains("private", ignoreCase = true))
+        }
     }
 
     @Test fun amneziaOnARouteAndAtHome() {

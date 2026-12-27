@@ -45,6 +45,12 @@ class RedactTest {
         assertEquals("Invalid AmneziaWG I3", Redact.clean("Invalid AmneziaWG I3"))
     }
 
+    @Test fun hysteria2AndAnyTlsLinksHideTheAddressQueryAndNameToo() {
+        for (scheme in listOf("Hysteria2", "hy2", "AnyTLS")) {
+            assertEquals("[hidden]", Redact.clean("$scheme://private@server.test:443?obfs-password=hidden#Home"))
+        }
+    }
+
     @Test fun quotedSecretsGoWhole() {
         val out = Redact.clean("auth failed: password=\"alpha beta gamma\" for user x")
         assertFalse(out.contains("beta"))

@@ -154,6 +154,8 @@ class StatsIdentityTest {
         assertEquals("AirVPN", provider("AirVPN · Automatic"))
         assertEquals("Other · OpenVPN", provider("Other · OpenVPN"))
         assertEquals("Own servers", provider("OpenVPN"))
+        assertEquals("Own servers", provider("Hysteria2"))
+        assertEquals("Own servers", provider("AnyTLS"))
     }
 
     @Test fun cosmeticsKeepTheHistory() {
