@@ -1762,6 +1762,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     /** After a restore, show the live profile and use the same setup check as on launch. */
     internal fun restored(before: Setup) {
+        siteUndo.value = null
         viewing.value = null
         if (store.hasSetup) _signedIn.value = true
         refreshMullvadCountries(before)
@@ -1846,7 +1847,13 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         if (strands(s, s.use(name, keepAs))) return true
         if (keepAs != null && s.loose && s.use(name, keepAs).profile != name) return false
         // Only once it switched: a switch confirmed later may find no room left to keep the setup, and then changes nothing.
-        guarded({ if (setup.value.profile == name) { viewing.value = null; app.unbraid.vpn.AutoSwitch.pickedByHand(); Profiles.started(name); then() } }) { it.use(name, keepAs) }
+        guarded({ if (setup.value.profile == name) {
+            if (s.profile == null) {
+                val kept = setup.value.profiles.firstOrNull { it.name.equals(keepAs, ignoreCase = true) }?.name
+                siteUndo.value = siteUndo.value?.moved(null, kept)
+            }
+            viewing.value = null; app.unbraid.vpn.AutoSwitch.pickedByHand(); Profiles.started(name); then()
+        } }) { it.use(name, keepAs) }
         return true
     }
 
@@ -1855,17 +1862,20 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
      * copy of the current setup, or [empty], shown but not in use.
      */
     fun newProfile(raw: String, empty: Boolean) {
+        val first = setup.value.profile == null && !empty
         var added: String? = null
         store.edit { s ->
             val n = s.profileName(raw)?.takeIf { s.profiles.size < MAX_PROFILES } ?: return@edit s
             if (s.profile == null && !empty) s.saveAs(n) else { added = n; s.add(n, empty) }
         }
+        if (first) setup.value.profile?.let { siteUndo.value = siteUndo.value?.moved(null, it) }
         viewing.value = added
     }
 
     fun renameProfile(old: String, name: String) {
         store.edit { s -> s.profileName(name, except = old)?.let { s.rename(old, it) } ?: s }
         if (setup.value.profiles.any { it.name == old }) return
+        siteUndo.value = siteUndo.value?.moved(old, name.trim())
         // A switch by network already decided follows the new name. Renamed while shown: keep showing it under its new name.
         app.unbraid.vpn.AutoSwitch.renamed(old, name.trim())
         if (viewing.value == old) viewing.value = name.trim()
@@ -1893,7 +1903,12 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         app.unbraid.vpn.AutoSwitch.perWifiTurned(setup.value.onWifi.keys)
     }
 
-    fun forgetProfile(name: String) { store.edit { it.forget(name) }; app.unbraid.vpn.AutoSwitch.deleted(name); if (viewing.value == name) viewing.value = null }
+    fun forgetProfile(name: String) {
+        store.edit { it.forget(name) }
+        if (setup.value.profiles.none { it.name == name }) siteUndo.value = siteUndo.value?.moved(name, null)
+        app.unbraid.vpn.AutoSwitch.deleted(name)
+        if (viewing.value == name) viewing.value = null
+    }
     fun moveProfile(name: String, by: Int) = store.edit { it.move(name, by) }
 
     /** App [pkg] chose route [routeId] (the default too: it stays there when the default changes); null = it follows the default. */

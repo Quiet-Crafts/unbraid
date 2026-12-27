@@ -322,7 +322,7 @@ internal fun pauseNote(lockdown: Boolean) =
 
 /** Asked before a new default ([to], null = Direct) moves [n] apps that follow the default. */
 internal fun moveText(n: Int, to: String?) =
-    "${if (n == 1) "1 app that follows" else "$n apps that follow"} the default will " + if (to == null) "use Direct (no VPN)." else "move to $to."
+    "${if (n == 1) "1 app that follows" else "$n apps that follow"} the default will " + if (to == null) "use Direct. $DIRECT_RULES" else "move to $to."
 
 /** Server name and, where the provider publishes it, its load: "nl1256 · 9% load". An own server has neither (its name is the route's). */
 internal fun serverId(r: Route, s: Server): String? = if (r.imported) null else listOfNotNull(
@@ -371,8 +371,8 @@ internal fun Setup.viaLabels(entries: List<Route>, profiles: List<Profile> = thi
 internal fun viaTag(r: Route, routes: List<Route>): String? = r.via?.let { v -> routes.firstOrNull { it.id == v }?.code ?: "?" }
 
 /** What TalkBack adds to the line, since the tag is decorative: ", via Netherlands, one tunnel". */
-internal fun viaSpoken(r: Route, routes: List<Route>): String =
-    routes.firstOrNull { it.id == r.via }?.let { ", via ${it.name}${if (r.viaNative) ", one tunnel" else ""}" }.orEmpty()
+internal fun Setup.viaSpoken(r: Route): String =
+    route(r.via)?.let { ", via ${it.name}${spareSuffix(it, viaEntries(this, r))}${if (r.viaNative) ", one tunnel" else ""}" }.orEmpty()
 
 /** The small outlined entry tag: mono code, or the bolt for "··"; red "?" when the entry route is gone. Same size at any text scale. */
 @Composable
@@ -437,7 +437,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     LaunchedEffect(setup.home.tailscale) { if (setup.home.tailscale) ui.checkTailscale() } // Ui reads it again as the state changes
     val apps by ui.apps.collectAsStateWithLifecycle()
     val disclosed by ui.disclosed.collectAsStateWithLifecycle()
-    var sheet by rememberSaveable { mutableStateOf<String?>(null) }
+    var sheet by rememberSaveable { mutableStateOf<Pair<String, String?>?>(null) }
     var renaming by rememberSaveable { mutableStateOf<String?>(null) }
     // Profiles: the Manage page, the sheet ("" = new, else the name being edited), the note shown at the limit.
     var managing by rememberSaveable { mutableStateOf(false) }
@@ -610,7 +610,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
 
     // A connect the service hasn't taken up yet counts as on, so a second tap offers to stop instead of connecting again.
     val asked by UnbraidVpn.asked.collectAsStateWithLifecycle()
-    val power = { if (vpnOn(vpn.phase, asked)) sheet = "power" else connect() }
+    val power = { if (vpnOn(vpn.phase, asked)) sheet = "power" to null else connect() }
     OnReselect(Tab.Routes) { if (managing) managing = false else scroll.animateScrollToItem(0) }
     BackHandler(managing) { managing = false }
     if (managing) {
@@ -745,11 +745,11 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                             keyNote = keyNote(route),
                             warning = warning(shown.defaultRoute, route, defaultFailed),
                             appsLabel = defaultLabel(defaultPkgs.size.takeIf { disclosed && !hideApps }, chosenDefault),
-                            meta = displayed?.let { place(it, live, setup.routes) } ?: "No VPN for these apps",
+                            meta = displayed?.let { place(it, live, setup.routes) } ?: "Your normal connection",
                             outline = tint ?: Ink.line, soft = tint?.copy(alpha = 0.12f)?.compositeOver(Ink.surface),
                             extra = if (route != null && server != null) serverId(route, server) else null,
                             shared = shown.defaultRoute, modifier = Modifier.then(tourAnchor(TourStop.DefaultRoute)),
-                        ) { sheet = shown.defaultRoute }
+                        ) { sheet = shown.defaultRoute to appRoutes.profileName }
                     }
                 }
                 // Android refused the VPN: most often another VPN app holds Always-on.
@@ -776,7 +776,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                         exit = if (route == null || exitDown(vpn, route)) null else exitOf(id)?.let { it to pendingOf(it) },
                         keyNote = keyNote(route),
                         warning = warning(id, route, ownWarning(lit, route, failedOwn, vpn)), blocked = id == BLOCK,
-                    ) { sheet = id } }
+                    ) { sheet = id to appRoutes.profileName } }
                 }
                 if (hideApps) item(key = "verifyApps") {
                     Text("Open Apps to check saved app assignments.", style = Type.sub, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp))
@@ -816,7 +816,12 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
         AddMenu(adding, { adding = it }, { adding = false; openPicker("") }, { adding = false; addProfile(false) }, Modifier.align(Alignment.BottomEnd))
     }
 
-    sheet?.let { id ->
+    sheet?.let { (id, profile) ->
+        // A restored sheet still belongs to the profile that opened it.
+        if (id != "power" && (profile != (draft ?: setup.profile) || profile != appRoutes.profileName)) {
+            LaunchedEffect(Unit) { sheet = null }
+            return@let
+        }
         // Open in full, scrolling when taller than the screen: its actions are never below the edge.
         val state = fullSheet()
         val scope = rememberCoroutineScope()
@@ -1258,11 +1263,12 @@ private fun RouteRow(
             stacked -> 2
             else -> 1
         }
-        val line = spare?.let { "On spare server ${it.name} · ${it.source}" } ?: meta ?: route?.let { place(it, live, routes) } ?: if (blocked) "No internet" else "Skips the VPN"
-        PlaceLine(line, route?.let { viaTag(it, routes) }, route?.let { viaSpoken(it, routes) }.orEmpty(), lines, end,
-            color = if (spare == null) Ink.dim else Ink.text,
-            // A Via the route can't use (its entry changed, say) blocks it: the tag turns red, as for a removed entry.
-            broken = route?.let { setup.viaProblem(it) } != null)
+        val line = spare?.let { "On spare server ${it.name} · ${it.source}" } ?: meta ?: route?.let { place(it, live, routes) } ?: if (blocked) "No internet" else "Your normal connection"
+        val broken = route?.let { setup.viaProblem(it) } != null
+        val tag = route?.let { viaTag(it, routes) }
+        val text = if (broken && tag != "?") "Via unavailable · $line" else line
+        PlaceLine(text, tag, route?.let { setup.viaSpoken(it) }.orEmpty(), if (broken) Int.MAX_VALUE else lines, end,
+            color = if (spare == null) Ink.dim else Ink.text, broken = broken)
         // The server it exits through, under the place it reads beside.
         extra?.let { Text(it, style = Type.code, color = Ink.dim, maxLines = if (stacked) Int.MAX_VALUE else 1, textAlign = if (end) TextAlign.End else null, overflow = TextOverflow.Ellipsis) }
         (warning ?: keyNote)?.let { Text(it, style = Type.caption, color = if (warning != null) Ink.bad else Ink.dim, textAlign = if (end) TextAlign.End else null) }

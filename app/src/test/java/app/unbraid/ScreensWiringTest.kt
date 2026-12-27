@@ -53,6 +53,27 @@ class ScreensWiringTest {
         assertTrue(src("ui/SettingsScreen.kt").contains("fun settingsProviders() { path = listOf(\"providers\") }"))
     }
 
+    @Test fun aRestoredRouteSheetChecksItsProfileBeforeShowingActions() {
+        val routes = src("ui/RoutesScreen.kt")
+        assertTrue("sheet = shown.defaultRoute to appRoutes.profileName" in routes)
+        assertTrue("sheet = id to appRoutes.profileName" in routes)
+        val beforeSheet = routes.substringAfter("sheet?.let { (id, profile) ->").substringBefore("ModalBottomSheet(")
+        assertTrue("profile != (draft ?: setup.profile)" in beforeSheet)
+        assertTrue("sheet = null" in beforeSheet && "return@let" in beforeSheet)
+    }
+
+    @Test fun anUnavailableViaIsVisibleAndSpoken() {
+        val routes = src("ui/RoutesScreen.kt")
+        assertTrue("val broken = route?.let { setup.viaProblem(it) } != null" in routes)
+        assertTrue("val text = if (broken && tag != \"?\") \"Via unavailable" in routes)
+        assertTrue("PlaceLine(text, tag," in routes && "contentDescription = text + spoken" in routes)
+    }
+
+    @Test fun restoringASetupClearsTheWebsiteUndoOffer() {
+        val restored = src("ui/Ui.kt").substringAfter("fun restored(before: Setup)").substringBefore("\n    }")
+        assertTrue("siteUndo.value = null" in restored)
+    }
+
     @Test fun rotatingKeepsTheProtonQuestionButNotWhatWasTyped() {
         val dialog = src("ui/ProtonDirectDialog.kt")
         for (field in listOf("username", "password", "code")) assertTrue(dialog.contains("var $field by remember {"))

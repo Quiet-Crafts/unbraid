@@ -142,6 +142,24 @@ class SiteImportTest {
         assertEquals(mapOf("b.example" to BLOCK), undone.sites)
     }
 
+    @Test fun undoFollowsTheFirstSaveAndRenameEvenWhenAnotherProfileTakesTheName() {
+        val offer = SiteImport.Batch(null, preview.names)
+        val home = Setup(defaultRoute = DIRECT).editing(null, offer::add).saveAs("Home")
+        assertSame(offer, offer.moved(null, "Home"))
+        assertTrue(offer.undo(home).sites.isEmpty())
+        val renamed = home.rename("Home", "Work").add("Home", false).use("Home")
+        assertSame(offer, offer.moved("Home", "Work"))
+        val undone = offer.undo(renamed)
+        assertEquals(preview.names, undone.sites.keys)
+        assertTrue(undone.viewAs("Work").sites.isEmpty())
+    }
+
+    @Test fun deletingOrReplacingOnlyTheOriginalProfileEndsTheOffer() {
+        assertSame(batch, batch.moved("Home", null))
+        assertNull(batch.moved("Trip", null))
+        assertNull(batch.moved(null, "Trip"))
+    }
+
     @Test fun allNewNamesMustFitAtConfirmTime() {
         val almost = Setup(sites = (1 until Sites.MAX).associate { "s$it.example" to DIRECT })
         val one = SiteImport.Batch(null, setOf("last.example"))

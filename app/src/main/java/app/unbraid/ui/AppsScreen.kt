@@ -169,11 +169,13 @@ internal fun keptWith(s: Setup, pkg: String, kin: List<AppInfo>) = kin.filter { 
 internal fun Setup.isProxyApp(pkg: String) = activeRoutes.any { it.socks5?.packageName == pkg }
 private const val PROXY_DIRECT = "Proxy app · Direct, without the DNS filter"
 
+internal const val DIRECT_RULES = "Website and local rules can override Direct."
+
 private fun directLockdown(who: String) =
-    "While connected, Direct uses your normal connection. With ‘Block connections without VPN’ on, $who can still see a VPN."
+    "With ‘Block connections without VPN’ on, $who can still see a VPN. $DIRECT_RULES"
 
 internal fun directSheetNote(lockdown: Boolean) =
-    (if (lockdown) directLockdown("apps here") else "Apps here skip the VPN.") + " Assign them in Apps."
+    (if (lockdown) directLockdown("apps here") else "Direct apps usually skip the VPN. Apps using the DNS filter stay in $APP. $DIRECT_RULES") + " Choose Direct in Apps."
 
 /** Only when the two Direct choices would put this app on different sides of the VPN. */
 internal fun directChoiceNote(routes: AppRoutes, app: AppInfo, lockdown: Boolean, sharedUid: Boolean): String? {
@@ -188,7 +190,7 @@ internal fun directChoiceNote(routes: AppRoutes, app: AppInfo, lockdown: Boolean
 /** Said under a Direct app's routes, including when apps of its Android user id keep it inside. */
 internal fun outsideNote(s: Setup, pkg: String, lockdown: Boolean, keptBy: List<String> = emptyList(), filterName: String? = null, draft: Boolean = false): String? = when {
     keptBy.isNotEmpty() -> "Shares its Android user id with ${keptBy.joinToString()}, so it can't be Direct on its own: it goes as ${if (keptBy.size == 1) "that app does" else "those apps do"}."
-    filterName != null && s.prefs.filter.through(pkg) -> "Through $APP, with $filterName. The app can see a VPN is on"
+    filterName != null && s.prefs.filter.through(pkg) -> "Through $APP, with $filterName. The app can see a VPN is on. $DIRECT_RULES"
     !s.outside(pkg) -> null
     lockdown -> if (draft || s.isProxyApp(pkg)) null else directLockdown("this app") + if (filterName != null) " Its lookups use the phone's DNS." else ""
     s.isProxyApp(pkg) -> PROXY_DIRECT

@@ -55,7 +55,14 @@ internal object SiteImport {
     fun tooLarge(text: String) = text.length > CAP || (text.length > CAP / 3 && text.toByteArray().size > CAP)
 
     /** The exact additions from the preview. Refuse a stale preview, including editing's fallback to live. */
-    class Batch(val target: String?, val names: Set<String>) {
+    class Batch(private var target: String?, val names: Set<String>) {
+        /** Keep the same offer and timeout on a save or rename. Drop it on deletion or replacement. */
+        fun moved(from: String?, to: String?): Batch? {
+            if (target == from) target = to ?: return null
+            else if (to != null && target == to) return null
+            return this
+        }
+
         fun add(p: Profile): Profile {
             if (p.name != target.orEmpty() || names.isEmpty() || names.size > Sites.MAX - p.sites.size || names.any { it in p.sites }) return p
             return p.copy(sites = p.sites + names.associateWith { BLOCK })

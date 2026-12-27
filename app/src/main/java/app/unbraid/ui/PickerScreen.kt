@@ -268,6 +268,9 @@ private suspend fun serverList(ui: Ui, loc: Location): Result<List<Server>> = wi
     runCatching { p.servers(loc.copy(pinned = null), account, if (p.id == "nord") 20 else SERVER_LIMIT) }
 }
 
+internal fun Setup.pickerTargetExists(target: String) =
+    target.isEmpty() || target == "default" || target.startsWith("app:") || route(target) != null
+
 /**
  * Location picker. Two tabs: Providers (provider and protocol dropdowns, then their locations) and Own servers (Tailscale
  * devices and the servers saved in Settings). The country list starts collapsed; route options sit within thumb reach.
@@ -277,6 +280,11 @@ private suspend fun serverList(ui: Ui, loc: Location): Result<List<Server>> = wi
 fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit, addProvider: () -> Unit, servers: () -> Unit = settings) {
     val context = LocalContext.current
     val setup by ui.setup.collectAsStateWithLifecycle()
+    // Settings can remove the route while the picker is away.
+    if (!setup.pickerTargetExists(target)) {
+        LaunchedEffect(Unit) { close() }
+        return
+    }
     val catalogs by ui.countries.collectAsStateWithLifecycle()
     val catalogsRead by ui.catalogsRead.collectAsStateWithLifecycle()
     val fetches by ui.fetches.collectAsStateWithLifecycle()

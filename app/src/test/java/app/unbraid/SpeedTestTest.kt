@@ -119,7 +119,7 @@ class SpeedTestTest {
         val live = Server("Second", "Second", "", "", 0, spare = "b")
         val actual = s.onSpares(mapOf("r" to live))
         assertEquals("OV", viaTag(exit, actual.routes))
-        assertEquals(", via Second", viaSpoken(exit, actual.routes))
+        assertEquals(", via Second", actual.viaSpoken(exit))
         val manual = s.copy(routes = listOf(other.copy(id = "r"), exit, other))
         val ids = actual.routes.associate { it.id to Stats.idOf(it, actual) }
         for (id in listOf("r", "out")) {

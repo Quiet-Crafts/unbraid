@@ -140,7 +140,7 @@ class InboundScreenTest {
     }
 
     @Test fun theTourDescribesInternetAccessBeforeAndAfterShowingApps() {
-        val pick = "Tap an app. Direct skips the VPN. Block stops internet access while connected."
+        val pick = "Tap an app. Direct usually skips the VPN. Block stops internet access while connected."
         assertEquals("$pick Apps you move show on Routes.", tourBody(TourStop.AppsList, true))
         assertEquals("Show my apps lists them here. $pick", tourBody(TourStop.AppsList, false))
         for (stop in TourStop.entries - TourStop.AppsList) for (shown in listOf(true, false)) assertEquals(stop.body, tourBody(stop, shown))

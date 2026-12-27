@@ -102,7 +102,7 @@ class SitesStateTest {
         val s = base.copy(sites = mapOf("example.com" to BLOCK, "api.example.com" to "it"))
         cell(s, "api.example.com", "Italy", true, "r-it", "r-it")
         assertEquals(s.sites, Sites.applied(s))
-        assertEquals("Covers api.example.com and every address under it", siteHint(s - "api.example.com", "api.example.com", "it"))
+        assertEquals("Covers api.example.com and addresses under it. More specific rules can still apply.", siteHint(s - "api.example.com", "api.example.com", "it"))
         val (dns, route) = RoutingProbe.compiled(s, null, emptySet())
         assertEquals("r-it", RoutingProbe.connect(route, dns, browser, "cdn.api.example.com"))
         assertEquals("none", RoutingProbe.connect(route, dns, browser, "www.example.com"))

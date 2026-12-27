@@ -1067,7 +1067,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         Primary("Open Android VPN settings", vpnSettings)
                     }
                 }
-                caption((if (running) "" else "Connect to see how they're set. ") + "Blocking off: before the first connect, while paused and if $APP stops, apps use your normal connection. $LEAK_TRADEOFF While $APP is on, Direct apps always use your normal connection.")
+                caption((if (running) "" else "Connect to see how they're set. ") + "Blocking off: before the first connect, while paused and if $APP stops, apps use your normal connection. $LEAK_TRADEOFF Direct apps stay in $APP when blocking is on or you filter their DNS. $DIRECT_RULES")
                 group("Ping", listOf(Item(DIRECT_PING, directPingSub(prefs.directPing), { ui.setPrefs { it.copy(directPing = !it.directPing) } }, checked = prefs.directPing, icon = Icons.direct) { Toggle(prefs.directPing) }))
             }
 
@@ -1092,14 +1092,14 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         Item("Direct traffic through $APP", "Apps on a Direct default. Filtering even one Direct app also filters Direct sites in all apps through $APP.", { setFilter { it.copy(direct = !it.direct) } }, checked = filter.direct) { Toggle(filter.direct) },
                     ))
                     group("Apps set to Direct", listOf(
-                        Item("Outside $APP", "They never touch the VPN and use the phone's DNS", { setFilter { it.copy(directApps = false) } }, selected = !filter.directApps) { Radio(!filter.directApps) },
-                        Item("Through $APP", "Traffic still goes straight out; lookups use this filter",
+                        Item("Outside $APP", "Use the phone's DNS. Apps stay in $APP if Android blocking is on.", { setFilter { it.copy(directApps = false) } }, selected = !filter.directApps) { Radio(!filter.directApps) },
+                        Item("Through $APP", "Use this DNS filter. $DIRECT_RULES",
                             { setFilter { it.copy(directApps = true) } }, selected = filter.directApps) { Radio(filter.directApps) },
                     ))
                     caption(listOfNotNull(
                         "On VPN routes the filter is asked inside each route's own tunnel.".takeIf { filter.routes && !atHome },
                         "Apps that pass through can see a VPN is on, which some banking and streaming apps refuse.".takeIf { filter.directApps },
-                        if (vpn.lockdown && running) "Block connections without VPN is on, so every app in this profile passes through $APP: apps kept outside use the phone's DNS until it is off." else "Each Direct app can be set on its own in Apps.",
+                        if (vpn.lockdown && running) "Block connections without VPN is on, so every app in this profile passes through $APP." else "Each Direct app can be set on its own in Apps.",
                     ).joinToString(" "))
                     filterDns.privateDns?.takeIf { !filter.directApps }?.let { host ->
                         group(null, listOf(Item("Private DNS for apps outside $APP", "Android can send them to $host. It then applies to every app, and apps on routes skip their routes' DNS. Tap to copy it and open Android settings", {

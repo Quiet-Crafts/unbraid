@@ -60,6 +60,7 @@ import app.unbraid.ui.summary
 import app.unbraid.ui.pausedLabel
 import app.unbraid.ui.serverId
 import app.unbraid.ui.place
+import app.unbraid.ui.pickerTargetExists
 import app.unbraid.ui.viaSpoken
 import app.unbraid.ui.viaTag
 import app.unbraid.data.Server
@@ -127,6 +128,8 @@ class ScreenTextTest {
         assertEquals(names, tiles.associate { it.id to it.label })
         assertTrue(tiles.all { it.wrap })
         assertEquals(names, s.viaLabels(s.routes))
+        assertEquals(", via Atlas · spare Second", s.viaSpoken(us.copy(via = paired.id)))
+        assertEquals(", via Atlas · no spare", s.viaSpoken(us.copy(via = plain.id)))
         assertEquals("Atlas · spare Second", followSub(s))
         assertEquals("Route Atlas · no spare, chosen", routeState(s, "app"))
         assertEquals("Atlas · spare Second", siteState(s, "example.com"))
@@ -398,8 +401,15 @@ class ScreenTextTest {
         assertEquals("nl1256 · 9% load", serverId(nl, Server("nl1256", "nl1256.nordvpn.com", "", "", 9)))
     }
 
+    @Test fun aPickerCanReturnOnlyForAnExistingRouteOrANewChoice() {
+        assertTrue(setup.pickerTargetExists(nl.id))
+        val removed = setup.copy(routes = listOf(us))
+        assertFalse(removed.pickerTargetExists(nl.id))
+        for (target in listOf("", "default", "app:reader")) assertTrue(removed.pickerTargetExists(target))
+    }
+
     @Test fun newDefaultSaysWhoMoves() {
-        assertEquals("12 apps that follow the default will use Direct (no VPN).", moveText(12, null))
+        assertEquals("12 apps that follow the default will use Direct. Website and local rules can override Direct.", moveText(12, null))
         assertEquals("1 app that follows the default will move to Italy.", moveText(1, "Italy"))
     }
 
@@ -410,7 +420,7 @@ class ScreenTextTest {
         assertEquals("Netherlands", followSub(setup))
         val note = "Outside unbraid: no filter, no home network"
         assertEquals(note, outsideNote(direct, "chose.direct", lockdown = false))
-        val locked = "While connected, Direct uses your normal connection. With ‘Block connections without VPN’ on, this app can still see a VPN."
+        val locked = "With ‘Block connections without VPN’ on, this app can still see a VPN. Website and local rules can override Direct."
         assertEquals(locked, outsideNote(direct, "chose.direct", lockdown = true))
         assertEquals(locked, outsideNote(setup, "chose.direct", lockdown = true))
         assertEquals("$locked Its lookups use the phone's DNS.", outsideNote(direct, "chose.direct", lockdown = true, filterName = "NextDNS"))
@@ -439,7 +449,7 @@ class ScreenTextTest {
         assertEquals(emptyList<String>(), keptWith(twoDirect, "chose.direct", listOf(AppInfo("other.direct", "Files", false, 10123))))
         assertEquals(listOf("US app"), keptWith(through, "chose.direct", usApp))
         assertEquals(kept, outsideNote(through, "chose.direct", true, listOf("US app"), "NextDNS"))
-        assertEquals("Through unbraid, with NextDNS. The app can see a VPN is on", outsideNote(through, "chose.direct", false, filterName = "NextDNS"))
+        assertEquals("Through unbraid, with NextDNS. The app can see a VPN is on. Website and local rules can override Direct.", outsideNote(through, "chose.direct", false, filterName = "NextDNS"))
     }
 
     @Test fun directLookupSwitchDescribesTheFirstAndLastChoice() {
@@ -455,8 +465,8 @@ class ScreenTextTest {
     }
 
     @Test fun directSheetExplainsWhatAppsCanSeeUnderLockdown() {
-        assertEquals("Apps here skip the VPN. Assign them in Apps.", directSheetNote(lockdown = false))
-        assertEquals("While connected, Direct uses your normal connection. With ‘Block connections without VPN’ on, apps here can still see a VPN. Assign them in Apps.",
+        assertEquals("Direct apps usually skip the VPN. Apps using the DNS filter stay in unbraid. Website and local rules can override Direct. Choose Direct in Apps.", directSheetNote(lockdown = false))
+        assertEquals("With ‘Block connections without VPN’ on, apps here can still see a VPN. Website and local rules can override Direct. Choose Direct in Apps.",
             directSheetNote(lockdown = true))
     }
 
@@ -504,9 +514,9 @@ class ScreenTextTest {
         assertEquals("?", viaTag(v.copy(via = "gone"), setup.routes))
         assertEquals("Entry route removed", place(v.copy(via = "gone"), emptyMap(), setup.routes))
         assertFalse(place(v, emptyMap(), setup.routes).contains("via"))
-        assertEquals(", via Netherlands", viaSpoken(v, setup.routes))
-        assertEquals(", via Netherlands, one tunnel", viaSpoken(v.copy(viaNative = true), setup.routes))
-        assertEquals("", viaSpoken(nl, setup.routes))
+        assertEquals(", via Netherlands", setup.viaSpoken(v))
+        assertEquals(", via Netherlands, one tunnel", setup.viaSpoken(v.copy(viaNative = true)))
+        assertEquals("", setup.viaSpoken(nl))
     }
 
     @Test fun twoEntriesWithOneNameAreToldApart() {

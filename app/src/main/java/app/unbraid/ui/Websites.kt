@@ -107,8 +107,8 @@ internal fun websitesText(s: Setup, sites: Map<String, String>, reported: String
 
 /** Said in the Add website sheet under the address: what the rule covers, and why it won't apply now when a lookup rule comes first. */
 internal fun siteHint(s: Setup, site: String, to: String?, reported: String? = null) =
-    if (to == BLOCK) "Covers ${Sites.shown(site)} and addresses under it. More specific rules can still apply."
-    else "Covers ${Sites.shown(site)} and every address under it" + (to?.let { offWhy(s, site, it, reported) }?.let { ". Not applied now: $it" } ?: "")
+    "Covers ${Sites.shown(site)} and addresses under it. More specific rules can still apply." +
+        (to?.let { offWhy(s, site, it, reported) }?.let { " Not applied now: $it" } ?: "")
 
 /** The button and the route name that can wrap above it. A restored choice must still be on offer. */
 internal fun siteAddLabels(tiles: List<Tile>, id: String?): Pair<String, String?>? = tiles.firstOrNull { it.id == id }?.let {
@@ -133,7 +133,7 @@ internal fun siteError(s: Setup, raw: String): String? = if (raw.isBlank()) null
 }
 
 /** Said under the websites: what a rule covers and what it can't reach. [outside] = some app is left outside unbraid by Android. */
-internal fun sitesNote(outside: Boolean) = "In apps that pass through $APP, a website's route beats the app's and covers every address under it (example.com and www.example.com). " +
+internal fun sitesNote(outside: Boolean) = "In apps that pass through $APP, a website's route beats the app's. A rule for example.com also covers www.example.com unless a more specific rule applies. " +
     "A service that uses other addresses too needs each added. A browser set to its own secure DNS keeps its app's route." + if (outside) " Website rules don't apply to Direct apps kept outside $APP." else ""
 
 /**

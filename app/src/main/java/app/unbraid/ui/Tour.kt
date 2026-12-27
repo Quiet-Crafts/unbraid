@@ -150,7 +150,7 @@ object Onboarding {
     val leakDue get() = leak == 1 && System.currentTimeMillis() >= leakUntil
 }
 
-private const val PICK_ROUTE = "Tap an app. Direct skips the VPN. Block stops internet access while connected."
+private const val PICK_ROUTE = "Tap an app. Direct usually skips the VPN. Block stops internet access while connected."
 
 /** The tour's stops: each names its tab and the concept its anchor marks, never a position on screen. */
 enum class TourStop(val tab: Tab, val title: String, val body: String) {

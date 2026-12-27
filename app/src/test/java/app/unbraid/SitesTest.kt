@@ -198,7 +198,7 @@ class SitesTest {
         assertEquals("Not applied: Tailscale answers ts.net names while Reach your tailnet is on", siteState(s.copy(home = home.copy(tsControlUrl = null)), "host.tail9.ts.net"))
         assertEquals("Blocked, no traffic", siteState(s, "nas.ts.net")); assertEquals("Italy", siteState(s, "example.com")); assertEquals("Italy", siteState(s, "host.tail9.ts.net"))
         // Adding one now says it won't apply, unless it is blocked.
-        assertEquals("Covers nas.lan and every address under it. Not applied now: your network answers this name while Local network bypasses the VPN is on", app.unbraid.ui.siteHint(s, "nas.lan", "it"))
+        assertEquals("Covers nas.lan and addresses under it. More specific rules can still apply. Not applied now: your network answers this name while Local network bypasses the VPN is on", app.unbraid.ui.siteHint(s, "nas.lan", "it"))
         assertEquals("Covers nas.lan and addresses under it. More specific rules can still apply.", app.unbraid.ui.siteHint(s, "nas.lan", app.unbraid.data.BLOCK))
         // A name under NetBird's domain, or one of its records' own: NetBird answers it ahead of the website's rule, unless that is Block.
         val nb = s.copy(home = app.unbraid.data.Home(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k", nbDns = listOf(app.unbraid.data.TsDnsRoute("app.example", emptyList()), app.unbraid.data.TsDnsRoute("*.dev.example", emptyList()))),
@@ -210,7 +210,7 @@ class SitesTest {
         val refused = nb.copy(home = nb.home.copy(nbRefused = true))
         val why = "this name is refused until you sign in to NetBird again. Only the names under it take the route"
         assertEquals("Not applied: $why", siteState(refused, "app.example"))
-        assertEquals("Covers app.example and every address under it. Not applied now: $why", app.unbraid.ui.siteHint(refused, "app.example", DIRECT))
+        assertEquals("Covers app.example and addresses under it. More specific rules can still apply. Not applied now: $why", app.unbraid.ui.siteHint(refused, "app.example", DIRECT))
         assertEquals("Blocked, no traffic", siteState(refused.copy(sites = mapOf("app.example" to app.unbraid.data.BLOCK)), "app.example"))
         assertEquals("Italy", siteState(refused.copy(sites = mapOf("x.app.example" to "it")), "x.app.example"))
         for (n in listOf("nas.netbird.cloud", "app.example")) assertEquals("Italy", siteState(nb.copy(home = nb.home.copy(netbird = false)), n))
@@ -290,7 +290,7 @@ class SitesTest {
         val s = setup.copy(home = home, prefs = setup.prefs.copy(dnsRules = listOf(app.unbraid.data.DnsRule("lan", "192.168.1.1", "ts"))), sites = sites)
         assertEquals(mapOf("nas.lan" to app.unbraid.data.BLOCK, "example.com" to "it"), Sites.applied(s))
         assertEquals("Not applied: a DNS rule answers this name (names ending in lan)", siteState(s, "printer.lan"))
-        assertEquals("Covers nas.lan and every address under it. Not applied now: a DNS rule answers this name (names ending in lan)",
+        assertEquals("Covers nas.lan and addresses under it. More specific rules can still apply. Not applied now: a DNS rule answers this name (names ending in lan)",
             app.unbraid.ui.siteHint(s, "nas.lan", "it"))
         assertEquals("Blocked, no traffic", siteState(s, "nas.lan")); assertEquals("Italy", siteState(s, "example.com"))
         // The engine gets the rule's own lookup for the name, and no website rule beside it.
@@ -353,7 +353,7 @@ class SitesTest {
         assertNull(siteAddLabels(proxyOnly, "it"))
         assertEquals("Add · Block" to null, siteAddLabels(proxyOnly, app.unbraid.data.BLOCK))
         assertEquals("Add · Direct" to null, siteAddLabels(proxyOnly, DIRECT))
-        assertEquals("Covers nas.lan and every address under it", app.unbraid.ui.siteHint(setup, "nas.lan", null))
+        assertEquals("Covers nas.lan and addresses under it. More specific rules can still apply.", app.unbraid.ui.siteHint(setup, "nas.lan", null))
     }
 
     @Test fun theFullServerNameGoesAboveTheAddButton() {
@@ -374,6 +374,7 @@ class SitesTest {
         assertEquals(siteState(setup.copy(sites = mapOf("api.example.com" to "us")), "api.example.com"), siteState(setup.copy(sites = mapOf("example.com" to app.unbraid.data.BLOCK, "api.example.com" to "us")), "api.example.com"))
         assertEquals("Blocked, no traffic", siteState(setup.copy(sites = mapOf("example.com" to app.unbraid.data.BLOCK)), "example.com"))
         assertTrue(sitesNote(true).endsWith("Website rules don't apply to Direct apps kept outside unbraid."))
+        assertTrue("unless a more specific rule applies" in sitesNote(false))
         assertFalse("Direct" in sitesNote(false))
         assertTrue(app.unbraid.ui.siteNote(app.unbraid.data.BLOCK)!!.contains("apps that pass through it, even on Direct"))
         assertTrue(app.unbraid.ui.TourStop.Websites.body.startsWith("In apps that pass through unbraid"))
