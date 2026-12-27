@@ -52,6 +52,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
@@ -213,7 +215,7 @@ class MainActivity : ComponentActivity() {
         var failed by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
         val act = { f: () -> Boolean -> busy = true; failed = false; scope.launch { failed = !withContext(Dispatchers.IO) { f() }; busy = false }; Unit }
-        Column(Modifier.fillMaxSize().background(Ink.ground).windowInsetsPadding(WindowInsets.systemBars).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
+        Column(Modifier.fillMaxSize().background(Ink.ground).windowInsetsPadding(WindowInsets.systemBars).verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
             val newer = Unbraid.store.newer
             Text("$APP couldn't open your saved settings.", style = Type.title, color = Ink.text)
             Text(unreadableText(newer), style = Type.body, color = Ink.dim)
