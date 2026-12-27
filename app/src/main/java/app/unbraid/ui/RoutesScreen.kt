@@ -8,14 +8,10 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import android.os.SystemClock
 import android.provider.Settings
 import android.content.Intent
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.ui.text.style.TextAlign
@@ -82,6 +78,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
@@ -1020,9 +1017,19 @@ private fun PowerButton(vpn: VpnState, busy: Boolean = false, onClick: () -> Uni
             bloom.animateTo(1f, motion.slowEffectsSpec())
         } else if (phase != Phase.On) bloom.snapTo(1f) // an interrupted bloom never lingers
     }
-    // Only a live connection turns, slowly.
-    val turn = if (phase == Phase.On) rememberInfiniteTransition(label = "spin").animateFloat(0f, 360f, infiniteRepeatable(tween(40_000, easing = LinearEasing)), label = "turn") else null
     val life = LocalLifecycleOwner.current
+    // At one turn in 40 seconds, 20 steps a second spare the screen a redraw on every frame.
+    val durationScale = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+    val turn = if (phase == Phase.On && durationScale > 0f) produceState(0f, life, durationScale) {
+        life.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val start = SystemClock.uptimeMillis()
+            val period = 40_000f * durationScale
+            while (true) {
+                delay(50)
+                value = (SystemClock.uptimeMillis() - start) % period * 360f / period
+            }
+        }
+    } else null
     val left by produceState(1f, phase, vpn.pausedUntil) {
         life.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (phase == Phase.Paused && vpn.pausedUntil > vpn.pausedAt) {
