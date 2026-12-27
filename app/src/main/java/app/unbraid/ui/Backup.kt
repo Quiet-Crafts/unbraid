@@ -186,7 +186,7 @@ class RestoreGate {
                 }
             }
             val plain = a.here.restoredWithInstalls(c.setup, null, now, c.keys, ::seen)!!
-            val kept = if (a.here.untouched) null else a.here.restoredWithInstalls(c.setup, BEFORE_RESTORE, now, c.keys, ::seen)
+            val kept = if (a.here.nothingToReplace) null else a.here.restoredWithInstalls(c.setup, BEFORE_RESTORE, now, c.keys, ::seen)
             val next = if (a.keep && kept != null) kept else plain
             // Compare both setups and all profiles with one installation and signer observation per package.
             fun signer(pkg: String) = (seen(pkg) as? InstallState.Present)?.identity
@@ -543,7 +543,7 @@ private fun Confirm(ui: Ui, flow: BackupFlow) {
     Text("Saved on $date${c.app.takeIf { it.isNotEmpty() }?.let { " by unbraid $it" }.orEmpty()}: ${count(b.routes.size, "route")}, " +
         "${count(appChoices(b), "app choice")}, ${websites(b)}${count(b.profiles.size, "profile")}, ${count(b.servers.size, "own server")}.", style = Type.sub)
     // With the setup in use kept, its routes and own servers stay: what goes is the rest.
-    if (!here.untouched) Text(if (canKeep && flow.keep) "It replaces your profiles, favourites and settings on this phone." else "It replaces what is on this phone now: ${count(here.routes.size, "route")}, " +
+    if (!here.nothingToReplace) Text(if (canKeep && flow.keep) "It replaces your profiles, favourites and settings on this phone." else "It replaces what is on this phone now: ${count(here.routes.size, "route")}, " +
         "${count(appChoices(here), "app choice")}, ${websites(here)}${count(here.profiles.size, "profile")}, ${count(here.servers.size, "own server")}, your favourites and settings.", style = Type.sub)
     Text("Your sign-ins to providers, Tailscale and NetBird stay as they are." + (flow.signIns(b)?.let { " What goes through $it stays blocked until you sign in." } ?: ""), style = Type.caption, color = Ink.dim)
     sharedSitesNote(c.droppedSharedSites)?.let { Text(it, style = Type.caption, color = Ink.bad) }
@@ -557,7 +557,7 @@ private fun Confirm(ui: Ui, flow: BackupFlow) {
     if (notes != null && flow.weak.isNotEmpty()) Switch(WEAK_TITLE, weakCaption(flow.weak), flow.acceptWeak) { flow.acceptWeak = it }
     if (vpn.phase == VpnState.Phase.On) Text("unbraid is connected. It reconnects with the restored setup, and apps may be offline for a few seconds.", style = Type.caption, color = Ink.dim)
     if (canKeep) Switch("Keep my current setup", "Saved as the profile ${flow.keptAs ?: BEFORE_RESTORE}, to switch back later. Your other profiles here are replaced.", flow.keep) { flow.keep = it }
-    else if (flow.keepable == false && !here.untouched) Text(KEEP_TOO_MUCH, style = Type.caption, color = Ink.dim)
+    else if (flow.keepable == false && !here.nothingToReplace) Text(KEEP_TOO_MUCH, style = Type.caption, color = Ink.dim)
     Buttons(flow, "Restore", enabled = flow.ready(here)) { flow.apply() }
 }
 

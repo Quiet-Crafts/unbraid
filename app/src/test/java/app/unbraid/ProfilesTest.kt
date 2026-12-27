@@ -10,6 +10,7 @@ import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.data.graphemes
 import app.unbraid.data.newSetup
+import app.unbraid.data.restoredFrom
 import app.unbraid.data.takeGraphemes
 import app.unbraid.ui.nbReplacements
 import app.unbraid.ui.nbNode
@@ -199,6 +200,17 @@ class ProfilesTest {
         // A saved server alone routes nothing: an import saves it before its route replaces the placeholder.
         assertEquals(true, n.copy(servers = listOf(app.unbraid.data.OwnServer("s1"))).after(n).pristine)
         assertEquals(false, n.copy(defaultRoute = DIRECT).after(n).pristine)
+    }
+
+    /** An own server saved before any route is chosen is worth keeping, though nothing uses it yet. */
+    @Test fun restoreCanKeepAServerSavedBeforeAnyRoute() {
+        val server = app.unbraid.data.OwnServer("s1", wg = app.unbraid.data.WgPeer("VPS", "k", listOf("10.0.0.2/32"), "p", endpoint = "192.0.2.1:51820", allowedIps = listOf("0.0.0.0/0")))
+        val here = newSetup().copy(servers = listOf(server))
+        assertEquals(true, newSetup().nothingToReplace)
+        assertEquals(false, here.nothingToReplace)
+        val kept = here.restoredFrom(base, app.unbraid.data.BEFORE_RESTORE, 0)!!
+        assertEquals(listOf(server), kept.servers)
+        assertEquals(listOf(app.unbraid.data.BEFORE_RESTORE), kept.profiles.map { p -> p.name })
     }
 
     /** A switch is done once the engine runs that exact setup in full, undone once it refused it, and waits otherwise. */

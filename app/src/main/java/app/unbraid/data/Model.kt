@@ -125,7 +125,11 @@ data class RelayProfile(
     }
     val security get() = (if (options["security"] == "reality") "REALITY" else "TLS") +
         (if (options["flow"] == "xtls-rprx-vision") " · Vision" else "")
-    fun withoutSecrets() = RelayProfile(name, protocol)
+    /** For a link without a name: its kind, numbered once a server in [taken] has that name. */
+    fun unnamed(taken: List<String>) = (sequenceOf(kind) + generateSequence(2) { it + 1 }.map { "$kind $it" }).first { it !in taken }
+    /** A link typed into the name field never shows, or reaches a backup without keys. */
+    val label get() = if (Manual.hasLink(name)) kind else name
+    fun withoutSecrets() = RelayProfile(label, protocol)
     override fun toString() = kind
 }
 
@@ -226,7 +230,7 @@ data class Route(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val socks5: Socks5Profile? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val relay: RelayProfile? = null,
 ) {
-    val name get() = wg?.name ?: ovpn?.name ?: ss?.label ?: relay?.name ?: socks5?.name ?: tsName ?: tsExit ?: nbName ?: nbExit ?: loc.country ?: loc.automaticLabel
+    val name get() = wg?.name ?: ovpn?.name ?: ss?.label ?: relay?.label ?: socks5?.name ?: tsName ?: tsExit ?: nbName ?: nbExit ?: loc.country ?: loc.automaticLabel
     /** Two routes can pin different servers in the same country. */
     internal val choiceName get() = loc.pinName ?: name
     val code get() = when { wg != null -> "WG"; ovpn != null -> "OV"; ss != null -> "SS"; relay != null -> relay.code; socks5 != null -> "S5"; tsExit != null -> "TS"; nbExit != null -> "NB"; else -> loc.code }
@@ -399,7 +403,7 @@ data class OwnServer(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val socks5: Socks5Profile? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val relay: RelayProfile? = null,
 ) {
-    val name get() = wg?.name ?: ovpn?.name ?: ss?.label ?: relay?.name ?: socks5?.name.orEmpty()
+    val name get() = wg?.name ?: ovpn?.name ?: ss?.label ?: relay?.label ?: socks5?.name.orEmpty()
     val kind get() = when { wg != null -> "WireGuard"; ovpn != null -> "OpenVPN"; socks5 != null -> "SOCKS5"; relay != null -> relay.kind; else -> "Shadowsocks" }
     val code get() = when { wg != null -> "WG"; ovpn != null -> "OVPN"; socks5 != null -> "S5"; relay != null -> relay.code; else -> "SS" }
     /** Only a complete historical WireGuard descriptor can identify a local config for automatic refill. */
@@ -744,6 +748,9 @@ data class Setup(
 
     /** A new install's setup as it started ([pristine]): only the placeholder route, as the default, nothing chosen or saved. */
     val untouched get() = pristine && Setup().let { routes == it.routes && defaultRoute == it.defaultRoute } && apps.isEmpty() && sites.isEmpty() && profiles.isEmpty() && added.isEmpty()
+
+    /** Nothing here for a restore to replace: [untouched], and no own server saved before a route was chosen. */
+    val nothingToReplace get() = untouched && servers.isEmpty()
 
     /**
      * This setup after a change from [old]: one that changes what the user sets up is no longer [pristine]. A saved

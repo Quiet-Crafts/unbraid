@@ -722,6 +722,23 @@ class BackupTest {
         }
     }
 
+    /** A link pasted into the name field shows as its protocol and stays out of a backup without keys, also while the server waits for its config. */
+    @Test fun aLinkAsAServerNameIsNotSavedWithoutKeys() {
+        val link = "trojan://demo-pass@server.test:443"
+        val p = Manual.parseRelay(link).copy(name = link)
+        for (relay in listOf(p, p.withoutSecrets().copy(name = link))) {
+            val waits = relay != p
+            val s = Setup(servers = listOf(OwnServer("s", relay = relay, keyless = waits)), routes = listOf(Route("a", relay = relay, own = "s", keyless = waits)), defaultRoute = "a")
+            for (keys in listOf(true, false)) {
+                val bytes = Backup.export(s, "3.9.0", 0, keys)
+                if (!keys) assertFalse("demo-pass" in String(bytes))
+                val back = Backup.read(bytes).setup
+                assertEquals("Trojan", back.servers.single().name)
+                assertEquals("Trojan", back.route("a")!!.name)
+            }
+        }
+    }
+
     @Test fun shadowsocksUsesTheSameLabelOnTheServerAndRoute() {
         val old = ss.copy(name = "Oness://aes-256-gcm:pw@b.example:443#Two", plugin = "v2ray-plugin", pluginOpts = "tls;path=/one")
         val s = Setup(servers = listOf(OwnServer("s", ss = old)), routes = listOf(Route("r", own = "s", ss = old)), defaultRoute = "r")

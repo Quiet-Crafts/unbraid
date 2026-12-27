@@ -591,7 +591,7 @@ object Backup {
         val ok = plainName(name) && when {
             wg != null -> wg.privateKey.isEmpty() && wg.presharedKey == null && wg.endpoint.length <= 300 && wg.publicKey.length <= 64 &&
                 wg.address.size <= 16 && wg.allowedIps.size <= 256 && wg.dns.size <= 16 && (wg.address + wg.allowedIps + wg.dns).all { it.length <= 64 && it.none(Char::isISOControl) }
-            relay != null -> relay.protocol in setOf("vless", "trojan", "vmess") && relay == relay.withoutSecrets()
+            relay != null -> plainName(relay.name) && relay.protocol in setOf("vless", "trojan", "vmess") && relay == RelayProfile(relay.name, relay.protocol)
             ovpn != null -> ovpn == OvpnProfile(ovpn.name, "")
             socks5 != null -> socks5.username.isEmpty() && socks5.password.isEmpty() && socks5.needsConfirmation && runCatching { socks5.checked() }.isSuccess
             ss != null -> ss.password.isEmpty() && ss.pluginOpts == null && ss.server.length <= 253 && ss.method.length <= 64 && ss.port in 1..65535 &&
@@ -827,7 +827,7 @@ private fun Setup.mergeBackup(source: Setup, keepAs: String?, now: Long, keys: B
     var r = b.copy(home = home.copy(wg = if (keys) b.home.wg else home.wg).trustFollowing(home), prefs = b.prefs.copy(stats = prefs.stats), pristine = false, version = VERSION,
         waiting = pkgs, waitingUntil = if (pkgs.isEmpty()) 0 else now + WAIT_MS, waitingEach = emptyMap(),
         waitOverrides = emptyMap(), profiles = b.profiles.map { it.copy(waitOverrides = emptyMap()) }, testing = emptySet())
-    if (keepAs == null || untouched) return r
+    if (keepAs == null || nothingToReplace) return r
     if (r.profiles.size >= MAX_PROFILES) return null
     val name = (listOf(keepAs) + (2..MAX_PROFILES + 1).map { "$keepAs $it" }).firstNotNullOfOrNull { r.profileName(it) } ?: return null
     val fresh = { prefix: String, taken: Set<String> -> generateSequence { prefix + java.util.UUID.randomUUID().toString().take(8) }.first { it !in taken } }

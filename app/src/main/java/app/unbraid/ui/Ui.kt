@@ -215,6 +215,9 @@ internal fun Setup.goingDirect(profileName: String?, pkg: String, identity: AppI
         .let { if (!filtered) it else it.copy(prefs = it.prefs.copy(filter = it.prefs.filter.copy(apps = it.prefs.filter.apps + (pkg to false)))) }
 }
 
+/** A server link can't use Via or carry another route. */
+internal fun Setup.allowsServerLink(target: String) = route(target)?.via == null && routes.none { it.via == target }
+
 /** An existing route can change globally, including for inactive profiles. Local proxies serve apps and the default. */
 internal fun Setup.allowsLocalProxy(target: String?, proxyPackage: String? = null): Boolean {
     if (proxyPackage != null && target == "app:$proxyPackage") return false
@@ -1377,7 +1380,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
      * route already through [s] is reused, as a provider location's is, instead of adding another.
      */
     fun useServer(target: String, s: OwnServer): String {
-        if (s.relay != null && (setup.value.route(target)?.via != null || setup.value.routes.any { it.via == target })) {
+        if (s.relay != null && !setup.value.allowsServerLink(target)) {
             refusal.value = "Clear Via before choosing a server link."
             return ""
         }

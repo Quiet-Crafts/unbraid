@@ -933,4 +933,11 @@ class ManualTest {
         assertNull(Manual.weakness(link("2022-blake3-aes-128-gcm:$key16")))
         assertTrue(Manual.weakness(link("aes-256-cfb:pw"))!!.contains("aes-256-cfb"))
     }
+
+    @Test fun linksWithoutANameAreToldApart() {
+        val p = Manual.parseRelay("trojan://demo-pass@server.test:443")
+        assertEquals("Trojan", p.name)
+        assertEquals("Trojan", p.unnamed(listOf("VLESS")))
+        assertEquals("Trojan 3", p.unnamed(listOf("Trojan", "Trojan 2")))
+    }
 }

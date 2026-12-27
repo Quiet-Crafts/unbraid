@@ -263,12 +263,14 @@ class Importer(
         }
     }
 
+    private fun unnamed(p: RelayProfile) = p.unnamed(ui.setup.value.servers.map { it.name })
+
     private fun preview(link: String) {
         attempt(emptyList(), { Manual.parseRelay(link) }) { p ->
             if (draft.serverLink == link) {
                 val old = ui.setup.value.servers.firstOrNull { it.id == draft.refill }?.relay
                 if (old != null) require(old.protocol == p.protocol) { "Use a ${old.kind} link for this server" }
-                if (draft.refill == null) draft.name = p.name
+                if (draft.refill == null) draft.name = if (p.name == p.kind) unnamed(p) else p.name
                 draft.preview = p
             }
             null
@@ -304,7 +306,7 @@ class Importer(
             }
         } else {
             Prompt("Save this server?", "Save", {
-                val server = OwnServer("", relay = p.copy(name = named(p.kind)))
+                val server = OwnServer("", relay = p.copy(name = named(unnamed(p))))
                 attempt(listOf(link), { server }) { save(it) }
             }, { dismiss() }, secure = true) {
                 Text("${p.server} · port ${p.port}", style = Type.sub)

@@ -621,9 +621,19 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         typed?.let { t -> item(key = "nbTyped") { GroupRow(0, 1, "Use $t", "As this route's NetBird exit node", onClick = { pickNb(t, t) }, trailing = { Chevron() }) } }
     }
 
+    // Saving a link leaves the route alone until the user picks a saved server.
+    var linkAdded by rememberSaveable(target) { mutableStateOf(false) }
+    val importer = rememberImporter(ui, null) { linkAdded = true }
+    importer.Dialogs()
     fun LazyListScope.saved(list: List<OwnServer>) {
-        if (list.isEmpty()) return
+        val add = query.isEmpty() && setup.allowsServerLink(target)
+        if (list.isEmpty() && !add) return
         item(key = "savedLabel") { SectionLabel("Saved servers") }
+        if (add) item(key = "linkAdd") {
+            GroupRow(0, 1, "Add server link", titleColor = Ink.accent, onClick = { importer.serverLink() },
+                trailing = { Icon(Icons.add, null, Modifier.size(22.dp), tint = Ink.accent) })
+            if (linkAdded) Caption("Choose a saved server to change this route", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        }
         itemsIndexed(list, key = { _, s -> "own:${s.id}" }) { i, s ->
             GroupRow(
                 i, list.size, s.name, if (s.keyless) "${s.kind} · needs its config again" else s.kind, onClick = { useServer(s) },
@@ -633,7 +643,6 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         }
     }
 
-    // Setting up non-proxy servers and Tailscale happens in Settings; this tab picks among them and can add a proxy server.
     fun LazyListScope.settingsNote(empty: Boolean) = item(key = "settingsNote") {
         Row(
             Modifier.padding(horizontal = Gutter).padding(top = 16.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).border(1.dp, Ink.line, RoundedCornerShape(20.dp))

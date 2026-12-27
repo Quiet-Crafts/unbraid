@@ -10,6 +10,7 @@ import app.unbraid.data.SsProfile
 import app.unbraid.data.WgPeer
 import app.unbraid.data.withoutSecrets
 import app.unbraid.ui.allowsLocalProxy
+import app.unbraid.ui.allowsServerLink
 import app.unbraid.ui.ImportDraft
 import app.unbraid.ui.unlessReplaced
 import kotlinx.coroutines.CompletableDeferred
@@ -101,6 +102,13 @@ class ImportDraftTest {
         assertTrue("Office" in notice && "one.example" in notice && "five.example" in notice)
         assertFalse("user" in notice || "login" in notice)
         assertTrue(draft.accepts(saved, next))
+    }
+
+    @Test fun serverLinksAreOfferedAtNeitherEndOfVia() {
+        val s = Setup(routes = listOf(Route("exit", via = "entry"), Route("entry"), Route("free")), defaultRoute = "free")
+        for (target in listOf("", "default", "app:org.example.browser", "free")) assertTrue(s.allowsServerLink(target))
+        assertFalse(s.allowsServerLink("entry"))
+        assertFalse(s.allowsServerLink("exit"))
     }
 
     @Test fun importOffersLocalProxyForAppsAndTheDefaultButNeverWebsitesOrVia() {
