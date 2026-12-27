@@ -2,9 +2,10 @@ Changes to sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de (GPL-3.0-or-later),
 made by the unbraid authors on 2026-12-27:
 A fresh SYN on a reset connection goes through policy again. Late data and policy drops stay put.
 Start the UDP port search at the same slot for each peer of a local socket.
+Forward reassembled IPv4 UDP through the same mapping as whole datagrams.
 
 diff --git a/flow_dispatch.go b/flow_dispatch.go
-index 88d09ee..0fbd4f7 100644
+index 88d09ee..309481b 100644
 --- a/flow_dispatch.go
 +++ b/flow_dispatch.go
 @@ -263,6 +263,10 @@ func (d *ForwardDispatcher) dispatchParsed(packet []byte, parsed forwardPacket,
@@ -18,7 +19,39 @@ index 88d09ee..0fbd4f7 100644
  	}
  	if loaded {
  		handled := d.handleHit(key, entry, &parsed, packet, now)
-@@ -491,7 +495,7 @@ func (d *ForwardDispatcher) createFlow(packet *forwardPacket, verdict FlowVerdic
+@@ -351,21 +355,28 @@ func (d *ForwardDispatcher) installVerdict(key flowKey, packet *forwardPacket, r
+ 		verdict.Action = ActionFlow
+ 	}
+ 	now := d.now()
+-	// Raw and reassembled echoes may finish admission in different orders.
++	// Raw and reassembled packets may finish admission in different orders.
+ 	// Keep a live refusal and reuse the reverse mapping only for the same route.
+-	if isICMPProtocol(packet.protocol) {
++	udp := packet.ipVersion == 4 && packet.protocol == uint8(header.UDPProtocolNumber)
++	if isICMPProtocol(packet.protocol) || udp {
+ 		if prior := d.table[key]; prior != nil {
+ 			switch {
+ 			case d.entryExpired(prior, now):
+ 				d.removeEntry(key, prior, FlowCloseTimeout)
+ 			case verdict.Action == ActionFlow && (prior.action == ActionDrop || prior.action == ActionReject):
+ 				return d.handleHit(key, prior, packet, raw, now)
++			case udp && verdict.Action == ActionFlow && prior.action == ActionAccept:
++				return false
+ 			case verdict.Action == ActionFlow && prior.flow != nil:
+ 				target := verdict.Destination.Addr()
+ 				if !target.IsValid() {
+ 					target = packet.destination.Addr()
+ 				}
+-				if prior.flow.nat.port == verdict.Port && prior.flow.serverAddress == target {
++				targetPort := verdict.Destination.Port()
++				if targetPort == 0 {
++					targetPort = packet.destination.Port()
++				}
++				if prior.flow.nat.port == verdict.Port && prior.flow.serverAddress == target && (!udp || prior.flow.reverseKey.source.Port() == targetPort) {
+ 					return d.handleHit(key, prior, packet, raw, now)
+ 				}
+ 				return true
+@@ -491,7 +502,7 @@ func (d *ForwardDispatcher) createFlow(packet *forwardPacket, verdict FlowVerdic
  	if nat == nil {
  		return nil, createFlowUnsupported
  	}
@@ -29,15 +62,16 @@ index 88d09ee..0fbd4f7 100644
  	}
 diff --git a/flow_redial_test.go b/flow_redial_test.go
 new file mode 100644
-index 0000000..e94f7a8
+index 0000000..8c701c2
 --- /dev/null
 +++ b/flow_redial_test.go
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,171 @@
 +//go:build with_gvisor
 +
 +package tun
 +
 +import (
++	"bytes"
 +	"net/netip"
 +	"testing"
 +
@@ -136,3 +170,125 @@ index 0000000..e94f7a8
 +		t.Fatal("did not take the only free port")
 +	}
 +}
++
++type udpRelayPort struct {
++	echoTranslatePort
++	mtu uint32
++}
++
++func (p *udpRelayPort) PortMTU() uint32                   { return p.mtu }
++func (*udpRelayPort) PortSelectorRange() (uint16, uint16) { return 63000, 2536 }
++
++func TestReassembledUDPKeepsTheForwardedSocket(t *testing.T) {
++	for _, sizes := range [][]int{{40, 1252, 1253, 1280, 40}, {1280, 40, 1280}} {
++		client := netip.MustParseAddrPort("192.0.2.1:40000")
++		peer := netip.MustParseAddrPort("198.51.100.1:3478")
++		p := &udpRelayPort{mtu: 1280}
++		p.v4 = netip.MustParseAddr("192.0.2.2")
++		verdict := FlowVerdict{Action: ActionFlow, Port: p}
++		target := peer
++		if sizes[0] > 1252 {
++			// A fragmented first send can also install a translated route with room for the whole datagram.
++			p.mtu = 1500
++			target = netip.MustParseAddrPort("198.51.100.2:5060")
++			verdict.Destination = target
++		}
++		h := &transportTestPolicy{sockets: make(chan transportTestSocket, 4)}
++		h.decide = func(uint8, netip.AddrPort, []byte) (FlowVerdict, *PendingFlowDecision) {
++			return verdict, nil
++		}
++		app := newAppTunnel()
++		s := startStack(t, t.Context(), app, h)
++		t.Cleanup(func() { s.Close() })
++		var mapped uint16
++		for i, size := range sizes {
++			parts := [][]byte{inUDP(client, peer, size)}
++			if size > 1252 {
++				parts = inPieces(t, client, peer, i+1, size)
++			}
++			before := len(p.forwarded())
++			for _, part := range parts {
++				app.send(part)
++			}
++			sent := p.forwarded()[before:]
++			expected := 1
++			if size+28 > int(p.mtu) {
++				expected = 2
++			}
++			if len(sent) != expected {
++				t.Fatalf("payload %d: got %d forwarded packets, want %d", size, len(sent), expected)
++			}
++			var datagram []byte
++			for _, packet := range sent {
++				ip := header.IPv4(packet)
++				if !ip.IsChecksumValid() || len(ip) > int(p.mtu) || int(ip.FragmentOffset()) != len(datagram) {
++					t.Fatalf("bad IPv4 fragment for %d bytes", size)
++				}
++				datagram = append(datagram, ip.Payload()...)
++			}
++			source := header.UDP(datagram).SourcePort()
++			if i == 0 {
++				mapped = source
++			}
++			want := inDatagram(netip.AddrPortFrom(p.v4, mapped), target, size)
++			if mapped < 63000 || !bytes.Equal(datagram, want) {
++				t.Fatalf("payload %d: port %d, want %d with the same data and valid checksum", size, source, mapped)
++			}
++		}
++	}
++}
+diff --git a/stack_gvisor_udp.go b/stack_gvisor_udp.go
+index 07e341b..5dcaacf 100644
+--- a/stack_gvisor_udp.go
++++ b/stack_gvisor_udp.go
+@@ -54,8 +54,9 @@ func (f *UDPForwarder) HandlePacket(id stack.TransportEndpointID, pkt *stack.Pac
+ 	source := M.SocksaddrFrom(AddrFromAddress(id.RemoteAddress), id.RemotePort)
+ 	destination := M.SocksaddrFrom(AddrFromAddress(id.LocalAddress), id.LocalPort)
+ 	if handler, ok := f.handler.(DeferredFlowHandler); ok && f.decisions != nil {
++		tuple := flowKey{uint8(header.UDPProtocolNumber), source.AddrPort(), destination.AddrPort()}
+ 		admission := transportAdmission{
+-			key: flowKey{uint8(header.UDPProtocolNumber), source.AddrPort(), destination.AddrPort()}, handle: handler,
++			key: tuple, handle: handler,
+ 			cached: func(p *stack.PacketBuffer) bool {
+ 				key := f.udpNat.sessionKey(source, destination, true)
+ 				conn, ok := f.udpNat.cache.GetAndRefresh(key)
+@@ -67,6 +68,9 @@ func (f *UDPForwarder) HandlePacket(id stack.TransportEndpointID, pkt *stack.Pac
+ 				return true
+ 			},
+ 			commit: func(p *stack.PacketBuffer, v FlowVerdict) {
++				if v.Action == ActionFlow && v.Port != nil && f.forwardReassembled(tuple, p, v) {
++					return
++				}
+ 				writer := f.responseWriter(source)
+ 				switch v.Action {
+ 				case ActionReject:
+@@ -86,6 +90,29 @@ func (f *UDPForwarder) HandlePacket(id stack.TransportEndpointID, pkt *stack.Pac
+ 	return true
+ }
+ 
++// IPv4 fragments reach the transport before a flow can be selected. A packet
++// passed down with an ingress decision already tried the raw port.
++func (f *UDPForwarder) forwardReassembled(key flowKey, pkt *stack.PacketBuffer, verdict FlowVerdict) bool {
++	d := f.decisions.origin
++	if d == nil || pkt.IngressDecision != nil || !key.source.Addr().Is4() || pkt.GSOOptions.Type != stack.GSONone || pkt.GSOOptions.NeedsCsum {
++		return false
++	}
++	view := pkt.ToView()
++	defer view.Release()
++	raw := view.AsSlice()
++	packet, ok := parseForwardPacket(raw)
++	if !ok || packet.fragment || !packet.hasFlow || packet.flowKey() != key {
++		return false
++	}
++	// gVisor fixed the length and fragment flags. Refresh the header checksum before NAT.
++	ip := header.IPv4(raw)
++	ip.SetChecksum(0)
++	ip.SetChecksum(^ip.CalculateChecksum())
++	handled := d.installVerdict(key, &packet, raw, verdict)
++	d.Flush()
++	return handled
++}
++
+ type udpFlowPacket struct {
+ 	packet     *stack.PacketBuffer
+ 	verdict    FlowVerdict
