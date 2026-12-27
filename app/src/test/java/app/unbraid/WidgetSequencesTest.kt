@@ -57,6 +57,8 @@ class WidgetSequencesTest {
         val profiles = listOf(app.unbraid.data.Profile("Away", "us"))
         val history = android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY or android.content.Intent.FLAG_ACTIVITY_NEW_TASK
         assertNull(routesRequest(WIDGET_ROUTES, null, profiles, history))
+        assertNull(routesRequest(NETBIRD_SETTINGS, null, profiles, history))
+        assertEquals(RoutesRequest(null, netbird = true), routesRequest(NETBIRD_SETTINGS, null, profiles))
         assertEquals(RoutesRequest(null), routesRequest(WIDGET_ROUTES, null, profiles, android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
         assertEquals(RoutesRequest("Away"), routesRequest(app.unbraid.vpn.Profiles.ACTION, "Away", profiles, history))
     }

@@ -391,6 +391,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
          * foreground id, which goes with the service, so the user still sees the pause and can still disconnect.
          */
         private const val PAUSED_ID = 6
+        private const val NB_EXPIRY_ID = 10
         /** The foreground notice while [hold] keeps apps offline. */
         private const val UNREADABLE = "$APP can't open your settings, so apps are offline. Open $APP."
         private const val TAKEN = "Android turned off $APP's VPN: another VPN app took over, or it was disconnected in Android's settings."
@@ -653,6 +654,16 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     /** The Mullvad list hook this instance set; [clearMullvadHook] drops it only where it still is the process-wide one. */
     private var mullvadHook: (() -> Unit)? = null
     private var nbWatch: Job? = null
+    private val nbExpiry = NbExpiry { deadline ->
+        val nm = getSystemService(NotificationManager::class.java)
+        if (deadline == null) nm.cancel(NB_EXPIRY_ID) else {
+            val at = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(deadline * 1000))
+            val open = Intent(this, MainActivity::class.java).setAction(app.unbraid.NETBIRD_SETTINGS)
+            nm.notify(NB_EXPIRY_ID, Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_tile)
+                .setContentTitle("NetBird sign-in expires at $at").setContentText("Sign in again after it expires. Tap for NetBird settings.")
+                .setContentIntent(PendingIntent.getActivity(this, NB_EXPIRY_ID, open, PendingIntent.FLAG_IMMUTABLE)).setAutoCancel(true).build())
+        }
+    }
     /** NetBird's networks and peer names as last reported while running: kept through its restart on each reload. */
     @Volatile private var nbNets = Compiler.NbNets()
     private var resume: Job? = null
@@ -2487,12 +2498,13 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 // too, so a NetBird turned on again meanwhile keeps this poller instead of losing it.
                 val ask = lock.withLock {
                     if (!store.setup.value.netbird) {
+                        nbExpiry.clear()
                         if (nbWatch === me) { nbWatch = null; state.update { it.copy(nb = null) } }
                         return@launch
                     }
                     lastInput?.setup?.home?.let { h -> h.nbAccount?.takeIf { it == store.setup.value.home.nbAccount }?.let { Ask(generation, it, h.nbSetupKey) } }
                         // The engine runs no NetBird of this account (rolled back, or not applied yet): nothing of another shows.
-                        ?: run { state.update { it.copy(nb = null) }; null }
+                        ?: run { nbExpiry.clear(); state.update { it.copy(nb = null) }; null }
                 }
                 if (ask == null) { delay(5_000); continue } // the engine doesn't run this account (yet)
                 val raw = runCatching { Libbox.netbirdStatus() }.getOrNull()
@@ -2501,6 +2513,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 lock.withLock {
                     // Applied only to the engine it was asked of: a reload or a change of account since drops it.
                     if (ask.gen != generation || store.setup.value.home.nbAccount != ask.account) return@withLock
+                    nbExpiry.poll(ask.account, store.setup.value, st, System.currentTimeMillis() / 1000)
                     state.update { it.copy(nb = st.takeIf { s -> s.state != "off" }) }
                     // Its server doesn't take this phone any more: its rules are asked of nobody until it does again.
                     if (st.needsLogin && !store.setup.value.home.nbRefused) store.update { s -> if (s.home.nbAccount == ask.account) s.copy(home = s.home.copy(nbRefused = true)) else s }
@@ -2578,6 +2591,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         tsDevices.forget()
         stopPing() // the engine that answers a ping goes with it
         nbWatch?.cancel(); nbWatch = null
+        nbExpiry.clear()
         state.update { it.copy(nb = null) }
         tsLoginPending = false; tsLoginApp.value = null
         inboundAsked.of(null)
@@ -2799,6 +2813,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 generation++
                 session++
                 closeTs(); tsDevices.forget() // killed without stopEngine: no list outlives its engine
+                nbExpiry.clear()
                 receiveGate.off() // again, after any reload that was running when onDestroy closed it
                 // Closing the command server alone leaves a running engine (and its own copy of the tunnel) alive.
                 closeEngine()

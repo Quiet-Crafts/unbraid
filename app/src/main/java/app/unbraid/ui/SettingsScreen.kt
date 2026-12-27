@@ -384,7 +384,7 @@ private val rewrap = Regex("""[ \t]*(?<!\n)\n(?!\n|[ \t]*([*•-]|\d+[.)]|\([a-z
  * Settings pages: the hub (empty stack), then one page per subject; a provider's page is "provider:<id>". The path
  * outlives the screen, so coming back from Add provider lands where you left.
  */
-private var path: List<String> = emptyList()
+private var path by mutableStateOf<List<String>>(emptyList())
 
 /** The tour shows the hub: the next time Settings opens, it opens there. */
 fun settingsHub() { path = emptyList() }
@@ -423,7 +423,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     val signedIn = Providers.all.filter { it.id in accounts }
     val prefs = setup.prefs
     val home = setup.home
-    var stack by rememberSaveable { mutableStateOf(path) } // survives the app being killed behind a file picker
+    var stack by rememberSaveable(path) { mutableStateOf(path) } // a notification can open NetBird while Settings is already on screen
     val tsStored by ui.tsStored.collectAsStateWithLifecycle()
     val tsDirLast by UnbraidVpn.tsDevices.flow.collectAsStateWithLifecycle()
     val wifiStatus by UnbraidVpn.wifiStatus.collectAsStateWithLifecycle()

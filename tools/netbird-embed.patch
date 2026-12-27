@@ -357,10 +357,10 @@ index 54b7870..045716b 100644
  
 diff --git a/client/embed/exitnode.go b/client/embed/exitnode.go
 new file mode 100644
-index 0000000..fba146c
+index 0000000..47fe4fd
 --- /dev/null
 +++ b/client/embed/exitnode.go
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,180 @@
 +package embed
 +
 +import (
@@ -503,6 +503,11 @@ index 0000000..fba146c
 +// LocalPeerState reads this peer alone without refreshing the others' WireGuard statistics.
 +func (c *Client) LocalPeerState() peer.LocalPeerState {
 +	return c.recorder.GetLocalPeerState()
++}
++
++// SessionExpiresAt returns the browser sign-in deadline in Unix seconds, or zero when none was sent.
++func (c *Client) SessionExpiresAt() int64 {
++	return max(c.recorder.GetSessionExpiresAt().Unix(), 0)
 +}
 +
 +// Snapshot is the client's last known state without running health probes (no network calls), unlike Status.
@@ -2506,10 +2511,10 @@ index ffdc179..31cc5c6 100644
  		var err error
 diff --git a/client/embed/login_test.go b/client/embed/login_test.go
 new file mode 100644
-index 0000000..7de1bca
+index 0000000..ec2bf8a
 --- /dev/null
 +++ b/client/embed/login_test.go
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,93 @@
 +package embed
 +
 +import (
@@ -2527,6 +2532,18 @@ index 0000000..7de1bca
 +	"github.com/netbirdio/netbird/client/internal/profilemanager"
 +	"github.com/netbirdio/netbird/client/netevents"
 +)
++
++func TestSessionExpiresAt(t *testing.T) {
++	c := &Client{recorder: peer.NewRecorder("")}
++	c.recorder.SetSessionExpiresAt(time.Unix(1800000000, 0))
++	if c.SessionExpiresAt() != 1800000000 {
++		t.Fatal("missing deadline")
++	}
++	c.recorder.SetSessionExpiresAt(time.Time{})
++	if c.SessionExpiresAt() != 0 {
++		t.Fatal("deadline still set")
++	}
++}
 +
 +func TestLoginPath(t *testing.T) {
 +	// An invalid device key stops each path before any dial.

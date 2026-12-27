@@ -41,6 +41,23 @@ internal class NbReloads {
     }
 }
 
+/** Android gets the deadline alone. Use NetBird's ten-minute warning lead on the usual status poll. */
+internal class NbExpiry(private val notice: (Long?) -> Unit) {
+    private var shown: Pair<String, Long>? = null
+
+    fun poll(account: String, setup: Setup, status: NbStatus, now: Long) {
+        if (!setup.netbird || setup.home.nbBrowserSignIn == null) return clear()
+        // A restart while reloading routes must not repeat a dismissed warning.
+        if (status.state == "starting" && shown?.let { it.first == account && now < it.second } == true) return
+        val at = status.sessionExpiresAt
+        if (!status.running || at - now !in 1L..600L) return clear()
+        val next = account to at
+        if (shown != next) { shown = next; notice(at) }
+    }
+
+    fun clear() { if (shown != null) { shown = null; notice(null) } }
+}
+
 /** The built-in NetBird client as the engine reports it (`Libbox.netbirdStatus()`). */
 @Serializable
 data class NbStatus(
@@ -63,6 +80,7 @@ data class NbStatus(
     val dns: List<Dns> = emptyList(),
     /** Management accepted this phone. An older engine tells us only once it runs. */
     val registered: Boolean = state == "running",
+    @SerialName("session_expires_at") val sessionExpiresAt: Long = 0,
 ) {
     @Serializable
     data class Peer(val fqdn: String = "", val ip: String = "", val connected: Boolean = false, val relayed: Boolean = false,

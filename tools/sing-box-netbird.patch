@@ -1723,10 +1723,10 @@ index 0000000..5f2f851
 +}
 diff --git a/protocol/netbird/status.go b/protocol/netbird/status.go
 new file mode 100644
-index 0000000..74dd158
+index 0000000..b7e6eb8
 --- /dev/null
 +++ b/protocol/netbird/status.go
-@@ -0,0 +1,352 @@
+@@ -0,0 +1,355 @@
 +package netbird
 +
 +import (
@@ -1791,6 +1791,8 @@ index 0000000..74dd158
 +	IP         string `json:"ip,omitempty"`
 +	IPv6       string `json:"ipv6,omitempty"`
 +	FQDN       string `json:"fqdn,omitempty"`
++	// SessionExpiresAt is the browser sign-in deadline in Unix seconds, if management sent one.
++	SessionExpiresAt int64 `json:"session_expires_at,omitempty"`
 +	// Network is the NetBird network this device is in (100.64.0.0/10 or a part of it).
 +	Network string `json:"network,omitempty"`
 +	// Routes are the networks behind routing peers that this device reaches, never Network itself.
@@ -1889,6 +1891,7 @@ index 0000000..74dd158
 +		ExitNodes:  []ExitNode{},
 +		Routes:     []string{},
 +	}
++	s.SessionExpiresAt = client.SessionExpiresAt()
 +	if p, err := netip.ParsePrefix(full.LocalPeerState.IP); err == nil {
 +		s.Network = p.Masked().String()
 +	}

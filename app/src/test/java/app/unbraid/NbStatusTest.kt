@@ -15,6 +15,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NbStatusTest {
+    @Test fun oneWarningPerBrowserDeadline() {
+        val home = app.unbraid.data.Home(netbird = true, nbManagementUrl = "https://nb.example", nbPrivateKey = "k", nbBrowserSignIn = 1)
+        val setup = app.unbraid.data.Setup(home = home)
+        val notes = mutableListOf<Long?>()
+        val expiry = app.unbraid.vpn.NbExpiry { notes.add(it) }
+        val st = NbStatus.parse("""{"state":"running","session_expires_at":3600}""")
+        expiry.poll("a", setup, NbStatus("running"), 3000)
+        expiry.poll("a", setup.copy(home = home.copy(nbBrowserSignIn = null)), st, 3000)
+        expiry.poll("a", setup, st, 2999)
+        assertTrue(notes.isEmpty())
+        repeat(120) { expiry.poll("a", setup, if (it == 2) NbStatus("starting") else st, 3000L + it * 5) }
+        expiry.poll("b", setup, st, 3596)
+        expiry.poll("b", setup, st.copy(sessionExpiresAt = 7200), 3597)
+        expiry.poll("b", setup, st, 3599)
+        expiry.poll("b", setup, st, 3600)
+        assertEquals(listOf(3600L, 3600L, null, 3600L, null), notes)
+    }
+
     @Test fun readsTheEngineStatus() {
         val s = NbStatus.parse("""{"state":"running","ip":"100.101.0.9","fqdn":"phone.netbird.cloud","network":"100.101.0.0/16","management":true,
             "routes":["192.168.1.0/24"],"peers":[{"fqdn":"nas.netbird.cloud","ip":"100.101.0.7","connected":true,"relayed":false},{"fqdn":"","ip":"100.101.0.8"}],

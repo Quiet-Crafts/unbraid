@@ -119,9 +119,10 @@ fun unreadableText(newer: Boolean) =
     else "The phone's secure storage didn't open them. Trying again often helps. Until then nothing is changed or removed."
 
 internal const val WIDGET_ROUTES = "app.unbraid.WIDGET_ROUTES"
+internal const val NETBIRD_SETTINGS = "app.unbraid.NETBIRD_SETTINGS"
 
 /** A null profile opens the live setup. No request leaves the current tab and draft alone. */
-internal data class RoutesRequest(val profile: String?) {
+internal data class RoutesRequest(val profile: String?, val netbird: Boolean = false) {
     // A widget can bring the app forward, but only a profile shortcut can replace an open form.
     fun canOpen(adding: Boolean, picker: String?, pickerAfter: String?, draft: app.unbraid.ui.ImportDraft, formOpen: Boolean) =
         profile != null || (!formOpen && !adding && picker == null && pickerAfter == null &&
@@ -130,8 +131,8 @@ internal data class RoutesRequest(val profile: String?) {
 
 internal fun routesRequest(action: String?, name: String?, profiles: List<app.unbraid.data.Profile>, flags: Int = 0): RoutesRequest? =
     when (action) {
-        WIDGET_ROUTES -> if (flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) RoutesRequest(null) else null
-        app.unbraid.vpn.Profiles.ACTION -> name?.takeIf { n -> profiles.any { it.name == n } }?.let(::RoutesRequest)
+        WIDGET_ROUTES, NETBIRD_SETTINGS -> if (flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) RoutesRequest(null, action == NETBIRD_SETTINGS) else null
+        app.unbraid.vpn.Profiles.ACTION -> name?.takeIf { n -> profiles.any { it.name == n } }?.let { RoutesRequest(it) }
         else -> null
     }
 
@@ -288,8 +289,9 @@ class MainActivity : ComponentActivity() {
                         ui.importDraft.clear()
                         picker = null; adding = false; pickerAfter = null
                     }
+                    if (request.netbird) { settingsNetbird(false); tab = Tab.Settings }
                     // Already there: a reselect also closes Manage profiles.
-                    if (tab == Tab.Routes) reselected.tryEmit(Tab.Routes) else tab = Tab.Routes
+                    else if (tab == Tab.Routes) reselected.tryEmit(Tab.Routes) else tab = Tab.Routes
                 }
 
                 // The tour: a stop index, -1 = off. A new install gets it once it is set up; Settings replays it.
