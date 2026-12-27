@@ -2,9 +2,10 @@
 
 Thanks for your interest in unbraid.
 
-unbraid is developed by one person, and the project doesn't accept pull requests. Reviewing outside code for a
-VPN app takes a lot of care, and with one author the licensing stays simple. You're still free to fork it under
-the GPL.
+unbraid is maintained by one person, and the project doesn't accept pull requests. Reviewing outside code for a
+VPN app takes a lot of care. You're still free to fork it under the GPL. Code that other people wrote for unbraid
+is credited in the [README](README.md#thanks) and in the commit history; third-party software is listed in
+[THIRD-PARTY.md](THIRD-PARTY.md).
 
 You can help in other ways:
 

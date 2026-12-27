@@ -20,6 +20,9 @@ others), your own server, or a free plan, and unbraid connects to several of the
 network between your own devices, is built in too, and so is NetBird, another such network, so you can reach your
 computers at home while apps use their VPNs.
 
+> **Thank you, Ivan.** [@ivkiwi](https://github.com/ivkiwi) built unbraid's NetBird support and fixed a long list of
+> bugs. [More in Thanks](#thanks).
+
 <p align="center">
   <a href="https://github.com/quiet-crafts/unbraid/releases/latest"><b>Download the APK</b></a>
   &nbsp;·&nbsp; <a href="https://unbraid.app/download/#obtainium">Add to Obtainium</a>
@@ -98,6 +101,10 @@ without a VPN. Every app follows the *default route* unless you give it one of i
 - Save setups as profiles and let them switch by themselves on Wi-Fi and on mobile data. A Wi-Fi with a password
   can have a profile of its own, by its name. There are home-screen widgets, a quick-settings tile, and a pause
   that reconnects by itself. On Android 14 or later it stays off if you stop unbraid in Android's Active apps.
+- Choose a light or dark theme, or follow the phone's, in Settings under *Theme*. The app stays dark until you
+  choose.
+- Wi-Fi Calling: unbraid gives your carrier's calling server its real address for apps on your default route. If
+  calls over Wi-Fi still don't work while unbraid is on, add the server's name in Settings under *Wi-Fi Calling*.
 - Back up your setup to a file locked with a passphrase, and restore it on this phone or a new one. Before a
   restore, unbraid says what the backup changes: the DNS filter it adds (the service, your NextDNS profile or your
   own server's address) or switches to, whether it turns Tailscale or NetBird DNS rules on or off, and a home
@@ -192,7 +199,8 @@ service that uses other addresses needs each one added. *Import list* adds a who
 websites in a profile.
 
 unbraid knows a website by the name the app looks up, so the rule does not reach apps that Android keeps outside the
-VPN, such as apps set to Direct, or a browser that uses its own secure DNS, which keeps its app's route.
+VPN, such as apps set to Direct, or a browser that uses its own secure DNS, which keeps its app's route. Website rules
+also don't apply while Android's Private DNS names a provider.
 
 A change to a website rule, or to a setting that decides whether it applies (Local network bypasses the VPN, Reach
 your tailnet), takes effect for connections made after the app looks the name up again. An app that kept an address
@@ -200,8 +208,8 @@ from before the change follows the old path until it does; reopening the app or 
 for an address a name really has. A stand-in address kept for a name that one of your saved website rules covers, and
 that your local network or your tailnet has since taken over, is refused until the app looks the name up again.)
 
-Names that your local network or your tailnet answer (such as printer.lan, or your tailnet's own names) go to them
-first, so a website rule doesn't apply to those while that setting is on, and the list says so. A route used only by
+Names that your local network, your tailnet or your NetBird network answer (such as printer.lan, or your tailnet's
+own names) go to them first, so a website rule doesn't apply to those while that setting is on, and the list says so. A route used only by
 such a "Not applied" website still keeps its VPN connection open. A shared ending such as co.uk or gov.au can't be
 added, as it would cover every website that ends in it; add the website itself. A backup that holds such a rule
 leaves it out when it is restored, and the check before a restore names the rules it left out.
@@ -223,7 +231,7 @@ specific website under it has a route of its own.
 ### Why isn't it on Google Play?
 
 Google only accepts VPN apps from developer accounts registered as an organisation, with a D-U-N-S business number
-and a verified legal name and address. unbraid is a small project made by one person, and we've chosen not to
+and a verified legal name and address. unbraid is a small project run by one person, and we've chosen not to
 register that way, so there are no plans to publish it there. The APK on the releases page is the complete app.
 
 ### Can I use it without a VPN subscription?
@@ -494,6 +502,23 @@ you choose, and provider sign-ins never do. The privacy policy, with every servi
 
 To report a security problem, use GitHub's private [Report a vulnerability](https://github.com/quiet-crafts/unbraid/security/advisories/new)
 form, as [SECURITY.md](SECURITY.md) describes. Please don't open a public issue for it.
+
+## Thanks
+
+**Ivan ([@ivkiwi](https://github.com/ivkiwi))** has done a huge amount of work on unbraid for Android, and we thank
+Ivan warmly for it:
+
+- built unbraid's NetBird support and tested it with real devices and servers;
+- found and fixed a long list of bugs, in routing, Tailscale, Taildrop, backups, widgets, statistics and more;
+- made the screens work better with large text, small phones and screen readers;
+- before that, for version 3.2.1, reviewed how the app routes traffic and keeps backups, found 18 problems and fixed
+  14 of them.
+
+Ivan's own commits are under Ivan's name in this repository's history.
+
+**Jackson Goode ([@jacksongoode](https://github.com/jacksongoode))** built the light theme. Thank you.
+
+Thanks too to everyone who reports a problem.
 
 ## Support the project
 
