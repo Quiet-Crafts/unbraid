@@ -1,6 +1,10 @@
 package app.unbraid
 
 import android.net.NetworkCapabilities
+import app.unbraid.data.MOBILE
+import app.unbraid.data.WIFI
+import app.unbraid.ui.wifiSignInNotice
+import app.unbraid.vpn.AutoSwitch
 import app.unbraid.vpn.InterfacePush
 import app.unbraid.vpn.gainedValidation
 import app.unbraid.vpn.netMoved
@@ -100,6 +104,29 @@ class NetPushTest {
         assertNull(signIn(cell))
         assertNull(signIn(cell, wifi))
         assertEquals(101L, signIn(wifi))
+    }
+
+    @Test fun aLateSignInFromAnotherWifiDoesNotShowOnTheNewNetwork() {
+        val run = AutoSwitch.Run()
+        fun notice(signInOn: Long?) = wifiSignInNotice(AutoSwitch.published(run.state)?.id, signInOn)
+        val text = "Android reports a Wi-Fi sign-in. Check the system notification."
+        run.seen(AutoSwitch.Net(WIFI, 101))
+        assertEquals(text, notice(101))
+        run.seen(AutoSwitch.Net(WIFI, 102))
+        assertNull(notice(101))
+        assertEquals(text, notice(102))
+        assertNull(notice(null))
+        run.seen(AutoSwitch.Net(MOBILE, 103))
+        assertNull(notice(102))
+    }
+
+    @Test fun losingWifiHidesTheLastSignInReport() {
+        val run = AutoSwitch.Run()
+        run.seen(AutoSwitch.Net(WIFI, 101))
+        run.lost(101)
+        val net = AutoSwitch.published(run.state)?.id
+        assertNull(wifiSignInNotice(net, 101))
+        assertNull(wifiSignInNotice(net, null))
     }
 
     /**

@@ -125,6 +125,7 @@ import app.unbraid.data.Sites
 import app.unbraid.data.WgPeer
 import app.unbraid.vpn.ExitReport
 import app.unbraid.vpn.Health
+import app.unbraid.vpn.NetMonitor
 import app.unbraid.vpn.UnbraidVpn
 import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.VpnState.Phase
@@ -257,6 +258,9 @@ internal fun ownFailures(vpn: VpnState, running: Setup?, net: Long?): Set<String
 /** A draft or a replacement under the same id has no warning from the running tunnel. */
 internal fun ownWarning(lit: Boolean, route: Route?, failed: Set<String>, vpn: VpnState) =
     lit && route != null && route.id in failed && vpn.passed?.let { Health.failed(it, route) } == true
+
+internal fun wifiSignInNotice(net: Long?, signInOn: Long?) =
+    if (net != null && net == signInOn) "Android reports a Wi-Fi sign-in. Check the system notification." else null
 
 internal fun defaultAlert(id: String, running: Setup?, failed: Boolean, notice: String?) =
     if (failed && id == running?.defaultRoute && notice == null) "VPN on" to "⚠ Default route isn’t answering" else null
@@ -500,6 +504,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     val exits by ui.exits.collectAsStateWithLifecycle()
     // The network the phone is on: a report holds only for the network it was asked on too.
     val net by app.unbraid.vpn.AutoSwitch.net.collectAsStateWithLifecycle()
+    val signInOn by NetMonitor.wifiSignInOn.collectAsStateWithLifecycle()
     // Tunnels that stopped answering on this network: not asked, and no address of theirs shows.
     val running = UnbraidVpn.running
     val failedMullvad = mullvadFailures(vpn, running, net?.id)
@@ -689,6 +694,12 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                     }
                 }
                 item(key = "profileLabel") {
+                    wifiSignInNotice(net?.id, signInOn)?.let { text ->
+                        Text(
+                            text, style = Type.sub, color = Ink.text,
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                    }
                     SectionLabel("Profile", tall = true) {
                         if (setup.profiles.size >= MAX_PROFILES) Text("$MAX_PROFILES of $MAX_PROFILES", style = Type.caption, color = Ink.dim, modifier = Modifier.padding(end = 4.dp))
                         if (setup.profiles.isNotEmpty()) Manage { managing = true }
