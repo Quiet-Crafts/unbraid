@@ -1,13 +1,14 @@
 Changes to wireguard-go v0.0.8-0.20261125120826-afd160a056dc (MIT), made by the unbraid authors on 2026-12-27:
 The peer's sender starts a handshake for forwarded packets so that a lookup cannot stall other routes.
 The TUN reader only keeps as many buffers as the TUN can fill. Socket batches stay the same.
+Skip handshake initiation if the peer or device stopped during name resolution.
 
 diff --git a/device/forward_handshake_test.go b/device/forward_handshake_test.go
 new file mode 100644
-index 0000000..b328171
+index 0000000..7ad8a76
 --- /dev/null
 +++ b/device/forward_handshake_test.go
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,118 @@
 +package device_test
 +
 +import (
@@ -96,6 +97,36 @@ index 0000000..b328171
 +		t.Fatal("TUN read did not start")
 +	}
 +}
++
++func TestPeerStoppedDuringLookup(t *testing.T) {
++	clientKey, _ := generateTestKeyPair(t)
++	_, peerKey := generateTestKeyPair(t)
++	client, _ := startTestDevice(t, "client", clientKey, peerKey, "10.0.0.1/32")
++	defer client.Close()
++	var key device.NoisePublicKey
++	if err := key.FromHex(peerKey); err != nil {
++		t.Fatal(err)
++	}
++	peer := client.LookupPeer(key)
++	started, release := make(chan struct{}), make(chan struct{})
++	client.SetEndpointResolverFunc(func(device.NoisePublicKey) ([]conn.Endpoint, error) {
++		close(started)
++		<-release
++		return nil, nil
++	})
++	done := make(chan error, 1)
++	go func() { done <- peer.SendHandshakeInitiation(false) }()
++	select {
++	case <-started:
++	case err := <-done:
++		t.Fatalf("no lookup before stop: %v", err)
++	}
++	peer.Stop()
++	close(release)
++	if err := <-done; err != nil {
++		t.Fatalf("attempted a handshake after stop: %v", err)
++	}
++}
 diff --git a/device/peer.go b/device/peer.go
 index 1606eeb..3be179f 100644
 --- a/device/peer.go
@@ -123,10 +154,20 @@ index 1606eeb..3be179f 100644
  
  	// map public key
 diff --git a/device/send.go b/device/send.go
-index 22403dc..0559429 100644
+index 22403dc..e57d9cb 100644
 --- a/device/send.go
 +++ b/device/send.go
-@@ -298,7 +298,7 @@ func (device *Device) RoutineReadFromTUN() {
+@@ -194,6 +194,9 @@ func (peer *Peer) SendHandshakeInitiation(isRetry bool) error {
+ 	peer.device.log.Verbosef("%v - Sending handshake initiation", peer)
+ 
+ 	candidates := peer.resolveEndpoints()
++	if !peer.timersActive() {
++		return nil
++	}
+ 
+ 	msg, err := peer.device.CreateMessageInitiation(peer)
+ 	if err != nil {
+@@ -298,7 +301,7 @@ func (device *Device) RoutineReadFromTUN() {
  	device.log.Verbosef("Routine: TUN reader - started")
  
  	var (
@@ -135,7 +176,7 @@ index 22403dc..0559429 100644
  		readErr     error
  		elems       = make([]*QueueOutboundElement, batchSize)
  		bufs        = make([][]byte, batchSize)
-@@ -481,7 +481,7 @@ func (device *Device) InputPacket(destination []byte, packetSlices [][]byte) {
+@@ -481,7 +484,7 @@ func (device *Device) InputPacket(destination []byte, packetSlices [][]byte) {
  	if peer.isRunning.Load() {
  		elemsForPeer.elems = append(elemsForPeer.elems, elem)
  		peer.StagePackets(elemsForPeer)
@@ -144,7 +185,7 @@ index 22403dc..0559429 100644
  	} else {
  		device.PutOutboundBuffer(elem.buffer)
  		device.PutOutboundElement(elem)
-@@ -542,7 +542,7 @@ func (device *Device) InputPackets(packets []*InputPacketRef) []*InputPacketRef
+@@ -542,7 +545,7 @@ func (device *Device) InputPackets(packets []*InputPacketRef) []*InputPacketRef
  			for _, elemsForPeer := range containers {
  				peer.StagePackets(elemsForPeer)
  			}
@@ -153,7 +194,7 @@ index 22403dc..0559429 100644
  		} else {
  			for _, elemsForPeer := range containers {
  				for _, elem := range elemsForPeer.elems {
-@@ -578,6 +578,10 @@ func (peer *Peer) StagePackets(elems *QueueOutboundElementsContainer) {
+@@ -578,6 +581,10 @@ func (peer *Peer) StagePackets(elems *QueueOutboundElementsContainer) {
  }
  
  func (peer *Peer) SendStagedPackets() {
@@ -164,7 +205,7 @@ index 22403dc..0559429 100644
  top:
  	if len(peer.queue.staged) == 0 || !peer.device.isUp() {
  		return
-@@ -585,7 +589,16 @@ top:
+@@ -585,7 +592,16 @@ top:
  
  	keypair := peer.keypairs.Current()
  	if keypair == nil || keypair.sendNonce.Load() >= RejectAfterMessages || sinceIncludingSleep(keypair.created) >= RejectAfterTime {
@@ -182,7 +223,7 @@ index 22403dc..0559429 100644
  		return
  	}
  
-@@ -734,11 +747,18 @@ func (peer *Peer) RoutineSequentialSender(maxBatchSize int) {
+@@ -734,11 +750,18 @@ func (peer *Peer) RoutineSequentialSender(maxBatchSize int) {
  
  	bufs := make([][]byte, 0, max(maxBatchSize, conn.IdealBatchSize))
  

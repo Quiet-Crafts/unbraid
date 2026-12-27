@@ -1,0 +1,195 @@
+Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
+Cancel plain WireGuard peer lookups before Down waits for the sender. Start fresh on wake.
+The DNS call is shared with the bind that already supplies a context.
+
+diff --git a/protocol/wireguard/endpoint.go b/protocol/wireguard/endpoint.go
+index e9b5c27..5758c99 100644
+--- a/protocol/wireguard/endpoint.go
++++ b/protocol/wireguard/endpoint.go
+@@ -120,4 +120,4 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
+-			return ep.dnsRouter.Lookup(ctx, domain, outboundDialer.(dialer.ResolveDialer).QueryOptions())
++			return ep.dnsRouter.Lookup(ep.endpoint.PeerLookupContext(ctx), domain, outboundDialer.(dialer.ResolveDialer).QueryOptions())
+ 		},
+ 		Peers: common.Map(options.Peers, func(it option.WireGuardPeer) wireguard.PeerOptions {
+ 			return wireguard.PeerOptions{
+diff --git a/protocol/wireguard/peer_pause_test.go b/protocol/wireguard/peer_pause_test.go
+new file mode 100644
+index 0000000..34180e5
+--- /dev/null
++++ b/protocol/wireguard/peer_pause_test.go
+@@ -0,0 +1,107 @@
++//go:build with_gvisor
++
++package wireguard
++
++import (
++	"bytes"
++	"context"
++	"encoding/base64"
++	"net/netip"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing-tun"
++	"github.com/sagernet/sing/common/control"
++	"github.com/sagernet/sing/service"
++	"github.com/sagernet/sing/service/pause"
++)
++
++type pauseNetwork struct{ adapter.NetworkManager }
++
++func (pauseNetwork) InterfaceFinder() control.InterfaceFinder      { return nil }
++func (pauseNetwork) InterfaceMonitor() tun.DefaultInterfaceMonitor { return nil }
++func (pauseNetwork) AutoRedirectOutputMarkFunc() control.Func      { return nil }
++func (pauseNetwork) DefaultOptions() adapter.NetworkOptions        { return adapter.NetworkOptions{} }
++func (pauseNetwork) AutoDetectInterface() bool                     { return false }
++
++type pauseTransports struct{ adapter.DNSTransportManager }
++
++func (pauseTransports) Transports() []adapter.DNSTransport { return nil }
++func (pauseTransports) Default() adapter.DNSTransport      { return nil }
++
++type waitingDNS struct {
++	adapter.DNSRouter
++	lookups chan context.Context
++}
++
++func (d waitingDNS) Lookup(ctx context.Context, _ string, _ adapter.DNSQueryOptions) ([]netip.Addr, error) {
++	d.lookups <- ctx
++	<-ctx.Done()
++	return nil, ctx.Err()
++}
++
++func TestForwardedPeerPauseAndWake(t *testing.T) {
++	lookups := make(chan context.Context, 2)
++	ctx, cancel := context.WithCancel(context.Background())
++	ctx = service.ContextWith[adapter.NetworkManager](ctx, pauseNetwork{})
++	ctx = service.ContextWith[adapter.DNSTransportManager](ctx, pauseTransports{})
++	ctx = service.ContextWith[adapter.DNSRouter](ctx, waitingDNS{lookups: lookups})
++	ctx = pause.WithDefaultManager(ctx)
++	manager := service.FromContext[pause.Manager](ctx)
++	logger := log.NewNOPFactory().Logger()
++	scope := adapter.NewScope(ctx, logger)
++	defer scope.Close()
++	defer cancel()
++	endpoint, err := NewEndpoint(ctx, nil, logger, "test", option.WireGuardEndpointOptions{
++		PrivateKey: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)),
++		Address:    []netip.Prefix{netip.MustParsePrefix("192.0.2.2/32")},
++		Workers:    1,
++		Peers: []option.WireGuardPeer{{
++			Address:    "peer.test",
++			Port:       51820,
++			PublicKey:  base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)),
++			AllowedIPs: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")},
++		}},
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, stage := range []adapter.StartStage{adapter.StartStateInitialize, adapter.StartStateStart, adapter.StartStatePostStart} {
++		if err := endpoint.Start(stage, scope); err != nil {
++			t.Fatal(err)
++		}
++	}
++	// The TUN starts the device asynchronously. Keep forwarding until it is up.
++	forward := func() context.Context {
++		t.Helper()
++		packet := []byte{0x45, 0, 0, 28, 0, 0, 0, 0, 64, 17, 0, 0, 192, 0, 2, 2, 198, 51, 100, 1, 0, 1, 0, 2, 0, 8, 0, 0}
++		deadline := time.After(time.Second)
++		for {
++			if err := endpoint.(*Endpoint).WritePackets([][]byte{packet}); err != nil {
++				t.Fatal(err)
++			}
++			select {
++			case lookup := <-lookups:
++				if lookup.Err() != nil {
++					t.Fatal("lookup started with a canceled context")
++				}
++				return lookup
++			case <-time.After(time.Millisecond):
++			case <-deadline:
++				t.Fatal("no lookup for forwarded packet")
++			}
++		}
++	}
++	first := forward()
++	manager.NetworkPause()
++	select {
++	case <-first.Done():
++	case <-time.After(time.Second):
++		t.Fatal("pause did not cancel the forwarded peer lookup")
++	}
++	manager.NetworkWake()
++	forward()
++}
+diff --git a/transport/wireguard/endpoint.go b/transport/wireguard/endpoint.go
+index 63d1a31..cff9387 100644
+--- a/transport/wireguard/endpoint.go
++++ b/transport/wireguard/endpoint.go
+@@ -40,6 +40,8 @@ type Endpoint struct {
+ 	pause          pause.Manager
+ 	pauseCallback  *list.Element[pause.Callback]
+ 	stateAccess    sync.Mutex
++	lookupCtx      common.TypedValue[context.Context]
++	cancelLookup   context.CancelFunc
+ }
+ 
+ func NewEndpoint(options EndpointOptions) (*Endpoint, error) {
+@@ -219,6 +221,7 @@ func (e *Endpoint) Start(postStart bool) error {
+ 		domainPeers[publicKey] = &e.peers[peerIndex]
+ 	}
+ 	if len(domainPeers) > 0 {
++		e.startPeerLookups()
+ 		wgDevice.SetEndpointResolverFunc(func(publicKey device.NoisePublicKey) ([]conn.Endpoint, error) {
+ 			peer, found := domainPeers[publicKey]
+ 			if !found {
+@@ -300,6 +303,9 @@ func (e *Endpoint) Close() error {
+ 	}
+ 	e.stateAccess.Lock()
+ 	defer e.stateAccess.Unlock()
++	if e.cancelLookup != nil {
++		e.cancelLookup()
++	}
+ 	if e.device != nil {
+ 		e.device.Down()
+ 		e.device.Close()
+@@ -323,6 +329,20 @@ func (e *Endpoint) BindUpdate() error {
+ 	return e.device.BindUpdate()
+ }
+ 
++func (e *Endpoint) startPeerLookups() {
++	ctx, cancel := context.WithCancel(e.options.Context)
++	e.lookupCtx.Store(ctx)
++	e.cancelLookup = cancel
++}
++
++// PeerLookupContext follows the plain WireGuard device. Other binds supply their own context.
++func (e *Endpoint) PeerLookupContext(ctx context.Context) context.Context {
++	if lookupCtx := e.lookupCtx.Load(); lookupCtx != nil {
++		return lookupCtx
++	}
++	return ctx
++}
++
+ func (e *Endpoint) onPauseUpdated(event int) {
+ 	switch event {
+ 	case pause.EventNetworkPause, pause.EventNetworkWake:
+@@ -337,8 +357,15 @@ func (e *Endpoint) updateNetworkPause() {
+ 		return
+ 	}
+ 	if e.pause.IsNetworkPaused() {
++		// Down waits for the sender that is resolving the peer.
++		if e.cancelLookup != nil {
++			e.cancelLookup()
++		}
+ 		e.device.Down()
+ 	} else {
++		if ctx := e.lookupCtx.Load(); ctx != nil && ctx.Err() != nil {
++			e.startPeerLookups()
++		}
+ 		e.device.Up()
+ 	}
+ }
