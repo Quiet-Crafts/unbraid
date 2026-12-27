@@ -43,7 +43,7 @@ class NetMonitor(private val cm: ConnectivityManager) : ConnectivityManager.Netw
     @Volatile var network: Network? = null
         private set
     private val listener = AtomicReference<InterfaceUpdateListener?>()
-    /** Called when the phone moves to another network (not on the first one the engine gets). */
+    /** Retry blocked routes on a network move or when the current network gains validation. */
     @Volatile var onChange: (() -> Unit)? = null
     /** Called whenever the followed network handle changes (including same-interface hops and loss). */
     @Volatile var onNetworkMoved: (() -> Unit)? = null
@@ -171,17 +171,20 @@ class NetMonitor(private val cm: ConnectivityManager) : ConnectivityManager.Netw
             }
             return
         }
-        val was = confirmedInterface?.network?.networkHandle
+        val previous = confirmedInterface
+        val was = previous?.network?.networkHandle
+        val flag = NetworkCapabilities.NET_CAPABILITY_VALIDATED
+        val gained = gainedValidation(was, n.networkHandle, previous?.capabilities?.hasCapability(flag), caps.hasCapability(flag))
         // Native delivery can immediately call getInterfaces(), so publish the same row first.
         confirmedInterface = FollowedInterface(n, device, caps)
-        push(was = was, now = n.networkHandle)
+        push(was = was, now = n.networkHandle, validated = gained)
     }
 
-    /** Not [force]d: a real move to another network ([was] → [now], by Android's handle, when known), which may fix blocked routes ([onChange]). */
-    private fun push(force: Boolean = false, was: Long? = null, now: Long? = null) {
+    /** A portal sign-in can unblock a route without changing the engine's interface. */
+    private fun push(force: Boolean = false, was: Long? = null, now: Long? = null, validated: Boolean = false) {
         val l = listener.get() ?: return
         val sent = pusher.push(force) { l.updateDefaultInterface(it.first, it.second, false, false) }
-        if (!force && netMoved(sent, was, now)) onChange?.invoke()
+        if (!force && (validated || netMoved(sent, was, now))) onChange?.invoke()
         // The engine isn't told of another network on the same interface; NetBird's connections redial on it at once.
         if (sent == null && netMoved(null, was, now)) runCatching { Libbox.netbirdNetworkChanged() }
     }
@@ -248,6 +251,10 @@ internal fun own(active: Boolean, default: Link?, all: List<Link>) = choose(defa
 
 /** Whether the followed network handle changed ([was] → [now]); false when equal, including both null. */
 internal fun networkMoved(was: Long?, now: Long?): Boolean = was != now
+
+/** Only a transition on an already confirmed network. A handoff has its own retry. */
+internal fun gainedValidation(was: Long?, now: Long, before: Boolean?, after: Boolean) =
+    was == now && before == false && after
 
 /**
  * Whether a push is a move that may fix blocked routes ([NetMonitor.onChange]): another interface the engine was handed

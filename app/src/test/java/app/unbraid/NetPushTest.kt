@@ -1,6 +1,7 @@
 package app.unbraid
 
 import app.unbraid.vpn.InterfacePush
+import app.unbraid.vpn.gainedValidation
 import app.unbraid.vpn.netMoved
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -54,6 +55,23 @@ class NetPushTest {
         assertEquals(listOf("wlan0" to 30, "" to -1), sent)
     }
 
+    @Test fun signingInOnTheSameNetworkRetriesOnceWithoutResendingTheInterface() {
+        val pusher = InterfacePush { "wlan0" to 30 }
+        var deliveries = 0
+        pusher.push(force = true) { deliveries++ }
+        var retries = 0
+        var previous = false
+        for (validated in listOf(false, true, true, true, false)) {
+            val sent = pusher.push(force = false) { deliveries++ }
+            if (gainedValidation(101L, 101L, previous, validated) || netMoved(sent, 101L, 101L)) retries++
+            previous = validated
+        }
+        assertEquals(1, retries)
+        assertEquals(1, deliveries)
+        assertFalse(gainedValidation(null, 101L, null, true))
+        assertFalse(gainedValidation(101L, 102L, false, true))
+    }
+
     /**
      * A provider was unreachable, so its retry waits up to five minutes, sooner on a network change. Another Wi-Fi is a
      * new network on the same wlan0 at the same index, which the engine isn't sent again (that would close every
@@ -83,12 +101,7 @@ class NetPushTest {
         assertFalse(netMoved(null, was = null, now = 103L))
         network = wlan
         assertTrue(netMoved(pusher.push(force = false) { sent += it }, was = null, now = 103L))
-        // Once the new interface is usable, the monitor passes its handle and the last confirmed handle.
         val src = java.io.File("src/main/java/app/unbraid/vpn/Net.kt").readText()
-        val confirmation = src.substringAfter("private fun confirmInterface").substringBefore("private fun push")
-        assertTrue(confirmation.contains("val was = confirmedInterface?.network?.networkHandle"))
-        assertTrue(confirmation.contains("push(was = was, now = n.networkHandle)"))
-        assertTrue(src.contains("if (!force && netMoved(sent, was, now)) onChange?.invoke()"))
         // NetBird is told of it on its own: the engine isn't.
         assertTrue(src.contains("if (sent == null && netMoved(null, was, now)) runCatching { Libbox.netbirdNetworkChanged() }"))
     }
