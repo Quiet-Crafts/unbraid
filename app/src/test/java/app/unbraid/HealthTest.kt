@@ -79,6 +79,34 @@ class HealthTest {
         assertEquals(all to null, Health.blameWithProvider(all, all, emptySet(), { false }, { error("no eligible tunnel") }))
     }
 
+    @Test fun quickFailuresNeedOneFreshAnswerFromAnotherEligibleExit() = runBlocking {
+        val own = Route("b", ovpn = OvpnProfile("own", "client"), checkInternet = true)
+        val saved = Setup(routes = listOf(Route("a"), own, Route("c")), defaultRoute = "a", apps = mapOf("one" to "b", "two" to "c"))
+        val groups = mapOf<String?, List<String>>("A" to listOf("a"), "B" to listOf("b"), "C" to listOf("c"))
+        val failed = setOf("A")
+        val previous = checkNotNull(Health.round(null, 1, 5L, groups.mapKeys { it.key!! }, failed, saved::route))
+        val asked = mutableListOf<String>()
+        suspend fun quick(ok: Boolean, setup: Setup = saved, eligible: List<String> = listOf("A", "B", "C")): Set<String>? {
+            val (checked, down) = Health.blameWithProvider(failed, failed, emptySet(), { false }, { error("no provider proof") })
+            return down ?: Health.blameWithWitness(checked, eligible, groups, previous, setup) { asked += it; ok }
+        }
+        var streak = Health.next(Health.Streak(), false, 0)
+        for (now in listOf(10_000L, 20_000L, 60_000L)) {
+            val down = quick(true)
+            assertEquals(failed, down)
+            streak = Health.next(streak, "A" !in down.orEmpty(), now)
+        }
+        assertTrue(Health.dead(streak, 60_000L))
+        assertEquals(listOf("B", "B", "B"), asked)
+        asked.clear()
+        assertNull(quick(false))
+        assertEquals(listOf("B"), asked)
+        asked.clear()
+        val disabled = saved.copy(routes = listOf(Route("a"), own.copy(checkInternet = false), Route("c")))
+        assertNull(quick(true, disabled, listOf("A", "B")))
+        assertTrue(asked.isEmpty())
+    }
+
     @Test fun shadowsocksAttemptsSurviveAnEngineReloadButNotANetworkChange() {
         val first = SsHop("45.142.26.12", 51909, "aes-256-gcm", "mullvad")
         val next = first.copy(port = 51910)

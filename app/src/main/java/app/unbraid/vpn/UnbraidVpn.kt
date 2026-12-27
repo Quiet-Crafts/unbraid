@@ -1727,11 +1727,14 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             val gate = Semaphore(4)
             val answered = coroutineScope { attempted.map { t -> async { gate.withPermit { t to Health.reachable(t) } } }.awaitAll() }.toMap()
             val failed = attempted.filterTo(HashSet()) { answered[it] != true }
-            val (checked, down) = Health.blameWithProvider(failed, attempted, mullvadWitnessTags,
+            val (checked, judged) = Health.blameWithProvider(failed, attempted, mullvadWitnessTags,
                 direct = { Health.direct(network) }, provider = {
                     if (net.network != network || generation != checkedGeneration) false
                     else withContext(Dispatchers.IO) { Mullvad.bootstrapReachable(network.socketFactory) }
                 })
+            val down = judged ?: state.value.passed?.takeIf {
+                !regular && it.engine == engine && it.net == network.networkHandle && net.network == network && generation == checkedGeneration
+            }?.let { Health.blameWithWitness(checked, eligible, byTag, it, store.setup.value) { tag -> Health.reachable(tag) } }
             now = SystemClock.elapsedRealtime()
             if (asleep() - slept >= Health.SLEPT) { restart(now, slept = true); continue }
             val move = lock.withLock {

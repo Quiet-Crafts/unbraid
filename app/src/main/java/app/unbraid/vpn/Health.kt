@@ -126,6 +126,17 @@ object Health {
         return if (scoped.isNotEmpty() && provider()) scoped to scoped else checked to null
     }
 
+    /** An inconclusive quick round can ask one other working exit. Only a fresh answer counts, and only the
+     * original checks can lead to a move. */
+    internal suspend fun blameWithWitness(
+        checked: Set<String>, eligible: List<String>, groups: Map<String?, List<String>>,
+        passed: Passed, saved: app.unbraid.data.Setup, probe: suspend (String) -> Boolean,
+    ): Set<String>? {
+        val answering = saved.activeRoutes.filter { answered(passed, it) }.mapTo(HashSet()) { it.id }
+        val witness = eligible.firstOrNull { tag -> tag !in checked && groups[tag].orEmpty().any { it in answering } } ?: return null
+        return checked.takeIf { probe(witness) }
+    }
+
     /** Tags whose failed probes the Mullvad API can help judge. */
     internal fun mullvadWitnessTags(
         setup: app.unbraid.data.Setup,
