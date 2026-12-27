@@ -1,7 +1,9 @@
 package app.unbraid.vpn
 
 import app.unbraid.data.Addr
+import app.unbraid.data.AUTO_PROTOCOL
 import app.unbraid.data.AuthException
+import app.unbraid.data.AutoProtocol
 import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
 import app.unbraid.data.DnsRules
@@ -105,6 +107,10 @@ object LinkPicker {
 
     fun cacheKey(r: Route) = "${r.loc.provider}|${r.loc.copy(pinned = null)}|${r.loc.pinned?.let(::pinId).orEmpty()}"
 
+    /** Automatic tries WireGuard again on each network. Keep the last TCP profile through that attempt. */
+    private fun transportKey(r: Route, tcp: Boolean) =
+        if (r.loc.protocol != AUTO_PROTOCOL) cacheKey(r) else cacheKey(r) + (if (tcp) "|tcp" else "|wg")
+
     private fun serverId(s: Server) = s.ip.ifEmpty { s.host }
 
     /** A pin restored without its address is its name too: AirVPN gives every server of a country one host name. */
@@ -123,16 +129,14 @@ object LinkPicker {
         pinKey(l.provider, it) + "|" + mode
     }
 
-    /**
-     * The route's saved tunnel ([cacheKey]). A pin's is its own server's only ([pinKey]), also under the older 3.1.1 key,
-     * which a pin without its address never takes.
-     */
-    private fun saved(r: Route, last: Map<String, Link>): Link? {
-        val pin = r.loc.pinned ?: return last[cacheKey(r)]
-        val older = "${r.loc.provider}|${r.loc.copy(pinned = null)}|${serverId(pin)}"
-        // Not for a pin without its address: under 3.1.1 that key could hold another server of the same host name.
-        return listOfNotNull(cacheKey(r), older.takeIf { pin.ip.isNotEmpty() }).firstNotNullOfOrNull { k -> last[k]?.takeIf { pinKey(r.loc.provider, it.server) == pinKey(r.loc.provider, pin) } }
-    }
+    /** The route's saved tunnel for its transport. The plain record is the newest. */
+    private fun saved(r: Route, last: Map<String, Link>) = listOf(cacheKey(r), transportKey(r, AutoProtocol.of(r) == "openvpn_tcp"))
+        .firstNotNullOfOrNull { k -> last[k]?.takeIf { ofPin(r, it) && AutoProtocol.matches(r, it) } }
+
+    /** The latest details of a pinned server, whichever transport read them. */
+    private fun latest(r: Route, last: Map<String, Link>) = last[cacheKey(r)]?.takeIf { ofPin(r, it) }?.server
+
+    private fun ofPin(r: Route, l: Link) = r.loc.pinned == null || pinKey(r.loc.provider, l.server) == pinKey(r.loc.provider, r.loc.pinned)
 
     /**
      * Imported configs as they are; provider routes keep the current server if the route's location didn't change, else
@@ -190,7 +194,7 @@ object LinkPicker {
                     val previous = keep[r.id]
                     previous?.takeIf {
                         applied?.route(r.id)?.let { a -> !a.imported && a.loc == r.loc } == true && (before == now || sameProtonAccount) &&
-                            trusted(it, r, accounts, providers) && Addr.usable(it) && app.unbraid.data.AutoProtocol.matches(r, it) && disguised(setup, r, it) && sameHop(r, it)
+                            trusted(it, r, accounts, providers) && Addr.usable(it) && AutoProtocol.matches(r, it) && disguised(setup, r, it) && sameHop(r, it)
                     } ?: if (offline) throw when {
                         now == null -> AuthException("Sign in to ${provider?.name ?: r.loc.provider} for ${r.name}")
                         previous != null && (!suits(previous, r, providers) || sameProtonAccount && !trusted(previous, r, accounts, providers)) -> Unsuited()
@@ -199,7 +203,7 @@ object LinkPicker {
                         // A pinned server comes without its V2Ray hop while the provider's list can't be read: its last
                         // disguised tunnel stands in, as a cached one does for a route that isn't pinned.
                         if (r.loc.pinned == null || disguised(setup, r, l)) l
-                        else saved(r, last)?.takeIf { c -> disguised(setup, r, c) && trusted(c, r, accounts, providers) && app.unbraid.data.AutoProtocol.matches(r, c) && (c as? WgLink)?.hopEntry == null } ?: l
+                        else saved(r, last)?.takeIf { c -> disguised(setup, r, c) && trusted(c, r, accounts, providers) && (c as? WgLink)?.hopEntry == null } ?: l
                     }.also {
                         if (!Addr.usable(it)) throw Addr.refused(it.server.name)
                         if (!disguised(setup, r, it)) throw Fail("${r.name}: ${it.server.name} can't be reached through " +
@@ -266,10 +270,15 @@ object LinkPicker {
                 ?: setup.route(r.via!!)?.takeIf { !r.viaNative && it.id !in out }?.let { "${r.name} waits for ${it.name}, the route it goes through" }
             if (why != null) { out.remove(r.id); blocked[r.id] = Fail(why) }
         }
-        val remember = setup.activeRoutes.filter { !it.imported }.mapNotNull { r ->
-            (bases[r.id]?.takeIf { r.id in out } ?: out[r.id])?.takeUnless { it is WgLink && (it.ssRetryPending || it.hopEntry != null) }?.let { cacheKey(r) to it }
-        }.toMap()
-        return Result(out, remember, blocked)
+        val made = setup.activeRoutes.filter { !it.imported }.mapNotNull { r ->
+            (bases[r.id]?.takeIf { r.id in out } ?: out[r.id])?.takeUnless { it is WgLink && (it.ssRetryPending || it.hopEntry != null) }?.let { r to it }
+        }
+        fun own(r: Route, l: Link) = transportKey(r, l is OvpnLink) to l
+        // Each transport's last tunnel, and under the plain key the one with the server's latest details, as 3.9.0 reads it.
+        // A tunnel kept or used again from these records brings no news of the server.
+        val remember = made.mapNotNull { (r, _) -> last[cacheKey(r)]?.let { own(r, it) } } + made.map { (r, l) -> own(r, l) } +
+            made.mapNotNull { (r, l) -> (cacheKey(r) to l).takeIf { cacheKey(r) !in last || l !== keep[r.id] && last.values.none { it === l } } }
+        return Result(out, remember.toMap(), blocked)
     }
 
     /** Compatible routes use the held hop first, or share a fresh candidate chosen after a recent failure. */
@@ -431,8 +440,8 @@ object LinkPicker {
         val acc = accounts[p.id] ?: throw AuthException("Sign in to ${p.name} for ${r.name}")
         val pinned = r.loc.pinned
         // A pinned server starts from its last refreshed copy, so going offline never brings back older details.
-        val loc = (pinned?.takeUnless { p is app.unbraid.data.ProtonVpn }?.let { saved(r, last)?.server?.let { r.loc.copy(pinned = it) } } ?: r.loc)
-            .let { it.copy(protocol = app.unbraid.data.AutoProtocol.of(r)) }
+        val loc = (pinned?.takeUnless { p is app.unbraid.data.ProtonVpn }?.let { latest(r, last)?.let { r.loc.copy(pinned = it) } } ?: r.loc)
+            .let { it.copy(protocol = AutoProtocol.of(r)) }
         val l = try {
             again(p, r, acc, last, used) ?: if (p === Mullvad && pinned == null) {
                 val prefix = "${p.id}|"
@@ -441,7 +450,7 @@ object LinkPicker {
             } else p.connect(loc, acc)
         } catch (e: Exception) {
             if (e is AuthException || e is app.unbraid.data.NoLongerOffered || e is app.unbraid.data.Unsupported || e is Addr.Refused) throw e
-            val cached = saved(r, last)?.takeIf { trusted(it, r, accounts, providers) && app.unbraid.data.AutoProtocol.matches(r, it) && (it as? WgLink)?.hopEntry == null }
+            val cached = saved(r, last)?.takeIf { trusted(it, r, accounts, providers) && (it as? WgLink)?.hopEntry == null }
             // A cached tunnel at an address that can't be used is no fallback: the user is told to pick the server again.
             if (cached != null && !Addr.usable(cached)) throw Addr.refused(cached.server.name)
             cached ?: throw if (p is app.unbraid.data.ProtonVpn) e else if (pinned != null) Fail("${r.name}: ${pinned.name} is unreachable") else e

@@ -1,6 +1,8 @@
 package app.unbraid
 
+import app.unbraid.data.AUTO_PROTOCOL
 import app.unbraid.data.AuthException
+import app.unbraid.data.AutoProtocol
 import app.unbraid.data.Country
 import app.unbraid.data.DIRECT
 import app.unbraid.data.Disguise
@@ -8,6 +10,8 @@ import app.unbraid.data.Field
 import app.unbraid.data.Link
 import app.unbraid.data.Location
 import app.unbraid.data.NordApi
+import app.unbraid.data.OvpnLink
+import app.unbraid.data.OvpnProfile
 import app.unbraid.data.Provider
 import app.unbraid.data.Route
 import app.unbraid.data.Server
@@ -211,6 +215,73 @@ class LinkPickerTest {
         val p = Fake(listOf(a), online = false)
         val r = Route("1", Location("fake", countryCode = "NL"))
         assertEquals(a, pick(setup(r), p, mapOf(LinkPicker.cacheKey(r) to link(a))).links.getValue("1").server)
+    }
+
+    @Test fun automaticKeepsTcpThroughTheNextWireGuardAttempt() {
+        val r = Route("one", app.unbraid.data.Backup.bare(Location("airvpn", protocol = AUTO_PROTOCOL, pinned = a)))
+        val tcp = OvpnLink(a, OvpnProfile("a", "client\ndev tun\nremote ${a.ip} 443 tcp-client\n"))
+        var failure: Exception? = null
+        var listed: Server? = null
+        val air = object : Provider by Fake(listOf(a)) {
+            override val id = "airvpn"
+            override val oneKey = false
+            override fun connect(loc: Location, account: String): Link {
+                failure?.let { throw it }
+                // The list is offline on restart. WireGuard has only the pin the picker supplies.
+                return if (loc.protocol == "openvpn_tcp") tcp else link(checkNotNull(listed ?: loc.pinned))
+            }
+        }
+        val accounts = mapOf(air.id to "acc")
+        fun pick(last: Map<String, Link>, keep: Map<String, Link> = emptyMap()) =
+            LinkPicker.pick(setup(r), keep, setup(r).takeIf { keep.isNotEmpty() }, accounts, accounts, last) { air }
+        try {
+            AutoProtocol.toTcp(r.id)
+            val first = pick(emptyMap()).remember
+            val legacy = mapOf(LinkPicker.cacheKey(r) to tcp)
+            AutoProtocol.reset()
+            assertEquals(link(a), pick(legacy).links[r.id])
+            assertTrue(pick(legacy.mapValues { tcp.copy(server = b) }).links.isEmpty())
+            val wireGuard = pick(first).remember
+            assertEquals(link(a), wireGuard[LinkPicker.cacheKey(r)]) // where 3.9.0 looks
+            failure = java.net.SocketTimeoutException()
+            assertTrue(pick(first).links.isEmpty())
+            assertTrue(pick(legacy).links.isEmpty())
+            assertTrue(pick(mapOf(LinkPicker.cacheKey(r) to link(a))).links[r.id] is WgLink)
+            val both = first + wireGuard
+            assertTrue(pick(both).links[r.id] is WgLink)
+            AutoProtocol.toTcp(r.id)
+            assertEquals(tcp, pick(both).links[r.id])
+            assertTrue(pick(first.mapValues { tcp.copy(server = b) }).links.isEmpty())
+            assertTrue(pick(first.mapValues { tcp.copy(profile = tcp.profile.copy(config = "remote 127.0.0.1 443 tcp-client\n")) }).links.isEmpty())
+            failure = AuthException("Device removed")
+            assertTrue(pick(both).blocked[r.id] is AuthException)
+            failure = app.unbraid.data.NoLongerOffered(a)
+            assertTrue(pick(both).blocked[r.id] is app.unbraid.data.NoLongerOffered)
+            // The only record 3.9.0 left is TCP's: it stays after a round of WireGuard.
+            AutoProtocol.reset()
+            failure = null
+            val updated = legacy + pick(legacy).remember
+            // The server moved to another address and only one transport's round learned it.
+            val moved = a.copy(ip = b.ip)
+            assertEquals(link(moved), pick(both + first.mapValues { tcp.copy(server = moved) }).links[r.id])
+            val known = both + mapOf(LinkPicker.cacheKey(r) to link(moved), LinkPicker.cacheKey(r) + "|wg" to link(moved))
+            AutoProtocol.toTcp(r.id)
+            failure = java.net.SocketTimeoutException()
+            assertEquals(tcp, pick(updated).links[r.id])
+            val reused = pick(known)
+            assertEquals(tcp, reused.links[r.id])
+            assertEquals(link(moved), (known + reused.remember)[LinkPicker.cacheKey(r)])
+            // Kept on the next change, it still says nothing new.
+            assertEquals(link(moved), (known + pick(known, mapOf(r.id to tcp.copy())).remember)[LinkPicker.cacheKey(r)])
+            // 3.9.0 wrote only the plain record since.
+            AutoProtocol.reset()
+            assertEquals(link(moved), pick(both + (LinkPicker.cacheKey(r) to link(moved))).links[r.id])
+            // Another route, on WireGuard by choice, learned the new address first.
+            failure = null
+            listed = moved
+            val other = LinkPicker.cacheKey(r.copy(loc = r.loc.copy(protocol = null)))
+            assertEquals(link(moved), pick(both + (other to link(moved))).remember[LinkPicker.cacheKey(r)])
+        } finally { AutoProtocol.reset() }
     }
 
     @Test fun anUntrustedCachedTunnelIsNotReused() {
