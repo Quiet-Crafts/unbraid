@@ -1,0 +1,18 @@
+Changes to sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de (GPL-3.0-or-later),
+made by the unbraid authors on 2026-12-27:
+Use a 16 KiB first view for TUN reads and keep the full 65,535 bytes available.
+
+diff --git a/tun_linux_gvisor.go b/tun_linux_gvisor.go
+index 65e7ff4..5757854 100644
+--- a/tun_linux_gvisor.go
++++ b/tun_linux_gvisor.go
+@@ -18,7 +18,8 @@ import (
+ )
+ 
+ func init() {
+-	fdbased.BufConfig = []int{65535}
++	// Keep a normal Android TUN packet in one pooled view and retain full read capacity.
++	fdbased.BufConfig = []int{16384, 65535 - 16384}
+ }
+ 
+ var _ GVisorTun = (*NativeTun)(nil)
