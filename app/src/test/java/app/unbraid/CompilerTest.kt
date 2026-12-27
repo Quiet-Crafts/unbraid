@@ -1749,6 +1749,45 @@ class CompilerTest {
         assertTrue(used.contains("dns-ovpn-r-a"))
     }
 
+    @Test fun serverCheckOnlyLetsItsLoopbackUserReachTheChosenServer() {
+        val relay = Manual.parseRelay("vless://12345678-1234-4234-8234-1234567890ab@relay.example:443?security=tls&type=ws")
+        val s = OwnServer("one", relay = relay)
+        val json = Compiler.serverCheck(s, Filter(), 22331 to "test", "/tmp/check.db")
+        val c = Json.parseToJsonElement(json).jsonObject
+        val proxy = c.getValue("inbounds").jsonArray.single().jsonObject
+        assertEquals("mixed", proxy.str("type"))
+        assertEquals("127.0.0.1", proxy.str("listen"))
+        assertEquals("22331", proxy.str("listen_port"))
+        val user = proxy.getValue("users").jsonArray.single().jsonObject
+        assertEquals("test", user.str("password"))
+        assertEquals(Compiler.CHECK, user.str("username"))
+        assertEquals(mapOf(Compiler.CHECK to "dns-r-check"), Compiler.probeDns(json))
+        assertEquals(Compiler.CHECK, c.dnsServer("dns-r-check").str("detour"))
+        assertFalse("fake" in c.dnsServers())
+        assertEquals(Compiler.CHECK, c["route"]!!.jsonObject.str("final"))
+        val rules = c.rules()
+        assertEquals(listOf("resolve", Compiler.CHECK, "reject"), rules.map { it.str("action") ?: it.str("outbound") })
+        assertTrue(rules.take(2).all { it.str("inbound") == Compiler.PROBE })
+        assertEquals("true", c["log"]!!.jsonObject.str("disabled"))
+        assertEquals("/tmp/check.db", c["experimental"]!!.jsonObject["cache_file"]!!.jsonObject.str("path"))
+        val outbound = c["outbounds"]!!.jsonArray.single { it.jsonObject.str("tag") == Compiler.CHECK }
+        assertEquals(JsonObject(Manual.relayOutbound(Compiler.CHECK, relay) + ("domain_resolver" to serverResolver)), outbound)
+        assertThrows(IllegalArgumentException::class.java) { Compiler.serverCheck(s.copy(keyless = true), Filter(), 1 to "test", "check") }
+        assertThrows(IllegalArgumentException::class.java) { Compiler.serverCheck(OwnServer("p", socks5 = socks.socks5), Filter(), 1 to "test", "check") }
+    }
+
+    @Test fun serverChecksKeepJunkPacketsPushedDnsAndTheRouteFilter() {
+        fun check(s: OwnServer, filter: Filter = Filter()) =
+            Json.parseToJsonElement(Compiler.serverCheck(s, filter, 22331 to "test", "/tmp/check.db")).jsonObject
+        val wg = OwnServer("wg", wg = Nord.peer(sv("wg"), key), junkPackets = true)
+        val c = check(wg, Filter("quad9", routes = true))
+        assertEquals(JsonPrimitive(5), c["endpoints"]!!.jsonArray.single().jsonObject["junk"])
+        assertEquals("dns.quad9.net", c.dnsServer("dns-r-check")["tls"]!!.jsonObject.str("server_name"))
+        assertEquals(Compiler.CHECK, c.dnsServer("dns-r-check").str("detour"))
+        val ovpn = check(OwnServer("ovpn", ovpn = ovpnRoute("one", "user").ovpn))
+        assertEquals(Compiler.CHECK, ovpn.dnsServer("dns-ovpn-r-check").str("endpoint"))
+    }
+
     @Test fun serverLinksShareOnlyTheSameTransportAndSecurity() {
         val link = "vless://12345678-1234-4234-8234-1234567890ab@relay.example:443?security=tls&type=ws&fp=chrome&path=/one"
         val p = Manual.parseRelay(link)

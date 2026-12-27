@@ -12,6 +12,7 @@ import app.unbraid.data.Home
 import app.unbraid.data.Link
 import app.unbraid.data.Manual
 import app.unbraid.data.OvpnLink
+import app.unbraid.data.OwnServer
 import app.unbraid.data.Socks5Link
 import app.unbraid.data.RelayLink
 import app.unbraid.data.RelayProfile
@@ -223,6 +224,34 @@ object Compiler {
      * tunnel; the password is random per connection, so no other app on the phone can use it.
      */
     const val PROBE = "probe"
+
+    internal const val CHECK = "r-check"
+
+    /** One saved server with its usual transport and DNS. Only the authenticated loopback check can enter it. */
+    internal fun serverCheck(s: OwnServer, filter: app.unbraid.data.Filter, probe: Pair<Int, String>, cache: String): String {
+        require(!s.keyless && s.socks5 == null && cache.isNotEmpty())
+        val r = Route("check", wg = s.wg, ovpn = s.ovpn, ss = s.ss, relay = s.relay, own = s.id)
+        require(r.imported)
+        val setup = Setup(listOf(r), r.id, servers = listOf(s), prefs = app.unbraid.data.Prefs(lan = false, filter = filter))
+        val links = LinkPicker.pick(setup, emptyMap(), null, emptyMap(), emptyMap(), emptyMap(), offline = true) { null }.links
+        val input = Input(setup, LinkPicker.ported(setup, links, emptyMap()), "", true, "", cache, probe = probe)
+        val config = Json.parseToJsonElement(compile(input)).jsonObject
+        val proxy = config.getValue("inbounds").jsonArray.single { it.jsonObject["tag"] == JsonPrimitive(PROBE) }.jsonObject
+        // Debug builds have a Direct test user too. Keep only the one for this server, and reject everything else.
+        val user = proxy.getValue("users").jsonArray.single { it.jsonObject["username"] == JsonPrimitive(CHECK) }
+        val dns = config.getValue("dns").jsonObject
+        val resolvers = dns.getValue("servers").jsonArray.filterNot { it.jsonObject["type"] == JsonPrimitive("fakeip") }
+        val route = config.getValue("route").jsonObject
+        val rules = route.getValue("rules").jsonArray.filter { it.jsonObject["auth_user"] == arr(CHECK) }
+        require(rules.size == 2 && rules.first().jsonObject["action"] == JsonPrimitive("resolve") && rules.last().jsonObject["outbound"] == JsonPrimitive(CHECK))
+        return JsonObject(config + mapOf(
+            "log" to obj("disabled" to true),
+            "dns" to JsonObject(dns - "rules" + ("servers" to JsonArray(resolvers))),
+            "inbounds" to JsonArray(listOf(JsonObject(proxy + ("users" to JsonArray(listOf(user)))))),
+            "route" to JsonObject(route + ("rules" to JsonArray(rules + obj("action" to "reject")))),
+            "experimental" to buildJsonObject { put("cache_file", obj("enabled" to true, "path" to cache)) },
+        )).toString()
+    }
 
     /** Platform owner label for an assigned app whose signing identity changed since the config was compiled. */
     internal const val UNVERIFIED_OWNER = "@unverified"
