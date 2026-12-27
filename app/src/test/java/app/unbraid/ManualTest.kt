@@ -104,6 +104,34 @@ class ManualTest {
         rejects("support-x25519mlkem768") { Manual.parseRelay("$base${settings.replace("firefox", "edge")}&support-x25519mlkem768=true") }
     }
 
+    @Test fun vlessAcceptsExplicitXudpAsTheDefault() {
+        val link = "$vless&security=tls"
+        val explicit = "$link&packetEncoding=xudp"
+        val plain = Manual.parseRelay(link)
+        val marked = Manual.parseRelay(explicit)
+        assertEquals(plain, marked)
+        assertEquals(Manual.relayOutbound("a", plain), Manual.relayOutbound("a", marked))
+        rejects("Repeated packetEncoding") { Manual.parseRelay("$explicit&packetEncoding=xudp") }
+        for (value in listOf("", "packetaddr")) {
+            rejects("packetEncoding") { Manual.parseRelay("$link&packetEncoding=$value") }
+        }
+        rejects("packetEncoding") { Manual.parseRelay("trojan://test@server.test:443?packetEncoding=xudp") }
+        rejects("packetEncoding") { Manual.parseRelay("vmess://$id@server.test:443?security=tls&packetEncoding=xudp") }
+    }
+
+    @Test fun hiddifyMarkerIsOptionalOnServerUris() {
+        for (link in listOf(
+            "trojan://pass@127.0.0.1:443/?sni=server.test&security=tls&alpn=h2%2Chttp%2F1.1&type=tcp&headerType=none",
+            "$vless&security=reality&pbk=${"a".repeat(42)}A&sid=1234&type=tcp&flow=xtls-rprx-vision"
+        )) {
+            val marked = link.replace("?", "?hiddify=1&")
+            assertEquals(Manual.parseRelay(link), Manual.parseRelay(marked))
+            rejects("hiddify") { Manual.parseRelay("$marked&hiddify=1") }
+            rejects("hiddify") { Manual.parseRelay("$link&hiddify=2") }
+            rejects("insecure") { Manual.parseRelay("$marked&insecure=true") }
+        }
+    }
+
     @Test fun oneLinkWithAUtf8Signature() {
         for (link in listOf("$vless&security=tls", "trojan://test@server.test:443",
             vmess("""{"add":"server.test","port":443,"id":"$id","tls":"tls"}"""))) {
@@ -124,6 +152,24 @@ class ManualTest {
         assertEquals("VLESS", Manual.parseRelay("$base#$id").name)
         for (bad in listOf("unknown=", "host=&host=x", "allowInsecure=1", "insecure=true", "pcs=pin", "vcn=x", "ech=x")) {
             rejects(bad.substringBefore('=')) { Manual.parseRelay("$base&$bad#private") }
+        }
+    }
+
+    @Test fun panelCommentsAndHeartbeatDoNotChangeTheConnection() {
+        for (scheme in listOf("vless", "trojan", "vmess")) {
+            val base = "$scheme://$id@server.test:443?security=tls"
+            fun out(query: String) = Manual.relayOutbound("a", Manual.parseRelay("$base&$query"))
+            val ws = "type=ws&host=edge.test&path=/chat"
+            assertEquals(out(ws), out("$ws&heartbeatPeriod=30&comment=test&remarks=Home&spx=/&spiderX=/"))
+            assertEquals(out("type=tcp"), out("type=raw&headerType=none&host=edge.test&path=/unused&serviceName=test&remark=Home"))
+            rejects("headerType") { out("type=tcp&headerType=http&path=/chat") }
+            rejects("heartbeatPeriod") { out("$ws&heartbeatPeriod=30&heartbeatPeriod=45") }
+        }
+        val fields = """"add":"server.test","port":443,"id":"$id","net":"ws","host":"edge.test","path":"/chat","tls":"tls""""
+        val plain = Manual.parseRelay(vmess("{$fields}"))
+        for (ping in listOf("30", "\"30\"")) {
+            val json = """{$fields,"heartbeatPeriod":$ping,"comment":"test","spiderX":"/"}"""
+            assertEquals(plain, Manual.parseRelay(vmess(json)))
         }
     }
 
@@ -156,6 +202,7 @@ class ManualTest {
             "transport":{"type":"ws","path":"/test","headers":{"Host":"server.test"}}}"""), ws)
         write("vless-ws", "r-a", outbound = ws)
         assertEquals(ws, out("type=ws&path=/test&host=server.test&fp="))
+        assertEquals(ws, out("type=websocket&path=/test"))
         assertEquals("cdn.test", out("type=ws&host=cdn.test").obj("transport").obj("headers").str("Host"))
         assertEquals("android", out("fp=android").obj("tls").obj("utls").str("fingerprint"))
         for (fp in listOf("android", "randomized")) {
@@ -164,6 +211,10 @@ class ManualTest {
             rejects("fp") { out("fp=$fp&type=grpc") }
         }
         rejects("authority") { out("type=grpc&authority=other.test") }
+        assertEquals(out("type=grpc"), out("type=grpc&authority=server.test%3A443"))
+        for (mode in listOf("multi", "multigun", "guna")) {
+            rejects("mode") { out("type=grpc&mode=$mode&authority=other.test") }
+        }
         val grpc = out("type=grpc&serviceName=test&mode=gun&fp=firefox&alpn=h2")
         assertEquals("test", grpc.obj("transport").str("service_name"))
         assertEquals("firefox", grpc.obj("tls").obj("utls").str("fingerprint"))
@@ -178,6 +229,33 @@ class ManualTest {
         assertEquals("/a%25", out("type=httpupgrade&path=/a%25").obj("transport").str("path"))
         assertEquals("/a%2Fb", out("type=ws&path=/a%252Fb").obj("transport").str("path"))
         assertNull(out("type=tcp")["transport"])
+    }
+
+    @Test fun panelAlpnListsAreNarrowedToTheTransport() {
+        val alpn = "h2%2Chttp%2F1.1"
+        for (scheme in listOf("vless", "trojan", "vmess")) {
+            for ((type, expected) in listOf("ws" to "http/1.1", "httpupgrade" to "http/1.1", "grpc" to "h2")) {
+                val uri = "$scheme://$id@127.0.0.1:443?security=tls&sni=server.test&type=$type"
+                val out = Manual.relayOutbound("a", Manual.parseRelay("$uri&alpn=$alpn"))
+                assertEquals(listOf(expected), out.obj("tls").strings("alpn"))
+                assertEquals(type, out.obj("transport").str("type"))
+                rejects("alpn") { Manual.parseRelay("$uri&alpn=" + if (type == "grpc") "http/1.1" else "h2") }
+            }
+        }
+    }
+
+    @Test fun http2KeepsItsOwnHostListAndPath() {
+        val query = "host=cdn.test%2Cedge.test&path=%2Ftest&alpn=h2&security=tls"
+        val p = Manual.parseRelay("$vless&type=http&$query")
+        val out = Manual.relayOutbound("a", p)
+        assertEquals("HTTP/2", p.transport)
+        assertEquals("http", out.obj("transport").str("type"))
+        assertEquals("/test", out.obj("transport").str("path"))
+        assertEquals(listOf("cdn.test", "edge.test"), out.obj("transport").strings("host"))
+        assertEquals(out, Manual.relayOutbound("a", Manual.parseRelay("$vless&type=h2&$query")))
+        write("vless-http2", "a", outbound = out)
+        rejects("headerType") { Manual.parseRelay("$vless&type=tcp&headerType=http&$query") }
+        rejects("alpn") { Manual.parseRelay("$vless&type=http&security=tls&alpn=http%2F1.1") }
     }
 
     @Test fun tlsNameWithoutAnExplicitSni() {
@@ -200,7 +278,7 @@ class ManualTest {
             rejects(type) { Manual.parseRelay("$vless&type=$type&security=tls") }
             rejects("Proxy server") { Manual.parseRelay("$vless&type=$type&security=tls") }
         }
-        for (key in listOf("encryption", "security", "flow", "allowInsecure", "type", "fp", "pbk", "sid", "serviceName", "path", "spx", "other")) {
+        for (key in listOf("encryption", "security", "flow", "allowInsecure", "type", "fp", "pbk", "sid", "other")) {
             val text = "vless://$id@relay.example:443?" + (if (key == "security") "" else "security=tls&") + "$key=private-value#private-name"
             val error = runCatching { Manual.parseRelay(text) }.exceptionOrNull()!!
             assertTrue(error.message!!.contains(key))
@@ -266,6 +344,12 @@ class ManualTest {
             write("${profile.protocol}-reality", "a", outbound = out)
         }
         assertEquals(Manual.relayOutbound("a", uri), Manual.relayOutbound("a", vm))
+        for (scheme in listOf("vless", "trojan", "vmess")) {
+            val link = "$scheme://$id@127.0.0.1:443?$suffix"
+            fun out(value: String) = Manual.relayOutbound("a", Manual.parseRelay(value))
+            assertEquals(out(link), out("$link&alpn=h2%2Chttp%2F1.1"))
+            rejects("alpn") { out("$link&alpn=http%2F1.1") }
+        }
         rejects("pqv") { Manual.parseRelay(vmess(json.dropLast(1) + ""","pqv":"required"}""")) }
         rejects("flow") { Manual.parseRelay("trojan://pass@127.0.0.1:443?$suffix&flow=xtls-rprx-vision") }
     }
@@ -295,6 +379,23 @@ class ManualTest {
         rejects("encryption") { Manual.parseRelay("$uri&encryption=none") }
     }
 
+    @Test fun hiddifyVmessTcpUsesNoHttpHeader() {
+        val fields = """"v":"2","add":"127.0.0.1","port":443,"id":"$id","aid":0,"scy":"auto","net":"tcp",
+            "type":"none","host":"cdn.test","path":"/panel","alpn":"h2,http/1.1","sni":"server.test","fp":"chrome""""
+        fun out(extra: String) = Manual.relayOutbound("a", Manual.parseRelay(vmess("{$fields,$extra}")))
+        val tls = out("\"tls\":\"tls\"")
+        val implicit = fields.replace(""""net":"tcp",""", "")
+        assertEquals(tls, Manual.relayOutbound("a", Manual.parseRelay(vmess("""{$implicit,"tls":"tls"}"""))))
+        assertNull(tls["transport"])
+        assertEquals(listOf("h2", "http/1.1"), tls.obj("tls").strings("alpn"))
+        val key = "a".repeat(42) + "A"
+        val reality = out(""""tls":"reality","pbk":"$key","sid":"12ab"""")
+        assertEquals(key, reality.obj("tls").obj("reality").str("public_key"))
+        assertNull(reality.obj("tls")["alpn"])
+        rejects("fm") { out(""""tls":"tls","fm":{"tcp":[]}""") }
+        rejects("headerType") { Manual.parseRelay(vmess("""{$fields,"tls":"tls"}""".replace("none", "http"))) }
+    }
+
     @Test fun vmessJsonOverTls() {
         val json = """{"v":"2","ps":"private: label","add":"127.0.0.1","port":443,"id":"$id","aid":"0","scy":"auto",
             "net":"ws","type":"none","host":"server.test","path":"/test","tls":"tls","sni":"","alpn":"","fp":""}"""
@@ -317,6 +418,9 @@ class ManualTest {
         val home = Manual.parseRelay(vmess(marzban))
         assertEquals("Home", home.name)
         assertEquals("test", Manual.relayOutbound("a", home).obj("transport").str("service_name"))
+        val authority = marzban.replace("\"host\":\"\"", "\"host\":\"server.test:443\"")
+        assertEquals(Manual.relayOutbound("a", home), Manual.relayOutbound("a", Manual.parseRelay(vmess(authority))))
+        rejects("authority") { Manual.parseRelay(vmess(authority.replace("server.test:443", "other.test"))) }
         assertEquals(home, Manual.parseRelay(vmess(marzban.dropLast(1) + ""","allowInsecure":false,"insecure":0,"authority":""}""")))
     }
 

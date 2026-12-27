@@ -700,7 +700,8 @@ object Manual {
         if (protocol == "vmess") {
             require("scy" !in opts) { "Use encryption instead of scy in a VMess URI" }
             opts.remove("encryption")?.let { opts["scy"] = it }
-        }
+        } else opts.remove("hiddify", "1")
+        if (protocol == "vless") opts.remove("packetEncoding", "xudp") // sing-box's VLESS default
         val fallback = when (protocol) { "trojan" -> "Trojan"; "vmess" -> "VMess"; else -> "VLESS" }
         val name = relayName(unpercent(fragment), credential, fallback, opts["pbk"])
         return RelayProfile(name, protocol, server, endpoint.substringAfterLast(':').toInt(), credential, relayOptions(opts))
@@ -716,6 +717,7 @@ object Manual {
         require(obj != null) { "Invalid VMess JSON" }
         // Panels include nested transport settings for XHTTP.
         (obj["net"] as? JsonPrimitive)?.content?.let { checkTransport(it) }
+        require("fm" !in obj) { "Unsupported VMess FinalMask (fm)" }
         // A flat object has one colon outside strings per field. JsonObject alone keeps the last value of a repeated key.
         var quoted = false
         var escape = false
@@ -727,8 +729,9 @@ object Manual {
             !quoted && c == ':' -> fields++
         }
         require(fields == obj.size) { "Repeated or nested VMess field" }
-        val values = relayOptions(obj.mapValues { (key, value) ->
-            require(value is JsonPrimitive && (value.isString || key in setOf("v", "port", "aid") && value.content.all(Char::isDigit) ||
+        // In VMess JSON type is the header, even when the transport is omitted.
+        val values = relayOptions(obj.mapValuesTo(mutableMapOf("net" to "tcp")) { (key, value) ->
+            require(value is JsonPrimitive && (value.isString || key in setOf("v", "port", "aid", "heartbeatPeriod") && value.content.all(Char::isDigit) ||
                 key in setOf("allowInsecure", "insecure") && value.content in setOf("false", "true", "0", "1"))) {
                 "Invalid VMess ${parameter(key, (obj["id"] as? JsonPrimitive)?.content.orEmpty())}"
             }
@@ -742,7 +745,7 @@ object Manual {
         val port = values.remove("port")?.takeIf { it.all(Char::isDigit) }?.toIntOrNull()
         require(port != null && port in 1..65535) { "Invalid VMess port" }
         val id = values.remove("id").orEmpty()
-        val net = values.remove("net") ?: "tcp"
+        val net = checkNotNull(values.remove("net"))
         val opts = mutableMapOf("type" to net, "security" to values.remove("tls").orEmpty())
         fun take(key: String, asKey: String = key) {
             values.remove(key)?.takeIf { it.isNotEmpty() }?.let { opts[asKey] = it }
@@ -751,9 +754,11 @@ object Manual {
         if (opts["security"] == "reality") {
             take("pbk")
             take("sid")
-            values.remove("spx") // Xray's crawler only.
         }
-        if (net == "grpc") require(values.remove("mode") in listOf(null, "gun")) { "Unsupported gRPC mode" }
+        if (net == "grpc") {
+            require(values.remove("mode") in listOf(null, "gun")) { "Unsupported gRPC mode" }
+            take("authority")
+        }
         take("path", if (net == "grpc") "serviceName" else "path")
         val type = values.remove("type")
         if (!type.isNullOrEmpty() && type != "none") opts[if (net == "grpc") "mode" else "headerType"] = type
@@ -773,8 +778,13 @@ object Manual {
         when {
             value.isEmpty() && key in EMPTY_FIELDS -> true
             key == "allowInsecure" || key == "insecure" -> value == "0" || value == "false"
-            opts["security"] != "reality" -> false
+            key == "comment" || key == "remark" || key == "remarks" -> true
+            key == "heartbeatPeriod" -> true // Optional WebSocket pings.
+            // TCP without a request header never uses the panel's HTTP or gRPC defaults.
+            (key == "host" || key == "path" || key == "serviceName") &&
+                (opts["net"] ?: opts["type"]) in listOf(null, "tcp", "raw") -> true
             key == "spx" || key == "spiderX" -> true // Xray's crawler only.
+            opts["security"] != "reality" -> false
             // These uTLS fingerprints already send a hybrid key share.
             key == "support-x25519mlkem768" -> value == "true" && opts["fp"].orEmpty() in listOf("", "chrome", "firefox", "safari")
             else -> false
@@ -800,9 +810,14 @@ object Manual {
         WgConf.checkEndpoint(if (':' in p.server) "[${p.server}]:${p.port}" else "${p.server}:${p.port}")
         val opts = p.options.toMutableMap()
         require(opts.entries.sumOf { it.key.length + it.value.length } <= MAX_LINK) { "That server link is too long" }
-        val type = opts.remove("type") ?: "tcp"
+        val type = when (val network = opts.remove("type")) {
+            null -> "tcp"
+            "h2" -> "http"
+            "websocket" -> "ws"
+            else -> network
+        }
         checkTransport(type)
-        require(type in setOf("tcp", "raw", "ws", "grpc", "httpupgrade")) {
+        require(type in setOf("tcp", "raw", "ws", "grpc", "httpupgrade", "http")) {
             if (vmess) "Unsupported VMess transport (net)" else "Unsupported transport type"
         }
         require(opts.remove("headerType") in listOf(null, "none")) { "Unsupported headerType" }
@@ -815,6 +830,7 @@ object Manual {
             if (vmess) "VMess security (tls) must be TLS or REALITY" else "${p.kind} security must be TLS or REALITY"
         }
         val tcp = type == "tcp" || type == "raw"
+        val http2 = type == "grpc" || type == "http"
         require(!reality || tcp || type == "grpc") { "REALITY needs TCP or gRPC" }
         put("type", p.protocol)
         put("tag", tag)
@@ -838,11 +854,13 @@ object Manual {
                 if (flow.isNotEmpty()) put("flow", flow)
             }
         }
-        val host = if (type == "ws" || type == "httpupgrade") opts.remove("host") else null
-        require(host == null || WgConf.hostname(host)) { "Invalid host" }
+        val host = if (!tcp && type != "grpc") opts.remove("host") else null
+        val hosts = if (type == "http") host?.split(',') else null
+        require(host == null || (hosts ?: listOf(host)).all(WgConf::hostname)) { "Invalid host" }
         val sni = opts.remove("sni") ?: when {
             reality -> p.server
             host != null && TLS_DOMAIN.matches(host) -> host
+            hosts != null -> p.server
             TLS_DOMAIN.matches(p.server) -> p.server
             else -> host ?: p.server
         }
@@ -853,13 +871,17 @@ object Manual {
             val fp = opts.remove("fp") ?: "chrome"
             require(fp in FINGERPRINTS) { "Unsupported fp (TLS fingerprint)" }
             require(fp != "android" || !reality) { "This fp can't be used with REALITY" }
-            require(fp !in setOf("android", "randomized") || type != "grpc" && "alpn" !in opts) { "This fp can't be used with gRPC or alpn" }
+            require(fp !in setOf("android", "randomized") || !http2 && "alpn" !in opts) { "This fp can't be used with HTTP/2, gRPC or alpn" }
             putJsonObject("utls") { put("enabled", true); put("fingerprint", fp) }
+            // These REALITY presets already advertise the panel's default list.
+            if (reality && fp in listOf("chrome", "firefox", "safari")) opts.remove("alpn", "h2,http/1.1")
             opts.remove("alpn")?.let {
                 val protocols = it.split(',')
+                // Panels advertise the server's list. Offer only protocols this transport can speak.
+                val required = if (http2) "h2" else "http/1.1"
                 require(!reality && protocols.all { a -> a == "h2" || a == "http/1.1" } &&
-                    (tcp || it == if (type == "grpc") "h2" else "http/1.1")) { "Unsupported alpn for this transport" }
-                putJsonArray("alpn") { protocols.forEach { a -> add(a) } }
+                    (tcp || required in protocols)) { "Unsupported alpn for this transport" }
+                putJsonArray("alpn") { if (tcp) protocols.forEach { a -> add(a) } else add(required) }
             }
             if (reality) {
                 val key = opts.remove("pbk").orEmpty()
@@ -873,6 +895,10 @@ object Manual {
             put("type", type)
             if (type == "grpc") {
                 require(opts.remove("mode") in listOf(null, "gun")) { "Unsupported gRPC mode" }
+                // The built-in gRPC client always sends the TLS name and port.
+                val authority = if (':' in sni) "[$sni]:${p.port}" else "$sni:${p.port}"
+                require(opts.remove("authority") in listOf(null, authority)) { "Unsupported gRPC authority" }
+                if (vmess) require(opts.remove("host") in listOf(null, authority)) { "Unsupported gRPC host (authority)" }
                 val service = opts.remove("serviceName").orEmpty()
                 require(service.matches(Regex("[A-Za-z0-9_.-]*"))) { "Unsupported gRPC serviceName" }
                 put("service_name", service)
@@ -894,6 +920,7 @@ object Manual {
                     runCatching { unpercent(path) }.isSuccess) { "Unsupported path" }
                 put("path", path)
                 if (type == "ws") putJsonObject("headers") { put("Host", host ?: if (':' in sni) "[$sni]" else sni) }
+                else if (hosts != null) putJsonArray("host") { hosts.forEach { add(it) } }
                 else if (host != null) put("host", host)
             }
         }

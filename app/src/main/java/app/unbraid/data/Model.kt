@@ -117,7 +117,8 @@ data class RelayProfile(
     val kind get() = when (protocol) { "trojan" -> "Trojan"; "vmess" -> "VMess"; else -> "VLESS" }
     val code get() = when (protocol) { "trojan" -> "TR"; "vmess" -> "VM"; else -> "VL" }
     val transport get() = when (options["type"]) {
-        "ws" -> "WebSocket"
+        "http", "h2" -> "HTTP/2"
+        "ws", "websocket" -> "WebSocket"
         "grpc" -> "gRPC"
         "httpupgrade" -> "HTTPUpgrade"
         else -> "TCP"
