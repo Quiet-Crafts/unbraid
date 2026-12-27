@@ -232,6 +232,7 @@ internal fun tailnetRuleLine(
     reported: String? = vpn.tsSuffix, unusable: Set<String> = unusableRoutes(setup, vpn),
 ): String {
     val magic = Compiler.tsSuffix(reported)
+    val domains = Compiler.tsDomains(setup.home, reported)
     val own = setup.prefs.dnsRules.filter { Sites.under(route.names, it.names) }.maxByOrNull { it.names.length }
     return when {
         !setup.home.tailscale -> "Not used while Reach your tailnet is off"
@@ -239,7 +240,8 @@ internal fun tailnetRuleLine(
         route.names == "." -> "Not applied: $APP doesn't override all DNS"
         TsDns.isReverse(route.names) && route.servers.isNotEmpty() -> TAILNET_REVERSE
         !route.applies -> notApplied(route.names) ?: TS_ALREADY
-        Compiler.tsDomains(setup.home, reported).any { Sites.under(route.names, it) } ->
+        Compiler.nbCoversGroup(setup, route.names, reported) -> NB_ALREADY
+        domains.any { Sites.under(route.names, it) } ->
             if (route.servers.isEmpty()) "${ANSWERED}Tailscale · ${liveState("ts", setup, vpn)}" else TS_ALREADY
         own != null -> "Your rule for ${own.names} is used instead"
         Sites.under(route.names, "ts.net") -> TS_ALREADY
@@ -304,12 +306,14 @@ internal fun netbirdRuleLine(
     val own = setup.prefs.dnsRules.filter { Sites.under(route.names, it.names) }.maxByOrNull { it.names.length }
     val ts = tailnet.firstOrNull { Sites.under(route.names, it.names) }
     val carved = DnsRules.carved(setup, vpn.tsSuffix)
+    val domains = Compiler.tsDomains(setup.home, vpn.tsSuffix)
     return when {
         !setup.home.netbird -> "Not used while Reach your NetBird network is off"
         !setup.prefs.netbirdDns -> "Not used: the switch is off"
         TsDns.isReverse(route.names) -> TAILNET_REVERSE
         !route.applies -> notApplied(route.names) ?: "Not applied: many unrelated websites share this ending"
-        setup.home.tailscale && Compiler.tsDomains(setup.home, vpn.tsSuffix).any { Sites.under(route.names, it) } -> TS_ALREADY
+        route.servers.isNotEmpty() && Compiler.nbCoversGroup(setup, route.names, vpn.tsSuffix) -> NB_ALREADY
+        setup.home.tailscale && domains.any { Sites.under(route.names, it) } -> TS_ALREADY
         own != null -> "Your rule for ${own.names} is used instead"
         ts != null && (carved == null || !Sites.under(route.names, carved)) -> "Your tailnet's rule for ${ts.names} is used instead"
         setup.home.nbRefused && !setup.home.nbLoginRefused(vpn.nb) -> "Refused until NetBird connects"
@@ -363,9 +367,15 @@ internal fun deleteTakeoverNote(
     }
 }
 
-/** The tailnet's rules after yours and NetBird's, as [DnsRules.all] runs them for [setup] now. */
-private fun tailnetRules(setup: Setup, vpn: VpnState, unusable: Set<String> = unusableRoutes(setup, vpn)) =
+/** The tailnet's split rules, except where NetBird answers the whole domain before any split rule. */
+private fun tailnetRules(setup: Setup, vpn: VpnState, unusable: Set<String> = unusableRoutes(setup, vpn)): List<DnsRule> =
     DnsRules.all(setup, vpn.tsSuffix, unusable).drop(setup.prefs.dnsRules.size + DnsRules.netbird(setup, unusable, vpn.tsSuffix).size)
+        .filterNot { Compiler.nbCoversGroup(setup, it.names, vpn.tsSuffix) }
+
+/** NetBird answers its own records under its domain, without using a resolver group for the same names. */
+private fun netbirdRules(setup: Setup, vpn: VpnState): List<DnsRule> =
+    DnsRules.netbird(setup, unusableRoutes(setup, vpn), vpn.tsSuffix)
+        .filterNot { !DnsRules.record(it) && Compiler.nbCoversGroup(setup, it.names, vpn.tsSuffix) }
 
 /**
  * The entrance row's line: how many rules the user has, how many active rules come from the tailnet and NetBird ([DnsRules.all]),
@@ -375,7 +385,7 @@ private fun tailnetRules(setup: Setup, vpn: VpnState, unusable: Set<String> = un
 internal fun localNamesSummary(setup: Setup, vpn: VpnState): String {
     val rules = setup.prefs.dnsRules
     val tailnet = tailnetRules(setup, vpn)
-    val netbird = DnsRules.netbird(setup, unusableRoutes(setup, vpn), vpn.tsSuffix)
+    val netbird = netbirdRules(setup, vpn)
     // Rules through Tailscale or NetBird aren't counted as failing for the few seconds it is still coming up after a restart
     // ([starting]); a WireGuard rule's problem still is.
     val coming = starting("ts", setup, vpn)
@@ -396,7 +406,7 @@ internal fun localNamesSummary(setup: Setup, vpn: VpnState): String {
 /** What the Settings hub's Protection row adds: how many local names apply now (" · 5 local names"), or nothing. */
 internal fun localNamesHub(setup: Setup, vpn: VpnState): String {
     val n = setup.prefs.dnsRules.count { ruleState(it, setup, vpn) == APPLIED } +
-        (DnsRules.netbird(setup, unusableRoutes(setup, vpn), vpn.tsSuffix) + tailnetRules(setup, vpn)).count { tailnetCompiledApplies(it, setup, vpn) }
+        (netbirdRules(setup, vpn) + tailnetRules(setup, vpn)).count { tailnetCompiledApplies(it, setup, vpn) }
     return when (n) {
         0 -> ""
         1 -> " · 1 local name"

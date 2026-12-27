@@ -1263,6 +1263,10 @@ object Compiler {
     internal fun nbFirst(h: Home, name: String, ts: List<String>) = nbAnswers(h, name) &&
         (!h.tailscale || ts.none { t -> Sites.under(name, t) && nbDomains(h).none { it.length > t.length && Sites.under(name, it) } })
 
+    /** A split rule still applies if it answers NetBird's own server or the open sign-in page. */
+    internal fun nbCoversGroup(s: Setup, names: String, reported: String?) = nbFirst(s.home, names, tsDomains(s.home, reported)) &&
+        nbHosts(s.home).none { Sites.under(it, names) && DnsRules.answer(it, s, reported)?.rule?.names == names }
+
     /** A domain NetBird may answer whole once the user says so, or null: never ts.net nor an ending many websites share. */
     private fun nbSuffix(raw: String?) = raw?.trim()?.lowercase()?.trim('.')?.takeIf { it.matches(DOMAIN) && !Sites.under(it, "ts.net") && !Sites.shares(it) }
 

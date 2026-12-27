@@ -132,6 +132,67 @@ class LocalNamesTailnetTextTest {
         assertTrue(tailnetRuleLine(inside, both, on).startsWith("Answered by "))
     }
 
+    @Test fun aTailnetSplitRuleWaitsWhileNetbirdAnswersTheWholeDomain() {
+        val route = TsDnsRoute("apps.mesh.example", listOf(srv("100.100.0.53", tailnet = true)))
+        val base = setupWith(route)
+        val home = base.home.copy(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k")
+        val vpn = on.copy(nb = app.unbraid.vpn.NbStatus("running"))
+        val allowed = base.copy(home = home.copy(nbSuffixAllowed = "mesh.example"))
+        assertEquals("Not applied: NetBird answers these names itself", tailnetRuleLine(route, allowed, vpn))
+        assertEquals("1 rule from your tailnet, 1 not used", tailnetSummary(allowed, vpn))
+        assertEquals("", localNamesHub(allowed, vpn))
+        assertEquals("None yet", localNamesSummary(allowed, vpn))
+        for (partial in listOf(
+            allowed.home.copy(nbManagementUrl = "https://nb.apps.mesh.example"),
+            allowed.home.copy(nbSignInHost = "login.apps.mesh.example"),
+        )) {
+            val split = allowed.copy(home = partial)
+            assertEquals("Answered by 100.100.0.53 · Applied", tailnetRuleLine(route, split, vpn))
+            assertEquals("1 rule from your tailnet, all used", tailnetSummary(split, vpn))
+            assertEquals(" · 1 local name", localNamesHub(split, vpn))
+            assertEquals("1 from your tailnet", localNamesSummary(split, vpn))
+        }
+        // A rule of yours for that one server leaves the tailnet's with no name to answer.
+        val mine = allowed.copy(home = allowed.home.copy(nbManagementUrl = "https://nb.apps.mesh.example"),
+            prefs = allowed.prefs.copy(dnsRules = listOf(DnsRule("nb.apps.mesh.example", "100.100.0.54", "ts"))))
+        assertEquals("Not applied: NetBird answers these names itself", tailnetRuleLine(route, mine, vpn))
+        assertEquals("1 rule from your tailnet, 1 not used", tailnetSummary(mine, vpn))
+        assertEquals(" · 1 local name", localNamesHub(mine, vpn))
+        assertEquals("1 of yours", localNamesSummary(mine, vpn))
+        val revoked = allowed.copy(home = home)
+        assertEquals("Answered by 100.100.0.53 · Applied", tailnetRuleLine(route, revoked, vpn))
+        assertEquals(" · 1 local name", localNamesHub(revoked, vpn))
+
+        val nested = setupWith(route, controlUrl = "https://hs.example.org", tsSuffixAllowed = route.names)
+        val both = nested.copy(home = nested.home.copy(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k", nbSuffixAllowed = "mesh.example"))
+        assertEquals("Not applied: your tailnet's names are answered through Tailscale already", tailnetRuleLine(route, both, vpn.copy(tsSuffix = route.names)))
+    }
+
+    @Test fun netbirdCountsRecordsAndResolverGroupsSeparately() {
+        val group = TsDnsRoute("apps.mesh.example", listOf(srv("100.101.0.53", tailnet = true)))
+        val base = setupWith(group.copy(servers = listOf(srv("100.100.0.53", tailnet = true))))
+        val home = base.home.copy(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k",
+            nbDns = listOf(group), nbSuffixAllowed = "mesh.example")
+        val vpn = on.copy(nb = app.unbraid.vpn.NbStatus("running"))
+        val both = base.copy(home = home)
+        assertEquals("Not applied: NetBird answers these names itself", netbirdRuleLine(group, both, vpn))
+        assertEquals("1 rule from your NetBird network, 1 not used", app.unbraid.ui.netbirdSummary(both, app.unbraid.ui.netbirdLines(both, vpn)))
+        assertEquals("", localNamesHub(both, vpn))
+        val revoked = base.copy(home = home.copy(nbSuffixAllowed = null))
+        assertEquals("Your tailnet's rule for apps.mesh.example is used instead", netbirdRuleLine(group, revoked, vpn))
+        assertEquals("1 from your tailnet", localNamesSummary(revoked, vpn))
+
+        val record = group.copy(servers = emptyList())
+        val nb = base.copy(home = home.copy(tsDns = null, nbDns = listOf(record, group)))
+        assertEquals("Answered by NetBird · Applied", netbirdRuleLine(record, nb, vpn))
+        assertEquals("2 rules from your NetBird network, 1 not used", app.unbraid.ui.netbirdSummary(nb, app.unbraid.ui.netbirdLines(nb, vpn)))
+        assertEquals("1 from NetBird", localNamesSummary(nb, vpn))
+        assertEquals(" · 1 local name", localNamesHub(nb, vpn))
+        val active = nb.copy(home = nb.home.copy(nbSuffixAllowed = null))
+        assertEquals("Answered by 100.101.0.53 · Applied", netbirdRuleLine(group, active, vpn))
+        assertEquals(" · 2 local names", localNamesHub(active, vpn))
+    }
+
     @Test fun netbirdsRuleUnderAHeadscaleDomainLeftOffIsUsed() {
         val parent = TsDnsRoute("corp.example", listOf(srv("100.100.0.53", tailnet = true)))
         val inside = TsDnsRoute("office.devices.corp.example", listOf(srv("100.101.0.53", tailnet = true)))
