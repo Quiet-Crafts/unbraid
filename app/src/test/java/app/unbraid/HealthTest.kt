@@ -479,12 +479,65 @@ class HealthTest {
     private fun pick(s: Setup = setup, keep: Map<String, Link> = emptyMap()) =
         LinkPicker.pick(s, keep, if (keep.isEmpty()) null else s, emptyMap(), emptyMap(), emptyMap(), offline = true) { error("No provider") }
 
+    @Test fun twoQuickChecksCanConfirmTheMoveToASpare() {
+        val trials = Health.OwnTrials()
+        val live = pick().links
+        var clock = Health.BUDGET
+        var streak = Health.next(Health.Streak(), false, clock, validated = true)
+        fun early(hold: Long = 0) = trials.earlySpares(setup, listOf(main.id), live, streak, hold)
+        repeat(2) {
+            assertTrue(early().isEmpty())
+            clock = Health.due(streak)!! + Health.BUDGET
+            streak = Health.next(streak, false, clock, validated = true)
+        }
+        assertEquals(44_000L, clock)
+        assertFalse(Health.dead(streak, clock))
+        assertTrue(early(clock + 1).isEmpty())
+        assertEquals(main.spare, early(clock)[main.id]?.server?.spare)
+    }
+
+    @Test fun aQuickMoveWaitsWhileAnotherFailingTunnelIsJudged() {
+        val trials = Health.OwnTrials()
+        val live = pick().links.let { it + ("nl" to it.getValue(main.id)) }
+        val byTag = mapOf<String?, List<String>>("r-r" to listOf(main.id), "r-nl" to listOf("nl"))
+        val ready = Health.Streak(3, 0, 36_000, validated = true)
+        fun early(other: Health.Streak?, hold: Long = 0, now: Long = 36_000) =
+            trials.earlySpares(setup, byTag, live, listOfNotNull("r-r" to ready, other?.let { "r-nl" to it }).toMap(), mapOf("r-nl" to hold), now)
+        assertEquals(setOf("r-r"), early(null).keys)
+        assertTrue(early(Health.Streak(1, 36_000, 36_000)).isEmpty())
+        assertTrue(early(ready).isEmpty())
+        // Handled a moment ago, or moving in this very round: nothing is lost.
+        assertEquals(setOf("r-r"), early(ready, hold = 90_000).keys)
+        assertEquals(setOf("r-r"), early(Health.Streak(4, 0, 68_000), now = 68_000).keys)
+    }
+
+    @Test fun aQuickMoveNeedsThreeFailuresOverHalfAMinuteWithValidationEachTime() {
+        val trials = Health.OwnTrials()
+        val live = pick().links
+        fun early(streak: Health.Streak) = trials.earlySpares(setup, listOf(main.id), live, streak, 0)
+        val first = Health.next(Health.Streak(), false, 0, validated = true)
+        assertTrue(early(Health.next(first, false, 36_000, validated = true)).isEmpty())
+        val second = Health.next(first, false, 15_000, validated = true)
+        assertTrue(early(Health.next(second, false, 29_999, validated = true)).isEmpty())
+        assertTrue(early(Health.next(second, false, 30_000, validated = true)).isNotEmpty())
+        assertEquals(Health.Streak(), Health.next(second, true, 30_000, validated = true))
+        val checks = listOf(0L, 18_000L, 36_000L)
+        for (lost in checks) {
+            val streak = checks.fold(Health.Streak()) { s, now -> Health.next(s, false, now, validated = now != lost) }
+            assertTrue(early(streak).isEmpty())
+            assertEquals(60_000L, Health.due(streak))
+            assertTrue(Health.dead(Health.next(streak, false, 68_000), 68_000))
+        }
+    }
+
     @Test fun aSharedMainSplitsAndRejoinsOnceInEitherOrder() {
         val other = main.copy(id = "other", spare = null)
         for (order in listOf(listOf(main, other), listOf(other, main))) {
             val s = setup.copy(routes = order, defaultRoute = other.id)
             val trials = Health.OwnTrials()
             var live = pick(s).links
+            val streak = Health.Streak(3, 0, 36_000, validated = true)
+            assertTrue(trials.earlySpares(s, order.map { it.id }, live, streak, 0).isEmpty())
             fun tags() = Compiler.shared(s, live).values.distinct().size
             fun dead(now: Long, network: Long = 1): Set<String> {
                 trials.round(s, network)

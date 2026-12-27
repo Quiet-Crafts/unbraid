@@ -82,6 +82,8 @@ object Health {
     const val BUDGET = 8_000L
     /** A failing tunnel is checked again this soon, twice, before waiting for [RECOVER]. */
     const val QUICK = 10_000L
+    /** The least time a main server gets before trying its spare on a validated network. */
+    private const val SPARE_AFTER = 30_000L
     /** How long a failing tunnel gets to come back on its own server (WireGuard re-handshakes, OpenVPN restarts). */
     const val RECOVER = 60_000L
     /** After a dead tunnel was handled, how long before the same route is handled again. */
@@ -212,10 +214,14 @@ object Health {
      */
     fun dropping(history: List<Boolean>) = history.count { !it } >= 3 && !(history.size >= 3 && history.takeLast(3).all { it })
 
-    /** A tunnel's run of failed checks: how many, since when and the latest (elapsed-realtime ms). None = all well. */
-    data class Streak(val fails: Int = 0, val since: Long = 0, val last: Long = 0)
+    /** A tunnel's run of failed checks (elapsed-realtime ms). [validated] means Android confirmed the network at each failure. */
+    data class Streak(val fails: Int = 0, val since: Long = 0, val last: Long = 0, val validated: Boolean = false)
 
-    fun next(s: Streak, ok: Boolean, now: Long) = if (ok) Streak() else Streak(s.fails + 1, if (s.fails == 0) now else s.since, now)
+    fun next(s: Streak, ok: Boolean, now: Long, validated: Boolean = false) = when {
+        ok -> Streak()
+        s.fails == 0 -> Streak(1, now, now, validated)
+        else -> Streak(s.fails + 1, s.since, now, s.validated && validated)
+    }
 
     /**
      * When a failing tunnel is checked again on its own: twice [QUICK] apart, then once [RECOVER] after its first
@@ -279,6 +285,24 @@ object Health {
                 if (t != null && now < t.hold) return@mapNotNull null
                 LinkPicker.retryOwn(s, id, links.getValue(id), t?.back == true)?.let { id to it }
             }.toMap()
+
+        /** Each failure already had an answer elsewhere. On a validated network the two quick checks can be
+         * enough, but only if every route sharing the tunnel's warning and cooldown moves to a spare. */
+        fun earlySpares(s: app.unbraid.data.Setup, ids: List<String>, links: Map<String, app.unbraid.data.Link>,
+                        streak: Streak, hold: Long): Map<String, app.unbraid.data.Link> {
+            if (!streak.validated || streak.fails < 3 || streak.last - streak.since < SPARE_AFTER || streak.last < hold) return emptyMap()
+            val next = replacements(s, ids, links, streak.last)
+            return if (ids.all { next[it]?.server?.spare != null }) next else emptyMap()
+        }
+
+        /** The same for all failing tunnels, by tag. A move restarts every tunnel and every count of failures,
+         * so nothing moves early while another failing one is still being judged. */
+        fun earlySpares(s: app.unbraid.data.Setup, byTag: Map<String?, List<String>>, links: Map<String, app.unbraid.data.Link>,
+                        streaks: Map<String, Streak>, holds: Map<String, Long>, now: Long): Map<String, Map<String, app.unbraid.data.Link>> {
+            val judged = streaks.filter { (tag, streak) -> (holds[tag] ?: 0L).let { now >= it && !dead(streak, now, it) } }
+            val next = judged.mapValues { (tag, streak) -> earlySpares(s, byTag[tag].orEmpty(), links, streak, holds[tag] ?: 0) }
+            return if (next.values.all { it.isNotEmpty() }) next else emptyMap()
+        }
 
         fun installed(r: app.unbraid.data.Route, l: app.unbraid.data.Link, now: Long) {
             tried[r.id] = Trial(r.own, r.spare, r.via, l.server.spare == null, now + COOLDOWN)

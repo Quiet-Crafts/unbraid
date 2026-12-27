@@ -34,6 +34,7 @@ import app.unbraid.ui.withVia
 import app.unbraid.ui.withoutServer
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.Fail
+import app.unbraid.vpn.Health
 import app.unbraid.vpn.LinkPicker
 import app.unbraid.vpn.blockedText
 import app.unbraid.vpn.renewBlockedRetry
@@ -1127,6 +1128,27 @@ class LinkPickerTest {
 
     private fun pickOwn(s: Setup = pair, keep: Map<String, Link> = emptyMap()) =
         LinkPicker.pick(s, keep, if (keep.isEmpty()) null else s, emptyMap(), emptyMap(), emptyMap(), offline = true) { error("No provider") }
+
+    @Test fun onlyTheFirstMoveToAUsableSpareCanBeEarly() {
+        val trials = Health.OwnTrials()
+        trials.round(pair, 1)
+        val first = pickOwn().links
+        val ids = listOf(main.id)
+        fun early(s: Setup, live: Map<String, Link>, now: Long) =
+            trials.earlySpares(s, ids, live, Health.Streak(3, now - 36_000, now, validated = true), 0)
+        val waiting = pair.copy(servers = listOf(spare.copy(keyless = true)))
+        assertTrue(early(waiting, first, 36_000).isEmpty())
+        assertTrue(early(pair.copy(routes = listOf(main.copy(checkInternet = false))), first, 36_000).isEmpty())
+        val second = pickOwn(pair, early(pair, first, 36_000)).links
+        assertEquals(main.spare, second.getValue(main.id).server.spare)
+        trials.installed(main, second.getValue(main.id), 36_000)
+        assertTrue(early(pair, second, 200_000).isEmpty())
+        assertEquals(first, trials.replacements(pair, ids, second, 240_000))
+        trials.installed(main, first.getValue(main.id), 240_000)
+        assertTrue(early(pair, first, 600_000).isEmpty())
+        repeat(3) { trials.checked(main.id, true) }
+        assertEquals(second, early(pair, first, 700_000))
+    }
 
     @Test fun editsTakeEffectOnReloadAndNeitherMissingKeysNorADeletionUseTheDefault() {
         val first = pickOwn().links.getValue("r")

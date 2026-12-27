@@ -1733,9 +1733,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private var health: Job? = null
 
     /**
-     * Checks each eligible tunnel ([Health]) about once a minute. One that fails is checked again 10 s
-     * and 20 s later, then once more a minute after its first failure: WireGuard and OpenVPN usually come back on their
-     * own server within that minute. Still failing, it tries another server of its location or its spare. A round where every tunnel
+     * Checks each eligible tunnel ([Health]) about once a minute. One that fails is checked twice more, each time
+     * after 10 s. On a validated network that can be enough to try a spare. Otherwise it gets one more check a
+     * minute after its first failure: WireGuard and OpenVPN usually come back within that minute. A round where every tunnel
      * fails while the phone's own network does too is most likely that network: no server is blamed, and checks slow
      * down (up to every ~8 min) until one works again. Nothing is judged for a while after a new network, an engine
      * start or a sleep.
@@ -1871,15 +1871,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 val imports = byTag.values.flatten().filter { id -> id in allowed && current.route(id)?.let { it.imported && Health.eligible(it) } == true && pending.route(id)?.let { it.imported && Health.eligible(it) } == true }.toSet()
                 val passed = byTag.filterKeys { it in checked && it !in down }.values.flatten().toSet()
                 if (pending == current && appliedAccounts[Mullvad.id] == store.accounts.value[Mullvad.id]) rememberAnsweredShadowsocks(current, passed)
-                val confirmed = checked.filter { t ->
-                    val next = Health.next(streaks[t] ?: Health.Streak(), t !in down, now)
-                    Health.dead(next, now, holds[t] ?: 0)
-                }.toSet()
-                val deadImports = byTag.filterKeys { it in confirmed }.values.flatten().toSet()
-                state.update { it.copy(notAnswering = Health.answering(it.notAnswering, imports, passed, deadImports)) }
+                val validated = net.defaultInterface?.capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
                 if (regular) slow = 1
                 checked.forEach { t ->
-                    val s = Health.next(streaks[t] ?: Health.Streak(), t !in down, now)
+                    val s = Health.next(streaks[t] ?: Health.Streak(), t !in down, now, validated)
                     if (s.fails == 0) streaks.remove(t) else { streaks[t] = s; Log.i(TAG, "health: $t failed ${s.fails}x, ${(now - s.since) / 1000} s") }
                     // Quick re-checks don't count here: one outage would look like a tunnel that keeps dropping.
                     if (regular) history[t] = Health.record(history[t].orEmpty(), t !in down).also { h ->
@@ -1890,11 +1885,17 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                         }
                     }
                 }
+                val confirmed = checked.filterTo(HashSet()) { t -> streaks[t]?.let { Health.dead(it, now, holds[t] ?: 0) } == true }
+                val early = if (pending == current) trials.earlySpares(current, byTag, links, streaks, holds, now) else emptyMap()
+                val deadTags = confirmed + early.keys
+                val ownMoves = if (pending != current) emptyMap() else
+                    early.values.fold(trials.replacements(current, confirmed.flatMap { byTag[it].orEmpty() }, links, now)) { all, next -> all + next }
+                val failedRoutes = byTag.filterKeys { it in deadTags }.values.flatten().toSet()
+                state.update { it.copy(notAnswering = Health.answering(it.notAnswering, imports, passed, failedRoutes)) }
                 // The next connect, even a manual one, avoids them.
                 failing = streaks.keys.flatMap { servers[it].orEmpty() }.toSet()
                 val dropping = byTag.filterKeys { it != null && Health.dropping(history[it].orEmpty()) }.values.flatten().filter { current.route(it)?.imported == false }.toSet()
                 if (dropping != state.value.dropping) state.update { it.copy(dropping = dropping) }
-                val deadTags = checked.filter { t -> streaks[t]?.let { Health.dead(it, now, holds[t] ?: 0) } == true }
                 val mullvadAccount = store.accounts.value[Mullvad.id]
                 // Record the result for the currently installed hop before a replacement is chosen.
                 if (pending == current && mullvadAccount != null && appliedAccounts[Mullvad.id] == mullvadAccount &&
@@ -1942,8 +1943,6 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     history.remove(tags[to])
                     dnsRoute = to; dnsLeft = lastBlock; dnsMoves = m; dnsMoved = true; Log.w(TAG, "health: Android's Private DNS moves to another route") }
                 if (deadTags.isEmpty()) return@withLock null
-                val failedRoutes = byTag.filterKeys { it in deadTags }.values.flatten()
-                val ownMoves = if (pending == current) trials.replacements(current, failedRoutes, links, now) else emptyMap()
                 val dead = failedRoutes.filter { current.route(it)?.imported == false }
                 if (dead.isEmpty() && ownMoves.isEmpty()) return@withLock null
                 val s = running ?: return@withLock null
