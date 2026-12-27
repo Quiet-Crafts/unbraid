@@ -6,6 +6,7 @@ import app.unbraid.data.Location
 import app.unbraid.data.Prefs
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
+import app.unbraid.data.Sites
 import app.unbraid.data.TailnetDns
 import app.unbraid.data.TsDnsRoute
 import app.unbraid.data.TsDnsServer
@@ -70,6 +71,28 @@ class StatsTest {
         assertEquals("example.com", Collector.siteOf("www.example.com", sites, Collector.ruled("www.example.com", s) != null))
         // Without rules, the website as before.
         assertEquals("example.com", Collector.siteOf("pc.office.example.com", sites, Collector.ruled("pc.office.example.com", s.copy(prefs = Prefs())) != null))
+    }
+
+    @Test fun siteLookupAgreesWithTheMostSpecificWebsite() {
+        val sites = setOf("example.com", "api.example.com", "example.net")
+        for (host in listOf("example.com", "WWW.Example.Com.", "API.example.com", "v2.Api.Example.COM..",
+            "notexample.com", "notapi.example.com", "example.com.evil.net", "example.org", "com", "192.0.2.1", "")) {
+            assertEquals(host, Sites.match(host, sites), Collector.siteOf(host, sites, ruled = false))
+        }
+        assertEquals(null, Collector.siteOf(null, sites, ruled = false))
+        assertEquals(null, Collector.siteOf("api.example.com", sites, ruled = true))
+        assertEquals(null, Collector.siteOf("example.com", emptySet(), ruled = false))
+    }
+
+    @Test fun newPeersLookUpKeysWithoutScanningTheWebsiteList() {
+        val keys = (1..5_000).associate { "site$it.example" to "it" }.keys
+        var probes = 0
+        val sites = object : Set<String> by keys {
+            override fun iterator(): Iterator<String> = error("Scanned the website list")
+            override fun contains(element: String): Boolean { probes++; return element in keys }
+        }
+        for (i in 1..200) assertEquals(null, Collector.siteOf("192.0.2.$i", sites, ruled = false))
+        assertEquals(800, probes)
     }
 
     @Test fun aTailnetAddressStaysHomeDuringANodeTest() {

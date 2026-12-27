@@ -676,7 +676,17 @@ internal object Collector {
     internal fun ruled(host: String?, setup: Setup, reported: String? = null) = host?.let { DnsRules.answer(it, setup, reported) }?.takeIf { it.placed }?.rule
 
     /** The website a connection to [host] counts under; none for a name a rule of yours answers ([ruled]): its tunnel, ahead of any website. */
-    internal fun siteOf(host: String?, sites: Collection<String>, ruled: Boolean) = if (ruled) null else host?.let { Sites.match(it, sites) }
+    internal fun siteOf(host: String?, sites: Set<String>, ruled: Boolean): String? {
+        if (ruled || host == null || sites.isEmpty()) return null
+        // Most specific first, as in Sites.match, using the applied map's keys.
+        var name = host.lowercase().trimEnd('.')
+        while (name !in sites) {
+            val dot = name.indexOf('.')
+            if (dot < 0) return null
+            name = name.substring(dot + 1)
+        }
+        return name
+    }
 
     /** The same for a name [rule] answers: a network's rule may ask its server through the default route, which then carries the name, not the home (it doesn't when that route can't run: the tag tells). */
     internal fun exitOf(tag: String?, own: String, rule: DnsRule?, setup: Setup, tags: Map<String, String>, byAddress: Boolean, node: String?) =
