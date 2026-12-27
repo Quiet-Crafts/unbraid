@@ -13,6 +13,7 @@ import app.unbraid.data.newSetup
 import app.unbraid.data.takeGraphemes
 import app.unbraid.ui.nbReplacements
 import app.unbraid.ui.nbNode
+import app.unbraid.ui.profileMoves
 import app.unbraid.ui.sharedRoute
 import app.unbraid.vpn.switchDone
 import app.unbraid.vpn.VpnState
@@ -133,6 +134,19 @@ class ProfilesTest {
         val s = base.saveAs("A").saveAs("B").saveAs("C")
         assertEquals(listOf("C", "A", "B"), s.move("C", -5).profiles.map { p -> p.name })
         assertEquals(listOf("B", "C", "A"), s.move("A", 2).profiles.map { p -> p.name })
+    }
+
+    @Test fun moveMenuCanPutTheFourthProfileInTheThirdSlotAndBack() {
+        val original = base.saveAs("A").saveAs("B").saveAs("C").saveAs("D")
+        var s = original
+        fun moves(name: String) = profileMoves(s.profiles.indexOfFirst { p -> p.name == name }, s.profiles.lastIndex) { by -> s = s.move(name, by) }
+        assertEquals("Move down", moves("A").single().label)
+        assertEquals("Move up", moves("D").single().label)
+        moves("D").single().action()
+        assertEquals(listOf("A", "B", "D", "C"), s.profiles.map { p -> p.name })
+        moves("D").single { action -> action.label == "Move down" }.action()
+        assertEquals(original, s)
+        assertEquals(0, profileMoves(0, 0) {}.size)
     }
 
     /** Twelve characters people see, trimmed, unique regardless of case; renaming may keep its own name. */

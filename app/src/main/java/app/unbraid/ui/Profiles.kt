@@ -43,6 +43,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -385,7 +387,13 @@ internal const val ON_NET_NOTE = "Switches while $APP is connected, a few second
     "It ends when the phone joins another network or rejoins this one, when you change the profile for that kind of network, when you restore a backup, or when $APP restarts. " +
     "Every app reconnects for a moment."
 
-/** Manage profiles: rename or delete behind the pencil, drag the handle (or TalkBack's Move up / down) to reorder. */
+/** The handle's menu and TalkBack offer the same moves. */
+internal fun profileMoves(index: Int, last: Int, move: (Int) -> Unit) = buildList {
+    if (index > 0) add(CustomAccessibilityAction("Move up") { move(-1); true })
+    if (index < last) add(CustomAccessibilityAction("Move down") { move(1); true })
+}
+
+/** Manage profiles: rename or delete behind the pencil, drag or open the handle to reorder. */
 @Composable
 fun ProfilesPage(ui: Ui, setup: Setup, onBack: () -> Unit, onAdd: (empty: Boolean) -> Unit, onEdit: (String) -> Unit) {
     val profiles = setup.saved
@@ -495,24 +503,24 @@ fun ProfilesPage(ui: Ui, setup: Setup, onBack: () -> Unit, onAdd: (empty: Boolea
     Box(Modifier.fillMaxSize()) {
         Screen(
             overline = "Routes", title = "Profiles",
-            sub = "${profiles.size} of $MAX_PROFILES · drag to reorder",
+            sub = "${profiles.size} of $MAX_PROFILES · drag or tap to reorder",
             navigation = { IconTap(Icons.back, "Back", onBack) },
         ) {
             itemsIndexed(profiles, key = { _, p -> "profile:" + p.name }) { i, p ->
                 val route = setup.route(p.defaultRoute)
-                val up = CustomAccessibilityAction("Move up") { ui.moveProfile(p.name, -1); true }
-                val down = CustomAccessibilityAction("Move down") { ui.moveProfile(p.name, 1); true }
+                val moves = profileMoves(i, profiles.lastIndex) { ui.moveProfile(p.name, it) }
+                var moving by remember { mutableStateOf(false) }
                 Row(
                     Modifier.padding(horizontal = Gutter, vertical = 1.dp).onSizeChanged { rowPx = it.height.toFloat() }
                         .graphicsLayer { translationY = if (dragging == p.name) drift else 0f; shadowElevation = if (dragging == p.name) 8f else 0f }
                         .fillMaxWidth().heightIn(min = 64.dp).clip(groupShape(i, profiles.size)).background(Ink.surface)
-                        .semantics { customActions = listOfNotNull(up.takeIf { i > 0 }, down.takeIf { i < profiles.lastIndex }) }
+                        .semantics { customActions = moves }
                         .padding(end = 4.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // The handle: dragging past half a row moves the profile one place, and the drag carries on from there.
                     Box(
-                        Modifier.size(48.dp).pointerInput(p.name) {
+                        Modifier.size(48.dp).then(if (moves.isEmpty()) Modifier else Modifier.tap({ moving = true }, role = Role.Button)).pointerInput(p.name) {
                             detectDragGestures(
                                 onDragStart = { dragging = p.name; drift = 0f },
                                 onDragEnd = { dragging = null; drift = 0f }, onDragCancel = { dragging = null; drift = 0f },
@@ -525,7 +533,14 @@ fun ProfilesPage(ui: Ui, setup: Setup, onBack: () -> Unit, onAdd: (empty: Boolea
                             }
                         },
                         contentAlignment = Alignment.Center,
-                    ) { Icon(Icons.drag, null, Modifier.size(20.dp), tint = Ink.dim) }
+                    ) {
+                        Icon(Icons.drag, if (moves.isEmpty()) null else "Move ${p.name}", Modifier.size(20.dp), tint = Ink.dim)
+                        DropdownMenu(moving, { moving = false }, shape = RoundedCornerShape(18.dp), containerColor = Ink.surfaceTop) {
+                            moves.forEach { move ->
+                                DropdownMenuItem(text = { Text(move.label, style = Type.body, color = Ink.text) }, onClick = { moving = false; move.action() })
+                            }
+                        }
+                    }
                     RouteMark(route?.code, if (route != null) Ink.route(route.hue) else Ink.direct, Modifier.clearAndSetSemantics {}, direct = route == null, hops = route?.hops ?: 1)
                     Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
