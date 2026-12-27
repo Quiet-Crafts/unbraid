@@ -282,8 +282,8 @@ object Widgets {
 
     private fun ink(g: Glance) = when (g.counted) { Glance.Count.Good -> GOOD; Glance.Count.Bad -> BAD; Glance.Count.Unknown -> DIM }
 
-    private fun headline(g: Glance) = when (g.phase) {
-        Phase.On -> if (g.held) "Apps offline" else if (g.protects) "Protected" else "Connected"
+    internal fun headline(g: Glance) = when (g.phase) {
+        Phase.On -> if (g.held) "Apps offline" else if (g.default?.direct == true || !g.protects) "Connected" else "Protected"
         Phase.Connecting -> "Connecting"
         Phase.Paused -> "Paused"
         Phase.Off -> if (g.protects) "Not protected" else "Off"

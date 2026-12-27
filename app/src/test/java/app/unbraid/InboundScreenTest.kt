@@ -136,7 +136,7 @@ class InboundScreenTest {
     @Test fun thePowerTipCountsBlockAsProtection() {
         val tip = tourBody(TourStop.Power, true)
         assertTrue(tip.contains("Block counts as protection"))
-        assertTrue(tip.contains("everything on Direct and no home tunnel"))
+        assertTrue(tip.contains("With Direct as the default it says Connected"))
     }
 
     @Test fun theTourDescribesInternetAccessBeforeAndAfterShowingApps() {

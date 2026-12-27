@@ -1,5 +1,6 @@
 package app.unbraid
 
+import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
 import app.unbraid.data.Home
 import app.unbraid.data.Location
@@ -12,6 +13,7 @@ import app.unbraid.vpn.Glance
 import app.unbraid.vpn.Health
 import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.VpnState.Phase
+import app.unbraid.vpn.Widgets
 import app.unbraid.vpn.boardProfileLayout
 import app.unbraid.vpn.glance
 import app.unbraid.vpn.shortWidgetAction
@@ -200,6 +202,21 @@ class WidgetGlanceTest {
         assertEquals(Glance.Ts.Down, glance(VpnState(Phase.On, tsState = "NeedsLogin"), ts).ts)
         assertEquals(Glance.Ts.Idle, glance(VpnState(Phase.On, tsState = "Starting"), ts).ts)
         assertEquals(Glance.Ts.Idle, glance(VpnState(Phase.Paused, tsState = "Running"), ts).ts)
+    }
+
+    @Test fun aDirectDefaultSaysConnectedEvenWithBlockOrATailnet() {
+        val on = VpnState(Phase.On, tsState = "Running")
+        val direct = Setup(routes = emptyList(), defaultRoute = DIRECT)
+        assertEquals("Connected", Widgets.headline(glance(on, direct)))
+        for (s in listOf(direct.copy(apps = mapOf("a" to BLOCK)), direct.copy(home = Home(tailscale = true)))) {
+            val g = glance(on, s)
+            assertTrue(g.protects)
+            assertEquals(0, g.all)
+            assertEquals("Connected", Widgets.headline(g))
+        }
+        assertEquals("Protected", Widgets.headline(glance(on, setup)))
+        assertEquals("Apps offline", Widgets.headline(glance(on, direct, held = true)))
+        assertEquals("Paused", Widgets.headline(glance(VpnState(Phase.Paused), direct)))
     }
 
     @Test fun aPausedHomeTunnelAloneProtectsNothing() {

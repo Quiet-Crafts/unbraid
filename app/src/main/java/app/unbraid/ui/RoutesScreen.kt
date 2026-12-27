@@ -244,6 +244,16 @@ internal fun ownWarning(lit: Boolean, route: Route?, failed: Set<String>, vpn: V
 internal fun defaultAlert(id: String, running: Setup?, failed: Boolean, notice: String?) =
     if (failed && id == running?.defaultRoute && notice == null) "VPN on" to "⚠ Default route isn’t answering" else null
 
+internal fun connectedHeader(saved: String, running: String?, active: Boolean, compact: Boolean): Pair<String, String> {
+    val pause = "Tap to pause or disconnect"
+    // A refused change can leave the saved and running defaults different.
+    return when {
+        active && saved == DIRECT && running == DIRECT -> "Connected" to if (compact) "Default · Direct" else "Default · Direct · $pause"
+        saved == DIRECT || running == DIRECT -> "Connected" to pause
+        else -> "Protected" to pause
+    }
+}
+
 /**
  * Whether route [route], as saved now, is a Mullvad route whose location was changed from [previous], the route the
  * engine still runs. Its old exit report belongs to the location currently being replaced.
@@ -576,21 +586,22 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
             pendingMullvad.isNotEmpty() -> "Changing Mullvad location…"
             else -> null
         }
-        val alert = defaultAlert(shown.defaultRoute, running, defaultFailed, notice)
+        val connected = defaultAlert(shown.defaultRoute, running, defaultFailed, notice)
+            ?: connectedHeader(setup.defaultRoute, running?.defaultRoute, lit, stackedRows())
         BackHandler(adding) { adding = false }
         Box(Modifier.padding(end = fabEnd.dp).then(if (adding) Modifier.clearAndSetSemantics {} else Modifier)) {
             Screen(
                 state = scroll,
                 scrollHeader = shortScreen(),
                 overline = "",
-                overlineContent = { Status(vpn, switching != null, setup.activeRoutes.count { exitDown(vpn, it) }) },
+                overlineContent = { Status(vpn, switching != null, setup.activeRoutes.count { exitDown(vpn, it) }, connected.first == "Connected") },
                 title = if (switching != null) "Switching" else when (vpn.phase) {
-                    Phase.On -> alert?.first ?: if (setup.directOnly(vpn.tsState in TS_DOWN, wifi.paused)) "Connected" else "Protected"
+                    Phase.On -> connected.first
                     Phase.Paused -> "Paused"; Phase.Connecting -> "Connecting"; Phase.Off -> "Unprotected"
                 },
                 subColor = if (vpn.error != null) Ink.bad else Ink.dim,
                 sub = notice ?: when (vpn.phase) {
-                    Phase.On -> alert?.second ?: "Tap to pause or disconnect"
+                    Phase.On -> connected.second
                     Phase.Paused -> if (vpn.lockdown) "Apps are offline (Block connections without VPN) · tap to resume" else "Apps skip the VPN · tap to resume"
                     Phase.Connecting -> "Setting up your routes"
                     Phase.Off -> "Tap to connect"
@@ -999,11 +1010,14 @@ private fun sameIpv6(listed: String, saved: String) = ':' in listed && ':' in sa
 internal fun exitDown(vpn: VpnState, r: Route?) = offlineExit(vpn, r) != null || tsDown(vpn, r) || nbFailed(vpn, r) || exitGone(vpn, r) != null
 
 /** The header line while connected: how long, or how many routes wait for their exit device ([waiting]). */
-internal fun connectedLabel(elapsed: String, waiting: Int) = if (waiting == 0) "Connected · $elapsed" else "Connected · ${if (waiting == 1) "1 route" else "$waiting routes"} waiting"
+internal fun connectedLabel(elapsed: String, waiting: Int, connectedTitle: Boolean = false): String {
+    val detail = if (waiting == 0) elapsed else "${if (waiting == 1) "1 route" else "$waiting routes"} waiting"
+    return if (connectedTitle) detail else "Connected · $detail"
+}
 
 /** Header overline. Owns the once-a-second clock so that tick recomposes only this line, not the whole screen. */
 @Composable
-private fun Status(vpn: VpnState, switching: Boolean = false, waiting: Int = 0) {
+private fun Status(vpn: VpnState, switching: Boolean, waiting: Int, connectedTitle: Boolean) {
     val on = vpn.phase == Phase.On
     val life = LocalLifecycleOwner.current
     val now by produceState(System.currentTimeMillis(), on) {
@@ -1013,7 +1027,7 @@ private fun Status(vpn: VpnState, switching: Boolean = false, waiting: Int = 0) 
     }
     val elapsed = ((now - vpn.since) / 1000).coerceAtLeast(0).let { "%02d:%02d:%02d".format(it / 3600, it / 60 % 60, it % 60) }
     val label = if (switching) "Switching profile" else when (vpn.phase) {
-        Phase.On -> connectedLabel(elapsed, waiting)
+        Phase.On -> connectedLabel(elapsed, waiting, connectedTitle)
         Phase.Connecting -> "Connecting"
         Phase.Off -> "Not connected"
         Phase.Paused -> pausedLabel(vpn.pausedUntil.takeIf { it > 0 }?.let { java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(it)) }, vpn.pausedAbout)

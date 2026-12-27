@@ -1,9 +1,12 @@
 package app.unbraid
 
+import app.unbraid.data.DIRECT
 import app.unbraid.data.OvpnProfile
 import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
+import app.unbraid.ui.connectedHeader
+import app.unbraid.ui.connectedLabel
 import app.unbraid.ui.currentExitReport
 import app.unbraid.ui.defaultAlert
 import app.unbraid.ui.failedExits
@@ -52,6 +55,19 @@ class OwnRouteStatusTest {
         assertTrue(failed(s = running.copy(routes = listOf(replacement))).isEmpty())
         assertFalse(ownWarning(true, replacement, failed(), down))
         assertFalse(ownWarning(false, own, failed(), down))
+    }
+
+    @Test fun onlyMatchingLiveAndSavedDefaultsGetTheDirectSubtitle() {
+        val pause = "Tap to pause or disconnect"
+        assertEquals("Connected" to "Default · Direct · $pause", connectedHeader(DIRECT, DIRECT, active = true, compact = false))
+        assertEquals("Connected" to "Default · Direct", connectedHeader(DIRECT, DIRECT, active = true, compact = true))
+        assertEquals("Connected" to pause, connectedHeader(DIRECT, DIRECT, active = false, compact = false))
+        assertEquals("Connected" to pause, connectedHeader(DIRECT, null, active = true, compact = false))
+        assertEquals("Connected" to pause, connectedHeader(DIRECT, own.id, active = true, compact = false))
+        assertEquals("Connected" to pause, connectedHeader(own.id, DIRECT, active = true, compact = false))
+        assertEquals("Protected" to pause, connectedHeader(own.id, own.id, active = true, compact = false))
+        assertEquals("00:01:02", connectedLabel("00:01:02", 0, connectedTitle = true))
+        assertEquals("1 route waiting", connectedLabel("00:01:02", 1, connectedTitle = true))
     }
 
     @Test fun onlyTheLiveDefaultChangesTheHeader() {
