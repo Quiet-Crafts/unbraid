@@ -31,9 +31,12 @@ object Report {
     /**
      * [setup] is what the user has now, [running] what the engine runs (null = not running); the report describes the
      * running one and says when they differ. [installed] is how many apps are known, null until the user allowed reading them.
+     * Count [verifiedApps] as installed, but compare the saved choices when looking for unapplied edits.
      */
-    fun build(app: String, flavor: String, android: String, device: String, setup: Setup, vpn: VpnState, running: Setup?, installed: Int?): String {
-        val s = running ?: setup
+    fun build(app: String, flavor: String, android: String, device: String, setup: Setup, vpn: VpnState, running: Setup?, installed: Int?,
+              verifiedApps: Map<String, String>? = null, blockedKin: Set<String> = emptySet()): String {
+        val s = if (running != null && verifiedApps != null) running.copy(apps = verifiedApps) else running ?: setup
+        val held = if (running == null) 0 else s.apps.count { (pkg, id) -> id == BLOCK && running.apps[pkg] != BLOCK }
         // Websites whose rule applies in what runs: a saved one a lookup rule answers first carries nothing.
         val sites = Sites.applied(s, reported = vpn.tsSuffix)
         val used = s.activeRoutes.map { it.id }.toSet()
@@ -48,8 +51,15 @@ object Report {
             "${i + 1}. ${kind(r)}, $place, $status, ${apps(r.id)}" + (r.socks5?.let { ", UDP ${on(it.allowUdp)}" } ?: "")
         }
         val direct = listOfNotNull("- Direct, active, ${apps(DIRECT)}".takeIf { s.defaultRoute == DIRECT || DIRECT in s.apps.values || DIRECT in sites.values })
-        val block = listOfNotNull("- Block, active, ${apps(BLOCK)}".takeIf { BLOCK in s.apps.values || BLOCK in sites.values })
+        val pending = if (held == 0) "" else ", $held pending verification"
+        val block = listOfNotNull("- Block, active, ${apps(BLOCK)}$pending".takeIf { BLOCK in s.apps.values || BLOCK in sites.values })
         val filter = s.prefs.filter
+        val directDefault = s.defaultRoute == DIRECT && filter.direct && filter.server() != null
+        // Use the choices before grouping apps to report website filtering.
+        val filtered = s.apps.filter { (pkg, id) -> id == DIRECT && filter.through(pkg) }
+        // Count the Direct rules in use after grouping apps by Android user ID.
+        val directApps = filtered.keys.count { it !in blockedKin }
+        val directSites = if (DIRECT in sites.values) ", Direct websites ${on(directDefault || filtered.isNotEmpty())}" else ""
         val filterKind = when (filter.id) { null -> "off"; Filters.OWN -> "own server"; "nextdns" -> "personal profile"; else -> "public resolver" }
         return (listOf(
             "unbraid report",
@@ -61,7 +71,8 @@ object Report {
             "",
             "Settings",
             "Local network bypasses the VPN: ${on(s.prefs.lan)}",
-            "Protection filter: $filterKind" + if (filter.id == null) "" else " (VPN routes ${on(filter.routes)}, Direct ${on(filter.direct)})",
+            "Protection filter: $filterKind" + if (filter.id == null) "" else
+                " (VPN routes ${on(filter.routes)}, Direct default ${on(directDefault)}, filtered Direct apps: $directApps$directSites)",
             "Block connections without VPN: ${on(vpn.lockdown)}",
             "Always-on VPN: ${on(vpn.alwaysOn)}",
             "Tailscale: ${on(s.tailscale)}" + vpn.tsState?.takeIf { it in tailscale }?.let { " ($it)" }.orEmpty(),

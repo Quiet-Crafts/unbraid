@@ -1,5 +1,6 @@
 package app.unbraid
 
+import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
 import app.unbraid.data.DnsRule
 import app.unbraid.data.Filter
@@ -113,7 +114,7 @@ class ReportTest {
         val text = build()
         assertTrue(text.contains("Current error: yes"))
         assertTrue(text.contains("Providers refusing sign-in: 1, without a tunnel: 2"))
-        assertTrue(text.contains("Protection filter: own server (VPN routes on, Direct off)"))
+        assertTrue(text.contains("Protection filter: own server (VPN routes on, Direct default off, filtered Direct apps: 0)"))
         assertTrue(text.contains("Tailscale: on"))
         assertTrue(text.contains("Profiles: 1"))
         assertTrue(Report.build("1", "foss", "17", "Pixel", setup, VpnState(), null, null).contains("Current error: none"))
@@ -133,6 +134,40 @@ class ReportTest {
         assertEquals(report(setup), report(other))
         assertTrue(report(other).lines().contains("Local name rules: 1"))
         for (value in listOf("other.example", "10.0.0.53")) assertFalse("leaked $value", report(other).contains(value))
+    }
+
+    @Test fun directFilteringCountsOnlyTheDefaultAndVerifiedDirectAppsThatUseIt() {
+        val pkg = "com.secret.app"
+        fun report(default: String, followers: Boolean, app: Boolean, id: String = DIRECT): String {
+            val filter = setup.prefs.filter.copy(routes = false, direct = followers, apps = mapOf(pkg to app))
+            val s = setup.copy(defaultRoute = default, apps = mapOf(pkg to DIRECT), sites = mapOf("example.org" to DIRECT),
+                prefs = setup.prefs.copy(filter = filter))
+            return Report.build("1", "foss", "17", "Phone", s, vpn, s, 20, mapOf(pkg to id))
+        }
+        assertTrue(report("a", false, true).contains("Direct default off, filtered Direct apps: 1, Direct websites on"))
+        assertTrue(report("a", true, false).contains("Direct default off, filtered Direct apps: 0, Direct websites off"))
+        assertTrue(report("a", false, true, BLOCK).contains("filtered Direct apps: 0, Direct websites off"))
+        assertTrue(report(DIRECT, true, false).contains("Direct default on, filtered Direct apps: 0, Direct websites on"))
+    }
+
+    @Test fun directAppCountUsesAndroidUserIds() {
+        val filter = Filter("quad9", apps = mapOf("com.x" to true))
+        val s = setup.copy(apps = mapOf("com.x" to DIRECT, "com.y" to DIRECT), sites = mapOf("example.net" to DIRECT), prefs = Prefs(filter = filter))
+        val report = Report.build("1", "foss", "17", "Phone", s, vpn, s, 20, s.apps, blockedKin = setOf("com.x"))
+        assertTrue(report.contains("filtered Direct apps: 0, Direct websites on"))
+    }
+
+    @Test fun verifiedAssignmentsCountSeparatelyFromSavedEdits() {
+        val saved = setup.copy(apps = mapOf("com.secret.app" to DIRECT, "other" to BLOCK))
+        fun report(apps: Map<String, String>) = Report.build("1", "foss", "17", "Phone", saved, vpn, saved, 20, apps)
+        val held = report(saved.apps + ("com.secret.app" to BLOCK))
+        assertTrue(held.lines().contains("- Block, active, 2 apps, 1 pending verification"))
+        assertTrue(held.contains("Unapplied changes: no"))
+        assertFalse(held.contains("- Direct,"))
+        assertFalse(held.contains("com.secret.app"))
+        val verified = report(saved.apps)
+        assertTrue(verified.lines().contains("- Direct, active, 1 app"))
+        assertTrue(verified.lines().contains("- Block, active, 1 app"))
     }
 
     @Test fun unappliedChangesAreSaid() {

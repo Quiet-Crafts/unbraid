@@ -263,6 +263,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         @Volatile var tcpOnly: Set<String> = emptySet()
         /** The setup the engine runs (not the one being edited): stats attribute traffic against it. */
         @Volatile var running: Setup? = null
+        /** Verified app choices and Direct rules omitted for shared Android user IDs. */
+        internal val runningApps get() = current?.lastInput?.let { it.setup.apps to it.blockedKin }
         /** Loopback port and password of the app's own way into each exit ([Compiler.PROBE]); see [Probe]. */
         @Volatile var probe: Pair<Int, String>? = null
         /** The phone's own network (under the VPN) is metered: mobile data, or Wi-Fi marked so. */

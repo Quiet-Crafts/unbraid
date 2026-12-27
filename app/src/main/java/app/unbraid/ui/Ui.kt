@@ -617,9 +617,10 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     /** Puts the report for a bug report on the clipboard, marked sensitive so Android hides its preview. */
     fun copyReport() {
+        val rules = UnbraidVpn.runningApps
         val text = Report.build(
             BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")", BuildConfig.FLAVOR, android.os.Build.VERSION.RELEASE, android.os.Build.MODEL,
-            setup.value, vpn.value, UnbraidVpn.running, apps.value.size.takeIf { disclosed.value },
+            setup.value, vpn.value, UnbraidVpn.running, apps.value.size.takeIf { disclosed.value }, rules?.first, blockedKin = rules?.second.orEmpty(),
         )
         val clip = android.content.ClipData.newPlainText("unbraid report", text)
         clip.description.extras = android.os.PersistableBundle().apply { putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true) }
