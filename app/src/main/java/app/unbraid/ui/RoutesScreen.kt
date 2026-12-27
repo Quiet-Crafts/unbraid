@@ -598,7 +598,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                 privateDns?.let { host ->
                     item(key = "privateDns") {
                         Text(
-                            "Android Private DNS ($host) does DNS itself, so apps' lookups skip their routes. Set Private DNS to Automatic.",
+                            privateDnsNote(host),
                             style = Type.caption, color = Ink.accent,
                             modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp).tap({ openSettings(Settings.ACTION_WIRELESS_SETTINGS) }),
                         )

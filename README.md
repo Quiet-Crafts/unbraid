@@ -60,7 +60,7 @@ without a VPN. Every app follows the *default route* unless you give it one of i
   Direct. Several exits stay connected at once.
 - Give a website its own route too, in the apps that go through unbraid. A website's route wins over the app's.
 - Block an app or a website. While unbraid is connected, it refuses the blocked app's internet connections and name
-  lookups.
+  lookups. If you set Android's Private DNS to a provider, Android looks names up itself, for blocked apps too.
 - Block a whole list of websites at once: paste it or open a text file (one website per line, or a hosts file),
   check what will be blocked, then confirm. *Undo* takes it back for ten seconds or more. A profile holds up to 5,000
   websites.

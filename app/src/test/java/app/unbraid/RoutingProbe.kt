@@ -158,12 +158,13 @@ object RoutingProbe {
                 val all = r["rules"]!!.jsonArray.map { match(it.jsonObject) }
                 return (if (r.text("mode") == "and") all.all { it } else all.any { it }) != (r["invert"]?.jsonPrimitive?.content == "true")
             }
-            val unknown = r.keys - setOf("domain", "domain_suffix", "package_name", "package_name_regex", "invert", "inbound", "auth_user", "protocol", "port", "network", "ip_cidr", "wifi_ssid", "outbound", "action", "server", "no_drop", "strategy", "disable_optimistic_cache")
+            val unknown = r.keys - setOf("domain", "domain_suffix", "package_name", "package_name_regex", "invert", "inbound", "auth_user", "user_id", "protocol", "port", "network", "ip_cidr", "wifi_ssid", "outbound", "action", "server", "no_drop", "strategy", "disable_optimistic_cache")
             check(unknown.isEmpty()) { "Route rule field the probe can't read: $unknown" }
             val checks = listOfNotNull(
                 named(r, domain),
                 r.list("package_name")?.contains(app),
                 r.list("package_name_regex")?.let { re -> app.isNotEmpty() && re.any { Regex(it).containsMatchIn(app) } },
+                r["user_id"]?.let { false }, // Android's own resolver, never an app: PrivateDnsTest walks it
                 r.list("inbound")?.contains("tun"),
                 r["auth_user"]?.let { false },
                 r["protocol"]?.let { false }, // TLS, not DNS

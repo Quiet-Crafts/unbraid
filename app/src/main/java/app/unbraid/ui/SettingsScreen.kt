@@ -1091,7 +1091,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         }) { Icon(Icons.external, null, Modifier.size(20.dp), tint = Ink.dim) }))
                     }
                 }
-                privateDns?.let { caption("Android's Private DNS ($it) does lookups itself, for every app: apps on routes skip their routes' DNS. Set it to Automatic in Android settings.") }
+                privateDns?.let { caption(privateDnsNote(it)) }
                 // The user's own local names, last: names only the home network answers.
                 group(null, listOf(Item("Local names", localNamesSummary(setup, vpn), { go("localnames") }) { Chevron() }))
                 caption("Names that only your home network can answer, like printer.lan.")

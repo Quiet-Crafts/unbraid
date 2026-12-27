@@ -58,6 +58,8 @@ object Compiler {
     const val TUN_PREFIX = 30
     /** The address in the tunnel the engine answers the phone's lookups on: Android's DNS server, the peer beside [TUN_ADDR]. */
     const val TUN_DNS = "172.19.0.2"
+    /** The user id of Android's own resolver (AID_DNS), which no app can have. */
+    private const val ANDROID_DNS = 1051
     const val NB_TAG = "home-nb"
     /** Apps set to Direct that pass through unbraid for its filter, as one group of app rules. */
     private const val FILTERED = "direct+filter"
@@ -426,6 +428,12 @@ object Compiler {
             .mapValues { (_, p) -> JsonArray(p.sorted().map(::JsonPrimitive)) }
         // With Direct as the default, what Android can't name the app of may be an app kept on a VPN: refused, connections and lookups.
         val unnamedRefused = s.defaultRoute == DIRECT && perApp.keys.any { it != DIRECT && it != FILTERED }
+        // Android's own resolver asks a Private DNS server for every app and names none: refused with the rest, no app's names
+        // would load. It takes the default, or on Direct, while an app uses a VPN, the first such route: the lookup may be
+        // that app's. An exit device goes last: it may be off or not signed in. Null, refused: no such route is up, or it is
+        // a proxy app's, which may need the answer itself to connect.
+        val phoneDns = (if (defaultBlocked) null else if (!unnamedRefused) s.defaultRoute else active.filter { it.id in perApp && it.id !in socksIds }.minByOrNull { it.tsExit != null || it.nbExit != null }?.id)
+            ?.takeIf { it !in socksIds }
         // A lookup of the phone's apps that Android names no app for (the tailnet's own lookups come in another way and name
         // none either). Android often can't name the app of an ordinary app's lookup (seen for about a quarter of a
         // browser's), so addresses are answered with stand-ins as for every app, and their connections are decided by the
@@ -884,11 +892,14 @@ object Compiler {
                     // come in another way and name no app either.
                     if (barred.isNotEmpty()) {
                         add(obj("inbound" to arr("tun"), "network" to "icmp", "action" to "reject"))
-                        add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(obj("inbound" to arr("tun")), obj("package_name_regex" to arr("."), "invert" to true))), "action" to "reject"))
+                        // Android's own resolver has its rule below.
+                        add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(unnamed + listOfNotNull(obj("user_id" to ANDROID_DNS, "invert" to true).takeIf { phoneDns != null })), "action" to "reject"))
                     }
                     // Fake IPs an app kept from the previous domain table name nothing now: refused at once, so the app
                     // looks the name up again instead of waiting on a dead address.
                     add(obj("ip_cidr" to JsonArray((FAKE_RANGES - FAKE_RANGES[i.fakeBlock]).map(::JsonPrimitive)), "action" to "reject", "no_drop" to true))
+                    // Android on Automatic looks for a Private DNS server at the tunnel's own address: there is none.
+                    if (phoneDns != null && (barred.isNotEmpty() || perApp.isNotEmpty())) add(obj("user_id" to ANDROID_DNS, "ip_cidr" to arr("$TUN_DNS/32"), "action" to "reject"))
                     // The companion's upstream must never return through its own SOCKS5 listener.
                     if (socksCompanions.isNotEmpty()) {
                         // A companion's own connection to a rule's name is refused: only the rule's tunnel may reach it,
@@ -963,6 +974,16 @@ object Compiler {
                         else obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(obj(*match(retired)), obj(*named(dnsRules), "invert" to true))),
                             "action" to "reject", "no_drop" to true))
                     if (ruled) network.forEach { add(it) }
+                    // Private DNS on a VPN route goes before the websites: one on Direct may cover the DNS server's own name.
+                    fun privateDns() {
+                        if (phoneDns == null || barred.isEmpty() && perApp.isEmpty() && (phoneDns == DIRECT || sites.none { it.first == DIRECT })) return
+                        val dns = if (phoneDns == s.defaultRoute) defaultDns else dnsFor(phoneDns)
+                        byWifi(obj("user_id" to ANDROID_DNS, "action" to "resolve", "server" to dns), dns).forEach { add(it) }
+                        network.forEach { add(it) }
+                        if (tcpOnly(phoneDns)) add(obj("user_id" to ANDROID_DNS, "network" to "udp", "action" to "reject", "no_drop" to true))
+                        add(obj("user_id" to ANDROID_DNS, "outbound" to tag(phoneDns)))
+                    }
+                    if (phoneDns != DIRECT) privateDns()
                     if (sites.isNotEmpty()) {
                         // Matched on the name the lookup gave (a fake-IP connection reaches these rules as that name), never on
                         // one read off the connection: an app could write any name there and take a website's route, Direct
@@ -977,6 +998,8 @@ object Compiler {
                             // A website on a Tailscale or NetBird exit that is itself its sign-in page skips the exit, as for an app.
                             (if (id in refused) signIn(id) else login(id)).forEach { add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(obj(*names), obj(it))), "outbound" to "direct")) }
                             if (id in refused) { add(obj(*names, "action" to "reject", "no_drop" to true)); continue }
+                            // Nor while that VPN route is down.
+                            if (id == DIRECT && phoneDns == null) add(obj(*names, "user_id" to ANDROID_DNS, "action" to "reject", "no_drop" to true))
                             byWifi(obj(*names, "action" to "resolve", "server" to siteDns(id)), siteDns(id)).forEach { add(it) }
                             network.forEach { add(it) }
                             if (tcpOnly(id)) add(obj(*names, "network" to "udp", "action" to "reject", "no_drop" to true))
@@ -1007,6 +1030,7 @@ object Compiler {
                         pages.forEach { add(obj(it, "outbound" to "direct")) }
                         add(obj("action" to "reject", "no_drop" to true)); return@putJsonArray
                     }
+                    if (phoneDns == DIRECT) privateDns()
                     // A socket without an owner could belong to an app assigned another exit or one that's unavailable.
                     // Hold it before the default's sign-in exception and DNS. Ping follows the VPN default by design.
                     if (s.defaultRoute != DIRECT && (perApp.isNotEmpty() || socksDefault) && barred.isEmpty())

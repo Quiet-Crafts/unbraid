@@ -214,8 +214,8 @@ class CompilerTest {
         }
     }
 
-    /** A connection or lookup of the phone as the rules see it. [pkgs] empty: Android names no app. [ip] null: a looked-up name. */
-    private class Flow(val pkgs: List<String>, val network: String, val ip: String?, val port: Int, val type: String = "")
+    /** A connection or lookup of the phone as the rules see it. [pkgs] empty: Android names no app. [ip] null: a looked-up name. [resolver]: Android's own, for Private DNS. */
+    private class Flow(val pkgs: List<String>, val network: String, val ip: String?, val port: Int, val type: String = "", val resolver: Boolean = false)
 
     /** Whether [rule] takes [f]; [resolved]: a resolve came before. Every key must be known here, so a new kind of rule fails the test. */
     private fun takes(rule: JsonObject, f: Flow, resolved: Boolean, dns: Boolean): Boolean {
@@ -229,6 +229,7 @@ class CompilerTest {
                 "inbound" -> "tun" in texts(k)
                 "package_name" -> texts(k).any(f.pkgs::contains)
                 "package_name_regex" -> f.pkgs.isNotEmpty().also { assertEquals(listOf("."), texts(k)) }
+                "user_id" -> f.resolver.also { assertEquals(listOf("1051"), texts(k)) }
                 "network" -> f.network in texts(k)
                 "port" -> "${f.port}" in texts(k)
                 "protocol" -> texts(k) == listOf("dns") && f.port == 53
@@ -281,9 +282,9 @@ class CompilerTest {
             val what = "bits=${bits.toString(2)} filter=$filter"
             assertTrue(what, "com.follower" !in c.excluded() && c.excluded().all { it == "app.unbraid" || it == "com.direct" || it == "com.proxy" && px.id in input.unavailableSocks })
             val owners = listOf(listOf("com.follower"), emptyList(), listOf("android", "com.system"), listOf("com.proxy", "com.sibling", "@unverified"))
-            for (o in owners) {
+            for ((o, resolver) in owners.map { it to false } + (emptyList<String>() to true)) {
                 for (net in listOf("tcp", "udp", "icmp")) for (ip in listOf("8.8.4.4", null)) for (port in listOf(443, 853, 53)) {
-                    val f = Flow(o, net, ip, port); var resolved = false
+                    val f = Flow(o, net, ip, port, resolver = resolver); var resolved = false
                     var end: JsonObject? = null
                     for (r in c.rules()) {
                         if (!takes(r, f, resolved, false)) continue

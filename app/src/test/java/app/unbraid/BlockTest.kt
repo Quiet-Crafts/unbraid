@@ -134,7 +134,9 @@ class BlockTest {
         assertEquals(listOf("tun") to "reject", rules[ping].let { it.strings("inbound") to it.text("action") })
         val unnamed = rules[ping + 1]
         assertEquals("logical" to "reject", unnamed.text("type") to unnamed.text("action"))
-        assertEquals(listOf(listOf("tun"), null), unnamed["rules"]!!.jsonArray.map { it.jsonObject.strings("inbound") })
+        assertEquals(listOf(listOf("tun"), null, null), unnamed["rules"]!!.jsonArray.map { it.jsonObject.strings("inbound") })
+        // Every one of them but Android's own resolver, which asks for all apps.
+        assertEquals("""{"user_id":1051,"invert":true}""", unnamed["rules"]!!.jsonArray[2].toString())
         assertEquals("true", unnamed["rules"]!!.jsonArray[1].jsonObject.text("invert"))
         // The LAN stays inside the VPN while an app is blocked, so that app can't reach the devices around it past these rules.
         val tun = c["inbounds"]!!.jsonArray[0].jsonObject

@@ -398,7 +398,8 @@ object RestoreTraffic {
             }
             "inbound" -> hit = hit && "tun" in strings(v)
             // The app's own tests, and DNS: never a connection walked here (lookups are walked as lookups).
-            "auth_user", "protocol" -> hit = false
+            // Nor Android's own resolver, by its user id.
+            "auth_user", "protocol", "user_id" -> hit = false
             "network" -> hit = hit && net in strings(v)
             // Ports appear only on the lookups taken over at port 53: no connection walked here goes there.
             "port" -> hit = false

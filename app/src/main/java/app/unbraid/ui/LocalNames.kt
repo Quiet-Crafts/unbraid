@@ -468,9 +468,10 @@ internal const val LOCAL_NAMES_NOTE = "Tailscale and NetBird answer their own do
     "When a tunnel is off, its names don't resolve: they never go to another server. These names skip $APP's filter; " +
     "blocked websites stay blocked. Apps kept outside $APP use the phone's DNS."
 
-/** Protection's Private DNS caption, said here too: with Android's Private DNS on, these names are looked up there. */
-internal fun privateDnsNote(host: String) = "Android's Private DNS ($host) does lookups itself, for every app: apps on " +
-    "routes skip their routes' DNS. Set it to Automatic in Android settings."
+/** With Android's Private DNS on, names are looked up there: said on Routes, in Protection and in Local names. */
+internal fun privateDnsNote(host: String) = "Android's Private DNS ($host) looks names up itself, for every app. Routes' DNS, " +
+    "website routes and website blocks don't apply, and blocked apps can still look names up, though not connect. " +
+    "Set it to Automatic in Android settings."
 
 /**
  * As many characters a sheet takes for a name: two more than a name can have (a final dot is dropped), so a pasted name is never cut down to a
