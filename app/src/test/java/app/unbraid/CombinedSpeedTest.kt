@@ -76,6 +76,12 @@ class CombinedSpeedTest {
         assertNull(SpeedTest.combined(listOf(leg(0, 5000, 10), emptyList())))
     }
 
+    @Test fun theSummarySaysHowManyRoutesKeptGoing() {
+        assertEquals("No routes left to count. Try again.", SpeedTest.apart(0))
+        assertEquals("Only one route kept going, so there's nothing to add up. Try again.", SpeedTest.apart(1))
+        assertEquals("The routes didn't run together long enough to add them up. Try again.", SpeedTest.apart(2))
+    }
+
     /** Three exits at 400, 200 and 100 Mbit/s that started a little apart add up to about 700 Mbit/s. */
     @Test fun threeStaggeredLegsAddUp() {
         val r = SpeedTest.combined(listOf(leg(0, 10_000, 50_000), leg(150, 10_150, 25_000), leg(300, 10_300, 12_500)))

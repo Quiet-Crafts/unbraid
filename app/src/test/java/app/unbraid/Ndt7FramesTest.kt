@@ -3,9 +3,12 @@ package app.unbraid
 import app.unbraid.stats.Ndt7
 import app.unbraid.stats.downloadBody
 import app.unbraid.stats.downloadEnd
+import app.unbraid.vpn.AutoSwitch
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -14,6 +17,37 @@ import java.io.File
 import java.io.IOException
 
 class Ndt7FramesTest {
+    private val network = AutoSwitch.State(watched = true, here = AutoSwitch.Net(null, 1L))
+
+    @Test fun onlyAStartedDownloadThatStoppedMovingStalls() {
+        val progress = Ndt7.DownloadProgress(network)
+        assertFalse(progress.stalled(15_000, false, network))
+        progress.received(1, 150, 100) // a server report alone
+        assertFalse(progress.stalled(15_000, false, network))
+        progress.received(2, 1024, 200)
+        progress.received(1, 150, 3100)
+        assertFalse(progress.stalled(3199, false, network))
+        assertTrue(progress.stalled(3200, false, network))
+    }
+
+    @Test fun evenOneByteAtATimeKeepsTheDownloadMoving() {
+        val progress = Ndt7.DownloadProgress(network)
+        progress.received(2, 1, 0)
+        for (ms in 2000L..8000L step 2000L) progress.received(0, 1, ms)
+        // The extra three seconds waiting for the close don't count.
+        assertFalse(progress.stalled(13_000, false, network))
+    }
+
+    @Test fun stoppingTheTestOrLosingTheNetworkIsNotAStall() {
+        val progress = Ndt7.DownloadProgress(network)
+        progress.received(2, 1024, 0)
+        assertTrue(progress.stalled(15_000, false, network))
+        assertFalse(progress.stalled(15_000, true, network))
+        val lost = AutoSwitch.step(network, AutoSwitch.Event.Lost(1L)).state
+        assertFalse(progress.stalled(15_000, false, lost))
+        assertFalse(progress.stalled(15_000, false, AutoSwitch.step(lost, AutoSwitch.Event.Seen(network.here)).state))
+    }
+
     @Test fun onlyTheStatusCodeDecidesWhatAnHttpFailureMeans() {
         assertEquals(500, Ndt7.status("HTTP 500 Internal Server Error"))
         assertEquals(204, Ndt7.status("HTTP 204 No Content"))

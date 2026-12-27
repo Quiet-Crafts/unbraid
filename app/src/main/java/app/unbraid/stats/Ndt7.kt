@@ -3,9 +3,11 @@ package app.unbraid.stats
 import android.os.SystemClock
 import app.unbraid.BuildConfig
 import app.unbraid.data.NordApi
+import app.unbraid.vpn.AutoSwitch
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.Probe
 import app.unbraid.vpn.UnbraidVpn
+import app.unbraid.vpn.VpnState
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -151,18 +153,47 @@ object Ndt7 {
 
     private fun JsonObject.str(k: String) = get(k)?.jsonPrimitive?.content.orEmpty()
 
+    internal class Stalled : Exception()
+
+    /** Reports count towards the rate, but only a piece of the download itself shows it's moving. */
+    internal class DownloadProgress(private val network: AutoSwitch.State) {
+        private var last = -1L
+
+        fun received(op: Int, bytes: Long, ms: Long) {
+            if ((op == 2 || op == 0) && bytes > 0) last = ms
+        }
+
+        /** Three quiet seconds at the end, excluding the extra time allowed for the server to close. */
+        fun stalled(ms: Long, stopped: Boolean, now: AutoSwitch.State) =
+            !stopped && network.here != null && network.here.id == now.here?.id && network.left == now.left &&
+                last >= 0 && minOf(ms, SECONDS * 1000L) - last >= 3000
+    }
+
     /**
      * Receives until the server ends the test; [rate] gets bits/s every quarter second. [sample] gets the time
      * (elapsedRealtime ms) and running count at most every 20 ms and at the end ([extra] URL parameters tag a combined run).
      * [firstData] runs once, when the first data arrives from the server (a throw from it ends the test).
      */
     fun download(run: Run, tag: String, url: String, stop: () -> Boolean, extra: String = "", sample: (Long, Long) -> Unit = { _, _ -> }, firstData: () -> Unit = {}, rate: (Long) -> Unit): Long {
+        val progress = DownloadProgress(AutoSwitch.model.value)
+        val engine = UnbraidVpn.state.value.engine
         val c = socket(run, tag, url, extra)
         val input = DataInputStream(c.input)
         val scratch = ByteArray(1 shl 16)
         val start = SystemClock.elapsedRealtime()
         var got = 0L; var told = start; var noted = start
-        val count = { n: Long -> if (got == 0L && n > 0) firstData(); got += n; val now = SystemClock.elapsedRealtime(); if (now - noted >= 20) { noted = now; sample(now, got) } }
+        fun count(n: Long, op: Int) {
+            if (got == 0L && n > 0) firstData()
+            got += n
+            val now = SystemClock.elapsedRealtime()
+            progress.received(op, n, now - start)
+            if (now - noted >= 20) { noted = now; sample(now, got) }
+        }
+        fun checkProgress() {
+            val vpn = UnbraidVpn.state.value
+            if (vpn.phase == VpnState.Phase.On && vpn.engine == engine &&
+                progress.stalled(SystemClock.elapsedRealtime() - start, stop(), AutoSwitch.model.value)) throw Stalled()
+        }
         sample(start, 0)
         try {
             var data = false
@@ -171,19 +202,23 @@ object Ndt7 {
                 val (op, len) = header(input) ?: break
                 when (op) {
                     8 -> { close = len; break }
-                    1 -> textReport(input, len, count) // the server's own reports: the phone counts them once their body is here
+                    1 -> textReport(input, len) { count(it, op) }
                     9 -> { val p = ByteArray(len.toInt()).also(input::readFully); frame(c.output, 10, p, p.size) }
                     else -> {
-                        downloadBody(input, len, scratch, stop, count)
+                        downloadBody(input, len, scratch, stop) { count(it, op) }
                         if (len > 0 && (op == 2 || op == 0)) data = true
                     }
                 }
                 val now = SystemClock.elapsedRealtime()
                 if (now - told >= 250) { told = now; rate(got * 8000 / (now - start).coerceAtLeast(1)) }
             }
+            checkProgress()
             if (!stop()) downloadEnd(input, close, data)
             sample(SystemClock.elapsedRealtime(), got)
             return got * 8000 / (SystemClock.elapsedRealtime() - start).coerceAtLeast(1)
+        } catch (e: java.io.IOException) {
+            checkProgress()
+            throw e
         } finally { c.close(); run.forget(c) }
     }
 

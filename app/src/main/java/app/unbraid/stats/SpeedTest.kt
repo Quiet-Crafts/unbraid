@@ -4,6 +4,7 @@ import android.os.SystemClock
 import app.unbraid.Unbraid
 import app.unbraid.data.Route
 import app.unbraid.data.Server
+import app.unbraid.data.Setup
 import app.unbraid.data.Store.TsTestNote
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.TsNode
@@ -41,6 +42,13 @@ object SpeedTest {
 
     /** What a failed single test says: before any data flowed the test server was out of reach, after it the test broke off. */
     internal fun failText(flowed: Boolean) = if (flowed) "The test couldn't finish. Check the connection and try again." else NO_SERVER
+
+    internal fun stallText(setup: Setup, exit: String): String {
+        val r = setup.route(exit)
+        val suggest = r?.wg != null && setup.servers.any { it.id == r.own && it.wg == r.wg && it.plainWireGuard && !it.junkPackets }
+        return "The server answers, but downloads stall on this network." +
+            if (suggest) " Try Junk packets in this server's settings." else ""
+    }
 
     /** What a combined run's leg says when its [phase] (lower case) stopped; [flowed]: data had arrived through it. */
     internal fun legFailText(phase: String, flowed: Boolean) = if (flowed) "Stopped during the $phase: the route stopped answering. Not in the totals." else NO_SERVER_LEG
@@ -236,6 +244,8 @@ object SpeedTest {
                 set { it.copy(phase = Phase.Failed, error = DAY_LIMIT) }
             } catch (e: Moved) {
                 set { it.copy(phase = Phase.Failed, error = "The connection changed during the test. Try again.") }
+            } catch (e: Ndt7.Stalled) {
+                set { it.copy(phase = Phase.Failed, error = stallText(setup, exit)) }
             } catch (e: Exception) {
                 set { it.copy(phase = Phase.Failed, error = failText(flowed)) }
             } finally {
@@ -432,7 +442,11 @@ object SpeedTest {
                     leg(e) { if (p == Phase.Download) it.copy(down = r, now = 0) else it.copy(up = r, now = 0) }
                 } catch (x: Exception) {
                     android.util.Log.w("Unbraid", "speed test: ${p.name.lowercase()} through one exit stopped: ${x.javaClass.simpleName}")
-                    leg(e) { it.copy(now = 0, error = if (x is DayLimit) DAY_LIMIT else legFailText(p.name.lowercase(), e in flowed)) }
+                    leg(e) { it.copy(now = 0, error = when (x) {
+                        is DayLimit -> DAY_LIMIT
+                        is Ndt7.Stalled -> stallText(setup, e) + " Not in the totals."
+                        else -> legFailText(p.name.lowercase(), e in flowed)
+                    }) }
                 }
             }
             return samples.mapValues { it.value.toList() }
@@ -562,7 +576,11 @@ object SpeedTest {
     /** A combined run [mine] ended: routes up only for it go down, unless a newer run took over. */
     private fun done(mine: Int) = synchronized(lock) { if (attempt == mine) release() }
 
-    private fun apart(n: Int) = if (n < 2) "Only one route kept going, so there's nothing to add up. Try again." else "The routes didn't run together long enough to add them up. Try again."
+    internal fun apart(n: Int) = when (n) {
+        0 -> "No routes left to count. Try again."
+        1 -> "Only one route kept going, so there's nothing to add up. Try again."
+        else -> "The routes didn't run together long enough to add them up. Try again."
+    }
 
     internal class Combined(val bytes: List<Long>, val ms: Long) {
         val bps = bytes.sum() * 8000 / ms

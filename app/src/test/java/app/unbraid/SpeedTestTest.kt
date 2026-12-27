@@ -1,6 +1,10 @@
 package app.unbraid
 
+import app.unbraid.data.OwnServer
+import app.unbraid.data.Route
+import app.unbraid.data.Setup
 import app.unbraid.data.Store
+import app.unbraid.data.WgPeer
 import app.unbraid.stats.SpeedTest
 import app.unbraid.vpn.TsNode
 import org.junit.Assert.assertEquals
@@ -11,6 +15,17 @@ import org.junit.Test
 
 class SpeedTestTest {
     private val nodes = listOf(TsNode("nas", "100.64.0.5", true, "nStable1"), TsNode("pi", "100.64.0.6", true, "nStable2"))
+
+    @Test fun aStallSuggestsJunkPacketsOnlyForAnOwnWireGuardServerWithThemOff() {
+        val peer = WgPeer("Mine", "k", listOf("10.0.0.2/32"), "p", endpoint = "192.0.2.1:51820", allowedIps = listOf("0.0.0.0/0"))
+        val server = OwnServer("s", wg = peer)
+        val setup = Setup(routes = listOf(Route("r", wg = peer, own = "s"), Route("other")), defaultRoute = "r", servers = listOf(server))
+        val stall = "The server answers, but downloads stall on this network."
+        assertEquals("$stall Try Junk packets in this server's settings.", SpeedTest.stallText(setup, "r"))
+        assertEquals(stall, SpeedTest.stallText(setup.copy(servers = listOf(server.copy(junkPackets = true))), "r"))
+        assertEquals(stall, SpeedTest.stallText(setup, "other"))
+        assertEquals(stall, SpeedTest.stallText(setup.copy(servers = emptyList()), "r"))
+    }
 
     @Test fun anExitWithNoStableIdIsUnresolvedUntilItCanBeRestored() {
         val settling = TsNode("settling", "100.64.0.7", true)
