@@ -1,0 +1,51 @@
+Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
+Leave out the API, SSM API, DERP and OpenVPN servers and the Cloudflare Origin CA provider.
+
+diff --git a/include/registry.go b/include/registry.go
+index 6dcd4c6..e3a3eb1 100644
+--- a/include/registry.go
++++ b/include/registry.go
+@@ -39,10 +39,7 @@ import (
+ 	"github.com/sagernet/sing-box/protocol/tun"
+ 	"github.com/sagernet/sing-box/protocol/vless"
+ 	"github.com/sagernet/sing-box/protocol/vmess"
+-	"github.com/sagernet/sing-box/service/api"
+-	originca "github.com/sagernet/sing-box/service/origin_ca"
+ 	"github.com/sagernet/sing-box/service/resolved"
+-	"github.com/sagernet/sing-box/service/ssmapi"
+ 	E "github.com/sagernet/sing/common/exceptions"
+ )
+ 
+@@ -146,12 +143,9 @@ func DNSTransportRegistry() *dns.TransportRegistry {
+ func ServiceRegistry() *service.Registry {
+ 	registry := service.NewRegistry()
+ 
+-	api.RegisterService(registry)
+ 	resolved.RegisterService(registry)
+-	ssmapi.RegisterService(registry)
+ 
+ 	registerQUICServices(registry)
+-	registerDERPService(registry)
+ 	registerCCMService(registry)
+ 	registerOCMService(registry)
+ 	registerOOMKillerService(registry)
+@@ -165,7 +159,6 @@ func CertificateProviderRegistry() *certificate.Registry {
+ 
+ 	registerACMECertificateProvider(registry)
+ 	registerTailscaleCertificateProvider(registry)
+-	originca.RegisterCertificateProvider(registry)
+ 
+ 	return registry
+ }
+diff --git a/protocol/openvpn/endpoint.go b/protocol/openvpn/endpoint.go
+index 33cd43a..76f9179 100644
+--- a/protocol/openvpn/endpoint.go
++++ b/protocol/openvpn/endpoint.go
+@@ -29,7 +29,6 @@ import (
+ 
+ func RegisterEndpoint(registry *endpoint.Registry) {
+ 	endpoint.Register[option.OpenVPNClientEndpointOptions](registry, C.TypeOpenVPNClient, NewClientEndpoint)
+-	endpoint.Register[option.OpenVPNServerEndpointOptions](registry, C.TypeOpenVPNServer, NewServerEndpoint)
+ }
+ 
+ type endpointBase struct {
