@@ -1,0 +1,61 @@
+Changes to Tailscale v1.102.1-sing-box-1.14-mod.5.0.20261019070639-79c1732442a9 (BSD-3-Clause), made by the unbraid authors on 2026-12-27:
+Ignore a late network map before it can enable relays on a closed connection.
+Drop this patch when the engine includes tailscale/tailscale f1f5ef1189d2.
+
+diff --git a/wgengine/magicsock/closed_map_test.go b/wgengine/magicsock/closed_map_test.go
+new file mode 100644
+index 0000000..9a8c922
+--- /dev/null
++++ b/wgengine/magicsock/closed_map_test.go
+@@ -0,0 +1,18 @@
++package magicsock
++
++import (
++	"testing"
++
++	"github.com/sagernet/tailscale/tailcfg"
++	"github.com/sagernet/tailscale/wgengine/filter"
++	"go4.org/netipx"
++)
++
++func TestFirstMapAfterClose(t *testing.T) {
++	c := &Conn{closed: true}
++	c.SetNetworkMap((&tailcfg.Node{ID: 1}).View(), nil)
++	c.SetFilter(filter.NewAllowNone(t.Logf, new(netipx.IPSet)))
++	if c.relayClientEnabled {
++		t.Fatal("late map enabled relay without a self node")
++	}
++}
+diff --git a/wgengine/magicsock/magicsock.go b/wgengine/magicsock/magicsock.go
+index efbd85d..cadb917 100644
+--- a/wgengine/magicsock/magicsock.go
++++ b/wgengine/magicsock/magicsock.go
+@@ -3087,12 +3087,17 @@ func (c *Conn) setNetworkMapInternal(self tailcfg.NodeView, peers []tailcfg.Node
+ 	udpOffloadKnobsChanged := false
+ 	var curGRO, curGSO bool
+ 	c.mu.Lock()
++	if c.closed {
++		// Nothing to do here, the conn is closed and the update is no longer relevant.
++		// The updateNodes call above ignored the update too.
++		c.mu.Unlock()
++		return
++	}
+ 	relayClientChanged := c.relayClientEnabled != relayClientEnabled
+ 	c.relayClientEnabled = relayClientEnabled
+ 	filt := c.filt
+ 	selfView := c.self
+ 	peersSnap := c.peerSnapshotLocked()
+-	isClosed := c.closed
+ 	c.usingCachedNetmap.Store(isCached)
+ 	if !self.Valid() {
+ 		c.initializedAt = mono.Now() // the netmap is being reset
+@@ -3109,9 +3114,6 @@ func (c *Conn) setNetworkMapInternal(self tailcfg.NodeView, peers []tailcfg.Node
+ 	}
+ 	c.mu.Unlock() // release c.mu before potentially calling c.updateRelayServersSet which is O(m * n)
+ 
+-	if isClosed {
+-		return // nothing to do here, the conn is closed and the update is no longer relevant
+-	}
+ 	if self.Valid() && !selfWasValid {
+ 		// Reaching here, we have our first "real" netmap (self is valid, and
+ 		// the previous netmap was unset or reset), so record the latency from reset.
