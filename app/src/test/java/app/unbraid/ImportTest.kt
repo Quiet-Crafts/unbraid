@@ -32,6 +32,7 @@ class ImportTest {
         for (text in listOf(wg, awg)) {
             val file = WgConf.parse(text, "Office").also(WgConf::requireFullTunnel)
             val scan = Manual.parseServer(text.trim()).wg!!
+            assertEquals(scan, Manual.parseServers(text, emptyList()).single().server?.wg)
             assertEquals(file, scan.copy(name = "Office"))
             assertEquals(if (text == wg) "WireGuard" else "AmneziaWG", scan.protocol)
             assertEquals("office.example:51820", scan.endpoint)
@@ -86,6 +87,9 @@ class ImportTest {
         }
         val link = amneziaKey("""{"containers":[{"container":"amnezia-dns"},$wg]}""")
         assertEquals(WgConf.parse(conf(), ""), Manual.parseServer(link).wg)
+        assertEquals(Manual.parseServer(link), Manual.parseServers("\n$link\n", emptyList()).single().server)
+        val broken = link.chunked(80).joinToString("\n")
+        assertEquals("Invalid Amnezia key", runCatching { Manual.parseServers(broken, emptyList()) }.exceptionOrNull()?.message)
     }
 
     @Test fun amneziaKeysCheckDnsAndTheWholeTunnelBeforePreview() {

@@ -136,8 +136,58 @@ class ManualTest {
         for (link in listOf("$vless&security=tls", "trojan://test@server.test:443",
             vmess("""{"add":"server.test","port":443,"id":"$id","tls":"tls"}"""))) {
             assertEquals(Manual.parseRelay(link), Manual.parseRelay("\uFEFF$link\r\n"))
+            assertEquals(Manual.parseServer(link), Manual.parseServers("\uFEFF\r\n $link \r\n", emptyList()).single().server)
             rejects("one server link") { Manual.parseRelay("\uFEFF$link\r\n$link") }
         }
+    }
+
+    @Test fun serverLinksKeepGoodLinesAndExplainBadOnesByLineNumber() {
+        val good = "$vless&security=tls#Office"
+        val bad = "$vless&security=tls&allowInsecure=private-value#private-name"
+        val other = "trojan://private-pass@other.test:443"
+        val rows = Manual.parseServers("\uFEFF\r\n $good \r\n \t\r\n$bad\r\nvmess://!\r\n$other\r\n", emptyList())
+        assertEquals(listOf(2, 4, 5, 6), rows.map { it.number })
+        assertEquals(listOf(Manual.parseServer(good), null, null, Manual.parseServer(other)), rows.map { it.server })
+        assertEquals(listOf(null, "allowInsecure isn't supported. Use a link with certificate checks.", "Can't decode the VMess link", null),
+            rows.map { it.problem })
+    }
+
+    @Test fun savedAndRepeatedLinksUseTheSameServerSettingsEvenWithDifferentNames() {
+        val link = "trojan://test@server.test:443"
+        val other = "$link?type=ws"
+        val saved = Manual.parseServer("$link#Old")
+        val waiting = OwnServer("w", relay = Manual.parseRelay(other).withoutSecrets(), keyless = true)
+        val rows = Manual.parseServers("$link?type=tcp#New\n$other#Home\n\n$other&insecure=0#Office", listOf(saved, waiting))
+        assertEquals(listOf("Already saved", null, "Same as line 2"), rows.map { it.problem })
+        assertEquals(listOf("New", "Home", "Office"), rows.map { it.server?.name })
+    }
+
+    @Test fun differentServersWithTheSameNameAreNumberedInThePreview() {
+        val name = "x".repeat(40)
+        val links = (1..4).map { "trojan://test@server.test:$it" }
+        val rows = Manual.parseServers("${links[0]}#$name\n${links[1]}#$name\n${links[2]}\n${links[3]}", listOf(Manual.parseServer("trojan://test@other.test:443")))
+        assertTrue(rows.all { it.problem == null })
+        assertEquals(listOf(name, "x".repeat(38) + " 2", "Trojan 2", "Trojan 3"), rows.map { it.server?.name })
+    }
+
+    @Test fun aBase64ListReadsLikeThePastedLinks() {
+        val text = "trojan://test@server.test:443#Home\r\n$vless&security=tls"
+        val encoded = Base64.getEncoder().encodeToString(text.toByteArray()).chunked(40).joinToString("\r\n")
+        assertEquals(text.lines().map(Manual::parseServer), Manual.parseServers(encoded, emptyList()).map { it.server })
+    }
+
+    @Test fun aSubscriptionAddressAsksForTheLinksWithoutShowingTheAddress() {
+        val url = "https://panel.test/private-token"
+        val why = "Paste the server links themselves, one per line. Subscription addresses aren't supported."
+        rejects(why) { Manual.parseServers(url, emptyList()) }
+        assertEquals(why, Manual.parseServers("$url\n$vless&security=tls", emptyList()).first().problem)
+    }
+
+    @Test fun atMostFiftyNonblankLinesAreAcceptedTogether() {
+        val link = "trojan://test@server.test:443"
+        val text = "$link\n\n".repeat(50)
+        assertEquals(50, Manual.parseServers(text, emptyList()).size)
+        rejects("up to 50 server links") { Manual.parseServers(text + link, emptyList()) }
     }
 
     @Test fun emptyPanelFieldsDoNotChangeTheServer() {

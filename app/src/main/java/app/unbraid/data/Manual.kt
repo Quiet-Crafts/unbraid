@@ -1,5 +1,7 @@
 package app.unbraid.data
 
+import app.unbraid.vpn.Compiler
+import app.unbraid.vpn.Redact
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -24,6 +26,7 @@ object Manual {
     private val TLS_VERSIONS = setOf("1.0", "1.1", "1.2", "1.3")
     private val PROFILES = setOf("legacy", "preferred", "insecure", "suiteb")
     private const val MAX_LINK = 8 * 1024
+    private const val MAX_LINKS = 50
     private const val MAX_SS_USERINFO = 1024
     private const val MAX_SS_NAME = 128
     private const val MAX_HOST = 253
@@ -816,9 +819,53 @@ object Manual {
         return OwnServer("", relay = parseRelay(text))
     }
 
+    internal class ServerLine(val number: Int, val server: OwnServer?, val problem: String? = null)
+
+    internal fun relayKeys(saved: List<OwnServer>) = saved.mapNotNullTo(mutableSetOf()) {
+        if (it.keyless) null else it.relay?.let(Compiler::relayKey)
+    }
+
+    /** One config or link keeps its own preview. For a list, keep the line numbers but never quote a bad line. */
+    internal fun parseServers(text: String, saved: List<OwnServer>): List<ServerLine> {
+        if (isWgConfig(text)) return listOf(ServerLine(1, parseServer(text)))
+        val raw = text.removePrefix("\uFEFF")
+        val input = if (':' in raw || raw.length > 2 * MAX_LINKS * MAX_LINK) raw
+            else b64(raw.filterNot(Char::isWhitespace))?.takeIf { "://" in it } ?: raw
+        val lines = input.removePrefix("\uFEFF").lineSequence().withIndex().filterNot { it.value.isBlank() }.take(MAX_LINKS + 1).toList()
+        require(lines.size <= MAX_LINKS) { "Paste up to $MAX_LINKS server links at a time." }
+        if (lines.size <= 1) return listOf(ServerLine(1, parseServer(input)))
+
+        val keys = relayKeys(saved)
+        val seen = mutableMapOf<String, Int>()
+        val names = saved.mapTo(mutableSetOf()) { it.name }
+        return lines.map { (index, line) ->
+            val number = index + 1
+            val p = try { parseRelay(line) } catch (e: IllegalArgumentException) {
+                return@map ServerLine(number, null, Redact.message(e, "Couldn't read that server link"))
+            }
+            val key = Compiler.relayKey(p)
+            val previous = seen.putIfAbsent(key, number)
+            val problem = when {
+                key in keys -> "Already saved"
+                previous != null -> "Same as line $previous"
+                else -> null
+            }
+            var name = p.name
+            var n = 2
+            while (problem == null && !names.add(name)) {
+                val suffix = " ${n++}"
+                name = fitName(p.name, 256 - suffix.length).takeGraphemes(40 - suffix.length).trimEnd() + suffix
+            }
+            ServerLine(number, OwnServer("", relay = p.copy(name = name)), problem)
+        }
+    }
+
     /** One server per link. Show the suggested name before saving it. */
     fun parseRelay(link: String): RelayProfile {
         val text = link.removePrefix("\uFEFF").trim()
+        require(!text.startsWith("https://", true) && !text.startsWith("http://", true)) {
+            "Paste the server links themselves, one per line. Subscription addresses aren't supported."
+        }
         require(text.length <= MAX_LINK) { "That server link is too long" }
         require(text.none { it.isISOControl() || it in BIDI || it == '\uFFFD' }) { "Enter one server link" }
         val protocol = text.substringBefore("://").lowercase()
