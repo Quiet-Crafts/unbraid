@@ -2632,9 +2632,18 @@ index 3e09ab0..f91a73f 100644
 +	}
 +}
 diff --git a/client/internal/peer/conn.go b/client/internal/peer/conn.go
-index 38920b9..51289cf 100644
+index 38920b9..9933f0a 100644
 --- a/client/internal/peer/conn.go
 +++ b/client/internal/peer/conn.go
+@@ -194,7 +194,7 @@ type Conn struct {
+ 
+ 	wgProxyICE     wgproxy.Proxy
+ 	wgProxyRelay   wgproxy.Proxy
+-	relayedConnRef *relayClient.Conn
++	relayedConnRef relayConn
+ 	handshaker     *Handshaker
+ 
+ 	guard *guard.Guard
 @@ -387,7 +387,7 @@ func (conn *Conn) Close(signalToRemote bool) {
  		return
  	}
@@ -2644,20 +2653,81 @@ index 38920b9..51289cf 100644
  		if err := conn.signaler.SignalIdle(conn.config.Key); err != nil {
  			conn.Log.Errorf("failed to signal idle state to peer: %v", err)
  		}
+@@ -558,7 +558,7 @@ func (conn *Conn) onICEConnectionIsReady(priority conntype.ConnPriority, iceConn
+ 	conn.enableWgWatcherIfNeeded(updateTime)
+ 
+ 	presharedKey := conn.presharedKey(iceConnInfo.RosenpassPubKey, pqPSK)
+-	if err = conn.endpointUpdater.ConfigureWGEndpoint(ep, presharedKey); err != nil {
++	if err = conn.endpointUpdater.ConfigureWGEndpoint(ep, presharedKey, fallbackDelay); err != nil {
+ 		conn.handleConfigurationFailure(err, wgProxy)
+ 		return
+ 	}
+@@ -696,7 +696,13 @@ func (conn *Conn) onRelayConnectionIsReady(rci RelayConnInfo) {
+ 	updateTime := time.Now()
+ 	conn.enableWgWatcherIfNeeded(updateTime)
+ 	presharedKey := conn.presharedKey(rci.rosenpassPubKey, pqPSK)
+-	if err := conn.endpointUpdater.ConfigureWGEndpoint(wgProxy.EndpointAddr(), presharedKey); err != nil {
++	delay := fallbackDelay
++	// If the remote kept its proxy it may never initiate. Still give a
++	// controller that lost its proxy time to reopen it and send first.
++	if conn.workerRelay.resume && conn.config.NetMgr.IsOnline() {
++		delay = relayResumeDelay
++	}
++	if err := conn.endpointUpdater.ConfigureWGEndpoint(wgProxy.EndpointAddr(), presharedKey, delay); err != nil {
+ 		if err := wgProxy.CloseConn(); err != nil {
+ 			conn.Log.Warnf("Failed to close relay connection: %v", err)
+ 		}
+@@ -726,7 +732,7 @@ func (conn *Conn) onRelayConnectionIsReady(rci RelayConnInfo) {
+ // its connection was replaced is ignored instead of tearing down its successor.
+ // A nil relayedConn means the caller does not track generations and the current
+ // connection is always torn down.
+-func (conn *Conn) onRelayDisconnected(relayedConn *relayClient.Conn) {
++func (conn *Conn) onRelayDisconnected(relayedConn relayConn) {
+ 	conn.mu.Lock()
+ 	defer conn.mu.Unlock()
+ 
+@@ -748,6 +754,7 @@ func (conn *Conn) handleRelayDisconnectedLocked() {
+ 
+ 	if conn.currentConnPriority == conntype.Relay {
+ 		conn.Log.Debugf("clean up WireGuard config")
++		conn.workerRelay.resume = conn.relayedConnRef != nil && context.Cause(conn.relayedConnRef.Context()) == relayClient.ErrServerDisconnected
+ 		conn.currentConnPriority = conntype.None
+ 		if err := conn.endpointUpdater.RemoveEndpointAddress(conn.resetPresharedKey()); err != nil {
+ 			conn.Log.Errorf("failed to remove wg endpoint: %v", err)
+@@ -1024,6 +1031,7 @@ func (conn *Conn) doOnConnected(remoteRosenpassPubKey []byte, remoteRosenpassAdd
+ 		runtime.GC()
+ 	}
+ 
++	conn.workerRelay.resume = false
+ 	conn.metricsStages.RecordConnectionReady(updateTime)
+ 
+ 	if conn.onConnected != nil {
+@@ -1178,7 +1186,7 @@ func (conn *Conn) logTraceConnState() {
+ 	}
+ }
+ 
+-func (conn *Conn) setRelayedProxy(proxy wgproxy.Proxy, relayedConn *relayClient.Conn) {
++func (conn *Conn) setRelayedProxy(proxy wgproxy.Proxy, relayedConn relayConn) {
+ 	if conn.wgProxyRelay != nil {
+ 		if err := conn.wgProxyRelay.CloseConn(); err != nil {
+ 			conn.Log.Warnf("failed to close deprecated wg proxy conn: %v", err)
 diff --git a/shared/relay/client/early_disconnect_test.go b/shared/relay/client/early_disconnect_test.go
 new file mode 100644
-index 0000000..6f03443
+index 0000000..c12fbf8
 --- /dev/null
 +++ b/shared/relay/client/early_disconnect_test.go
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,92 @@
 +package client
 +
 +import (
 +	"context"
 +	"testing"
++	"testing/synctest"
 +	"time"
 +
 +	"github.com/stretchr/testify/require"
++
++	"github.com/netbirdio/netbird/client/netevents"
 +)
 +
 +func TestEarlyDisconnectEvictsForeignRelay(t *testing.T) {
@@ -2683,6 +2753,8 @@ index 0000000..6f03443
 +type offlineWatcher struct {
 +	waiting chan struct{}
 +}
++
++func (w offlineWatcher) Changed() <-chan struct{} { return nil }
 +
 +func (w offlineWatcher) IsOnline() bool { return false }
 +
@@ -2711,6 +2783,31 @@ index 0000000..6f03443
 +	case <-time.After(time.Second):
 +		t.Fatal("home relay did not wait for the network after an early disconnect")
 +	}
++}
++
++type networkRecorder struct{}
++
++func (networkRecorder) SetNetworkAvailable(bool) {}
++
++func TestNetworkReturnDuringRelayBackoff(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		ctx, cancel := context.WithCancel(t.Context())
++		defer cancel()
++		events := netevents.NewManager(networkRecorder{})
++		m := NewManager(ctx, nil, "local", 1280, WithNetEvents(events))
++		g := m.reconnectGuard
++		// An empty server list fails each pick without a network dial.
++		go g.Reconnect(ctx, nil)
++		synctest.Wait()
++		require.Error(t, g.LastError())
++		g.setLastError(nil)
++		events.SetNetworkAvailable(false)
++		synctest.Wait()
++		require.NoError(t, g.LastError())
++		events.SetNetworkAvailable(true)
++		synctest.Wait()
++		require.Error(t, g.LastError(), "pick again on return before the next tick")
++	})
 +}
 diff --git a/client/grpc/dialer.go b/client/grpc/dialer.go
 index 9a6bc06..797bdb8 100644
@@ -3366,3 +3463,360 @@ index 78303f2..6f4042b 100644
  			_, cached := cache.cached(bad)
  			assert.False(t, cached, "a refused key must not be cached")
  		})
+diff --git a/client/internal/peer/endpoint.go b/client/internal/peer/endpoint.go
+index 0628cef..10edba5 100644
+--- a/client/internal/peer/endpoint.go
++++ b/client/internal/peer/endpoint.go
+@@ -13,6 +13,7 @@ import (
+ const (
+ 	defaultWgKeepAlive = 25 * time.Second
+ 	fallbackDelay      = 5 * time.Second
++	relayResumeDelay   = 2 * time.Second
+ )
+ 
+ type EndpointUpdater struct {
+@@ -34,7 +35,7 @@ func NewEndpointUpdater(log *logrus.Entry, wgConfig WgConfig, initiator bool) *E
+ 	}
+ }
+ 
+-func (e *EndpointUpdater) ConfigureWGEndpoint(addr *net.UDPAddr, presharedKey *wgtypes.Key) error {
++func (e *EndpointUpdater) ConfigureWGEndpoint(addr *net.UDPAddr, presharedKey *wgtypes.Key, delay time.Duration) error {
+ 	e.mu.Lock()
+ 	defer e.mu.Unlock()
+ 
+@@ -44,7 +45,7 @@ func (e *EndpointUpdater) ConfigureWGEndpoint(addr *net.UDPAddr, presharedKey *w
+ 	}
+ 
+ 	e.log.Debugf("configure up WireGuard as responder")
+-	return e.configureAsResponder(addr, presharedKey)
++	return e.configureAsResponder(addr, presharedKey, delay)
+ }
+ 
+ func (e *EndpointUpdater) SwitchWGEndpoint(addr *net.UDPAddr, presharedKey *wgtypes.Key) error {
+@@ -83,7 +84,7 @@ func (e *EndpointUpdater) configureAsInitiator(addr *net.UDPAddr, presharedKey *
+ 	return nil
+ }
+ 
+-func (e *EndpointUpdater) configureAsResponder(addr *net.UDPAddr, presharedKey *wgtypes.Key) error {
++func (e *EndpointUpdater) configureAsResponder(addr *net.UDPAddr, presharedKey *wgtypes.Key, delay time.Duration) error {
+ 	// prevent to run new update while cancel the previous update
+ 	e.waitForCloseTheDelayedUpdate()
+ 
+@@ -91,7 +92,7 @@ func (e *EndpointUpdater) configureAsResponder(addr *net.UDPAddr, presharedKey *
+ 	var ctx context.Context
+ 	ctx, e.cancelFunc = context.WithCancel(context.Background())
+ 	e.updateWg.Add(1)
+-	go e.scheduleDelayedUpdate(ctx, addr)
++	go e.scheduleDelayedUpdate(ctx, addr, delay)
+ 
+ 	if err := e.updateWireGuardPeer(nil, presharedKey); err != nil {
+ 		e.waitForCloseTheDelayedUpdate()
+@@ -117,9 +118,9 @@ func (e *EndpointUpdater) waitForCloseTheDelayedUpdate() {
+ // fallback window, applied via SetPresharedKey), and re-applying the captured one would
+ // revert WireGuard to a key the remote peer no longer uses — a mismatch that stalls the
+ // handshake until the next retry.
+-func (e *EndpointUpdater) scheduleDelayedUpdate(ctx context.Context, addr *net.UDPAddr) {
++func (e *EndpointUpdater) scheduleDelayedUpdate(ctx context.Context, addr *net.UDPAddr, delay time.Duration) {
+ 	defer e.updateWg.Done()
+-	t := time.NewTimer(fallbackDelay)
++	t := time.NewTimer(delay)
+ 	defer t.Stop()
+ 
+ 	select {
+diff --git a/client/internal/peer/endpoint_test.go b/client/internal/peer/endpoint_test.go
+index bfb0c43..a863d9d 100644
+--- a/client/internal/peer/endpoint_test.go
++++ b/client/internal/peer/endpoint_test.go
+@@ -1,16 +1,24 @@
+ package peer
+ 
+ import (
++	"context"
+ 	"net"
+ 	"net/netip"
+ 	"sync"
+ 	"testing"
++	"testing/synctest"
+ 	"time"
+ 
+ 	log "github.com/sirupsen/logrus"
+ 	"github.com/stretchr/testify/assert"
+ 	"github.com/stretchr/testify/require"
+ 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
++
++	"github.com/netbirdio/netbird/client/iface/wgproxy"
++	"github.com/netbirdio/netbird/client/internal/peer/conntype"
++	"github.com/netbirdio/netbird/client/internal/peer/guard"
++	relayClient "github.com/netbirdio/netbird/shared/relay/client"
++	signal "github.com/netbirdio/netbird/shared/signal/client"
+ )
+ 
+ type recordingWGIface struct {
+@@ -50,7 +58,7 @@ func TestEndpointUpdater_RemoveEndpointAddress(t *testing.T) {
+ 	}, false)
+ 
+ 	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 51820}
+-	require.NoError(t, e.ConfigureWGEndpoint(addr, nil))
++	require.NoError(t, e.ConfigureWGEndpoint(addr, nil, fallbackDelay))
+ 	require.NotNil(t, e.cancelFunc, "a responder must have scheduled the delayed endpoint update")
+ 
+ 	sentinel, err := wgtypes.GenerateKey()
+@@ -71,3 +79,70 @@ func TestEndpointUpdater_RemoveEndpointAddress(t *testing.T) {
+ 		assert.Nil(t, ep, "the delayed update must not have written the endpoint")
+ 	}
+ }
++
++type testRelayConn struct {
++	net.Conn
++	ctx context.Context
++}
++
++func (c *testRelayConn) Context() context.Context { return c.ctx }
++func (c *testRelayConn) RemoteAddr() net.Addr {
++	return &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 33080}
++}
++func (r *recordingWGIface) GetProxy() wgproxy.Proxy { return &stubWGProxy{} }
++
++func TestResponderRelayFallback(t *testing.T) {
++	for _, tc := range []struct {
++		name  string
++		cause error
++		delay time.Duration
++	}{
++		{"local loss", relayClient.ErrServerDisconnected, 2 * time.Second},
++		{"peer loss", relayClient.ErrPeerDisconnected, 5 * time.Second},
++		{"reopen", relayClient.ErrServerDisconnected, 5 * time.Second},
++		{"after ICE", relayClient.ErrServerDisconnected, 5 * time.Second},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				iface := &recordingWGIface{}
++				cfg := ConnConfig{Key: "b", LocalKey: "a", ForceRelay: true, Timeout: time.Minute,
++					WgConfig: WgConfig{WgInterface: iface, RemoteKey: "b", AllowedIps: []netip.Prefix{netip.MustParsePrefix("100.77.0.1/32")}}}
++				conn, err := NewConn(cfg, ServiceDependencies{
++					StatusRecorder: NewRecorder("http://127.0.0.1"),
++					Signaler:       NewSignaler(&signal.MockClient{}, wgtypes.Key{}),
++					SrWatcher:      guard.NewSRWatcher(nil, nil, nil, cfg.ICEConfig),
++					RelayManager:   relayClient.NewManager(t.Context(), nil, "a", 1280),
++				})
++				require.NoError(t, err)
++				require.NoError(t, conn.Open(t.Context()))
++				defer conn.Close(false)
++				ctx, cancel := context.WithCancelCause(t.Context())
++				first := &testRelayConn{ctx: ctx}
++				conn.onRelayConnectionIsReady(RelayConnInfo{relayedConn: first})
++				cancel(tc.cause)
++				conn.onRelayDisconnected(first)
++				require.Equal(t, 1, iface.removedCalls)
++				next := &testRelayConn{ctx: t.Context()}
++				switch tc.name {
++				case "reopen":
++					conn.Close(false)
++					require.NoError(t, conn.Open(t.Context()))
++				case "after ICE":
++					conn.onICEConnectionIsReady(conntype.ICEP2P, ICEConnInfo{RemoteConn: next})
++					require.Equal(t, conntype.ICEP2P, conn.currentConnPriority)
++					conn.onICEStateDisconnected(false)
++				}
++				start := time.Now()
++				conn.onRelayConnectionIsReady(RelayConnInfo{relayedConn: next})
++				time.Sleep(time.Until(start.Add(tc.delay)) - time.Millisecond)
++				synctest.Wait()
++				for _, ep := range iface.updates {
++					require.Nil(t, ep)
++				}
++				time.Sleep(time.Millisecond)
++				synctest.Wait()
++				require.Equal(t, (&stubWGProxy{}).EndpointAddr(), iface.updates[len(iface.updates)-1])
++			})
++		})
++	}
++}
+diff --git a/client/internal/peer/handshaker.go b/client/internal/peer/handshaker.go
+index d14a8e0..6892f3a 100644
+--- a/client/internal/peer/handshaker.go
++++ b/client/internal/peer/handshaker.go
+@@ -359,6 +359,7 @@ func (h *Handshaker) buildOfferAnswer() OfferAnswer {
+ 		answer.RelaySrvIP = ip
+ 	}
+ 
++	h.relay.localRelayMissing.Store(answer.RelaySrvAddress == "")
+ 	return answer
+ }
+ 
+diff --git a/client/internal/peer/handshaker_test.go b/client/internal/peer/handshaker_test.go
+index 5e203d7..363fdff 100644
+--- a/client/internal/peer/handshaker_test.go
++++ b/client/internal/peer/handshaker_test.go
+@@ -2,10 +2,14 @@ package peer
+ 
+ import (
+ 	"testing"
++	"testing/synctest"
+ 	"time"
+ 
+ 	log "github.com/sirupsen/logrus"
++	logtest "github.com/sirupsen/logrus/hooks/test"
+ 	"github.com/stretchr/testify/assert"
++
++	relayClient "github.com/netbirdio/netbird/shared/relay/client"
+ )
+ 
+ func newTestHandshaker(t *testing.T) *Handshaker {
+@@ -61,3 +65,28 @@ func TestHandshakerKeepsLatestSignalBeforeListen(t *testing.T) {
+ 		assert.Fail(t, "remote-answer dispatch: queued signal was dropped")
+ 	}
+ }
++
++func TestHandshakerSkipsRelayWhenOfferHadNoRelayAddress(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		h, _ := newControllerHandshaker(t, nil)
++		const addr = "rel://127.0.0.1:33080"
++		h.relay.relayManager = relayClient.NewManager(t.Context(), []string{addr}, "local", 1280)
++		logger, hook := logtest.NewNullLogger()
++		h.relay.log = log.NewEntry(logger)
++		h.AddRelayListener(h.relay.OnNewOffer)
++		if err := h.SendOffer(); err != nil {
++			t.Fatal(err)
++		}
++		answer := OfferAnswer{RelaySrvAddress: addr}
++		h.handleRemoteAnswer(answer)
++		synctest.Wait()
++		assert.True(t, h.relay.IsRelayConnectionSupportedWithPeer(), "keep retrying relay while ICE is running")
++		assert.Empty(t, hook.AllEntries(), "the worker must skip setup after an offer without an address")
++
++		// A normal offer reaches the manager, which has no live relay in this test.
++		h.relay.localRelayMissing.Store(false)
++		h.handleRemoteAnswer(answer)
++		synctest.Wait()
++		assert.NotEmpty(t, hook.AllEntries())
++	})
++}
+diff --git a/client/internal/peer/worker_relay.go b/client/internal/peer/worker_relay.go
+index 6942078..2e6994c 100644
+--- a/client/internal/peer/worker_relay.go
++++ b/client/internal/peer/worker_relay.go
+@@ -3,6 +3,7 @@ package peer
+ import (
+ 	"context"
+ 	"errors"
++	"net"
+ 	"net/netip"
+ 	"sync"
+ 	"sync/atomic"
+@@ -12,8 +13,13 @@ import (
+ 	relayClient "github.com/netbirdio/netbird/shared/relay/client"
+ )
+ 
++type relayConn interface {
++	net.Conn
++	Context() context.Context
++}
++
+ type RelayConnInfo struct {
+-	relayedConn     *relayClient.Conn
++	relayedConn     relayConn
+ 	rosenpassPubKey []byte
+ 	rosenpassAddr   string
+ }
+@@ -28,8 +34,10 @@ type WorkerRelay struct {
+ 
+ 	relayedConn *relayClient.Conn
+ 	relayLock   sync.Mutex
++	resume      bool // protected by conn.mu until either ICE or relay connects
+ 
+ 	relaySupportedOnRemotePeer atomic.Bool
++	localRelayMissing          atomic.Bool
+ }
+ 
+ func NewWorkerRelay(ctx context.Context, log *log.Entry, ctrl bool, config ConnConfig, conn *Conn, relayManager *relayClient.Manager) *WorkerRelay {
+@@ -45,12 +53,9 @@ func NewWorkerRelay(ctx context.Context, log *log.Entry, ctrl bool, config ConnC
+ }
+ 
+ func (w *WorkerRelay) OnNewOffer(remoteOfferAnswer *OfferAnswer) {
+-	if !w.isRelaySupported(remoteOfferAnswer) {
+-		w.log.Infof("Relay is not supported by remote peer")
+-		w.relaySupportedOnRemotePeer.Store(false)
++	if !w.canOpenRelay(remoteOfferAnswer) {
+ 		return
+ 	}
+-	w.relaySupportedOnRemotePeer.Store(true)
+ 
+ 	// the relayManager will return with error in case if the connection has lost with relay server
+ 	currentRelayAddress, _, err := w.relayManager.RelayInstanceAddress()
+@@ -120,11 +125,17 @@ func (w *WorkerRelay) CloseConn() {
+ 	}
+ }
+ 
+-func (w *WorkerRelay) isRelaySupported(answer *OfferAnswer) bool {
+-	if !w.relayManager.HasRelayAddress() {
++func (w *WorkerRelay) canOpenRelay(remote *OfferAnswer) bool {
++	supported := w.relayManager.HasRelayAddress() && remote.RelaySrvAddress != ""
++	w.relaySupportedOnRemotePeer.Store(supported)
++	if !supported {
++		w.log.Infof("Relay is not supported by remote peer")
+ 		return false
+ 	}
+-	return answer.RelaySrvAddress != ""
++	// If our offer or answer lacked a relay address, the peer skipped
++	// setup. Opening just our side would stop the guard from sending
++	// the next offer with our address.
++	return !w.localRelayMissing.Load()
+ }
+ 
+ func (w *WorkerRelay) preferredRelayServer(myRelayAddress, remoteRelayAddress string) string {
+diff --git a/shared/relay/client/guard.go b/shared/relay/client/guard.go
+index 88c34a7..fbcf7dd 100644
+--- a/shared/relay/client/guard.go
++++ b/shared/relay/client/guard.go
+@@ -26,6 +26,7 @@ const (
+ type NetworkWatcher interface {
+ 	Wait(ctx context.Context) (bool, error)
+ 	IsOnline() bool
++	Changed() <-chan struct{}
+ 	WaitSettled(ctx context.Context, budget, settleWindow time.Duration) bool
+ }
+ 
+@@ -81,8 +82,19 @@ func (g *Guard) Reconnect(ctx context.Context, relayClient *Client) *session {
+ 		ticker.Stop()
+ 	}()
+ 
++	// A short outage can fall entirely between ticks, so Wait never sees it.
++	var changed <-chan struct{}
++	if g.netWatcher != nil {
++		changed = g.netWatcher.Changed()
++	}
+ 	for {
+ 		select {
++		case <-changed:
++			changed = g.netWatcher.Changed()
++			if g.netWatcher.IsOnline() {
++				ticker.Stop()
++				ticker = g.exponentTicker(ctx)
++			}
+ 		case _, ok := <-ticker.C:
+ 			if !ok || ctx.Err() != nil {
+ 				return nil
+@@ -91,7 +103,8 @@ func (g *Guard) Reconnect(ctx context.Context, relayClient *Client) *session {
+ 			if g.netWatcher != nil {
+ 				if waited, err := g.netWatcher.Wait(ctx); err != nil {
+ 					return nil
+-				} else if waited {
++				} else if waited || changed != g.netWatcher.Changed() {
++					changed = g.netWatcher.Changed()
+ 					ticker.Stop()
+ 					ticker = g.exponentTicker(ctx)
+ 					continue
+diff --git a/shared/relay/client/manager_lifecycle_test.go b/shared/relay/client/manager_lifecycle_test.go
+index 41e88a1..3fd5b89 100644
+--- a/shared/relay/client/manager_lifecycle_test.go
++++ b/shared/relay/client/manager_lifecycle_test.go
+@@ -74,6 +74,8 @@ func (n *stubNetEvents) Wait(context.Context) (bool, error) {
+ 	return false, nil
+ }
+ 
++func (n *stubNetEvents) Changed() <-chan struct{} { return nil }
++
+ func (n *stubNetEvents) IsOnline() bool {
+ 	return true
+ }
