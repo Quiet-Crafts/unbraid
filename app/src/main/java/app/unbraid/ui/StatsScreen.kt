@@ -1384,15 +1384,16 @@ private fun SpeedAll(v: View, exits: List<Ex>, nodes: List<Ex>, setup: app.unbra
                 val r = a!!
                 r.error?.let { Text(it, style = Type.sub, color = Ink.bad, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) }
                 if (done) {
-                    val ran = legs.filter { it.error == null }
                     Column(Modifier.padding(horizontal = 24.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row { Text("Each route's share of the download", style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim, modifier = Modifier.weight(1f)); Text("${ran.size} routes, same ${r.windowMs / 1000} s", style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim) }
+                        Text("Download share · ${r.downloadBytes.size} routes together for ${String.format(Locale.US, "%.1f", r.windowMs / 1000.0)} s", style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim)
                         Row(Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp)), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            ran.forEach { l -> Box(Modifier.weight((l.down ?: 0L).coerceAtLeast(1L).toFloat()).fillMaxHeight().background(ex(l.exit)?.color ?: Ink.faint)) }
+                            r.downloadBytes.forEach { (id, bytes) ->
+                                if (bytes > 0) Box(Modifier.weight(bytes.toFloat()).fillMaxHeight().background(ex(id)?.color ?: Ink.faint))
+                            }
                         }
                     }
                 }
-                LegRows(legs, ex, setup)
+                LegRows(legs, ex, r.downloadBytes)
                 startError?.let { Caption(it, color = Ink.bad) }
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Go(150, Ink.text, "AGAIN", "Test all routes together again", bloom = done) { if (Unbraid.store.mlabConsent) begin() else asking = true }
@@ -1506,7 +1507,8 @@ private fun TestProgress(elapsedMs: Long, color: Color, status: String) {
 
 /** A finished run's exits: download, upload and ping with the M-Lab server each used; one that stopped, in red. */
 @Composable
-private fun LegRows(legs: List<SpeedTest.Leg>, ex: (String) -> Ex?, setup: app.unbraid.data.Setup) {
+private fun LegRows(legs: List<SpeedTest.Leg>, ex: (String) -> Ex?, downloadBytes: Map<String, Long>) {
+    val total = downloadBytes.values.sum()
     HistoryRow(Modifier.padding(horizontal = Gutter + 16.dp).padding(top = 12.dp, bottom = 8.dp), label = {
         Text("EACH EXIT", style = Type.overline, color = Ink.dim, modifier = Modifier.weight(1f))
     }) {
@@ -1519,6 +1521,7 @@ private fun LegRows(legs: List<SpeedTest.Leg>, ex: (String) -> Ex?, setup: app.u
                 Chip(ex(l.exit))
                 Column(Modifier.weight(1f)) {
                     Text(ex(l.exit)?.name ?: l.exit, style = Type.body, color = Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    downloadBytes[l.exit]?.let { Text("${sharePct(it, total)}% of shared download", style = Type.caption.copy(fontSize = 12.sp), color = Ink.text) }
                     Text(l.error ?: "M-Lab ${l.server?.city.orEmpty()}${if (l.missing) " (nearest)" else ""}", style = Type.caption.copy(fontSize = 12.sp), color = if (l.error != null) Ink.bad else Ink.dim)
                 }
             }) {

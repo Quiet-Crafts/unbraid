@@ -326,12 +326,19 @@ object SpeedTest {
 
     /**
      * Several exits measured at the same time. [down] and [up] count only the stretch every remaining exit was running
-     * ([windowMs], the shorter of the two); [now] is the exits' live rates added up. [metered]: the sheet said so.
+     * in that direction. [downloadBytes] counts each exit's bytes in the shared download [windowMs].
+     * [now] is the exits' live rates added up. [metered]: the sheet said so.
      */
     data class All(
         val id: Long, val legs: List<Leg>, val metered: Boolean, val phase: Phase = Phase.Preparing, val now: Long = 0,
         val down: Long? = null, val up: Long? = null, val elapsedMs: Long = 0, val windowMs: Long = 0, val error: String? = null,
-    )
+        val downloadBytes: Map<String, Long> = emptyMap(),
+    ) {
+        internal fun finished(exits: List<String>, download: Combined, upload: Combined) = copy(
+            phase = Phase.Done, down = download.bps, up = upload.bps, now = 0, elapsedMs = MAX_SECONDS * 1000L,
+            windowMs = download.ms, downloadBytes = exits.zip(download.bytes).toMap(),
+        )
+    }
 
     private val _all = MutableStateFlow<All?>(null)
     val all = _all.asStateFlow()
@@ -450,7 +457,7 @@ object SpeedTest {
                 used[e] = s; r
             }
             if (stop()) return
-            combined(ok().takeIf { it.size >= 2 }.orEmpty().map { down.getValue(it) })?.let { (bps, ms) -> set { it.copy(down = bps, windowMs = ms) } } ?: return failed(apart(ok().size))
+            combined(ok().takeIf { it.size >= 2 }.orEmpty().map { down.getValue(it) })?.let { d -> set { it.copy(down = d.bps, windowMs = d.ms) } } ?: return failed(apart(ok().size))
             set { it.copy(phase = Phase.Upload) }
             val up = phase(Phase.Upload, ok(), t0, flowed) { e, sample, rate -> Ndt7.upload(ndt, tag(e), used.getValue(e).upload, stop, extra, sample, rate) }
             if (stop()) return
@@ -464,10 +471,10 @@ object SpeedTest {
             val last = ok()
             val d = combined(last.map { down.getValue(it) }); val u = combined(last.map { up.getValue(it) })
             if (last.size < 2 || d == null || u == null) return failed(apart(last.size))
-            set { it.copy(phase = Phase.Done, down = d.first, up = u.first, windowMs = minOf(d.second, u.second), now = 0, elapsedMs = MAX_SECONDS * 1000L) }
+            set { it.finished(last, d, u) }
             val done = _all.value?.takeIf { it.phase == Phase.Done } ?: return
             val servers = UnbraidVpn.state.value.servers
-            Stats.saveTests(listOf(Stats.Test(id, ALL, "", "", "", d.first, u.first, 0, 0, 0, id, last.size)) + done.legs.filter { it.error == null }.mapIndexed { i, l ->
+            Stats.saveTests(listOf(Stats.Test(id, ALL, "", "", "", d.bps, u.bps, 0, 0, 0, id, last.size)) + done.legs.filter { it.error == null }.mapIndexed { i, l ->
                 val r = setup.route(l.exit)
                 Stats.Test(id + 1 + i, recordAs.getValue(l.exit), r?.source.orEmpty(), servers[l.exit]?.name ?: r?.name.orEmpty(), servers[l.exit]?.ip.orEmpty(),
                     l.down ?: 0, l.up ?: 0, l.ping?.median ?: 0, 0, 0, id, last.size)
@@ -544,16 +551,20 @@ object SpeedTest {
 
     private fun apart(n: Int) = if (n < 2) "Only one route kept going, so there's nothing to add up. Try again." else "The routes didn't run together long enough to add them up. Try again."
 
+    internal class Combined(val bytes: List<Long>, val ms: Long) {
+        val bps = bytes.sum() * 8000 / ms
+    }
+
     /**
-     * bits/s through several exits counted only while all of them ran, and that stretch in ms: from the latest first
+     * Bytes per exit counted only while all of them ran, and that stretch in ms: from the latest first
      * sample to the earliest last one, each exit's bytes read off its (time, bytes) samples at both ends, linearly
      * between samples. Null when they overlapped less than [MIN_OVERLAP_MS].
      */
-    internal fun combined(legs: List<List<Pair<Long, Long>>>): Pair<Long, Long>? {
+    internal fun combined(legs: List<List<Pair<Long, Long>>>): Combined? {
         if (legs.isEmpty() || legs.any { it.isEmpty() }) return null
         val from = legs.maxOf { it.first().first }; val to = legs.minOf { it.last().first }
         if (to - from < MIN_OVERLAP_MS) return null
-        return legs.sumOf { bytesAt(it, to) - bytesAt(it, from) } * 8000 / (to - from) to to - from
+        return Combined(legs.map { bytesAt(it, to) - bytesAt(it, from) }, to - from)
     }
 
     internal fun bytesAt(s: List<Pair<Long, Long>>, t: Long): Long {
