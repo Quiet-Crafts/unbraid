@@ -20,6 +20,7 @@ import app.unbraid.data.PROTECT
 import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
+import app.unbraid.data.Sites
 import app.unbraid.data.TailnetDns
 import app.unbraid.data.TsDnsRoute
 import app.unbraid.data.TsDnsServer
@@ -2428,6 +2429,34 @@ class CompilerTest {
             assertEquals(name, "reject", RoutingProbe.connect(route, dns, "com.a", name, kept = "fake"))
         }
         assertEquals(Compiler.TS_TAG, RoutingProbe.connect(route, dns, "com.a", "box.home.example.org"))
+    }
+
+    @Test fun nestedBlocksKeepTheSameLookupAndConnectionRulesAsThePairwiseScan() {
+        val block = app.unbraid.data.BLOCK
+        val hidden = "dns.deep.root.example"
+        val sites = mapOf(
+            "root.example" to block, "deep.root.example" to block, // two ancestors in one run
+            "api.deep.root.example" to "it", "cdn.deep.root.example" to "us", hidden to "us",
+            "ads.api.deep.root.example" to block, "ok.ads.api.deep.root.example" to "us",
+            "deny.ok.ads.api.deep.root.example" to block, "near.x.notroot.example" to "it",
+        )
+        val s = ruled(DnsRule(hidden, "192.168.1.1", "ts"), sites = sites, apps = emptyMap())
+        val routed = Sites.runs(Sites.applied(s)).filter { it.first != block }.flatMap { it.second } + hidden
+        fun array(names: List<String>) = JsonArray(names.map(::JsonPrimitive))
+        fun match(names: List<String>) = mapOf("domain" to array(names), "domain_suffix" to array(names.map { ".$it" }))
+        val old = Sites.runs(sites).filter { it.first == block }.map { (_, names) ->
+            val own = routed.filter { r -> names.any { r.endsWith(".$it") } }
+            val denied = if (names.size == 1) match(names) else mapOf("domain_suffix" to array(names))
+            val fields = if (own.isEmpty()) denied else mapOf(
+                "type" to JsonPrimitive("logical"), "mode" to JsonPrimitive("and"),
+                "rules" to JsonArray(listOf(JsonObject(denied), JsonObject(match(own) + ("invert" to JsonPrimitive(true))))),
+            )
+            JsonObject(fields + ("action" to JsonPrimitive("reject")))
+        }
+        val c = compile(s)
+        assertEquals(JsonArray(old).toString(), JsonArray(c.dnsRules().take(old.size)).toString())
+        val connections = JsonArray(old.map { JsonObject(it + ("no_drop" to JsonPrimitive(true))) }).toString()
+        assertTrue(c.rules().windowed(old.size).any { JsonArray(it).toString() == connections })
     }
 
     /** A website under a blocked one whose route can't run is no exception: a rule above it never lifts the block. */

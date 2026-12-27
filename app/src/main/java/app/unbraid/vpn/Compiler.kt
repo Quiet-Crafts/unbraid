@@ -517,7 +517,6 @@ object Compiler {
         val routed = runs.filter { it.first != BLOCK }.flatMap { (id, names) -> names.filter { n -> id !in refused || nbNames == null ||
                 (nbDomains(s.home) + dnsRules.map { it.names.removePrefix("*.") }).none { Sites.under(n, it) || Sites.under(it, n) } } } +
             @OptIn(SavedSites::class) (s.sites.filter { (n, id) -> id !in refused && Sites.off(n, id, s, reported = i.tsSuffix)?.by == Sites.Off.By.RULE }.keys)
-        val except = { names: List<String> -> routed.filter { r -> names.any { r.endsWith(".$it") } } }
         // Where a saved website and an ending the tailnet's or the local network's lookup rule answers overlap (the website
         // itself, or such an ending under it), lookups get a plain address there. A connection that still carries such a
         // name came by a stand-in address handed out while a website rule covered it (the domain table outlives a reload):
@@ -608,15 +607,15 @@ object Compiler {
         }?.takeUnless { "0.0.0.0/0" in it } }
         // A setup with rules of its own gets new rules on the connection side; without them every rule stays as it was.
         val ruled = dnsRules.isNotEmpty()
-        // A blocked website's names, its names with a route of their own under them aside: refused, at the lookup and at
-        // the connection (where `no_drop` is added: never dropped).
-        val banned = { names: List<String> -> except(names).let { own ->
+        // A routed exception separates two blocks even where a DNS rule answers it: the block under it has no such exception.
+        @OptIn(SavedSites::class) val blockRuns = Sites.runs(s.sites).filter { it.first == BLOCK }.map { it.second }
+        val exceptions = blockExceptions(blockRuns, routed)
+        // Refuse the lookup and the connection (where `no_drop` is added) except for names with a route of their own.
+        val blocks = blockRuns.mapIndexed { index, names ->
+            val own = exceptions[index]
             if (own.isEmpty()) obj(*blockMatch(names), "action" to "reject")
             else obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(obj(*blockMatch(names)), obj(*match(own), "invert" to true))), "action" to "reject")
-        } }
-
-        // A routed exception separates two blocks even where a DNS rule answers it: the block under it has no such exception.
-        @OptIn(SavedSites::class) val blocks = Sites.runs(s.sites).filter { it.first == BLOCK }.map { banned(it.second) }
+        }
 
         return buildJsonObject {
             putJsonObject("log") { put("level", "warn"); put("timestamp", false) }
@@ -1476,6 +1475,24 @@ object Compiler {
                 o.peer.endpoint != p.endpoint && (o.hopEntry == null || active.indexOf(id) < active.indexOf(r.id)) }
             r.id.takeIf { twin || seen.getOrPut(wgIdentity(p)) { key }.let { it == "home" || it != key } }
         }
+    }
+
+    /** Walk each routed name's parents once, keeping the routed order in every block run it belongs to. */
+    private fun blockExceptions(blocked: List<List<String>>, routed: List<String>): List<List<String>> {
+        val exceptions = List(blocked.size) { mutableListOf<String>() }
+        if (blocked.isEmpty() || routed.isEmpty()) return exceptions
+        val byName = HashMap<String, MutableList<String>>()
+        blocked.forEachIndexed { i, names -> for (name in names) byName[name] = exceptions[i] }
+        for (name in routed) {
+            var dot = name.indexOf('.')
+            while (dot >= 0) {
+                val own = byName[name.substring(dot + 1)]
+                // Two parents in the same run give it just one exception.
+                if (own != null && own.lastOrNull() != name) own.add(name)
+                dot = name.indexOf('.', dot + 1)
+            }
+        }
+        return exceptions
     }
 
     /** The fields of a rule that say which lookups it matches, as against what it does with them. */
