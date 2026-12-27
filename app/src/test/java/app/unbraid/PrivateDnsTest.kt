@@ -11,6 +11,8 @@ import app.unbraid.data.TsLink
 import app.unbraid.data.VERSION
 import app.unbraid.data.WgLink
 import app.unbraid.vpn.Compiler
+import app.unbraid.vpn.FakePool
+import app.unbraid.vpn.Health
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -98,6 +100,62 @@ class PrivateDnsTest {
         assertEquals("reject", exit(direct, resolver, down = setOf("us"))); assertEquals("direct", exit(direct, "com.other", down = setOf("us")))
         // A website on a VPN that is up still carries it then.
         assertEquals("r-us", exit(setup.copy(apps = emptyMap(), sites = mapOf("dns.example" to "us")), resolver, down = setOf("nl")))
+    }
+
+    /** The route it uses has a tunnel but stopped answering: another VPN route in use takes over, never Direct. */
+    @Test fun privateDnsLeavesARouteThatStoppedAnswering() {
+        // Set by its name, so that this test also runs, and fails, on the code from before the field.
+        fun carrier(s: Setup, moved: String?, down: Set<String> = emptySet()): String {
+            val i = Compiler.Input(s, links(s, down), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", blocked = down)
+            runCatching { Compiler.Input::class.java.getDeclaredField("dnsRoute").apply { isAccessible = true }.set(i, moved) }
+            val c = Json.parseToJsonElement(Compiler.compile(i)).jsonObject
+            return RoutingProbe.connect(seenBy(c["route"]!!, true).jsonObject, c["dns"]!!.jsonObject, "", "dns.example", kept = "fake")
+        }
+        val s = setup.copy(defaultRoute = DIRECT, apps = mapOf("com.a" to "us", "com.d" to "nl"))
+        assertEquals("r-nl", carrier(s, null))
+        assertEquals("r-us", carrier(s, "us"))
+        // Only while that route is up and an app uses it, else the usual order again: a server, not an exit device nobody checks.
+        assertEquals("r-nl", carrier(s, "us", down = setOf("us")))
+        assertEquals("reject", carrier(s, "us", down = setOf("nl", "us")))
+        val exit = s.copy(routes = s.routes + Route("ts", tsExit = "100.64.0.9"), apps = mapOf("com.a" to "ts", "com.d" to "nl"))
+        assertEquals("r-nl", carrier(exit, "us"))
+        // Never Direct, and a VPN default keeps them: that is the route the user gave everything without one of its own.
+        assertEquals("r-nl", carrier(s, DIRECT))
+        assertEquals("r-nl", carrier(setup, "us"))
+    }
+
+    /** It moves only off a dead route and only to one that answers. */
+    @Test fun privateDnsMovesOnlyToARouteThatAnswers() {
+        fun move(now: String?, dead: Boolean, vararg answered: String) = Health.dnsMove(listOf("a", "b", "exit"), now, dead, answered.toSet(), null, 0)?.first
+        assertEquals("b", move("a", true, "b"))
+        assertEquals("a", move("b", true, "a"))
+        assertEquals(null, move("a", false, "a", "b"))
+        assertEquals(null, move("b", false, "a", "b")) // the first one answers again: no second restart for that
+        assertEquals(null, move("a", true)) // nothing known to answer; an exit device is never checked
+        assertEquals(null, Health.dnsMove(emptyList(), null, false, emptySet(), null, 0))
+    }
+
+    /** Two routes that keep failing in turn: each move restarts every tunnel, so the waits grow and then it stays. */
+    @Test fun privateDnsStopsMovingBetweenTwoFailingRoutes() {
+        var now = "a"; var m: Health.Moves? = null; val at = ArrayList<Long>()
+        for (t in 0L..24 * 3600_000L step 100_000L)
+            Health.dnsMove(listOf("a", "b"), now, true, setOf(if (now == "a") "b" else "a"), m, t)?.let { (to, n) -> now = to; m = n; at += t }
+        assertEquals(Health.BACKOFF.size + 2, at.size)
+        // A good check or two after a move doesn't start the count again; three in a row do, until it has given up.
+        val one = Health.moved(Health.Moves(), 0)
+        assertEquals(listOf(false, false, true), (1..3).map { Health.ends(one, List(it) { true }) })
+        assertEquals(false, Health.ends(m, List(3) { true }))
+        at.zipWithNext().zip(Health.BACKOFF).forEach { (p, wait) -> assertTrue(p.second - p.first >= wait) }
+    }
+
+    /** After a failed change or a new address block the engine starts from its last input: the route stays the one that answered. */
+    @Test fun aRestoredEngineKeepsTheRouteOfPrivateDns() {
+        val s = setup.copy(defaultRoute = DIRECT, apps = mapOf("com.a" to "us", "com.d" to "nl"))
+        val i = Compiler.Input(s, links(s), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", dnsRoute = "us")
+        assertEquals(listOf("nl", "us"), Compiler.phoneDnsRoutes(i))
+        for (move in listOf(true, false))
+            assertEquals("us", FakePool.restoreInput(i, 4, 3, 2 to "new", null, null, false, false, move) { emptySet() }.dnsRoute)
+        assertEquals("us", i.afterNbRegistration("none", "none").dnsRoute)
     }
 
     /** An exit device may be off or not signed in: a VPN server in use goes first, whatever the order of the routes. */

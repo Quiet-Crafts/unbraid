@@ -264,6 +264,15 @@ object Health {
     /** Moved after every wait and still dead: it doesn't work on this network, so it stays where it is. */
     fun doesntWork(m: Moves) = m.count > BACKOFF.size + 1
 
+    /**
+     * Where Android's own resolver goes at [at], with this move counted, or null to leave it on [now]: once that one is
+     * [dead], the first of [routes] ([Compiler.phoneDnsRoutes]) that [answered]. Each move restarts every tunnel, so [m],
+     * the moves before it, waits and gives up like a dead tunnel's.
+     */
+    fun dnsMove(routes: List<String>, now: String?, dead: Boolean, answered: Set<String>, m: Moves?, at: Long): Pair<String, Moves>? =
+        if (!dead || m != null && (at < m.hold || doesntWork(m))) null
+        else routes.firstOrNull { it != now && it in answered }?.let { it to moved(m ?: Moves(), at) }
+
     /** Answered its last three regular checks. */
     fun settled(history: List<Boolean>) = history.size >= 3 && history.takeLast(3).all { it }
 

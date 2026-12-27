@@ -139,13 +139,15 @@ object Compiler {
         val tsLoginApp: String? = null,
         /** NetBird's networks as its server reports them. */
         val nbNets: NbNets = NbNets(),
+        /** The route Android's own resolver moved to when the one it used stopped answering; it goes first while it can carry it ([phoneDns]). */
+        val dnsRoute: String? = null,
     ) {
         /** Keep exactly what ran for comparison and rollback, with the accepted key gone. */
         internal fun afterNbRegistration(account: String, key: String): Input {
             val accepted = setup.afterNbRegistration(account, key)
             if (accepted === setup) return this
             return Input(accepted, links, selfPackage, lockdown, tsDir, cacheFile, tsSuffix, probe, fakeBlock, blocked,
-                tsLoginPending, blockedKin, socksBridges, tsName, taildrop, taildropMinFree, inbound, tsLoginApp, nbNets)
+                tsLoginPending, blockedKin, socksBridges, tsName, taildrop, taildropMinFree, inbound, tsLoginApp, nbNets, dnsRoute)
         }
 
         private val socksPolicy by lazy {
@@ -345,6 +347,19 @@ object Compiler {
         return tailscaleRouting(setup, setup.activeRoutes.filter { it.id !in blocked })
     }
 
+    /**
+     * With Direct as the default and an app on a VPN: the routes that may carry Android's own resolver, best first. A lookup
+     * may be that app's, so never Direct. An exit device goes last: it may be off or not signed in. Never a proxy app's
+     * route: the proxy may need the answer itself to connect.
+     */
+    fun phoneDnsRoutes(i: Input): List<String> = tunnels(i).let { (s, _, blocked) ->
+        if (s.defaultRoute != DIRECT) emptyList() else
+            s.activeRoutes.filter { it.id in s.apps.values && it.id !in blocked && it.socks5 == null }.sortedBy { it.meshExit }.map { it.id }
+    }
+
+    /** The one of [phoneDnsRoutes] that carries it. */
+    fun phoneDns(i: Input): String? = phoneDnsRoutes(i).let { r -> i.dnsRoute?.takeIf { it in r } ?: r.firstOrNull() }
+
     fun compile(i: Input): String {
         val (s, socks, blocked) = tunnels(i)
         if (s.defaultMissing) throw MissingDefault()
@@ -429,10 +444,9 @@ object Compiler {
         // With Direct as the default, what Android can't name the app of may be an app kept on a VPN: refused, connections and lookups.
         val unnamedRefused = s.defaultRoute == DIRECT && perApp.keys.any { it != DIRECT && it != FILTERED }
         // Android's own resolver asks a Private DNS server for every app and names none: refused with the rest, no app's names
-        // would load. It takes the default, or on Direct, while an app uses a VPN, the first such route: the lookup may be
-        // that app's. An exit device goes last: it may be off or not signed in. Null, refused: no such route is up, or it is
-        // a proxy app's, which may need the answer itself to connect.
-        val phoneDns = (if (defaultBlocked) null else if (!unnamedRefused) s.defaultRoute else active.filter { it.id in perApp && it.id !in socksIds }.minByOrNull { it.tsExit != null || it.nbExit != null }?.id)
+        // would load. It takes the default, or on Direct, while an app uses a VPN, one of those routes ([phoneDns]).
+        // Null, refused: no such route is up.
+        val phoneDns = (if (defaultBlocked) null else if (!unnamedRefused) s.defaultRoute else phoneDns(i))
             ?.takeIf { it !in socksIds }
         // A lookup of the phone's apps that Android names no app for (the tailnet's own lookups come in another way and name
         // none either). Android often can't name the app of an ordinary app's lookup (seen for about a quarter of a

@@ -50,6 +50,7 @@ import app.unbraid.data.Server
 import app.unbraid.data.Setup
 import app.unbraid.data.disguise
 import app.unbraid.stats.SpeedTest
+import app.unbraid.ui.privateDnsHost
 import io.nekohasekai.libbox.CommandClient
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
@@ -1658,6 +1659,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val history = HashMap<String, List<Boolean>>() // tag → its latest regular checks, for routes that keep dropping
         val holds = HashMap<String, Long>() // tag → when a dead tunnel there may be handled again; survives engine restarts
         val choices = HashMap<String, Pair<String, String?>>() // tag → saved provider and protocol for its moves and hold
+        var dnsMoves: Health.Moves? = null // those of Android's own resolver ([dnsRoute])
         val moves = HashMap<String, Health.Moves>() // tag → its dead tunnels handled in a row on this network
         val shadowsocks = Health.ShadowsocksAttempts()
         var moved = -1 // the engine start the last move made: its restart keeps the history the move was judged on
@@ -1724,7 +1726,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 val newNetwork = !first && basis?.second != network
                 basis = engine to network
                 // What didn't work on the last network may work on this one.
-                if (newNetwork) { moves.clear(); holds.clear(); if (state.value.stalled.isNotEmpty()) state.update { it.copy(stalled = emptySet()) } }
+                if (newNetwork) { moves.clear(); holds.clear(); dnsMoves = null; if (state.value.stalled.isNotEmpty()) state.update { it.copy(stalled = emptySet()) } }
                 // A move's own restart keeps the history: otherwise a route that never works would never be shown failing.
                 if (!first) { slow = 1; restart(now, keep = !newNetwork && engine == moved); continue }
             }
@@ -1762,6 +1764,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             }?.let { Health.blameWithWitness(checked, eligible, byTag, it, store.setup.value) { tag -> Health.reachable(tag) } }
             now = SystemClock.elapsedRealtime()
             if (asleep() - slept >= Health.SLEPT) { restart(now, slept = true); continue }
+            var dnsMoved = false
             val move = lock.withLock {
                 // Stopped, restarted or moved to another network meanwhile: this round says nothing (the next starts afresh).
                 if (state.value.phase != VpnState.Phase.On || starts != engine || generation != checkedGeneration || net.network != network) return@withLock null
@@ -1834,6 +1837,19 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     t != null && t in given && Health.stalled(ids.any { it in marked }, t in deadTags, history[t].orEmpty())
                 }.values.flatten().filter { current.route(it)?.imported == false }.toSet()
                 if (stalled != state.value.stalled) state.update { it.copy(stalled = stalled) }
+                // With a Private DNS server set in Android, its resolver asks for every app over one route: with that one dead no
+                // app has names, also those on a route that works.
+                if (privateDnsHost() != null) lastInput?.let { last ->
+                    val on = Compiler.phoneDns(last)
+                    val tag = tags[on]
+                    if (Health.ends(dnsMoves, history[tag].orEmpty())) dnsMoves = null
+                    val answers = state.value.passed
+                    Health.dnsMove(Compiler.phoneDnsRoutes(last), on, streaks[tag]?.let { Health.dead(it, now) } == true,
+                        byTag.values.flatten().filterTo(HashSet()) { id -> current.route(id)?.let { r -> answers != null && Health.answered(answers, r) } == true }, dnsMoves, now)
+                }?.let { (to, m) ->
+                    // Only checks after this move can end its run ([Health.ends]).
+                    history.remove(tags[to])
+                    dnsRoute = to; dnsMoves = m; dnsMoved = true; Log.w(TAG, "health: Android's Private DNS moves to another route") }
                 if (deadTags.isEmpty()) return@withLock null
                 val dead = byTag.filterKeys { it in deadTags }.values.flatten().filter { current.route(it)?.imported == false }
                 if (dead.isEmpty()) return@withLock null
@@ -1866,7 +1882,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     LinkPicker.nordPinsToRefresh(s, links, dead))
             }
             if (regular) round = now + jitter() * slow
-            if (move == null) continue
+            if (move == null) { if (dnsMoved) { reload(); moved = starts }; continue }
             // A dead tunnel can mean the provider dropped this phone (its device removed on the website): then its routes
             // wait blocked for a new sign-in instead of trying server after server.
             val accounts = store.accounts.value
@@ -1879,7 +1895,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             }
             // Revocation must take effect even if the transport retry was superseded while checking it.
             if (revoked && move.pinRetry != null) { reload(); moved = starts }
-            else if (move.anyMovable || revoked || move.nordPins.isNotEmpty()) { reload(move); moved = starts }
+            else if (move.anyMovable || revoked || move.nordPins.isNotEmpty() && !dnsMoved) { reload(move); moved = starts }
+            else if (dnsMoved) { reload(); moved = starts } // before a pin's new address, which waits for its next turn: that one may change nothing
         }
     }
 
@@ -1981,6 +1998,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /** Server ([LinkPicker.serverKey]) → how many of its ports Automatic has moved past on this network ([LinkPicker.ported]). */
     @Volatile private var portStep: Map<String, Int> = emptyMap()
+    /** Where Android's own resolver moved when its route stopped answering ([Health.dnsMove]); until the VPN stops. */
+    @Volatile private var dnsRoute: String? = null
     /** The network [portStep] was learned on. */
     private var portNet: android.net.Network? = null
 
@@ -2003,7 +2022,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         return verifiedSetup(setup).let { checked ->
             Compiler.Input(checked, LinkPicker.ported(checked, links, portStep), packageName, blockSetting(isLockdownEnabled, tun != null, checked.usesProxy) { store.blockOn }, File(filesDir, "tailscale").path, File(filesDir, "cache.db").path, store.tsSuffix, p, fakeBlock(), blocked, tsLoginPending, blockedKin(checked), socksBridges = socksEndpoints(), tsName = store.tsName, taildrop = store.taildropSnapshot(), inbound = store.inboundSnapshot(),
                 // Alone with its Android user id, looked at again each time: another app installed with it would go out too.
-                tsLoginApp = letOutNow(), nbNets = nbNets)
+                tsLoginApp = letOutNow(), nbNets = nbNets, dnsRoute = dnsRoute)
         }
     }
 
@@ -2464,7 +2483,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         state.update { it.copy(notAnswering = emptySet(), tsRouting = null, tsExitNodes = emptyList()) }
         generation++
         session++
-        retry?.cancel(); retry = null; retryTicket++; retries = 0; retrying = emptyMap(); net.onChange = null; refusals = emptyMap(); gone = emptyMap(); failing = emptySet()
+        retry?.cancel(); retry = null; retryTicket++; retries = 0; retrying = emptyMap(); net.onChange = null; refusals = emptyMap(); gone = emptyMap(); failing = emptySet(); dnsRoute = null
         closeTs()
         tsDevices.forget()
         stopPing() // the engine that answers a ping goes with it
