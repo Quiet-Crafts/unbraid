@@ -217,6 +217,9 @@ class NbStatusTest {
         assertEquals("Couldn't sign in", NbSignIn.said("sign in: "))
         assertEquals("Couldn't sign in: access denied", NbSignIn.said("sign in: access denied"))
         assertEquals("The sign-in page expired. Start again.", NbSignIn.said("the sign-in page expired: start again"))
+        assertEquals("This server's certificate isn't trusted. unbraid needs one from a public certificate authority.",
+            NbSignIn.said("reach the management server: dial context: certificate not trusted: x509: certificate signed by unknown authority"))
+        assertEquals("Couldn't reach the server. Check its address and your connection.", NbSignIn.said("reach the management server: dial context: context deadline exceeded"))
         assertEquals("This server's sign-in provider doesn't use HTTPS. Ask whoever runs the server to turn it on.",
             NbSignIn.said("ask the management server: NetBird needs HTTPS for the device code and token"))
         assertEquals("This phone belongs to another NetBird user. Sign out of NetBird first.", NbSignIn.said("register: rpc error: code = PermissionDenied desc = peer is already registered by a different User or a Setup Key"))

@@ -132,6 +132,7 @@ object NbSignIn {
         "already registered by a different" in error -> "This phone belongs to another NetBird user. Sign out of NetBird first."
         "page expired" in error || "expired_token" in error -> "The sign-in page expired. Start again."
         "needs HTTPS" in error -> "This server's sign-in provider doesn't use HTTPS. Ask whoever runs the server to turn it on."
+        "certificate not trusted" in error -> "This server's certificate isn't trusted. unbraid needs one from a public certificate authority."
         "reach the management server" in error || "ask the management server" in error -> "Couldn't reach the server. Check its address and your connection."
         else -> listOf("Couldn't sign in", reason(error)).filter { it.isNotEmpty() }.joinToString(": ")
     }
