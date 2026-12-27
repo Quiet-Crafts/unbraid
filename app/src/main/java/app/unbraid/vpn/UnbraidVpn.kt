@@ -284,6 +284,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         private const val ACTION_STOP = "app.unbraid.STOP"
         private const val EXTRA_REQUIRED = "required"
         private const val ACTION_PAUSE = "app.unbraid.PAUSE"
+        private const val ACTION_RESUME = "app.unbraid.RESUME"
         private const val ACTION_FLAGS = "app.unbraid.FLAGS"
         private const val EXTRA_MINUTES = "minutes"
         /** On the timed resume: which pause it ends ([pauses]). */
@@ -315,21 +316,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         private const val TAKEN = "Android turned off $APP's VPN: another VPN app took over, or it was disconnected in Android's settings."
         private const val TAG = "Unbraid"
 
-        /** Starting a foreground service that can't go foreground crashes the app, so consent is checked first. */
-        fun start(ctx: Context) {
-            if (prepare(ctx) != null) {
-                // Paused while another VPN app took over: the paused service ends itself on this start (alarm, notification).
-                if (state.value.phase == VpnState.Phase.Paused) runCatching { ctx.startService(Intent(ctx, UnbraidVpn::class.java)) }
-                state.value = VpnState(error = "Open $APP to allow it as your VPN")
-                // From the widget nothing else would show: say so, and redraw it so its button opens the app.
-                alert(ctx, "Open $APP to allow it as your VPN")
-                Widgets.update(ctx)
-                return
-            }
-            ask(true) { ctx.startForegroundService(Intent(ctx, UnbraidVpn::class.java).putExtra(EXTRA_ASK, it)) }
-        }
-        /** "unbraid is off" with [text]; a tap opens the app. */
-        private fun alert(ctx: Context, text: String) = problem(ctx, text, "$APP is off", 2)
+        /** The control that the user tapped asks for consent. A restart uses the existing grant. */
+        fun start(ctx: Context) = ask(true) { ctx.startForegroundService(Intent(ctx, UnbraidVpn::class.java).putExtra(EXTRA_ASK, it)) }
 
         /** A notice on the Problems channel: [text] under [title]; a tap opens the app. */
         fun problem(ctx: Context, text: String, title: String = "Profile not switched", id: Int = 3) {
@@ -709,12 +697,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // hand: the pause may be a newer one it doesn't end. A new instance promotes itself to the foreground even so
         // ([pausedLive]: only a pause it holds).
         val timedWhilePaused = (intent?.getIntExtra(EXTRA_PAUSE, 0) ?: 0) != 0 && pausedLive(state.value)
-        // Android's own start (Always-on) names the VPN interface; it must go foreground like the app's.
-        if ((intent?.action == null || intent.action == VpnService.SERVICE_INTERFACE) && !timedWhilePaused) {
-            // Another VPN app may have taken the slot since: Android then refuses this service type. Never crash on it.
-            // Tried even without consent: a start Android was promised a foreground service for must call it before the
-            // service stops, or Android ends the app. It succeeds then on 13 (no type); from 14 the type needs consent.
-            val consent = prepare(this) == null
+        // Only a tap on the notification's Resume or Android's Always-on start asks to prepare here.
+        // On automatic restarts and alarms, establish checks whether the VPN is still ours.
+        val requested = intent?.action == ACTION_RESUME || intent?.action == VpnService.SERVICE_INTERFACE
+        if ((intent?.action == null || requested) && !timedWhilePaused) {
+            val consent = !requested || prepare(this) == null
+            // Even a refused start must try to go foreground before the service stops.
             val allowed = runCatching {
                 // The systemExempted type exists from Android 14; on 13 a foreground service needs no type.
                 // Reaching a pause keeps the paused notice, whether the pause is this instance's or a kept one ([handle]).
@@ -834,7 +822,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                         // named and whether or not this process ever numbered one, so it connects here, in this
                         // serialized command. Arming that same end again and stopping instead would cancel the wake it
                         // arms as the service goes ([onDestroy]), leaving the pause with nothing to end it.
-                        if (held > 0) { connect(); return }
+                        if (held > 0) { connect(AfterUpdate.RESUME); return }
                         // No note to end: a stale alarm, of a pause since stopped, resumed by hand or replaced. Nothing
                         // reconnects on it, and the service goes.
                         stopWanted = true
@@ -843,7 +831,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 }
                 // Android's own start (after it killed the app, or Always-on): the VPN interface, or nothing named at
                 // all. Never a start the app made, which carries a request number ([ask]), nor one a notification's
-                // Resume makes, which names this service and no action. A pause it finds is kept, not ended by a
+                // Resume makes ([ACTION_RESUME]). A pause it finds is kept, not ended by a
                 // reconnect the user never asked for.
                 if (p == 0 && (intent == null || intent.action == VpnService.SERVICE_INTERFACE)) {
                     val paused = state.value
@@ -860,7 +848,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     if (paused.phase == VpnState.Phase.Off || paused.phase == VpnState.Phase.Paused) PauseNote.pending(this)?.let { pause(0, again = true, wakeAt = it); return }
                     // No note, or one whose end has come: the start goes as any other.
                 }
-                connect(intent?.getBooleanExtra(EXTRA_UPDATED, false) == true)
+                connect(AfterUpdate.refused(intent?.getBooleanExtra(EXTRA_UPDATED, false) == true, p != 0))
             }
         }
     }
@@ -886,7 +874,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private val tunInput get() = tunPolicy?.input
 
     @OptIn(FlowPreview::class)
-    private fun connect(updated: Boolean = false) {
+    private fun connect(failureNotice: String? = null) {
         val startList = app.unbraid.data.Mullvad.listVersion // before any server is picked
         if (state.value.phase == VpnState.Phase.On) { // a repeated start (Always-on, tile)
             readFlags()
@@ -1001,9 +989,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             if (installs.get() != builtInstalls || again || store.setup.value != setup || store.restoreGeneration != seen || lastInput?.tsName != store.tsName) scope.launch { reload() } // changed meanwhile: at once
         } catch (e: Exception) {
             Log.e(TAG, "connect: ${logLine(e)}")
-            // After an update the notice offers the reconnect; a tap shows what fails, in the app.
             // A setup restored meanwhile refused this one: Android may have the VPN up already, so apps wait for the restored one.
-            if (FakePool.waits(lost != null, from, store.restoreGeneration)) lose(Redact.message(e, "Could not connect")) else if (updated) { teardown(null); AfterUpdate.tell(this) } else teardown(Redact.message(e, "Could not connect"))
+            if (FakePool.waits(lost != null, from, store.restoreGeneration)) lose(Redact.message(e, "Could not connect"))
+            else if (failureNotice != null) { teardown(null); AfterUpdate.tell(this, failureNotice) }
+            else teardown(Redact.message(e, "Could not connect"))
         }
     }
 
@@ -2597,7 +2586,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         if (wake > 0) resume = scope.launch {
             while (SystemClock.elapsedRealtime() < wake) kotlinx.coroutines.delay((wake - SystemClock.elapsedRealtime()).coerceIn(1, 15_000))
             // A Stop or a revoke handed to this instance meanwhile ends the pause: this timer connects past neither.
-            lock.withLock { if (state.value.phase == VpnState.Phase.Paused && pauses == pause && !stopDelivered && !revokedBySystem) connect() }
+            lock.withLock { if (state.value.phase == VpnState.Phase.Paused && pauses == pause && !stopDelivered && !revokedBySystem) connect(AfterUpdate.RESUME) }
         }
         val paused = VpnState(VpnState.Phase.Paused, pausedUntil = until, pausedAt = began ?: System.currentTimeMillis(), pausedAbout = !exact, lockdown = flags.lockdown, alwaysOn = flags.alwaysOn)
         cancelPausedNotice() // the service's own notice, under its own id, speaks for the pause from here
@@ -2966,7 +2955,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         fun service(code: Int, i: Intent) = PendingIntent.getService(this, code, i.setClass(this, UnbraidVpn::class.java), PendingIntent.FLAG_IMMUTABLE)
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         // Pausing and disconnecting turn protection off, so neither works from the lock screen; resuming does.
-        val action = if (paused != null) Notification.Action.Builder(null, "Resume", service(2, Intent())).build()
+        val action = if (paused != null) Notification.Action.Builder(null, "Resume", service(2, Intent(ACTION_RESUME))).build()
         else Notification.Action.Builder(null, "Pause 15 min", service(3, Intent(ACTION_PAUSE).putExtra(EXTRA_MINUTES, 15))).setAuthenticationRequired(true).build()
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_tile)
@@ -2979,7 +2968,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             .build()
     }
 
-    private fun alert(text: String) = alert(this, text)
+    private fun alert(text: String) = problem(this, text, "$APP is off", 2)
 
     private fun notify(setup: Setup, keepAlert: Boolean = false) {
         // Only websites whose rule applies, by the tailnet domain the running config was compiled with.
@@ -3009,8 +2998,6 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             policy.restore?.let(::requireCurrent)
         }
         checkPolicy()
-        // Asked for only while no tunnel of ours is up. With one up, building the next says whether the VPN is still ours.
-        if (tun == null && prepare(this) != null) error("VPN permission missing")
         // The config has nothing of IPv6: no address, no route and no exclusion.
         check(listOf(o.inet6Address, o.inet6RouteAddress, o.inet6RouteExcludeAddress).none { it.hasNext() }) { "The tunnel takes IPv4 only" }
         val counted = installs.get() // before any user id is read: an app installed after this one gets a new tunnel

@@ -140,7 +140,7 @@ class MainActivity : ComponentActivity() {
         // Still unprepared: refused, or another VPN app holds Always-on (Routes then says so). Restarted on settings that
         // won't open, the connect is dropped: the view model is built only once they open.
         if (Unbraid.store.unreadable.value) return@registerForActivityResult
-        if (VpnService.prepare(this) == null) ui.connect() else Onboarding.consentFailed = true
+        if (it.resultCode == RESULT_OK) ui.connect() else Onboarding.consentFailed = true
     }
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { Onboarding.nearbyAnswered() }
     private val nearby = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->

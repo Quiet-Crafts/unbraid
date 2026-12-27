@@ -134,7 +134,8 @@ abstract class ProfileTile(private val slot: Int) : LiveTile<Setup>({ combine(Un
         val old = Unbraid.store.setup.value
         val profile = old.profiles.getOrNull(slot) ?: return
         val name = profile.name
-        if (old.profile == name && running()) { UnbraidVpn.pause(this, PAUSE_MINUTES); return }
+        val active = running()
+        if (old.profile == name && active) { UnbraidVpn.pause(this, PAUSE_MINUTES); return }
         // Over a provider's connection limit the app asks first, and Android's VPN consent needs the app too.
         val acc = Unbraid.store.accounts.value
         // A setup in use that no profile holds is first kept as "Previous", so the switch loses nothing.
@@ -143,13 +144,13 @@ abstract class ProfileTile(private val slot: Int) : LiveTile<Setup>({ combine(Un
         when {
             // An empty profile has no default route yet: the app shows it, to be given one. With no room to keep the
             // setup in use (or this tile's profile is "Previous" itself), the app asks instead.
-            ask || !profile.ready || next.profile != name || VpnService.prepare(this) != null -> openApp(Profiles.intent(this, name), slot, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            ask || !profile.ready || next.profile != name || (!active && VpnService.prepare(this) != null) -> openApp(Profiles.intent(this, name), slot, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             else -> {
                 // Noted first: a switch by network decided just before doesn't then replace this one.
                 AutoSwitch.pickedByHand()
                 Unbraid.store.update { it.use(name, PREVIOUS) }
                 Profiles.started(name)
-                if (!running()) UnbraidVpn.start(this)
+                if (!active) UnbraidVpn.start(this)
             }
         }
     }
