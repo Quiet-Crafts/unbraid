@@ -24,6 +24,8 @@ import app.unbraid.ui.shownSites
 import app.unbraid.ui.missingSitesText
 import app.unbraid.ui.removeText
 import app.unbraid.ui.removedSiteCount
+import app.unbraid.ui.routeTiles
+import app.unbraid.ui.siteAddLabels
 import app.unbraid.ui.siteError
 import app.unbraid.ui.siteState
 import app.unbraid.ui.sitesNote
@@ -340,6 +342,25 @@ class SitesTest {
         val de = r.route(kept.sites.getValue("spiegel.de"))!!
         assertEquals("DE", de.loc.countryCode); assertEquals(de.id, kept.defaultRoute); assertTrue(de.id != "it")
         assertEquals(s.sites, r.sites)
+    }
+
+    @Test fun aNewWebsiteNeedsAChoiceStillOfferedByTheProfile() {
+        val choices = routeTiles(setup, setup.routes)
+        val proxyOnly = routeTiles(setup, emptyList())
+        assertNull(siteAddLabels(choices, null))
+        assertNull(siteAddLabels(proxyOnly, null))
+        assertEquals("Add" to "Route Italy", siteAddLabels(choices, "it"))
+        assertNull(siteAddLabels(proxyOnly, "it"))
+        assertEquals("Add · Block" to null, siteAddLabels(proxyOnly, app.unbraid.data.BLOCK))
+        assertEquals("Add · Direct" to null, siteAddLabels(proxyOnly, DIRECT))
+        assertEquals("Covers nas.lan and every address under it", app.unbraid.ui.siteHint(setup, "nas.lan", null))
+    }
+
+    @Test fun theFullServerNameGoesAboveTheAddButton() {
+        val name = "Amsterdam Premium Netherlands"
+        val routes = listOf("01", "02").map { Route(it, Location(pinned = Server("$name #$it", it, "", "", 0))) }
+        val choices = routeTiles(setup, routes)
+        for (r in routes) assertEquals("Add" to "Route $name #${r.id}", siteAddLabels(choices, r.id))
     }
 
     @Test fun whatTheScreensSay() {

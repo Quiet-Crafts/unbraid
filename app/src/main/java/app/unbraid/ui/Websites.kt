@@ -28,7 +28,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -107,8 +106,13 @@ internal fun websitesText(s: Setup, sites: Map<String, String>, reported: String
 }
 
 /** Said in the Add website sheet under the address: what the rule covers, and why it won't apply now when a lookup rule comes first. */
-internal fun siteHint(s: Setup, site: String, to: String, reported: String? = null) =
-    "Covers ${Sites.shown(site)} and every address under it" + (offWhy(s, site, to, reported)?.let { ". Not applied now: $it" } ?: "")
+internal fun siteHint(s: Setup, site: String, to: String?, reported: String? = null) =
+    "Covers ${Sites.shown(site)} and every address under it" + (to?.let { offWhy(s, site, it, reported) }?.let { ". Not applied now: $it" } ?: "")
+
+/** The button and the route name that can wrap above it. A restored choice must still be on offer. */
+internal fun siteAddLabels(tiles: List<Tile>, id: String?): Pair<String, String?>? = tiles.firstOrNull { it.id == id }?.let {
+    if (builtIn(it.id)) "Add · ${it.label}" to null else "Add" to "Route ${it.label}"
+}
 
 /** [name] cut in the middle when it is too long for two lines of a row, so its start and its end both show. */
 internal fun shortName(name: String) = if (name.length <= 56) name else name.take(26) + "…" + name.takeLast(26)
@@ -374,13 +378,14 @@ private fun SiteRow(ui: Ui, site: String, setup: Setup, offered: List<Route>, ex
 /** Adding a website: its address (a pasted link works), then where it goes. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SiteSheet(setup: Setup, offered: List<Route>, reported: String?, onAdd: (String, String) -> Unit, onDismiss: () -> Unit) {
+internal fun SiteSheet(setup: Setup, offered: List<Route>, hasProxy: Boolean, reported: String?, onAdd: (String, String) -> Unit, onDismiss: () -> Unit) {
     var raw by rememberSaveable { mutableStateOf("") }
-    // The first route that isn't the default: a website on the default's own route changes little.
-    var to by rememberSaveable { mutableStateOf(offered.firstOrNull { it.id != setup.defaultRoute }?.id ?: offered.firstOrNull()?.id ?: DIRECT) }
+    var chosen by rememberSaveable { mutableStateOf<String?>(null) }
+    val tiles = routeTiles(setup, offered)
+    val labels = siteAddLabels(tiles, chosen)
+    val to = chosen.takeIf { labels != null }
     val site = Sites.clean(raw)
     val error = siteError(setup, raw)
-    val add = { if (site != null && error == null) onAdd(site, to) }
     ModalBottomSheet(onDismiss, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text) {
         Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(Modifier.padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -395,15 +400,18 @@ internal fun SiteSheet(setup: Setup, offered: List<Route>, reported: String?, on
                     raw, { raw = it.take(Sites.PASTE + 1) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Address", style = Type.caption) },
                     placeholder = { Text("example.com", style = Type.body, color = Ink.dim) }, textStyle = Type.body, isError = error != null, colors = inkFieldColors(), shape = RoundedCornerShape(16.dp),
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { add() }),
                 )
                 Text(error ?: site?.let { siteHint(setup, it, to, reported) } ?: "Type the address or paste a link", style = Type.caption, color = if (error != null) Ink.bad else Ink.dim, modifier = Modifier.padding(horizontal = 4.dp))
             }
-            Text("GOES THROUGH", style = Type.overline, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp))
-            Box(Modifier.padding(start = 10.dp)) { RouteTiles(routeTiles(setup, offered), to, siteNote(to), indent = false) { to = it } }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Choose how to handle this website", style = Type.sub)
+                if (hasProxy) Text("Proxy servers can't be used for website rules", style = Type.caption, color = Ink.dim)
+            }
+            Box(Modifier.padding(start = 10.dp)) { RouteTiles(tiles, to, to?.let(::siteNote), indent = false) { chosen = it } }
+            Column(Modifier.padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                labels?.second?.let { Text(it, style = Type.sub, modifier = Modifier.padding(bottom = 8.dp)) }
+                Primary(labels?.first ?: "Add", { if (site != null && error == null && to != null) onAdd(site, to) }, enabled = site != null && error == null && to != null)
                 Secondary("Cancel", onDismiss, color = Ink.dim)
-                Primary("Add", add, enabled = site != null && error == null)
             }
         }
     }

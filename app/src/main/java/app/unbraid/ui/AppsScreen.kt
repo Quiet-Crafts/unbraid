@@ -421,7 +421,8 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     }
 
     if (explain == explaining) apps.firstOrNull { it.pkg == open }?.let { a -> AppConnectionSheet(ui, routes, a) { explain = "" } }
-    if (addSite == routes.profileName.orEmpty()) SiteSheet(setup, siteRoutes, ui.vpn.collectAsStateWithLifecycle().value.tsSuffix, { site, to -> ui.site(site, to); addSite = null }, { addSite = null })
+    if (addSite == routes.profileName.orEmpty()) SiteSheet(setup, siteRoutes, offered.size != siteRoutes.size,
+        ui.vpn.collectAsStateWithLifecycle().value.tsSuffix, { site, to -> ui.site(site, to); addSite = null }, { addSite = null })
 }
 
 @Composable
