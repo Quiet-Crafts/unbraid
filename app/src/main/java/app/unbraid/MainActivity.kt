@@ -125,7 +125,7 @@ internal data class RoutesRequest(val profile: String?) {
     // A widget can bring the app forward, but only a profile shortcut can replace an open form.
     fun canOpen(adding: Boolean, picker: String?, pickerAfter: String?, draft: app.unbraid.ui.ImportDraft, formOpen: Boolean) =
         profile != null || (!formOpen && !adding && picker == null && pickerAfter == null &&
-            !draft.socksOpen && draft.wg == null && draft.ovpn == null && draft.link == null)
+            !draft.socksOpen && draft.wg == null && draft.ovpn == null && draft.link == null && draft.serverLink == null)
 }
 
 internal fun routesRequest(action: String?, name: String?, profiles: List<app.unbraid.data.Profile>, flags: Int = 0): RoutesRequest? =

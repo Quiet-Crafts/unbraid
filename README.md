@@ -130,8 +130,9 @@ excluded): *Sign in to Proton* shows Proton's own server list, and *Use third-pa
 trusts the list from gluetun-servers. Your Proton password and codes are used only to sign in; the session is kept
 in encrypted storage on the phone.
 
-You can also import your own WireGuard or OpenVPN config, paste a Shadowsocks key, add a SOCKS5 proxy that another
-app runs on the phone, or join a Tailscale or NetBird network (a self-hosted Headscale or NetBird server works as well).
+You can also import your own WireGuard or OpenVPN config, paste a Shadowsocks key or a server link,
+add a SOCKS5 proxy that another app runs on the phone, or join a Tailscale or NetBird network (a self-hosted
+Headscale or NetBird server works as well).
 
 ## Getting started
 
@@ -242,6 +243,26 @@ register that way, so there are no plans to publish it there. The APK on the rel
 Yes. The free Proton VPN plan works, and so does a server of your own. You can import a WireGuard or OpenVPN file,
 paste a Shadowsocks key, use a proxy app on the phone, or use only Tailscale or NetBird, for example with an exit node
 at home.
+
+### How do I add a server link?
+
+In **Settings > Providers & servers > Add connection > Server link**, paste one `vless://`, `trojan://` or `vmess://`
+link, open a text file or scan a QR code. Check the server, transport and security, edit the suggested name if needed
+and tap **Save**.
+Saving from Settings leaves your routes alone. On first launch, **Sign in > Server link** sets up your default route.
+You can use the server for apps and websites, including UDP and DNS, but not with Via.
+
+VLESS, Trojan and VMess support TLS over TCP, WebSocket, gRPC, HTTP/2 and HTTPUpgrade,
+and REALITY over TCP or gRPC.
+Vision needs VLESS over TCP.
+WebSocket paths can include early data, for example `/chat?ed=2048`. REALITY links with an extra signature check
+(`pqv`) need a client that supports it. For ECH, use an inline configuration with standard TLS or a Chrome or Firefox fingerprint.
+Set VLESS encryption to `none`. For VMess use an Xray
+URI or a Base64 JSON link with alter ID 0. Choose Auto, AES-128-GCM or ChaCha20-Poly1305. Certificate checks stay on.
+For XHTTP, SplitHTTP, mKCP or QUIC, run a separate proxy app and add it under **Proxy server**.
+
+Keep your link private. A backup saved without keys keeps only the name and protocol. Its routes stay blocked
+until you open that server under **Settings > Providers & servers** and tap **Add its config again**.
 
 ### Can I send files to my other devices with Taildrop?
 

@@ -38,6 +38,18 @@ class ImportDraftTest {
         return d to applied
     }
 
+    @Test fun closingThePreviewResetsTheDraft() {
+        val d = ImportDraft()
+        val link = "trojan://private-pass@server.example:443#private%20name"
+        d.serverLink = link
+        d.preview = app.unbraid.data.Manual.parseRelay(link)
+        d.name = d.preview!!.name
+        d.clear()
+        assertNull(d.serverLink)
+        assertNull(d.preview)
+        assertEquals("", d.name)
+    }
+
     @Test fun dismissedPromptGetsNoResult() {
         val (d, applied) = run { it.clear() }
         assertTrue(applied.isEmpty())

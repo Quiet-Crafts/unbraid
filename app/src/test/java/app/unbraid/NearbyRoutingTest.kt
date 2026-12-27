@@ -5,6 +5,7 @@ import app.unbraid.data.DIRECT
 import app.unbraid.data.DnsRule
 import app.unbraid.data.Filter
 import app.unbraid.data.Home
+import app.unbraid.data.Manual
 import app.unbraid.data.OvpnProfile
 import app.unbraid.data.Prefs
 import app.unbraid.data.Profile
@@ -105,6 +106,7 @@ class NearbyRoutingTest {
             Route("a", wg = wg.copy(endpoint = "fritz.box:51820")),
             Route("a", wg = wg),
             Route("a", ss = SsProfile("VPN", "fc00::1", 443, "aes-256-gcm", "test")),
+            Route("a", relay = Manual.parseRelay("trojan://test@[fd00::1]:443")),
         )) {
             val setup = base.copy(routes = listOf(route))
             assertEquals(reason, localNetworkReason(setup))

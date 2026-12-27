@@ -40,6 +40,8 @@ class WidgetSequencesTest {
         assertFalse(allowed(after = "default")) // Settings opened from a picker
         draft.socksOpen = true
         assertFalse(allowed())
+        draft.clear(); draft.serverLink = ""
+        assertFalse(allowed())
         draft.clear(); draft.link = ""
         assertFalse(allowed())
         draft.clear(); draft.wg = "pending"

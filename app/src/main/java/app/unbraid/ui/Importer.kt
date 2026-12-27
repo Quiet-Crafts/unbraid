@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalContext
 import app.unbraid.data.Backup
 import app.unbraid.data.Manual
 import app.unbraid.data.OwnServer
+import app.unbraid.data.RelayProfile
 import app.unbraid.data.SsProfile
 import app.unbraid.data.WgConf
 import kotlinx.coroutines.CancellationException
@@ -26,6 +27,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 private const val CAP = 64 * 1024
@@ -45,6 +47,9 @@ class ImportDraft {
     internal var siteList by mutableStateOf<String?>(null)
     /** The Shadowsocks link being typed; null = no prompt. */
     var link by mutableStateOf<String?>(null)
+    /** A server link awaiting preview or confirmation. */
+    var serverLink by mutableStateOf<String?>(null)
+    var preview by mutableStateOf<RelayProfile?>(null)
     /** The proxy server page ([ProxyScreen]) is open. */
     var socksOpen by mutableStateOf(false)
     internal var proxyApp by mutableStateOf<AppInfo?>(null)
@@ -117,7 +122,7 @@ class ImportDraft {
         proxyEdited()
     }
 
-    fun clear() { ovpn = null; user = ""; pass = ""; link = null; socksOpen = false; proxyApp = null; proxyRefill = null; proxyTarget = null; proxyProfile = null; proxyChecking = false; proxySilent = false; port = ""; wg = null; name = ""; error = null; warning = null; generation++ }
+    fun clear() { ovpn = null; user = ""; pass = ""; link = null; serverLink = null; preview = null; socksOpen = false; proxyApp = null; proxyRefill = null; proxyTarget = null; proxyProfile = null; proxyChecking = false; proxySilent = false; port = ""; wg = null; name = ""; error = null; warning = null; generation++ }
 }
 
 /**
@@ -156,6 +161,12 @@ class Importer(
         error = null; draft.clear(); draft.refill = refill
         draft.name = refill?.let { id -> ui.setup.value.servers.firstOrNull { it.id == id }?.name }.orEmpty()
         draft.link = ""
+    }
+
+    fun serverLink(refill: String? = null) {
+        error = null; draft.clear(); draft.refill = refill
+        draft.name = refill?.let { id -> ui.setup.value.servers.firstOrNull { it.id == id }?.name }.orEmpty()
+        draft.serverLink = ""
     }
 
     /** Saves [server]: as the config of the server being given its keys back ([ImportDraft.refill]), else as a new one. */
@@ -252,6 +263,63 @@ class Importer(
         }
     }
 
+    private fun preview(link: String) {
+        attempt(emptyList(), { Manual.parseRelay(link) }) { p ->
+            if (draft.serverLink == link) {
+                val old = ui.setup.value.servers.firstOrNull { it.id == draft.refill }?.relay
+                if (old != null) require(old.protocol == p.protocol) { "Use a ${old.kind} link for this server" }
+                if (draft.refill == null) draft.name = p.name
+                draft.preview = p
+            }
+            null
+        }
+    }
+
+    private fun readLink(uri: Uri?, qr: Boolean, photo: java.io.InputStream? = null) {
+        if (uri == null) return
+        scope.launch {
+            draft.unlessReplaced({ withContext(Dispatchers.IO) {
+                if (!qr) readCapped(context.contentResolver, uri)
+                else qrReadLock.withLock { if (photo != null) decodeQr(context, photo) else decodeQr(context, uri) }
+            } }) { result ->
+                val link = result.getOrNull()?.trim()
+                if (link.isNullOrEmpty()) draft.error = if (qr) "Couldn't read that QR code" else "Couldn't read that file"
+                else { draft.serverLink = link; preview(link) }
+            }
+        }.invokeOnCompletion { photo?.close() }
+    }
+
+    @Composable
+    private fun ServerLink(link: String, scan: QrScan) {
+        SecureWindow()
+        val p = draft.preview
+        if (p == null) {
+            val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { readLink(it, false) }
+            Prompt("Server link", "Preview", { preview(link) }, { dismiss() }, enabled = link.isNotBlank(), secure = true) {
+                DialogField(link, { draft.serverLink = it; draft.error = null }, "Link", "vless://…, trojan://… or vmess://…", secret = true)
+                Secondary("Open a text file", { context.openSystemScreen(NO_FILE_PICKER) { file.launch(arrayOf("*/*")) } })
+                Secondary("Take a QR photo", scan.photo)
+                Secondary("Choose a QR picture", scan.picture)
+                Problems()
+            }
+        } else {
+            Prompt("Save this server?", "Save", {
+                val server = OwnServer("", relay = p.copy(name = named(p.kind)))
+                attempt(listOf(link), { server }) { save(it) }
+            }, { dismiss() }, secure = true) {
+                Text("${p.server} · port ${p.port}", style = Type.sub)
+                Text("${p.kind} · ${p.transport} · ${p.security}", style = Type.sub)
+                DialogField(draft.name, { draft.name = it }, "Name (optional)", p.kind)
+                Text(when {
+                    draft.refill != null -> "The backup kept only this server's name and type. Check the address: saving unblocks its routes."
+                    target == "" -> "This adds a route. On first setup it becomes your default."
+                    else -> "Choose it on a route when you're ready."
+                }, style = Type.caption)
+                Problems()
+            }
+        }
+    }
+
     private fun importLabel() = if (draft.warning != null) "Import anyway" else "Import"
 
     @Composable
@@ -280,6 +348,11 @@ class Importer(
                 DialogField(draft.pass, { draft.pass = it; draft.error = null }, "Password", secret = true)
             }
         }
+        // The camera result can outlive the process and its unsaved draft.
+        val scan = rememberQrScan { uri, photo ->
+            if (draft.serverLink == null) photo?.close() else readLink(uri, true, photo)
+        }
+        draft.serverLink?.let { ServerLink(it, scan) }
         draft.link?.let { link ->
             SecureWindow()
             Prompt("Shadowsocks link", importLabel(), { importSs(link) }, { dismiss() }, enabled = link.isNotBlank(), danger = draft.warning != null, secure = true) {

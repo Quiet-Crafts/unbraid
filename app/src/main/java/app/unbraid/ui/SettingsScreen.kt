@@ -1301,6 +1301,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     Triple("Sign in to a provider", Providers.all.filter { it.id !in accounts }.take(4).joinToString(", ") { it.name } + " and more") { dialog = null; addProvider() },
                     Triple("Proxy server", "SOCKS5, from a proxy app on this phone") { dialog = null; ui.openProxy(null) },
                     Triple("WireGuard or OpenVPN file", ".conf or .ovpn, from any provider or your own server") { dialog = null; importer.file("any") },
+                    Triple("Server link", "VLESS, Trojan or VMess · paste, open a file or scan a QR code") { dialog = null; importer.serverLink() },
                     Triple("Shadowsocks link", "Paste an ss:// access key") { dialog = null; importer.shadowsocks() },
                                         Triple("Provider without an app here?", Providers.imports.joinToString(", ") { it.name } + ": download, then import") { dialog = "guides" },
                 )
@@ -1384,7 +1385,14 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         DialogField(name, { name = it.asServerName() }, "Name", "e.g. Home VPS")
                         if (s.keyless) {
                             Text("Restored without its config. Traffic on its routes is blocked until you add the file or link again.", style = Type.caption, color = Ink.bad)
-                            Secondary("Add its config again", { dialog = null; if (s.ss != null) importer.shadowsocks(refill = s.id) else importer.file(if (s.wg != null) "wg" else "ovpn", refill = s.id) })
+                            Secondary("Add its config again", {
+                                dialog = null
+                                when {
+                                    s.relay != null -> importer.serverLink(refill = s.id)
+                                    s.ss != null -> importer.shadowsocks(refill = s.id)
+                                    else -> importer.file(if (s.wg != null) "wg" else "ovpn", refill = s.id)
+                                }
+                            })
                         }
                         ui.removeServerRefused(s.id).let { no ->
                             if (no == null) Secondary("Remove server", { dialog = "remove:${s.id}" }, color = Ink.bad)
