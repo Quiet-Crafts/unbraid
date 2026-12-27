@@ -497,8 +497,12 @@ object Compiler {
         // Websites with a route of their own: each run matches its names and every name under them. A rule for a name the
         // tailnet's or the local network's lookup rule answers first is left out: it could never apply.
         val match = { names: List<String> -> arrayOf<Pair<String, Any>>("domain" to JsonArray(names.map(::JsonPrimitive)), "domain_suffix" to JsonArray(names.map { JsonPrimitive(".$it") })) }
+        // A bare suffix matches the name and its children. Avoid repeating a whole imported block list.
+        val blockMatch = { names: List<String> ->
+            if (names.size == 1) match(names) else arrayOf<Pair<String, Any>>("domain_suffix" to JsonArray(names.map(::JsonPrimitive)))
+        }
         val runs = Sites.runs(Sites.applied(s, reported = i.tsSuffix))
-        val sites = runs.map { (id, names) -> id to match(names) }
+        val sites = runs.map { (id, names) -> id to if (id == BLOCK) blockMatch(names) else match(names) }
         // The user's own rules, then the tailnet's ([DnsRules.all]): names ending in a rule's own names are answered by its
         // server through the tunnel it goes by ("ts" or "wg", the same tags the home routes use; a tailnet rule's Tailscale,
         // or the default route's tunnel for a server out on the internet), never through another one that happens to cover
@@ -607,8 +611,8 @@ object Compiler {
         // A blocked website's names, its names with a route of their own under them aside: refused, at the lookup and at
         // the connection (where `no_drop` is added: never dropped).
         val banned = { names: List<String> -> except(names).let { own ->
-            if (own.isEmpty()) obj(*match(names), "action" to "reject")
-            else obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(obj(*match(names)), obj(*match(own), "invert" to true))), "action" to "reject")
+            if (own.isEmpty()) obj(*blockMatch(names), "action" to "reject")
+            else obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(obj(*blockMatch(names)), obj(*match(own), "invert" to true))), "action" to "reject")
         } }
 
         // A routed exception separates two blocks even where a DNS rule answers it: the block under it has no such exception.

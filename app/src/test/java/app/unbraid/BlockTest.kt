@@ -101,12 +101,20 @@ class BlockTest {
         val fake = dns.indexOfFirst { it.text("server") == "fake" }
         assertTrue(fake > 0)
         val denied = dns.take(fake).single { it.text("action") == "reject" && it["rules"] != null }
-        assertEquals(names, denied["rules"]!!.jsonArray.first().jsonObject.strings("domain")!!.toSet())
-        val rejected = c.rules().filter { it.text("action") == "reject" }.flatMap { it.strings("domain").orEmpty() }
-        assertEquals(names, rejected.toSet())
+        val rejected = c.rules().single { it.text("action") == "reject" && "s1.example" in it.strings("domain_suffix").orEmpty() }
+        assertEquals("true", rejected.text("no_drop"))
+        for (rule in listOf(denied["rules"]!!.jsonArray.first().jsonObject, rejected)) {
+            assertFalse("domain" in rule)
+            assertEquals(names.sorted(), rule.strings("domain_suffix"))
+        }
         val (lookups, routes) = RoutingProbe.compiled(imported, null)
         assertEquals("r-us", RoutingProbe.connect(routes, lookups, "com.a", "cdn.s1.example"))
-        assertEquals("none", RoutingProbe.connect(routes, lookups, "com.a", "s1.example"))
+        assertEquals("r-us", RoutingProbe.connect(routes, lookups, "com.a", "x.cdn.s1.example"))
+        for (name in listOf("s1.example", "www.s1.example", "x.y.s300.example")) {
+            assertEquals("reject", RoutingProbe.lookup(lookups, "com.a", name, "A"))
+            assertEquals("reject", RoutingProbe.connect(routes, lookups, "com.a", name, kept = "fake"))
+        }
+        assertEquals("r-nl", RoutingProbe.connect(routes, lookups, "com.a", "nots1.example"))
     }
 
     /** The engine accepts a blocked website with a route of its own under it: a lookup refusal that leaves names out. */

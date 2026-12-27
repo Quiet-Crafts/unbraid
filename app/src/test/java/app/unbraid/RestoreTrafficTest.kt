@@ -123,6 +123,20 @@ class RestoreTrafficTest {
         assertEquals("direct", walk(s.copy(defaultRoute = DIRECT), null, OTHER_NAME).exit)
     }
 
+    @Test fun groupedBlocksMatchWholeLabelsInBothWalks() {
+        val s = base.copy(sites = mapOf("ads.example" to BLOCK, "tracker.example" to BLOCK))
+        val c = RestoreTraffic.compile(s, { emptySet() })!!
+        for ((rules, by) in listOf(c.dnsRules to c.dnsBy, c.rules to c.routeBy)) {
+            val i = rules.indices.single { "ads.example" in c.set(rules[it]["domain_suffix"]) }
+            assertEquals(RestoreTraffic.By.Name, by[i])
+            val suffix = rules[i]["domain_suffix"]
+            assertTrue(c.named("ads.example", null, suffix))
+            assertTrue(c.named("a.b.ads.example", null, suffix))
+            assertFalse(c.named("notads.example", null, suffix))
+            assertFalse(c.named("ads.example.org", null, suffix))
+        }
+    }
+
     /** Ground truth for a random setup: where each app and website was set to go. */
     private fun expected(s: Setup, app: String?, name: String?): String {
         val routeExit = { id: String -> when {
