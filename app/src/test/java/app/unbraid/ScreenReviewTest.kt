@@ -27,12 +27,11 @@ class ScreenReviewTest {
     }
 
     @Test fun aRefusedKeyIsNotSentToTheExitPicker() {
-        val ready = Home(nbSetupKey = "k")
+        val ready = Home(nbSetupKey = "k", nbManagementUrl = "https://nb.example.org", nbPrivateKey = "p")
         val wait = nbKeyWait(Setup(home = ready))
         val refused = nbKeyWait(Setup(home = ready.copy(nbRefused = true)))
-        assertTrue(wait == null || "exit route" in wait)
-        assertTrue(refused == null || "exit route" !in refused)
-        assertEquals(wait == null, refused == null)
+        assertTrue("exit route" in wait!!)
+        assertTrue("exit route" !in refused!!)
     }
 
     @Test fun onlyALowStatusWidgetDropsItsBadge() {

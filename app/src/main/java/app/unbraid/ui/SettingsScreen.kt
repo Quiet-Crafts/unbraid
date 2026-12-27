@@ -75,7 +75,6 @@ import app.unbraid.BuildConfig
 import app.unbraid.data.DISGUISE_OPT
 import app.unbraid.data.Providers
 import app.unbraid.data.disguise
-import app.unbraid.data.takeGraphemes
 import app.unbraid.vpn.VpnState.Phase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -801,7 +800,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                             pr.configHelp?.let { (text, url) -> Item("In your ${pr.name} account", text, { context.openUrl(url) }) { Icon(Icons.external, null, Modifier.size(20.dp), tint = Ink.dim) } },
                         ))
                     group(null, listOf(Item("Sign out of ${pr.name}", when {
-                        accounts.size == 1 && setup.servers.isEmpty() && setup.routes.none { it.imported } && !home.tailscale && !home.netbird && !home.netbirdReady && home.wg == null && home.nbHost == null && home.tsAuthKey == null && !app.unbraid.Unbraid.store.tsStored -> "It's your only connection: you'll be back at sign-in"
+                        accounts.size == 1 && setup.servers.isEmpty() && setup.routes.none { it.imported } && !home.tailscale && !home.netbird && !home.netbirdReady && home.wg == null && home.nbHost == null && home.tsAuthKey == null && !app.unbraid.Unbraid.store.tsStored && tsName == null -> "It's your only connection: you'll be back at sign-in"
                         routes.isEmpty() -> "No route uses it"
                         else -> "Apps on its routes are blocked until you sign in again or move them; other routes keep running"
                     }, { dialog = "signout:${pr.id}" }, danger = true)))
