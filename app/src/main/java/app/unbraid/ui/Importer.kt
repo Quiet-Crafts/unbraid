@@ -178,7 +178,7 @@ class Importer(
                 ui.backup.restoreFrom(uri); return@launch
             }
             val (text, file) = withContext(Dispatchers.IO) { read(uri) }
-            if (text == null) { error = "Couldn't read that file. Config files must be under 64 KB."; return@launch }
+            if (text == null) { error = "Couldn't read that file. Config files can be up to 64 KiB."; return@launch }
             // Giving a restored server its config back keeps the name it has.
             val name = refill?.let { id -> ui.setup.value.servers.firstOrNull { it.id == id }?.name } ?: prefix?.let { "$it · $file" } ?: file
             draft.clear(); draft.name = name; draft.refill = refill

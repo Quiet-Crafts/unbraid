@@ -488,7 +488,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val text = withContext(Dispatchers.IO) { readCapped(context.contentResolver, uri) }
-            wgError = if (text == null) "Couldn't read that file. Config files must be under 64 KB." else ui.importHomeWireGuard(text)
+            wgError = if (text == null) "Couldn't read that file. Config files can be up to 64 KiB." else ui.importHomeWireGuard(text)
         }
     }
 

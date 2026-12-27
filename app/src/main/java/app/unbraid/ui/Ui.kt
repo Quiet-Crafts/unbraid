@@ -1191,7 +1191,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         val mine = reads.merge(provider, 1, Int::plus)!!
         val text = withContext(Dispatchers.IO) { readCapped(getApplication<Application>().contentResolver, uri) }
         if (reads[provider] != mine) return@launch // the form was closed, or another file chosen, meanwhile
-        if (text == null) formError[provider] = "Couldn't read that file. Config files must be under 64 KB."
+        if (text == null) formError[provider] = "Couldn't read that file. Config files can be up to 64 KiB."
         else { form[formKey] = text; formError.remove(provider) }
     }
 
