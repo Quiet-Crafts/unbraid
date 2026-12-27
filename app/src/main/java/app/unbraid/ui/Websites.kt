@@ -107,7 +107,8 @@ internal fun websitesText(s: Setup, sites: Map<String, String>, reported: String
 
 /** Said in the Add website sheet under the address: what the rule covers, and why it won't apply now when a lookup rule comes first. */
 internal fun siteHint(s: Setup, site: String, to: String?, reported: String? = null) =
-    "Covers ${Sites.shown(site)} and every address under it" + (to?.let { offWhy(s, site, it, reported) }?.let { ". Not applied now: $it" } ?: "")
+    if (to == BLOCK) "Covers ${Sites.shown(site)} and addresses under it. More specific rules can still apply."
+    else "Covers ${Sites.shown(site)} and every address under it" + (to?.let { offWhy(s, site, it, reported) }?.let { ". Not applied now: $it" } ?: "")
 
 /** The button and the route name that can wrap above it. A restored choice must still be on offer. */
 internal fun siteAddLabels(tiles: List<Tile>, id: String?): Pair<String, String?>? = tiles.firstOrNull { it.id == id }?.let {
@@ -247,7 +248,15 @@ internal fun blockPreview(list: SiteImport.Preview, setup: Setup): Pair<String, 
         else -> " · ${kept.size} keep their existing rules"
     }
     val summary = "$additions · ${blocked.size} already blocked$rules · ${list.skipped.size} skipped"
-    return summary to kept.take(3).map { "${Sites.shown(it)} · ${setup.appChoice(setup.sites.getValue(it))} unchanged" }
+    return summary to buildList {
+        fun rule(name: String) = "${Sites.shown(name)} · ${setup.appChoice(setup.sites.getValue(name))}"
+        kept.take(3).forEach { add("${rule(it)} unchanged") }
+        if (list.under.isNotEmpty()) {
+            val saved = if (list.under.size == 1) "1 saved rule" else "${list.under.size} saved rules"
+            add(if (list.names.size == 1) "$saved under this block" else "$saved under these blocks")
+            list.under.take(3).forEach { add("${rule(it)} stays saved") }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

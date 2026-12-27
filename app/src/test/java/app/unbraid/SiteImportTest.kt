@@ -70,6 +70,43 @@ class SiteImportTest {
         assertEquals(listOf("vpn.example · Route Netherlands unchanged", "direct.example · Direct unchanged"), kept)
     }
 
+    @Test fun aParentBlockShowsOnlySavedRulesInTheViewedProfile() {
+        val s = saved.site("Home", "home.example.org", DIRECT).site("Trip", "chat.example.org", DIRECT)
+        val trip = s.viewAs("Trip")
+        val list = SiteImport.parse("example.org", trip.sites)!!
+        assertEquals("1 new block · 0 already blocked · 0 skipped" to
+            listOf("1 saved rule under this block", "chat.example.org · Direct stays saved"), blockPreview(list, trip))
+        val change = SiteImport.Batch("Trip", list.names)
+        val imported = s.editing("Trip", change::add)
+        assertEquals(s.site("Trip", "example.org", BLOCK), imported)
+        assertEquals(s, change.undo(imported))
+    }
+
+    @Test fun nestedBlocksCountEachUnlistedRuleOnceAtALabelBoundary() {
+        val s = Setup(sites = mapOf("a.team.example.org" to DIRECT, "b.example.org" to "nl", "c.example.org" to BLOCK,
+            "notexample.org" to DIRECT, "news.xn--mnchen-3ya.de" to DIRECT, "old.example" to BLOCK, "x.old.example" to DIRECT))
+        val list = SiteImport.parse("example.org\nteam.example.org\nb.example.org\nwww.MÜNCHEN.de\nold.example", s.sites)!!
+        assertEquals(listOf("b.example.org · Route Netherlands unchanged", "2 saved rules under these blocks",
+            "a.team.example.org · Direct stays saved", "news.münchen.de (news.xn--mnchen-3ya.de) · Direct stays saved"), blockPreview(list, s).second)
+    }
+
+    @Test fun aFullListCountsEverySavedRuleAndShowsThreeExamples() {
+        val half = Sites.MAX / 2
+        val s = Setup(sites = (1..half).associate { "x.s$it.example" to DIRECT })
+        val list = SiteImport.parse((1..half).joinToString("\n") { "s$it.example" }, s.sites)!!
+        assertEquals(listOf("$half saved rules under these blocks") + (1..3).map { "x.s$it.example · Direct stays saved" }, blockPreview(list, s).second)
+    }
+
+    @Test fun aSavedRouteWithoutATunnelStillRefusesTheChild() {
+        val s = Setup(defaultRoute = DIRECT, sites = mapOf("chat.example.org" to "nl"))
+        val list = SiteImport.parse("example.org", s.sites)!!
+        assertEquals("chat.example.org · Route Netherlands stays saved", blockPreview(list, s).second.last())
+        val imported = s.editing(null, SiteImport.Batch(null, list.names)::add)
+        val policy = RoutingProbe.compiled(imported, null, blocked = setOf("nl"))
+        assertEquals(RoutingProbe.compiled(s.site(null, "example.org", BLOCK), null, blocked = setOf("nl")), policy)
+        assertEquals("reject", RoutingProbe.connect(policy.second, policy.first, "com.browser", "chat.example.org", kept = "fake"))
+    }
+
     @Test fun anAllExistingListShowsUpToThreeExactExceptionsEvenUnderABlock() {
         val sites = existing + mapOf("news.old.example" to DIRECT, "xn--mnchen-3ya.de" to DIRECT)
         val setup = Setup(sites = sites)

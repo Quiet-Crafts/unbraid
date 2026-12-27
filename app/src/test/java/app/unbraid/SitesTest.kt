@@ -199,7 +199,7 @@ class SitesTest {
         assertEquals("Blocked, no traffic", siteState(s, "nas.ts.net")); assertEquals("Italy", siteState(s, "example.com")); assertEquals("Italy", siteState(s, "host.tail9.ts.net"))
         // Adding one now says it won't apply, unless it is blocked.
         assertEquals("Covers nas.lan and every address under it. Not applied now: your network answers this name while Local network bypasses the VPN is on", app.unbraid.ui.siteHint(s, "nas.lan", "it"))
-        assertEquals("Covers nas.lan and every address under it", app.unbraid.ui.siteHint(s, "nas.lan", app.unbraid.data.BLOCK))
+        assertEquals("Covers nas.lan and addresses under it. More specific rules can still apply.", app.unbraid.ui.siteHint(s, "nas.lan", app.unbraid.data.BLOCK))
         // A name under NetBird's domain, or one of its records' own: NetBird answers it ahead of the website's rule, unless that is Block.
         val nb = s.copy(home = app.unbraid.data.Home(netbird = true, nbManagementUrl = "https://nb.example.org", nbPrivateKey = "k", nbDns = listOf(app.unbraid.data.TsDnsRoute("app.example", emptyList()), app.unbraid.data.TsDnsRoute("*.dev.example", emptyList()))),
             sites = mapOf("app.example" to "it", "a.dev.example" to "it", "nas.netbird.cloud" to "it", "box.netbird.cloud" to app.unbraid.data.BLOCK))

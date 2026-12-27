@@ -9,7 +9,7 @@ internal object SiteImport {
     private val cosmetic = Regex("""#[@?$]?#""")
 
     data class Skipped(val line: Int, val text: String, val reason: String)
-    data class Preview(val names: Set<String>, val listed: Set<String>, val skipped: List<Skipped>)
+    data class Preview(val names: Set<String>, val listed: Set<String>, val skipped: List<Skipped>, val under: List<String>)
 
     /** Null means the entire input was too large. Count each name once, in the form the Add sheet saves. */
     fun parse(text: String, sites: Map<String, String>): Preview? {
@@ -44,7 +44,11 @@ internal object SiteImport {
                 }
             }
         }
-        return Preview(names, listed, skipped)
+        // Check each saved name's parents against the new blocks. Listed names are counted separately.
+        val under = if (names.isEmpty()) emptyList() else sites.keys.filter { name ->
+            sites[name] != BLOCK && name !in listed && name.indices.any { name[it] == '.' && name.substring(it + 1) in names }
+        }
+        return Preview(names, listed, skipped, under)
     }
 
     // Each UTF-16 code unit needs at most three UTF-8 bytes. Avoid encoding short edits.
