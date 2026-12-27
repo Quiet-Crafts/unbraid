@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.Text
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import app.unbraid.vpn.UnbraidVpn
@@ -30,6 +31,8 @@ class PauseActivity : ComponentActivity() {
                     if (on(UnbraidVpn.state.value)) UnbraidVpn.pause(this, Widgets.PAUSE)
                     finish()
                 }, onDismiss = ::finish) {
+                    val vpn = UnbraidVpn.state.collectAsStateWithLifecycle().value
+                    Text(pauseNote(vpn.lockdown), style = Type.sub)
                     Text("Open connections drop now, and again when the VPN resumes.", style = Type.sub)
                 }
             }

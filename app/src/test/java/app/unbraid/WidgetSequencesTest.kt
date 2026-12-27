@@ -104,6 +104,11 @@ class WidgetSequencesTest {
         assertTrue("if (sent == widgetTap) { widgetTap = null; return true }" in claim)
     }
 
+    @Test fun thePauseQuestionExplainsWhatHappensToApps() {
+        assertEquals("While paused, apps use your normal connection.", app.unbraid.ui.pauseNote(false))
+        assertEquals("Blocking is on: every app, Direct apps included, is offline while paused.", app.unbraid.ui.pauseNote(true))
+    }
+
     @Test fun savedRowsResetDotVisibilityAndUseTheNoActiveStatus() {
         val src = File("src/main/java/app/unbraid/vpn/Widgets.kt").readText()
         val route = src.substringAfter("private fun RemoteViews.route(").substringBefore("\n    }")

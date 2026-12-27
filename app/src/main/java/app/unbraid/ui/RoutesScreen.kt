@@ -259,6 +259,10 @@ private val serviceMissingLine = "Apps on a route that no longer exists are bloc
  */
 internal fun pausedLabel(time: String?, about: Boolean) = if (time == null) "Paused" else "Resumes ${if (about) "about " else "at "}$time"
 
+internal fun pauseNote(lockdown: Boolean) =
+    if (lockdown) "Blocking is on: every app, Direct apps included, is offline while paused."
+    else "While paused, apps use your normal connection."
+
 /** Asked before a new default ([to], null = Direct) moves [n] apps that follow the default. */
 internal fun moveText(n: Int, to: String?) =
     "${if (n == 1) "1 app that follows" else "$n apps that follow"} the default will " + if (to == null) "use Direct (no VPN)." else "move to $to."
@@ -729,10 +733,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
             Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
                 Text(if (id == "power") "Pause or disconnect" else (if (id == DIRECT) "Direct" else if (id == BLOCK) "Block" else shown.route(id)?.name).orEmpty(), style = Type.title, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
                 if (id == "power") {
-                    SheetNote(
-                        if (vpn.lockdown) "Blocking is on: every app, Direct apps included, is offline while paused."
-                        else "While paused, apps use your normal connection.", sub = true,
-                    )
+                    SheetNote(pauseNote(vpn.lockdown), sub = true)
                     val what = if (vpn.lockdown) "Pause internet for" else "Pause"
                     listOf(5 to "5 minutes", 15 to "15 minutes", 60 to "1 hour").forEach { (m, label) -> SheetAction("$what $label") { act { ui.pause(m) } } }
                     // With Always-on, Android brings the VPN straight back: only its own page can turn it off.
