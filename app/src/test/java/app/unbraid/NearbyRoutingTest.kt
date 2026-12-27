@@ -5,11 +5,13 @@ import app.unbraid.data.DIRECT
 import app.unbraid.data.DnsRule
 import app.unbraid.data.Filter
 import app.unbraid.data.Home
+import app.unbraid.data.OvpnProfile
 import app.unbraid.data.Prefs
 import app.unbraid.data.Profile
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.data.Socks5Profile
+import app.unbraid.data.SsProfile
 import app.unbraid.data.WIFI
 import app.unbraid.data.WgPeer
 import app.unbraid.ui.localNetworkReason
@@ -88,6 +90,39 @@ class NearbyRoutingTest {
     @Test fun vpnDefaultWithoutAnyLocalTrafficDoesNotNeedPermission() {
         assertNull(localNetworkReason(base))
         assertNull(localNetworkReason(base, lockdown = true))
+    }
+
+    @Test fun importedServersUseTheParsedHostForConnectAndSettings() {
+        fun remote(config: String) = Route("a", ovpn = OvpnProfile("VPN", config))
+        val reason = "Needed to reach your own server on this network."
+        val wg = WgPeer("VPN", "private", listOf("192.0.2.1/32"), "public", endpoint = "[FDFF::1]:51820", allowedIps = listOf("0.0.0.0/0"))
+        for (route in listOf(
+            remote("remote 192.168.1.1"),
+            remote("remote\t192.168.1.1 1194"),
+            remote("remote vpn.example\nremote \"10.0.0.1\""),
+            remote("remote fd12::1"),
+            remote("remote NAS.home.arpa."),
+            Route("a", wg = wg.copy(endpoint = "fritz.box:51820")),
+            Route("a", wg = wg),
+            Route("a", ss = SsProfile("VPN", "fc00::1", 443, "aes-256-gcm", "test")),
+        )) {
+            val setup = base.copy(routes = listOf(route))
+            assertEquals(reason, localNetworkReason(setup))
+            assertEquals(reason, localNetworkReason(setup, settings = true))
+        }
+        val other = remote("remote 2001:db8::1\nremote fd::1\nremote fc00.example\nremote local.example")
+        assertNull(localNetworkReason(base.copy(routes = listOf(other))))
+    }
+
+    @Test fun aServerInAnotherProfileAsksOnlyThereAndInSettings() {
+        val nas = Route("nas", ovpn = OvpnProfile("VPN", "remote 192.168.1.1"))
+        val s = Setup(routes = listOf(Route("a"), nas), defaultRoute = "a", prefs = Prefs(lan = false)).saveAs("Home")
+            .add("Work", true).editing("Work") { it.copy(defaultRoute = "nas") }.editing(null) { it.copy(added = emptyList()) }
+        val reason = "Needed to reach your own server on this network."
+        assertNull(localNetworkReason(s))
+        assertEquals(reason, localNetworkReason(s, settings = true))
+        assertEquals(reason, localNetworkReason(s.use("Work")))
+        assertEquals(reason, localNetworkReason(s.copy(routes = listOf(Route("a", via = "nas"), nas))))
     }
 
     @Test fun netbirdNeedsLocalAccessOnceSignedIn() {

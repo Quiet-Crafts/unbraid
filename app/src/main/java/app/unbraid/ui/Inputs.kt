@@ -64,6 +64,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.compose.ui.unit.sp
 import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
+import app.unbraid.data.Manual
 import app.unbraid.data.PREVIOUS
 import app.unbraid.data.Setup
 import app.unbraid.data.Sites
@@ -86,7 +87,7 @@ fun nearbyReason(setup: Setup, lockdown: Boolean, settings: Boolean = false) =
 internal fun localNetworkReason(setup: Setup, lockdown: Boolean = false, settings: Boolean = false): String? =
     liveLocalNetworkReason(setup, lockdown) ?: if (settings) {
         // Even with LAN bypass, a name resolved inside the tunnel can send traffic to a local address.
-        "Can help apps reach devices on this network by name.".takeIf { setup.prefs.lan }
+        LAN_SERVER_REASON.takeIf { setup.routes.any { it.onLan() } } ?: "Can help apps reach devices on this network by name.".takeIf { setup.prefs.lan }
     } else {
         AutoSwitch.rules(setup).values.firstNotNullOfOrNull { name ->
             val next = setup.use(name, PREVIOUS)
@@ -102,7 +103,8 @@ private fun liveLocalNetworkReason(setup: Setup, lockdown: Boolean): String? = w
     setup.tailscale -> "Lets Tailscale reach devices on this network directly, not through a slower relay."
     setup.netbird -> "Lets NetBird reach its server and devices on this network directly, not through a slower relay."
     setup.home.wg != null -> "Needed to reach a home tunnel on this network."
-    setup.routes.any { it.onLan() } -> LAN_SERVER_REASON
+    // Not a server only another profile lists.
+    setup.routes.any { it.onLan() && (it in setup.activeRoutes || it.id !in setup.hiddenRoutes(null)) } -> LAN_SERVER_REASON
     // As with lockdown above, Compiler keeps LAN traffic in the tunnel when it has to block it for an app.
     setup.defaultRoute == DIRECT || (setup.prefs.lan && setup.prefs.blockLan && BLOCK in setup.apps.values) ||
         setup.apps.any { (pkg, id) -> id == DIRECT && (lockdown || !setup.outside(pkg)) } ||
@@ -128,11 +130,14 @@ fun nearbyAfterConnect(waiting: Boolean, on: Boolean, needs: Boolean, free: Bool
     else -> null
 }
 
-private val LAN_IP = Regex("""^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)""")
+private val LAN_IP = Regex("""^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|f[cd][0-9a-f]{2}:)""", RegexOption.IGNORE_CASE)
 
 /** An own server on the local network (a router or NAS): Unbraid's sockets to it need the local-network permission too. */
 private fun app.unbraid.data.Route.onLan() = (listOfNotNull(wg?.endpoint?.substringBeforeLast(':'), ss?.server) +
-    ovpn?.config.orEmpty().lineSequence().map { it.trim() }.filter { it.startsWith("remote ") }.map { it.split(Regex("\\s+"))[1] }).any(LAN_IP::containsMatchIn)
+    ovpn?.let(Manual::ovpnHosts).orEmpty()).any {
+    val host = it.removeSurrounding("[", "]").trimEnd('.').lowercase()
+    LAN_IP.containsMatchIn(host) || Compiler.LOCAL_NAMES.any { name -> Sites.under(host, name) }
+}
 
 /** Android's strict Private DNS host, if set: Android then does its own DNS and skips Unbraid's per-app resolvers. */
 fun Context.privateDnsHost(): String? = getSystemService(android.net.ConnectivityManager::class.java).run { getLinkProperties(activeNetwork)?.privateDnsServerName }
