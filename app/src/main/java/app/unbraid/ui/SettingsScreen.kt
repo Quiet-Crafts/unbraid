@@ -609,7 +609,11 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         Item("Your own server (Headscale)", "Opens Tailscale with your server picked", { go("tailscale"); dialog = "tsserver-own" }, icon = Icons.dns).takeIf { home.tsControlUrl == null && tsShown == null },
                     ) + listOf(
                         Item("NetBird", netbirdHubSub(home.netbird, setup.nbExit != null && home.netbirdReady, home.netbirdReady, nbStatus), { go("netbird") }, icon = Icons.hub) { Chevron() },
-                        Item("Local & home access", "Local network ${onOff(prefs.lan)} · ${homeVia?.let { "home via $it" } ?: "no home access"}", { go("local") }, icon = Icons.home, anchor = TourStop.LocalHome) { Chevron() },
+                        Item("Local & home access", listOfNotNull(
+                            "Nearby devices permission off · Review".takeIf { needsLan },
+                            "Local network ${onOff(prefs.lan)}",
+                            homeVia?.let { "home via $it" } ?: "no home access",
+                        ).joinToString(" · "), { go("local") }, icon = Icons.home, anchor = TourStop.LocalHome) { Chevron() },
                         wifiProfilesRow(WifiProfilesInput(
                             on = setup.perWifi,
                             count = setup.onWifi.size,
