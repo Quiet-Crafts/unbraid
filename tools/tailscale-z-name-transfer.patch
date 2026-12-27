@@ -1,12 +1,13 @@
 Changes to Tailscale v1.102.1-sing-box-1.14-mod.5.0.20261019070639-79c1732442a9 (BSD-3-Clause), made by the unbraid authors on 2026-12-27:
 Keep the new owner of a MagicDNS name when the former owner changes in the same delta.
+Keep the lookup tables in sync as peers are replaced.
 
 diff --git a/ipn/ipnlocal/name_transfer_test.go b/ipn/ipnlocal/name_transfer_test.go
 new file mode 100644
-index 0000000..0b411ac
+index 0000000..d12f3b2
 --- /dev/null
 +++ b/ipn/ipnlocal/name_transfer_test.go
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,71 @@
 +package ipnlocal
 +
 +import (
@@ -53,8 +54,33 @@ index 0000000..0b411ac
 +		}
 +	}
 +}
++
++func TestDeltaPeerIndexes(t *testing.T) {
++	bus := eventbus.New()
++	t.Cleanup(bus.Close)
++	nb := newNodeBackend(t.Context(), logger.Discard, bus)
++	old := &tailcfg.Node{ID: 5, StableID: "desk", Key: key.NewNode().Public()}
++	nb.SetNetMap(&netmap.NetworkMap{Peers: []tailcfg.NodeView{old.View()}})
++	next := old.Clone()
++	next.ID = 3
++	if _, ok := nb.UpdateNetmapDelta([]netmap.NodeMutation{
++		netmap.NodeMutationUpsert{Node: next.View()},
++		netmap.MakeNodeMutationRemove(old.ID),
++	}); !ok {
++		t.Fatal("delta not applied")
++	}
++	if id, ok := nb.NodeByKey(next.Key); !ok || id != next.ID {
++		t.Error("lost peer by key")
++	}
++	if id, ok := nb.NodeByWireGuardString(next.Key.WireGuardGoString()); !ok || id != next.ID {
++		t.Error("lost peer by WireGuard key string")
++	}
++	if n, ok := nb.PeerByStableID(next.StableID); !ok || n.ID() != next.ID {
++		t.Error("lost peer by stable ID")
++	}
++}
 diff --git a/ipn/ipnlocal/node_backend.go b/ipn/ipnlocal/node_backend.go
-index 54cfa8e..c1e53c6 100644
+index 54cfa8e..74b2445 100644
 --- a/ipn/ipnlocal/node_backend.go
 +++ b/ipn/ipnlocal/node_backend.go
 @@ -787,15 +787,21 @@ func (nb *nodeBackend) addNodeNameLocked(name string, nid tailcfg.NodeID) {
@@ -82,18 +108,48 @@ index 54cfa8e..c1e53c6 100644
  	}
  }
  
-@@ -1131,7 +1137,7 @@ func (nb *nodeBackend) UpdateNetmapDelta(muts []netmap.NodeMutation) (res netmap
- 				delete(nb.nodeByKey, old.Key())
- 				delete(nb.nodeByWGString, old.Key().WireGuardGoString())
- 				delete(nb.nodeByStableID, old.StableID())
+@@ -1077,6 +1083,20 @@ func (nb *nodeBackend) forgetAddressLocked(address netip.Addr, nid tailcfg.NodeI
+ 	}
+ }
+ 
++// Only drop keys still owned by this peer. A preceding upsert may
++// already have assigned them to a replacement.
++func (nb *nodeBackend) forgetPeerKeysLocked(old tailcfg.NodeView) {
++	if nb.nodeByKey[old.Key()] == old.ID() {
++		delete(nb.nodeByKey, old.Key())
++	}
++	if k := old.Key().WireGuardGoString(); nb.nodeByWGString[k] == old.ID() {
++		delete(nb.nodeByWGString, k)
++	}
++	if nb.nodeByStableID[old.StableID()] == old.ID() {
++		delete(nb.nodeByStableID, old.StableID())
++	}
++}
++
+ // UpdateNetmapDelta applies the given netmap mutations to the live
+ // peer state. It returns the side effects for the caller to
+ // propagate, and reports whether it handled all of the mutations.
+@@ -1128,10 +1148,8 @@ func (nb *nodeBackend) UpdateNetmapDelta(muts []netmap.NodeMutation) (res netmap
+ 						nb.forgetAddressLocked(ipp.Addr(), nid)
+ 					}
+ 				}
+-				delete(nb.nodeByKey, old.Key())
+-				delete(nb.nodeByWGString, old.Key().WireGuardGoString())
+-				delete(nb.nodeByStableID, old.StableID())
 -				nb.removeNodeNameLocked(old.Name())
++				nb.forgetPeerKeysLocked(old)
 +				nb.removeNodeNameLocked(old.Name(), nid)
  			}
  			mak.Set(&nb.peers, nid, m.Node)
  			for _, ipp := range m.Node.Addresses().All() {
-@@ -1157,7 +1163,7 @@ func (nb *nodeBackend) UpdateNetmapDelta(muts []netmap.NodeMutation) (res netmap
- 				delete(nb.nodeByWGString, old.Key().WireGuardGoString())
- 				delete(nb.nodeByStableID, old.StableID())
+@@ -1153,11 +1171,9 @@ func (nb *nodeBackend) UpdateNetmapDelta(muts []netmap.NodeMutation) (res netmap
+ 						nb.forgetAddressLocked(ipp.Addr(), nid)
+ 					}
+ 				}
+-				delete(nb.nodeByKey, old.Key())
+-				delete(nb.nodeByWGString, old.Key().WireGuardGoString())
+-				delete(nb.nodeByStableID, old.StableID())
++				nb.forgetPeerKeysLocked(old)
  				delete(nb.tsmpLearnedDisco, old.Key())
 -				nb.removeNodeNameLocked(old.Name())
 +				nb.removeNodeNameLocked(old.Name(), nid)
