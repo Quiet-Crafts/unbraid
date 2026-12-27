@@ -113,6 +113,7 @@ object Stats {
 
     /** Worker only: pending sums and the exits' labels in one transaction (explicit conflict targets: API 33's SQLite). */
     internal fun flushNow(force: Boolean = false) {
+        sessions.flushClosed(::writeSpan)
         if ((!recording && !force) || (hourly.isEmpty() && daily.isEmpty())) return
         val d = db
         d.transaction {
@@ -254,27 +255,52 @@ object Stats {
 
     // ---- sessions: protected and paused spans, from the service state ------------------------------------------
 
-    @Volatile private var open: Pair<Long, Boolean>? = null
+    /** A close keeps its original end until the worker can write it, even after another phase starts. */
+    internal class Sessions {
+        var open: Pair<Long, Boolean>? = null
+            private set
+        private val closed = ArrayDeque<Triple<Long, Long, Boolean>>()
+
+        fun change(p: Phase, now: Long) {
+            open?.let { (start, paused) -> closed.addLast(Triple(start, now, paused)) }
+            open = when (p) { Phase.On -> now to false; Phase.Paused -> now to true; else -> null }
+        }
+
+        fun flushClosed(write: (Long, Long, Boolean) -> Unit) {
+            while (closed.isNotEmpty()) {
+                val (start, end, paused) = closed.first()
+                write(start, end, paused)
+                closed.removeFirst()
+            }
+        }
+
+        fun reset(now: Long) {
+            closed.clear()
+            open = open?.let { now to it.second }
+        }
+    }
+
+    private val sessions = Sessions()
     /** Keeps a paused run's open span current: while paused there are no engine status messages to checkpoint it. */
     private var pauseTick: java.util.concurrent.ScheduledFuture<*>? = null
     private const val PAUSE_TICK = 25_000L
 
     /** On every phase change (Off when stats are turned off): closes the running span, opens the next while recording. */
     fun phase(p: Phase) = post {
-        val now = System.currentTimeMillis()
-        open?.let { (start, paused) -> writeSpan(start, now, paused) }
-        open = if (recording) when (p) { Phase.On -> now to false; Phase.Paused -> now to true; else -> null } else null
-        // The new span is written at once, so a killed process keeps when it began, and a pause keeps being written.
-        checkpointNow()
+        sessions.change(if (recording) p else Phase.Off, System.currentTimeMillis())
         pauseTick?.cancel(false)
-        pauseTick = open?.takeIf { it.second }?.let { worker.scheduleWithFixedDelay({ post { checkpointNow() } }, PAUSE_TICK, PAUSE_TICK, java.util.concurrent.TimeUnit.MILLISECONDS) }
+        pauseTick = sessions.open?.takeIf { it.second }?.let { worker.scheduleWithFixedDelay({ post { checkpointNow() } }, PAUSE_TICK, PAUSE_TICK, java.util.concurrent.TimeUnit.MILLISECONDS) }
+        checkpointNow()
     }
 
     private fun writeSpan(start: Long, end: Long, paused: Boolean) =
         db.execSQL("INSERT OR REPLACE INTO span VALUES(?,?,?)", arrayOf<Any>(start, end, if (paused) 1 else 0))
 
     /** Worker only: keeps the open span's end current, so a killed process loses at most half a minute. */
-    internal fun checkpointNow() { if (recording) open?.let { (s, p) -> writeSpan(s, System.currentTimeMillis(), p) } }
+    internal fun checkpointNow() {
+        sessions.flushClosed(::writeSpan)
+        if (recording) sessions.open?.let { (s, p) -> writeSpan(s, System.currentTimeMillis(), p) }
+    }
 
     // ---- lifecycle -------------------------------------------------------------------------------------------------
 
@@ -292,7 +318,7 @@ object Stats {
         val wasOn = Collector.running
         Collector.stopNow()
         clearPending()
-        open = open?.let { System.currentTimeMillis() to it.second }
+        sessions.reset(System.currentTimeMillis())
         helper?.close(); helper = null
         ctx.deleteDatabase(FILE)
         if (wasOn && recording) Collector.startNow()
@@ -354,7 +380,7 @@ object Stats {
     /** Spans overlapping [from, to) ms: start, end, paused. The open span counts up to now. */
     fun spans(from: Long, to: Long): List<Triple<Long, Long, Boolean>> {
         val stored = rows("SELECT start, end, paused FROM span WHERE end > ? AND start < ? ORDER BY start", arrayOf("$from", "$to")) { Triple(it.getLong(0), it.getLong(1), it.getInt(2) == 1) }
-        val live = open?.let { (s, p) -> Triple(s, System.currentTimeMillis(), p) }
+        val live = sessions.open?.let { (s, p) -> Triple(s, System.currentTimeMillis(), p) }
         return (stored.filter { it.first != live?.first } + listOfNotNull(live)).map { (s, e, p) -> Triple(maxOf(s, from), minOf(e, to), p) }.filter { it.second > it.first }
     }
 

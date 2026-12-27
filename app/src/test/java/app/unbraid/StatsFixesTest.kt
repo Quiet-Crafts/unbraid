@@ -14,6 +14,7 @@ import app.unbraid.ui.heatSummary
 import app.unbraid.ui.historySummary
 import app.unbraid.ui.liveSummary
 import app.unbraid.ui.weekSummary
+import app.unbraid.vpn.VpnState.Phase
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -48,6 +49,35 @@ class StatsFixesTest {
                 } else assertEquals(before, all.value)
             }
         } finally { all.value = previous; ndt.set(null, saved) }
+    }
+
+    @Test fun failedCloseKeepsTheEndAtDisconnectOrPause() {
+        val sessions = Stats.Sessions()
+        val saved = mutableListOf<Triple<Long, Long, Boolean>>()
+        sessions.change(Phase.On, 0)
+        sessions.change(Phase.Off, 20)
+        assertTrue(runCatching { sessions.flushClosed { _, _, _ -> error("write failed") } }.isFailure)
+        assertNull(sessions.open)
+        sessions.change(Phase.On, 80)
+        sessions.flushClosed { start, end, paused -> saved.add(Triple(start, end, paused)) }
+        assertEquals(listOf(Triple(0L, 20L, false)), saved)
+        assertEquals(80L to false, sessions.open)
+
+        sessions.change(Phase.Paused, 90)
+        assertTrue(runCatching { sessions.flushClosed { _, _, _ -> error("write failed") } }.isFailure)
+        assertEquals(90L to true, sessions.open)
+        sessions.change(Phase.Off, 100)
+        sessions.flushClosed { start, end, paused -> saved.add(Triple(start, end, paused)) }
+        assertEquals(listOf(Triple(0L, 20L, false), Triple(80L, 90L, false), Triple(90L, 100L, true)), saved)
+    }
+
+    @Test fun deletingHistoryDropsPendingClosesAndRestartsTheCurrentSpan() {
+        val sessions = Stats.Sessions()
+        sessions.change(Phase.On, 0)
+        sessions.change(Phase.Paused, 20)
+        sessions.reset(30)
+        sessions.flushClosed { _, _, _ -> error("deleted span") }
+        assertEquals(30L to true, sessions.open)
     }
 
     @Test fun onlyTheHubAndLiveUseFastSamples() {
