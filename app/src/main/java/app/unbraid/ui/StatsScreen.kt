@@ -171,12 +171,15 @@ private fun bytes(b: Long): Pair<String, String> = when {
  * Who carried an exit's data: its provider's name, "Own servers" for imported configs (only their protocol is known),
  * Tailscale, or the home network. Drawn in neutral tones: route colours mean exits only.
  */
-private fun providerOf(id: String, ex: Ex?): String = when {
+internal fun providerOf(id: String, ex: Ex?): String = when {
     id == DIRECT -> "Direct, no VPN" // apps following a Direct default, and Direct apps under lockdown
     id == Stats.HOME -> "Home network"
     ex == null || ex.via.isEmpty() -> "Other"
     ex.via in setOf("WireGuard", "OpenVPN", "Shadowsocks", "SOCKS5") -> "Own servers"
-    else -> app.unbraid.data.Providers.all.firstOrNull { app.unbraid.data.Providers.short(it.id) == ex.via }?.name ?: ex.via
+    else -> {
+        val provider = ex.via.substringBefore(" · ")
+        app.unbraid.data.Providers.all.firstOrNull { app.unbraid.data.Providers.short(it.id) == provider }?.name ?: ex.via
+    }
 }
 
 /** An exit's speed in the period: its best speed test. Speeds seen in use are not shown. */

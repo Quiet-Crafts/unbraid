@@ -8,6 +8,7 @@ import app.unbraid.data.Setup
 import app.unbraid.data.SsProfile
 import app.unbraid.data.WgPeer
 import app.unbraid.stats.Stats
+import app.unbraid.ui.providerOf
 import app.unbraid.ui.statsExits
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -130,6 +131,17 @@ class StatsIdentityTest {
         assertEquals("AirVPN · OpenVPN", Stats.via(air.copy(loc = air.loc.copy(protocol = "openvpn_udp"))))
         assertEquals("AirVPN · Automatic", Stats.via(air.copy(loc = air.loc.copy(protocol = app.unbraid.data.AUTO_PROTOCOL))))
         assertNotEquals(Stats.idOf(air), Stats.idOf(air.copy(loc = air.loc.copy(protocol = "openvpn_tcp"))))
+    }
+
+    @Test fun usageGroupsProtocolsOnlyForKnownProviders() {
+        val air = Route("a", Location("airvpn", countryCode = "NL"))
+        val ex = statsExits(Setup(routes = listOf(air)), null, emptyMap()).getValue(Stats.idOf(air))
+        fun provider(via: String) = providerOf(ex.id, ex.copy(via = via))
+        assertEquals("AirVPN", provider(ex.via))
+        assertEquals("AirVPN", provider("AirVPN · OpenVPN TCP"))
+        assertEquals("AirVPN", provider("AirVPN · Automatic"))
+        assertEquals("Other · OpenVPN", provider("Other · OpenVPN"))
+        assertEquals("Own servers", provider("OpenVPN"))
     }
 
     @Test fun cosmeticsKeepTheHistory() {
