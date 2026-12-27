@@ -61,6 +61,43 @@ class RestoreTrafficTest {
         RestoreTraffic.connect(RestoreTraffic.compile(s, kin)!!, (pkg?.let { kin(it) + it } ?: setOf(OTHER)), name, address)!!.let { Outcome(it.exit, it.resolver) }
     private fun notes(a: Setup, b: Setup, kin: (String) -> Set<String> = { emptySet() }) = RestoreTraffic.notes(a, b, kin)
 
+    @Test fun restoreComparesTheChosenSpareEvenWhenBothServersAreSaved() {
+        val main = Route("r", wg = wg(1), own = "a", spare = "b")
+        val servers = listOf(OwnServer("a", wg = wg(1)), OwnServer("b", wg = wg(2)), OwnServer("c", wg = wg(3, dns = "192.0.2.53")))
+        fun saved(r: Route) = Setup(servers = servers, routes = listOf(r), defaultRoute = r.id)
+        val next = saved(main.copy(spare = "c"))
+        for (old in listOf(main, main.copy(spare = null), main.copy(spare = "c", checkInternet = false))) {
+            val changes = notes(saved(old), next)
+            assertEquals("\"Box 1\" can switch to spare server \"Box 3\" at 203.0.113.3 with DNS 192.0.2.53.",
+                changes.single { it.contains("spare server") })
+        }
+        assertTrue(notes(next, next).none { "spare server" in it })
+        // Without its own config the route stays blocked, spare or not.
+        val bare = wg(1).withoutSecrets()
+        val waiting = next.copy(servers = servers.map { if (it.id == "a") it.copy(wg = bare, keyless = true) else it },
+            routes = listOf(main.copy(wg = bare, spare = "c", keyless = true, checkInternet = true)))
+        assertEquals("\"Box 1\" has spare server \"Box 3\" at 203.0.113.3 with DNS 192.0.2.53.",
+            notes(saved(main), waiting).single { "spare server" in it })
+    }
+
+    @Test fun restoreNamesASpareOnceWhenOnlyAnotherProfileCanUseIt() {
+        val main = Route("r", wg = wg(1), own = "a", spare = "b")
+        val spare = OwnServer("b", wg = wg(2, dns = "192.0.2.53"))
+        val entry = Route("in", wg = wg(3), own = "c")
+        val home = Route("home", wg = spare.wg, own = spare.id, via = entry.id)
+        val mobile = Profile("Mobile", main.id)
+        val next = Setup(servers = listOf(OwnServer("a", wg = main.wg), spare, OwnServer("c", wg = entry.wg)),
+            routes = listOf(main, entry, home), defaultRoute = home.id, profile = "Home",
+            profiles = listOf(Profile("Home", home.id), mobile), onNet = mapOf("mobile" to mobile.name))
+        val added = next.copy(routes = listOf(main.copy(spare = null), entry, home))
+        val unavailable = next.editing(mobile.name) { it.copy(apps = mapOf("app" to home.id)) }
+        for (old in listOf(added, unavailable, added.copy(profiles = next.profiles.take(1), onNet = emptyMap()))) {
+            assertEquals("\"Box 1\" can switch to spare server \"Box 2\" at 203.0.113.2 with DNS 192.0.2.53.",
+                notes(old, next).single { "spare server" in it })
+        }
+        assertTrue(notes(next, next).none { "spare server" in it })
+    }
+
     @Test fun anAddedDnsFilterNamesItsServer() {
         val next = base.copy(prefs = Prefs(filter = Filter("quad9", routes = true)))
         assertTrue(notes(base, next).contains("The DNS filter is added: Quad9."))

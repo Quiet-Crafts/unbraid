@@ -158,6 +158,37 @@ object LinkPicker {
 
     private fun ofPin(r: Route, l: Link) = r.loc.pinned == null || pinKey(r.loc.provider, l.server) == pinKey(r.loc.provider, r.loc.pinned)
 
+    private fun ownLink(setup: Setup, r: Route, spare: String? = null): Link = when {
+        r.wg != null -> {
+            val junk = setup.servers.any { it.id == r.own && it.junkPackets && it.plainWireGuard && it.wg == r.wg }
+            val peer = if (junk) r.wg.copy(junk = app.unbraid.data.JUNK_COUNT) else r.wg
+            WgLink(Server(peer.name, peer.endpoint.substringBeforeLast(':'), "", peer.publicKey, 0, spare = spare), peer)
+        }
+        r.ovpn != null -> OvpnLink(Server(r.ovpn.name, r.ovpn.name, "", "", 0, spare = spare), r.ovpn)
+        r.relay != null -> RelayLink(Server(r.relay.kind, r.relay.server, r.relay.server, "", 0, spare = spare), r.relay)
+        r.ss != null -> {
+            Manual.ssModeProblem(r.ss)?.let { throw AuthException(it) }
+            SsLink(Server(r.name, r.ss.server, r.ss.server, "", 0, spare = spare), r.ss)
+        }
+        else -> throw Fail("Choose a server for this route")
+    }
+
+    /** Whether [r], on its spare in [s], leaves every other route its WireGuard tunnel ([Compiler.clashes]). */
+    internal fun fitsSpare(s: Setup, r: Route) = r.wg == null || r.id !in Compiler.clashes(s,
+        ported(s, s.activeRoutes.filter { it.wg != null && !it.keyless }.associate {
+            it.id to ownLink(s, it, spare = if (it.id == r.id) r.own else null)
+        }, emptyMap()))
+
+    /** A confirmed failure tries the spare, then the main. If neither works, keep the warning until recovery. */
+    internal fun retryOwn(setup: Setup, id: String, link: Link, tried: Boolean = false): Link? {
+        val r = setup.route(id) ?: return null
+        if (r.spare == null || r.keyless || !r.checksInternet) return null
+        if (link.server.spare != null) return ownLink(setup, r)
+        // [tried]: back on the main because the spare failed too.
+        if (tried) return null
+        return setup.spareRoute(r)?.let { ownLink(setup, it, r.spare) }
+    }
+
     /**
      * Imported configs as they are; provider routes keep the current server if the route's location didn't change, else
      * get their last one while it is still among the best (one-key providers, [again]), else the best now, falling back
@@ -202,20 +233,14 @@ object LinkPicker {
             otherNodes[r.id]?.let { blocked[r.id] = AuthException("${if (r.tsExit != null) "Tailscale" else "NetBird"} uses one exit node at a time, now the one of ${it.name}. Choose the same node for ${r.name}"); continue }
             val link = try { when {
                 r.socks5 != null -> Socks5Link(Server(r.socks5.name, "", "", "", 0))
-                r.wg != null -> {
-                    val junk = setup.servers.any { it.id == r.own && it.junkPackets && it.plainWireGuard && it.wg == r.wg }
-                    val peer = if (junk) r.wg.copy(junk = app.unbraid.data.JUNK_COUNT) else r.wg
-                    WgLink(Server(peer.name, peer.endpoint.substringBeforeLast(':'), "", peer.publicKey, 0), peer)
-                }
-                r.ovpn != null -> OvpnLink(Server(r.ovpn.name, r.ovpn.name, "", "", 0), r.ovpn)
-                r.relay != null -> RelayLink(Server(r.relay.kind, r.relay.server, r.relay.server, "", 0), r.relay)
-                r.ss != null -> {
-                    Manual.ssModeProblem(r.ss)?.let { throw AuthException(it) }
-                    SsLink(Server(r.name, r.ss.server, r.ss.server, "", 0), r.ss)
-                }
                 r.tsExit != null -> TsLink(Server(r.name, r.tsExit, "", "", 0))
                 // Signed out of NetBird: the route waits for it, as one of a provider signed out of.
                 r.nbExit != null -> if (setup.home.netbirdReady) NbLink(Server(r.name, r.nbExit, "", "", 0)) else throw AuthException("Sign in to NetBird in Settings for ${r.name}")
+                r.imported -> {
+                    // On its spare already, with the same main: stays there, on the spare as saved now.
+                    val spare = if (r.spare != null && keep[r.id]?.server?.spare == r.spare && applied?.route(r.id)?.own == r.own) setup.spareRoute(r) else null
+                    if (spare == null) ownLink(setup, r) else ownLink(setup, spare, r.spare)
+                }
                 else -> {
                     val provider = providers(r.loc.provider)
                     val before = appliedAccounts[r.loc.provider]
@@ -293,7 +318,30 @@ object LinkPicker {
         // A tunnel that would clash with another one's identity is blocked, never started beside it. Checked on the ports
         // and entries it will be installed with, as [Compiler.shared] checks them: two tunnels can meet only there. Each
         // one blocked can change the provider's port list, so until none is left.
-        while (true) { val c = Compiler.clashes(setup, ported(setup, out, step)); if (c.isEmpty()) break; c.forEach { id -> out.remove(id); blocked[id] = Fail(Compiler.CLASH) } }
+        while (true) {
+            val links = ported(setup, out, step)
+            val clashes = Compiler.clashes(setup, links)
+            if (clashes.isEmpty()) break
+            // Only now do we know the provider's peer. Try spares last: a new clash sends the spare's route
+            // back to its main, even when the clash would block the other route.
+            val spares = links.filterValues { it is WgLink && it.server.spare != null }
+            if (spares.isNotEmpty()) {
+                val kept = (links - spares.keys).toMutableMap()
+                val before = Compiler.clashes(setup, kept)
+                for ((id, link) in spares) {
+                    kept[id] = link
+                    if (Compiler.clashes(setup, kept).none { it !in before }) continue
+                    kept.remove(id)
+                    try {
+                        val main = ownLink(setup, setup.route(id)!!)
+                        if (main is OvpnLink) Manual.ovpnProblem(main.profile)?.let { throw AuthException(it) }
+                        out[id] = main
+                    } catch (e: Exception) { out.remove(id); blocked[id] = e }
+                }
+                if (kept.size != links.size) continue
+            }
+            clashes.forEach { id -> out.remove(id); blocked[id] = Fail(Compiler.CLASH) }
+        }
         // Via, once every entry is settled: a route whose entry can't be used or isn't connected is blocked, never sent
         // straight to its server instead; only a WireGuard tunnel can go through another.
         setup.activeRoutes.filter { it.via != null && it.id in out }.forEach { r ->

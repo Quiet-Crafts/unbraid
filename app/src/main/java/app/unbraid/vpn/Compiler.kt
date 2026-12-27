@@ -1464,14 +1464,19 @@ object Compiler {
         val seen = HashMap<String, String>().apply { s.home.wg?.let { put(wgIdentity(it), "home") } }
         val active by lazy { routed.map { it.id } }
         return routed.filter { !it.meshExit }.mapNotNullTo(HashSet()) { r ->
-            val p = (links[r.id] as? WgLink)?.peer ?: return@mapNotNullTo null
+            val link = links[r.id] as? WgLink ?: return@mapNotNullTo null
+            val p = link.peer
+            fun sameKeys(other: WgPeer) = other.publicKey == p.publicKey && other.privateKey == p.privateKey
+            // A spare must not start a second device for the same peer, even on another address or port.
+            if (link.server.spare != null && (s.home.wg?.let(::sameKeys) == true || links.any { (id, other) ->
+                other is WgLink && sameKeys(other.peer) && !other.peer.endpoint.equals(p.endpoint, true) && id in active
+            })) return@mapNotNullTo r.id
             // The same key on the same server by another path (Via or not) clashes too.
             val key = wgKey(p) + "|via=" + r.via.orEmpty()
             // The same key to the same exit server, straight and by the provider's multi-hop (another address, the same
             // server key): the server can't tell them apart, so they clash too.
             // Two multi-hop paths to one exit (through two entries) likewise: the later one gives way.
-            val hop = (links[r.id] as? WgLink)?.hopEntry != null
-            val twin = hop && links.any { (id, o) -> id != r.id && id in active && o is WgLink && o.peer.publicKey == p.publicKey && o.peer.privateKey == p.privateKey &&
+            val twin = link.hopEntry != null && links.any { (id, o) -> id != r.id && id in active && o is WgLink && sameKeys(o.peer) &&
                 o.peer.endpoint != p.endpoint && (o.hopEntry == null || active.indexOf(id) < active.indexOf(r.id)) }
             r.id.takeIf { twin || seen.getOrPut(wgIdentity(p)) { key }.let { it == "home" || it != key } }
         }

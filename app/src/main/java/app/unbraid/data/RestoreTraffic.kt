@@ -997,7 +997,11 @@ object RestoreTraffic {
      */
     private fun exitChanges(current: Setup, next: Setup, kin: (String) -> Set<String>): List<String> {
         val was = exits(current)
-        return exits(next).flatMap { n ->
+        val after = exits(next)
+        // A spare that clashes here may run in another profile, even one only the backup has.
+        val views = listOf(current to next) + next.profiles.filter { it.ready && it.name != next.profile }
+            .map { current.viewAs(it.name) to next.viewAs(it.name) }
+        return after.flatMap { n ->
             val c = was.firstOrNull { it.key == n.key } ?: was.firstOrNull { n.key != "home" && it.key != "home" && it.name == n.name }
                 ?: return@flatMap if (n.key == "home" && n.host != null) listOf("Your home ${n.wgProtocol} is added and connects to ${shown(n.host)}.") else emptyList()
             val who = if (n.key == "home") "Your home ${n.wgProtocol}" else Backup.label(n.name, "", 256).let { if (it.isEmpty()) "An own server" else "\"${shown(it)}\"" }
@@ -1015,7 +1019,19 @@ object RestoreTraffic {
                     "$who changes how it verifies the OpenVPN server's identity." else null,
                 if (n.dns == c.dns) null else if (n.dns.isEmpty()) "$who no longer sets its own DNS servers." else "$who uses other DNS servers: ${n.dns.joinToString(", ") { shown(it) }}.",
             )
-        }.plus(next.routes.filter { it.tsExit != null }.mapNotNull { n ->
+        }.plus(next.routes.filter { it.spare != null }.mapNotNull { n ->
+            val old = current.route(n.id)
+            val spare = views.firstNotNullOfOrNull { (a, b) ->
+                if (b !== next && n.id !in b.withEntries(b.live.own)) return@firstNotNullOfOrNull null
+                if (old != null && old.spare == n.spare && (!n.checksInternet || old.checksInternet && a.spareRoute(old) != null)) null
+                else b.spareRoute(n)
+            } ?: return@mapNotNull null
+            val exit = after.first { it.key == "s:" + spare.own }
+            val host = exit.host?.let { " at ${shown(it)}" }.orEmpty()
+            val dns = if (exit.dns.isEmpty()) "" else " with DNS ${exit.dns.joinToString(", ") { shown(it) }}"
+            val action = if (n.checksInternet && !n.keyless) "can switch to" else "has"
+            "\"${shown(Backup.label(n.name, n.source))}\" $action spare server \"${shown(Backup.label(spare.name, spare.source))}\"$host$dns."
+        }).plus(next.routes.filter { it.tsExit != null }.mapNotNull { n ->
             // A Tailscale exit route keeping its id but exiting through another device: both compile to the same tunnel.
             val c = current.route(n.id)?.takeIf { it.tsExit != null && !it.tsExit.equals(n.tsExit, true) && !oneDevice(it, n) } ?: return@mapNotNull null
             "\"${shown(Backup.label(n.name, n.source, 256))}\" exits through another ${n.source} device: ${devices(c, n)}."

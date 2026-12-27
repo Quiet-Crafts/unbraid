@@ -15,16 +15,24 @@ import app.unbraid.data.Nord
 import app.unbraid.data.NordApi
 import app.unbraid.data.OvpnLink
 import app.unbraid.data.OvpnProfile
+import app.unbraid.data.OwnServer
+import app.unbraid.data.Profile
 import app.unbraid.data.Provider
+import app.unbraid.data.RelayLink
 import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
+import app.unbraid.data.Socks5Profile
 import app.unbraid.data.SsHop
+import app.unbraid.data.SsLink
 import app.unbraid.data.SsProfile
 import app.unbraid.data.Vmess
 import app.unbraid.data.WgLink
 import app.unbraid.data.WgPeer
 import app.unbraid.data.asListed
+import app.unbraid.ui.withVia
+import app.unbraid.ui.withoutServer
+import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.Fail
 import app.unbraid.vpn.LinkPicker
 import app.unbraid.vpn.blockedText
@@ -1108,5 +1116,207 @@ class LinkPickerTest {
         assertTrue(LinkPicker.leavesDirect(s, ruled, setOf("v")))
         assertTrue(LinkPicker.leavesDirect(ruled, ruled.copy(prefs = ruled.prefs.copy(tailnetDns = false)), setOf("v")))
         assertFalse(LinkPicker.leavesDirect(ruled, ruled, setOf("v")))
+    }
+
+    private val wg = WgPeer("Main", "private", listOf("10.0.0.2/32"), "public", endpoint = "192.0.2.1:51820", allowedIps = listOf("0.0.0.0/0"))
+    private val main = Route("r", own = "a", wg = wg, spare = "b")
+    private val ovpn = OvpnProfile("Second", "client\nredirect-gateway def1")
+    private val spare = OwnServer("b", ovpn = ovpn)
+    private val pair = Setup(routes = listOf(main), defaultRoute = DIRECT, apps = mapOf("org.example" to "r"),
+        servers = listOf(OwnServer("a", wg = wg), spare))
+
+    private fun pickOwn(s: Setup = pair, keep: Map<String, Link> = emptyMap()) =
+        LinkPicker.pick(s, keep, if (keep.isEmpty()) null else s, emptyMap(), emptyMap(), emptyMap(), offline = true) { error("No provider") }
+
+    @Test fun editsTakeEffectOnReloadAndNeitherMissingKeysNorADeletionUseTheDefault() {
+        val first = pickOwn().links.getValue("r")
+        val live = mapOf("r" to LinkPicker.retryOwn(pair, "r", first)!!)
+        val renamed = pair.copy(servers = pair.servers.map { if (it == spare) it.copy(ovpn = ovpn.copy(name = "New")) else it })
+        assertEquals("New", pickOwn(renamed, live).links.getValue("r").server.name)
+        val waiting = pair.copy(servers = pair.servers.map { if (it == spare) it.copy(keyless = true) else it })
+        for (s in listOf(waiting, pair.withoutServer("b"))) {
+            assertNull(LinkPicker.retryOwn(s, "r", first))
+            assertEquals(mapOf("r" to first), pickOwn(s, live).links)
+        }
+        val unsupported = ovpn.copy(config = "client\nfragment 1200 mtu")
+        assertNull(pair.copy(servers = listOf(spare.copy(ovpn = unsupported))).spareRoute(main))
+        val noMain = pair.copy(routes = listOf(main.copy(keyless = true)))
+        assertTrue(pickOwn(noMain, live).blocked["r"] is LinkPicker.KeyLeftOut)
+        assertTrue(pickOwn(noMain, live).links.isEmpty())
+    }
+
+    @Test fun reloadFollowsTheSavedPair() {
+        val first = pickOwn().links.getValue("r")
+        val live = mapOf("r" to LinkPicker.retryOwn(pair, "r", first)!!)
+        fun reload(s: Setup) = LinkPicker.pick(s, live, pair, emptyMap(), emptyMap(), emptyMap(), offline = true) { error("No provider") }.links.getValue("r")
+        assertEquals(live["r"], reload(pair))
+        assertEquals(first, reload(pair.copy(routes = listOf(main.copy(spare = null)))))
+        val changed = pair.copy(routes = listOf(main.copy(own = "c", wg = wg.copy(name = "New"))))
+        assertEquals("New", reload(changed).server.name)
+    }
+
+    @Test fun aSpareNeverTakesAnotherRoutesTunnelInEitherOrder() {
+        val first = pickOwn().links.getValue("r")
+        val peer = wg.copy(name = "Second", publicKey = "another")
+        val other = Route("other", own = "b", wg = peer, via = "in")
+        val entry = Route("in", ovpn = ovpn)
+        val s = pair.copy(servers = listOf(OwnServer("b", wg = peer)), defaultRoute = other.id)
+        for (order in listOf(listOf(main, other, entry), listOf(entry, other, main))) {
+            val conflict = s.copy(routes = order)
+            assertNull(conflict.spareRoute(main))
+            assertNull(LinkPicker.retryOwn(conflict, "r", first))
+            val shared = conflict.copy(routes = order.map { it.copy(via = null) })
+            val moved = LinkPicker.retryOwn(shared, "r", first)!!
+            val sharedLinks = pickOwn(shared, mapOf("r" to moved)).links
+            assertEquals(2, sharedLinks.size)
+            assertEquals(1, Compiler.shared(shared, sharedLinks).values.distinct().size)
+            var why = ""
+            assertEquals(shared, shared.withVia(other.id, entry.id, false) { why = it })
+            assertEquals("Clear the spare server for Main before changing this Via.", why)
+            assertEquals(first, pickOwn(conflict, mapOf("r" to moved)).links["r"])
+        }
+        // Nor one that is another route's spare by another path.
+        val pairs = s.copy(routes = listOf(main, other.copy(own = "c", wg = wg.copy(publicKey = "third"), spare = "b"), entry))
+        assertNull(pairs.spareRoute(main))
+        assertNull(pairs.spareRoute(pairs.route("other")!!))
+        assertEquals("b", pairs.copy(routes = pairs.routes.map { it.copy(via = null) }).spareRoute(main)?.own)
+        // Two routes with one spare by one path: neither leaves that path alone, not even to go straight.
+        val both = pairs.copy(routes = pairs.routes.map { if (it.id == "r") it.copy(via = "in") else it })
+        assertEquals("b", both.spareRoute(both.route("r")!!)?.own)
+        var refusal = ""
+        assertEquals(both, both.withVia("r", null, false) { refusal = it })
+        assertTrue("spare server" in refusal)
+    }
+
+    @Test fun aSpareCannotReuseAnOwnOrHomePeerAtAnotherAddress() {
+        val peer = wg.copy(name = "Second", publicKey = "second")
+        val other = Route("other", wg = peer.copy(endpoint = "192.0.2.2:51820"))
+        val s = pair.copy(servers = listOf(OwnServer("b", wg = peer)))
+        val both = s.copy(routes = listOf(main, other), defaultRoute = other.id)
+        assertNull(both.spareRoute(main))
+        assertNull(s.copy(home = s.home.copy(wg = other.wg)).spareRoute(main))
+        val mains = both.copy(routes = listOf(main.copy(wg = peer, spare = null), other))
+        assertEquals(setOf(main.id, other.id), pickOwn(mains).links.keys)
+    }
+
+    @Test fun aNewOrKeptSpareLeavesTheProvidersTunnelAloneInEitherOrder() {
+        val provider = Route("provider", Location("fake"))
+        val running = link(a).copy(ports = listOf(51820, 443, 53))
+        val second = OwnServer("b", wg = running.peer.copy(endpoint = "${a.ip}:443"), junkPackets = true)
+        val other = main.copy(id = "other", spare = "c")
+        val third = OwnServer("c", wg = wg.copy(publicKey = "third", endpoint = "192.0.2.3:51820"))
+        val first = pickOwn().links.getValue("r")
+        for (order in listOf(listOf(main, provider), listOf(provider, main))) {
+            val s = pair.copy(routes = order + other, defaultRoute = provider.id, apps = pair.apps + ("app" to other.id),
+                servers = listOf(OwnServer("a", wg = wg), second, third))
+            val move = LinkPicker.retryOwn(s, "r", first)!!
+            val held = LinkPicker.retryOwn(s, other.id, first)!!
+            val proposed = mapOf("r" to move, provider.id to running, other.id to held)
+            fun pick(setup: Setup, links: Map<String, Link>, step: Int) =
+                LinkPicker.pick(setup, links, s, emptyMap(), emptyMap(), emptyMap(), offline = true, step = mapOf(ka to step)) { null }
+            val shared = s.copy(servers = s.servers.map { it.copy(junkPackets = false) })
+            val kept = pick(shared, proposed, 1).links
+            assertEquals("b", kept.getValue("r").server.spare)
+            val tags = Compiler.shared(shared, LinkPicker.ported(shared, kept, mapOf(ka to 1)))
+            assertEquals(tags.getValue(provider.id), tags.getValue("r"))
+            fun staysOnMain(setup: Setup, links: Map<String, Link>, step: Int) {
+                val picked = pick(setup, links, step)
+                assertTrue(picked.blocked.isEmpty())
+                assertEquals(proposed + ("r" to first), picked.links)
+                assertEquals(mapOf("r" to "r-r", provider.id to "r-provider", other.id to "r-other"),
+                    Compiler.shared(setup, LinkPicker.ported(setup, picked.links, mapOf(ka to step))))
+            }
+            staysOnMain(s, proposed, 0)
+            staysOnMain(s, proposed, 1)
+            staysOnMain(s, kept, 1)
+            staysOnMain(shared, kept, 2)
+            val padded = second.copy(wg = running.peer.copy(endpoint = "${a.ip}:051820"))
+            staysOnMain(s.copy(servers = s.servers.map { if (it.id == second.id) padded else it }), proposed, 0)
+        }
+    }
+
+    @Test fun aStraightSpareLeavesTheProvidersMultiHopRunning() {
+        val entry = Route("in", Location("ivpn", countryCode = "NL", pinned = a))
+        val exit = Route("out", Location("ivpn", countryCode = "SE", pinned = b), via = entry.id, viaNative = true)
+        val peer = link(b).peer
+        val running = link(b).copy(peer = peer.copy(endpoint = "${a.ip}:2049"), hopPort = 2049, hopEntry = a.ip)
+        val s = pair.copy(routes = listOf(entry, exit, main), defaultRoute = exit.id, servers = listOf(OwnServer("b", wg = peer)))
+        val first = pickOwn().links.getValue("r")
+        val keep = mapOf(exit.id to running, "r" to LinkPicker.retryOwn(s, "r", first)!!)
+        val picked = LinkPicker.pick(s, keep, s, emptyMap(), emptyMap(), emptyMap(), offline = true) { null }
+        assertTrue(picked.blocked.isEmpty())
+        assertEquals(mapOf(exit.id to running, "r" to first), picked.links)
+    }
+
+    @Test fun aViaCannotSplitTwoRoutesFromTheirSharedSpareInTheViewedProfile() {
+        val entry = Route("in", ovpn = ovpn)
+        val other = main.copy(id = "other", own = "c", wg = wg.copy(endpoint = "192.0.2.3:51820"))
+        val travel = Profile("Travel", main.id, apps = mapOf("app" to other.id), added = listOf(entry.id))
+        val s = pair.copy(routes = listOf(main, other, entry), apps = emptyMap(),
+            servers = listOf(OwnServer("b", wg = wg.copy(publicKey = "second", endpoint = "192.0.2.2:51820"))),
+            profile = "Home", profiles = listOf(Profile("Home", DIRECT), travel))
+        var refusal = ""
+        assertEquals(s, s.withVia(main.id, entry.id, false, travel.name) { refusal = it })
+        assertTrue("spare server" in refusal)
+    }
+
+    @Test fun aCopyInAnotherProfileCanUseItsOwnViaWithTheSameSpare() {
+        val entry = Route("in", ovpn = ovpn)
+        val copy = main.copy(id = "copy")
+        val travel = Profile("Travel", copy.id, added = listOf(entry.id))
+        val s = pair.copy(routes = listOf(main, entry, copy), defaultRoute = main.id, apps = emptyMap(),
+            servers = listOf(OwnServer("b", wg = wg.copy(endpoint = "192.0.2.2:51820"))),
+            profile = "Home", profiles = listOf(Profile("Home", main.id), travel))
+        val changed = s.withVia(copy.id, entry.id, false, travel.name) { fail(it) }
+        assertEquals(s.copy(routes = listOf(main, entry, copy.copy(via = entry.id))), changed)
+        assertEquals("b", changed.viewAs(travel.name).spareRoute(changed.route(copy.id)!!)?.own)
+    }
+
+    @Test fun bothHopsMustAllowTheSpare() {
+        val via = main.copy(via = "in")
+        val entry = Route("in", own = "b", ovpn = ovpn)
+        val s = pair.copy(routes = listOf(via, entry))
+        assertNull(s.spareRoute(via))
+        val before = pair.copy(routes = listOf(main, entry))
+        var refusal = ""
+        assertEquals(before, before.withVia("r", "in", false) { refusal = it })
+        assertTrue("spare server" in refusal)
+        val peer = wg.copy(endpoint = "192.0.2.2:51820")
+        val alt = s.copy(servers = listOf(OwnServer("b", wg = peer, junkPackets = true)))
+        val next = LinkPicker.retryOwn(alt, "r", pickOwn().links.getValue("r")) as WgLink
+        assertTrue(next.peer.junk > 0)
+        assertEquals("in", alt.spareRoute(via)?.via)
+        val relay = OwnServer("b", relay = app.unbraid.data.Manual.parseRelay("trojan://private-pass@203.0.113.1:443"))
+        val ss = OwnServer("b", ss = SsProfile("SS", "192.0.2.3", 443, "method", "pass", plugin = "obfs-local"))
+        val other = main.copy(id = "out", via = main.id, spare = null)
+        for (server in listOf(relay, ss)) {
+            val direct = pair.copy(servers = listOf(server))
+            val link = LinkPicker.retryOwn(direct, "r", pickOwn().links.getValue("r"))
+            assertTrue(if (server == ss) link is SsLink else link is RelayLink)
+            assertNull(direct.copy(routes = listOf(main, other)).spareRoute(main))
+        }
+        assertNull(pair.spareRoute(main, "a"))
+        // A route through it that doesn't work anyway doesn't hold its spare back.
+        assertEquals("b", pair.copy(routes = listOf(main, other.copy(wg = null, ovpn = ovpn))).spareRoute(main)?.own)
+        val proxy = OwnServer("b", socks5 = Socks5Profile("Proxy", "127.0.0.1", 1080, "org.proxy", "app"))
+        assertNull(pair.copy(servers = listOf(proxy)).spareRoute(main))
+    }
+
+    @Test fun aServerLinkAndAmneziaWorkInEitherOrder() {
+        val relay = app.unbraid.data.Manual.parseRelay("trojan://private-pass@203.0.113.1:443")
+        val peer = wg.copy(amnezia = mapOf("S4" to "19"))
+        val a = Route("r", own = "a", wg = peer, spare = "b")
+        val b = Route("r", own = "b", relay = relay, spare = "a")
+        for (r in listOf(a, b)) {
+            val s = pair.copy(routes = listOf(r), servers = listOf(OwnServer("a", wg = peer), OwnServer("b", relay = relay)))
+            val first = pickOwn(s).links.getValue("r")
+            val next = LinkPicker.retryOwn(s, "r", first)!!
+            val live = pickOwn(s, mapOf("r" to next)).links.getValue("r")
+            assertEquals(r.spare, live.server.spare)
+            assertEquals(peer, ((if (r == a) first else live) as WgLink).peer)
+            assertEquals(relay, ((if (r == b) first else live) as RelayLink).profile)
+            assertEquals(first, LinkPicker.retryOwn(s, "r", live, tried = true))
+            assertNull(LinkPicker.retryOwn(s, "r", first, tried = true))
+        }
     }
 }

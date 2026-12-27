@@ -373,11 +373,15 @@ private inline fun Setup.removing(gone: Set<String>, name: String, refused: (app
     refusesRemoving(gone, name)?.let { refused(it); this } ?: f()
 
 /** A route may itself be the entry of another route, even in a profile that isn't in use. */
-internal fun Setup.withVia(id: String, via: String?, native: Boolean, refused: (String) -> Unit): Setup {
+internal fun Setup.withVia(id: String, via: String?, native: Boolean, draft: String? = null, refused: (String) -> Unit): Setup {
     val r = route(id)?.copy(via = via, viaNative = via != null && native) ?: return this
     val next = copy(routes = routes.map { if (it.id == id) r else it })
-    if (via == null) return next
-    val why = next.viaProblem(r) ?: routes.firstOrNull { it.via == id && viaProblem(it) == null }?.let(next::viaProblem)
+    val before = viewAs(draft)
+    val after = next.viewAs(draft)
+    val why = (if (via == null) null else next.viaProblem(r) ?: routes.firstOrNull { it.via == id && viaProblem(it) == null }?.let(next::viaProblem))
+        ?: (listOfNotNull(r, route(via)) + after.activeRoutes).distinctBy { it.id }.firstOrNull {
+            it.spare != null && after.spareRoute(it) == null && route(it.id)?.let { old -> before.spareRoute(old) } != null
+        }?.let { "Clear the spare server for ${it.name} before changing this Via." }
     if (why == null) return next
     refused(why)
     return this
@@ -1580,7 +1584,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     /** Route [id] goes through route [via] first (null: straight to its server); the entry may add a tunnel, so the limit is checked. */
     fun setVia(id: String, via: String?, native: Boolean = false) = guarded { s ->
-        s.withVia(id, via, native) { refusal.value = it }
+        s.withVia(id, via, native, draft) { refusal.value = it }
     }
 
     /** Saves the server's settings and renames every route using it. A rename alone keeps the switch. */

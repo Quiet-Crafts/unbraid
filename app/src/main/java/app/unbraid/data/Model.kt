@@ -44,7 +44,8 @@ data class Location(
 }
 
 @Serializable
-data class Server(val name: String, val host: String, val ip: String, val publicKey: String, val load: Int, val city: String = "", val country: String = "") {
+data class Server(val name: String, val host: String, val ip: String, val publicKey: String, val load: Int, val city: String = "", val country: String = "",
+                  @kotlinx.serialization.Transient val spare: String? = null) {
     /**
      * For the server list only, never saved or compared: what the provider says about it ("Low packet loss", the
      * hosting company), and [flagged] when that is a problem, so it is listed after the others.
@@ -653,6 +654,22 @@ data class Setup(
         val rs = routes.filter { it.spare == null && it.own == s.id && it.wg == s.wg && it.ovpn == s.ovpn && it.ss == s.ss && it.relay == s.relay && it.socks5 == s.socks5 }
         val hidden = hiddenRoutes(name)
         return (rs.firstOrNull { it.id !in hidden } ?: rs.firstOrNull())?.id
+    }
+
+    private fun Route.through(s: OwnServer) = copy(own = s.id, spare = null, wg = s.wg, ovpn = s.ovpn, ss = s.ss, relay = s.relay)
+
+    /** The same route over a spare. Its Via and any routes going through it must still work. */
+    internal fun spareRoute(r: Route, id: String? = r.spare): Route? {
+        if (id == null || id == r.own || r.own == null || !r.imported || r.socks5 != null || r.meshExit) return null
+        val s = servers.firstOrNull { it.id == id && !it.keyless && it.socks5 == null } ?: return null
+        if (s.ss?.let(Manual::ssModeProblem) != null || s.ovpn?.let(Manual::ovpnProblem) != null) return null
+        val next = r.through(s)
+        if (!next.imported || viaProblem(next) != null) return null
+        // Checked last and beside the other routes' spares too, so it never takes a tunnel another route is on or may move to.
+        val spares = activeRoutes.filter { it.id != r.id }.mapNotNull { o -> servers.firstOrNull { it.id == o.spare && !it.keyless }?.let { o.through(it).copy(id = "${o.id} spare") } }
+        val moved = copy(routes = routes.filterNot { it.id == r.id } + spares + next, testing = testing + r.id + spares.map { it.id })
+        if (routes.any { it.via == r.id && viaProblem(it) == null && moved.viaProblem(it) != null }) return null
+        return next.takeIf { app.unbraid.vpn.LinkPicker.fitsSpare(moved, it) }
     }
 
     /** Changes the default and exceptions of profile [name] with [f]: only its saved copy, unless it is the one in use (or null). */
