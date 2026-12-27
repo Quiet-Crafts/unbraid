@@ -2771,3 +2771,127 @@ index 7026a9c..14886f1 100644
  	return m.endpoints[fakeIP]
  }
  
+diff --git a/client/internal/lazyconn/inactivity/manager.go b/client/internal/lazyconn/inactivity/manager.go
+index 0120f44..c84d3c5 100644
+--- a/client/internal/lazyconn/inactivity/manager.go
++++ b/client/internal/lazyconn/inactivity/manager.go
+@@ -3,6 +3,8 @@ package inactivity
+ import (
+ 	"context"
+ 	"fmt"
++	"maps"
++	"sync"
+ 	"time"
+ 
+ 	log "github.com/sirupsen/logrus"
+@@ -25,8 +27,11 @@ type WgInterface interface {
+ type Manager struct {
+ 	inactivePeersChan chan map[string]struct{}
+ 
+-	iface               WgInterface
++	iface WgInterface
++	// interestedPeers is guarded by interestedPeersMu: AddPeer and RemovePeer may run on any
++	// goroutine, and checkStats reads it on the ticker goroutine.
+ 	interestedPeers     map[string]*lazyconn.PeerConfig
++	interestedPeersMu   sync.Mutex
+ 	inactivityThreshold time.Duration
+ }
+ 
+@@ -60,6 +65,9 @@ func (m *Manager) AddPeer(peerCfg *lazyconn.PeerConfig) {
+ 		return
+ 	}
+ 
++	m.interestedPeersMu.Lock()
++	defer m.interestedPeersMu.Unlock()
++
+ 	if _, exists := m.interestedPeers[peerCfg.PublicKey]; exists {
+ 		return
+ 	}
+@@ -73,6 +81,9 @@ func (m *Manager) RemovePeer(peer string) {
+ 		return
+ 	}
+ 
++	m.interestedPeersMu.Lock()
++	defer m.interestedPeersMu.Unlock()
++
+ 	pi, ok := m.interestedPeers[peer]
+ 	if !ok {
+ 		return
+@@ -123,10 +134,14 @@ func (m *Manager) notifyInactivePeers(ctx context.Context, inactivePeers map[str
+ func (m *Manager) checkStats() (map[string]struct{}, error) {
+ 	lastActivities := m.iface.LastActivities()
+ 
++	m.interestedPeersMu.Lock()
++	peers := maps.Clone(m.interestedPeers)
++	m.interestedPeersMu.Unlock()
++
+ 	idlePeers := make(map[string]struct{})
+ 
+ 	checkTime := time.Now()
+-	for peerID, peerCfg := range m.interestedPeers {
++	for peerID, peerCfg := range peers {
+ 		lastActive, ok := lastActivities[peerID]
+ 		if !ok {
+ 			// when peer is in connecting state
+diff --git a/client/internal/lazyconn/inactivity/manager_race_test.go b/client/internal/lazyconn/inactivity/manager_race_test.go
+new file mode 100644
+index 0000000..a580f80
+--- /dev/null
++++ b/client/internal/lazyconn/inactivity/manager_race_test.go
+@@ -0,0 +1,56 @@
++package inactivity
++
++import (
++	"context"
++	"io"
++	"strconv"
++	"testing"
++	"time"
++
++	log "github.com/sirupsen/logrus"
++
++	"github.com/netbirdio/netbird/client/internal/lazyconn"
++	"github.com/netbirdio/netbird/monotime"
++)
++
++// The lazy manager adds and removes peers from its event loop while the inactivity
++// manager's ticker goroutine iterates the same peer set. Run with -race.
++func TestAddRemoveWhileCheckingStats(t *testing.T) {
++	prevTicker := newTicker
++	t.Cleanup(func() { newTicker = prevTicker })
++
++	fakeTick := make(chan time.Time)
++	newTicker = func(time.Duration) Ticker {
++		return &fakeTickerMock{CChan: fakeTick}
++	}
++
++	logger := log.New()
++	logger.SetOutput(io.Discard)
++
++	manager := NewManager(&mockWgInterface{lastActivities: map[string]monotime.Time{}}, nil)
++
++	ctx, cancel := context.WithCancel(context.Background())
++	t.Cleanup(cancel)
++	go manager.Start(ctx)
++
++	const rounds = 500
++
++	ticksDone := make(chan struct{})
++	go func() {
++		defer close(ticksDone)
++		for range rounds {
++			select {
++			case fakeTick <- time.Now():
++			case <-ctx.Done():
++				return
++			}
++		}
++	}()
++
++	for i := range rounds {
++		id := "peer" + strconv.Itoa(i)
++		manager.AddPeer(&lazyconn.PeerConfig{PublicKey: id, Log: logger.WithField("peer", id)})
++		manager.RemovePeer(id)
++	}
++	<-ticksDone
++}
