@@ -109,6 +109,31 @@ class KeySourcesTest {
         assertEquals(liveBody, Surfshark.snapshot.read())
     }
 
+    @Test fun airvpnOnlyTheLiveListCanConfirmAPinWasRemoved() {
+        val blob = AirVpn.signed(conf("10.164.20.6/32"))
+        val pin = Server("New", "fi.vpn.airdns.org", "203.0.113.1", accountKey, 0)
+        val loc = Location("airvpn", country = "Finland", pinned = pin)
+        fun status(name: String) = """{"servers":[{"public_name":"$name","country_name":"Finland","country_code":"fi",
+            "location":"Helsinki","ip_v4_in1":"203.0.113.2","health":"ok"}]}"""
+        AirVpn.catalogue = { AirVpn.parse(status("Older"), accountKey) }
+        assertEquals(pin.ip, AirVpn.connect(loc, blob).server.ip)
+        val bare = app.unbraid.data.Backup.bare(loc)
+        val offline = IOException("offline")
+        AirVpn.status = { throw offline }
+        val row = AirVpn.parse(status("New"), evilKey).single()
+        AirVpn.catalogue = { listOf(row.copy(hostname = "se.vpn.airdns.org"), row.copy(serverName = "Older")) }
+        try { AirVpn.connect(bare, blob); fail() } catch (e: IOException) { assertEquals(offline, e) }
+        AirVpn.catalogue = { listOf(row) }
+        val recovered = AirVpn.connect(bare, blob) as app.unbraid.data.WgLink
+        assertEquals("203.0.113.2", recovered.server.ip)
+        assertEquals(accountKey, recovered.peer.publicKey)
+        assertEquals(pin.ip, AirVpn.connect(loc, blob).server.ip)
+        AirVpn.status = { status("New") }
+        assertEquals("203.0.113.2", AirVpn.connect(loc, blob).server.ip)
+        AirVpn.status = { status("Older") }
+        try { AirVpn.connect(loc, blob); fail() } catch (_: app.unbraid.data.NoLongerOffered) { }
+    }
+
     @Test fun airvpnFallbackUsesTheAccountKeyNotTheCatalogues() {
         val conf = """
             [Interface]

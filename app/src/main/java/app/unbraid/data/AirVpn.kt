@@ -124,14 +124,20 @@ object AirVpn : KeyProvider() {
     override fun connect(loc: Location, account: String): Link {
         // Automatic is resolved per route before connecting ([AutoProtocol.of]); anything else asking gets WireGuard.
         if (loc.protocol == AUTO_PROTOCOL) return connect(loc.copy(protocol = null), account)
-        val o = loc.protocol?.let { OPENVPN[it] ?: throw app.unbraid.data.Unsupported("AirVPN doesn't offer that protocol. Choose another in the route") } ?: return super.connect(loc, account)
         val a = account(account)
+        fun wireguard(): WgLink {
+            if (loc.pinned != null && Addr.server(loc.pinned.ip)) return link(loc, a) { live(a) }
+            // A restored pin has no saved address to stand in for a failed lookup.
+            val list = entries(a, loc.pinned)
+            return link(loc, a) { list }
+        }
+        val o = loc.protocol?.let { OPENVPN[it] ?: throw app.unbraid.data.Unsupported("AirVPN doesn't offer that protocol. Choose another in the route") } ?: return wireguard()
         val key = a.apiKey ?: throw app.unbraid.data.Unsupported(NO_KEY)
         a.device ?: throw app.unbraid.data.Unsupported(NO_KEY)
         // The device by its id (or name and key): a renamed one gets its new name, and the generator never falls back to Default.
         val device = devices(key).firstOrNull { (a.deviceId?.let { id -> it.id == id } ?: (it.name == a.device)) && it.key == a.deviceKey }
             ?: throw AuthException("$APP's AirVPN device is gone or was renewed. Sign in to AirVPN again", DEVICES)
-        val wg = super.connect(loc, account) as WgLink
+        val wg = wireguard()
         val sv = wg.server
         val at = if (o.entry == 1) wg.entries.getOrNull(0) ?: sv.ip else wg.entries.getOrNull(o.entry - 1)
             ?: throw app.unbraid.vpn.Fail("AirVPN's server list can't be read right now, and OpenVPN TCP needs it to check ${sv.name}. Try again later")
@@ -394,12 +400,20 @@ object AirVpn : KeyProvider() {
         throw app.unbraid.vpn.Fail("AirVPN couldn't answer right now. Try again later")
     }
 
-    override fun entries(a: Account): List<Catalog.Entry> = try {
+    private fun live(a: Account) =
         parse(status(), a.publicKey.orEmpty()).ifEmpty { throw java.io.IOException("Empty AirVPN server list") }
+
+    override fun entries(a: Account) = entries(a, null)
+
+    private fun entries(a: Account, pin: Server?): List<Catalog.Entry> = try {
+        live(a)
     } catch (e: java.io.IOException) {
         val key = a.publicKey ?: throw e
+        // The catalogue can predate a pin. Only live status can confirm its removal.
+        val rows = catalogue()
+        if (pin != null && rows.none { it.hostname == pin.host && it.serverName == pin.name }) throw e
         // Addresses only, and just the first: the catalogue doesn't say which of a server's addresses is which entry.
-        catalogue().map { it.copy(wgpubkey = key, ips = listOfNotNull(it.ipv4)) }
+        rows.map { it.copy(wgpubkey = key, ips = listOfNotNull(it.ipv4)) }
     }
 
     /** Every AirVPN server shares the account's [Peer] key: no list, pinned server or saved tunnel can change it. */
