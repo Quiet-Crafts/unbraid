@@ -1197,7 +1197,7 @@ index c2b8d34..d4d3fc7 100644
  				return TokenInfo{}, fmt.Errorf("parsing token response failed with error: %v", err)
  			}
 diff --git a/client/internal/auth/device_flow_test.go b/client/internal/auth/device_flow_test.go
-index 6a433cb..b8c5b20 100644
+index 6a433cb..18f6389 100644
 --- a/client/internal/auth/device_flow_test.go
 +++ b/client/internal/auth/device_flow_test.go
 @@ -5,6 +5,7 @@ import (
@@ -1343,7 +1343,7 @@ index ebb0d4f..5902519 100644
  		return nil, err
  	}
 diff --git a/client/internal/auth/pkce_flow_test.go b/client/internal/auth/pkce_flow_test.go
-index ccbca10..527e260 100644
+index ccbca10..a2132cd 100644
 --- a/client/internal/auth/pkce_flow_test.go
 +++ b/client/internal/auth/pkce_flow_test.go
 @@ -4,7 +4,11 @@ import (
@@ -2465,10 +2465,28 @@ index 32f0306..1bbc815 100644
  	} else {
  		n.iFaceDiscover = newMobileIFaceDiscover(iFaceDiscover)
 diff --git a/shared/management/client/grpc.go b/shared/management/client/grpc.go
-index 61cd96b..32cc760 100644
+index 61cd96b..7ca09a1 100644
 --- a/shared/management/client/grpc.go
 +++ b/shared/management/client/grpc.go
-@@ -600,7 +600,7 @@ func (c *GrpcClient) login(req *proto.LoginRequest) (*proto.LoginResponse, error
+@@ -162,6 +162,7 @@ func NewClient(ctx context.Context, addr string, ourPrivateKey wgtypes.Key, tlsE
+ 		return nil, err
+ 	}
+ 
++	nbgrpc.ResetOnNetworkReturn(ctx, conn, c.netMgr)
+ 	c.conn = conn
+ 	c.realClient = proto.NewManagementServiceClient(conn)
+ 	return c, nil
+@@ -235,9 +236,6 @@ func (c *GrpcClient) withMgmtStream(
+ 			return nil //nolint:nilerr // a cancelled context means shutdown, not a retryable failure
+ 		} else if waited {
+ 			backOff.Reset()
+-			// dials attempted while offline grew the channel's internal backoff;
+-			// reset it too, or the reconnect waits out that timer first
+-			c.conn.ResetConnectBackoff()
+ 		}
+ 
+ 		connState := c.conn.GetState()
+@@ -600,7 +598,7 @@ func (c *GrpcClient) login(req *proto.LoginRequest) (*proto.LoginResponse, error
  
  	var resp *proto.EncryptedMessage
  	operation := func() error {
@@ -3560,10 +3578,10 @@ index 5f04284..0337da8 100644
 +	require.ErrorIs(t, err, net.ErrClosed)
 +}
 diff --git a/client/grpc/dialer.go b/client/grpc/dialer.go
-index 9a6bc06..535cfc0 100644
+index 9a6bc06..797bdb8 100644
 --- a/client/grpc/dialer.go
 +++ b/client/grpc/dialer.go
-@@ -4,8 +4,11 @@ import (
+@@ -4,17 +4,22 @@ import (
  	"context"
  	"crypto/tls"
  	"crypto/x509"
@@ -3575,10 +3593,46 @@ index 9a6bc06..535cfc0 100644
  	"time"
  
  	"github.com/cenkalti/backoff/v4"
-@@ -26,10 +29,42 @@ func Backoff(ctx context.Context) backoff.BackOff {
+ 	log "github.com/sirupsen/logrus"
+ 	"google.golang.org/grpc"
++	"google.golang.org/grpc/connectivity"
+ 	"google.golang.org/grpc/credentials"
+ 	"google.golang.org/grpc/credentials/insecure"
+ 	"google.golang.org/grpc/keepalive"
+ 
++	"github.com/netbirdio/netbird/client/netevents"
+ 	"github.com/netbirdio/netbird/util/embeddedroots"
+ )
+ 
+@@ -26,10 +31,67 @@ func Backoff(ctx context.Context) backoff.BackOff {
  	return backoff.WithContext(b, ctx)
  }
  
++// ResetOnNetworkReturn wakes the transport after an outage or network switch,
++// even inside WaitForStateChange or a wait-for-ready RPC.
++func ResetOnNetworkReturn(ctx context.Context, conn *grpc.ClientConn, events *netevents.Manager) {
++	if events == nil {
++		return
++	}
++	changed := events.Changed()
++	switched := events.Switched()
++	go func() {
++		for {
++			select {
++			case <-ctx.Done():
++				return
++			case <-changed:
++				changed = events.Changed()
++			case <-switched:
++				switched = events.Switched()
++			}
++			if events.IsOnline() && conn.GetState() != connectivity.Ready {
++				conn.ResetConnectBackoff()
++			}
++		}
++	}()
++}
++
 +// ErrCertNotTrusted is wrapped into the error of a dial that the server's certificate failed: the certificate checks
 +// are never relaxed, so the cause is for the caller to show.
 +var ErrCertNotTrusted = errors.New("certificate not trusted")
@@ -3618,7 +3672,7 @@ index 9a6bc06..535cfc0 100644
  	// for js, the outer websocket layer takes care of tls
  	if tlsEnabled && runtime.GOOS != "js" {
  		certPool, err := x509.SystemCertPool()
-@@ -38,14 +73,17 @@ func CreateConnection(ctx context.Context, addr string, tlsEnabled bool, compone
+@@ -38,14 +100,17 @@ func CreateConnection(ctx context.Context, addr string, tlsEnabled bool, compone
  			certPool = embeddedroots.Get()
  		}
  
@@ -3642,7 +3696,7 @@ index 9a6bc06..535cfc0 100644
  	opts := []grpc.DialOption{
  		transportOption,
  		WithCustomDialer(tlsEnabled, component),
-@@ -59,6 +97,9 @@ func CreateConnection(ctx context.Context, addr string, tlsEnabled bool, compone
+@@ -59,6 +124,9 @@ func CreateConnection(ctx context.Context, addr string, tlsEnabled bool, compone
  
  	conn, err := grpc.DialContext(connCtx, addr, opts...)
  	if err != nil {
@@ -3949,4 +4003,144 @@ index 0000000..4511477
 +	if err := c.Export(&kept); err != nil || kept.Len() == 0 {
 +		t.Errorf("nothing collected: %v", err)
 +	}
++}
+diff --git a/client/netevents/netevents.go b/client/netevents/netevents.go
+index 474cbfa..cfa35bb 100644
+--- a/client/netevents/netevents.go
++++ b/client/netevents/netevents.go
+@@ -34,6 +34,7 @@ type Manager struct {
+ 	netState *netstate.State
+ 	sweeper  *sweep.Sweeper
+ 	recorder Recorder
++	switched chan struct{}
+ }
+ 
+ // NewManager creates a Manager reporting into recorder, starting online.
+@@ -42,6 +43,7 @@ func NewManager(recorder Recorder) *Manager {
+ 		netState: netstate.New(),
+ 		sweeper:  sweep.New(),
+ 		recorder: recorder,
++		switched: make(chan struct{}),
+ 	}
+ }
+ 
+@@ -76,9 +78,23 @@ func (m *Manager) SetNetworkAvailable(available bool) {
+ // report network changes.
+ func (m *Manager) NotifyNetworkChange() {
+ 	m.sweeper.MarkNetworkChange()
++	m.mu.Lock()
++	close(m.switched)
++	m.switched = make(chan struct{})
++	m.mu.Unlock()
+ 	log.Infof("network change: connections marked stale")
+ }
+ 
++// Switched closes on the next network switch, even when availability stays true.
++func (m *Manager) Switched() <-chan struct{} {
++	if m == nil {
++		return nil
++	}
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	return m.switched
++}
++
+ // IsOnline reports whether the OS reports at least one usable network.
+ func (m *Manager) IsOnline() bool {
+ 	if m == nil {
+diff --git a/shared/signal/client/grpc.go b/shared/signal/client/grpc.go
+index 18392d6..80cacd2 100644
+--- a/shared/signal/client/grpc.go
++++ b/shared/signal/client/grpc.go
+@@ -154,6 +154,7 @@ func NewClient(ctx context.Context, addr string, key wgtypes.Key, tlsEnabled boo
+ 
+ 	log.Debugf("connected to Signal Service: %v", conn.Target())
+ 
++	nbgrpc.ResetOnNetworkReturn(ctx, conn, c.netMgr)
+ 	c.signalConn = conn
+ 	c.realClient = proto.NewSignalExchangeClient(conn)
+ 	return c, nil
+@@ -216,9 +217,6 @@ func (c *GrpcClient) Receive(ctx context.Context, msgHandler func(msg *proto.Mes
+ 			return nil
+ 		} else if waited {
+ 			backOff.Reset()
+-			// dials attempted while offline grew the channel's internal backoff;
+-			// reset it too, or the reconnect waits out that timer first
+-			c.signalConn.ResetConnectBackoff()
+ 		}
+ 
+ 		c.notifyStreamDisconnected()
+diff --git a/shared/signal/client/network_return_test.go b/shared/signal/client/network_return_test.go
+new file mode 100644
+index 0000000..53475b0
+--- /dev/null
++++ b/shared/signal/client/network_return_test.go
+@@ -0,0 +1,68 @@
++package client
++
++import (
++	"context"
++	"net"
++	"testing"
++	"time"
++
++	"github.com/stretchr/testify/require"
++	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
++	"google.golang.org/grpc"
++	"google.golang.org/grpc/connectivity"
++
++	"github.com/netbirdio/netbird/client/netevents"
++)
++
++type networkRecorder struct{}
++
++func (networkRecorder) SetNetworkAvailable(bool) {}
++
++func TestNetworkReturnDuringSignalDial(t *testing.T) {
++	testSignalDial(t, false)
++}
++
++func TestNetworkSwitchDuringSignalDial(t *testing.T) {
++	testSignalDial(t, true)
++}
++
++func testSignalDial(t *testing.T, switched bool) {
++	serve := func(addr string) (*grpc.Server, string) {
++		lis, err := net.Listen("tcp", addr)
++		require.NoError(t, err)
++		server := grpc.NewServer()
++		go server.Serve(lis)
++		return server, lis.Addr().String()
++	}
++	server, addr := serve("127.0.0.1:0")
++	defer server.Stop()
++	events := netevents.NewManager(networkRecorder{})
++	ctx, cancel := context.WithCancel(t.Context())
++	key, err := wgtypes.GenerateKey()
++	require.NoError(t, err)
++	c, err := NewClient(ctx, addr, key, false, WithNetEvents(events))
++	require.NoError(t, err)
++	defer c.Close()
++	defer cancel()
++
++	// Lose the transport before the phone declares the network down.
++	server.Stop()
++	state := c.signalConn.GetState
++	require.Eventually(t, func() bool { return state() == connectivity.Idle }, time.Second, time.Millisecond)
++	go c.Receive(ctx, nil)
++	require.Eventually(t, func() bool { return state() == connectivity.TransientFailure }, time.Second, time.Millisecond)
++	if !switched {
++		events.SetNetworkAvailable(false)
++	}
++	server, _ = serve(addr)
++	defer server.Stop()
++	availability := events.Changed()
++	events.SetNetworkAvailable(true)
++	if switched {
++		events.NotifyNetworkChange()
++		require.Equal(t, availability, events.Changed())
++	}
++
++	// The outstanding stream dial must not sleep through the first 1s backoff.
++	require.Eventually(t, func() bool { return state() == connectivity.Ready }, 500*time.Millisecond, time.Millisecond)
 +}
