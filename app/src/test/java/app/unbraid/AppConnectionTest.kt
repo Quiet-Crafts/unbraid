@@ -1,5 +1,6 @@
 package app.unbraid
 
+import app.unbraid.data.AppIdentity
 import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
 import app.unbraid.data.Location
@@ -12,12 +13,18 @@ import app.unbraid.data.Server
 import app.unbraid.data.Setup
 import app.unbraid.data.Socks5Profile
 import app.unbraid.data.SsProfile
+import app.unbraid.ui.AppInfo
 import app.unbraid.ui.AppRoutes
 import app.unbraid.ui.appAdvice
 import app.unbraid.ui.appProtocols
 import app.unbraid.ui.appRouteCheck
+import app.unbraid.ui.appRouteLabels
+import app.unbraid.ui.appRowChoice
+import app.unbraid.ui.duplicateAppLabels
+import app.unbraid.ui.routeState
 import app.unbraid.ui.savedAppChoice
 import app.unbraid.ui.savedOnly
+import app.unbraid.ui.showAppPackage
 import app.unbraid.vpn.AppExplanation
 import app.unbraid.vpn.Health
 import app.unbraid.vpn.NbStatus
@@ -34,13 +41,45 @@ class AppConnectionTest {
     private val server = Server("Test", "test.example", "203.0.113.1", "", 0)
     private val on = VpnState(VpnState.Phase.On, servers = mapOf(r.id to server), engine = 3)
 
+    @Test fun appRowsShowTheSavedChoiceUnlessTheAppIsHeld() {
+        val chosen = s.copy(apps = mapOf(reader to r.id), appSigners = mapOf(reader to "current"))
+        fun row(setup: Setup, identity: AppIdentity? = AppIdentity("current", emptySet())) =
+            appRowChoice(AppRoutes(setup) { identity }, reader, setup.appRouteLabels().getValue(setup.routeOf(reader)))
+        assertEquals("Follows default → Route North", row(s))
+        assertEquals("Chosen · Route North", row(chosen))
+        assertEquals("Blocked until you choose a route", row(chosen, null))
+        val named = chosen.copy(routes = listOf(r.copy(loc = r.loc.copy(country = "Direct"))))
+        assertEquals("Chosen · Route Direct", row(named))
+        assertEquals("Route Direct, chosen", routeState(named, reader))
+        assertEquals("Chosen · Direct", row(chosen.copy(apps = mapOf(reader to DIRECT))))
+    }
+
+    @Test fun rowsReuseOneLabelPerSavedDestination() {
+        val setup = s.copy(apps = mapOf("a" to DIRECT, "b" to BLOCK, "c" to DIRECT, "d" to "gone"))
+        assertEquals(mapOf(r.id to "Route North", DIRECT to "Direct", BLOCK to "Block", "gone" to "Missing route"), setup.appRouteLabels())
+    }
+
+    @Test fun aHiddenNamesakeStillCallsForThePackage() {
+        val app = AppInfo(reader, "Books", false, 1)
+        val duplicates = duplicateAppLabels(listOf(app, app.copy(pkg = "other", system = true)))
+        assertTrue(showAppPackage(app, false, duplicates, ""))
+        assertFalse(showAppPackage(app, false, emptySet(), "Books"))
+        assertTrue(showAppPackage(app, false, emptySet(), "ORG."))
+        assertTrue(showAppPackage(app, true, emptySet(), ""))
+        assertTrue(showAppPackage(app.copy(system = true), false, emptySet(), ""))
+    }
+
     @Test fun savedChoiceKeepsAnExplicitDefaultAndTheOriginalChoiceOfAHeldApp() {
         assertEquals("Follows default → Route North", savedAppChoice(s, reader))
         val held = AppRoutes(s.copy(apps = mapOf(reader to r.id))) { null }
         assertTrue(held.held(reader))
         assertEquals("Route North", savedAppChoice(held.saved, reader))
-        val same = s.copy(routes = listOf(r, r.copy(id = "also", loc = r.loc.copy(provider = "mullvad"))))
+        val same = s.copy(routes = listOf(r, r.copy(id = "also", loc = r.loc.copy(provider = "mullvad"))),
+            apps = mapOf("a" to r.id, "b" to "also"))
         assertNotEquals(savedAppChoice(same, reader), savedAppChoice(same.copy(defaultRoute = "also"), reader))
+        val labels = same.appRouteLabels()
+        assertEquals("Route North · Nord, chosen", routeState(same, "a", labels.getValue(r.id)))
+        assertEquals("Route North · Mullvad, chosen", routeState(same, "b", labels.getValue("also")))
         val mesh = Route("t", tsExit = "100.101.102.103")
         assertEquals("Follows default → Route Tailscale exit", savedAppChoice(Setup(routes = listOf(mesh), defaultRoute = mesh.id), reader))
     }

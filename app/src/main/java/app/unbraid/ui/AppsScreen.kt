@@ -182,16 +182,30 @@ internal fun lookupsSub(s: Setup, pkg: String): String {
     }
 }
 
+private const val MISSING_ROUTE = "Missing route"
+
 /** What TalkBack hears for app [pkg]'s route: where it goes, and whether it chose that or follows the default. */
-internal fun routeState(s: Setup, pkg: String): String {
-    val id = s.routeOf(pkg)
+internal fun routeState(s: Setup, pkg: String, destination: String = s.appChoice(s.routeOf(pkg))): String {
     val where = when {
-        id.isEmpty() -> "Not set"
-        id == DIRECT -> "Direct"
-        id == BLOCK -> "Block, no internet"
-        else -> s.route(id)?.choiceName ?: "A route that no longer exists"
+        s.routeOf(pkg) == BLOCK -> "Block, no internet"
+        destination == MISSING_ROUTE -> "A route that no longer exists"
+        else -> destination
     }
     return "$where, " + if (s.follows(pkg)) "follows default" else "chosen"
+}
+
+internal fun duplicateAppLabels(apps: List<AppInfo>) = apps.groupingBy { it.label }.eachCount().filterValues { it > 1 }.keys
+
+internal fun showAppPackage(a: AppInfo, expanded: Boolean, duplicates: Set<String>, query: String) =
+    expanded || a.system || a.label in duplicates || query.isNotEmpty() && a.pkg.contains(query, true)
+
+// Telling namesakes apart can require checking every profile. Do it once per saved destination.
+internal fun Setup.appRouteLabels() = (apps.values.toSet() + defaultRoute).associateWith { appChoice(it) }
+
+internal fun appRowChoice(routes: AppRoutes, pkg: String, destination: String) = when {
+    routes.held(pkg) -> "Blocked until you choose a route"
+    routes.saved.follows(pkg) -> savedAppChoice(routes.saved, pkg, destination)
+    else -> "Chosen · $destination"
 }
 
 /**
@@ -211,6 +225,8 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     val apps by ui.apps.collectAsStateWithLifecycle()
     // Apps by Android user id: an app on Direct may have to go as another app of its id ([keptWith]).
     val byUid = remember(apps) { apps.groupBy { it.uid } }
+    val duplicates = remember(apps) { duplicateAppLabels(apps) }
+    val labels = remember(routes.saved) { routes.saved.appRouteLabels() }
     val lockdown = ui.vpn.collectAsStateWithLifecycle().value.lockdown
     val switchTo = rememberProfileSwitch(ui)
     // A switch by hand the engine refused: rolled back already, said here as well as on Routes.
@@ -393,10 +409,12 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
             // Regrouping slides rows to their new place instead of jumping.
             Box(Modifier.animateItem(fadeInSpec = null, placementSpec = motion.defaultSpatialSpec(), fadeOutSpec = null).then(if (i == 0) tourAnchor(TourStop.AppsList) else Modifier)) {
                 Rise("apps", i, reveal) {
-                    AppRow(ui, a, routes, offered, byUid[a.uid].orEmpty().filter { it.pkg != a.pkg }, expanded = open == a.pkg, onToggle = {
-                        if (open == a.pkg) { if (openedAs != setup.routeOf(a.pkg)) land = a.pkg; open = null; openedAs = null }
-                        else { open = a.pkg; openedAs = setup.routeOf(a.pkg) }
-                    }, openPicker, draft = viewing != null && viewing != setup.profile, lockdown = lockdown, explain = { explain = explaining })
+                    val expanded = open == a.pkg
+                    AppRow(ui, a, routes, offered, byUid[a.uid].orEmpty().filter { it.pkg != a.pkg },
+                        labels.getValue(routes.saved.routeOf(a.pkg)), showAppPackage(a, expanded, duplicates, query), expanded, onToggle = {
+                            if (open == a.pkg) { if (openedAs != setup.routeOf(a.pkg)) land = a.pkg; open = null; openedAs = null }
+                            else { open = a.pkg; openedAs = setup.routeOf(a.pkg) }
+                        }, openPicker, draft = viewing != null && viewing != setup.profile, lockdown = lockdown, explain = { explain = explaining })
                 }
             }
         }
@@ -434,7 +452,9 @@ private fun FilterChip(label: String, dot: Color?, on: Boolean, direct: Boolean 
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun AppRow(ui: Ui, a: AppInfo, routes: AppRoutes, offered: List<app.unbraid.data.Route>, kin: List<AppInfo>, expanded: Boolean, onToggle: () -> Unit, openPicker: (String) -> Unit, draft: Boolean = false, lockdown: Boolean = false, explain: () -> Unit) {
+private fun AppRow(ui: Ui, a: AppInfo, routes: AppRoutes, offered: List<app.unbraid.data.Route>, kin: List<AppInfo>,
+                   destination: String, showPackage: Boolean, expanded: Boolean, onToggle: () -> Unit, openPicker: (String) -> Unit,
+                   draft: Boolean = false, lockdown: Boolean = false, explain: () -> Unit) {
     val haptic = LocalHapticFeedback.current
     val setup = routes.effective
     val held = routes.held(a.pkg)
@@ -447,7 +467,7 @@ private fun AppRow(ui: Ui, a: AppInfo, routes: AppRoutes, offered: List<app.unbr
     val current = setup.routeOf(a.pkg)
     val motion = MaterialTheme.motionScheme
     val ground by animateColorAsState(if (expanded) Ink.surface else Color.Transparent, motion.fastEffectsSpec(), label = "row")
-    val state = if (held) "Blocked until you choose a route for this app" else routeState(setup, a.pkg)
+    val state = if (held) "Blocked until you choose a route for this app" else routeState(routes.saved, a.pkg, destination)
     Column(Modifier.padding(horizontal = 8.dp).fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(ground)) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 60.dp).tap(onToggle, if (expanded) "Close" else "Choose a route")
@@ -457,12 +477,14 @@ private fun AppRow(ui: Ui, a: AppInfo, routes: AppRoutes, offered: List<app.unbr
             AppIcon(ui, a.pkg, a.label)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(a.label, style = Type.body, color = Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(a.pkg, style = Type.small, color = Ink.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (held) Text("Blocked until you choose a route", style = Type.small, color = Ink.bad)
+                // The row already announces the choice, including when the package takes its place.
+                if (held || !showPackage) Text(appRowChoice(routes, a.pkg, destination), modifier = Modifier.clearAndSetSemantics {},
+                    style = Type.caption, color = if (held) Ink.bad else Ink.dim)
+                if (showPackage) Text(a.pkg, style = Type.small, color = Ink.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             // An empty profile has no default route yet: its unassigned apps have no exit.
             // Filled: the app chose this route (the default too); outlined: it follows the default.
-            if (current.isEmpty()) Text("Not set", style = Type.caption, color = Ink.dim)
+            if (current.isEmpty()) Text("Not set", modifier = Modifier.clearAndSetSemantics {}, style = Type.caption, color = Ink.dim)
             else RouteMark(setup.codeOf(current), setup.colorOf(current), Modifier.clearAndSetSemantics {}, filled = !setup.follows(a.pkg), direct = current == DIRECT, hops = setup.route(current)?.hops ?: 1, block = current == BLOCK)
         }
         // The exits spring open under the row and fade in; closing reverses it.
@@ -565,13 +587,14 @@ private fun Setup.appChoice(id: String): String {
     if (id == DIRECT) return "Direct"
     if (id == BLOCK) return "Block"
     if (id.isEmpty()) return "Not set"
-    val r = route(id) ?: return "Missing route"
+    val r = route(id) ?: return MISSING_ROUTE
     if (r.meshExit && r.tsName.isNullOrBlank() && r.nbName.isNullOrBlank()) return "Route ${r.source} exit"
     val same = routes.filter { it.choiceName == r.choiceName }
     return "Route " + if (same.size == 1) r.choiceName else viaLabels(same, profiles).getValue(id)
 }
 
-internal fun savedAppChoice(s: Setup, pkg: String) = (if (s.follows(pkg)) "Follows default → " else "") + s.appChoice(s.routeOf(pkg))
+internal fun savedAppChoice(s: Setup, pkg: String, destination: String = s.appChoice(s.routeOf(pkg))) =
+    (if (s.follows(pkg)) "Follows default → " else "") + destination
 
 internal fun Setup.appProtocols(pkg: String, path: AppPath): String {
     val way = if (path.blocked) "Blocked" else appChoice(path.route)

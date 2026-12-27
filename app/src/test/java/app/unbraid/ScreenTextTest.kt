@@ -95,8 +95,8 @@ class ScreenTextTest {
         assertEquals(FOLLOW, tickedTile(setup, "follows"))
         assertEquals("nl", tickedTile(setup, "chose.nl"))
         assertEquals("us", tickedTile(setup, "chose.us"))
-        assertEquals("Netherlands, follows default", routeState(setup, "follows"))
-        assertEquals("Netherlands, chosen", routeState(setup, "chose.nl"))
+        assertEquals("Route Netherlands, follows default", routeState(setup, "follows"))
+        assertEquals("Route Netherlands, chosen", routeState(setup, "chose.nl"))
         assertEquals("Direct, chosen", routeState(setup, "chose.direct"))
         assertEquals("Block, no internet, chosen", routeState(setup.copy(apps = mapOf("x" to app.unbraid.data.BLOCK)), "x"))
         assertEquals("A route that no longer exists, chosen", routeState(setup.copy(apps = mapOf("x" to "gone")), "x"))
@@ -107,8 +107,8 @@ class ScreenTextTest {
         val s = Setup(routes = listOf(pin(1), pin(2)), defaultRoute = "nl1", apps = mapOf("app" to "nl2"), sites = mapOf("example.com" to "nl2"))
         assertEquals(listOf("Netherlands #1", "Netherlands #2"), routeTiles(s, s.routes).take(2).map { it.label })
         assertEquals("Netherlands #1", followSub(s))
-        assertEquals("Netherlands #1, follows default", routeState(s, "other"))
-        assertEquals("Netherlands #2, chosen", routeState(s, "app"))
+        assertEquals("Route Netherlands #1, follows default", routeState(s, "other"))
+        assertEquals("Route Netherlands #2, chosen", routeState(s, "app"))
         assertEquals("Netherlands #2", siteState(s, "example.com"))
     }
 
