@@ -27,6 +27,7 @@ import app.unbraid.data.Socks5Profile
 import app.unbraid.data.SsLink
 import app.unbraid.data.SsProfile
 import app.unbraid.data.WgConf
+import app.unbraid.ui.withVia
 import app.unbraid.vpn.Compiler
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -1471,6 +1472,29 @@ class CompilerTest {
         val hop = app.unbraid.data.SsHop("198.51.100.7", 8388, "aes-256-gcm", "a-password")
         val peer = Nord.peer(sv("b"), "5p4RkybdRU5uaDi90eu4KZPTFif0lKCg4Qp6t1c4F30=").copy(ss = hop, endpoint = "1.2.3.4:x")
         try { two(WgLink(sv("b"), peer)); fail() } catch (e: IllegalArgumentException) { }
+    }
+
+    @Test fun viaRefusesANamedExitButCanAlwaysBeCleared() {
+        val named = Route("b", wg = Nord.peer(sv("b"), key).copy(endpoint = "vpn.example.com:51820"))
+        val s = Setup(routes = listOf(Route("a"), named), defaultRoute = "b")
+        var why: String? = null
+        assertEquals(s, s.withVia("b", "a", false) { why = it })
+        val bad = named.copy(via = "a")
+        assertEquals(s.viaProblem(bad)!!, why)
+        val saved = s.copy(routes = listOf(Route("a"), bad))
+        assertEquals(s, saved.withVia("b", null, false) { fail(it) })
+    }
+
+    @Test fun viaKeepsAnEntryStraightEvenForADraft() {
+        val s = Setup(routes = listOf(Route("a"), Route("b"), Route("c")), defaultRoute = "b")
+        val two = s.withVia("b", "a", false) { fail(it) }
+        assertEquals("a", two.route("b")!!.via)
+        val draft = two.copy(defaultRoute = "c", profiles = listOf(two.live.copy(name = "Away", added = listOf("a"))))
+        for (old in listOf(two, draft)) {
+            var why: String? = null
+            assertEquals(old, old.withVia("a", "c", false) { why = it })
+            assertEquals("${old.route("b")!!.name} can go through a route that goes straight to its server only", why)
+        }
     }
 
     /** Via: route b's tunnel goes through route a's; a runs even with no app of its own; the engine accepts it. */

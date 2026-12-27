@@ -284,6 +284,17 @@ private fun Setup.without(gone: Set<String>) = copy(routes = routes.filter { it.
 private inline fun Setup.removing(gone: Set<String>, name: String, refused: (app.unbraid.data.CarriesDefault) -> Unit, f: Setup.() -> Setup) =
     refusesRemoving(gone, name)?.let { refused(it); this } ?: f()
 
+/** A route may itself be the entry of another route, even in a profile that isn't in use. */
+internal fun Setup.withVia(id: String, via: String?, native: Boolean, refused: (String) -> Unit): Setup {
+    val r = route(id)?.copy(via = via, viaNative = via != null && native) ?: return this
+    val next = copy(routes = routes.map { if (it.id == id) r else it })
+    if (via == null) return next
+    val why = next.viaProblem(r) ?: routes.firstOrNull { it.via == id && viaProblem(it) == null }?.let(next::viaProblem)
+    if (why == null) return next
+    refused(why)
+    return this
+}
+
 /**
  * [s] without the choices of apps Android no longer knows ([known]: installed or archived), in the setup and every saved
  * profile: an uninstalled app must not keep a route (and a tunnel) alive, nor bring it back with a profile used later.
@@ -1422,8 +1433,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     /** Route [id] goes through route [via] first (null: straight to its server); the entry may add a tunnel, so the limit is checked. */
     fun setVia(id: String, via: String?, native: Boolean = false) = guarded { s ->
-        if (via != null && (s.route(id)?.socks5 != null || s.route(via)?.socks5 != null)) s
-        else s.copy(routes = s.routes.map { if (it.id == id) it.copy(via = via, viaNative = via != null && native) else it })
+        s.withVia(id, via, native) { refusal.value = it }
     }
 
     /** Renames a saved server and every route using it. */
