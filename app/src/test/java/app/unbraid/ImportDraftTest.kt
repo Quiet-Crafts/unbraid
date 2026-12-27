@@ -18,8 +18,11 @@ import app.unbraid.ui.allowsServerLink
 import app.unbraid.ui.AppInfo
 import app.unbraid.ui.firstProxy
 import app.unbraid.ui.ImportDraft
+import app.unbraid.ui.decodeQr
+import app.unbraid.ui.serverQr
 import app.unbraid.ui.serversToImport
 import app.unbraid.ui.unlessReplaced
+import com.google.zxing.PlanarYUVLuminanceSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -396,6 +399,38 @@ class ImportDraftTest {
                 assertEquals(1, next.parentFile!!.listFiles()!!.size)
             }
         } finally { cache.deleteRecursively() }
+    }
+
+    private fun scan(server: OwnServer): String {
+        val code = serverQr(server)
+        val n = code.width
+        for (i in 0 until n) for (j in 0..3) {
+            assertFalse(code[i, j] || code[i, n - j - 1] || code[j, i] || code[n - j - 1, i])
+        }
+        val side = 4 * n
+        val grey = ByteArray(side * side) { (if (code[it % side / 4, it / side / 4]) 0 else 255).toByte() }
+        return checkNotNull(decodeQr(PlanarYUVLuminanceSource(grey, side, side, 0, 0, side, side, false)))
+    }
+
+    @Test fun aLongRealityLinkCanBeScannedWithItsNameAndSettings() {
+        val host = ("a".repeat(60) + ".").repeat(4) + "node.test"
+        val id = "12345678-1234-4234-8234-1234567890ab"
+        val link = "vless://$id@$host:65535?encryption=none&security=reality&type=grpc&sni=$host&fp=firefox" +
+            "&pbk=${"a".repeat(42)}A&sid=0123456789abcdef&authority=$host%3A65535&mode=gun&alpn=h2%2Chttp%2F1.1" +
+            "&serviceName=${"a".repeat(128)}#${"東京".repeat(20)}"
+        val server = Manual.parseServer(link)
+        assertEquals(server, Manual.parseServers(scan(server), emptyList()).single().server)
+    }
+
+    @Test fun aShadowsocksCodeKeepsThePluginAndPassword() {
+        val ss = Manual.parseSs("ss://aes-128-gcm:p%40ss@server.test:443/?plugin=obfs-local%3Bobfs%3Dtls#Office")
+        assertTrue(ss == Manual.parseSs(scan(OwnServer("s", ss = ss))))
+    }
+
+    @Test fun aLinkTooLongForOneQrCodeIsRefusedWithoutShowingIt() {
+        val server = Manual.parseServer("trojan://private-pass@server.test:443?type=ws&path=/${"x".repeat(3500)}")
+        val error = runCatching { serverQr(server) }.exceptionOrNull()
+        assertEquals("This server link is too long for one QR code.", error?.message)
     }
 
     @Test fun qrSnapshotsUseOneBoundedCopyAndLeaveNoNamedContents() {

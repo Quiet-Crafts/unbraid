@@ -94,7 +94,7 @@ private val credits = listOfNotNull(
     "gVisor" to "Apache-2.0 · The gVisor Authors",
     "Go and other modules" to "BSD, MIT, Apache-2.0, ISC and MPL-2.0, each listed in the full texts",
     "AndroidX, Jetpack Compose, Kotlin" to "Apache-2.0 · Google, JetBrains",
-    "ZXing" to "Apache-2.0 · ZXing authors. Reads QR codes at sign-in",
+    "ZXing" to "Apache-2.0 · ZXing authors. Reads and shows QR codes",
     "Material Symbols" to "Apache-2.0 · Google",
     "Big Shoulders Display, Onest, Martian Mono" to "SIL Open Font License 1.1 · their project authors",
     "gluetun" to "MIT · Quentin McGaw. Server lists, and the ExpressVPN profile",
@@ -1397,8 +1397,10 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 d.startsWith("server:") -> setup.servers.firstOrNull { it.id == arg }?.let { s ->
                     var name by rememberSaveable(s.id) { mutableStateOf(s.name) }
                     var junk by rememberSaveable(s.id) { mutableStateOf(s.junkPackets) }
+                    var showQr by remember(s.id) { mutableStateOf(false) }
                     val used = setup.routes.count { it.own == s.id || it.spare == s.id }
-                    Prompt(s.name, "Save", { ui.editServer(s.id, name, junk); dialog = null }, { dialog = null }, enabled = name.isNotBlank()) {
+                    if (showQr) ServerQrSheet(s) { showQr = false }
+                    else Prompt(s.name, "Save", { ui.editServer(s.id, name, junk); dialog = null }, { dialog = null }, enabled = name.isNotBlank()) {
                         Text("${s.kind}${if (used > 0) " · used by ${if (used == 1) "1 route" else "$used routes"}" else ""}", style = Type.sub)
                         DialogField(name, { name = it.asServerName() }, "Name", "e.g. Home VPS")
                         if (s.keyless) {
@@ -1411,6 +1413,9 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                                     else -> importer.file(if (s.wg != null) "wg" else "ovpn", refill = s.id)
                                 }
                             })
+                        }
+                        if (!s.keyless && (s.ss != null || s.relay?.protocol.orEmpty() in listOf("vless", "trojan", "vmess"))) {
+                            Secondary("Show QR code", { showQr = true })
                         }
                         if (s.plainWireGuard) {
                             var expanded by rememberSaveable(s.id) { mutableStateOf(false) }

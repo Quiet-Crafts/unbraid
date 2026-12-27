@@ -55,7 +55,7 @@ private const val CAP = 64 * 1024
 private const val ONE_SERVER = "Use one link or config to restore this server."
 internal const val CONFIG_FORMATS = "WireGuard or AmneziaWG (.conf) · Amnezia key (.vpn) · OpenVPN (.ovpn)"
 internal const val SERVER_INPUT = "Server link or QR code"
-internal const val SERVER_FORMATS = "VLESS, Trojan or VMess links · HTTPS subscription · WireGuard or AmneziaWG config · Amnezia key"
+internal const val SERVER_FORMATS = "VLESS, Trojan or VMess links · Shadowsocks QR code · HTTPS subscription · WireGuard or AmneziaWG config · Amnezia key"
 
 /** The text behind [uri], or null when it can't be read or is over [cap] bytes; never reads more than the cap plus one byte. */
 internal fun readCapped(cr: ContentResolver, uri: Uri, cap: Int = CAP): String? =
@@ -392,7 +392,10 @@ class Importer(
             } }) { result ->
                 val link = result.getOrNull()
                 if (link.isNullOrBlank()) draft.error = if (qr) "Couldn't read that QR code" else "Couldn't read that file"
-                else { draft.serverLink = link; preview(link) }
+                else if (qr && draft.refill == null && link.startsWith("ss://", true) && '\n' !in link.trimEnd()) {
+                    shadowsocks()
+                    draft.link = link
+                } else { draft.serverLink = link; preview(link) }
             }
         }.invokeOnCompletion { photo?.close() }
     }

@@ -275,6 +275,8 @@ In **Settings > Providers & servers > Add connection > Server link or QR code**,
 link, open a text file or scan a QR code. Check the server, transport and security, edit the suggested name if needed
 and tap **Save**.
 
+To share a VLESS, Trojan, VMess or Shadowsocks server, open it under **Providers & servers > Own servers** and tap **Show QR code**. Anyone who scans it can use the server.
+
 To add several servers, paste up to 50 links, one per line, and tap **Preview**. Leave the servers you want ticked
 and tap **Import**. A list encoded in Base64 works too.
 

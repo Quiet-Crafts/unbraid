@@ -8,24 +8,104 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import app.unbraid.data.Manual
+import app.unbraid.data.OwnServer
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.ReaderException
+import com.google.zxing.WriterException
+import com.google.zxing.common.BitMatrix
 import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeWriter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 import java.io.RandomAccessFile
+
+/** One pixel per square, with a white border four squares wide. */
+internal fun serverQr(server: OwnServer): BitMatrix = try {
+    QRCodeWriter().encode(Manual.serverLink(server), BarcodeFormat.QR_CODE, 0, 0)
+} catch (_: WriterException) {
+    throw IllegalArgumentException("This server link is too long for one QR code.")
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ServerQrSheet(server: OwnServer, close: () -> Unit) {
+    val result by produceState<Result<BitMatrix>?>(null, server) {
+        value = withContext(Dispatchers.Default) { runCatching { serverQr(server) } }
+    }
+    // Whoever turns the screen back on, or opens the app again, doesn't find the code on it.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { close() }
+    ModalBottomSheet(close, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text,
+        properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
+        SecureWindow()
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = Gutter)) {
+            val side = minOf(maxWidth, maxHeight)
+            val pixels = minOf(constraints.maxWidth, constraints.maxHeight)
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val code = result?.getOrNull()
+                val error = result?.exceptionOrNull()
+                Text(if (code == null) "Show QR code" else server.name, style = Type.title, modifier = Modifier.semantics { heading() })
+                when {
+                    error != null -> Text(problem(error), style = Type.sub)
+                    code == null -> Text("Making QR code…", style = Type.sub)
+                    code.width > pixels -> Text("Make the window larger to see the QR code.", style = Type.sub)
+                    else -> {
+                        Text("Anyone who scans this code can use this server.", style = Type.sub)
+                        Canvas(Modifier.size(side).align(Alignment.CenterHorizontally), "Server QR code") {
+                            drawRect(Color.White)
+                            val cell = (size.minDimension.toInt() / code.width).toFloat()
+                            val start = ((size.minDimension - cell * code.width) / 2).toInt()
+                            for (y in 0 until code.height) for (x in 0 until code.width) {
+                                if (code[x, y]) drawRect(Color.Black, Offset(start + x * cell, start + y * cell), Size(cell, cell))
+                            }
+                        }
+                    }
+                }
+                Secondary("Done", close, Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
 
 /** A QR code from a photo the camera app takes, or from a picture the user picks; [rememberQrScan]'s callback receives a nullable URI and an optional photo stream. */
 class QrScan(val photo: () -> Unit, val picture: () -> Unit)
@@ -154,6 +234,10 @@ private fun decode(snapshot: RandomAccessFile): String? {
         }
         PlanarYUVLuminanceSource(grey, w, h, 0, 0, w, h, false)
     } finally { bitmap.recycle() }
+    return decodeQr(source)
+}
+
+internal fun decodeQr(source: PlanarYUVLuminanceSource): String? {
     val hints = mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE), DecodeHintType.TRY_HARDER to true)
     val reader = MultiFormatReader()
     return try { reader.decode(BinaryBitmap(HybridBinarizer(source)), hints).text } catch (_: ReaderException) {
