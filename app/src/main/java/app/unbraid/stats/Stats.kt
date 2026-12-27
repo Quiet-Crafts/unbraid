@@ -465,6 +465,8 @@ internal object Collector {
     /** Drawn on the live chart but never a peak: bytes reported at a close (they span an unknown time), and our own. */
     private val closing = HashMap<String, Long>()
     private var closingUp = 0L
+    /** A fresh recording (also after Delete) sets the earliest time any replay can count from. */
+    private var recordingStart = 0L
     /** Connections first seen in a replay are counted in full if they began after this (a resubscription gap), else baselined. */
     private var countFrom = Long.MAX_VALUE
     /** When this subscription began, and last heard from the engine (wall ms). */
@@ -478,11 +480,18 @@ internal object Collector {
     val running get() = client != null
     private val fast get() = interval == 1_000_000_000L
 
+    /** Allow two seconds of overlap and keep the earliest gap across retries until a replay lands. */
+    internal fun replayFrom(recordingStart: Long, lastHeard: Long, pending: Long) =
+        minOf(pending, lastHeard - 2_000).coerceAtLeast(recordingStart)
+
     fun startNow(retime: Boolean = false) {
         val now = System.currentTimeMillis()
-        // A resubscription counts what began since the last one stopped hearing (kept across failed attempts until a
-        // replay lands); a fresh start baselines what's open.
-        countFrom = if (retime && client != null) minOf(countFrom, (heard.takeIf { it > 0 } ?: now) - 2_000) else Long.MAX_VALUE
+        if (retime && client != null) {
+            countFrom = replayFrom(recordingStart, heard.takeIf { it > 0 } ?: now, countFrom)
+        } else {
+            recordingStart = now
+            countFrom = Long.MAX_VALUE // A fresh start baselines what's open.
+        }
         stopClient()
         engine = Triple(UnbraidVpn.running ?: Unbraid.store.setup.value, UnbraidVpn.tags, UnbraidVpn.state.value.servers)
         engineNo = UnbraidVpn.state.value.engine
