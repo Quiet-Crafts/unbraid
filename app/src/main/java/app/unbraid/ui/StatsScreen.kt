@@ -462,21 +462,18 @@ private fun hmParts(ms: Long): List<Pair<String, String>> = (ms / 60_000).let { 
 @Composable
 private fun Hero(
     over: String, value: String, unit: String, sub: String?, trailing: String? = null, parts: List<Pair<String, String>>? = null,
-    /** Lines [sub] may take: one where the card must keep its height whatever the numbers (Usage, across Day, Week and Month). */
-    subLines: Int = Int.MAX_VALUE,
     content: @Composable ColumnScope.() -> Unit = {},
 ) = Column(
     Modifier.padding(horizontal = Gutter).fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Ink.hero).padding(20.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
 ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        // One line each, however long the number beside it: a wrapped overline would make the card taller.
-        Text(over.uppercase(), style = Type.overline, color = Ink.dim, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        trailing?.let { Text(it, style = Type.code.copy(fontSize = 14.sp), color = Ink.text, maxLines = 1) }
+    androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+        Text(over.uppercase(), style = Type.overline, color = Ink.dim)
+        trailing?.let { Text(it, style = Type.code.copy(fontSize = 14.sp), color = Ink.text) }
     }
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Num(parts ?: listOf(value to unit), 48)
-        sub?.let { Text(it, style = Type.sub, color = Ink.dim, maxLines = subLines, overflow = TextOverflow.Ellipsis) }
+        sub?.let { Text(it, style = Type.sub, color = Ink.dim) }
     }
     content()
 }
@@ -681,7 +678,7 @@ private fun Usage(v: View, p: Period, periodPicker: LazyListScope.() -> Unit, go
         val cap = niceCeil(max / div)
         val sel = v.columns.getOrNull(v.selected)?.values?.sumOf { it.total } ?: 0L
         bytes(v.total.total).let { (n, u) ->
-            Hero("${p.label} · per ${if (p == Period.Day) "hour" else "day"}", n, u, "↓ ${bytesText(v.total.down)} down · ↑ ${bytesText(v.total.up)} up", if (p == Period.Day) "now ${bytesText(sel)}" else "today ${bytesText(sel)}", subLines = 1) {
+            Hero("${p.label} · per ${if (p == Period.Day) "hour" else "day"}", n, u, "↓ ${bytesText(v.total.down)} down · ↑ ${bytesText(v.total.up)} up", if (p == Period.Day) "now ${bytesText(sel)}" else "today ${bytesText(sel)}") {
                 // How much, when: neutral bars (which exit is Flows' subject, in the exits' colours).
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     StackedBars(
