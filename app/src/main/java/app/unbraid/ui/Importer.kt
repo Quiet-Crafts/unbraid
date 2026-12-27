@@ -28,7 +28,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.unbraid.data.Backup
 import app.unbraid.data.Manual
@@ -46,11 +49,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.net.URI
 
 private const val CAP = 64 * 1024
+private const val ONE_SERVER = "Use one link or config to restore this server."
 internal const val CONFIG_FORMATS = "WireGuard or AmneziaWG (.conf) · Amnezia key (.vpn) · OpenVPN (.ovpn)"
 internal const val SERVER_INPUT = "Server link or QR code"
-internal const val SERVER_FORMATS = "VLESS, Trojan or VMess links · WireGuard or AmneziaWG config · Amnezia key"
+internal const val SERVER_FORMATS = "VLESS, Trojan or VMess links · HTTPS subscription · WireGuard or AmneziaWG config · Amnezia key"
 
 /** The text behind [uri], or null when it can't be read or is over [cap] bytes; never reads more than the cap plus one byte. */
 internal fun readCapped(cr: ContentResolver, uri: Uri, cap: Int = CAP): String? =
@@ -70,6 +75,8 @@ class ImportDraft {
     /** A server link awaiting preview or confirmation. */
     var serverLink by mutableStateOf<String?>(null)
     var preview by mutableStateOf<RelayProfile?>(null)
+    internal var subscription by mutableStateOf<URI?>(null)
+        private set
     internal var links by mutableStateOf(emptyList<Manual.ServerLine>())
         private set
     internal var unticked by mutableStateOf(emptySet<Int>())
@@ -122,8 +129,20 @@ class ImportDraft {
         if (name.isEmpty()) name = Manual.cleanName(peer.endpoint.substringBeforeLast(':'), 40)
     }
 
+    /** True when the input was an address. Only the button in its preview asks for the list. */
+    internal fun previewSubscription(text: String): Boolean {
+        error = try {
+            val address = Manual.subscription(text) ?: return false
+            require(refill == null) { ONE_SERVER }
+            subscription = address
+            null
+        } catch (e: IllegalArgumentException) { problem(e) }
+        return true
+    }
+
     internal fun previewLinks(lines: List<Manual.ServerLine>) {
-        require(refill == null) { "Use one link or config to restore this server." }
+        require(refill == null) { ONE_SERVER }
+        subscription = null
         links = lines
         unticked = emptySet()
     }
@@ -188,7 +207,7 @@ class ImportDraft {
         resetProxyCheck()
     }
 
-    fun clear() { ovpn = null; user = ""; pass = ""; link = null; serverLink = null; preview = null; links = emptyList(); unticked = emptySet(); socksOpen = false; proxyApp = null; proxyRefill = null; proxyTarget = null; proxyProfile = null; proxyEdited(); proxyPastes = 0; port = ""; wg = null; wgClip = null; name = ""; warning = null }
+    fun clear() { ovpn = null; user = ""; pass = ""; link = null; serverLink = null; preview = null; subscription = null; links = emptyList(); unticked = emptySet(); socksOpen = false; proxyApp = null; proxyRefill = null; proxyTarget = null; proxyProfile = null; proxyEdited(); proxyPastes = 0; port = ""; wg = null; wgClip = null; name = ""; warning = null }
 }
 
 /**
@@ -224,7 +243,7 @@ class Importer(
     private val draft = ui.importDraft
     var error by mutableStateOf<String?>(null)
     internal var launcher: () -> Unit = {}
-    private var busy = false
+    private var busy by mutableStateOf(false)
     private var pending: Job? = null
 
     /** WireGuard refills can also use a QR code. For the file picker, [kind] is "wg", "ovpn" or "any"; [prefix] names the route "<prefix> · <file>". */
@@ -300,7 +319,7 @@ class Importer(
      * any prompt and the screen, else shows the reason. [secrets] leave the clipboard only once saved: if the write failed, the
      * clipboard may be the user's only copy. A tap while an import is running is ignored.
      */
-    private fun <T> attempt(secrets: List<String>, parse: () -> T, save: (T) -> Boolean?) {
+    private fun <T> attempt(secrets: List<String>, parse: suspend () -> T, save: (T) -> Boolean?) {
         if (busy) return
         busy = true
         pending = scope.launch {
@@ -343,6 +362,7 @@ class Importer(
     private fun unnamed(p: RelayProfile) = p.unnamed(ui.setup.value.servers.map { it.name })
 
     private fun preview(link: String) {
+        if (draft.previewSubscription(link)) return
         attempt(emptyList(), { Manual.parseServers(link, ui.setup.value.servers) }) { lines ->
             if (draft.serverLink == link) {
                 if (lines.size > 1) {
@@ -381,6 +401,7 @@ class Importer(
     private fun ServerLink(link: String, scan: QrScan) {
         SecureWindow()
         val p = draft.preview
+        val address = draft.subscription
         if (draft.links.isNotEmpty()) {
             val selected = draft.selectedLinks
             Prompt("Choose servers", "Import", {
@@ -409,6 +430,19 @@ class Importer(
                     }
                 }
             }
+        } else if (address != null) {
+            Prompt("Get the server list?", "Get list", {
+                draft.error = null
+                attempt(emptyList(), { Manual.fetchSubscription(address, ui.setup.value.servers) }) { lines ->
+                    draft.previewLinks(lines)
+                    null
+                }
+            }, { dismiss() }, enabled = !busy, secure = true) {
+                Text("unbraid asks ${address.host} for the list once. It sees your IP address.", style = Type.sub)
+                val status = if (busy) "Getting the list…" else draft.error
+                if (status != null) Text(status, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    style = Type.caption, color = if (busy) Ink.dim else Ink.bad)
+            }
         } else if (p == null) {
             val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { readLink(it, false) }
             Prompt(SERVER_INPUT, "Preview", { preview(link) }, { dismiss() }, enabled = link.isNotBlank(), secure = true) {
@@ -416,6 +450,7 @@ class Importer(
                     val hint = if (draft.refill == null) "One link per line, vpn:// or .conf" else "Paste a link, vpn:// key or .conf"
                     DialogField(link, { draft.serverLink = it; draft.error = null }, "Link, key or config", hint, secret = true, singleLine = false)
                 }
+                if (draft.refill == null) Text("For a subscription, enter one HTTPS address.", style = Type.caption)
                 Secondary("Open a text file", { context.openSystemScreen(NO_FILE_PICKER) { file.launch(arrayOf("*/*")) } })
                 Secondary("Take a QR photo", scan.photo)
                 Secondary("Choose a QR picture", scan.picture)

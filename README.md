@@ -276,7 +276,12 @@ link, open a text file or scan a QR code. Check the server, transport and securi
 and tap **Save**.
 
 To add several servers, paste up to 50 links, one per line, and tap **Preview**. Leave the servers you want ticked
-and tap **Import**. A list encoded in Base64 works too. unbraid doesn't fetch subscriptions.
+and tap **Import**. A list encoded in Base64 works too.
+
+If you have an HTTPS subscription address, paste it on its own and tap **Preview**, or scan its QR code.
+Check the site and tap **Get list**. The site sees your IP address. unbraid asks once, without following
+redirects, and doesn't save the address. Paste it again to see what's new. Servers you already have are
+marked **Already saved**.
 
 Saving from Settings leaves your routes alone. On first launch, **Sign in > Server link or QR code** sets up your
 default route. For a list, it uses the first ticked server.

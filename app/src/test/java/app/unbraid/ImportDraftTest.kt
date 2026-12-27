@@ -2,6 +2,7 @@ package app.unbraid
 
 import app.unbraid.data.AppIdentity
 import app.unbraid.data.DIRECT
+import app.unbraid.data.Http
 import app.unbraid.data.Manual
 import app.unbraid.data.OvpnProfile
 import app.unbraid.data.OwnServer
@@ -57,6 +58,34 @@ class ImportDraftTest {
         assertEquals("", d.name)
     }
 
+    @Test fun previewingASubscriptionWaitsForATapBeforeAskingForTheList() = runBlocking {
+        val original = Http.open
+        var requests = 0
+        val d = ImportDraft()
+        val text = "https://panel.test:8443/private?key=private"
+        val link = "trojan://test@one.test:443"
+        Http.open = { url -> requests++; FakeHttps(url, 200, link) }
+        try {
+            d.serverLink = text
+            assertTrue(d.previewSubscription(text))
+            val address = checkNotNull(d.subscription)
+            assertEquals("panel.test", address.host)
+            assertEquals(0, requests)
+            assertTrue(d.links.isEmpty())
+            d.previewLinks(Manual.fetchSubscription(address, emptyList()))
+            assertEquals(1, requests)
+            assertEquals(listOf(Manual.parseServer(link)), d.selectedLinks)
+            assertNull(d.subscription)
+            d.clear()
+            assertTrue(d.links.isEmpty())
+            assertNull(d.serverLink)
+            assertTrue(d.previewSubscription(text))
+            d.clear()
+            assertNull(d.subscription)
+            assertEquals(1, requests)
+        } finally { Http.open = original }
+    }
+
     @Test fun onlyNewServersStartTickedAndImportKeepsTheirOrder() {
         val saved = "trojan://test@saved.test:443"
         val setup = Setup(servers = listOf(Manual.parseServer(saved).copy(id = "s")))
@@ -94,6 +123,9 @@ class ImportDraftTest {
         val lines = Manual.parseServers("trojan://test@one.test:443\ntrojan://test@two.test:443", emptyList())
         assertEquals("Use one link or config to restore this server.", runCatching { d.previewLinks(lines) }.exceptionOrNull()?.message)
         assertTrue(d.links.isEmpty())
+        assertTrue(d.previewSubscription("https://panel.test/private"))
+        assertEquals("Use one link or config to restore this server.", d.error)
+        assertNull(d.subscription)
     }
 
     @Test fun wireGuardPreviewReplacesTheInputAndKeepsAFileOrRefillName() {
