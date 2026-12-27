@@ -3212,3 +3212,127 @@ index b481c95..ba88b4a 100644
  func TestMetricsConnType(t *testing.T) {
  	tests := []struct {
  		name     string
+diff --git a/shared/relay/client/client.go b/shared/relay/client/client.go
+index 9bb061f..e344d78 100644
+--- a/shared/relay/client/client.go
++++ b/shared/relay/client/client.go
+@@ -186,6 +186,7 @@ type Client struct {
+ 	muInstanceURL    sync.Mutex
+ 
+ 	onDisconnectListener func(string)
++	disconnectPending    bool
+ 	listenerMutex        sync.Mutex
+ 
+ 	stateSubscription *PeersStateSubscription
+@@ -372,6 +373,10 @@ func (c *Client) SetOnDisconnectListener(fn func(string)) {
+ 	c.listenerMutex.Lock()
+ 	defer c.listenerMutex.Unlock()
+ 	c.onDisconnectListener = fn
++	if fn != nil && c.disconnectPending {
++		c.disconnectPending = false
++		go fn(c.connectionURL)
++	}
+ }
+ 
+ // HasConns returns true if there are connections.
+@@ -866,6 +871,8 @@ func (c *Client) notifyDisconnected() {
+ 	defer c.listenerMutex.Unlock()
+ 
+ 	if c.onDisconnectListener == nil {
++		// The read loop can end before the manager adopts the connected client.
++		c.disconnectPending = true
+ 		return
+ 	}
+ 	go c.onDisconnectListener(c.connectionURL)
+diff --git a/shared/relay/client/early_disconnect_test.go b/shared/relay/client/early_disconnect_test.go
+new file mode 100644
+index 0000000..55e294f
+--- /dev/null
++++ b/shared/relay/client/early_disconnect_test.go
+@@ -0,0 +1,60 @@
++package client
++
++import (
++	"context"
++	"testing"
++	"time"
++
++	"github.com/stretchr/testify/require"
++)
++
++func TestEarlyDisconnectEvictsForeignRelay(t *testing.T) {
++	const address = "rel://127.0.0.1:1234"
++	m := NewManager(t.Context(), nil, "local", 1280)
++	c := &Client{connectionURL: address}
++	// The read loop can finish before Connect's caller has published the client.
++	c.notifyDisconnected()
++	// A different connection to that URL became home during the foreign dial.
++	m.reconnectGuard.netWatcher = offlineWatcher{waiting: make(chan struct{})}
++	m.storeClient(&Client{connectionURL: address, serviceIsRunning: true})
++	rt := NewRelayTrack()
++	m.relayClients[address] = rt
++	m.storeForeignClient(rt, c)
++	require.Eventually(t, func() bool {
++		m.relayClientsMutex.RLock()
++		defer m.relayClientsMutex.RUnlock()
++		return m.relayClients[address] == nil
++	}, time.Second, time.Millisecond)
++}
++
++type offlineWatcher struct {
++	waiting chan struct{}
++}
++
++func (w offlineWatcher) IsOnline() bool { return false }
++
++func (w offlineWatcher) Wait(ctx context.Context) (bool, error) {
++	<-ctx.Done()
++	return true, ctx.Err()
++}
++
++func (w offlineWatcher) WaitSettled(ctx context.Context, _, _ time.Duration) bool {
++	close(w.waiting)
++	<-ctx.Done()
++	return false
++}
++
++func TestEarlyDisconnectStartsHomeGuard(t *testing.T) {
++	const address = "rel://127.0.0.1:1234"
++	m := NewManager(t.Context(), []string{address}, "local", 1280)
++	w := offlineWatcher{waiting: make(chan struct{})}
++	m.reconnectGuard.netWatcher = w
++	c := &Client{connectionURL: address}
++	c.notifyDisconnected()
++	m.storeClient(c)
++	select {
++	case <-w.waiting:
++	case <-time.After(time.Second):
++		t.Fatal("home relay did not wait for the network after an early disconnect")
++	}
++}
+diff --git a/shared/relay/client/manager.go b/shared/relay/client/manager.go
+index 518a4a5..375b8c0 100644
+--- a/shared/relay/client/manager.go
++++ b/shared/relay/client/manager.go
+@@ -336,14 +336,17 @@ func (m *Manager) openConnVia(ctx context.Context, serverAddress, peerKey string
+ 		m.relayClientsMutex.Unlock()
+ 		return nil, err
+ 	}
+-	// if connection closed then delete the relay client from the list
+-	relayClient.SetOnDisconnectListener(m.onServerDisconnected)
++	m.storeForeignClient(rt, relayClient)
++	return relayClient.OpenConn(ctx, peerKey)
++}
++
++func (m *Manager) storeForeignClient(rt *RelayTrack, relayClient *Client) {
+ 	rt.Lock()
+ 	rt.relayClient = relayClient
+ 	rt.Unlock()
++	// Publish before subscribing so an early disconnect can evict this track.
++	relayClient.SetOnDisconnectListener(m.evictForeignRelay)
+ 	close(rt.ready)
+-
+-	return relayClient.OpenConn(ctx, peerKey)
+ }
+ 
+ // openConnOnTrack opens a peer connection through an existing relay track,
