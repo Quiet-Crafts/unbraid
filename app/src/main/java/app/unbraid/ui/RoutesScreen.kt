@@ -466,9 +466,9 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
             if (!ui.checkExits()) asking = false
         }
     }
-    // A route with a tunnel and no answer yet says it is being checked, so its card keeps its size meanwhile; it says it
-    // couldn't be checked only once every attempt has failed. A route that fails its checks, or whose location changed
-    // and isn't taken yet, says nothing of an address: it isn't asked.
+    // A route with a tunnel says it is being checked until its first attempt ends, so its card keeps its size meanwhile
+    // ([exitText]). A route that fails its checks, or whose location changed and isn't taken yet, says nothing of an
+    // address: it isn't asked.
     val exitOf = { id: String ->
         val hidden = !lit || hidesExit(id)
         currentExitReport(exits[id], vpn, id, net?.id, hidden)
@@ -1185,14 +1185,24 @@ private fun RouteRow(
 }
 
 /**
+ * The address in [r], or how far its check is; [pending] while more attempts follow. A failed one is said at once, but
+ * not as final: a server that refuses and a tunnel still connecting look the same.
+ */
+internal fun exitText(r: ExitReport, pending: Boolean) = r.ip ?: when {
+    !pending -> "Couldn't check this exit's address"
+    r.at == 0L -> "Checking the exit…"
+    else -> "No answer through this exit yet"
+}
+
+/**
  * The address a route's exit reported ([app.unbraid.vpn.ExitCheck]), in the size of the server line above it. A check
  * that failed is said quietly, never in red: the route may well be working.
  */
 @Composable
 private fun ExitLine(r: ExitReport, pending: Boolean) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-    if (r.ip == null && !pending) Icon(Icons.info, null, Modifier.size(14.dp), tint = Ink.dim)
+    if (r.ip == null && (r.at != 0L || !pending)) Icon(Icons.info, null, Modifier.size(14.dp), tint = Ink.dim)
     Text(
-        r.ip ?: if (pending) "Checking the exit…" else "Couldn't check this exit's address",
+        exitText(r, pending),
         style = if (r.ip != null) Type.code else Type.caption.copy(fontSize = 12.sp, lineHeight = 16.sp),
         color = Ink.dim,
     )

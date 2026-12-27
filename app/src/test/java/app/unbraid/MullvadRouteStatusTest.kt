@@ -6,6 +6,7 @@ import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
 import app.unbraid.data.newSetup
+import app.unbraid.ui.exitText
 import app.unbraid.vpn.ExitReport
 import app.unbraid.vpn.Health
 import app.unbraid.vpn.VpnState
@@ -54,6 +55,13 @@ class MullvadRouteStatusTest {
         assertEquals(scoped, matching?.invoke(null, scoped, state, route.id, 11L, false))
         assertNull(matching?.invoke(null, scoped, state, route.id, 12L, false))
         assertNull(matching?.invoke(null, scoped, state, route.id, 11L, true))
+    }
+
+    @Test fun anExitSaysItGaveNoAnswerWhileMoreAttemptsFollow() {
+        assertEquals("Checking the exit…", exitText(ExitReport(null, 0, 2, null), pending = true))
+        assertEquals("No answer through this exit yet", exitText(ExitReport(null, 5, 2, server), pending = true))
+        assertEquals("Couldn't check this exit's address", exitText(ExitReport(null, 5, 2, server), pending = false))
+        assertEquals("192.0.2.20", exitText(ExitReport("192.0.2.20", 5, 2, server), pending = true))
     }
 
     @Test fun pickerNamesTheMullvadWrapper() {
