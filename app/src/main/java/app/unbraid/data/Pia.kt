@@ -77,6 +77,7 @@ object Pia : Provider {
     private val tokens = ConcurrentHashMap<String, Token>()
 
     override val id = "pia"
+    override fun limit(account: String) = Limit("connection", perTunnel = true, noFixedCap = true)
     override val name = "Private Internet Access"
     override val protection = Opt(PROTECT, "MACE", "Ads, trackers and malware")
     override val defaults = mapOf(PROTECT to "off")

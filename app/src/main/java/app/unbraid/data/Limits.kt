@@ -4,9 +4,9 @@ import app.unbraid.APP
 
 /**
  * How many [unit]s ("connection" or "device") a provider account may use at once, and how unbraid counts its own:
- * one per separate tunnel ([perTunnel]), or one for the whole account. [value] null = unknown.
+ * one per separate tunnel ([perTunnel]), or one for the whole account. [value] null = unknown unless [noFixedCap].
  */
-data class Limit(val unit: String, val perTunnel: Boolean, val value: Int? = null)
+data class Limit(val unit: String, val perTunnel: Boolean, val value: Int? = null, val noFixedCap: Boolean = false)
 
 /** Page setting with the user's own limit for a provider, a whole number; unset = the provider's. */
 const val LIMIT_OPT = "limit"
@@ -19,28 +19,31 @@ object Limits {
      * The account's line on a provider page: [n] is what unbraid uses now, [limit] null when unknown, [all] what the provider
      * counts in use, never fewer than unbraid's own (a provider's count can lag a moment behind a new connection).
      */
-    fun line(name: String, limit: Int?, unit: String, n: Int, all: Int? = null) = all?.coerceAtLeast(n).let { all ->
-        if (limit != null && all != null) "$name allows ${units(limit, unit)}. ${if (all == 1) "1 is" else "$all are"} in use, ${if (all == n) "" else "$n of them "}by $APP."
+    fun line(name: String, limit: Int?, unit: String, n: Int, all: Int? = null, noFixedCap: Boolean = false) = all?.coerceAtLeast(n).let { all ->
+        if (noFixedCap) "$APP is using ${units(n, unit).replaceFirst(" ", " $name ")}." + (limit?.let { " Your warning is set to $it." } ?: "")
+        else if (limit != null && all != null) "$name allows ${units(limit, unit)}. ${if (all == 1) "1 is" else "$all are"} in use, ${if (all == n) "" else "$n of them "}by $APP."
         else if (limit != null) "$name allows ${units(limit, unit)}. $APP is using $n. Your other devices aren't counted."
         else "$APP is using ${units(n, unit).replaceFirst(" ", " $name ")}. Check how many your plan allows: over the limit, routes can stop working without an error."
     }
 
     /** Before a change that would take [n] over [limit]; [others] of them are other apps' (the provider counted them). */
-    fun warning(name: String, limit: Int, unit: String, n: Int, others: Int = 0) =
-        "$name allows ${units(limit, unit)}. This would make it $n${if (others > 0) ", ${if (others == 1) "1 of them" else "$others of them"} in your other apps" else ""}. Over the limit, routes can stop working without an error."
+    fun warning(name: String, limit: Int, unit: String, n: Int, others: Int = 0, noFixedCap: Boolean = false) =
+        if (noFixedCap) "You set a warning at ${units(limit, unit)} for $name. This would make it $n."
+        else "$name allows ${units(limit, unit)}. This would make it $n${if (others > 0) ", ${if (others == 1) "1 of them" else "$others of them"} in your other apps" else ""}. Over the limit, routes can stop working without an error."
 
     /** A sign-in the provider refused because every slot is taken. */
     fun full(name: String, limit: Int?, unit: String) =
         "All ${if (limit != null) "$limit " else ""}$name ${unit}s are in use. Sign out another device, then try again."
 
     /** A route that fails on and off. */
-    fun dropping(route: String, name: String, unit: String) = "$route keeps dropping. $name may be over its $unit limit."
+    fun dropping(route: String, name: String, plan: Limit) = if (plan.noFixedCap) "$route keeps dropping."
+        else "$route keeps dropping. $name may be over its ${plan.unit} limit."
 
     /** The limit that applies: the user's own ([LIMIT_OPT]) before the provider's. */
     fun effective(p: Limit, own: String?) = own?.toIntOrNull()?.takeIf { it in 1..999 } ?: p.value
 
     /** A change that would give [provider] [n] separate tunnels, over its [limit]. */
-    data class Over(val provider: String, val limit: Int, val n: Int, val unit: String, val others: Int = 0)
+    data class Over(val provider: String, val limit: Int, val n: Int, val unit: String, val others: Int = 0, val noFixedCap: Boolean = false)
 
     /**
      * Connections a provider last counted for the account beyond $APP's own (its other apps'), and when, from
@@ -82,6 +85,6 @@ object Limits {
         val max = effective(l, new.opt(p, LIMIT_OPT)) ?: return@firstNotNullOfOrNull null
         val n = tunnels(new, p)
         val o = others(p)
-        Over(p, max, n + o, l.unit, o).takeIf { n + o > max && n > tunnels(old, p) }
+        Over(p, max, n + o, l.unit, o, l.noFixedCap).takeIf { n + o > max && n > tunnels(old, p) }
     }
 }

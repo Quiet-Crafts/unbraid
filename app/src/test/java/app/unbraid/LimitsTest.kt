@@ -12,6 +12,8 @@ import app.unbraid.data.Location
 import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
+import app.unbraid.data.Surfshark
+import app.unbraid.data.Windscribe
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -26,12 +28,28 @@ class LimitsTest {
         // The provider's count can lag behind a new connection: never fewer than unbraid's own.
         assertEquals("AirVPN allows 5 connections. 2 are in use, by unbraid.", Limits.line("AirVPN", 5, "connection", 2, all = 1))
         assertEquals("AirVPN allows 5 connections. 4 are in use, 2 of them by unbraid.", Limits.line("AirVPN", 5, "connection", 2, all = 4))
-        assertEquals("unbraid is using 2 PIA connections. Check how many your plan allows: over the limit, routes can stop working without an error.", Limits.line("PIA", null, "connection", 2))
         assertEquals("unbraid is using 1 Proton VPN connection. Check how many your plan allows: over the limit, routes can stop working without an error.", Limits.line("Proton VPN", null, "connection", 1))
         assertEquals("NordVPN allows 10 connections. This would make it 11. Over the limit, routes can stop working without an error.", Limits.warning("NordVPN", 10, "connection", 11))
         assertEquals("All 5 IVPN devices are in use. Sign out another device, then try again.", Limits.full("IVPN", 5, "device"))
         assertEquals("All IVPN devices are in use. Sign out another device, then try again.", Limits.full("IVPN", null, "device"))
-        assertEquals("Netherlands keeps dropping. Proton VPN Free may be over its connection limit.", Limits.dropping("Netherlands", "Proton VPN Free", "connection"))
+        assertEquals("Netherlands keeps dropping. Proton VPN Free may be over its connection limit.", Limits.dropping("Netherlands", "Proton VPN Free", ProtonFree.limit("")))
+    }
+
+    @Test fun plansWithoutAFixedCapShowUsageAndKeepPersonalWarnings() {
+        for (provider in listOf(Pia, Surfshark, Windscribe)) {
+            val plan = provider.limit("")
+            assertEquals(Limit("connection", true, noFixedCap = true), plan)
+            assertEquals("Home keeps dropping.", Limits.dropping("Home", provider.name, plan))
+            assertEquals("unbraid is using 2 ${provider.name} connections.",
+                Limits.line(provider.name, null, plan.unit, 2, noFixedCap = plan.noFixedCap))
+            val one = Setup(routes = listOf(Route("a", Location(provider.id))), defaultRoute = "a")
+            val two = one.copy(routes = one.routes + Route("b", Location(provider.id)), apps = mapOf("test" to "b"))
+            assertNull(Limits.over(one, two) { plan })
+            val own = two.copy(opts = mapOf(provider.id to mapOf("limit" to "1")))
+            val over = requireNotNull(Limits.over(one, own) { plan })
+            assertEquals("You set a warning at 1 connection for ${provider.name}. This would make it 2.",
+                Limits.warning(provider.name, over.limit, over.unit, over.n, over.others, over.noFixedCap))
+        }
     }
 
     /** The user's own figure wins; empty or nonsense falls back to the provider's, which may be unknown. */
@@ -52,7 +70,6 @@ class LimitsTest {
         assertEquals(Limit("connection", true, 1), ProtonFree.limit(""))
         assertEquals(Limit("connection", true, 10), Proton.limit(""))
         assertEquals(Limit("device", false, 5), Mullvad.limit(""))
-        assertEquals(Limit("connection", true), Pia.limit(""))
         val ivpn = """{"accountId":"i-AAAA-BBBB-CCCC","sessionToken":"t","privateKey":"k","ipAddress":"10.0.0.2","device":"Tidy Falcon","limit":5}"""
         assertEquals(Limit("device", false, 5), Ivpn.limit(ivpn))
         assertEquals(Limit("device", false), Ivpn.limit("""{"accountId":"a","sessionToken":"t","privateKey":"k","ipAddress":"10.0.0.2"}"""))

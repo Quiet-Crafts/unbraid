@@ -28,6 +28,7 @@ object Surfshark : KeyProvider() {
     private val KEY = Regex("[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=")
 
     override val id = "surfshark"
+    override fun limit(account: String) = Limit("connection", perTunnel = true, noFixedCap = true)
     override val name = "Surfshark"
     override val fields = listOf(Field("key", "WireGuard key or .conf", hint = "Paste the whole file, or the private key", file = true))
     override val help = "Sign in at my.surfshark.com → VPN → Manual setup → Desktop or mobile → WireGuard → \"I don't have a key pair\" → name it → Generate a new key pair. The private key is shown only once, so also pick any location and Download the .conf, then paste that whole file here (it carries your private key and address). The same key works on every Surfshark location."

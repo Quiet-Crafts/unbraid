@@ -1314,7 +1314,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         val paired = f(old).let { n -> n.activeRoutes.any { r -> r.via != null && (r.loc.provider == o.provider || n.route(r.via)?.loc?.provider == o.provider) } }
         val anchor = old.activeRoutes.singleOrNull { !it.imported && it.loc.provider == o.provider }?.takeIf { a -> !paired && UnbraidVpn.running?.route(a.id)?.loc == a.loc }
         val server = anchor?.let { vpn.value.servers[it.id] }
-        limitAsk.value = LimitAsk(Limits.warning(name, o.limit, o.unit, o.n, o.others), { if (stillValid()) { store.edit(f); after() } }, server?.let { sv ->
+        limitAsk.value = LimitAsk(Limits.warning(name, o.limit, o.unit, o.n, o.others, o.noFixedCap), { if (stillValid()) { store.edit(f); after() } }, server?.let { sv ->
             Location(o.provider, pinned = sv).label to {
                 if (stillValid() && setup.value.route(anchor.id)?.loc == anchor.loc && vpn.value.servers[anchor.id] == sv) {
                     store.edit { s ->

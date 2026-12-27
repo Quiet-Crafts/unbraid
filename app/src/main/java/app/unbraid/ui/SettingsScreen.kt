@@ -653,7 +653,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         refreshed.let { app.unbraid.Unbraid.store.countriesFresh(pr.id) },
                         // Only the setup the engine runs counts: a route just moved to this provider isn't connected yet.
                         on && active.all { r -> r.id in vpn.servers && UnbraidVpn.running?.route(r.id)?.loc == r.loc },
-                        active.firstOrNull { it.id in vpn.dropping }?.takeIf { on }?.let { r -> app.unbraid.data.Limits.dropping(r.name, pr.name, accounts[pr.id]?.let { a -> pr.limit(a).unit } ?: "connection") },
+                        active.firstOrNull { it.id in vpn.dropping }?.takeIf { on }?.let { r -> app.unbraid.data.Limits.dropping(r.name, pr.name, pr.limit(accounts[pr.id].orEmpty())) },
                         pr.listSource?.let { listDates[it] }?.takeIf { System.currentTimeMillis() - it * 1000 > OLD_LIST_MS }?.let(::publishedOn),
                     )
                     Item(pr.name, words + if (n > 0) " · used by $n ${if (n == 1) "route" else "routes"}" else "", { go("provider:${pr.id}") }) {
@@ -745,7 +745,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     val tunnels = if (running) ownTunnels(pr.id) else 0
                     // The same line for every provider: its limit (the user's own first), and what unbraid uses of it.
                     val lim = pr.limit(acc)
-                    val counted = Item(if (lim.unit == "device") "Devices" else "Connections at once", app.unbraid.data.Limits.line(pr.name, app.unbraid.data.Limits.effective(lim, setup.opt(pr.id, app.unbraid.data.LIMIT_OPT)), lim.unit, if (lim.perTunnel) tunnels else 1, device?.used ?: inUse),
+                    val counted = Item(if (lim.unit == "device") "Devices" else "Connections at once", app.unbraid.data.Limits.line(pr.name, app.unbraid.data.Limits.effective(lim, setup.opt(pr.id, app.unbraid.data.LIMIT_OPT)), lim.unit, if (lim.perTunnel) tunnels else 1, device?.used ?: inUse, lim.noFixedCap),
                         { dialog = "limit:${pr.id}" }, icon = Icons.phone) { Chevron() }
                     // A provider whose only server list is gluetun's public one: how old it is.
                     val list = pr.listSource?.let { c -> Item("Server list", "From gluetun's public list" + (app.unbraid.Unbraid.store.catalogDates.value[c]?.let { ", published ${publishedOn(it)}" } ?: ""), null, icon = Icons.dns) }
@@ -1353,8 +1353,9 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 d.startsWith("limit:") -> Providers.get(arg)?.let { pr -> accounts[pr.id]?.let { pr to it } }?.let { (pr, acc) ->
                     val lim = pr.limit(acc)
                     var text by rememberSaveable(arg) { mutableStateOf(setup.opt(pr.id, app.unbraid.data.LIMIT_OPT).orEmpty()) }
-                    Prompt("Your plan's limit", "Save", { dialog = null; ui.setOpt(pr.id, app.unbraid.data.LIMIT_OPT, text) }, { dialog = null }, enabled = text.isEmpty() || (text.toIntOrNull() ?: 0) in 1..999) {
-                        Text("How many ${lim.unit}s your ${pr.name} plan allows at once. $APP warns before a change would go over it. " +
+                    Prompt(if (lim.noFixedCap) "Connection warning" else "Your plan's limit", "Save", { dialog = null; ui.setOpt(pr.id, app.unbraid.data.LIMIT_OPT, text) }, { dialog = null }, enabled = text.isEmpty() || (text.toIntOrNull() ?: 0) in 1..999) {
+                        Text(if (lim.noFixedCap) "Choose how many connections to use at once. $APP warns before you go over that number. Leave empty for no warning."
+                        else "How many ${lim.unit}s your ${pr.name} plan allows at once. $APP warns before a change would go over it. " +
                             (lim.value?.let { "Leave empty for ${pr.name}'s own figure, $it." } ?: "${pr.name} doesn't tell $APP, so leave empty if you don't know."), style = Type.sub)
                         DialogField(text, { t -> text = t.filter(Char::isDigit).take(3) }, "${lim.unit.replaceFirstChar(Char::uppercase)}s", lim.value?.toString() ?: "e.g. 5")
                     }

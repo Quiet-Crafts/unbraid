@@ -59,6 +59,7 @@ object Windscribe : Provider {
     private val HOST = Regex("[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+")
 
     override val id = "windscribe"
+    override fun limit(account: String) = Limit("connection", perTunnel = true, noFixedCap = true)
     override val name = "Windscribe"
     override val fields = listOf(Field("config", "WireGuard config", hint = "Paste the whole file", file = true))
     override val help = "A paid plan is needed. Sign in at windscribe.com, open My Account, Config Generator, WireGuard tab, pick any location " +
