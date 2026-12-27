@@ -103,6 +103,23 @@ import app.unbraid.data.validWgKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal fun app.unbraid.data.Setup.exitChangeNote(target: String, draft: String?, tailscale: Boolean): String? {
+    val count = exitReplacements(target, draft, tailscale).size
+    // Use the same distinction between exits and other routes as the picker.
+    val route = route(target)
+    if (!tailscale && draft == null && route != null && !route.meshExit && sharedRoute(null, target)) {
+        return if (count == 0) "Choosing a NetBird exit changes this route in other profiles too."
+        else "Choosing an exit can change other NetBird routes here and this route in other profiles."
+    }
+    if (count == 0) return null
+    // An idle route in a draft may already use the selected exit.
+    if (!tailscale && draft != null && count > 1) return "Other NetBird routes in $draft may switch to the exit you choose."
+    val network = if (tailscale) "Tailscale" else "NetBird"
+    val routes = if (count == 1) "1 $network route" else "$count $network routes"
+    val where = (draft ?: profile)?.let { " in $it" }.orEmpty()
+    return "Choosing another exit changes $routes$where."
+}
+
 /** A change of location keeps the entry route. An exit node couldn't use it. */
 internal fun exitViaNote(route: app.unbraid.data.Route?, network: String) = route?.via?.let {
     "A $network exit node can't use Via. To use this node, choose “Straight to the server” under Via first."
@@ -380,8 +397,6 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         }.distinctBy { it.favKey() }
     }
     val nodes = vpn.tsExitNodes.sortedByDescending { it.online }
-    val exitRoute = setup.offered(draft).firstOrNull { it.tsExit != null && (it.id == target || it.via == null) }
-    val exitNode = exitRoute?.let { it.tsName ?: it.tsExit }
     fun exit(ip: String, name: String) {
         exitViaNote(setup.route(target), "Tailscale")?.let { ui.refusal.value = it; return }
         ui.tsLock(ip)?.let { r ->
@@ -533,14 +548,14 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         if (allOpen) countries.forEach { countryRow(it) }
     }
 
-    fun LazyListScope.tailscale(list: List<app.unbraid.vpn.TsNode>, searching: Boolean = false, typed: String? = null) {
+    fun LazyListScope.tailscale(list: List<app.unbraid.vpn.TsNode>, typed: String? = null) {
         if (!setup.tailscale) return
         item(key = "tsLabel") { SectionLabel("Tailscale exit node") }
         val note = listOfNotNull(
-            "Connect and sign in to Tailscale to see your devices.".takeIf { vpn.tsExitNodes.isEmpty() },
-            "One exit node at a time. Choosing another replaces $exitNode.".takeIf { exitNode != null },
+            "Connect and sign in to Tailscale to see your devices.".takeIf { query.isEmpty() && vpn.tsExitNodes.isEmpty() },
+            setup.exitChangeNote(target, draft, tailscale = true),
         ).joinToString(" ")
-        if (note.isNotEmpty() && !searching) item(key = "tsNote") { Caption(note) }
+        if (note.isNotEmpty()) item(key = "tsNote") { Caption(note) }
         itemsIndexed(list, key = { _, n -> "ts:${n.ip}" }) { i, n ->
             GroupRow(
                 i, list.size, n.name, "${n.ip} · ${if (n.online) "online" else "offline"}", if (n.online) Ink.text else Ink.dim, { exit(n.ip, n.name) },
@@ -595,7 +610,6 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
             return
         }
         if (!setup.home.netbirdReady) return
-        val used = setup.nbReplacements(target, draft)
         item(key = "nbLabel") { SectionLabel("NetBird exit node") }
         val note = listOfNotNull(
             when {
@@ -604,7 +618,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
                 vpn.nb?.running == true -> "Your NetBird network offers this phone no exit nodes."
                 else -> "Connect to see your NetBird exit nodes, or type a network ID above."
             },
-            "One exit node at a time. Picking another moves ${used.joinToString { it.name }} to it.".takeIf { used.isNotEmpty() },
+            setup.exitChangeNote(target, draft, tailscale = false),
         ).joinToString(" ")
         if (note.isNotEmpty()) item(key = "nbNote") { Caption(note) }
         // As the route's card says it: NetBird runs and no longer offers this route's node.
@@ -687,7 +701,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
             if (devices.isEmpty() && own.isEmpty() && proxy.isEmpty() && typed == null && nbHits.isEmpty() && nbTyped == null) item(key = "noMatches") { Text("No matches", style = Type.sub, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)) }
             proxies(proxy, add = false)
             saved(own)
-            if (devices.isNotEmpty() || typed != null) tailscale(devices, searching = true, typed = typed)
+            if (devices.isNotEmpty() || typed != null) tailscale(devices, typed)
             if (nbHits.isNotEmpty() || nbTyped != null) netbird(nbHits, nbTyped)
             return
         }

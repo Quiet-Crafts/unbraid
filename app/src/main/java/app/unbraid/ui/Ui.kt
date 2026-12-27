@@ -247,6 +247,10 @@ internal fun Route.nbNode(exit: String, name: String) = if (nbExit == exit) this
 /** The active routes whose exit node is used: with two of one network, the second one is blocked, and so is one that kept a Via. */
 internal fun Setup.exitsInUse() = app.unbraid.vpn.Compiler.otherNodes(this).let { blocked -> activeRoutes.filter { it.id !in blocked && !(it.meshExit && it.via != null) } }
 
+/** The picker and the save count the same exits. Shared routes get a copy in this profile. */
+internal fun Setup.exitReplacements(target: String, draft: String?, tailscale: Boolean) =
+    if (tailscale) offered(draft).filter { it.tsExit != null && (it.id == target || it.via == null) } else nbReplacements(target, draft)
+
 /**
  * The NetBird routes the picker says will change. A route only another profile lists stays there. One that kept a Via
  * stays blocked as an exit: it is never reused, unless it is the route being changed.
@@ -307,7 +311,7 @@ internal fun Store.pickExit(target: String, exit: String, name: String, draft: S
     var changedFrom: Setup? = null
     save { s ->
         var next = s
-        val replace = if (tailscale) s.offered(draft).filter { it.tsExit != null && (it.id == target || it.via == null) } else s.nbReplacements(target, draft)
+        val replace = s.exitReplacements(target, draft, tailscale)
         fun own(id: String): String {
             if (!s.sharedRoute(draft, id)) return id
             val copy = next.newId()
