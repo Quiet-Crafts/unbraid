@@ -141,6 +141,32 @@ internal fun shownSites(s: Setup, query: String, filter: String?): List<String> 
         .sortedWith(compareBy({ rank[s.sites[it]] ?: Int.MAX_VALUE }, { it }))
 }
 
+/** True when the open website row stayed open and switched to another route. */
+internal fun siteRouteChanged(previous: Pair<String, String>?, site: String?, route: String?): Boolean =
+    previous != null && site != null && route != null && previous.first == site && previous.second != route
+
+/**
+ * The list index to scroll [site] to after a reorder in [shown] (with [headerItems] before the sites), or null when it
+ * is gone or already on screen with its name in view. [itemOffset] and [itemSize] come from the list layout info (null
+ * when off screen) against [viewportStart]..[viewportEnd].
+ */
+internal fun siteFollowIndex(
+    shown: List<String>,
+    site: String,
+    headerItems: Int,
+    itemOffset: Int?,
+    itemSize: Int?,
+    viewportStart: Int,
+    viewportEnd: Int,
+): Int? {
+    val at = shown.indexOf(site)
+    if (at < 0) return null
+    val onScreen = itemOffset != null && itemSize != null &&
+        itemOffset >= viewportStart &&
+        (itemOffset + itemSize <= viewportEnd || itemOffset == viewportStart)
+    return if (onScreen) null else at + headerItems
+}
+
 /** The Websites list when nothing shows: why, and whether "Show all" brings websites back (a route filter hides them). */
 internal fun emptySites(any: Boolean, query: String, filter: String?): Pair<String, Boolean> = when {
     !any -> "No websites yet. Give one its own route in apps that pass through $APP." to false

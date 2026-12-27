@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -244,6 +245,9 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     val direct = apps.count { it.pkg in setup.apps && setup.apps[it.pkg] == DIRECT }
     val blocked = apps.count { setup.apps[it.pkg] == BLOCK }
     val routed = apps.count { it.pkg in setup.apps } - direct - blocked
+    val visibleSites = remember(setup, siteQ, siteFilter) { shownSites(setup, siteQ.trim(), siteFilter) }
+    var lastSiteRoute by remember(viewing) { mutableStateOf<Pair<String, String>?>(null) }
+    val openSiteRoute = openSite?.let(setup.sites::get)
 
     LaunchedEffect(shown, land) {
         val key = land ?: return@LaunchedEffect
@@ -253,6 +257,22 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
         }
         // Cleared only now: clearing first would recompose with a new key and cancel the scroll on its way.
         if (land == key) land = null
+    }
+    LaunchedEffect(sites, openSite, openSiteRoute) {
+        val site = openSite
+        val route = openSiteRoute
+        val moved = siteRouteChanged(lastSiteRoute, site, route)
+        lastSiteRoute = if (site != null && route != null) site to route else null
+        if (!sites || !moved || site == null) return@LaunchedEffect
+        withFrameNanos {}
+        val layout = list.layoutInfo
+        val seen = layout.visibleItemsInfo.firstOrNull { it.key == "site:$site" }
+        val target = siteFollowIndex(
+            visibleSites, site, headerItems = if (scrollControls) 1 else 0,
+            itemOffset = seen?.offset, itemSize = seen?.size,
+            viewportStart = layout.viewportStartOffset, viewportEnd = layout.viewportEndOffset,
+        )
+        if (target != null) list.animateScrollToItem(target)
     }
 
     val searchControls = @Composable {
@@ -321,7 +341,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
         },
     ) {
         if (sites) {
-            websites(ui, setup, siteRoutes, shownSites(setup, siteQ.trim(), siteFilter), siteQ.trim(), siteFilter, { siteFilter = null }, openSite, { openSite = it }, outside = !lockdown && setup.apps.keys.any(setup::outside))
+            websites(ui, setup, siteRoutes, visibleSites, siteQ.trim(), siteFilter, { siteFilter = null }, openSite, { openSite = it }, outside = !lockdown && setup.apps.keys.any(setup::outside))
             return@Screen
         }
         if (!disclosed) item("disclose") {

@@ -533,10 +533,11 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     BackHandler(managing) { managing = false }
     if (managing) {
         ProfilesPage(ui, setup, onBack = { managing = false }, onAdd = { addProfile(it) }, onEdit = { profileSheet = it })
-    } else Box(Modifier.fillMaxSize()) {
+    } else Box(Modifier.fillMaxSize().background(Ink.ground)) {
         val currentWifiLine = rememberCurrentWifiLine(setup, on, net, resumed)
+        val fabEnd = LocalConfiguration.current.run { routesFabEndClearance(screenWidthDp, screenHeightDp, fontScale) }
         BackHandler(adding) { adding = false }
-        Box(if (adding) Modifier.clearAndSetSemantics {} else Modifier) {
+        Box(Modifier.padding(end = fabEnd.dp).then(if (adding) Modifier.clearAndSetSemantics {} else Modifier)) {
             Screen(
                 state = scroll,
                 scrollHeader = shortScreen(),
@@ -714,7 +715,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                         style = Type.caption, color = Ink.dim, modifier = Modifier.padding(start = 24.dp, end = Gutter, top = 12.dp),
                     )
                 }
-                item(key = "fabSpace") { Spacer(Modifier.height(88.dp)) }
+                if (fabEnd == 0) item(key = "fabSpace") { Spacer(Modifier.height(88.dp)) }
             }
         }
         if (adding) Box(Modifier.matchParentSize().background(Ink.ground.copy(alpha = 0.72f)).semantics { contentDescription = "Close add menu" }.clickable { adding = false })
@@ -1060,6 +1061,12 @@ private fun PowerButton(vpn: VpnState, busy: Boolean = false, onClick: () -> Uni
         if (phase == Phase.Connecting) LoadingIndicator(Modifier.size(52.dp), color = Ink.good)
         else Icon(Icons.power, null, tint = Ink.ground, modifier = Modifier.size(32.dp))
     }
+}
+
+/** Side clearance (dp) kept for the add button on wide short screens at large text so it never sits over Manage or row actions. */
+internal fun routesFabEndClearance(widthDp: Int, heightDp: Int, fontScale: Float): Int {
+    val short = heightDp < maxOf(700f, 480f * fontScale) || widthDp > heightDp
+    return if (fontScale >= 1.3f && short && widthDp >= 520) 80 else 0
 }
 
 /** The page's add actions, with Route nearest the toggle. */
