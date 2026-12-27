@@ -721,15 +721,12 @@ class IvpnTest {
                 503 to """{"status":200,"kem_cipher1":"good"}""",
                 200 to """{"status":200,"kem_cipher1":"SECRET" """,
                 200 to """{"status":{"echo":"SECRET"},"kem_cipher1":"good"}""",
-                401 to "",
-                200 to """{"status":601,"kem_cipher1":{"echo":"SECRET"}}""",
             )) {
                 var sent = false
                 Http.open = { u -> sent = true; FakeHttps(u, http, body) }
                 val e = assertThrows(IOException::class.java) { Ivpn.rotate(saved, 7, now + 1, true, save) }
                 assertTrue(sent)
-                assertEquals(http == 401 || body.contains("601"), e is AuthException)
-                assertFalse(e is Ivpn.Rejected || e.message.orEmpty().contains("SECRET"))
+                assertFalse(e is AuthException || e is Ivpn.Rejected || e.message.orEmpty().contains("SECRET"))
                 assertEquals(staged, saved)
             }
             val accounts = mapOf(Ivpn.id to saved)
@@ -737,6 +734,35 @@ class IvpnTest {
             val kept = LinkPicker.pick(setup, mapOf(route.id to prior), setup, accounts, accounts, emptyMap(), offline = true) { Ivpn }
             assertSame(prior, kept.links[route.id])
             assertTrue(kept.blocked.isEmpty())
+        } finally { Http.open = original }
+    }
+
+    @Test fun aMissingSessionStopsKeyRetriesInHealthRounds() {
+        val original = Http.open
+        val day = 86_400_000L
+        val now = 18 * day
+        try {
+            val replies = listOf(401 to "", 200 to """{"status":601,"kem_cipher1":{"echo":"SECRET"}}""")
+            for ((http, body) in replies) for (replay in listOf(false, true)) {
+                var saved = encoded(acct.copy(psk = PSK))
+                val save = { blob: String -> saved = blob; true }
+                if (replay) {
+                    Http.open = { throw java.net.SocketTimeoutException() }
+                    assertThrows(java.net.SocketTimeoutException::class.java) { Ivpn.rotate(saved, 7, now, false, save) }
+                }
+                val requests = mutableListOf<Ivpn.Account>()
+                Http.open = { u -> requests += Ivpn.account(saved); FakeHttps(u, http, body) }
+                val e = assertThrows(AuthException::class.java) { Ivpn.rotate(saved, 7, now, replay, save) }
+                assertEquals("IVPN signed this phone out. Sign in again", e.message)
+                repeat(10) { assertFalse(Ivpn.rotate(saved, 7, now + 60_000L * (it + 1), true, save)) }
+                val staged = requests.single()
+                assertEquals(staged.copy(pending = staged.pending!!.copy(postponed = true)), Ivpn.account(saved))
+            }
+            var fresh = Ivpn.session(200 to """{"status":200,"token":"new","wireguard":{"ip_address":"172.16.1.2","kem_cipher1":"good"}}""", acct.accountId, "p", "kem")
+            assertNull(Ivpn.account(fresh).pending)
+            Http.open = { u -> FakeHttps(u, 200, """{"status":200,"kem_cipher1":"good"}""") }
+            assertTrue(Ivpn.rotate(fresh, 7, Ivpn.account(fresh).keyAt + 7 * day, false) { fresh = it; true })
+            assertNull(Ivpn.account(fresh).pending)
         } finally { Http.open = original }
     }
 

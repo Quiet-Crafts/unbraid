@@ -50,7 +50,7 @@ object Ivpn : Provider {
         val privateKey: String, val publicKey: String, val kemPublic: String, val kemPrivate: String,
         /** IVPN accepted the change, but we couldn't save a usable new config. Don't use the old key. */
         val unconfirmed: Boolean = false,
-        /** A replay was refused or couldn't confirm the key. Keep the exact candidate for an ordinary connect. */
+        /** The session ended or a replay couldn't confirm the key. Keep the candidate out of health rounds. */
         val postponed: Boolean = false,
     )
 
@@ -236,12 +236,13 @@ object Ivpn : Provider {
         var acknowledged = false
         val next = try {
             rekeyed(reply, a, now) { acknowledged = true }
-        } catch (e: Rejected) {
-            if (!resumed && e.invalidKey) save(encode(a.copy(pending = null)))
-            else if (resumed && !p.postponed) save(encode(a.copy(pending = p.copy(postponed = true))))
-            throw e
         } catch (e: IOException) {
-            if (acknowledged) unconfirm()
+            when {
+                e is Rejected && !resumed && e.invalidKey -> save(encode(a.copy(pending = null)))
+                e is AuthException || (resumed && e is Rejected) ->
+                    if (!p.postponed) save(encode(a.copy(pending = p.copy(postponed = true))))
+                acknowledged -> unconfirm()
+            }
             throw e
         }
         return save(encode(next)).also { if (!it) unconfirm() }
