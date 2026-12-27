@@ -894,6 +894,40 @@ class ManualTest {
         }
     }
 
+    @Test fun localSocksFillsOnlyThePortAndDecodesEachLoginFieldOnce() {
+        val plain = Manual.parseLocalSocks("  SoCkS5://127.0.0.1:00001/\n")
+        assertEquals(1, plain.port)
+        assertEquals("", plain.username + plain.password)
+        val p = Manual.parseLocalSocks("socks5://u%40home%3Ax:marker+%20%2F:%2540@127.0.0.1:65535")
+        assertEquals(65535, p.port)
+        assertEquals("u@home:x", p.username)
+        assertEquals("marker+ /:%40", p.password)
+        assertEquals("LocalSocks", p.toString())
+        val limit = "é".repeat(127) + "x"
+        assertEquals(limit, Manual.parseLocalSocks("socks5://$limit:$limit@127.0.0.1:80").password)
+    }
+
+    @Test fun localSocksRequiresOneLiteralLocalAddressAndPort() {
+        val link = "socks5://127.0.0.1:1080"
+        for (text in listOf(null, "", "ss://127.0.0.1:1080", "127.0.0.1:1080", "$link\n$link", " ".repeat(8192) + link,
+            "socks5://two words:p@127.0.0.1:1")) rejects("Copy one") { Manual.parseLocalSocks(text) }
+        for (host in listOf("localhost", "127.1", "127.0.0.2", "%31%32%37.0.0.1", "[::1]", "proxy.example"))
+            rejects("on this phone") { Manual.parseLocalSocks("socks5://u:p@$host:1080") }
+        for (suffix in listOf("", ":", ":0", ":000001", ":65536", ":+1", ":１２", ":1:2"))
+            rejects("port from") { Manual.parseLocalSocks("socks5://127.0.0.1$suffix") }
+        for (extra in listOf("#name", "/?udp=true", "/path", "//"))
+            rejects("extra settings") { Manual.parseLocalSocks(link + extra) }
+    }
+
+    @Test fun localSocksChecksBothLoginFields() {
+        val long = "é".repeat(128)
+        for (info in listOf("", ":", "marker:", ":marker", "marker", "a%3Ab", "u:marker@a", "u:marker%", "u:%ZZ",
+            "u:%+1", "u:%FF", "u:%00", "%0A:p", "u:\uFFFD", "$long:marker", "marker:$long")) {
+            val failure = runCatching { Manual.parseLocalSocks("socks5://$info@127.0.0.1:1080") }.exceptionOrNull()
+            assertEquals("Check the username and password in the link.", failure?.message)
+        }
+    }
+
     @Test fun ssSip002Base64() {
         val userinfo = Base64.getUrlEncoder().withoutPadding().encodeToString("chacha20-ietf-poly1305:pa:ss/w0rd+1".toByteArray())
         val o = ss("ss-sip002-b64", "ss://$userinfo@ss.example.net:8388/?outline=1#Outline%20NL")

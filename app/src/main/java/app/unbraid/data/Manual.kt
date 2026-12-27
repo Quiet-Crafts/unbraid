@@ -11,7 +11,7 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.util.Base64
 
-/** Manually configured servers: OpenVPN (.ovpn) and server links → sing-box JSON. */
+/** Manually configured servers: OpenVPN (.ovpn), server links and local SOCKS5 proxies. */
 object Manual {
     private const val MAX_OVPN = 256 * 1024
     private val DEFAULT_CIPHERS = listOf("AES-256-GCM", "AES-128-GCM", "CHACHA20-POLY1305")
@@ -531,6 +531,39 @@ object Manual {
 
     private fun unpercent(s: String): String =
         runCatching { java.net.URLDecoder.decode(s.replace("+", "%2B"), "UTF-8") }.getOrElse { throw IllegalArgumentException("The link has a malformed %-escape") }
+
+    internal class LocalSocks(val port: Int, val username: String = "", val password: String = "") {
+        override fun toString() = "LocalSocks"
+    }
+
+    /** A link can fill the fields, never choose the app or change where we connect. */
+    internal fun parseLocalSocks(link: String?): LocalSocks {
+        val copy = "Copy one SOCKS5 link first."
+        val login = "Check the username and password in the link."
+        require(link != null && link.length <= MAX_LINK && link.toByteArray().size <= MAX_LINK) { copy }
+        val s = link.trim()
+        val scheme = "socks5://"
+        require(s.take(scheme.length).lowercase() == scheme && s.none { it.isWhitespace() || it.isISOControl() }) { copy }
+        val body = s.drop(scheme.length).removeSuffix("/")
+        require(body.none { it == '/' || it == '?' || it == '#' }) { "This link has extra settings. Enter the port and login instead." }
+        require(body.count { it == '@' } <= 1) { login }
+        val address = body.substringAfter('@')
+        require(address.substringBefore(':') == "127.0.0.1") { "Use the proxy on this phone at 127.0.0.1." }
+        val digits = address.substringAfter(':', "")
+        val port = digits.takeIf { it.length in 1..5 && it.all { c -> c in '0'..'9' } }?.toInt()
+        require(port != null && port in 1..65535) { "Enter a port from 1 to 65535." }
+        if ('@' !in body) return LocalSocks(port)
+
+        // Split before decoding: an escaped colon may be part of the username.
+        val info = body.substringBefore('@')
+        require(':' in info && !Regex("%(?![0-9a-fA-F]{2})").containsMatchIn(info)) { login }
+        fun field(raw: String): String {
+            val value = unpercent(raw)
+            require(value.toByteArray().size in 1..255 && value.none { it.isISOControl() || it == '\uFFFD' || it in BIDI }) { login }
+            return value
+        }
+        return LocalSocks(port, field(info.substringBefore(':')), field(info.substringAfter(':')))
+    }
 
     private fun b64(s: String): String? = runCatching {
         String(Base64.getUrlDecoder().decode(s.replace('+', '-').replace('/', '_').trimEnd('=')), Charsets.UTF_8)
