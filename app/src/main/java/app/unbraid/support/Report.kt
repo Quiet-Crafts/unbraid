@@ -46,7 +46,13 @@ object Report {
             else s.apps.count { it.value == id }.let { if (it == 1) "1 app" else "$it apps" } +
                 sites.count { it.value == id }.let { if (it == 0) "" else if (it == 1) ", 1 website" else ", $it websites" } // a count only, never an address
         val routes = s.routes.mapIndexed { i, r ->
-            val status = when { r.id in vpn.notAnswering -> "not answering"; r.id in vpn.dropping -> "dropping"; r.id in used -> "active"; else -> "unused" }
+            val status = when {
+                vpn.phase == VpnState.Phase.On && r.id in used && r.id !in vpn.servers -> "no tunnel"
+                r.id in vpn.notAnswering -> "not answering"
+                r.id in vpn.dropping -> "dropping"
+                r.id in used -> "active"
+                else -> "unused"
+            }
             val place = if (r.imported) "n/a" else r.loc.countryCode?.takeIf(code::matches)?.uppercase() ?: "unknown"
             "${i + 1}. ${kind(r)}, $place, $status, ${apps(r.id)}" + (r.socks5?.let { ", UDP ${on(it.allowUdp)}" } ?: "")
         }
@@ -83,7 +89,7 @@ object Report {
             "",
             "Problems",
             "Current error: " + if (vpn.error != null) "yes" else "none",
-            "Providers refusing sign-in: ${vpn.stuck.values.count { it }}, without a tunnel: ${vpn.stuck.size}",
+            "Providers needing sign-in: ${vpn.stuck.values.count { it }}, without a tunnel: ${vpn.stuck.size}",
             "",
             "Routes (default: " + (if (s.defaultRoute == DIRECT) "Direct" else s.routes.indexOfFirst { it.id == s.defaultRoute }.let { if (it >= 0) "#${it + 1}" else "none" }) + ")",
         ) + routes + direct + block).joinToString("\n")

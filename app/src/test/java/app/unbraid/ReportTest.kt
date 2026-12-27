@@ -83,9 +83,9 @@ class ReportTest {
     @Test fun routesAndStatuses() {
         val lines = build().lines()
         assertEquals("1. NordVPN, NL, active, the rest of the apps (16)", lines.first { it.startsWith("1.") })
-        assertEquals("2. Own WireGuard, n/a, active, 2 apps", lines.first { it.startsWith("2.") })
+        assertEquals("2. Own WireGuard, n/a, no tunnel, 2 apps", lines.first { it.startsWith("2.") })
         assertEquals("3. Own OpenVPN, n/a, not answering, 0 apps", lines.first { it.startsWith("3.") })
-        assertEquals("4. Own Shadowsocks, n/a, dropping, 1 app", lines.first { it.startsWith("4.") })
+        assertEquals("4. Own Shadowsocks, n/a, no tunnel, 1 app", lines.first { it.startsWith("4.") })
         assertEquals("5. Tailscale exit, n/a, unused, 0 apps", lines.first { it.startsWith("5.") })
         assertEquals("6. Other provider, unknown, unused, 0 apps", lines.first { it.startsWith("6.") })
         assertTrue(lines.any { it == "7. Mullvad, SE, unused, 0 apps" })
@@ -110,10 +110,21 @@ class ReportTest {
         assertFalse(build(installed = null).contains("the rest of the apps ("))
     }
 
+    @Test fun aMissingTunnelDoesNotAlwaysNeedSignIn() {
+        for (auth in listOf(true, false)) {
+            val state = vpn.copy(servers = emptyMap(), stuck = mapOf("nord" to auth))
+            val text = Report.build("1", "foss", "17", "Phone", setup, state, setup, 20)
+            assertTrue(text.contains("NordVPN, NL, no tunnel"))
+            assertTrue(text.contains("Providers needing sign-in: ${if (auth) 1 else 0}, without a tunnel: 1"))
+        }
+        val dropping = vpn.copy(dropping = setOf("a"))
+        assertTrue(Report.build("1", "foss", "17", "Phone", setup, dropping, setup, 20).contains("NordVPN, NL, dropping"))
+    }
+
     @Test fun problemsAndSettings() {
         val text = build()
         assertTrue(text.contains("Current error: yes"))
-        assertTrue(text.contains("Providers refusing sign-in: 1, without a tunnel: 2"))
+        assertTrue(text.contains("Providers needing sign-in: 1, without a tunnel: 2"))
         assertTrue(text.contains("Protection filter: own server (VPN routes on, Direct default off, filtered Direct apps: 0)"))
         assertTrue(text.contains("Tailscale: on"))
         assertTrue(text.contains("Profiles: 1"))
