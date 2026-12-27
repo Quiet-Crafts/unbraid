@@ -4,6 +4,9 @@ import android.content.Intent
 import android.provider.Settings
 import android.service.quicksettings.Tile as QsTile
 import app.unbraid.MainActivity
+import app.unbraid.Unbraid
+import app.unbraid.ui.ConnectActivity
+import app.unbraid.ui.needsLocalNetwork
 import app.unbraid.ui.vpnBlocked
 import app.unbraid.vpn.VpnState.Phase
 import kotlinx.coroutines.flow.combine
@@ -19,20 +22,24 @@ class Tile : LiveTile<VpnState>({ combine(UnbraidVpn.state, UnbraidVpn.asked) { 
     override fun onClick() = unlockAndRun(::toggle)
 
     private fun toggle() {
-        when (tileTap(running(), UnbraidVpn.alwaysOnNow()) { vpnReady(blocked = { vpnBlocked() }) }) {
+        val active = running()
+        val nearby = !active && needsLocalNetwork(Unbraid.store.setup.value, UnbraidVpn.state.value.lockdown)
+        when (tileTap(active, UnbraidVpn.alwaysOnNow(), nearby) { vpnReady(blocked = { vpnBlocked() }) }) {
             TileTap.Stop -> UnbraidVpn.stop(this)
             TileTap.Start -> UnbraidVpn.start(this)
+            TileTap.AskNearby -> openApp(Intent(this, ConnectActivity::class.java))
             TileTap.OpenApp -> openApp(Intent(this, MainActivity::class.java).setAction(app.unbraid.WIDGET_ROUTES))
             TileTap.VpnSettings -> runCatching { openApp(Intent(Settings.ACTION_VPN_SETTINGS)) }
         }
     }
 }
 
-internal enum class TileTap { Stop, Start, OpenApp, VpnSettings }
+internal enum class TileTap { Stop, Start, AskNearby, OpenApp, VpnSettings }
 
 /** What a tap on the tile does; [prepared] (Android already lets the app be the VPN) is only asked for a start. */
-internal fun tileTap(running: Boolean, alwaysOn: Boolean, prepared: () -> Boolean) = when {
+internal fun tileTap(running: Boolean, alwaysOn: Boolean, needsLocal: Boolean, prepared: () -> Boolean) = when {
     running -> if (alwaysOn) TileTap.VpnSettings else TileTap.Stop
+    needsLocal -> TileTap.AskNearby
     prepared() -> TileTap.Start
     else -> TileTap.OpenApp
 }

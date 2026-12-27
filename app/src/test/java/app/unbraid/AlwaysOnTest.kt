@@ -12,7 +12,7 @@ import org.junit.Test
 /** With Android's Always-on, nothing outside the app offers to disconnect either: only Android's settings can. */
 class AlwaysOnTest {
     @Test fun theTileOpensAndroidsSettingsInsteadOfStopping() {
-        assertEquals(TileTap.VpnSettings, tileTap(true, true) { true })
+        assertEquals(TileTap.VpnSettings, tileTap(true, true, needsLocal = false) { true })
     }
 
     @Test fun aPauseKeepsBothSettingsAfterTheInterfaceCloses() {
@@ -41,14 +41,19 @@ class AlwaysOnTest {
     }
 
     @Test fun withoutAlwaysOnTheTileAndTheNotificationStopAsBefore() {
-        assertEquals(TileTap.Stop, tileTap(true, false) { true })
+        assertEquals(TileTap.Stop, tileTap(true, false, needsLocal = false) { true })
         assertTrue(offersDisconnect(false))
+    }
+
+    @Test fun nearbyPermissionComesBeforeVpnConsentOnlyForAStart() {
+        assertEquals(TileTap.AskNearby, tileTap(false, false, needsLocal = true) { error("too early") })
+        assertEquals(TileTap.Stop, tileTap(true, false, needsLocal = true) { error("stopping") })
     }
 
     @Test fun aTapWhileOffStillConnectsOrOpensTheApp() {
         for (alwaysOn in listOf(true, false)) {
-            assertEquals(TileTap.Start, tileTap(false, alwaysOn) { true })
-            assertEquals(TileTap.OpenApp, tileTap(false, alwaysOn) { false })
+            assertEquals(TileTap.Start, tileTap(false, alwaysOn, needsLocal = false) { true })
+            assertEquals(TileTap.OpenApp, tileTap(false, alwaysOn, needsLocal = false) { false })
         }
     }
 }

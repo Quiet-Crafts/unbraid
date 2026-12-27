@@ -29,7 +29,7 @@ internal fun widgetStart(phase: Phase, hasSetup: Boolean, unreadable: Boolean, t
     else -> WidgetStart.Here
 }
 
-/** Only a tap on a widget's Connect or Resume prepares the VPN. Android may need to ask first. */
+/** A widget or tile tap can need Android's permission screens before connecting. */
 class ConnectActivity : ComponentActivity() {
     private val consent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == RESULT_OK) UnbraidVpn.start(this)

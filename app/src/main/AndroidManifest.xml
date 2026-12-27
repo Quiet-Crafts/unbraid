@@ -44,7 +44,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Only the widgets' buttons can ask to connect or pause. -->
+        <!-- Widgets and Quick Settings can ask to connect. Widgets can also ask to pause. -->
         <activity
             android:name=".ui.ConnectActivity"
             android:excludeFromRecents="true"
