@@ -86,10 +86,17 @@ data class NbStatus(
      */
     val dnsRoutes get(): List<TsDnsRoute> {
         val inside = networks.all.filter(Compiler::isPrivate)
+        val resolvers = HashMap<String, TsDnsServer>() // A group repeats its servers for every name.
         return dns.mapNotNull { d ->
             val any = if (d.servers.isEmpty() && d.names.startsWith("*.")) "*." else ""
             val names = DnsRules.canonical(d.names.removePrefix(any))?.let { any + it }?.takeIf { d.servers.isNotEmpty() || !TsDns.isReverse(it) } ?: return@mapNotNull null
-            TsDnsRoute(names, d.servers.map { a -> TsDnsServer(a, inside.any { Compiler.within(a.substringBefore(':'), it) }, withExitNode = false) }, DnsRules.refusal(names) == null && !Sites.shares(names.removePrefix("*.")))
+            val servers = d.servers.map { addr ->
+                resolvers.getOrPut(addr) {
+                    val host = addr.substringBefore(':')
+                    TsDnsServer(addr, inside.any { Compiler.within(host, it) }, withExitNode = false)
+                }
+            }
+            TsDnsRoute(names, servers, DnsRules.refusal(names) == null && !Sites.shares(names.removePrefix("*.")))
         }.distinctBy { it.names to it.servers.isEmpty() }.sortedWith(compareBy({ it.names }, { it.servers.size }))
     }
 

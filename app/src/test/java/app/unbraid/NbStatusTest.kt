@@ -9,6 +9,7 @@ import app.unbraid.vpn.NbStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -87,6 +88,20 @@ class NbStatusTest {
             TsDnsRoute("own.example", emptyList()),
             TsDnsRoute("pub.example", listOf(srv("8.8.8.8:53", false))),
         ), s.dnsRoutes)
+    }
+
+    @Test fun sharedResolversAreClassifiedOncePerStatus() {
+        val peer = TsDnsServer("100.101.0.53:53", true, false)
+        val lan = TsDnsServer("192.168.1.1:5353", false, false)
+        val s = NbStatus("running", network = "100.101.0.0/16", dns = listOf(
+            NbStatus.Dns("b.example", listOf(lan.addr, peer.addr)),
+            NbStatus.Dns("a.example", listOf(peer.addr, lan.addr)),
+        ))
+        val routes = s.dnsRoutes
+        assertEquals(listOf(TsDnsRoute("a.example", listOf(peer, lan)), TsDnsRoute("b.example", listOf(lan, peer))), routes)
+        assertSame(routes[0].servers[0], routes[1].servers[1])
+        assertSame(routes[0].servers[1], routes[1].servers[0])
+        assertTrue(s.copy(routes = listOf("192.168.1.0/24")).dnsRoutes.first().servers[1].tailnet)
     }
 
     /** What a rule can't do is kept, so its names are refused or listed: never dropped, which would leave them to another resolver. */
