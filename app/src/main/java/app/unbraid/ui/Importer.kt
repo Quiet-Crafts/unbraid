@@ -367,7 +367,7 @@ class Importer(
         if (uri == null) return
         scope.launch {
             draft.unlessReplaced({ withContext(Dispatchers.IO) {
-                if (!qr) readCapped(context.contentResolver, uri)
+                if (!qr) readCapped(context.contentResolver, uri, Manual.MAX_LIST)
                 else qrReadLock.withLock { if (photo != null) decodeQr(context, photo) else decodeQr(context, uri) }
             } }) { result ->
                 val link = result.getOrNull()

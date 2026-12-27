@@ -176,11 +176,19 @@ class ManualTest {
         assertEquals(text.lines().map(Manual::parseServer), Manual.parseServers(encoded, emptyList()).map { it.server })
     }
 
-    @Test fun aSubscriptionAddressAsksForTheLinksWithoutShowingTheAddress() {
+    @Test fun onlyOneHttpsAddressCanStartASubscription() {
         val url = "https://panel.test/private-token"
-        val why = "Paste the server links themselves, one per line. Subscription addresses aren't supported."
-        rejects(why) { Manual.parseServers(url, emptyList()) }
-        assertEquals(why, Manual.parseServers("$url\n$vless&security=tls", emptyList()).first().problem)
+        assertEquals("panel.test", Manual.subscription("\uFEFF\n $url \r\n")?.host)
+        val mixed = "$url\n$vless&security=tls"
+        assertNull(Manual.subscription(mixed))
+        assertEquals("Enter a subscription address on its own.", Manual.parseServers(mixed, emptyList()).first().problem)
+        val plain = "http://panel.test/private-token"
+        assertNull(Manual.subscription(plain))
+        rejects("need HTTPS") { Manual.parseServers(plain, emptyList()) }
+        for (bad in listOf("https:///private", "https://private@panel.test", "https://panel.test:0", "https://panel.test:65536", "$url%")) {
+            assertEquals("Check the HTTPS subscription address.", runCatching { Manual.subscription(bad) }.exceptionOrNull()?.message)
+        }
+        rejects("too long") { Manual.subscription(url + "a".repeat(8192)) }
     }
 
     @Test fun atMostFiftyNonblankLinesAreAcceptedTogether() {

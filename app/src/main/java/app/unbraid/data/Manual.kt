@@ -1,7 +1,13 @@
 package app.unbraid.data
 
 import app.unbraid.vpn.Compiler
+import app.unbraid.vpn.Fail
 import app.unbraid.vpn.Redact
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -12,10 +18,12 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import java.net.URI
 import java.nio.ByteBuffer
 import java.util.Base64
 import java.util.zip.DataFormatException
 import java.util.zip.Inflater
+import javax.net.ssl.HttpsURLConnection
 
 /** Manually configured servers: config files, server links and local SOCKS5 proxies. */
 object Manual {
@@ -27,6 +35,7 @@ object Manual {
     private val PROFILES = setOf("legacy", "preferred", "insecure", "suiteb")
     private const val MAX_LINK = 8 * 1024
     private const val MAX_LINKS = 50
+    internal const val MAX_LIST = 2 * MAX_LINKS * MAX_LINK
     private const val MAX_SS_USERINFO = 1024
     private const val MAX_SS_NAME = 128
     private const val MAX_HOST = 253
@@ -825,15 +834,67 @@ object Manual {
         if (it.keyless) null else it.relay?.let(Compiler::relayKey)
     }
 
+    /** A single address gets its own preview. Never follow an address in a list. */
+    internal fun subscription(text: String): URI? {
+        val s = text.removePrefix("\uFEFF").trim()
+        if (!s.startsWith("https://", true) || '\n' in s || '\r' in s) return null
+        require(s.length <= MAX_LINK) { "That subscription address is too long." }
+        val uri = runCatching { URI(s) }.getOrNull()
+        require(uri != null && !uri.host.isNullOrEmpty() && uri.rawUserInfo == null && !uri.rawAuthority.endsWith(':') &&
+            (uri.port == -1 || uri.port in 1..65535)) { "Check the HTTPS subscription address." }
+        return uri
+    }
+
+    /** One request, without the provider client's retry. Closing the prompt stops a blocked read too. */
+    private suspend fun readSubscription(address: URI) = suspendCancellableCoroutine<ByteArray> { reply ->
+        val io = Dispatchers.IO.asExecutor()
+        io.execute {
+            reply.resumeWith(runCatching {
+                val c = Http.open(address.toURL()) as HttpsURLConnection
+                try {
+                    c.instanceFollowRedirects = false
+                    c.useCaches = false
+                    c.connectTimeout = 10_000
+                    c.readTimeout = 15_000
+                    c.setRequestProperty("User-Agent", "unbraid")
+                    c.setRequestProperty("Accept", "text/plain")
+                    reply.invokeOnCancellation { io.execute { runCatching { c.disconnect() } } }
+                    reply.context.ensureActive()
+                    val code = c.responseCode
+                    if (code != 200) throw Http.Status(code, "HTTP $code")
+                    c.inputStream.use { it.readNBytes(MAX_LIST + 1) }
+                } finally { c.disconnect() }
+            })
+        }
+    }
+
+    internal suspend fun fetchSubscription(address: URI, saved: List<OwnServer>): List<ServerLine> {
+        val bytes = try { readSubscription(address) } catch (e: CancellationException) { throw e } catch (e: Http.Status) {
+            throw Fail(if (e.code in 300..399) "This address redirects. Use the final HTTPS address."
+                else "Couldn't get the server list (error ${e.code}).")
+        } catch (_: Exception) { throw Fail("Couldn't get the server list. Check the address and your connection.") }
+        require(bytes.size <= MAX_LIST) { "The server list is too large." }
+        return parseServers(bytes.toString(Charsets.UTF_8), saved, subscription = true)
+    }
+
     /** One config or link keeps its own preview. For a list, keep the line numbers but never quote a bad line. */
-    internal fun parseServers(text: String, saved: List<OwnServer>): List<ServerLine> {
-        if (isWgConfig(text)) return listOf(ServerLine(1, parseServer(text)))
+    internal fun parseServers(text: String, saved: List<OwnServer>, subscription: Boolean = false): List<ServerLine> {
+        if (!subscription && isWgConfig(text)) return listOf(ServerLine(1, parseServer(text)))
         val raw = text.removePrefix("\uFEFF")
-        val input = if (':' in raw || raw.length > 2 * MAX_LINKS * MAX_LINK) raw
+        val input = if (':' in raw || raw.length > MAX_LIST) raw
             else b64(raw.filterNot(Char::isWhitespace))?.takeIf { "://" in it } ?: raw
-        val lines = input.removePrefix("\uFEFF").lineSequence().withIndex().filterNot { it.value.isBlank() }.take(MAX_LINKS + 1).toList()
-        require(lines.size <= MAX_LINKS) { "Paste up to $MAX_LINKS server links at a time." }
-        if (lines.size <= 1) return listOf(ServerLine(1, parseServer(input)))
+        // Panels put notes about the list on lines of their own.
+        val lines = input.removePrefix("\uFEFF").lineSequence().withIndex().filterNot { (_, line) ->
+            line.isBlank() || subscription && line.trimStart().let { it.startsWith("#") || it.startsWith("//") }
+        }.take(MAX_LINKS + 1).toList()
+        require(lines.size <= MAX_LINKS) { "You can import up to $MAX_LINKS server links at a time." }
+        if (subscription) {
+            require(lines.isNotEmpty()) { "The server list is empty." }
+            val link = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
+            require(lines.all { link.containsMatchIn(it.value.trimStart()) }) {
+                "Expected a list of server links, one per line or in Base64."
+            }
+        } else if (lines.size <= 1) return listOf(ServerLine(1, parseServer(input)))
 
         val keys = relayKeys(saved)
         val seen = mutableMapOf<String, Int>()
@@ -863,9 +924,8 @@ object Manual {
     /** One server per link. Show the suggested name before saving it. */
     fun parseRelay(link: String): RelayProfile {
         val text = link.removePrefix("\uFEFF").trim()
-        require(!text.startsWith("https://", true) && !text.startsWith("http://", true)) {
-            "Paste the server links themselves, one per line. Subscription addresses aren't supported."
-        }
+        require(!text.startsWith("http://", true)) { "Subscription addresses need HTTPS." }
+        require(!text.startsWith("https://", true)) { "Enter a subscription address on its own." }
         require(text.length <= MAX_LINK) { "That server link is too long" }
         require(text.none { it.isISOControl() || it in BIDI || it == '\uFFFD' }) { "Enter one server link" }
         val protocol = text.substringBefore("://").lowercase()

@@ -1,6 +1,12 @@
 package app.unbraid
 
 import app.unbraid.data.Http
+import app.unbraid.data.Manual
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -12,10 +18,13 @@ import java.io.ByteArrayOutputStream
 import java.net.URL
 import java.net.URLConnection
 import java.security.cert.Certificate
+import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
 
 /** A connection that answers [code] with [body] and records what the client asked of it. */
-class FakeHttps(url: URL, private val code: Int, private val body: String = "{}") : HttpsURLConnection(url) {
+open class FakeHttps(url: URL, private val code: Int, private val body: String = "{}") : HttpsURLConnection(url) {
     val headers = mutableMapOf<String, String>()
     override fun getResponseCode() = code
     override fun getInputStream() = ByteArrayInputStream(body.toByteArray())
@@ -39,6 +48,85 @@ class HttpTest {
     }
 
     @After fun restore() { Http.open = original }
+
+    private val address = checkNotNull(Manual.subscription("https://panel.test:8443/list%2Fone?key=private"))
+    private val link = "trojan://test@one.test:443"
+
+    @Test fun oneRequestGetsTheListWithoutNamingThePhone() = runBlocking {
+        answer(200, "$link\ntrojan://test@two.test:443\n$link")
+        val saved = Manual.parseServer("$link#Old")
+        val lines = Manual.fetchSubscription(address, listOf(saved))
+        assertEquals(listOf("Already saved", null, "Already saved"), lines.map { it.problem })
+        assertEquals("two.test", lines[1].server?.relay?.server)
+        val c = opened.single()
+        assertEquals(address, c.url.toURI())
+        assertEquals("GET", c.requestMethod)
+        assertEquals(mapOf("User-Agent" to "unbraid", "Accept" to "text/plain"), c.headers)
+        assertFalse(c.useCaches)
+        assertFalse(c.instanceFollowRedirects)
+    }
+
+    @Test fun evenOneBase64LinkIsCheckedAgainstSavedServers() = runBlocking {
+        answer(200, Base64.getEncoder().encodeToString(link.toByteArray()).chunked(12).joinToString("\r\n"))
+        val lines = Manual.fetchSubscription(address, listOf(Manual.parseServer(link)))
+        assertEquals("Already saved", lines.single().problem)
+    }
+
+    @Test fun aSubscriptionSkipsTheNotesPanelsAddToTheList() = runBlocking {
+        val list = "#profile-title: Work\n//profile-update-interval: 12\n$link\n"
+        for (body in listOf(list, Base64.getEncoder().encodeToString(list.toByteArray()))) {
+            answer(200, body)
+            val line = Manual.fetchSubscription(address, emptyList()).single()
+            assertEquals("one.test", line.server?.relay?.server)
+            assertEquals(3, line.number)
+        }
+    }
+
+    @Test fun aSubscriptionAcceptsOnlyAListOfLinksWithinTheLimits() = runBlocking {
+        suspend fun refused(body: String, why: String) {
+            answer(200, body)
+            assertEquals(why, runCatching { Manual.fetchSubscription(address, emptyList()) }.exceptionOrNull()?.message)
+        }
+        for (body in listOf("<html>private</html>", "proxies:\n  - name: private", """{"outbounds":[]}""", "[Interface]\nPrivateKey = private", "private")) {
+            refused(body, "Expected a list of server links, one per line or in Base64.")
+        }
+        refused("\r\n ", "The server list is empty.")
+        refused("$link\n".repeat(51), "You can import up to 50 server links at a time.")
+        refused("x".repeat(2 * 50 * 8192 + 1), "The server list is too large.")
+    }
+
+    @Test fun aSubscriptionNeverFollowsRedirectsOrNestedAddressesOrQuotesFailures() = runBlocking {
+        answer(200, "$address\n$link?insecure=private")
+        val rows = Manual.fetchSubscription(address, emptyList())
+        assertEquals(listOf("Enter a subscription address on its own.", "insecure isn't supported. Use a link with certificate checks."), rows.map { it.problem })
+        assertEquals(1, opened.size)
+        suspend fun error() = runCatching { Manual.fetchSubscription(address, emptyList()) }.exceptionOrNull()?.message
+        answer(302, "private")
+        assertEquals("This address redirects. Use the final HTTPS address.", error())
+        assertFalse(opened.last().instanceFollowRedirects)
+        assertEquals(2, opened.size)
+        answer(403, "private")
+        assertEquals("Couldn't get the server list (error 403).", error())
+        Http.open = { throw IllegalArgumentException(it.toString()) }
+        assertEquals("Couldn't get the server list. Check the address and your connection.", error())
+    }
+
+    @Test fun cancellingTheListDisconnectsWhileWaitingForTheReply() = runBlocking {
+        val waiting = CompletableDeferred<Unit>()
+        val closed = CountDownLatch(1)
+        Http.open = { url -> object : FakeHttps(url, 200, link) {
+            override fun getResponseCode(): Int {
+                waiting.complete(Unit)
+                check(closed.await(10, TimeUnit.SECONDS))
+                return 200
+            }
+            override fun disconnect() { closed.countDown() }
+        } }
+        val job = launch { Manual.fetchSubscription(address, emptyList()); fail() }
+        withTimeout(5_000) { waiting.await() }
+        job.cancelAndJoin()
+        assertTrue(closed.await(2, TimeUnit.SECONDS))
+    }
 
     /** A redirect is never followed, so a credential header can't travel to the host it names. */
     @Test fun redirectsAreNotFollowed() {
