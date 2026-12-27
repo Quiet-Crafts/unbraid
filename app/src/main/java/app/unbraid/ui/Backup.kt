@@ -538,10 +538,10 @@ private fun Confirm(ui: Ui, flow: BackupFlow) {
     val canKeep = flow.keepable == true
     Text("Restore this backup?", style = Type.title)
     Text("Saved on $date${c.app.takeIf { it.isNotEmpty() }?.let { " by unbraid $it" }.orEmpty()}: ${count(b.routes.size, "route")}, " +
-        "${count(b.apps.size, "app choice")}, ${websites(b)}${count(b.profiles.size, "profile")}, ${count(b.servers.size, "own server")}.", style = Type.sub)
+        "${count(appChoices(b), "app choice")}, ${websites(b)}${count(b.profiles.size, "profile")}, ${count(b.servers.size, "own server")}.", style = Type.sub)
     // With the setup in use kept, its routes and own servers stay: what goes is the rest.
     if (!here.untouched) Text(if (canKeep && flow.keep) "It replaces your profiles, favourites and settings on this phone." else "It replaces what is on this phone now: ${count(here.routes.size, "route")}, " +
-        "${count(here.apps.size, "app choice")}, ${websites(here)}${count(here.profiles.size, "profile")}, ${count(here.servers.size, "own server")}, your favourites and settings.", style = Type.sub)
+        "${count(appChoices(here), "app choice")}, ${websites(here)}${count(here.profiles.size, "profile")}, ${count(here.servers.size, "own server")}, your favourites and settings.", style = Type.sub)
     Text("Your sign-ins to providers, Tailscale and NetBird stay as they are." + (flow.signIns(b)?.let { " What goes through $it stays blocked until you sign in." } ?: ""), style = Type.caption, color = Ink.dim)
     sharedSitesNote(c.droppedSharedSites)?.let { Text(it, style = Type.caption, color = Ink.bad) }
     missingConfigNote(c.keys, flow.missing)?.let { Text(it, style = Type.caption, color = Ink.bad) }
@@ -606,6 +606,9 @@ fun homeNote(keys: Boolean, backupHas: Boolean) = when {
     backupHas -> "Your home WireGuard is replaced by the one in this backup."
     else -> "Your home WireGuard on this phone is removed: this backup has none."
 }
+
+/** One choice per app and profile. A setup in use outside the saved profiles counts once too. */
+internal fun appChoices(s: Setup) = s.saved.sumOf { it.apps.size } + if (s.loose) s.apps.size else 0
 
 /** The websites of [s], every profile's too, for a list of what a setup holds: "3 websites, " or nothing. */
 private fun websites(s: Setup) = (s.sites.keys + s.profiles.flatMap { it.sites.keys }).size.takeIf { it > 0 }?.let { count(it, "website") + ", " }.orEmpty()
