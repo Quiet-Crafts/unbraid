@@ -1,0 +1,120 @@
+Changes to wireguard-go v0.0.8-0.20261125120826-afd160a056dc (MIT), made by the unbraid authors on 2026-12-27:
+Check the handshake state and index under the write lock.
+
+diff --git a/device/duplicate_response_test.go b/device/duplicate_response_test.go
+new file mode 100644
+index 0000000..14d1342
+--- /dev/null
++++ b/device/duplicate_response_test.go
+@@ -0,0 +1,77 @@
++package device
++
++import (
++	"sync"
++	"testing"
++)
++
++// Two in-memory peers with no TUN, sockets, timers or receive loops.
++func handshakePair(t *testing.T) (*Peer, *Peer) {
++	t.Helper()
++	newSide := func() *Device {
++		d := &Device{log: NewLogger(LogLevelSilent, "")}
++		d.indexTable.Init()
++		d.peers.keyMap = make(map[NoisePublicKey]*Peer)
++		sk, err := newPrivateKey()
++		if err != nil {
++			t.Fatal(err)
++		}
++		if err := d.SetPrivateKey(sk); err != nil {
++			t.Fatal(err)
++		}
++		return d
++	}
++	a, b := newSide(), newSide()
++	add := func(local, remote *Device) *Peer {
++		p, err := local.NewPeer(remote.staticIdentity.publicKey)
++		if err != nil {
++			t.Fatal(err)
++		}
++		p.isRunning.Store(true)
++		return p
++	}
++	return add(a, b), add(b, a)
++}
++
++// A response can arrive over both direct UDP and DERP.
++func acceptCopies(t *testing.T, consume func() *Peer) {
++	t.Helper()
++	var wg sync.WaitGroup
++	var accepted [16]*Peer
++	start := make(chan struct{})
++	for i := range accepted {
++		wg.Go(func() {
++			<-start
++			accepted[i] = consume()
++		})
++	}
++	close(start)
++	wg.Wait()
++	count := 0
++	for _, p := range accepted {
++		if p != nil {
++			count++
++		}
++	}
++	if count != 1 {
++		t.Fatalf("accepted %d copies, want 1", count)
++	}
++}
++
++func TestDuplicateHandshakeResponse(t *testing.T) {
++	for range 5 {
++		a, b := handshakePair(t)
++		init, err := a.device.CreateMessageInitiation(a)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if b.device.ConsumeMessageInitiation(init, nil) != b {
++			t.Fatal("initiation rejected")
++		}
++		response, err := b.device.CreateMessageResponse(b)
++		if err != nil {
++			t.Fatal(err)
++		}
++		acceptCopies(t, func() *Peer { return a.device.ConsumeMessageResponse(response) })
++	}
++}
+diff --git a/device/noise-protocol.go b/device/noise-protocol.go
+index d72bb25..254ad50 100644
+--- a/device/noise-protocol.go
++++ b/device/noise-protocol.go
+@@ -607,17 +607,24 @@ func (device *Device) ConsumeMessageResponse(msg *MessageResponse) *Peer {
+ 
+ 	handshake.mutex.Lock()
+ 
+-	handshake.hash = hash
+-	handshake.chainKey = chainKey
+-	handshake.remoteIndex = msg.Sender
+-	handshake.state = handshakeResponseConsumed
++	// A duplicate response or a new initiation may have advanced the
++	// handshake since the read lock was released.
++	peer := lookup.peer
++	if handshake.state == handshakeInitiationCreated && handshake.localIndex == msg.Receiver {
++		handshake.hash = hash
++		handshake.chainKey = chainKey
++		handshake.remoteIndex = msg.Sender
++		handshake.state = handshakeResponseConsumed
++	} else {
++		peer = nil
++	}
+ 
+ 	handshake.mutex.Unlock()
+ 
+ 	setZero(hash[:])
+ 	setZero(chainKey[:])
+ 
+-	return lookup.peer
++	return peer
+ }
+ 
+ /* Derives a new keypair from the current handshake state
