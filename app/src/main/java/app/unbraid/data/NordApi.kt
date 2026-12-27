@@ -59,7 +59,11 @@ object NordApi {
             loc.group?.let { add("filters[servers_groups][identifier]" to it) }
             add("limit" to "$limit")
         }.joinToString("&") { (k, v) -> Http.enc(k) + "=" + v }
-        return parseServers(get("/servers/recommendations?$q"), tech == "wireguard_udp")
+        val body = get("/servers/recommendations?$q")
+        return parseServers(body, tech == "wireguard_udp").also {
+            // Only an empty reply confirms that this group has no servers here.
+            if (it.isEmpty() && json.parseToJsonElement(body).jsonArray.isNotEmpty()) throw Addr.unexpected("NordVPN")
+        }
     }
 
     private fun query(vararg pairs: Pair<String, String?>) =
@@ -101,16 +105,31 @@ object NordApi {
     internal fun hostnames(body: String): Set<String> =
         json.parseToJsonElement(body).jsonArray.mapNotNull { it.jsonObject["hostname"]?.jsonPrimitive?.content }.toSet()
 
-    /**
-     * Country codes with servers in a specialty [group]. `/servers/recommendations` is distance-sorted and cuts a long
-     * list short (P2P came back as 4 countries); the full `/servers` list with two fields is complete and small.
-     */
-    fun groupCountries(group: String, tech: String): Set<String> =
-        countryCodes(groupServers(group, tech, "locations.country.code", "hostname"))
+    class GroupPlaces(val cities: Map<String, Set<String>>, val hosts: Set<String>) {
+        fun countries(all: List<Country>) = all.mapNotNull { c ->
+            val names = cities[c.code] ?: return@mapNotNull null
+            c.copy(cities = c.cities.filter { it.name in names })
+        }
+    }
 
-    internal fun countryCodes(body: String): Set<String> = json.parseToJsonElement(body).jsonArray.flatMap { e ->
-        (e.jsonObject["locations"] as? JsonArray).orEmpty().mapNotNull { it.jsonObject["country"]?.jsonObject?.get("code")?.jsonPrimitive?.content }
-    }.toSet()
+    /** Recommendations cut the list short. The full list also identifies pins saved before favourites kept the group. */
+    fun groupPlaces(group: String, tech: String) =
+        parseGroup(groupServers(group, tech, "locations.country.code", "locations.country.city.name", "hostname"))
+
+    internal fun parseGroup(body: String): GroupPlaces {
+        val cities = mutableMapOf<String, MutableSet<String>>()
+        val hosts = mutableSetOf<String>()
+        for (row in json.parseToJsonElement(body).jsonArray) {
+            row.jsonObject["hostname"]?.jsonPrimitive?.content?.let { hosts.add(it) }
+            for (location in (row.jsonObject["locations"] as? JsonArray).orEmpty()) {
+                val country = location.jsonObject["country"] as? JsonObject ?: continue
+                val code = country["code"]?.jsonPrimitive?.content ?: continue
+                val names = cities.getOrPut(code) { mutableSetOf() }
+                (country["city"] as? JsonObject)?.get("name")?.jsonPrimitive?.content?.let { names.add(it) }
+            }
+        }
+        return GroupPlaces(cities, hosts)
+    }
 
     /**
      * The servers of the account's active Dedicated IP services, as nordvpn-linux does it (daemon/serverpicker/dip.go):

@@ -73,7 +73,10 @@ object Nord : Provider {
             // One of the three least loaded, not always the first: Nord gives an account one WireGuard key for every
             // device, and two devices with one key on one server knock each other off. Every device at the same
             // place (and Nord's own apps) is told the same first choice.
-            else NordApi.recommend(loc, tech = tech).randomOrNull() ?: throw IOException("No NordVPN server for ${loc.label}")
+            else NordApi.recommend(loc, tech = tech).randomOrNull() ?: run {
+                if (loc.group != null && loc.group != "legacy_standard") throw Unsupported("No NordVPN server for ${loc.label} in this group. Choose another location")
+                throw IOException("No NordVPN server for ${loc.label}")
+            }
         Addr.usable(sv)
         if (tech == "wireguard_udp") return WgLink(sv, peer(sv, a.key))
         // OpenVPN: Nord publishes one profile per server; the login is the account's service credentials.
@@ -103,9 +106,9 @@ object Nord : Provider {
             ?: throw if (host in l.named) IOException("NordVPN sent details for $name this phone can't use. Try again later.") else NoLongerOffered(this, " in this server group")
     } ?: this
 
-    /** Country codes that have servers in a specialty [group] (P2P, Double VPN, Onion…). */
-    fun groupCountries(group: String): Set<String> =
-        NordApi.groupCountries(group, if (group in openVpnOnly) "openvpn_udp" else "wireguard_udp")
+    /** Places with servers in a specialty [group] (P2P, Double VPN, Onion…). */
+    fun groupPlaces(group: String) =
+        NordApi.groupPlaces(group, if (group in openVpnOnly) "openvpn_udp" else "wireguard_udp")
 
     /**
      * The servers of the account's own Dedicated IP, narrowed to [loc]'s country. An account without one is told so; one

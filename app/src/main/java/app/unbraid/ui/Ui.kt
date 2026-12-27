@@ -52,6 +52,7 @@ import app.unbraid.data.asFavourite
 import app.unbraid.data.favKey
 import app.unbraid.data.ident
 import app.unbraid.data.Nord
+import app.unbraid.data.NordApi
 import app.unbraid.data.Provider
 import app.unbraid.data.Providers
 import app.unbraid.data.Prefs
@@ -1153,11 +1154,11 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         }.onFailure { e -> fetches.update { it + (provider to Fetch.Failed(Http.explainList(e, p.name))) } }
     }
 
-    private val groupCountries = mutableMapOf<String, Set<String>>()
+    private val groupPlaces = mutableMapOf<String, NordApi.GroupPlaces>()
 
     /** Countries offering a Nord specialty group; null if unknown (offline). */
-    suspend fun nordGroupCountries(group: String): Set<String>? = groupCountries[group] ?: withContext(Dispatchers.IO) {
-        runCatching { Nord.groupCountries(group) }.getOrNull()?.also { groupCountries[group] = it }
+    suspend fun nordGroupPlaces(group: String): NordApi.GroupPlaces? = groupPlaces[group] ?: withContext(Dispatchers.IO) {
+        runCatching { Nord.groupPlaces(group) }.getOrNull()?.also { groupPlaces[group] = it }
     }
 
 

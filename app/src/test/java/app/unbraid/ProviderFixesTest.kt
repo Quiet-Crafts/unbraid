@@ -3,6 +3,8 @@ package app.unbraid
 import android.os.SystemClock
 import app.unbraid.data.AirVpn
 import app.unbraid.data.Catalog
+import app.unbraid.data.City
+import app.unbraid.data.Country
 import app.unbraid.data.DISGUISE_OPT
 import app.unbraid.data.ExpressVpn
 import app.unbraid.data.Http
@@ -29,6 +31,7 @@ import app.unbraid.data.WgPeer
 import app.unbraid.data.asFavourite
 import app.unbraid.data.favKey
 import app.unbraid.ui.matchesNordGroup
+import app.unbraid.ui.savedP2pPins
 import app.unbraid.vpn.LinkPicker
 import app.unbraid.vpn.blockedText
 import app.unbraid.vpn.retryNeeded
@@ -263,8 +266,49 @@ class ProviderFixesTest {
     // ---- NordVPN
 
     @Test fun groupCountriesAreReadFromTheFullServerList() {
-        val body = """[{"hostname":"a","locations":[{"country":{"code":"US"}}]},{"hostname":"b","locations":[{"country":{"code":"NL"}}]},{"hostname":"c","locations":[{"country":{"code":"US"}}]}]"""
-        assertEquals(setOf("US", "NL"), NordApi.countryCodes(body))
+        val body = """[{"hostname":"a","locations":[{"country":{"code":"US","city":{"name":"East"}}}]},
+            {"hostname":"b","locations":[{"country":{"code":"NL"}}]},
+            {"hostname":"c","locations":[{"country":{"code":"US","city":{"name":"West"}}}]}]"""
+        val group = NordApi.parseGroup(body)
+        val us = Country(1, "USA", "US", 3, listOf(City(1, "East"), City(2, "West"), City(3, "North")))
+        val nl = Country(2, "Netherlands", "NL", 1)
+        assertEquals(listOf(us.copy(cities = us.cities.take(2)), nl), group.countries(listOf(us, nl, us.copy(code = "CA"))))
+        val loc = Location("nord", countryCode = "US", city = "East")
+        assertTrue(matchesNordGroup(loc, "legacy_double_vpn", group))
+        assertFalse(matchesNordGroup(loc.copy(city = "North"), "legacy_double_vpn", group))
+        assertFalse(matchesNordGroup(loc.copy(countryCode = "NL"), "legacy_double_vpn", group))
+        val old = loc.copy(pinned = Server("Old", "a", "", "", 0))
+        assertTrue(matchesNordGroup(old, "legacy_double_vpn", group))
+        assertFalse(matchesNordGroup(old.copy(pinned = Server("Other", "d", "", "", 0)), "legacy_double_vpn", group))
+    }
+
+    @Test fun aSavedCityNeedsAServerInTheSelectedNordGroup() {
+        val original = Http.open
+        Http.open = { u -> FakeHttps(u, 200, "[]") }
+        try {
+            val loc = Location("nord", 1, "US", "USA", 2, "West", group = "legacy_double_vpn")
+            val blob = NordApi.json.encodeToString(Nord.Account.serializer(), Nord.Account("t", priv))
+            try { Nord.connect(loc, blob); fail() } catch (e: app.unbraid.data.Unsupported) {
+                assertTrue("West" in e.message.orEmpty())
+            }
+        } finally { Http.open = original }
+    }
+
+    @Test fun aNordGroupCanKeepItsTunnelWhenNoRecommendationIsUsable() {
+        val route = Route("p2p", Location("nord", 1, "US", "USA", 2, "West", group = "legacy_p2p"))
+        val setup = Setup(routes = listOf(route), defaultRoute = route.id)
+        val server = Server("Test", "test1.nordvpn.com", "203.0.113.1", key1, 0)
+        val cached = WgLink(server, Nord.peer(server, priv))
+        val blob = NordApi.json.encodeToString(Nord.Account.serializer(), Nord.Account("t", priv))
+        fun pick() = LinkPicker.pick(setup, emptyMap(), null, emptyMap(), mapOf("nord" to blob),
+            mapOf(LinkPicker.cacheKey(route) to cached)) { Nord }
+        val original = Http.open
+        try {
+            Http.open = { u -> FakeHttps(u, 200, """[{"name":"Test","hostname":"test1.nordvpn.com","station":"203.0.113.1"}]""") }
+            assertEquals(cached, pick().links[route.id])
+            Http.open = { u -> FakeHttps(u, 200, "[ ]") }
+            assertTrue(pick().blocked[route.id] is app.unbraid.data.Unsupported)
+        } finally { Http.open = original }
     }
 
     @Test fun dedicatedServersComeFromTheAccountsOwnService() {
@@ -324,20 +368,38 @@ class ProviderFixesTest {
         } finally { Http.open = original }
     }
 
+    @Test fun knownP2pStarsStayAvailableWhenTheGroupListIsDown() {
+        fun star(name: String) = Location("nord", group = "legacy_p2p",
+            pinned = Server(name, "$name.nordvpn.com", "203.0.113.1", key1, 0))
+        val tagged = star("one")
+        val route = star("two")
+        val old = route.copy(group = null)
+        val tcp = tagged.copy(pinned = Server("tcp", "tcp.nordvpn.com", "203.0.113.2", "", 0))
+        val s = Setup(routes = listOf(Route("r", route)), favorites = listOf(tagged, old, tcp, star("unknown").copy(group = null),
+            route.copy(group = "legacy_standard"), app.unbraid.data.Backup.bare(star("bare")), tagged.copy(pinned = null)))
+        assertEquals(listOf(tagged, old), savedP2pPins(s, null))
+        assertEquals(listOf(tagged, old, tcp), savedP2pPins(s, "openvpn_tcp"))
+        assertEquals(listOf(tagged), savedP2pPins(s.copy(routes = emptyList()), null))
+        val empty = NordApi.parseGroup("[]")
+        assertFalse(matchesNordGroup(tagged, "legacy_p2p", empty))
+        assertFalse(matchesNordGroup(old, "legacy_p2p", empty))
+    }
+
     @Test fun nordPinnedFavouritesUseTheGroupFilter() {
         val pin = Server("Test", "test1.nordvpn.com", "203.0.113.1", "", 0)
         val standard = Location("nord", 153, "NL", protocol = "openvpn_udp", pinned = pin)
         val saved = standard.asFavourite()
-        assertTrue(matchesNordGroup(saved, null))
+        assertTrue(matchesNordGroup(saved, null, null))
         assertEquals(standard.favKey(), saved.favKey())
         val original = Http.open
         try {
             for (group in Nord.openVpnOnly) {
                 val loc = standard.copy(group = group)
                 val fav = loc.asFavourite()
-                assertFalse(matchesNordGroup(saved, group))
-                assertFalse(matchesNordGroup(fav, null))
-                assertTrue(matchesNordGroup(fav, group))
+                val places = NordApi.GroupPlaces(emptyMap(), setOf(pin.host))
+                assertFalse(matchesNordGroup(saved, group, places))
+                assertFalse(matchesNordGroup(fav, null, null))
+                assertTrue(matchesNordGroup(fav, group, places))
                 assertTrue(saved.favKey() != fav.favKey())
                 assertTrue(LinkPicker.goneKey(standard) != LinkPicker.goneKey(loc))
                 val r = Route("pin", loc)

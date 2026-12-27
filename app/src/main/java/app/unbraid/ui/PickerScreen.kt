@@ -87,6 +87,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.unbraid.data.Addr
 import app.unbraid.data.City
 import app.unbraid.data.Country
 import app.unbraid.data.Location
@@ -94,8 +95,11 @@ import app.unbraid.data.DIRECT
 import app.unbraid.data.favKey
 import app.unbraid.data.ident
 import app.unbraid.data.Nord
+import app.unbraid.data.NordApi
 import app.unbraid.data.Providers
 import app.unbraid.data.Server
+import app.unbraid.data.Setup
+import app.unbraid.data.validWgKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -148,8 +152,26 @@ internal fun ticked(current: Location?, l: Location) = current != null && !stale
 internal fun toSave(picked: Location) =
     picked.copy(pinned = picked.pinned?.takeIf { picked.provider != "nord" || picked.protocol != null || it.publicKey.isNotEmpty() || it.ip.isEmpty() })
 
-internal fun matchesNordGroup(saved: Location, group: String?) =
-    saved.provider != "nord" || saved.pinned == null || nordOpening(saved).first == group
+internal fun matchesNordGroup(saved: Location, group: String?, places: NordApi.GroupPlaces?): Boolean {
+    if (saved.provider != "nord") return true
+    if (group == null) return saved.pinned == null || nordOpening(saved).first == null
+    if (places == null) return false
+    val pin = saved.pinned
+    if (pin != null) return (saved.group == null || saved.group == group) && pin.host in places.hosts
+    val cities = places.cities[saved.countryCode ?: return true] ?: return false
+    return saved.city == null || saved.city in cities
+}
+
+/** A P2P pin can connect from saved details. Older stars need a saved P2P route to identify the group. */
+internal fun savedP2pPins(s: Setup, protocol: String?): List<Location> {
+    val hosts = s.routes.filter { !it.imported && it.loc.provider == "nord" && it.loc.group == "legacy_p2p" }
+        .mapNotNull { it.loc.pinned?.host }.toSet()
+    return s.favorites.filter { f ->
+        val pin = f.pinned ?: return@filter false
+        f.provider == "nord" && !stale(f) && (f.group == "legacy_p2p" || f.group == null && pin.host in hosts) &&
+            Addr.server(pin.ip) && (protocol?.startsWith("openvpn") == true || validWgKey(pin.publicKey))
+    }.distinctBy { it.favKey() }
+}
 
 internal fun favouriteForPicker(saved: Location, group: String?, protocol: String?): Location {
     val source = when {
@@ -301,14 +323,25 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     var mine by rememberSaveable { mutableStateOf(route?.imported == true || provider == null && (setup.tailscale || setup.home.netbirdReady || setup.servers.isNotEmpty())) }
     var allOpen by rememberSaveable { mutableStateOf(false) }
     var sheet by rememberSaveable { mutableStateOf<String?>(null) } // "options" or "c:<country id>"
-    // Specialty groups exist in a few countries only: list just those.
-    val allowed by produceState<Set<String>?>(null, provider, group) {
-        value = if (provider == "nord" && group != null && group != "legacy_standard") ui.nordGroupCountries(group) else null
+    val specialty = group?.takeIf { provider == "nord" && it != "legacy_standard" }
+    var retryGroup by remember(specialty) { mutableStateOf(0) }
+    var allowed by remember(specialty, retryGroup) { mutableStateOf<NordApi.GroupPlaces?>(null) }
+    var groupFailed by remember(specialty, retryGroup) { mutableStateOf(false) }
+    LaunchedEffect(specialty, retryGroup) {
+        if (specialty != null) {
+            allowed = ui.nordGroupPlaces(specialty)
+            groupFailed = allowed == null
+        }
     }
-    val countries = remember(catalog, allowed) { allowed?.let { a -> catalog.filter { it.code in a } } ?: catalog }
+    val countries = remember(catalog, specialty, allowed) {
+        if (specialty == null) catalog else allowed?.countries(catalog).orEmpty()
+    }
+    val savedPins = if (groupFailed && group == "legacy_p2p") remember(setup.favorites, setup.routes, protocol) {
+        savedP2pPins(setup, protocol)
+    } else null
     val tint = Ink.route(route?.hue ?: 0)
-    LaunchedEffect(provider, protonCatalogue, browsingDirect, countries.isEmpty(), catalogsRead) {
-        if (!browsingDirect && (proton == null || protonCatalogue) && catalogsRead && provider != null && countries.isEmpty()) ui.refreshCountries(provider)
+    LaunchedEffect(provider, protonCatalogue, browsingDirect, catalog.isEmpty(), catalogsRead) {
+        if (!browsingDirect && (proton == null || protonCatalogue) && catalogsRead && provider != null && catalog.isEmpty()) ui.refreshCountries(provider)
     }
     val hasLoad = browsingDirect || Providers.get(provider.orEmpty())?.hasLoad == true
     var closed by remember { mutableStateOf(false) } // a second tap while the picker closes must not run the action again
@@ -341,9 +374,9 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     }
     val query = q.trim()
     fun hit(s: String) = query.isEmpty() || s.contains(query, ignoreCase = true)
-    val ownFavs = remember(setup.favorites, provider, protonSettings, group, protonUpdates, directCountries) {
+    val ownFavs = remember(setup.favorites, provider, protonSettings, group, allowed, protonUpdates, directCountries) {
         setup.favorites.filter {
-            it.provider == provider && !stale(it) && matchesNordGroup(it, group) && (proton == null ||
+            it.provider == provider && !stale(it) && matchesNordGroup(it, group, allowed) && (proton == null ||
                 protonSettings?.let { account -> proton.favouriteAvailable(it, account, protonGroup) } == true)
         }.distinctBy { it.favKey() }
     }
@@ -459,12 +492,17 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         if (countries.isEmpty() && protonCountries == null) {
             if (!catalogsRead) return // the saved list is still being read: nothing to say yet
             item(key = "empty") {
-                val (text, retry) = noLocations(catalog.isNotEmpty(), fetches[provider], groupLabel)
+                val (text, retry) = when {
+                    groupFailed -> "Couldn't load $groupLabel locations." to true
+                    specialty != null && allowed == null -> "Loading locations…" to false
+                    else -> noLocations(catalog.isNotEmpty(), fetches[provider], groupLabel)
+                }
                 Column(Modifier.padding(horizontal = 24.dp, vertical = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
                     Text(text, style = Type.sub, color = Ink.dim)
-                    if (retry) Secondary("Retry", { ui.refreshCountries(provider) }, Modifier.padding(top = 8.dp))
+                    if (retry) Secondary("Retry", { if (groupFailed) retryGroup++ else ui.refreshCountries(provider) }, Modifier.padding(top = 8.dp))
                 }
             }
+            if (savedPins != null) favorites(savedPins.filter { hit(it.label) })
             return
         }
         item(key = "fastest") {
@@ -731,7 +769,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     ) {
         if (query.isEmpty()) direct()
         when {
-            !mine && directUnavailable -> locations()
+            !mine && (directUnavailable || savedPins != null) -> locations()
             query.isNotEmpty() -> results()
             mine -> myServers()
             provider == null -> noProvider()
