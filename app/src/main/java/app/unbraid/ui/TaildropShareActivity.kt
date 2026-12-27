@@ -80,7 +80,9 @@ internal class ShareModel : ViewModel() {
                 !taken.clean -> problem = ShareProblem.CannotRead
                 else -> {
                     val read = TaildropShare.load(ctx, taken)
-                    if (read == null) problem = ShareProblem.CannotRead else items = read
+                    if (read != null) items = read
+                    else if (TaildropShare.gateNow(ctx) != ShareGate.Ready) started = false // Tailscale reloaded between two files: asks again
+                    else problem = ShareProblem.CannotRead
                 }
             }
         }
@@ -164,6 +166,7 @@ private fun ShareScreen(model: ShareModel, intent: Intent, openApp: () -> Unit, 
         running -> Sending(model, close)
         gate != ShareGate.Ready -> Gated(gate, openApp, close)
         model.problem != null -> model.problem!!.let { TaildropShare.problemText(it).let { (t, s) -> Notice(t, s, "Close", close) } }
+        dir?.self == null -> Gated(ShareGate.Starting, openApp, close)
         model.items == null -> Notice("Reading the files", "One moment.", null, close)
         else -> Picker(model, model.items!!, dir, close)
     }

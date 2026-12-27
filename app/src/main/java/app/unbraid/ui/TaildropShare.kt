@@ -109,7 +109,7 @@ internal object TaildropShare {
     private const val READ_SECONDS = 15L
 
     private fun read(app: Context, taken: TaildropIntake.Taken, signal: android.os.CancellationSignal): List<ShareItem>? {
-        val raw = taken.uris.mapIndexed { i, text ->
+        return taken.uris.mapIndexed { i, text ->
             val uri = Uri.parse(text)
             if (Thread.interrupted() || signal.isCanceled) return null
             // Asked again for every file: the share may have stopped being allowed since the screen opened.
@@ -124,11 +124,8 @@ internal object TaildropShare {
                     }
                 }
             } catch (_: Exception) { return null }
-            Triple(uri, TaildropIntake.name(name, i), TaildropIntake.size(size))
+            ShareItem(uri, TaildropIntake.name(name, i), TaildropIntake.size(size))
         }
-        val senderId = UnbraidVpn.tsDevices.flow.value?.self?.id ?: return null
-        val names = TaildropIntake.unique(raw.map { it.second }, senderId)
-        return raw.mapIndexed { i, t -> ShareItem(t.first, names[i], t.third) }
     }
 
     /** The sources a send streams: the grant is asked again at the moment each file is opened. */

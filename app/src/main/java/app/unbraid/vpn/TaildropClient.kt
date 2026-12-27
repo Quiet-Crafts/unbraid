@@ -66,8 +66,13 @@ class TaildropClient(
         if (!perm.allowed) return SendRefusal.Off
         if (perm.generation != seen) return SendRefusal.Stale
         if (!engineUp()) return SendRefusal.NotRunning
-        val device = TsDevices.sendTarget(directory(), peer) ?: return SendRefusal.NoTarget
+        val dir = directory()
+        val sender = dir?.self ?: return SendRefusal.NotRunning
+        val device = TsDevices.sendTarget(dir, peer) ?: return SendRefusal.NoTarget
         if (sources.isEmpty() || sources.any { !TaildropNames.ok(it.name) }) return SendRefusal.BadFiles
+        // A reload can clear the sender ID while Android is reading the file names.
+        val names = try { TaildropIntake.unique(sources.map { it.name }, sender.id) } catch (_: IllegalArgumentException) { return SendRefusal.BadFiles }
+        val files = sources.mapIndexed { i, source -> TaildropSource(names[i], source.size, source.open) }
         val job: TaildropSendJob
         var finishing: () -> Unit = {}
         synchronized(lock) {
@@ -75,16 +80,16 @@ class TaildropClient(
             if (active?.live == true) return SendRefusal.Busy
             val token = tokens.getAndIncrement()
             onToken(token)
-            val label = sources.first().name
+            val label = files.first().name
             latest = token
             activeGen = perm.generation
-            val note = { s: SendState -> progress.update { cur -> if (latest == token) SendProgress(token, s, label, device.name, sources.size, device.id) else cur } }
+            val note = { s: SendState -> progress.update { cur -> if (latest == token) SendProgress(token, s, label, device.name, files.size, device.id) else cur } }
             var mineWire: TaildropWire? = null
             lateinit var self: TaildropSendJob
             // The job's own command client lets go (once), and retirement waits for a drop that already began: letGo is taken first.
             val release = { synchronized(letGo) { val w = synchronized(lock) { mineWire.also { if (wire === it) wire = null } }; runCatching { w?.disconnect() } }; Unit }
             job = TaildropSendJob(
-                token, peer, endpoint, sources,
+                token, peer, endpoint, files,
                 { synchronized(lock) { check(gen == mine) { "retired" }; (mineWire ?: OnceWire(newWire()).also { mineWire = it; if (active === self) wire = it }) } },
                 { synchronized(lock) { gen == mine } && permission().let { it.allowed && it.generation == perm.generation } && engineUp() && TsDevices.sendTarget(directory(), peer) != null },
                 chunk, spawn, note,
@@ -97,7 +102,7 @@ class TaildropClient(
                 synchronized(lock) { if (active === job) active = null }
                 release()
             }
-            progress.value = SendProgress(token, SendState.Sending(0, sources.size, 0, sources.first().size), label, device.name, sources.size, device.id) // shown at once
+            progress.value = SendProgress(token, SendState.Sending(0, files.size, 0, files.first().size), label, device.name, files.size, device.id) // shown at once
         }
         spawn { job.run(); finishing() }
         return null

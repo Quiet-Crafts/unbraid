@@ -67,7 +67,7 @@ class TaildropSendTest {
     }
 
     private fun device(id: String, name: String = "pc", can: Boolean = true) = TsDevice(id, name, null, "100.64.0.2", null, true, false, 0, "linux", can)
-    private val tailnet = TsDirectory(null, listOf(TsOwner("ana", listOf(device("d1", "Ana's phone"), device("d2", "nas", can = false)))), null)
+    private val tailnet = TsDirectory(device("phone"), listOf(TsOwner("ana", listOf(device("d1", "Ana's phone"), device("d2", "nas", can = false)))), null)
 
     private class Rig(dir: TsDirectory?) {
         @Volatile var perm = TaildropSnapshot(true, 1)
@@ -113,7 +113,7 @@ class TaildropSendTest {
         // A picker's proof from before a revocation is never reused.
         rig().apply { perm = TaildropSnapshot(true, 2); assertEquals(SendRefusal.Stale, refused(this, seen = 1)); noWork(this) }
         rig().apply { up = false; assertEquals(SendRefusal.NotRunning, refused(this)); noWork(this) }
-        rig().apply { directory = null; assertEquals(SendRefusal.NoTarget, refused(this)); noWork(this) }
+        rig().apply { directory = null; assertEquals(SendRefusal.NotRunning, refused(this)); noWork(this) }
         rig().apply { assertEquals(SendRefusal.NoTarget, refused(this, "d2")); assertEquals(SendRefusal.NoTarget, refused(this, "gone")); assertEquals(SendRefusal.NoTarget, refused(this, "")); noWork(this) }
         rig().apply { assertEquals(SendRefusal.BadFiles, refused(this, f = emptyList())); assertEquals(SendRefusal.BadFiles, refused(this, f = listOf(src("../x", ByteArray(1))))); noWork(this) }
         // The real switch: with Reach off and only a Tailscale exit, the switch's snapshot is not allowed, so a send is refused.
@@ -139,6 +139,20 @@ class TaildropSendTest {
         until { slow.reading.count == 0L }
         assertEquals(SendRefusal.Busy, busy.client.admit("d1", files, 1))
         busy.client.cancel(token(busy))
+    }
+
+    @Test fun aShareUsesTheSenderIdWhenItReturnsAfterReload() {
+        val r = Rig(tailnet.copy(self = null))
+        val opened = AtomicInteger()
+        val files = List(2) { src("я".repeat(127), byteArrayOf(1), opened = opened) }
+        assertEquals(SendRefusal.NotRunning, r.client.admit("d1", files, 1))
+        assertEquals(0, opened.get())
+        assertTrue(r.wires.isEmpty())
+        r.directory = tailnet
+        assertNull(r.client.admit("d1", files, 1))
+        until("done") { state(r) == SendState.Done }
+        assertEquals(listOf("я".repeat(120), "я".repeat(118) + " (2)"), r.wire().sessions.single().files.map { it.first })
+        assertEquals(2, opened.get())
     }
 
     @Test fun unknownSizeStreamsThroughEachFileBoundary() {
