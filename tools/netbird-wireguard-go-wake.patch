@@ -1,0 +1,54 @@
+Changes to NetBird wireguard-go v0.0.0-20261021152105-0de46b309cdb (MIT), made by the unbraid authors on 2026-12-27:
+Start the endpoint handshake first so its send time suppresses a second one from the keepalive.
+Drop this patch when the engine includes the send order from netbirdio/wireguard-go 823eed75d542.
+
+diff --git a/device/uapi.go b/device/uapi.go
+index a18c0cd..b671ed4 100644
+--- a/device/uapi.go
++++ b/device/uapi.go
+@@ -265,12 +265,12 @@ func (peer *ipcSetPeer) handlePostConfig() {
+ 	}
+ 	if peer.device.isUp() {
+ 		peer.Start()
+-		if peer.pkaOn {
+-			peer.SendKeepalive()
+-		}
+ 		if peer.endpointChanged && peer.needsHandshake() {
+ 			peer.SendHandshakeInitiationOnEndpointChange()
+ 		}
++		if peer.pkaOn {
++			peer.SendKeepalive()
++		}
+ 		peer.SendStagedPackets()
+ 	}
+ }
+diff --git a/device/wake_test.go b/device/wake_test.go
+new file mode 100644
+index 0000000..77d6502
+--- /dev/null
++++ b/device/wake_test.go
+@@ -0,0 +1,24 @@
++package device
++
++import (
++	"testing"
++	"time"
++)
++
++func TestWakeSendsOneInitiation(t *testing.T) {
++	dev, peer := newCappedDevice(t, 64)
++	idle := testEndpoint(t, dev, "127.0.0.1:9")
++	if err := dev.ConfigurePeer(peer.PublicKey(), PeerConfig{Endpoint: idle}); err != nil {
++		t.Fatal(err)
++	}
++	keepalive := 25 * time.Second
++	if err := dev.ConfigurePeer(peer.PublicKey(), PeerConfig{
++		Endpoint:            testEndpoint(t, dev, "127.0.0.1:1"),
++		PersistentKeepalive: &keepalive,
++	}); err != nil {
++		t.Fatal(err)
++	}
++	if got := peer.TxBytes(); got != MessageInitiationSize {
++		t.Fatalf("wake sent %d bytes, want one %d-byte initiation", got, MessageInitiationSize)
++	}
++}
