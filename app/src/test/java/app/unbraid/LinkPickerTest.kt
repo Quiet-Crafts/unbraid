@@ -445,6 +445,23 @@ class LinkPickerTest {
         assertTrue(LinkPicker.leavesDirect(letOut, letOut.copy(home = letOut.home.copy(nbSignInApp = "b")), emptySet()))
     }
 
+    @Test fun websiteChecksDoNotGrowWithTheNumberOfRoutes() {
+        val sites = mapOf("news.example" to "a")
+        fun scans(routes: Set<String>): Int {
+            var count = 0
+            val counted = object : Map<String, String> by sites {
+                override val entries get() = sites.entries.also { count++ }
+            }
+            val old = setup(Route("a", Location("fake")), Route("b", Location("fake"))).copy(apps = mapOf("app" to "a"), sites = counted)
+            val moved = old.copy(apps = mapOf("app" to "b"))
+            assertFalse(LinkPicker.leavesDirect(old, moved, routes))
+            return count
+        }
+        val one = scans(setOf("a"))
+        assertTrue(one > scans(emptySet()))
+        assertEquals(one, scans(setOf("a", "b")))
+    }
+
     /** A site let through under a blocked one is blocked again the moment its own rule goes, with no route in use. */
     @Test fun aRemovedExceptionUnderABlockedSiteAppliesAtOnce() {
         val block = app.unbraid.data.BLOCK

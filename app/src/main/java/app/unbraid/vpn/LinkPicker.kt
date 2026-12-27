@@ -369,10 +369,13 @@ object LinkPicker {
         old.prefs.lan && !new.prefs.lan || !old.prefs.blockLan && new.prefs.blockLan || old.prefs.directPing && !new.prefs.directPing ||
         new.apps.any { (pkg, to) -> to == BLOCK && old.apps[pkg] != BLOCK } || new.sites.any { (site, to) -> to == BLOCK && old.sites[site] != BLOCK } || // newly blocked: not a moment longer on what it had
         // So is one let through under a blocked site, once its own rule is gone: the nearest rule above it decides.
-        old.sites.any { (site, to) -> to != BLOCK && site !in new.sites && generateSequence(site) { it.substringAfter('.', "").ifEmpty { null } }.firstNotNullOfOrNull(new.sites::get) == BLOCK } || routes.any { id ->
-        (old.apps.keys + new.apps.keys).any { new.routeOf(it) == id && old.routeOf(it) == DIRECT } || (new.defaultRoute == id && old.defaultRoute == DIRECT) ||
+        old.sites.any { (site, to) -> to != BLOCK && site !in new.sites && generateSequence(site) { it.substringAfter('.', "").ifEmpty { null } }.firstNotNullOfOrNull(new.sites::get) == BLOCK } ||
+        // A home rule applies even with no route in use. Only the checks below need a route.
+        routes.isNotEmpty() && (
+            new.defaultRoute in routes && old.defaultRoute == DIRECT ||
+            (old.apps.keys + new.apps.keys).any { new.routeOf(it) in routes && old.routeOf(it) == DIRECT } ||
             old.sites != new.sites || Sites.applied(old, reported = oldSuffix) != Sites.applied(new, reported = newSuffix)
-    }) // a rule's tunnel is the home's: it leaves Direct with no route in use
+        ))
 
     /** Whether [new] requires a disguise [old] did not for some provider route: the change applies at once, not after the
      *  watcher's debounce, so a plain tunnel never keeps running for that wait. */
