@@ -3,12 +3,10 @@ package app.unbraid.vpn
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
-import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
-import android.net.VpnService
 import android.os.Build
 import android.view.View
 import android.widget.RemoteViews
@@ -303,11 +301,10 @@ object Widgets {
         val d = a.does
         setOnClickPendingIntent(R.id.actionArea, when {
             d == "routes" -> PendingIntent.getActivity(ctx, 4, routesIntent(ctx), PendingIntent.FLAG_IMMUTABLE)
-            // Without VPN consent only the app can ask for it.
-            d == null || VpnService.prepare(ctx) != null -> open
             // A pause drops every connection: asked first, in a window of its own.
             d == "pause" -> PendingIntent.getActivity(ctx, 2, Intent(ctx, app.unbraid.ui.PauseActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-            else -> PendingIntent.getBroadcast(ctx, d.hashCode(), Intent(ctx, StatusWidget.Action::class.java).putExtra("do", d), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            d == "connect" -> PendingIntent.getActivity(ctx, 3, Intent(ctx, app.unbraid.ui.ConnectActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+            else -> open
         })
     }
 
@@ -456,14 +453,7 @@ abstract class GlanceWidget : AppWidgetProvider() {
 }
 
 /** 1x1: the status badge, the profile in use, and one action. */
-class StatusWidget : GlanceWidget() {
-    /** Not exported: only the widgets' own PendingIntents reach it, so no other app can switch the VPN on. */
-    class Action : BroadcastReceiver() {
-        override fun onReceive(ctx: Context, intent: Intent) {
-            if (intent.getStringExtra("do") == "connect") UnbraidVpn.start(ctx)
-        }
-    }
-}
+class StatusWidget : GlanceWidget()
 
 /** 2x2: how many routes work, with the profile in use and Tailscale. */
 class HealthWidget : GlanceWidget()

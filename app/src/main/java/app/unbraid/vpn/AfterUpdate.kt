@@ -9,7 +9,6 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.net.VpnService
 import android.os.Build
 import android.os.Process
 import android.provider.Settings
@@ -79,9 +78,9 @@ object AfterUpdate {
     }
 
     /** What to do once the app was replaced: [onBoot] is the boot the VPN was noted on in, or null when it wasn't on. */
-    fun step(onBoot: Int?, boot: Int, consent: Boolean, end: End) = when {
+    fun step(onBoot: Int?, boot: Int, end: End) = when {
         onBoot == null || onBoot != boot -> Step.None
-        end == End.Updated -> if (consent) Step.Start else Step.Tell
+        end == End.Updated -> Step.Start
         end == End.Unclear -> Step.Tell // never started by itself when the user may have stopped it
         else -> Step.None
     }
@@ -115,13 +114,19 @@ object AfterUpdate {
             .setContentText(text).setContentIntent(tap).setAutoCancel(true).build())
     }
 
-    /**
-     * True once for the tap on [tell]'s notice: the activity is open to every app, so only the token, which no other app
-     * can know, asks it to connect.
-     */
+    // Both activities run in this process. Leave any outstanding notification's tap intact.
+    private var widgetTap: String? = null
+    internal fun widgetConnect(ctx: Context): Intent {
+        val token = java.util.UUID.randomUUID().toString()
+        widgetTap = token
+        return Intent(ctx, MainActivity::class.java).putExtra(EXTRA, token)
+    }
+
+    /** MainActivity is open to every app. Only a token from our widget or notice asks it to connect, once. */
     fun claim(ctx: Context, intent: Intent?): Boolean {
         val sent = intent?.getStringExtra(EXTRA) ?: return false
         intent.removeExtra(EXTRA)
+        if (sent == widgetTap) { widgetTap = null; return true }
         val p = prefs(ctx)
         if (sent != p.getString(TOKEN, null)) return false
         p.edit(commit = true) { remove(TOKEN) }
@@ -144,7 +149,7 @@ object AfterUpdate {
             val end = end(p.getString(RUN, null).takeIf { pid != null }, thisRun, exits, Build.VERSION.SDK_INT, System.currentTimeMillis())
             if (end == End.Alive) return // the VPN already runs again in this process: its note stays
             off(ctx) // the start below notes it again once connected
-            when (step(onBoot, boot(ctx), VpnService.prepare(ctx) == null, end)) {
+            when (step(onBoot, boot(ctx), end)) {
                 Step.None -> Unit
                 Step.Tell -> tell(ctx)
                 Step.Start -> runCatching { UnbraidVpn.startAfterUpdate(ctx) }.onFailure { tell(ctx) }

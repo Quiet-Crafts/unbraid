@@ -8,18 +8,21 @@ import app.unbraid.vpn.AfterUpdate
 import app.unbraid.vpn.AfterUpdate.End
 import app.unbraid.vpn.AfterUpdate.Step
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class AfterUpdateTest {
-    /** Only a VPN that was on in this boot comes back after the app is replaced; without consent the user is told. */
+    @Test fun theUpdateReceiverLeavesVpnConsentToTheUser() {
+        assertFalse(java.io.File("src/main/java/app/unbraid/vpn/AfterUpdate.kt").readText().contains("prepare("))
+    }
+
+    /** Only a VPN that was on in this boot is started after the app is replaced. */
     @Test fun reconnectsOnlyWhatWasOn() {
-        assertEquals(Step.Start, AfterUpdate.step(onBoot = 7, boot = 7, consent = true, end = End.Updated))
-        assertEquals(Step.Tell, AfterUpdate.step(onBoot = 7, boot = 7, consent = false, end = End.Updated))
-        // Turned off, paused or failed before the update: nothing, consent or not.
-        assertEquals(Step.None, AfterUpdate.step(onBoot = null, boot = 7, consent = true, end = End.Updated))
-        assertEquals(Step.None, AfterUpdate.step(onBoot = null, boot = 7, consent = false, end = End.Updated))
+        assertEquals(Step.Start, AfterUpdate.step(onBoot = 7, boot = 7, end = End.Updated))
+        // Turned off, paused or failed before the update: nothing to start.
+        assertEquals(Step.None, AfterUpdate.step(onBoot = null, boot = 7, end = End.Updated))
         // Noted before a reboot (the phone went off with it on): never a start after a later update.
-        assertEquals(Step.None, AfterUpdate.step(onBoot = 6, boot = 7, consent = true, end = End.Updated))
+        assertEquals(Step.None, AfterUpdate.step(onBoot = 6, boot = 7, end = End.Updated))
         assertEquals("unbraid is off after the update. Tap to reconnect.", AfterUpdate.OFF)
     }
 
@@ -42,16 +45,16 @@ class AfterUpdateTest {
     @Test fun forceStopThenUpdateNeverReconnects() {
         val forced = end(listOf(ended(REASON_USER_REQUESTED)), sdk = 34)
         assertEquals(End.UserStopped, forced)
-        assertEquals(Step.None, AfterUpdate.step(onBoot = 7, boot = 7, consent = true, end = forced))
-        assertEquals(Step.None, AfterUpdate.step(7, 7, true, end(listOf(ended(REASON_USER_STOPPED)), 36)))
+        assertEquals(Step.None, AfterUpdate.step(onBoot = 7, boot = 7, end = forced))
+        assertEquals(Step.None, AfterUpdate.step(7, 7, end(listOf(ended(REASON_USER_STOPPED)), 36)))
         // Ended by the update itself: reconnects.
-        assertEquals(Step.Start, AfterUpdate.step(7, 7, true, end(listOf(ended(REASON_PACKAGE_UPDATED)), 34)))
+        assertEquals(Step.Start, AfterUpdate.step(7, 7, end(listOf(ended(REASON_PACKAGE_UPDATED)), 34)))
         // Android 13 records an update and a Force stop alike, and a missing record says nothing: only the notice.
-        assertEquals(Step.Tell, AfterUpdate.step(7, 7, true, end(listOf(ended(REASON_USER_REQUESTED)), 33)))
-        assertEquals(Step.Tell, AfterUpdate.step(7, 7, true, end(emptyList())))
-        assertEquals(Step.Tell, AfterUpdate.step(7, 7, true, end(listOf(ended(REASON_PACKAGE_UPDATED)), marked = null)))
+        assertEquals(Step.Tell, AfterUpdate.step(7, 7, end(listOf(ended(REASON_USER_REQUESTED)), 33)))
+        assertEquals(Step.Tell, AfterUpdate.step(7, 7, end(emptyList())))
+        assertEquals(Step.Tell, AfterUpdate.step(7, 7, end(listOf(ended(REASON_PACKAGE_UPDATED)), marked = null)))
         // It died before the update (a crash) and nothing started it again: it wasn't running, so nothing.
-        assertEquals(Step.None, AfterUpdate.step(7, 7, true, end(listOf(ended(REASON_CRASH)))))
+        assertEquals(Step.None, AfterUpdate.step(7, 7, end(listOf(ended(REASON_CRASH)))))
     }
 
     /**
@@ -61,19 +64,19 @@ class AfterUpdateTest {
      */
     @Test fun aLaterProcessAtTheSameIdNeverReconnects() {
         val ui = ended(REASON_PACKAGE_UPDATED, run = null, ago = 1_000)
-        assertEquals(Step.None, AfterUpdate.step(7, 7, true, end(listOf(ui, ended(REASON_USER_REQUESTED, ago = 600_000)), 34)))
-        assertEquals(Step.Tell, AfterUpdate.step(7, 7, true, end(listOf(ui))))
+        assertEquals(Step.None, AfterUpdate.step(7, 7, end(listOf(ui, ended(REASON_USER_REQUESTED, ago = 600_000)), 34)))
+        assertEquals(Step.Tell, AfterUpdate.step(7, 7, end(listOf(ui))))
         // Another run of the VPN that also noted itself, at the same id: still not the noted run.
-        assertEquals(Step.Tell, AfterUpdate.step(7, 7, true, end(listOf(ended(REASON_PACKAGE_UPDATED, run = "other")))))
+        assertEquals(Step.Tell, AfterUpdate.step(7, 7, end(listOf(ended(REASON_PACKAGE_UPDATED, run = "other")))))
         // The noted run's update record from long ago (its handler never ran): not this update, only the notice.
-        assertEquals(Step.Tell, AfterUpdate.step(7, 7, true, end(listOf(ended(REASON_PACKAGE_UPDATED, ago = AfterUpdate.FRESH + 1)))))
-        assertEquals(Step.Tell, AfterUpdate.step(7, 7, true, end(listOf(ended(REASON_PACKAGE_UPDATED, ago = -60_000)))))
+        assertEquals(Step.Tell, AfterUpdate.step(7, 7, end(listOf(ended(REASON_PACKAGE_UPDATED, ago = AfterUpdate.FRESH + 1)))))
+        assertEquals(Step.Tell, AfterUpdate.step(7, 7, end(listOf(ended(REASON_PACKAGE_UPDATED, ago = -60_000)))))
     }
 
     /** Android's Always-on (or a manual start) already brought it back in this process: no second start, the note stays. */
     @Test fun alreadyRunningAgainIsLeftAlone() {
         val again = end(emptyList(), marked = "receiver")
         assertEquals(End.Alive, again)
-        assertEquals(Step.None, AfterUpdate.step(7, 7, true, again))
+        assertEquals(Step.None, AfterUpdate.step(7, 7, again))
     }
 }

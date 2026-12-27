@@ -4,6 +4,8 @@ import app.unbraid.data.Location
 import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
+import app.unbraid.ui.WidgetStart
+import app.unbraid.ui.widgetStart
 import app.unbraid.vpn.Health
 import app.unbraid.vpn.TsNode
 import app.unbraid.vpn.VpnState
@@ -72,6 +74,34 @@ class WidgetSequencesTest {
         assertTrue(src.contains("getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)"))
         assertTrue(src.contains("setOnClickPendingIntent(android.R.id.background, open)"))
         assertFalse(src.contains("setOnClickPendingIntent(R.id.profile,"))
+    }
+
+    @Test fun connectWaitsForSetupAndUsesTheAppsDisclosure() {
+        fun tap(phase: Phase = Phase.Off, setup: Boolean = true, unreadable: Boolean = false, terms: Boolean = true, disclosed: Boolean = true) =
+            widgetStart(phase, setup, unreadable, terms, disclosed, needsLocal = false)
+        assertEquals(WidgetStart.OpenApp, tap(setup = false))
+        assertEquals(WidgetStart.OpenApp, tap(setup = false, disclosed = false))
+        assertEquals(WidgetStart.OpenApp, tap(terms = false))
+        assertEquals(WidgetStart.ConnectInApp, tap(disclosed = false))
+        assertEquals(WidgetStart.Here, tap())
+        assertEquals(WidgetStart.Here, tap(Phase.Paused, setup = false))
+        assertEquals(WidgetStart.Here, tap(setup = false, unreadable = true))
+    }
+
+    @Test fun aLocalServerUsesTheAppsPermissionQuestionEvenWithVpnConsent() {
+        val route = Route("home", ovpn = app.unbraid.data.OvpnProfile("home", "remote 192.168.1.20 1194"))
+        val setup = Setup(routes = listOf(route), defaultRoute = route.id)
+        val needs = app.unbraid.ui.localNetworkReason(setup) != null
+        assertEquals(WidgetStart.ConnectInApp, widgetStart(Phase.Off, true, false, true, true, needs))
+        assertEquals(WidgetStart.Here, widgetStart(Phase.Off, true, false, true, true, needsLocal = false))
+    }
+
+    @Test fun onlyAConnectOrResumeTapAsksForVpnConsent() {
+        val root = File("src/main/java/app/unbraid")
+        val widgets = root.resolve("vpn/Widgets.kt").readText()
+        assertFalse("prepare(" in widgets)
+        val claim = root.resolve("vpn/AfterUpdate.kt").readText()
+        assertTrue("if (sent == widgetTap) { widgetTap = null; return true }" in claim)
     }
 
     @Test fun savedRowsResetDotVisibilityAndUseTheNoActiveStatus() {
