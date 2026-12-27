@@ -36,7 +36,10 @@ data class Location(
         country == null && countryCode == null && countryId == null && city == null && cityId == null && region == null) {
         if (group == PROTON_CATALOGUE || group == PROTON_DIRECT) "Automatic" else "Configured server"
     } else "Fastest"
-    val label get() = pinned?.name ?: city?.let { "$country · $it" } ?: country ?: automaticLabel
+    // Put the PIA city first on short lines.
+    internal val pinCity get() = pinned?.city?.takeIf { provider == "pia" && it.isNotBlank() }
+    internal val pinName get() = pinned?.let { s -> pinCity?.let { "$it · ${s.name}" } ?: s.name }
+    val label get() = pinName ?: city?.let { "$country · $it" } ?: country ?: automaticLabel
     val code get() = countryCode ?: "··"
 }
 
@@ -203,7 +206,7 @@ data class Route(
 ) {
     val name get() = wg?.name ?: ovpn?.name ?: ss?.label ?: socks5?.name ?: tsName ?: tsExit ?: nbName ?: nbExit ?: loc.country ?: loc.automaticLabel
     /** Two routes can pin different servers in the same country. */
-    internal val choiceName get() = loc.pinned?.name ?: name
+    internal val choiceName get() = loc.pinName ?: name
     val code get() = when { wg != null -> "WG"; ovpn != null -> "OV"; ss != null -> "SS"; socks5 != null -> "S5"; tsExit != null -> "TS"; nbExit != null -> "NB"; else -> loc.code }
     /** Slashes on the route's chip: two when it goes through another route first, so a Via route reads at a glance. */
     val hops get() = if (via != null) 2 else 1
@@ -921,7 +924,7 @@ data class City(val id: Int, val name: String, val key: String? = null)
  */
 fun Location.ident() = copy(
     countryId = countryId.takeIf { provider == "nord" }, cityId = cityId.takeIf { provider == "nord" },
-    pinned = pinned?.let { Server(it.name, "", "", "", -1, "", "") },
+    pinned = pinned?.let { Server(it.name, "", "", "", -1, if (provider == "pia") it.city else "", "") },
 )
 
 /** Keep the source of a Proton favourite even when two sources offer the same place. */

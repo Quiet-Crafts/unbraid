@@ -81,6 +81,18 @@ class LimitsTest {
         assertEquals(2, Limits.tunnels(air, "airvpn"))
     }
 
+    @Test fun piaConnectionWarningCountsEachPinnedCityOnce() {
+        val pin = Server("shared", "shared", "203.0.113.3", "", 0, "East")
+        val east = Location("pia", countryCode = "US", pinned = pin)
+        val west = east.copy(pinned = pin.copy(city = "West", ip = "203.0.113.2"))
+        val one = Setup(routes = listOf(Route("a", east)), defaultRoute = "a", opts = mapOf("pia" to mapOf("limit" to "1")))
+        fun add(loc: Location) = one.copy(routes = one.routes + Route("b", loc), apps = mapOf("app" to "b"))
+        assertEquals(1, Limits.tunnels(add(east), "pia"))
+        assertNull(Limits.over(one, add(east)) { Pia.limit("") })
+        assertEquals(2, Limits.tunnels(add(west), "pia"))
+        assertEquals(2, Limits.over(one, add(west)) { Pia.limit("") }?.n)
+    }
+
     /** Only a change that adds a tunnel over the limit asks; changes that keep or lower the count, or other providers, don't. */
     @Test fun asksOnlyWhenGoingOver() {
         val one = Setup(routes = listOf(nord, pf("a", "NO"), pf("b", "NL")), defaultRoute = "nl", apps = mapOf("x" to "a"))

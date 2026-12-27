@@ -105,7 +105,7 @@ object Pia : Provider {
 
     override fun connect(loc: Location, account: String): Link {
         val a = account(account)
-        val targets = loc.pinned?.let { p -> refreshed(p, try { regions() } catch (e: Exception) { null }).let { listOf(Wg(it.ip, it.host) to it) } }
+        val targets = loc.pinned?.let { refreshed(loc, try { regions() } catch (e: Exception) { null }).let { listOf(Wg(it.ip, it.host) to it) } }
             ?: pick(regions(), loc).let { r -> r.servers.wg.take(TRIES).map { it to Server(r.name, it.cn, it.ip, "", 0, r.city) } }
         var failure: IOException? = null
         for ((sv, base) in targets) {
@@ -122,17 +122,26 @@ object Pia : Provider {
         throw failure ?: IOException("PIA has no WireGuard server for this location")
     }
 
-    /** A pinned server under the address PIA's list gives its name now; the saved one when the list is unread or lacks the name (it shows only some servers). */
-    internal fun refreshed(pinned: Server, listed: List<Region>?): Server {
-        val ip = listed?.firstNotNullOfOrNull { r -> r.servers.wg.firstOrNull { it.cn == pinned.host } }?.ip ?: return pinned
-        return pinned.copy(ip = ip)
+    private fun List<Region>.inPlace(loc: Location) = filter { r ->
+        (loc.countryCode == null || r.country.equals(loc.countryCode, true)) &&
+            (loc.region?.let { r.id == it } ?: (loc.city == null || r.city == loc.city))
+    }
+
+    /** The country sheet records the region's city on the server. */
+    internal fun refreshed(loc: Location, listed: List<Region>?): Server {
+        val pin = requireNotNull(loc.pinned)
+        if (listed == null) return pin
+        val matches = listed.inPlace(loc).filter { loc.region != null || pin.city.isBlank() || it.city == pin.city }
+            .flatMap { it.servers.wg }.filter { it.cn == pin.host }.map { it.ip }.distinct()
+        if (pin.ip in matches) return pin
+        matches.singleOrNull()?.let { return pin.copy(ip = it) }
+        // PIA lists only some servers. Keep a saved address when the name is absent altogether.
+        if (pin.ip.isNotEmpty() && listed.none { r -> r.servers.wg.any { it.cn == pin.host } }) return pin
+        throw Unsupported("PIA can't confirm ${pin.name} in this location. Pick the server again")
     }
 
     override fun servers(loc: Location, account: String, limit: Int): List<Server> {
-        val list = regions()
-        val rs = loc.region?.let { id -> list.filter { it.id == id } }
-            ?: loc.countryCode?.let { c -> list.filter { it.country.equals(c, true) } }
-            ?: list
+        val rs = regions().inPlace(loc)
         return rs.sortedBy { it.geo }.flatMap { r -> r.servers.wg.map { Server(it.cn, it.cn, it.ip, "", 0, r.city) } }.take(limit)
     }
 

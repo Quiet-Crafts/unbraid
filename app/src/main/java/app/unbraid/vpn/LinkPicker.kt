@@ -114,7 +114,9 @@ object LinkPicker {
         return group.mapValues { (_, link) -> link.copy(ss = next, ssRetryPending = true) }
     }
 
-    fun cacheKey(r: Route) = "${r.loc.provider}|${r.loc.copy(pinned = null)}|${r.loc.pinned?.let(::pinId).orEmpty()}"
+    // Include the city for restored PIA pins too.
+    fun cacheKey(r: Route) = "${r.loc.provider}|${r.loc.copy(pinned = null)}|${r.loc.pinned?.let(::pinId).orEmpty()}" +
+        if (r.loc.provider == "pia" && r.loc.pinned != null) "|${r.loc.pinned.city}" else ""
 
     /** Automatic tries WireGuard again on each network. Keep the last TCP profile through that attempt. */
     private fun transportKey(r: Route, tcp: Boolean) =

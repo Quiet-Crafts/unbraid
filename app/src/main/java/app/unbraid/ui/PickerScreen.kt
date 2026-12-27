@@ -392,7 +392,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
                     PROTON_CATALOGUE -> "Gluetun’s server list"
                     PROTON_DIRECT -> "Proton’s server list"
                     else -> "Configured server"
-                })
+                }, wrap = f.pinCity != null)
                 Trailing(pick.on(l), tint)
                 Star(true) { ui.setFavorite(f, false) }
             }
@@ -667,7 +667,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
             route?.imported == true -> "Your own server"
             target == "default" -> "Apps that follow the default go where you pick"
             current == null -> "Pick where this route exits"
-            else -> listOfNotNull(route?.source, current.pinned?.name ?: current.city, (if (hasLoad) "fastest server" else "automatic server").takeIf { current.pinned == null }).joinToString(" · ")
+            else -> listOfNotNull(route?.source, current.pinName ?: current.city, (if (hasLoad) "fastest server" else "automatic server").takeIf { current.pinned == null }).joinToString(" · ")
         },
         navigation = { IconTap(Icons.close, "Close", close) },
         // Tabs, then for providers the two dropdowns, then search: each tab searches only itself.
@@ -925,8 +925,8 @@ private fun PickRow(onClick: () -> Unit, selected: Boolean, tint: Color, modifie
 )
 
 @Composable
-private fun RowScope.Title(title: String, sub: String? = null) = Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-    Text(title, style = Type.body, color = Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+private fun RowScope.Title(title: String, sub: String? = null, wrap: Boolean = false) = Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Text(title, style = Type.body, color = Ink.text, maxLines = if (wrap) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
     sub?.let { Text(it, style = Type.caption, color = Ink.dim) }
 }
 

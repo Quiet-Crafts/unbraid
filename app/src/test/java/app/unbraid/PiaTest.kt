@@ -1,6 +1,13 @@
 package app.unbraid
 
+import app.unbraid.data.Backup
+import app.unbraid.data.Location
 import app.unbraid.data.Pia
+import app.unbraid.data.Route
+import app.unbraid.data.Server
+import app.unbraid.data.Unsupported
+import app.unbraid.data.favKey
+import app.unbraid.vpn.LinkPicker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -29,12 +36,33 @@ class PiaTest {
     @Test
     fun pinnedServerTakesTheListedAddress() {
         val rs = Pia.parseRegions(list)
-        val pin = { ip: String, host: String -> app.unbraid.data.Server("d", host, ip, "k", 0, "Denver") }
-        assertEquals("181.41.206.151", Pia.refreshed(pin("10.9.9.9", "denver425"), rs).ip)
-        assertEquals("k", Pia.refreshed(pin("10.9.9.9", "denver425"), rs).publicKey)
-        assertEquals(pin("181.41.206.151", "denver425"), Pia.refreshed(pin("181.41.206.151", "denver425"), rs))
-        assertEquals(pin("10.9.9.9", "gone1"), Pia.refreshed(pin("10.9.9.9", "gone1"), rs))
-        assertEquals(pin("10.9.9.9", "denver425"), Pia.refreshed(pin("10.9.9.9", "denver425"), null))
+        fun pin(ip: String, host: String) = Server("d", host, ip, "k", 0, "Denver")
+        fun place(ip: String, host: String) = Location("pia", countryCode = "US", pinned = pin(ip, host))
+        assertEquals("181.41.206.151", Pia.refreshed(place("10.9.9.9", "denver425"), rs).ip)
+        assertEquals("k", Pia.refreshed(place("10.9.9.9", "denver425"), rs).publicKey)
+        assertEquals(pin("181.41.206.151", "denver425"), Pia.refreshed(place("181.41.206.151", "denver425"), rs))
+        assertEquals(pin("10.9.9.9", "gone1"), Pia.refreshed(place("10.9.9.9", "gone1"), rs))
+        assertEquals(pin("10.9.9.9", "denver425"), Pia.refreshed(place("10.9.9.9", "denver425"), null))
+    }
+
+    @Test fun piaPinSelectionUsesTheRegionAndAddress() {
+        fun region(country: String, city: String, n: Int) = Pia.Region(city, city, country,
+            servers = Pia.Servers(listOf(Pia.Wg("203.0.113.$n", "shared"))))
+        val list = listOf(region("CA", "East", 1), region("US", "West", 2), region("US", "East", 3))
+        val pin = Server("shared", "shared", "203.0.113.3", "", 0, "East")
+        val loc = Location("pia", countryCode = "US", pinned = pin)
+        val restored = Backup.bare(loc)
+        val west = restored.copy(pinned = pin.copy(city = "West", ip = ""))
+        assertTrue(restored.favKey() != west.favKey())
+        assertTrue(LinkPicker.cacheKey(Route("a", restored)) != LinkPicker.cacheKey(Route("b", west)))
+        assertEquals(pin.ip, Pia.refreshed(restored, list).ip)
+        assertEquals("203.0.113.2", Pia.refreshed(west, list).ip)
+        val next = region("US", "East", 4)
+        assertEquals(pin, Pia.refreshed(loc, listOf(next) + list))
+        assertEquals("203.0.113.4", Pia.refreshed(loc, list.take(2) + next).ip)
+        for (rows in listOf(list + next, list.take(2))) {
+            try { Pia.refreshed(restored, rows); fail() } catch (_: Unsupported) { }
+        }
     }
 
     @Test

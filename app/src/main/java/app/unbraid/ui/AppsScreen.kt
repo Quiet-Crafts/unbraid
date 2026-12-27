@@ -424,7 +424,7 @@ private fun AppRow(ui: Ui, a: AppInfo, routes: AppRoutes, offered: List<app.unbr
             val d = setup.route(setup.defaultRoute)
             val tiles = listOfNotNull(
                 Tile(FOLLOW, "Follow default", Icons.layers, d?.let { Ink.route(it.hue) } ?: Ink.direct, tinted = false,
-                    sub = followSub(setup)).takeIf { setup.defaultRoute.isNotEmpty() },
+                    sub = followSub(setup), wrap = d?.loc?.pinCity != null).takeIf { setup.defaultRoute.isNotEmpty() },
             ) + routeTiles(setup, offered.filter { it.socks5?.packageName != a.pkg }) + Tile("", "More locations", Icons.more, Ink.dim, tinted = false)
             RouteTiles(tiles, tickedTile(setup, a.pkg), if (held) "Choose a route below to authorize this installed app." else outsideNote(setup, a.pkg, lockdown, keptBy, filterName) ?: blockNote(BLOCK_NOTE, ui.inbound.collectAsStateWithLifecycle().value.choice, setup.prefs, lockdown).takeIf { explicit == BLOCK }) { id ->
                 when (id) { "" -> ui.appPicker(a, routes.profileName)?.let(openPicker); FOLLOW -> ui.followDefault(a, routes.profileName); else -> ui.assign(a.pkg, id, a.identity?.current, routes.profileName) }
@@ -444,7 +444,7 @@ private val TileWidth = 96.dp
 /** A route tile's width: [TileWidth] grown with the font scale (never shrunk), at most the line's [max]. */
 internal fun tileWidth(fontScale: Float, max: androidx.compose.ui.unit.Dp) = minOf(TileWidth * fontScale.coerceAtLeast(1f), max)
 
-internal class Tile(val id: String, val label: String, val icon: ImageVector, val color: Color, val tinted: Boolean = true, val sub: String? = null)
+internal class Tile(val id: String, val label: String, val icon: ImageVector, val color: Color, val tinted: Boolean = true, val sub: String? = null, val wrap: Boolean = false)
 
 /** Route choices as tiles under a row ([ticked] the one chosen), wrapped onto as many lines as it takes so none hides off-screen; each line is one connected group. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -482,13 +482,14 @@ internal fun RouteTiles(tiles: List<Tile>, ticked: String?, note: String?, inden
                             // Centred, so a wrapped line keeps clear of the tile's rounded ends.
                             Text(
                                 t.label, style = Type.caption.copy(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium),
-                                color = if (!on && t.tinted) Ink.text else LocalContentColor.current, maxLines = 1, overflow = TextOverflow.MiddleEllipsis,
+                                color = if (!on && t.tinted) Ink.text else LocalContentColor.current,
+                                maxLines = if (t.wrap) Int.MAX_VALUE else 1, overflow = if (t.wrap) TextOverflow.Clip else TextOverflow.MiddleEllipsis,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             )
                             t.sub?.let {
                                 Text(
                                     it, style = Type.caption.copy(fontSize = 10.sp, lineHeight = 12.sp),
-                                    color = if (!on) Ink.dim else LocalContentColor.current, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    color = if (!on) Ink.dim else LocalContentColor.current, maxLines = if (t.wrap) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
                                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                                 )
                             }
@@ -503,5 +504,6 @@ internal fun RouteTiles(tiles: List<Tile>, ticked: String?, note: String?, inden
 
 /** A route as a tile: the tiles of every profile route, in the order an app's menu shows them. */
 internal fun routeTiles(setup: Setup, offered: List<Route>) = offered.sortedByDescending { it.id == setup.defaultRoute }.map {
-    Tile(it.id, if (it.imported) it.name else it.loc.pinned?.name ?: it.loc.city ?: it.name, if (it.meshExit) Icons.home else Icons.tunnel, Ink.route(it.hue), sub = it.source.takeIf { s -> s != it.name })
+    Tile(it.id, if (it.imported) it.name else it.loc.pinName ?: it.loc.city ?: it.name, if (it.meshExit) Icons.home else Icons.tunnel,
+        Ink.route(it.hue), sub = it.source.takeIf { s -> s != it.name }, wrap = it.loc.pinCity != null)
 } + Tile(DIRECT, "Direct", Icons.direct, Ink.direct, tinted = false) + Tile(BLOCK, "Block", Icons.block, Ink.bad, tinted = false, sub = "No internet")

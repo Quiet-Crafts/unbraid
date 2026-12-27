@@ -342,7 +342,7 @@ internal fun where(r: Route, live: Map<String, Server>) = when {
     else -> listOfNotNull(
         r.source,
         NordGroups.firstOrNull { it.first != null && it.first == r.loc.group }?.second.takeIf { r.loc.provider == "nord" },
-        r.loc.pinned?.name ?: r.loc.city ?: live[r.id]?.city?.ifBlank { null } ?: r.loc.automaticLabel,
+        r.loc.pinName ?: r.loc.city ?: live[r.id]?.city?.ifBlank { null } ?: r.loc.automaticLabel,
         when (Nord.tech(r.loc).takeIf { r.loc.provider == "nord" } ?: r.loc.protocol) {
             "openvpn_udp" -> "OpenVPN"
             "openvpn_tcp" -> "OpenVPN TCP"
@@ -1124,7 +1124,12 @@ private fun RouteRow(
     val where = @Composable { end: Boolean ->
         Text(route?.name ?: if (blocked) "Block" else "Direct", style = Type.title, color = Ink.text, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null)
         val routes = setup.routes
-        PlaceLine(meta ?: (route?.let { place(it, live, routes) } ?: if (blocked) "No internet" else "Skips the VPN"), route?.let { viaTag(it, routes) }, route?.let { viaSpoken(it, routes) }.orEmpty(), if (stacked) (if (full) Int.MAX_VALUE else 2) else 1, end,
+        val lines = when {
+            route?.loc?.pinCity != null || stacked && full -> Int.MAX_VALUE
+            stacked -> 2
+            else -> 1
+        }
+        PlaceLine(meta ?: (route?.let { place(it, live, routes) } ?: if (blocked) "No internet" else "Skips the VPN"), route?.let { viaTag(it, routes) }, route?.let { viaSpoken(it, routes) }.orEmpty(), lines, end,
             // A Via the route can't use (its entry changed, say) blocks it: the tag turns red, as for a removed entry.
             broken = route?.let { setup.viaProblem(it) } != null)
         // The server it exits through, under the place it reads beside.

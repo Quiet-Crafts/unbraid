@@ -110,6 +110,29 @@ class ScreenTextTest {
         assertEquals("Netherlands #2", siteState(s, "example.com"))
     }
 
+    @Test fun piaPinsShowTheirCitiesInFavouritesAndRouteChoices() {
+        val server = Server("shared", "shared", "203.0.113.3", "", 0, "East")
+        val east = Location("pia", countryCode = "US", country = "United States", pinned = server)
+        val west = east.copy(pinned = server.copy(city = "West", ip = "203.0.113.2"))
+        val s = Setup(routes = listOf(Route("e", east), Route("w", west)), defaultRoute = "e",
+            apps = mapOf("app" to "w"), sites = mapOf("example.com" to "w"))
+        val names = listOf("East · shared", "West · shared")
+        assertEquals(names, s.routes.map { it.loc.label })
+        assertEquals(names, s.routes.map { it.choiceName })
+        assertEquals(names, routeTiles(s, s.routes).take(2).map { it.label })
+        assertEquals(names.map { "PIA · $it" }, s.routes.map { place(it, emptyMap()) })
+        assertEquals(names.first(), followSub(s))
+        assertTrue(routeState(s, "app").endsWith("${names.last()}, chosen"))
+        assertEquals(names.last(), siteState(s, "example.com"))
+        assertEquals("shared", east.copy(pinned = server.copy(city = " ")).label)
+        assertEquals("shared", east.copy(provider = "nord").label)
+        val longName = "shared".repeat(6)
+        val long = Route("long", east.copy(pinned = server.copy(name = longName)))
+        val tile = routeTiles(s, listOf(long)).first()
+        assertTrue(tile.wrap)
+        assertEquals("East · $longName", tile.label)
+    }
+
     @Test fun defaultCardCountsChosenApart() {
         assertEquals("All other apps", defaultLabel(null, 0)) // the app list isn't read yet: no made-up 0
         assertEquals("All other apps · 12", defaultLabel(12, 0))
