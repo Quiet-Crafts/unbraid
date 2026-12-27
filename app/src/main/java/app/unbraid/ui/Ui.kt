@@ -61,7 +61,6 @@ import app.unbraid.data.Limits
 import app.unbraid.data.Setup
 import app.unbraid.data.Store
 import app.unbraid.data.MAX_PROFILES
-import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.Profiles
 import app.unbraid.data.WgConf
 import app.unbraid.vpn.NbSignIn
@@ -1423,17 +1422,14 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     // ---- own servers ----
 
     /**
-     * Saves one of the user's own servers; with a [target] ("" new route, "app:<pkg>" or a route id) that route uses it too, as
-     * does a new route for the first import into a new install ([Setup.importFor]). False if not written.
+     * Saves the servers together. A [target] ("" new route, "app:<pkg>" or a route id) uses the first one.
+     * On a new install the first config gets a route too ([Setup.importFor]). False if not written.
      */
-    fun importServer(target: String?, server: OwnServer): Boolean {
-        server.relay?.let { p ->
-            val key = Compiler.relayKey(p)
-            require(setup.value.servers.none { !it.keyless && it.relay?.let(Compiler::relayKey) == key }) { "That server link is already saved" }
-        }
-        val s = setup.value.importedServer(newServerId(setup.value.servers), server)
+    fun importServers(target: String?, servers: List<OwnServer>): Boolean {
+        val added = setup.value.serversToImport(servers)
+        val s = added.first()
         val to = if (s.relay != null) target else setup.value.importFor(target, alone = store.accounts.value.isEmpty() && draft == null)
-        val saved = store.update { it.copy(servers = it.servers + s) }
+        val saved = store.update { it.copy(servers = it.servers + added) }
         _signedIn.value = true
         to?.let { useServer(it, s) }
         return saved
@@ -1480,7 +1476,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         return saved
     }
 
-    /** Saved proxy servers: the page that adds, edits or confirms one. [target] as for [importServer]; [refill] an existing server's id. */
+    /** Saved proxy servers: the page that adds, edits or confirms one. [target] as for [importServers]; [refill] an existing server's id. */
     fun openProxy(target: String?, refill: String? = null) {
         val d = importDraft
         d.clear()

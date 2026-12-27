@@ -6,8 +6,16 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -17,16 +25,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import app.unbraid.data.Backup
 import app.unbraid.data.Manual
 import app.unbraid.data.OwnServer
 import app.unbraid.data.RelayProfile
+import app.unbraid.data.Setup
 import app.unbraid.data.SsProfile
 import app.unbraid.data.WgPeer
+import app.unbraid.data.newServerId
+import app.unbraid.vpn.Compiler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,7 +50,7 @@ import kotlinx.coroutines.withContext
 private const val CAP = 64 * 1024
 internal const val CONFIG_FORMATS = "WireGuard or AmneziaWG (.conf) · Amnezia key (.vpn) · OpenVPN (.ovpn)"
 internal const val SERVER_INPUT = "Server link or QR code"
-internal const val SERVER_FORMATS = "VLESS, Trojan or VMess link · WireGuard or AmneziaWG config · Amnezia key"
+internal const val SERVER_FORMATS = "VLESS, Trojan or VMess links · WireGuard or AmneziaWG config · Amnezia key"
 
 /** The text behind [uri], or null when it can't be read or is over [cap] bytes; never reads more than the cap plus one byte. */
 internal fun readCapped(cr: ContentResolver, uri: Uri, cap: Int = CAP): String? =
@@ -58,6 +70,11 @@ class ImportDraft {
     /** A server link awaiting preview or confirmation. */
     var serverLink by mutableStateOf<String?>(null)
     var preview by mutableStateOf<RelayProfile?>(null)
+    internal var links by mutableStateOf(emptyList<Manual.ServerLine>())
+        private set
+    internal var unticked by mutableStateOf(emptySet<Int>())
+    internal fun ticked(line: Manual.ServerLine) = line.problem == null && line.number !in unticked
+    internal val selectedLinks get() = links.filter(::ticked).mapNotNull { it.server }
     /** The proxy server page ([ProxyScreen]) is open. */
     var socksOpen by mutableStateOf(false)
     internal var proxyApp by mutableStateOf<AppInfo?>(null)
@@ -103,6 +120,12 @@ class ImportDraft {
         wgClip = text
         serverLink = null
         if (name.isEmpty()) name = Manual.cleanName(peer.endpoint.substringBeforeLast(':'), 40)
+    }
+
+    internal fun previewLinks(lines: List<Manual.ServerLine>) {
+        require(refill == null) { "Use one link or config to restore this server." }
+        links = lines
+        unticked = emptySet()
     }
 
     /** Compare only the server details a backup keeps. The name is editable and starts out as the old one. */
@@ -165,7 +188,7 @@ class ImportDraft {
         resetProxyCheck()
     }
 
-    fun clear() { ovpn = null; user = ""; pass = ""; link = null; serverLink = null; preview = null; socksOpen = false; proxyApp = null; proxyRefill = null; proxyTarget = null; proxyProfile = null; proxyEdited(); proxyPastes = 0; port = ""; wg = null; wgClip = null; name = ""; warning = null }
+    fun clear() { ovpn = null; user = ""; pass = ""; link = null; serverLink = null; preview = null; links = emptyList(); unticked = emptySet(); socksOpen = false; proxyApp = null; proxyRefill = null; proxyTarget = null; proxyProfile = null; proxyEdited(); proxyPastes = 0; port = ""; wg = null; wgClip = null; name = ""; warning = null }
 }
 
 /**
@@ -183,7 +206,17 @@ internal suspend fun <T> ImportDraft.unlessReplaced(work: suspend () -> T, apply
 /** What to show for a config that failed to parse: our own reason, cleaned of anything that looks like a secret. */
 internal fun problem(e: Throwable): String = app.unbraid.vpn.Redact.message(e, "Couldn't read that config")
 
-/** Imports a WireGuard/OpenVPN file or a Shadowsocks link as a saved server, also used by route [target] unless null (see [Ui.importServer]). */
+/** Give each new server its own id and check the links against what's saved at import time. */
+internal fun Setup.serversToImport(incoming: List<OwnServer>): List<OwnServer> {
+    val taken = servers.toMutableList()
+    val keys by lazy { Manual.relayKeys(servers) }
+    return incoming.map { server ->
+        server.relay?.let { require(keys.add(Compiler.relayKey(it))) { "That server link is already saved" } }
+        importedServer(newServerId(taken), server).also { taken += it }
+    }
+}
+
+/** Imports configs and links as saved servers, also used by route [target] unless null (see [Ui.importServers]). */
 @Stable
 class Importer(
     private val ui: Ui, private val target: String?, private val context: Context, private val scope: CoroutineScope, private val done: () -> Unit,
@@ -218,7 +251,7 @@ class Importer(
         val id = draft.refill
         val saved = id?.let { ui.setup.value.servers.firstOrNull { it.id == id } }
         if (!draft.accepts(saved, server)) return null
-        return if (id == null) ui.importServer(target, server) else ui.refillServer(id, server)
+        return if (id == null) ui.importServers(target, listOf(server)) else ui.refillServer(id, server)
     }
 
     /** The name typed in the open prompt, or [fallback] when it was left empty. */
@@ -310,8 +343,13 @@ class Importer(
     private fun unnamed(p: RelayProfile) = p.unnamed(ui.setup.value.servers.map { it.name })
 
     private fun preview(link: String) {
-        attempt(emptyList(), { Manual.parseServer(link) }) { server ->
+        attempt(emptyList(), { Manual.parseServers(link, ui.setup.value.servers) }) { lines ->
             if (draft.serverLink == link) {
+                if (lines.size > 1) {
+                    draft.previewLinks(lines)
+                    return@attempt null
+                }
+                val server = checkNotNull(lines.single().server)
                 val old = ui.setup.value.servers.firstOrNull { it.id == draft.refill }
                 if (old?.relay != null) require(old.relay.protocol == server.relay?.protocol) { "Use a ${old.kind} link for this server" }
                 if (old?.wg != null) require(server.wg != null) { "Use a WireGuard or AmneziaWG config for this server" }
@@ -332,8 +370,8 @@ class Importer(
                 if (!qr) readCapped(context.contentResolver, uri)
                 else qrReadLock.withLock { if (photo != null) decodeQr(context, photo) else decodeQr(context, uri) }
             } }) { result ->
-                val link = result.getOrNull()?.trim()
-                if (link.isNullOrEmpty()) draft.error = if (qr) "Couldn't read that QR code" else "Couldn't read that file"
+                val link = result.getOrNull()
+                if (link.isNullOrBlank()) draft.error = if (qr) "Couldn't read that QR code" else "Couldn't read that file"
                 else { draft.serverLink = link; preview(link) }
             }
         }.invokeOnCompletion { photo?.close() }
@@ -343,11 +381,40 @@ class Importer(
     private fun ServerLink(link: String, scan: QrScan) {
         SecureWindow()
         val p = draft.preview
-        if (p == null) {
+        if (draft.links.isNotEmpty()) {
+            val selected = draft.selectedLinks
+            Prompt("Choose servers", "Import", {
+                attempt(listOf(link), { selected }) { ui.importServers(target, it) }
+            }, { dismiss() }, enabled = selected.isNotEmpty(), secure = true) {
+                Problems()
+                Text(if (target == "") "This adds a route through the first ticked server. On first setup it becomes your default."
+                    else "Choose them on your routes when you're ready.", style = Type.caption)
+                for (line in draft.links) {
+                    val checked = draft.ticked(line)
+                    val enabled = line.problem == null
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, enabled = enabled, role = Role.Checkbox) {
+                            draft.unticked = if (it) draft.unticked - line.number else draft.unticked + line.number
+                        },
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            val relay = line.server?.relay
+                            Text("Line ${line.number}" + if (relay == null) "" else " · ${relay.label}", style = Type.body, color = Ink.text)
+                            if (relay != null) Text("${relay.kind} · ${relay.server} · port ${relay.port}", style = Type.caption)
+                            line.problem?.let { Text(it, style = Type.sub) }
+                        }
+                        Checkbox(checked, null, enabled = enabled, colors = CheckboxDefaults.colors(
+                            checkedColor = Ink.text, checkmarkColor = Ink.ground, uncheckedColor = Ink.dim))
+                    }
+                }
+            }
+        } else if (p == null) {
             val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { readLink(it, false) }
             Prompt(SERVER_INPUT, "Preview", { preview(link) }, { dismiss() }, enabled = link.isNotBlank(), secure = true) {
                 Box(Modifier.heightIn(max = 160.dp)) {
-                    DialogField(link, { draft.serverLink = it; draft.error = null }, "Link, key or config", "Paste a link, vpn:// key or .conf", secret = true, singleLine = false)
+                    val hint = if (draft.refill == null) "One link per line, vpn:// or .conf" else "Paste a link, vpn:// key or .conf"
+                    DialogField(link, { draft.serverLink = it; draft.error = null }, "Link, key or config", hint, secret = true, singleLine = false)
                 }
                 Secondary("Open a text file", { context.openSystemScreen(NO_FILE_PICKER) { file.launch(arrayOf("*/*")) } })
                 Secondary("Take a QR photo", scan.photo)

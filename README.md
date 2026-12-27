@@ -271,10 +271,15 @@ at home.
 
 ### How do I add a server link?
 
-In **Settings > Providers & servers > Add connection > Server link or QR code**, paste one `vless://`, `trojan://` or `vmess://`
+In **Settings > Providers & servers > Add connection > Server link or QR code**, paste a `vless://`, `trojan://` or `vmess://`
 link, open a text file or scan a QR code. Check the server, transport and security, edit the suggested name if needed
 and tap **Save**.
-Saving from Settings leaves your routes alone. On first launch, **Sign in > Server link or QR code** sets up your default route.
+
+To add several servers, paste up to 50 links, one per line, and tap **Preview**. Leave the servers you want ticked
+and tap **Import**. A list encoded in Base64 works too. unbraid doesn't fetch subscriptions.
+
+Saving from Settings leaves your routes alone. On first launch, **Sign in > Server link or QR code** sets up your
+default route. For a list, it uses the first ticked server.
 You can use the server for apps and websites, including UDP and DNS, but not with Via.
 
 VLESS, Trojan and VMess support TLS over TCP, WebSocket, gRPC, HTTP/2 and HTTPUpgrade,

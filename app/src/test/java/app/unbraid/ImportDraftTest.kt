@@ -2,6 +2,7 @@ package app.unbraid
 
 import app.unbraid.data.AppIdentity
 import app.unbraid.data.DIRECT
+import app.unbraid.data.Manual
 import app.unbraid.data.OvpnProfile
 import app.unbraid.data.OwnServer
 import app.unbraid.data.Profile
@@ -16,6 +17,7 @@ import app.unbraid.ui.allowsServerLink
 import app.unbraid.ui.AppInfo
 import app.unbraid.ui.firstProxy
 import app.unbraid.ui.ImportDraft
+import app.unbraid.ui.serversToImport
 import app.unbraid.ui.unlessReplaced
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
@@ -47,12 +49,51 @@ class ImportDraftTest {
         val d = ImportDraft()
         val link = "trojan://private-pass@server.example:443#private%20name"
         d.serverLink = link
-        d.preview = app.unbraid.data.Manual.parseRelay(link)
+        d.preview = Manual.parseRelay(link)
         d.name = d.preview!!.name
         d.clear()
         assertNull(d.serverLink)
         assertNull(d.preview)
         assertEquals("", d.name)
+    }
+
+    @Test fun onlyNewServersStartTickedAndImportKeepsTheirOrder() {
+        val saved = "trojan://test@saved.test:443"
+        val setup = Setup(servers = listOf(Manual.parseServer(saved).copy(id = "s")))
+        val links = listOf("one", "two", "three").map { "trojan://test@$it.test:443#$it" }
+        val text = (listOf(saved, "bad") + links + links.first()).joinToString("\n")
+        val d = ImportDraft()
+        d.serverLink = text
+        d.previewLinks(Manual.parseServers(text, setup.servers))
+        assertEquals(listOf(false, false, true, true, true, false), d.links.map(d::ticked))
+        d.unticked = setOf(3)
+        val added = setup.serversToImport(d.selectedLinks)
+        assertEquals(listOf("two", "three"), added.map { it.name })
+        assertTrue(added.all { it.id.isNotBlank() && it.id != "s" })
+        assertEquals(2, added.map { it.id }.distinct().size)
+        d.unticked = setOf(3, 4, 5)
+        assertTrue(d.selectedLinks.isEmpty())
+        d.clear()
+        assertNull(d.serverLink)
+        assertTrue(d.links.isEmpty() && d.unticked.isEmpty())
+    }
+
+    @Test fun importRefusesARepeatedServerEvenUnderADifferentName() {
+        val link = "trojan://test@server.test:443"
+        val first = Manual.parseServer("$link#One")
+        val again = Manual.parseServer("$link?insecure=0#Two")
+        val saved = Setup(servers = listOf(first))
+        val why = "That server link is already saved"
+        assertEquals(why, runCatching { saved.serversToImport(listOf(again)) }.exceptionOrNull()?.message)
+        assertEquals(why, runCatching { Setup().serversToImport(listOf(first, again)) }.exceptionOrNull()?.message)
+    }
+
+    @Test fun restoringOneServerRefusesAList() {
+        val d = ImportDraft()
+        d.refill = "s"
+        val lines = Manual.parseServers("trojan://test@one.test:443\ntrojan://test@two.test:443", emptyList())
+        assertEquals("Use one link or config to restore this server.", runCatching { d.previewLinks(lines) }.exceptionOrNull()?.message)
+        assertTrue(d.links.isEmpty())
     }
 
     @Test fun wireGuardPreviewReplacesTheInputAndKeepsAFileOrRefillName() {
