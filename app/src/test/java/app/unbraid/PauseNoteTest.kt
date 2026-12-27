@@ -4,8 +4,11 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.os.SystemClock
 import app.unbraid.vpn.PauseNote
+import app.unbraid.vpn.UnbraidVpn
 import app.unbraid.vpn.VpnState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
@@ -37,6 +40,34 @@ class PauseNoteTest {
         }
         val state = VpnState(VpnState.Phase.Paused)
         assertEquals(state.copy(alwaysOn = true, lockdown = true), PauseNote.flags(context, state))
+    }
+
+    /** Android killed the app in a timed pause: the new process has both settings before its first notice, stop check or reconnect. */
+    @Test fun aNewProcessInAPauseBeginsWithBothSettings() {
+        fun context(vararg note: Pair<String, Any>) = object : ContextWrapper(null) {
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = sharedPreferences(mapOf(*note))
+        }
+        val noted = context("on" to true, "boot" to 0, "wake" to 1000L, "alwaysOn" to true, "lockdown" to true)
+        val before = UnbraidVpn.state.value
+        try {
+            UnbraidVpn.state.value = PauseNote.begin(noted, VpnState())
+            assertEquals(VpnState(alwaysOn = true, lockdown = true), UnbraidVpn.state.value)
+            assertEquals("held against the new service, to which Android reports no Always-on yet", true, UnbraidVpn.state.value.heldAlwaysOn())
+            assertTrue("a Disconnect from before Always-on doesn't end the pause", UnbraidVpn.alwaysOnNow())
+            assertEquals(VpnState(VpnState.Phase.Connecting, alwaysOn = true, lockdown = true), UnbraidVpn.state.value.connecting())
+            UnbraidVpn.state.value = VpnState()
+            assertFalse("Off without Always-on still disconnects", UnbraidVpn.alwaysOnNow())
+        } finally { UnbraidVpn.state.value = before }
+        assertEquals("connected: Android says", null, VpnState(VpnState.Phase.On, alwaysOn = true).heldAlwaysOn())
+        assertEquals(null, VpnState().heldAlwaysOn())
+        assertEquals(false, VpnState(VpnState.Phase.Paused).heldAlwaysOn())
+        // Only a new process with a pause noted: a running one knows better, and an ended pause says nothing.
+        for (phase in listOf(VpnState.Phase.On, VpnState.Phase.Connecting, VpnState.Phase.Paused)) assertEquals(VpnState(phase), PauseNote.begin(noted, VpnState(phase)))
+        for (none in listOf(context(), context("on" to true, "boot" to 7, "wake" to 1000L, "alwaysOn" to true, "lockdown" to true)))
+            assertEquals(VpnState(), PauseNote.begin(none, VpnState()))
+        val start = java.io.File("src/main/java/app/unbraid/vpn/UnbraidVpn.kt").readText().substringAfter("override fun onStartCommand(").substringBefore("/** Notes the Block setting")
+        val begin = start.indexOf("PauseNote.begin(")
+        assertTrue("read first", begin in 0 until minOf(start.indexOf("mayStop("), start.indexOf("endPause()"), start.indexOf("notification(\"Connecting…\")"), start.indexOf("cancelResume()")))
     }
 
     /** A pause preferences file holding [values], answering the reads [PauseNote] makes the way the file would. */

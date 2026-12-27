@@ -31,6 +31,9 @@ object NbSignIn {
     /** [url] as a NetBird server's address, or null: a client reaches it by host and port only, so one with a path isn't its address. */
     internal fun server(url: String) = TsLogin.control(url)?.url?.takeIf { java.net.URI(it).rawPath.orEmpty().trim('/').isEmpty() }
 
+    /** Why no sign-in goes to [url], or null: a restored backup may bring a server never checked here, and over plain HTTP anyone on the way could take the sign-in. */
+    internal fun refused(url: String) = if (TsLogin.control(url) == null) "This server's address doesn't start with https://. Change it first." else null
+
     val state = MutableStateFlow<State?>(null)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var running: NetbirdSignIn? = null
@@ -45,6 +48,7 @@ object NbSignIn {
         if (state.value?.waiting == true) return
         val home = Unbraid.store.setup.value.home
         val url = home.nbManagementUrl ?: CLOUD
+        refused(url)?.let { state.value = State(error = it); return }
         val run = Libbox.newNetbirdSignIn()
         running = run
         began = home

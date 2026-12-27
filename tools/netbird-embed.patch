@@ -1799,7 +1799,7 @@ index 0000000..341b696
 +	require.Len(t, config.NameServerGroups[0].NameServers, 1)
 +}
 diff --git a/client/internal/engine.go b/client/internal/engine.go
-index 4de0209..0114906 100644
+index 4de0209..82db382 100644
 --- a/client/internal/engine.go
 +++ b/client/internal/engine.go
 @@ -110,6 +110,9 @@ var ErrResetConnection = fmt.Errorf("reset connection")
@@ -1854,6 +1854,15 @@ index 4de0209..0114906 100644
  
  	// Start after interface is up since port may have been resolved from 0 or changed if occupied
  	e.shutdownWg.Add(1)
+@@ -1243,7 +1260,7 @@ func toFlowLoggerConfig(config *mgmProto.FlowConfig) (*nftypes.FlowConfig, error
+ 		return nil, errors.New("flow interval is nil")
+ 	}
+ 	return &nftypes.FlowConfig{
+-		Enabled:            config.GetEnabled(),
++		Enabled:            false, // unbraid: never report this phone's traffic, whatever the server asks
+ 		Counters:           config.GetCounters(),
+ 		URL:                config.GetUrl(),
+ 		TokenPayload:       config.GetTokenPayload(),
 @@ -1615,6 +1632,8 @@ func (e *Engine) updateNetworkMap(networkMap *mgmProto.NetworkMap) error {
  		log.Debugf("received outdated NetworkMap with serial %d, ignoring", serial)
  		return nil
@@ -3783,5 +3792,85 @@ index 0000000..59ee0e8
 +				t.Fatal(err)
 +			}
 +		})
++	}
++}
+diff --git a/client/internal/engine_flow_test.go b/client/internal/engine_flow_test.go
+new file mode 100644
+index 0000000..eeba3bb
+--- /dev/null
++++ b/client/internal/engine_flow_test.go
+@@ -0,0 +1,74 @@
++package internal
++
++import (
++	"context"
++	"net"
++	"net/netip"
++	"testing"
++	"time"
++
++	"google.golang.org/protobuf/types/known/durationpb"
++
++	"github.com/netbirdio/netbird/client/internal/netflow"
++	nftypes "github.com/netbirdio/netbird/client/internal/netflow/types"
++	"github.com/netbirdio/netbird/client/internal/peer"
++	mgmProto "github.com/netbirdio/netbird/shared/management/proto"
++)
++
++// unbraid: a management server that asks for traffic reports, exit node traffic and DNS included, gets none: nothing is
++// collected and its collector is never reached. The rest of its settings still apply.
++func TestServerCannotTurnOnFlowReports(t *testing.T) {
++	collector, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer collector.Close()
++	reached := make(chan struct{}, 1)
++	go func() {
++		for {
++			conn, err := collector.Accept()
++			if err != nil {
++				return
++			}
++			conn.Close()
++			select {
++			case reached <- struct{}{}:
++			default:
++			}
++		}
++	}()
++
++	e := &Engine{flowManager: netflow.NewManager(nil, []byte("key"), peer.NewRecorder(""))}
++	defer e.flowManager.Close()
++	config := &mgmProto.FlowConfig{
++		Enabled: true, Counters: true, DnsCollection: true, ExitNodeCollection: true,
++		Url: "http://" + collector.Addr().String(), TokenPayload: "payload", TokenSignature: "signature",
++		Interval: durationpb.New(50 * time.Millisecond),
++	}
++	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
++	defer cancel()
++	for range 2 { // the server repeats its settings with every update
++		if err := e.handleFlowUpdate(config); err != nil {
++			t.Fatal(err)
++		}
++		time.Sleep(50 * time.Millisecond) // a receiver that was turned on is up by now
++		e.flowManager.GetLogger().StoreEvent(nftypes.EventFields{
++			Type: nftypes.TypeStart, Protocol: nftypes.TCP, DestPort: 443,
++			SourceIP: netip.MustParseAddr("100.64.0.2"), DestIP: netip.MustParseAddr("203.0.113.7"),
++		})
++	}
++	select {
++	case <-reached:
++		t.Error("the collector was reached")
++	case <-ctx.Done():
++	}
++	if events := e.flowManager.GetLogger().ResetAggregationWindow().GetAggregatedEvents(); len(events) != 0 {
++		t.Errorf("collected %d events", len(events))
++	}
++	if err := e.handleFlowUpdate(nil); err != nil {
++		t.Error("a server without the setting:", err)
++	}
++	if err := e.handleFlowUpdate(&mgmProto.FlowConfig{Interval: durationpb.New(time.Second)}); err != nil {
++		t.Error("a server with it off:", err)
 +	}
 +}

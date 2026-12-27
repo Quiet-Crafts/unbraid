@@ -170,6 +170,9 @@ data class VpnState(
     /** Once paused there is no interface for Android to report either setting on. */
     internal fun flags(alwaysOn: Boolean, lockdown: Boolean) = if (phase == Phase.Paused) this else copy(alwaysOn = alwaysOn, lockdown = lockdown)
 
+    /** Always-on as last known while no tunnel is up for Android to report it on, else null: ask Android. */
+    internal fun heldAlwaysOn() = alwaysOn.takeIf { phase == Phase.Paused || (it && phase != Phase.On) }
+
     /** After every engine start, numbered [engine]: nothing checked through the old engine holds for this one. */
     fun restarted(engine: Int) = copy(engine = engine, passed = null, notAnswering = emptySet(), nb = null)
 
@@ -368,7 +371,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             ctx.startService(Intent(ctx, UnbraidVpn::class.java).setAction(ACTION_STOP).putExtra(EXTRA_ASK, it).putExtra(EXTRA_REQUIRED, required))
         }
         /** Android's Always-on as it is now; [VpnState.alwaysOn] is only as fresh as the last time the app was opened. */
-        fun alwaysOnNow() = state.value.takeIf { it.phase == VpnState.Phase.Paused || (it.phase == VpnState.Phase.Connecting && it.alwaysOn) }?.alwaysOn
+        fun alwaysOnNow() = state.value.heldAlwaysOn()
             ?: current?.let { runCatching { it.isAlwaysOn }.getOrNull() } ?: state.value.alwaysOn
         /** Reads Android's Always-on and Block-connections settings again (they can change while connected). Only while running. */
         fun refreshFlags(ctx: Context) { if (state.value.phase == VpnState.Phase.On || state.value.phase == VpnState.Phase.Paused) runCatching { ctx.startService(Intent(ctx, UnbraidVpn::class.java).setAction(ACTION_FLAGS)) } }
@@ -697,6 +700,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // (a notification listener, the widget host). The in-app controls are only reachable unlocked anyway.
         lastStartId = startId
         val locked = getSystemService(KeyguardManager::class.java).isDeviceLocked
+        synchronized(durable) { state.update { PauseNote.begin(this, it) } } // before anything here asks for them or ends the pause
         // A Disconnect posted before Always-on was turned on only refreshes the notice.
         if (intent?.action == ACTION_STOP && !mayStop(intent)) intent.setAction(ACTION_FLAGS)
         // An unlocked Stop ends the pause now, even if the process dies before [handle] runs: its note, its alarm and the

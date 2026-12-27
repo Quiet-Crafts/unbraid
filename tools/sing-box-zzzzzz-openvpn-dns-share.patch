@@ -2,15 +2,15 @@ Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 20
 The second pushed DNS server gets its share of the time when the first one is silent.
 Move on to the next remote at the usual retry interval after a failed lookup.
 Build resolver lists and preferred routes from all the numbered DNS groups.
-Keep scoped resolver setup errors local to their suffixes.
+Leave out a DNS group that cannot be used and keep the others.
 Stop on a login challenge that the app cannot answer.
 
 diff --git a/protocol/openvpn/dns_resolvers_test.go b/protocol/openvpn/dns_resolvers_test.go
 new file mode 100644
-index 0000000..174c4a1
+index 0000000..9894afe
 --- /dev/null
 +++ b/protocol/openvpn/dns_resolvers_test.go
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,269 @@
 +package openvpn
 +
 +import (
@@ -222,6 +222,24 @@ index 0000000..174c4a1
 +		check("corp.example.")
 +		check("a.team.corp.example.")
 +		check("a.lab.corp.example.", "10.0.0.5:53")
++		// A default group that can't be used leaves the names to the other default groups; without any, they go nowhere.
++		groups[2].DNSSEC = ""
++		groups[3].DNSSEC = "yes"
++		push := func(groups ...ovpn.TunnelDNSServer) {
++			t.Helper()
++			if err := c.handleTunnelConfiguration(ovpn.TunnelConfigurationEvent{Configuration: ovpn.TunnelConfiguration{DNSServers: groups}}); err != nil {
++				t.Fatal(err)
++			}
++		}
++		push(groups...)
++		check("www.example.", "10.0.0.4:53")
++		check("a.corp.example.", "10.0.0.2:53", "10.0.0.3:53")
++		d.fallback = netip.MustParseAddr("10.0.0.9")
++		push(groups[3], groups[4])
++		check("www.example.")
++		check("a.lab.corp.example.", "10.0.0.5:53")
++		push(groups[3])
++		check("www.example.")
 +		if d.resolverScope != nil {
 +			d.resolverScope.Close()
 +		}
@@ -263,7 +281,7 @@ index 0000000..174c4a1
 +	})
 +}
 diff --git a/protocol/openvpn/dns_transport.go b/protocol/openvpn/dns_transport.go
-index 5395222..934f365 100644
+index 5395222..89613b0 100644
 --- a/protocol/openvpn/dns_transport.go
 +++ b/protocol/openvpn/dns_transport.go
 @@ -11,6 +11,7 @@ import (
@@ -274,7 +292,7 @@ index 5395222..934f365 100644
  
  	"github.com/sagernet/sing-box/adapter"
  	boxTLS "github.com/sagernet/sing-box/common/tls"
-@@ -142,37 +143,28 @@ func (t *DNSTransport) updateResolvers(configuration ovpntransport.Configuration
+@@ -142,37 +143,26 @@ func (t *DNSTransport) updateResolvers(configuration ovpntransport.Configuration
  	slices.SortFunc(servers, func(left ovpntransport.DNSServer, right ovpntransport.DNSServer) int {
  		return left.Priority - right.Priority
  	})
@@ -291,18 +309,18 @@ index 5395222..934f365 100644
 -			}
 -			err = resolver.Start(adapter.StartStateStart, resolverScope)
 -			if err != nil {
-+	for _, server := range servers {
-+		selectedResolvers, err := t.startResolverGroup(server, resolverScope)
-+		if err != nil {
-+			if len(server.ResolveDomains) == 0 {
- 				return t.failResolverUpdate(resolverScope, err)
- 			}
+-				return t.failResolverUpdate(resolverScope, err)
+-			}
 -			selectedResolvers = append(selectedResolvers, resolver)
 -		}
 -		if len(selectedResolvers) == 0 {
 -			return t.failResolverUpdate(resolverScope, E.New("DNS server ", server.Priority, " has no addresses"))
-+			// Keep an empty route for each suffix with no working group.
-+			t.logger.Error(E.Cause(err, "start scoped DNS group ", server.Priority))
++	for _, server := range servers {
++		selectedResolvers, err := t.startResolverGroup(server, resolverScope)
++		if err != nil {
++			// Left out. A suffix with no working group keeps an empty route; without a working default group no other
++			// name is looked up.
++			t.logger.Error(E.Cause(err, "start DNS group ", server.Priority))
  		}
  		if len(server.ResolveDomains) == 0 {
 -			defaultResolvers = slices.Clone(selectedResolvers)
@@ -323,7 +341,7 @@ index 5395222..934f365 100644
  		for _, address := range configuration.DNS {
  			resolver := dnsTransport.NewUDPRaw(t.logger, t.TransportAdapter, t.dialer, M.SocksaddrFrom(address, 53))
  			err := resolver.Start(adapter.StartStateStart, resolverScope)
-@@ -204,11 +196,20 @@ func (t *DNSTransport) updateResolvers(configuration ovpntransport.Configuration
+@@ -204,11 +194,20 @@ func (t *DNSTransport) updateResolvers(configuration ovpntransport.Configuration
  			defaultResolvers = []adapter.DNSTransport{resolver}
  		}
  	}
@@ -346,7 +364,7 @@ index 5395222..934f365 100644
  	}
  
  	t.access.Lock()
-@@ -242,6 +243,27 @@ func (t *DNSTransport) failResolverUpdate(resolverScope *adapter.Scope, updateEr
+@@ -242,6 +241,27 @@ func (t *DNSTransport) failResolverUpdate(resolverScope *adapter.Scope, updateEr
  	return E.Errors(updateErr, newCloseErr, oldCloseErr)
  }
  
@@ -374,7 +392,7 @@ index 5395222..934f365 100644
  func (t *DNSTransport) createResolver(server ovpntransport.DNSServer, address netip.AddrPort) (adapter.DNSTransport, error) {
  	transportType := strings.ToLower(server.Transport)
  	if transportType == "" {
-@@ -393,19 +415,34 @@ func (t *DNSTransport) exchangeOnce(ctx context.Context, message *mDNS.Msg, allo
+@@ -393,19 +413,34 @@ func (t *DNSTransport) exchangeOnce(ctx context.Context, message *mDNS.Msg, allo
  	defaultResolvers := slices.Clone(t.defaultResolvers)
  	t.access.RUnlock()
  	if len(matchedResolvers) > 0 {

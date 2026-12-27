@@ -30,6 +30,9 @@ object PauseNote {
         state.copy(alwaysOn = p.getBoolean("alwaysOn", state.alwaysOn), lockdown = p.getBoolean("lockdown", state.lockdown))
     }.getOrDefault(state)
 
+    /** A new process is Off while a pause still stands: it begins with the settings noted then, which Android reports only once a tunnel is up. */
+    internal fun begin(c: Context, state: VpnState) = if (state.phase == VpnState.Phase.Off && wake(c) != null) flags(c, state) else state
+
     fun clear(c: Context) {
         runCatching { prefs(c).edit().clear().commit() }
     }
