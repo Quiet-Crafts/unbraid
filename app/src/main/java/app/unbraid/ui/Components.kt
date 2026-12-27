@@ -144,7 +144,7 @@ fun Screen(
     onHeader: (() -> Unit)? = null,
     headerLabel: String? = null,
     /** On short screens, let the title and search scroll with the results. */
-    scrollHeader: Boolean = false,
+    scrollHeader: Boolean = shortScreen(),
     content: LazyListScope.() -> Unit,
 ) = Column(Modifier.fillMaxSize().background(Ink.ground).windowInsetsPadding(WindowInsets.statusBars)) {
     navigation?.let { Box(Modifier.padding(start = 4.dp, top = 4.dp).height(56.dp), contentAlignment = Alignment.CenterStart) { it() } }
