@@ -488,21 +488,25 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         viewModelScope.launch {
             // The failures the answers were retired for, as the last emission found them: only a change asks again.
             var previousFailures = emptySet<String>()
+            var wasOffline = false
             var previous: Health.Passed? = null
             combine(vpn, AutoSwitch.net) { v, n -> v to n?.id }.collect { (v, net) ->
                 val failed = mullvadFailures(v, UnbraidVpn.running, net)
+                val offline = offlineTsExits(v, UnbraidVpn.running)
+                val back = wasOffline && v.tsState == "Running" && v.listedTsExit()?.online == true
+                wasOffline = offline.isNotEmpty()
                 val checked = v.passed?.takeIf { v.phase == VpnState.Phase.On && it.engine == v.engine && it.net == net }
                 // The count starts over for the engine and network that run now, not for the one an older answer was about.
                 if (failed != previousFailures) {
                     previousFailures = failed
                     tried = (v.engine to net) to 0
-                } else if (tried.second == 4 && tried.first == (v.engine to net) && recoveredExit(previous, checked, exits.value)) {
+                } else if (tried.second == 4 && tried.first == (v.engine to net) && (back || recoveredExit(previous, checked, exits.value))) {
                     tried = tried.first to 3
                     exitRecovery++
                 }
                 previous = checked
                 val running = UnbraidVpn.running?.activeRoutes.orEmpty().mapTo(HashSet()) { it.id }
-                val kept = exits.value.filter { (id, r) -> v.phase == VpnState.Phase.On && r.engine == v.engine && r.net == net && id in running && id !in failed }
+                val kept = exits.value.filter { (id, r) -> v.phase == VpnState.Phase.On && r.engine == v.engine && r.net == net && id in running && id !in failed && id !in offline }
                 if (kept.size != exits.value.size) exits.value = kept
             }
         }
@@ -517,7 +521,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         val net = AutoSwitch.net.value?.id
         val running = UnbraidVpn.running ?: return@withContext true
         // A tunnel the checks say stopped answering isn't asked: its address would only be an old one, or none at all.
-        val failed = mullvadFailures(now, running, net)
+        val failed = mullvadFailures(now, running, net) + offlineTsExits(now, running)
         // An answer holds only for the engine, server and network it was taken on.
         val answered = exits.value.filter { (id, r) -> r.engine == now.engine && r.net == net && r.server == now.servers[id] && r.ip != null }
         // While a speed test has Tailscale leave by another exit node, its address isn't the route's: asked once it is back.
@@ -555,7 +559,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
                     val v = vpn.value
                     if (v.phase == VpnState.Phase.On && v.engine == now.engine && AutoSwitch.net.value?.id == net &&
                         (!ts || tsRevision == app.unbraid.stats.SpeedTest.tsSwitchRevision && now.tsRouting === v.tsRouting)) {
-                        val gone = mullvadFailures(v, UnbraidVpn.running, net)
+                        val gone = mullvadFailures(v, UnbraidVpn.running, net) + offlineTsExits(v, UnbraidVpn.running)
                         exits.value = exits.value.filter { (id, r) -> id !in gone && r.engine == now.engine && r.net == net && r.server == v.servers[id] } +
                             reports.filter { (id, r) -> id !in gone && r.server == v.servers[id] }
                     }

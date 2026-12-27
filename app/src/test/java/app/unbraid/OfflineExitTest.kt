@@ -2,8 +2,11 @@ package app.unbraid
 
 import app.unbraid.data.Route
 import app.unbraid.data.Server
+import app.unbraid.data.Setup
+import app.unbraid.ui.listedTsExit
 import app.unbraid.ui.nbFailed
 import app.unbraid.ui.offlineExit
+import app.unbraid.ui.offlineTsExits
 import app.unbraid.ui.routeWarning
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.TsNode
@@ -24,6 +27,18 @@ class OfflineExitTest {
     )
 
     @Test fun anOfflineDeviceIsNamed() = assertEquals("home-mac", offlineExit(vpn(online = false), route)?.name)
+
+    @Test fun anOfflineNodeRetiresOnlyItsInstalledExitAddresses() {
+        val s = Setup(routes = listOf(route, route.copy(id = "two"), Route("other")), defaultRoute = "other")
+        val v = vpn(online = false)
+        val ids = setOf(route.id, "two")
+        val down = v.copy(phase = VpnState.Phase.On, tsRouting = Compiler.TailscaleRouting(ip, ids),
+            servers = ids.associateWith { v.servers.getValue(route.id) })
+        assertEquals(ids, offlineTsExits(down, s))
+        assertTrue(offlineTsExits(down.copy(tsExitNodes = vpn(online = true).tsExitNodes), s).isEmpty())
+        assertTrue(offlineTsExits(down.copy(tsState = "Starting"), s).isEmpty())
+        assertTrue(offlineTsExits(down.copy(tsRouting = null), s).isEmpty())
+    }
 
     @Test fun onlyWhenItIsReallyOffline() {
         assertNull(offlineExit(vpn(online = true), route))
@@ -55,8 +70,16 @@ class OfflineExitTest {
         val peer = app.unbraid.vpn.TsPeer("n1", "home-mac", "home-mac.example.ts.net.", "linux", listOf(ip, "fd7a:115c:a1e0::9"), online = true,
             exitNode = false, exitNodeOption = true, shareeNode = false, lastSeen = 0)
         val nodes = app.unbraid.vpn.TsDevices.exitNodes(listOf(app.unbraid.vpn.TsGroup("ana@example.com", "Ana", listOf(peer))))
-        for (six in listOf("fd7a:115c:a1e0::9", "FD7A:115C:A1E0:0:0:0:0:9")) assertNull(six, app.unbraid.ui.exitGone(
-            vpn(online = true, host = six).copy(tsExitNodes = nodes), Route("ts", tsExit = six)))
+        for (six in listOf("fd7a:115c:a1e0::9", "FD7A:115C:A1E0:0:0:0:0:9")) {
+            val r = Route("ts", tsExit = six)
+            val setup = Setup(routes = listOf(r), defaultRoute = r.id)
+            val up = vpn(online = true, host = six).copy(tsExitNodes = nodes, tsRouting = Compiler.TailscaleRouting(six, setOf(r.id)))
+            val down = up.copy(tsExitNodes = nodes.map { it.copy(online = false) })
+            assertNull(six, app.unbraid.ui.exitGone(down, r))
+            assertEquals(six, setOf(r.id), offlineTsExits(down, setup))
+            assertTrue(six, up.listedTsExit()?.online == true)
+            assertTrue(six, offlineTsExits(up, setup).isEmpty())
+        }
     }
 
     /** An exit node its running network no longer lists is said to be gone; one of the other network, or not running, isn't judged. */

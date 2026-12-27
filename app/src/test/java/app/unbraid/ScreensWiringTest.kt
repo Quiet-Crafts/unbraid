@@ -99,7 +99,7 @@ class ScreensWiringTest {
         // A held check is let through on its own, before the count is asked for: it spends no attempt.
         assertTrue(ui.contains("val admitted = held || withContext(Dispatchers.Main) {"))
         assertTrue(ui.contains("else -> { charged = true; tried = key to (if (tried.first == key) tried.second + 1 else 1); true }"))
-        assertTrue(src("ui/RoutesScreen.kt").contains("LaunchedEffect(on, vpn.engine, net?.id, failedMullvad, activeIds, testing, ui.exitRecovery)"))
+        assertTrue(src("ui/RoutesScreen.kt").contains("LaunchedEffect(on, vpn.engine, net?.id, failedExits, activeIds, testing, ui.exitRecovery)"))
     }
 
     /** The background announcement waits for the terms and for notifications that can be seen. */

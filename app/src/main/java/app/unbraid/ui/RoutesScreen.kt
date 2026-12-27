@@ -439,10 +439,11 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     // Mullvad routes whose tunnel stopped answering on this network: not asked, and no address of theirs shows.
     val running = UnbraidVpn.running
     val failedMullvad = mullvadFailures(vpn, running, net?.id)
+    val failedExits = failedMullvad + offlineTsExits(vpn, running)
     val changedMullvad: Set<String> = if (!lit) emptySet() else
         shown.activeRoutes.mapNotNullTo(HashSet()) { saved -> saved.id.takeIf { mullvadLocationChanging(saved, running?.route(saved.id)) } }
     val pendingMullvad = if (vpn.refused == setup.hashCode()) emptySet() else changedMullvad
-    fun hidesExit(id: String) = id in failedMullvad || id in changedMullvad
+    fun hidesExit(id: String) = id in failedExits || id in changedMullvad
     fun placeRoute(route: Route): Route =
         if (route.id in changedMullvad) running?.route(route.id)?.let { route.copy(loc = it.loc) } ?: route else route
     // Each exit is asked once its tunnels are up after a connect or a restart (a new server restarts them), then again
@@ -454,8 +455,8 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     val testAll by app.unbraid.stats.SpeedTest.all.collectAsStateWithLifecycle()
     val testing = remember(testRun, testAll) { app.unbraid.stats.SpeedTest.testing }
     val life = LocalLifecycleOwner.current
-    var asking by remember(on, vpn.engine, net?.id, failedMullvad, activeIds, testing, ui.exitRecovery) { mutableStateOf(on && ui.exitTriesLeft()) }
-    LaunchedEffect(on, vpn.engine, net?.id, failedMullvad, activeIds, testing, ui.exitRecovery) {
+    var asking by remember(on, vpn.engine, net?.id, failedExits, activeIds, testing, ui.exitRecovery) { mutableStateOf(on && ui.exitTriesLeft()) }
+    LaunchedEffect(on, vpn.engine, net?.id, failedExits, activeIds, testing, ui.exitRecovery) {
         if (!on) return@LaunchedEffect
         life.repeatOnLifecycle(Lifecycle.State.STARTED) {
             delay(3_000)
@@ -916,12 +917,19 @@ private fun SheetAction(text: String, color: Color = Ink.text, onClick: () -> Un
     contentAlignment = Alignment.CenterStart,
 ) { Text(text, style = Type.body, color = color) }
 
+internal fun VpnState.listedTsExit(ip: String? = tsRouting?.exit) =
+    if (ip == null) null else tsExitNodes.firstOrNull { it.ip == ip || sameIpv6(it.ip6, ip) }
+
 /**
  * The Tailscale exit device route [r] goes through now, when Tailscale is running and says that device is offline: its
  * apps get no internet (nothing leaks) until it is back or the route gets another exit. Null otherwise.
  */
 internal fun offlineExit(vpn: VpnState, r: Route?) = r?.tsExit?.takeIf { vpn.tsState == "Running" && vpn.servers[r.id]?.host == it }
-    ?.let { ip -> vpn.tsExitNodes.firstOrNull { it.ip == ip } }?.takeIf { !it.online }
+    ?.let { vpn.listedTsExit(it) }?.takeIf { !it.online }
+
+/** All routes through the installed exit lose their address together when the device goes offline. */
+internal fun offlineTsExits(vpn: VpnState, running: Setup?): Set<String> =
+    vpn.tsRouting?.routes.orEmpty().filterTo(HashSet()) { offlineExit(vpn, running?.route(it)) != null }
 
 /** Tailscale states in which it carries nothing until someone acts. */
 internal val TS_DOWN = setOf("NeedsLogin", "NeedsMachineAuth", "InUseOtherUser", "Stopped")
@@ -944,7 +952,7 @@ internal fun exitGone(vpn: VpnState, r: Route?): String? = when {
     r == null -> null
     r.nbExit != null -> "NetBird".takeIf { vpn.servers[r.id]?.host == r.nbExit && vpn.nb?.running == true && vpn.nb.exitNodes.none { it.id == r.nbExit } }
     r.tsExit != null && (app.unbraid.data.Filters.IPV4.matches(r.tsExit) || ':' in r.tsExit) -> "Tailscale".takeIf {
-        vpn.servers[r.id]?.host == r.tsExit && vpn.tsState == "Running" && vpn.tsRouting != null && vpn.tsExitNodes.none { it.ip == r.tsExit || sameIpv6(it.ip6, r.tsExit) } }
+        vpn.servers[r.id]?.host == r.tsExit && vpn.tsState == "Running" && vpn.tsRouting != null && vpn.listedTsExit(r.tsExit) == null }
     else -> null
 }
 
