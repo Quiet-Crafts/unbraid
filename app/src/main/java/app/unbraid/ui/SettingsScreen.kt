@@ -239,7 +239,7 @@ internal fun nbDomainSub(domain: String, on: Boolean) =
 /** What the NetBird page says under its first rows; [ready]: a sign-in or a saved key is there. */
 internal fun nbPageNote(ready: Boolean) = "This feature is new and experimental. " +
     if (ready) "To send apps' internet through one of your devices, choose it as a route's exit node in Routes. Not possible yet: networks shared by website name or with public addresses, and reaching this phone from your other devices."
-    else "It connects this phone to your own devices and networks. If you run your own NetBird, change the server first. A setup key works with any server; browser sign-in works if your server offers it."
+    else "It connects this phone to your own devices and networks. If you run your own NetBird, change the server first. A setup key skips browser sign-in. Your own server needs a publicly trusted certificate."
 
 /** The first key turns Reach on. A replacement keeps it off if the user turned it off. */
 internal fun nbKeyWait(s: app.unbraid.data.Setup) = (if (s.home.nbRefused) "To sign in, turn on “Reach your NetBird network”." else "To sign in, turn on “Reach your NetBird network” or use a NetBird exit route.").takeIf {
