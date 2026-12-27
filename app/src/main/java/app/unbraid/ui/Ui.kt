@@ -1079,7 +1079,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         var mine = false
         fetches.update { m -> startFetch(m, provider).also { mine = it != null } ?: m }
         if (!mine) return@launch
-        runCatching { p.countries(acc) }.onSuccess { c ->
+        runCatching { p.countries(acc).ifEmpty { throw app.unbraid.vpn.Fail("No locations returned.") } }.onSuccess { c ->
             _countries.update { it + (provider to c) }
             fetches.update { it - provider }
             // A fetched list is shown even when its cache can't be written; only a saved one counts as refreshed.
@@ -1626,6 +1626,10 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     internal fun restored(before: Setup) {
         viewing.value = null
         if (store.hasSetup) _signedIn.value = true
+        refreshMullvadCountries(before)
+    }
+
+    private fun refreshMullvadCountries(before: Setup) {
         if (mullvadCountriesChanged(before, setup.value)) {
             // The previous list no longer fits, even if the new fetch fails.
             _countries.update { it + (Mullvad.id to emptyList()) }
@@ -1863,8 +1867,9 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     /** One setting on [provider]'s page. */
     fun setOpt(provider: String, key: String, value: String) {
-        store.update { s -> s.copy(opts = s.opts + (provider to (s.opts[provider].orEmpty() + (key to value)))) }
-        if (changesCountries(provider, key)) refreshCountries(provider)
+        val before = setup.value
+        val saved = store.update { s -> s.copy(opts = s.opts + (provider to (s.opts[provider].orEmpty() + (key to value)))) }
+        if (saved && changesCountries(provider, key)) refreshMullvadCountries(before)
     }
 
     fun setFavorite(loc: Location, on: Boolean) = store.edit { s ->

@@ -15,7 +15,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CatalogFetchTest {
-    @Test fun restoreRefreshesOnlyChangedMullvadLocationOptions() {
+    @Test fun anEmptyReplyOffersRetry() {
+        val message = "No locations returned."
+        val failure = Fetch.Failed(app.unbraid.data.Http.explainList(app.unbraid.vpn.Fail(message), "NordVPN"))
+        assertEquals(message to true, app.unbraid.ui.noLocations(false, failure, "Standard"))
+    }
+
+    @Test fun restoreAndManualEditsRefreshOnlyChangedMullvadLocationOptions() {
         fun options(vararg values: Pair<String, String>) = Setup(opts = mapOf("mullvad" to mapOf(*values)))
         val defaults = Setup()
         assertFalse(mullvadCountriesChanged(defaults, options("owned" to "off", DISGUISE_OPT to "off", PROTECT to "on")))
