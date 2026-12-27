@@ -3874,3 +3874,79 @@ index 0000000..eeba3bb
 +		t.Error("a server with it off:", err)
 +	}
 +}
+diff --git a/client/internal/metrics/metrics.go b/client/internal/metrics/metrics.go
+index 5edf1d9..b351234 100644
+--- a/client/internal/metrics/metrics.go
++++ b/client/internal/metrics/metrics.go
+@@ -257,8 +257,14 @@ func (c *ClientMetrics) UpdatePushFromMgm(ctx context.Context, enabled bool) {
+ 	}
+ }
+ 
++// unbraid: usage metrics never leave the phone, whatever the management server or the environment asks.
++const pushAllowed = false
++
+ // startPushLocked starts push. Caller must hold pushMu.
+ func (c *ClientMetrics) startPushLocked(ctx context.Context, config PushConfig) {
++	if !pushAllowed {
++		return
++	}
+ 	c.mu.RLock()
+ 	agentVersion := c.agentInfo.Version
+ 	peerID := c.agentInfo.peerID
+diff --git a/client/internal/metrics/push_off_test.go b/client/internal/metrics/push_off_test.go
+new file mode 100644
+index 0000000..4511477
+--- /dev/null
++++ b/client/internal/metrics/push_off_test.go
+@@ -0,0 +1,51 @@
++package metrics
++
++import (
++	"bytes"
++	"context"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"testing"
++	"time"
++)
++
++// unbraid: no usage metrics leave the phone, whether the management server asks, asks again after a stop, or the
++// environment does. They are still collected on the phone.
++func TestMetricsAreNeverPushed(t *testing.T) {
++	reached := make(chan struct{}, 10)
++	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
++		select {
++		case reached <- struct{}{}:
++		default:
++		}
++	}))
++	defer server.Close()
++	t.Setenv(EnvMetricsForceSending, "true")
++	t.Setenv(EnvMetricsServerURL, server.URL)
++	t.Setenv(EnvMetricsPushEnabled, "")
++	os.Unsetenv(EnvMetricsPushEnabled) // as on the phone: the management server decides
++
++	c := NewClientMetrics(AgentInfo{DeploymentType: DeploymentTypeUnknown, Version: "0.83.1", OS: "android", Arch: "arm64"})
++	defer c.StopPush()
++	for name, start := range map[string]func(){
++		"management server": func() { c.UpdatePushFromMgm(context.Background(), true) },
++		"environment":       func() { c.StartPush(context.Background(), PushConfigFromEnv()) },
++	} {
++		for range 2 {
++			c.RecordLoginDuration(context.Background(), time.Second, true)
++			start()
++			select {
++			case <-reached:
++				t.Errorf("%s: metrics were sent", name)
++			case <-time.After(300 * time.Millisecond):
++			}
++			c.UpdatePushFromMgm(context.Background(), false)
++		}
++	}
++	c.RecordLoginDuration(context.Background(), time.Second, true)
++	var kept bytes.Buffer
++	if err := c.Export(&kept); err != nil || kept.Len() == 0 {
++		t.Errorf("nothing collected: %v", err)
++	}
++}
