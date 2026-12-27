@@ -169,10 +169,10 @@ index 1fe21d7..ce8a976 100644
  	}
 diff --git a/experimental/libbox/monitor_owner_test.go b/experimental/libbox/monitor_owner_test.go
 new file mode 100644
-index 0000000..a1b2353
+index 0000000..e389464
 --- /dev/null
 +++ b/experimental/libbox/monitor_owner_test.go
-@@ -0,0 +1,260 @@
+@@ -0,0 +1,262 @@
 +package libbox
 +
 +import (
@@ -185,6 +185,7 @@ index 0000000..a1b2353
 +	"weak"
 +
 +	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
 +	"github.com/sagernet/sing-box/route"
 +	"github.com/sagernet/sing/common/control"
 +)
@@ -405,8 +406,9 @@ index 0000000..a1b2353
 +	if err := server.CloseService(); err != nil {
 +		t.Fatal(err)
 +	}
-+	// Let background work finish without assuming a fixed number of collections.
-+	deadline := time.Now().Add(2 * time.Second)
++	// A stopped startup timer can retain the logger and its manager until
++	// the runtime removes the timer from its heap. Allow time for GC after that.
++	deadline := time.Now().Add(C.StartTimeout + 2*time.Second)
 +	for {
 +		runtime.GC()
 +		alive := false
