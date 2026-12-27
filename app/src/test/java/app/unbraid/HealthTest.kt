@@ -1,5 +1,9 @@
 package app.unbraid
 
+import app.unbraid.data.DIRECT
+import app.unbraid.data.Link
+import app.unbraid.data.OwnServer
+import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.Health
 import app.unbraid.vpn.ExitReport
 import app.unbraid.ui.recoveredExit
@@ -14,6 +18,7 @@ import app.unbraid.data.Server
 import app.unbraid.data.SsHop
 import app.unbraid.data.OvpnProfile
 import app.unbraid.data.SsProfile
+import app.unbraid.vpn.LinkPicker
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -462,5 +467,143 @@ class HealthTest {
         val ms = (System.nanoTime() - t0) / 1_000_000
         assertTrue("waited $ms ms", ms in 150..1_500)
         assertEquals(listOf("queued", "silent"), closed)
+    }
+
+    private val wg = WgPeer("Main", "private", listOf("10.0.0.2/32"), "public", endpoint = "192.0.2.1:51820", allowedIps = listOf("0.0.0.0/0"))
+    private val main = Route("r", own = "a", wg = wg, spare = "b")
+    private val ovpn = OvpnProfile("Second", "client\nredirect-gateway def1")
+    private val spare = OwnServer("b", ovpn = ovpn)
+    private val setup = Setup(routes = listOf(main), defaultRoute = DIRECT, apps = mapOf("org.example" to "r"),
+        servers = listOf(OwnServer("a", wg = wg), spare))
+
+    private fun pick(s: Setup = setup, keep: Map<String, Link> = emptyMap()) =
+        LinkPicker.pick(s, keep, if (keep.isEmpty()) null else s, emptyMap(), emptyMap(), emptyMap(), offline = true) { error("No provider") }
+
+    @Test fun aSharedMainSplitsAndRejoinsOnceInEitherOrder() {
+        val other = main.copy(id = "other", spare = null)
+        for (order in listOf(listOf(main, other), listOf(other, main))) {
+            val s = setup.copy(routes = order, defaultRoute = other.id)
+            val trials = Health.OwnTrials()
+            var live = pick(s).links
+            fun tags() = Compiler.shared(s, live).values.distinct().size
+            fun dead(now: Long, network: Long = 1): Set<String> {
+                trials.round(s, network)
+                val failed = Compiler.shared(s, live).entries.groupBy({ it.value }, { it.key }).values.flatten()
+                val changes = trials.replacements(s, failed, live, now)
+                live = pick(s, live + changes).links
+                assertEquals(setOf("r", "other"), live.keys)
+                changes.forEach { (id, l) ->
+                    assertEquals(l, live[id])
+                    trials.installed(s.route(id)!!, l, now)
+                }
+                return changes.keys
+            }
+            assertEquals(1, tags())
+            assertEquals(setOf("r"), dead(0))
+            assertEquals(2, tags())
+            assertEquals("b", live.getValue("r").server.spare)
+            assertNull(live.getValue("other").server.spare)
+            assertTrue(dead(Health.COOLDOWN - 1).isEmpty())
+            assertEquals(setOf("r"), dead(Health.COOLDOWN))
+            assertEquals(1, tags())
+            repeat(3) { trials.checked(other.id, true) }
+            assertTrue(dead(600_000).isEmpty())
+            repeat(3) { trials.checked("r", true) }
+            assertEquals(setOf("r"), dead(700_000))
+            assertEquals(setOf("r"), dead(900_000))
+            assertTrue(dead(1_300_000).isEmpty())
+            assertEquals(setOf("r"), dead(1_400_000, network = 2))
+            val changed = s.copy(routes = order.map { if (it == main) it.copy(spare = "c") else it },
+                servers = s.servers + spare.copy(id = "c", ovpn = ovpn.copy(name = "Third")))
+            live = pick(changed, live).links
+            trials.round(changed, 2)
+            assertNull(live.getValue("r").server.spare)
+            assertEquals("c", trials.replacements(changed, listOf("r"), live, 1_500_000)["r"]?.server?.spare)
+        }
+    }
+
+    @Test fun aSettledSpareGetsOneReturnToMainAndChecksOffKeepItInPlace() {
+        val trials = Health.OwnTrials()
+        trials.round(setup, 1)
+        val first = pick().links
+        fun next(s: Setup, live: Map<String, Link>, now: Long) = trials.replacements(s, listOf("r"), live, now)
+        val second = next(setup, first, 0)
+        trials.installed(main, second.getValue("r"), 0)
+        repeat(3) { trials.checked(main.id, true) }
+        val off = setup.copy(routes = listOf(main.copy(checkInternet = false)))
+        assertTrue(next(off, first, 300_000).isEmpty())
+        assertTrue(next(off, second, 300_000).isEmpty())
+        assertEquals(second, pick(off, second).links)
+        assertEquals(first, next(setup, second, 300_000))
+        trials.installed(main, first.getValue("r"), 300_000)
+        assertTrue(next(setup, first, 600_000).isEmpty())
+        assertEquals(first, pick().links)
+        assertEquals("r", setup.routeOf("org.example"))
+    }
+
+    @Test fun junkPacketsGiveAFailedSpareAnotherTry() {
+        val second = OwnServer("b", wg = wg.copy(publicKey = "second", endpoint = "192.0.2.2:51820"))
+        val s = setup.copy(routes = listOf(main), servers = listOf(OwnServer("a", wg = wg), second))
+        val trials = Health.OwnTrials()
+        trials.round(s, 1)
+        val back = pick(s).links
+        trials.installed(main, back.getValue("r"), 0)
+        fun next(server: OwnServer): Link? {
+            val now = s.copy(servers = listOf(s.servers.first(), server))
+            trials.round(now, 1)
+            return trials.replacements(now, listOf("r"), back, Health.COOLDOWN)["r"]
+        }
+        assertNull(next(second.copy(wg = second.wg!!.copy(name = "New name"))))
+        val link = next(second.copy(junkPackets = true))
+        assertEquals("b", link?.server?.spare)
+        assertEquals(app.unbraid.data.JUNK_COUNT, (link as WgLink).peer.junk)
+    }
+
+    @Test fun anEntryRenameKeepsTheTrialAndAReplacementClearsIt() {
+        val entry = Route("in", own = "c", ovpn = ovpn)
+        val via = main.copy(via = entry.id)
+        val second = OwnServer("b", wg = wg.copy(publicKey = "second", endpoint = "192.0.2.2:51820"))
+        val s = setup.copy(routes = listOf(via, entry), servers = listOf(OwnServer("a", wg = wg), second, OwnServer("c", ovpn = ovpn)))
+        val trials = Health.OwnTrials()
+        trials.round(s, 1)
+        val back = pick(s).links
+        trials.installed(via, back.getValue("r"), 0)
+        val renamed = s.copy(routes = listOf(via, entry.copy(hue = 2, ovpn = ovpn.copy(name = "New name"))))
+        trials.round(renamed, 1)
+        assertTrue(trials.replacements(renamed, listOf("r"), back, Health.COOLDOWN).isEmpty())
+        val next = entry.copy(own = "d", ovpn = ovpn.copy(config = "client\nremote 192.0.2.4 1194"))
+        val changed = s.copy(routes = listOf(via, next), servers = s.servers + OwnServer("d", ovpn = next.ovpn))
+        trials.round(changed, 1)
+        assertEquals("b", trials.replacements(changed, listOf("r"), pick(changed).links, Health.COOLDOWN)["r"]?.server?.spare)
+    }
+
+    @Test fun aSpareThatFailedThroughAnEntryCanBeTriedAgainWithoutIt() {
+        val entry = Route("in", ovpn = ovpn)
+        val via = main.copy(via = entry.id)
+        val second = OwnServer("b", wg = wg.copy(endpoint = "192.0.2.2:51820"))
+        val s = setup.copy(routes = listOf(via, entry), servers = listOf(OwnServer("a", wg = wg), second))
+        val trials = Health.OwnTrials()
+        trials.round(s, 1)
+        val first = pick(s).links
+        val moved = trials.replacements(s, listOf("r"), first, 0)
+        trials.installed(via, moved.getValue("r"), 0)
+        val back = trials.replacements(s, listOf("r"), moved, Health.COOLDOWN)
+        trials.installed(via, back.getValue("r"), Health.COOLDOWN)
+        trials.round(s, 1)
+        assertTrue(trials.replacements(s, listOf("r"), back, 2 * Health.COOLDOWN).isEmpty())
+        val straight = s.copy(routes = listOf(main, entry))
+        trials.round(straight, 1)
+        assertEquals(moved, trials.replacements(straight, listOf("r"), back, 2 * Health.COOLDOWN))
+    }
+
+    @Test fun aRouteStartedOnItsMainAgainMayTryTheSpareAgain() {
+        val trials = Health.OwnTrials()
+        trials.round(setup, 1)
+        val first = pick().links
+        val second = trials.replacements(setup, listOf("r"), first, 0)
+        trials.installed(main, second.getValue("r"), 0)
+        // Another profile was in use meanwhile, without this route: it starts on the main.
+        assertTrue(trials.replacements(setup, listOf("r"), first, Health.COOLDOWN - 1).isEmpty())
+        assertEquals(second, trials.replacements(setup, listOf("r"), first, Health.COOLDOWN))
     }
 }

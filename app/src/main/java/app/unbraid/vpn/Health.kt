@@ -246,6 +246,45 @@ object Health {
     /** A route's dead tunnels handled in a row on this network, and when it may be handled again (elapsed-realtime ms). */
     data class Moves(val count: Int = 0, val hold: Long = 0)
 
+    /** Routes may split and rejoin one tunnel. Only the probes belong to its tag. */
+    internal class OwnTrials {
+        /** [back]: the last move was to the main again, as the spare failed too. */
+        private class Trial(val main: String?, val spare: String?, val via: String?, val back: Boolean, val hold: Long, var answers: List<Boolean> = emptyList())
+        private val tried = HashMap<String, Trial>()
+        private var on: Long? = null
+        private var previous: app.unbraid.data.Setup? = null
+
+        fun round(s: app.unbraid.data.Setup, network: Long) {
+            if (on != network) { tried.clear(); on = network }
+            // The entry can change servers without changing its route id, and Junk packets can be turned on for the spare.
+            tried.entries.removeIf { (id, t) ->
+                val r = s.route(id)
+                fun junk(x: app.unbraid.data.Setup) = x.servers.firstOrNull { it.id == t.spare }?.junkPackets
+                r == null || r.own != t.main || r.spare != t.spare || r.via != t.via ||
+                    previous?.let(::junk) != junk(s) ||
+                    t.via != null && previous !== s && previous?.route(t.via)?.let(::checkedAs) != s.route(t.via)?.let(::checkedAs)
+            }
+            previous = s
+        }
+
+        fun checked(id: String, ok: Boolean) {
+            val t = tried[id] ?: return
+            t.answers = record(t.answers, ok)
+            if (settled(t.answers)) tried.remove(id)
+        }
+
+        fun replacements(s: app.unbraid.data.Setup, dead: List<String>, links: Map<String, app.unbraid.data.Link>, now: Long) =
+            dead.mapNotNull { id ->
+                val t = tried[id]
+                if (t != null && now < t.hold) return@mapNotNull null
+                LinkPicker.retryOwn(s, id, links.getValue(id), t?.back == true)?.let { id to it }
+            }.toMap()
+
+        fun installed(r: app.unbraid.data.Route, l: app.unbraid.data.Link, now: Long) {
+            tried[r.id] = Trial(r.own, r.spare, r.via, l.server.spare == null, now + COOLDOWN)
+        }
+    }
+
     /**
      * A dead tunnel handled at [now]. Each move waits the next of [BACKOFF] before another; the move after the last wait
      * is judged as soon as it is dead again; dead after that too, it is never moved again on this network ([doesntWork]),

@@ -154,7 +154,7 @@ data class VpnState(
     val dropping: Set<String> = emptySet(),
     /** Provider routes moved to other servers again and again that still don't work: not moved again on this network ([Health.doesntWork]). */
     val stalled: Set<String> = emptySet(),
-    /** Own-server routes whose internet check failed; never moved. */
+    /** Own-server routes whose internet check failed. */
     val notAnswering: Set<String> = emptySet(),
     /** Routes whose latest check answered; they count as working only on the engine and network named ([Health.Passed]). */
     val passed: Health.Passed? = null,
@@ -1733,9 +1733,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private var health: Job? = null
 
     /**
-     * Checks each provider tunnel the app can move ([Health]) about once a minute. One that fails is checked again 10 s
+     * Checks each eligible tunnel ([Health]) about once a minute. One that fails is checked again 10 s
      * and 20 s later, then once more a minute after its first failure: WireGuard and OpenVPN usually come back on their
-     * own server within that minute. Still failing, it gets another server of its location. A round where every tunnel
+     * own server within that minute. Still failing, it tries another server of its location or its spare. A round where every tunnel
      * fails while the phone's own network does too is most likely that network: no server is blamed, and checks slow
      * down (up to every ~8 min) until one works again. Nothing is judged for a while after a new network, an engine
      * start or a sleep.
@@ -1748,6 +1748,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         var dnsMoves: Health.Moves? = null // those of Android's own resolver ([dnsRoute])
         val moves = HashMap<String, Health.Moves>() // tag → its dead tunnels handled in a row on this network
         val shadowsocks = Health.ShadowsocksAttempts()
+        val trials = Health.OwnTrials()
         var moved = -1 // the engine start the last move made: its restart keeps the history the move was judged on
         var slow = 1
         var grace = SystemClock.elapsedRealtime() + Health.GRACE // no check before this
@@ -1791,6 +1792,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 checkedGeneration = generation
                 val s = (running ?: return@withLock emptyMap()).also { ran = it }
                 shadowsocks.round(network.networkHandle, links.values)
+                trials.round(s, network.networkHandle)
                 // Pinned routes still keep their relay; Mullvad Shadowsocks can change the hop on that relay.
                 links.keys.filter { id -> s.route(id)?.let(Health::eligible) == true }
                     .groupBy { tags[it] }.filterKeys { it != null && it != Compiler.TS_TAG }
@@ -1881,6 +1883,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     if (s.fails == 0) streaks.remove(t) else { streaks[t] = s; Log.i(TAG, "health: $t failed ${s.fails}x, ${(now - s.since) / 1000} s") }
                     // Quick re-checks don't count here: one outage would look like a tunnel that keeps dropping.
                     if (regular) history[t] = Health.record(history[t].orEmpty(), t !in down).also { h ->
+                        byTag[t].orEmpty().forEach { trials.checked(it, t !in down) }
                         if (Health.ends(moves[t], h)) {
                             moves.remove(t); holds.remove(t)
                             byTag[t].orEmpty().mapNotNull { links[it] as? WgLink }.forEach(shadowsocks::settled)
@@ -1939,13 +1942,16 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     history.remove(tags[to])
                     dnsRoute = to; dnsLeft = lastBlock; dnsMoves = m; dnsMoved = true; Log.w(TAG, "health: Android's Private DNS moves to another route") }
                 if (deadTags.isEmpty()) return@withLock null
-                val dead = byTag.filterKeys { it in deadTags }.values.flatten().filter { current.route(it)?.imported == false }
-                if (dead.isEmpty()) return@withLock null
+                val failedRoutes = byTag.filterKeys { it in deadTags }.values.flatten()
+                val ownMoves = if (pending == current) trials.replacements(current, failedRoutes, links, now) else emptyMap()
+                val dead = failedRoutes.filter { current.route(it)?.imported == false }
+                if (dead.isEmpty() && ownMoves.isEmpty()) return@withLock null
                 val s = running ?: return@withLock null
                 // Given up on: still checked for a removed device (each time its hold ends while dead), but neither moved nor
                 // port-stepped (each restarts every tunnel).
                 val retryLinks = retryGroups.filterKeys { it !in given }.values.flatMap { it.entries }.associate { it.toPair() }
-                val pinRetry = retryLinks.takeIf { it.isNotEmpty() }?.let { PinRetry(network, pending, mullvadAccount, shadowsocks, it) }
+                val pinRetry = if (retryLinks.isEmpty() && ownMoves.isEmpty()) null else
+                    PinRetry(network, pending, mullvadAccount, shadowsocks, retryLinks, trials, ownMoves)
                 val moving = byTag.filterKeys { it in deadTags && it !in given }.values.flatten().filter { it in dead && it !in retryLinks }
                 // An Automatic route whose WireGuard failed on every port on this network goes over OpenVPN TCP instead;
                 // not one going Via another route, which works over WireGuard only.
@@ -1964,8 +1970,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 // the route moves on from the step it used.
                 portStep = portStep + stepped.associate { (r, l) -> LinkPicker.serverKey(r, l).let { k -> k to (portStep[k] ?: 0) + 1 } } +
                     stepped.filter { (r, _) -> r.id in movable }.associate { (r, l) -> LinkPicker.routeStepKey(r) to LinkPicker.stepOf(portStep, r, l, LinkPicker.alone(s, links, r.id)) + 1 }
-                Log.w(TAG, "health: ${dead.size} route(s) stopped answering, ${movable.size} to move to another server")
-                Move((links - movable.toSet()) + retryLinks, movable.mapNotNull { id -> s.route(id)?.let { r -> links[id]?.let { LinkPicker.serverKey(r, it) } } }.toSet(), generation,
+                Log.w(TAG, "health: ${dead.size + ownMoves.size} route(s) stopped answering, ${movable.size + ownMoves.size} to move to another server")
+                Move((links - movable.toSet()) + retryLinks + ownMoves, movable.mapNotNull { id -> s.route(id)?.let { r -> links[id]?.let { LinkPicker.serverKey(r, it) } } }.toSet(), generation,
                     dead.mapNotNull { id -> s.route(id)?.loc?.provider }.toSet(), movable.isNotEmpty() || steppedIds.isNotEmpty() || pinRetry != null, pinRetry,
                     LinkPicker.nordPinsToRefresh(s, links, dead))
             }
@@ -2011,15 +2017,20 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private inner class PinRetry(
         private val network: android.net.Network, private val setup: Setup, private val account: String?,
         private val attempts: Health.ShadowsocksAttempts, private val links: Map<String, WgLink>,
+        private val trials: Health.OwnTrials, private val own: Map<String, Link>,
     ) {
         fun isCurrent() = net.network == network && store.setup.value == setup && store.accounts.value[Mullvad.id] == account
 
         fun keepBefore(before: Map<String, Link>, current: Map<String, Link>): Map<String, Link> = current.mapValues { (id, link) ->
-            if (link == links[id]) before[id] ?: link else link
+            if (link == links[id] || link == own[id]) before[id] ?: link else link
         }
 
         // Record only the replacement a pair installed and still current consumes: a blocked route's hop is not spent.
         fun record(before: Map<String, Link>, picked: Map<String, Link>, blocked: Set<String>) {
+            for ((id, next) in own) {
+                if (before[id] != next && picked[id] == next && id !in blocked)
+                    setup.route(id)?.let { trials.installed(it, next, SystemClock.elapsedRealtime()) }
+            }
             for ((id, next) in links) {
                 val old = before[id] as? WgLink ?: continue
                 val hop = next.ss ?: continue
