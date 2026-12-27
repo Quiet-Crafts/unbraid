@@ -275,7 +275,7 @@ at home.
 ### How do I add a server link?
 
 In **Settings > Providers & servers > Add connection > Server link or QR code**, paste a `vless://`, `trojan://`, `vmess://`,
-`hysteria2://` (`hy2://`) or `anytls://` link, open a text file or scan a QR code.
+`hysteria2://` (`hy2://`), `anytls://` or `ss://` link, open a text file or scan a QR code.
 Check the server, transport and security, edit the suggested name if needed
 and tap **Save**.
 

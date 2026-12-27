@@ -55,7 +55,7 @@ private const val CAP = 64 * 1024
 private const val ONE_SERVER = "Use one link or config to restore this server."
 internal const val CONFIG_FORMATS = "WireGuard or AmneziaWG (.conf) · Amnezia key (.vpn) · OpenVPN (.ovpn)"
 internal const val SERVER_INPUT = "Server link or QR code"
-internal const val SERVER_FORMATS = "VLESS, Trojan, VMess, Hysteria2 or AnyTLS links · Shadowsocks QR code · HTTPS subscription · WireGuard or AmneziaWG config · Amnezia key"
+internal const val SERVER_FORMATS = "VLESS, Trojan, VMess, Shadowsocks, Hysteria2 or AnyTLS links · HTTPS subscription · WireGuard or AmneziaWG config · Amnezia key"
 
 private val RelayProfile.address get() = if (ports == null) "$server · port $port" else "$server · ports $ports"
 
@@ -365,6 +365,13 @@ class Importer(
 
     private fun preview(link: String) {
         if (draft.previewSubscription(link)) return
+        val old = ui.setup.value.servers.firstOrNull { it.id == draft.refill }
+        val wrong = "Use " + (if (old?.wg != null) "a WireGuard or AmneziaWG config" else "the ${old?.kind} link") + " for this server"
+        if (Manual.isSsLink(link)) {
+            if (old != null && old.ss == null) draft.error = wrong
+            else { shadowsocks(draft.refill); draft.link = link }
+            return
+        }
         attempt(emptyList(), { Manual.parseServers(link, ui.setup.value.servers) }) { lines ->
             if (draft.serverLink == link) {
                 if (lines.size > 1) {
@@ -372,9 +379,7 @@ class Importer(
                     return@attempt null
                 }
                 val server = checkNotNull(lines.single().server)
-                val old = ui.setup.value.servers.firstOrNull { it.id == draft.refill }
-                if (old?.relay != null) require(old.relay.protocol == server.relay?.protocol) { "Use a ${old.kind} link for this server" }
-                if (old?.wg != null) require(server.wg != null) { "Use a WireGuard or AmneziaWG config for this server" }
+                if (old != null) require(if (old.wg != null) server.wg != null else old.relay != null && old.relay.protocol == server.relay?.protocol) { wrong }
                 server.wg?.let { draft.previewWg(it, link) }
                 server.relay?.let { p ->
                     if (draft.refill == null) draft.name = if (p.name == p.kind) unnamed(p) else p.name
@@ -394,10 +399,7 @@ class Importer(
             } }) { result ->
                 val link = result.getOrNull()
                 if (link.isNullOrBlank()) draft.error = if (qr) "Couldn't read that QR code" else "Couldn't read that file"
-                else if (qr && draft.refill == null && link.startsWith("ss://", true) && '\n' !in link.trimEnd()) {
-                    shadowsocks()
-                    draft.link = link
-                } else { draft.serverLink = link; preview(link) }
+                else { draft.serverLink = link; preview(link) }
             }
         }.invokeOnCompletion { photo?.close() }
     }

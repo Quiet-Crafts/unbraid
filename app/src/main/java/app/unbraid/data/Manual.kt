@@ -592,6 +592,9 @@ object Manual {
 
     private val LINK = Regex("(?i)(?<!https?)://")
 
+    /** One Shadowsocks link on its own, which has a prompt of its own. */
+    internal fun isSsLink(text: String) = text.trim().let { it.startsWith("ss://", ignoreCase = true) && '\n' !in it }
+
     /** Distinguish a server link in [s] from a web address. */
     internal fun hasLink(s: String) = LINK.containsMatchIn(s)
 

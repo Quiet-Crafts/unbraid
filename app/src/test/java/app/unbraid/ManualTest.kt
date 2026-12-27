@@ -1269,6 +1269,15 @@ class ManualTest {
         }
     }
 
+    @Test fun oneShadowsocksLinkOpensItsOwnPrompt() {
+        val link = "ss://aes-256-gcm:pw@a.example:443#One"
+        assertTrue(Manual.isSsLink("\n $link\r\n"))
+        assertTrue(Manual.isSsLink("SS" + link.drop(2)))
+        for (text in listOf("$link\n$link", "$link\ntrojan://test@server.test:443", "ssconf://a.example/key", "trojan://test@server.test:443", "")) {
+            assertFalse(Manual.isSsLink(text))
+        }
+    }
+
     @Test fun ssTakesOneLinkAtATime() {
         val first = "ss://aes-256-gcm:pw@a.example:443"
         val second = "ss://aes-256-gcm:pw@b.example:443#Two"

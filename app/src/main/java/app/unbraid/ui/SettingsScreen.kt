@@ -1408,8 +1408,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                             Secondary("Add its config again", {
                                 dialog = null
                                 when {
-                                    s.relay != null -> importer.serverLink(refill = s.id)
-                                    s.ss != null -> importer.shadowsocks(refill = s.id)
+                                    s.relay != null || s.ss != null -> importer.serverLink(refill = s.id)
                                     else -> importer.file(if (s.wg != null) "wg" else "ovpn", refill = s.id)
                                 }
                             })
