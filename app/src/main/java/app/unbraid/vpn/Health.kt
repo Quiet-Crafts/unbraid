@@ -215,6 +215,16 @@ object Health {
     /** After a dead tunnel was moved and its new server doesn't work either, the waits before the next move: 2, 5, 15, 30 min. */
     val BACKOFF = listOf(COOLDOWN, 5 * 60_000L, 15 * 60_000L, 30 * 60_000L)
 
+    /** A tag can survive a provider or protocol edit. Automatic's own switch to TCP keeps the saved choice. */
+    internal fun changedProviderOrProtocol(setup: app.unbraid.data.Setup, groups: Map<String?, List<String>>, previous: MutableMap<String, Pair<String, String?>>): Set<String> =
+        groups.mapNotNullTo(HashSet()) { (tag, ids) ->
+            if (tag == null) return@mapNotNullTo null
+            val loc = ids.firstNotNullOfOrNull { setup.route(it)?.takeUnless { r -> r.imported }?.loc }
+            val choice = loc?.provider.orEmpty() to loc?.protocol
+            val old = previous.put(tag, choice)
+            tag.takeIf { old != null && old != choice }
+        }
+
     /** A route's dead tunnels handled in a row on this network, and when it may be handled again (elapsed-realtime ms). */
     data class Moves(val count: Int = 0, val hold: Long = 0)
 

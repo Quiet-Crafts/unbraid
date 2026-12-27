@@ -3,7 +3,10 @@ package app.unbraid
 import app.unbraid.vpn.Health
 import app.unbraid.vpn.ExitReport
 import app.unbraid.ui.recoveredExit
+import app.unbraid.data.AUTO_PROTOCOL
+import app.unbraid.data.AutoProtocol
 import app.unbraid.data.Location
+import app.unbraid.data.Setup
 import app.unbraid.data.Route
 import app.unbraid.data.WgPeer
 import app.unbraid.data.WgLink
@@ -183,6 +186,27 @@ class HealthTest {
         // Not before: four moves in, it still gets its fifth.
         assertFalse(Health.doesntWork(Health.Moves(5, 0)))
         assertEquals(Health.COOLDOWN, Health.BACKOFF.first())
+    }
+
+    @Test fun changingProviderOrSavedProtocolResetsOnlyItsOwnTag() {
+        val route = Route("one", Location(provider = "airvpn"))
+        val other = route.copy(id = "two")
+        val groups = mapOf<String?, List<String>>("r-one" to listOf("one"), "r-two" to listOf("two"))
+        val choices = mutableMapOf<String, Pair<String, String?>>()
+        fun changed(r: Route) = Health.changedProviderOrProtocol(Setup(routes = listOf(r, other)), groups, choices)
+        assertTrue(changed(route).isEmpty())
+        val automatic = route.copy(loc = route.loc.copy(protocol = AUTO_PROTOCOL))
+        assertEquals(setOf("r-one"), changed(automatic))
+        try {
+            AutoProtocol.toTcp(automatic.id)
+            assertEquals("openvpn_tcp", AutoProtocol.of(automatic))
+            assertTrue(changed(automatic).isEmpty())
+        } finally { AutoProtocol.reset() }
+        assertEquals(setOf("r-one"), changed(route))
+        assertTrue(changed(route.copy(loc = route.loc.copy(country = "DE"))).isEmpty())
+        val replacement = route.copy(loc = Location(provider = "ivpn"))
+        assertEquals(setOf("r-one"), changed(replacement))
+        assertTrue(changed(replacement).isEmpty())
     }
 
     /** Three regular answers in a row end a run of moves; on and off doesn't. */

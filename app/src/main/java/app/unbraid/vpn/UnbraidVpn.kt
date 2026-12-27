@@ -1632,6 +1632,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val streaks = HashMap<String, Health.Streak>() // tag → its failed checks; tags that answered have none
         val history = HashMap<String, List<Boolean>>() // tag → its latest regular checks, for routes that keep dropping
         val holds = HashMap<String, Long>() // tag → when a dead tunnel there may be handled again; survives engine restarts
+        val choices = HashMap<String, Pair<String, String?>>() // tag → saved provider and protocol for its moves and hold
         val moves = HashMap<String, Health.Moves>() // tag → its dead tunnels handled in a row on this network
         val shadowsocks = Health.ShadowsocksAttempts()
         var moved = -1 // the engine start the last move made: its restart keeps the history the move was judged on
@@ -1682,6 +1683,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     .groupBy { tags[it] }.filterKeys { it != null && it != Compiler.TS_TAG }
                     .also { groups ->
                         servers = groups.mapValues { (_, ids) -> ids.mapNotNull { id -> s.route(id)?.takeIf { !it.imported }?.let { r -> links[id]?.let { LinkPicker.serverKey(r, it) } } } }
+                        val changed = Health.changedProviderOrProtocol(s, groups, choices)
+                        if (changed.isNotEmpty()) {
+                            moves.keys.removeAll(changed); holds.keys.removeAll(changed)
+                            val replaced = groups.filterKeys { it in changed }.values.flatten().toSet()
+                            state.update { it.copy(stalled = it.stalled - replaced) }
+                        }
                         mullvadWitnessTags = Health.mullvadWitnessTags(s, groups, links)
                         mullvadTags = Health.mullvadPinnedTags(s, groups, links)
                     }
