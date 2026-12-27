@@ -99,6 +99,19 @@ import app.unbraid.data.Server
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/** A change of location keeps the entry route. An exit node couldn't use it. */
+internal fun exitViaNote(route: app.unbraid.data.Route?, network: String) = route?.via?.let {
+    "A $network exit node can't use Via. To use this node, choose “Straight to the server” under Via first."
+}
+
+/** Reusing a route can bring its entry into use too, even a different NetBird exit. */
+internal fun tsExitViaNote(s: app.unbraid.data.Setup, target: String, ip: String, draft: String?): String? {
+    if (target != "default" && !target.startsWith("app:")) return exitViaNote(s.route(target), "Tailscale")
+    val exits = s.offered(draft).filter { it.tsExit != null }
+    val reused = exits.firstOrNull { it.tsExit == ip } ?: exits.firstOrNull() ?: return null
+    return exitViaNote(reused, "Tailscale")?.let { "In Routes, open ${reused.name} and choose Change location. $it" }
+}
+
 val NordGroups = listOf<Pair<String?, String>>(
     null to "Standard", "legacy_p2p" to "P2P", "legacy_dedicated_ip" to "Dedicated IP",
     "legacy_double_vpn" to "Double VPN", "legacy_onion_over_vpn" to "Onion",
@@ -332,19 +345,15 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         }.distinctBy { it.favKey() }
     }
     val nodes = vpn.tsExitNodes.sortedByDescending { it.online }
-    val exitRoute = setup.routes.firstOrNull { it.tsExit != null }
+    val exitRoute = setup.offered(draft).firstOrNull { it.tsExit != null }
     val exitNode = exitRoute?.let { it.tsName ?: it.tsExit }
     fun exit(ip: String, name: String) {
+        tsExitViaNote(setup, target, ip, draft)?.let { ui.refusal.value = it; return }
         ui.tsLock(ip)?.let { r ->
             ui.refusal.value = "${setup.profile ?: "The setup in use"} uses the Tailscale exit node ${r.tsName ?: r.tsExit}. Tailscale uses one exit node at a time: pick that one here, or this one once this profile is in use."
             return
         }
-        once {
-            ui.addTsExit(target, ip, name)
-            // The setup in use: the exit route through that node becomes its default (a profile not in use does that itself).
-            if (target == "default" && draft == null) ui.setup.value.routes.firstOrNull { it.tsExit == ip }?.let { ui.setDefault(it.id) }
-            close()
-        }
+        if (!closed && ui.addExit(target, ip, name, tailscale = true) != null) once(close)
     }
     // Protocol and server type are part of the choice: both go with the location tapped, never before.
     fun setProtocol(p: String?) { protocolChoice = p; protocolOwner = provider }
@@ -524,11 +533,12 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     // The live map when NetBird runs (no exit nodes there means none); what it last offered when it doesn't.
     val nbNodes = vpn.nb?.takeIf { it.running }?.exitNodes ?: cachedNb
     fun pickNb(id: String, name: String) {
+        exitViaNote(route, "NetBird")?.let { ui.refusal.value = it; return }
         ui.nbLock(id)?.let { lock ->
             ui.refusal.value = "${setup.profile ?: "The setup in use"} uses the NetBird exit node ${lock.name}. NetBird uses one exit node at a time: pick that one here, or this one once this profile is in use."
             return
         }
-        if (!closed && ui.addNbExit(target, id, name) != null) once(close)
+        if (!closed && ui.addExit(target, id, name, tailscale = false) != null) once(close)
     }
 
     fun LazyListScope.netbird(list: List<app.unbraid.vpn.NbStatus.ExitNode>, typed: String? = null) {

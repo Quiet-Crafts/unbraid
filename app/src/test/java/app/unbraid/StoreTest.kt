@@ -33,7 +33,7 @@ import app.unbraid.data.newSetup
 import app.unbraid.data.UpdateState
 import app.unbraid.data.Release
 import app.unbraid.support.NudgeState
-import app.unbraid.ui.pickNbExit
+import app.unbraid.ui.pickExit
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -1578,6 +1578,46 @@ class StoreTest {
         assertEquals(2, r.failedAt(1_000 + 60_000)!!.tries)
     }
 
+    @Test fun tailscaleUsesTheExitRoutesOfTheSelectedProfile() {
+        val s = Store(tmp.newFolder()) { key }
+        val a = Route("a", tsExit = "x", tsName = "Home")
+        val b = Route("b", tsExit = "y")
+        val other = Route("other", tsExit = "x")
+        s.update {
+            Setup(routes = listOf(b, a, other), defaultRoute = a.id, apps = mapOf("one" to other.id),
+                profiles = listOf(Profile("Home", a.id), Profile("Work", b.id)), profile = "Home")
+        }
+        val before = s.setup.value
+        assertEquals(a.id, s.pickExit(a.id, "x", "X", null, null, true, s::edit))
+        assertEquals(before, s.setup.value)
+        assertEquals(a.id, s.pickExit("app:two", "x", "X", null, installedSigner, true, s::edit))
+        assertEquals(a.id, s.setup.value.apps["two"])
+        assertEquals(a, s.setup.value.route(a.id))
+        assertEquals(a.id, s.pickExit("default", "z", "Z", null, null, true, s::edit))
+        assertEquals(a.id, s.setup.value.defaultRoute)
+        assertEquals(listOf("z", "z"), s.setup.value.activeRoutes.map { it.tsExit })
+        assertEquals(b, s.setup.value.use("Work").route(b.id))
+        s.flush()
+    }
+
+    @Test fun changingASharedExitGivesTheLiveProfileItsOwnRoute() {
+        val both = listOf(true, false)
+        for (fromTs in both) for (toTs in both) for (shared in both) {
+            val s = Store(tmp.newFolder()) { key }
+            val a = if (fromTs) Route("a", tsExit = "x") else Route("a", nbExit = "x")
+            val home = Setup(routes = listOf(a), defaultRoute = a.id).saveAs("Home")
+            s.update { if (shared) home.add("Work", false) else home }
+            val id = s.pickExit(a.id, "y", "Y", null, null, toTs, s::edit)
+            val now = s.setup.value
+            assertEquals(id, now.defaultRoute)
+            assertEquals(shared, id != a.id)
+            assertEquals(if (toTs) "y" else null, now.tsExit)
+            assertEquals(if (toTs) null else "y", now.nbExit)
+            if (shared) assertEquals(a, now.use("Work").activeRoutes.single())
+            s.flush()
+        }
+    }
+
     @Test fun aRefusedChangeOfASharedDefaultKeepsBothNetbirdExits() {
         val s = Store(tmp.newFolder()) { key }
         val a = Route("a", nbExit = "x", nbName = "Home")
@@ -1587,13 +1627,29 @@ class StoreTest {
                 .saveAs("Home").add("Work", true).editing("Work") { Profile("Work", "r", mapOf("two" to "b")) }
         }
         val before = s.setup.value
-        assertNull(s.pickNbExit("r", "y", "Y", null, null, s::edit))
+        assertNull(s.pickExit("r", "y", "Y", null, null, false, s::edit))
         assertEquals(before, s.setup.value)
         assertTrue(s.refusal.value.orEmpty().contains("one exit node"))
-        assertEquals("r", s.pickNbExit("r", "x", "X", null, null, s::edit))
+        assertEquals("r", s.pickExit("r", "x", "X", null, null, false, s::edit))
         assertEquals("x", s.setup.value.route("r")?.nbExit)
         assertEquals(a, s.setup.value.route("a"))
         s.flush()
+    }
+
+    @Test fun pickingTheCheckedNetbirdExitAgainEndsAnOldConflict() {
+        for (draft in listOf(null, "Work")) {
+            // A new conflict is refused, so this one comes from the file 3.9.0 left.
+            val old = Setup(version = 13, routes = listOf(Route("a", nbExit = "x", nbName = "Mine"), Route("b", nbExit = "y")), defaultRoute = "a", apps = mapOf("one" to "b"))
+            val dir = tmp.newFolder()
+            File(dir, "setup.bin").writeBytes(sealed(NordApi.json.encodeToString(Setup.serializer(),
+                if (draft == null) old else old.saveAs(draft).add("Home", true).editing("Home") { it.copy(defaultRoute = DIRECT) }.use("Home"))))
+            val s = Store(dir) { key }
+            assertEquals("a", s.pickExit("a", "x", "X", draft, null, false, s::edit))
+            val now = s.setup.value.viewAs(draft)
+            assertEquals(listOf("x", "x"), now.activeRoutes.map { it.nbExit })
+            assertEquals("Mine", now.route("a")?.nbName)
+            s.flush()
+        }
     }
 
     @Test fun aRefusedDraftExitLeavesNoCopyOrAssignment() {
@@ -1607,11 +1663,11 @@ class StoreTest {
         }
         val before = s.setup.value
         for (target in listOf("r", "default", "app:two")) {
-            assertNull(s.pickNbExit(target, "y", "Y", "Work", installedSigner, s::edit))
+            assertNull(s.pickExit(target, "y", "Y", "Work", installedSigner, false, s::edit))
             assertEquals(before, s.setup.value)
         }
         s.update { it.editing("Work") { p -> p.assigned("one", null) } }
-        val id = s.pickNbExit("app:two", "y", "Y", "Work", installedSigner, s::edit)
+        val id = s.pickExit("app:two", "y", "Y", "Work", installedSigner, false, s::edit)
         assertNotNull(id)
         assertEquals(id, s.setup.value.viewAs("Work").apps["two"])
         assertEquals("y", s.setup.value.route(id)?.nbExit)

@@ -214,7 +214,7 @@ internal fun Route.nbNode(exit: String, name: String) = if (nbExit == exit) this
 /** The NetBird routes the picker says will change. A route only another profile lists stays there. */
 internal fun Setup.nbReplacements(target: String, draft: String?): List<Route> {
     val listed = offered(draft).filter { it.nbExit != null }
-    if (draft != null) return listed // pickNbExit gives the profile its own copies of shared routes
+    if (draft != null) return listed // pickExit gives the profile its own copies of shared routes
     val active = activeRoutes.filter { it.nbExit != null && it in listed }
     // Editing an idle route changes it alone. Adding a route reuses an idle one when none is in use.
     listed.firstOrNull { it.id == target && it !in active }?.let { return listOf(it) }
@@ -228,9 +228,12 @@ private fun nextHue(s: Setup) = (0..6).firstOrNull { h -> s.routes.none { it.hue
 private fun Setup.blankRoute(id: String) = route(id)?.copy(loc = Location(), wg = null, ovpn = null, ss = null, socks5 = null, tsExit = null, tsName = null, nbExit = null, nbName = null, own = null, keyless = false) ?: Route(id, hue = nextHue(this))
 
 /** Whether anything but profile [d] uses route [id]: the setup in use or another profile, also as the entry of one of its routes. */
-internal fun Setup.sharedRoute(d: String, id: String) = id in withEntries(activeRoutes.map { it.id }.toSet() + added + saved.filter { it.name != d }.flatMap { it.own })
+internal fun Setup.sharedRoute(d: String?, id: String): Boolean {
+    val others = saved.filter { it.name != (d ?: profile) }.flatMap { it.own }.toSet()
+    return id in withEntries(if (d == null) others else others + live.own + testing)
+}
 
-private fun Setup.copyRoute(d: String, id: String, copy: String): Setup {
+private fun Setup.copyRoute(d: String?, id: String, copy: String): Setup {
     val r = route(id) ?: return this
     return this.copy(routes = routes + r.copy(id = copy, hue = nextHue(this))).editing(d) { p ->
         p.copy(defaultRoute = if (p.defaultRoute == id) copy else p.defaultRoute, apps = p.apps.mapValues { (_, v) -> if (v == id) copy else v }, added = p.added.map { if (it == id) copy else it },
@@ -239,28 +242,36 @@ private fun Setup.copyRoute(d: String, id: String, copy: String): Setup {
 }
 
 /** Move the exits and give the chosen route its new source in one edit. Another profile can refuse the whole change. */
-internal fun Store.pickNbExit(target: String, exit: String, name: String, draft: String?, identity: AppIdentity?, save: ((Setup) -> Setup) -> Unit): String? {
+internal fun Store.pickExit(target: String, exit: String, name: String, draft: String?, identity: AppIdentity?, tailscale: Boolean, save: ((Setup) -> Setup) -> Unit): String? {
+    fun Route.node() = if (tailscale) tsExit else nbExit
+    fun Route.atNode() = when {
+        !tailscale -> nbNode(exit, name)
+        tsExit == exit -> this
+        else -> copy(tsExit = exit, tsName = name)
+    }
+    // A profile from before could use two NetBird nodes at once: picking the checked one again puts its routes on that node.
+    val used = setup.value.viewAs(draft).copy(testing = emptySet()).activeRoutes.filter { it.nbExit != null && it.via == null }
+    if (setup.value.route(target)?.node() == exit && (tailscale || used.none { it.id == target } || used.all { it.nbExit == exit })) return target
     var picked: String? = null
     var changedFrom: Setup? = null
     save { s ->
         var next = s
-        val replace = s.nbReplacements(target, draft)
-        val move = replace.associate { r ->
-            val id = if (draft != null && r.nbExit != exit && s.sharedRoute(draft, r.id)) {
-                val copy = next.newId()
-                next = next.copyRoute(draft, r.id, copy)
-                copy
-            } else r.id
-            r.id to id
+        val replace = if (tailscale) s.offered(draft).filter { it.tsExit != null } else s.nbReplacements(target, draft)
+        fun own(id: String): String {
+            if (!s.sharedRoute(draft, id)) return id
+            val copy = next.newId()
+            next = next.copyRoute(draft, id, copy)
+            return copy
         }
-        val route = move[target] ?: s.route(target)?.id
-            ?: replace.firstOrNull { draft != null && it.nbExit == exit }?.id
+        val move = replace.associate { it.id to if (it.node() == exit) it.id else own(it.id) }
+        val route = move[target] ?: s.route(target)?.let { if (tailscale || it.meshExit) own(target) else target }
+            ?: replace.firstOrNull { it.node() == exit }?.id
             ?: move.values.firstOrNull()
-            ?: s.routes.firstOrNull { draft != null && it.nbExit == exit }?.id
+            ?: s.routes.firstOrNull { !tailscale && draft != null && it.nbExit == exit }?.id
             ?: next.newId()
-        if (move.isNotEmpty()) next = next.copy(routes = next.routes.map { if (it.id in move.values) it.nbNode(exit, name) else it })
-        if (next.route(route)?.nbExit == null) {
-            val r = next.blankRoute(route).copy(nbExit = exit, nbName = name)
+        if (move.isNotEmpty()) next = next.copy(routes = next.routes.map { if (it.id in move.values) it.atNode() else it })
+        if (next.route(route)?.node() == null) {
+            val r = next.blankRoute(route).atNode()
             next = next.imported(route, r, alone = accounts.value.isEmpty() && draft == null)
         }
         next = when {
@@ -1486,37 +1497,14 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         return id
     }
 
-    /**
-     * Tailscale runs one exit node at a time: existing exit routes (the profile's own while editing [draft]) are retargeted
-     * to [ip] and reused, while a [target] naming another existing route is also converted to [ip]. On the live setup, returns
-     * whether an exit route already existed; in [draft], returns false if [tsLock] blocks [ip] and true otherwise (even when a
-     * route is added). [ip] is the node's tailnet address (what Tailscale is told, unambiguous); [name] is only for display.
-     */
-    fun addTsExit(target: String, ip: String, name: String? = null): Boolean {
-        if (tsLock(ip) != null) return false
-        draft?.let { d -> draftTsExit(d, target, ip, name); return true }
-        val old = setup.value.routes.firstOrNull { it.tsExit != null }
-        store.edit { s -> s.copy(routes = s.routes.map { if (it.tsExit != null) it.copy(tsExit = ip, tsName = name) else it }) }
-        val t = setup.value.route(target)
-        when {
-            t != null && t.tsExit == null -> addImported(target) { it.copy(tsExit = ip, tsName = name) }
-            old != null -> if (target.startsWith("app:")) assign(target.removePrefix("app:"), old.id) else if (target.isEmpty()) keep(old.id)
-            else -> addImported(target) { it.copy(tsExit = ip, tsName = name) }
-        }
-        return old != null
-    }
-
-    /**
-     * NetBird uses one exit node at a time, as Tailscale does: an existing NetBird exit route is pointed at [id] instead
-     * of adding another. [id] is the exit node's network ID (what NetBird is told); [name] is only for display.
-     * Returns the route id, or null if the change wasn't made.
-     */
-    fun addNbExit(target: String, id: String, name: String): String? {
-        if (nbLock(id) != null) return null
+    /** One exit per network in this profile. Keep the route and its name when the same node is picked again. */
+    fun addExit(target: String, id: String, name: String, tailscale: Boolean): String? {
+        val lock = if (tailscale) tsLock(id) else nbLock(id)
+        if (lock != null) return null
         val pkg = target.removePrefix("app:")
         val identity = if (target.startsWith("app:")) currentChoice(pkg, pickerPin(pkg)) ?: return null else null
         val d = draft
-        val picked = store.pickNbExit(target, id, name, d, identity) { choice ->
+        val picked = store.pickExit(target, id, name, d, identity, tailscale) { choice ->
             if (identity != null) saveAppChoice(d, pkg, identity, choice)
             else {
                 val change = { s: Setup -> choice(s).let { if (strands(s, it)) s else it } }
@@ -1680,31 +1668,6 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     fun dropRemoves(id: String) = draft?.let { d -> setup.value.dropped(d, id).unlisted(setOf(id)).isNotEmpty() } ?: false
 
     private fun Setup.dropped(d: String, id: String) = editing(d) { p -> p.copy(apps = p.apps.filterValues { v -> v != id }, added = p.added - id, sites = p.sites.filterValues { v -> v != id }) }
-
-    /**
-     * Exit node [ip] for profile [d], not in use: only its own routes change, never another profile's. It reuses a route
-     * already through that node, else retargets one of its Tailscale routes (copied first if shared), else adds one.
-     * Tailscale uses one exit node at a time, so the profile's other Tailscale routes follow to the same node.
-     */
-    private fun draftTsExit(d: String, target: String, ip: String, name: String?) {
-        val s = setup.value
-        val own = s.profiles.firstOrNull { it.name == d }?.own.orEmpty()
-        // Replaces the route's whole source (a saved server's config goes), in place.
-        val via = { id: String -> addImported(id) { it.copy(tsExit = ip, tsName = name) } }
-        val id = s.route(target)?.id?.also { via(it) }
-            ?: s.routes.firstOrNull { it.tsExit == ip }?.id
-            ?: s.routes.firstOrNull { it.tsExit != null && it.id in own }?.id?.let(::ownRoute)?.also { via(it) }
-            ?: addImported(target) { it.copy(tsExit = ip, tsName = name) }
-        // Read again: a route copied above is the profile's now, the original no longer.
-        val now = setup.value
-        val mine = now.profiles.firstOrNull { it.name == d }?.own.orEmpty()
-        now.routes.filter { it.tsExit != null && it.tsExit != ip && it.id in mine && it.id != id }.forEach { via(ownRoute(it.id)) }
-        when {
-            target.startsWith("app:") -> assign(target.removePrefix("app:"), id)
-            target == "default" -> setDefault(id)
-            target.isEmpty() -> keep(id)
-        }
-    }
 
     /**
      * While a profile not in use is edited: the live route through another Tailscale exit node, which keeps [ip] from
