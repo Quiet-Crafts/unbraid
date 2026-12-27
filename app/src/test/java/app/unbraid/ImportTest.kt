@@ -92,6 +92,17 @@ class ImportTest {
         assertEquals("Invalid Amnezia key", runCatching { Manual.parseServers(broken, emptyList()) }.exceptionOrNull()?.message)
     }
 
+    @Test fun anAmneziaKeyCanHoldTheConfigItself() {
+        fun link(text: String) = "vpn://" + Base64.getUrlEncoder().withoutPadding().encodeToString(text.toByteArray())
+        val text = conf(endpoint = "office.example:51820", extra = "Jc = 3\nJmin = 12\nJmax = 80\nMTU = 1360\n# Office")
+        assertEquals(WgConf.parse(text, ""), Manual.parseServer(link(text)).wg)
+        assertTrue("only reaches" in rejection(link(conf(allowed = "10.0.0.0/8"))))
+        assertTrue("PrivateKey" in rejection(link(conf(private = "never-show"))))
+        // One client with two addresses copies as two keys.
+        val rows = Manual.parseServers("${link(text)}\n${link(text)}\ntrojan://password@server.example:443", emptyList())
+        assertEquals(listOf("Import this Amnezia key on its own", "Import this Amnezia key on its own", null), rows.map { it.problem })
+    }
+
     @Test fun amneziaKeysCheckDnsAndTheWholeTunnelBeforePreview() {
         fun link(text: String) = amneziaKey("""{"dns1":"never-show","containers":[${container("awg", text)}]}""")
         assertTrue("dns1" in rejection(link(conf(extra = "DNS = \$PRIMARY_DNS"))))

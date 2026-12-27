@@ -740,6 +740,8 @@ object Manual {
         require(key.length <= MAX_AMNEZIA) { "That Amnezia key is too long" }
         val bytes = runCatching { Base64.getUrlDecoder().decode(key.substringAfter("://")) }.getOrNull()
         require(bytes != null && bytes.size > 4) { BAD_AMNEZIA_KEY }
+        // 3x-ui puts the .conf text in the key as it is.
+        bytes.toString(Charsets.UTF_8).let { if (hasInterface(it)) return it }
         val size = ByteBuffer.wrap(bytes).getInt()
         require(size in 1..MAX_AMNEZIA) { BAD_AMNEZIA_KEY }
         val out = ByteArray(size + 1)
@@ -769,7 +771,9 @@ object Manual {
     private fun JsonObject.string(key: String) = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
 
     private fun amneziaConfig(key: String): String {
-        val root = amneziaJson(unpackAmnezia(key))
+        val content = unpackAmnezia(key)
+        if (hasInterface(content)) return content
+        val root = amneziaJson(content)
         require("Servers/serversList" !in root) { "This is an Amnezia backup. Export a key for one connection." }
         val version = (root["config_version"] as? JsonPrimitive)?.content
         require(version != "1" && version != "2" && listOf("api_key", "auth_data", "api_config", "api_endpoint").none { it in root }) {
@@ -811,11 +815,13 @@ object Manual {
         return text
     }
 
-    internal fun isAmneziaKey(text: String) = text.removePrefix("\uFEFF").trimStart().startsWith("vpn://", ignoreCase = true)
+    /** One key, not a list of links that starts with one. */
+    internal fun isAmneziaKey(text: String) = text.removePrefix("\uFEFF").trimStart().startsWith("vpn://", ignoreCase = true) &&
+        text.indexOf("://") == text.lastIndexOf("://")
 
-    internal fun isWgConfig(text: String) = isAmneziaKey(text) || text.removePrefix("\uFEFF").lineSequence().any {
-        it.trimStart().startsWith("[Interface]", ignoreCase = true)
-    }
+    private fun hasInterface(text: String) = text.removePrefix("\uFEFF").lineSequence().any { it.trimStart().startsWith("[Interface]", ignoreCase = true) }
+
+    internal fun isWgConfig(text: String) = isAmneziaKey(text) || hasInterface(text)
 
     internal fun parseWg(text: String, name: String): WgPeer {
         val config = if (isAmneziaKey(text)) amneziaConfig(text.trim()) else text
