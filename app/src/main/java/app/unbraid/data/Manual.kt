@@ -405,7 +405,11 @@ object Manual {
                 if (c.has("remote-random")) put("remote_random", true)
             }
             if (needsLogin) { put("username", user); put("password", pass) }
-            c.arg("auth-retry")?.let { r -> put("auth_retry", r.also { require(it in setOf("none", "nointeract", "interact")) { "Invalid auth-retry" } }) }
+            c.arg("auth-retry")?.let { retry ->
+                require(retry in setOf("none", "nointeract", "interact")) { "Invalid auth-retry" }
+                // There is no prompt for a replacement login during a connection.
+                put("auth_retry", if (retry == "interact") "none" else retry)
+            }
             putJsonObject("tls") {
                 c.d["verify-x509-name"]?.last()?.let { a ->
                     require(!a.firstOrNull().isNullOrEmpty()) { "verify-x509-name needs a name" }

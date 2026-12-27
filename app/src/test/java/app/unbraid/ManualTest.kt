@@ -146,6 +146,14 @@ class ManualTest {
         rejects("Unterminated") { Manual.parseOvpn(with("<ca>\nxx"), "x", "u", "p") }
     }
 
+    @Test fun interactiveLoginStopsOnRejection() {
+        fun retry(mode: String) = ovpn("retry-$mode", base + "\nauth-retry $mode").str("auth_retry")
+        assertEquals("none", retry("interact"))
+        assertEquals("none", retry("none"))
+        assertEquals("nointeract", retry("nointeract"))
+        rejects("auth-retry") { retry("unknown") }
+    }
+
     @Test fun tlsCipherIsEnforcedAndTls13SuitesAreRefused() {
         val ex = fixture("expressvpn.ovpn")
         val e = ovpn("tls-cipher", ex + "\ntls-cipher ECDHE-RSA-AES256-GCM-SHA384:TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256")
