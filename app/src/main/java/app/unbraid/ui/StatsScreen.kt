@@ -109,11 +109,13 @@ import app.unbraid.APP
 import app.unbraid.BuildConfig
 import app.unbraid.Unbraid
 import app.unbraid.data.DIRECT
+import app.unbraid.data.Providers
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.data.Sites
 import app.unbraid.stats.SpeedTest
 import app.unbraid.stats.Stats
+import app.unbraid.vpn.LinkPicker
 import app.unbraid.vpn.UnbraidVpn
 import app.unbraid.vpn.VpnState.Phase
 import kotlinx.coroutines.Dispatchers
@@ -132,9 +134,16 @@ import java.util.Locale
 
 internal enum class Period(val label: String) { Day("Day"), Week("Week"), Month("Month") }
 
+private val sharedHostNames by lazy { Providers.all.filter { LinkPicker.sharedHost(it.id) }.map { Providers.short(it.id) } }
+
 /** An exit as stats show it: the route's current look if it still exists, else the label it had when used. */
-internal data class Ex(val id: String, val code: String, val title: String, val via: String, val color: Color, val older: Boolean = false) {
+internal data class Ex(val id: String, val code: String, val title: String, val via: String, val color: Color, val older: Boolean = false,
+                      val sharedPin: Boolean = false, val storedOnly: Boolean = false) {
     val name get() = label(title)
+    // Standalone pins can share a history ID. Only a test of the same server belongs on today's pin.
+    fun otherPin(t: Stats.Test) = sharedPin && t.server.isNotEmpty() && t.server != title
+    // A stored exit keeps only its last label. Each test still has the server it measured.
+    fun forTest(t: Stats.Test) = if (otherPin(t) || storedOnly && t.server.isNotEmpty() && t.via in sharedHostNames) copy(title = t.server) else this
     fun label(server: String) = if (older) "$server (older data)" else server
 }
 
@@ -276,11 +285,12 @@ internal fun statsExits(setup: Setup, running: Setup?, stored: Map<String, Stats
     return (stored.keys + current.keys + DIRECT).associateWith { id ->
         val r = current[id]; val s = stored[id]
         when {
-            r != null -> Ex(id, r.code, r.choiceName, Stats.via(r), Ink.route(r.hue))
+            r != null -> Ex(id, r.code, r.choiceName, Stats.via(r), Ink.route(r.hue),
+                sharedPin = !r.imported && r.via == null && r.loc.pinned != null && LinkPicker.sharedHost(r.loc.provider))
             id == DIRECT -> Ex(id, "··", "Direct", "outside the VPN", Ink.direct)
             // An earlier path under the name the route still has would read as the current one, also after Via is cleared.
             s != null -> Ex(id, s.code, s.name, if (Stats.legacy(id)) "Unknown (older data)" else s.via,
-                if (s.hue < 0) Ink.text else Ink.route(s.hue), older = Stats.legacy(id) || (id.substringBefore('@') to s.name) in named)
+                if (s.hue < 0) Ink.text else Ink.route(s.hue), older = Stats.legacy(id) || (id.substringBefore('@') to s.name) in named, storedOnly = true)
             else -> Ex(id, "?", id, "", Ink.faint)
         }
     }
@@ -314,7 +324,8 @@ private fun load(p: Period, ui: Ui, flows: Boolean): View {
         labels = (from..to).map { d -> LocalDate.ofEpochDay(d).let { if (p == Period.Week) it.dayOfWeek.getDisplayName(DayStyle.NARROW, Locale.getDefault()) else if (it.dayOfMonth % 7 == 1) "${it.dayOfMonth}" else "" } }
     }
     // Solo tests only: an exit sharing the line with others in a combined run reads lower than it is.
-    val tests = Stats.tests().filter { it.grp == 0L && it.at in a.startMs() until b.plusDays(1).startMs() }.groupBy { it.exit }.mapValues { (_, t) -> t.maxBy { it.down } }
+    val tests = Stats.tests().filter { it.grp == 0L && it.at in a.startMs() until b.plusDays(1).startMs() && exits[it.exit]?.otherPin(it) != true }
+        .groupBy { it.exit }.mapValues { (_, t) -> t.maxBy { it.down } }
     // Hours connected per day, the last 13 weeks ending this Sunday; this week's days for the hub.
     val heatStart = today.with(DayOfWeek.MONDAY).minusWeeks(12)
     val spans = Stats.spans(heatStart.startMs(), today.plusDays(1).startMs()).filter { !it.third }
@@ -1703,7 +1714,7 @@ private fun History(v: View, go: (String?) -> Unit, from: String? = null) {
         val shown = tests.filter { it.grp == 0L || it.exit == SpeedTest.ALL }
         val best = historyBest(tests)
         item(key = "hero") {
-            if (best != null) Hero("Best download", mbps(best.down), "Mbps", "${v.exits[best.exit]?.name ?: best.exit} · ${best.at.local(f)} · download")
+            if (best != null) Hero("Best download", mbps(best.down), "Mbps", "${v.exits[best.exit]?.forTest(best)?.name ?: best.exit} · ${best.at.local(f)} · download")
             else if (tests.isEmpty()) Empty("No speed tests yet.")
         }
         if (tests.isNotEmpty()) item(key = "label") {
@@ -1718,7 +1729,7 @@ private fun History(v: View, go: (String?) -> Unit, from: String? = null) {
         }
         items(shown.size) { i ->
             val t = shown[i]
-            val ex = v.exits[t.exit]
+            val ex = v.exits[t.exit]?.forTest(t)
             val together = if (t.exit == SpeedTest.ALL) tests.filter { it.grp == t.grp && it.exit != SpeedTest.ALL } else emptyList()
             val date = t.at.local(f)
             val detail = if (t.exit == SpeedTest.ALL) "${t.n} routes together"
@@ -1742,7 +1753,7 @@ private fun History(v: View, go: (String?) -> Unit, from: String? = null) {
                 }
                 Text(detail, style = Type.caption.copy(fontSize = 13.sp, lineHeight = 18.sp), color = Ink.dim, modifier = Modifier.clearAndSetSemantics {})
                 together.forEach { m ->
-                    val route = v.exits[m.exit]
+                    val route = v.exits[m.exit]?.forTest(m)
                     val name = route?.name ?: m.exit
                     HistoryRow(Modifier.clearAndSetSemantics { contentDescription = historySummary(name, m) }, label = {
                         Chip(route)

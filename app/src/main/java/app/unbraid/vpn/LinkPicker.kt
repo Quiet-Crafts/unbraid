@@ -125,8 +125,10 @@ object LinkPicker {
     /** A pin restored without its address is its name too: AirVPN gives every server of a country one host name. */
     private fun pinId(s: Server) = if (s.ip.isEmpty()) "${s.host}|${s.name}" else s.ip
 
+    internal fun sharedHost(provider: String) = provider in setOf("airvpn", "proton", "proton-free")
+
     /** A pinned server as its provider finds it again: by host name, and on AirVPN, whose servers share one per country, by name too. */
-    fun pinKey(provider: String, s: Server) = "$provider|${s.host}" + if (provider in setOf("airvpn", "proton", "proton-free")) "|${s.name}" else ""
+    fun pinKey(provider: String, s: Server) = "$provider|${s.host}" + if (sharedHost(provider)) "|${s.name}" else ""
 
     /** A pinned server no longer offered, for its protocol: Nord's lists differ by protocol, so one list without it rules out only routes on it. */
     fun goneKey(l: app.unbraid.data.Location) = l.pinned?.let {

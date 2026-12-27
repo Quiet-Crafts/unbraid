@@ -68,6 +68,32 @@ class StatsIdentityTest {
         assertNotEquals(Stats.idOf(exit.id, pinnedExit("Aladfar")), Stats.idOf(exit.id, pinnedExit("Aquila")))
     }
 
+    @Test fun aSharedHostPinKeepsItsTestsWithoutInheritingAnotherServersSpeed() {
+        fun pin(name: String) = Route("entry", Location("airvpn", countryCode = "US", pinned = Server(name, "us.vpn.airdns.org", "", "", 0)))
+        val old = Stats.Test(1L, "entry@b6526e5b1e", "AirVPN", "Aladfar", "", 100_000_000L, 1, 0, 0, 0)
+        fun current(name: String) = statsExits(Setup(routes = listOf(pin(name))), null, emptyMap()).getValue(old.exit)
+        assertFalse(current("Aladfar").otherPin(old))
+        val next = current("Aquila")
+        assertTrue(next.otherPin(old))
+        assertEquals("Aladfar", next.forTest(old).name)
+        val slower = old.copy(server = "Aquila", down = 50_000_000L)
+        assertEquals(slower, listOf(old, slower).filterNot(next::otherPin).maxBy { it.down })
+        val saved = mapOf(old.exit to Stats.Exit(old.exit, "US", "Aquila", 0, "AirVPN"))
+        val removed = statsExits(Setup(routes = emptyList()), null, saved).getValue(old.exit)
+        assertEquals("Aladfar", removed.forTest(app.unbraid.ui.historyBest(listOf(old, slower))!!).name)
+        assertEquals("Aladfar", removed.forTest(old.copy(grp = 1L)).name)
+        assertEquals("Aquila", removed.forTest(slower).name)
+        assertEquals("Aquila", removed.forTest(old.copy(server = "")).name)
+        assertFalse(removed.otherPin(old))
+        val moved = statsExits(Setup(routes = listOf(nl.copy(id = "entry"))), null, saved).getValue(old.exit)
+        assertEquals("Aladfar", moved.forTest(old).name)
+        val nord = mapOf(old.exit to saved.getValue(old.exit).copy(name = "Netherlands", via = "Nord"))
+        val place = statsExits(Setup(routes = emptyList()), null, nord).getValue(old.exit)
+        assertEquals("Netherlands", place.forTest(old.copy(via = "Nord", server = "NL1")).name)
+        val unpinned = statsExits(Setup(routes = listOf(nl)), null, emptyMap()).getValue(Stats.idOf(nl))
+        assertFalse(unpinned.otherPin(old.copy(exit = unpinned.id)))
+    }
+
     @Test fun viaHistoryKeepsEarlierRowsApartFromTheSavedAndRunningPaths() {
         val previous = "exit@54247ea22a" // recorded with only the entry id
         val running = through(entry)
