@@ -1334,7 +1334,11 @@ private fun SpeedAll(v: View, exits: List<Ex>, nodes: List<Ex>, setup: app.unbra
     val running = UnbraidVpn.running ?: setup
     val gb = { ids: List<String> -> ids.sumOf { id -> v.tests[Stats.idOf(id, running)]?.let { it.down + it.up } ?: 1_000_000_000L } * 10 / 8 / 1e9 }
     var asking by rememberSaveable { mutableStateOf(false) }
-    val begin = { SpeedTest.startAll(picked.map { it.id }, UnbraidVpn.metered); Unit }
+    var startError by rememberSaveable { mutableStateOf<String?>(null) }
+    val begin = {
+        startError = if (SpeedTest.startAll(picked.map { it.id }, UnbraidVpn.metered)) null
+            else "The test couldn't start. Check the connection and try again."
+    }
     if (asking) MlabConsent({ asking = false }) { asking = false; Unbraid.store.mlabConsent = true; begin() }
     a?.takeIf { phase == SpeedTest.Phase.Deciding }?.let { BeforeTogether(it, ex, setup, gb, SpeedTest.PER_DAY - Unbraid.store.testsToday) }
 
@@ -1376,6 +1380,7 @@ private fun SpeedAll(v: View, exits: List<Ex>, nodes: List<Ex>, setup: app.unbra
                     }
                 }
                 LegRows(legs, ex, setup)
+                startError?.let { Caption(it, color = Ink.bad) }
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Go(150, Ink.text, "AGAIN", "Test all routes together again", bloom = done) { if (Unbraid.store.mlabConsent) begin() else asking = true }
                 }
@@ -1429,6 +1434,7 @@ private fun SpeedAll(v: View, exits: List<Ex>, nodes: List<Ex>, setup: app.unbra
                         }
                     }
                 }
+                startError?.let { Caption(it, color = Ink.bad) }
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     val ready = picked.size >= 2
                     Go(150, if (ready) Ink.text else Ink.faint, "GO", if (ready) "Test ${picked.size} routes together" else "Tick at least two routes", preparing = working, enabled = ready) {
