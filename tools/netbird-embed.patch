@@ -1517,7 +1517,7 @@ index 0000000..f05d827
 +		strings.HasPrefix(err.Error(), "invalid provider configuration")
 +}
 diff --git a/client/internal/connect.go b/client/internal/connect.go
-index fa6808b..5aad2dc 100644
+index fa6808b..70f5db8 100644
 --- a/client/internal/connect.go
 +++ b/client/internal/connect.go
 @@ -44,6 +44,7 @@ import (
@@ -1572,7 +1572,21 @@ index fa6808b..5aad2dc 100644
  // WithNetEvents injects the OS network event handling.
  func WithNetEvents(events *netevents.Manager) ConnectClientOption {
  	return func(c *ConnectClient) { c.netMgr = events }
-@@ -392,8 +423,15 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan
+@@ -359,7 +390,12 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan
+ 			if c.ctx.Err() != nil {
+ 				return nil
+ 			}
+-			return wrapErr(gstatus.Errorf(codes.FailedPrecondition, "failed connecting to Management Service : %s", err))
++			dialErr := wrapErr(gstatus.Errorf(codes.FailedPrecondition, "failed connecting to Management Service : %s", err))
++			if c.registered != nil && !c.registered.Load() {
++				// The endpoint reports the first failure and retries on a network change.
++				return backoff.Permanent(dialErr)
++			}
++			return dialErr
+ 		}
+ 		mgmNotifier := statusRecorderToMgmConnStateNotifier(c.statusRecorder)
+ 		mgmClient.SetConnStateListener(mgmNotifier)
+@@ -392,8 +428,15 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan
  				c.runCancel()
  				return backoff.Permanent(wrapErr(err)) // unrecoverable error
  			}
@@ -1588,7 +1602,7 @@ index fa6808b..5aad2dc 100644
  		c.clientMetrics.RecordLoginDuration(engineCtx, time.Since(loginStarted), true)
  		c.statusRecorder.MarkManagementConnected()
  
-@@ -448,6 +486,9 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan
+@@ -448,6 +491,9 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan
  		peerConfig := loginResp.GetPeerConfig()
  
  		engineConfig, err := createEngineConfig(myPrivateKey, c.config, peerConfig, logPath)
@@ -2447,10 +2461,10 @@ index 61cd96b..32cc760 100644
  		var err error
 diff --git a/client/embed/login_test.go b/client/embed/login_test.go
 new file mode 100644
-index 0000000..4004612
+index 0000000..7de1bca
 --- /dev/null
 +++ b/client/embed/login_test.go
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,81 @@
 +package embed
 +
 +import (
@@ -2458,7 +2472,11 @@ index 0000000..4004612
 +	"errors"
 +	"strings"
 +	"testing"
++	"testing/synctest"
 +	"time"
++
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
 +
 +	"github.com/netbirdio/netbird/client/internal/peer"
 +	"github.com/netbirdio/netbird/client/internal/profilemanager"
@@ -2502,4 +2520,29 @@ index 0000000..4004612
 +	if err := c.Start(context.Background()); err == nil || !strings.HasPrefix(err.Error(), "create auth client:") {
 +		t.Fatalf("did not resume registration: %v", err)
 +	}
++}
++
++// A saved phone has a valid identity but no registration credentials. Port zero has no listener.
++func TestFirstManagementDial(t *testing.T) {
++	t.Setenv("NB_METRICS_PUSH_ENABLED", "false")
++	config, err := profilemanager.CreateInMemoryConfig(profilemanager.ConfigInput{ManagementURL: "http://127.0.0.1:0"})
++	if err != nil {
++		t.Fatal(err)
++	}
++	synctest.Test(t, func(t *testing.T) {
++		recorder := peer.NewRecorder(config.ManagementURL.String())
++		c := &Client{config: config, recorder: recorder, netEvents: netevents.NewManager(recorder), inMemoryState: true}
++		start := func() error {
++			ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second) // just past the first 30s dial
++			defer cancel()
++			return c.Start(ctx)
++		}
++		if err := start(); status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "dial context") || c.Registered() {
++			t.Fatalf("first dial: %v, registered %t", err, c.Registered())
++		}
++		c.registered.Store(true)
++		if err := start(); !errors.Is(err, context.DeadlineExceeded) {
++			t.Fatalf("after registration the engine retries: %v", err)
++		}
++	})
 +}
