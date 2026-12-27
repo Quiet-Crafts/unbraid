@@ -811,7 +811,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 notice(ui, notice)
                 if (tsSlow && tsKeyStuck && !tsWaited) item(key = "tsslow") {
                     Column(Modifier.padding(start = 24.dp, end = Gutter, top = 8.dp)) {
-                        Text("Sign-in hasn't finished. Check your connection and the server address.", style = Type.caption, color = Ink.accent)
+                        Text("Sign-in hasn't finished. The key may have expired or been used already. If it is new, check your connection and the server address.", style = Type.caption, color = Ink.accent)
                         Row { Secondary("Keep waiting", { tsWaited = true }); Secondary("Use another key", { tsKeyOpened = true; dialog = "tskey" }) }
                     }
                 }

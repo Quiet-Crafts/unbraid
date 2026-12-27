@@ -267,9 +267,9 @@ internal fun Store.pickExit(target: String, exit: String, name: String, draft: S
         tsExit == exit -> this
         else -> copy(tsExit = exit, tsName = name)
     }
-    // A profile from before could use two NetBird nodes at once: picking the checked one again puts its routes on that node.
-    val used = setup.value.viewAs(draft).copy(testing = emptySet()).activeRoutes.filter { it.nbExit != null && it.via == null }
-    if (setup.value.route(target)?.node() == exit && (tailscale || used.none { it.id == target } || used.all { it.nbExit == exit })) return target
+    // A profile from before could use two nodes of one network at once: picking the checked one again puts its routes on that node.
+    val used = setup.value.viewAs(draft).copy(testing = emptySet()).activeRoutes.filter { it.node() != null && it.via == null }
+    if (setup.value.route(target)?.node() == exit && (used.none { it.id == target } || used.all { it.node() == exit })) return target
     var picked: String? = null
     var changedFrom: Setup? = null
     save { s ->

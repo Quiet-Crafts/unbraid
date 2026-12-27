@@ -1636,18 +1636,19 @@ class StoreTest {
         s.flush()
     }
 
-    @Test fun pickingTheCheckedNetbirdExitAgainEndsAnOldConflict() {
-        for (draft in listOf(null, "Work")) {
-            // A new conflict is refused, so this one comes from the file 3.9.0 left.
-            val old = Setup(version = 13, routes = listOf(Route("a", nbExit = "x", nbName = "Mine"), Route("b", nbExit = "y")), defaultRoute = "a", apps = mapOf("one" to "b"))
+    @Test fun pickingTheCheckedExitAgainEndsAnOldConflict() {
+        for (ts in listOf(false, true)) for (draft in listOf(null, "Work")) {
+            fun at(id: String, node: String, name: String? = null) = if (ts) Route(id, tsExit = node, tsName = name) else Route(id, nbExit = node, nbName = name)
+            // A new conflict is refused, so this one comes from an older file or a backup.
+            val old = Setup(version = 13, routes = listOf(at("a", "x", "Mine"), at("b", "y")), defaultRoute = "a", apps = mapOf("one" to "b"))
             val dir = tmp.newFolder()
             File(dir, "setup.bin").writeBytes(sealed(NordApi.json.encodeToString(Setup.serializer(),
                 if (draft == null) old else old.saveAs(draft).add("Home", true).editing("Home") { it.copy(defaultRoute = DIRECT) }.use("Home"))))
             val s = Store(dir) { key }
-            assertEquals("a", s.pickExit("a", "x", "X", draft, null, false, s::edit))
+            assertEquals("a", s.pickExit("a", "x", "X", draft, null, ts, s::edit))
             val now = s.setup.value.viewAs(draft)
-            assertEquals(listOf("x", "x"), now.activeRoutes.map { it.nbExit })
-            assertEquals("Mine", now.route("a")?.nbName)
+            assertEquals(listOf("x", "x"), now.activeRoutes.map { if (ts) it.tsExit else it.nbExit })
+            assertEquals("Mine", now.route("a")?.let { if (ts) it.tsName else it.nbName })
             s.flush()
         }
     }
