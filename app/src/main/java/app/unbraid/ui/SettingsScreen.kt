@@ -880,7 +880,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 })
                 if (setup.tailscale) caption("Pick an exit node for a route in Routes. Reaching your home network through Tailscale is under Local & home access.")
                 // A Headscale server can name any domain: its devices' names answer apps only once the user allows that suffix.
-                val sfx = vpn.tsAnnounced?.takeIf { home.tailscale && !app.unbraid.vpn.Compiler.officialTs(home) }
+                val sfx = tsDeviceDomain(home, vpn)
                 if (sfx != null) advanced(advOpen, { advOpen = !advOpen }, nbDomainSummary(sfx, home.tsSuffixAllowed == sfx), listOfNotNull(
                     sfx.let { d ->
                         val on = home.tsSuffixAllowed == d
@@ -942,7 +942,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 }
                 caption(nbPageNote(home.netbirdReady))
                 // A self-hosted server can name any domain: its devices' names answer apps only once the user allows it.
-                val domains = app.unbraid.vpn.Compiler.nbSwitches(nb?.domain ?: nbSaved.domain, home, vpn.tsSuffix)
+                val domains = nbDeviceDomains(home, vpn, nbSaved)
                 if (domains.isNotEmpty() && home.netbirdReady) {
                     advanced(advOpen, { advOpen = !advOpen }, nbDomainSummary(domains.first(), home.nbSuffixAllowed == domains.first()), domains.map { domain ->
                         val on = home.nbSuffixAllowed == domain
@@ -1478,12 +1478,15 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
         val canSend = dev.id != tsDir?.self?.id && dev.canReceiveFiles && dev.online &&
             TaildropIntake.gate(Onboarding.termsOk, false, taildrop.choice, setup.home.tailscale, vpn.phase, tsStored, vpn.tsState) == ShareGate.Ready
         DeviceSheet(dev, owner, canPing = vpn.phase == Phase.On && vpn.tsState == "Running" && deviceCanPing(dev, tsDir?.self?.id),
+            dnsNote = tsDeviceNote(dev, home, vpn),
             sendFile = if (canSend) { { sendTo = dev.id; sendSeen = ui.taildropGeneration(); context.openSystemScreen(NO_FILE_PICKER) { pickFiles.launch(arrayOf("*/*")) } } } else null) { devicesOpen = null }
     }
     nbOpen?.let { id ->
         val dev = nbDir?.let { d -> (listOfNotNull(d.self) + d.owners.flatMap { it.devices }).firstOrNull { it.id == id } }
         if (dev == null) LaunchedEffect(Unit) { nbOpen = null }
-        else DeviceSheet(dev, null, canPing = deviceCanPing(dev, nbDir?.self?.id), sendFile = null, dnsLabel = "NetBird name", ping = { id, ip -> UnbraidVpn.pingNetbird(id, ip) }) { nbOpen = null }
+        else DeviceSheet(dev, null, canPing = deviceCanPing(dev, nbDir?.self?.id), sendFile = null,
+            dnsNote = nbDeviceNote(dev, home, vpn, nbSaved), dnsLabel = "NetBird name",
+            ping = { id, ip -> UnbraidVpn.pingNetbird(id, ip) }) { nbOpen = null }
     }
     importer.Dialogs()
 }

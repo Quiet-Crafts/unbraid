@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,6 +37,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.unbraid.data.Home
+import app.unbraid.data.Sites
+import app.unbraid.vpn.Compiler
+import app.unbraid.vpn.NbStatus
 import app.unbraid.vpn.PingState
 import app.unbraid.vpn.SendProgress
 import app.unbraid.vpn.SendState
@@ -44,6 +49,7 @@ import app.unbraid.vpn.TsDevice
 import app.unbraid.vpn.TsDirectory
 import app.unbraid.vpn.TsDevices
 import app.unbraid.vpn.UnbraidVpn
+import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.VpnState.Phase
 import app.unbraid.vpn.pingLine
 import app.unbraid.vpn.pingSummary
@@ -111,6 +117,31 @@ internal fun deviceDot(d: TsDevice, self: Boolean) = self || d.online
 
 internal fun deviceCanPing(d: TsDevice, selfId: String?) = d.id != selfId && d.ipv4 != null
 
+/** The sheet only points to domains that have a switch in Advanced settings. */
+internal fun tsDeviceDomain(home: Home, vpn: VpnState) = vpn.tsAnnounced?.takeIf { home.tailscale && !Compiler.officialTs(home) }
+
+internal fun nbDeviceDomains(home: Home, vpn: VpnState, saved: NbStatus) =
+    Compiler.nbSwitches(vpn.nb?.domain ?: saved.domain, home, vpn.tsSuffix)
+
+internal fun tsDeviceNote(d: TsDevice, home: Home, vpn: VpnState): String? {
+    val domain = tsDeviceDomain(home, vpn)?.takeUnless { it == home.tsSuffixAllowed } ?: return null
+    return deviceNameNote(d, home, vpn, domain, "Tailscale")
+}
+
+internal fun nbDeviceNote(d: TsDevice, home: Home, vpn: VpnState, saved: NbStatus): String? {
+    if (!home.netbird || !home.netbirdReady) return null
+    val domain = nbDeviceDomains(home, vpn, saved).firstOrNull { it != home.nbSuffixAllowed } ?: return null
+    return deviceNameNote(d, home, vpn, domain, "NetBird")
+}
+
+private fun deviceNameNote(d: TsDevice, home: Home, vpn: VpnState, domain: String, network: String): String? {
+    val name = d.dns?.trimEnd('.')?.lowercase() ?: return null
+    if (!Sites.under(name, domain) || Compiler.nbAnswers(home, name)) return null
+    if (home.tailscale && Compiler.tsDomains(home, vpn.tsSuffix).any { Sites.under(name, it) }) return null
+    return "Device names under $domain are off. Review $network → Advanced settings. " +
+        "Allowing this lets that server answer every name under $domain."
+}
+
 /** One device: a status dot, its name over whether it is reachable now, with its IPv4 where it has one. */
 @Composable
 private fun DeviceRow(d: TsDevice, sub: String, i: Int, n: Int, online: Boolean, onClick: () -> Unit) {
@@ -138,7 +169,8 @@ internal fun deviceState(d: TsDevice, now: Long): String {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DeviceSheet(
-    d: TsDevice, owner: String?, canPing: Boolean, sendFile: (() -> Unit)?, dnsLabel: String = "MagicDNS name", ping: (String, String) -> Unit = { id, ip -> UnbraidVpn.ping(id, ip) }, onDismiss: () -> Unit,
+    d: TsDevice, owner: String?, canPing: Boolean, sendFile: (() -> Unit)?, dnsNote: String?,
+    dnsLabel: String = "MagicDNS name", ping: (String, String) -> Unit = { id, ip -> UnbraidVpn.ping(id, ip) }, onDismiss: () -> Unit,
 ) {
     val now = System.currentTimeMillis() / 1000
     val latest by UnbraidVpn.pinger.state.collectAsStateWithLifecycle()
@@ -159,6 +191,12 @@ fun DeviceSheet(
                 d.ipv6?.let { "IPv6" to it },
                 d.dns?.let { dnsLabel to it },
             ).forEach { (label, value) -> ValueRow(label, value) }
+            dnsNote?.let { note ->
+                Row(Modifier.padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.info, null, Modifier.size(20.dp), tint = Ink.dim)
+                    Text(note, style = Type.sub, color = Ink.text)
+                }
+            }
             sendFile?.let { SendBlock(d.id, it) }
             val ip = d.ipv4
             if (canPing && ip != null) PingBlock(shown) { ping(d.id, ip) }
