@@ -229,8 +229,8 @@ private const val NB_LEFT = "Couldn't remove this phone from your NetBird networ
 /** Picking the same node again keeps the name the user gave this route. */
 internal fun Route.nbNode(exit: String, name: String) = if (nbExit == exit) this else copy(nbExit = exit, nbName = name)
 
-/** The active routes whose exit node is used: with two of one network, the second one is blocked. */
-internal fun Setup.exitsInUse() = app.unbraid.vpn.Compiler.otherNodes(this).let { blocked -> activeRoutes.filter { it.id !in blocked } }
+/** The active routes whose exit node is used: with two of one network, the second one is blocked, and so is one that kept a Via. */
+internal fun Setup.exitsInUse() = app.unbraid.vpn.Compiler.otherNodes(this).let { blocked -> activeRoutes.filter { it.id !in blocked && !(it.meshExit && it.via != null) } }
 
 /**
  * The NetBird routes the picker says will change. A route only another profile lists stays there. One that kept a Via

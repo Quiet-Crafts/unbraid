@@ -56,6 +56,15 @@ class RouteReuseTest {
         assertEquals(listOf("y"), s.exitsInUse().map { it.id })
     }
 
+    /** An exit route that kept a Via is blocked, so it uses no node: another profile may choose any. */
+    @Test fun anExitBlockedByItsViaHoldsNoOtherProfile() {
+        val entry = Route("r")
+        for (exit in listOf(Route("t", tsExit = "100.64.0.1", via = "r"), Route("t", nbExit = "x", via = "r"))) {
+            assertEquals(listOf("r"), Setup(routes = listOf(entry, exit), defaultRoute = "t").exitsInUse().map { it.id })
+            assertEquals(listOf("t"), Setup(routes = listOf(entry, exit.copy(via = null)), defaultRoute = "t").exitsInUse().map { it.id })
+        }
+    }
+
     @Test fun anAppStillReusesAnExitRouteWithoutAVia() {
         val s = store(Route("a", nbExit = "x", nbName = "Home"))
         assertEquals("a", s.pickExit("app:two", "x", "X", null, signer, false, s::edit))
