@@ -147,8 +147,12 @@ internal fun defaultLabel(total: Int?, chosen: Int) = when {
 }
 
 /** Asked before route removal: [chose] apps chose it (in use), and it also goes from the saved profiles [others]. */
+/** The routes [through] what is being removed, which are blocked after it. */
+internal fun throughText(through: List<String>, entry: String) =
+    "${through.joinToString()} ${if (through.size == 1) "goes" else "go"} through $entry and will be blocked until you change Via.".takeIf { through.isNotEmpty() }
+
 internal fun removeText(chose: Int, others: List<String>, sites: Int = 0, through: List<String> = emptyList()) = listOfNotNull(
-    "${through.joinToString()} ${if (through.size == 1) "goes" else "go"} through this route and will be blocked until you change Via.".takeIf { through.isNotEmpty() },
+    throughText(through, "this route"),
     if (chose == 0) "No app chose it." else "${if (chose == 1) "1 app chose it and follows" else "$chose apps chose it and follow"} the default route from now on.",
     sitesLose(sites),
     "It also goes from ${others.joinToString()}.".takeIf { others.isNotEmpty() },

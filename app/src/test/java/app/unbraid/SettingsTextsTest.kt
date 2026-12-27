@@ -148,6 +148,8 @@ class SettingsTextsTest {
         assertEquals("Its routes are removed. Their apps follow the default route.", removeServerText(1, null))
         assertEquals("Its routes are removed. Their apps follow the default route. 2 website rules are removed. A broader rule like Direct or Block takes over. Otherwise the app's route applies.",
             removeServerText(2, null, sites = 2))
+        assertEquals("Japan goes through it and will be blocked until you change Via. Its routes are removed. Their apps follow the default route.",
+            removeServerText(1, null, through = listOf("Japan")))
     }
 
     /** A refused removal leads to the default picker of the setup that carries it: the one in use, or the saved profile named. */

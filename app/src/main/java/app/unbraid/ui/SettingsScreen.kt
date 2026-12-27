@@ -310,8 +310,8 @@ internal fun taildropRow(reach: Boolean, exitNode: Boolean, signedIn: Boolean, c
 }
 
 /** What removing a saved server says: the refusal when it carries a default route, else what is removed with it. */
-internal fun removeServerText(used: Int, refused: app.unbraid.data.CarriesDefault?, sites: Int = 0) = refused?.text
-    ?: if (used == 0) "It isn't used by any route." else "Its routes are removed. Their apps follow the default route." + sitesLose(sites)?.let { " $it" }.orEmpty()
+internal fun removeServerText(used: Int, refused: app.unbraid.data.CarriesDefault?, sites: Int = 0, through: List<String> = emptyList()) = refused?.text
+    ?: if (used == 0) "It isn't used by any route." else listOfNotNull(throughText(through, "it"), "Its routes are removed. Their apps follow the default route.", sitesLose(sites)).joinToString(" ")
 
 /** The profile whose default a refused removal needs changed: null for the setup in use. */
 internal fun defaultHolder(refused: app.unbraid.data.CarriesDefault) = if (refused.live) null else refused.profiles.firstOrNull()
@@ -1424,7 +1424,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     if (refused != null) Prompt("Choose another default first", "Choose default", { dialog = null; pickDefault(refused) }, { dialog = null }) {
                         Text(refused.text, style = Type.sub)
                     } else Prompt("Remove ${s.name}?", "Remove", { dialog = null; ui.removeServer(s.id)?.let { ui.notice.value = it.text } }, { dialog = null }, danger = true) {
-                        Text(removeServerText(used.size, null, setup.removedSiteCount(used)) + if (s.socks5 != null) " Its proxy app keeps its own route." else "", style = Type.sub)
+                        Text(removeServerText(used.size, null, setup.removedSiteCount(used), setup.routes.filter { it.via in used && it.id !in used }.map { it.name }) + if (s.socks5 != null) " Its proxy app keeps its own route." else "", style = Type.sub)
                     }
                 }
             }
