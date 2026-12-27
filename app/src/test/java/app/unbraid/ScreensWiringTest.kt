@@ -119,6 +119,13 @@ class ScreensWiringTest {
         assertTrue(src("MainActivity.kt").contains("appsState.SaveableStateProvider(Tab.Apps.name) { AppsScreen("))
     }
 
+    @Test fun appRuleCountsWaitForDisclosureAndTheChipBelongsOnlyToApps() {
+        val apps = src("ui/AppsScreen.kt")
+        assertTrue("if (disclosed) routes.appRuleSummary(rules) else null" in apps)
+        assertTrue("if (!sites && disclosed) FilterChip(\"\$APP_RULES (\${rules.size})\"" in apps)
+        assertTrue("if (filter == APP_RULES) a.pkg in rules || a.pkg == open" in apps)
+    }
+
     /** Tailscale's exit address isn't taken while a speed test has it leave by another node, nor counted as a try. */
     @Test fun exitCheckWaitsForATailscaleTest() {
         val ui = src("ui/Ui.kt")

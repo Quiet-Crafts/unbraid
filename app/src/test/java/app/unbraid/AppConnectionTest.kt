@@ -20,6 +20,8 @@ import app.unbraid.ui.appProtocols
 import app.unbraid.ui.appRouteCheck
 import app.unbraid.ui.appRouteLabels
 import app.unbraid.ui.appRowChoice
+import app.unbraid.ui.appRuleSummary
+import app.unbraid.ui.appRules
 import app.unbraid.ui.duplicateAppLabels
 import app.unbraid.ui.routeState
 import app.unbraid.ui.savedAppChoice
@@ -40,6 +42,28 @@ class AppConnectionTest {
     private val s = Setup(routes = listOf(r), defaultRoute = r.id)
     private val server = Server("Test", "test.example", "203.0.113.1", "", 0)
     private val on = VpnState(VpnState.Phase.On, servers = mapOf(r.id to server), engine = 3)
+
+    @Test fun appRulesCountOnlyInstalledChoicesWhileDirectIncludesFollowers() {
+        val signer = AppIdentity("current", emptySet())
+        val installed = listOf("one", "two", "three", reader, "system").mapIndexed { i, pkg -> AppInfo(pkg, pkg, pkg == "system", i, signer) }
+        val direct = s.copy(defaultRoute = DIRECT, apps = mapOf(reader to DIRECT, "system" to BLOCK, "gone" to BLOCK),
+            appSigners = mapOf(reader to signer.current))
+        val routes = AppRoutes(direct) { signer }
+        val rules = routes.saved.appRules(installed)
+        assertEquals(setOf(reader, "system"), rules)
+        assertEquals("2 app rules · 1 blocked", routes.appRuleSummary(rules))
+        assertEquals(4, installed.count { routes.effective.routeOf(it.pkg) == DIRECT })
+        assertEquals(rules, direct.copy(defaultRoute = r.id).appRules(installed))
+        assertEquals("2 app rules · 1 blocked · 1 held", AppRoutes(direct) { null }.appRuleSummary(rules))
+    }
+
+    @Test fun appRulesIncludeAPinToTheViewedProfilesDefault() {
+        val trip = Profile("Trip", r.id, apps = mapOf(reader to r.id), appSigners = mapOf(reader to "current"))
+        val routes = AppRoutes(s.copy(profiles = listOf(trip)), "Trip") { AppIdentity("current", emptySet()) }
+        val installed = listOf(AppInfo(reader, "Reader", false, 1))
+        assertTrue(s.appRules(installed).isEmpty())
+        assertEquals("1 app rule", routes.appRuleSummary(routes.saved.appRules(installed)))
+    }
 
     @Test fun appRowsShowTheSavedChoiceUnlessTheAppIsHeld() {
         val chosen = s.copy(apps = mapOf(reader to r.id), appSigners = mapOf(reader to "current"))

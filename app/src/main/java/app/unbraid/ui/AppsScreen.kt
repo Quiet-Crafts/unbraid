@@ -138,6 +138,18 @@ internal fun systemLine(count: Int, shown: Boolean): Pair<String, String>? = whe
     else -> "${if (count == 1) "1 system app" else "$count system apps"} hidden" to "Show"
 }
 
+private const val APP_RULES = "App rules"
+
+/** The header and filter count saved choices, including one equal to today's default. */
+internal fun Setup.appRules(installed: List<AppInfo>): Set<String> = installed.mapNotNullTo(mutableSetOf()) { it.pkg.takeIf(apps::containsKey) }
+
+internal fun AppRoutes.appRuleSummary(rules: Set<String>): String {
+    val blocked = rules.count { saved.apps[it] == BLOCK }
+    val held = rules.count { this.held(it) }
+    return listOfNotNull(if (rules.size == 1) "1 app rule" else "${rules.size} app rules",
+        "$blocked blocked".takeIf { blocked > 0 }, "$held held".takeIf { held > 0 }).joinToString(" · ")
+}
+
 /** The "Follow default" tile in an app's menu. */
 internal const val FOLLOW = "follow"
 
@@ -243,7 +255,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     var siteFilter by rememberSaveable(viewing) { mutableStateOf<String?>(null) }
     // The profile it was opened for ("" = none): the sheet goes when another is in use.
     var addSite by rememberSaveable { mutableStateOf<String?>(null) }
-    var open by rememberSaveable(viewing) { mutableStateOf<String?>(null) }
+    var open by rememberSaveable(viewing, routes.profileName) { mutableStateOf<String?>(null) }
     // The app and profile it was opened for: a restored tab never opens it for another.
     val explaining = "$open|${routes.profileName}|${setup.profile}"
     var explain by rememberSaveable(explaining) { mutableStateOf("") }
@@ -274,23 +286,22 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
             .withIndex().associate { (i, id) -> id to i }
     }
     // `apps` is already sorted by label, and sortedBy is stable, so each group stays in label order.
-    val shown = remember(apps, setup, query, filter, showSystem, open, openedAs) {
+    val rules = remember(apps, routes.saved) { routes.saved.appRules(apps) }
+    val shown = remember(apps, setup, rules, query, filter, showSystem, open, openedAs) {
         apps.filter { a ->
-            (showSystem || !a.system || a.pkg in setup.apps) &&
-                (filter == null || placeOf(a.pkg) == filter) &&
-                (query.isEmpty() || a.label.contains(query, true) || a.pkg.contains(query, true))
+            // After Follow default the count changes at once, but the open row stays until closed.
+            val matches = if (filter == APP_RULES) a.pkg in rules || a.pkg == open
+                else (showSystem || !a.system || a.pkg in setup.apps) && (filter == null || placeOf(a.pkg) == filter)
+            matches && (query.isEmpty() || a.label.contains(query, true) || a.pkg.contains(query, true))
         }.sortedBy { rank[placeOf(it.pkg)] ?: Int.MAX_VALUE }
     }
     // The system apps the System switch hides or shows in this view: an app given a route of its own always shows.
-    val system = remember(apps, setup, query, filter, open, openedAs) {
+    val system = if (filter == APP_RULES) 0 else remember(apps, setup, query, filter, open, openedAs) {
         apps.count { a ->
             a.system && a.pkg !in setup.apps && (filter == null || placeOf(a.pkg) == filter) &&
                 (query.isEmpty() || a.label.contains(query, true) || a.pkg.contains(query, true))
         }
     }
-    val direct = apps.count { it.pkg in setup.apps && setup.apps[it.pkg] == DIRECT }
-    val blocked = apps.count { setup.apps[it.pkg] == BLOCK }
-    val routed = apps.count { it.pkg in setup.apps } - direct - blocked
     val visibleSites = remember(setup, siteQ, siteFilter) { siteSearch(setup, siteQ.trim(), siteFilter).second }
     var lastSiteRoute by remember(viewing) { mutableStateOf<Pair<String, String>?>(null) }
     val openSiteRoute = openSite?.let(setup.sites::get)
@@ -339,6 +350,10 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
         val choose = { id: String? -> if (sites) siteFilter = id else filter = id }
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Gutter, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip("All", Ink.text, chosen == null) { choose(null) }
+            if (!sites && disclosed) FilterChip("$APP_RULES (${rules.size})", null, chosen == APP_RULES) {
+                if (open?.let { it !in rules } == true) { open = null; openedAs = null }
+                choose(APP_RULES)
+            }
             // Two routes with one country code (NordVPN NL, Mullvad NL) are told apart by provider.
             val filterRoutes = if (sites) siteRoutes else offered
             filterRoutes.forEach { r ->
@@ -368,7 +383,9 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     Screen(
         state = list,
         // Before the app list may be read its counts are unknown, not 0.
-        overline = if (disclosed) "${apps.size} installed" else "", title = if (typing) "" else "Apps", sub = listOfNotNull("$routed routed · $direct direct".takeIf { disclosed }, "$blocked blocked".takeIf { disclosed && blocked > 0 }, setup.sites.size.takeIf { it > 0 }?.let { if (it == 1) "1 website" else "$it websites" }).joinToString(" · "),
+        overline = if (disclosed) "${apps.size} installed" else "", title = if (typing) "" else "Apps",
+        sub = listOfNotNull(if (disclosed) routes.appRuleSummary(rules) else null,
+            setup.sites.size.takeIf { it > 0 }?.let { if (it == 1) "1 website" else "$it websites" }).joinToString(" · "),
         scrollHeader = scrollControls,
         search = {
             searchControls()
@@ -399,7 +416,9 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
             // Say what hides them (a filter whose chip may be off-screen, or the system-apps filter) and undo it in one tap.
             val hidden = if (showSystem) 0 else system
             val name = when (filter) { null -> null; DIRECT -> "Direct"; BLOCK -> "Block"; "" -> "no route yet"; else -> setup.route(filter)?.choiceName ?: "this route" }
-            val (text, action) = emptyApps(query, name, hidden)
+            val (text, action) = if (filter == APP_RULES)
+                (if (query.isEmpty()) "No app rules yet." else "No apps with rules match \"$query\".") to "Show all"
+            else emptyApps(query, name, hidden)
             Column(Modifier.padding(horizontal = 24.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(text, style = Type.sub, color = Ink.dim)
                 action?.let { Secondary(it, { if (hidden > 0) showSystem = true else filter = null }) }
