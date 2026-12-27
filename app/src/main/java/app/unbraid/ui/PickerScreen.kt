@@ -323,13 +323,16 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     var mine by rememberSaveable { mutableStateOf(route?.imported == true || provider == null && (setup.tailscale || setup.home.netbirdReady || setup.servers.isNotEmpty())) }
     var allOpen by rememberSaveable { mutableStateOf(false) }
     var sheet by rememberSaveable { mutableStateOf<String?>(null) } // "options" or "c:<country id>"
-    val specialty = group?.takeIf { provider == "nord" && it != "legacy_standard" }
+    val specialty = group?.takeIf { provider == "nord" && it != "legacy_standard" }?.let { Nord.groupKey(it, protocol) }
+    val dedicated = if (specialty?.first == Nord.DEDICATED_IP) accounts[Nord.id] else null
     var retryGroup by remember(specialty) { mutableStateOf(0) }
-    var allowed by remember(specialty, retryGroup) { mutableStateOf<NordApi.GroupPlaces?>(null) }
-    var groupFailed by remember(specialty, retryGroup) { mutableStateOf(false) }
-    LaunchedEffect(specialty, retryGroup) {
+    var allowed by remember(specialty, dedicated, retryGroup) { mutableStateOf<NordApi.GroupPlaces?>(null) }
+    var groupFailed by remember(specialty, dedicated, retryGroup) { mutableStateOf(false) }
+    LaunchedEffect(specialty, dedicated, retryGroup) {
         if (specialty != null) {
-            allowed = ui.nordGroupPlaces(specialty)
+            allowed = if (specialty.first != Nord.DEDICATED_IP) ui.nordGroupPlaces(specialty) else withContext(Dispatchers.IO) {
+                dedicated?.let { runCatching { Nord.dedicatedPlaces(it, protocol) }.getOrNull() }
+            }
             groupFailed = allowed == null
         }
     }
@@ -499,6 +502,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
                 val (text, retry) = when {
                     groupFailed -> "Couldn't load $groupLabel locations." to true
                     specialty != null && allowed == null -> "Loading locations…" to false
+                    dedicated != null && allowed?.cities?.isEmpty() == true -> "No Dedicated IP is available for this account and protocol." to false
                     else -> noLocations(catalog.isNotEmpty(), fetches[provider], groupLabel)
                 }
                 Column(Modifier.padding(horizontal = 24.dp, vertical = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }) {

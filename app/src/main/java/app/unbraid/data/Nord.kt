@@ -67,9 +67,11 @@ object Nord : Provider {
                 if (needsGroupCheck(loc)) throw app.unbraid.vpn.Fail("Can't check ${p.name} in this server group. Try again later")
                 null
             }
-            p.refreshed(place)
+            p.refreshed(place).also {
+                if (group == DEDICATED_IP && !matchesDedicated(loc, it)) throw dedicatedUnavailable(loc)
+            }
         }
-            ?: if (loc.group == DEDICATED_IP) dedicated(a, loc, tech).firstOrNull() ?: throw IOException("Your Dedicated IP isn't in ${loc.label}")
+            ?: if (loc.group == DEDICATED_IP) dedicated(a, loc, tech).firstOrNull() ?: throw dedicatedUnavailable(loc)
             // One of the three least loaded, not always the first: Nord gives an account one WireGuard key for every
             // device, and two devices with one key on one server knock each other off. Every device at the same
             // place (and Nord's own apps) is told the same first choice.
@@ -106,19 +108,32 @@ object Nord : Provider {
             ?: throw if (host in l.named) IOException("NordVPN sent details for $name this phone can't use. Try again later.") else NoLongerOffered(this, " in this server group")
     } ?: this
 
-    /** Places with servers in a specialty [group] (P2P, Double VPN, Onion…). */
-    fun groupPlaces(group: String) =
-        NordApi.groupPlaces(group, if (group in openVpnOnly) "openvpn_udp" else "wireguard_udp")
+    /** A specialty group's cities and servers depend on the protocol used to connect. */
+    internal fun groupKey(group: String, protocol: String?) = group to tech(Location(id, group = group, protocol = protocol))
+
+    /** Dedicated IP locations also depend on the account. */
+    internal fun dedicatedPlaces(blob: String, protocol: String?): NordApi.GroupPlaces {
+        val mine = NordApi.dedicated(account(blob).token, tech(Location(id, group = DEDICATED_IP, protocol = protocol))).servers
+        return NordApi.GroupPlaces(mine.groupBy { it.country }.mapValues { (_, servers) -> servers.map { it.city }.toSet() },
+            mine.map { it.host }.toSet())
+    }
+
+    internal fun matchesDedicated(loc: Location, server: Server) =
+        (loc.countryCode == null || server.country.equals(loc.countryCode, true)) &&
+            (loc.city == null || server.city.equals(loc.city, true))
+
+    private fun dedicatedUnavailable(loc: Location) =
+        Unsupported("No Dedicated IP for ${loc.copy(pinned = null).label} on this account. Choose another location")
 
     /**
-     * The servers of the account's own Dedicated IP, narrowed to [loc]'s country. An account without one is told so; one
+     * The servers of the account's own Dedicated IP, narrowed to [loc]'s country and city. An account without one is told so; one
      * whose servers Nord named but left none this phone can use is told that instead, never to add what it already owns.
      */
     private fun dedicated(a: Account, loc: Location, tech: String): List<Server> {
         val mine = NordApi.dedicated(a.token, tech)
         if (mine.unusable) throw IOException("NordVPN sent details for your Dedicated IP this phone can't use. Try again later, or pick another server group.")
-        if (mine.servers.isEmpty()) throw IOException("This NordVPN account has no Dedicated IP. Add one in your Nord Account, or pick another server group.")
-        return mine.servers.filter { loc.countryCode == null || it.country.equals(loc.countryCode, true) }
+        if (mine.servers.isEmpty()) throw Unsupported("This NordVPN account has no Dedicated IP. Add one in your Nord Account, or pick another server group.")
+        return mine.servers.filter { matchesDedicated(loc, it) }
     }
 
     override fun servers(loc: Location, account: String, limit: Int) =

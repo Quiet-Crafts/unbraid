@@ -282,6 +282,29 @@ class ProviderFixesTest {
         assertFalse(matchesNordGroup(old.copy(pinned = Server("Other", "d", "", "", 0)), "legacy_double_vpn", group))
     }
 
+    @Test fun nordGroupCitiesAndStarsFollowTheChosenProtocol() {
+        val original = Http.open
+        try {
+            Http.open = { u ->
+                val city = if (u.query.contains("openvpn_tcp")) "West" else "East"
+                FakeHttps(u, 200, """[{"hostname":"$city","locations":[{"country":{"code":"US","city":{"name":"$city"}}}]}]""")
+            }
+            val us = Country(1, "USA", "US", 2, listOf(City(1, "East"), City(2, "West")))
+            for (group in Nord.openVpnOnly + "legacy_p2p") {
+                val star = Location("nord", countryCode = "US", group = group, pinned = Server("Test", "West", "", "", 0))
+                val default = Nord.groupKey(group, null)
+                val tcp = Nord.groupKey(group, "openvpn_tcp")
+                assertEquals(group to if (group in Nord.openVpnOnly) "openvpn_udp" else "wireguard_udp", default)
+                assertEquals(group to "openvpn_tcp", tcp)
+                for (key in listOf(default, tcp)) {
+                    val places = NordApi.groupPlaces(key.first, key.second)
+                    assertEquals(if (key == tcp) "West" else "East", places.countries(listOf(us)).single().cities.single().name)
+                    assertEquals(key == tcp, matchesNordGroup(star, group, places))
+                }
+            }
+        } finally { Http.open = original }
+    }
+
     @Test fun aSavedCityNeedsAServerInTheSelectedNordGroup() {
         val original = Http.open
         Http.open = { u -> FakeHttps(u, 200, "[]") }

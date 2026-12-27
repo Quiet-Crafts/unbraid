@@ -11,6 +11,7 @@ import app.unbraid.data.Ivpn
 import app.unbraid.data.Link
 import app.unbraid.data.Manual
 import app.unbraid.data.Mullvad
+import app.unbraid.data.Nord
 import app.unbraid.data.OvpnLink
 import app.unbraid.data.Provider
 import app.unbraid.data.Route
@@ -450,6 +451,7 @@ object LinkPicker {
         // A page setting can rule out the server of an unpinned route: it is picked again, or blocked, never kept.
         if (!suits(l, r, providers)) return false
         val acc = accounts[p.id] ?: return p !is app.unbraid.data.ProtonVpn
+        if (p === Nord && r.loc.group == Nord.DEDICATED_IP && !Nord.matchesDedicated(r.loc, l.server)) return false
         if (p is app.unbraid.data.ProtonVpn) return p.trustsRoute(l, acc, r.loc)
         return p.trusts(l, acc)
     }

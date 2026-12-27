@@ -1,10 +1,15 @@
 package app.unbraid
 
+import app.unbraid.data.AuthException
 import app.unbraid.data.Http
+import app.unbraid.data.Link
 import app.unbraid.data.Location
 import app.unbraid.data.Nord
 import app.unbraid.data.NordApi
+import app.unbraid.data.Route
 import app.unbraid.data.Server
+import app.unbraid.data.Setup
+import app.unbraid.vpn.LinkPicker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -62,6 +67,58 @@ class NordDedicatedTest {
             val why = nordDedicatedError(NordApi.json.encodeToString(Nord.Account.serializer(), Nord.Account("t", priv)))
             assertTrue(why, "no Dedicated IP" in why && "Add one in your Nord Account" in why)
             assertEquals(listOf("/v1/users/services"), paths)
+        } finally { Http.open = original }
+    }
+
+    @Test fun dedicatedIpUsesTheAccountsCitiesForThePickerAndSavedRoutes() {
+        val original = Http.open
+        val body = nordDedicatedServer(key1).replace("""{"code":"US"}""", """{"code":"US","city":{"name":"East"}}""")
+        nordDedicated(nordServices("{\"id\":947235}"), body)
+        try {
+            val blob = NordApi.json.encodeToString(Nord.Account.serializer(), Nord.Account("t", priv))
+            val country = Location("nord", 1, "US", "USA", group = Nord.DEDICATED_IP)
+            val east = country.copy(cityId = 2, city = "East")
+            val west = country.copy(cityId = 3, city = "West")
+            assertEquals(mapOf("US" to setOf("East")), Nord.dedicatedPlaces(blob, null).cities)
+            val link = Nord.connect(country, blob)
+            assertEquals("East", link.server.city)
+            assertEquals(link.server, Nord.connect(east, blob).server)
+            assertTrue(Nord.servers(west, blob, 20).isEmpty())
+            assertTrue("West" in nordDedicatedError(blob, west))
+            assertTrue("West" in nordDedicatedError(blob, west.copy(pinned = link.server)))
+            val route = Route("ip", west)
+            val setup = Setup(routes = listOf(route), defaultRoute = route.id)
+            Http.open = { u -> FakeHttps(u, 503) }
+            val picked = LinkPicker.pick(setup, emptyMap(), null, emptyMap(), mapOf("nord" to blob),
+                mapOf(LinkPicker.cacheKey(route) to link)) { Nord }
+            assertTrue(picked.links.isEmpty())
+        } finally { Http.open = original }
+    }
+
+    @Test fun aConfirmedDedicatedIpPinCanUseItsTunnelDuringAListOutage() {
+        val original = Http.open
+        val services = nordServices("{\"id\":947235}")
+        nordDedicated(services, nordDedicatedServer(key1))
+        try {
+            val blob = NordApi.json.encodeToString(Nord.Account.serializer(), Nord.Account("t", priv))
+            val country = Location("nord", 1, "US", "USA", group = Nord.DEDICATED_IP)
+            val pin = Nord.servers(country, blob, 1).single()
+            val r = Route("ip", country.copy(pinned = pin))
+            val setup = Setup(routes = listOf(r), defaultRoute = r.id)
+            fun pick(last: Map<String, Link>) =
+                LinkPicker.pick(setup, emptyMap(), null, emptyMap(), mapOf("nord" to blob), last) { Nord }
+            val first = pick(emptyMap())
+            assertEquals(pin, first.links.getValue(r.id).server)
+            Http.open = { u -> FakeHttps(u, 503) }
+            assertEquals(first.links, pick(first.remember).links)
+            val old = mapOf("nord|$country|${pin.ip}" to first.links.getValue(r.id))
+            assertTrue(pick(old).blocked.getValue(r.id).message.orEmpty().contains("server group"))
+            Http.open = { u -> FakeHttps(u, if (u.path == "/v1/users/services") 200 else 503, services) }
+            assertEquals(first.links, pick(first.remember).links)
+            Http.open = { u -> FakeHttps(u, 401) }
+            assertTrue(pick(first.remember).blocked[r.id] is AuthException)
+            nordDedicated(nordServices(""), "[]")
+            assertTrue(pick(first.remember).blocked[r.id] is app.unbraid.data.NoLongerOffered)
         } finally { Http.open = original }
     }
 
