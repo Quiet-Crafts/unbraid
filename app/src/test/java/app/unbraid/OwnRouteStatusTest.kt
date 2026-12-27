@@ -11,6 +11,7 @@ import app.unbraid.ui.connectedHeader
 import app.unbraid.ui.connectedLabel
 import app.unbraid.ui.currentExitReport
 import app.unbraid.ui.defaultAlert
+import app.unbraid.ui.exitText
 import app.unbraid.ui.failedExits
 import app.unbraid.ui.ownFailures
 import app.unbraid.ui.ownWarning
@@ -116,6 +117,23 @@ class OwnRouteStatusTest {
         val provider = server.copy(ip = server.host)
         val changed = vpn.copy(servers = mapOf(own.id to provider.copy(name = "New")))
         assertNull(currentExitReport(report.copy(server = provider), changed, own.id, 11L, false))
+    }
+
+    @Test fun anExitSaysItGaveNoAnswerAfterTheFirstAttemptAndStillShowsALaterAddress() = runBlocking {
+        val vpn = VpnState(VpnState.Phase.On, engine = 2, servers = servers)
+        var exits = emptyMap<String, ExitReport>()
+        suspend fun attempt(address: String?) {
+            ExitCheck.ask(mapOf(own.id to "tunnel"), request = { _, _ -> address }) { _, ids, ip ->
+                exits = publishExits(exits, ids.associateWith { ExitReport(ip, 2L, 2, servers[it], 11L) }, vpn, running, 11L)
+            }
+        }
+        fun line(pending: Boolean) = exitText(currentExitReport(exits[own.id], vpn, own.id, 11L, false) ?: ExitReport(null, 0, 2, null, 11L), pending)
+        assertEquals("Checking the exit…", line(pending = true))
+        attempt(null)
+        assertEquals("No answer through this exit yet", line(pending = true))
+        assertEquals("Couldn't check this exit's address", line(pending = false))
+        attempt("192.0.2.12")
+        assertEquals("192.0.2.12", line(pending = true))
     }
 
     @Test fun retireTheCachedAddressAndRejectALateAnswerUntilRecovery() = runBlocking {
