@@ -1,12 +1,13 @@
 Changes to wireguard-go v0.0.8-0.20261125120826-afd160a056dc (MIT), made by the unbraid authors on 2026-12-27:
 Check the handshake state and index under the write lock.
+Recheck the peer and timing under the write lock before advancing the responder.
 
 diff --git a/device/duplicate_response_test.go b/device/duplicate_response_test.go
 new file mode 100644
-index 0000000..14d1342
+index 0000000..1e040b2
 --- /dev/null
 +++ b/device/duplicate_response_test.go
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,88 @@
 +package device
 +
 +import (
@@ -84,11 +85,60 @@ index 0000000..14d1342
 +		acceptCopies(t, func() *Peer { return a.device.ConsumeMessageResponse(response) })
 +	}
 +}
++
++func TestDuplicateHandshakeInitiation(t *testing.T) {
++	for range 100 {
++		a, b := handshakePair(t)
++		init, err := a.device.CreateMessageInitiation(a)
++		if err != nil {
++			t.Fatal(err)
++		}
++		acceptCopies(t, func() *Peer { return b.device.ConsumeMessageInitiation(init, nil) })
++	}
++}
 diff --git a/device/noise-protocol.go b/device/noise-protocol.go
-index d72bb25..254ad50 100644
+index d72bb25..9f9f940 100644
 --- a/device/noise-protocol.go
 +++ b/device/noise-protocol.go
-@@ -607,17 +607,24 @@ func (device *Device) ConsumeMessageResponse(msg *MessageResponse) *Peer {
+@@ -6,6 +6,7 @@
+ package device
+ 
+ import (
++	"crypto/subtle"
+ 	"encoding/binary"
+ 	"errors"
+ 	"fmt"
+@@ -399,11 +400,13 @@ func (device *Device) ConsumeMessageInitiation(msg *MessageInitiation, endpoint
+ 		handshake.mutex.RUnlock()
+ 		return nil
+ 	}
++	precomputed := handshake.precomputedStaticStatic
++	defer setZero(precomputed[:])
+ 	KDF2(
+ 		&chainKey,
+ 		&key,
+ 		chainKey[:],
+-		handshake.precomputedStaticStatic[:],
++		precomputed[:],
+ 	)
+ 	aead, _ = chacha20poly1305.New(key[:])
+ 	_, err = aead.Open(timestamp[:0], ZeroNonce[:], msg.Timestamp[:], hash[:])
+@@ -431,6 +434,14 @@ func (device *Device) ConsumeMessageInitiation(msg *MessageInitiation, endpoint
+ 
+ 	handshake.mutex.Lock()
+ 
++	// Another copy may have arrived between the read and write locks.
++	if subtle.ConstantTimeCompare(precomputed[:], handshake.precomputedStaticStatic[:]) == 0 ||
++		!timestamp.After(handshake.lastTimestamp) ||
++		time.Since(handshake.lastInitiationConsumption) <= HandshakeInitationRate {
++		handshake.mutex.Unlock()
++		return nil
++	}
++
+ 	handshake.hash = hash
+ 	handshake.chainKey = chainKey
+ 	handshake.remoteIndex = msg.Sender
+@@ -607,17 +618,24 @@ func (device *Device) ConsumeMessageResponse(msg *MessageResponse) *Peer {
  
  	handshake.mutex.Lock()
  
