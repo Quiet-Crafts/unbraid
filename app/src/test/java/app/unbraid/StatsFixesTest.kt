@@ -11,6 +11,7 @@ import app.unbraid.ui.dataSummary
 import app.unbraid.ui.flowParts
 import app.unbraid.ui.heatAlpha
 import app.unbraid.ui.heatSummary
+import app.unbraid.ui.historySummary
 import app.unbraid.ui.liveSummary
 import app.unbraid.ui.weekSummary
 import java.time.LocalDate
@@ -67,6 +68,14 @@ class StatsFixesTest {
     @Test fun onlyFlowsNeedsInstalledAppLabels() {
         for (page in listOf(null, "usage", "journal", "history", "tunnel:x")) assertFalse(app.unbraid.ui.needsAppNames(page))
         for (page in listOf("flows", "flows:x")) assertTrue(app.unbraid.ui.needsAppNames(page))
+    }
+
+    @Test fun historyReadsDirectionUnitsAndPingForEachRoute() {
+        val t = Stats.Test(1L, "a", "", "", "", 42_500_000L, 9_000_000L, 85, 0, 0)
+        assertEquals("Home. Download 42.5 Mbps, upload 9.0 Mbps, ping 85 milliseconds", historySummary("Home", t))
+        assertEquals("Work. Download 100 Mbps, upload 9.0 Mbps, ping 1 millisecond", historySummary("Work", t.copy(down = 100_000_000L, idle = 1)))
+        assertEquals("2 routes together. Download 142 Mbps, upload 18.0 Mbps, ping unavailable",
+            historySummary("2 routes together", t.copy(exit = SpeedTest.ALL, down = 142_500_000L, up = 18_000_000L, idle = 0)))
     }
 
     @Test fun journalTicksFollowLocalClockChanges() {

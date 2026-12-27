@@ -91,6 +91,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -1688,7 +1689,7 @@ private fun History(v: View, go: (String?) -> Unit, from: String? = null) {
         }
         if (tests.isNotEmpty()) item(key = "label") {
             // Headings use the same space as the readings.
-            HistoryRow(Modifier.padding(horizontal = Gutter + 16.dp).padding(top = 20.dp, bottom = 8.dp), label = {
+            HistoryRow(Modifier.padding(horizontal = Gutter + 16.dp).padding(top = 20.dp, bottom = 8.dp).clearAndSetSemantics { contentDescription = "All tests" }, label = {
                 Text("ALL TESTS", style = Type.overline, color = Ink.dim, modifier = Modifier.weight(1f))
             }) {
                 HistoryCols({ Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.down, null, Modifier.size(14.dp), tint = Ink.dim); Text("Mbps", style = Type.small, color = Ink.dim) } },
@@ -1700,34 +1701,37 @@ private fun History(v: View, go: (String?) -> Unit, from: String? = null) {
             val t = shown[i]
             val ex = v.exits[t.exit]
             val together = if (t.exit == SpeedTest.ALL) tests.filter { it.grp == t.grp && it.exit != SpeedTest.ALL } else emptyList()
+            val date = t.at.local(f)
+            val detail = if (t.exit == SpeedTest.ALL) "${t.n} routes together"
+                else t.server.ifEmpty { ex?.title ?: t.exit }.let { server -> listOf(t.via, ex?.label(server) ?: server) }.filter(String::isNotEmpty).joinToString(" · ")
             // Keep the whole VPN server name across the row.
             Column(
                 Modifier.padding(horizontal = Gutter, vertical = 1.dp).fillMaxWidth().clip(groupShape(i, shown.size)).background(Ink.surface)
-                    .padding(horizontal = 16.dp, vertical = 12.dp).semantics(mergeDescendants = true) {},
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                HistoryRow(label = {
+                HistoryRow(Modifier.clearAndSetSemantics {
+                    val route = ex?.title?.takeIf { t.server.isNotEmpty() && it != t.server }
+                    contentDescription = historySummary(listOfNotNull(date, route, detail).joinToString(", "), t)
+                }, label = {
                     if (t.exit == SpeedTest.ALL) Code("ALL", Ink.text) else Chip(ex)
-                    Text(t.at.local(f), style = Type.body, color = Ink.text, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(date, style = Type.body, color = Ink.text, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }) {
                     HistoryCols({ Text(mbps(t.down), style = Type.code.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium), color = Ink.text) },
                         { Text(mbps(t.up), style = Type.code.copy(fontSize = 14.sp), color = Ink.text) },
                         { Text(if (t.idle > 0) "${t.idle}" else "—", style = Type.code.copy(fontSize = 14.sp), color = Ink.dim) })
                 }
-                if (t.exit == SpeedTest.ALL) {
-                    Text("${t.n} routes together", style = Type.caption.copy(fontSize = 13.sp, lineHeight = 18.sp), color = Ink.dim)
-                    together.forEach { m ->
-                        HistoryRow(label = {
-                            Chip(v.exits[m.exit])
-                            Text(v.exits[m.exit]?.name ?: m.exit, style = Type.caption.copy(fontSize = 13.sp), color = Ink.dim, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }) {
-                            HistoryCols({ Text(mbps(m.down), style = Type.code.copy(fontSize = 13.sp), color = Ink.text) }, { Text(mbps(m.up), style = Type.code.copy(fontSize = 13.sp), color = Ink.text) },
-                                { Text("${m.idle}", style = Type.code.copy(fontSize = 13.sp), color = Ink.dim) })
-                        }
+                Text(detail, style = Type.caption.copy(fontSize = 13.sp, lineHeight = 18.sp), color = Ink.dim, modifier = Modifier.clearAndSetSemantics {})
+                together.forEach { m ->
+                    val route = v.exits[m.exit]
+                    val name = route?.name ?: m.exit
+                    HistoryRow(Modifier.clearAndSetSemantics { contentDescription = historySummary(name, m) }, label = {
+                        Chip(route)
+                        Text(name, style = Type.caption.copy(fontSize = 13.sp), color = Ink.dim, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }) {
+                        HistoryCols({ Text(mbps(m.down), style = Type.code.copy(fontSize = 13.sp), color = Ink.text) }, { Text(mbps(m.up), style = Type.code.copy(fontSize = 13.sp), color = Ink.text) },
+                            { Text(if (m.idle > 0) "${m.idle}" else "—", style = Type.code.copy(fontSize = 13.sp), color = Ink.dim) })
                     }
-                } else {
-                    val server = t.server.ifEmpty { ex?.title ?: t.exit }
-                    Text(listOf(t.via, ex?.label(server) ?: server).filter(String::isNotEmpty).joinToString(" · "), style = Type.caption.copy(fontSize = 13.sp, lineHeight = 18.sp), color = Ink.dim)
                 }
             }
         }
@@ -1739,6 +1743,15 @@ private fun History(v: View, go: (String?) -> Unit, from: String? = null) {
  * row adds its routes up, and a History holding only combined runs is not empty.
  */
 internal fun historyBest(tests: List<Stats.Test>): Stats.Test? = tests.filter { it.exit != SpeedTest.ALL }.maxByOrNull { it.down }
+
+internal fun historySummary(label: String, test: Stats.Test): String {
+    val ping = when {
+        test.idle <= 0 -> "unavailable"
+        test.idle == 1 -> "1 millisecond"
+        else -> "${test.idle} milliseconds"
+    }
+    return "$label. Download ${mbps(test.down)} Mbps, upload ${mbps(test.up)} Mbps, ping $ping"
+}
 
 /** Keep the three readings together under the label at large font sizes or in a narrow pane. */
 @Composable
