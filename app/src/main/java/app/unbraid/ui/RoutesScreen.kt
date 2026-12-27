@@ -844,6 +844,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                 } else {
                     // In a profile not in use, a route the live setup uses too is copied first: nothing live changes.
                     SheetAction("Change location") { act { openPicker(ui.ownRoute(id)) } }
+                    remember(setup, id, draft) { setup.locationChangeNote(id, draft) }?.let { SheetNote(it) }
                     shown.route(id)?.let { r ->
                         when (alternative(r)) {
                             RouteAlternative.Disguise -> SheetAction("VPN blocked? Try Disguise") { act { openProvider(r.loc.provider) } }

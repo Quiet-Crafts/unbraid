@@ -353,7 +353,6 @@ fun ProfileSheet(setup: Setup, editing: String?, startEmpty: Boolean, onSave: (S
                 Keeps("Apps elsewhere", ex.take(3).ifEmpty { listOf("None") } + listOfNotNull(if (ex.size > 3) "+${ex.size - 3} more" else null))
             }
             if (shown.sites.isNotEmpty()) Text(if (shown.sites.size == 1) "And 1 website with its own route." else "And ${shown.sites.size} websites with their own routes.", style = Type.caption, color = Ink.dim)
-            Text("Routes are shared: changing a route's location changes it in every profile that uses it.", style = Type.caption, color = Ink.dim)
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                 if (editing != null) { Secondary("Delete", { deleting = true }, color = Ink.bad); Box(Modifier.weight(1f)) }
                 Secondary("Cancel", onDismiss, color = Ink.dim)

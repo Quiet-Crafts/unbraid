@@ -304,7 +304,7 @@ internal fun Setup.sharedRoute(d: String?, id: String): Boolean {
     return id in withEntries(if (d == null) others else others + live.own + testing)
 }
 
-private fun Setup.copyRoute(d: String?, id: String, copy: String): Setup {
+internal fun Setup.copyRoute(d: String?, id: String, copy: String): Setup {
     val r = route(id) ?: return this
     return this.copy(routes = routes + r.copy(id = copy, hue = nextHue(this))).editing(d) { p ->
         p.copy(defaultRoute = if (p.defaultRoute == id) copy else p.defaultRoute, apps = p.apps.mapValues { (_, v) -> if (v == id) copy else v }, added = p.added.map { if (it == id) copy else it },

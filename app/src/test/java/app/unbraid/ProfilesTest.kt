@@ -6,6 +6,7 @@ import app.unbraid.data.MAX_PROFILES
 import app.unbraid.data.PREVIOUS
 import app.unbraid.data.Location
 import app.unbraid.data.Profile
+import app.unbraid.data.RelayProfile
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.data.graphemes
@@ -13,8 +14,10 @@ import app.unbraid.data.newSetup
 import app.unbraid.data.restoredFrom
 import app.unbraid.data.takeGraphemes
 import app.unbraid.ui.ImportDraft
+import app.unbraid.ui.copyRoute
 import app.unbraid.ui.exitChangeNote
 import app.unbraid.ui.firstProxy
+import app.unbraid.ui.locationChangeNote
 import app.unbraid.ui.nbReplacements
 import app.unbraid.ui.nbNode
 import app.unbraid.ui.profileMoves
@@ -31,6 +34,50 @@ class ProfilesTest {
     private val us = Route("us", Location("nord", 228, "US", "United States"))
     private val it = Route("it", Location("nord", 106, "IT", "Italy"))
     private val base = Setup(routes = listOf(nl, us, it), defaultRoute = "nl", apps = mapOf("netflix" to "us"))
+
+    private val sharedLocation = "Changing this location also changes other profiles using this route."
+    private fun Setup.defaultLocation(name: String) = viewAs(name).let { it.defaultRoute to it.route(it.defaultRoute)?.loc }
+
+    @Test fun aLocationSharedWithAnotherProfileSaysSo() {
+        val s = base.saveAs("Home").add("Travel", true).editing("Travel") { Profile("Travel", nl.id) }
+        assertEquals(sharedLocation, s.locationChangeNote(nl.id, null))
+        assertNull(s.locationChangeNote(us.id, null))
+    }
+
+    @Test fun anInactiveProfileSaysOnlyItIsEditedUntilItHasItsCopy() {
+        val s = base.saveAs("Home").add("Travel", false)
+        assertEquals("You're editing Travel only.", s.locationChangeNote(nl.id, "Travel"))
+        val opened = s.copyRoute("Travel", nl.id, "copy")
+        assertEquals(nl.id to nl.loc, opened.defaultLocation("Home"))
+        assertEquals("copy" to nl.loc, opened.defaultLocation("Travel"))
+        assertNull(opened.locationChangeNote("copy", "Travel"))
+    }
+
+    @Test fun aSharedOwnServerWarnsAboutReplacingTheMainAndLosingTheSpare() {
+        val r = Route("r", relay = RelayProfile("Home", "vless"), own = "a", spare = "b")
+        val s = Setup(routes = listOf(r), defaultRoute = r.id).saveAs("Home")
+        assertNull(s.locationChangeNote(r.id, null))
+        val shared = s.add("Travel", false)
+        assertEquals("$sharedLocation Replacing the main server removes the spare.", shared.locationChangeNote(r.id, null))
+        assertEquals("You're editing Travel only.", shared.locationChangeNote(r.id, "Travel"))
+        assertEquals(sharedLocation, shared.copy(routes = listOf(r.copy(spare = null))).locationChangeNote(r.id, null))
+    }
+
+    @Test fun aTailscaleExitChangesOnlyTheViewedProfile() {
+        val s = base.copy(home = base.home.copy(tailscale = true)).saveAs("Home").add("Travel", false)
+        assertEquals("A Tailscale exit changes only this profile. Other locations affect all profiles using this route.",
+            s.locationChangeNote(nl.id, null))
+    }
+
+    @Test fun aSharedExitSaysWhenAnotherLocationChangesOtherProfiles() {
+        for (r in listOf(Route("r", tsExit = "x"), Route("r", nbExit = "x"))) {
+            val s = Setup(routes = listOf(r), defaultRoute = r.id).saveAs("Home").add("Travel", false)
+            assertEquals("Choosing a provider or your own server also changes other profiles using this route.", s.locationChangeNote(r.id, null))
+            assertNull(s.locationChangeNote(r.id, "Travel"))
+            assertNull(s.copy(profiles = s.profiles.take(1)).locationChangeNote(r.id, null))
+        }
+        for (target in listOf("", "default", "app:browser")) assertNull(base.locationChangeNote(target, null))
+    }
 
     @Test fun exitChangesCountRoutesInTheProfileBeingEdited() {
         val a = Route("a", tsExit = "x")
@@ -141,6 +188,7 @@ class ProfilesTest {
             .editing("Trip") { p -> p.copy(defaultRoute = "it", added = listOf("us")) }
         assertEquals(true, s.sharedRoute("Trip", "it")) // changed for Trip, it is copied first
         assertEquals(false, s.sharedRoute("Trip", "us"))
+        assertEquals(sharedLocation, s.use("Trip").locationChangeNote("it", null)) // Home uses it only as Via
         assertEquals(listOf("nl", "it"), s.forget("Trip").routes.map { r -> r.id })
     }
 

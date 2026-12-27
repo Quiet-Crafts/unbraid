@@ -113,6 +113,16 @@ internal fun Setup.spareChoice(r: app.unbraid.data.Route): String {
     }
 }
 
+internal fun Setup.locationChangeNote(id: String, draft: String?): String? {
+    val r = route(id) ?: return null
+    if (r.meshExit && draft != null || !sharedRoute(draft, id)) return null
+    if (r.meshExit) return "Choosing a provider or your own server also changes other profiles using this route."
+    if (draft != null) return "You're editing $draft only."
+    val note = if (tailscale) "A Tailscale exit changes only this profile. Other locations affect all profiles using this route."
+        else "Changing this location also changes other profiles using this route."
+    return note + if (r.spare == null) "" else " Replacing the main server removes the spare."
+}
+
 internal fun app.unbraid.data.Setup.exitChangeNote(target: String, draft: String?, tailscale: Boolean): String? {
     val count = exitReplacements(target, draft, tailscale).size
     // Use the same distinction between exits and other routes as the picker.
@@ -793,7 +803,9 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
                         !route.checksInternet -> "Turn on Check internet access in the route menu to switch servers automatically."
                         else -> "Used when the main server stops answering. If the spare fails too, the route goes back to the main. Reconnecting starts on the main."
                     }
-                    Text(note, style = Type.caption, color = Ink.dim, modifier = Modifier.padding(12.dp))
+                    val shared = draft == null && setup.sharedRoute(null, route.id)
+                    Text(if (shared) "Changing the spare affects all profiles using this route. $note" else note,
+                        style = Type.caption, color = Ink.dim, modifier = Modifier.padding(12.dp))
                     MenuRow("None", selected = route.spare == null, tint = tint) { ui.setSpare(route.id, null); done() }
                     others.forEach { s ->
                         val usable = shownSetup.spareRoute(route, s.id) != null
