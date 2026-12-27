@@ -16,8 +16,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.material3.Text
 import androidx.compose.ui.platform.LocalContext
+import app.unbraid.data.Backup
 import app.unbraid.data.Manual
 import app.unbraid.data.OwnServer
+import app.unbraid.data.SsProfile
 import app.unbraid.data.WgConf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -60,7 +62,7 @@ class ImportDraft {
     var name by mutableStateOf("")
     /** Why the open prompt's last import failed. */
     var error by mutableStateOf<String?>(null)
-    /** The weak encryption the user was warned about; tapping Import again with the same warning imports anyway. */
+    /** Tapping Import again with the same warning imports anyway. */
     var warning by mutableStateOf<String?>(null)
     /** What the file picker was opened for, so a result that arrives after rotation is read the same way. */
     var kind = "any"
@@ -70,6 +72,37 @@ class ImportDraft {
     /** Counts [clear]s: a parse started before the prompt was closed or replaced finds it changed and is dropped. */
     var generation = 0
         private set
+
+    /** Compare only the server details a backup keeps. The name is editable and starts out as the old one. */
+    internal fun accepts(saved: OwnServer?, next: OwnServer): Boolean {
+        fun SsProfile.address() = if (':' in server) "[$server]:$port" else "$server:$port"
+        val change = when {
+            saved?.wg != null && next.wg != null -> {
+                val old = saved.wg
+                val new = next.wg
+                val key = old.publicKey != new.publicKey
+                if (!key && old.endpoint == new.endpoint) null else {
+                    val what = if (!key) "address" else if (old.endpoint == new.endpoint) "public key" else "address and public key"
+                    "The WireGuard $what changed for “${Backup.label(saved.name, "this server")}”.\n" +
+                        "Saved: ${Backup.label(old.endpoint, "unknown", 300)}\nNew: ${new.endpoint}" +
+                        if (key) "\nSaved public key: ${Backup.label(old.publicKey, "unknown", 64)}\nNew public key: ${new.publicKey}" else ""
+                }
+            }
+            saved?.ss != null && next.ss != null && saved.ss.address() != next.ss.address() ->
+                "The Shadowsocks address changed for “${Backup.label(saved.name, "this server")}”.\n" +
+                    "Saved: ${Backup.safe(saved.ss.address(), 261)}\nNew: ${next.ss.address()}"
+            saved?.ovpn != null && next.ovpn != null -> {
+                val hosts = Manual.ovpnHosts(next.ovpn).distinct().joinToString { Backup.label(it, "unknown", 253) }
+                "The backup kept only the OpenVPN name “${Backup.label(saved.name, "this server")}”. Check the address before importing.\nNew: $hosts"
+            }
+            else -> null
+        }
+        val weak = next.ovpn?.let(Manual::weakness) ?: next.ss?.let(Manual::weakness)
+        val notice = listOfNotNull(change, weak?.let { "Weak security: $it" }).joinToString("\n\n")
+        if (notice.isEmpty() || notice == warning) return true
+        warning = notice
+        return false
+    }
 
     /** A proxy field changed: what was being checked for the old one no longer counts. */
     internal fun proxyEdited() { generation++; proxyChecking = false; proxySilent = false; error = null }
@@ -124,7 +157,12 @@ class Importer(
     }
 
     /** Saves [server]: as the config of the server being given its keys back ([ImportDraft.refill]), else as a new one. */
-    private fun save(server: OwnServer) = draft.refill?.let { ui.refillServer(it, server) } ?: ui.importServer(target, server)
+    private fun save(server: OwnServer): Boolean? {
+        val id = draft.refill
+        val saved = id?.let { ui.setup.value.servers.firstOrNull { it.id == id } }
+        if (!draft.accepts(saved, server)) return null
+        return if (id == null) ui.importServer(target, server) else ui.refillServer(id, server)
+    }
 
     /** The name typed in the open prompt, or [fallback] when it was left empty. */
     private fun named(fallback: String) = Manual.cleanName(draft.name, 40).ifEmpty { fallback }
@@ -190,9 +228,6 @@ class Importer(
     /** Closes the open prompt and drops an import still being parsed for it. */
     private fun dismiss() { pending?.cancel(); pending = null; draft.clear() }
 
-    /** False the first time [weakness] is seen: the prompt shows it and the next tap goes ahead. */
-    private fun accepted(weakness: String?) = weakness == null || weakness == draft.warning || run { draft.warning = weakness; false }
-
     // The prompt's fields are read here, on the main thread, before the parse runs elsewhere.
     private fun wg(text: String) {
         val n = named("WireGuard")
@@ -202,14 +237,14 @@ class Importer(
     private fun importOvpn(text: String, name: String) {
         val n = named(name); val user = draft.user.trim(); val pass = draft.pass
         attempt(listOf(text, pass), { Manual.parseOvpn(text, n, user, pass) }) { p ->
-            if (accepted(Manual.weakness(p))) save(OwnServer("", ovpn = p)) else null
+            save(OwnServer("", ovpn = p))
         }
     }
 
     private fun importSs(link: String) {
         val typed = Manual.cleanName(draft.name, 40)
         attempt(listOf(link), { Manual.parseSs(link.trim()).let { it.copy(name = typed.ifEmpty { it.name.ifBlank { it.server } }) } }) { p ->
-            if (accepted(Manual.weakness(p))) save(OwnServer("", ss = p)) else null
+            save(OwnServer("", ss = p))
         }
     }
 
@@ -217,7 +252,7 @@ class Importer(
 
     @Composable
     private fun Problems() {
-        draft.warning?.let { Text("Weak security: $it", style = Type.caption, color = Ink.bad) }
+        draft.warning?.let { Text(it, style = Type.caption, color = Ink.bad) }
         draft.error?.let { Text(it, style = Type.caption, color = Ink.bad) }
     }
 
@@ -225,28 +260,28 @@ class Importer(
     @Composable
     fun Dialogs() {
         draft.wg?.let { text ->
-            Prompt("Name this server", "Import", { wg(text) }, { dismiss() }) {
-                Text("Shown on your routes and in Apps. You can rename it later.", style = Type.sub)
+            Prompt("Name this server", importLabel(), { wg(text) }, { dismiss() }, danger = draft.warning != null, secure = draft.refill != null) {
+                Problems()
+                if (draft.warning == null) Text("Shown on your routes and in Apps. You can rename it later.", style = Type.sub)
                 DialogField(draft.name, { draft.name = it; draft.error = null }, "Name", "e.g. Home VPS")
-                draft.error?.let { Text(it, style = Type.caption, color = Ink.bad) }
             }
         }
         draft.ovpn?.let { (text, name) ->
             SecureWindow()
             Prompt("OpenVPN server", importLabel(), { importOvpn(text, name) }, { dismiss() }, danger = draft.warning != null, secure = true) {
+                Problems()
                 DialogField(draft.name, { draft.name = it; draft.error = null }, "Name", "e.g. Office")
                 Text("Leave the login empty if the config has its own.", style = Type.sub)
                 DialogField(draft.user, { draft.user = it; draft.error = null }, "Username")
                 DialogField(draft.pass, { draft.pass = it; draft.error = null }, "Password", secret = true)
-                Problems()
             }
         }
         draft.link?.let { link ->
             SecureWindow()
             Prompt("Shadowsocks link", importLabel(), { importSs(link) }, { dismiss() }, enabled = link.isNotBlank(), danger = draft.warning != null, secure = true) {
+                Problems()
                 DialogField(link, { draft.link = it; draft.error = null; draft.warning = null }, "Link", "ss://…", secret = true)
                 DialogField(draft.name, { draft.name = it; draft.error = null }, "Name (optional)", "e.g. Outline")
-                Problems()
             }
         }
     }

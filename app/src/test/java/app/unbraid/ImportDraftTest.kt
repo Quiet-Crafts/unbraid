@@ -1,9 +1,14 @@
 package app.unbraid
 
 import app.unbraid.data.DIRECT
+import app.unbraid.data.OvpnProfile
+import app.unbraid.data.OwnServer
 import app.unbraid.data.Profile
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
+import app.unbraid.data.SsProfile
+import app.unbraid.data.WgPeer
+import app.unbraid.data.withoutSecrets
 import app.unbraid.ui.allowsLocalProxy
 import app.unbraid.ui.ImportDraft
 import app.unbraid.ui.unlessReplaced
@@ -37,6 +42,53 @@ class ImportDraftTest {
         val (d, applied) = run { it.clear() }
         assertTrue(applied.isEmpty())
         assertNull(d.wg)
+    }
+
+    @Test fun wireGuardRefillConfirmsChangesToEitherServerDetail() {
+        val peer = WgPeer("Office", "client", emptyList(), "public-A", "shared", "one.example:123", emptyList())
+        val saved = OwnServer("s", wg = peer).withoutSecrets()
+        val draft = ImportDraft()
+        assertTrue(draft.accepts(saved, OwnServer("", wg = peer.copy(name = "Renamed", privateKey = "other"))))
+        assertNull(draft.warning)
+        for (replacement in listOf(peer.copy(endpoint = "two.example:123"), peer.copy(publicKey = "public-B"),
+                peer.copy(endpoint = "two.example:123", publicKey = "public-B"))) {
+            val next = OwnServer("", wg = replacement)
+            assertFalse(draft.accepts(saved, next))
+            val notice = draft.warning!!
+            assertTrue("Office" in notice && peer.endpoint in notice && replacement.endpoint in notice)
+            if (peer.publicKey != replacement.publicKey) assertTrue(peer.publicKey in notice && replacement.publicKey in notice)
+            assertFalse("client" in notice || "shared" in notice)
+            assertTrue(draft.accepts(saved, next))
+        }
+        draft.clear()
+        assertNull(draft.warning)
+    }
+
+    @Test fun shadowsocksRefillConfirmsTheAddressAndAnyCipherWarningTogether() {
+        val ss = SsProfile("Office", "one.example", 123, "aes-256-gcm", "login")
+        val saved = OwnServer("s", ss = ss).withoutSecrets()
+        val draft = ImportDraft()
+        assertTrue(draft.accepts(saved, OwnServer("", ss = ss)))
+        val moved = OwnServer("", ss = ss.copy(port = 456, method = "aes-256-cfb"))
+        assertFalse(draft.accepts(saved, moved))
+        val notice = draft.warning!!
+        assertTrue("one.example:123" in notice && "one.example:456" in notice)
+        assertTrue("Weak security" in notice && "login" !in notice)
+        assertTrue(draft.accepts(saved, moved))
+        assertFalse(draft.accepts(saved, OwnServer("", ss = ss.copy(server = "two.example"))))
+    }
+
+    @Test fun openVpnRefillShowsTheSavedNameAndIncomingHosts() {
+        val profile = OvpnProfile("Office", "remote one.example 443\nremote two.example\nremote three.example\nremote four.example\nremote five.example\nremote-cert-tls server", "user", "login")
+        val saved = OwnServer("s", ovpn = profile).withoutSecrets()
+        val next = OwnServer("", ovpn = profile.copy(name = "New"))
+        val draft = ImportDraft()
+        assertTrue(draft.accepts(null, next))
+        assertFalse(draft.accepts(saved, next))
+        val notice = draft.warning!!
+        assertTrue("Office" in notice && "one.example" in notice && "five.example" in notice)
+        assertFalse("user" in notice || "login" in notice)
+        assertTrue(draft.accepts(saved, next))
     }
 
     @Test fun importOffersLocalProxyForAppsAndTheDefaultButNeverWebsitesOrVia() {
