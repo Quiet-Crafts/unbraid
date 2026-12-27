@@ -1981,9 +1981,18 @@ index 4de0209..0114906 100644
  
  // SetCapture sets or clears packet capture on the WireGuard device.
 diff --git a/client/internal/relay/relay.go b/client/internal/relay/relay.go
-index e39eed3..848d284 100644
+index e39eed3..5a9be3c 100644
 --- a/client/internal/relay/relay.go
 +++ b/client/internal/relay/relay.go
+@@ -11,7 +11,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/pion/stun/v3"
+-	"github.com/pion/turn/v3"
++	"github.com/pion/turn/v4"
+ 	log "github.com/sirupsen/logrus"
+ 
+ 	"github.com/netbirdio/netbird/client/internal/stdnet"
 @@ -201,11 +201,8 @@ func (p *StunTurnProbe) probeSTUN(ctx context.Context, uri *stun.URI) (addr stri
  		}
  	}()
