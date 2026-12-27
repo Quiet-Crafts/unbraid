@@ -210,6 +210,18 @@ class BackupTest {
         assertTrue(keys.toString(), keys.none { k -> listOf("token", "account", "authkey", "session", "cookie", "blob").any { it in k } })
     }
 
+    @Test fun androidSystemKeepsItsAppRulesSignerAndFilterChoiceWithOrWithoutKeys() {
+        val work = Profile("Work", "nl").assigned("android", DIRECT, "a".repeat(64))
+        val s = Setup(apps = mapOf("android" to BLOCK), profiles = listOf(work),
+            prefs = Prefs(filter = Filter("adguard", apps = mapOf("android" to true))))
+        for (keys in listOf(true, false)) {
+            assertEquals(Backup.contents(s, keys), Backup.read(Backup.export(s, "", 0, keys)).setup)
+        }
+        for (pkg in listOf("Android", "androidx", "system")) {
+            assertEquals(Reason.Invalid, reason { Backup.valid(s.copy(apps = mapOf(pkg to BLOCK))) })
+        }
+    }
+
     @Test fun validationReusesTheImportChecks() {
         val ok = Backup.read(Backup.export(full(), "", 0)).setup
         assertEquals(Backup.contents(full()), ok)

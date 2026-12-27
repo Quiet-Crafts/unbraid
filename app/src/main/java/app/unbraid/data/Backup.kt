@@ -460,7 +460,7 @@ object Backup {
     fun bare(l: Location) = l.copy(pinned = l.pinned?.let { Server(it.name, it.host, "", "", -1, it.city, it.country) })
 
     private val ID = Regex("[A-Za-z0-9._-]{1,64}")
-    private val PKG = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+")
+    private val PKG = Regex("android|[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+")
 
     /** Why a file can't be restored; a name from the file in it is shown as [safe] makes it. */
     private fun bad(what: String): Nothing = fail(Reason.Invalid, safe(what, 300))
