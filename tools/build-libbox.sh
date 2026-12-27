@@ -128,7 +128,7 @@ OUT="$ROOT/app/libs/libbox.new.aar" # gomobile insists on the .aar suffix
 # Go marks freed heap pages for lazy release on Android. Use madvdontneed=1 so Android
 # stops counting them immediately instead of showing a huge app after heavy traffic until memory pressure.
 "$BIN/gomobile" bind -o "$OUT" -target android/arm64 -androidapi 33 -javapkg=io.nekohasekai -libname=box -trimpath -buildvcs=false \
-  -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.14.7 -X github.com/netbirdio/netbird/version.version=0.86.0 -X runtime.godebugDefault=multipathtcp=0,tlssha1=1,madvdontneed=1 -checklinkname=0 -s -w -buildid=" \
+  -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.14.7 -X github.com/netbirdio/netbird/version.version=0.86.0 -X runtime.godebugDefault=multipathtcp=0,tlssha1=1,madvdontneed=1 -checklinkname=0 -s -w -extldflags=-Wl,--pack-dyn-relocs=relr -buildid=" \
   -tags "$TAGS" ./experimental/libbox
 # The NDK's start-up object (crtbegin_so.o) carries the label of the compiler that built that NDK, and the macOS and
 # Linux NDKs differ in it, so the same source gave a different libbox.so on each. Drop that label (.comment, unused at
