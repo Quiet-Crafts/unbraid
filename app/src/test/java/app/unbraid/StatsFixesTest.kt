@@ -8,6 +8,7 @@ import app.unbraid.stats.SpeedTest
 import app.unbraid.stats.Stats
 import app.unbraid.ui.Period
 import app.unbraid.ui.appLabel
+import app.unbraid.ui.range
 import app.unbraid.ui.rangeLabel
 import app.unbraid.ui.dataSummary
 import app.unbraid.ui.flowParts
@@ -302,6 +303,17 @@ class StatsFixesTest {
         assertEquals(Stats.AppId("a.one", true), Stats.resolveApp(null, 42, listOf("b.two", "a.one")))
         assertEquals(Stats.AppId("x.pkg", false), Stats.resolveApp("x.pkg", 42, listOf("x.pkg")))
         assertEquals(Stats.AppId("?", false), Stats.resolveApp(null, -1, null))
+    }
+
+    @Test fun previousMonthCoversDecemberAndLeapFebruaryInFull() {
+        val january = LocalDate.of(2027, 1, 1)
+        val december = range(Period.Month, january, previousMonth = true)
+        assertEquals(LocalDate.of(2026, 12, 1) to LocalDate.of(2026, 12, 31), december)
+        assertEquals(january to january.plusDays(30), range(Period.Month, january))
+        val leap = range(Period.Month, LocalDate.of(2024, 3, 31), previousMonth = true)
+        assertEquals(LocalDate.of(2024, 2, 1) to LocalDate.of(2024, 2, 29), leap)
+        assertEquals(range(Period.Week, january), range(Period.Week, january, previousMonth = true))
+        assertFalse("Now" in dataSummary("day", listOf(1L, 2L), -1) { it.toString() })
     }
 
     /** Every calendar level is told apart, and an empty day is drawn outlined (no alpha). */

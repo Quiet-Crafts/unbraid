@@ -256,10 +256,10 @@ private fun rate(bps: Long): Pair<String, String> = when {
 private fun mbps(bps: Long) = (bps / 1e6).let { if (it < 100) String.format(Locale.US, "%.1f", it) else it.toInt().toString() }
 private fun hm(ms: Long) = (ms / 60_000).let { if (it >= 60) "${it / 60} h ${it % 60} m" else "$it m" }
 
-private fun range(p: Period, today: LocalDate): Pair<LocalDate, LocalDate> = when (p) {
+internal fun range(p: Period, today: LocalDate, previousMonth: Boolean = false): Pair<LocalDate, LocalDate> = when (p) {
     Period.Day -> today to today
     Period.Week -> today.with(DayOfWeek.MONDAY) to today.with(DayOfWeek.MONDAY).plusDays(6)
-    Period.Month -> today.withDayOfMonth(1) to today.withDayOfMonth(today.lengthOfMonth())
+    Period.Month -> (if (previousMonth) today.minusMonths(1) else today).let { it.withDayOfMonth(1) to it.withDayOfMonth(it.lengthOfMonth()) }
 }
 
 /** Local midnight of this day, in epoch ms. */
@@ -278,6 +278,8 @@ internal fun rangeLabel(p: Period, today: LocalDate): String {
 }
 
 internal fun needsAppNames(section: String?) = section == "flows" || section?.startsWith("flows:") == true
+
+private fun View?.periodStart() = if (this == null) LocalDate.now() else LocalDate.ofEpochDay(from)
 
 /** During a reload the saved and running copies of a route can have different Via entries. */
 internal fun statsExits(setup: Setup, running: Setup?, stored: Map<String, Stats.Exit>): Map<String, Ex> {
@@ -299,9 +301,9 @@ internal fun statsExits(setup: Setup, running: Setup?, stored: Map<String, Stats
     }
 }
 
-private fun load(p: Period, ui: Ui, flows: Boolean): View {
+private fun load(p: Period, ui: Ui, flows: Boolean, previousMonth: Boolean): View {
     val today = LocalDate.now()
-    val (a, b) = range(p, today)
+    val (a, b) = range(p, today, previousMonth)
     val from = a.toEpochDay(); val to = b.toEpochDay()
     val exits = statsExits(ui.setup.value, UnbraidVpn.running, Stats.exits())
     val apps = Stats.apps(from, to)
@@ -341,7 +343,7 @@ private fun load(p: Period, ui: Ui, flows: Boolean): View {
     return View(
         from, to, exits, byExit.entries.sortedByDescending { it.value.total }.map { it.key to it.value },
         byExit.values.fold(Stats.Bytes(0, 0)) { x, y -> Stats.Bytes(x.up + y.up, x.down + y.down) }, columns, labels,
-        if (p == Period.Day) java.time.LocalTime.now().hour else (today.toEpochDay() - from).toInt(),
+        if (b < today) -1 else if (p == Period.Day) java.time.LocalTime.now().hour else (today.toEpochDay() - from).toInt(),
         apps, appNames, tests, week, weekMs, heat, heatStart,
     )
 }
@@ -359,6 +361,7 @@ fun StatsScreen(ui: Ui) {
 
     var section by rememberSaveable { mutableStateOf<String?>(null) }
     var period by rememberSaveable { mutableIntStateOf(Period.Week.ordinal) }
+    var previousMonth by rememberSaveable { mutableStateOf(false) }
     var tick by remember { mutableIntStateOf(0) }
     val life = LocalLifecycleOwner.current
     LaunchedEffect(life) {
@@ -378,7 +381,7 @@ fun StatsScreen(ui: Ui) {
     }
     if (fast) LifecycleStartEffect(Unit) { Stats.watching = true; onStopOrDispose { Stats.watching = false } }
     val flows = needsAppNames(section)
-    val view by produceState<View?>(null, period, tick, section) { value = withContext(Dispatchers.IO) { Stats.read { load(Period.entries[period], ui, flows) } } }
+    val view by produceState<View?>(null, period, tick, section, previousMonth) { value = withContext(Dispatchers.IO) { Stats.read { load(Period.entries[period], ui, flows, previousMonth) } } }
     BackHandler(section != null) {
         section = when { section == "history" -> "speed"; section?.startsWith("history:") == true -> "speed:" + section!!.removePrefix("history:"); section?.startsWith("tunnel:") == true -> "tunnels"; section == "speed" -> "live"
             section?.startsWith("flows:") == true -> "tunnel:" + section!!.removePrefix("flows:")
@@ -394,7 +397,14 @@ fun StatsScreen(ui: Ui) {
                 section = if (to == "flows" && s?.startsWith("tunnel:") == true) "flows:" + s.removePrefix("tunnel:") else to
             }
             // Pinned under the header while the section scrolls, on the page's ground so nothing shows through.
-            val periodPicker: LazyListScope.() -> Unit = { stickyHeader(key = "period") { Box(Modifier.background(Ink.ground).padding(bottom = 4.dp)) { PeriodPicker(p) { period = it.ordinal } } } }
+            val periodPicker: LazyListScope.() -> Unit = {
+                stickyHeader(key = "period") {
+                    Box(Modifier.background(Ink.ground).padding(bottom = 4.dp)) { PeriodPicker(p) { period = it.ordinal; previousMonth = false } }
+                }
+                if (p == Period.Month) item(key = "month") {
+                    DateStep(v.periodStart().format(DateTimeFormatter.ofPattern("LLLL yyyy", locale())), "month", !previousMonth, previousMonth) { previousMonth = it < 0 }
+                }
+            }
             when {
                 s == null -> Hub(ui, v, p, recording = setup.prefs.stats, periodPicker, go)
                 v == null -> Unit
@@ -435,6 +445,15 @@ private fun PeriodPicker(p: Period, pick: (Period) -> Unit) = Row(
             if (on) Icon(Icons.check, null, Modifier.align(Alignment.CenterVertically).size(18.dp), tint = Ink.text)
             Text(x.label, style = Type.sub.copy(fontWeight = FontWeight.Medium), color = if (on) Ink.text else Ink.dim, modifier = Modifier.align(Alignment.CenterVertically))
         }
+    }
+}
+
+@Composable
+private fun DateStep(label: String, unit: String, earlier: Boolean, later: Boolean, move: (Long) -> Unit) {
+    Row(Modifier.padding(horizontal = Gutter, vertical = 12.dp).fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(Ink.surface), verticalAlignment = Alignment.CenterVertically) {
+        IconTap(Icons.chevronLeft, "Previous $unit", { move(-1) }, enabled = earlier)
+        Text(label, style = Type.body, color = Ink.text, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+        IconTap(Icons.chevron, "Next $unit", { move(1) }, enabled = later)
     }
 }
 
@@ -509,7 +528,7 @@ private fun Hub(ui: Ui, v: View?, p: Period, recording: Boolean, periodPicker: L
     OnReselect(Tab.Stats) { list.animateScrollToItem(0) }
     Screen(
         state = list, scrollHeader = shortScreen(),
-        overline = if (recording) rangeLabel(p, LocalDate.now()) else "Recording off · saved statistics", title = "Stats", sub = "",
+        overline = if (recording) rangeLabel(p, v.periodStart()) else "Recording off · saved statistics", title = "Stats", sub = "",
     ) {
         periodPicker()
         item(key = "usage") {
@@ -670,7 +689,7 @@ private fun StatsRow(i: Int, n: Int, title: String, sub: String?, leading: (@Com
 // ---- sections --------------------------------------------------------------------------------------------------
 
 @Composable
-private fun Usage(v: View, p: Period, periodPicker: LazyListScope.() -> Unit, go: (String?) -> Unit) = Section("usage", rangeLabel(p, LocalDate.now()), "Usage", back = { go(null) }) {
+private fun Usage(v: View, p: Period, periodPicker: LazyListScope.() -> Unit, go: (String?) -> Unit) = Section("usage", rangeLabel(p, v.periodStart()), "Usage", back = { go(null) }) {
     periodPicker()
     item(key = "hero") {
         val max = v.columns.maxOfOrNull { c -> c.values.sumOf { it.total } } ?: 0L
@@ -678,7 +697,7 @@ private fun Usage(v: View, p: Period, periodPicker: LazyListScope.() -> Unit, go
         val cap = niceCeil(max / div)
         val sel = v.columns.getOrNull(v.selected)?.values?.sumOf { it.total } ?: 0L
         bytes(v.total.total).let { (n, u) ->
-            Hero("${p.label} · per ${if (p == Period.Day) "hour" else "day"}", n, u, "↓ ${bytesText(v.total.down)} down · ↑ ${bytesText(v.total.up)} up", if (p == Period.Day) "now ${bytesText(sel)}" else "today ${bytesText(sel)}") {
+            Hero("${p.label} · per ${if (p == Period.Day) "hour" else "day"}", n, u, "↓ ${bytesText(v.total.down)} down · ↑ ${bytesText(v.total.up)} up", if (v.selected < 0) null else if (p == Period.Day) "now ${bytesText(sel)}" else "today ${bytesText(sel)}") {
                 // How much, when: neutral bars (which exit is Flows' subject, in the exits' colours).
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     StackedBars(
@@ -781,7 +800,7 @@ private fun Flows(ui: Ui, v: View, p: Period, periodPicker: LazyListScope.() -> 
     var picked by rememberSaveable { mutableStateOf(from) }
     val only = picked?.takeIf { it == from || it in exits }
     var all by rememberSaveable { mutableStateOf(false) }
-    Section("flows", rangeLabel(p, LocalDate.now()), "Flows", flowsSub(apps.map { it.first }.distinct(), exits.size), back = { go(from?.let { "tunnel:$it" }) }) {
+    Section("flows", rangeLabel(p, v.periodStart()), "Flows", flowsSub(apps.map { it.first }.distinct(), exits.size), back = { go(from?.let { "tunnel:$it" }) }) {
         periodPicker()
         if (apps.isEmpty()) { item { Empty("No data in this period yet.") }; return@Section }
         item(key = "lanesLabel") { SectionLabel(if (apps.any { it.first.startsWith(Stats.SITE) }) "Routes · data, their apps and websites" else "Routes · data and their apps") }
@@ -928,11 +947,7 @@ private fun Journal(v: View, go: (String?) -> Unit) {
             }
         }
         item(key = "day") {
-            Row(Modifier.padding(horizontal = Gutter, vertical = 12.dp).fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(Ink.surface), verticalAlignment = Alignment.CenterVertically) {
-                IconTap(Icons.chevronLeft, "Previous day", { picked = date.toEpochDay() - 1 }, enabled = day > 0)
-                Text(date.format(DateTimeFormatter.ofPattern("EEEE d MMMM", locale())), style = Type.body, color = Ink.text, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
-                IconTap(Icons.chevron, "Next day", { picked = date.toEpochDay() + 1 }, enabled = day < last)
-            }
+            DateStep(date.format(DateTimeFormatter.ofPattern("EEEE d MMMM", locale())), "day", day > 0, day < last) { picked = date.toEpochDay() + it }
         }
         item(key = "timeline") {
             Column(Modifier.padding(horizontal = Gutter).clip(RoundedCornerShape(24.dp)).background(Ink.surface).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1000,7 +1015,7 @@ private fun Tunnels(v: View, p: Period, periodPicker: LazyListScope.() -> Unit, 
         .sortedWith(compareByDescending<String> { fastest(it) }.thenBy { v.exits[it]?.name ?: it })
     val top = ids.maxOfOrNull(fastest)?.coerceAtLeast(1) ?: 1
     val bestTest = v.tests.values.maxByOrNull { it.down }
-    Section("tunnels", rangeLabel(p, LocalDate.now()), "Routes", back = { go(null) }) {
+    Section("tunnels", rangeLabel(p, v.periodStart()), "Routes", back = { go(null) }) {
         periodPicker()
         item(key = "hero") {
             when {
@@ -1056,7 +1071,7 @@ private fun Tunnel(v: View, p: Period, id: String, periodPicker: LazyListScope.(
         value = if (!asked || provider == null || top == null) null else top to withContext(Dispatchers.IO) { runCatching { provider.quality(top) }.getOrNull() }
     }
     val t = v.tests[id]
-    Section("tunnel:$id", "${ex?.via ?: ""} · ${rangeLabel(p, LocalDate.now())}", ex?.name ?: id, back = { go("tunnels") }) {
+    Section("tunnel:$id", "${ex?.via ?: ""} · ${rangeLabel(p, v.periodStart())}", ex?.name ?: id, back = { go("tunnels") }) {
         periodPicker()
         item(key = "hero") {
             if (t == null) Empty("No test of this route alone in this period.")
