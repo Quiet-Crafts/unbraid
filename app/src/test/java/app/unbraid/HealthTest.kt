@@ -2,9 +2,12 @@ package app.unbraid
 
 import app.unbraid.data.DIRECT
 import app.unbraid.data.Link
+import app.unbraid.data.Manual
 import app.unbraid.data.OwnServer
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.Health
+import app.unbraid.vpn.Probe
+import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.ExitReport
 import app.unbraid.ui.recoveredExit
 import app.unbraid.data.AUTO_PROTOCOL
@@ -19,6 +22,9 @@ import app.unbraid.data.SsHop
 import app.unbraid.data.OvpnProfile
 import app.unbraid.data.SsProfile
 import app.unbraid.vpn.LinkPicker
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -528,6 +534,120 @@ class HealthTest {
             assertEquals(60_000L, Health.due(streak))
             assertTrue(Health.dead(Health.next(streak, false, 68_000), 68_000))
         }
+    }
+
+    private fun installed(s: Setup, links: Map<String, Link> = pick(s).links) =
+        Compiler.Input(s, LinkPicker.ported(s, links, emptyMap()), "app.unbraid", true, "", "")
+
+    @Test fun serverCheckUsesTheLastAnswerOfTheServerActuallyCarryingTheRoute() = runBlocking {
+        val first = pick().links
+        val second = mapOf(main.id to LinkPicker.retryOwn(setup, main.id, first.getValue(main.id))!!)
+        for ((links, used) in listOf(first to "a", second to "b")) {
+            val tried = mutableListOf<String>()
+            val answers = mutableMapOf<String, Probe.ServerCheck>()
+            Probe.checkServers(setup.servers, installed(setup, links), { tried += it.id; 84L }) { id, result -> answers[id] = result }
+            val idle = if (used == "a") "b" else "a"
+            assertEquals(listOf(idle), tried)
+            assertEquals("✓ Works, 84 ms", answers.getValue(idle).text)
+            val live = answers.getValue(used)
+            val passed = Health.Passed(3, 5L, mapOf(main.id to Health.checkedAs(main)))
+            val vpn = VpnState(VpnState.Phase.On, engine = 3, passed = passed)
+            assertEquals("✓ Works · Last route check", live.label(vpn, 5L, setup))
+            val failed = passed.copy(routes = emptyMap(), failed = passed.routes)
+            assertEquals("✗ No answer · Last route check", live.label(vpn.copy(passed = failed), 5L, setup))
+            assertEquals("– In use, no check yet", live.label(vpn, 6L, setup))
+            assertEquals("– In use, no check yet", live.label(vpn.restarted(4), 5L, setup))
+            assertEquals("– In use, checks off", live.label(vpn, 5L, setup.copy(routes = listOf(main.copy(checkInternet = false)))))
+        }
+    }
+
+    @Test fun serverCheckLeavesCopiesOfRunningKeysAndViaAlone() = runBlocking {
+        val copy = OwnServer("copy", wg = wg.copy(name = "Copy"))
+        val changed = OwnServer("changed", wg = wg.copy(endpoint = "other.example:51820"))
+        val via = OwnServer("via", wg = wg.copy(publicKey = "another"))
+        val backup = OwnServer("backup", wg = wg.copy(publicKey = "backup"))
+        val behind = listOf(via, backup, via.copy(id = "via-copy"), backup.copy(id = "backup-copy"))
+        val route = main.copy(id = "idle", own = via.id, wg = via.wg, via = main.id, spare = backup.id)
+        val s = setup.copy(routes = setup.routes + route, servers = setup.servers + behind)
+        val answers = mutableMapOf<String, Probe.ServerCheck>()
+        val tried = mutableListOf<String>()
+        Probe.checkServers(listOf(copy, changed, spare.copy(keyless = true)) + behind, installed(s), { tried += it.id; null }) { id, result ->
+            answers[id] = result
+        }
+        assertTrue(tried.isEmpty())
+        assertEquals(main.id, answers.getValue(copy.id).route)
+        assertEquals("– WireGuard key in use", answers.getValue(changed.id).text)
+        for (server in behind) assertEquals("– Needs its Via route", answers.getValue(server.id).text)
+        assertFalse(spare.id in answers)
+        val home = setup.copy(home = app.unbraid.data.Home(wg = wg))
+        assertEquals("– WireGuard key in use", Probe.inUse(copy, installed(home, emptyMap()))?.text)
+    }
+
+    @Test fun aCommentInAnOpenVpnCopyDoesNotStartAnotherSession() = runBlocking {
+        val profile = Manual.parseOvpn(HealthTest::class.java.getResource("/ovpn/expressvpn.ovpn")!!.readText(), "Main", "user", "pw")
+        val live = OwnServer("a", ovpn = profile)
+        val copy = live.copy(id = "copy", ovpn = profile.copy(config = profile.config + "\n# copy"))
+        val route = main.copy(wg = null, ovpn = profile, spare = null)
+        val s = setup.copy(routes = listOf(route), servers = listOf(live, copy))
+        val input = installed(s)
+        val tried = mutableListOf<String>()
+        val answers = mutableMapOf<String, Probe.ServerCheck>()
+        Probe.checkServers(s.servers, input, { tried += it.id; null }) { id, result -> answers[id] = result }
+        assertTrue(tried.isEmpty())
+        assertEquals(route.id, answers.getValue(copy.id).route)
+        assertNull(Probe.inUse(spare, input))
+    }
+
+    @Test fun serverChecksKeepAHomeFilterAndUnsupportedSettingsOffTheNetwork() = runBlocking {
+        val filter = app.unbraid.data.Filter(app.unbraid.data.Filters.OWN, "10.0.0.1", routes = true)
+        val home = setup.copy(home = app.unbraid.data.Home(wg = wg.copy(allowedIps = listOf("10.0.0.0/8"))),
+            prefs = setup.prefs.copy(filter = filter))
+        assertEquals("– Needs the route's DNS filter", Probe.inUse(spare, installed(home, emptyMap()))?.text)
+        val old = spare.copy(ovpn = ovpn.copy(config = "client\nfragment 1200 mtu"))
+        val answers = mutableListOf<String>()
+        Probe.checkServers(listOf(old), installed(setup), { error("Unsupported") }) { _, result -> answers += result.text }
+        assertEquals(listOf("– The mtu option on a fragment line isn't supported."), answers)
+    }
+
+    @Test fun serverChecksReportAnswersSeparatelyAndKeepErrorsPrivate() = runBlocking {
+        val servers = (1..20).map { spare.copy(id = it.toString()) }
+        var active = 0
+        var peak = 0
+        val answers = mutableMapOf<String, String>()
+        Probe.checkServers(servers, installed(setup), {
+            active++
+            peak = maxOf(peak, active)
+            kotlinx.coroutines.yield()
+            active--
+            when (it.id) {
+                "1" -> null
+                "2" -> error("Private details")
+                else -> 84L
+            }
+        }) { id, result -> answers[id] = result.text }
+        assertEquals(4, peak)
+        assertEquals(20, answers.size)
+        assertEquals("✗ No answer", answers["1"])
+        assertEquals("– Couldn't start OpenVPN", answers["2"])
+        assertEquals(18, answers.values.count { it == "✓ Works, 84 ms" })
+    }
+
+    @Test fun cancellingServerChecksStopsOpenAndWaitingAttempts() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        var attempts = 0
+        var closed = 0
+        val job = launch {
+            val servers = (1..20).map { OwnServer(it.toString(), wg = wg.copy(publicKey = "other")) }
+            Probe.checkServers(servers, installed(setup), {
+                attempts++
+                started.complete(Unit)
+                try { kotlinx.coroutines.awaitCancellation() } finally { closed++ }
+            }) { _, _ -> error("No result after cancellation") }
+        }
+        started.await()
+        job.cancelAndJoin()
+        assertEquals(1, attempts)
+        assertEquals(1, closed)
     }
 
     @Test fun aSharedMainSplitsAndRejoinsOnceInEitherOrder() {

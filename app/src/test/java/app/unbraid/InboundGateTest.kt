@@ -461,7 +461,7 @@ class InboundGateTest {
         assertTrue("if (pending != tsLoginPending) { tsLoginPending = pending; tsLoginTurns++ }" in vpn); assertTrue("login: Int = tsLoginTurns" in vpn)
         before("override fun onDestroy(", "destroyed = true", "shutInbound()")
         before("override fun onDestroy(", "shutInbound()", "current = null")
-        before("override fun openTun(", "check(listOf(o.inet6Address, o.inet6RouteAddress, o.inet6RouteExcludeAddress).none { it.hasNext() })", "Builder()")
+        before("\n    override fun openTun(", "check(listOf(o.inet6Address, o.inet6RouteAddress, o.inet6RouteExcludeAddress).none { it.hasNext() })", "Builder()")
         assertTrue("val node = reportedNode(engine, generation, self, ep.selfUserID)\n" in vpn); assertTrue("inboundGate.noIpv4.value = running && node == null && !self?.ips.isNullOrEmpty()\n" in vpn)
         assertTrue("to.user, Strings(listOfNotNull(to.ip4, to.ip6)))" in vpn); assertTrue("InboundOwner.of(proto, local, peer, inboundGate.running," in vpn)
         assertEquals(1, Regex("inboundGate\\.open\\(").findAll(vpn).count()); assertEquals(1, Regex("\\bletIn\\(\\)").findAll(vpn.replace("fun letIn()", "")).count())

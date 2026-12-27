@@ -70,9 +70,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -86,6 +88,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.data.Addr
 import app.unbraid.data.City
@@ -100,7 +103,13 @@ import app.unbraid.data.Providers
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
 import app.unbraid.data.validWgKey
+import app.unbraid.vpn.AutoSwitch
+import app.unbraid.vpn.Probe
+import app.unbraid.vpn.UnbraidVpn
+import app.unbraid.vpn.VpnState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal fun Setup.spareChoice(r: app.unbraid.data.Route): String {
@@ -598,6 +607,26 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     val eligibleServers = setup.servers.filter { it.socks5 == null || setup.allowsLocalProxy(target, it.socks5.packageName) }
     val (proxies, savedServers) = eligibleServers.partition { it.socks5 != null }
     val silent by rememberSilentProxies(ui, if (mine) proxies else emptyList())
+    val network = AutoSwitch.net.collectAsStateWithLifecycle().value?.id
+    // Keep the answers while searching, but only on this visit and this connection.
+    val answers = remember(target, mine, closed, network, vpn.phase, vpn.engine, setup) { mutableStateMapOf<String, Probe.ServerCheck>() }
+    val scope = rememberCoroutineScope()
+    var check by remember(answers) { mutableStateOf<Job?>(null) }
+    val checking = check != null
+    LifecycleStartEffect(answers) {
+        onStopOrDispose { check?.cancel(); check = null; answers.clear() }
+    }
+    fun checkServers() {
+        if (check != null || network == null) return
+        answers.clear()
+        check = scope.launch {
+            try {
+                UnbraidVpn.checkServers(setup, vpn.engine, network).collect { (id, result) -> answers[id] = result }
+                val missed = if (answers.isEmpty()) "– Connect and try again" else "– Not checked in time"
+                savedServers.filterNot { it.keyless || it.id in answers }.forEach { answers[it.id] = Probe.ServerCheck(missed) }
+            } finally { check = null }
+        }
+    }
     fun useServer(s: OwnServer) {
         if (closed) return
         val id = ui.useServer(target, s)
@@ -671,14 +700,25 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         val add = query.isEmpty() && setup.allowsServerLink(target)
         if (list.isEmpty() && !add) return
         item(key = "savedLabel") { SectionLabel("Saved servers") }
+        if (query.isEmpty() && list.any { !it.keyless }) item(key = "checkServers") {
+            val need = when {
+                vpn.phase != VpnState.Phase.On -> "Connect $APP to check your servers."
+                network == null -> "Connect to a network to check your servers."
+                else -> null
+            }
+            Secondary(if (checking) "Checking servers…" else "Check servers", ::checkServers,
+                Modifier.padding(horizontal = Gutter).semantics { liveRegion = LiveRegionMode.Polite }, enabled = need == null && !checking)
+            if (need != null) Caption(need)
+        }
         if (add) item(key = "linkAdd") {
             GroupRow(0, 1, "Add server link", titleColor = Ink.accent, onClick = { importer.serverLink() },
                 trailing = { Icon(Icons.add, null, Modifier.size(22.dp), tint = Ink.accent) })
             if (linkAdded) Caption("Choose a saved server to change this route", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
         itemsIndexed(list, key = { _, s -> "own:${s.id}" }) { i, s ->
+            val status = if (s.keyless) "needs its config again" else answers[s.id]?.label(vpn, network, UnbraidVpn.running) ?: "… Checking".takeIf { checking }
             GroupRow(
-                i, list.size, s.name, if (s.keyless) "${s.kind} · needs its config again" else s.kind, onClick = { useServer(s) },
+                i, list.size, s.name, listOfNotNull(s.kind, status).joinToString(" · "), onClick = { useServer(s) },
                 leading = { Code(s.code, Ink.dim, filled = false) },
                 trailing = { if (route?.own == s.id) Icon(Icons.checkCircle, "Selected", tint = tint, modifier = Modifier.size(22.dp)) },
             )
@@ -702,6 +742,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
 
     fun LazyListScope.myServers() {
         proxies(proxies, add = true)
+        if (proxies.isNotEmpty() && savedServers.isEmpty()) item { Caption("Add a config or server link to check servers.") }
         tailscale(nodes)
         netbird(nbNodes)
         saved(savedServers)

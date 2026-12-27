@@ -44,6 +44,7 @@ import app.unbraid.data.checkedApps
 import app.unbraid.data.AuthException
 import app.unbraid.data.Link
 import app.unbraid.data.Mullvad
+import app.unbraid.data.OwnServer
 import app.unbraid.data.Providers
 import app.unbraid.data.RestoreTraffic
 import app.unbraid.data.Route
@@ -82,14 +83,17 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -285,6 +289,24 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         fun taildropCancel(token: Long) { taildrop?.cancel(token) }
         /** Runs [block] under the running service's lifecycle lock, so no engine starts meanwhile; null when none runs. Blocks: never on the main thread nor under that lock. */
         fun <T> underLock(block: () -> T): T? = kotlinx.coroutines.runBlocking { lock.withLock { current?.takeIf { !it.destroyed }?.let { block() } } }
+
+        /** Leaving the picker cancels the checks. Hold the lifecycle lock only to see which servers are in use. */
+        internal fun checkServers(saved: Setup, engine: Int, network: Long) = channelFlow<Pair<String, Probe.ServerCheck>> {
+            val service = current ?: return@channelFlow
+            withTimeoutOrNull(45_000) {
+                val input = lock.withLock {
+                    val installed = service.lastInput ?: return@withTimeoutOrNull
+                    if (!service.mayServe() || service.applied != saved || service.store.setup.value != saved ||
+                        !state.value.sameConnection(engine, network, AutoSwitch.net.value?.id, installed.lockdown)) return@withTimeoutOrNull
+                    service.checks?.cancelAndJoin()
+                    service.checks = coroutineContext[Job]
+                    installed
+                }
+                try {
+                    Probe.checkServers(saved.servers, input, { service.checkServer(it, input, network) }) { id, result -> send(id to result) }
+                } finally { service.checks = null }
+            }
+        }.flowOn(Dispatchers.IO)
 
         /** Package manager, disk and rule walk stay outside the lock that starts and stops the VPN. */
         internal suspend fun explainApp(pkg: String, uid: Int, saved: Setup, engine: Int, network: Long?, revision: Long): AppExplanation =
@@ -1124,13 +1146,19 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     /** Whether the tunnel in place may stay for the next engine. */
     private val kept = KeptTunnel<android.os.ParcelFileDescriptor>()
 
-    /** Every engine is started here. */
+    /** Stop before a new route can take a WireGuard key being tried in the picker. */
+    @Volatile private var checks: Job? = null
+    private fun stopChecks() { checks?.let { kotlinx.coroutines.runBlocking { it.cancelAndJoin() } } }
+
+    /** Every engine that takes the phone's traffic is started here. */
     private fun startEngine(srv: CommandServer, json: String) {
+        stopChecks()
         kept.start(SystemClock.elapsedRealtime()) { srv.startOrReloadService(json, OverrideOptions()) }
     }
 
     /** Closes the engine with none taking over; the next one gets a new tunnel. */
     private fun closeEngine() {
+        stopChecks()
         kept.forget()
         runCatching { server?.closeService() }
     }
@@ -2305,6 +2333,39 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 .encodeToString(ByteArray(24).also { java.security.SecureRandom().nextBytes(it) })
         }
         throw Fail("Could not allocate a local check port")
+    }
+
+    /** A separate engine with no command socket, phone tunnel or subscription to the VPN's network updates. */
+    private suspend fun checkServer(s: OwnServer, input: Compiler.Input, network: Long): Long? {
+        val device = checkNotNull(net.defaultInterface?.takeIf { it.network.networkHandle == network }?.device)
+        val platform = object : PlatformInterface by this@UnbraidVpn {
+            override fun openTun(o: TunOptions): Int = error("No tunnel for a server check")
+            override fun readWIFIState(): WIFIState? = null
+            override fun startDefaultInterfaceMonitor(l: InterfaceUpdateListener) = l.updateDefaultInterface(device.name, device.index, false, false)
+            override fun closeDefaultInterfaceMonitor(l: InterfaceUpdateListener) {}
+            override fun autoDetectInterfaceControl(fd: Int) {
+                check(mayServe() && net.defaultInterface?.network?.networkHandle == network && protect(fd))
+            }
+        }
+        val credentials = newProbe()
+        val cache = File.createTempFile("check", ".db", cacheDir)
+        try {
+            val config = Compiler.serverCheck(s, input.setup.prefs.filter, credentials, cache.path)
+            // start() would replace the running engine's command socket. Only the private proxy listens here.
+            val test = CommandServer(this, platform)
+            try {
+                test.startOrReloadService(config, OverrideOptions())
+                while (!Probe.answers(credentials)) {
+                    if (s.ovpn == null) return null
+                }
+                // Time one more HTTPS check once the tunnel is up.
+                val start = SystemClock.elapsedRealtime()
+                return if (Probe.answers(credentials)) SystemClock.elapsedRealtime() - start else null
+            } finally {
+                runCatching { test.closeService() }
+                runCatching { test.close() }
+            }
+        } finally { cache.delete() }
     }
 
     /** A libbox peer as plain [TsPeer] values: the status converts each one once, so nothing holds a libbox object. */

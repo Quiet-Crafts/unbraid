@@ -136,8 +136,11 @@ You can also import your own WireGuard or OpenVPN config, paste a Shadowsocks ke
 add a SOCKS5 proxy that another app runs on the phone, or join a Tailscale or NetBird network (a self-hosted
 Headscale or NetBird server works as well).
 
-Under *Change location* → *Own servers*, choose a *Spare server* for when *Check internet access* finds that the main
-server has stopped answering. If the spare fails too, the route goes back to the main. Reconnecting starts on the main.
+While connected, tap *Check servers* under *Change location* → *Own servers* to see which saved servers reach the
+internet on this network. A server already in use shows its last route check. Leaving the list clears the results.
+
+Choose a *Spare server* there for when *Check internet access* finds that the main server has stopped answering.
+If the spare fails too, the route goes back to the main. Reconnecting starts on the main.
 
 For WireGuard or AmneziaWG, pick the .conf file with **Import a config file** or use **Server link or QR code**
 to paste the config or scan its QR code. Check the protocol and server address before tapping **Import**.

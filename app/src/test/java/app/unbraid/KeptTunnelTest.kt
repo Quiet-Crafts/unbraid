@@ -346,17 +346,17 @@ class KeptTunnelTest {
         val vpn = File("src/main/java/app/unbraid/vpn/UnbraidVpn.kt").readText()
         fun body(start: String) = vpn.substringAfter(start, "").substringBefore("\n    }\n").also { assertTrue(start, it.isNotEmpty()) }
         fun inOrder(where: String, vararg parts: String) { var at = -1; val b = body(where); for (p in parts) { val next = b.indexOf(p, at + 1); assertTrue("$where: $p", next > at); at = next } }
-        assertEquals(1, Regex("\\.startOrReloadService\\(").findAll(vpn).count())
+        assertEquals("the VPN's and a server check's own", 2, Regex("\\.startOrReloadService\\(").findAll(vpn).count())
         inOrder("private fun startEngine(", "kept.start(SystemClock.elapsedRealtime()) { srv.startOrReloadService(json, OverrideOptions()) }")
         assertEquals("every start clears up after itself", 1, Regex("kept\\.start(ing)?\\(").findAll(vpn).count())
         assertEquals("three starts", 3, Regex("(?<!fun )\\bstartEngine\\(").findAll(vpn).count())
-        // One closes the server that never ran an engine.
-        assertEquals(2, Regex("\\.closeService\\(").findAll(vpn).count()); assertTrue("runCatching { it.closeService() }; runCatching { it.close() }; throw e" in vpn)
+        // One closes the server that never ran an engine, one a server check's own.
+        assertEquals(3, Regex("\\.closeService\\(").findAll(vpn).count()); assertTrue("runCatching { it.closeService() }; runCatching { it.close() }; throw e" in vpn)
         inOrder("private fun closeEngine(", "kept.forget()", "server?.closeService()")
         inOrder("override fun serviceStop() {", "kept.forget()", "stoppedOutside("); inOrder("override fun onRevoke() {", "kept.forget()", "stoppedOutside(")
         assertEquals("the hold's end, a stop and the cleanup", 3, Regex("(?<!fun )\\bcloseEngine\\(").findAll(vpn).count())
 
-        val open = "override fun openTun("
+        val open = "\n    override fun openTun("
         inOrder(open, "checkPolicy()", "val counted = installs.get()", "fun userIds() = out.associateWith(::uidOf)", "val ids = userIds()",
             // The user ids once more, then Android's answer, then the engine's. Emptied only after its yes, and last: then nothing else is built.
             "interim == null && kept.take(it, made, SystemClock.elapsedRealtime(), { userIds() == ids && out.all(::allowed) }, { setUnderlyingNetworks(null) }, { checkPolicy(); o.keepTunnel() },",
@@ -403,7 +403,7 @@ class KeptTunnelTest {
         fun body(start: String, end: String = "\n    }\n") = vpn.substringAfter(start, "").substringBefore(end).also { assertTrue(start, it.isNotEmpty()) }
         fun inOrder(where: String, text: String, vararg parts: String) { var at = -1; for (p in parts) { val next = text.indexOf(p, at + 1); assertTrue("$where: $p", next > at); at = next } }
         assertTrue("\n    private val taken get() = revokedSession == session\n" in vpn)
-        val open = body("override fun openTun(")
+        val open = body("\n    override fun openTun(")
         // A tunnel is built under the existing permission. Only Resume and Android's Always-on start prepare here.
         inOrder("openTun", open, "fun checkPolicy() {", "if (taken) error(", "        checkPolicy()", "fun establish(", "checkPolicy()", "builder.establish() ?: error(", "try { checkPolicy() }",
             "if (destroyed || taken || tunPolicy !== policy) pfd.close()", "if (stays != null && made != null) {", "checkPolicy()", "return stays.fd")

@@ -576,7 +576,7 @@ class FakePoolTest {
         assertEquals(listOf("corp.example", "mesh.example"), both(nb.copy(nbSuffixAllowed = "mesh.example")))
         assertEquals(listOf("corp.example"), both(nb.copy(netbird = false)))
         val vpn = java.io.File("src/main/java/app/unbraid/vpn/UnbraidVpn.kt").readText()
-        val tun = vpn.substringAfter("override fun openTun(").substringBefore("override fun ")
+        val tun = vpn.substringAfter("\n    override fun openTun(").substringBefore("override fun ")
         assertFalse("openTun reads saved settings", tun.contains("store."))
         assertTrue(tun.contains("Compiler.searchDomains(policy.input)"))
         assertEquals(3, Regex("""tunPolicy = TunPolicy\(input,""").findAll(vpn).count()) // both starts plus a signer change with identical engine JSON

@@ -1,5 +1,14 @@
 package app.unbraid.vpn
 
+import app.unbraid.data.Link
+import app.unbraid.data.Manual
+import app.unbraid.data.OvpnLink
+import app.unbraid.data.OwnServer
+import app.unbraid.data.RelayLink
+import app.unbraid.data.Setup
+import app.unbraid.data.SsLink
+import app.unbraid.data.WgLink
+import app.unbraid.data.WgPeer
 import java.io.BufferedInputStream
 import java.io.InputStream
 import java.net.InetSocketAddress
@@ -8,15 +17,101 @@ import java.util.Base64
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The app's own connections out through one chosen exit ([Compiler.PROBE]): an HTTP CONNECT to the engine's loopback
  * proxy, whose user name picks the tunnel, then TLS with the system's certificate and host-name checks.
  */
 object Probe {
+    /** A running server follows its route's latest check, including one that comes in while the list is open. */
+    internal class ServerCheck(val text: String, val route: String? = null) {
+        fun label(vpn: VpnState, net: Long?, running: Setup?): String {
+            val r = running?.route(route) ?: return text
+            val p = vpn.passed?.takeIf { vpn.phase == VpnState.Phase.On && it.engine == vpn.engine && it.net == net && net != 0L }
+            return when {
+                !Health.eligible(r) -> "– In use, checks off"
+                p == null -> text
+                Health.answered(p, r) -> "✓ Works · Last route check"
+                Health.failed(p, r) -> "✗ No answer · Last route check"
+                else -> text
+            }
+        }
+    }
+
+    /** A second session would take the first one's place, even at another address of the same peer. */
+    private fun WgPeer.sameKeys(other: WgPeer?) = other != null && privateKey == other.privateKey && publicKey == other.publicKey
+
+    /** The same config can have been imported again under another name. */
+    private fun OwnServer.matches(l: Link) = when (l) {
+        is WgLink -> wg?.let { it.copy(name = l.peer.name, mtu = minOf(it.mtu, app.unbraid.data.MTU_MIN),
+            junk = if (junkPackets && plainWireGuard) app.unbraid.data.JUNK_COUNT else it.junk) } == l.peer
+        is OvpnLink -> runCatching {
+            ovpn != null && Manual.ovpnEndpoint(Compiler.CHECK, ovpn) == Manual.ovpnEndpoint(Compiler.CHECK, l.profile)
+        }.getOrDefault(false)
+        is SsLink -> ss?.copy(name = l.profile.name) == l.profile
+        is RelayLink -> relay?.copy(name = l.profile.name) == l.profile
+        else -> false
+    }
+
+    internal fun inUse(s: OwnServer, input: Compiler.Input): ServerCheck? {
+        val setup = input.setup
+        val routes = setup.activeRoutes.filter { r -> input.links[r.id]?.let { (it.server.spare ?: r.own) == s.id || s.matches(it) } == true }
+        val used = routes.firstOrNull(Health::eligible) ?: routes.firstOrNull()
+        if (used != null) return ServerCheck("– In use, no check yet", used.id)
+        if (s.wg != null && (s.wg.sameKeys(setup.home.wg) || input.links.values.any { it is WgLink && s.wg.sameKeys(it.peer) }))
+            return ServerCheck("– WireGuard key in use")
+        for (r in setup.routes) {
+            if (r.via == null) continue
+            val copy = s.wg != null && (s.wg.sameKeys(r.wg) || setup.servers.any { it.id == r.spare && s.wg.sameKeys(it.wg) })
+            if (r.own == s.id || r.spare == s.id || copy) return ServerCheck("– Needs its Via route")
+        }
+        val filter = setup.prefs.filter
+        val dns = filter.server()
+        if (filter.routes && dns != null && (Compiler.homeVia(setup, dns, input.tsSuffix, nb = Compiler.nbHome(setup, input.nbNets)) != null ||
+                Compiler.filterRule(setup, dns, input.tsSuffix) != null)) return ServerCheck("– Needs the route's DNS filter")
+        return null
+    }
+
+    internal suspend fun checkServers(
+        servers: List<OwnServer>, input: Compiler.Input, check: suspend (OwnServer) -> Long?,
+        report: suspend (String, ServerCheck) -> Unit,
+    ) = coroutineScope {
+        val gate = Semaphore(4)
+        val waiting = servers.filter { !it.keyless && it.socks5 == null }.filter { s ->
+            val used = inUse(s, input)
+            if (used != null) report(s.id, used)
+            used == null
+        }
+        // Copies of one WireGuard peer can only be tried one at a time.
+        waiting.groupBy { s -> s.wg?.let { it.privateKey to it.publicKey } ?: s.id }.values.forEach { group ->
+            launch {
+                for (s in group) gate.withPermit {
+                    val text = try {
+                        val problem = s.ss?.let(Manual::ssModeProblem) ?: s.ovpn?.let(Manual::ovpnProblem)
+                        if (problem != null) "– $problem"
+                        else withTimeoutOrNull(Health.BUDGET) { check(s) }?.let { "✓ Works, $it ms" } ?: "✗ No answer"
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { "– Couldn't start ${s.kind}" }
+                    report(s.id, ServerCheck(text))
+                }
+            }
+        }
+    }
+
+    /** The HTTPS part of a route check. The STUN command would go to the running VPN instead. */
+    internal suspend fun answers(credentials: Pair<Int, String>) = Health.reachable(udp = false, stun = { false }) { site ->
+        runCatching { cancellable { raw -> open(Compiler.CHECK, site, timeoutMs = 5_000, raw = raw, credentials = credentials).close(); true } }.getOrDefault(false)
+    }
+
     /** The most a whole head may take, however slowly it trickles in. */
     private const val HEAD_MS = 10_000
 
