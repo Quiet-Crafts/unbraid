@@ -107,6 +107,7 @@ import app.unbraid.BuildConfig
 import app.unbraid.Unbraid
 import app.unbraid.data.Updates
 import app.unbraid.data.disguise
+import app.unbraid.data.takeGraphemes
 import app.unbraid.stats.SpeedTest
 import app.unbraid.support.Nudges
 import app.unbraid.data.BLOCK
@@ -833,7 +834,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     }
     renaming?.let { id ->
         Prompt("Rename", "Save", { ui.renameRoute(id, newName); renaming = null }, { renaming = null }, enabled = newName.isNotBlank()) {
-            DialogField(newName, { newName = it.take(40) }, "Name", "e.g. Home VPS")
+            DialogField(newName, { newName = it.takeGraphemes(40) }, "Name", "e.g. Home VPS")
         }
     }
 }

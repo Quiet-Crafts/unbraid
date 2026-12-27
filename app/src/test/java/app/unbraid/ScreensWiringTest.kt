@@ -1,5 +1,6 @@
 package app.unbraid
 
+import app.unbraid.data.takeGraphemes
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -7,6 +8,15 @@ import org.junit.Test
 /** Wiring of screens that unit tests can't run: checked in the source. */
 class ScreensWiringTest {
     private fun src(p: String) = java.io.File("src/main/java/app/unbraid/$p").readText()
+
+    @Test fun serverAndRouteNamesKeepWholeCharacters() {
+        val office = "Office WireGuard – Amsterdam gateway 1 🏢"
+        assertTrue(office.takeGraphemes(40) == office)
+        for (number in listOf("01", "02")) {
+            val name = "🇳🇱 Amsterdam · premium · Netherlands #$number"
+            assertTrue(name.takeGraphemes(40) == name)
+        }
+    }
 
     /** The picker's note about servers opens Providers & servers, not the Settings hub. */
     @Test fun pickerOpensProvidersAndServers() {

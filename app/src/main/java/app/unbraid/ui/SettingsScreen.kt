@@ -74,6 +74,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.BuildConfig
 import app.unbraid.data.Providers
 import app.unbraid.data.disguise
+import app.unbraid.data.takeGraphemes
 import app.unbraid.vpn.VpnState.Phase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -1370,7 +1371,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     val used = setup.routes.count { it.own == s.id }
                     Prompt(s.name, "Save", { ui.renameServer(s.id, name); dialog = null }, { dialog = null }, enabled = name.isNotBlank()) {
                         Text("${s.kind}${if (used > 0) " · used by ${if (used == 1) "1 route" else "$used routes"}" else ""}", style = Type.sub)
-                        DialogField(name, { name = it.take(40) }, "Name", "e.g. Home VPS")
+                        DialogField(name, { name = it.takeGraphemes(40) }, "Name", "e.g. Home VPS")
                         if (s.keyless) {
                             Text("Restored from a backup saved without keys. Its apps stay offline until you add its config file or link again.", style = Type.caption, color = Ink.bad)
                             Secondary("Add its config again", { dialog = null; if (s.ss != null) importer.shadowsocks(refill = s.id) else importer.file(if (s.wg != null) "wg" else "ovpn", refill = s.id) })
@@ -1386,7 +1387,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 }
                 d.startsWith("rename:") -> setup.servers.firstOrNull { it.id == arg }?.let { s ->
                     var name by rememberSaveable(s.id) { mutableStateOf(s.name) }
-                    Prompt("Rename", "Save", { ui.renameServer(s.id, name); dialog = null }, { dialog = null }, enabled = name.isNotBlank()) { DialogField(name, { name = it.take(40) }, "Name") }
+                    Prompt("Rename", "Save", { ui.renameServer(s.id, name); dialog = null }, { dialog = null }, enabled = name.isNotBlank()) { DialogField(name, { name = it.takeGraphemes(40) }, "Name") }
                 }
                 d.startsWith("direct:") -> setup.servers.firstOrNull { it.id == arg }?.let { s ->
                     val direct = remember(setup, s) { ui.proxyDirect(s) }
