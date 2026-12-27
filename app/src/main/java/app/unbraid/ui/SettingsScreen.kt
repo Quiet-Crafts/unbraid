@@ -821,7 +821,12 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     }
                 }
                 group(null, listOfNotNull(
-                    Item("Reach your tailnet", if (home.tailscale) tsStatus else if (setup.tsExit != null) "Off · Tailscale still runs for your exit-node route" else "From apps routed through unbraid", { setTailscale(!home.tailscale) }, checked = home.tailscale, icon = Icons.hub) { Toggle(home.tailscale) },
+                    Item("Reach your tailnet", when {
+                        home.tailscale -> tsStatus
+                        setup.tsExit != null -> "Off · Tailscale still runs for your exit-node route"
+                        tsShown == null && vpn.tsState != "NeedsMachineAuth" -> "Turn on to sign in by browser or auth key."
+                        else -> "From apps routed through unbraid"
+                    }, { setTailscale(!home.tailscale) }, checked = home.tailscale, icon = Icons.hub) { Toggle(home.tailscale) },
                 ) + when {
                     !setup.tailscale -> emptyList()
                     // Signed in: one row says how and where. Changing either is a sign-out first (its caption says so).
