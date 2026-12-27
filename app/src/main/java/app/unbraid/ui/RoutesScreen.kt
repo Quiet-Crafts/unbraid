@@ -783,7 +783,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                     if (shown.route(id)?.let { it.ss?.plugin != null || it.socks5?.allowUdp == false } == true) SheetNote("Calls and other UDP traffic don't go through this server.", sub = true)
                     // An own server may not reach the internet by design (a home network only): its check is the user's call.
                     setup.route(id)?.takeIf { draft == null && (it.wg != null || it.ovpn != null || it.ss != null || it.relay != null || it.socks5 != null) }?.let { r ->
-                        SheetSwitch("Check internet access", "Shows Not answering when this server stops reaching the internet. Turn off for a server that only reaches a private network.", r.checksInternet) { ui.setCheckInternet(id, it) }
+                        SheetSwitch("Check internet access", if (lit && id in vpn.notAnswering && setup.servers.any { it.id == r.own && it.plainWireGuard && !it.junkPackets }) "Not answering. Try Junk packets in this server's settings." else "Shows Not answering when this server stops reaching the internet. Turn off for a server that only reaches a private network.", r.checksInternet) { ui.setCheckInternet(id, it) }
                     }
                     if (draft == null && id != setup.defaultRoute) {
                         SheetAction("Make default") { act { makeDefault(id) } }

@@ -73,6 +73,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.BuildConfig
 import app.unbraid.data.DISGUISE_OPT
+import app.unbraid.data.JUNK
 import app.unbraid.data.Providers
 import app.unbraid.data.disguise
 import app.unbraid.vpn.VpnState.Phase
@@ -1379,8 +1380,9 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 }
                 d.startsWith("server:") -> setup.servers.firstOrNull { it.id == arg }?.let { s ->
                     var name by rememberSaveable(s.id) { mutableStateOf(s.name) }
+                    var junk by rememberSaveable(s.id) { mutableStateOf(s.junkPackets) }
                     val used = setup.routes.count { it.own == s.id }
-                    Prompt(s.name, "Save", { ui.renameServer(s.id, name); dialog = null }, { dialog = null }, enabled = name.isNotBlank()) {
+                    Prompt(s.name, "Save", { ui.editServer(s.id, name, junk); dialog = null }, { dialog = null }, enabled = name.isNotBlank()) {
                         Text("${s.kind}${if (used > 0) " · used by ${if (used == 1) "1 route" else "$used routes"}" else ""}", style = Type.sub)
                         DialogField(name, { name = it.asServerName() }, "Name", "e.g. Home VPS")
                         if (s.keyless) {
@@ -1394,6 +1396,13 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                                 }
                             })
                         }
+                        if (s.plainWireGuard) {
+                            var expanded by rememberSaveable(s.id) { mutableStateOf(false) }
+                            GroupRow(0, 1, "Advanced settings", if (expanded) null else "${JUNK.label}: ${onOff(junk)}",
+                                onClick = { expanded = !expanded }, modifier = Modifier.semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" },
+                                trailing = { Icon(Icons.expand, null, Modifier.size(24.dp).rotate(if (expanded) 180f else 0f), tint = Ink.dim) })
+                            if (expanded) GroupRow(0, 1, JUNK.label, JUNK.sub, onClick = { junk = !junk }, checked = junk, trailing = { Toggle(junk) })
+                        }
                         ui.removeServerRefused(s.id).let { no ->
                             if (no == null) Secondary("Remove server", { dialog = "remove:${s.id}" }, color = Ink.bad)
                             else {
@@ -1405,7 +1414,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 }
                 d.startsWith("rename:") -> setup.servers.firstOrNull { it.id == arg }?.let { s ->
                     var name by rememberSaveable(s.id) { mutableStateOf(s.name) }
-                    Prompt("Rename", "Save", { ui.renameServer(s.id, name); dialog = null }, { dialog = null }, enabled = name.isNotBlank()) { DialogField(name, { name = it.asServerName() }, "Name") }
+                    Prompt("Rename", "Save", { ui.editServer(s.id, name); dialog = null }, { dialog = null }, enabled = name.isNotBlank()) { DialogField(name, { name = it.asServerName() }, "Name") }
                 }
                 d.startsWith("direct:") -> setup.servers.firstOrNull { it.id == arg }?.let { s ->
                     val pkg = s.socks5?.packageName.orEmpty()

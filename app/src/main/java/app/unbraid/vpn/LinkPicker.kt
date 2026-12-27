@@ -202,7 +202,11 @@ object LinkPicker {
             otherNodes[r.id]?.let { blocked[r.id] = AuthException("${if (r.tsExit != null) "Tailscale" else "NetBird"} uses one exit node at a time, now the one of ${it.name}. Choose the same node for ${r.name}"); continue }
             val link = try { when {
                 r.socks5 != null -> Socks5Link(Server(r.socks5.name, "", "", "", 0))
-                r.wg != null -> WgLink(Server(r.wg.name, r.wg.endpoint.substringBeforeLast(':'), "", r.wg.publicKey, 0), r.wg)
+                r.wg != null -> {
+                    val junk = setup.servers.any { it.id == r.own && it.junkPackets && it.plainWireGuard && it.wg == r.wg }
+                    val peer = if (junk) r.wg.copy(junk = app.unbraid.data.JUNK_COUNT) else r.wg
+                    WgLink(Server(peer.name, peer.endpoint.substringBeforeLast(':'), "", peer.publicKey, 0), peer)
+                }
                 r.ovpn != null -> OvpnLink(Server(r.ovpn.name, r.ovpn.name, "", "", 0), r.ovpn)
                 r.relay != null -> RelayLink(Server(r.relay.kind, r.relay.server, r.relay.server, "", 0), r.relay)
                 r.ss != null -> {

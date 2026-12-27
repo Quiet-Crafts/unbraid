@@ -6,6 +6,7 @@ import app.unbraid.data.Home
 import app.unbraid.data.Link
 import app.unbraid.data.Manual
 import app.unbraid.data.Nord
+import app.unbraid.data.OwnServer
 import app.unbraid.data.OvpnLink
 import app.unbraid.data.TsLink
 import app.unbraid.data.WgLink
@@ -29,6 +30,7 @@ import app.unbraid.data.SsProfile
 import app.unbraid.data.WgConf
 import app.unbraid.ui.withVia
 import app.unbraid.vpn.Compiler
+import app.unbraid.vpn.LinkPicker
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -1607,6 +1609,30 @@ class CompilerTest {
         assertNull(ep(s)["junk"])
         val on = s.copy(opts = mapOf("nord" to mapOf(app.unbraid.data.JUNK_OPT to "on")))
         assertEquals(5, ep(on)["junk"]!!.jsonPrimitive.content.toInt())
+    }
+
+    @Test fun junkPacketsFollowAnOwnServerAcrossRunningRoutes() {
+        val peer = Nord.peer(sv("a"), key)
+        val own = OwnServer("s", wg = peer)
+        val other = OwnServer("t", wg = Nord.peer(sv("c"), key))
+        val off = Setup(routes = listOf(Route("a", wg = peer, own = "s"), Route("b", wg = peer, own = "s"), Route("c", wg = other.wg, own = "t")),
+            servers = listOf(own, other), defaultRoute = "a", apps = mapOf("com.b" to "b", "com.c" to "c"))
+        val on = off.copy(servers = listOf(own.copy(junkPackets = true), other))
+        var keep = emptyMap<String, Link>()
+        var applied: Setup? = null
+        for (s in listOf(off, on, off)) {
+            val picked = LinkPicker.pick(s, keep, applied, emptyMap(), emptyMap(), emptyMap(), offline = true) { null }
+            assertTrue(picked.blocked.isEmpty())
+            val links = LinkPicker.ported(s, picked.links, emptyMap())
+            assertEquals(mapOf("a" to "r-a", "b" to "r-a", "c" to "r-c"), Compiler.shared(s, links))
+            val c = compile(s, links = links)
+            assertEquals("r-a", c.final())
+            val endpoints = c["endpoints"]!!.jsonArray.map { it.jsonObject }.associateBy { it["tag"]!!.jsonPrimitive.content }
+            assertEquals(if (s == on) JsonPrimitive(5) else null, endpoints.getValue("r-a")["junk"])
+            assertNull(endpoints.getValue("r-c")["junk"])
+            keep = picked.links
+            applied = s
+        }
     }
 
     /**

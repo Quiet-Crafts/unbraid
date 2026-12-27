@@ -409,6 +409,8 @@ data class OwnServer(
     val id: String, val wg: WgPeer? = null, val ovpn: OvpnProfile? = null, val ss: SsProfile? = null,
     /** Restored from a backup saved without keys ([withoutSecrets]): its routes are blocked until the config is added again. */
     val keyless: Boolean = false,
+    /** The server's switch, kept even without keys. Only the running peer gets [WgPeer.junk]. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val junkPackets: Boolean = false,
     /** Backup wire form only, as on [Route.wgIdentity]. */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val wgIdentity: WgIdentity? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val socks5: Socks5Profile? = null,
@@ -427,8 +429,10 @@ data class OwnServer(
         val local = o.wg ?: return false
         return peer.address.isNotEmpty() && peer.allowedIps.isNotEmpty() &&
             copy(wg = peer.copy(privateKey = "", presharedKey = null), keyless = true) ==
-            o.copy(wg = local.copy(privateKey = "", presharedKey = null), keyless = true)
+            o.copy(wg = local.copy(privateKey = "", presharedKey = null), keyless = true, junkPackets = junkPackets)
     }
+    /** AmneziaWG has its own packet settings, even though it also uses a WireGuard peer. */
+    internal val plainWireGuard get() = kind == "WireGuard"
 }
 
 fun WgPeer.identity() = WgIdentity(name, endpoint, publicKey, isAmnezia)
@@ -787,6 +791,11 @@ data class Setup(
      * wherever it was imported from: a reset with the VPN running lands on Routes, not on the first-run list.
      */
     fun importFor(target: String?, alone: Boolean) = target ?: "".takeIf { alone && untouched }
+    /** Importing the same WireGuard file again keeps the switch, even under another name. */
+    internal fun importedServer(id: String, server: OwnServer): OwnServer {
+        val previous = if (server.plainWireGuard) servers.lastOrNull { it.wg?.copy(name = server.name) == server.wg } else null
+        return server.copy(id = id, junkPackets = previous?.junkPackets == true)
+    }
     /** A proxy server carries something: Android's Block connections without VPN can't be used with it. */
     val usesProxy get() = activeRoutes.any { it.socks5 != null }
     /** With Block on, don't switch a working default to a proxy. An exception affects only its own apps. */

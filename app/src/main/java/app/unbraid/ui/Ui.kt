@@ -1367,7 +1367,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
             val key = Compiler.relayKey(p)
             require(setup.value.servers.none { !it.keyless && it.relay?.let(Compiler::relayKey) == key }) { "That server link is already saved" }
         }
-        val s = server.copy(id = newServerId(setup.value.servers))
+        val s = setup.value.importedServer(newServerId(setup.value.servers), server)
         val to = if (s.relay != null) target else setup.value.importFor(target, alone = store.accounts.value.isEmpty() && draft == null)
         val saved = store.update { it.copy(servers = it.servers + s) }
         _signedIn.value = true
@@ -1512,9 +1512,9 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         s.withVia(id, via, native) { refusal.value = it }
     }
 
-    /** Renames a saved server and every route using it. */
-    fun renameServer(id: String, name: String) = Manual.cleanName(name, 40).takeIf { it.isNotEmpty() }?.let { n ->
-        fun OwnServer.named() = copy(wg = wg?.copy(name = n), ovpn = ovpn?.copy(name = n), ss = ss?.copy(name = n), relay = relay?.copy(name = n), socks5 = socks5?.copy(name = n))
+    /** Saves the server's settings and renames every route using it. A rename alone keeps the switch. */
+    fun editServer(id: String, name: String, junk: Boolean? = null) = Manual.cleanName(name, 40).takeIf { it.isNotEmpty() }?.let { n ->
+        fun OwnServer.named() = copy(wg = wg?.copy(name = n), ovpn = ovpn?.copy(name = n), ss = ss?.copy(name = n), relay = relay?.copy(name = n), socks5 = socks5?.copy(name = n), junkPackets = junk ?: junkPackets)
         store.edit { s ->
             s.copy(
                 servers = s.servers.map { if (it.id == id) it.named() else it },
@@ -1612,7 +1612,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     /** Renames one of the user's own servers (WireGuard, OpenVPN, Shadowsocks, Tailscale exit); a saved one everywhere. */
     fun renameRoute(id: String, name: String) {
-        setup.value.route(id)?.own?.let { renameServer(it, name); return }
+        setup.value.route(id)?.own?.let { editServer(it, name); return }
         val n = Manual.cleanName(name, 40).ifEmpty { return }
         store.edit { s ->
             s.copy(routes = s.routes.map { r ->

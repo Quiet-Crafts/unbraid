@@ -962,6 +962,34 @@ class BackupTest {
         assertNull(back.refilled("gone", OwnServer("", wg = wg)))
     }
 
+    @Test fun junkPacketsStayWithTheServerWithOrWithoutKeys() {
+        val server = OwnServer("s", wg = wg, junkPackets = true)
+        val phone = Setup(servers = listOf(server), routes = listOf(Route("r", wg = wg, own = "s")), defaultRoute = "r", version = VERSION)
+        val dir = tmp.newFolder()
+        assertTrue(Store(dir) { storeKey }.update { phone })
+        val reopened = Store(dir) { storeKey }.setup.value
+        for (keys in listOf(true, false)) {
+            val b = Backup.read(Backup.export(reopened, "", 0, keys))
+            assertEquals(if (keys) 1 else 2, b.format)
+            assertEquals(2, b.setup.stamped.version)
+            val restored = newSetup().restoredFrom(b.setup, null, 0, b.keys)!!
+            assertEquals(!keys, restored.servers.single().keyless)
+            assertTrue(restored.servers.single().junkPackets)
+            val ready = if (keys) restored else restored.refilled("s", OwnServer("", wg = wg.copy(name = "Renamed")))!!
+            Backup.valid(ready)
+            assertTrue(ready.servers.single().junkPackets)
+            assertEquals(0, ready.route("r")!!.wg!!.junk)
+            val picked = LinkPicker.pick(ready, emptyMap(), null, emptyMap(), emptyMap(), emptyMap(), offline = true) { null }
+            assertEquals(5, (picked.links.getValue("r") as app.unbraid.data.WgLink).peer.junk)
+            assertTrue(ready.importedServer("copy", OwnServer("", wg = WgConf.parse(wgText, "Copy"))).junkPackets)
+            assertFalse(ready.importedServer("other", OwnServer("", wg = wg.copy(mtu = 1300))).junkPackets)
+        }
+        // An older file, saved with the switch off, still finds this phone's config.
+        assertTrue(OwnServer("s", wg = wg.copy(privateKey = "", presharedKey = null), keyless = true).sameAs(server))
+        assertFalse(OwnServer("", ovpn = ovpn).plainWireGuard)
+        assertFalse(OwnServer("", ss = ss).plainWireGuard)
+    }
+
     @Test fun historicalKeylessSettingsCanStillIdentifyAnExactLocalServer() {
         val here = full()
         val b = legacyWgTemplate(here, wg)

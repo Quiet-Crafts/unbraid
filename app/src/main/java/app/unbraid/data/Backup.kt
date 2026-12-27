@@ -646,7 +646,7 @@ fun Setup.refilled(id: String, server: OwnServer, expectedProxy: OwnServer? = nu
             old.packageName == next.packageName && old.identity == next.identity && old.port == next.port &&
             old.username == next.username && old.password == next.password)
     }
-    val sv = server.copy(id = id, keyless = false, socks5 = proxy)
+    val sv = server.copy(id = id, keyless = false, socks5 = proxy, junkPackets = server.plainWireGuard && saved.junkPackets)
     return copy(servers = servers.map { if (it.id == id) sv else it },
         routes = routes.map { r -> if (r.own != id) r else r.copy(wg = sv.wg, ovpn = sv.ovpn, ss = sv.ss, relay = sv.relay, socks5 = sv.socks5, keyless = false) })
 }
