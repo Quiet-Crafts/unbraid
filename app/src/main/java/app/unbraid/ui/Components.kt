@@ -25,13 +25,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -146,7 +148,7 @@ fun Screen(
     /** On short screens, let the title and search scroll with the results. */
     scrollHeader: Boolean = shortScreen(),
     content: LazyListScope.() -> Unit,
-) = Column(Modifier.fillMaxSize().background(Ink.ground).windowInsetsPadding(WindowInsets.statusBars)) {
+) = Column(Modifier.fillMaxSize().background(Ink.ground).windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Top))) {
     navigation?.let { Box(Modifier.padding(start = 4.dp, top = 4.dp).height(56.dp), contentAlignment = Alignment.CenterStart) { it() } }
     val header: @Composable () -> Unit = {
         // Grows with large text instead of clipping it. An empty title leaves just the search.

@@ -27,7 +27,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -201,7 +201,7 @@ fun TourOverlay(step: Int, appsShown: Boolean, back: () -> Unit, next: () -> Uni
             else -> (target.center.x - noteW / 2).coerceIn(16f.px(), w - 16f.px() - noteW)
         }
         val gap = 28f.px() // 6 around the anchor and 22 to the note
-        val safeTop = WindowInsets.statusBars.getTop(d) + 8f.px()
+        val safeTop = WindowInsets.systemBars.getTop(d) + 8f.px()
         val safeBottom = h - WindowInsets.navigationBars.getBottom(d) - 16f.px()
         // A tall note scrolls on the roomier side of the control it explains.
         val aboveRoom = (target?.top ?: h) - gap - safeTop
