@@ -374,9 +374,13 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     }
     val query = q.trim()
     fun hit(s: String) = query.isEmpty() || s.contains(query, ignoreCase = true)
-    val ownFavs = remember(setup.favorites, provider, protonSettings, group, allowed, protonUpdates, directCountries) {
+    val ownFavs = remember(setup.favorites, provider, protonSettings, group, allowed, protonUpdates, directCountries, countries) {
         setup.favorites.filter {
-            it.provider == provider && !stale(it) && matchesNordGroup(it, group, allowed) && (proton == null ||
+            val available = it.provider != "surfshark" || it.pinned != null || countries.any { c ->
+                (if (it.country != null) c.name == it.country else it.countryCode == null || c.code == it.countryCode) &&
+                    (it.region == null || c.cities.any { city -> city.key == it.region })
+            }
+            it.provider == provider && available && !stale(it) && matchesNordGroup(it, group, allowed) && (proton == null ||
                 protonSettings?.let { account -> proton.favouriteAvailable(it, account, protonGroup) } == true)
         }.distinctBy { it.favKey() }
     }

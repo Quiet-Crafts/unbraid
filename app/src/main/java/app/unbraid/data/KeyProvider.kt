@@ -148,7 +148,7 @@ abstract class KeyProvider : Provider {
 
     internal open fun link(loc: Location, a: Account, entries: () -> List<Catalog.Entry>): WgLink {
         val (sv, e) = loc.pinned?.let { refreshed(it, loc, a, entries) } ?: usable(entries(), loc).firstOrNull()?.let { Catalog.server(it) to it }
-            ?: throw IOException("No $name server for ${loc.label}")
+            ?: throw app.unbraid.vpn.Fail("No $name server for ${loc.label}")
         Addr.usable(sv)
         val entries = e?.let(::addresses).orEmpty()
         return WgLink(

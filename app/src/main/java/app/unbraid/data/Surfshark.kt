@@ -89,6 +89,9 @@ object Surfshark : KeyProvider() {
             ?: throw IOException("Surfshark's server list can't be reached right now")
     }
 
+    /** A cluster is selectable only once its address is available. Pins can still use their saved address. */
+    override fun countries(account: String) = Catalog.countries(usable(entries(account(account)), Location(id)).toList())
+
     /** Each of the location's hosts once, with its catalogue addresses and Surfshark's own key; hosts without one are skipped. */
     override fun usable(all: List<Catalog.Entry>, loc: Location): Sequence<Catalog.Entry> {
         val picked = Catalog.pick(all, loc)

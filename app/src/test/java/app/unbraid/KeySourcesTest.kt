@@ -82,13 +82,33 @@ class KeySourcesTest {
         }
     }
 
+    @Test fun surfsharkListsOnlyPlacesWithServerAddresses() {
+        val account = Surfshark.signed(priv)
+        val body = """[{"country":"Germany","location":"East","connectionName":"one.example","pubKey":"$accountKey"},
+            {"country":"Germany","location":"West","connectionName":"two.example","pubKey":"$accountKey"},
+            {"country":"Cyprus","location":"South","connectionName":"three.example","pubKey":"$accountKey"}]"""
+        Surfshark.live = { body }
+        val rows = Surfshark.parse(body)
+        surfsharkAt(rows.take(1))
+        val country = Surfshark.countries(account).single()
+        assertEquals("Germany", country.name)
+        assertEquals(listOf("East"), country.cities.map { it.name })
+        val loc = Location("surfshark", country = "Cyprus")
+        try { Surfshark.connect(loc, account); fail() } catch (e: app.unbraid.vpn.Fail) {
+            assertTrue("Cyprus" in e.message.orEmpty())
+        }
+        surfsharkAt(rows)
+        assertEquals(2, Surfshark.countries(account).size)
+        assertEquals(accountKey, Surfshark.connect(loc, account).server.publicKey)
+    }
+
     @Test fun surfsharkKeepsItsLastListAndUsesItWhenTheApiIsDown() {
         val account = Surfshark.signed(priv)
         Surfshark.live = { liveBody }
+        surfsharkAt(live)
         val fresh = Surfshark.countries(account)
         assertEquals(liveBody, Surfshark.snapshot.read())
         Surfshark.live = { throw IOException("down") }
-        Surfshark.catalogue = { error("the catalogue must not be read for keys") }
         assertEquals(fresh, Surfshark.countries(account))
     }
 
@@ -105,6 +125,7 @@ class KeySourcesTest {
     @Test fun surfsharkKeepsTheOldCopyWhenTheApiSendsNothingUsable() {
         Surfshark.snapshot = Snapshot.memory(liveBody)
         Surfshark.live = { "[]" }
+        surfsharkAt(live)
         assertTrue(Surfshark.countries(Surfshark.signed(priv)).isNotEmpty())
         assertEquals(liveBody, Surfshark.snapshot.read())
     }
