@@ -136,10 +136,12 @@ You can also import your own WireGuard or OpenVPN config, paste a Shadowsocks ke
 add a SOCKS5 proxy that another app runs on the phone, or join a Tailscale or NetBird network (a self-hosted
 Headscale or NetBird server works as well).
 
-For AmneziaWG, pick the .conf file with **Import a config file**. One peer with AllowedIPs covering all IPv4
-addresses can serve as an app route. Jc, Jmin, Jmax and I1 to I5 send extra packets before each handshake and work with
-a regular WireGuard server. Use at most 128 junk packets, with Jmin and Jmax set, and up to 1400 bytes per
-packet. Signature packets can use the b, r, rc, rd and t tags.
+For WireGuard or AmneziaWG, pick the .conf file with **Import a config file** or use **Server link or QR code**
+to paste the config or scan its QR code. Check the protocol and server address before tapping **Import**.
+
+One peer with AllowedIPs covering all IPv4 addresses can serve as an app route. Jc, Jmin, Jmax and I1 to I5
+send extra packets before each handshake and work with a regular WireGuard server. Use at most 128 junk
+packets, with Jmin and Jmax set, and up to 1400 bytes per packet. Signature packets can use the b, r, rc, rd and t tags.
 
 For an AmneziaWG server, keep its S1 to S4 padding and H1 to H4 headers in [Interface]. Headers can be single
 numbers or ranges such as 10000-20000. They mustn't overlap. The app leaves room for S4 (up to 256 bytes)
@@ -261,10 +263,10 @@ at home.
 
 ### How do I add a server link?
 
-In **Settings > Providers & servers > Add connection > Server link**, paste one `vless://`, `trojan://` or `vmess://`
+In **Settings > Providers & servers > Add connection > Server link or QR code**, paste one `vless://`, `trojan://` or `vmess://`
 link, open a text file or scan a QR code. Check the server, transport and security, edit the suggested name if needed
 and tap **Save**.
-Saving from Settings leaves your routes alone. On first launch, **Sign in > Server link** sets up your default route.
+Saving from Settings leaves your routes alone. On first launch, **Sign in > Server link or QR code** sets up your default route.
 You can use the server for apps and websites, including UDP and DNS, but not with Via.
 
 VLESS, Trojan and VMess support TLS over TCP, WebSocket, gRPC, HTTP/2 and HTTPUpgrade,

@@ -706,6 +706,16 @@ object Manual {
     private val EMPTY_FIELDS = setOf("sni", "host", "alpn", "fp", "headerType", "path", "flow", "sid",
         "serviceName", "authority", "pqv", "spx", "spiderX", "ech", "pcs", "vcn", "cs", "pinSHA256")
 
+    internal fun isWgConfig(text: String) = text.removePrefix("\uFEFF").lineSequence().any {
+        it.trimStart().startsWith("[Interface]", ignoreCase = true)
+    }
+
+    internal fun parseWg(text: String, name: String) = WgConf.parse(text, name).also(WgConf::requireFullTunnel)
+
+    /** A paste, text file or QR code from the server prompt. */
+    internal fun parseServer(text: String): OwnServer = if (isWgConfig(text)) OwnServer("", wg = parseWg(text, ""))
+        else OwnServer("", relay = parseRelay(text))
+
     /** One server per link. Show the suggested name before saving it. */
     fun parseRelay(link: String): RelayProfile {
         val text = link.removePrefix("\uFEFF").trim()

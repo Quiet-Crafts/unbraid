@@ -18,6 +18,28 @@ class ImportTest {
 
     private fun refused(text: String): String = try { WgConf.parse(text, "x"); fail("accepted"); "" } catch (e: IllegalArgumentException) { e.message.orEmpty() }
 
+    @Test fun wireGuardAndAmneziaQrCodesGiveTheSamePeerAsTheFile() {
+        val wg = conf(endpoint = "office.example:51820", extra = "DNS = 192.0.2.1, 192.0.2.2\nMTU = 1360") +
+            "PresharedKey = $key\nPersistentKeepalive = 25\n"
+        val awg = wg.replace("[Peer]", "Jc = 3\nJmin = 12\nJmax = 80\nI1 = <r 12>\nI2 =\nI3 =  \nI4 =\nI5 =\n[Peer]")
+        for (text in listOf(wg, awg)) {
+            val file = WgConf.parse(text, "Office").also(WgConf::requireFullTunnel)
+            val scan = Manual.parseServer(text.trim()).wg!!
+            assertEquals(file, scan.copy(name = "Office"))
+            assertEquals(if (text == wg) "WireGuard" else "AmneziaWG", scan.protocol)
+            assertEquals("office.example:51820", scan.endpoint)
+        }
+    }
+
+    @Test fun pastedConfigsNeedTheSameFullTunnelAsFiles() {
+        val text = conf(allowed = "10.0.0.0/8")
+        val why = runCatching { Manual.parseServer(text) }.exceptionOrNull()?.message.orEmpty()
+        assertTrue("only reaches" in why)
+        assertEquals(why, runCatching { Manual.parseWg(text, "Office") }.exceptionOrNull()?.message)
+        val link = "trojan://password@server.example:443"
+        assertEquals(Manual.parseRelay(link), Manual.parseServer(link).relay)
+    }
+
     @Test fun wireguardAddressesAreChecked() {
         for (bad in listOf("300.1.1.1/32", "10.0.0.2/99", "10.0.0.2/33", "10.0.0.x", "10.0.0.2/32, 1.2.3.999")) assertEquals("Invalid Address in the config", refused(conf(address = bad)))
         assertEquals(listOf("10.0.0.2/32", "10.1.0.5/24"), WgConf.parse(conf(address = "10.0.0.2, 10.1.0.5/24, fd00::2/64"), "x").address)

@@ -44,7 +44,7 @@ class WidgetSequencesTest {
         assertFalse(allowed())
         draft.clear(); draft.link = ""
         assertFalse(allowed())
-        draft.clear(); draft.wg = "pending"
+        draft.clear(); draft.wg = app.unbraid.data.WgIdentity("Office", "one.example:123", "public").waiting()
         assertFalse(allowed())
         draft.clear(); draft.ovpn = "pending" to "test"
         assertFalse(allowed())

@@ -22,7 +22,7 @@ import app.unbraid.data.Manual
 import app.unbraid.data.OwnServer
 import app.unbraid.data.RelayProfile
 import app.unbraid.data.SsProfile
-import app.unbraid.data.WgConf
+import app.unbraid.data.WgPeer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +33,8 @@ import kotlinx.coroutines.withContext
 
 private const val CAP = 64 * 1024
 internal const val CONFIG_FORMATS = "WireGuard or AmneziaWG (.conf) · OpenVPN (.ovpn)"
+internal const val SERVER_INPUT = "Server link or QR code"
+internal const val SERVER_FORMATS = "VLESS, Trojan or VMess link · WireGuard or AmneziaWG config"
 
 /** The text behind [uri], or null when it can't be read or is over [cap] bytes; never reads more than the cap plus one byte. */
 internal fun readCapped(cr: ContentResolver, uri: Uri, cap: Int = CAP): String? =
@@ -75,9 +77,9 @@ class ImportDraft {
     var proxyChecking by mutableStateOf(false)
     var proxySilent by mutableStateOf(false)
     /** A valid WireGuard config waiting for its name; null = no prompt. */
-    var wg by mutableStateOf<String?>(null)
-    var wgProtocol by mutableStateOf("WireGuard")
-    /** What the user calls this server, prefilled from the file name. */
+    var wg by mutableStateOf<WgPeer?>(null)
+    internal var wgClip: String? = null
+    /** What the user calls this server, prefilled from the file name or host. */
     var name by mutableStateOf("")
     /** Why the open prompt's last import failed. */
     var error by mutableStateOf<String?>(null)
@@ -92,6 +94,13 @@ class ImportDraft {
     var generation = 0
         private set
 
+    internal fun previewWg(peer: WgPeer, text: String) {
+        wg = peer
+        wgClip = text
+        serverLink = null
+        if (name.isEmpty()) name = Manual.cleanName(peer.endpoint.substringBeforeLast(':'), 40)
+    }
+
     /** Compare only the server details a backup keeps. The name is editable and starts out as the old one. */
     internal fun accepts(saved: OwnServer?, next: OwnServer): Boolean {
         fun SsProfile.address() = if (':' in server) "[$server]:$port" else "$server:$port"
@@ -101,7 +110,7 @@ class ImportDraft {
                 val new = next.wg
                 val key = old.publicKey != new.publicKey
                 val name = Backup.label(saved.name, "this server")
-                val protocol = if (old.protocol == new.protocol) null else "This file changes “$name” from ${old.protocol} to ${new.protocol}."
+                val protocol = if (old.protocol == new.protocol) null else "This config changes “$name” from ${old.protocol} to ${new.protocol}."
                 if (!key && old.endpoint == new.endpoint) protocol else {
                     val what = if (!key) "address" else if (old.endpoint == new.endpoint) "public key" else "address and public key"
                     (protocol ?: "The ${old.protocol} $what changed for “$name”.") +
@@ -152,7 +161,7 @@ class ImportDraft {
         resetProxyCheck()
     }
 
-    fun clear() { ovpn = null; user = ""; pass = ""; link = null; serverLink = null; preview = null; socksOpen = false; proxyApp = null; proxyRefill = null; proxyTarget = null; proxyProfile = null; proxyEdited(); proxyPastes = 0; port = ""; wg = null; name = ""; warning = null }
+    fun clear() { ovpn = null; user = ""; pass = ""; link = null; serverLink = null; preview = null; socksOpen = false; proxyApp = null; proxyRefill = null; proxyTarget = null; proxyProfile = null; proxyEdited(); proxyPastes = 0; port = ""; wg = null; wgClip = null; name = ""; warning = null }
 }
 
 /**
@@ -181,8 +190,9 @@ class Importer(
     private var busy = false
     private var pending: Job? = null
 
-    /** Opens the file picker. [kind] is "wg", "ovpn" or "any"; [prefix] names the route "<prefix> · <file>". */
+    /** WireGuard refills can also use a QR code. For the file picker, [kind] is "wg", "ovpn" or "any"; [prefix] names the route "<prefix> · <file>". */
     fun file(kind: String = "any", prefix: String? = null, refill: String? = null) {
+        if (kind == "wg" && refill != null) return serverLink(refill)
         error = null; draft.kind = kind; draft.prefix = prefix; draft.refill = refill
         launcher()
     }
@@ -227,10 +237,10 @@ class Importer(
             draft.clear(); draft.name = name; draft.refill = refill
             // A broken config fails here, before the user is asked to name it. Parsing runs off the main thread; a later
             // pick or prompt opened meanwhile wins.
-            if (kind == "wg" || (kind == "any" && text.contains("[Interface]", ignoreCase = true))) {
-                draft.unlessReplaced({ withContext(Dispatchers.Default) { WgConf.parse(text, name).also(WgConf::requireFullTunnel) } }) { r ->
+            if (kind == "wg" || (kind == "any" && Manual.isWgConfig(text))) {
+                draft.unlessReplaced({ withContext(Dispatchers.Default) { Manual.parseWg(text, name) } }) { r ->
                     error = r.exceptionOrNull()?.let(::problem)
-                    r.getOrNull()?.let { draft.wgProtocol = it.protocol; draft.wg = text }
+                    r.getOrNull()?.let { draft.previewWg(it, text) }
                 }
             } else {
                 // Placeholder login: everything but the login is checked before the prompt asks for a name and login.
@@ -274,9 +284,9 @@ class Importer(
     private fun dismiss() { pending?.cancel(); pending = null; draft.clear() }
 
     // The prompt's fields are read here, on the main thread, before the parse runs elsewhere.
-    private fun wg(text: String) {
-        val n = named(draft.wgProtocol)
-        attempt(listOf(text), { WgConf.parse(text, n) }) { p -> save(OwnServer("", wg = p)) }
+    private fun wg(peer: WgPeer) {
+        val server = OwnServer("", wg = peer.copy(name = named(peer.protocol)))
+        attempt(listOfNotNull(draft.wgClip), { server }) { save(it) }
     }
 
     private fun importOvpn(text: String, name: String) {
@@ -296,12 +306,16 @@ class Importer(
     private fun unnamed(p: RelayProfile) = p.unnamed(ui.setup.value.servers.map { it.name })
 
     private fun preview(link: String) {
-        attempt(emptyList(), { Manual.parseRelay(link) }) { p ->
+        attempt(emptyList(), { Manual.parseServer(link) }) { server ->
             if (draft.serverLink == link) {
-                val old = ui.setup.value.servers.firstOrNull { it.id == draft.refill }?.relay
-                if (old != null) require(old.protocol == p.protocol) { "Use a ${old.kind} link for this server" }
-                if (draft.refill == null) draft.name = if (p.name == p.kind) unnamed(p) else p.name
-                draft.preview = p
+                val old = ui.setup.value.servers.firstOrNull { it.id == draft.refill }
+                if (old?.relay != null) require(old.relay.protocol == server.relay?.protocol) { "Use a ${old.kind} link for this server" }
+                if (old?.wg != null) require(server.wg != null) { "Use a WireGuard or AmneziaWG config for this server" }
+                server.wg?.let { draft.previewWg(it, link) }
+                server.relay?.let { p ->
+                    if (draft.refill == null) draft.name = if (p.name == p.kind) unnamed(p) else p.name
+                    draft.preview = p
+                }
             }
             null
         }
@@ -327,8 +341,8 @@ class Importer(
         val p = draft.preview
         if (p == null) {
             val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { readLink(it, false) }
-            Prompt("Server link", "Preview", { preview(link) }, { dismiss() }, enabled = link.isNotBlank(), secure = true) {
-                DialogField(link, { draft.serverLink = it; draft.error = null }, "Link", "vless://…, trojan://… or vmess://…", secret = true)
+            Prompt(SERVER_INPUT, "Preview", { preview(link) }, { dismiss() }, enabled = link.isNotBlank(), secure = true) {
+                DialogField(link, { draft.serverLink = it; draft.error = null }, "Link or config", "Paste a link or a .conf", secret = true, singleLine = false)
                 Secondary("Open a text file", { context.openSystemScreen(NO_FILE_PICKER) { file.launch(arrayOf("*/*")) } })
                 Secondary("Take a QR photo", scan.photo)
                 Secondary("Choose a QR picture", scan.picture)
@@ -363,8 +377,9 @@ class Importer(
     /** Both prompts stay open on a bad input and show why, keeping what was typed. */
     @Composable
     fun Dialogs() {
-        draft.wg?.let { text ->
-            Prompt(if (draft.wgProtocol == "WireGuard") "Name this server" else "Name this AmneziaWG server", importLabel(), { wg(text) }, { dismiss() }, danger = draft.warning != null, secure = draft.refill != null) {
+        draft.wg?.let { peer ->
+            Prompt("Name this server", importLabel(), { wg(peer) }, { dismiss() }, danger = draft.warning != null, secure = true) {
+                Text("${peer.protocol} · ${peer.endpoint}", style = Type.sub)
                 Problems()
                 if (draft.warning == null) Text("Shown on your routes and in Apps. You can rename it later.", style = Type.sub)
                 DialogField(draft.name, { draft.name = it; draft.error = null }, "Name", "e.g. Home VPS")

@@ -30,7 +30,7 @@ import org.junit.Test
 /** An import whose parse is still running when its prompt is closed or replaced saves nothing and shows nothing. */
 class ImportDraftTest {
     private fun run(between: (ImportDraft) -> Unit): Pair<ImportDraft, List<Result<String>>> {
-        val d = ImportDraft().apply { wg = "[Interface]" }
+        val d = ImportDraft().apply { previewWg(app.unbraid.data.WgIdentity("Office", "one.example:123", "public").waiting(), "pending") }
         val applied = mutableListOf<Result<String>>()
         val parsing = CompletableDeferred<Unit>()
         runBlocking {
@@ -55,10 +55,25 @@ class ImportDraftTest {
         assertEquals("", d.name)
     }
 
+    @Test fun wireGuardPreviewReplacesTheInputAndKeepsAFileOrRefillName() {
+        val peer = WgPeer("", "client", emptyList(), "public", null, "one.example:123", emptyList())
+        val d = ImportDraft()
+        d.serverLink = "pending"
+        d.previewWg(peer, "pending")
+        assertNull(d.serverLink)
+        assertEquals(peer, d.wg)
+        assertEquals("one.example", d.name)
+        d.clear()
+        d.name = "Office"
+        d.previewWg(peer, "pending")
+        assertEquals("Office", d.name)
+    }
+
     @Test fun dismissedPromptGetsNoResult() {
         val (d, applied) = run { it.clear() }
         assertTrue(applied.isEmpty())
         assertNull(d.wg)
+        assertNull(d.wgClip)
     }
 
     @Test fun wireGuardRefillConfirmsChangesToEitherServerDetail() {
