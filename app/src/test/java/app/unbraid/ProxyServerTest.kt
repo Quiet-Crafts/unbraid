@@ -7,6 +7,7 @@ import app.unbraid.ui.directText
 import app.unbraid.ui.goingDirect
 import app.unbraid.ui.proxyApps
 import app.unbraid.ui.proxyDirect
+import app.unbraid.ui.proxyLabel
 import app.unbraid.ui.proxyStatus
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.Health
@@ -144,6 +145,18 @@ class ProxyServerTest {
         assertTrue(text, text.startsWith("Harbor goes Direct like your other apps"))
         val none = setup.copy(defaultRoute = "")
         assertTrue(directText(none, app.pkg, "Harbor", none.proxyDirect(null, app, false)).startsWith("Harbor will go Direct, without a VPN,"))
+    }
+
+    @Test fun proxyChoicesAndDirectUseThePackageOnlyForMatchingNames() {
+        val other = app.copy(pkg = "org.example.other", uid = 2)
+        val apps = listOf(app, other)
+        val choices = proxyApps(apps, emptySet(), "Proxy").second
+        assertEquals(listOf("Proxy (org.example.proxy)", "Proxy (org.example.other)"), choices.map { apps.proxyLabel(it.pkg) })
+        val pkg = proxy.copy(name = "Office").packageName
+        val direct = setup.proxyDirect(null, app, false)
+        assertTrue(directText(setup, pkg, apps.proxyLabel(pkg), direct).startsWith("Proxy (org.example.proxy) goes Direct"))
+        assertEquals("Proxy", listOf(app).proxyLabel(pkg))
+        assertEquals(pkg, listOf(other).proxyLabel(pkg))
     }
 
     @Test fun likelyAppsComeFirstAndSystemAppsOnlyWhenSearched() {

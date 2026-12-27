@@ -87,7 +87,7 @@ private fun ChooseApp(ui: Ui, close: () -> Unit, pick: (AppInfo) -> Unit) {
             if (list.isEmpty()) return
             item(key = title) { SectionLabel(title) }
             itemsIndexed(list, key = { _, a -> a.pkg }) { i, a ->
-                GroupRow(i, list.size, a.label, sub, onClick = { pick(a) }, leading = { AppIcon(ui, a.pkg, a.label) }, trailing = { Chevron() })
+                GroupRow(i, list.size, apps.proxyLabel(a.pkg), sub, onClick = { pick(a) }, leading = { AppIcon(ui, a.pkg, a.label) }, trailing = { Chevron() })
             }
         }
         list("Likely", likely, "VPN or proxy app")
@@ -116,10 +116,17 @@ internal fun proxyApps(apps: List<AppInfo>, vpns: Set<String>, query: String): P
     .filter { it.identity != null && (if (query.isEmpty()) !it.system else it.label.contains(query, true) || it.pkg.contains(query, true)) }
     .partition { it.pkg in vpns }
 
+/** Use the full list so a search and the Direct prompt name the same app. */
+internal fun List<AppInfo>.proxyLabel(pkg: String): String {
+    val label = firstOrNull { it.pkg == pkg }?.label ?: return pkg
+    return if (any { it.pkg != pkg && it.label == label }) "$label ($pkg)" else label
+}
+
 @Composable
 private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () -> Unit) {
     SecureWindow()
     val app = draft.proxyApp ?: return
+    val helper = ui.apps.collectAsStateWithLifecycle().value.proxyLabel(app.pkg)
     val setup by ui.setup.collectAsStateWithLifecycle()
     val accounts by ui.accounts.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -138,7 +145,7 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
     ) {
         item {
             Column(Modifier.padding(start = Gutter, end = Gutter, top = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (draft.refill != null) GroupRow(0, 1, app.label, "The app that runs it", onClick = chooseApp, leading = { AppIcon(ui, app.pkg, app.label) }, trailing = { Chevron() })
+                if (draft.refill != null) GroupRow(0, 1, helper, "The app that runs it", onClick = chooseApp, leading = { AppIcon(ui, app.pkg, app.label) }, trailing = { Chevron() })
                 @Composable
                 fun field(label: String, value: String, hint: String, secret: Boolean = false, numeric: Boolean = false, last: Boolean = false, set: (String) -> Unit) {
                     Text(label, style = Type.sub.copy(fontWeight = FontWeight.Medium), color = Ink.text, modifier = Modifier.padding(horizontal = 8.dp))
@@ -155,7 +162,7 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
                     Secondary("Save without checking", { ui.submitProxy(direct, check = false) }, color = Ink.dim)
                 }
                 Text(
-                    "Start the SOCKS5 proxy in ${app.label}; its settings show the port. ${directText(setup.viewAs(draft.proxyProfile), app.pkg, app.label, direct)} " +
+                    "Start the SOCKS5 proxy in ${app.label}; its settings show the port. ${directText(setup.viewAs(draft.proxyProfile), app.pkg, helper, direct)} " +
                         (if (setup.untouched && accounts.isEmpty()) "On a new setup, also choose a default in Routes for your other apps. " else "") + "Stored encrypted on this phone.",
                     style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp),
                 )

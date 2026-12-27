@@ -683,7 +683,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 val confirm = sv.keyless || px.needsConfirmation
                 val outside = setup.outside(px.packageName)
                 val edit = { ui.openProxy(null, sv.id) }
-                val app = ui.apps.collectAsStateWithLifecycle().value.firstOrNull { it.pkg == px.packageName }?.label ?: px.packageName
+                val app = ui.apps.collectAsStateWithLifecycle().value.proxyLabel(px.packageName)
                 Page(sv.name, back, over = "Providers & servers") {
                     notice(ui, notice)
                     group(null, listOfNotNull(
@@ -1390,10 +1390,12 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     Prompt("Rename", "Save", { ui.renameServer(s.id, name); dialog = null }, { dialog = null }, enabled = name.isNotBlank()) { DialogField(name, { name = it.takeGraphemes(40) }, "Name") }
                 }
                 d.startsWith("direct:") -> setup.servers.firstOrNull { it.id == arg }?.let { s ->
+                    val pkg = s.socks5?.packageName.orEmpty()
+                    val app = ui.apps.collectAsStateWithLifecycle().value.proxyLabel(pkg)
                     val direct = remember(setup, s) { ui.proxyDirect(s) }
                     val grant = direct is ProxyDirect.Grant
                     Prompt("Proxy app on Direct", if (grant) "Set to Direct" else "OK", { dialog = null; ui.setProxyDirect(s, direct) }, { dialog = null }) {
-                        Text(directText(setup, s.socks5?.packageName.orEmpty(), s.name, direct), style = Type.sub)
+                        Text(directText(setup, pkg, app, direct), style = Type.sub)
                     }
                 }
                 d.startsWith("udp:") -> {
