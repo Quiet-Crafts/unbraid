@@ -14,7 +14,7 @@
         android:layout_height="wrap_content"
         android:orientation="horizontal">
 
-        <include layout="@layout/widget_cookie" />
+        <include android:id="@+id/badge" layout="@layout/widget_cookie" />
 
         <FrameLayout android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
 

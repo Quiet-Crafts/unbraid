@@ -193,6 +193,9 @@ internal fun shortWidgetAction(width: Int, fontScale: Float, health: Boolean): B
     return row - 28 - 18 - 6 < 80 * fontScale
 }
 
+/** Whether the Status widget is too low for its badge and top line as well as the headline. */
+internal fun compactStatus(height: Int) = height in 1..149
+
 /** Layout of the Board widget profile row: whether the Profile prefix fits, and dp caps when scaled text would crowd the row. */
 internal data class BoardProfileLayout(val showLabel: Boolean, val nameDp: Float? = null, val switchDp: Float? = null)
 
@@ -410,6 +413,11 @@ object Widgets {
 
     private fun health(ctx: Context, g: Glance, options: Bundle) = RemoteViews(ctx.packageName, R.layout.widget_health).apply {
         head(ctx, g, act(g), options, short = g.phase == Phase.Paused, tag = true, health = true)
+        // A launcher's smallest two rows: without this the headline gets no height at all.
+        if (compactStatus(options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, TYPICAL))) {
+            show(R.id.badge, false)
+            show(R.id.over, false)
+        }
     }
 
     /** Every route as a tile, three to a line: the default first, the rest reached by scrolling. A tile is as tall as the widget leaves. */
