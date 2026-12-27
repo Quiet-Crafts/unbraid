@@ -513,7 +513,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         // none is taken for an engine, phase or network that stopped running meanwhile, whose answer would be about a
         // tunnel that no longer carries traffic.
         var charged = false
-        val seen = try {
+        val complete = try {
             val admitted = held || withContext(Dispatchers.Main) {
                 val v = vpn.value
                 when {
@@ -523,7 +523,22 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
                 }
             }
             if (!admitted) return@withContext false
-            app.unbraid.vpn.ExitCheck.ask(tags.values)
+            app.unbraid.vpn.ExitCheck.ask(tags) { tag, ids, ip ->
+                val at = System.currentTimeMillis()
+                val ts = tag == app.unbraid.vpn.Compiler.TS_TAG
+                if (ts && switched()) return@ask
+                val reports = ids.associateWith { id -> app.unbraid.vpn.ExitReport(ip, at, now.engine, now.servers[id], net) }
+                // On the main thread, like the clearing above: check again before publishing each tunnel.
+                withContext(Dispatchers.Main) {
+                    val v = vpn.value
+                    if (v.phase == VpnState.Phase.On && v.engine == now.engine && AutoSwitch.net.value?.id == net &&
+                        (!ts || tsRevision == app.unbraid.stats.SpeedTest.tsSwitchRevision && now.tsRouting === v.tsRouting)) {
+                        val gone = mullvadFailures(v, UnbraidVpn.running, net)
+                        exits.value = exits.value.filter { (id, r) -> id !in gone && r.engine == now.engine && r.net == net && r.server == v.servers[id] } +
+                            reports.filter { (id, r) -> id !in gone && r.server == v.servers[id] }
+                    }
+                }
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             // Leaving Routes mid-check gives that round back to the same engine and network.
             if (charged) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
@@ -531,26 +546,8 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
             }
             throw e
         }
-        val at = System.currentTimeMillis()
-        // A test that started meanwhile may have switched it during the ask: that answer is dropped too.
-        val late = switched() || tsRevision != app.unbraid.stats.SpeedTest.tsSwitchRevision ||
-            now.tsRouting !== vpn.value.tsRouting
-        val reports = tags.filterValues { !late || it != app.unbraid.vpn.Compiler.TS_TAG }.mapValues { (id, t) -> app.unbraid.vpn.ExitReport(seen[t], at, now.engine, now.servers[id], net) }
-        // On the main thread, like the clearing above: a restart, a new network or a failure while asking makes these stale.
-        withContext(Dispatchers.Main) {
-            val v = vpn.value
-            if (v.phase == VpnState.Phase.On && v.engine == now.engine && AutoSwitch.net.value?.id == net) {
-                val gone = mullvadFailures(v, UnbraidVpn.running, net)
-                // A route that stopped answering, or whose server changed while asking, keeps no answer: neither the one
-                // it had nor the one just taken.
-                exits.value = exits.value.filter { (id, r) -> id !in gone && r.engine == now.engine && r.net == net && r.server == v.servers[id] } +
-                    reports.filter { (id, r) ->
-                        id !in gone && r.server == v.servers[id] && (tags[id] != app.unbraid.vpn.Compiler.TS_TAG ||
-                            tsRevision == app.unbraid.stats.SpeedTest.tsSwitchRevision && now.tsRouting === v.tsRouting)
-                    }
-            }
-        }
-        !held && !late && reports.values.all { it.ip != null }
+        !held && complete && !switched() && tsRevision == app.unbraid.stats.SpeedTest.tsSwitchRevision &&
+            now.tsRouting === vpn.value.tsRouting
     }
 
     fun acceptDisclosure() {

@@ -97,7 +97,6 @@ class ScreensWiringTest {
         val ui = src("ui/Ui.kt")
         assertTrue(ui.contains("val switched = { app.unbraid.stats.SpeedTest.testing || store.tsTestFrom != null }"))
         assertTrue(ui.contains(".filterValues { !held || it != app.unbraid.vpn.Compiler.TS_TAG }"))
-        assertTrue(ui.contains("tags.filterValues { !late || it != app.unbraid.vpn.Compiler.TS_TAG }"))
         // A held check is let through on its own, before the count is asked for: it spends no attempt.
         assertTrue(ui.contains("val admitted = held || withContext(Dispatchers.Main) {"))
         assertTrue(ui.contains("else -> { charged = true; tried = key to (if (tried.first == key) tried.second + 1 else 1); true }"))

@@ -46,15 +46,21 @@ object ExitCheck {
     } catch (e: kotlinx.coroutines.CancellationException) { throw e
     } catch (e: Exception) { android.util.Log.w("Unbraid", "exit check $tag via $host: ${e.javaClass.simpleName}"); null }
 
-    /** Each tunnel's answer by tag, four at a time; null for one that didn't answer within 20 s. */
-    suspend fun ask(tags: Collection<String>): Map<String, String?> = coroutineScope {
+    /** Report each tunnel to all its routes as it answers. True if every tunnel answered within its 20 s. */
+    suspend fun ask(
+        tags: Map<String, String>,
+        request: suspend (String, String) -> String? = ::trace,
+        report: suspend (String, List<String>, String?) -> Unit,
+    ): Boolean = coroutineScope {
         val gate = Semaphore(4)
-        tags.distinct().map { t ->
+        tags.entries.groupBy({ it.value }, { it.key }).map { (tag, ids) ->
             async {
-                t to gate.withPermit {
-                    withTimeoutOrNull(20_000) { HOSTS.firstNotNullOfOrNull { h -> trace(t, h) } }
+                val ip = gate.withPermit {
+                    withTimeoutOrNull(20_000) { HOSTS.firstNotNullOfOrNull { h -> request(tag, h) } }
                 }
+                report(tag, ids, ip)
+                ip != null
             }
-        }.awaitAll().toMap()
+        }.awaitAll().all { it }
     }
 }
