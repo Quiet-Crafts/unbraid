@@ -103,6 +103,16 @@ import app.unbraid.data.validWgKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal fun Setup.spareChoice(r: app.unbraid.data.Route): String {
+    val spare = servers.firstOrNull { it.id == r.spare } ?: return "None"
+    return when {
+        spare.keyless -> "Needs its config · ${spare.name}"
+        spareRoute(r) == null -> "Unavailable · ${spare.name}"
+        !r.checksInternet -> "Checks off · ${spare.name}"
+        else -> spare.name
+    }
+}
+
 internal fun app.unbraid.data.Setup.exitChangeNote(target: String, draft: String?, tailscale: Boolean): String? {
     val count = exitReplacements(target, draft, tailscale).size
     // Use the same distinction between exits and other routes as the picker.
@@ -772,6 +782,23 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
                             if (hops != null && !e.imported && e.loc.provider == route.loc.provider)
                                 MenuRow("${label(e)}, one tunnel", "Faster; your network can see the exit server", selected = route.via == e.id && route.viaNative, tint = tint) { ui.setVia(route.id, e.id, native = true); done() }
                         }
+                    }
+                }
+            }
+            if (mine && route?.own != null && route.socks5 == null && !route.meshExit) Row(Modifier.padding(horizontal = Gutter).padding(bottom = 8.dp)) {
+                Dropdown("Spare server", shownSetup.spareChoice(route)) { done ->
+                    val others = savedServers.filter { it.id != route.own }
+                    val note = when {
+                        others.isEmpty() -> "Add another server in Settings to use a spare."
+                        !route.checksInternet -> "Turn on Check internet access in the route menu to switch servers automatically."
+                        else -> "Used when the main server stops answering. If the spare fails too, the route goes back to the main. Reconnecting starts on the main."
+                    }
+                    Text(note, style = Type.caption, color = Ink.dim, modifier = Modifier.padding(12.dp))
+                    MenuRow("None", selected = route.spare == null, tint = tint) { ui.setSpare(route.id, null); done() }
+                    others.forEach { s ->
+                        val usable = shownSetup.spareRoute(route, s.id) != null
+                        MenuRow(s.name, when { s.keyless -> "Needs its config again"; !usable -> "Can't use this server here"; else -> s.kind },
+                            selected = s.id == route.spare, enabled = usable, tint = tint) { ui.setSpare(route.id, s.id); done() }
                     }
                 }
             }

@@ -2,6 +2,7 @@ package app.unbraid
 
 import app.unbraid.data.DIRECT
 import app.unbraid.data.OvpnProfile
+import app.unbraid.data.OwnServer
 import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
@@ -14,6 +15,7 @@ import app.unbraid.ui.ownFailures
 import app.unbraid.ui.ownWarning
 import app.unbraid.ui.publishExits
 import app.unbraid.ui.recoveredExit
+import app.unbraid.ui.spareChoice
 import app.unbraid.vpn.ExitCheck
 import app.unbraid.vpn.ExitReport
 import app.unbraid.vpn.Health
@@ -33,6 +35,17 @@ class OwnRouteStatusTest {
     private val checked = running.routes.associate { it.id to listOf(it.id) }
     private val missed = checkNotNull(Health.round(null, 2, 11L, checked, setOf(own.id), running::route))
     private val down = VpnState(VpnState.Phase.On, engine = 2, servers = servers, notAnswering = setOf(own.id), passed = missed)
+
+    @Test fun aSavedSpareSaysWhenItCannotTakeOver() {
+        val route = own.copy(own = "a", spare = "b")
+        val spare = OwnServer("b", ovpn = other.ovpn)
+        val s = running.copy(routes = listOf(route), servers = listOf(OwnServer("a", ovpn = route.ovpn), spare))
+        assertEquals("None", s.spareChoice(route.copy(spare = null)))
+        assertEquals("Work", s.spareChoice(route))
+        assertEquals("Checks off · Work", s.spareChoice(route.copy(checkInternet = false)))
+        assertEquals("Needs its config · Work", s.copy(servers = listOf(spare.copy(keyless = true))).spareChoice(route))
+        assertEquals("Unavailable · Work", s.spareChoice(route.copy(via = "missing")))
+    }
 
     @Test fun onlyAConfirmedFailureOfTheCurrentExitCounts() {
         fun failed(v: VpnState = down, s: Setup = running, net: Long? = 11L) = ownFailures(v, s, net)

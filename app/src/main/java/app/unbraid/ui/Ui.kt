@@ -730,6 +730,10 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** Whether Check internet access is on for own-server route [id]: written as an explicit choice. */
     fun setCheckInternet(id: String, on: Boolean) = store.edit { s -> s.copy(routes = s.routes.map { if (it.id == id) it.copy(checkInternet = on) else it }) }
 
+    fun setSpare(id: String, server: String?) = store.edit { s ->
+        s.copy(routes = s.routes.map { if (it.id == id) it.copy(spare = server) else it })
+    }
+
     /** An action failure or sign-out notice for the user; shown in Settings and sign-in, cleared via [dismissNotice]. */
     val notice = MutableStateFlow<String?>(null)
 

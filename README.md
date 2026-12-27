@@ -97,7 +97,7 @@ without a VPN. Every app follows the *default route* unless you give it one of i
   public ending such as com gets a warning first.
 - Let unbraid pick a server with little load when the provider publishes it, or pin one server yourself. If a
   provider's server keeps failing, unbraid can move to another port or another server that matches your choice
-  (pinned servers and imported configs keep theirs).
+  (pinned servers stay put).
 - Block ads and trackers per route with the provider's own blocking, where it has some, or use a DNS filter
   instead: AdGuard DNS, AdGuard DNS Family, Cloudflare 1.1.1.2 or 1.1.1.3, NextDNS, Quad9, or a DNS server of your
   own. You choose whether it covers your VPN routes, Direct traffic or single Direct apps.
@@ -135,6 +135,9 @@ in encrypted storage on the phone.
 You can also import your own WireGuard or OpenVPN config, paste a Shadowsocks key or a server link,
 add a SOCKS5 proxy that another app runs on the phone, or join a Tailscale or NetBird network (a self-hosted
 Headscale or NetBird server works as well).
+
+Under *Change location* → *Own servers*, choose a *Spare server* for when *Check internet access* finds that the main
+server has stopped answering. If the spare fails too, the route goes back to the main. Reconnecting starts on the main.
 
 For WireGuard or AmneziaWG, pick the .conf file with **Import a config file** or use **Server link or QR code**
 to paste the config or scan its QR code. Check the protocol and server address before tapping **Import**.
