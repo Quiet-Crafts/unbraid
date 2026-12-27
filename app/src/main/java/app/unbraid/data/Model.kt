@@ -737,6 +737,9 @@ data class Setup(
     fun importFor(target: String?, alone: Boolean) = target ?: "".takeIf { alone && untouched }
     /** A proxy server carries something: Android's Block connections without VPN can't be used with it. */
     val usesProxy get() = activeRoutes.any { it.socks5 != null }
+    /** With Block on, don't switch a working default to a proxy. An exception affects only its own apps. */
+    internal fun blocksProxyDefault(next: Setup, lockdown: Boolean) =
+        lockdown && route(defaultRoute)?.socks5 == null && next.route(next.defaultRoute)?.socks5 != null
     fun routeOf(pkg: String) = apps[pkg] ?: defaultRoute
     /** App [pkg] has no route of its own: it goes where the default goes. */
     fun follows(pkg: String) = pkg !in apps

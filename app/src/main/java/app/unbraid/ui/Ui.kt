@@ -1589,7 +1589,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     /** Whether [next] would leave a proxy default unusable, every app on it offline, where [now] doesn't: its own app not on Direct, or Android's blocking on. Says so ([refusal]). */
     private fun strands(now: Setup, next: Setup): Boolean {
-        if (vpn.value.lockdown && next.route(next.defaultRoute)?.socks5 != null && now.route(now.defaultRoute)?.socks5 == null) {
+        if (now.blocksProxyDefault(next, vpn.value.lockdown)) {
             refusal.value = "Android's Block connections without VPN is on, and a proxy server can't be used with it."
             return true
         }

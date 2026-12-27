@@ -118,14 +118,14 @@ object AutoSwitch {
          * after all (a profile deleted, a connection freed: the decision is then made afresh as usual); with its words
          * updated when another reason stands now.
          */
-        fun current(s: Setup, m: State, accounts: Map<String, String>): NotSwitched? {
+        fun current(s: Setup, m: State, accounts: Map<String, String>, lockdown: Boolean = false): NotSwitched? {
             if (!holds(s, m)) return null
-            val now = decide(s, profile, over(accounts)).blocked ?: return null
+            val now = decide(s, profile, lockdown, over(accounts)).blocked ?: return null
             return if (now == why) this else copy(why = now)
         }
 
         /** The card holds but the switch is possible after all: nothing stops it, so it is to be decided afresh ([Event.Unblocked]). */
-        fun freed(s: Setup, m: State, accounts: Map<String, String>) = holds(s, m) && decide(s, profile, over(accounts)).blocked == null
+        fun freed(s: Setup, m: State, accounts: Map<String, String>, lockdown: Boolean = false) = holds(s, m) && decide(s, profile, lockdown, over(accounts)).blocked == null
     }
 
     val notSwitched = MutableStateFlow<NotSwitched?>(null)
@@ -397,13 +397,14 @@ object AutoSwitch {
      * Switching setup [s] to profile [name] (null = none named); [over] says whether the switch takes a provider over its
      * connection limit (the app would ask first, which nothing here can).
      */
-    fun decide(s: Setup, name: String?, over: (Setup, Setup) -> Boolean): Step {
+    fun decide(s: Setup, name: String?, lockdown: Boolean = false, over: (Setup, Setup) -> Boolean): Step {
         if (name == null || name == s.profile) return Step()
         // A profile without a default route yet can't be used; the Profiles page says so on its row.
         if (s.profiles.none { it.name == name && it.ready }) return Step()
         val next = s.use(name, PREVIOUS)
         return when {
             next.profile != name -> Step(blocked = "Not switched to $name: there is no room to keep your current setup as a profile. Delete a profile, or choose a profile yourself.")
+            s.blocksProxyDefault(next, lockdown) -> Step(blocked = "Not switched to $name: its default route uses a proxy server, which can't work with Block connections without VPN.")
             over(s, next) -> Step(blocked = "Not switched to $name: it needs more connections than a provider allows. Choose it yourself to decide what to do.")
             else -> Step(to = name)
         }
@@ -415,7 +416,14 @@ object AutoSwitch {
         // The card for a switch that didn't happen goes once it no longer holds, and doesn't come back.
         // The network now is taken again under the rule that applies once its Wi-Fi name or the rules change.
         launch { combine(UnbraidVpn.wifiNow, store.setup.map { rules(it) }.distinctUntilChanged()) { _, _ -> }.collect { rekey() } }
-        launch { combine(notSwitched, store.setup, store.accounts, model) { ns, s, acc, m -> ns?.let { Triple(it, it.current(s, m, acc), it.freed(s, m, acc)) } }.collect { c -> if (c != null && c.first != c.second && notSwitched.compareAndSet(c.first, c.second) && c.third) unblocked(c.first.net, c.first.profile) } }
+        launch {
+            val lockdown = UnbraidVpn.state.map { it.lockdown }.distinctUntilChanged()
+            combine(notSwitched, store.setup, store.accounts, model, lockdown) { ns, s, acc, m, block ->
+                ns?.let { Triple(it, it.current(s, m, acc, block), it.freed(s, m, acc, block)) }
+            }.collect { c ->
+                if (c != null && c.first != c.second && notSwitched.compareAndSet(c.first, c.second) && c.third) unblocked(c.first.net, c.first.profile)
+            }
+        }
         combine(UnbraidVpn.state.map { it.phase == Phase.On }.distinctUntilChanged(), model.map { m -> m.here?.let { it to m.stay } }.distinctUntilChanged(), Unbraid.foreground, store.setup.map { rules(it) }.distinctUntilChanged()) { on, n, shown, rules ->
             n.takeIf { on && !shown && rules.isNotEmpty() && n?.first?.kind.let { k -> k != null && (k in rules || rules.keys.any { !named(it) }) } }
         }.collectLatest { visit ->
@@ -427,7 +435,7 @@ object AutoSwitch {
             val s = store.setup.value
             val d = run.settle(n, rules(s), stay) ?: return@collectLatest
             val acc = store.accounts.value
-            val step = decide(s, d.profile, over(acc))
+            val step = decide(s, d.profile, UnbraidVpn.state.value.lockdown, over(acc))
             val to = step.to
             // Nothing to switch (already in use, or blocked): noted as done, and said only if it still holds.
             if (to == null) {
@@ -441,12 +449,11 @@ object AutoSwitch {
                 var why: String? = null
                 store.update { now ->
                     val next = now.use(to, PREVIOUS)
-                    if (next.profile == to) { if (run.commit(d, rules(now), Unbraid.foreground.value)) next else now }
+                    val lockdown = UnbraidVpn.state.value.lockdown
+                    if (next.profile == to && !now.blocksProxyDefault(next, lockdown)) { if (run.commit(d, rules(now), Unbraid.foreground.value)) next else now }
                     else {
-                        // The setup can have changed since the decision (the last profile slot filled meanwhile): with no
-                        // room to keep this one as Previous nothing switches, so it must not be marked done as saved. It
-                        // is noted done as blocked instead, with the reason: left pending, no later settle would try it.
-                        if (run.commit(d, rules(now), Unbraid.foreground.value, blocked = true)) why = decide(now, to, over(store.accounts.value)).blocked
+                        // Room or Block may have changed since the decision. A pending switch would never settle again.
+                        if (run.commit(d, rules(now), Unbraid.foreground.value, blocked = true)) why = decide(now, to, lockdown, over(store.accounts.value)).blocked
                         now
                     }
                 }

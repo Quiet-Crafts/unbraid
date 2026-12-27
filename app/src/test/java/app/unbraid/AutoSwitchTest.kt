@@ -1,6 +1,7 @@
 package app.unbraid
 
 import app.unbraid.data.Backup
+import app.unbraid.data.DIRECT
 import app.unbraid.data.Location
 import app.unbraid.data.MAX_PROFILES
 import app.unbraid.data.MOBILE
@@ -8,6 +9,7 @@ import app.unbraid.data.PREVIOUS
 import app.unbraid.data.Profile
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
+import app.unbraid.data.Socks5Profile
 import app.unbraid.data.VERSION
 import app.unbraid.data.WIFI
 import app.unbraid.ui.onNetSub
@@ -34,6 +36,24 @@ class AutoSwitchTest {
         for (s in listOf(step(setup, WIFI), step(setup.copy(onNet = mapOf(WIFI to "Home")), MOBILE), step(setup.copy(onNet = mapOf(MOBILE to "Empty")), MOBILE), step(setup.copy(onNet = mapOf(MOBILE to "Gone")), MOBILE))) {
             assertNull(s.to); assertNull(s.blocked)
         }
+    }
+
+    @Test fun aProxyDefaultWaitsForBlockToTurnOff() {
+        val proxy = Route("p", socks5 = Socks5Profile("Proxy", "127.0.0.1", 1080, "org.example.proxy", "a".repeat(64)))
+        val trip = Profile("Trip", proxy.id, mapOf("org.example.proxy" to DIRECT))
+        val s = setup.copy(routes = setup.routes + proxy, profiles = listOf(setup.live, trip), onNet = mapOf(WIFI to trip.name))
+        val here = AutoSwitch.State(true, AutoSwitch.Net(WIFI, 100))
+        val step = AutoSwitch.decide(s, s.onNet[WIFI], lockdown = true) { _, _ -> false }
+        assertNull(step.to)
+        assertTrue("Block connections without VPN" in step.blocked.orEmpty())
+        val card = AutoSwitch.NotSwitched(trip.name, WIFI, 100, step.blocked!!)
+        assertEquals(card, card.current(s, here, emptyMap(), true))
+        assertFalse(card.freed(s, here, emptyMap(), true))
+        assertNull(card.current(s, here, emptyMap(), false))
+        assertTrue(card.freed(s, here, emptyMap(), false))
+        assertEquals(trip.name, AutoSwitch.decide(s, trip.name, false) { _, _ -> false }.to)
+        val exception = s.editing(trip.name) { it.copy(defaultRoute = "us", apps = it.apps + ("browser" to proxy.id)) }
+        assertEquals(trip.name, AutoSwitch.decide(exception, trip.name, true) { _, _ -> false }.to)
     }
 
     /** Decided once per network and the profile its rule names: a profile picked by hand there stays until the phone leaves it. */
