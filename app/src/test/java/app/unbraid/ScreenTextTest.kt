@@ -96,6 +96,7 @@ class ScreenTextTest {
         assertEquals("Netherlands, follows default", routeState(setup, "follows"))
         assertEquals("Netherlands, chosen", routeState(setup, "chose.nl"))
         assertEquals("Direct, chosen", routeState(setup, "chose.direct"))
+        assertEquals("Block, no internet, chosen", routeState(setup.copy(apps = mapOf("x" to app.unbraid.data.BLOCK)), "x"))
         assertEquals("A route that no longer exists, chosen", routeState(setup.copy(apps = mapOf("x" to "gone")), "x"))
     }
 

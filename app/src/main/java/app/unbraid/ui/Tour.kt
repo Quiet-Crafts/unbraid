@@ -150,7 +150,7 @@ object Onboarding {
     val leakDue get() = leak == 1 && System.currentTimeMillis() >= leakUntil
 }
 
-private const val PICK_ROUTE = "Tap any app to pick its route. Direct skips the VPN, Block gives it no connection at all."
+private const val PICK_ROUTE = "Tap an app. Direct skips the VPN. Block stops internet access while connected."
 
 /** The tour's stops: each names its tab and the concept its anchor marks, never a position on screen. */
 enum class TourStop(val tab: Tab, val title: String, val body: String) {
@@ -161,15 +161,12 @@ enum class TourStop(val tab: Tab, val title: String, val body: String) {
     Websites(Tab.Apps, "Websites too", "In apps that pass through $APP, a website's own route beats the app's. Block works here too."),
     StatsIntro(Tab.Stats, "Your numbers, if you want them", "Data per app, website and route, flows and speed tests. Off until you turn it on. Statistics stay on this phone; M-Lab publishes speed test results."),
     Connections(Tab.Settings, "Add connections", "Sign in to VPN providers or import servers here. Tailscale and NetBird each have their own row in Settings."),
-    LocalHome(Tab.Settings, "Home and local", "Printers and casting stay reachable. Reach home through Tailscale, NetBird or your router's WireGuard."),
+    LocalHome(Tab.Settings, "Home and local", "Check printer and casting access. Reach home through Tailscale, NetBird or your router's WireGuard."),
     About(Tab.Settings, "You're set", "The Quick Settings tile and the widget work without opening $APP. Replay this tour here, in About & support."),
 }
 
-/** What [stop] says; while the tailnet's devices may connect to this phone ([inbound], the saved choice) nothing about Block is absolute. */
-internal fun tourBody(stop: TourStop, appsShown: Boolean, inbound: Boolean): String {
-    val body = if (stop == TourStop.AppsList && !appsShown) "Show my apps lists them here. $PICK_ROUTE" else stop.body
-    return if (inbound) body.replace(PICK_ROUTE, PICK_ROUTE.replace(" at all", "")) else body
-}
+internal fun tourBody(stop: TourStop, appsShown: Boolean) =
+    if (stop == TourStop.AppsList && !appsShown) "Show my apps lists them here. $PICK_ROUTE" else stop.body
 
 private val anchors = mutableStateMapOf<TourStop, Rect>()
 
@@ -183,7 +180,7 @@ fun tourAnchor(stop: TourStop): Modifier {
 
 /** One stop: the app dimmed around its anchor, a margin note beside it. Look only. */
 @Composable
-fun TourOverlay(step: Int, appsShown: Boolean, inbound: Boolean, back: () -> Unit, next: () -> Unit, close: () -> Unit) {
+fun TourOverlay(step: Int, appsShown: Boolean, back: () -> Unit, next: () -> Unit, close: () -> Unit) {
     val stop = TourStop.entries[step]
     val last = step == TourStop.entries.lastIndex
     val target = anchors[stop]
@@ -251,7 +248,7 @@ fun TourOverlay(step: Int, appsShown: Boolean, inbound: Boolean, back: () -> Uni
             }
             Text(stop.title, style = Type.title, color = Ink.text)
             Text(
-                tourBody(stop, appsShown, inbound),
+                tourBody(stop, appsShown),
                 style = Type.sub, color = Ink.dim,
             )
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

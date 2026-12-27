@@ -71,24 +71,26 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
+import app.unbraid.data.Prefs
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
 
 private fun Setup.codeOf(id: String) = route(id)?.code ?: "··"
 private fun Setup.colorOf(id: String) = route(id)?.let { Ink.route(it.hue) } ?: if (id == BLOCK) Ink.bad else Ink.direct
 
-/** Said under the choices of an app or a website on Block: when it holds. */
-internal const val BLOCK_NOTE = "Block: this app can't connect to anything while $APP is connected. Paused or off, $APP blocks nothing."
-/** Said on the Block sheet. */
-internal const val BLOCK_SHEET = "Apps here can't connect to anything while $APP is connected: no connection, no lookup, on no route. Websites here can't be looked up or reached by name in apps that pass through $APP. Paused or off, $APP blocks nothing. Assign them in Apps."
-/** [text] about Block, with its one exception while the tailnet's devices may connect to this phone ([inbound], the saved choice). */
-internal fun blockNote(text: String, inbound: Boolean) = if (inbound) "$text Block has one exception while $INBOUND_SWITCH is on: see its help in Settings, Tailscale." else text
+/** Said under an app's choices and on the Block sheet. */
+internal const val BLOCK_NOTE = "$APP blocks internet access only while connected."
+internal const val BLOCK_SHEET = "While $APP is connected, apps here have no internet. Websites here can't be looked up or reached by name in apps that pass through $APP. Paused or off, $APP blocks nothing. Assign them in Apps."
+internal fun blockNote(text: String, inbound: Boolean, prefs: Prefs, lockdown: Boolean) = text +
+    (if (prefs.lan && !prefs.blockLan && !lockdown) " Some local addresses may bypass this block." else "") +
+    (if (inbound) " Some Tailscale devices may still connect. See Settings › Tailscale › $INBOUND_SWITCH." else "")
 
-/** The switch that cuts apps on Block off from the local network too: its name, and what each position costs. */
 internal const val BLOCK_LAN = "Block the local network too"
-internal fun blockLanSub(on: Boolean) =
-    if (on) "Blocked apps can't reach devices on your Wi-Fi either. While an app is blocked, the local network goes through $APP: casting or printing may not find devices."
-    else "The local network stays outside $APP, as usual. A blocked app can't reach the internet, but can reach devices on your Wi-Fi."
+internal fun blockLanSub(on: Boolean, lockdown: Boolean) = when {
+    on -> "Blocked apps can't reach devices on your Wi-Fi either. While an app is blocked, the local network goes through $APP: casting or printing may not find devices."
+    lockdown -> "Android's Block connections without VPN is on. Blocked apps still can't reach devices on your Wi-Fi."
+    else -> "Blocked apps may still reach devices on your Wi-Fi."
+}
 
 /** Ping while an app is on a VPN: whether it goes out on the phone's own connection, and what each position costs. */
 internal const val DIRECT_PING = "Ping over your normal connection"
@@ -158,7 +160,7 @@ internal fun routeState(s: Setup, pkg: String): String {
     val where = when {
         id.isEmpty() -> "Not set"
         id == DIRECT -> "Direct"
-        id == BLOCK -> "Blocked"
+        id == BLOCK -> "Block, no internet"
         else -> s.route(id)?.choiceName ?: "A route that no longer exists"
     }
     return "$where, " + if (s.follows(pkg)) "follows default" else "chosen"
@@ -424,7 +426,7 @@ private fun AppRow(ui: Ui, a: AppInfo, routes: AppRoutes, offered: List<app.unbr
                 Tile(FOLLOW, "Follow default", Icons.layers, d?.let { Ink.route(it.hue) } ?: Ink.direct, tinted = false,
                     sub = followSub(setup)).takeIf { setup.defaultRoute.isNotEmpty() },
             ) + routeTiles(setup, offered.filter { it.socks5?.packageName != a.pkg }) + Tile("", "More locations", Icons.more, Ink.dim, tinted = false)
-            RouteTiles(tiles, tickedTile(setup, a.pkg), if (held) "Choose a route below to authorize this installed app." else outsideNote(setup, a.pkg, lockdown, keptBy, filterName) ?: blockNote(BLOCK_NOTE, ui.inbound.collectAsStateWithLifecycle().value.choice).takeIf { explicit == BLOCK }) { id ->
+            RouteTiles(tiles, tickedTile(setup, a.pkg), if (held) "Choose a route below to authorize this installed app." else outsideNote(setup, a.pkg, lockdown, keptBy, filterName) ?: blockNote(BLOCK_NOTE, ui.inbound.collectAsStateWithLifecycle().value.choice, setup.prefs, lockdown).takeIf { explicit == BLOCK }) { id ->
                 when (id) { "" -> ui.appPicker(a, routes.profileName)?.let(openPicker); FOLLOW -> ui.followDefault(a, routes.profileName); else -> ui.assign(a.pkg, id, a.identity?.current, routes.profileName) }
             }
         }
@@ -502,4 +504,4 @@ internal fun RouteTiles(tiles: List<Tile>, ticked: String?, note: String?, inden
 /** A route as a tile: the tiles of every profile route, in the order an app's menu shows them. */
 internal fun routeTiles(setup: Setup, offered: List<Route>) = offered.sortedByDescending { it.id == setup.defaultRoute }.map {
     Tile(it.id, if (it.imported) it.name else it.loc.pinned?.name ?: it.loc.city ?: it.name, if (it.meshExit) Icons.home else Icons.tunnel, Ink.route(it.hue), sub = it.source.takeIf { s -> s != it.name })
-} + Tile(DIRECT, "Direct", Icons.direct, Ink.direct, tinted = false) + Tile(BLOCK, "Block", Icons.block, Ink.bad, tinted = false, sub = "No traffic")
+} + Tile(DIRECT, "Direct", Icons.direct, Ink.direct, tinted = false) + Tile(BLOCK, "Block", Icons.block, Ink.bad, tinted = false, sub = "No internet")

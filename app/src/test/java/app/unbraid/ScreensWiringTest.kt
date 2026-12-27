@@ -39,13 +39,12 @@ class ScreensWiringTest {
         assertTrue("$at", at[0] >= 0 && at == at.sorted())
     }
 
-    /** What the app says of Block, on Apps, Routes and in the tour, goes by the saved choice and by nothing else. */
-    @Test fun blockTextsFollowTheIncomingSwitch() {
+    @Test fun blockTextsUseTheSavedSwitchAndCurrentLockdown() {
         val choice = "ui.inbound.collectAsStateWithLifecycle().value.choice"
-        assertTrue(src("ui/AppsScreen.kt").contains("blockNote(BLOCK_NOTE, $choice).takeIf { explicit == BLOCK }"))
-        assertTrue(src("ui/RoutesScreen.kt").contains("SheetNote(blockNote(BLOCK_SHEET, $choice), sub = true)"))
-        assertTrue(src("MainActivity.kt").contains("tour, disclosed, $choice, back ="))
-        assertTrue(src("ui/Tour.kt").contains("tourBody(stop, appsShown, inbound),"))
+        val apps = src("ui/AppsScreen.kt")
+        val routes = src("ui/RoutesScreen.kt")
+        assertTrue("blockNote(BLOCK_NOTE, $choice, setup.prefs, lockdown).takeIf { explicit == BLOCK }" in apps)
+        assertTrue("blockNote(BLOCK_SHEET, $choice, setup.prefs, vpn.lockdown)" in routes)
     }
 
     /** The switch turns off at the tap; turning on only opens the question, and a greyed switch takes no tap. */

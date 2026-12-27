@@ -1,9 +1,11 @@
 package app.unbraid
 
+import app.unbraid.data.Prefs
 import app.unbraid.ui.BLOCK_NOTE
 import app.unbraid.ui.BLOCK_SHEET
 import app.unbraid.ui.INBOUND_SEEN
 import app.unbraid.ui.TourStop
+import app.unbraid.ui.blockLanSub
 import app.unbraid.ui.blockNote
 import app.unbraid.ui.inboundHow
 import app.unbraid.ui.inboundHub
@@ -111,31 +113,36 @@ class InboundScreenTest {
         assertEquals("Off", tailscaleHubSub(false, false, inboundHub("Connected", InboundState.Off)))
     }
 
-    private val blockTexts = mapOf(
-        BLOCK_NOTE to "Block: this app can't connect to anything while unbraid is connected. Paused or off, unbraid blocks nothing.",
-        BLOCK_SHEET to "Apps here can't connect to anything while unbraid is connected: no connection, no lookup, on no route. Websites here can't be looked up or reached by name in apps that pass through unbraid. Paused or off, unbraid blocks nothing. Assign them in Apps.",
-    )
+    @Test fun blockNotesFollowTheLocalAndIncomingSwitches() {
+        val open = Prefs(lan = true, blockLan = false)
+        val local = " Some local addresses may bypass this block."
+        val incoming = " Some Tailscale devices may still connect. See Settings › Tailscale › Let devices reach this phone."
+        for (text in listOf(BLOCK_NOTE, BLOCK_SHEET)) {
+            assertTrue("internet" in text)
+            assertEquals(text, blockNote(text, false, Prefs(), false))
+            assertEquals(text, blockNote(text, false, open.copy(lan = false), false))
+            assertEquals(text + local, blockNote(text, false, open, false))
+            assertEquals(text + local + incoming, blockNote(text, true, open, false))
+            assertEquals(text + incoming, blockNote(text, true, open, true))
+        }
+    }
 
-    /** Word for word as in 3.7.4. */
-    @Test fun blockReadsAsBeforeWhileTheSwitchIsOff() = blockTexts.forEach { (text, before) -> assertEquals(before, blockNote(text, inbound = false)) }
-
-    @Test fun blockNamesItsExceptionWhileTheSwitchIsOn() = blockTexts.forEach { (text, before) ->
-        assertEquals("$before Block has one exception while Let devices reach this phone is on: see its help in Settings, Tailscale.", blockNote(text, inbound = true))
+    @Test fun localSwitchExplainsTheAndroidSetting() {
+        assertEquals("Blocked apps may still reach devices on your Wi-Fi.", blockLanSub(false, false))
+        assertEquals("Android's Block connections without VPN is on. Blocked apps still can't reach devices on your Wi-Fi.", blockLanSub(false, true))
+        assertEquals(blockLanSub(true, false), blockLanSub(true, true))
     }
 
     @Test fun thePowerTipCountsBlockAsProtection() {
-        val tip = tourBody(TourStop.Power, true, inbound = false)
+        val tip = tourBody(TourStop.Power, true)
         assertTrue(tip.contains("Block counts as protection"))
         assertTrue(tip.contains("everything on Direct and no home tunnel"))
     }
 
-    /** The tour's two sentences about Block: word for word as in 3.7.4, and not absolute while the switch is on. Its other stops never change. */
-    @Test fun theTourSaysAtAllOnlyWhileTheSwitchIsOff() {
-        val pick = "Tap any app to pick its route. Direct skips the VPN, Block gives it no connection"
-        for ((shown, before, after) in listOf(Triple(true, "", " Apps you move show on Routes."), Triple(false, "Show my apps lists them here. ", ""))) {
-            assertEquals("$before$pick at all.$after", tourBody(TourStop.AppsList, shown, inbound = false))
-            assertEquals("$before$pick.$after", tourBody(TourStop.AppsList, shown, inbound = true))
-        }
-        for (stop in TourStop.entries - TourStop.AppsList) for (shown in listOf(true, false)) for (on in listOf(true, false)) assertEquals(stop.body, tourBody(stop, shown, on))
+    @Test fun theTourDescribesInternetAccessBeforeAndAfterShowingApps() {
+        val pick = "Tap an app. Direct skips the VPN. Block stops internet access while connected."
+        assertEquals("$pick Apps you move show on Routes.", tourBody(TourStop.AppsList, true))
+        assertEquals("Show my apps lists them here. $pick", tourBody(TourStop.AppsList, false))
+        for (stop in TourStop.entries - TourStop.AppsList) for (shown in listOf(true, false)) assertEquals(stop.body, tourBody(stop, shown))
     }
 }

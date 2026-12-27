@@ -741,9 +741,9 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                         SheetNote("Always-on is set, so Android keeps $APP running; it can only be turned off there.")
                     } else SheetAction("Disconnect", Ink.bad) { act { ui.disconnect() } }
                 } else if (id == BLOCK) {
-                    SheetNote(blockNote(BLOCK_SHEET, ui.inbound.collectAsStateWithLifecycle().value.choice), sub = true)
+                    SheetNote(blockNote(BLOCK_SHEET, ui.inbound.collectAsStateWithLifecycle().value.choice, setup.prefs, vpn.lockdown), sub = true)
                     // Only where the local network bypasses the VPN is there something to choose (a setting of every profile).
-                    if (setup.prefs.lan) SheetSwitch(BLOCK_LAN, blockLanSub(setup.prefs.blockLan), setup.prefs.blockLan) { on -> ui.setPrefs { it.copy(blockLan = on) } }
+                    if (setup.prefs.lan) SheetSwitch(BLOCK_LAN, blockLanSub(setup.prefs.blockLan, vpn.lockdown), setup.prefs.blockLan) { on -> ui.setPrefs { it.copy(blockLan = on) } }
                 } else if (id == DIRECT) {
                     SheetNote("Apps here skip the VPN. Assign them in Apps.", sub = true)
                     if (shown.defaultRoute != DIRECT) SheetAction("Make default") { act { makeDefault(DIRECT) } }
@@ -1115,7 +1115,7 @@ private fun RouteRow(
     val where = @Composable { end: Boolean ->
         Text(route?.name ?: if (blocked) "Block" else "Direct", style = Type.title, color = Ink.text, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null)
         val routes = setup.routes
-        PlaceLine(meta ?: (route?.let { place(it, live, routes) } ?: if (blocked) "No traffic" else "Skips the VPN"), route?.let { viaTag(it, routes) }, route?.let { viaSpoken(it, routes) }.orEmpty(), if (stacked) (if (full) Int.MAX_VALUE else 2) else 1, end,
+        PlaceLine(meta ?: (route?.let { place(it, live, routes) } ?: if (blocked) "No internet" else "Skips the VPN"), route?.let { viaTag(it, routes) }, route?.let { viaSpoken(it, routes) }.orEmpty(), if (stacked) (if (full) Int.MAX_VALUE else 2) else 1, end,
             // A Via the route can't use (its entry changed, say) blocks it: the tag turns red, as for a removed entry.
             broken = route?.let { setup.viaProblem(it) } != null)
         // The server it exits through, under the place it reads beside.
