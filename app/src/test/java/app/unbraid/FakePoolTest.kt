@@ -748,7 +748,9 @@ class FakePoolTest {
         // Nor does a refused edit keep NetBird networks reported since out of the engine that stays.
         assertTrue(vpn.contains("!== it } == true || staleNb() || movedNb() ||"))
         // A NetBird account gone since is applied at once, not once another route's provider answers.
-        assertTrue(vpn.contains("val stopNow = staleNb() ||"))
+        assertTrue(vpn.contains("val stopNow = staleNb() || nbChanged ||"))
+        // So are the names NetBird answers, also while no network of it is known yet.
+        assertTrue(vpn.contains("Compiler.nbDomains(it.setup.home) != Compiler.nbDomains(setup.home)"))
         // An app whose lookup fails stays inside, at a start and on a restore alike; it costs no other app its own.
         assertTrue(vpn.contains("catch (e: RuntimeException) { null }"))
         assertTrue(vpn.contains("restoreLastGood(srv, Compiler.nextBlock(last, false).takeIf { !gone }, gone, move = true)"))

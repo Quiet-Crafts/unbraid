@@ -1504,7 +1504,11 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             // And a browser let out for a sign-in that is over: back on its route now, whatever another route waits for.
             // And Tailscale, turned off or signed out of: its node is let go at once.
             // And a NetBird account signed out of or replaced: its engine never serves the home network meanwhile.
-            val stopNow = staleNb() || movedNb() || socksChanged || lastInput?.tsLoginApp != letOutNow() || lastInput?.setup?.tailscale == true && !setup.tailscale || ready.blocked.any { (id, e) -> (e is AuthException || e is LinkPicker.Unsuited) && id in links } ||
+            // And its networks, new or gone, also with Reach turned on or off.
+            val nbChanged = lastInput?.let {
+                Compiler.nbHome(it.setup, it.nbNets) != Compiler.nbHome(setup, nbMap(setup)) || Compiler.nbDomains(it.setup.home) != Compiler.nbDomains(setup.home)
+            } == true
+            val stopNow = staleNb() || nbChanged || socksChanged || lastInput?.tsLoginApp != letOutNow() || lastInput?.setup?.tailscale == true && !setup.tailscale || ready.blocked.any { (id, e) -> (e is AuthException || e is LinkPicker.Unsuited) && id in links } ||
                 ready.blocked.keys.any { id -> setup.route(id)?.via != null && (id in links || applied?.let { LinkPicker.movedOnto(it, setup, id) } == true) } ||
                 ready.blocked.keys.any { id -> applied?.let { LinkPicker.movedOntoDisguised(it, setup, id) } == true } ||
                 links.keys.any { id -> setup.route(id)?.via != applied?.route(id)?.via || plain(setup, id) } ||
