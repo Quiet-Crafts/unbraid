@@ -583,7 +583,7 @@ internal fun routeTiles(setup: Setup, offered: List<Route>) = offered.sortedByDe
         Ink.route(it.hue), sub = it.source.takeIf { s -> s != it.name }, wrap = it.loc.pinCity != null)
 } + Tile(DIRECT, "Direct", Icons.direct, Ink.direct, tinted = false) + Tile(BLOCK, "Block", Icons.block, Ink.bad, tinted = false, sub = "No internet")
 
-private fun Setup.appChoice(id: String): String {
+internal fun Setup.appChoice(id: String): String {
     if (id == DIRECT) return "Direct"
     if (id == BLOCK) return "Block"
     if (id.isEmpty()) return "Not set"

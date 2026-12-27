@@ -8,6 +8,7 @@ import app.unbraid.data.Setup
 import app.unbraid.data.SiteImport
 import app.unbraid.data.Sites
 import app.unbraid.data.VERSION
+import app.unbraid.ui.blockPreview
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -47,6 +48,7 @@ class SiteImportTest {
         assertEquals(setOf("a.example", "b.example", "c.example", "d.example"), list.names)
         assertEquals(setOf("vpn.example"), list.listed)
         assertEquals(listOf(2 to "single", 2 to "bad.example##.ad", 3 to "e.example f.example"), list.skipped.map { it.line to it.text })
+        assertEquals("4 new blocks · 0 already blocked · 1 keeps its existing rule · 3 skipped", blockPreview(list, saved.viewAs("Trip")).first)
     }
 
     @Test fun capCountsUtf8BytesAndNeverKeepsAPrefix() {
@@ -61,6 +63,24 @@ class SiteImportTest {
     private val saved = Setup(profile = "Home", profiles = listOf(Profile("Home", DIRECT), Profile("Trip", DIRECT, sites = existing)))
     private val preview = SiteImport.parse("www.vpn.example\nvpn.example\ndirect.example\nold.example\na.example\nb.example", existing)!!
     private val batch = SiteImport.Batch("Trip", preview.names)
+
+    @Test fun thePreviewSeparatesBlocksFromRulesKeptInTheViewedProfile() {
+        val (summary, kept) = blockPreview(preview, saved.viewAs("Trip"))
+        assertEquals("2 new blocks · 1 already blocked · 2 keep their existing rules · 0 skipped", summary)
+        assertEquals(listOf("vpn.example · Route Netherlands unchanged", "direct.example · Direct unchanged"), kept)
+    }
+
+    @Test fun anAllExistingListShowsUpToThreeExactExceptionsEvenUnderABlock() {
+        val sites = existing + mapOf("news.old.example" to DIRECT, "xn--mnchen-3ya.de" to DIRECT)
+        val setup = Setup(sites = sites)
+        val list = SiteImport.parse("old.example\nnews.old.example\nmünchen.de\nvpn.example\ndirect.example", sites)!!
+        assertTrue(list.names.isEmpty())
+        val (summary, kept) = blockPreview(list, setup)
+        assertEquals("0 new blocks · 1 already blocked · 4 keep their existing rules · 0 skipped", summary)
+        assertEquals(listOf("news.old.example · Direct unchanged", "münchen.de (xn--mnchen-3ya.de) · Direct unchanged", "vpn.example · Route Netherlands unchanged"), kept)
+        val child = SiteImport.parse("new.old.example", sites)!!
+        assertEquals("1 new block · 0 already blocked · 0 skipped" to emptyList<String>(), blockPreview(child, setup))
+    }
 
     @Test fun oneEditOfAnInactiveProfileKeepsEveryExistingRoute() {
         assertEquals(existing.keys, preview.listed)

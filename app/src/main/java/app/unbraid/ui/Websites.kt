@@ -234,6 +234,18 @@ internal fun AddSiteBar(ui: Ui, setup: Setup, profile: String?, onAdd: () -> Uni
 
 private fun siteCount(n: Int) = if (n == 1) "1 website" else "${String.format(java.util.Locale.ROOT, "%,d", n)} websites"
 
+internal fun blockPreview(list: SiteImport.Preview, setup: Setup): Pair<String, List<String>> {
+    val (blocked, kept) = list.listed.partition { setup.sites[it] == BLOCK }
+    val additions = if (list.names.size == 1) "1 new block" else "${list.names.size} new blocks"
+    val rules = when (kept.size) {
+        0 -> ""
+        1 -> " · 1 keeps its existing rule"
+        else -> " · ${kept.size} keep their existing rules"
+    }
+    val summary = "$additions · ${blocked.size} already blocked$rules · ${list.skipped.size} skipped"
+    return summary to kept.take(3).map { "${Sites.shown(it)} · ${setup.appChoice(setup.sites.getValue(it))} unchanged" }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ImportSiteSheet(ui: Ui, setup: Setup, profile: String?, onDismiss: () -> Unit) {
@@ -284,8 +296,9 @@ private fun ImportSiteSheet(ui: Ui, setup: Setup, profile: String?, onDismiss: (
             )
             Secondary("Open file", { context.openSystemScreen(NO_FILE_PICKER) { pick.launch(arrayOf("text/*", "application/octet-stream")) } }, enabled = !reading)
             preview?.let { list ->
-                val action = if (names.size > room) "${siteCount(names.size)} to block" else "${siteCount(names.size)} will be blocked"
-                Text("$action · ${list.listed.size} already listed · ${list.skipped.size} skipped", style = Type.sub)
+                val (summary, kept) = remember(list, setup) { blockPreview(list, setup) }
+                Text(summary, style = Type.sub)
+                kept.forEach { Text(it, style = Type.caption, color = Ink.dim) }
                 list.skipped.take(3).forEach {
                     Text("Line ${it.line}: ${shortName(it.text)} · ${it.reason}", style = Type.caption, color = Ink.dim)
                 }
