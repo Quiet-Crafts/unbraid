@@ -15,7 +15,11 @@ import app.unbraid.data.Socks5Profile
 import app.unbraid.data.SsProfile
 import app.unbraid.data.WgPeer
 import app.unbraid.support.Report
+import app.unbraid.ui.exitChecks
 import app.unbraid.vpn.AfterUpdate
+import app.unbraid.vpn.Compiler
+import app.unbraid.vpn.ExitReport
+import app.unbraid.vpn.TsNode
 import app.unbraid.vpn.VpnState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -135,6 +139,31 @@ class ReportTest {
         val other = report(Location(protocol = "unknown_tech"))
         assertTrue(other.contains("NordVPN unknown protocol"))
         assertFalse(other.contains("unknown_tech"))
+    }
+
+    @Test fun onlyACurrentExitCheckCountsAndOnlyItsOutcomeIsShown() {
+        val s = setup.copy(defaultRoute = "e", apps = emptyMap())
+        val node = TsNode("SECRET-NAME", "100.64.1.9", online = true)
+        val server = Server(node.name, node.ip, node.ip, "", 0)
+        val live = vpn.copy(tsState = "Running", tsRouting = Compiler.TailscaleRouting(node.ip, setOf("e")),
+            tsExitNodes = listOf(node), servers = mapOf("e" to server))
+        val seen = ExitReport("203.0.113.77", 123L, live.engine, server, 4L)
+        fun check(label: String, state: VpnState = live, sample: ExitReport? = seen) {
+            val samples = if (sample == null) emptyMap() else mapOf("e" to sample)
+            val text = Report.build("1", "foss", "17", "Phone", s, state, s, 20, exits = exitChecks(state, s, 4L, samples))
+            assertTrue(text.contains("Tailscale exit, n/a, $label,"))
+            for (secret in secrets) assertFalse(text.contains(secret, ignoreCase = true))
+        }
+        check("address seen")
+        check("unchecked", sample = null)
+        check("unchecked", sample = seen.copy(engine = live.engine + 1))
+        check("unchecked", sample = seen.copy(net = 5L))
+        check("unchecked", sample = seen.copy(server = null))
+        check("last check failed", sample = seen.copy(ip = null))
+        check("offline", live.copy(tsExitNodes = listOf(node.copy(online = false))))
+        check("withdrawn", live.copy(tsExitNodes = emptyList()))
+        check("stalled", live.copy(stalled = setOf("e")))
+        check("no tunnel", live.copy(servers = emptyMap()))
     }
 
     @Test fun anAutomaticStartFailureHasAFixedReasonUntilTheNextStart() {

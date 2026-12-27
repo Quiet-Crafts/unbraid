@@ -36,13 +36,19 @@ object Report {
 
     private fun on(b: Boolean) = if (b) "on" else "off"
 
+    enum class Exit(val label: String) {
+        Offline("offline"), Withdrawn("withdrawn"), Stalled("stalled"), NotAnswering("not answering"),
+        Seen("address seen"), Failed("last check failed"), Unchecked("unchecked"),
+    }
+
     /**
      * [setup] is what the user has now, [running] what the engine runs (null = not running); the report describes the
      * running one and says when they differ. [installed] is how many apps are known, null until the user allowed reading them.
      * Count [verifiedApps] as installed, but compare the saved choices when looking for unapplied edits.
      */
     fun build(app: String, flavor: String, android: String, device: String, setup: Setup, vpn: VpnState, running: Setup?, installed: Int?,
-              verifiedApps: Map<String, String>? = null, nearby: Boolean? = null, blockedKin: Set<String> = emptySet()): String {
+              verifiedApps: Map<String, String>? = null, nearby: Boolean? = null, exits: Map<String, Exit> = emptyMap(),
+              blockedKin: Set<String> = emptySet()): String {
         val s = if (running != null && verifiedApps != null) running.copy(apps = verifiedApps) else running ?: setup
         val held = if (running == null) 0 else s.apps.count { (pkg, id) -> id == BLOCK && running.apps[pkg] != BLOCK }
         // Websites whose rule applies in what runs: a saved one a lookup rule answers first carries nothing.
@@ -58,7 +64,7 @@ object Report {
                 vpn.phase == VpnState.Phase.On && r.id in used && r.id !in vpn.servers -> "no tunnel"
                 r.id in vpn.notAnswering -> "not answering"
                 r.id in vpn.dropping -> "dropping"
-                r.id in used -> "active"
+                r.id in used -> exits[r.id]?.label ?: "active"
                 else -> "unused"
             }
             val place = if (r.imported) "n/a" else r.loc.countryCode?.takeIf(code::matches)?.uppercase() ?: "unknown"

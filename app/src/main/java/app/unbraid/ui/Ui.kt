@@ -116,6 +116,24 @@ internal fun recoveredExit(before: Health.Passed?, now: Health.Passed?, exits: M
     before != null && now != null && before.engine == now.engine && before.net == now.net &&
         now.routes.any { (id, route) -> before.failed[id] == route && exits[id]?.ip == null }
 
+/** Report what the last exit check found, only for the tunnel and network it checked. */
+internal fun exitChecks(vpn: VpnState, running: Setup?, net: Long?, samples: Map<String, app.unbraid.vpn.ExitReport>): Map<String, Report.Exit> {
+    if (vpn.phase != VpnState.Phase.On || running == null) return emptyMap()
+    val failed = mullvadFailures(vpn, running, net)
+    return running.activeRoutes.associate { r ->
+        val sample = currentExitReport(samples[r.id], vpn, r.id, net, hidden = false)
+        r.id to when {
+            exitGone(vpn, r) != null -> Report.Exit.Withdrawn
+            exitDown(vpn, r) -> Report.Exit.Offline
+            r.id in vpn.stalled -> Report.Exit.Stalled
+            r.id in failed -> Report.Exit.NotAnswering
+            sample == null -> Report.Exit.Unchecked
+            sample.ip == null -> Report.Exit.Failed
+            else -> Report.Exit.Seen
+        }
+    }
+}
+
 /** A provider's server list being fetched, or why the last fetch failed. None: no fetch under way, the list shown is the latest. */
 sealed interface Fetch {
     object Loading : Fetch
@@ -617,11 +635,14 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     /** Puts the report for a bug report on the clipboard, marked sensitive so Android hides its preview. */
     fun copyReport() {
+        val state = vpn.value
+        val running = UnbraidVpn.running
         val rules = UnbraidVpn.runningApps
         val text = Report.build(
             BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")", BuildConfig.FLAVOR, android.os.Build.VERSION.RELEASE, android.os.Build.MODEL,
-            setup.value, vpn.value, UnbraidVpn.running, apps.value.size.takeIf { disclosed.value }, rules?.first, blockedKin = rules?.second.orEmpty(),
+            setup.value, state, running, apps.value.size.takeIf { disclosed.value }, rules?.first, blockedKin = rules?.second.orEmpty(),
             nearby = if (android.os.Build.VERSION.SDK_INT >= 37) getApplication<Application>().checkSelfPermission(LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED else null,
+            exits = exitChecks(state, running, AutoSwitch.net.value?.id, exits.value),
         )
         val clip = android.content.ClipData.newPlainText("unbraid report", text)
         clip.description.extras = android.os.PersistableBundle().apply { putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true) }
