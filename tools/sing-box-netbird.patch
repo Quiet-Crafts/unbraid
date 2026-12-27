@@ -33,10 +33,10 @@ index d42e5d9..d99c29c 100644
  	case TypeCloudflared:
 diff --git a/experimental/libbox/netbird.go b/experimental/libbox/netbird.go
 new file mode 100644
-index 0000000..31ced3a
+index 0000000..2008181
 --- /dev/null
 +++ b/experimental/libbox/netbird.go
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,68 @@
 +package libbox
 +
 +import (
@@ -53,9 +53,17 @@ index 0000000..31ced3a
 +	return netbird.StatusJSON()
 +}
 +
-+// NetbirdNetworkChanged tells the running NetBird endpoint that the phone moved to another network on the same
-+// interface, which the engine itself isn't told of.
-+func NetbirdNetworkChanged() {
++// NetworkChanged handles a new network on the same interface. Keep established
++// connections and look up names again, even when NetBird isn't running.
++func NetworkChanged(listener InterfaceUpdateListener) {
++	if m, ok := listener.(*platformDefaultInterfaceMonitor); ok {
++		m.defaultInterfaceAccess.Lock()
++		manager := m.manager
++		m.defaultInterfaceAccess.Unlock()
++		if retiring, ok := manager.(interface{ RetireDNSAnswers() }); ok {
++			retiring.RetireDNSAnswers()
++		}
++	}
 +	netbird.NetworkChanged()
 +}
 +
@@ -96,6 +104,116 @@ index 0000000..31ced3a
 +// NetbirdSignOut removes this device from its management server.
 +func NetbirdSignOut(managementURL string, privateKey string) error {
 +	return embed.SignOut(context.Background(), managementURL, privateKey)
++}
+diff --git a/experimental/libbox/network_changed_test.go b/experimental/libbox/network_changed_test.go
+new file mode 100644
+index 0000000..f22f0f1
+--- /dev/null
++++ b/experimental/libbox/network_changed_test.go
+@@ -0,0 +1,104 @@
++package libbox
++
++import (
++	"context"
++	"net"
++	"net/netip"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/dns"
++	"github.com/sagernet/sing/service"
++
++	mDNS "github.com/miekg/dns"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++type wifiDNS struct {
++	adapter.DNSTransport
++	address netip.Addr
++	release chan struct{}
++	calls   int
++}
++
++func (d *wifiDNS) Tag() string           { return "local" }
++func (d *wifiDNS) Type() string          { return "local" }
++func (d *wifiDNS) Environment() []string { return nil }
++
++func (d *wifiDNS) Exchange(_ context.Context, msg *mDNS.Msg) (*mDNS.Msg, error) {
++	d.calls++
++	if d.release != nil {
++		<-d.release
++	}
++	if !d.address.IsValid() {
++		reply := dns.FixedResponseStatus(msg, mDNS.RcodeNameError)
++		reply.Ns = []mDNS.RR{&mDNS.SOA{Hdr: mDNS.RR_Header{Name: "lan.", Rrtype: mDNS.TypeSOA, Class: mDNS.ClassINET, Ttl: 300}, Minttl: 300}}
++		return reply, nil
++	}
++	return dns.FixedResponse(msg.Id, msg.Question[0], []netip.Addr{d.address}, 300), nil
++}
++
++func TestLocalNamesOnNewWiFi(t *testing.T) {
++	server, platform := newRetainingServer(t)
++	require.NoError(t, server.StartOrReloadService(`{
++		"dns":{"reverse_mapping":true,"optimistic":{"enabled":true},
++			"servers":[{"type":"hosts","tag":"hosts"},{"type":"fakeip","tag":"fake","inet4_range":"198.18.0.0/18"}]},
++		"route":{"auto_detect_interface":true},
++		"experimental":{"cache_file":{"enabled":true,"store_fakeip":true}}
++	}`, &OverrideOptions{}))
++	require.Len(t, platform.listeners, 1)
++	ctx := server.Instance().Context()
++	router := service.FromContext[adapter.DNSRouter](ctx)
++	pipe, peer := net.Pipe()
++	defer peer.Close()
++	conn := service.FromContext[adapter.ConnectionManager](ctx).TrackConn(pipe)
++	defer conn.Close()
++	cache := service.FromContext[adapter.CacheFile](ctx)
++	require.False(t, cache.StoreDNS())
++	store := service.FromContext[adapter.DNSTransportManager](ctx).FakeIP().Store()
++	standIn, err := store.Create("app.example", false)
++	require.NoError(t, err)
++
++	synctest.Test(t, func(t *testing.T) {
++		ask := func(name string, server *wifiDNS) netip.Addr {
++			t.Helper()
++			reply, err := router.Exchange(ctx, new(mDNS.Msg).SetQuestion(name, mDNS.TypeA), adapter.DNSQueryOptions{Transport: server})
++			require.NoError(t, err)
++			if reply.Rcode == mDNS.RcodeNameError {
++				return netip.Addr{}
++			}
++			return dns.MessageToAddresses(reply)[0]
++		}
++		first := &wifiDNS{address: netip.MustParseAddr("192.0.2.1")}
++		next := &wifiDNS{address: first.address.Next()}
++		refresh := &wifiDNS{address: first.address, release: make(chan struct{})}
++		require.Equal(t, first.address, ask("busy.lan.", first))
++		time.Sleep(301 * time.Second)
++		require.Equal(t, first.address, ask("busy.lan.", refresh))
++		synctest.Wait()
++		require.Equal(t, 1, refresh.calls)
++		require.Equal(t, first.address, ask("printer.lan.", first))
++		require.False(t, ask("scanner.lan.", &wifiDNS{}).IsValid())
++		require.False(t, ask("scanner.lan.", next).IsValid())
++		_, found := router.LookupReverseMapping(first.address)
++		require.True(t, found)
++
++		NetworkChanged(platform.listeners[0])
++		_, found = router.LookupReverseMapping(first.address)
++		assert.False(t, found)
++		for _, name := range []string{"printer.lan.", "scanner.lan.", "busy.lan."} {
++			assert.Equal(t, next.address, ask(name, next), name)
++		}
++		close(refresh.release)
++		synctest.Wait()
++		require.Equal(t, next.address, ask("busy.lan.", next))
++		require.Equal(t, 3, next.calls)
++	})
++	require.NoError(t, conn.SetDeadline(time.Time{}))
++	name, found := cache.FakeIPLoad(standIn)
++	require.True(t, found)
++	require.Equal(t, "app.example", name)
 +}
 diff --git a/experimental/libbox/netbird_test.go b/experimental/libbox/netbird_test.go
 new file mode 100644

@@ -185,8 +185,8 @@ class NetMonitor(private val cm: ConnectivityManager) : ConnectivityManager.Netw
         val l = listener.get() ?: return
         val sent = pusher.push(force) { l.updateDefaultInterface(it.first, it.second, false, false) }
         if (!force && (validated || netMoved(sent, was, now))) onChange?.invoke()
-        // The engine isn't told of another network on the same interface; NetBird's connections redial on it at once.
-        if (sent == null && netMoved(null, was, now)) runCatching { Libbox.netbirdNetworkChanged() }
+        // Another Wi-Fi on the same interface: look up names again and wake NetBird without resetting connections.
+        if (sent == null && netMoved(null, was, now)) runCatching { Libbox.networkChanged(l) }
     }
 }
 
@@ -259,7 +259,7 @@ internal fun gainedValidation(was: Long?, now: Long, before: Boolean?, after: Bo
 /**
  * Whether a push is a move that may fix blocked routes ([NetMonitor.onChange]): another interface the engine was handed
  * ([sent], never none), or another network straight after one on the same interface ([was] → [now], Android's handles),
- * which the engine isn't told of again: another Wi-Fi on wlan0. A network after none gets its interface handed over.
+ * such as another Wi-Fi on wlan0. A network after none gets its interface handed over.
  */
 internal fun netMoved(sent: Pair<String, Int>?, was: Long?, now: Long?) = if (sent != null) sent.second >= 0 else was != null && now != null && now != was
 

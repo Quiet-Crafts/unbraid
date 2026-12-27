@@ -102,7 +102,7 @@ class NetPushTest {
         network = wlan
         assertTrue(netMoved(pusher.push(force = false) { sent += it }, was = null, now = 103L))
         val src = java.io.File("src/main/java/app/unbraid/vpn/Net.kt").readText()
-        // NetBird is told of it on its own: the engine isn't.
-        assertTrue(src.contains("if (sent == null && netMoved(null, was, now)) runCatching { Libbox.netbirdNetworkChanged() }"))
+        // The same listener gets the new network for DNS and NetBird, even when no route needs a retry.
+        assertTrue(src.contains("if (sent == null && netMoved(null, was, now)) runCatching { Libbox.networkChanged(l) }"))
     }
 }

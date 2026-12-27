@@ -1,0 +1,20 @@
+diff --git a/route/network_environment.go b/route/network_environment.go
+index e800099..df313a3 100644
+--- a/route/network_environment.go
++++ b/route/network_environment.go
+@@ -100,10 +100,14 @@ func (r *NetworkManager) updateNetworkEnvironment() {
+ 	if len(options) > 0 {
+ 		r.logger.Info("updated network environment: ", strings.Join(options, ", "))
+ 	}
++	r.RetireDNSAnswers()
++	r.FlushSystemDNSCache()
++}
++
++func (r *NetworkManager) RetireDNSAnswers() {
+ 	if retiring, ok := r.router.(interface{ RetireDNSAnswers() }); ok {
+ 		retiring.RetireDNSAnswers()
+ 	}
+-	r.FlushSystemDNSCache()
+ }
+ 
+ func formatEnvironmentValues(values []string) string {
