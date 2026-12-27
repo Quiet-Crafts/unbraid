@@ -279,15 +279,28 @@ object Compiler {
      * [i]'s setup as compiled, its proxy policy, and the routes that get no tunnel. An app on Direct kept inside for another
      * app of its user id ([Input.blockedKin]) has no rule of its own, filtered or not: the engine knows the user id, not
      * which of its apps asked, so its rule would take the other app Direct too. Blocked routes ([Input.blocked], a proxy that
-     * can't be used and the routes riding it) get no tunnel, DNS server or probe; their apps still match, to be refused.
+     * can't be used and the routes riding it, an exit whose node isn't the one used: [otherNodes]) get no tunnel, DNS server or probe; their apps still match, to be refused.
      */
     private fun tunnels(i: Input): Triple<Setup, SocksPolicy, Set<String>> {
         val s = i.setup.let { it.copy(apps = it.apps.filter { (p, r) -> r != DIRECT || p !in i.blockedKin }) }
         val socksIds = s.routes.mapNotNull { route -> route.id.takeIf { route.socks5 != null } }.toSet()
-        if (socksIds.isEmpty()) return Triple(s, SocksPolicy(), i.blocked)
+        val without = i.blocked + otherNodes(s).keys
+        if (socksIds.isEmpty()) return Triple(s, SocksPolicy(), without)
         val socks = socksPolicy(i, s.activeRoutes)
-        return Triple(s, socks, i.blocked + socks.unavailable + s.activeRoutes.mapNotNull { route -> route.id.takeIf { route.via in socksIds } })
+        return Triple(s, socks, without + socks.unavailable + s.activeRoutes.mapNotNull { route -> route.id.takeIf { route.via in socksIds } })
     }
+
+    /**
+     * Active exit routes left without their node, each with the route whose node is used instead: Tailscale and NetBird have
+     * one exit node at a time. The default route's comes first, then the first route's; the others are blocked, never sent
+     * out through it. From the setup alone, so [LinkPicker] and the compiler always choose the same.
+     */
+    fun otherNodes(s: Setup): Map<String, Route> = listOf<(Route) -> String?>({ it.tsExit }, { it.nbExit }).flatMap { node ->
+        val exits = s.activeRoutes.filter { node(it) != null }
+        val able = exits.filter { s.viaProblem(it) == null }.ifEmpty { exits }
+        val used = able.firstOrNull { it.id == s.defaultRoute } ?: able.firstOrNull()
+        exits.filter { node(it) != used?.let(node) }.map { it.id to used!! }
+    }.toMap()
 
     /** Routes [i] compiles with no tunnel, as the compiler refuses them: blocked, missing and Block. */
     fun refused(i: Input) = tunnels(i).let { (s, _, blocked) -> blocked + missing(s) + BLOCK }
@@ -316,9 +329,6 @@ object Compiler {
 
     private fun tailscaleRouting(setup: Setup, active: List<Route>): TailscaleRouting? {
         val exits = active.filter { it.tsExit != null }
-        require(exits.map { it.tsExit }.distinct().size <= 1) {
-            "Tailscale allows one exit node at a time. Use the same node for every Tailscale route."
-        }
         if (!setup.home.tailscale && exits.isEmpty()) return null
         return TailscaleRouting(exits.firstOrNull()?.tsExit, exits.mapTo(linkedSetOf()) { it.id })
     }
@@ -352,7 +362,6 @@ object Compiler {
         // Its own app is an exception inside the tunnel: what Android can't name the app of may be that app's, and would loop.
         val socksDefault = s.defaultRoute in socksIds
         val tailscale = tailscaleRouting(s, active)
-        require(active.mapNotNull { it.nbExit }.distinct().size <= 1) { "NetBird uses one exit node at a time. Use the same node for every NetBird route." }
         // Tailscale-exit routes have no tunnel of their own: they ride the Tailscale endpoint, whose exit node is set below.
         // Routes that resolve to the same server with the same credentials share one tunnel: two with one key would fight over it.
         val shared = shared(s, i.links, blocked, activeRoutes)
