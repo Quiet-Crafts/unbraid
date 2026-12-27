@@ -197,6 +197,14 @@ class NbStatusTest {
         assertEquals(listOf(TsDnsRoute("*.dev.example", emptyList()), TsDnsRoute("app.example", emptyList())), s.dnsRoutes)
     }
 
+    /** A restored backup may hold a server that was never typed in here: nothing is sent to it over plain HTTP. */
+    @Test fun aSignInNeverGoesOverPlainHttp() {
+        for (bad in listOf("http://nb.example.org", "nb.example.org", "")) assertEquals(bad, false, NbSignIn.refused(bad) == null)
+        for (good in listOf(NbSignIn.CLOUD, "https://nb.example.org:8443", "HTTPS://nb.example.org/")) assertNull(good, NbSignIn.refused(good))
+        val start = java.io.File("src/main/java/app/unbraid/vpn/NbSignIn.kt").readText().substringAfter("fun start() {")
+        assertEquals("checked before anything is sent", true, start.indexOf("refused(url)") in 0 until start.indexOf("run.run("))
+    }
+
     @Test fun itsServersAddressHasNoPath() {
         assertEquals("https://nb.example.org:8443", NbSignIn.server("https://nb.example.org:8443"))
         assertEquals("https://nb.example.org/", NbSignIn.server(" https://nb.example.org/ "))
