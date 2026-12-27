@@ -51,6 +51,15 @@ class StatsFixesTest {
         } finally { all.value = previous; ndt.set(null, saved) }
     }
 
+    @Test fun dailyMaintenanceFollowsLocalMidnight() {
+        val zone = java.time.ZoneId.of("America/New_York")
+        val spring = LocalDate.parse("2026-03-08").atStartOfDay(zone)
+        val fall = LocalDate.parse("2026-11-01").atStartOfDay(zone)
+        assertEquals(23 * 3_600_000L, Stats.untilMidnight(spring))
+        assertEquals(25 * 3_600_000L, Stats.untilMidnight(fall))
+        assertEquals(1L, Stats.untilMidnight(spring.minusNanos(1)))
+    }
+
     @Test fun failedCloseKeepsTheEndAtDisconnectOrPause() {
         val sessions = Stats.Sessions()
         val saved = mutableListOf<Triple<Long, Long, Boolean>>()

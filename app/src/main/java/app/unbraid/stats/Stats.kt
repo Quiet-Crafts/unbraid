@@ -27,6 +27,7 @@ import io.nekohasekai.libbox.OutboundGroupItemIterator
 import io.nekohasekai.libbox.OutboundGroupIterator
 import io.nekohasekai.libbox.StatusMessage
 import io.nekohasekai.libbox.StringIterator
+import java.time.ZonedDateTime
 import java.util.TimeZone
 import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
@@ -62,7 +63,16 @@ object Stats {
     internal fun post(f: () -> Unit) = worker.execute { runCatching(f).onFailure { Log.w("Unbraid", "stats: ${it.javaClass.simpleName}") } }
 
     /** Also when recording is off: what was kept goes when the consent text says, not only when Stats is used. */
-    fun init(context: Context) { ctx = context.applicationContext; maintain() }
+    fun init(context: Context) { ctx = context.applicationContext; dailyMaintenance() }
+
+    private fun dailyMaintenance() {
+        maintain()
+        worker.schedule(Runnable(::dailyMaintenance), untilMidnight(ZonedDateTime.now()), java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
+
+    /** Recalculate each night: the next local day can be shorter or longer than 24 hours. */
+    internal fun untilMidnight(now: ZonedDateTime) =
+        now.toLocalDate().plusDays(1).atStartOfDay(now.zone).toInstant().toEpochMilli() - now.toInstant().toEpochMilli()
 
     /** Retention, once a day (the app start and every return to the app ask; a long-running process keeps asking). */
     fun maintain() = post { maybePrune() }
@@ -242,7 +252,7 @@ object Stats {
         val today = dayOf(now)
         val d = db
         d.execSQL("DELETE FROM hourly WHERE h < ?", arrayOf<Any>((today - 8) * 24))
-        listOf("daily", "server").forEach { d.execSQL("DELETE FROM $it WHERE d < ?", arrayOf<Any>(today - 400)) }
+        listOf("daily", "server").forEach { d.execSQL("DELETE FROM $it WHERE d < ?", arrayOf<Any>(today - 399)) }
         d.execSQL("DELETE FROM peak") // speeds seen in use, no longer kept (the table stays for older databases)
         d.execSQL("DELETE FROM span WHERE start < ?", arrayOf<Any>(now - 400 * 24 * HOUR))
         // The last 100 tests, a combined run counting once and kept or dropped whole.
