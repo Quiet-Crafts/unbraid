@@ -16,6 +16,7 @@ import app.unbraid.ui.heatSummary
 import app.unbraid.ui.historySummary
 import app.unbraid.ui.liveSummary
 import app.unbraid.ui.meteredEstimate
+import app.unbraid.ui.tunnelIds
 import app.unbraid.ui.weekSummary
 import app.unbraid.vpn.VpnState.Phase
 import java.time.LocalDate
@@ -153,6 +154,14 @@ class StatsFixesTest {
         assertEquals(1, app.unbraid.ui.failedRunCount(listOf(legs[0].copy(ran = true, down = 100L), legs[1].copy(error = "Stopped"))))
         assertEquals(1, app.unbraid.ui.failedRunCount(listOf(legs[0].copy(ping = app.unbraid.stats.Ndt7.Ping(3, 2, 4)))))
         assertEquals(1, app.unbraid.ui.failedRunCount(listOf(legs[0], legs[1].copy(ran = true, error = "Stopped")))) // a server link has no ping
+    }
+
+    @Test fun routesWithTrafficKeepTheirServerSharesAfterDisconnect() {
+        val old = "r1@old"
+        val usage = listOf(old, DIRECT, Stats.HOME).map { it to Stats.Bytes(0, 100_000_000) }
+        assertEquals(setOf(old), tunnelIds(emptyList(), emptySet(), usage))
+        assertEquals(setOf(old, "r1@new", "r2"), tunnelIds(listOf(old, "r1@new"), setOf(old, "r2"), usage))
+        assertTrue(tunnelIds(emptyList(), emptySet(), emptyList()).isEmpty())
     }
 
     @Test fun onlyFlowsNeedsInstalledAppLabels() {

@@ -984,12 +984,19 @@ private fun Legend2(t: String, paused: Boolean?) = Row(verticalAlignment = Align
     Text(t, style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim)
 }
 
+/** Keep server shares reachable after disconnect, even without a solo test. */
+internal fun tunnelIds(inUse: List<String>, tested: Set<String>, byExit: List<Pair<String, Stats.Bytes>>) = buildSet<String> {
+    addAll(inUse)
+    addAll(tested)
+    for ((id, _) in byExit) if (id != DIRECT && id != Stats.HOME) add(id)
+}
+
 @Composable
 private fun Tunnels(v: View, p: Period, periodPicker: LazyListScope.() -> Unit, go: (String?) -> Unit) {
-    // Every exit in use or tested: fastest download test first, the rest by name.
+    // Fastest download test first, the rest by name.
     val fastest = v::fastestDown
     val inUse = UnbraidVpn.running?.let { r -> UnbraidVpn.tags.keys.filter { it != DIRECT }.map { Stats.idOf(it, r) } }.orEmpty()
-    val ids = (inUse + v.tests.keys).distinct()
+    val ids = tunnelIds(inUse, v.tests.keys, v.byExit)
         .sortedWith(compareByDescending<String> { fastest(it) }.thenBy { v.exits[it]?.name ?: it })
     val top = ids.maxOfOrNull(fastest)?.coerceAtLeast(1) ?: 1
     val bestTest = v.tests.values.maxByOrNull { it.down }
