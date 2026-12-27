@@ -797,7 +797,7 @@ object Compiler {
                         // The provider's own multi-hop is one ordinary tunnel to the entry's server: no detour.
                         is WgLink -> add(wg(tag(r.id), l.peer, r.name, r.via?.takeIf { !r.viaNative }?.let { v -> shared[v] ?: error("${r.name}: its Via isn't connected") }))
                         // Keeps the pushed DNS if any route on this tunnel uses it, not only the route that owns it.
-                        is OvpnLink -> Manual.ovpnEndpoint(tag(r.id), l.profile).let { e -> add(if (active.any { tag(it.id) == tag(r.id) && (ovpnDns(it.id) || ovpnBoot(it.id)) }) openVpn(e) else e) }
+                        is OvpnLink -> Manual.ovpnEndpoint(tag(r.id), l.profile).resolveServer().let { e -> add(if (active.any { tag(it.id) == tag(r.id) && (ovpnDns(it.id) || ovpnBoot(it.id)) }) openVpn(e) else e) }
                         is Socks5Link, is SsLink, is TsLink, is NbLink -> Unit
                     }
                 }
@@ -836,7 +836,7 @@ object Compiler {
                 active.filter { shared[it.id] == "r-${it.id}" }.forEach { r -> (i.links[r.id] as? WgLink)?.peer?.vmess?.let { add(vmess(tag(r.id), it)) } }
                 active.filter { shared[it.id] == "r-${it.id}" }.forEach { r -> (i.links[r.id] as? WgLink)?.peer?.ss?.let { add(ss(tag(r.id), it)) } }
                 active.filter { shared[it.id] == "r-${it.id}" }.forEach { r -> (i.links[r.id] as? SsLink)?.let {
-                    add(Manual.ssOutbound(tag(r.id), it.profile).let { o -> if (tcpOnly(r.id)) JsonObject(o + ("network" to JsonPrimitive("tcp"))) else o })
+                    add(Manual.ssOutbound(tag(r.id), it.profile).resolveServer().let { o -> if (tcpOnly(r.id)) JsonObject(o + ("network" to JsonPrimitive("tcp"))) else o })
                 } }
                 active.forEach { r ->
                     if (i.links[r.id] is Socks5Link) i.socksBridges.getValue(r.id).let { bridge ->
@@ -1150,6 +1150,20 @@ object Compiler {
             ?: if (provider == "nord") NORD_DNS else "9.9.9.9"
     }
 
+    /** Only the server on the phone's network can use IPv6. App lookups and Via stay IPv4-only. */
+    private val SERVER_RESOLVER = obj("server" to "local", "strategy" to "prefer_ipv4")
+    private fun serverByName(host: String) = ':' !in host && ipv4(host) == null
+
+    /** One resolver per outbound, including OpenVPN profiles with several remotes. */
+    private fun JsonObject.resolveServer(): JsonObject {
+        fun needsResolver(remote: JsonObject) = when ((remote["network"] as? JsonPrimitive)?.content) {
+            "udp4", "tcp4" -> false
+            else -> serverByName((remote.getValue("server") as JsonPrimitive).content)
+        }
+        val needed = (this["servers"] as? JsonArray)?.any { needsResolver(it.jsonObject) } ?: needsResolver(this)
+        return if (needed) JsonObject(this + ("domain_resolver" to SERVER_RESOLVER)) else this
+    }
+
     /** The engine's error for a bad key quotes it, so every key is checked here and never named. */
     /** [detour]: the tunnel this one goes through (Via). */
     private fun wg(tag: String, p: WgPeer, name: String, detour: String? = null) = buildJsonObject {
@@ -1161,9 +1175,9 @@ object Compiler {
         if (p.junk > 0) put("junk", minOf(p.junk, 16))
         put("address", JsonArray(p.address.map(::JsonPrimitive)))
         put("private_key", p.privateKey)
+        val host = if (p.ss != null) "127.0.0.1" else p.endpoint.substringBeforeLast(':').removePrefix("[").removeSuffix("]")
         putJsonArray("peers") {
             add(buildJsonObject {
-                val host = if (p.ss != null) "127.0.0.1" else p.endpoint.substringBeforeLast(':').removePrefix("[").removeSuffix("]")
                 val port = p.endpoint.substringAfterLast(':').toIntOrNull()
                 // A Shadowsocks hop goes to the endpoint's own port: no hop reaches a default instead.
                 if (p.ss != null) require(port != null && port in 1..65535) { "$name: Invalid WireGuard port for its Shadowsocks hop" }
@@ -1179,7 +1193,8 @@ object Compiler {
         // A disguised tunnel goes through its V2Ray or Shadowsocks hop; Via with a disguise is refused before this ([LinkPicker]).
         require((p.vmess == null && p.ss == null) || detour == null) { "$name: Disguise doesn't work with Via yet" }
         require(p.vmess == null || p.ss == null) { "$name: A tunnel can't use two disguises" }
-        (p.ss?.let { "ss-$tag" } ?: p.vmess?.let { "v2-$tag" } ?: detour)?.let { put("detour", it) }
+        val via = p.ss?.let { "ss-$tag" } ?: p.vmess?.let { "v2-$tag" } ?: detour
+        if (via != null) put("detour", via) else if (serverByName(host)) put("domain_resolver", SERVER_RESOLVER)
     }
 
     /**

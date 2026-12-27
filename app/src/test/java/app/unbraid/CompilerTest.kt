@@ -1148,12 +1148,27 @@ class CompilerTest {
         assertFalse(compile(example.copy(prefs = Prefs(lan = false))).rules().any { it["outbound"]?.jsonPrimitive?.content == "direct" && it["ip_cidr"] != null })
     }
 
+    private val serverResolver = Json.parseToJsonElement("""{"server":"local","strategy":"prefer_ipv4"}""")
+
     @Test fun customWireGuardRoute() {
         val peer = WgConf.parse(FRITZ, "Home box")
         val s = example.copy(routes = example.routes + Route("w1", wg = peer, hue = 3), apps = example.apps + ("com.c" to "w1"))
         val ep = compile(s)["endpoints"]!!.jsonArray.map { it.jsonObject }.first { it["tag"]!!.jsonPrimitive.content == "r-w1" }
+        assertEquals(serverResolver, ep["domain_resolver"])
         assertEquals("abc.myfritz.net", ep["peers"]!!.jsonArray[0].jsonObject["address"]!!.jsonPrimitive.content)
         assertEquals(51820, ep["peers"]!!.jsonArray[0].jsonObject["port"]!!.jsonPrimitive.content.toInt())
+    }
+
+    @Test fun homePeerResolvesBothFamiliesWithoutChangingAppDns() {
+        val peer = WgConf.parse(FRITZ, "Home")
+        val c = compile(example.copy(home = Home(wg = peer)))
+        val endpoints = c["endpoints"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(listOf("home-wg"), endpoints.filter { "domain_resolver" in it }.map { it.str("tag") })
+        assertEquals(serverResolver, endpoints.single { it.str("tag") == "home-wg" }["domain_resolver"])
+        assertEquals("ipv4_only", c["dns"]!!.jsonObject.str("strategy"))
+        assertEquals("local", c["route"]!!.jsonObject.str("default_domain_resolver"))
+        val literal = compile(example.copy(home = Home(wg = peer.copy(endpoint = "[2001:db8::1]:51820"))))
+        assertTrue(literal["endpoints"]!!.jsonArray.none { "domain_resolver" in it.jsonObject })
     }
 
     @Test fun tailscaleExitRouteRidesTheTailscaleEndpoint() {
@@ -1474,6 +1489,7 @@ class CompilerTest {
         val eps = c["endpoints"]!!.jsonArray.map { it.jsonObject }.associateBy { it["tag"]!!.jsonPrimitive.content }
         assertEquals("r-a", eps.getValue("r-b")["detour"]!!.jsonPrimitive.content)
         assertNull(eps.getValue("r-a")["detour"])
+        assertNull(eps.getValue("r-b")["domain_resolver"])
         // The same server and key straight and through a Via are two paths: a clash, never one shared tunnel.
         val both = s.copy(routes = s.routes + Route("c", Location("nord", 2, "DE", "Germany"), hue = 2), apps = mapOf("x" to "c"))
         assertEquals(setOf("c"), Compiler.clashes(both, links + ("c" to links.getValue("b"))))
@@ -1664,6 +1680,7 @@ class CompilerTest {
         val out = c["outbounds"]!!.jsonArray.map { it.jsonObject }.single { it.str("tag") == "r-s" }
         assertEquals(plugin, "tcp", out.str("network"))
         assertEquals(plugin, plugin, out.str("plugin"))
+        assertEquals(serverResolver, out["domain_resolver"])
         // A filter by address on VPN routes is asked over TCP too; one by name is looked up over TCP first.
         val plainFilter = ssCompile(p, Prefs(lan = false, filter = Filter(Filters.OWN, "1.1.1.1", routes = true))).dnsServers()
         assertEquals("tcp", plainFilter["dns-r-s"]!!.str("type")); assertEquals("r-s", plainFilter["dns-r-s"]!!.str("detour"))
@@ -1697,15 +1714,17 @@ class CompilerTest {
         assertTrue(rules(ssPlain).none { it.str("network") == "udp" })
     }
 
-    /** A Shadowsocks route without a plugin compiles exactly as it always has. */
-    @Test fun shadowsocksRouteWithoutAPluginIsUnchanged() {
+    @Test fun shadowsocksWithoutAPluginKeepsUdpAndResolvesTheServerByName() {
         assertEquals(
-            """{"log":{"level":"warn","timestamp":false},"dns":{"servers":[{"type":"fakeip","tag":"fake","inet4_range":"198.18.0.0/18"},{"type":"local","tag":"local"},{"type":"udp","tag":"dns-r-s","server":"9.9.9.9","detour":"r-s"}],"rules":[{"domain_suffix":["pub.3gppnetwork.org","wo.vzwwo.com"],"domain_regex":["(^|\\.)epdg(pub|[-0-9][^.]*)?\\.[^.]+\\."],"server":"dns-r-s"},{"query_type":["A","AAAA"],"server":"fake","rewrite_ttl":1}],"final":"dns-r-s","strategy":"ipv4_only","optimistic":{"enabled":true,"timeout":"1h"},"timeout":"5s","cache_capacity":4096},"inbounds":[{"type":"tun","tag":"tun","address":["172.19.0.1/30"],"mtu":9000,"auto_route":true,"strict_route":true,"stack":"gvisor","udp_timeout":"30m","exclude_package":["app.unbraid"]}],"endpoints":[],"outbounds":[{"type":"direct","tag":"direct"},{"type":"shadowsocks","tag":"r-s","server":"h.example","server_port":8388,"method":"aes-256-gcm","password":"pw"}],"route":{"rules":[{"inbound":["tun"],"protocol":"dns","action":"hijack-dns"},{"inbound":["tun"],"port":53,"network":"udp","action":"hijack-dns"},{"ip_cidr":["198.18.64.0/18","198.18.128.0/18","198.18.192.0/18","198.19.0.0/18","198.19.64.0/18","198.19.128.0/18","198.19.192.0/18"],"action":"reject","no_drop":true},{"action":"resolve","server":"dns-r-s"}],"final":"r-s","auto_detect_interface":true,"default_domain_resolver":"local"},"experimental":{"cache_file":{"enabled":true,"path":"/tmp/cache.db","store_fakeip":true}}}""",
+            """{"log":{"level":"warn","timestamp":false},"dns":{"servers":[{"type":"fakeip","tag":"fake","inet4_range":"198.18.0.0/18"},{"type":"local","tag":"local"},{"type":"udp","tag":"dns-r-s","server":"9.9.9.9","detour":"r-s"}],"rules":[{"domain_suffix":["pub.3gppnetwork.org","wo.vzwwo.com"],"domain_regex":["(^|\\.)epdg(pub|[-0-9][^.]*)?\\.[^.]+\\."],"server":"dns-r-s"},{"query_type":["A","AAAA"],"server":"fake","rewrite_ttl":1}],"final":"dns-r-s","strategy":"ipv4_only","optimistic":{"enabled":true,"timeout":"1h"},"timeout":"5s","cache_capacity":4096},"inbounds":[{"type":"tun","tag":"tun","address":["172.19.0.1/30"],"mtu":9000,"auto_route":true,"strict_route":true,"stack":"gvisor","udp_timeout":"30m","exclude_package":["app.unbraid"]}],"endpoints":[],"outbounds":[{"type":"direct","tag":"direct"},{"type":"shadowsocks","tag":"r-s","server":"h.example","server_port":8388,"method":"aes-256-gcm","password":"pw","domain_resolver":{"server":"local","strategy":"prefer_ipv4"}}],"route":{"rules":[{"inbound":["tun"],"protocol":"dns","action":"hijack-dns"},{"inbound":["tun"],"port":53,"network":"udp","action":"hijack-dns"},{"ip_cidr":["198.18.64.0/18","198.18.128.0/18","198.18.192.0/18","198.19.0.0/18","198.19.64.0/18","198.19.128.0/18","198.19.192.0/18"],"action":"reject","no_drop":true},{"action":"resolve","server":"dns-r-s"}],"final":"r-s","auto_detect_interface":true,"default_domain_resolver":"local"},"experimental":{"cache_file":{"enabled":true,"path":"/tmp/cache.db","store_fakeip":true}}}""",
             ssCompile(ssPlain).toString(),
         )
         val plainFilter = ssCompile(ssPlain, Prefs(lan = false, filter = Filter(Filters.OWN, "1.1.1.1", routes = true))).dnsServers()
         assertEquals("udp", plainFilter["dns-r-s"]!!.str("type"))
         assertEquals(emptySet<String>(), Compiler.tcpOnly(ssCompile(ssPlain).toString()))
+        for (ip in listOf("203.0.113.1", "2001:db8::1")) {
+            assertTrue(ssCompile(ssPlain.copy(server = ip))["outbounds"]!!.jsonArray.none { "domain_resolver" in it.jsonObject })
+        }
     }
 
     // ---- WireGuard keys ----
@@ -1731,6 +1750,22 @@ class CompilerTest {
     private fun ovpnSetup(prefs: Prefs = Prefs()) = Setup(routes = listOf(ovpnRoute("x", "u")), defaultRoute = "x", prefs = prefs)
     private fun JsonObject.dnsServer(tag: String) = this["dns"]!!.jsonObject["servers"]!!.jsonArray.map { it.jsonObject }.first { it["tag"]!!.jsonPrimitive.content == tag }
 
+    @Test fun openVpnResolvesNamedRemotesAtTheEndpoint() {
+        val s = ovpnSetup()
+        val r = s.routes.single()
+        val p = r.ovpn!!
+        fun endpoint(remotes: String): JsonObject {
+            val profile = p.copy(config = p.config.replace(Regex("(?m)^remote .*"), remotes))
+            val c = compile(s.copy(routes = listOf(r.copy(ovpn = profile))), links = mapOf(r.id to OvpnLink(sv(r.id), profile)))
+            return c["endpoints"]!!.jsonArray.single().jsonObject
+        }
+        val mixed = endpoint("remote 203.0.113.1 1194 udp\nremote vpn.example 1194 udp")
+        assertEquals(serverResolver, mixed["domain_resolver"])
+        assertTrue(mixed["servers"]!!.jsonArray.none { "domain_resolver" in it.jsonObject })
+        assertNull(endpoint("remote 203.0.113.1 1194 udp")["domain_resolver"])
+        assertNull(endpoint("remote vpn.example 1194 udp4")["domain_resolver"])
+    }
+
     @Test fun openVpnRoutesUseThePushedDnsButIgnorePushedRoutes() {
         val s = ovpnSetup()
         val c = compile(s, links = mapOf("x" to OvpnLink(sv("x"), s.routes[0].ovpn!!)))
@@ -1740,6 +1775,7 @@ class CompilerTest {
         assertEquals("9.9.9.9", dns["fallback_server"]!!.jsonPrimitive.content)
         assertEquals("r-x", dns["endpoint"]!!.jsonPrimitive.content)
         val ep = c["endpoints"]!!.jsonArray[0].jsonObject
+        assertEquals(serverResolver, ep["domain_resolver"])
         assertFalse(ep.containsKey("route_no_pull"))
         val ignored = ep["pull_filters"]!!.jsonArray.map { it.jsonObject }.filter { it["action"]!!.jsonPrimitive.content == "ignore" }.map { it["text"]!!.jsonPrimitive.content }
         assertTrue(ignored.containsAll(listOf("route ", "route-ipv6 ", "redirect-gateway")))
