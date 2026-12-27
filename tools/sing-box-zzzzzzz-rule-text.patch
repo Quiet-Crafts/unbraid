@@ -1,0 +1,15 @@
+Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
+An app rule describes itself by its first three names, as domain and address rules do.
+
+diff --git a/route/rule/rule_item_package_name.go b/route/rule/rule_item_package_name.go
+--- a/route/rule/rule_item_package_name.go
++++ b/route/rule/rule_item_package_name.go
+@@ -41,6 +41,8 @@ func (r *PackageNameItem) String() string {
+ 	pLen := len(r.packageNames)
+ 	if pLen == 1 {
+ 		description = "package_name=" + r.packageNames[0]
++	} else if pLen > 3 {
++		description = "package_name=[" + strings.Join(r.packageNames[:3], " ") + "...]"
+ 	} else {
+ 		description = "package_name=[" + strings.Join(r.packageNames, " ") + "]"
+ 	}
