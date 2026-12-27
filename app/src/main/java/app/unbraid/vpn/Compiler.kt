@@ -518,6 +518,10 @@ object Compiler {
         val filterBoot = if (filterRule != null) (if (placed[filterRule]) ruleDns[filterRule] else "dns-none") else when (filterVia) { NB_TAG -> "dns-netbird"; TS_TAG -> "dns-tailnet"; else -> null }
         // A filter reached by name, on an imported OpenVPN route, is looked up with that tunnel's pushed DNS (it may only be known there).
         val ovpnBoot = { id: String -> filterRoutes && filter != null && filterBoot == null && Filters.byName(filter) && i.links[id] is OvpnLink && s.route(id)?.imported == true }
+        val tunnelDns = active.filter { ovpnDns(it.id) || ovpnBoot(it.id) }.distinctBy { tag(it.id) }
+            .associate { tag(it.id) to Manual.ovpnDns((i.links.getValue(it.id) as OvpnLink).profile) }
+        fun openVpnDns(endpoint: String, name: String) = obj("type" to "openvpn", "tag" to name, "endpoint" to endpoint,
+            "accept_default_resolvers" to true, "fallback_server" to (tunnelDns.getValue(endpoint).fallback ?: "9.9.9.9"))
         // Pause on trusted Wi-Fi: a filter inside the home ranges ([filterVia]) is asked straight on the network there, by
         // a twin of every server that names it ([twin]) with no tunnel, as if it were out on the internet. Decided by the
         // switch alone, as the home ranges' own rule is: naming a network leaves the config as it is (an empty list
@@ -592,7 +596,7 @@ object Compiler {
                         } else {
                             // A filter reached by name is looked up first through the same tunnel, with the route's own resolver, unless a rule has the name.
                             if (Filters.byName(filter) && filterBoot == null && boots.add(boot)) add(
-                                if (ovpnBoot(r.id)) obj("type" to "openvpn", "tag" to boot, "endpoint" to tag(r.id), "accept_default_resolvers" to true, "fallback_server" to "9.9.9.9")
+                                if (ovpnBoot(r.id)) openVpnDns(tag(r.id), boot)
                                 else JsonObject(own + ("tag" to JsonPrimitive(boot))),
                             )
                             add(filterDns(filter, "dns-r-${r.id}", tag(r.id), filterBoot ?: boot, tcpDns(r.id)))
@@ -607,8 +611,7 @@ object Compiler {
                     if (filter != null && filterBoot == "dns-none" && (filterRoutes || directSitesFiltered))
                         add(JsonObject(obj("type" to "hosts", "tag" to "dns-none") + ("predefined" to obj(filter.ip to arr()))))
                     active.filter { ovpnDns(it.id) }.map { tag(it.id) }.distinct().forEach { t ->
-                        // A server that pushes no DNS at all is answered by Quad9 through the same tunnel (an engine patch).
-                        add(obj("type" to "openvpn", "tag" to "dns-ovpn-$t", "endpoint" to t, "accept_default_resolvers" to true, "fallback_server" to "9.9.9.9"))
+                        add(openVpnDns(t, "dns-ovpn-$t"))
                     }
                     if (homeTs) add(obj("type" to "tailscale", "tag" to "dns-tailnet", "endpoint" to TS_TAG, "accept_default_resolvers" to false))
                     if (nbNames != null || dnsRules.indices.any { placed[it] && ruleDns[it] == "dns-netbird" }) add(obj("type" to "netbird", "tag" to "dns-netbird", "endpoint" to NB_TAG))
@@ -796,8 +799,8 @@ object Compiler {
                     when (val l = i.links.getValue(r.id)) {
                         // The provider's own multi-hop is one ordinary tunnel to the entry's server: no detour.
                         is WgLink -> add(wg(tag(r.id), l.peer, r.name, r.via?.takeIf { !r.viaNative }?.let { v -> shared[v] ?: error("${r.name}: its Via isn't connected") }))
-                        // Keeps the pushed DNS if any route on this tunnel uses it, not only the route that owns it.
-                        is OvpnLink -> Manual.ovpnEndpoint(tag(r.id), l.profile).resolveServer().let { e -> add(if (active.any { tag(it.id) == tag(r.id) && (ovpnDns(it.id) || ovpnBoot(it.id)) }) openVpn(e) else e) }
+                        // Keep pushed DNS when a route on this tunnel uses it and the profile allows it.
+                        is OvpnLink -> Manual.ovpnEndpoint(tag(r.id), l.profile).resolveServer().let { e -> add(if (tunnelDns[tag(r.id)]?.noPull == false) openVpn(e) else e) }
                         is Socks5Link, is SsLink, is TsLink, is NbLink -> Unit
                     }
                 }

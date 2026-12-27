@@ -1822,6 +1822,29 @@ class CompilerTest {
         assertFalse(ignored.any { it.startsWith("dhcp-option") || it.startsWith("dns") })
     }
 
+    @Test fun openVpnUsesTheProfileDnsAsItsFallback() {
+        fun config(lines: String, prefs: Prefs = Prefs()): JsonObject {
+            val s = ovpnSetup(prefs)
+            val r = s.routes.single()
+            val p = r.ovpn!!.let { it.copy(config = it.config + "\n" + lines) }
+            return compile(s.copy(routes = listOf(r.copy(ovpn = p))), links = mapOf(r.id to OvpnLink(sv(r.id), p)))
+        }
+        val dhcp = "dhcp-option DNS 10.8.0.1"
+        val plain = config(dhcp)
+        assertEquals("10.8.0.1", plain.dnsServer("dns-ovpn-r-x")["fallback_server"]!!.jsonPrimitive.content)
+        assertFalse("route_no_pull" in plain["endpoints"]!!.jsonArray.single().jsonObject)
+        val numbered = "$dhcp\ndns server 2 address 10.8.0.2\ndns server 1 address fd00::1 10.8.0.3"
+        fun fallback(option: String) = config("$numbered\ndns server 1 $option").dnsServer("dns-ovpn-r-x")["fallback_server"]!!.jsonPrimitive.content
+        for (mode in listOf("no", "optional", "NO")) assertEquals("10.8.0.3", fallback("dnssec $mode"))
+        for (option in listOf("dnssec yes", "transport DoT", "resolve-domains corp.example")) assertEquals("10.8.0.2", fallback(option))
+        val named = config("$numbered\nroute-nopull", Prefs(filter = Filter(Filters.OWN, "tls://dns.internal.example", routes = true)))
+        assertEquals("10.8.0.3", named.dnsServer("boot-r-x")["fallback_server"]!!.jsonPrimitive.content)
+        assertEquals("true", named["endpoints"]!!.jsonArray.single().jsonObject["route_no_pull"]!!.jsonPrimitive.content)
+        assertEquals("tls", named.dnsServer("dns-r-x")["type"]!!.jsonPrimitive.content)
+        val chosen = config(dhcp, Prefs(filter = Filter(Filters.OWN, "1.1.1.1", routes = true)))
+        assertEquals("1.1.1.1", chosen.dnsServer("dns-r-x")["server"]!!.jsonPrimitive.content)
+    }
+
     /** An own filter server by name, on an imported OpenVPN route, is looked up with the DNS that tunnel pushes. */
     @Test fun ownFilterByNameOnOpenVpnUsesPushedDns() {
         val s = ovpnSetup(Prefs(filter = Filter(Filters.OWN, "tls://dns.internal.example", routes = true)))

@@ -69,6 +69,7 @@ object Manual {
         "verify-x509-name", "tls-version-min", "tls-version-max", "tls-cert-profile", "comp-lzo", "compress", "allow-compression",
         "mssfix", "fragment", "tun-mtu", "reneg-sec", "reneg-bytes", "reneg-pkts", "ping", "ping-restart", "keepalive", "tls-timeout",
         "hand-window", "explicit-exit-notify", "replay-window", "peer-fingerprint", "key-method", "tls-cipher", "pull-filter", "compat-mode",
+        "dhcp-option", "dns", "route-nopull",
     )
 
     /** Directives that only affect the host OS, routing, logging or scripts; sing-box decides routing itself, scripts never run. */
@@ -77,12 +78,12 @@ object Manual {
         "connect-retry", "connect-retry-max", "connect-timeout", "server-poll-timeout", "auth-nocache", "fast-io", "float", "sndbuf", "rcvbuf",
         "socket-flags", "tcp-nodelay", "tcp-queue-limit", "txqueuelen", "user", "group", "daemon", "log", "log-append", "syslog", "status",
         "suppress-timestamps", "script-security", "up", "down", "up-restart", "down-pre", "route-up", "route-pre-down", "ipchange", "setenv",
-        "setenv-safe", "route", "route-ipv6", "route-gateway", "route-metric", "route-delay", "route-method", "route-noexec", "route-nopull",
-        "redirect-gateway", "redirect-private", "block-outside-dns", "dhcp-option", "dhcp-renew", "dhcp-release", "register-dns",
+        "setenv-safe", "route", "route-ipv6", "route-gateway", "route-metric", "route-delay", "route-method", "route-noexec",
+        "redirect-gateway", "redirect-private", "block-outside-dns", "dhcp-renew", "dhcp-release", "register-dns",
         "ifconfig-noexec", "ifconfig-nowarn", "push-peer-info", "disable-occ", "ignore-unknown-option", "remote-random-hostname",
         "tls-exit", "ping-exit", "ping-timer-rem", "inactive", "lport", "local", "bind", "topology",
         "tun-ipv6", "mlock", "mtu-disc", "mtu-test", "link-mtu", "tun-mtu-extra", "dev-node", "ip-win32", "win-sys", "keysize",
-        "opt-verify", "dns", "allow-pull-fqdn", "tran-window", "auth-token", "show-ciphers",
+        "opt-verify", "allow-pull-fqdn", "tran-window", "auth-token", "show-ciphers",
     )
 
     private val REJECTED = mapOf(
@@ -276,6 +277,28 @@ object Manual {
 
     /** The host of every `remote` line of [p], as the engine is given them; empty when it won't read. */
     fun ovpnHosts(p: OvpnProfile): List<String> = runCatching { read(p.config).d["remote"].orEmpty().map { it.getOrNull(0).orEmpty() } }.getOrDefault(emptyList())
+
+    internal class OvpnDns(val fallback: String?, val noPull: Boolean)
+
+    /** The tunnel has room for one plain IPv4 fallback. Numbered servers take precedence in priority order. */
+    internal fun ovpnDns(p: OvpnProfile): OvpnDns {
+        val c = read(p.config)
+        fun ipv4(s: String) = '/' !in s && s == s.trim() && app.unbraid.vpn.Compiler.ipv4(s) != null
+        val servers = c.d["dns"].orEmpty().filter { it.size >= 4 && it[0] == "server" && it[1].toIntOrNull() != null }
+            .groupBy { it[1].toInt() }.toSortedMap()
+        val fallback = servers.values.firstNotNullOfOrNull { group ->
+            // Only general, plain UDP groups that don't require validation can serve as the fallback.
+            val plain = group.all { when (it[2]) {
+                "address" -> true
+                "transport" -> it.size == 4 && it[3] == "plain"
+                "dnssec" -> it.size == 4 && it[3].lowercase() in listOf("no", "optional")
+                else -> false
+            } }
+            if (!plain) null
+            else group.filter { it[2] == "address" }.flatMap { it.drop(3) }.map { it.removeSuffix(":53") }.firstOrNull(::ipv4)
+        } ?: c.d["dhcp-option"].orEmpty().firstNotNullOfOrNull { if (it.firstOrNull() == "DNS") it.getOrNull(1)?.takeIf(::ipv4) else null }
+        return OvpnDns(fallback, c.has("route-nopull"))
+    }
 
     /** Where a profile connects: its remotes plus the default port and protocol, as parsed (inline blocks never count). */
     fun ovpnServers(p: OvpnProfile): List<String> = runCatching {
