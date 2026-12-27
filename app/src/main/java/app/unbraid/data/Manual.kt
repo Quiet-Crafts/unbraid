@@ -686,12 +686,17 @@ object Manual {
         return null
     }
 
-    /** [p] as an ss:// link that [readSs] reads back to [p] (given its name). Every byte but letters and digits is escaped. */
-    fun ssLink(p: SsProfile): String {
-        fun esc(v: String) = v.toByteArray().joinToString("") { b -> val c = b.toInt() and 0xff; if (c < 128 && c.toChar().isLetterOrDigit()) "${c.toChar()}" else "%%%02X".format(c) }
-        val host = if (':' in p.server) "[${p.server}]" else p.server
+    private fun percent(s: String) = Http.enc(s).replace("+", "%20").replace("*", "%2A").replace("%7E", "~")
+    private fun linkHost(host: String) = if (':' in host) "[$host]" else host
+
+    /** Keep the backup check's escaping: the encoded length counts towards its limit. */
+    fun ssLink(p: SsProfile): String = "ss://${esc("${p.method}:${p.password}")}@${ssAddress(p)}"
+
+    private fun esc(v: String) = v.toByteArray().joinToString("") { b -> val c = b.toInt() and 0xff; if (c < 128 && c.toChar().isLetterOrDigit()) "${c.toChar()}" else "%%%02X".format(c) }
+
+    private fun ssAddress(p: SsProfile): String {
         val plugin = p.plugin?.let { "/?plugin=" + esc(it + (p.pluginOpts?.let { o -> ";$o" } ?: "")) }.orEmpty()
-        return "ss://${esc("${p.method}:${p.password}")}@$host:${p.port}$plugin"
+        return "${linkHost(p.server)}:${p.port}$plugin"
     }
 
     /** A sing-box `shadowsocks` outbound for [p]. */
@@ -1018,6 +1023,61 @@ object Manual {
         if (!type.isNullOrEmpty() && type != "none") opts[if (net == "grpc") "mode" else "headerType"] = type
         require(values.isEmpty()) { "Unsupported ${parameter(values.keys.first(), id)} in the VMess link" }
         return RelayProfile(relayName(name, id, "VMess", opts["pbk"]), "vmess", server, port, id, opts)
+    }
+
+    /** Only share a link the other phone can read back with every saved field intact. */
+    internal fun serverLink(s: OwnServer): String {
+        require(!s.keyless) { "Add this server's config again first" }
+        s.ss?.let { p ->
+            require(WgConf.hostname(p.server) || WgConf.ipv6(p.server)) { "Can't share this Shadowsocks server address" }
+            require(!hasLink(p.name)) { "Choose another server name before sharing" }
+            // SIP002 requires plain userinfo for AEAD-2022.
+            val user = if (p.method.startsWith("2022-")) "${percent(p.method)}:${percent(p.password)}"
+                else Base64.getUrlEncoder().withoutPadding().encodeToString("${p.method}:${p.password}".toByteArray())
+            val link = "ss://$user@${ssAddress(p)}#${percent(p.name)}"
+            val read = parseSs(link)
+            require(read.name == p.name) { "Choose another server name before sharing" }
+            require(read.password == p.password) { "Can't share this Shadowsocks password" }
+            require(read == p) { "Can't share these Shadowsocks plugin settings" }
+            return link
+        }
+        val p = requireNotNull(s.relay) { "This server has no link" }
+        relayOutbound("check", p)
+        val link = when {
+            // VMess JSON always reads back with a transport and drops headerType=none. Keep those URI settings in a URI.
+            p.protocol == "vmess" && "type" in p.options && "headerType" !in p.options -> {
+                val json = buildJsonObject {
+                    put("v", "2")
+                    put("ps", p.name)
+                    put("add", p.server)
+                    put("port", p.port.toString())
+                    put("id", p.credential)
+                    put("aid", "0")
+                    for ((k, v) in p.options) put(when (k) {
+                        "type" -> "net"
+                        "security" -> "tls"
+                        "serviceName" -> "path"
+                        "mode" -> "type"
+                        else -> k
+                    }, v)
+                }
+                "vmess://" + Base64.getEncoder().encodeToString(json.toString().toByteArray())
+            }
+            p.protocol in setOf("vless", "trojan", "vmess") -> {
+                val query = p.options.entries.joinToString("&") { (k, v) ->
+                    val key = if (k == "scy") "encryption" else k
+                    "$key=${percent(v)}"
+                }
+                "${p.protocol}://${percent(p.credential)}@${linkHost(p.server)}:${p.port}" +
+                    (if (query.isEmpty()) "" else "?$query") + "#${percent(p.name)}"
+            }
+            else -> throw IllegalArgumentException("Unsupported server link")
+        }
+        val read = parseRelay(link)
+        require(read.name == p.name) { "Choose another server name before sharing" }
+        for ((key, value) in p.options) require(read.options[key] == value) { "Can't share ${parameter(key, p.credential)} in a server link" }
+        require(read == p) { "Can't share this server's credentials" }
+        return link
     }
 
     private fun relayName(raw: String, credential: String, fallback: String, key: String?): String {
