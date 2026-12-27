@@ -9,6 +9,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.os.Build
 import android.os.Process
 import android.provider.Settings
@@ -92,11 +93,25 @@ object AfterUpdate {
     private val thisRun = java.util.UUID.randomUUID().toString()
     private val handed = java.util.concurrent.atomic.AtomicBoolean()
 
-    /** The VPN runs. Written at once: the process can end any moment after. */
-    fun on(ctx: Context) {
+    /** A running VPN and a timed pause each record the process responsible for them. */
+    internal fun markRun(ctx: Context, editor: SharedPreferences.Editor) {
         if (handed.compareAndSet(false, true))
             runCatching { ctx.getSystemService(ActivityManager::class.java).setProcessStateSummary(thisRun.toByteArray()) }
-        runCatching { prefs(ctx).edit(commit = true) { putInt(ON_BOOT, boot(ctx)); putInt(PID, Process.myPid()); putString(RUN, thisRun) } }
+        editor.putInt(PID, Process.myPid()).putString(RUN, thisRun)
+    }
+
+    internal fun end(ctx: Context, p: SharedPreferences): End {
+        val pid = p.getInt(PID, 0).takeIf { it > 0 } ?: return End.Unclear
+        val marked = p.getString(RUN, null) ?: return End.Unclear
+        val exits = if (marked == thisRun) emptyList() else runCatching { ctx.getSystemService(ActivityManager::class.java)
+            .getHistoricalProcessExitReasons(ctx.packageName, pid, 0)
+            .map { Exit(it.processStateSummary?.decodeToString(), it.reason, it.timestamp) } }.getOrNull().orEmpty()
+        return end(marked, thisRun, exits, Build.VERSION.SDK_INT, System.currentTimeMillis())
+    }
+
+    /** The VPN runs. Written at once: the process can end any moment after. */
+    fun on(ctx: Context) {
+        runCatching { prefs(ctx).edit(commit = true) { putInt(ON_BOOT, boot(ctx)); markRun(ctx, this) } }
     }
 
     /** The VPN stopped by a way the app sees (disconnect, pause, failure, revoke, service end). */
@@ -142,11 +157,7 @@ object AfterUpdate {
             if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
             val p = prefs(ctx)
             val onBoot = p.getInt(ON_BOOT, Int.MIN_VALUE).takeIf { p.contains(ON_BOOT) }
-            val pid = p.getInt(PID, 0).takeIf { it > 0 }
-            val exits = pid?.let { id -> runCatching { ctx.getSystemService(ActivityManager::class.java)
-                .getHistoricalProcessExitReasons(ctx.packageName, id, 0)
-                .map { Exit(it.processStateSummary?.decodeToString(), it.reason, it.timestamp) } }.getOrNull() }.orEmpty()
-            val end = end(p.getString(RUN, null).takeIf { pid != null }, thisRun, exits, Build.VERSION.SDK_INT, System.currentTimeMillis())
+            val end = end(ctx, p)
             if (end == End.Alive) return // the VPN already runs again in this process: its note stays
             off(ctx) // the start below notes it again once connected
             when (step(onBoot, boot(ctx), end)) {

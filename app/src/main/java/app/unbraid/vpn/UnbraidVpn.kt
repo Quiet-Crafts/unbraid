@@ -2522,6 +2522,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
      */
     class Resume : android.content.BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
+            synchronized(durable) { if (PauseNote.stopped(ctx)) { PauseNote.clear(ctx); return } }
             // The end it was set for goes with it: the service checks it against the pause's own note ([handle]).
             val pause = intent.getIntExtra(EXTRA_PAUSE, 0)
             val wake = intent.getLongExtra(EXTRA_WAKE, 0L)

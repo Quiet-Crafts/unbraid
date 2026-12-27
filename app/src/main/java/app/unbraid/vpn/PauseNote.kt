@@ -17,8 +17,12 @@ object PauseNote {
     /** Notes a pause ending at [wake] on the elapsed clock. */
     fun note(c: Context, wake: Long, flags: VpnState) {
         runCatching { prefs(c).edit().putLong("wake", wake).putInt("boot", boot(c)).putBoolean("on", true)
-            .putBoolean("alwaysOn", flags.alwaysOn).putBoolean("lockdown", flags.lockdown).commit() }
+            .putBoolean("alwaysOn", flags.alwaysOn).putBoolean("lockdown", flags.lockdown)
+            .also { AfterUpdate.markRun(c, it) }.commit() }
     }
+
+    /** Active apps → Stop leaves the alarm scheduled. Only a confirmed stop of this pause's process cancels it. */
+    internal fun stopped(c: Context) = AfterUpdate.end(c, prefs(c)) == AfterUpdate.End.UserStopped
 
     /** The settings Android last reported before a pause that outlived its service. */
     internal fun flags(c: Context, state: VpnState) = runCatching {

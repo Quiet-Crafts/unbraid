@@ -1,6 +1,7 @@
 package app.unbraid
 
 import android.app.ApplicationExitInfo.REASON_CRASH
+import android.app.ApplicationExitInfo.REASON_LOW_MEMORY
 import android.app.ApplicationExitInfo.REASON_PACKAGE_UPDATED
 import android.app.ApplicationExitInfo.REASON_USER_REQUESTED
 import android.app.ApplicationExitInfo.REASON_USER_STOPPED
@@ -37,6 +38,14 @@ class AfterUpdateTest {
     private fun ended(reason: Int, run: String? = "vpn", ago: Long = 5_000) = AfterUpdate.Exit(run, reason, now - ago)
     private fun end(exits: List<AfterUpdate.Exit>, sdk: Int = 35, marked: String? = "vpn", mine: String = "receiver") =
         AfterUpdate.end(marked, mine, exits, sdk, now)
+
+    @Test fun onlyAConfirmedStopOfThePausingProcessEndsThePause() {
+        val stop = ended(REASON_USER_REQUESTED, ago = AfterUpdate.FRESH + 1)
+        assertEquals(End.UserStopped, end(listOf(stop), sdk = 34))
+        assertEquals(End.Unclear, end(listOf(stop), sdk = 33))
+        assertEquals(End.Other, end(listOf(ended(REASON_USER_REQUESTED, run = "other"), ended(REASON_LOW_MEMORY)), sdk = 34))
+        assertEquals(End.Unclear, end(listOf(stop), marked = "other"))
+    }
 
     /**
      * Connected, then Force stop (the note survives: the process got no word), the app opened again without connecting,
