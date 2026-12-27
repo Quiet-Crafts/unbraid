@@ -1,5 +1,6 @@
 package app.unbraid
 
+import app.unbraid.data.Home
 import app.unbraid.data.TsDnsRoute
 import app.unbraid.data.TsDnsServer
 import app.unbraid.ui.deviceState
@@ -73,6 +74,27 @@ class NbStatusTest {
         var left = 20
         val asked = (0 until 1_000 step 5).filter { s -> reloads.due(map(left), map(left - 1), 1_000_000L + s * 1_000L).also { if (it) left-- } }
         assertEquals(listOf(0, 10, 30, 70, 150, 310, 610, 910), asked)
+    }
+
+    @Test fun aSignInThatEndsNeverLeavesTheBrowserOut() {
+        val began = Home(nbManagementUrl = "https://nb.example.org", nbPrivateKey = "old")
+        val open = began.copy(nbSignInHost = "login.example.org", nbSignInApp = "com.browser")
+        for (other in listOf(open.copy(nbPrivateKey = "restored"), open.copy(nbManagementUrl = "https://other.example.org"), open.copy(nbManagementUrl = null)))
+            assertEquals(other.copy(nbSignInHost = null, nbSignInApp = null), NbSignIn.signedIn(began, other, "new", 7))
+    }
+
+    @Test fun aPageOfAnotherServersSignInLetsNoBrowserOut() {
+        val began = Home(nbManagementUrl = "https://nb.example.org", nbPrivateKey = "old")
+        fun out(now: Home) = NbSignIn.wayOut(began, now, "login.example.org", "com.browser").nbSignIn
+        assertEquals("login.example.org" to "com.browser", out(began))
+        assertEquals(null to null, out(began.copy(nbPrivateKey = "restored")))
+        assertEquals(null to null, out(began.copy(nbManagementUrl = "https://other.example.org")))
+    }
+
+    @Test fun aSignInOnTheSameServerIsKept() {
+        val began = Home(nbSetupKey = "setup", nbRefused = true)
+        val now = NbSignIn.signedIn(began, began.copy(nbSignInHost = "login.netbird.io", nbSignInApp = "com.browser"), "new", 7)
+        assertEquals(Home(netbird = true, nbManagementUrl = NbSignIn.CLOUD, nbPrivateKey = "new", nbBrowserSignIn = 7), now)
     }
 
     @Test fun aRoutingPeerThatComesAndGoesRestartsLessAndLess() {

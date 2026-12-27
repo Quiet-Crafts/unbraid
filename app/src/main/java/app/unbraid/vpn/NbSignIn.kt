@@ -2,6 +2,7 @@ package app.unbraid.vpn
 
 import android.os.SystemClock
 import app.unbraid.Unbraid
+import app.unbraid.data.Home
 import app.unbraid.data.WgKeys
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.NetbirdSignIn
@@ -33,6 +34,8 @@ object NbSignIn {
     val state = MutableStateFlow<State?>(null)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var running: NetbirdSignIn? = null
+    /** The home settings [running] began with. */
+    private var began: Home? = null
     /** Ends the way out of the page open now. */
     private var letOut: Job? = null
 
@@ -44,6 +47,7 @@ object NbSignIn {
         val url = home.nbManagementUrl ?: CLOUD
         val run = Libbox.newNetbirdSignIn()
         running = run
+        began = home
         state.value = State()
         scope.launch {
             val key = home.nbPrivateKey ?: WgKeys.generate().private
@@ -58,16 +62,27 @@ object NbSignIn {
             synchronized(this@NbSignIn) {
                 // Cancelled, or signed out, while the server was registering this phone: it stays signed out.
                 if (running === run) Unbraid.store.update { s ->
-                    val h = s.home
-                    if ((h.nbManagementUrl ?: CLOUD) != url || h.nbPrivateKey != home.nbPrivateKey) return@update s
-                    kept = true
-                    s.copy(home = h.copy(netbird = h.netbird || !h.netbirdReady, nbManagementUrl = url, nbPrivateKey = key, nbSetupKey = null, nbNew = false, nbSignInHost = null, nbSignInApp = null, nbRefused = false, nbBrowserSignIn = System.currentTimeMillis() / 1000))
+                    kept = same(home, s.home)
+                    s.copy(home = signedIn(home, s.home, key, System.currentTimeMillis() / 1000))
                 }
                 if (running === run) finish(null)
             }
             if (!kept && home.nbPrivateKey == null) runCatching { Libbox.netbirdSignOut(url, key) }
         }
     }
+
+    /** Whether [now] still has the server and key a sign-in [began] with: a backup restored meanwhile brings its own. */
+    private fun same(began: Home, now: Home) = (now.nbManagementUrl ?: CLOUD) == (began.nbManagementUrl ?: CLOUD) && now.nbPrivateKey == began.nbPrivateKey
+
+    /** [now] once the server took [key]: signed in only if it is still what the sign-in [began] with, and no browser let out either way. */
+    internal fun signedIn(began: Home, now: Home, key: String, at: Long): Home = wayOut(began, now, null, null).let { h ->
+        if (!same(began, now)) h else h.copy(netbird = h.netbird || !h.netbirdReady, nbManagementUrl = began.nbManagementUrl ?: CLOUD, nbPrivateKey = key,
+            nbSetupKey = null, nbNew = false, nbRefused = false, nbBrowserSignIn = at)
+    }
+
+    /** [now] with the page's [host] and browser [app] let out: nothing is once its server or key isn't the one the sign-in [began] with. */
+    internal fun wayOut(began: Home?, now: Home, host: String?, app: String?): Home =
+        if (began != null && same(began, now)) now.copy(nbSignInHost = host, nbSignInApp = app) else now.copy(nbSignInHost = null, nbSignInApp = null)
 
     /** The page was opened: it isn't opened by itself again. */
     fun opened() { synchronized(this) { state.value = state.value?.copy(opened = true) } }
@@ -79,6 +94,7 @@ object NbSignIn {
     @Synchronized
     fun opening(url: String, app: String?) {
         val run = running ?: return
+        if (began?.let { same(it, Unbraid.store.setup.value.home) } != true) return cancel()
         page(TsLogin.control(url.substringBefore('?').substringBefore('#'))?.host, app)
         val until = SystemClock.elapsedRealtime() + UnbraidVpn.LET_OUT_MS
         letOut?.cancel()
@@ -90,7 +106,7 @@ object NbSignIn {
     }
 
     private fun page(host: String?, app: String? = null) {
-        if (Unbraid.store.setup.value.home.nbSignIn != host to app) Unbraid.store.update { it.copy(home = it.home.copy(nbSignInHost = host, nbSignInApp = app)) }
+        if (Unbraid.store.setup.value.home.nbSignIn != host to app) Unbraid.store.update { it.copy(home = wayOut(began, it.home, host, app)) }
     }
 
     @Synchronized
