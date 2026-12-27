@@ -1,0 +1,133 @@
+Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
+A scan recovers final byte counts even after cleanup has cleared the closed connections.
+
+diff --git a/daemon/connection_close_test.go b/daemon/connection_close_test.go
+new file mode 100644
+index 0000000..01e6f52
+--- /dev/null
++++ b/daemon/connection_close_test.go
+@@ -0,0 +1,56 @@
++package daemon
++
++import (
++	"maps"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/trafficcontrol"
++	"github.com/sagernet/sing-tun"
++
++	"github.com/gofrs/uuid/v5"
++)
++
++func TestMissedClosesAfterHistoryClear(t *testing.T) {
++	manager := trafficcontrol.NewManager()
++	service := new(StartedService)
++	snapshots := make(map[uuid.UUID]connectionSnapshot)
++	inbound := adapter.InboundContext{OutboundChain: []adapter.Outbound{&probe{}}}
++	flows := make([]tun.FlowTracker, 200)
++	for i := range flows {
++		flows[i] = manager.RoutedFlow(t.Context(), inbound, nil, nil)
++		flows[i].AttachFlow(nil)
++		// Learn the first two from the initial replay and a New, the rest from the next scan.
++		switch i {
++		case 0:
++			service.buildInitialConnectionState(manager, snapshots)
++		case 1:
++			m := flows[i].(trafficcontrol.Tracker).Metadata()
++			service.applyConnectionEvent(trafficcontrol.ConnectionEvent{Type: trafficcontrol.ConnectionEventNew, ID: m.ID, Metadata: m}, snapshots)
++		}
++	}
++	service.buildTrafficUpdates(manager, snapshots)
++	for _, flow := range flows {
++		flow.CountForward(400)
++		flow.CountReverse(100_000)
++		flow.CloseFlow(tun.FlowCloseFinished)
++	}
++	// The stream missed the close events. Check its next scan both before and after GC's cleanup.
++	check := func(pending map[uuid.UUID]connectionSnapshot) {
++		t.Helper()
++		events := service.buildTrafficUpdates(manager, pending)
++		if len(events) != len(flows) || len(pending) != 0 {
++			t.Fatalf("got %d closes, %d snapshots left", len(events), len(pending))
++		}
++		for _, event := range events {
++			c := event.Connection
++			if event.Type != ConnectionEventType_CONNECTION_EVENT_CLOSED || c == nil || c.Id != event.Id ||
++				c.UplinkTotal != 400 || c.DownlinkTotal != 100_000 || c.ClosedAt == 0 || c.ClosedAt != event.ClosedAt {
++				t.Fatalf("incomplete close: %v", event)
++			}
++		}
++	}
++	check(maps.Clone(snapshots))
++	manager.Clear()
++	check(snapshots)
++}
+diff --git a/daemon/started_service.go b/daemon/started_service.go
+index 8616a9c..46689d0 100644
+--- a/daemon/started_service.go
++++ b/daemon/started_service.go
+@@ -1017,6 +1017,7 @@ func (s *StartedService) SubscribeConnections(request *SubscribeConnectionsReque
+ }
+ 
+ type connectionSnapshot struct {
++	metadata   *trafficcontrol.TrackerMetadata
+ 	uplink     int64
+ 	downlink   int64
+ 	hadTraffic bool
+@@ -1032,6 +1033,7 @@ func (s *StartedService) buildInitialConnectionState(manager *trafficcontrol.Man
+ 			Connection: buildConnectionProto(metadata),
+ 		})
+ 		snapshots[metadata.ID] = connectionSnapshot{
++			metadata: metadata,
+ 			uplink:   metadata.Upload.Load(),
+ 			downlink: metadata.Download.Load(),
+ 		}
+@@ -1057,6 +1059,7 @@ func (s *StartedService) applyConnectionEvent(event trafficcontrol.ConnectionEve
+ 			return nil
+ 		}
+ 		snapshots[event.ID] = connectionSnapshot{
++			metadata: event.Metadata,
+ 			uplink:   event.Metadata.Upload.Load(),
+ 			downlink: event.Metadata.Download.Load(),
+ 		}
+@@ -1102,6 +1105,7 @@ func (s *StartedService) buildTrafficUpdates(manager *trafficcontrol.Manager, sn
+ 		snapshot, exists := snapshots[metadata.ID]
+ 		if !exists {
+ 			snapshots[metadata.ID] = connectionSnapshot{
++				metadata: metadata,
+ 				uplink:   currentUpload,
+ 				downlink: currentDownload,
+ 			}
+@@ -1167,22 +1171,16 @@ func (s *StartedService) buildTrafficUpdates(manager *trafficcontrol.Manager, sn
+ 				closedIndex[metadata.ID] = metadata
+ 			}
+ 		}
+-		closedAt := time.Now()
+-		var conn *Connection
+-		if metadata, ok := closedIndex[id]; ok {
+-			if !metadata.ClosedAt.IsZero() {
+-				closedAt = metadata.ClosedAt
+-			}
+-			conn = buildConnectionProto(metadata)
+-			conn.ClosedAt = closedAt.UnixMilli()
++		metadata := closedIndex[id]
++		if metadata == nil {
++			// Cleanup can clear closed history before this scan. The tracker still has the final counters.
++			metadata = snapshots[id].metadata
+ 		}
+-		events = append(events, &ConnectionEvent{
+-			Type:       ConnectionEventType_CONNECTION_EVENT_CLOSED,
+-			Id:         id.String(),
+-			ClosedAt:   closedAt.UnixMilli(),
+-			Connection: conn,
+-		})
+-		delete(snapshots, id)
++		events = append(events, s.applyConnectionEvent(trafficcontrol.ConnectionEvent{
++			Type:     trafficcontrol.ConnectionEventClosed,
++			ID:       id,
++			Metadata: metadata,
++		}, snapshots))
+ 	}
+ 
+ 	return events

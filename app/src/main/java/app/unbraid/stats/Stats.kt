@@ -624,10 +624,12 @@ internal object Collector {
                     c.up += up; c.down += down
                 }
                 Libbox.ConnectionEventClosed -> {
-                    val t = e.total ?: continue
+                    val known = seen.remove(e.id)
                     // The engine's event queue can drop a New: a connection born while listening still counts in full.
-                    c = seen.remove(e.id) ?: if (e.id !in done && e.created >= startedAt) open(e) else continue
+                    if (known == null && (e.id in done || e.created < startedAt)) continue
                     done += e.id
+                    val t = e.total ?: continue // Even a close without totals retires the connection.
+                    c = known ?: open(e)
                     up = (t.first - c.up).coerceAtLeast(0); down = (t.second - c.down).coerceAtLeast(0)
                 }
                 else -> continue
