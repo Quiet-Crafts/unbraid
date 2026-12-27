@@ -1193,6 +1193,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val blocked = picked.blocked.keys
         var input = input(setup, links, blocked)
         var json = Compiler.compile(input)
+        var newBlock = false
         // A favourite, a rename or a second sign-in changes the setup but not what the engine runs: keep every tunnel up.
         // Block turned on is a change also when the config stays the same: Android put a new network in place of ours by
         // itself, and only a tunnel built after that gives every app its permission to receive again (see [openTun]).
@@ -1213,8 +1214,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             // A new block starts from a deleted table: never an old file, which a missing or bad one would follow into it.
             requireCurrent(seen)
             if (pinRetry?.let { !it.isCurrent() } == true) throw StalePinRetry()
-            if (engine("$APP couldn't save its state. Try again.") { FakePool.spend(input.fakeBlock, lastBlock, filesDir) { store.fakeBlock = it } })
-                blockSince = SystemClock.elapsedRealtime()
+            if (engine("$APP couldn't save its state. Try again.") { FakePool.spend(input.fakeBlock, lastBlock, filesDir) { store.fakeBlock = it } }) {
+                blockSince = SystemClock.elapsedRealtime(); newBlock = true
+            }
             lastBlock = input.fakeBlock; lastNoted = true
             // The point of no return: the old engine's way in goes now, as it may be closed by the time the start fails.
             probe = null
@@ -1237,6 +1239,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             restarting = false
             starts++
             probe = next
+            phoneDnsStarted(input, newBlock)
             state.update { it.copy(tsSuffix = input.tsSuffix) }
         }
         requireCurrent(seen)
@@ -1374,6 +1377,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         receiveGate.installing(input.taildrop)
         startEngine(srv, json)
         requireCurrent(ranRestores)
+        phoneDnsStarted(input, new = true)
         tcpOnly = Compiler.tcpOnly(json)
         // As a start publishes it: the DNS server each tunnel is checked with is the restored config's own, never the one
         // the failed candidate named, and it is there before the new engine number announces the restart.
@@ -1843,13 +1847,15 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     val on = Compiler.phoneDns(last)
                     val tag = tags[on]
                     if (Health.ends(dnsMoves, history[tag].orEmpty())) dnsMoves = null
+                    // Another server for that route, too, starts on new addresses.
+                    if (tags[Compiler.phoneDnsRoute(last)]?.let { it in deadTags } == true) dnsLeft = lastBlock
                     val answers = state.value.passed
                     Health.dnsMove(Compiler.phoneDnsRoutes(last), on, streaks[tag]?.let { Health.dead(it, now) } == true,
                         byTag.values.flatten().filterTo(HashSet()) { id -> current.route(id)?.let { r -> answers != null && Health.answered(answers, r) } == true }, dnsMoves, now)
                 }?.let { (to, m) ->
                     // Only checks after this move can end its run ([Health.ends]).
                     history.remove(tags[to])
-                    dnsRoute = to; dnsMoves = m; dnsMoved = true; Log.w(TAG, "health: Android's Private DNS moves to another route") }
+                    dnsRoute = to; dnsLeft = lastBlock; dnsMoves = m; dnsMoved = true; Log.w(TAG, "health: Android's Private DNS moves to another route") }
                 if (deadTags.isEmpty()) return@withLock null
                 val dead = byTag.filterKeys { it in deadTags }.values.flatten().filter { current.route(it)?.imported == false }
                 if (dead.isEmpty()) return@withLock null
@@ -2000,6 +2006,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     @Volatile private var portStep: Map<String, Int> = emptyMap()
     /** Where Android's own resolver moved when its route stopped answering ([Health.dnsMove]); until the VPN stops. */
     @Volatile private var dnsRoute: String? = null
+    /** The newest block that resolver had no way out on ([FakePool.renewed]). */
+    @Volatile private var dnsLeft: Int? = null
     /** The network [portStep] was learned on. */
     private var portNet: android.net.Network? = null
 
@@ -2020,9 +2028,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private fun input(setup: Setup, links: Map<String, Link>, blocked: Set<String>, p: Pair<Int, String>? = probe): Compiler.Input {
         nbMap(setup)
         return verifiedSetup(setup).let { checked ->
-            Compiler.Input(checked, LinkPicker.ported(checked, links, portStep), packageName, blockSetting(isLockdownEnabled, tun != null, checked.usesProxy) { store.blockOn }, File(filesDir, "tailscale").path, File(filesDir, "cache.db").path, store.tsSuffix, p, fakeBlock(), blocked, tsLoginPending, blockedKin(checked), socksBridges = socksEndpoints(), tsName = store.tsName, taildrop = store.taildropSnapshot(), inbound = store.inboundSnapshot(),
+            fun on(block: Int) = Compiler.Input(checked, LinkPicker.ported(checked, links, portStep), packageName, blockSetting(isLockdownEnabled, tun != null, checked.usesProxy) { store.blockOn }, File(filesDir, "tailscale").path, File(filesDir, "cache.db").path, store.tsSuffix, p, block, blocked, tsLoginPending, blockedKin(checked), socksBridges = socksEndpoints(), tsName = store.tsName, taildrop = store.taildropSnapshot(), inbound = store.inboundSnapshot(),
                 // Alone with its Android user id, looked at again each time: another app installed with it would go out too.
                 tsLoginApp = letOutNow(), nbNets = nbNets, dnsRoute = dnsRoute)
+            on(fakeBlock()).let { i -> FakePool.renewed(i.fakeBlock, dnsLeft, Compiler.phoneDnsBarred(i)).let { if (it == i.fakeBlock) i else on(it) } }
         }
     }
 
@@ -2171,6 +2180,24 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /** The open table's fake-IP block for a reload, while its file is there ([FakePool.keeps]); else the next one, refusing the rest. */
     private fun fakeBlock() = Compiler.nextBlock(lastBlock ?: store.fakeBlock, FakePool.keeps(LookupTable.isOpen(), LookupTable.bytes(filesDir)))
+
+    /** After each engine start with [input], on a [new] block or the one before: caller holds [lock]. */
+    private fun phoneDnsStarted(input: Compiler.Input, new: Boolean) {
+        dnsLeft = input.fakeBlock.takeIf { Compiler.phoneDnsBarred(input) && privateDnsHost() != null }
+        if (new) recheck()
+    }
+
+    /**
+     * Has Android check this VPN again now. On a new block its Private DNS server has another address, which Android looks up
+     * only when it checks. A report counts when it differs from what Android thinks, so one of the two does.
+     */
+    private fun recheck() = runCatching {
+        if (privateDnsHost() == null) return@runCatching
+        val cm = getSystemService(android.net.ConnectivityManager::class.java)
+        @Suppress("DEPRECATION")
+        cm.allNetworks.filter { cm.getNetworkCapabilities(it)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true }
+            .forEach { cm.reportNetworkConnectivity(it, false); cm.reportNetworkConnectivity(it, true) }
+    }.onFailure { Log.w(TAG, "recheck: ${logLine(it)}") }
 
 
     /** The setup's own SOCKS5 ports, which a bridge or a probe port must not take. */
@@ -2483,7 +2510,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         state.update { it.copy(notAnswering = emptySet(), tsRouting = null, tsExitNodes = emptyList()) }
         generation++
         session++
-        retry?.cancel(); retry = null; retryTicket++; retries = 0; retrying = emptyMap(); net.onChange = null; refusals = emptyMap(); gone = emptyMap(); failing = emptySet(); dnsRoute = null
+        retry?.cancel(); retry = null; retryTicket++; retries = 0; retrying = emptyMap(); net.onChange = null; refusals = emptyMap(); gone = emptyMap(); failing = emptySet(); dnsRoute = null; dnsLeft = null
         closeTs()
         tsDevices.forget()
         stopPing() // the engine that answers a ping goes with it

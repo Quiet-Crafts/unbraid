@@ -360,6 +360,14 @@ object Compiler {
     /** The one of [phoneDnsRoutes] that carries it. */
     fun phoneDns(i: Input): String? = phoneDnsRoutes(i).let { r -> i.dnsRoute?.takeIf { it in r } ?: r.firstOrNull() }
 
+    /** The route that carries it, whatever the default is; null on Direct, or while none can. */
+    fun phoneDnsRoute(i: Input): String? = i.setup.defaultRoute.takeIf { it != DIRECT } ?: phoneDns(i)
+
+    /** Whether [compile] refuses Android's own resolver for now: its route is a proxy or has no tunnel, or none may carry it. */
+    fun phoneDnsBarred(i: Input): Boolean = tunnels(i).let { (s, _, blocked) ->
+        if (s.defaultRoute != DIRECT) s.defaultRoute in blocked || s.route(s.defaultRoute)?.socks5 != null else s.apps.values.any { it != DIRECT && it != BLOCK } && phoneDns(i) == null
+    }
+
     fun compile(i: Input): String {
         val (s, socks, blocked) = tunnels(i)
         if (s.defaultMissing) throw MissingDefault()

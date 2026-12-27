@@ -7,6 +7,7 @@ import app.unbraid.data.Nord
 import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
+import app.unbraid.data.Socks5Profile
 import app.unbraid.data.TsLink
 import app.unbraid.data.VERSION
 import app.unbraid.data.WgLink
@@ -174,5 +175,34 @@ class PrivateDnsTest {
         assertTrue("no rule for the tunnel's own address", own >= 0)
         assertEquals("reject", rules[own]["action"]!!.jsonPrimitive.content)
         assertTrue(own < rules.indexOfFirst { "192.168.0.0/16" in it["ip_cidr"].toString() })
+    }
+
+    /** Android waits up to an hour before it tries a server's address again: once its lookups have a way out, a new one. */
+    @Test fun privateDnsGetsANewAddressWhenItsLookupsCanLeaveAgain() {
+        assertEquals(4, FakePool.renewed(3, left = 3, barred = false))
+        assertEquals(3, FakePool.renewed(3, left = 3, barred = true)) // still none: no block is used up
+        assertEquals(4, FakePool.renewed(4, left = 3, barred = false)) // once: the next reload stays there
+        assertEquals(3, FakePool.renewed(3, left = null, barred = false))
+    }
+
+    /** What the app takes for "no way out" is what the engine refuses. */
+    @Test fun barredIsWhatTheEngineRefuses() {
+        val direct = setup.copy(defaultRoute = DIRECT, apps = mapOf("com.a" to "us", "com.b" to BLOCK))
+        for (s in listOf(setup, direct, direct.copy(apps = mapOf("com.b" to BLOCK)), direct.copy(apps = mapOf("com.a" to "us", "com.c" to "nl"))))
+            for (down in listOf(emptySet(), setOf("nl"), setOf("us"), setOf("nl", "us"))) {
+                val i = Compiler.Input(s, links(s, down), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", blocked = down)
+                assertEquals("${s.defaultRoute} ${s.apps} $down", exit(s, resolver, down = down) == "reject", Compiler.phoneDnsBarred(i))
+            }
+    }
+
+    /** The route whose death leaves the phone without names, and a proxy that never carries them. */
+    @Test fun theRouteOfPrivateDnsIsTheDefaultOrOneAnAppUses() {
+        fun input(s: Setup, down: Set<String> = emptySet()) = Compiler.Input(s, links(s, down), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", blocked = down)
+        val direct = setup.copy(defaultRoute = DIRECT, apps = mapOf("com.a" to "us", "com.b" to BLOCK))
+        assertEquals("nl", Compiler.phoneDnsRoute(input(setup)))
+        assertEquals("us", Compiler.phoneDnsRoute(input(direct)))
+        assertEquals(null, Compiler.phoneDnsRoute(input(direct, down = setOf("us"))))
+        val proxy = Route("proxy", socks5 = Socks5Profile("Proxy", "127.0.0.1", 1080, "org.example.proxy", "a".repeat(64)))
+        assertTrue(Compiler.phoneDnsBarred(Compiler.Input(Setup(routes = listOf(proxy), defaultRoute = "proxy", version = VERSION), emptyMap(), "app.unbraid", false, "/tmp/ts", "/tmp/cache.db")))
     }
 }

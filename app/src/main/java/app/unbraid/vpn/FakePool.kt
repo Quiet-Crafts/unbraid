@@ -57,6 +57,13 @@ object FakePool {
     fun keeps(open: Boolean, bytes: Long) = open && bytes > 0
 
     /**
+     * The block a start on [block] takes: the next one if Android's Private DNS had no way out on it ([left]) and now has
+     * one ([barred] false). There its server has an address Android gave up on, and tries again only after a pause of a
+     * minute that doubles up to an hour; a new address it tries at once.
+     */
+    fun renewed(block: Int, left: Int?, barred: Boolean) = Compiler.nextBlock(block, block != left || barred)
+
+    /**
      * The block a failed reload brings the last good config back on: the newest one spent ([spent]), not the one that
      * config [ran] on. After a move whose start failed they differ, and going back would start the old block afresh
      * while apps still hold its addresses: the reuse this pool exists to prevent.
