@@ -1113,10 +1113,10 @@ private fun RouteRow(
     val direct = route == null
     val fill = soft ?: if (direct) Color.Transparent else Ink.surface
     val chip = if (blocked) Ink.bad else if (direct) Ink.direct else if (lit) Ink.route(route!!.hue) else Ink.dim // ground text on faint would be about 3:1
-    // Everything about the exit reads together on the right, its address under its server. A long (IPv6) address takes
-    // a line of its own under the row; at large text the row stacks, apps above the exit, so nothing is cut away.
-    val wide = exit?.first?.ip?.contains(':') == true
     val stacked = stackedRows()
+    // Allow 9 dp per character in 12 sp mono. An IPv4 address that won't fit gets the same full line as IPv6.
+    val room = LocalConfiguration.current.screenWidthDp.dp - Gutter * 2 - 32.dp - AppsColumn - 24.dp - 36.dp
+    val wide = exit?.first?.ip?.let { ':' in it || !stacked && room < 9.dp * it.length * LocalDensity.current.fontScale } == true
     // The default row says more than an exception ("123 apps · 12 chosen", the server): its lines wrap, as its card's did.
     val full = appsLabel != null
     val apps = @Composable {
