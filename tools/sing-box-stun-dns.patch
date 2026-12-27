@@ -1,4 +1,4 @@
-Changes to sing-box v1.14.7 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-05:
+Changes to sing-box v1.14.11 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-05:
 Adds splitSTUNServer in daemon/stun_server.go and uses it in StartedService.StartSTUNTest
 (daemon/started_service.go). When request.Server has the form <dns-tag>|<host:port>, the DNS server tag is
 passed to dialer.NewResolveDialer and the host:port to stun.Run; an unknown tag fails the lookup instead of

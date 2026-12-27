@@ -1,4 +1,4 @@
-Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-27:
+Changes to sing-box v1.14.11 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-27:
 inside the low-water reserve of a fake-IP range (from the app's quarter-left watermark to the range's end, at most 4095 addresses)
 each Android app may take an eighth and the callers without an app identity a quarter between them, of the reserve's
 size when its first mapping was charged, at least one each, not of what is left (adapter/fakeip.go
@@ -1143,19 +1143,19 @@ index 153b4ae..ee7f132 100644
  		UserName:            result.UserName,
  		ProcessPath:         result.ProcessPath,
 diff --git a/protocol/dns/handle.go b/protocol/dns/handle.go
-index 51dd745..d5d8055 100644
+index a6f45e5..48423cb 100644
 --- a/protocol/dns/handle.go
 +++ b/protocol/dns/handle.go
-@@ -47,7 +47,7 @@ func NewDNSConnection(ctx context.Context, router adapter.DNSRouter, conn net.Co
- 			return err
+@@ -48,7 +48,7 @@ func NewDNSConnection(ctx context.Context, router adapter.DNSRouter, conn net.Co
  		}
+ 		_, tcpKeepalive := dns.StripTCPKeepalive(&message)
  		metadataInQuery := metadata
 -		router.ExchangeAsync(adapter.WithContext(ctx, &metadataInQuery), &message, adapter.DNSQueryOptions{}, func(response *mDNS.Msg, err error) {
 +		router.ExchangeAsync(adapter.WithContext(ctx, &metadataInQuery), &message, adapter.InboundDNSQueryOptions(&metadataInQuery), func(response *mDNS.Msg, err error) {
  			if err != nil {
  				conn.Close()
  				return
-@@ -138,7 +138,7 @@ func NewDNSPacketConnection(ctx context.Context, router adapter.DNSRouter, conn
+@@ -142,7 +142,7 @@ func NewDNSPacketConnection(ctx context.Context, router adapter.DNSRouter, conn
  				timeout.Update()
  			}
  			metadataInQuery := metadata
@@ -1164,7 +1164,7 @@ index 51dd745..d5d8055 100644
  				if err != nil {
  					cancel(err)
  					return
-@@ -211,7 +211,7 @@ func newDNSPacketConnection(ctx context.Context, router adapter.DNSRouter, conn
+@@ -215,7 +215,7 @@ func newDNSPacketConnection(ctx context.Context, router adapter.DNSRouter, conn
  				timeout.Update()
  			}
  			metadataInQuery := metadata
@@ -1188,10 +1188,10 @@ index c68809c..00f402c 100644
  		}
 diff --git a/route/dns_caller_test.go b/route/dns_caller_test.go
 new file mode 100644
-index 0000000..86e7f22
+index 0000000..e28419a
 --- /dev/null
 +++ b/route/dns_caller_test.go
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,119 @@
 +package route
 +
 +import (
@@ -1235,7 +1235,6 @@ index 0000000..86e7f22
 +	_, _ = d.client.Exchange(ctx, d.transport, msg, opts, nil)
 +}
 +
-+func (callerDNS) LookupECHPublicName(string) string { return "" }
 +
 +type oneQuestionConn struct {
 +	N.PacketConn
@@ -1267,7 +1266,7 @@ index 0000000..86e7f22
 +	defer server.Close()
 +	go func() {
 +		defer client.Close()
-+		// Two questions on one stream: the handler loops in 1.14.7, and every turn of it must carry the caller.
++		// Two questions on one stream: the handler loops in 1.14.11, and every turn of it must carry the caller.
 +		for range 2 {
 +			_ = binary.Write(client, binary.BigEndian, uint16(len(payload)))
 +			_, _ = client.Write(payload)

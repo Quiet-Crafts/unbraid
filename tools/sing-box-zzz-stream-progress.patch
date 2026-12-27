@@ -1,4 +1,4 @@
-Changes to sing-box v1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-18:
+Changes to sing-box v1.14.11 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-18:
 Send STUN, network quality and Tailscale ping updates through a bounded progress queue. A full queue
 can skip intermediate updates. The sole writer finishes queued updates before the final result.
 

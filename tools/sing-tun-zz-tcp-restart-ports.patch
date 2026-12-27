@@ -1,4 +1,4 @@
-Changes to sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de (GPL-3.0-or-later),
+Changes to sing-tun v0.9.7-0.20261215065133-72d5a0b1f096 (GPL-3.0-or-later),
 made by the unbraid authors, last on 2026-12-27:
 Adds a random per-instance tcpOffset field to portNAT in flow_nat.go (initialized with rand.Uint32N over the
 TCP selector range in newPortNAT) and uses it to offset TCP fallback scans in allocateSelector while still

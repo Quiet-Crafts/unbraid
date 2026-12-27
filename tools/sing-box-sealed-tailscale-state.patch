@@ -1,4 +1,4 @@
-Changes to sing-box v1.14.7 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-05:
+Changes to sing-box v1.14.11 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-05:
 Adds ReadTailscaleState and WriteTailscaleState to libbox.PlatformInterface and platformInterfaceWrapper
 (experimental/libbox/platform.go, experimental/libbox/service.go) and an in-memory ipn.StateStore in
 protocol/tailscale/platform_store.go for tsnet.Server.Store. In NewEndpoint (protocol/tailscale/endpoint.go),

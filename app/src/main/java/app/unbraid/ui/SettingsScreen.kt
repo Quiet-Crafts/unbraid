@@ -87,12 +87,12 @@ private const val SOURCE = "https://github.com/quiet-crafts/unbraid"
 
 /** What the APK re-uses, by name, licence and holder; the full texts are tools/notices.sh's assets/notices.txt. */
 private val credits = listOfNotNull(
-    "sing-box 1.14.7" to "GPL-3.0-or-later · nekohasekai (SagerNet). The VPN engine, with a small patch",
+    "sing-box 1.14.11" to "GPL-3.0-or-later · nekohasekai (SagerNet). The VPN engine, with unbraid’s patches",
     "Tailscale" to "BSD-3-Clause · Tailscale Inc. and contributors",
     "NetBird" to "BSD-3-Clause · NetBird GmbH & AUTHORS",
     "wireguard-go" to "MIT · WireGuard LLC",
     "gVisor" to "Apache-2.0 · The gVisor Authors",
-    "Go and about 170 more modules" to "BSD, MIT, Apache-2.0, ISC and MPL-2.0, each listed in the full texts",
+    "Go and other modules" to "BSD, MIT, Apache-2.0, ISC and MPL-2.0, each listed in the full texts",
     "AndroidX, Jetpack Compose, Kotlin" to "Apache-2.0 · Google, JetBrains",
     "ZXing" to "Apache-2.0 · ZXing authors. Reads QR codes at sign-in",
     "Material Symbols" to "Apache-2.0 · Google",

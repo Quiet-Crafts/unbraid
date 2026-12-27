@@ -1,5 +1,5 @@
-Changes to sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de (GPL-3.0-or-later),
-made by the unbraid authors, last on 2026-12-05:
+Changes to sing-tun v0.9.7-0.20261215065133-72d5a0b1f096 (GPL-3.0-or-later),
+made by the unbraid authors, last on 2026-12-27:
 Adds asynchronous flow-decision queues (DeferredFlowHandler, PendingFlowDecision, flowDecisionQueue in
 flow.go, flow_decision.go, stack_gvisor_transport_decision.go) across ForwardDispatcher and the gVisor link,
 TCP, UDP, and ICMP forwarders (flow_dispatch.go, stack_gvisor.go, stack_gvisor_filter.go, stack_gvisor_tcp.go,
@@ -261,10 +261,10 @@ index 0000000..576f64a
 +	p.packets = nil
 +}
 diff --git a/flow_dispatch.go b/flow_dispatch.go
-index d0cc1e7..26fcd6d 100644
+index f4518b7..b48913a 100644
 --- a/flow_dispatch.go
 +++ b/flow_dispatch.go
-@@ -110,6 +110,8 @@ func (f *forwardFlow) observeReverse(packet *forwardPacket, now int64) {
+@@ -113,6 +113,8 @@ func (f *forwardFlow) observeReverse(packet *forwardPacket, now int64) {
  }
  
  type ForwardDispatcher struct {
@@ -273,7 +273,7 @@ index d0cc1e7..26fcd6d 100644
  	epoch       time.Time
  	handler     Handler
  	writeback   ForwardWriteback
-@@ -155,6 +157,7 @@ func NewForwardDispatcher(handler Handler, writeback ForwardWriteback, logger lo
+@@ -159,6 +161,7 @@ func NewForwardDispatcher(handler Handler, writeback ForwardWriteback, logger lo
  		table:       make(map[flowKey]*flowEntry),
  		ports:       make(map[Port]*portNAT),
  	}
@@ -281,7 +281,7 @@ index d0cc1e7..26fcd6d 100644
  	if dispatcher.udpTimeout <= 0 {
  		dispatcher.udpTimeout = defaultUDPTimeout
  	}
-@@ -173,6 +176,9 @@ func (d *ForwardDispatcher) Close() {
+@@ -177,6 +180,9 @@ func (d *ForwardDispatcher) Close() {
  	if d == nil {
  		return
  	}
@@ -291,7 +291,7 @@ index d0cc1e7..26fcd6d 100644
  	d.returnPath.closed.Store(true)
  	d.access.Lock()
  	flows := make([]*forwardFlow, 0, len(d.table))
-@@ -196,6 +202,8 @@ func (d *ForwardDispatcher) Close() {
+@@ -200,6 +206,8 @@ func (d *ForwardDispatcher) Close() {
  	}
  }
  
@@ -300,7 +300,7 @@ index d0cc1e7..26fcd6d 100644
  func (d *ForwardDispatcher) Dispatch(packet []byte) bool {
  	if d == nil || d.returnPath.closed.Load() {
  		return false
-@@ -204,6 +212,10 @@ func (d *ForwardDispatcher) Dispatch(packet []byte) bool {
+@@ -208,6 +216,10 @@ func (d *ForwardDispatcher) Dispatch(packet []byte) bool {
  	if !ok || parsed.fragment || !parsed.hasFlow {
  		return false
  	}
@@ -311,7 +311,7 @@ index d0cc1e7..26fcd6d 100644
  	d.access.RLock()
  	if d.returnPath.closed.Load() {
  		d.access.RUnlock()
-@@ -226,6 +238,9 @@ func (d *ForwardDispatcher) Dispatch(packet []byte) bool {
+@@ -230,6 +242,9 @@ func (d *ForwardDispatcher) Dispatch(packet []byte) bool {
  		(parsed.tcpFlags&header.TCPFlagSyn == 0 || parsed.tcpFlags&header.TCPFlagAck != 0) {
  		return false
  	}
@@ -321,7 +321,7 @@ index d0cc1e7..26fcd6d 100644
  	return d.judgeAndInstall(key, &parsed, packet)
  }
  
-@@ -281,6 +296,16 @@ func (d *ForwardDispatcher) judgeAndInstall(key flowKey, packet *forwardPacket,
+@@ -285,6 +300,16 @@ func (d *ForwardDispatcher) judgeAndInstall(key flowKey, packet *forwardPacket,
  		firstPacket = header.UDP(packet.transport).Payload()
  	}
  	verdict := d.handler.JudgeFlow(packet.protocol, packet.source, packet.destination, firstPacket)
@@ -338,7 +338,7 @@ index d0cc1e7..26fcd6d 100644
  	if verdict.Action == ActionBypass && verdict.Port != nil {
  		verdict.Action = ActionFlow
  	}
-@@ -580,6 +605,9 @@ func (d *ForwardDispatcher) ResetNetwork() {
+@@ -583,6 +608,9 @@ func (d *ForwardDispatcher) ResetNetwork() {
  	if d == nil {
  		return
  	}
@@ -744,7 +744,7 @@ index 0000000..f5117e5
 +	})
 +}
 diff --git a/stack_gvisor.go b/stack_gvisor.go
-index c226d05..2248f61 100644
+index b09ec30..c6d3886 100644
 --- a/stack_gvisor.go
 +++ b/stack_gvisor.go
 @@ -43,6 +43,7 @@ type GVisor struct {
@@ -755,7 +755,7 @@ index c226d05..2248f61 100644
  	icmpForwarder        *ICMPForwarder
  	udpForwarder         *UDPForwarder
  }
-@@ -117,8 +118,18 @@ func (t *GVisor) Start() error {
+@@ -119,8 +120,18 @@ func (t *GVisor) Start() error {
  	if err != nil {
  		return err
  	}
@@ -775,7 +775,7 @@ index c226d05..2248f61 100644
  	err = udpForwarder.Start()
  	if err != nil {
  		return err
-@@ -126,6 +137,9 @@ func (t *GVisor) Start() error {
+@@ -128,6 +139,9 @@ func (t *GVisor) Start() error {
  	ipStack.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder.HandlePacket)
  	t.udpForwarder = udpForwarder
  	icmpForwarder := NewICMPForwarder(ipStack, t.handler, t.logger)
@@ -785,7 +785,7 @@ index c226d05..2248f61 100644
  	ipStack.SetTransportProtocolHandler(icmp.ProtocolNumber4, icmpForwarder.HandlePacket)
  	ipStack.SetTransportProtocolHandler(icmp.ProtocolNumber6, icmpForwarder.HandlePacket)
  	t.icmpForwarder = icmpForwarder
-@@ -134,17 +148,79 @@ func (t *GVisor) Start() error {
+@@ -136,17 +150,79 @@ func (t *GVisor) Start() error {
  	return nil
  }
  
@@ -2524,11 +2524,11 @@ index 5cd0c93..807221b 100644
  		return E.Cause(os.ErrInvalid, "invalid destination")
  	} else if destination.IsIPv4() && w.sourceNetwork == header.IPv6ProtocolNumber {
 diff --git a/udp_nat.go b/udp_nat.go
-index f2a4e99..ed86682 100644
+index ad4bd19..18d09dc 100644
 --- a/udp_nat.go
 +++ b/udp_nat.go
-@@ -58,11 +58,12 @@ type UDPNatOptions struct {
- }
+@@ -70,11 +70,12 @@ const (
+ )
  
  type udpNatSessionKey struct {
 -	sourceAddr      netip.Addr
@@ -2545,7 +2545,7 @@ index f2a4e99..ed86682 100644
  }
  
  type udpNatFilterKey struct {
-@@ -147,12 +148,7 @@ func NewUDPNat(options UDPNatOptions) *UDPNat {
+@@ -179,12 +180,7 @@ func NewUDPNat(options UDPNatOptions) *UDPNat {
  	service.cleanup = newUDPNatCleanupQueue(service)
  	cache.SetLifetime(options.Timeout)
  	cache.SetHealthCheck(func(_ udpNatSessionKey, conn *udpNatConn) bool {
@@ -2559,7 +2559,7 @@ index f2a4e99..ed86682 100644
  	})
  	cache.SetOnEvict(func(_ udpNatSessionKey, conn *udpNatConn) {
  		conn.closeFromCache()
-@@ -324,6 +320,10 @@ func (s *UDPNat) NewPacket(bufferSlices [][]byte, source M.Socksaddr, destinatio
+@@ -356,6 +352,10 @@ func (s *UDPNat) NewPacket(bufferSlices [][]byte, source M.Socksaddr, destinatio
  	if !ok {
  		return
  	}
@@ -2570,7 +2570,7 @@ index f2a4e99..ed86682 100644
  	readWaitOptions := conn.loadReadWaitOptions()
  	var dataLen int
  	for _, bufferSlice := range bufferSlices {
-@@ -337,13 +337,14 @@ func (s *UDPNat) NewPacket(bufferSlices [][]byte, source M.Socksaddr, destinatio
+@@ -369,13 +369,14 @@ func (s *UDPNat) NewPacket(bufferSlices [][]byte, source M.Socksaddr, destinatio
  	conn.enqueue(buffer, destination)
  }
  
@@ -2591,7 +2591,7 @@ index f2a4e99..ed86682 100644
  	}
  	switch s.mapping {
  	case NATMappingEndpointIndependent:
-@@ -354,6 +355,19 @@ func (s *UDPNat) getOrCreateConn(source M.Socksaddr, destination M.Socksaddr, us
+@@ -386,6 +387,19 @@ func (s *UDPNat) getOrCreateConn(source M.Socksaddr, destination M.Socksaddr, us
  		key.destinationAddr = destination.Addr.Unmap()
  		key.destinationPort = destination.Port
  	}
@@ -2611,17 +2611,17 @@ index f2a4e99..ed86682 100644
  	var (
  		newContext context.Context
  		newOnClose N.CloseHandlerFunc
-@@ -750,6 +764,9 @@ func (c *udpNatConn) Close() error {
+@@ -848,6 +862,9 @@ func (c *udpNatConn) Close() error {
  
  func (c *udpNatConn) close() {
  	c.closeOnce.Do(func() {
 +		if writer, ok := c.writer.(interface{ releaseSocket() }); ok {
 +			writer.releaseSocket()
 +		}
- 		c.packetAccess.Lock()
+ 		c.access.Lock()
  		close(c.doneChan)
- 		drained := false
-@@ -776,6 +793,9 @@ func (c *udpNatConn) closeFromCache() {
+ 		for {
+@@ -872,6 +889,9 @@ func (c *udpNatConn) closeFromCache() {
  }
  
  func (c *udpNatConn) isClosed() bool {

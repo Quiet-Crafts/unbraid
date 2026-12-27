@@ -1,4 +1,4 @@
-Changes to sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de (GPL-3.0-or-later),
+Changes to sing-tun v0.9.7-0.20261215065133-72d5a0b1f096 (GPL-3.0-or-later),
 made by the unbraid authors on 2026-12-27:
 A fresh SYN on a reset connection goes through policy again. Late data and policy drops stay put.
 Start the UDP port search at the same slot for each peer of a local socket.

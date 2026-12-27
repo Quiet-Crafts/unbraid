@@ -1,9 +1,9 @@
-Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
+Changes to sing-box 1.14.11 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
 Cancel plain WireGuard peer lookups before Down waits for the sender. Start fresh on wake.
 The DNS call is shared with the bind that already supplies a context.
 
 diff --git a/protocol/wireguard/endpoint.go b/protocol/wireguard/endpoint.go
-index e9b5c27..5758c99 100644
+index c62003a..3ea7aa2 100644
 --- a/protocol/wireguard/endpoint.go
 +++ b/protocol/wireguard/endpoint.go
 @@ -120,4 +120,4 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
@@ -126,7 +126,7 @@ index 0000000..34180e5
 +	forward()
 +}
 diff --git a/transport/wireguard/endpoint.go b/transport/wireguard/endpoint.go
-index 63d1a31..cff9387 100644
+index 9d5f204..a481ac9 100644
 --- a/transport/wireguard/endpoint.go
 +++ b/transport/wireguard/endpoint.go
 @@ -40,6 +40,8 @@ type Endpoint struct {
@@ -156,7 +156,7 @@ index 63d1a31..cff9387 100644
  	if e.device != nil {
  		e.device.Down()
  		e.device.Close()
-@@ -323,6 +329,20 @@ func (e *Endpoint) BindUpdate() error {
+@@ -325,6 +331,20 @@ func (e *Endpoint) BindUpdate() error {
  	return e.device.BindUpdate()
  }
  
@@ -177,10 +177,10 @@ index 63d1a31..cff9387 100644
  func (e *Endpoint) onPauseUpdated(event int) {
  	switch event {
  	case pause.EventNetworkPause, pause.EventNetworkWake:
-@@ -337,8 +357,15 @@ func (e *Endpoint) updateNetworkPause() {
+@@ -339,8 +359,15 @@ func (e *Endpoint) updateNetworkPause(paused bool) {
  		return
  	}
- 	if e.pause.IsNetworkPaused() {
+ 	if paused {
 +		// Down waits for the sender that is resolving the peer.
 +		if e.cancelLookup != nil {
 +			e.cancelLookup()

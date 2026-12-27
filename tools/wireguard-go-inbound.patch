@@ -1,4 +1,4 @@
-Changes to wireguard-go v0.0.8-0.20261125120826-afd160a056dc (MIT), made by the unbraid authors on 2026-12-22:
+Changes to wireguard-go v0.0.8-0.20261213132849-e688beddfd07 (MIT), made by the unbraid authors on 2026-12-22:
 Two additions, both without effect until they are used.
 
 - SetPeerSourceFunc: a function that is asked about the source of every received packet, in addition to the allowed

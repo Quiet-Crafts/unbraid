@@ -1,4 +1,4 @@
-Changes to sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de (GPL-3.0-or-later),
+Changes to sing-tun v0.9.7-0.20261215065133-72d5a0b1f096 (GPL-3.0-or-later),
 made by the unbraid authors on 2026-12-23:
 A closed-by-default way in for the peers of a private network (flow_incoming.go: Incoming, one per gVisor stack). The
 network offers each packet that a peer sends to this device; a new TCP or UDP conversation is written to the tunnel

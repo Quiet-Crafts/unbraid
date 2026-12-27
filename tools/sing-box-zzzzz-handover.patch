@@ -1,4 +1,4 @@
-Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-23:
+Changes to sing-box 1.14.11 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-27:
 The tunnel can stay in place from one engine to the next.
 
 - TunOptions.KeepTunnel (experimental/libbox): inside OpenTun the app asks whether the tunnel in place can stay. It can
@@ -6,6 +6,7 @@ The tunnel can stay in place from one engine to the next.
   the same descriptor. As soon as the new engine reads the tunnel, it writes the resets that the last one left (sing-tun's
   ClosingResets), so what the apps answer doesn't pile up. With another descriptor or without the question they are
   dropped; a start that fails before leaves them for the next one. An app that never asks gets the behaviour from before.
+  On Android, a failed tunnel check closes only the duplicate made for the engine.
 - protocol/tun: a stack is counted out only if it closed without an error and promises that nothing of it reads or writes
   any more (the gVisor stack; no other). While a call still holds a stopped engine, that engine keeps its tunnel as
   before, and the next one gets a new tunnel.
@@ -37,10 +38,18 @@ index 0000000..696dd34
 +	WriteResets(tunnel io.Writer)
 +}
 diff --git a/experimental/libbox/service.go b/experimental/libbox/service.go
-index 1563196..9f43cd1 100644
+index 041d542..fc5257d 100644
 --- a/experimental/libbox/service.go
 +++ b/experimental/libbox/service.go
-@@ -31,6 +31,7 @@ type platformInterfaceWrapper struct {
+@@ -7,6 +7,7 @@ import (
+ 	"errors"
+ 	"net"
+ 	"net/netip"
++	"os"
+ 	"runtime"
+ 	"strconv"
+ 	"sync"
+@@ -31,6 +32,7 @@ type platformInterfaceWrapper struct {
  	powerManager           *powerreport.Manager
  	myTunName              string
  	myTunAddress           []netip.Addr
@@ -48,7 +57,7 @@ index 1563196..9f43cd1 100644
  	defaultInterfaceAccess sync.Mutex
  	activeMonitor          *platformDefaultInterfaceMonitor
  	defaultInterface       *control.Interface
-@@ -77,10 +78,12 @@ func (w *platformInterfaceWrapper) OpenInterface(options *tun.Options, platformO
+@@ -77,10 +79,12 @@ func (w *platformInterfaceWrapper) OpenInterface(options *tun.Options, platformO
  	if err != nil {
  		return nil, err
  	}
@@ -62,13 +71,17 @@ index 1563196..9f43cd1 100644
  	options.Name, err = getTunnelName(tunFd)
  	if err != nil {
  		return nil, E.Cause(err, "query tun name")
-@@ -96,7 +99,11 @@ func (w *platformInterfaceWrapper) OpenInterface(options *tun.Options, platformO
+@@ -96,7 +100,15 @@ func (w *platformInterfaceWrapper) OpenInterface(options *tun.Options, platformO
  	w.defaultInterfaceAccess.Unlock()
  	w.myTunAddress = myTunAddress(options)
  	w.iif.RegisterMyInterface(options.Name)
 -	return tun.New(*options)
 +	tunInterface, err := tun.New(*options)
 +	if err != nil {
++		if C.IsAndroid {
++			// The external TUN checks failed before sing-tun took ownership.
++			_ = os.NewFile(uintptr(dupFd), "tun").Close()
++		}
 +		return nil, err
 +	}
 +	return tunInterface, nil

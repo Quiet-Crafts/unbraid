@@ -1,4 +1,4 @@
-Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-14:
+Changes to sing-box v1.14.11 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-14:
 shares the network hooks between Tailscale endpoints in one engine. The next engine to register
 takes over. A late close can release only its own registration. Saved fallback socket callbacks
 return a closed error once their registration ends.

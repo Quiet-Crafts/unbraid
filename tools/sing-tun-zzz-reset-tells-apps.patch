@@ -1,5 +1,5 @@
-Changes to sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de (GPL-3.0-or-later),
-made by the unbraid authors, last on 2026-12-22:
+Changes to sing-tun v0.9.7-0.20261215065133-72d5a0b1f096 (GPL-3.0-or-later),
+made by the unbraid authors, last on 2026-12-27:
 When a network change drops the forwarded flows, each app with an open TCP connection now gets a bare reset for it
 (flow_dispatch.go: sendResetNotices). The flow remembers the next sequence number the app expects (reverseNext), as an
 app only accepts a reset that matches it exactly. The resets go out once packets are admitted again, after replies
@@ -17,10 +17,10 @@ Tests: TestResetNoticeSequence, TestResetNoticeAdmission, TestResetNoticeSilent,
 TestResetNoticeConcurrent, TestReturnWritesEndBeforeClose
 
 diff --git a/flow_dispatch.go b/flow_dispatch.go
-index 3a0e26c..9a4b1f9 100644
+index ce96a4f..0fb61ce 100644
 --- a/flow_dispatch.go
 +++ b/flow_dispatch.go
-@@ -67,6 +67,7 @@ type forwardFlow struct {
+@@ -70,6 +70,7 @@ type forwardFlow struct {
  	closed      atomic.Bool
  	aborted     atomic.Bool
  	lastReverse atomic.Int64
@@ -28,7 +28,7 @@ index 3a0e26c..9a4b1f9 100644
  }
  
  func (f *forwardFlow) report(reason FlowCloseReason) {
-@@ -78,11 +79,12 @@ func (f *forwardFlow) report(reason FlowCloseReason) {
+@@ -81,11 +82,12 @@ func (f *forwardFlow) report(reason FlowCloseReason) {
  	}
  }
  
@@ -43,7 +43,7 @@ index 3a0e26c..9a4b1f9 100644
  }
  
  func (f *forwardFlow) CloseFlow() {
-@@ -99,9 +101,21 @@ func (f *forwardFlow) observeReverse(packet *forwardPacket, now int64) {
+@@ -102,9 +104,21 @@ func (f *forwardFlow) observeReverse(packet *forwardPacket, now int64) {
  		f.tracker.FlowEstablished()
  	}
  	if packet.tcpFlags&header.TCPFlagRst != 0 {
@@ -66,15 +66,15 @@ index 3a0e26c..9a4b1f9 100644
  	if packet.tcpFlags&header.TCPFlagFin != 0 {
  		f.finReverse.Store(true)
  	} else if f.finReverse.Load() && f.finForward.Load() {
-@@ -123,6 +137,7 @@ type ForwardDispatcher struct {
- 	table        map[flowKey]*flowEntry
+@@ -127,6 +141,7 @@ type ForwardDispatcher struct {
+ 	tablePeak    int
  	lastSweep    int64
  	resetPending atomic.Bool
 +	resetNotices []*forwardFlow
  	ports        map[Port]*portNAT
  	natList      atomic.Pointer[[]*portNAT]
  	revNAT       atomic.Pointer[map[netip.Addr]*portNAT]
-@@ -181,6 +196,7 @@ func (d *ForwardDispatcher) Close() {
+@@ -185,6 +200,7 @@ func (d *ForwardDispatcher) Close() {
  	d.decisions.invalidateLocked(true)
  	d.returnPath.closed.Store(true)
  	d.access.Lock()
@@ -82,7 +82,7 @@ index 3a0e26c..9a4b1f9 100644
  	flows := make([]*forwardFlow, 0, len(d.table))
  	for _, entry := range d.table {
  		if entry.flow != nil {
-@@ -200,6 +216,9 @@ func (d *ForwardDispatcher) Close() {
+@@ -204,6 +220,9 @@ func (d *ForwardDispatcher) Close() {
  	for _, port := range ports {
  		port.DetachReturn(&d.returnPath)
  	}
@@ -92,7 +92,7 @@ index 3a0e26c..9a4b1f9 100644
  }
  
  type judgeMiss func(flowKey, *forwardPacket, []byte) bool
-@@ -629,9 +648,50 @@ func (d *ForwardDispatcher) ResetNetwork() {
+@@ -632,9 +651,50 @@ func (d *ForwardDispatcher) ResetNetwork() {
  		return
  	}
  	d.decisions.mu.Lock()
@@ -144,7 +144,7 @@ index 3a0e26c..9a4b1f9 100644
  }
  
  func (d *ForwardDispatcher) Flush() {
-@@ -645,7 +705,10 @@ func (d *ForwardDispatcher) Flush() {
+@@ -648,7 +708,10 @@ func (d *ForwardDispatcher) Flush() {
  	}
  	if d.resetPending.Swap(false) {
  		for key, entry := range d.table {
@@ -156,7 +156,7 @@ index 3a0e26c..9a4b1f9 100644
  		}
  	}
  	for _, nat := range d.activeNATs {
-@@ -692,15 +755,17 @@ func (d *ForwardDispatcher) tombstoneEntry(entry *flowEntry, now int64) {
+@@ -695,15 +758,17 @@ func (d *ForwardDispatcher) tombstoneEntry(entry *flowEntry, now int64) {
  	entry.deadline = now + int64(entry.idle)
  }
  
@@ -176,7 +176,7 @@ index 3a0e26c..9a4b1f9 100644
  }
  
  func (d *ForwardDispatcher) insertEntry(key flowKey, entry *flowEntry, now int64) {
-@@ -763,6 +828,7 @@ var _ Return = (*forwardReturn)(nil)
+@@ -777,6 +842,7 @@ var _ Return = (*forwardReturn)(nil)
  type forwardReturn struct {
  	dispatcher *ForwardDispatcher
  	closed     atomic.Bool
@@ -184,7 +184,7 @@ index 3a0e26c..9a4b1f9 100644
  }
  
  func (r *forwardReturn) ReturnHeadroom() int {
-@@ -778,6 +844,8 @@ const (
+@@ -792,6 +858,8 @@ const (
  )
  
  func (r *forwardReturn) ReturnPackets(packets [][]byte) [][]byte {
@@ -713,10 +713,10 @@ index 0000000..f568435
 +	}
 +}
 diff --git a/stack_gvisor.go b/stack_gvisor.go
-index cf52115..7eb0427 100644
+index 2342d9e..530a72a 100644
 --- a/stack_gvisor.go
 +++ b/stack_gvisor.go
-@@ -168,6 +168,7 @@ func (t *GVisor) ResumeFlowDecisions() {
+@@ -170,6 +170,7 @@ func (t *GVisor) ResumeFlowDecisions() {
  			}
  		}
  	})
@@ -724,7 +724,7 @@ index cf52115..7eb0427 100644
  }
  
  func (t *GVisor) InvalidatePendingFlows() { t.retireDecisions(false, false) }
-@@ -202,8 +203,6 @@ func (t *GVisor) retireDecisions(closing, network bool) {
+@@ -204,8 +205,6 @@ func (t *GVisor) retireDecisions(closing, network bool) {
  		if len(queues) != 0 {
  			t.dispatcher.resetPending.Store(true)
  			t.dispatcher.Flush()
@@ -733,7 +733,7 @@ index cf52115..7eb0427 100644
  		}
  		if t.udpForwarder != nil {
  			t.udpForwarder.udpNat.Purge()
-@@ -212,6 +211,13 @@ func (t *GVisor) retireDecisions(closing, network bool) {
+@@ -214,6 +213,13 @@ func (t *GVisor) retireDecisions(closing, network bool) {
  			t.icmpForwarder.Purge()
  		}
  	})

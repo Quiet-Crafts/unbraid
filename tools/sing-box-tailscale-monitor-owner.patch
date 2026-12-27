@@ -1,4 +1,4 @@
-Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-15:
+Changes to sing-box v1.14.11 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-15:
 gives the active platform monitor sole ownership of the default route. A network update that
 finishes after the monitor retires cannot overwrite the next monitor's route. The platform can
 compare listeners by their Go identity and detach only the one that is closing.

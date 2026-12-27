@@ -1,5 +1,5 @@
-Changes to sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de (GPL-3.0-or-later),
-made by the unbraid authors, last on 2026-12-05:
+Changes to sing-tun v0.9.7-0.20261215065133-72d5a0b1f096 (GPL-3.0-or-later),
+made by the unbraid authors, last on 2026-12-27:
 Adds UDPSocketTag to FlowVerdict and a UDPSocketTag(ctx) accessor in flow.go, adds outboundTag to
 udpNatSessionKey in udp_nat.go (getOrCreateConn), and propagates the tag through udpSessionPolicy and
 UDPForwarder.PreparePacketConnection in stack_gvisor_udp.go. Unbound UDP sessions from the same app socket are
@@ -69,18 +69,18 @@ index 807221b..07e341b 100644
  			ctx = bind(ctx)
  		}
 diff --git a/udp_nat.go b/udp_nat.go
-index d15201a..7c49656 100644
+index 18d09dc..b62570e 100644
 --- a/udp_nat.go
 +++ b/udp_nat.go
-@@ -57,6 +57,7 @@ type UDPNatOptions struct {
- }
+@@ -70,6 +70,7 @@ const (
+ )
  
  type udpNatSessionKey struct {
 +	outboundTag      string
  	destinationBound bool
  	sourceAddr       netip.Addr
  	destinationAddr  netip.Addr
-@@ -365,8 +366,13 @@ func (s *UDPNat) getOrCreateConn(source M.Socksaddr, destination M.Socksaddr, us
+@@ -398,8 +399,13 @@ func (s *UDPNat) getOrCreateConn(source M.Socksaddr, destination M.Socksaddr, us
  	if s.state.Load() != udpNatStateStarted {
  		return nil, false
  	}

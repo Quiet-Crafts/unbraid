@@ -1,4 +1,4 @@
-Changes to sing-box v1.14.7 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-23:
+Changes to sing-box v1.14.11 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-27:
 A free-space floor for Taildrop receive, on top of sing-box-z-taildrop-receive.patch. The endpoint option
 taildrop_min_free_bytes (1 GiB when omitted or not positive) is the space that must stay free on the inbox volume. An
 upload is refused with HTTP 507 before anything is read when the measured free space is below the floor, or when its
@@ -43,10 +43,10 @@ index 9d850c1..b649daf 100644
  
  type _TailscaleSSHServerOptions struct {
 diff --git a/protocol/tailscale/endpoint.go b/protocol/tailscale/endpoint.go
-index 87a4b1e..f6b2037 100644
+index f3cd794..245c2a5 100644
 --- a/protocol/tailscale/endpoint.go
 +++ b/protocol/tailscale/endpoint.go
-@@ -244,7 +244,7 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
+@@ -245,7 +245,7 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
  		relayServerPort:            options.RelayServerPort,
  		relayServerStaticEndpoints: options.RelayServerStaticEndpoints,
  		sshServerOptions:           options.SSHServer,
@@ -56,7 +56,7 @@ index 87a4b1e..f6b2037 100644
  		icmpTimeout:                C.ICMPTimeout,
  		systemInterface:            options.SystemInterface,
 diff --git a/protocol/tailscale/taildrop.go b/protocol/tailscale/taildrop.go
-index bd708ba..afaae80 100644
+index 18fa72c..26c00e4 100644
 --- a/protocol/tailscale/taildrop.go
 +++ b/protocol/tailscale/taildrop.go
 @@ -38,21 +38,37 @@ import (
@@ -220,7 +220,7 @@ index bd708ba..afaae80 100644
  		inboxWatchers:     make(map[chan struct{}]bool),
  		fileWatchers:      make(map[chan struct{}]bool),
  	}
-@@ -214,7 +270,7 @@ func (m *taildropManager) start() {
+@@ -228,7 +284,7 @@ func (m *taildropManager) start() {
  			if infoErr != nil {
  				continue
  			}
@@ -228,8 +228,8 @@ index bd708ba..afaae80 100644
 +			m.scheduleDelete(name, taildropPartialDelay-now.Sub(information.ModTime()))
  		case strings.HasSuffix(name, taildropDeletedSuffix):
  			baseName := strings.TrimSuffix(name, taildropDeletedSuffix)
- 			baseErr := os.Remove(filepath.Join(m.directory, baseName))
-@@ -255,6 +311,12 @@ func (m *taildropManager) close() {
+ 			baseErr := root.Remove(baseName)
+@@ -269,6 +325,12 @@ func (m *taildropManager) close() {
  	}
  }
  
@@ -242,7 +242,7 @@ index bd708ba..afaae80 100644
  // Unbraid: whether a file may be admitted or published now. Call with m.access held.
  func (m *taildropManager) receiveOpenLocked() bool {
  	return m.receive && !m.closed && adapter.TaildropReceiveAllowed()
-@@ -304,6 +366,11 @@ func (m *taildropManager) scheduleDelete(name string, delay time.Duration) {
+@@ -323,6 +385,11 @@ func (m *taildropManager) scheduleDelete(name string, delay time.Duration) {
  	if _, exists := m.deleteTimers[name]; exists {
  		return
  	}
@@ -254,7 +254,7 @@ index bd708ba..afaae80 100644
  	m.deleteTimers[name] = time.AfterFunc(delay, func() {
  		m.deleteExpired(name)
  	})
-@@ -323,22 +390,30 @@ func (m *taildropManager) deleteExpired(name string) {
+@@ -342,22 +409,30 @@ func (m *taildropManager) deleteExpired(name string) {
  	m.access.Lock()
  	delete(m.deleteTimers, name)
  	closed := m.closed
@@ -286,12 +286,12 @@ index bd708ba..afaae80 100644
 +	if active != nil {
 +		active.cancel() // Unbraid: past its age even an active upload stops
 +	}
- 	if baseName, isMarker := strings.CutSuffix(name, taildropDeletedSuffix); isMarker {
- 		baseErr := os.Remove(filepath.Join(m.directory, baseName))
- 		if baseErr != nil && !os.IsNotExist(baseErr) {
-@@ -352,7 +427,11 @@ func (m *taildropManager) deleteExpired(name string) {
+ 	root, err := filemanager.OpenRoot(m.ctx, m.directory)
+ 	if err != nil {
+ 		if !os.IsNotExist(err) {
+@@ -379,7 +454,11 @@ func (m *taildropManager) deleteExpired(name string) {
  	}
- 	err := os.Remove(filepath.Join(m.directory, name))
+ 	err = root.Remove(name)
  	if err != nil && !os.IsNotExist(err) {
 -		m.scheduleDelete(name, taildropDeleteDelay)
 +		delay := taildropDeleteDelay
@@ -302,7 +302,7 @@ index bd708ba..afaae80 100644
  	}
  }
  
-@@ -451,7 +530,7 @@ func nextFileName(name string) string {
+@@ -478,7 +557,7 @@ func nextFileName(name string) string {
  	return name + " (" + strconv.FormatUint(sequence+1, 10) + ")" + extension
  }
  
@@ -311,12 +311,12 @@ index bd708ba..afaae80 100644
  	err := validateTaildropFileName(baseName)
  	if err != nil {
  		return err
-@@ -462,9 +541,17 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
- 	if len(partialName) > 255 {
- 		return errTaildropInvalidFileName
+@@ -493,9 +572,17 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
+ 		return E.Cause(err, "taildrop: open directory")
  	}
--	if information, statErr := os.Stat(partialPath); offset > 0 && (statErr != nil || information.Size() < offset) {
-+	information, statErr := os.Stat(partialPath)
+ 	defer root.Close()
+-	if information, statErr := root.Stat(partialName); offset > 0 && (statErr != nil || information.Size() < offset) {
++	information, statErr := root.Stat(partialName)
 +	if offset > 0 && (statErr != nil || information.Size() < offset) {
  		return E.New("taildrop: offset ", offset, " out of range")
  	}
@@ -330,7 +330,7 @@ index bd708ba..afaae80 100644
  	totalSize := int64(-1)
  	if declaredLength >= 0 {
  		totalSize = offset + declaredLength
-@@ -472,7 +559,7 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
+@@ -503,7 +590,7 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
  	key := taildropIncomingKey{senderID: senderID, name: baseName}
  	incoming := &taildropIncomingFile{
  		manager:    m,
@@ -339,7 +339,7 @@ index bd708ba..afaae80 100644
  		senderName: senderName,
  		started:    time.Now(),
  		size:       totalSize,
-@@ -483,29 +570,43 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
+@@ -514,29 +601,43 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
  		m.access.Unlock()
  		return errTaildropCanceled
  	}
@@ -384,14 +384,14 @@ index bd708ba..afaae80 100644
 +	receivingName := "receiving/" + senderID + "/" + baseName
 +	m.sendNotification(receivingName, fmt.Sprintf(locale.FromContext(m.ctx).TaildropReceiving, baseName, senderName))
 +	defer m.cancelNotification(receivingName)
- 	file, err := filemanager.OpenFile(m.ctx, partialPath, os.O_CREATE|os.O_RDWR, 0o666)
+ 	file, err := root.OpenFile(partialName, os.O_CREATE|os.O_RDWR, 0o666)
  	if err != nil {
 -		m.scheduleDelete(partialName, taildropDeleteDelay)
 +		m.scheduleDelete(partialName, taildropPartialDelay)
  		return E.Cause(err, "taildrop: create partial file")
  	}
  	if offset == 0 {
-@@ -537,12 +638,14 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
+@@ -568,12 +669,14 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
  	}
  	if err != nil {
  		file.Close()
@@ -409,9 +409,9 @@ index bd708ba..afaae80 100644
  		err = errTaildropCanceled
  	}
  	if err == nil && declaredLength >= 0 && copied != declaredLength {
-@@ -553,33 +656,63 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
+@@ -584,33 +687,63 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
  		if errors.Is(err, errTaildropCanceled) || errors.Is(err, errTaildropNoSpace) {
- 			removeErr := os.Remove(partialPath)
+ 			removeErr := root.Remove(partialName)
  			if removeErr != nil && !os.IsNotExist(removeErr) {
 -				m.scheduleDelete(partialName, taildropDeleteDelay)
 +				m.scheduleDelete(partialName, taildropPartialDelay)
@@ -431,7 +431,7 @@ index bd708ba..afaae80 100644
 +		m.scheduleDelete(partialName, taildropPartialDelay)
  		return E.Cause(err, "taildrop: close partial file")
  	}
- 	err = m.renamePartial(partialPath, baseName, incoming)
+ 	err = m.renamePartial(root, partialName, baseName, incoming)
 -	if err != nil && incoming.canceled.Load() {
 +	if err != nil && incoming.noSpace.Load() {
 +		err = errTaildropNoSpace // Unbraid: the floor check landed after the copy
@@ -441,7 +441,7 @@ index bd708ba..afaae80 100644
  	if err != nil {
 -		if errors.Is(err, errTaildropCanceled) {
 +		if errors.Is(err, errTaildropCanceled) || errors.Is(err, errTaildropNoSpace) {
- 			_ = os.Remove(partialPath)
+ 			_ = root.Remove(partialName)
  		}
 -		m.scheduleDelete(partialName, taildropDeleteDelay)
 +		m.scheduleDelete(partialName, taildropPartialDelay)
@@ -476,10 +476,10 @@ index bd708ba..afaae80 100644
 +	}
 +}
 +
- func (m *taildropManager) renamePartial(partialPath string, baseName string, incoming *taildropIncomingFile) error {
+ func (m *taildropManager) renamePartial(root *filemanager.Root, partialName string, baseName string, incoming *taildropIncomingFile) error {
  	record := func(finalName string) {
  		m.access.Lock()
-@@ -979,8 +1112,8 @@ func (m *taildropManager) handlePeerRequest(handler ipnlocal.PeerAPIHandler, w h
+@@ -1019,8 +1152,8 @@ func (m *taildropManager) handlePeerRequest(handler ipnlocal.PeerAPIHandler, w h
  			offset = ranges[0].Start
  		}
  		responseController := http.NewResponseController(w)
@@ -490,7 +490,7 @@ index bd708ba..afaae80 100644
  		})
  		if err == nil {
  			io.WriteString(w, "{}\n")
-@@ -1002,11 +1135,15 @@ func (m *taildropManager) handlePeerRequest(handler ipnlocal.PeerAPIHandler, w h
+@@ -1042,11 +1175,15 @@ func (m *taildropManager) handlePeerRequest(handler ipnlocal.PeerAPIHandler, w h
  			statusCode = http.StatusForbidden
  			message = err.Error()
  		case errors.Is(err, errTaildropNoSpace):
@@ -508,7 +508,7 @@ index bd708ba..afaae80 100644
  			statusCode = http.StatusInternalServerError
  			message = "taildrop: receive failed"
  		}
-@@ -1027,17 +1164,35 @@ func (m *taildropManager) handlePeerRequest(handler ipnlocal.PeerAPIHandler, w h
+@@ -1067,17 +1204,35 @@ func (m *taildropManager) handlePeerRequest(handler ipnlocal.PeerAPIHandler, w h
  		w.WriteHeader(statusCode)
  		io.WriteString(w, responseBody)
  		_ = responseController.Flush()
@@ -602,7 +602,7 @@ index 0000000..e3b0339
 +var taildropFreeBytes = func(string) (int64, bool) { return 0, false }
 diff --git a/protocol/tailscale/taildrop_space_test.go b/protocol/tailscale/taildrop_space_test.go
 new file mode 100644
-index 0000000..8e58f2f
+index 0000000..bc70c6d
 --- /dev/null
 +++ b/protocol/tailscale/taildrop_space_test.go
 @@ -0,0 +1,533 @@

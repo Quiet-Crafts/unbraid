@@ -1,5 +1,5 @@
-Changes to sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de (GPL-3.0-or-later),
-made by the unbraid authors, last on 2026-12-26:
+Changes to sing-tun v0.9.7-0.20261215065133-72d5a0b1f096 (GPL-3.0-or-later),
+made by the unbraid authors, last on 2026-12-27:
 Wires ForwardDispatcher into ICMPForwarder (stack_gvisor.go, stack_gvisor_icmp.go) and adds
 stack_gvisor_icmp_translate.go (forwardTranslatedEcho, forwardCachedTranslation, translatedEchoPacket) so
 reassembled ICMPv4/ICMPv6 echoes with a translated source or destination are rebuilt without the fragment header
@@ -17,10 +17,10 @@ Tests: TestEchoKeepsLiveRefusal, TestEchoTranslatedOtherFamilyDrops, TestEchoTra
 TestEchoTranslatedSameFamilyForwards, TestFragmentedEchoReject, TestFragmentedEchoInstallFailureRejects, TestFragmentedEchoToPeer
 
 diff --git a/flow_dispatch.go b/flow_dispatch.go
-index 26fcd6d..3a0e26c 100644
+index b48913a..ce96a4f 100644
 --- a/flow_dispatch.go
 +++ b/flow_dispatch.go
-@@ -118,7 +118,7 @@ type ForwardDispatcher struct {
+@@ -121,7 +121,7 @@ type ForwardDispatcher struct {
  	logger      logger.Logger
  	udpTimeout  time.Duration
  	icmpTimeout time.Duration
@@ -28,8 +28,8 @@ index 26fcd6d..3a0e26c 100644
 +	access      sync.Mutex
  
  	table        map[flowKey]*flowEntry
- 	lastSweep    int64
-@@ -216,9 +216,9 @@ func (d *ForwardDispatcher) Dispatch(packet []byte) bool {
+ 	tablePeak    int
+@@ -220,9 +220,9 @@ func (d *ForwardDispatcher) Dispatch(packet []byte) bool {
  }
  
  func (d *ForwardDispatcher) dispatchParsed(packet []byte, parsed forwardPacket, miss judgeMiss) bool {
@@ -41,7 +41,7 @@ index 26fcd6d..3a0e26c 100644
  		return false
  	}
  	key := parsed.flowKey()
-@@ -230,10 +230,10 @@ func (d *ForwardDispatcher) dispatchParsed(packet []byte, parsed forwardPacket,
+@@ -234,10 +234,10 @@ func (d *ForwardDispatcher) dispatchParsed(packet []byte, parsed forwardPacket,
  	}
  	if loaded {
  		handled := d.handleHit(key, entry, &parsed, packet, now)
@@ -54,7 +54,7 @@ index 26fcd6d..3a0e26c 100644
  	if parsed.protocol == uint8(header.TCPProtocolNumber) &&
  		(parsed.tcpFlags&header.TCPFlagSyn == 0 || parsed.tcpFlags&header.TCPFlagAck != 0) {
  		return false
-@@ -300,6 +300,11 @@ func (d *ForwardDispatcher) judgeAndInstall(key flowKey, packet *forwardPacket,
+@@ -304,6 +304,11 @@ func (d *ForwardDispatcher) judgeAndInstall(key flowKey, packet *forwardPacket,
  }
  
  func (d *ForwardDispatcher) installVerdict(key flowKey, packet *forwardPacket, raw []byte, verdict FlowVerdict) bool {
@@ -66,7 +66,7 @@ index 26fcd6d..3a0e26c 100644
  	if verdict.Transient {
  		if verdict.Action == ActionReject {
  			d.stageReject(packet)
-@@ -309,12 +314,30 @@ func (d *ForwardDispatcher) installVerdict(key flowKey, packet *forwardPacket, r
+@@ -313,12 +318,30 @@ func (d *ForwardDispatcher) installVerdict(key flowKey, packet *forwardPacket, r
  	if verdict.Action == ActionBypass && verdict.Port != nil {
  		verdict.Action = ActionFlow
  	}
@@ -102,7 +102,7 @@ index 26fcd6d..3a0e26c 100644
  	switch verdict.Action {
  	case ActionFlow:
  		if verdict.Port != nil {
-@@ -615,8 +638,8 @@ func (d *ForwardDispatcher) Flush() {
+@@ -618,8 +641,8 @@ func (d *ForwardDispatcher) Flush() {
  	if d == nil || d.returnPath.closed.Load() {
  		return
  	}
@@ -114,10 +114,10 @@ index 26fcd6d..3a0e26c 100644
  		return
  	}
 diff --git a/stack_gvisor.go b/stack_gvisor.go
-index 2248f61..cf52115 100644
+index c6d3886..2342d9e 100644
 --- a/stack_gvisor.go
 +++ b/stack_gvisor.go
-@@ -137,6 +137,7 @@ func (t *GVisor) Start() error {
+@@ -139,6 +139,7 @@ func (t *GVisor) Start() error {
  	ipStack.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder.HandlePacket)
  	t.udpForwarder = udpForwarder
  	icmpForwarder := NewICMPForwarder(ipStack, t.handler, t.logger)

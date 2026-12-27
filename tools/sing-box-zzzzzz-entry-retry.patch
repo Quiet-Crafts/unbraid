@@ -1,4 +1,4 @@
-Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors on 2026-12-27:
+Changes to sing-box v1.14.11 (GNU GPL v3.0 or later), made by the unbraid authors on 2026-12-27:
 Back off repeated errors opening a WireGuard or AmneziaWG entry socket up to 15 seconds.
 An on-demand open wakes the receiver. A new bind starts again at one second.
 Tests: TestClientBindEntryBackoff and TestClientBindEntryWake.

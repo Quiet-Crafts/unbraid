@@ -1,4 +1,4 @@
-Changes to sing-box v1.14.7 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-05:
+Changes to sing-box v1.14.11 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-05:
 Adds an optional fallback_server IP to OpenVPNDNSServerOptions (option/openvpn.go) and parses it in
 NewDNSTransport (protocol/openvpn/dns_transport.go). In DNSTransport.updateResolvers, when a valid fallback is
 configured and the server pushes no DNS servers or DNS routes at all, it starts a raw UDP resolver to that IP

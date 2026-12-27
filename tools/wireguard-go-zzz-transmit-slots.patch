@@ -1,4 +1,4 @@
-Changes to wireguard-go v0.0.8-0.20261125120826-afd160a056dc (MIT), made by the unbraid authors on 2026-12-27:
+Changes to wireguard-go v0.0.8-0.20261213132849-e688beddfd07 (MIT), made by the unbraid authors on 2026-12-27:
 Reset only the message slots a transmit batch can use. Receive still resets the full pool entry.
 
 diff --git a/conn/bind_std.go b/conn/bind_std.go

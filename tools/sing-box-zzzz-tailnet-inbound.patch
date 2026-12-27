@@ -1,4 +1,4 @@
-Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-23:
+Changes to sing-box 1.14.11 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-23:
 Peers of the tailnet reach the apps on this device: option "inbound" of the Tailscale endpoint, and a switch.
 Without the option there is no way in. With it nothing gets in until OpenTailnetInbound.
 With or without it, the timer for nodes that expire works on the current list; and while the endpoint receives files

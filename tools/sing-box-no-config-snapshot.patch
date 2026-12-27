@@ -1,4 +1,4 @@
-Changes to sing-box v1.14.7 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-05:
+Changes to sing-box v1.14.11 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-05:
 Replaces saveConfigSnapshot in experimental/libbox/log.go so that instead of writing the active sing-box
 configuration to disk, it calls os.Remove(configSnapshotPath()) without checking the returned error to try to
 remove an existing configuration.json snapshot.

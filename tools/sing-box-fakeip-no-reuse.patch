@@ -1,4 +1,4 @@
-Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
+Changes to sing-box v1.14.11 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
 a stand-in (fake) address is never handed to a second name while the range is unchanged: once the range is used
 up, lookups of new names are answered with a server failure instead, a block the position is about to move over is
 refused while it still names domains (nothing is deleted to make room), and libbox tells how many addresses can
@@ -18,7 +18,7 @@ reported error is out of scope: it is the app's own private file, and the app de
 start and range move.
 The root zone (".") is answered with no address, as it has no name to save.
 
-How this differs from upstream 1.14.7, which reserves addresses the same way for the opposite goal: upstream writes
+How this differs from upstream 1.14.11, which reserves addresses the same way for the opposite goal: upstream writes
 the position ahead of allocation and, when the block comes round again, DELETES every mapping in it, so an address
 goes to a second name while programs still hold the first. This patch keeps the reservation ahead - the saved
 position can no longer be older than the names, which is what our start scan and per-address skip were for - and
@@ -1407,7 +1407,7 @@ index 0000000..475f546
 +	return c.CacheFile.FakeIPSaveMetadata(metadata)
 +}
 +
-+// Close writes the checkpoint inside the address lock, as upstream 1.14.7 does: a Create racing it either finishes
++// Close writes the checkpoint inside the address lock, as upstream 1.14.11 does: a Create racing it either finishes
 +// first (its address is in the checkpoint) or waits (its own checkpoint covers it), so the position saved is never
 +// older than the names, the next start is not refused a healthy table, and no address is handed out twice.
 +func TestACloseHoldsTheAddressLockThroughTheCheckpoint(t *testing.T) {

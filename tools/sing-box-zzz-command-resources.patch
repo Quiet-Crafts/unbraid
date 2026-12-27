@@ -1,4 +1,4 @@
-Changes to sing-box v1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-18:
+Changes to sing-box v1.14.11 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-18:
 Close the command server's observers and recorders if its listener cannot start. Serialize start and
 close so repeated cleanup is safe. Expose ReleaseMemory for Android to request unused Go heap pages.
 

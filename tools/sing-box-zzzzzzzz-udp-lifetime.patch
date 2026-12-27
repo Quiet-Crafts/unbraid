@@ -1,4 +1,4 @@
-Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
+Changes to sing-box 1.14.11 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
 Use the ordinary UDP lifetime for port 3478 unless the protocol or a rule sets another one.
 
 diff --git a/constant/timeout.go b/constant/timeout.go

@@ -480,7 +480,7 @@ You need JDK 21, Android SDK platforms 36 and 37, NDK 28.2.13676358 and Go 1.26 
 through `GOTOOLCHAIN`). `tools/build-libbox.sh --check` stops unless your engine is byte for byte the committed one.
 
 ```bash
-tools/build-libbox.sh                 # builds app/libs/libbox.aar from sing-box v1.14.7 with the patches in tools/
+tools/build-libbox.sh                 # builds app/libs/libbox.aar from sing-box v1.14.11 with the patches in tools/
 ./gradlew :app:assembleFossRelease    # the APK published here, without Google Play Billing
 ./gradlew :app:bundlePlayRelease      # a variant with a tip jar through Google Play Billing; not published
 ./gradlew :app:testFossDebugUnitTest

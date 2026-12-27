@@ -1,4 +1,4 @@
-Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
+Changes to sing-box 1.14.11 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
 Retire a stalled DNS socket while other queries on it finish.
 Drop this patch when the engine includes SagerNet/sing-box 1208f08ec354.
 

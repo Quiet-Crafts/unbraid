@@ -1,0 +1,75 @@
+Changes to sing-box v1.14.11 (GNU GPL v3.0 or later), made by the unbraid authors on 2026-12-27:
+adapter/endpoint/manager.go no longer holds its lock while it starts the endpoints.
+
+Why: a WireGuard endpoint with a detour looks the other endpoint up in this manager while it starts. Since
+v1.14.11 every userspace WireGuard endpoint starts in a stage that held the lock, so the engine never finished
+starting and no app had a connection.
+Test: TestEndpointThroughAnotherStarts in experimental/libbox/endpoint_detour_test.go.
+
+diff --git a/adapter/endpoint/manager.go b/adapter/endpoint/manager.go
+index c4abc31..69f7f35 100644
+--- a/adapter/endpoint/manager.go
++++ b/adapter/endpoint/manager.go
+@@ -28,14 +28,16 @@ func NewManager(registry adapter.EndpointRegistry) *Manager {
+ 
+ func (m *Manager) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+ 	m.access.Lock()
+-	defer m.access.Unlock()
+ 	if stage == adapter.StartStateInitialize {
+ 		m.scope = scope
+ 	}
++	endpoints := m.endpoints
++	m.access.Unlock()
+ 	if stage == adapter.StartStateStart {
+ 		return nil
+ 	}
+-	for _, endpoint := range m.endpoints {
++	// Unbraid: not under the lock. An endpoint with a detour looks the other endpoint up here while it starts.
++	for _, endpoint := range endpoints {
+ 		name := "endpoint/" + endpoint.Type() + "[" + endpoint.Tag() + "]"
+ 		err := scope.Start(name, endpoint, stage)
+ 		if err != nil {
+diff --git a/experimental/libbox/endpoint_detour_test.go b/experimental/libbox/endpoint_detour_test.go
+new file mode 100644
+index 0000000..9a9dc63
+--- /dev/null
++++ b/experimental/libbox/endpoint_detour_test.go
+@@ -0,0 +1,38 @@
++//go:build with_gvisor && with_wireguard
++
++package libbox
++
++import (
++	"testing"
++	"time"
++
++	box "github.com/sagernet/sing-box"
++)
++
++// An endpoint looks its detour up while it starts: the manager's lock must be free by then.
++func TestEndpointThroughAnotherStarts(t *testing.T) {
++	const rest = `,"type":"wireguard","private_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","peers":[{"address":"127.0.0.1","port":51820,"public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","allowed_ips":["0.0.0.0/0"]}]}`
++	ctx := baseContext(nil)
++	options, err := parseConfig(ctx, `{"log":{"disabled":true},"endpoints":[`+
++		`{"tag":"exit","detour":"entry","address":["10.0.0.3/32"]`+rest+`,{"tag":"entry","address":["10.0.0.2/32"]`+rest+`]}`)
++	if err != nil {
++		t.Fatal(err)
++	}
++	instance, err := box.New(box.Options{Context: ctx, Options: options})
++	if err != nil {
++		t.Fatal(err)
++	}
++	started := make(chan error, 1)
++	go func() { started <- instance.Start() }()
++	select {
++	case err = <-started:
++	case <-time.After(5 * time.Second):
++		t.Fatal("the engine is still starting")
++	}
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err = instance.Close(); err != nil {
++		t.Fatal(err)
++	}
++}

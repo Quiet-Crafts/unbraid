@@ -1,0 +1,241 @@
+Changes to sing-box 1.14.11 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
+Userspace WireGuard and AmneziaWG endpoints start listening only when the network is up.
+Needs wireguard-go-zzz-start-paused.patch. Tested by TestStartPausedThenWake and TestFirstWakeKeepalivePause.
+
+diff --git a/protocol/wireguard/peer_pause_test.go b/protocol/wireguard/peer_pause_test.go
+index 34180e51a..fb855a471 100644
+--- a/protocol/wireguard/peer_pause_test.go
++++ b/protocol/wireguard/peer_pause_test.go
+@@ -74,7 +74,7 @@ func TestForwardedPeerPauseAndWake(t *testing.T) {
+ 			t.Fatal(err)
+ 		}
+ 	}
+-	// The TUN starts the device asynchronously. Keep forwarding until it is up.
++	// The endpoint starts the device asynchronously. Keep forwarding until it is up.
+ 	forward := func() context.Context {
+ 		t.Helper()
+ 		packet := []byte{0x45, 0, 0, 28, 0, 0, 0, 0, 64, 17, 0, 0, 192, 0, 2, 2, 198, 51, 100, 1, 0, 1, 0, 2, 0, 8, 0, 0}
+@@ -105,3 +105,51 @@ func TestForwardedPeerPauseAndWake(t *testing.T) {
+ 	manager.NetworkWake()
+ 	forward()
+ }
++
++func TestFirstWakeKeepalivePause(t *testing.T) {
++	lookups := make(chan context.Context, 2)
++	ctx, cancel := context.WithCancel(context.Background())
++	ctx = service.ContextWith[adapter.NetworkManager](ctx, pauseNetwork{})
++	ctx = service.ContextWith[adapter.DNSTransportManager](ctx, pauseTransports{})
++	ctx = service.ContextWith[adapter.DNSRouter](ctx, waitingDNS{lookups: lookups})
++	ctx = pause.WithDefaultManager(ctx)
++	manager := service.FromContext[pause.Manager](ctx)
++	logger := log.NewNOPFactory().Logger()
++	scope := adapter.NewScope(ctx, logger)
++	defer scope.Close()
++	defer cancel()
++	endpoint, err := NewEndpoint(ctx, nil, logger, "test", option.WireGuardEndpointOptions{
++		PrivateKey: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)),
++		Address:    []netip.Prefix{netip.MustParsePrefix("192.0.2.2/32")},
++		Workers:    1,
++		Peers: []option.WireGuardPeer{{
++			Address:                     "peer.test",
++			Port:                        51820,
++			PersistentKeepaliveInterval: 25,
++			PublicKey:                   base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)),
++			AllowedIPs:                  []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")},
++		}},
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	manager.NetworkPause()
++	for _, stage := range []adapter.StartStage{adapter.StartStateInitialize, adapter.StartStateStart, adapter.StartStatePostStart} {
++		if err := endpoint.Start(stage, scope); err != nil {
++			t.Fatal(err)
++		}
++	}
++	manager.NetworkWake()
++	var first context.Context
++	select {
++	case first = <-lookups:
++	case <-time.After(time.Second):
++		t.Fatal("no keepalive lookup")
++	}
++	manager.NetworkPause()
++	select {
++	case <-first.Done():
++	case <-time.After(time.Second):
++		t.Fatal("pause did not cancel the keepalive lookup")
++	}
++}
+diff --git a/transport/wireguard/amnezia.go b/transport/wireguard/amnezia.go
+index af1ca8e13..e178891a1 100644
+--- a/transport/wireguard/amnezia.go
++++ b/transport/wireguard/amnezia.go
+@@ -168,7 +168,7 @@ func (d *amneziaDevice) InputPackets(packets []*device.InputPacketRef) []*device
+ 
+ type amneziaTun struct{ *returnDeviceWrapper }
+ 
+-// The userspace stack sends only EventUp. Bring it up explicitly after IpcSet.
++// The endpoint brings the device up after registering for network changes.
+ func (t amneziaTun) Events() <-chan awgTun.Event {
+ 	events := make(chan awgTun.Event)
+ 	close(events)
+@@ -193,10 +193,6 @@ func (e *Endpoint) startAmnezia(client *ClientBind) error {
+ 		d.Close()
+ 		return errors.New("invalid AmneziaWG peer")
+ 	}
+-	if err := d.Up(); err != nil {
+-		d.Close()
+-		return err
+-	}
+ 	e.device = &amneziaDevice{d, e}
+ 	return nil
+ }
+diff --git a/transport/wireguard/device_stack.go b/transport/wireguard/device_stack.go
+index 1252dc214..09ae701ba 100644
+--- a/transport/wireguard/device_stack.go
++++ b/transport/wireguard/device_stack.go
+@@ -185,7 +185,6 @@ func (w *stackDevice) Start() error {
+ 			return err
+ 		}
+ 	}
+-	w.events <- wgTun.EventUp
+ 	return nil
+ }
+ 
+diff --git a/transport/wireguard/endpoint.go b/transport/wireguard/endpoint.go
+index 3612e29d8..2441071df 100644
+--- a/transport/wireguard/endpoint.go
++++ b/transport/wireguard/endpoint.go
+@@ -233,6 +233,10 @@ func (e *Endpoint) Start(postStart bool) error {
+ 	if e.pause != nil {
+ 		e.pauseCallback = e.pause.RegisterCallback(e.onPauseUpdated)
+ 	}
++	// A pause before PostStart isn't replayed. Subscribe before checking it.
++	if !e.options.System {
++		return e.updateNetworkPause(false)
++	}
+ 	return nil
+ }
+ 
+@@ -396,11 +400,11 @@ func (e *Endpoint) onPauseUpdated(event int) {
+ 	}
+ }
+ 
+-func (e *Endpoint) updateNetworkPause(paused bool) {
++func (e *Endpoint) updateNetworkPause(paused bool) error {
+ 	e.stateAccess.Lock()
+ 	defer e.stateAccess.Unlock()
+-	if e.device == nil || paused != e.pause.IsNetworkPaused() {
+-		return
++	if e.device == nil || e.pause != nil && paused != e.pause.IsNetworkPaused() {
++		return nil
+ 	}
+ 	if paused {
+ 		// Down waits for the sender that is resolving the peer.
+@@ -412,8 +416,14 @@ func (e *Endpoint) updateNetworkPause(paused bool) {
+ 		if ctx := e.lookupCtx.Load(); ctx != nil && ctx.Err() != nil {
+ 			e.startPeerLookups()
+ 		}
+-		e.device.Up()
++		if wg, ok := e.device.(*device.Device); ok && !e.options.System {
++			// A keepalive can block in DNS during Up. Let the next pause cancel it.
++			go wg.UpIfNetworkActive()
++		} else {
++			return e.device.Up()
++		}
+ 	}
++	return nil
+ }
+ 
+ type peerConfig struct {
+diff --git a/transport/wireguard/start_paused_test.go b/transport/wireguard/start_paused_test.go
+new file mode 100644
+index 000000000..65bb7a3fe
+--- /dev/null
++++ b/transport/wireguard/start_paused_test.go
+@@ -0,0 +1,84 @@
++//go:build with_gvisor
++
++package wireguard
++
++import (
++	"bytes"
++	"context"
++	"encoding/base64"
++	"net"
++	"net/netip"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing/common/logger"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/sing/service"
++	"github.com/sagernet/sing/service/pause"
++)
++
++type pausedDialer struct {
++	N.Dialer
++	listening chan struct{}
++}
++
++func (d *pausedDialer) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
++	d.listening <- struct{}{}
++	return nil, net.ErrClosed
++}
++
++func TestStartPausedThenWake(t *testing.T) {
++	t.Run("WireGuard", func(t *testing.T) { testStartPaused(t, nil) })
++	t.Run("AmneziaWG", func(t *testing.T) { testStartPaused(t, map[string]string{"Jc": "0"}) })
++}
++
++func testStartPaused(t *testing.T, amnezia map[string]string) {
++	ctx := pause.WithDefaultManager(t.Context())
++	manager := service.FromContext[pause.Manager](ctx)
++	dialer := &pausedDialer{listening: make(chan struct{}, 1)}
++	options := EndpointOptions{
++		Context:    ctx,
++		Logger:     logger.NOP(),
++		Dialer:     dialer,
++		Junk:       2,
++		PrivateKey: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)),
++		Address:    []netip.Prefix{netip.MustParsePrefix("192.0.2.2/32")},
++		Workers:    1,
++		Peers: []PeerOptions{{
++			Endpoint:   M.ParseSocksaddr("192.0.2.1:51820"),
++			PublicKey:  base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)),
++			AllowedIPs: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")},
++		}},
++	}
++	if amnezia != nil {
++		options.Junk, options.Workers, options.Amnezia = 0, 0, amnezia
++	}
++	endpoint, err := NewEndpoint(options)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer endpoint.Close()
++	if err := endpoint.Start(false); err != nil {
++		t.Fatal(err)
++	}
++	// The network manager already knows there is no default interface at PostStart.
++	manager.NetworkPause()
++	if err := endpoint.Start(true); err != nil {
++		t.Fatal(err)
++	}
++	if err := endpoint.BindUpdate(); err != nil {
++		t.Fatal(err)
++	}
++	select {
++	case <-dialer.listening:
++		t.Fatal("opened the bind while paused")
++	case <-time.After(200 * time.Millisecond):
++	}
++	manager.NetworkWake()
++	select {
++	case <-dialer.listening:
++	case <-time.After(time.Second):
++		t.Fatal("did not open the bind on wake")
++	}
++}

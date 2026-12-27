@@ -1,4 +1,4 @@
-Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
+Changes to sing-box v1.14.11 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
 (a) box.go and adapter/endpoint/manager.go close endpoints whose constructor built a device or stack, even when
 the box never initialized them: CloseConstructed runs last on Close and on a failed box.New, for WireGuard,
 OpenVPN and the WireGuard device stack. (b) daemon/started_service.go leases the running instance to each

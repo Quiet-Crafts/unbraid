@@ -8,7 +8,7 @@ app in `app/src/main/assets/notices.txt`. `tools/notices.sh` regenerates that fi
 
 | Component | Used for | Licence |
 |---|---|---|
-| [sing-box](https://github.com/SagerNet/sing-box) 1.14.7, with the patches in `tools/` | The VPN engine (libbox) | GPL-3.0-or-later |
+| [sing-box](https://github.com/SagerNet/sing-box) 1.14.11, with the patches in `tools/` | The VPN engine (libbox) | GPL-3.0-or-later |
 | [NetBird](https://github.com/netbirdio/netbird) 0.86.0, its client only, with the patches in `tools/` | The NetBird connection inside libbox | BSD-3-Clause |
 | [wireguard-go](https://github.com/sagernet/wireguard-go) (SagerNet fork) | WireGuard inside libbox | MIT, Copyright WireGuard LLC |
 | [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go/tree/v3.1.20261221) | AmneziaWG inside libbox | MIT, Copyright WireGuard LLC |

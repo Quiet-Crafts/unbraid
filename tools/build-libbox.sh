@@ -1,5 +1,5 @@
 #!/bin/bash
-# Reproducible build of app/libs/libbox.aar (sing-box v1.14.7, arm64, unbraid patches applied).
+# Reproducible build of app/libs/libbox.aar (sing-box v1.14.11, arm64, unbraid patches applied).
 # With --check it installs the engine only if it is the committed one (libbox.aar.sha256), and never writes the checksum.
 set -euo pipefail
 export LC_ALL=C # one sort order on every host
@@ -12,15 +12,15 @@ if [ "$CHECK" ]; then # read before any downloaded code runs
   [[ $want =~ ^[0-9a-f]{64}$ ]] || { echo "app/libs/libbox.aar.sha256 holds no checksum"; exit 1; }
 fi
 mkdir -p "$WORK" && cd "$WORK"
-[ -d sing-box ] || git clone -q --depth 1 --branch v1.14.7 https://github.com/SagerNet/sing-box.git
+[ -d sing-box ] || git clone -q --depth 1 --branch v1.14.11 https://github.com/SagerNet/sing-box.git
 cd sing-box
-# Pinned: v1.14.7 = 36c518d82febfc36a2ce65ab5557ab14948e9afa. A checkout left by an older pin moves to it.
-PIN=36c518d82febfc36a2ce65ab5557ab14948e9afa
-[ "$(git rev-parse HEAD)" = $PIN ] || git fetch -q --depth 1 origin tag v1.14.7
+# Pinned: v1.14.11 = dd41fd809165ededc39f55d8017713cc7a223b30. A checkout left by an older pin moves to it.
+PIN=dd41fd809165ededc39f55d8017713cc7a223b30
+[ "$(git rev-parse HEAD)" = $PIN ] || git fetch -q --depth 1 origin tag v1.14.11
 git checkout -q -f $PIN && git clean -qfd
-[ "$(git rev-parse HEAD)" = $PIN ] || { echo "sing-box checkout is not v1.14.7"; exit 1; }
+[ "$(git rev-parse HEAD)" = $PIN ] || { echo "sing-box checkout is not v1.14.11"; exit 1; }
 git apply "$ROOT"/tools/sing-box-*.patch
-# go1.26.12: the latest Go 1.26 patch, with its security fixes (sing-box 1.14.7 is built with Go 1.26.11 upstream).
+# Use the same Go 1.26.12 toolchain as sing-box 1.14.11.
 # The pinned gomobile and gobind are installed into a private folder that is first on PATH, so neither a custom
 # GOBIN nor an older copy in GOPATH or elsewhere on PATH can be picked up instead.
 BIN="$WORK/bin"
@@ -128,7 +128,7 @@ OUT="$ROOT/app/libs/libbox.new.aar" # gomobile insists on the .aar suffix
 # Go marks freed heap pages for lazy release on Android. Use madvdontneed=1 so Android
 # stops counting them immediately instead of showing a huge app after heavy traffic until memory pressure.
 "$BIN/gomobile" bind -o "$OUT" -target android/arm64 -androidapi 33 -javapkg=io.nekohasekai -libname=box -trimpath -buildvcs=false \
-  -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.14.7 -X github.com/netbirdio/netbird/version.version=0.86.0 -X runtime.godebugDefault=multipathtcp=0,tlssha1=1,madvdontneed=1 -checklinkname=0 -s -w -extldflags=-Wl,--pack-dyn-relocs=relr -buildid=" \
+  -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.14.11 -X github.com/netbirdio/netbird/version.version=0.86.0 -X runtime.godebugDefault=multipathtcp=0,tlssha1=1,madvdontneed=1 -checklinkname=0 -s -w -extldflags=-Wl,--pack-dyn-relocs=relr -buildid=" \
   -tags "$TAGS" ./experimental/libbox
 # The NDK's start-up object (crtbegin_so.o) carries the label of the compiler that built that NDK, and the macOS and
 # Linux NDKs differ in it, so the same source gave a different libbox.so on each. Drop that label (.comment, unused at

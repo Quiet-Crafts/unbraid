@@ -1,0 +1,30 @@
+Changes to wireguard-go v0.0.8-0.20261213132849-e688beddfd07 (MIT), made by the unbraid authors on 2026-12-27:
+Let a userspace endpoint check for a pause as it starts, without holding up cancellation of a peer lookup.
+Used and tested in sing-box-zzzzzzzz-start-paused.patch.
+
+diff --git a/device/device.go b/device/device.go
+index 6fb1448..72f552b 100644
+--- a/device/device.go
++++ b/device/device.go
+@@ -154,6 +154,21 @@ func removePeerLocked(device *Device, peer *Peer, key NoisePublicKey) {
+ func (device *Device) changeState(want deviceState) (err error) {
+ 	device.state.Lock()
+ 	defer device.state.Unlock()
++	return device.changeStateLocked(want)
++}
++
++// UpIfNetworkActive checks userspace start and wake under the same lock as Down.
++// The endpoint must remain free to cancel a keepalive lookup during Up.
++func (device *Device) UpIfNetworkActive() error {
++	device.state.Lock()
++	defer device.state.Unlock()
++	if device.pauseManager != nil && device.pauseManager.IsNetworkPaused() {
++		return nil
++	}
++	return device.changeStateLocked(deviceStateUp)
++}
++
++func (device *Device) changeStateLocked(want deviceState) (err error) {
+ 	old := device.deviceState()
+ 	if old == deviceStateClosed {
+ 		// once closed, always closed

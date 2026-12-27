@@ -1,0 +1,82 @@
+Changes to sing-box 1.14.11 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
+Limit idle TCP and TLS DNS connection reuse to ten seconds unless the server sets a timeout.
+
+diff --git a/dns/transport/multiplexer.go b/dns/transport/multiplexer.go
+index 87a05c4..d02a04d 100644
+--- a/dns/transport/multiplexer.go
++++ b/dns/transport/multiplexer.go
+@@ -26,6 +26,8 @@ const (
+ 	reuseProbeRetryInterval = time.Minute
+ 	reuseDemoteFailureLimit = 3
+ 
++	defaultTCPKeepaliveTimeout = 10 * time.Second
++
+ 	reuseProbeQueryIdA uint16 = 1
+ 	reuseProbeQueryIdB uint16 = 2
+ )
+@@ -473,7 +475,12 @@ func (m *queryMultiplexer) dialConn(ctx context.Context) (*multiplexConn, error)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	return &multiplexConn{Conn: conn}, nil
++	mConn := &multiplexConn{Conn: conn}
++	if m.options.tcpKeepalive {
++		mConn.keepaliveTimeout.Store(int64(defaultTCPKeepaliveTimeout))
++		mConn.expiresAt.Store(monotonicNow() + int64(defaultTCPKeepaliveTimeout))
++	}
++	return mConn, nil
+ }
+ 
+ func (m *queryMultiplexer) register(ctx context.Context, connCtx context.Context, conn *multiplexConn, message *mDNS.Msg, callback func(response *mDNS.Msg, err error), retryReadError bool) (uint16, error) {
+diff --git a/dns/transport/multiplexer_test.go b/dns/transport/multiplexer_test.go
+index c221fff..9d2391e 100644
+--- a/dns/transport/multiplexer_test.go
++++ b/dns/transport/multiplexer_test.go
+@@ -690,3 +690,47 @@ func TestUDPTimeoutKeepsOtherQuery(t *testing.T) {
+ 		require.NoError(t, <-second)
+ 	})
+ }
++
++func TestMultiplexerIdleWithoutKeepalive(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		// Measure pool deadlines from the fake clock too.
++		start := monotonicStart
++		monotonicStart = time.Now()
++		defer func() { monotonicStart = start }()
++
++		var dials atomic.Int32
++		m := newQueryMultiplexer(queryMultiplexerOptions{
++			dial: func(context.Context) (net.Conn, error) {
++				dials.Add(1)
++				client, server := net.Pipe()
++				go func() {
++					defer server.Close()
++					request, err := ReadMessage(server)
++					if err != nil {
++						return
++					}
++					WriteMessage(server, request.Id, new(mDNS.Msg).SetReply(request))
++					// The idle path silently drops later queries without closing the stream.
++					io.Copy(io.Discard, server)
++				}()
++				return client, nil
++			},
++			retryReadError: true,
++			tcpKeepalive:   true,
++		})
++		defer m.Close()
++
++		exchange := func(name string) {
++			t.Helper()
++			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
++			defer cancel()
++			response, err := m.Exchange(ctx, new(mDNS.Msg).SetQuestion(name, mDNS.TypeA))
++			require.NoError(t, err)
++			require.Equal(t, name, response.Question[0].Name)
++		}
++		exchange("first.invalid.")
++		time.Sleep(11 * time.Second)
++		exchange("second.invalid.")
++		require.Equal(t, int32(2), dials.Load())
++	})
++}

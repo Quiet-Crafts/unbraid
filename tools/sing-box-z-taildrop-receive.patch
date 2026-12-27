@@ -1,4 +1,4 @@
-Changes to sing-box v1.14.7 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-20:
+Changes to sing-box v1.14.11 (GPL-3.0-or-later), made by the unbraid authors, last on 2026-12-27:
 Taildrop receive behind two keys. The endpoint option taildrop_receive (default off) and a process-wide latch
 (adapter.SetTaildropReceiveAllowed, for the app Libbox.setTaildropReceiveAllowed; off when the process starts) must both
 be on. Otherwise every request gets the same 403 "taildrop not available" as before, without reading its body. The
@@ -50,7 +50,7 @@ index 0000000..30b4a60
 +	}
 +}
 diff --git a/experimental/libbox/config.go b/experimental/libbox/config.go
-index 821134a..82578b3 100644
+index ad8a998..9acda9d 100644
 --- a/experimental/libbox/config.go
 +++ b/experimental/libbox/config.go
 @@ -48,6 +48,9 @@ func parseConfig(ctx context.Context, configContent string) (option.Options, err
@@ -76,10 +76,10 @@ index 1e440f7..9d850c1 100644
  
  type _TailscaleSSHServerOptions struct {
 diff --git a/protocol/tailscale/endpoint.go b/protocol/tailscale/endpoint.go
-index 85438c6..87a4b1e 100644
+index a7dc3cb..f3cd794 100644
 --- a/protocol/tailscale/endpoint.go
 +++ b/protocol/tailscale/endpoint.go
-@@ -244,7 +244,7 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
+@@ -245,7 +245,7 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
  		relayServerPort:            options.RelayServerPort,
  		relayServerStaticEndpoints: options.RelayServerStaticEndpoints,
  		sshServerOptions:           options.SSHServer,
@@ -88,7 +88,7 @@ index 85438c6..87a4b1e 100644
  		udpTimeout:                 udpTimeout,
  		icmpTimeout:                C.ICMPTimeout,
  		systemInterface:            options.SystemInterface,
-@@ -268,7 +268,7 @@ func (t *Endpoint) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+@@ -269,7 +269,7 @@ func (t *Endpoint) Start(stage adapter.StartStage, scope *adapter.Scope) error {
  		if mkdirErr != nil {
  			return E.Cause(mkdirErr, "create state directory")
  		}
@@ -98,7 +98,7 @@ index 85438c6..87a4b1e 100644
  			if mkdirErr != nil {
  				return E.Cause(mkdirErr, "create taildrop directory")
 diff --git a/protocol/tailscale/taildrop.go b/protocol/tailscale/taildrop.go
-index 78359a6..bd708ba 100644
+index cab1922..18fa72c 100644
 --- a/protocol/tailscale/taildrop.go
 +++ b/protocol/tailscale/taildrop.go
 @@ -22,6 +22,7 @@ import (
@@ -201,7 +201,7 @@ index 78359a6..bd708ba 100644
  		platformInterface: platformInterface,
  		incoming:          make(map[taildropIncomingKey]*taildropIncomingFile),
  		senderNames:       make(map[string]string),
-@@ -211,6 +244,9 @@ func (m *taildropManager) close() {
+@@ -225,6 +258,9 @@ func (m *taildropManager) close() {
  		watchers = append(watchers, signal)
  	}
  	m.access.Unlock()
@@ -211,7 +211,7 @@ index 78359a6..bd708ba 100644
  	for _, signal := range watchers {
  		select {
  		case signal <- struct{}{}:
-@@ -219,6 +255,43 @@ func (m *taildropManager) close() {
+@@ -233,6 +269,48 @@ func (m *taildropManager) close() {
  	}
  }
  
@@ -231,10 +231,15 @@ index 78359a6..bd708ba 100644
 +
 +// Unbraid: switching off deletes unfinished files; close (a reload) keeps them so a sender can resume.
 +func (m *taildropManager) removePartials() {
-+	entries, _ := os.ReadDir(m.directory)
++	root, err := filemanager.OpenRoot(m.ctx, m.directory)
++	if err != nil {
++		return
++	}
++	defer root.Close()
++	entries, _ := root.ReadDir(".")
 +	for _, entry := range entries {
 +		if strings.HasSuffix(entry.Name(), taildropPartialSuffix) {
-+			os.Remove(filepath.Join(m.directory, entry.Name()))
++			root.Remove(entry.Name())
 +		}
 +	}
 +}
@@ -255,23 +260,27 @@ index 78359a6..bd708ba 100644
  func (m *taildropManager) scheduleDelete(name string, delay time.Duration) {
  	if delay < 0 {
  		delay = 0
-@@ -384,7 +457,14 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
+@@ -406,7 +484,18 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
  		return err
  	}
  	partialName := baseName + "." + senderID + taildropPartialSuffix
 -	m.cancelDelete(partialName)
-+	partialPath := filepath.Join(m.directory, partialName)
-+	// Unbraid: refuse before creating anything: a partial name too long, or a resume past the partial's end.
++	// Unbraid: refuse before creating a partial: a partial name too long, or a resume past the partial's end.
 +	if len(partialName) > 255 {
 +		return errTaildropInvalidFileName
 +	}
-+	if information, statErr := os.Stat(partialPath); offset > 0 && (statErr != nil || information.Size() < offset) {
++	root, err := filemanager.OpenRoot(m.ctx, m.directory)
++	if err != nil {
++		return E.Cause(err, "taildrop: open directory")
++	}
++	defer root.Close()
++	if information, statErr := root.Stat(partialName); offset > 0 && (statErr != nil || information.Size() < offset) {
 +		return E.New("taildrop: offset ", offset, " out of range")
 +	}
  	totalSize := int64(-1)
  	if declaredLength >= 0 {
  		totalSize = offset + declaredLength
-@@ -399,12 +479,17 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
+@@ -421,12 +510,17 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
  		copied:     offset,
  	}
  	m.access.Lock()
@@ -289,7 +298,7 @@ index 78359a6..bd708ba 100644
  	m.notifyFilesChanged()
  	receivingName := "receiving/" + senderID + "/" + baseName
  	m.sendNotification(receivingName, fmt.Sprintf(locale.FromContext(m.ctx).TaildropReceiving, baseName, senderName))
-@@ -413,9 +498,11 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
+@@ -435,19 +529,11 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
  		m.access.Lock()
  		delete(m.incoming, key)
  		m.access.Unlock()
@@ -298,31 +307,41 @@ index 78359a6..bd708ba 100644
 +		incoming.access.Unlock()
  		m.notifyFilesChanged()
  	}()
--	partialPath := filepath.Join(m.directory, partialName)
- 	file, err := filemanager.OpenFile(m.ctx, partialPath, os.O_CREATE|os.O_RDWR, 0o666)
+-	err = filemanager.MkdirAll(m.ctx, m.directory, 0o700)
+-	if err != nil {
+-		m.scheduleDelete(partialName, taildropDeleteDelay)
+-		return E.Cause(err, "taildrop: create directory")
+-	}
+-	root, err := filemanager.OpenRoot(m.ctx, m.directory)
+-	if err != nil {
+-		m.scheduleDelete(partialName, taildropDeleteDelay)
+-		return E.Cause(err, "taildrop: open directory")
+-	}
+-	defer root.Close()
+ 	file, err := root.OpenFile(partialName, os.O_CREATE|os.O_RDWR, 0o666)
  	if err != nil {
  		m.scheduleDelete(partialName, taildropDeleteDelay)
-@@ -463,7 +550,7 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
+@@ -495,7 +581,7 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
  	}
  	if err != nil {
  		file.Close()
 -		if errors.Is(err, errTaildropCanceled) {
 +		if errors.Is(err, errTaildropCanceled) || errors.Is(err, errTaildropNoSpace) {
- 			removeErr := os.Remove(partialPath)
+ 			removeErr := root.Remove(partialName)
  			if removeErr != nil && !os.IsNotExist(removeErr) {
  				m.scheduleDelete(partialName, taildropDeleteDelay)
-@@ -478,26 +565,34 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
+@@ -510,57 +596,77 @@ func (m *taildropManager) putFile(senderID string, senderName string, baseName s
  		m.scheduleDelete(partialName, taildropDeleteDelay)
  		return E.Cause(err, "taildrop: close partial file")
  	}
--	finalName, err := m.renamePartial(partialPath, baseName)
-+	err = m.renamePartial(partialPath, baseName, incoming)
+-	finalName, err := m.renamePartial(root, partialName, baseName)
++	err = m.renamePartial(root, partialName, baseName, incoming)
 +	if err != nil && incoming.canceled.Load() {
 +		err = errTaildropCanceled // switching off may have removed the partial already
 +	}
  	if err != nil {
 +		if errors.Is(err, errTaildropCanceled) {
-+			_ = os.Remove(partialPath)
++			_ = root.Remove(partialName)
 +		}
  		m.scheduleDelete(partialName, taildropDeleteDelay)
  		return err
@@ -338,8 +357,8 @@ index 78359a6..bd708ba 100644
  	return nil
  }
  
--func (m *taildropManager) renamePartial(partialPath string, baseName string) (string, error) {
-+func (m *taildropManager) renamePartial(partialPath string, baseName string, incoming *taildropIncomingFile) error {
+-func (m *taildropManager) renamePartial(root *filemanager.Root, partialName string, baseName string) (string, error) {
++func (m *taildropManager) renamePartial(root *filemanager.Root, partialName string, baseName string, incoming *taildropIncomingFile) error {
 +	record := func(finalName string) {
 +		m.access.Lock()
 +		m.senderNames[finalName] = incoming.senderName
@@ -349,20 +368,19 @@ index 78359a6..bd708ba 100644
 +		m.logger.Info("taildrop: received a file from a device of yours")
 +		m.sendNotification(finalName, fmt.Sprintf(locale.FromContext(m.ctx).TaildropReceived, finalName, incoming.senderName))
 +	}
- 	partialInfo, err := os.Stat(partialPath)
+ 	partialInfo, err := root.Stat(partialName)
  	if err != nil {
 -		return "", E.Cause(err, "taildrop: stat partial file")
 +		return E.Cause(err, "taildrop: stat partial file")
  	}
  	finalName := baseName
  	for range 10 {
-@@ -505,31 +600,43 @@ func (m *taildropManager) renamePartial(partialPath string, baseName string) (st
  		m.renameAccess.Lock()
- 		_, statErr := os.Stat(finalPath)
+ 		_, statErr := root.Stat(finalName)
  		if os.IsNotExist(statErr) {
--			renameErr := filemanager.Rename(m.ctx, partialPath, finalPath)
+-			renameErr := root.Rename(partialName, finalName)
 +			renameErr := m.publish(incoming, func() error {
-+				err := filemanager.Rename(m.ctx, partialPath, finalPath)
++				err := root.Rename(partialName, finalName)
 +				if err == nil {
 +					record(finalName)
 +				}
@@ -384,19 +402,19 @@ index 78359a6..bd708ba 100644
 -			return "", E.Cause(statErr, "taildrop: stat received file")
 +			return E.Cause(statErr, "taildrop: stat received file")
  		}
- 		identical, compareErr := filesIdentical(partialPath, finalPath, partialInfo.Size())
+ 		identical, compareErr := filesIdentical(root, partialName, finalName, partialInfo.Size())
  		if compareErr != nil {
 -			return "", E.Cause(compareErr, "taildrop: compare received file")
 +			return E.Cause(compareErr, "taildrop: compare received file")
  		}
  		if identical {
--			removeErr := os.Remove(partialPath)
+-			removeErr := root.Remove(partialName)
 -			if removeErr != nil {
 -				return "", E.Cause(removeErr, "taildrop: remove partial file")
 -			}
 -			return finalName, nil
 +			return m.publish(incoming, func() error {
-+				removeErr := os.Remove(partialPath)
++				removeErr := root.Remove(partialName)
 +				if removeErr != nil {
 +					return E.Cause(removeErr, "taildrop: remove partial file")
 +				}
@@ -410,8 +428,8 @@ index 78359a6..bd708ba 100644
 +	return E.New("taildrop: too many rename attempts for ", baseName)
  }
  
- func filesIdentical(leftPath string, rightPath string, leftSize int64) (bool, error) {
-@@ -580,7 +687,7 @@ func (m *taildropManager) sendNotification(name string, body string) {
+ func filesIdentical(root *filemanager.Root, leftName string, rightName string, leftSize int64) (bool, error) {
+@@ -611,7 +717,7 @@ func (m *taildropManager) sendNotification(name string, body string) {
  		OpenURL:    "sing-box:taildrop?endpoint=" + percentEscape(m.tag),
  	})
  	if err != nil {
@@ -420,7 +438,7 @@ index 78359a6..bd708ba 100644
  	}
  }
  
-@@ -590,7 +697,7 @@ func (m *taildropManager) cancelNotification(name string) {
+@@ -621,7 +727,7 @@ func (m *taildropManager) cancelNotification(name string) {
  	}
  	err := m.platformInterface.CancelNotification("taildrop/"+m.tag+"/"+name, taildropNotificationTypeID)
  	if err != nil {
@@ -429,7 +447,7 @@ index 78359a6..bd708ba 100644
  	}
  }
  
-@@ -609,12 +716,8 @@ func (m *taildropManager) cancelReceiving(senderID string, baseName string) {
+@@ -640,12 +746,8 @@ func (m *taildropManager) cancelReceiving(senderID string, baseName string) {
  	m.access.Lock()
  	incoming := m.incoming[key]
  	m.access.Unlock()
@@ -444,7 +462,7 @@ index 78359a6..bd708ba 100644
  	}
  }
  
-@@ -830,9 +933,9 @@ type taildropBlockChecksum struct {
+@@ -871,9 +973,9 @@ type taildropBlockChecksum struct {
  }
  
  func (m *taildropManager) handlePeerRequest(handler ipnlocal.PeerAPIHandler, w http.ResponseWriter, r *http.Request) {
@@ -457,7 +475,7 @@ index 78359a6..bd708ba 100644
  		return
  	}
  	if !handler.Self().CapMap().Contains(tailcfg.CapabilityFileSharing) {
-@@ -859,7 +962,7 @@ func (m *taildropManager) handlePeerRequest(handler ipnlocal.PeerAPIHandler, w h
+@@ -900,7 +1002,7 @@ func (m *taildropManager) handlePeerRequest(handler ipnlocal.PeerAPIHandler, w h
  		if escapedName == "" {
  			err = json.NewEncoder(w).Encode(m.partialFileNames(senderID))
  			if err != nil {
@@ -466,7 +484,7 @@ index 78359a6..bd708ba 100644
  			}
  		} else {
  			m.writePartialChecksums(w, senderID, baseName)
-@@ -895,11 +998,15 @@ func (m *taildropManager) handlePeerRequest(handler ipnlocal.PeerAPIHandler, w h
+@@ -936,11 +1038,15 @@ func (m *taildropManager) handlePeerRequest(handler ipnlocal.PeerAPIHandler, w h
  			statusCode = http.StatusConflict
  			message = err.Error()
  		case errors.Is(err, errTaildropCanceled):
@@ -484,7 +502,7 @@ index 78359a6..bd708ba 100644
  			statusCode = http.StatusInternalServerError
  			message = "taildrop: receive failed"
  		}
-@@ -927,6 +1034,17 @@ func (m *taildropManager) handlePeerRequest(handler ipnlocal.PeerAPIHandler, w h
+@@ -968,6 +1074,17 @@ func (m *taildropManager) handlePeerRequest(handler ipnlocal.PeerAPIHandler, w h
  	}
  }
  
@@ -502,7 +520,7 @@ index 78359a6..bd708ba 100644
  func (m *taildropManager) writePartialChecksums(w http.ResponseWriter, senderID string, baseName string) {
  	if validateTaildropFileName(baseName) != nil {
  		http.Error(w, errTaildropInvalidFileName.Error(), http.StatusBadRequest)
-@@ -946,7 +1064,7 @@ func (m *taildropManager) writePartialChecksums(w http.ResponseWriter, senderID
+@@ -992,7 +1109,7 @@ func (m *taildropManager) writePartialChecksums(w http.ResponseWriter, senderID
  	for {
  		n, readErr := io.ReadFull(file, block)
  		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {

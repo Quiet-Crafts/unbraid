@@ -1,4 +1,4 @@
-Changes to wireguard-go v0.0.8-0.20261125120826-afd160a056dc (MIT), made by the unbraid authors on 2026-12-27:
+Changes to wireguard-go v0.0.8-0.20261213132849-e688beddfd07 (MIT), made by the unbraid authors on 2026-12-27:
 The peer's sender starts a handshake for forwarded packets so that a lookup cannot stall other routes.
 The TUN reader only keeps as many buffers as the TUN can fill. Socket batches stay the same.
 Skip handshake initiation if the peer or device stopped during name resolution.

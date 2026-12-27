@@ -1,4 +1,4 @@
-Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
+Changes to sing-box v1.14.11 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
 reports the DNS settings the tailnet administrator set, as JSON: a new DNSConfigJSON on adapter/tailscale.go,
 reached through daemon/tailscale_dns_config.go (under the instance lease) and experimental/libbox/command_server.go;
 protocol/tailscale/dns_config.go builds availability, control URL, tailnet, self user, MagicDNS and its suffix, the

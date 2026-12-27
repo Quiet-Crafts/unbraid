@@ -1,4 +1,4 @@
-Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors on 2026-12-27:
+Changes to sing-box v1.14.11 (GNU GPL v3.0 or later), made by the unbraid authors on 2026-12-27:
 Copy each AmneziaWG packet into pooled storage until the stack reads it or the enqueue is cancelled.
 TestAmneziaPacketOwnership checks the copy, release and full-queue close.
 

@@ -1,4 +1,4 @@
-Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
+Changes to sing-box v1.14.11 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-05:
 a resolver of the tailnet's own DNS config that sits outside the tailnet's routes fails closed instead of leaving
 on the bare network: protocol/tailscale/dns_transport.go gives each route its own dialer, and a DNSDialer with a
 nil fallbackDialer refuses with "resolver ... is outside the tailnet routes, refused" in both DialContext and

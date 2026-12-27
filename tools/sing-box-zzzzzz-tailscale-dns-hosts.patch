@@ -1,4 +1,4 @@
-Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
+Changes to sing-box 1.14.11 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
 A device's name isn't kept, as it may move to another device.
 
 diff --git a/protocol/tailscale/dns_hosts_test.go b/protocol/tailscale/dns_hosts_test.go

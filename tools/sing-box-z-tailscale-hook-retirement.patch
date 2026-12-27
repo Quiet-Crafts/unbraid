@@ -1,10 +1,10 @@
-Changes to sing-box v1.14.7 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-14:
+Changes to sing-box v1.14.11 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-27:
 detaches the platform monitor when a call holds the old engine past the stop or reload timeout.
 The old engine keeps socket protection until the replacement registers or the old engine closes.
 This patch follows sing-box-teardown.patch, which adds the wait for outstanding calls.
 
 diff --git a/daemon/started_service.go b/daemon/started_service.go
-index 8cc5e45..091ea01 100644
+index aa1618e..265cede 100644
 --- a/daemon/started_service.go
 +++ b/daemon/started_service.go
 @@ -315,6 +315,13 @@ func (s *StartedService) retireInstance(instance *Instance, leases *instanceLeas
@@ -23,10 +23,10 @@ index 8cc5e45..091ea01 100644
  				if instance != nil {
 diff --git a/daemon/tailscale_hooks_test.go b/daemon/tailscale_hooks_test.go
 new file mode 100644
-index 0000000..d3b4b3e
+index 0000000..29fcb15
 --- /dev/null
 +++ b/daemon/tailscale_hooks_test.go
-@@ -0,0 +1,296 @@
+@@ -0,0 +1,297 @@
 +//go:build with_gvisor
 +
 +package daemon
@@ -89,6 +89,7 @@ index 0000000..d3b4b3e
 +func (*hookPlatform) UsePlatformConnectionOwnerFinder() bool      { return false }
 +func (*hookPlatform) UsePlatformNeighborResolver() bool           { return false }
 +func (*hookPlatform) UnderNetworkExtension() bool                 { return false }
++func (*hookPlatform) UnderAppStore() bool                         { return false }
 +func (*hookPlatform) DisableColors() bool                         { return true }
 +func (p *hookPlatform) NetworkInterfaces() ([]adapter.NetworkInterface, error) {
 +	p.calls++

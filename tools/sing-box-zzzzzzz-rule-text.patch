@@ -1,4 +1,4 @@
-Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
+Changes to sing-box 1.14.11 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
 An app rule describes itself by its first three names, as domain and address rules do.
 
 diff --git a/route/rule/rule_item_package_name.go b/route/rule/rule_item_package_name.go

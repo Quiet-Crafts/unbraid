@@ -1,8 +1,8 @@
-Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
+Changes to sing-box 1.14.11 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
 Leave out the API, SSM API, DERP and OpenVPN servers and the Cloudflare Origin CA provider.
 
 diff --git a/include/registry.go b/include/registry.go
-index 6dcd4c6..e3a3eb1 100644
+index 1278a40..52cd49c 100644
 --- a/include/registry.go
 +++ b/include/registry.go
 @@ -39,10 +39,7 @@ import (
@@ -26,10 +26,10 @@ index 6dcd4c6..e3a3eb1 100644
  
  	registerQUICServices(registry)
 -	registerDERPService(registry)
- 	registerCCMService(registry)
- 	registerOCMService(registry)
  	registerOOMKillerService(registry)
-@@ -165,7 +159,6 @@ func CertificateProviderRegistry() *certificate.Registry {
+ 	registerUSBIPServices(registry)
+ 	registerStubForRemovedServices(registry)
+@@ -164,7 +158,6 @@ func CertificateProviderRegistry() *certificate.Registry {
  
  	registerACMECertificateProvider(registry)
  	registerTailscaleCertificateProvider(registry)

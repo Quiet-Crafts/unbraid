@@ -1,4 +1,4 @@
-Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
+Changes to sing-box 1.14.11 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
 A scan recovers final byte counts even after cleanup has cleared the closed connections.
 Use the opening event totals as the baseline for subsequent traffic updates.
 Keep each connection stream's pending closes across notification drops and history cleanup.

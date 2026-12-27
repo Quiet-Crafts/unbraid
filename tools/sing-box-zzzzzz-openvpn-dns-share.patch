@@ -1,4 +1,4 @@
-Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
+Changes to sing-box 1.14.11 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
 The second pushed DNS server gets its share of the time when the first one is silent.
 Move on to the next remote at the usual retry interval after a failed lookup.
 Build resolver lists and preferred routes from all the numbered DNS groups.
