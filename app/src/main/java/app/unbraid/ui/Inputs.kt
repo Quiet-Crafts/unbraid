@@ -1,10 +1,12 @@
 package app.unbraid.ui
 
 import androidx.core.net.toUri
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -141,6 +143,17 @@ private fun app.unbraid.data.Route.onLan() = (listOfNotNull(wg?.endpoint?.substr
 
 /** Android's strict Private DNS host, if set: Android then does its own DNS and skips Unbraid's per-app resolvers. */
 fun Context.privateDnsHost(): String? = getSystemService(android.net.ConnectivityManager::class.java).run { getLinkProperties(activeNetwork)?.privateDnsServerName }
+
+internal const val NO_FILE_PICKER = "No file picker. Enable Files in Android settings."
+
+/** A missing system screen never sends a result. Leave the current form open. */
+internal fun Context.openSystemScreen(missing: String, launch: () -> Unit): Boolean = try {
+    launch()
+    true
+} catch (_: ActivityNotFoundException) {
+    Toast.makeText(this, missing, Toast.LENGTH_LONG).show()
+    false
+}
 
 fun Context.openUrl(url: String, app: String? = null) { runCatching { startActivity(Intent(Intent.ACTION_VIEW, url.toUri()).setPackage(app)) } }
 

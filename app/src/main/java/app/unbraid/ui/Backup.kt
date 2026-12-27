@@ -467,10 +467,13 @@ internal fun backupNeedsTailscale(s: Setup) = s.routes.any { it.tsExit != null }
 @Composable
 fun BackupHost(ui: Ui) {
     val flow = ui.backup
+    val context = androidx.compose.ui.platform.LocalContext.current
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { flow.saveTo(it) }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { flow.restoreFrom(it) }
-    flow.pickSave = { name -> runCatching { save.launch(name) }.onFailure { flow.saveTo(null) } }
-    flow.pickOpen = { runCatching { open.launch(arrayOf("*/*")) } }
+    flow.pickSave = { name ->
+        if (!runCatching { context.openSystemScreen(NO_FILE_PICKER) { save.launch(name) } }.getOrDefault(false)) flow.saveTo(null)
+    }
+    flow.pickOpen = { runCatching { context.openSystemScreen(NO_FILE_PICKER) { open.launch(arrayOf("*/*")) } } }
     if (flow.step != null) BackupSheet(ui, flow)
 }
 

@@ -268,7 +268,7 @@ private fun Form(ui: Ui, provider: Provider, onClose: (() -> Unit)?, back: () ->
                     if (f.file) Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         val v = ui.form[key(f)].orEmpty()
                         Text(if ('\n' in v) "Config file loaded" else "Or load the downloaded file", style = Type.caption, color = Ink.dim, modifier = Modifier.weight(1f))
-                        Secondary("Choose file", { fileFor = f.key; pickFile.launch(arrayOf("*/*")) })
+                        Secondary("Choose file", { fileFor = f.key; context.openSystemScreen(NO_FILE_PICKER) { pickFile.launch(arrayOf("*/*")) } })
                     }
                 }
                 // A question isn't a failure: it reads as an instruction, not in red.

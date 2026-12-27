@@ -245,7 +245,7 @@ private fun ImportSiteSheet(ui: Ui, setup: Setup, profile: String?, onDismiss: (
                 colors = inkFieldColors(), shape = RoundedCornerShape(16.dp),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
             )
-            Secondary("Open file", { pick.launch(arrayOf("text/*", "application/octet-stream")) }, enabled = !reading)
+            Secondary("Open file", { context.openSystemScreen(NO_FILE_PICKER) { pick.launch(arrayOf("text/*", "application/octet-stream")) } }, enabled = !reading)
             preview?.let { list ->
                 val action = if (names.size > room) "${siteCount(names.size)} to block" else "${siteCount(names.size)} will be blocked"
                 Text("$action · ${list.listed.size} already listed · ${list.skipped.size} skipped", style = Type.sub)

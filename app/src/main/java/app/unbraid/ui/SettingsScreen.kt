@@ -984,7 +984,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     group("Home, from anywhere", listOfNotNull(
                         Item("Through Tailscale", if (home.tailscale) tsStatus else "Off", { go("tailscale") }, icon = Icons.hub) { Chevron() },
                         Item("Through NetBird", if (home.netbird) nbStatus else "Off", { go("netbird") }, icon = Icons.hub) { Chevron() },
-                        Item("Home WireGuard tunnel", home.wg?.let { "${it.name} · ${it.endpoint}" } ?: "Not set up · import your router's .conf", { pickConfig.launch(arrayOf("*/*")) }, icon = Icons.tunnel) {
+                        Item("Home WireGuard tunnel", home.wg?.let { "${it.name} · ${it.endpoint}" } ?: "Not set up · import your router's .conf", { context.openSystemScreen(NO_FILE_PICKER) { pickConfig.launch(arrayOf("*/*")) } }, icon = Icons.tunnel) {
                             if (home.wg != null) Secondary("Remove", { dialog = "wgremove" }, color = Ink.bad) else Chevron()
                         },
                         trustedRow?.let { (sub, problem) ->
@@ -1448,7 +1448,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
         val canSend = dev.id != tsDir?.self?.id && dev.canReceiveFiles && dev.online &&
             TaildropIntake.gate(Onboarding.termsOk, false, taildrop.choice, setup.home.tailscale, vpn.phase, tsStored, vpn.tsState) == ShareGate.Ready
         DeviceSheet(dev, owner, canPing = vpn.phase == Phase.On && vpn.tsState == "Running" && deviceCanPing(dev, tsDir?.self?.id),
-            sendFile = if (canSend) { { sendSeen = ui.taildropGeneration(); pickFiles.launch(arrayOf("*/*")) } } else null) { devicesOpen = null }
+            sendFile = if (canSend) { { sendSeen = ui.taildropGeneration(); context.openSystemScreen(NO_FILE_PICKER) { pickFiles.launch(arrayOf("*/*")) } } } else null) { devicesOpen = null }
     }
     nbOpen?.let { id ->
         val dev = nbDir?.let { d -> (listOfNotNull(d.self) + d.owners.flatMap { it.devices }).firstOrNull { it.id == id } }

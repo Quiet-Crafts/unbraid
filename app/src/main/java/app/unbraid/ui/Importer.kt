@@ -296,6 +296,6 @@ fun rememberImporter(ui: Ui, target: String?, done: () -> Unit): Importer {
     val latest by rememberUpdatedState(done)
     val importer = remember(target) { Importer(ui, target, context, scope) { latest() } }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), importer::picked)
-    importer.launcher = { picker.launch(arrayOf("*/*")) }
+    importer.launcher = { context.openSystemScreen(NO_FILE_PICKER) { picker.launch(arrayOf("*/*")) } }
     return importer
 }
