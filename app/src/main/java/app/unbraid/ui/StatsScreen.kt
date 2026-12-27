@@ -556,7 +556,8 @@ private fun Hub(ui: Ui, v: View?, p: Period, recording: Boolean, periodPicker: L
                                 }
                             }
                             // Of all the data, Direct included: the same total as the Usage tile's shares.
-                            exits.take(2).forEach { (id, b) -> Legend(v.exits[id], sharePct(b.total, v.total.total)) }
+                            val twins = exits.take(2).map { v.exits[it.first]?.name }.let { it.size > it.distinct().size }
+                            exits.take(2).forEach { (id, b) -> Legend(v.exits[id], sharePct(b.total, v.total.total), twins) }
                         }
                     }
                 })
@@ -601,9 +602,9 @@ private fun ProviderMeter(name: String, bytes: Long, total: Long) = Row(vertical
 }
 
 @Composable
-private fun Legend(ex: Ex?, pct: Int) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+private fun Legend(ex: Ex?, pct: Int, code: Boolean) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
     Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(ex?.color ?: Ink.faint))
-    Text("${ex?.code ?: "?"} $pct%", style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim)
+    Text("${ex?.name ?: "?"}${if (code) " ${ex?.code}" else ""} $pct%", style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim)
 }
 
 /** Two hub tiles side by side, sharing the taller one's height; at large text one under the other, so words aren't split. */
