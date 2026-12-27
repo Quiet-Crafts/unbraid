@@ -7,6 +7,7 @@ import app.unbraid.data.Filter
 import app.unbraid.data.Home
 import app.unbraid.data.Manual
 import app.unbraid.data.OvpnProfile
+import app.unbraid.data.OwnServer
 import app.unbraid.data.Prefs
 import app.unbraid.data.Profile
 import app.unbraid.data.Route
@@ -146,5 +147,19 @@ class NearbyRoutingTest {
         assertEquals("Lets Tailscale reach devices on this network directly, not through a slower relay.", nearbyReason(s.copy(home = Home(tailscale = true, wg = peer)), lockdown = false))
         assertEquals("Needed to reach a home tunnel on this network.", nearbyReason(s.copy(home = Home(wg = peer)), lockdown = false))
         assertEquals("Needed to reach your own server on this network.", localNetworkReason(base.copy(routes = listOf(Route("a", wg = peer)))))
+    }
+
+    @Test fun onlyAnEnabledSpareNeedsLocalAccess() {
+        val main = Route("a", own = "a", ss = SsProfile("Main", "192.0.2.1", 443, "method", "pass"), spare = "b")
+        val local = OwnServer("b", ss = main.ss!!.copy(name = "Local", server = "192.168.1.1"))
+        val s = base.copy(routes = listOf(main), servers = listOf(OwnServer("a", ss = main.ss), local))
+        val reason = "Needed to reach your own server on this network."
+        assertEquals(reason, localNetworkReason(s))
+        assertEquals(reason, localNetworkReason(s, settings = true))
+        assertNull(localNetworkReason(s.copy(routes = listOf(main.copy(checkInternet = false)))))
+        assertNull(localNetworkReason(s.copy(servers = listOf(local.copy(keyless = true)))))
+        val hidden = s.copy(routes = listOf(main, Route("other")), profiles = listOf(Profile("Home", "a"), Profile("Trip", "other"))).use("Trip")
+        assertNull(localNetworkReason(hidden))
+        assertEquals(reason, localNetworkReason(hidden, settings = true))
     }
 }

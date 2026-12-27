@@ -89,13 +89,16 @@ fun nearbyReason(setup: Setup, lockdown: Boolean, settings: Boolean = false) =
 internal fun localNetworkReason(setup: Setup, lockdown: Boolean = false, settings: Boolean = false): String? =
     liveLocalNetworkReason(setup, lockdown) ?: if (settings) {
         // Even with LAN bypass, a name resolved inside the tunnel can send traffic to a local address.
-        LAN_SERVER_REASON.takeIf { setup.routes.any { it.onLan() } } ?: "Can help apps reach devices on this network by name.".takeIf { setup.prefs.lan }
+        LAN_SERVER_REASON.takeIf { setup.routes.any { setup.localServer(it) } } ?: "Can help apps reach devices on this network by name.".takeIf { setup.prefs.lan }
     } else {
         AutoSwitch.rules(setup).values.firstNotNullOfOrNull { name ->
             val next = setup.use(name, PREVIOUS)
             if (next.profile == name) liveLocalNetworkReason(next, lockdown) else null
         }
     }
+
+private fun Setup.localServer(r: app.unbraid.data.Route) = r.onLan() ||
+    r.spare != null && !r.keyless && r.checksInternet && spareRoute(r)?.onLan() == true
 
 /** Plain Direct apps stay outside the tunnel, except under lockdown or when they pass through for the filter or a proxy. */
 private fun liveLocalNetworkReason(setup: Setup, lockdown: Boolean): String? = when {
@@ -106,7 +109,7 @@ private fun liveLocalNetworkReason(setup: Setup, lockdown: Boolean): String? = w
     setup.netbird -> "Lets NetBird reach its server and devices on this network directly, not through a slower relay."
     setup.home.wg != null -> "Needed to reach a home tunnel on this network."
     // Not a server only another profile lists.
-    setup.routes.any { it.onLan() && (it in setup.activeRoutes || it.id !in setup.hiddenRoutes(null)) } -> LAN_SERVER_REASON
+    setup.routes.any { setup.localServer(it) && (it in setup.activeRoutes || it.id !in setup.hiddenRoutes(null)) } -> LAN_SERVER_REASON
     // As with lockdown above, Compiler keeps LAN traffic in the tunnel when it has to block it for an app.
     setup.defaultRoute == DIRECT || (setup.prefs.lan && setup.prefs.blockLan && BLOCK in setup.apps.values) ||
         setup.apps.any { (pkg, id) -> id == DIRECT && (lockdown || !setup.outside(pkg)) } ||

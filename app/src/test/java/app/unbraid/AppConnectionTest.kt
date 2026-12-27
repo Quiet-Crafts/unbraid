@@ -5,6 +5,7 @@ import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
 import app.unbraid.data.Filter
 import app.unbraid.data.Location
+import app.unbraid.data.OwnServer
 import app.unbraid.data.Prefs
 import app.unbraid.data.Profile
 import app.unbraid.data.RestoreTraffic.AppPath
@@ -14,6 +15,8 @@ import app.unbraid.data.Server
 import app.unbraid.data.Setup
 import app.unbraid.data.Socks5Profile
 import app.unbraid.data.SsProfile
+import app.unbraid.data.WgPeer
+import app.unbraid.support.Report
 import app.unbraid.ui.AppInfo
 import app.unbraid.ui.AppRoutes
 import app.unbraid.ui.appAdvice
@@ -36,6 +39,8 @@ import app.unbraid.vpn.Health
 import app.unbraid.vpn.NbStatus
 import app.unbraid.vpn.TsNode
 import app.unbraid.vpn.VpnState
+import app.unbraid.vpn.glance
+import app.unbraid.vpn.noticeRoute
 import app.unbraid.vpn.unconfirmedRules
 import org.junit.Assert.*
 import org.junit.Test
@@ -289,5 +294,47 @@ class AppConnectionTest {
         val proxy = Socks5Profile("Proxy", "127.0.0.1", 10808, "org.proxy", "a".repeat(64))
         assertTrue(note(r.copy(socks5 = proxy.copy(needsConfirmation = true))).contains("Confirm"))
         assertTrue(note(r.copy(socks5 = proxy), vpn = on.copy(lockdown = true)).contains("Block connections without VPN"))
+    }
+
+    @Test fun eachProtocolNamesTheActiveSpareOnceWhenAnotherRouteUsesTheSameMain() {
+        val wg = WgPeer("Atlas", "private", listOf("10.0.0.2/32"), "public", endpoint = "192.0.2.1:51820", allowedIps = listOf("0.0.0.0/0"))
+        val main = Route("r", own = "a", wg = wg, spare = "b")
+        val plain = main.copy(id = "plain", spare = null)
+        val second = wg.copy(name = "Second", publicKey = "second", endpoint = "192.0.2.2:51820")
+        val s = Setup(routes = listOf(main, plain), defaultRoute = plain.id, apps = mapOf(reader to main.id),
+            servers = listOf(OwnServer("a", wg = wg), OwnServer("b", wg = second)))
+        val live = mapOf(main.id to server.copy(spare = "b"))
+        val path = AppPath(AppRule.App, main.id, false, false, false)
+        assertEquals("Route Atlas · spare Second", savedAppChoice(s, reader))
+        assertEquals("Follows default → Route Atlas · no spare", savedAppChoice(s, "other"))
+        val way = "Route Atlas on spare Second · WireGuard"
+        assertEquals("TCP · $way\nUDP · $way", s.appProtocols(reader, path, live))
+    }
+
+    @Test fun liveLabelsFollowTheServerAndTheSavedChoiceStaysPut() {
+        val ss = SsProfile("192.0.2.3", "192.0.2.3", 443, "method", "pass", plugin = "obfs-local")
+        val wg = WgPeer("Main", "private", listOf("10.0.0.2/32"), "public", endpoint = "192.0.2.1:51820", allowedIps = listOf("0.0.0.0/0"))
+        val main = Route("r", own = "a", wg = wg, spare = "b")
+        val s = Setup(routes = listOf(main), defaultRoute = DIRECT, apps = mapOf(reader to "r"),
+            servers = listOf(OwnServer("a", wg = wg), OwnServer("b", ss = ss)))
+        val live = mapOf("r" to server.copy(spare = "b"))
+        val vpn = VpnState(VpnState.Phase.On, servers = live)
+        assertEquals("SS 1, on spare server (Shadowsocks)", noticeRoute(s, main, live, 1))
+        val widget = glance(vpn, s).others.single()
+        assertEquals("SS", widget.code)
+        assertEquals("Spare · Shadowsocks", widget.name)
+        val report = Report.build("1", "foss", "17", "Tablet", s, vpn, s, null)
+        assertTrue("Own Shadowsocks on spare" in report && ss.name !in report)
+        assertEquals("Route Main", savedAppChoice(s, reader))
+        val path = AppPath(AppRule.App, main.id, false, true, false)
+        assertEquals("TCP · Route Main on spare 192.0.2.3 · Shadowsocks\nUDP · Not available. Calls may fail.",
+            s.appProtocols(reader, path, live))
+        assertEquals("WG 1", noticeRoute(s, main, emptyMap(), 1))
+        val answer = AppExplanation.Ready(path, false)
+        val local = ss.copy(server = "192.168.1.1")
+        val lan = s.copy(servers = listOf(OwnServer("b", ss = local)))
+        assertTrue("Nearby devices" in appAdvice(answer, lan, vpn, false, true).orEmpty())
+        val publicSpare = s.copy(routes = listOf(main.copy(wg = wg.copy(endpoint = "192.168.1.1:51820"))))
+        assertNull(appAdvice(answer, publicSpare, vpn, false, true))
     }
 }

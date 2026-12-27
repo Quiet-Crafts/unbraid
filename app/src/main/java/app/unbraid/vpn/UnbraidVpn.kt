@@ -46,6 +46,7 @@ import app.unbraid.data.Link
 import app.unbraid.data.Mullvad
 import app.unbraid.data.Providers
 import app.unbraid.data.RestoreTraffic
+import app.unbraid.data.Route
 import app.unbraid.data.WgLink
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
@@ -214,6 +215,12 @@ internal fun signOutStopsVpn(inUse: Boolean, engine: Compiler.TailscaleRouting?)
 
 /** Whether a connected VPN can go on without Tailscale: [rest], the setup after the sign-out, still protects or blocks something. */
 internal fun signOutKeepsVpn(phase: VpnState.Phase, rest: Setup) = phase == VpnState.Phase.On && !rest.directOnly
+
+internal fun noticeRoute(setup: Setup, saved: Route, live: Map<String, Server>, uses: Int): String {
+    val r = setup.runningRoute(saved, live)
+    val label = if (saved.id == setup.defaultRoute) "${r.code} default" else "${r.code} $uses"
+    return if (r === saved) label else "$label, on spare server (${r.source})"
+}
 
 /**
  * The running notice's text: the profile in use, its routes by code ([routes]), and the paused Home tunnel. A Wi-Fi name
@@ -3142,8 +3149,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val sites = app.unbraid.data.Sites.applied(setup, reported = reported)
         // The profile in use first: a switch made by itself ([AutoSwitch]) shows here, without a sound. The paused Home
         // tunnel is said too, never the Wi-Fi it is paused on.
+        val live = state.value.servers
         val routes = setup.activeRoutes.map { r ->
-            if (r.id == setup.defaultRoute) "${r.code} default" else "${r.code} ${setup.apps.count { it.value == r.id } + sites.count { it.value == r.id }}" // its apps and websites
+            noticeRoute(setup, r, live, setup.apps.count { it.value == r.id } + sites.count { it.value == r.id })
         }
         notice(runningNoticeText(setup, routes, homePaused = trusted != null), keepAlert)
     }

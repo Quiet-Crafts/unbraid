@@ -672,6 +672,16 @@ data class Setup(
         return next.takeIf { app.unbraid.vpn.LinkPicker.fitsSpare(moved, it) }
     }
 
+    /** Live details use the installed server. Edits and health checks still refer to the saved route. */
+    internal fun runningRoute(r: Route, live: Map<String, Server>): Route {
+        val id = live[r.id]?.spare ?: return r
+        if (id != r.spare) return r
+        return servers.firstOrNull { it.id == id }?.let { r.through(it) } ?: r
+    }
+
+    internal fun onSpares(live: Map<String, Server>) = if (live.values.none { it.spare != null }) this
+        else copy(routes = routes.map { runningRoute(it, live) })
+
     /** Changes the default and exceptions of profile [name] with [f]: only its saved copy, unless it is the one in use (or null). */
     fun editing(name: String?, f: (Profile) -> Profile): Setup {
         if (name == null || name == profile || profiles.none { it.name == name }) return routedAs(f(live))

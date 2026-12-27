@@ -69,7 +69,9 @@ object Report {
                 else -> "unused"
             }
             val place = if (r.imported) "n/a" else r.loc.countryCode?.takeIf(code::matches)?.uppercase() ?: "unknown"
-            "${i + 1}. ${kind(r)}, $place, $status, ${apps(r.id)}" + (r.socks5?.let { ", UDP ${on(it.allowUdp)}" } ?: "")
+            val actual = s.runningRoute(r, vpn.servers)
+            val label = kind(actual) + if (actual === r) "" else " on spare"
+            "${i + 1}. $label, $place, $status, ${apps(r.id)}" + (r.socks5?.let { ", UDP ${on(it.allowUdp)}" } ?: "")
         }
         val direct = listOfNotNull("- Direct, active, ${apps(DIRECT)}".takeIf { s.defaultRoute == DIRECT || DIRECT in s.apps.values || DIRECT in sites.values })
         val pending = if (held == 0) "" else ", $held pending verification"

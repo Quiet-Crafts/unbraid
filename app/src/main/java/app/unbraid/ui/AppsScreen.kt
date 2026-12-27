@@ -89,6 +89,7 @@ import app.unbraid.data.Prefs
 import app.unbraid.data.RestoreTraffic.AppPath
 import app.unbraid.data.RestoreTraffic.AppRule
 import app.unbraid.data.Route
+import app.unbraid.data.Server
 import app.unbraid.data.Setup
 import app.unbraid.stats.SpeedTest
 import app.unbraid.vpn.AppExplanation
@@ -645,8 +646,14 @@ internal fun Setup.appChoice(id: String): String {
 internal fun savedAppChoice(s: Setup, pkg: String, destination: String = s.appChoice(s.routeOf(pkg))) =
     (if (s.follows(pkg)) "Follows default → " else "") + destination
 
-internal fun Setup.appProtocols(pkg: String, path: AppPath): String {
-    val way = if (path.blocked) "Blocked" else appChoice(path.route)
+internal fun Setup.appProtocols(pkg: String, path: AppPath, live: Map<String, Server> = emptyMap()): String {
+    val r = route(path.route)
+    val spare = r?.let { runningRoute(it, live) }?.takeUnless { it === r }
+    val way = when {
+        path.blocked -> "Blocked"
+        r != null && spare != null -> "Route ${r.choiceName} on spare ${spare.name} · ${spare.source}"
+        else -> appChoice(path.route)
+    }
     val lines = "TCP · $way\nUDP · ${if (path.tcpOnly) "Not available. Calls may fail." else way}"
     val saved = routeOf(pkg)
     return if (saved != path.route && appChoice(saved) == way) "A different route with the same name applies.\n$lines" else lines
@@ -717,7 +724,7 @@ internal fun appAdvice(answer: AppExplanation?, s: Setup, vpn: VpnState, inbound
         r.socks5 != null && vpn.lockdown -> "⚠ Android's Block connections without VPN prevents this proxy. Choose another route."
         r.nbExit != null && nbSignInWarning(s.home, r, vpn.nb) != null -> "⚠ Sign in to NetBird in Settings."
         p.blocked -> "⚠ This connection is blocked. Check the warning on Routes."
-        needsLan && r.onLan() -> "⚠ Nearby devices permission is missing. Check Settings → Local & home access."
+        needsLan && s.runningRoute(r, vpn.servers).onLan() -> "⚠ Nearby devices permission is missing. Check Settings → Local & home access."
         else -> null
     }
 }
@@ -736,7 +743,7 @@ private fun AppConnectionSheet(ui: Ui, routes: AppRoutes, app: AppInfo, close: (
     val context = LocalContext.current
     var resumed by remember { mutableStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumed++ }
-    val needsLan = remember(s, vpn.lockdown, resumed) { context.needsLocalNetwork(s, vpn.lockdown) }
+    val needsLan = remember(s, vpn.servers, vpn.lockdown, resumed) { context.needsLocalNetwork(s.onSpares(vpn.servers), vpn.lockdown) }
     val revision = SpeedTest.tsSwitchRevision
     val answer = if (only != null) null else key(routes, vpn.engine, vpn.lockdown, vpn.applied, vpn.refused, net, testing, revision, vpn.tsRouting) {
         produceState<AppExplanation?>(null) { value = UnbraidVpn.explainApp(app.pkg, app.uid, s, vpn.engine, net, revision) }.value
@@ -758,7 +765,7 @@ private fun AppConnectionSheet(ui: Ui, routes: AppRoutes, app: AppInfo, close: (
                     val mesh = s.route(path.route)?.meshExit == true
                     Text("${if (mesh) "Typical" else "New"} internet connection · ${path.rule.label}", style = Type.body)
                     if (path.shared) Text("Other apps share this Android user ID. Their rules apply together.", style = Type.sub)
-                    Text(s.appProtocols(app.pkg, path), style = Type.sub)
+                    Text(s.appProtocols(app.pkg, path, vpn.servers), style = Type.sub)
                     appCaption(path.rule, mesh)?.let { Text(it, style = Type.caption, color = Ink.dim) }
                 }
             }

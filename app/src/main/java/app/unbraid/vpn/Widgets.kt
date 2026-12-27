@@ -152,7 +152,9 @@ fun glance(vpn: VpnState, setup: Setup, net: Long? = null, held: Boolean = false
         val name = if (r.imported) r.source else r.name
         if (id !in active) return WidgetRoute(r.code, name, r.hue, apps, direct = false, live = false, failing = false, savedOnly = true)
         val f = failing(id)
-        return WidgetRoute(r.code, name, r.hue, apps, direct = false, live = on, failing = f, sites = sites, working = !f && working(r), missing = missing(id))
+        val actual = if (on) setup.runningRoute(r, vpn.servers) else r
+        return WidgetRoute(actual.code, if (actual === r) name else "Spare · ${actual.source}", r.hue, apps, direct = false,
+            live = on, failing = f, sites = sites, working = !f && working(r), missing = missing(id))
     }
     val default = row(setup.defaultRoute)
     // A route is in use through its apps, through saved websites alone (applied or not), as another route's Via entry or

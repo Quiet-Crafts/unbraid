@@ -465,6 +465,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     val byRoute = remember(shown, hideApps) { if (hideApps) emptyMap() else shown.apps.entries.groupBy({ it.value }, { it.key }) }
     val sitesBy = remember(shown, vpn.tsSuffix) { sitesBy(shown, vpn.tsSuffix) }
     val live = if (lit) vpn.servers else emptyMap()
+    val actual = remember(shown, live) { shown.onSpares(live) }
     // A profile lists its own routes, and routes nothing uses yet (one just added), never another profile's.
     val hidden = remember(setup, draft) { setup.hiddenRoutes(draft) }
     // Direct is built in, not a route: listed once an app or a website in this profile uses it (its default shows as the card above).
@@ -728,7 +729,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                         val tint = displayed?.let { if (lit) Ink.route(it.hue) else Ink.dim }
                         RouteRow(
                             // No icons when the app list can't be trusted, as the card before it showed none then.
-                            ui, setup, displayed, live, if (hideApps || !disclosed) emptyList() else defaultPkgs, labels, lit, RoundedCornerShape(24.dp),
+                            ui, appRoutes.saved, displayed, live, if (hideApps || !disclosed) emptyList() else defaultPkgs, labels, lit, RoundedCornerShape(24.dp),
                             exit = exitOf(shown.defaultRoute)?.takeIf { !exitDown(vpn, route) }?.let { it to pendingOf(it) },
                             keyNote = keyNote(route),
                             warning = warning(shown.defaultRoute, route, defaultFailed),
@@ -760,7 +761,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                 itemsIndexed(exceptions, key = { _, id -> id }) { i, id ->
                     val route = shown.route(id)
                     Rise("routes", i + 1, reveal) { RouteRow(
-                        ui, setup, route?.let(::placeRoute), live, byRoute[id].orEmpty(), labels, lit, groupShape(i, exceptions.size), sites = sitesBy[id].orEmpty(), hideApps = hideApps,
+                        ui, appRoutes.saved, route?.let(::placeRoute), live, byRoute[id].orEmpty(), labels, lit, groupShape(i, exceptions.size), sites = sitesBy[id].orEmpty(), hideApps = hideApps,
                         exit = if (route == null || exitDown(vpn, route)) null else exitOf(id)?.let { it to pendingOf(it) },
                         keyNote = keyNote(route),
                         warning = warning(id, route, ownWarning(lit, route, failedOwn, vpn)), blocked = id == BLOCK,
@@ -855,7 +856,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                         r.own?.let { own -> SheetAction("Proxy server settings") { act { openProxy(own) } } }
                     } }
                     // A Shadowsocks plugin carries TCP only: the engine sends nothing else through it.
-                    if (shown.route(id)?.let { it.ss?.plugin != null || it.socks5?.allowUdp == false } == true) SheetNote("Calls and other UDP traffic don't go through this server.", sub = true)
+                    if (actual.route(id)?.let { it.ss?.plugin != null || it.socks5?.allowUdp == false } == true) SheetNote("Calls and other UDP traffic don't go through this server.", sub = true)
                     // An own server may not reach the internet by design (a home network only): its check is the user's call.
                     setup.route(id)?.takeIf { draft == null && (it.wg != null || it.ovpn != null || it.ss != null || it.relay != null || it.socks5 != null) }?.let { r ->
                         SheetSwitch("Check internet access", if (ownWarning(lit, r, failedOwn, vpn) && setup.servers.any { it.id == r.own && it.plainWireGuard && !it.junkPackets }) "Not answering. Try Junk packets in this server's settings." else "Shows Not answering when this server stops reaching the internet. Turn off for a server that only reaches a private network.", r.checksInternet) { ui.setCheckInternet(id, it) }
@@ -1221,6 +1222,7 @@ private fun RouteRow(
     val wide = exit?.first?.ip?.let { ':' in it || !stacked && room < 9.dp * it.length * LocalDensity.current.fontScale } == true
     // The default row says more than an exception ("123 apps · 12 chosen", the server): its lines wrap, as its card's did.
     val full = appsLabel != null
+    val spare = route?.let { setup.runningRoute(it, live) }?.takeUnless { it === route }
     val apps = @Composable {
         // Websites only: their mark in place of the empty app slot.
         if (pkgs.isEmpty() && sites.isNotEmpty()) Box(Modifier.size(24.dp).clip(RoundedCornerShape(8.dp)).background(Ink.surfaceTop), Alignment.Center) { Icon(Icons.link, null, Modifier.size(16.dp), tint = Ink.text) }
@@ -1236,11 +1238,13 @@ private fun RouteRow(
             maxLines = if (suffix.isNotEmpty()) Int.MAX_VALUE else if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null)
         val routes = setup.routes
         val lines = when {
-            route?.loc?.pinCity != null || stacked && full -> Int.MAX_VALUE
+            spare != null || route?.loc?.pinCity != null || stacked && full -> Int.MAX_VALUE
             stacked -> 2
             else -> 1
         }
-        PlaceLine(meta ?: (route?.let { place(it, live, routes) } ?: if (blocked) "No internet" else "Skips the VPN"), route?.let { viaTag(it, routes) }, route?.let { viaSpoken(it, routes) }.orEmpty(), lines, end,
+        val line = spare?.let { "On spare server ${it.name} · ${it.source}" } ?: meta ?: route?.let { place(it, live, routes) } ?: if (blocked) "No internet" else "Skips the VPN"
+        PlaceLine(line, route?.let { viaTag(it, routes) }, route?.let { viaSpoken(it, routes) }.orEmpty(), lines, end,
+            color = if (spare == null) Ink.dim else Ink.text,
             // A Via the route can't use (its entry changed, say) blocks it: the tag turns red, as for a removed entry.
             broken = route?.let { setup.viaProblem(it) } != null)
         // The server it exits through, under the place it reads beside.
@@ -1260,14 +1264,14 @@ private fun RouteRow(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { apps() }
             Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) { where(false) }
-                Slot { RouteMark(route?.code ?: "··", chip, Modifier.clearAndSetSemantics {}, direct = direct, hops = route?.hops ?: 1, block = blocked) }
+                Slot { RouteMark(spare?.code ?: route?.code ?: "··", chip, Modifier.clearAndSetSemantics {}, direct = direct, hops = route?.hops ?: 1, block = blocked) }
             }
         } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             // Fixed width, so the exit column always takes the rest and every row's chip ends on the same edge.
             Column(Modifier.width(AppsColumn), verticalArrangement = Arrangement.spacedBy(8.dp)) { apps() }
             // The exit reads right-aligned beside its chip, which closes the row on the right.
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) { where(true) }
-            Slot { RouteMark(route?.code ?: "··", chip, Modifier.clearAndSetSemantics {}, direct = direct, hops = route?.hops ?: 1, block = blocked) }
+            Slot { RouteMark(spare?.code ?: route?.code ?: "··", chip, Modifier.clearAndSetSemantics {}, direct = direct, hops = route?.hops ?: 1, block = blocked) }
         }
         exit?.takeIf { wide }?.let { (r, pending) -> Box(Modifier.fillMaxWidth().padding(end = 48.dp), contentAlignment = Alignment.CenterEnd) { ExitLine(r, pending) } }
     }
