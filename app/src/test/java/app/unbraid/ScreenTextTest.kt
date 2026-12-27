@@ -71,10 +71,12 @@ import app.unbraid.ui.routeTiles
 import app.unbraid.ui.siteState
 import app.unbraid.ui.tickedTile
 import app.unbraid.ui.followSub
+import app.unbraid.ui.directSheetNote
 import app.unbraid.ui.outsideNote
 import app.unbraid.ui.keptWith
 import app.unbraid.ui.lookupsSub
 import app.unbraid.ui.AppInfo
+import app.unbraid.ui.AppRoutes
 import app.unbraid.data.Filter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -327,18 +329,30 @@ class ScreenTextTest {
         assertEquals("1 app that follows the default will move to Italy.", moveText(1, "Italy"))
     }
 
-    /** A chosen Direct app is said to be outside the app (not under lockdown); a Direct default still runs through it. */
+    /** A Direct default still runs through unbraid. Lockdown keeps explicitly chosen apps inside too. */
     @Test fun directOutsideIsToldApart() {
         val direct = setup.copy(defaultRoute = DIRECT)
         assertEquals("Direct, through unbraid", followSub(direct))
         assertEquals("Netherlands", followSub(setup))
         val note = "Outside unbraid: no filter, no home network"
         assertEquals(note, outsideNote(direct, "chose.direct", lockdown = false))
-        assertEquals(null, outsideNote(direct, "chose.direct", lockdown = true))
+        val locked = "While connected, Direct uses your normal connection. With ‘Block connections without VPN’ on, this app can still see a VPN."
+        assertEquals(locked, outsideNote(direct, "chose.direct", lockdown = true))
+        assertEquals(locked, outsideNote(setup, "chose.direct", lockdown = true))
+        assertEquals("$locked Its lookups use the phone's DNS.", outsideNote(direct, "chose.direct", lockdown = true, filterName = "NextDNS"))
+        assertNull(outsideNote(direct, "chose.direct", lockdown = true, draft = true))
+        assertEquals(note, outsideNote(direct, "chose.direct", lockdown = false, draft = true))
         assertEquals(null, outsideNote(direct, "follows", lockdown = false))
+        assertNull(outsideNote(direct, "follows", lockdown = true))
+        val held = AppRoutes(direct) { null }
+        assertTrue(held.held("chose.direct"))
+        assertNull(outsideNote(held.effective, "chose.direct", lockdown = true))
         // Passed through for the filter: in the app, so not outside.
         val through = direct.copy(prefs = direct.prefs.copy(filter = Filter(id = "nextdns", value = "abc123", directApps = true)))
         assertEquals(null, outsideNote(through, "chose.direct", lockdown = false))
+        assertNull(outsideNote(through, "chose.direct", lockdown = true))
+        val unfiltered = direct.copy(prefs = Prefs(filter = Filter(id = "quad9")))
+        assertEquals(locked, outsideNote(unfiltered, "chose.direct", lockdown = true))
         // Sharing its Android user id with an app on a VPN route, it stays inside with it (also under lockdown, where
         // its own Direct rule would take that app along): said, naming the app. With another Direct app it is outside.
         val kept = "Shares its Android user id with US app, so it can't be Direct on its own: it goes as that app does."
@@ -366,6 +380,12 @@ class ScreenTextTest {
         assertEquals(shared, lookupsSub(on.copy(apps = on.apps + ("other" to DIRECT), prefs = on.prefs.copy(filter = filter.copy(directApps = true))), pkg))
     }
 
+    @Test fun directSheetExplainsWhatAppsCanSeeUnderLockdown() {
+        assertEquals("Apps here skip the VPN. Assign them in Apps.", directSheetNote(lockdown = false))
+        assertEquals("While connected, Direct uses your normal connection. With ‘Block connections without VPN’ on, apps here can still see a VPN. Assign them in Apps.",
+            directSheetNote(lockdown = true))
+    }
+
     @Test fun activeProxyAppIsDirectInTheRouteNote() {
         val pkg = "chose.direct"
         val proxy = Socks5Profile("Proxy", "127.0.0.1", 1080, pkg, "aa".repeat(32))
@@ -383,7 +403,7 @@ class ScreenTextTest {
         assertEquals("Outside unbraid: phone's DNS, no home network", outsideNote(idle, pkg, false, filterName = "Quad9"))
         assertNull(outsideNote(active, pkg, lockdown = true))
         assertEquals(outsideNote(idle, pkg, false, listOf("Mail")), outsideNote(active, pkg, false, listOf("Mail")))
-        assertEquals("Direct through unbraid, with the phone's DNS", outsideNote(active, pkg, true, filterName = "Quad9"))
+        assertNull(outsideNote(active, pkg, true, filterName = "Quad9"))
     }
 
     @Test fun anExitNodeNeedsTheEntryClearedFirst() {

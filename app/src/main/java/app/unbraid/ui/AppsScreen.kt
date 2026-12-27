@@ -154,12 +154,18 @@ internal fun keptWith(s: Setup, pkg: String, kin: List<AppInfo>) = kin.filter { 
 internal fun Setup.isProxyApp(pkg: String) = activeRoutes.any { it.socks5?.packageName == pkg }
 private const val PROXY_DIRECT = "Proxy app · Direct, without the DNS filter"
 
+private fun directLockdown(who: String) =
+    "While connected, Direct uses your normal connection. With ‘Block connections without VPN’ on, $who can still see a VPN."
+
+internal fun directSheetNote(lockdown: Boolean) =
+    (if (lockdown) directLockdown("apps here") else "Apps here skip the VPN.") + " Assign them in Apps."
+
 /** Said under a Direct app's routes, including when apps of its Android user id keep it inside. */
-internal fun outsideNote(s: Setup, pkg: String, lockdown: Boolean, keptBy: List<String> = emptyList(), filterName: String? = null): String? = when {
+internal fun outsideNote(s: Setup, pkg: String, lockdown: Boolean, keptBy: List<String> = emptyList(), filterName: String? = null, draft: Boolean = false): String? = when {
     keptBy.isNotEmpty() -> "Shares its Android user id with ${keptBy.joinToString()}, so it can't be Direct on its own: it goes as ${if (keptBy.size == 1) "that app does" else "those apps do"}."
     filterName != null && s.prefs.filter.through(pkg) -> "Through $APP, with $filterName. The app can see a VPN is on"
-    filterName != null && lockdown -> "Direct through $APP, with the phone's DNS"
-    lockdown || !s.outside(pkg) -> null
+    !s.outside(pkg) -> null
+    lockdown -> if (draft || s.isProxyApp(pkg)) null else directLockdown("this app") + if (filterName != null) " Its lookups use the phone's DNS." else ""
     s.isProxyApp(pkg) -> PROXY_DIRECT
     filterName != null -> "Outside $APP: phone's DNS, no home network"
     else -> "Outside $APP: no filter, no home network"
@@ -471,7 +477,7 @@ private fun AppRow(ui: Ui, a: AppInfo, routes: AppRoutes, offered: List<app.unbr
                 Tile(FOLLOW, "Follow default", Icons.layers, d?.let { Ink.route(it.hue) } ?: Ink.direct, tinted = false,
                     sub = followSub(setup), wrap = d?.loc?.pinCity != null).takeIf { setup.defaultRoute.isNotEmpty() },
             ) + routeTiles(setup, offered.filter { it.socks5?.packageName != a.pkg }) + Tile("", "More locations", Icons.more, Ink.dim, tinted = false)
-            RouteTiles(tiles, tickedTile(setup, a.pkg), if (held) "Choose a route below to authorize this installed app." else outsideNote(setup, a.pkg, lockdown, keptBy, filterName) ?: blockNote(BLOCK_NOTE, ui.inbound.collectAsStateWithLifecycle().value.choice, setup.prefs, lockdown).takeIf { explicit == BLOCK }) { id ->
+            RouteTiles(tiles, tickedTile(setup, a.pkg), if (held) "Choose a route below to authorize this installed app." else outsideNote(setup, a.pkg, lockdown, keptBy, filterName, draft) ?: blockNote(BLOCK_NOTE, ui.inbound.collectAsStateWithLifecycle().value.choice, setup.prefs, lockdown).takeIf { explicit == BLOCK }) { id ->
                 when (id) { "" -> ui.appPicker(a, routes.profileName)?.let(openPicker); FOLLOW -> ui.followDefault(a, routes.profileName); else -> ui.assign(a.pkg, id, a.identity?.current, routes.profileName) }
             }
         }
