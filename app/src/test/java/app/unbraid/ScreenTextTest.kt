@@ -17,9 +17,11 @@ import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.runningNoticeText
 import app.unbraid.data.Home
 import app.unbraid.data.Location
+import app.unbraid.data.OwnServer
 import app.unbraid.data.Prefs
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
+import app.unbraid.data.Socks5Profile
 import app.unbraid.data.TailnetDns
 import app.unbraid.data.TsDnsRoute
 import app.unbraid.data.TsDnsServer
@@ -323,10 +325,41 @@ class ScreenTextTest {
         assertEquals(emptyList<String>(), keptWith(direct, "chose.us", listOf(AppInfo("chose.direct", "Files", false, 10123))))
         val twoDirect = direct.copy(apps = direct.apps + ("other.direct" to DIRECT))
         assertEquals(emptyList<String>(), keptWith(twoDirect, "chose.direct", listOf(AppInfo("other.direct", "Files", false, 10123))))
-        // With its lookups filtered it is inside anyway, but still goes as the app on a route: its filter switch says so too.
         assertEquals(listOf("US app"), keptWith(through, "chose.direct", usApp))
-        assertEquals("Not used now: its lookups go as US app's do", lookupsSub(true, "NextDNS", listOf("US app")))
-        assertEquals("Outside unbraid, with the phone's DNS", lookupsSub(false, "NextDNS"))
+        assertEquals(kept, outsideNote(through, "chose.direct", true, listOf("US app"), "NextDNS"))
+        assertEquals("Through unbraid, with NextDNS. The app can see a VPN is on", outsideNote(through, "chose.direct", false, filterName = "NextDNS"))
+    }
+
+    @Test fun directLookupSwitchDescribesTheFirstAndLastChoice() {
+        val pkg = "chose.direct"
+        val filter = Filter(id = "quad9", direct = true)
+        val off = setup.copy(prefs = setup.prefs.copy(filter = filter))
+        val on = off.copy(prefs = off.prefs.copy(filter = filter.copy(apps = mapOf(pkg to true))))
+        val shared = "Direct sites stay filtered across unbraid either way."
+        assertEquals("Turning this on filters Direct sites across unbraid too.", lookupsSub(off, pkg))
+        assertEquals("Turning this off stops filtering Direct sites across unbraid.", lookupsSub(on, pkg))
+        assertEquals(shared, lookupsSub(on.copy(defaultRoute = DIRECT), pkg))
+        assertEquals(shared, lookupsSub(on.copy(apps = on.apps + ("other" to DIRECT), prefs = on.prefs.copy(filter = filter.copy(directApps = true))), pkg))
+    }
+
+    @Test fun activeProxyAppIsDirectInTheRouteNote() {
+        val pkg = "chose.direct"
+        val proxy = Socks5Profile("Proxy", "127.0.0.1", 1080, pkg, "aa".repeat(32))
+        val route = Route("local", own = "p", socks5 = proxy)
+        val idle = setup.copy(servers = listOf(OwnServer("p", socks5 = proxy)), routes = setup.routes + route,
+            prefs = setup.prefs.copy(filter = Filter(id = "quad9")))
+        val active = idle.copy(defaultRoute = route.id, apps = idle.apps + ("other.direct" to DIRECT))
+        val note = "Proxy app · Direct, without the DNS filter"
+        for (s in listOf(active, idle.copy(apps = idle.apps + ("browser" to route.id)))) {
+            assertEquals(note, outsideNote(s, pkg, lockdown = false))
+            assertEquals(note, outsideNote(s, pkg, false, filterName = "Quad9"))
+        }
+        assertEquals("Outside unbraid: no filter, no home network", outsideNote(idle, pkg, lockdown = false))
+        assertEquals(outsideNote(idle, pkg, false), outsideNote(active, "other.direct", false))
+        assertEquals("Outside unbraid: phone's DNS, no home network", outsideNote(idle, pkg, false, filterName = "Quad9"))
+        assertNull(outsideNote(active, pkg, lockdown = true))
+        assertEquals(outsideNote(idle, pkg, false, listOf("Mail")), outsideNote(active, pkg, false, listOf("Mail")))
+        assertEquals("Direct through unbraid, with the phone's DNS", outsideNote(active, pkg, true, filterName = "Quad9"))
     }
 
     /** A Via route's chip has two slashes and its line carries the entry route's code as a tag, never "via" words. */
