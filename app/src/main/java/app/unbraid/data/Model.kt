@@ -213,7 +213,7 @@ data class Route(
         meshExit || !imported -> false
         checkInternet != null -> checkInternet
         ss != null || socks5 != null -> true
-        wg != null -> wg.allowedIps.any { it == "0.0.0.0/0" || it == "::/0" }
+        wg != null -> wg.allowedIps.any { it == "0.0.0.0/0" || it == "::/0" } || WgConf.fullTunnel(wg) == true
         else -> ovpn?.config?.lineSequence()?.any { it.trim().startsWith("redirect-gateway", ignoreCase = true) } == true
     }
     /** Who carries this route: the provider, or the kind of own server. */

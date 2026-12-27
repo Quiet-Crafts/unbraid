@@ -2,6 +2,7 @@ package app.unbraid
 
 import app.unbraid.data.Manual
 import app.unbraid.data.OvpnProfile
+import app.unbraid.data.Route
 import app.unbraid.data.WgConf
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -302,12 +303,18 @@ class ManualTest {
             "[Interface]\nPrivateKey = $key\nAddress = 10.0.0.2/32\n$extra\n[Peer]\nPublicKey = $key\nEndpoint = 203.0.113.1:51820\nAllowedIPs = $allowed\n"
         val full = WgConf.parse(conf("0.0.0.0/0, ::/0"), "x").also(WgConf::requireFullTunnel)
         assertEquals(listOf("0.0.0.0/0"), full.allowedIps)
+        assertTrue(Route("r", wg = full).checksInternet)
         val subnet = WgConf.parse(conf("10.0.0.0/24, 192.168.1.0/24"), "x")
         assertEquals(listOf("10.0.0.0/24", "192.168.1.0/24"), subnet.allowedIps)
+        assertFalse(Route("r", wg = subnet).checksInternet)
         rejects("only reaches 10.0.0.0/24, 192.168.1.0/24; import it under Settings → Local & home access → Home WireGuard tunnel") { WgConf.requireFullTunnel(subnet) }
         // Ranges that together cover every IPv4 address are a full tunnel too, in any order, overlapping or not.
-        for (all in listOf("0.0.0.0/1, 128.0.0.0/1", "128.0.0.0/1, 0.0.0.0/1", "0.0.0.0/2, 64.0.0.0/2, 128.0.0.0/2, 192.0.0.0/2", "0.0.0.0/1, 0.0.0.0/0", "0.0.0.0/1, 64.0.0.0/2, 128.0.0.0/1"))
-            WgConf.requireFullTunnel(WgConf.parse(conf(all), "x"))
+        for (all in listOf("0.0.0.0/1, 128.0.0.0/1", "128.0.0.0/1, 0.0.0.0/1", "0.0.0.0/2, 64.0.0.0/2, 128.0.0.0/2, 192.0.0.0/2", "0.0.0.0/1, 0.0.0.0/0", "0.0.0.0/1, 64.0.0.0/2, 128.0.0.0/1")) {
+            val peer = WgConf.parse(conf(all), "x").also(WgConf::requireFullTunnel)
+            val route = Route("r", wg = peer)
+            assertTrue(route.checksInternet)
+            assertFalse(route.copy(checkInternet = false).checksInternet)
+        }
         // A malformed range is refused, never silently dropped.
         rejects("Invalid AllowedIPs range in the config") { WgConf.requireFullTunnel(WgConf.parse(conf("0.0.0.0/1, 128.0.0.0/1, 999.1.1.1/32"), "x")) }
         rejects("Invalid AllowedIPs range in the config") { WgConf.requireFullTunnel(WgConf.parse(conf("0.0.0.0/33"), "x")) }

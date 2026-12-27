@@ -105,15 +105,23 @@ object WgConf {
         p.keepalive?.let { append("PersistentKeepalive = $it\n") }
     }
 
+    /** Whether the ranges together cover IPv4. Null means a malformed range. */
+    internal fun fullTunnel(p: WgPeer): Boolean? {
+        var covered = 0L // every address below this is in some range
+        p.allowedIps.map {
+            val (a, len) = app.unbraid.vpn.Compiler.ipv4(it) ?: return null
+            val start = a and (0xFFFFFFFFL shl (32 - len) and 0xFFFFFFFFL)
+            start to start + (1L shl (32 - len))
+        }.sortedBy { it.first }.forEach { (start, end) -> if (start <= covered) covered = maxOf(covered, end) }
+        return covered >= 1L shl 32
+    }
+
     /**
      * Throws unless [p] sends all IPv4 traffic through its peer, as a route (an app's exit) must: 0.0.0.0/0, or ranges
      * that together cover every address (0.0.0.0/1 and 128.0.0.0/1). Subnet-only profiles belong under Home.
      */
     fun requireFullTunnel(p: WgPeer) {
-        var covered = 0L // every address below this is in some range
-        p.allowedIps.map { app.unbraid.vpn.Compiler.ipv4(it) ?: throw IllegalArgumentException(BAD_RANGE) }.map { (a, len) -> val start = a and (0xFFFFFFFFL shl (32 - len) and 0xFFFFFFFFL); start to start + (1L shl (32 - len)) }
-            .sortedBy { it.first }.forEach { (start, end) -> if (start <= covered) covered = maxOf(covered, end) }
-        require(covered >= 1L shl 32) {
+        require(fullTunnel(p) ?: throw IllegalArgumentException(BAD_RANGE)) {
             if (p.allowedIps.any { it.startsWith("0.0.0.0/") || it.startsWith("1.0.0.0/") }) "This config leaves out some addresses (private ranges, for example). Use a config whose AllowedIPs is 0.0.0.0/0 for an app's exit"
             else "This config only reaches ${p.allowedIps.joinToString(", ")}; import it under Settings → Local & home access → Home WireGuard tunnel instead"
         }
