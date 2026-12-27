@@ -912,7 +912,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             probe = null
             var picked = prepareSocks(setup, pickLinks(setup, emptyMap(), accounts, offline = again))
             // Edited or switched while providers were asked: started as it is now, what is missing asked for right after.
-            while (!destroyed && store.setup.value != setup) {
+            while (!destroyed && (store.setup.value != setup || store.accounts.value != accounts)) {
                 val (now, restores) = store.policySnapshot()
                 if (now.defaultMissing) throw Compiler.MissingDefault()
                 // [from] stays the first read: a restore that came during this start still keeps apps waiting if it fails.
