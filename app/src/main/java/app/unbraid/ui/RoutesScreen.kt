@@ -5,6 +5,7 @@ package app.unbraid.ui
 import app.unbraid.APP
 
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -71,6 +72,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -82,6 +84,7 @@ import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -89,6 +92,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
@@ -1107,6 +1111,10 @@ private fun Status(vpn: VpnState, switching: Boolean, waiting: Int, connectedTit
 /** Green protected, orange paused, red unprotected: the button and the status line say the same thing. */
 private fun stateColor(phase: Phase) = when (phase) { Phase.On -> Ink.good; Phase.Paused -> Ink.accent; Phase.Off -> Ink.bad; Phase.Connecting -> Ink.dim }
 
+/** Milliseconds between steps, zero when still. At one turn in 40 seconds a step moves the rim less than 1 dp. */
+internal fun powerStep(phase: Phase, durationScale: Float) =
+    if (phase == Phase.On && durationScale > 0f) (100 * durationScale).toLong().coerceIn(50L, 100L) else 0L
+
 /**
  * The expressive power button. A cookie that turns slowly while protected; while connecting it relaxes
  * into a circle around a loader, then springs back and blooms once when protection is up. A pause shows its time
@@ -1125,6 +1133,7 @@ private fun PowerButton(vpn: VpnState, busy: Boolean, visible: Boolean, onClick:
     val fill by animateColorAsState(if (phase == Phase.Connecting) Ink.surfaceTop else stateColor(phase), motion.fastEffectsSpec(), label = "fill")
     val round by animateFloatAsState(if (phase == Phase.Connecting) 1f else 0f, motion.defaultSpatialSpec(), label = "morph")
     val morph = remember { Morph(MaterialShapes.Cookie9Sided, MaterialShapes.Circle) }
+    val cookie = remember(round) { MorphShape(morph, round) }
     // Bloom and a Confirm tick only when protection comes up after connecting, not when the screen opens on it.
     val bloom = remember { Animatable(1f) }
     var was by remember { mutableStateOf(phase) }
@@ -1138,18 +1147,24 @@ private fun PowerButton(vpn: VpnState, busy: Boolean, visible: Boolean, onClick:
         } else if (phase != Phase.On) bloom.snapTo(1f) // an interrupted bloom never lingers
     }
     val life = LocalLifecycleOwner.current
-    // At one turn in 40 seconds, 20 steps a second spare the screen a redraw on every frame.
     val durationScale = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
-    val turn = if (phase == Phase.On && durationScale > 0f) produceState(0f, life, durationScale, visible) {
-        if (visible) life.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            val start = SystemClock.uptimeMillis()
-            val period = 40_000f * durationScale
-            while (true) {
-                delay(50)
-                value = (SystemClock.uptimeMillis() - start) % period * 360f / period
+    val step = powerStep(phase, durationScale)
+    var turnMs by remember(phase, durationScale) { mutableLongStateOf(0L) }
+    if (visible && step > 0) {
+        val view = LocalView.current
+        LifecycleResumeEffect(view, durationScale) {
+            // Resume at the same angle. Reuse one callback and let uptime set the speed even after a late frame.
+            val start = SystemClock.uptimeMillis() - turnMs
+            val tick = object : Runnable {
+                override fun run() {
+                    turnMs = SystemClock.uptimeMillis() - start
+                    view.postDelayed(this, step)
+                }
             }
+            view.postDelayed(tick, step)
+            onPauseOrDispose { view.removeCallbacks(tick) }
         }
-    } else null
+    }
     val draining = visible && phase == Phase.Paused && vpn.pausedUntil > vpn.pausedAt
     val left by produceState(1f, draining, vpn.pausedUntil) {
         if (draining) life.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -1177,7 +1192,14 @@ private fun PowerButton(vpn: VpnState, busy: Boolean, visible: Boolean, onClick:
             Modifier.size(104.dp).graphicsLayer { val b = bloom.value; scaleX = 1f + 0.22f * b; scaleY = scaleX; alpha = 0.7f * (1f - b) }
                 .border(2.dp, Ink.good, CircleShape),
         )
-        Box(Modifier.size(if (phase == Phase.Paused && vpn.pausedUntil > 0) 88.dp else 96.dp).graphicsLayer { rotationZ = turn?.value ?: 0f }.background(fill, MorphShape(morph, round)))
+        Box(Modifier.size(if (phase == Phase.Paused && vpn.pausedUntil > 0) 88.dp else 96.dp).graphicsLayer {
+            if (step > 0) {
+                // Turn the cached cookie alone. The ring and power symbol stay put.
+                compositingStrategy = CompositingStrategy.Offscreen
+                val period = 40_000f * durationScale
+                rotationZ = turnMs % period * 360f / period
+            }
+        }.background(fill, cookie))
         if (phase == Phase.Connecting && visible) LoadingIndicator(Modifier.size(52.dp), color = Ink.good)
         else Icon(Icons.power, null, tint = Ink.ground, modifier = Modifier.size(32.dp))
     }

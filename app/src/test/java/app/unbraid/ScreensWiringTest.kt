@@ -1,6 +1,9 @@
 package app.unbraid
 
 import app.unbraid.data.takeGraphemes
+import app.unbraid.ui.powerStep
+import app.unbraid.vpn.VpnState.Phase
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -151,6 +154,22 @@ class ScreensWiringTest {
             "draining = visible && phase == Phase.Paused",
         )) assertTrue(part, part in routes)
         assertFalse("Lifecycle.State.STARTED" in routes.substringAfter("private fun Status(").substringBefore("private fun AddMenu("))
+    }
+
+    @Test fun thePowerButtonTurnsOnlyWhileConnectedWithAnimationsOn() {
+        for (phase in Phase.entries) assertEquals(if (phase == Phase.On) 100L else 0L, powerStep(phase, 1f))
+        assertEquals(0L, powerStep(Phase.On, 0f))
+        assertEquals(50L, powerStep(Phase.On, 0.5f))
+        assertEquals(100L, powerStep(Phase.On, 2f))
+    }
+
+    @Test fun onlyTheCachedCookieTurnsAndItsCallbackStopsOnPause() {
+        val button = src("ui/RoutesScreen.kt").substringAfter("private fun PowerButton(").substringBefore("private fun AddMenu(")
+        assertTrue("if (visible && step > 0)" in button)
+        assertTrue("onPauseOrDispose { view.removeCallbacks(tick) }" in button)
+        val layer = button.substringBefore(".background(fill, cookie)").substringAfterLast(".graphicsLayer {")
+        assertTrue("compositingStrategy = CompositingStrategy.Offscreen" in layer)
+        assertTrue("val period = 40_000f * durationScale" in layer && "rotationZ = turnMs % period * 360f / period" in layer)
     }
 
     @Test fun appRuleCountsWaitForDisclosureAndTheChipBelongsOnlyToApps() {
