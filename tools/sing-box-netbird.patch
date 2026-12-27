@@ -717,10 +717,10 @@ index 0000000..c8dcfc3
 +}
 diff --git a/protocol/netbird/endpoint.go b/protocol/netbird/endpoint.go
 new file mode 100644
-index 0000000..1f8f550
+index 0000000..596fd4e
 --- /dev/null
 +++ b/protocol/netbird/endpoint.go
-@@ -0,0 +1,563 @@
+@@ -0,0 +1,567 @@
 +// Package netbird runs NetBird's embeddable client (userspace network stack) as a sing-box endpoint: connections
 +// sent to it go to NetBird peers, their routed networks, or the selected exit node.
 +package netbird
@@ -1272,6 +1272,10 @@ index 0000000..1f8f550
 +type interfaces struct{ network adapter.NetworkManager }
 +
 +func (i interfaces) IFaces() (string, error) {
++	// Addresses can change while the default interface stays the same.
++	if err := i.network.UpdateInterfaces(); err != nil {
++		return "", err
++	}
 +	var b strings.Builder
 +	for _, it := range i.network.InterfaceFinder().Interfaces() {
 +		f := it.Flags
@@ -1931,14 +1935,17 @@ index 0000000..74dd158
 +}
 diff --git a/protocol/netbird/endpoint_test.go b/protocol/netbird/endpoint_test.go
 new file mode 100644
-index 0000000..f8d663a
+index 0000000..742c281
 --- /dev/null
 +++ b/protocol/netbird/endpoint_test.go
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,132 @@
 +package netbird
 +
 +import (
 +	"context"
++	"errors"
++	"net"
++	"net/netip"
 +	"slices"
 +	"testing"
 +
@@ -1995,6 +2002,39 @@ index 0000000..f8d663a
 +	}
 +	if err := scope.Close(); err != nil || len(monitor.callbacks.Array()) != 0 {
 +		t.Fatal("still watching", err)
++	}
++}
++
++type phoneNetworks struct {
++	adapter.NetworkManager
++	finder *control.DefaultInterfaceFinder
++	rows   []control.Interface
++	err    error
++}
++
++func (n *phoneNetworks) InterfaceFinder() control.InterfaceFinder { return n.finder }
++
++func (n *phoneNetworks) UpdateInterfaces() error {
++	if n.err == nil {
++		n.finder.UpdateInterfaces(n.rows)
++	}
++	return n.err
++}
++
++func TestCurrentInterfaces(t *testing.T) {
++	wifi := func(address string) control.Interface {
++		return control.Interface{Name: "wlan0", Index: 2, MTU: 1500, Flags: net.FlagUp, Addresses: []netip.Prefix{netip.MustParsePrefix(address)}}
++	}
++	n := &phoneNetworks{finder: control.NewDefaultInterfaceFinder()}
++	n.finder.UpdateInterfaces([]control.Interface{wifi("192.168.1.7/24"), {Name: "mobile", Index: 3}})
++	n.rows = []control.Interface{wifi("10.2.0.7/16")}
++	discover := interfaces{n}
++	if got, err := discover.IFaces(); err != nil || got != "wlan0 2 1500 true false false false false | 10.2.0.7/16\n" {
++		t.Fatalf("changed networks: %q, %v", got, err)
++	}
++	n.err = errors.New("unavailable")
++	if got, err := discover.IFaces(); err != n.err || got != "" {
++		t.Fatalf("failed refresh: %q, %v", got, err)
 +	}
 +}
 +
