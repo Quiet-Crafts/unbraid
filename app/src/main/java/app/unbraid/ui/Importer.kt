@@ -363,7 +363,7 @@ class Importer(
                 Text("${p.kind} · ${p.transport} · ${p.security}", style = Type.sub)
                 DialogField(draft.name, { draft.name = it }, "Name (optional)", p.kind)
                 Text(when {
-                    draft.refill != null -> "The backup kept only this server's name and type. Check the address: saving unblocks its routes."
+                    draft.refill != null -> "The backup kept only the name and type. Check the address before saving this server's config."
                     target == "" -> "This adds a route. On first setup it becomes your default."
                     else -> "Choose it on a route when you're ready."
                 }, style = Type.caption)

@@ -399,6 +399,7 @@ object Backup {
         if (setup.prefs.dnsRules.isNotEmpty()) need(setup.version >= 11, "local name rules need the newer setup format")
         if (setup.perWifi || setup.onWifi.isNotEmpty()) need(setup.version >= 12, "profiles by Wi-Fi name need the newer setup format")
         if (setup.hasAmnezia) need(setup.version >= 15 && c.keys, "AmneziaWG settings need the newer setup format with keys")
+        if (setup.routes.any { it.spare != null }) need(setup.version >= 16, "a spare server needs the newer setup format")
         if (netbird(setup)) need(setup.version >= 13, "NetBird needs the newer setup format")
         if (setup.servers.any { it.relay != null } || setup.routes.any { it.relay != null }) {
             need(setup.version >= 14, "a server link needs the newer setup format")
@@ -526,6 +527,11 @@ object Backup {
             r.nbExit?.let { need(it.isNotBlank() && it.length <= 253 && it.none(Char::isISOControl), "a NetBird route is damaged") }
             // A route saved without keys gets them back only through its own server, which must be saved without them too.
             val own = r.own?.let(serverById::get)
+            r.spare?.let { id ->
+                val spare = serverById[id]
+                need(own != null && r.imported && !r.meshExit && r.socks5 == null && spare != null && spare.socks5 == null && id != r.own,
+                    "a route has an invalid spare server")
+            }
             need(r.keyless == (own?.keyless == true) && (!r.keyless || (n == 1 && !r.meshExit)), "a route and its own server don't match")
             if (r.socks5 != null || own?.socks5 != null) need(own != null && own.socks5 == r.socks5, "a local proxy and its route do not match")
             need(r.relay == own?.relay, "a server link and its route do not match")
@@ -856,7 +862,8 @@ private fun Setup.mergeBackup(source: Setup, keepAs: String?, now: Long, keys: B
     val pins = HashMap<String, Location>()
     val addRoutes = used.mapNotNull { x ->
         // An entry gone here gets an id nothing has, so the route stays blocked instead of going through the backup's route of that id.
-        val c = x.copy(own = x.own?.let { sv[it] ?: it }, via = x.via?.let { v -> rt[v] ?: fresh("r", routeIds).also { routeIds += it; rt[v] = it } })
+        val c = x.copy(own = x.own?.let { sv[it] ?: it }, spare = x.spare?.let(sv::get),
+            via = x.via?.let { v -> rt[v] ?: fresh("r", routeIds).also { routeIds += it; rt[v] = it } })
         val there = r.route(x.id)
         // The same route as the file holds it ([Backup.named], [Backup.shown]); one tied here to no own server is the same as the file's tied one.
         val same = there != null && Backup.shown(c.copy(loc = Backup.bare(c.loc))).let { f -> there == f || (f.own == null && there.copy(own = null) == f) }

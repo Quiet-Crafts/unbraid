@@ -148,6 +148,9 @@ class SettingsTextsTest {
     @Test fun removingTheServerThatCarriesTheDefaultSaysSo() {
         assertEquals("Home carries your default route. Choose another default route first.", removeServerText(2, CarriesDefault("Home", true, emptyList())))
         assertEquals("It isn't used by any route.", removeServerText(0, null))
+        assertEquals("Routes that use it as a spare keep their main servers.", removeServerText(0, null, spare = true))
+        assertEquals("Routes that use it as their main server are removed. Their apps follow the default route. Routes that use it as a spare keep their main servers.",
+            removeServerText(1, null, spare = true))
         assertEquals("Its routes are removed. Their apps follow the default route.", removeServerText(1, null))
         assertEquals("Its routes are removed. Their apps follow the default route. 2 website rules are removed. A broader rule like Direct or Block takes over. Otherwise the app's route applies.",
             removeServerText(2, null, sites = 2))

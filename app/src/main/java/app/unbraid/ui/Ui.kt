@@ -284,7 +284,7 @@ internal fun Setup.nbReplacements(target: String, draft: String?): List<Route> {
 private fun Setup.newId() = generateSequence { "r" + java.util.UUID.randomUUID().toString().take(8) }.first { id -> routes.none { it.id == id } }
 private fun nextHue(s: Setup) = (0..6).firstOrNull { h -> s.routes.none { it.hue == h } } ?: s.routes.size
 
-private fun Setup.blankRoute(id: String) = route(id)?.copy(loc = Location(), wg = null, ovpn = null, ss = null, relay = null, socks5 = null, tsExit = null, tsName = null, nbExit = null, nbName = null, own = null, keyless = false) ?: Route(id, hue = nextHue(this))
+private fun Setup.blankRoute(id: String) = route(id)?.copy(loc = Location(), wg = null, ovpn = null, ss = null, relay = null, socks5 = null, tsExit = null, tsName = null, nbExit = null, nbName = null, own = null, spare = null, keyless = false) ?: Route(id, hue = nextHue(this))
 
 /** Only the signed-out chooser on a new install. The route picker also uses an empty target. */
 internal fun ImportDraft.firstProxy(s: Setup, signedIn: Boolean, hasAccounts: Boolean) =
@@ -361,6 +361,12 @@ internal fun Store.pickExit(target: String, exit: String, name: String, draft: S
 
 /** Removed routes' apps follow the default. The default itself never moves: check [Setup.refusesRemoving] first. */
 private fun Setup.without(gone: Set<String>) = copy(routes = routes.filter { it.id !in gone }, apps = apps.filterValues { it !in gone })
+
+private fun Setup.serverRoutes(id: String) = routes.filter { it.own == id }.map { it.id }.toSet()
+
+internal fun Setup.withoutServer(id: String) = without(serverRoutes(id)).let { s ->
+    s.copy(servers = s.servers.filter { it.id != id }, routes = s.routes.map { if (it.spare == id) it.copy(spare = null) else it })
+}
 
 /** [f]'s setup, unless removing routes [gone] of it (named [name]) is refused: then [refused] gets why and nothing changes. */
 private inline fun Setup.removing(gone: Set<String>, name: String, refused: (app.unbraid.data.CarriesDefault) -> Unit, f: Setup.() -> Setup) =
@@ -1356,7 +1362,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
      */
     fun setLocation(id: String, loc: Location, blocking: Boolean? = null) = guarded { s ->
         // A route's blocking choice belongs to its provider: another provider starts from its own page.
-        s.copy(routes = s.routes.map { if (it.id == id) it.copy(loc = loc, wg = null, ovpn = null, ss = null, relay = null, socks5 = null, tsExit = null, tsName = null, nbExit = null, nbName = null, own = null, keyless = false, filter = it.filter.takeIf { _ -> it.loc.provider == loc.provider && !it.imported }) else it })
+        s.copy(routes = s.routes.map { if (it.id == id) it.copy(loc = loc, wg = null, ovpn = null, ss = null, relay = null, socks5 = null, tsExit = null, tsName = null, nbExit = null, nbName = null, own = null, spare = null, keyless = false, filter = it.filter.takeIf { _ -> it.loc.provider == loc.provider && !it.imported }) else it })
             .let { n -> if (blocking == null) n else n.blocking(id, blocking) }
     }
 
@@ -1448,7 +1454,8 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
                 // As saved now: a proxy server edited or removed meanwhile never comes back from an older copy.
                 val now = if (s.socks5 == null) s else setup.servers.firstOrNull { it.id == s.id && it.socks5 != null }
                 now?.takeIf { it.socks5 == null || setup.allowsLocalProxy(target, it.socks5.packageName) }
-                    ?.let { r.copy(wg = it.wg, ovpn = it.ovpn, ss = it.ss, relay = it.relay, socks5 = it.socks5, own = it.id, keyless = it.keyless) }
+                    ?.let { r.copy(wg = it.wg, ovpn = it.ovpn, ss = it.ss, relay = it.relay, socks5 = it.socks5, own = it.id, keyless = it.keyless,
+                        spare = setup.route(r.id)?.takeIf { old -> old.own == it.id }?.spare) }
             }
         if (target.startsWith("app:")) assign(target.removePrefix("app:"), reuse) else if (target.isEmpty()) keep(reuse)
         return reuse
@@ -1587,7 +1594,6 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         }
     }
 
-    private fun Setup.serverRoutes(id: String) = routes.filter { it.own == id }.map { it.id }.toSet()
     private fun Setup.serverName(id: String) = servers.firstOrNull { it.id == id }?.name.orEmpty().ifEmpty { "This server" }
 
     /** Why saved server [id] can't be removed now (a route using it is a default), or null. */
@@ -1596,7 +1602,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** Removes a saved server and the routes using it; their apps follow the default route. Refused, changing nothing, while one of them is a default. */
     fun removeServer(id: String): app.unbraid.data.CarriesDefault? {
         var refused: app.unbraid.data.CarriesDefault? = null
-        store.edit { s -> s.removing(s.serverRoutes(id), s.serverName(id), { refused = it }) { without(serverRoutes(id)).copy(servers = servers.filter { it.id != id }) } }
+        store.edit { s -> s.removing(s.serverRoutes(id), s.serverName(id), { refused = it }) { withoutServer(id) } }
         if (refused == null) resetIfEmpty()
         return refused
     }
@@ -1685,7 +1691,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         }
     }
 
-    private fun Setup.routeName(id: String) = route(id)?.name ?: "This route"
+    private fun Setup.routeName(id: String) = route(id)?.let { it.name + spareSuffix(it) } ?: "This route"
 
     /** Why route [id] can't be removed now (it is a default, here or in a saved profile), or null. */
     fun removeRouteRefused(id: String) = setup.value.let { s -> s.refusesRemoving(setOf(id), s.routeName(id)) }

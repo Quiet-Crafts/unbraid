@@ -48,6 +48,7 @@ import app.unbraid.data.DIRECT
 import app.unbraid.data.checkedApps
 import app.unbraid.data.Providers
 import app.unbraid.data.RestoreTraffic
+import app.unbraid.data.OwnServer
 import app.unbraid.data.Setup
 import app.unbraid.data.restoredWithInstalls
 import app.unbraid.vpn.AutoSwitch
@@ -119,7 +120,7 @@ fun keysSwitch(secrets: Boolean, on: Boolean): Pair<Boolean, String> = secrets t
 class RestoreGate {
     /** What the confirm sheet says of a backup: its sentences, its weak servers, whether the setup here can be kept, and own servers left without config. */
     /** [keptAs]: the name the setup here would be kept under, when it can be kept. */
-    class Result internal constructor(val notes: List<String>, val weak: List<String>, val keepable: Boolean, val missing: Int, val keptAs: String?,
+    class Result internal constructor(val notes: List<String>, val weak: List<String>, val keepable: Boolean, val missing: String?, val keptAs: String?,
                                       private val observed: Map<String, InstallState>, private val peers: Map<String, Set<String>>, private val checkedAt: Long, private val nextDeadline: Long?) {
         internal fun timeValid(now: Long) = now >= checkedAt && (nextDeadline == null || now < nextDeadline)
 
@@ -212,7 +213,7 @@ class RestoreGate {
             val nextDeadline = (a.here.profiles + a.here.live).minOfOrNull { profile ->
                 profile.apps.keys.mapNotNull { a.here.deadline(profile, it) }.filter { it > now }.minOrNull() ?: Long.MAX_VALUE
             }?.takeUnless { it == Long.MAX_VALUE }
-            return Result(notes + listOfNotNull(limit), Backup.weak(plain, a.here), kept != null, plain.servers.count { it.keyless && it.socks5 == null },
+            return Result(notes + listOfNotNull(limit), Backup.weak(plain, a.here), kept != null, missingConfigNote(c.keys, next),
                 kept?.profiles?.lastOrNull()?.name, observations, peers, now, nextDeadline)
         }
     }
@@ -261,7 +262,7 @@ class BackupFlow(private val ui: Ui) {
     val keepable: Boolean? get() = seen.let { gate.result?.keepable }
     val keptAs: String? get() = seen.let { gate.result?.keptAs }
     /** Own servers [opened] leaves without their config here: the ones this phone doesn't already have. */
-    val missing: Int get() = seen.let { gate.result?.missing ?: 0 }
+    val missing: String? get() = seen.let { gate.result?.missing }
     /** The user accepts the weak security of servers in [opened] ([Backup.weak]): Restore waits for it. */
     var acceptWeak: Boolean
         get() = seen.let { gate.acceptWeak }
@@ -443,7 +444,7 @@ class BackupFlow(private val ui: Ui) {
         finish(true, listOfNotNull(
             if (saved) "Settings restored." else "Settings restored, but they couldn't be saved yet. Keep unbraid open and try again from the notice.",
             if (kept) "Your current setup is kept as the profile ${t.profiles.last().name}." else null,
-            t.servers.filter { it.keyless && it.socks5 == null }.takeIf { it.isNotEmpty() }?.let { "Add the config again for ${it.joinToString { s -> Backup.label(s.name, "an own server") }} in Settings, Providers & servers. Until then, traffic on those routes is blocked." },
+            t.missingServers().takeIf { it.isNotEmpty() }?.let { "Add the config again for ${it.joinToString { s -> Backup.label(s.name, "an own server") }} in Settings, Providers & servers.${t.missingUses(it)}" },
             "Confirm the proxy app in Settings, Providers & servers before using its proxy server.".takeIf { t.servers.any { it.socks5?.needsConfirmation == true } },
             signIns(t)?.let { "Sign in to $it: what goes through there is blocked until then." },
             "unbraid is reconnecting with them.".takeIf { UnbraidVpn.state.value.phase == VpnState.Phase.On },
@@ -547,7 +548,7 @@ private fun Confirm(ui: Ui, flow: BackupFlow) {
         "${count(appChoices(here), "app choice")}, ${websites(here)}${count(here.profiles.size, "profile")}, ${count(here.servers.size, "own server")}, your favourites and settings.", style = Type.sub)
     Text("Your sign-ins to providers, Tailscale and NetBird stay as they are." + (flow.signIns(b)?.let { " What goes through $it stays blocked until you sign in." } ?: ""), style = Type.caption, color = Ink.dim)
     sharedSitesNote(c.droppedSharedSites)?.let { Text(it, style = Type.caption, color = Ink.bad) }
-    missingConfigNote(c.keys, flow.missing)?.let { Text(it, style = Type.caption, color = Ink.bad) }
+    flow.missing?.let { Text(it, style = Type.caption, color = Ink.bad) }
     val homePeer = here.home.wg
     if (homePeer != null && !(c.keys && b.home.wg == homePeer)) Text(homeNote(c.keys, b.home.wg != null, homePeer.protocol), style = Type.caption, color = if (c.keys && b.home.wg == null) Ink.bad else Ink.dim)
     // What gets less protected, worked out for this backup, this setup and the keep choice; Restore waits for it.
@@ -598,10 +599,19 @@ internal fun backupWifiNote(setup: Setup): String? =
     setup.onWifi.size.takeIf { it > 0 }?.let { "Includes the profiles of ${count(it, "Wi-Fi network")}, by name." }
 
 /** A backup saved with keys can still have servers waiting for their config from an earlier restore. */
-internal fun missingConfigNote(keys: Boolean, missing: Int): String? {
-    if (missing == 0) return null
+private fun Setup.missingServers() = servers.filter { it.keyless && it.socks5 == null }
+
+internal fun Setup.missingUses(missing: List<OwnServer>) = buildString {
+    val ids = missing.map { it.id }
+    if (routes.any { it.own in ids }) append(" Routes without a main server config stay blocked. Website, home and local rules still apply.")
+    if (routes.any { it.spare in ids }) append(" Spares without a config are unavailable.")
+}
+
+internal fun missingConfigNote(keys: Boolean, setup: Setup): String? {
+    val missing = setup.missingServers()
+    if (missing.isEmpty()) return null
     val saved = if (keys) "Keys and passwords included where available." else "No server keys or passwords."
-    return "$saved Add ${count(missing, "server config")}. Those routes stay blocked. Website, home and local rules still apply."
+    return "$saved Add ${count(missing.size, "server config")}.${setup.missingUses(missing)}"
 }
 
 /** What happens to this phone's home WireGuard, when it has one: a backup with keys brings its own, or none. */

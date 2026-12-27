@@ -92,7 +92,7 @@ internal fun siteState(s: Setup, site: String, reported: String? = null): String
         id == BLOCK -> "Blocked, no traffic"
         off != null -> "Not applied: $off"
         id == DIRECT -> "Direct, skips the VPN"
-        else -> s.route(id)?.choiceName ?: "A route that no longer exists"
+        else -> s.choiceLabel(id) ?: "A route that no longer exists"
     }
 }
 
@@ -324,7 +324,7 @@ internal fun LazyListScope.websites(
 ) {
     val (parent, shown) = siteSearch(setup, query, filter)
     if (shown.isEmpty()) item("sites-empty") {
-        val name = when (filter) { null -> null; DIRECT -> "Direct"; BLOCK -> "Block"; else -> setup.route(filter)?.choiceName ?: "this route" }
+        val name = when (filter) { null -> null; DIRECT -> "Direct"; BLOCK -> "Block"; else -> setup.choiceLabel(filter) ?: "this route" }
         val (text, all) = emptySites(setup.sites.isNotEmpty(), query, name)
         Column(Modifier.padding(horizontal = 24.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(text, style = Type.sub, color = Ink.dim)
@@ -359,7 +359,8 @@ private fun SiteRow(ui: Ui, site: String, setup: Setup, offered: List<Route>, ex
                 val name = Sites.shown(site)
                 Text(if (expanded) name else shortName(name), style = Type.body, color = Ink.text, maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.semantics { contentDescription = name })
-                Text(state, style = Type.caption, color = if (!builtIn(id) && route == null) Ink.bad else Ink.dim, maxLines = if (expanded) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
+                Text(state, style = Type.caption, color = if (!builtIn(id) && route == null) Ink.bad else Ink.dim,
+                    maxLines = if (expanded || route != null && setup.spareSuffix(route).isNotEmpty()) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
             }
             RouteMark(route?.code ?: "··", route?.let { Ink.route(it.hue) } ?: if (id == BLOCK) Ink.bad else Ink.direct, Modifier.clearAndSetSemantics {}, direct = id == DIRECT, hops = route?.hops ?: 1, block = id == BLOCK)
         }

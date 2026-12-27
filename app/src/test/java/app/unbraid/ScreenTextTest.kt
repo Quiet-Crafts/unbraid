@@ -71,6 +71,7 @@ import app.unbraid.ui.removeText
 import app.unbraid.ui.moveText
 import app.unbraid.ui.routeState
 import app.unbraid.ui.routeTiles
+import app.unbraid.ui.siteAddLabels
 import app.unbraid.ui.siteState
 import app.unbraid.ui.tickedTile
 import app.unbraid.ui.followSub
@@ -113,6 +114,28 @@ class ScreenTextTest {
         assertEquals("Route Netherlands #1, follows default", routeState(s, "other"))
         assertEquals("Route Netherlands #2, chosen", routeState(s, "app"))
         assertEquals("Netherlands #2", siteState(s, "example.com"))
+    }
+
+    @Test fun choicesWithTheSameMainShowWhichRouteHasASpare() {
+        val wg = WgPeer("Atlas", "", emptyList(), "", endpoint = "192.0.2.1:51820", allowedIps = emptyList())
+        val paired = Route("pair", own = "a", wg = wg, spare = "b")
+        val plain = paired.copy(id = "plain", spare = null)
+        val s = Setup(routes = listOf(paired, plain), defaultRoute = paired.id, apps = mapOf("app" to plain.id),
+            sites = mapOf("example.com" to paired.id), servers = listOf(OwnServer("a", wg = wg), OwnServer("b", wg = wg.copy(name = "Second"))))
+        val names = mapOf("pair" to "Atlas · spare Second", "plain" to "Atlas · no spare")
+        val tiles = routeTiles(s, s.routes).take(2)
+        assertEquals(names, tiles.associate { it.id to it.label })
+        assertTrue(tiles.all { it.wrap })
+        assertEquals(names, s.viaLabels(s.routes))
+        assertEquals("Atlas · spare Second", followSub(s))
+        assertEquals("Route Atlas · no spare, chosen", routeState(s, "app"))
+        assertEquals("Atlas · spare Second", siteState(s, "example.com"))
+        assertEquals("Add" to "Route Atlas · no spare", siteAddLabels(tiles, plain.id))
+        assertEquals("Atlas", routeTiles(s, listOf(paired)).first().label)
+        assertEquals("Atlas", s.viaLabels(listOf(plain))[plain.id])
+        val alone = s.copy(apps = emptyMap(), profiles = listOf(Profile("Other", plain.id)))
+        assertEquals("Atlas", followSub(alone))
+        assertEquals("Route Atlas, follows default", routeState(alone, "other"))
     }
 
     @Test fun piaPinsShowTheirCitiesInFavouritesAndRouteChoices() {
@@ -490,14 +513,14 @@ class ScreenTextTest {
         val ams = Route("a", Location("nord", countryCode = "NL", country = "Netherlands", city = "Amsterdam"))
         val fast = Route("f", Location("nord", countryCode = "NL", country = "Netherlands"))
         val ita = Route("i", Location("nord", countryCode = "IT", country = "Italy", city = "Milan"))
-        val names = viaLabels(listOf(ams, fast, ita))
+        val names = setup.viaLabels(listOf(ams, fast, ita))
         assertEquals("Netherlands · Nord · Amsterdam", names["a"])
         assertEquals("Netherlands · Nord · ${fast.loc.automaticLabel}", names["f"])
         assertEquals("Italy · Nord", names["i"])
-        assertEquals("Netherlands · Nord", viaLabels(listOf(ams, ita))["a"])
+        assertEquals("Netherlands · Nord", setup.viaLabels(listOf(ams, ita))["a"])
         // Same place too: the profiles that list them tell them apart.
         val fast2 = fast.copy(id = "g")
-        val both = viaLabels(listOf(fast, fast2, ita), listOf(Profile("Home", "f"), Profile("Mobile", "x", added = listOf("g"))))
+        val both = setup.viaLabels(listOf(fast, fast2, ita), listOf(Profile("Home", "f"), Profile("Mobile", "x", added = listOf("g"))))
         assertEquals("Netherlands · Nord · Home", both["f"])
         assertEquals("Netherlands · Nord · Mobile", both["g"])
         assertEquals("Italy · Nord", both["i"])
@@ -513,7 +536,7 @@ class ScreenTextTest {
             profile = "Home", profiles = listOf(home, Profile("Mobile", "n1")))
         val entries = viaEntries(s, af)
         assertEquals(listOf("n1"), entries.map { it.id })
-        assertEquals("Netherlands · Nord", viaLabels(entries, s.saved)["n1"])
+        assertEquals("Netherlands · Nord", s.viaLabels(entries, s.saved)["n1"])
         // A route already going through an unlisted one keeps it on offer, so the menu can show and clear it.
         assertEquals(listOf("n1", "n2"), viaEntries(s, af.copy(via = "n2")).map { it.id })
         // The profile in use deleted: the routes the setup in use lists stay on offer.

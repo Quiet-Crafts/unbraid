@@ -317,8 +317,13 @@ internal fun taildropRow(reach: Boolean, exitNode: Boolean, signedIn: Boolean, c
 }
 
 /** What removing a saved server says: the refusal when it carries a default route, else what is removed with it. */
-internal fun removeServerText(used: Int, refused: app.unbraid.data.CarriesDefault?, sites: Int = 0, through: List<String> = emptyList()) = refused?.text
-    ?: if (used == 0) "It isn't used by any route." else listOfNotNull(throughText(through, "it"), "Its routes are removed. Their apps follow the default route.", sitesLose(sites)).joinToString(" ")
+internal fun removeServerText(used: Int, refused: app.unbraid.data.CarriesDefault?, sites: Int = 0, through: List<String> = emptyList(), spare: Boolean = false): String {
+    if (refused != null) return refused.text
+    val kept = "Routes that use it as a spare keep their main servers."
+    if (used == 0) return if (spare) kept else "It isn't used by any route."
+    val gone = if (spare) "Routes that use it as their main server are removed." else "Its routes are removed."
+    return listOfNotNull(throughText(through, "it"), "$gone Their apps follow the default route.", sitesLose(sites), kept.takeIf { spare }).joinToString(" ")
+}
 
 /** The profile whose default a refused removal needs changed: null for the setup in use. */
 internal fun defaultHolder(refused: app.unbraid.data.CarriesDefault) = if (refused.live) null else refused.profiles.firstOrNull()
@@ -686,7 +691,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     }
                 })
                 if (own.isNotEmpty()) group("Own servers", own.map { sv ->
-                    val n = setup.routes.count { it.own == sv.id }
+                    val n = setup.routes.count { it.own == sv.id || it.spare == sv.id }
                     Item(sv.name, if (sv.keyless) "${sv.kind} · needs its config again" else "${sv.kind} · ${if (n == 0) "not used" else "used by $n ${if (n == 1) "route" else "routes"}"}", { dialog = "server:${sv.id}" }) { Chevron() }
                 })
                 item { Box(Modifier.padding(horizontal = Gutter, vertical = 16.dp)) { Tonal("Add connection", Icons.add) { importer.error = null; dialog = "add" } } }
@@ -1392,12 +1397,12 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 d.startsWith("server:") -> setup.servers.firstOrNull { it.id == arg }?.let { s ->
                     var name by rememberSaveable(s.id) { mutableStateOf(s.name) }
                     var junk by rememberSaveable(s.id) { mutableStateOf(s.junkPackets) }
-                    val used = setup.routes.count { it.own == s.id }
+                    val used = setup.routes.count { it.own == s.id || it.spare == s.id }
                     Prompt(s.name, "Save", { ui.editServer(s.id, name, junk); dialog = null }, { dialog = null }, enabled = name.isNotBlank()) {
                         Text("${s.kind}${if (used > 0) " · used by ${if (used == 1) "1 route" else "$used routes"}" else ""}", style = Type.sub)
                         DialogField(name, { name = it.asServerName() }, "Name", "e.g. Home VPS")
                         if (s.keyless) {
-                            Text("Restored without its config. Traffic on its routes is blocked until you add the file or link again.", style = Type.caption, color = Ink.bad)
+                            Text("Restored without its config.${setup.missingUses(listOf(s))}", style = Type.caption, color = Ink.bad)
                             Secondary("Add its config again", {
                                 dialog = null
                                 when {
@@ -1452,7 +1457,8 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     if (refused != null) Prompt("Choose another default first", "Choose default", { dialog = null; pickDefault(refused) }, { dialog = null }) {
                         Text(refused.text, style = Type.sub)
                     } else Prompt("Remove ${s.name}?", "Remove", { dialog = null; ui.removeServer(s.id)?.let { ui.notice.value = it.text } }, { dialog = null }, danger = true) {
-                        Text(removeServerText(used.size, null, setup.removedSiteCount(used), setup.routes.filter { it.via in used && it.id !in used }.map { it.name }) + if (s.socks5 != null) " Its proxy app keeps its own route." else "", style = Type.sub)
+                        Text(removeServerText(used.size, null, setup.removedSiteCount(used), setup.routes.filter { it.via in used && it.id !in used }.map { it.name }, setup.routes.any { it.spare == s.id }) +
+                            if (s.socks5 != null) " Its proxy app keeps its own route." else "", style = Type.sub)
                     }
                 }
             }

@@ -37,6 +37,7 @@ import app.unbraid.ui.RestoreGate
 import app.unbraid.ui.keepKnown
 import app.unbraid.ui.keysSwitch
 import app.unbraid.ui.sharedSitesNote
+import app.unbraid.ui.withoutServer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -654,6 +655,39 @@ class BackupTest {
         }
         val moved = phone.copy(servers = phone.servers.map { if (it.id == "c") it.copy(ss = x.copy(port = 8389)) else it })
         assertTrue(moved.restoredFrom(file.setup, null, 0, file.keys)!!.route("x")!!.keyless)
+    }
+
+    @Test fun spareFollowsItsServerThroughRestoreAndRemoval() {
+        val main = Route("r", wg = wg, own = "a", spare = "b")
+        val phone = Setup(routes = listOf(main), defaultRoute = "r", servers = listOf(OwnServer("a", wg = wg), OwnServer("b", ovpn = ovpn)))
+        val full = Backup.export(phone, "", 0)
+        assertEquals(16, phone.stamped.version)
+        assertEquals(main, Backup.read(full).setup.routes.single())
+        assertEquals(Reason.Invalid, reason { Backup.read(String(full).replace("\"version\":16", "\"version\":15").toByteArray()) })
+        for (bad in listOf("a", "missing")) assertEquals(Reason.Invalid, reason { Backup.valid(phone.copy(routes = listOf(main.copy(spare = bad)))) })
+
+        val saved = Backup.read(Backup.export(phone, "", 0, keys = false))
+        val waiting = newSetup().restoredFrom(saved.setup, null, 0, saved.keys)!!
+        assertTrue(waiting.servers.all { it.keyless })
+        assertEquals("b", waiting.routes.single().spare)
+        assertEquals(16, waiting.stamped.version)
+        val spare = waiting.refilled("b", phone.servers.last())!!
+        assertFalse(spare.servers.single { it.id == "b" }.keyless)
+        assertTrue(spare.routes.single().keyless)
+        val ready = spare.refilled("a", phone.servers.first())!!
+        assertEquals(main, ready.routes.single())
+        val pick = LinkPicker.pick(waiting, emptyMap(), null, emptyMap(), emptyMap(), emptyMap()) { null }
+        assertTrue(pick.links.isEmpty() && pick.blocked["r"] is LinkPicker.KeyLeftOut)
+
+        val other = Setup(servers = listOf(OwnServer("b", ss = ss)))
+        val kept = phone.restoredFrom(other, "Old", 0)!!.viewAs("Old")
+        val id = kept.route(kept.defaultRoute)!!.spare!!
+        assertTrue(id != "b")
+        assertEquals(ovpn, kept.servers.single { it.id == id }.ovpn)
+        val removed = phone.withoutServer("b")
+        assertEquals(main.copy(spare = null), removed.route(removed.defaultRoute))
+        assertEquals(2, Backup.contents(removed).stamped.version)
+        assertFalse(String(Backup.export(removed, "", 0)).contains("\"spare\""))
     }
 
     @Test fun serverLinksStayBlockedUntilRefilledEvenOnTheSamePhone() {

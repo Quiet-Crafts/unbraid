@@ -283,8 +283,9 @@ Set VLESS encryption to `none`. For VMess use an Xray
 URI or a Base64 JSON link with alter ID 0. Choose Auto, AES-128-GCM or ChaCha20-Poly1305. Certificate checks stay on.
 For XHTTP, SplitHTTP, mKCP or QUIC, run a separate proxy app and add it under **Proxy server**.
 
-Keep your link private. A backup saved without keys keeps only the name and protocol. Its routes stay blocked
-until you open that server under **Settings > Providers & servers** and tap **Add its config again**.
+Keep your link private. A backup saved without keys keeps only the name and protocol. To restore the link,
+open the server under **Settings > Providers & servers** and tap **Add its config again**.
+A route without its main server's config stays blocked even if you restore the spare.
 
 ### Can I send files to my other devices with Taildrop?
 

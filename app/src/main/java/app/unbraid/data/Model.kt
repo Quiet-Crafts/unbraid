@@ -240,6 +240,8 @@ data class Route(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val wgIdentity: WgIdentity? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val socks5: Socks5Profile? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val relay: RelayProfile? = null,
+    /** A second [OwnServer] to try if [own] stops answering. Its config stays on the server. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val spare: String? = null,
 ) {
     val name get() = wg?.name ?: ovpn?.name ?: ss?.label ?: relay?.label ?: socks5?.name ?: tsName ?: tsExit ?: nbName ?: nbExit ?: loc.country ?: loc.automaticLabel
     /** Two routes can pin different servers in the same country. */
@@ -521,8 +523,9 @@ fun String.takeGraphemes(n: Int): String = chars(this).let { b -> var end = 0; r
  * 13: NetBird, whose exit routes a build from before them would take for provider routes; only a setup that uses it is saved as 13.
  * 14: a server link, which older builds would take for a provider route.
  * 15: AmneziaWG, which older builds would connect to as plain WireGuard.
+ * 16: a spare server, which older builds would drop.
  */
-const val VERSION = 15
+const val VERSION = 16
 
 @Serializable
 data class Setup(
@@ -647,7 +650,7 @@ data class Setup(
 
     /** A route already exiting through saved server [s], to reuse rather than add another; one profile [name] shows comes first. */
     fun serverRoute(s: OwnServer, name: String?): String? {
-        val rs = routes.filter { it.own == s.id && it.wg == s.wg && it.ovpn == s.ovpn && it.ss == s.ss && it.relay == s.relay && it.socks5 == s.socks5 }
+        val rs = routes.filter { it.spare == null && it.own == s.id && it.wg == s.wg && it.ovpn == s.ovpn && it.ss == s.ss && it.relay == s.relay && it.socks5 == s.socks5 }
         val hidden = hiddenRoutes(name)
         return (rs.firstOrNull { it.id !in hidden } ?: rs.firstOrNull())?.id
     }
@@ -894,6 +897,7 @@ data class Setup(
      * server, drop the websites, and take a blocked app for one on a route that is gone.
      */
     val stamped get() = copy(version = when {
+        routes.any { it.spare != null } -> 16
         hasAmnezia -> 15
         routes.any { it.relay != null } || servers.any { it.relay != null } -> 14
         // An exit route a build from before NetBird would take for a provider route, or NetBird signed in in a way it

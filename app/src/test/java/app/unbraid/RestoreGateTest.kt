@@ -163,21 +163,24 @@ class RestoreGateTest {
         val withServer = here.copy(routes = here.routes + Route("w", wg = wg, own = "s"), servers = listOf(OwnServer("s", wg = wg)))
         val keyless = Backup.read(Backup.export(withServer, "3.0.2", 0, keys = false))
         val fresh = RestoreGate.check(RestoreGate.Ask(Setup(pristine = true), keyless, true))
-        assertEquals(1, fresh.missing)
-        assertEquals("No server keys or passwords. Add 1 server config. Those routes stay blocked. Website, home and local rules still apply.",
-            missingConfigNote(keyless.keys, fresh.missing))
+        assertEquals("No server keys or passwords. Add 1 server config. Routes without a main server config stay blocked. Website, home and local rules still apply.",
+            fresh.missing)
         // Keeping the phone’s setup gives that profile its local server. The incoming WireGuard route still needs its config.
         assertFalse(fresh.keepable)
         val same = RestoreGate.check(RestoreGate.Ask(withServer, keyless, true))
         assertTrue(same.keepable)
-        assertEquals(1, same.missing)
+        assertEquals(fresh.missing, same.missing)
 
         val waiting = keyless.setup.servers.single()
         val mixed = open(withServer.copy(servers = withServer.servers + listOf(waiting.copy(id = "a"), waiting.copy(id = "b"))))
         val preview = RestoreGate.check(RestoreGate.Ask(Setup(pristine = true), mixed, false))
-        assertEquals(2, preview.missing)
-        assertEquals("Keys and passwords included where available. Add 2 server configs. Those routes stay blocked. Website, home and local rules still apply.",
-            missingConfigNote(mixed.keys, preview.missing))
-        assertNull(missingConfigNote(keys = true, missing = 0))
+        assertEquals("Keys and passwords included where available. Add 2 server configs.", preview.missing)
+        assertNull(missingConfigNote(true, withServer))
+        val pair = mixed.setup.copy(routes = mixed.setup.routes.map { if (it.id == "w") it.copy(spare = "a") else it })
+        val onlySpare = missingConfigNote(true, pair)!!
+        assertTrue("Spares without a config" in onlySpare)
+        assertFalse("blocked" in onlySpare)
+        val both = pair.copy(routes = pair.routes + Route("other", own = "a", wg = waiting.wg, keyless = true))
+        assertTrue(missingConfigNote(true, both)!!.let { "blocked" in it && "Spares without a config" in it })
     }
 }

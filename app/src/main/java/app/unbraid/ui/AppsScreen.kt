@@ -157,7 +157,9 @@ internal const val FOLLOW = "follow"
 internal fun tickedTile(s: Setup, pkg: String) = s.apps[pkg] ?: FOLLOW
 
 /** The line under "Follow default": where the default goes. A Direct default still runs through the app (filter, home). */
-internal fun followSub(s: Setup): String? = if (s.defaultRoute == DIRECT) "Direct, through $APP" else s.route(s.defaultRoute)?.choiceName
+internal fun followSub(s: Setup): String? = if (s.defaultRoute == DIRECT) "Direct, through $APP" else s.choiceLabel(s.defaultRoute)
+
+internal fun Setup.choiceLabel(id: String?) = route(id)?.let { it.choiceName + spareSuffix(it) }
 
 /** The apps of [kin], the others of app [pkg]'s Android user id, that keep it from going Direct on its own, by label. */
 internal fun keptWith(s: Setup, pkg: String, kin: List<AppInfo>) = kin.filter { s.apps[pkg] == DIRECT && app.unbraid.vpn.Compiler.keeps(s, pkg, it.pkg) }.map { it.label }
@@ -371,7 +373,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
                 val label = when {
                     filterRoutes.count { it.code == r.code } == 1 -> r.code
                     filterRoutes.count { it.code == r.code && it.source == r.source } == 1 -> "${r.code} · ${r.source}"
-                    else -> "${r.code} · ${r.choiceName}"
+                    else -> "${r.code} · ${setup.choiceLabel(r.id)}"
                 }
                 FilterChip(label, Ink.route(r.hue), chosen == r.id) { choose(r.id) }
             }
@@ -432,7 +434,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
         } else if (shown.isEmpty()) item("empty") {
             // Say what hides them (a filter whose chip may be off-screen, or the system-apps filter) and undo it in one tap.
             val hidden = if (showSystem) 0 else system
-            val name = when (filter) { null -> null; DIRECT -> "Direct"; BLOCK -> "Block"; "" -> "no route yet"; else -> setup.route(filter)?.choiceName ?: "this route" }
+            val name = when (filter) { null -> null; DIRECT -> "Direct"; BLOCK -> "Block"; "" -> "no route yet"; else -> setup.choiceLabel(filter) ?: "this route" }
             val (text, action) = if (filter == APP_RULES)
                 (if (query.isEmpty()) "No app rules yet." else "No apps with rules match \"$query\".") to "Show all"
             else emptyApps(query, name, hidden)
@@ -534,7 +536,7 @@ private fun AppRow(ui: Ui, a: AppInfo, routes: AppRoutes, offered: List<app.unbr
             val d = setup.route(setup.defaultRoute)
             val tiles = listOfNotNull(
                 Tile(FOLLOW, "Follow default", Icons.layers, d?.let { Ink.route(it.hue) } ?: Ink.direct, tinted = false,
-                    sub = followSub(setup), wrap = d?.loc?.pinCity != null).takeIf { setup.defaultRoute.isNotEmpty() },
+                    sub = followSub(setup), wrap = d != null && (d.loc.pinCity != null || setup.spareSuffix(d).isNotEmpty())).takeIf { setup.defaultRoute.isNotEmpty() },
             ) + routeTiles(setup, offered.filter { it.socks5?.packageName != a.pkg }) + Tile("", "More locations", Icons.more, Ink.dim, tinted = false)
             val note = when {
                 held -> "Choose a route below to authorize this installed app."
@@ -625,8 +627,9 @@ internal fun RouteTiles(tiles: List<Tile>, ticked: String?, note: String?, inden
 
 /** A route as a tile: the tiles of every profile route, in the order an app's menu shows them. */
 internal fun routeTiles(setup: Setup, offered: List<Route>) = offered.sortedByDescending { it.id == setup.defaultRoute }.map {
-    Tile(it.id, if (it.imported) it.name else it.loc.pinName ?: it.loc.city ?: it.name, if (it.meshExit) Icons.home else Icons.tunnel,
-        Ink.route(it.hue), sub = it.source.takeIf { s -> s != it.name }, wrap = it.loc.pinCity != null)
+    val suffix = setup.spareSuffix(it, offered)
+    Tile(it.id, if (it.imported) it.name + suffix else it.loc.pinName ?: it.loc.city ?: it.name, if (it.meshExit) Icons.home else Icons.tunnel,
+        Ink.route(it.hue), sub = it.source.takeIf { s -> s != it.name }, wrap = it.loc.pinCity != null || suffix.isNotEmpty())
 } + Tile(DIRECT, "Direct", Icons.direct, Ink.direct, tinted = false) + Tile(BLOCK, "Block", Icons.block, Ink.bad, tinted = false, sub = "No internet")
 
 internal fun Setup.appChoice(id: String): String {
@@ -635,8 +638,8 @@ internal fun Setup.appChoice(id: String): String {
     if (id.isEmpty()) return "Not set"
     val r = route(id) ?: return MISSING_ROUTE
     if (r.meshExit && r.tsName.isNullOrBlank() && r.nbName.isNullOrBlank()) return "Route ${r.source} exit"
-    val same = routes.filter { it.choiceName == r.choiceName }
-    return "Route " + if (same.size == 1) r.choiceName else viaLabels(same, profiles).getValue(id)
+    val same = (if (r.own == null) routes else offered(null)).filter { it.choiceName == r.choiceName }
+    return "Route " + if (same.size <= 1) r.choiceName else viaLabels(same).getOrDefault(id, r.choiceName)
 }
 
 internal fun savedAppChoice(s: Setup, pkg: String, destination: String = s.appChoice(s.routeOf(pkg))) =

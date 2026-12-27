@@ -617,6 +617,9 @@ class ProfilesTest {
             .add("Trip", true).editing("Trip") { p -> p.copy(defaultRoute = "it", added = listOf("a")) }
         assertEquals("b", s.serverRoute(server, null))
         assertEquals("a", s.serverRoute(server, "Trip"))
+        val paired = s.copy(routes = listOf(a.copy(spare = "other")))
+        assertNull(paired.serverRoute(server, null))
+        assertEquals("other", paired.route("a")?.spare)
         assertNull(s.serverRoute(server.copy(id = "s2"), null))
         assertNull(s.serverRoute(server.copy(wg = peer.copy(endpoint = "192.0.2.9:51820")), null)) // a copy no longer like it
         assertEquals(listOf("it", "a"), s.offered("Trip").map { r -> r.id })

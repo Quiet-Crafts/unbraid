@@ -337,17 +337,25 @@ internal fun viaEntries(s: Setup, r: Route): List<Route> {
     return s.routes.filter { it.id != r.id && it.via == null && !it.meshExit && it.relay == null && it.socks5 == null && (listed == null || it.id in listed || it.id == r.via) }
 }
 
+/** Two routes through the same saved server can switch to different spares, or only one can switch. */
+internal fun Setup.spareSuffix(r: Route, choices: List<Route>? = null): String {
+    if (r.own == null || (choices ?: offered(null)).none { it.own == r.own && it.name == r.name && it.spare != r.spare }) return ""
+    if (r.spare == null) return " · no spare"
+    val spare = servers.firstOrNull { it.id == r.spare } ?: return " · spare unavailable"
+    return " · spare ${spare.name}"
+}
+
 /**
  * The Via menu's names: route and provider. Two that read the same also get where they exit ("Netherlands · Nord ·
  * Amsterdam"), and when that is the same too, the profiles that list them ("Netherlands · Nord · Mobile").
  */
-internal fun viaLabels(entries: List<Route>, profiles: List<Profile> = emptyList()): Map<String, String> {
+internal fun Setup.viaLabels(entries: List<Route>, profiles: List<Profile> = this.profiles): Map<String, String> {
     val short = { r: Route -> listOfNotNull(r.name, Providers.short(r.loc.provider).takeIf { !r.imported }).joinToString(" · ") }
     val tiers = listOf<(Route) -> String?>(
         { r -> "${r.name} · ${where(r, emptyMap())}" },
         { r -> profiles.filter { r.id in it.own && it.name.isNotBlank() }.joinToString(", ") { it.name }.ifEmpty { null }?.let { "${short(r)} · $it" } },
     )
-    val names = entries.associate { it.id to short(it) }.toMutableMap()
+    val names = entries.associate { it.id to short(it) + spareSuffix(it, entries) }.toMutableMap()
     for (tier in tiers) {
         val twice = names.values.groupingBy { it }.eachCount().filterValues { it > 1 }.keys.ifEmpty { break }
         entries.filter { names[it.id] in twice }.forEach { r -> tier(r)?.let { names[r.id] = it } }
@@ -450,6 +458,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     val draft = viewing?.takeIf { n -> n != setup.profile && setup.profiles.any { it.name == n } }
     val appRoutes by ui.appRoutes.collectAsStateWithLifecycle()
     val shown = appRoutes.effective
+    fun routeTitle(id: String) = shown.route(id)?.let { it.name + shown.spareSuffix(it) }
     val lit = on && draft == null
     // Without the installed-app list, a saved signer says nothing about which app is on the phone now.
     val hideApps = shown.apps.isNotEmpty() && (!disclosed || apps.none { it.identity != null })
@@ -803,7 +812,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
         fun act(f: () -> Unit = {}) { if (closing) return; closing = true; f(); scope.launch { state.hide() }.invokeOnCompletion { sheet = null } }
         ModalBottomSheet({ sheet = null }, sheetState = state, containerColor = Ink.surface, contentColor = Ink.text) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
-                Text(if (id == "power") "Pause or disconnect" else (if (id == DIRECT) "Direct" else if (id == BLOCK) "Block" else shown.route(id)?.name).orEmpty(), style = Type.title, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
+                Text(if (id == "power") "Pause or disconnect" else (if (id == DIRECT) "Direct" else if (id == BLOCK) "Block" else routeTitle(id)).orEmpty(), style = Type.title, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
                 if (id == "power") {
                     SheetNote(pauseNote(vpn.lockdown), sub = true)
                     val what = if (vpn.lockdown) "Pause internet for" else "Pause"
@@ -891,7 +900,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     }
     removing?.let { id ->
         val others = setup.saved.filter { p -> p.name != setup.profile && id in p.own }.map { it.name }
-        Prompt("Remove ${setup.route(id)?.name ?: "this route"}?", "Remove", { removing = null; ui.removeRoute(id)?.let(refuse) }, { removing = null }, danger = true) {
+        Prompt("Remove ${routeTitle(id) ?: "this route"}?", "Remove", { removing = null; ui.removeRoute(id)?.let(refuse) }, { removing = null }, danger = true) {
             Text(removeText(setup.apps.values.count { it == id }, others, setup.removedSiteCount(setOf(id)), setup.routes.filter { it.via == id }.map { it.name }), style = Type.sub)
         }
     }
@@ -899,7 +908,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
         val d = draft
         // Only while that profile is still shown; the prompt goes with it otherwise.
         val removes = ui.dropRemoves(id)
-        val name = setup.route(id)?.name ?: "this route"
+        val name = routeTitle(id) ?: "this route"
         if (d != null) Prompt(if (removes) "Remove $name?" else "Remove $name from $d?", "Remove", { dropping = null; ui.dropRoute(id) }, { dropping = null }, danger = true) {
             val elsewhere = setup.saved.any { p -> p.name != d && id in p.own } ||
                 (setup.profile == null && (setup.defaultRoute == id || id in setup.apps.values || id in setup.sites.values || id in setup.added))
@@ -907,7 +916,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
         }
     }
     confirmDefault?.takeIf { it.second == appRoutes.profileName }?.let { (id) ->
-        val name = if (id == DIRECT) null else shown.route(id)?.name ?: "this route"
+        val name = if (id == DIRECT) null else routeTitle(id) ?: "this route"
         Prompt("Make ${name ?: "Direct"} the default?", "Make default", { ui.setDefault(id); confirmDefault = null }, { confirmDefault = null }) {
             Text(moveText(ui.moving(id), name), style = Type.sub)
             Text("Apps that chose a route keep it.", style = Type.sub)
@@ -1222,7 +1231,9 @@ private fun RouteRow(
         Text(text, style = Type.caption, color = if (pkgs.isEmpty() && sites.isEmpty()) Ink.dim else Ink.text, maxLines = if (stacked || full) 2 else 1, overflow = TextOverflow.Ellipsis)
     }
     val where = @Composable { end: Boolean ->
-        Text(route?.name ?: if (blocked) "Block" else "Direct", style = Type.title, color = Ink.text, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null)
+        val suffix = route?.let { setup.spareSuffix(it) }.orEmpty()
+        Text(route?.let { it.name + suffix } ?: if (blocked) "Block" else "Direct", style = Type.title, color = Ink.text,
+            maxLines = if (suffix.isNotEmpty()) Int.MAX_VALUE else if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null)
         val routes = setup.routes
         val lines = when {
             route?.loc?.pinCity != null || stacked && full -> Int.MAX_VALUE
