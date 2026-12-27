@@ -5,6 +5,7 @@ import app.unbraid.data.Setup
 import app.unbraid.data.Sites
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -60,6 +61,23 @@ class AppsPageTest {
     @Test fun theSignInFormKeepsNoFixedReserveForTheContinueBar() {
         val fixed = Class.forName("app.unbraid.ui.SignInScreenKt").methods.map { it.name }.filter { it == "signInEnd" || it == "continueBar" }
         assertTrue("the form reserves a fixed height for the bar again: $fixed", fixed.isEmpty())
+    }
+
+    @Test fun firstSignInJumpsPastJustTheProvidersShown() {
+        val index = helper("app.unbraid.ui.SignInScreenKt", "connectionOptionsIndex", 5)
+        val fresh = app.unbraid.data.newSetup()
+        fun target(adding: Boolean = false, setup: Setup = fresh, providers: Int = 10, notice: String? = null, short: Boolean = false) =
+            index.invoke(null, adding, setup, providers, notice, short)
+
+        assertEquals(11, target())
+        assertEquals(8, target(providers = 7))
+        assertEquals(1, target(providers = 0))
+        assertEquals(12, target(notice = "Notice"))
+        assertEquals(12, target(short = true))
+        assertEquals(10, target(providers = 7, notice = "Notice", short = true))
+        assertNull(target(adding = true))
+        assertNull(target(setup = fresh.copy(pristine = false)))
+        assertNull(target(setup = fresh.copy(apps = mapOf("example" to fresh.defaultRoute))))
     }
 
     /** A setup too large for one file says what to remove, and not the restore error a file too large to read gives. */

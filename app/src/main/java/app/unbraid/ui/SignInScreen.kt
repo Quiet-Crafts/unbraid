@@ -2,15 +2,22 @@ package app.unbraid.ui
 
 import app.unbraid.BuildConfig
 import app.unbraid.WORDMARK
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.retain.retain
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -23,6 +30,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.layout.height
@@ -42,6 +51,7 @@ import app.unbraid.data.Field
 import app.unbraid.data.ProtonVpn
 import app.unbraid.data.Provider
 import app.unbraid.data.Providers
+import kotlinx.coroutines.launch
 
 /**
  * First run, or "Add provider" when [onClose] is set. Step 1 picks a provider or an import; step 2 is that provider's
@@ -70,6 +80,10 @@ internal fun importTarget(picker: String?, s: app.unbraid.data.Setup) = picker?.
 
 private class Other(val title: String, val sub: String, val go: () -> Unit)
 
+/** Only the first sign-in has a shortcut. Its row comes before the providers, after any notice and scrolling title. */
+internal fun connectionOptionsIndex(adding: Boolean, setup: app.unbraid.data.Setup, providers: Int, notice: String?, scrollHeader: Boolean): Int? =
+    if (adding || !setup.untouched) null else providers + 1 + (if (notice != null) 1 else 0) + (if (scrollHeader) 1 else 0)
+
 @Composable
 private fun Choose(ui: Ui, importFor: String, proxy: (() -> Unit)?, onImported: (() -> Unit)?, onClose: (() -> Unit)?, pick: (Provider) -> Unit) {
     val importer = rememberImporter(ui, importFor) { onImported?.invoke() }
@@ -80,19 +94,42 @@ private fun Choose(ui: Ui, importFor: String, proxy: (() -> Unit)?, onImported: 
         val saved = accounts[p.id]
         saved == null || p is ProtonVpn && runCatching { p.account(saved).protonDirect == null }.getOrDefault(false)
     }
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val scrollHeader = shortScreen()
+    val options = connectionOptionsIndex(onClose != null, setup, providers.size, notice, scrollHeader)
     Screen(
         // First run greets with the logo; adding one later is an ordinary page with Close top-leading.
         overline = if (onClose == null) "Sign in" else "Providers & servers", title = if (onClose == null) WORDMARK else "Add provider", sub = "Choose your VPN",
         navigation = onClose?.let { { IconTap(Icons.close, "Close", it) } },
+        state = list, scrollHeader = scrollHeader,
     ) {
         // A sign-out that couldn't finish (e.g. a device slot left registered) lands here after the last provider goes.
         notice?.let { n -> item { Caption(n, Modifier.tap({ ui.dismissNotice() }), color = Ink.bad) } }
-        item { Gap(8.dp) }
+        item {
+            if (options == null) Gap(8.dp) else {
+                val shape = RoundedCornerShape(20.dp)
+                Box(
+                    Modifier.padding(start = Gutter, end = Gutter, bottom = 4.dp).fillMaxWidth().heightIn(min = 48.dp)
+                        .clip(shape).border(1.dp, Ink.faint, shape)
+                        .tap({ scope.launch { list.scrollToItem(options) } }, "Jump to connection options", Role.Button)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Files, links, private networks & backup\u00a0↓", style = Type.caption.copy(fontWeight = FontWeight.Medium), color = Ink.text, textAlign = TextAlign.Center)
+                }
+            }
+        }
         itemsIndexed(providers) { i, p ->
             val details = if (p is ProtonVpn) "Proton sign-in or WireGuard config" else p.fields.joinToString(" · ") { it.label }
             GroupRow(i, providers.size, p.name, details, onClick = { pick(p) }, trailing = { Chevron() })
         }
-        item { SectionLabel("Other") }
+        item {
+            if (options == null) SectionLabel("Other")
+            else Box(Modifier.semantics(mergeDescendants = true) { heading(); liveRegion = LiveRegionMode.Polite }) {
+                SectionLabel("Your connections & backup")
+            }
+        }
         val other = listOfNotNull(
             Other("Import a config file", CONFIG_FORMATS) { importer.file() },
             Other("Shadowsocks link", "Paste an ss:// access key") { importer.shadowsocks() },
