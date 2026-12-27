@@ -241,7 +241,7 @@ internal fun nbPageNote(ready: Boolean) = "This feature is new and experimental.
     else "It connects this phone to your own devices and networks. If you run your own NetBird, change the server first. A setup key works with any server; browser sign-in works if your server offers it."
 
 /** The first key turns Reach on. A replacement keeps it off if the user turned it off. */
-internal fun nbKeyWait(s: app.unbraid.data.Setup) = "To sign in, turn on “Reach your NetBird network” or use a NetBird exit route.".takeIf {
+internal fun nbKeyWait(s: app.unbraid.data.Setup) = (if (s.home.nbRefused) "To sign in, turn on “Reach your NetBird network”." else "To sign in, turn on “Reach your NetBird network” or use a NetBird exit route.").takeIf {
     s.home.netbirdReady && !s.home.netbird && s.activeRoutes.none { it.nbExit != null && it.via == null }
 }
 
@@ -800,7 +800,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                             pr.configHelp?.let { (text, url) -> Item("In your ${pr.name} account", text, { context.openUrl(url) }) { Icon(Icons.external, null, Modifier.size(20.dp), tint = Ink.dim) } },
                         ))
                     group(null, listOf(Item("Sign out of ${pr.name}", when {
-                        accounts.size == 1 && setup.servers.isEmpty() && setup.routes.none { it.imported } && !home.tailscale && !home.netbird && !home.netbirdReady -> "It's your only connection: you'll be back at sign-in"
+                        accounts.size == 1 && setup.servers.isEmpty() && setup.routes.none { it.imported } && !home.tailscale && !home.netbird && !home.netbirdReady && home.wg == null && home.nbHost == null && home.tsAuthKey == null && !app.unbraid.Unbraid.store.tsStored -> "It's your only connection: you'll be back at sign-in"
                         routes.isEmpty() -> "No route uses it"
                         else -> "Apps on its routes are blocked until you sign in again or move them; other routes keep running"
                     }, { dialog = "signout:${pr.id}" }, danger = true)))
@@ -1381,7 +1381,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     val used = setup.routes.count { it.own == s.id }
                     Prompt(s.name, "Save", { ui.renameServer(s.id, name); dialog = null }, { dialog = null }, enabled = name.isNotBlank()) {
                         Text("${s.kind}${if (used > 0) " · used by ${if (used == 1) "1 route" else "$used routes"}" else ""}", style = Type.sub)
-                        DialogField(name, { name = it.takeGraphemes(40) }, "Name", "e.g. Home VPS")
+                        DialogField(name, { name = it.asServerName() }, "Name", "e.g. Home VPS")
                         if (s.keyless) {
                             Text("Restored without its config. Traffic on its routes is blocked until you add the file or link again.", style = Type.caption, color = Ink.bad)
                             Secondary("Add its config again", { dialog = null; if (s.ss != null) importer.shadowsocks(refill = s.id) else importer.file(if (s.wg != null) "wg" else "ovpn", refill = s.id) })
@@ -1397,7 +1397,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 }
                 d.startsWith("rename:") -> setup.servers.firstOrNull { it.id == arg }?.let { s ->
                     var name by rememberSaveable(s.id) { mutableStateOf(s.name) }
-                    Prompt("Rename", "Save", { ui.renameServer(s.id, name); dialog = null }, { dialog = null }, enabled = name.isNotBlank()) { DialogField(name, { name = it.takeGraphemes(40) }, "Name") }
+                    Prompt("Rename", "Save", { ui.renameServer(s.id, name); dialog = null }, { dialog = null }, enabled = name.isNotBlank()) { DialogField(name, { name = it.asServerName() }, "Name") }
                 }
                 d.startsWith("direct:") -> setup.servers.firstOrNull { it.id == arg }?.let { s ->
                     val pkg = s.socks5?.packageName.orEmpty()

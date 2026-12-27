@@ -288,7 +288,8 @@ class MainActivity : ComponentActivity() {
                         ui.importDraft.clear()
                         picker = null; adding = false; pickerAfter = null
                     }
-                    tab = Tab.Routes
+                    // Already there: a reselect also closes Manage profiles.
+                    if (tab == Tab.Routes) reselected.tryEmit(Tab.Routes) else tab = Tab.Routes
                 }
 
                 // The tour: a stop index, -1 = off. A new install gets it once it is set up; Settings replays it.

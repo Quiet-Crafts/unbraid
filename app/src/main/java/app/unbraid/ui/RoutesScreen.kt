@@ -147,7 +147,8 @@ internal fun defaultLabel(total: Int?, chosen: Int) = when {
 }
 
 /** Asked before route removal: [chose] apps chose it (in use), and it also goes from the saved profiles [others]. */
-internal fun removeText(chose: Int, others: List<String>, sites: Int = 0) = listOfNotNull(
+internal fun removeText(chose: Int, others: List<String>, sites: Int = 0, through: List<String> = emptyList()) = listOfNotNull(
+    "${through.joinToString()} ${if (through.size == 1) "goes" else "go"} through this route and will be blocked until you change Via.".takeIf { through.isNotEmpty() },
     if (chose == 0) "No app chose it." else "${if (chose == 1) "1 app chose it and follows" else "$chose apps chose it and follow"} the default route from now on.",
     sitesLose(sites),
     "It also goes from ${others.joinToString()}.".takeIf { others.isNotEmpty() },
@@ -812,7 +813,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     removing?.let { id ->
         val others = setup.saved.filter { p -> p.name != setup.profile && id in p.own }.map { it.name }
         Prompt("Remove ${setup.route(id)?.name ?: "this route"}?", "Remove", { removing = null; ui.removeRoute(id)?.let(refuse) }, { removing = null }, danger = true) {
-            Text(removeText(setup.apps.values.count { it == id }, others, setup.removedSiteCount(setOf(id))), style = Type.sub)
+            Text(removeText(setup.apps.values.count { it == id }, others, setup.removedSiteCount(setOf(id)), setup.routes.filter { it.via == id }.map { it.name }), style = Type.sub)
         }
     }
     dropping?.let { id ->
@@ -838,7 +839,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     }
     renaming?.let { id ->
         Prompt("Rename", "Save", { ui.renameRoute(id, newName); renaming = null }, { renaming = null }, enabled = newName.isNotBlank()) {
-            DialogField(newName, { newName = it.takeGraphemes(40) }, "Name", "e.g. Home VPS")
+            DialogField(newName, { newName = it.asServerName() }, "Name", "e.g. Home VPS")
         }
     }
 }
@@ -1062,6 +1063,9 @@ private fun PowerButton(vpn: VpnState, busy: Boolean = false, onClick: () -> Uni
         else Icon(Icons.power, null, tint = Ink.ground, modifier = Modifier.size(32.dp))
     }
 }
+
+/** What a typed server name keeps: 40 characters, and never more than the 128 units a backup accepts. */
+internal fun String.asServerName(): String = generateSequence(40) { it - 1 }.map { takeGraphemes(it) }.first { it.length <= 128 }
 
 /** Side clearance (dp) kept for the add button on wide short screens at large text so it never sits over Manage or row actions. */
 internal fun routesFabEndClearance(widthDp: Int, heightDp: Int, fontScale: Float): Int {
