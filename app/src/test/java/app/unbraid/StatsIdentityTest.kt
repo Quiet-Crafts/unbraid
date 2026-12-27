@@ -7,6 +7,7 @@ import app.unbraid.data.Server
 import app.unbraid.data.Setup
 import app.unbraid.data.SsProfile
 import app.unbraid.data.WgPeer
+import app.unbraid.stats.SpeedTest
 import app.unbraid.stats.Stats
 import app.unbraid.ui.providerOf
 import app.unbraid.ui.statsExits
@@ -26,6 +27,17 @@ class StatsIdentityTest {
         assertEquals("nl2", pin("nl2").choiceName)
         val exits = statsExits(Setup(routes = listOf(pin("nl1"))), Setup(routes = listOf(pin("nl2"))), emptyMap())
         for (name in listOf("nl1", "nl2")) assertEquals(name, exits.getValue(Stats.idOf(pin(name))).name)
+    }
+
+    @Test fun serverLinksAtOneAddressHaveSeparateHistories() {
+        val p = app.unbraid.data.Manual.parseRelay("vless://12345678-1234-4234-8234-1234567890ab@relay.test:443?type=ws&security=tls&path=/one")
+        val r = Route("r1", relay = p, own = "s1")
+        val server = Server(p.kind, p.server, p.server, "", 0)
+        assertEquals("", SpeedTest.historyServer(r, server))
+        assertEquals("", SpeedTest.historyServer(r, null))
+        assertEquals("nl1", SpeedTest.historyServer(nl, server.copy(name = "nl1")))
+        assertEquals(Stats.idOf(r), Stats.idOf(r.copy(relay = p.copy(name = "Renamed", credential = "other"))))
+        assertNotEquals(Stats.idOf(r), Stats.idOf(r.copy(own = "s2", relay = p.copy(options = p.options + ("path" to "/two")))))
     }
 
     @Test fun providerAndPlaceMakeANewHistory() {

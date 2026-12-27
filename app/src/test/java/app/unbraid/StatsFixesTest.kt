@@ -2,6 +2,8 @@ package app.unbraid
 
 import androidx.compose.ui.graphics.Color
 import app.unbraid.data.DIRECT
+import app.unbraid.data.RelayProfile
+import app.unbraid.data.Route
 import app.unbraid.stats.SpeedTest
 import app.unbraid.stats.Stats
 import app.unbraid.ui.Period
@@ -28,6 +30,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StatsFixesTest {
+    @Test fun aLinkRelaySkipsOnlyThePingInSoloAndCombinedTests() {
+        for (protocol in listOf("vless", "vmess", "trojan")) {
+            assertFalse(SpeedTest.canPing(Route("r", relay = RelayProfile("Relay", protocol))))
+        }
+        assertTrue(SpeedTest.canPing(Route("r")))
+        assertTrue(SpeedTest.canPing(null)) // a standalone Tailscale node
+    }
+
     @Test fun combinedTestsStopUnapprovedMeteredTransfers() {
         @Suppress("UNCHECKED_CAST")
         val all = SpeedTest::class.java.getDeclaredField("_all").apply { isAccessible = true }.get(null) as kotlinx.coroutines.flow.MutableStateFlow<SpeedTest.All?>
@@ -140,8 +150,9 @@ class StatsFixesTest {
     @Test fun aRefusedCombinedRunHasNoReadings() {
         val legs = listOf(SpeedTest.Leg("a"), SpeedTest.Leg("b"))
         assertEquals(0, app.unbraid.ui.failedRunCount(legs))
-        assertEquals(1, app.unbraid.ui.failedRunCount(listOf(legs[0].copy(down = 100L), legs[1].copy(error = "Stopped"))))
+        assertEquals(1, app.unbraid.ui.failedRunCount(listOf(legs[0].copy(ran = true, down = 100L), legs[1].copy(error = "Stopped"))))
         assertEquals(1, app.unbraid.ui.failedRunCount(listOf(legs[0].copy(ping = app.unbraid.stats.Ndt7.Ping(3, 2, 4)))))
+        assertEquals(1, app.unbraid.ui.failedRunCount(listOf(legs[0], legs[1].copy(ran = true, error = "Stopped")))) // a server link has no ping
     }
 
     @Test fun onlyFlowsNeedsInstalledAppLabels() {

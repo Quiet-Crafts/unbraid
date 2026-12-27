@@ -1334,7 +1334,7 @@ internal fun toggled(off: Set<String>, now: List<String>, id: String): Set<Strin
 }
 
 /** Finding a server alone doesn't mean the route ran. */
-internal fun failedRunCount(legs: List<SpeedTest.Leg>) = legs.count { it.ping != null || it.down != null || it.up != null }
+internal fun failedRunCount(legs: List<SpeedTest.Leg>) = legs.count { it.ping != null || it.ran }
 
 /**
  * Every routed exit at once: tick the exits, GO finds a test server for each (no test data yet), a sheet asks about

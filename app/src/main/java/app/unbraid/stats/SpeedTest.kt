@@ -2,6 +2,8 @@ package app.unbraid.stats
 
 import android.os.SystemClock
 import app.unbraid.Unbraid
+import app.unbraid.data.Route
+import app.unbraid.data.Server
 import app.unbraid.data.Store.TsTestNote
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.TsNode
@@ -155,6 +157,13 @@ object SpeedTest {
     private fun <T> anyOf(s: Ndt7.Server, f: (Ndt7.Server) -> T): Pair<Ndt7.Server, T> =
         try { s to f(s) } catch (e: Ndt7.Refused) { anyOf(s.others.firstOrNull()?.copy(others = s.others.drop(1)) ?: throw e, f) }
 
+    /** A relay's server name repeats the protocol. Leave it empty so history shows the exit name. */
+    internal fun historyServer(route: Route?, server: Server?) =
+        if (route?.relay != null) "" else server?.name ?: route?.name.orEmpty()
+
+    /** On a relay link the local proxy can report success before the relay gets the target. */
+    internal fun canPing(route: Route?) = route?.relay == null
+
     /** Tests [exit]; [anywhere] = with the nearest M-Lab server even outside the exit's country. */
     fun start(exit: String, anywhere: Boolean = false): Boolean {
         val node = if (exit.startsWith(NODE)) nodes().firstOrNull { NODE + it.ip == exit } ?: return false else null
@@ -166,7 +175,7 @@ object SpeedTest {
         val route = setup.route(exit)
         val vpnServer = UnbraidVpn.state.value.servers[exit]
         val via = node?.let { "Tailscale" } ?: route?.source.orEmpty()
-        val name = node?.name ?: vpnServer?.name ?: route?.name.orEmpty()
+        val name = node?.name ?: historyServer(route, vpnServer)
         val ip = node?.ip ?: vpnServer?.ip.orEmpty()
         // Provider routes know their country; imported servers and Tailscale nodes are located by their address alone.
         val home = route?.takeIf { !it.imported && it.tsExit == null }?.loc?.countryCode?.uppercase()
@@ -203,7 +212,7 @@ object SpeedTest {
                     return@Runnable
                 }
                 set { it.copy(server = located) }
-                val ping = Ndt7.ping(ndt, tag, located)
+                val ping = if (canPing(route)) Ndt7.ping(ndt, tag, located) else null
                 if (stop()) return@Runnable
                 if (moved()) throw Moved()
                 set { it.copy(ping = ping, phase = Phase.Download) }
@@ -322,6 +331,7 @@ object SpeedTest {
     data class Leg(
         val exit: String, val server: Ndt7.Server? = null, val missing: Boolean = false, val limited: Boolean = false,
         val ping: Ndt7.Ping? = null, val now: Long = 0, val down: Long? = null, val up: Long? = null, val error: String? = null,
+        /** Data has arrived through it. */ val ran: Boolean = false,
     ) { val usable get() = server != null && !limited && error == null }
 
     /**
@@ -436,7 +446,10 @@ object SpeedTest {
             if (going.size < 2) return failed("At least two routes need a test server to run together.")
             if (!fits(Unbraid.store.testsToday, going.size)) return failed("M-Lab allows $PER_DAY tests a day; this run needs ${going.size} of them. Try fewer routes, or tomorrow.")
             set { it.copy(legs = going, phase = Phase.Preparing) }
-            parallel(going.map { it.exit }) { e -> val p = Ndt7.ping(ndt, tag(e), going.first { it.exit == e }.server!!); leg(e) { it.copy(ping = p) } }
+            parallel(going.filter { canPing(setup.route(it.exit)) }.map { it.exit }) { e ->
+                val p = Ndt7.ping(ndt, tag(e), going.first { it.exit == e }.server!!)
+                leg(e) { it.copy(ping = p) }
+            }
             // A change during the pings still gets the sheet. From here on, onMetered stops the transfer.
             synchronized(lock) {
                 if (stop() || askIfMetered()) return
@@ -451,7 +464,7 @@ object SpeedTest {
             val t0 = SystemClock.elapsedRealtime()
             val ok = { _all.value?.legs.orEmpty().filter { it.error == null }.map { it.exit } }
             val down = phase(Phase.Download, going.map { it.exit }, t0, flowed) { e, sample, rate ->
-                val (s, r) = anyOf(going.first { it.exit == e }.server!!) { s -> Ndt7.download(ndt, tag(e), s.download, stop, extra, sample, { if (flowed.add(e) && !reserve(1, mine) && !stop()) throw DayLimit() }, rate) }
+                val (s, r) = anyOf(going.first { it.exit == e }.server!!) { s -> Ndt7.download(ndt, tag(e), s.download, stop, extra, sample, { if (flowed.add(e) && !reserve(1, mine) && !stop()) throw DayLimit(); leg(e) { it.copy(ran = true) } }, rate) }
                 // Another of Locate's servers took the test: its ping wasn't measured, and the card names it.
                 if (s != going.first { it.exit == e }.server) leg(e) { it.copy(server = s, ping = null) }
                 used[e] = s; r
@@ -476,7 +489,7 @@ object SpeedTest {
             val servers = UnbraidVpn.state.value.servers
             Stats.saveTests(listOf(Stats.Test(id, ALL, "", "", "", d.bps, u.bps, 0, 0, 0, id, last.size)) + done.legs.filter { it.error == null }.mapIndexed { i, l ->
                 val r = setup.route(l.exit)
-                Stats.Test(id + 1 + i, recordAs.getValue(l.exit), r?.source.orEmpty(), servers[l.exit]?.name ?: r?.name.orEmpty(), servers[l.exit]?.ip.orEmpty(),
+                Stats.Test(id + 1 + i, recordAs.getValue(l.exit), r?.source.orEmpty(), historyServer(r, servers[l.exit]), servers[l.exit]?.ip.orEmpty(),
                     l.down ?: 0, l.up ?: 0, l.ping?.median ?: 0, 0, 0, id, last.size)
             }, epoch)
         }
