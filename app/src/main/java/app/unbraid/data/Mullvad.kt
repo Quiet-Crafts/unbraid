@@ -502,7 +502,7 @@ object Mullvad : Provider {
     override fun options(account: String) = EXTRA.map { (k, _, label) -> Opt(k, label, "Also blocked while Mullvad blocking is on") } + listOf(
         Opt(OWNED, "Mullvad-owned servers only", "Leaves out servers Mullvad rents. Servers you pinned stay"),
         Opt(PORT_OPT, "Port", "Automatic tries 51820 first, then other ports when a network blocks it", listOf(AUTO to "Automatic") + PORTS.map { "$it" to "UDP $it" }, advanced = true),
-        Opt(DISGUISE_OPT, "Disguise", "Shadowsocks wraps the tunnel for networks that block VPNs. Needs UDP. A little slower",
+        Opt(DISGUISE_OPT, "Disguise", "Shadowsocks wraps the tunnel for networks that block VPNs. Needs UDP. A little slower. Change it while disconnected",
             listOf("off" to "Off", "shadowsocks" to "Shadowsocks"), advanced = true),
     )
     /** Five device slots per account; unbraid registers one. */

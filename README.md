@@ -85,7 +85,8 @@ without a VPN. Every app follows the *default route* unless you give it one of i
 - *Local names*, in Settings under *Protection*, answers names ending in a domain you pick, such as lan or
   home.example, from the DNS server you choose, through Tailscale, NetBird or your home WireGuard tunnel. Such a name is
   answered only by that server, through that tunnel, and connects only through it: when the tunnel is off or can't
-  carry the answer the name is refused at once, never sent over a VPN route, Direct or the local network. A whole
+  carry the answer the name is refused at once, never sent over a VPN route, Direct or the local network. Only while
+  *Pause on trusted Wi-Fi* holds your home tunnel are your home's server and devices reached over that Wi-Fi. A whole
   public ending such as com gets a warning first.
 - Let unbraid pick a server with little load when the provider publishes it, or pin one server yourself. If a
   provider's server keeps failing, unbraid can move to another port or another server that matches your choice
@@ -245,9 +246,9 @@ node.
 The tailnet's own DNS rules apply too. *Use your tailnet's rules*, on by default, runs the rules your tailnet's admin
 set for particular domains the same safe way as your own rules, and your own rule wins for the same names. *Local
 names* lists them under *From your tailnet*, with what each one does now and a line counting how many are used. A
-lookup such a rule would send to a server outside your tailnet is refused instead of going over your normal
-connection, while Tailscale's own ts.net names work as before. When Tailscale asks you to sign in again, those names
-are refused.
+public server outside your tailnet needs your default route's tunnel, for the lookup and the connection. A rule with
+no server it can use refuses its names, while Tailscale's own ts.net names work as before. When Tailscale asks you to
+sign in again, those names are refused.
 
 *Devices*, in Settings under *Tailscale*, lists this phone and every device in your tailnet, grouped by its owner,
 with search. A dot before each name is green while that device is online and a grey ring while it is not. A device's
@@ -322,8 +323,8 @@ to keep Android's VPN in place while it applies them. A few set it up again, for
 on Direct. Unless blocking is on, apps can use your normal connection while that happens, including apps on Block. A
 connection an app opens then can stay outside the VPN until it ends. Apps in a work profile are outside this VPN.
 
-If unbraid can't open its saved settings, it keeps apps offline until you retry or start fresh, and an app whose
-chosen route no longer exists is blocked rather than sent out over your normal connection.
+If the VPN starts and can't open your saved settings, it keeps apps offline until you retry or start fresh. An app
+whose chosen route no longer exists is blocked rather than sent out over your normal connection.
 
 ### Can I use a proxy app like v2RayTun?
 
@@ -394,9 +395,9 @@ was, on the newest block, and the app shows why the change was not applied: unti
 earlier setup stays in force, also for the apps, websites and settings the change was about. If the setup from
 before can't start either, apps inside the VPN stay offline instead of going online without it: unbraid says so and
 keeps trying, more slowly over time and at once after an edit, a restore, a sign-in, a new app or a network change.
-Apps set to Direct keep working. The same holds when a move's start fails and the setup from before then can't start
-on the new block either. If Android refuses even the tunnel that keeps apps offline, unbraid says some apps may be
-online and tries again soon.
+Apps that Android leaves outside the VPN keep working. The same holds when a move's start fails and the setup from
+before then can't start on the new block either. If Android refuses even the tunnel that keeps apps offline, unbraid
+says some apps may be online and tries again soon.
 
 For NordVPN, unbraid picks a server from the provider's low-load recommendations when it connects, unless you
 pinned one. Server lists come from each provider's public API where there is one, and otherwise from
@@ -463,9 +464,9 @@ The update check sends only the app's name and version. [When it runs and how to
 
 If you use NetBird, unbraid connects to its management server (NetBird's or your own), and to the signal, relay and
 STUN servers that one names. As NetBird's own app does, it tells the management server this phone's name there, its
-model, its Android version and its NetBird version. For a browser sign-in with a device code, unbraid contacts the
-identity provider over your phone's normal connection to get the code and check for approval, even before you open
-the sign-in page.
+maker and model, its Android, kernel and NetBird versions. For a browser sign-in with a device code, unbraid
+contacts the identity provider over your phone's normal connection to get the code and check for approval, even
+before you open the sign-in page.
 
 unbraid reads the list of installed apps on the phone so you can assign routes, and that list never leaves the
 phone. To read the name of the Wi-Fi you're on, for Wi-Fi profiles or *Pause on trusted Wi-Fi*, unbraid needs

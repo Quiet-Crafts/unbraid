@@ -219,7 +219,7 @@ fun rememberTsLogin(controlUrl: String?, netbird: Boolean = false): (String) -> 
             } }
         }, { cutOff = null; if (netbird) app.unbraid.vpn.NbSignIn.cancel() }) {
             if (netbird) Text("Until sign-in, for up to 10 minutes, this browser uses your own IP. Website and local name rules still apply. In every app, the sign-in host and NetBird server bypass this exit, even with a website rule. Block still applies.")
-            else Text("It goes through your Tailscale exit node, which doesn't work until you sign in. Until then, for ten minutes at most, this browser uses your normal connection and your own IP address, except for websites and local names with a rule of their own.")
+            else Text("It goes through your Tailscale exit node, which doesn't work until you sign in. Until then, for ten minutes at most, this browser uses your normal connection and your own IP address, except for websites and local names with a rule of their own. In every app, tailscale.com and tailscale.io, or your Headscale server, bypass this exit, even with a website rule. Block still applies.")
         }
     }
     if (failed) Prompt("Sign-in page not opened", "OK", { failed = false }, { failed = false }) {

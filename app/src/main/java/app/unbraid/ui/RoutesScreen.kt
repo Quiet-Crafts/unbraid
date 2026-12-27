@@ -747,7 +747,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                     // Only where the local network bypasses the VPN is there something to choose (a setting of every profile).
                     if (setup.prefs.lan) SheetSwitch(BLOCK_LAN, blockLanSub(setup.prefs.blockLan, vpn.lockdown), setup.prefs.blockLan) { on -> ui.setPrefs { it.copy(blockLan = on) } }
                 } else if (id == DIRECT) {
-                    SheetNote("Apps here skip the VPN. Assign them in Apps.", sub = true)
+                    SheetNote("Apps here use your own connection. Assign them in Apps.", sub = true)
                     if (shown.defaultRoute != DIRECT) SheetAction("Make default") { act { makeDefault(DIRECT) } }
                 } else {
                     // In a profile not in use, a route the live setup uses too is copied first: nothing live changes.

@@ -53,7 +53,7 @@ internal fun WifiCallingPage(ui: Ui, setup: Setup, tsSuffix: String?, onBack: ()
         names.forEachIndexed { i, name ->
             item("name:$name") {
                 val held = CallingNames.held(name, setup, tsSuffix)
-                GroupRow(i, rows, name, held ?: "Uses the real address", subColor = if (held != null) Ink.accent else Ink.dim, onClick = { sheet = name }, trailing = { Chevron() })
+                GroupRow(i, rows, name, held ?: "Real address, for apps on your default route", subColor = if (held != null) Ink.accent else Ink.dim, onClick = { sheet = name }, trailing = { Chevron() })
             }
         }
         if (full) item("full") { Note("You've added ${CallingNames.MAX} names. Remove one to add another.") }

@@ -194,7 +194,7 @@ class TrustedWifiTextsTest {
         assertEquals("HOME TUNNEL STAYS ON", cListed.label)
         assertEquals(Tone.Warn, cListed.tone)
         assertEquals("This Wi-Fi isn't secure enough", cListed.headline)
-        assertEquals("unbraid pauses only on Wi-Fi protected by WPA2 or newer. Another network could copy this one's name.", cListed.body)
+        assertEquals("unbraid never pauses on open or WEP Wi-Fi. Another network could copy this one's name.", cListed.body)
         assertTrue(cListed.checks.isEmpty())
         assertNull(cListed.action)
         assertEquals("This Wi-Fi isn't secure enough" to true, trustedWifiRow(listedOpen))

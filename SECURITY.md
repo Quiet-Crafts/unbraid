@@ -38,7 +38,7 @@ from a VPN provider with the login inside them) and the home WireGuard peer go i
 include. With keys included, the passphrase must get the app's best rating. Without keys, a WireGuard server keeps its name,
 endpoint and server public key. An OpenVPN server keeps its name. Shadowsocks keeps its name, address, port, method and plugin name. After restoring a new backup without keys,
 WireGuard routes stay blocked until their config is imported again, even on the same phone. Earlier backups that
-kept the full WireGuard settings can still reuse an exact local match. Other own servers can reuse a matching local config. A file never sets the
+kept the full WireGuard settings can still reuse an exact local match. OpenVPN and Shadowsocks servers can reuse a matching local config. A proxy app is confirmed again. A file never sets the
 address or key of a provider's server: after a restore, each provider looks its servers up again. The file never holds accounts signed in through unbraid's
 provider sign-in screens (their logins, tokens and device keys), Tailscale state, NetBird sign-ins or statistics.
 

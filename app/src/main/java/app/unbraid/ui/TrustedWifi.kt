@@ -162,7 +162,7 @@ internal fun trustedWifiCard(i: TrustedWifiInput): TrustedWifiCard = when {
     )
     i.wifiStatus.wifi && i.wifiStatus.name != null && !i.wifiStatus.secure -> TrustedWifiCard(
         TrustedWifiKind.OpenWifi, LABEL_STAYS_ON, Tone.Warn, "This Wi-Fi isn't secure enough",
-        "unbraid pauses only on Wi-Fi protected by WPA2 or newer. Another network could copy this one's name.",
+        "unbraid never pauses on open or WEP Wi-Fi. Another network could copy this one's name.",
     )
     i.trusted.isEmpty() -> TrustedWifiCard(
         TrustedWifiKind.EmptyList, LABEL_IN_USE, Tone.Idle, "No trusted Wi-Fi yet",

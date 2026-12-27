@@ -68,7 +68,7 @@ private const val KEEP_NO_ROOM = "$KEEP_TOO_MUCH Turn off keeping your current s
 
 /** What a backup file holds, for the captions. */
 const val BACKUP_HOLDS = "Your routes, app and website choices, favourites, profiles, own servers and your settings. Keys and passwords of your own servers and home WireGuard only if you choose."
-const val BACKUP_LEAVES = "Provider sign-ins are never saved in a backup: after restoring, sign in to each provider again. Your Tailscale and NetBird sign-ins are left out too. Statistics stay on this phone."
+const val BACKUP_LEAVES = "Provider sign-ins are never saved in a backup, and neither are Tailscale and NetBird ones: on a new phone, sign in again. Statistics stay on this phone."
 
 /**
  * Why passphrase [pass] (typed again as [again]) can't save yet: null when it can, "" while there is nothing to say.
