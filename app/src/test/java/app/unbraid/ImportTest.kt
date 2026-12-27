@@ -3,11 +3,18 @@ package app.unbraid
 import app.unbraid.data.Manual
 import app.unbraid.data.OvpnProfile
 import app.unbraid.data.WgConf
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.util.Base64
+import java.util.zip.DeflaterOutputStream
 
 class ImportTest {
     private val key = "A".repeat(43) + "="
@@ -38,6 +45,97 @@ class ImportTest {
         assertEquals(why, runCatching { Manual.parseWg(text, "Office") }.exceptionOrNull()?.message)
         val link = "trojan://password@server.example:443"
         assertEquals(Manual.parseRelay(link), Manual.parseServer(link).relay)
+    }
+
+    private fun amneziaKey(json: String, size: Int = json.toByteArray().size): String {
+        val bytes = ByteArrayOutputStream()
+        bytes.write(ByteBuffer.allocate(4).putInt(size).array())
+        DeflaterOutputStream(bytes).use { it.write(json.toByteArray()) }
+        return "vpn://" + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes.toByteArray())
+    }
+
+    private fun container(type: String, text: String) = buildJsonObject {
+        put("container", "amnezia-$type")
+        putJsonObject(if (type == "awg2") "awg" else type) {
+            put("last_config", buildJsonObject { put("config", text) }.toString())
+        }
+    }
+
+    private fun rejection(input: String): String {
+        val error = runCatching { Manual.parseServer(input) }.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException)
+        val message = app.unbraid.ui.problem(error!!)
+        assertFalse("never-show" in message || input in message)
+        return message
+    }
+
+    @Test fun amneziaKeyUsesTheDefaultConnectionAndItsNativeEndpoint() {
+        val text = conf(endpoint = "office.example:51820", extra = "Jc = 0\nI2 =\nDNS = \$PRIMARY_DNS, \$SECONDARY_DNS")
+        val expected = WgConf.parse(text.replace("\$PRIMARY_DNS, \$SECONDARY_DNS", "192.0.2.1, 192.0.2.2"), "Office")
+        val wg = container("wireguard", conf())
+        for (type in listOf("awg", "awg2")) {
+            val awg = container(type, text)
+            val link = amneziaKey("""
+                {"hostName":"admin.example","description":"Office 🏠","dns1":"192.0.2.1","dns2":"192.0.2.2",
+                 "defaultContainer":"amnezia-$type","containers":[$wg,$awg],
+                 "userName":"never-show","password":"never-show","server_priv_key":"never-show"}
+            """.trimIndent())
+            assertTrue(Manual.isWgConfig(link))
+            assertEquals(expected, Manual.parseWg("\uFEFF$link\n", "Office"))
+            assertEquals(expected, Manual.parseServer(" $link ").wg!!.copy(name = "Office"))
+        }
+        val link = amneziaKey("""{"containers":[{"container":"amnezia-dns"},$wg]}""")
+        assertEquals(WgConf.parse(conf(), ""), Manual.parseServer(link).wg)
+    }
+
+    @Test fun amneziaKeysCheckDnsAndTheWholeTunnelBeforePreview() {
+        fun link(text: String) = amneziaKey("""{"dns1":"never-show","containers":[${container("awg", text)}]}""")
+        assertTrue("dns1" in rejection(link(conf(extra = "DNS = \$PRIMARY_DNS"))))
+        assertTrue("dns2" in rejection(link(conf(extra = "DNS = \$SECONDARY_DNS"))))
+        assertTrue("only reaches" in rejection(link(conf(allowed = "10.0.0.0/8"))))
+        assertTrue("RelayKey" in rejection(link(conf(extra = "RelayKey = never-show"))))
+        assertTrue("PrivateKey" in rejection(link(conf(private = "never-show"))))
+        val a = container("awg", conf(extra = "Jc = 0"))
+        val b = container("wireguard", conf())
+        assertTrue("several" in rejection(amneziaKey("""{"containers":[$a,$b]}""")))
+        assertTrue("several" in rejection(amneziaKey("""{"defaultContainer":"amnezia-awg","containers":[$a,$a]}""")))
+    }
+
+    @Test fun amneziaServerAccessAndServiceKeysStayOutOfThePreview() {
+        val admin = """{"hostName":"admin.example","userName":"root","password":"never-show","containers":[{"container":"amnezia-awg","awg":{}}]}"""
+        for (json in listOf(admin, """{"hostName":"admin.example","server_priv_key":"never-show"}""")) {
+            val why = rejection(amneziaKey(json))
+            assertTrue("access to the server" in why && "one connection" in why)
+        }
+        val wg = container("wireguard", conf())
+        for (field in listOf("api_key", "auth_data", "api_config", "api_endpoint")) {
+            assertTrue("API" in rejection(amneziaKey("""{"$field":"never-show","containers":[$wg]}""")))
+        }
+        for (version in 1..2) assertTrue("API" in rejection(amneziaKey("""{"config_version":$version,"containers":[$wg]}""")))
+        assertTrue("backup" in rejection(amneziaKey("""{"Servers/serversList":[],"containers":[$wg]}""")))
+        for ((type, name) in listOf("openvpn" to "OpenVPN", "xray" to "Xray", "openvpn-cloak" to "Cloak", "ipsec" to "IPsec")) {
+            val json = """{"defaultContainer":"amnezia-$type","containers":[{"container":"amnezia-$type"},$wg]}"""
+            assertTrue(name in rejection(amneziaKey(json)))
+        }
+        assertTrue("no client config" in rejection(amneziaKey("""{"containers":[{"container":"amnezia-awg"}]}""")))
+    }
+
+    @Test fun amneziaQrPartsAskForTextOrAConfigFile() {
+        val part = ByteBuffer.allocate(11).putShort(1984).put(byteArrayOf(2, 0)).putInt(3).put(byteArrayOf(1, 2, 3)).array()
+        val why = rejection(Base64.getUrlEncoder().withoutPadding().encodeToString(part))
+        assertTrue("Amnezia QR" in why && "text" in why && ".conf" in why)
+    }
+
+    @Test fun amneziaRejectsBadLengthsBrokenCompressionAndMalformedJsonWithoutQuotingTheKey() {
+        val json = """{"containers":[${container("wireguard", conf())}]}"""
+        val link = amneziaKey(json)
+        val broken = """{"containers":[{"container":"amnezia-awg","awg":{"last_config":"{never-show"}}]}"""
+        val large = " ".repeat(65_536) + json
+        for (input in listOf("vpn://never-show!", "vpn://AQ", link.dropLast(5), link + "AAAA",
+            amneziaKey(json, -1), amneziaKey(json, json.length - 1), amneziaKey(json, json.length + 1),
+            amneziaKey(large), amneziaKey(large, 100), amneziaKey("{never-show"), amneziaKey(broken))) {
+            assertEquals("Invalid Amnezia key", rejection(input))
+        }
     }
 
     @Test fun wireguardAddressesAreChecked() {

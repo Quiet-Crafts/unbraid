@@ -62,6 +62,7 @@ class ImportDraftTest {
         d.previewWg(peer, "pending")
         assertNull(d.serverLink)
         assertEquals(peer, d.wg)
+        assertEquals("pending", d.wgClip)
         assertEquals("one.example", d.name)
         d.clear()
         d.name = "Office"

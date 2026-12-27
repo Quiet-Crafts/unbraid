@@ -1,6 +1,7 @@
 package app.unbraid.data
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
@@ -9,9 +10,12 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import java.nio.ByteBuffer
 import java.util.Base64
+import java.util.zip.DataFormatException
+import java.util.zip.Inflater
 
-/** Manually configured servers: OpenVPN (.ovpn), server links and local SOCKS5 proxies. */
+/** Manually configured servers: config files, server links and local SOCKS5 proxies. */
 object Manual {
     private const val MAX_OVPN = 256 * 1024
     private val DEFAULT_CIPHERS = listOf("AES-256-GCM", "AES-128-GCM", "CHACHA20-POLY1305")
@@ -706,15 +710,111 @@ object Manual {
     private val EMPTY_FIELDS = setOf("sni", "host", "alpn", "fp", "headerType", "path", "flow", "sid",
         "serviceName", "authority", "pqv", "spx", "spiderX", "ech", "pcs", "vcn", "cs", "pinSHA256")
 
-    internal fun isWgConfig(text: String) = text.removePrefix("\uFEFF").lineSequence().any {
+    private const val BAD_AMNEZIA_KEY = "Invalid Amnezia key"
+    private const val MAX_AMNEZIA = 64 * 1024
+    private val WG_CONTAINERS = mapOf("amnezia-awg" to "awg", "amnezia-awg2" to "awg", "amnezia-wireguard" to "wireguard")
+
+    // Qt's qCompress puts the uncompressed length before the zlib stream. Check both lengths.
+    private fun unpackAmnezia(key: String): String {
+        require(key.length <= MAX_AMNEZIA) { "That Amnezia key is too long" }
+        val bytes = runCatching { Base64.getUrlDecoder().decode(key.substringAfter("://")) }.getOrNull()
+        require(bytes != null && bytes.size > 4) { BAD_AMNEZIA_KEY }
+        val size = ByteBuffer.wrap(bytes).getInt()
+        require(size in 1..MAX_AMNEZIA) { BAD_AMNEZIA_KEY }
+        val out = ByteArray(size + 1)
+        val z = Inflater()
+        try {
+            z.setInput(bytes, 4, bytes.size - 4)
+            var n = 0
+            while (!z.finished() && n <= size) {
+                val count = z.inflate(out, n, out.size - n)
+                if (count == 0) break
+                n += count
+            }
+            require(n == size && z.finished() && z.remaining == 0) { BAD_AMNEZIA_KEY }
+        } catch (_: DataFormatException) {
+            throw IllegalArgumentException(BAD_AMNEZIA_KEY)
+        } finally { z.end() }
+        return String(out, 0, size, Charsets.UTF_8)
+    }
+
+    // JSON errors can quote the key. Only the native client config goes on to the WireGuard parser.
+    private fun amneziaJson(text: String): JsonObject {
+        val obj = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()
+        require(obj != null && '\uFFFD' !in text) { BAD_AMNEZIA_KEY }
+        return obj
+    }
+
+    private fun JsonObject.string(key: String) = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+
+    private fun amneziaConfig(key: String): String {
+        val root = amneziaJson(unpackAmnezia(key))
+        require("Servers/serversList" !in root) { "This is an Amnezia backup. Export a key for one connection." }
+        val version = (root["config_version"] as? JsonPrimitive)?.content
+        require(version != "1" && version != "2" && listOf("api_key", "auth_data", "api_config", "api_endpoint").none { it in root }) {
+            "Amnezia Free and Premium API keys aren't supported. Use a key for one connection."
+        }
+        val all = (root["containers"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
+        val default = root.string("defaultContainer")
+        val candidates = all.filter {
+            val kind = it.string("container")
+            if (default.isEmpty()) kind in WG_CONTAINERS else kind == default
+        }
+        val selected = candidates.singleOrNull() ?: all.singleOrNull()?.takeIf { default.isEmpty() }
+        val kind = selected?.string("container") ?: default
+        val protocol = WG_CONTAINERS[kind]?.let { selected?.get(it) as? JsonObject }
+        val last = protocol?.string("last_config").orEmpty()
+        val config = if (last.isBlank()) "" else amneziaJson(last).string("config")
+        if (config.isBlank() && listOf("userName", "password", "server_priv_key").any { root.string(it).isNotBlank() }) {
+            throw IllegalArgumentException("This key gives access to the server. Export a key for one connection instead.")
+        }
+        require(candidates.size <= 1) { "This key has several connections. Export a key for one connection." }
+        val unsupported = when (kind) {
+            in WG_CONTAINERS -> null
+            "amnezia-openvpn" -> "OpenVPN"
+            "amnezia-openvpn-cloak" -> "OpenVPN over Cloak"
+            "amnezia-xray", "amnezia-ssxray" -> "Xray"
+            "amnezia-ipsec" -> "IPsec"
+            "amnezia-shadowsocks" -> "Shadowsocks"
+            else -> throw IllegalArgumentException("This key needs a WireGuard or AmneziaWG connection.")
+        }
+        require(unsupported == null) { "Amnezia keys for $unsupported aren't supported." }
+        require(config.isNotBlank()) { "This Amnezia key has no client config. Export a key for one connection." }
+        var text = config
+        for ((token, field) in listOf("\$PRIMARY_DNS" to "dns1", "\$SECONDARY_DNS" to "dns2")) {
+            if (token !in text) continue
+            val dns = root.string(field)
+            require(Filters.IPV4.matches(dns)) { "Invalid $field in the Amnezia key" }
+            text = text.replace(token, dns)
+        }
+        return text
+    }
+
+    internal fun isAmneziaKey(text: String) = text.removePrefix("\uFEFF").trimStart().startsWith("vpn://", ignoreCase = true)
+
+    internal fun isWgConfig(text: String) = isAmneziaKey(text) || text.removePrefix("\uFEFF").lineSequence().any {
         it.trimStart().startsWith("[Interface]", ignoreCase = true)
     }
 
-    internal fun parseWg(text: String, name: String) = WgConf.parse(text, name).also(WgConf::requireFullTunnel)
+    internal fun parseWg(text: String, name: String): WgPeer {
+        val config = if (isAmneziaKey(text)) amneziaConfig(text.trim()) else text
+        return WgConf.parse(config, name).also(WgConf::requireFullTunnel)
+    }
+
+    // Amnezia's QR series starts each part with the big-endian qint16 1984.
+    internal fun isAmneziaQr(text: String): Boolean {
+        val header = runCatching { Base64.getUrlDecoder().decode(text.trimStart().take(4)) }.getOrNull()
+        return header != null && header.size >= 2 && ByteBuffer.wrap(header).getShort().toInt() == 1984
+    }
 
     /** A paste, text file or QR code from the server prompt. */
-    internal fun parseServer(text: String): OwnServer = if (isWgConfig(text)) OwnServer("", wg = parseWg(text, ""))
-        else OwnServer("", relay = parseRelay(text))
+    internal fun parseServer(text: String): OwnServer {
+        if (isWgConfig(text)) return OwnServer("", wg = parseWg(text, ""))
+        require(!isAmneziaQr(text)) {
+            "This is part of an Amnezia QR code. Copy the key as text or export the .conf file."
+        }
+        return OwnServer("", relay = parseRelay(text))
+    }
 
     /** One server per link. Show the suggested name before saving it. */
     fun parseRelay(link: String): RelayProfile {

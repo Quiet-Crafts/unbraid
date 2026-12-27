@@ -6,6 +6,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -16,7 +18,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import app.unbraid.data.Backup
 import app.unbraid.data.Manual
 import app.unbraid.data.OwnServer
@@ -32,9 +36,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 private const val CAP = 64 * 1024
-internal const val CONFIG_FORMATS = "WireGuard or AmneziaWG (.conf) · OpenVPN (.ovpn)"
+internal const val CONFIG_FORMATS = "WireGuard or AmneziaWG (.conf) · Amnezia key (.vpn) · OpenVPN (.ovpn)"
 internal const val SERVER_INPUT = "Server link or QR code"
-internal const val SERVER_FORMATS = "VLESS, Trojan or VMess link · WireGuard or AmneziaWG config"
+internal const val SERVER_FORMATS = "VLESS, Trojan or VMess link · WireGuard or AmneziaWG config · Amnezia key"
 
 /** The text behind [uri], or null when it can't be read or is over [cap] bytes; never reads more than the cap plus one byte. */
 internal fun readCapped(cr: ContentResolver, uri: Uri, cap: Int = CAP): String? =
@@ -342,7 +346,9 @@ class Importer(
         if (p == null) {
             val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { readLink(it, false) }
             Prompt(SERVER_INPUT, "Preview", { preview(link) }, { dismiss() }, enabled = link.isNotBlank(), secure = true) {
-                DialogField(link, { draft.serverLink = it; draft.error = null }, "Link or config", "Paste a link or a .conf", secret = true, singleLine = false)
+                Box(Modifier.heightIn(max = 160.dp)) {
+                    DialogField(link, { draft.serverLink = it; draft.error = null }, "Link, key or config", "Paste a link, vpn:// key or .conf", secret = true, singleLine = false)
+                }
                 Secondary("Open a text file", { context.openSystemScreen(NO_FILE_PICKER) { file.launch(arrayOf("*/*")) } })
                 Secondary("Take a QR photo", scan.photo)
                 Secondary("Choose a QR picture", scan.picture)

@@ -147,7 +147,12 @@ For an AmneziaWG server, keep its S1 to S4 padding and H1 to H4 headers in [Inte
 numbers or ranges such as 10000-20000. They mustn't overlap. The app leaves room for S4 (up to 256 bytes)
 in the tunnel MTU. The native .conf from AmneziaWG 3.1 also works, including header protection, random
 trailers and keepalive ranges. Header protection needs at least 12 bytes in each of S1 to S4. Keep the
-file private. The picker doesn't accept vpn:// links or relay settings.
+file private. Relay settings aren't supported.
+
+For an Amnezia `vpn://` key, export one WireGuard or AmneziaWG connection. Paste the key under
+**Server link or QR code** or open the .vpn file with **Import a config file**. For a series of QR codes,
+copy the key as text or export the .conf file. Amnezia keys for full server access or subscriptions
+and Amnezia backups aren't supported.
 
 ## Getting started
 
