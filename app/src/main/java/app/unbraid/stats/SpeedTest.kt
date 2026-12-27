@@ -341,6 +341,14 @@ object SpeedTest {
     /** Starts the measuring once the person decided: which exits without a server at home go via the nearest one. */
     fun go(nearest: Set<String>) = synchronized(lock) { proceed?.takeIf { it.first == attempt }.also { proceed = null } }?.second?.invoke(nearest)
 
+    /** Before the transfer we can still ask. Once it starts, close this run's sockets and keep the reason on screen. */
+    internal fun onMetered() = synchronized(lock) {
+        val a = _all.value ?: return@synchronized
+        if (a.metered || (a.phase != Phase.Download && a.phase != Phase.Upload)) return@synchronized
+        ndt?.abort()
+        _all.value = a.copy(phase = Phase.Failed, now = 0, error = "Test stopped because the connection became metered. Start again to use it.")
+    }
+
     /** Runs [f] for every exit at once and waits for all of them. */
     private fun parallel(exits: List<String>, f: (String) -> Unit) =
         exits.map { e -> Thread({ runCatching { f(e) } }, "speedtest").apply { start() } }.forEach { it.join() }
@@ -375,7 +383,7 @@ object SpeedTest {
         val epoch = Stats.epoch
         val recordAs = legs.associateWith { Stats.note(it, setup) }
         val mine = synchronized(lock) { this.ndt = ndt; _all.value = All(id, legs.map { Leg(it) }, metered); ++attempt }
-        val stop = { attempt != mine }
+        val stop = { attempt != mine || ndt.cancelled() }
         val set = { f: (All) -> All -> synchronized(lock) { if (!stop()) _all.value?.let { _all.value = f(it) } } }
         val leg = { exit: String, f: (Leg) -> Leg -> set { a -> a.legs.map { if (it.exit == exit) f(it) else it }.let { l -> a.copy(legs = l, now = l.sumOf { it.now }) } } }
         val tsLegs = legs.filter { setup.route(it)?.tsExit != null }.toSet()
@@ -391,9 +399,15 @@ object SpeedTest {
         /** Starts the measuring on its own thread, never on the caller's (a tap on the sheet). Set below. */
         var start: (Set<String>) -> Unit = {}
 
+        fun askIfMetered(): Boolean {
+            if (!UnbraidVpn.metered || _all.value?.metered != false) return false
+            armed(start)
+            set { it.copy(metered = true, phase = Phase.Deciding) }
+            return true
+        }
+
         /** One phase through every exit: their own results, and each one's (time, bytes) samples. */
         fun phase(p: Phase, exits: List<String>, t0: Long, flowed: Set<String>, f: (String, (Long, Long) -> Unit, (Long) -> Unit) -> Long): Map<String, List<Pair<Long, Long>>> {
-            set { it.copy(phase = p) }
             val samples = exits.associateWith { java.util.Collections.synchronizedList(mutableListOf<Pair<Long, Long>>()) }
             parallel(exits) { e ->
                 try {
@@ -408,8 +422,7 @@ object SpeedTest {
         }
 
         fun measure(nearest: Set<String>) {
-            // The network turned metered after GO: the person hasn't agreed to that yet.
-            if (UnbraidVpn.metered && _all.value?.metered == false) { set { it.copy(metered = true, phase = Phase.Deciding) }; armed(start); return }
+            if (askIfMetered()) return
             if (tsBound?.invoke() != true)
                 tsLegs.forEach { e -> leg(e) { it.copy(error = "The Tailscale connection changed during the test.") } }
             val going = _all.value?.legs.orEmpty().filter { it.usable && (!it.missing || it.exit in nearest) }
@@ -417,7 +430,11 @@ object SpeedTest {
             if (!fits(Unbraid.store.testsToday, going.size)) return failed("M-Lab allows $PER_DAY tests a day; this run needs ${going.size} of them. Try fewer routes, or tomorrow.")
             set { it.copy(legs = going, phase = Phase.Preparing) }
             parallel(going.map { it.exit }) { e -> val p = Ndt7.ping(ndt, tag(e), going.first { it.exit == e }.server!!); leg(e) { it.copy(ping = p) } }
-            if (stop()) return
+            // A change during the pings still gets the sheet. From here on, onMetered stops the transfer.
+            synchronized(lock) {
+                if (stop() || askIfMetered()) return
+                set { it.copy(phase = Phase.Download) }
+            }
             // The server keeps this with each result, so M-Lab's data shows the line was shared. Nothing that ties
             // the exits' addresses to each other (no run id): they are published, and some are the person's own.
             val extra = "concurrent=${going.size}"
@@ -434,6 +451,7 @@ object SpeedTest {
             }
             if (stop()) return
             combined(ok().takeIf { it.size >= 2 }.orEmpty().map { down.getValue(it) })?.let { (bps, ms) -> set { it.copy(down = bps, windowMs = ms) } } ?: return failed(apart(ok().size))
+            set { it.copy(phase = Phase.Upload) }
             val up = phase(Phase.Upload, ok(), t0, flowed) { e, sample, rate -> Ndt7.upload(ndt, tag(e), used.getValue(e).upload, stop, extra, sample, rate) }
             if (stop()) return
             // An exit moved to another provider or server meanwhile: its numbers belong to neither.

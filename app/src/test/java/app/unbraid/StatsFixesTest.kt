@@ -25,6 +25,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StatsFixesTest {
+    @Test fun combinedTestsStopUnapprovedMeteredTransfers() {
+        @Suppress("UNCHECKED_CAST")
+        val all = SpeedTest::class.java.getDeclaredField("_all").apply { isAccessible = true }.get(null) as kotlinx.coroutines.flow.MutableStateFlow<SpeedTest.All?>
+        val ndt = SpeedTest::class.java.getDeclaredField("ndt").apply { isAccessible = true }
+        val previous = all.value
+        val saved = ndt.get(null)
+        try {
+            for (phase in SpeedTest.Phase.entries) for (approved in listOf(false, true)) {
+                val run = app.unbraid.stats.ndt7Run()
+                ndt.set(null, run)
+                val before = SpeedTest.All(1L, emptyList(), approved, phase)
+                all.value = before
+                SpeedTest.onMetered()
+                val stop = !approved && (phase == SpeedTest.Phase.Download || phase == SpeedTest.Phase.Upload)
+                assertEquals(stop, run.cancelled())
+                if (stop) {
+                    assertEquals(SpeedTest.Phase.Failed, all.value?.phase)
+                    assertTrue("metered" in all.value?.error.orEmpty())
+                    assertTrue(runCatching { run.check() }.exceptionOrNull() is app.unbraid.stats.Ndt7.Cancelled)
+                } else assertEquals(before, all.value)
+            }
+        } finally { all.value = previous; ndt.set(null, saved) }
+    }
+
     @Test fun onlyTheHubAndLiveUseFastSamples() {
         assertTrue(app.unbraid.ui.showsLiveStats(null))
         assertTrue(app.unbraid.ui.showsLiveStats("live"))

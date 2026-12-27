@@ -152,6 +152,7 @@ class NetMonitor(private val cm: ConnectivityManager) : ConnectivityManager.Netw
     override fun onCapabilitiesChanged(n: Network, caps: NetworkCapabilities) {
         if (n != network || n == lost) return
         UnbraidVpn.metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        if (UnbraidVpn.metered) app.unbraid.stats.SpeedTest.onMetered()
         AutoSwitch.seen(link(n, caps).net)
         pendingCapabilities = caps
         confirmInterface(n)
