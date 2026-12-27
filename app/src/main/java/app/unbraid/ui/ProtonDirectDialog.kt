@@ -94,6 +94,8 @@ internal fun ProtonLoginDialog(dismiss: () -> Unit, authorized: suspend (ProtonA
                     }
                 }
             } catch (e: CancellationException) {
+                // The code was accepted but the screen went away: that session is closed below, so start over.
+                if (signed != null && received.get() != null) pending = null
                 throw e
             } catch (e: Exception) {
                 error = Http.explain(e, "Proton")

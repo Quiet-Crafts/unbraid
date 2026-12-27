@@ -274,7 +274,9 @@ internal fun Store.pickExit(target: String, exit: String, name: String, draft: S
     var changedFrom: Setup? = null
     save { s ->
         var next = s
-        val replace = if (tailscale) s.offered(draft).filter { it.tsExit != null } else s.nbReplacements(target, draft)
+        // A route that kept a Via stays blocked as an exit: never reuse one, unless it is the route being changed.
+        val replace = (if (tailscale) s.offered(draft).filter { it.tsExit != null } else s.nbReplacements(target, draft))
+            .filter { it.id == target || it.via == null }
         fun own(id: String): String {
             if (!s.sharedRoute(draft, id)) return id
             val copy = next.newId()
