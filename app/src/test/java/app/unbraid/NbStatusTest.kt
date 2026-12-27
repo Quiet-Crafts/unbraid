@@ -37,16 +37,42 @@ class NbStatusTest {
         assertFalse(NbStatus.parse(null).registered)
     }
 
-    @Test fun newNetworksNeverWaitForAnotherTry() {
+    @Test fun newNetworksDontWaitForOnesThatAreGone() {
         val reloads = NbReloads()
         fun map(n: Int) = NbStatus("running", routes = (1..n).map { "192.168.$it.0/24" }).networks
         val t = 1_000_000L
-        for (n in 1..4) assertTrue(reloads.due(map(n - 1), map(n), t + n * 5_000L))
+        for (n in 1..4) assertTrue(reloads.due(map(n - 1), map(n), t + n * 30_000L))
         // One gone waits after the first. Another reload may leave it out before that: back again, it is new.
-        assertTrue(reloads.due(map(4), map(3), t + 25_000L))
-        assertTrue(reloads.due(map(3), map(4), t + 26_000L))
-        assertFalse(reloads.due(map(4), map(3), t + 30_000L))
-        assertTrue(reloads.due(map(3), map(4), t + 31_000L))
+        assertTrue(reloads.due(map(4), map(3), t + 145_000L))
+        assertTrue(reloads.due(map(3), map(4), t + 146_000L))
+        assertFalse(reloads.due(map(4), map(3), t + 150_000L))
+        assertTrue(reloads.due(map(3), map(4), t + 151_000L))
+    }
+
+    @Test fun aNetworkThatKeepsGrowingRestartsLessAndLess() {
+        fun map(n: Int) = NbStatus("running", routes = (1..n).map { "192.168.$it.0/24" }).networks
+        val reloads = NbReloads()
+        var running = 0
+        val asked = (0 until 60).filter { n -> reloads.due(map(running), map(n + 1), 1_000_000L + n * 5_000L).also { if (it) running = n + 1 } }.map { it * 5 }
+        assertEquals(listOf(0, 5, 10, 20, 40, 80, 140, 200, 260), asked)
+        // Ten quiet minutes: at once again.
+        assertTrue(reloads.due(map(1), map(2), 1_000_000L + 860_000L))
+        assertTrue(reloads.due(map(2), map(3), 1_000_000L + 865_000L))
+    }
+
+    @Test fun dnsAnswersThatKeepChangingRestartLessAndLess() {
+        val same = NbStatus("running", routes = listOf("192.168.1.0/24")).networks
+        val reloads = NbReloads()
+        val asked = (0 until 20).count { reloads.due(same, same, 1_000_000L + it * 5_000L, dns = true) }
+        assertTrue("$asked", asked in 3..9)
+    }
+
+    @Test fun networksThatGoOneByOneWaitLongerEachTime() {
+        fun map(n: Int) = NbStatus("running", routes = (1..n).map { "192.168.$it.0/24" }).networks
+        val reloads = NbReloads()
+        var left = 20
+        val asked = (0 until 1_000 step 5).filter { s -> reloads.due(map(left), map(left - 1), 1_000_000L + s * 1_000L).also { if (it) left-- } }
+        assertEquals(listOf(0, 10, 30, 70, 150, 310, 610, 910), asked)
     }
 
     @Test fun aRoutingPeerThatComesAndGoesRestartsLessAndLess() {
