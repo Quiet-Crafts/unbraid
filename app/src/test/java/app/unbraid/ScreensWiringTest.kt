@@ -140,6 +140,19 @@ class ScreensWiringTest {
         assertTrue(src("MainActivity.kt").contains("appsState.SaveableStateProvider(Tab.Apps.name) { AppsScreen("))
     }
 
+    @Test fun theRoutesHeaderStopsTickingWhenCoveredOrScrolledAway() {
+        val routes = src("ui/RoutesScreen.kt")
+        for (part in listOf(
+            "uncovered = quiet && sheet == null && profileSheet == null && pickingWifi == null && renaming == null && !managing && !adding",
+            "headerVisible = uncovered && (!scrollHeader || onTop)",
+            "PowerButton(vpn, busy = switching != null, visible = headerVisible)",
+            "connected.first == \"Connected\", headerVisible)",
+            "ticking = visible && on && !switching && waiting == 0",
+            "draining = visible && phase == Phase.Paused",
+        )) assertTrue(part, part in routes)
+        assertFalse("Lifecycle.State.STARTED" in routes.substringAfter("private fun Status(").substringBefore("private fun AddMenu("))
+    }
+
     @Test fun appRuleCountsWaitForDisclosureAndTheChipBelongsOnlyToApps() {
         val apps = src("ui/AppsScreen.kt")
         assertTrue("if (disclosed) routes.appRuleSummary(rules) else null" in apps)

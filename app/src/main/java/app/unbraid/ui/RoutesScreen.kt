@@ -595,8 +595,9 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     val loaded by ui.updatesLoaded.collectAsStateWithLifecycle()
     val news = BuildConfig.UPDATE_CHECK && updates.enabled && Updates.showCard(updates, BuildConfig.VERSION_CODE)
     val nudges by Unbraid.nudges.collectAsStateWithLifecycle()
-    val calm = quiet && (vpn.phase == Phase.On || vpn.phase == Phase.Off) && vpn.error == null && switching == null && failed == null && sheet == null && profileSheet == null &&
-        pickingWifi == null && renaming == null && !managing && !adding && !full && draft == null && !news && !leakShown && privateDns == null && !Onboarding.consentFailed &&
+    val uncovered = quiet && sheet == null && profileSheet == null && pickingWifi == null && renaming == null && !managing && !adding
+    val calm = uncovered && (vpn.phase == Phase.On || vpn.phase == Phase.Off) && vpn.error == null && switching == null && failed == null &&
+        !full && draft == null && !news && !leakShown && privateDns == null && !Onboarding.consentFailed &&
         !Onboarding.tourPending && setup.testing.isEmpty() && !SpeedTest.testing
     // The ask counts once, when it is really on screen (the update state is known, the list is at its top). The visit then
     // keeps it (0 = not yet, 1 = counted, 2 = closed), but it shows only while the screen is calm.
@@ -628,13 +629,16 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
         }
         val connected = defaultAlert(shown.defaultRoute, running, defaultFailed, notice)
             ?: connectedHeader(setup.defaultRoute, running?.defaultRoute, lit, stackedRows())
+        val scrollHeader = shortScreen()
+        // On short screens the header itself can scroll out of sight.
+        val headerVisible = uncovered && (!scrollHeader || onTop)
         BackHandler(adding) { adding = false }
         Box(Modifier.padding(end = fabEnd.dp).then(if (adding) Modifier.clearAndSetSemantics {} else Modifier)) {
             Screen(
                 state = scroll,
-                scrollHeader = shortScreen(),
+                scrollHeader = scrollHeader,
                 overline = "",
-                overlineContent = { Status(vpn, switching != null, setup.activeRoutes.count { exitDown(vpn, it) }, connected.first == "Connected") },
+                overlineContent = { Status(vpn, switching != null, setup.activeRoutes.count { exitDown(vpn, it) }, connected.first == "Connected", headerVisible) },
                 title = if (switching != null) "Switching" else when (vpn.phase) {
                     Phase.On -> connected.first
                     Phase.Paused -> "Paused"; Phase.Connecting -> "Connecting"; Phase.Off -> "Unprotected"
@@ -648,7 +652,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                 },
                 // Connected: offer pause or disconnect. Paused or off: one tap connects. The status text says "tap to …",
                 // so tapping it does the same as the button.
-                action = { PowerButton(vpn, busy = switching != null) { power() } },
+                action = { PowerButton(vpn, busy = switching != null, visible = headerVisible) { power() } },
                 onHeader = { power() },
                 headerLabel = when (vpn.phase) { Phase.On, Phase.Connecting -> "Pause or disconnect"; Phase.Paused -> "Resume"; Phase.Off -> "Connect" },
             ) {
@@ -1080,12 +1084,13 @@ internal fun connectedLabel(elapsed: String, waiting: Int, connectedTitle: Boole
 
 /** Header overline. Owns the once-a-second clock so that tick recomposes only this line, not the whole screen. */
 @Composable
-private fun Status(vpn: VpnState, switching: Boolean, waiting: Int, connectedTitle: Boolean) {
+private fun Status(vpn: VpnState, switching: Boolean, waiting: Int, connectedTitle: Boolean, visible: Boolean) {
     val on = vpn.phase == Phase.On
     val life = LocalLifecycleOwner.current
-    val now by produceState(System.currentTimeMillis(), on) {
-        life.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (on) { value = System.currentTimeMillis(); delay(1000) }
+    val ticking = visible && on && !switching && waiting == 0
+    val now by produceState(System.currentTimeMillis(), ticking) {
+        if (ticking) life.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) { value = System.currentTimeMillis(); delay(1000) }
         }
     }
     val elapsed = ((now - vpn.since) / 1000).coerceAtLeast(0).let { "%02d:%02d:%02d".format(it / 3600, it / 60 % 60, it % 60) }
@@ -1109,7 +1114,7 @@ private fun stateColor(phase: Phase) = when (phase) { Phase.On -> Ink.good; Phas
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun PowerButton(vpn: VpnState, busy: Boolean = false, onClick: () -> Unit) {
+private fun PowerButton(vpn: VpnState, busy: Boolean, visible: Boolean, onClick: () -> Unit) {
     // A profile switch reconnects every app: the button shows it as it shows a connect.
     val phase = if (busy && vpn.phase == Phase.On) Phase.Connecting else vpn.phase
     val haptic = LocalHapticFeedback.current
@@ -1135,8 +1140,8 @@ private fun PowerButton(vpn: VpnState, busy: Boolean = false, onClick: () -> Uni
     val life = LocalLifecycleOwner.current
     // At one turn in 40 seconds, 20 steps a second spare the screen a redraw on every frame.
     val durationScale = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
-    val turn = if (phase == Phase.On && durationScale > 0f) produceState(0f, life, durationScale) {
-        life.repeatOnLifecycle(Lifecycle.State.STARTED) {
+    val turn = if (phase == Phase.On && durationScale > 0f) produceState(0f, life, durationScale, visible) {
+        if (visible) life.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             val start = SystemClock.uptimeMillis()
             val period = 40_000f * durationScale
             while (true) {
@@ -1145,9 +1150,10 @@ private fun PowerButton(vpn: VpnState, busy: Boolean = false, onClick: () -> Uni
             }
         }
     } else null
-    val left by produceState(1f, phase, vpn.pausedUntil) {
-        life.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (phase == Phase.Paused && vpn.pausedUntil > vpn.pausedAt) {
+    val draining = visible && phase == Phase.Paused && vpn.pausedUntil > vpn.pausedAt
+    val left by produceState(1f, draining, vpn.pausedUntil) {
+        if (draining) life.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
                 value = ((vpn.pausedUntil - System.currentTimeMillis()).toFloat() / (vpn.pausedUntil - vpn.pausedAt)).coerceIn(0f, 1f)
                 delay(1000)
             }
@@ -1172,7 +1178,7 @@ private fun PowerButton(vpn: VpnState, busy: Boolean = false, onClick: () -> Uni
                 .border(2.dp, Ink.good, CircleShape),
         )
         Box(Modifier.size(if (phase == Phase.Paused && vpn.pausedUntil > 0) 88.dp else 96.dp).graphicsLayer { rotationZ = turn?.value ?: 0f }.background(fill, MorphShape(morph, round)))
-        if (phase == Phase.Connecting) LoadingIndicator(Modifier.size(52.dp), color = Ink.good)
+        if (phase == Phase.Connecting && visible) LoadingIndicator(Modifier.size(52.dp), color = Ink.good)
         else Icon(Icons.power, null, tint = Ink.ground, modifier = Modifier.size(32.dp))
     }
 }
