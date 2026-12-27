@@ -256,22 +256,34 @@ class HealthTest {
         var s = Health.Streak()
         var history = emptyList<Boolean>()
         var moves = 0
+        var stalled = false
         // As the service does: checked every 10 s, regular checks counted in the history once a minute.
         fun check(ok: Boolean) {
             s = Health.next(s, ok, clock)
             if (clock % min == 0L) history = Health.record(history, ok).also { h -> if (Health.ends(m, h)) { m = null; hold = 0 } }
-            if (Health.dead(s, clock, hold)) {
+            val dead = Health.dead(s, clock, hold)
+            if (dead) {
                 m = Health.moved(m ?: Health.Moves(), clock).also { hold = it.hold }
                 if (!Health.doesntWork(m!!)) moves++
                 s = Health.Streak()
             }
+            stalled = m?.let(Health::doesntWork) == true && Health.stalled(stalled, dead, history)
             clock += 10_000
         }
         while (m?.let(Health::doesntWork) != true) check(ok = false)
         assertEquals(5, moves)
-        repeat(4 * 6) { check(ok = true) } // four minutes of answers
+        assertTrue(stalled)
+        history = emptyList() // the provider setting changed, restarting the engine
+        repeat(2 * 6) { check(ok = true) }
+        assertTrue(stalled)
+        repeat(6) { check(ok = true) } // third regular answer
         assertTrue(Health.settled(history))
+        assertFalse(stalled)
         assertTrue(Health.doesntWork(m!!))
+        repeat(6) { check(ok = false) } // one missed regular check, still within the recovery window
+        assertFalse(stalled)
+        check(ok = false)
+        assertTrue(stalled)
         repeat(6 * 60 * 6) { check(ok = false) } // then six hours of failures
         assertEquals(5, moves)
         assertTrue(Health.doesntWork(m!!))

@@ -1804,7 +1804,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     Health.handle(moves[t], now, acts).let { (m, hold) -> if (m != null) moves[t] = m; holds[t] = hold }
                 }
                 val given = moves.filterValues(Health::doesntWork).keys
-                val stalled = byTag.filterKeys { it in given }.values.flatten().filter { current.route(it)?.imported == false }.toSet()
+                val marked = state.value.stalled
+                val stalled = byTag.filter { (t, ids) ->
+                    t != null && t in given && Health.stalled(ids.any { it in marked }, t in deadTags, history[t].orEmpty())
+                }.values.flatten().filter { current.route(it)?.imported == false }.toSet()
                 if (stalled != state.value.stalled) state.update { it.copy(stalled = stalled) }
                 if (deadTags.isEmpty()) return@withLock null
                 val dead = byTag.filterKeys { it in deadTags }.values.flatten().filter { current.route(it)?.imported == false }

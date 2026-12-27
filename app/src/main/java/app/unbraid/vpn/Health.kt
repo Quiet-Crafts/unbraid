@@ -260,8 +260,11 @@ object Health {
     /** Moved after every wait and still dead: it doesn't work on this network, so it stays where it is. */
     fun doesntWork(m: Moves) = m.count > BACKOFF.size + 1
 
-    /** Answered its last three regular checks: the moves before no longer count. */
+    /** Answered its last three regular checks. */
     fun settled(history: List<Boolean>) = history.size >= 3 && history.takeLast(3).all { it }
+
+    /** A route out of moves can still recover. Show the warning again only after another confirmed failure. */
+    internal fun stalled(marked: Boolean, dead: Boolean, history: List<Boolean>) = dead || marked && !settled(history)
 
     /**
      * Whether [history] ends a route's run of moves [m]. One it gave up on ([doesntWork]) stays given up until the network
