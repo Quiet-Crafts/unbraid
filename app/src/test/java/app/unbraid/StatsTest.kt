@@ -95,6 +95,20 @@ class StatsTest {
         assertEquals(800, probes)
     }
 
+    @Test fun aNamedTailnetPeerCountsAsHome() {
+        val domain = "nas.tail.ts.net"
+        val rule = "domain_suffix=ts.net && ip_cidr=100.100.0.0/16"
+        val domains = Compiler.tsDomains(setup.home, null)
+        val address = Collector.tailnetOverlap(rule, domain, domains)
+        assertEquals(Stats.HOME, Collector.exitOf(Compiler.TS_TAG, "ts", tags, byAddress = address))
+        assertEquals(Stats.HOME, Collector.exitOf(Compiler.TS_TAG, "ts", tags, byAddress = address, node = "node:x"))
+        assertTrue(Collector.tailnetOverlap(rule.replace("ts.net", "[ts.net tail.ts.net]"), domain, Compiler.tsDomains(setup.home, "tail.ts.net")))
+        assertFalse(Collector.tailnetOverlap(rule, "other.example", domains))
+        assertFalse(Collector.tailnetOverlap(rule, domain, listOf("private.example")))
+        assertFalse(Collector.tailnetOverlap("domain_suffix=ts.net", domain, domains))
+        assertFalse(Collector.tailnetOverlap("domain_suffix=other.example && ip_cidr=100.100.0.0/16", domain, domains))
+    }
+
     @Test fun aTailnetAddressStaysHomeDuringANodeTest() {
         assertEquals(Stats.HOME, Collector.exitOf(Compiler.TS_TAG, "ts", tags, byAddress = true, node = "ts:100.64.0.5"))
     }

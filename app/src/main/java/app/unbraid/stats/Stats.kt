@@ -528,18 +528,34 @@ internal object Collector {
     /** A new sampling rate needs a new subscription. The ledger stays: its replay reconciles, nothing is lost. */
     fun retimeNow() { if (client != null) startNow(retime = true) }
 
+    /** Use the two-part rule to count named Tailscale peers. */
+    internal fun tailnetOverlap(rule: String, host: String, domains: List<String>): Boolean {
+        if (domains.isEmpty() || !rule.startsWith("domain_suffix=")) return false
+        val names = domains.singleOrNull() ?: domains.joinToString(" ", "[", "]")
+        val prefix = "domain_suffix=$names && ip_cidr="
+        return rule.startsWith(prefix) && Compiler.ipv4(rule.removePrefix(prefix)) != null &&
+            domains.any { Sites.under(host.lowercase().trimEnd('.'), it) }
+    }
+
     /** gomobile calls back on its own threads: copy the values out and queue them with this subscription's generation. */
     private class Handler(val gen: Int) : CommandClientHandler {
+        private val domains = engine.first.home.let { if (it.tailscale && it.netbird) Compiler.tsDomains(it, suffix) else emptyList() }
+
         override fun writeConnectionEvents(events: ConnectionEvents) {
             val list = ArrayList<Ev>()
             val it = events.iterator()
             while (it.hasNext()) {
                 val e = it.next()
                 val c = e.connection
+                val tag = c?.let { x -> first(x.chain()) }
+                val host = c?.let { x -> x.domain.ifEmpty { x.destination.substringBeforeLast(':') } }
+                val rule = c?.rule.orEmpty()
+                val byAddress = rule.startsWith("ip_cidr") || tag == Compiler.TS_TAG && c?.inbound != Compiler.PROBE &&
+                    tailnetOverlap(rule, host.orEmpty(), domains)
                 list += Ev(e.type.toLong(), e.id, c?.let { x -> x.uplinkTotal to x.downlinkTotal }, e.uplinkDelta to e.downlinkDelta,
-                    c?.processInfo?.userID ?: -1, c?.let { x -> first(x.chain()) }, (c?.closedAt ?: 0) > 0, c?.createdAt ?: 0, c?.takeIf { it.inbound == Compiler.PROBE }?.user,
+                    c?.processInfo?.userID ?: -1, tag, (c?.closedAt ?: 0) > 0, c?.createdAt ?: 0, c?.takeIf { it.inbound == Compiler.PROBE }?.user,
                     c?.processInfo?.packageNames()?.let { p -> buildList { while (p.hasNext()) add(p.next()) }.minOrNull() },
-                    c?.let { x -> x.domain.ifEmpty { x.destination.substringBeforeLast(':') } }, c?.rule?.startsWith("ip_cidr") == true)
+                    host, byAddress)
             }
             val reset = events.reset
             Stats.post { if (gen == Stats.gen) { heard = System.currentTimeMillis(); retries = 0; apply(list, reset) } }
