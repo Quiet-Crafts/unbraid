@@ -101,7 +101,11 @@ object Health {
 
     internal suspend fun reachable(udp: Boolean, stun: suspend (String) -> Boolean, https: suspend (String) -> Boolean) = withTimeoutOrNull(BUDGET) {
         channelFlow {
-            if (udp) SERVERS.forEach { launch { send(stun(it)) } }
+            // A quick answer saves a second DNS lookup and STUN session on every healthy tunnel.
+            if (udp) SERVERS.forEachIndexed { i, server -> launch {
+                if (i > 0) delay(250)
+                send(stun(server))
+            } }
             SITES.forEachIndexed { i, site -> launch { delay((if (udp) 3_000L else 0) + i * 2_000L); send(https(site)) } }
         }.firstOrNull { it }
     } == true

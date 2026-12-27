@@ -350,6 +350,20 @@ class HealthTest {
         assertEquals(Health.Moves(1, 1_000 + Health.COOLDOWN), Health.handle(null, 1_000, acts = true).first)
     }
 
+    @Test fun aQuickBindingSkipsTheSecondServerButSilenceDoesNot() = runBlocking {
+        val asked = mutableListOf<String>()
+        assertTrue(Health.reachable(udp = true, stun = { asked += it; true }) { false })
+        assertEquals(1, asked.size)
+        val first = asked.single()
+        asked.clear()
+        assertTrue(Health.reachable(udp = true, stun = {
+            asked += it
+            if (it == first) kotlinx.coroutines.awaitCancellation()
+            true
+        }) { false })
+        assertEquals(2, asked.distinct().size)
+    }
+
     /** A tunnel that carries TCP only is checked over HTTPS alone: no STUN query goes to its server past the plugin. */
     @Test fun tcpOnlyTunnelGetsNoStun() = runBlocking {
         val stun = java.util.concurrent.atomic.AtomicInteger()
