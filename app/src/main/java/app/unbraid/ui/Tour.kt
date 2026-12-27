@@ -372,19 +372,20 @@ fun FlagRow(icon: ImageVector, title: String, sub: String, on: Boolean?) = Row(v
     Text(when (on) { null -> "—"; true -> "ON"; false -> "OFF" }, style = Type.code, color = when (on) { null -> Ink.dim; true -> Ink.good; false -> Ink.accent })
 }
 
-const val LEAK_TRADEOFF = "With blocking on, every app, Direct apps included, loses internet whenever $APP is paused or off."
+const val VPN_SCOPE = "Private Space and work profiles have separate VPN settings. Devices on your hotspot usually need their own VPN."
+const val LEAK_TRADEOFF = "With blocking on, every app in this profile, including Direct apps, loses internet whenever $APP is paused or off."
 
 /** Leak-proof setup: after the first connect, the way to Android's Always-on and Block switches; it says Leak-proof only once Android confirms both. */
 @Composable
 fun LeakSheet(alwaysOn: Boolean, lockdown: Boolean, proxy: Boolean, open: () -> Unit, later: () -> Unit, never: () -> Unit, done: () -> Unit) {
     if (alwaysOn && lockdown && !proxy) return InfoSheet(
-        Icons.checkCircle, "All set", "Leak-proof", "Done", done, done, good = true, later = null,
+        Icons.checkCircle, "All set", "Leak-proof", "Done", done, done, good = true, later = null, foot = VPN_SCOPE,
     ) {
-        Text("Apps can't go online without $APP now. $APP's own sign-ins and server lists still use your normal connection. To go online without $APP, turn blocking off in Android.", style = Type.sub.copy(fontSize = 15.sp, lineHeight = 22.sp), color = Ink.dim)
+        Text("Apps in this profile can't go online without $APP now. $APP's own sign-ins and server lists still use your normal connection. To go online without $APP, turn blocking off in Android.", style = Type.sub.copy(fontSize = 15.sp, lineHeight = 22.sp), color = Ink.dim)
         FlagRow(Icons.power, "Always-on VPN", "Starts $APP when the phone starts", true)
         FlagRow(Icons.block, "Block connections without VPN", "Apps can't go online without $APP", true)
     }
-    InfoSheet(Icons.shield, "One more step", "Stay protected when $APP is off", "Open Android settings", open, later, actionIcon = Icons.external) {
+    InfoSheet(Icons.shield, "One more step", "Stay protected when $APP is off", "Open Android settings", open, later, foot = VPN_SCOPE, actionIcon = Icons.external) {
         Text("Right now apps use your normal connection before $APP connects, while it's paused and if it stops. " + if (proxy) "Always-on VPN starts $APP again." else "Android can block that.", style = Type.sub.copy(fontSize = 15.sp, lineHeight = 22.sp), color = Ink.dim)
         listOf("In Android's VPN settings, tap the gear next to $APP.", if (proxy) "Turn on Always-on VPN. Leave Block connections without VPN off: a proxy server can't be used with it." else "Turn on Always-on VPN, then Block connections without VPN.").forEachIndexed { i, t ->
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {

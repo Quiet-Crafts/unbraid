@@ -1046,6 +1046,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         Text("Two switches in Android keep apps offline whenever $APP isn't running. Android decides both; $APP can only open its page." + if (setup.usesProxy) " A proxy server can't be used with the second one." else "", style = Type.body.copy(fontWeight = FontWeight.Normal), color = Ink.text)
                         FlagRow(Icons.power, "Always-on VPN", "Starts $APP when the phone starts", vpn.alwaysOn.takeIf { running })
                         FlagRow(Icons.block, "Block connections without VPN", "Apps can't go online without $APP", vpn.lockdown.takeIf { running })
+                        Text(VPN_SCOPE, style = Type.sub, color = Ink.dim)
                         Primary("Open Android VPN settings", vpnSettings)
                     }
                 }
@@ -1081,7 +1082,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     caption(listOfNotNull(
                         "On VPN routes the filter is asked inside each route's own tunnel.".takeIf { filter.routes && !atHome },
                         "Apps that pass through can see a VPN is on, which some banking and streaming apps refuse.".takeIf { filter.directApps },
-                        if (vpn.lockdown && running) "Block connections without VPN is on, so every app passes through $APP: apps kept outside use the phone's DNS until it is off." else "Each Direct app can be set on its own in Apps.",
+                        if (vpn.lockdown && running) "Block connections without VPN is on, so every app in this profile passes through $APP: apps kept outside use the phone's DNS until it is off." else "Each Direct app can be set on its own in Apps.",
                     ).joinToString(" "))
                     filterDns.privateDns?.takeIf { !filter.directApps }?.let { host ->
                         group(null, listOf(Item("Private DNS for apps outside $APP", "Android can send them to $host. It then applies to every app, and apps on routes skip their routes' DNS. Tap to copy it and open Android settings", {

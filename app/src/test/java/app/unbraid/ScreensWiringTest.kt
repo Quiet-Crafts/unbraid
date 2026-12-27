@@ -38,6 +38,10 @@ class ScreensWiringTest {
         }
     }
 
+    @Test fun vpnNoteCoversHotspotDevices() {
+        assertTrue(app.unbraid.ui.VPN_SCOPE.endsWith("Devices on your hotspot usually need their own VPN."))
+    }
+
     /** The picker's note about servers opens Providers & servers, not the Settings hub. */
     @Test fun pickerOpensProvidersAndServers() {
         assertTrue(src("ui/PickerScreen.kt").contains("Secondary(\"Open Settings\", servers)"))
