@@ -12,6 +12,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +44,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -54,6 +56,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -68,6 +73,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
@@ -226,13 +232,17 @@ fun TourOverlay(step: Int, appsShown: Boolean, inbound: Boolean, back: () -> Uni
             drawCircle(pointer, 4f.px(), Offset(leaderX, from))
         }
         val scroll = key(step) { rememberScrollState() }
+        // Close is the first control, including when a keyboard takes over from touch.
+        val first = remember { FocusRequester() }
+        LaunchedEffect(step, LocalInputModeManager.current.inputMode) { first.requestFocus() }
         Column(
             Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }.width(with(d) { noteW.toDp() }).onSizeChanged { noteH = it.height }.heightIn(max = with(d) { room.toDp().coerceAtLeast(96.dp) })
+                .focusProperties { onExit = { cancelFocusChange() } }.focusGroup()
                 .clip(RoundedCornerShape(20.dp)).background(Ink.surfaceHigh).border(1.dp, Ink.surfaceTop, RoundedCornerShape(20.dp)).verticalScroll(scroll)
                 .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.focusRequester(first), verticalAlignment = Alignment.CenterVertically) {
                 Text("${stop.tab.label.uppercase()} · ${step + 1} / ${TourStop.entries.size}", style = Type.overline.copy(fontSize = 11.sp), color = Ink.dim, modifier = Modifier.weight(1f))
                 IconTap(Icons.close, "Close the tour", close, size = 48.dp, tint = Ink.dim)
             }

@@ -51,6 +51,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
@@ -58,6 +59,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.ui.AppsScreen
 import app.unbraid.ui.Caption
@@ -355,7 +357,9 @@ class MainActivity : ComponentActivity() {
                 Box(Modifier.fillMaxSize()) {
                 // While touring the app is looked at, not used: TalkBack reads the tour's note only.
                 // It ends at the keyboard, so a field being typed in and the last rows of its page can be scrolled to.
-                Column(Modifier.fillMaxSize().background(Ink.ground).imePadding().then(if (tour >= 0) Modifier.clearAndSetSemantics {} else Modifier)) {
+                val readOnly = if (tour >= 0) Modifier.clearAndSetSemantics {}
+                    .focusProperties { onEnter = { cancelFocusChange() } }.focusGroup() else Modifier
+                Column(Modifier.fillMaxSize().background(Ink.ground).imePadding().then(readOnly)) {
                     SharedTransitionLayout(Modifier.weight(1f)) {
                         CompositionLocalProvider(LocalShared provides this) {
                             rememberTransition(screens, label = "screen").AnimatedContent(
