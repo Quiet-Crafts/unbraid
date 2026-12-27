@@ -177,7 +177,9 @@ class Importer(
             if (withContext(Dispatchers.IO) { runCatching { context.contentResolver.openInputStream(uri)?.use { app.unbraid.data.Backup.looksLike(it.readNBytes(32)) } }.getOrNull() } == true) {
                 ui.backup.restoreFrom(uri); return@launch
             }
+            val opened = draft.generation
             val (text, file) = withContext(Dispatchers.IO) { read(uri) }
+            if (draft.generation != opened) return@launch // a prompt closed or opened during a slow read wins
             if (text == null) { error = "Couldn't read that file. Config files can be up to 64 KiB."; return@launch }
             // Giving a restored server its config back keeps the name it has.
             val name = refill?.let { id -> ui.setup.value.servers.firstOrNull { it.id == id }?.name } ?: prefix?.let { "$it · $file" } ?: file
