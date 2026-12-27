@@ -49,16 +49,24 @@ object Nord : Provider {
     const val DEDICATED_IP = "legacy_dedicated_ip"
     internal const val TOKEN_REFUSED = "NordVPN didn't accept this token. Create a new one in your Nord Account under NordVPN, manual setup, and paste it here."
 
+    /** Standard and P2P pins can use the saved server directly. Other groups need a checked tunnel. */
+    internal fun needsGroupCheck(loc: Location) = loc.provider == id && loc.pinned != null &&
+        loc.group != null && loc.group != "legacy_standard" && loc.group != "legacy_p2p"
+
     override fun connect(loc: Location, account: String): Link {
         val a = account(account)
         val tech = tech(loc)
         // A pinned server as Nord lists it now (address and key can change); as saved when the list can't be read.
         val sv = loc.pinned?.let { p ->
             // A Dedicated IP server comes from the account's own list, which a refused login must not hide.
+            val group = loc.group ?: "legacy_standard"
             val place = try {
-                if (loc.group == DEDICATED_IP) NordApi.dedicated(a.token, tech).let { NordApi.Place(it.servers, it.named) }
-                else NordApi.inPlace(loc.countryId ?: countryOf(p), loc.cityId, tech)
-            } catch (e: AuthException) { throw e } catch (e: Exception) { null }
+                if (group == DEDICATED_IP) NordApi.dedicated(a.token, tech).let { NordApi.Place(it.servers, it.named) }
+                else NordApi.inPlace(loc.countryId ?: countryOf(p), loc.cityId, tech, group)
+            } catch (e: AuthException) { throw e } catch (e: Exception) {
+                if (needsGroupCheck(loc)) throw app.unbraid.vpn.Fail("Can't check ${p.name} in this server group. Try again later")
+                null
+            }
             p.refreshed(place)
         }
             ?: if (loc.group == DEDICATED_IP) dedicated(a, loc, tech).firstOrNull() ?: throw IOException("Your Dedicated IP isn't in ${loc.label}")
@@ -92,7 +100,7 @@ object Nord : Provider {
      */
     internal fun Server.refreshed(place: NordApi.Place?): Server = place?.let { l ->
         l.servers.firstOrNull { it.host == host }
-            ?: throw if (host in l.named) IOException("NordVPN sent details for $name this phone can't use. Try again later.") else NoLongerOffered(this)
+            ?: throw if (host in l.named) IOException("NordVPN sent details for $name this phone can't use. Try again later.") else NoLongerOffered(this, " in this server group")
     } ?: this
 
     /** Country codes that have servers in a specialty [group] (P2P, Double VPN, Onion…). */

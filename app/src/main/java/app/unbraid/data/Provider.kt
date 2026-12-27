@@ -28,7 +28,7 @@ class DeviceLeftTaken(message: String) : app.unbraid.vpn.Fail(message)
 class Unsupported(message: String) : app.unbraid.vpn.Fail(message)
 
 /** The provider's list was read and no longer has a pinned server: final, so no older copy of it is used instead. */
-class NoLongerOffered(server: Server) : app.unbraid.vpn.Fail("${server.name} is no longer offered. Pick another server")
+class NoLongerOffered(server: Server, where: String = "") : app.unbraid.vpn.Fail("${server.name} is no longer offered$where. Pick another server")
 
 /** This pinned server as [list] (the provider's current one) has it; as saved when there is no list; gone if it lacks it. */
 fun Server.asListed(list: List<Server>?) = list?.let { l -> l.firstOrNull { it.host == host } ?: throw NoLongerOffered(this) } ?: this

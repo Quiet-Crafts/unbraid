@@ -116,7 +116,12 @@ object LinkPicker {
 
     // Include the city for restored PIA pins too.
     fun cacheKey(r: Route) = "${r.loc.provider}|${r.loc.copy(pinned = null)}|${r.loc.pinned?.let(::pinId).orEmpty()}" +
-        if (r.loc.provider == "pia" && r.loc.pinned != null) "|${r.loc.pinned.city}" else ""
+        when {
+            r.loc.provider == "pia" && r.loc.pinned != null -> "|${r.loc.pinned.city}"
+            // Use a confirmed tunnel for this group while the list is unavailable.
+            app.unbraid.data.Nord.needsGroupCheck(r.loc) -> "|group"
+            else -> ""
+        }
 
     /** Automatic tries WireGuard again on each network. Keep the last TCP profile through that attempt. */
     private fun transportKey(r: Route, tcp: Boolean) =
@@ -135,7 +140,7 @@ object LinkPicker {
     /** A pinned server no longer offered, for its protocol: Nord's lists differ by protocol, so one list without it rules out only routes on it. */
     fun goneKey(l: app.unbraid.data.Location) = l.pinned?.let {
         val mode = when {
-            l.provider == "nord" -> app.unbraid.data.Nord.tech(l)
+            l.provider == "nord" -> app.unbraid.data.Nord.tech(l) + "|" + (l.group ?: "legacy_standard")
             l.isProton && l.group == app.unbraid.data.PROTON_DIRECT -> app.unbraid.data.PROTON_DIRECT
             else -> l.protocol.orEmpty()
         }
@@ -479,7 +484,11 @@ object LinkPicker {
             val cached = saved(r, last)?.takeIf { trusted(it, r, accounts, providers) && (it as? WgLink)?.hopEntry == null }
             // A cached tunnel at an address that can't be used is no fallback: the user is told to pick the server again.
             if (cached != null && !Addr.usable(cached)) throw Addr.refused(cached.server.name)
-            cached ?: throw if (p is app.unbraid.data.ProtonVpn) e else if (pinned != null) Fail("${r.name}: ${pinned.name} is unreachable") else e
+            cached ?: throw when {
+                pinned == null || p is app.unbraid.data.ProtonVpn -> e
+                e is Fail && app.unbraid.data.Nord.needsGroupCheck(loc) -> e
+                else -> Fail("${r.name}: ${pinned.name} is unreachable")
+            }
         }
         if (pinned != null) return l
         if ("${p.id}|${serverId(l.server)}" !in used) return suited(p, r, l)

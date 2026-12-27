@@ -148,6 +148,9 @@ internal fun ticked(current: Location?, l: Location) = current != null && !stale
 internal fun toSave(picked: Location) =
     picked.copy(pinned = picked.pinned?.takeIf { picked.provider != "nord" || picked.protocol != null || it.publicKey.isNotEmpty() || it.ip.isEmpty() })
 
+internal fun matchesNordGroup(saved: Location, group: String?) =
+    saved.provider != "nord" || saved.pinned == null || nordOpening(saved).first == group
+
 internal fun favouriteForPicker(saved: Location, group: String?, protocol: String?): Location {
     val source = when {
         !saved.isProton -> group
@@ -338,9 +341,9 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     }
     val query = q.trim()
     fun hit(s: String) = query.isEmpty() || s.contains(query, ignoreCase = true)
-    val ownFavs = remember(setup.favorites, provider, protonSettings, protonGroup, protonUpdates, directCountries) {
+    val ownFavs = remember(setup.favorites, provider, protonSettings, group, protonUpdates, directCountries) {
         setup.favorites.filter {
-            it.provider == provider && !stale(it) && (proton == null ||
+            it.provider == provider && !stale(it) && matchesNordGroup(it, group) && (proton == null ||
                 protonSettings?.let { account -> proton.favouriteAvailable(it, account, protonGroup) } == true)
         }.distinctBy { it.favKey() }
     }

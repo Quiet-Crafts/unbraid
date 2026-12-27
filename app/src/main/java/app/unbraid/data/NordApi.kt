@@ -84,10 +84,11 @@ object NordApi {
      * what a [Server] needs: a few hundred at most per city, some thousands for a whole large country. Without either,
      * every server: only for a pinned server whose country isn't known.
      */
-    fun inPlace(countryId: Int?, cityId: Int?, tech: String): Place {
+    fun inPlace(countryId: Int?, cityId: Int?, tech: String, group: String): Place {
         val body = get(
             "/servers?" + query(
                 *listOfNotNull(if (cityId != null) "filters[country_city_id]" to "$cityId" else countryId?.let { "filters[country_id]" to "$it" }).toTypedArray(),
+                "filters[servers_groups][identifier]" to group,
                 "filters[servers_technologies][identifier]" to tech, "limit" to "20000",
                 *listOf("name", "hostname", "station", "load", "locations.country.code", "locations.country.city.name", "technologies.identifier", "technologies.metadata")
                     .map { "fields[servers.$it]" to null }.toTypedArray(),

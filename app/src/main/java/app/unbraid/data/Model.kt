@@ -927,11 +927,17 @@ fun Location.ident() = copy(
     pinned = pinned?.let { Server(it.name, "", "", "", -1, if (provider == "pia") it.city else "", "") },
 )
 
-/** Keep the source of a Proton favourite even when two sources offer the same place. */
-internal fun Location.asFavourite() = copy(group = if (isProton) group ?: PROTON_CONFIGURED else null, protocol = null)
+/** A Nord pin belongs to its server group. A country or city can be used across groups. */
+private fun Location.favouriteGroup() = when {
+    provider == "nord" && pinned != null -> group ?: "legacy_standard"
+    isProton -> group
+    else -> null
+}
+
+internal fun Location.asFavourite() = copy(group = favouriteGroup() ?: PROTON_CONFIGURED.takeIf { isProton }, protocol = null)
 
 /** Keep unmarked favourites from older versions distinct from ones explicitly saved from the config. */
-fun Location.favKey() = ident().copy(group = group.takeIf { isProton }, protocol = null)
+fun Location.favKey() = ident().copy(group = favouriteGroup(), protocol = null)
 
 /** An id that stays the same when a provider adds or drops places, so saved routes and favourites keep matching. */
 fun stableId(key: String) = key.lowercase().hashCode() and 0x7fffffff

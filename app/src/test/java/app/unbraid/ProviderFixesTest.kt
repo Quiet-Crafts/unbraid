@@ -12,6 +12,8 @@ import app.unbraid.data.Location
 import app.unbraid.data.Mullvad
 import app.unbraid.data.Nord
 import app.unbraid.data.NordApi
+import app.unbraid.data.OvpnLink
+import app.unbraid.data.OvpnProfile
 import app.unbraid.data.Pia
 import app.unbraid.data.Proton
 import app.unbraid.data.ProtonFree
@@ -24,6 +26,9 @@ import app.unbraid.data.Surfshark
 import app.unbraid.data.Windscribe
 import app.unbraid.data.WgLink
 import app.unbraid.data.WgPeer
+import app.unbraid.data.asFavourite
+import app.unbraid.data.favKey
+import app.unbraid.ui.matchesNordGroup
 import app.unbraid.vpn.LinkPicker
 import app.unbraid.vpn.blockedText
 import app.unbraid.vpn.retryNeeded
@@ -279,6 +284,85 @@ class ProviderFixesTest {
         assertEquals(listOf("us2943.nordvpn.com", "us2944.nordvpn.com"), mine.map { it.host })
         assertEquals("Dallas", mine.first().city)
         assertEquals(key1, mine.first().publicKey)
+    }
+
+    @Test fun aConfirmedNordGroupPinCanReuseItsTunnelWhileTheListIsUnavailable() {
+        val pin = Server("Test", "test1.nordvpn.com", "203.0.113.1", "", 0)
+        val accounts = mapOf("nord" to NordApi.json.encodeToString(Nord.Account.serializer(), Nord.Account("t", priv, "u", "p")))
+        val original = Http.open
+        try {
+            for (group in Nord.openVpnOnly) {
+                val r = Route("pin", Location("nord", 153, "NL", group = group, protocol = "openvpn_udp", pinned = pin))
+                val setup = Setup(routes = listOf(r), defaultRoute = r.id)
+                fun pick(last: Map<String, app.unbraid.data.Link>) =
+                    LinkPicker.pick(setup, emptyMap(), null, emptyMap(), accounts, last) { Nord }
+                Http.open = { u ->
+                    if (u.path == "/v1/servers") FakeHttps(u, 200, """[{"name":"Test","hostname":"${pin.host}","station":"203.0.113.2"}]""")
+                    else FakeHttps(u, 200, "client\ndev tun\nremote 203.0.113.2 1194\npeer-fingerprint ${"a".repeat(64)}\n")
+                }
+                val first = pick(emptyMap())
+                assertEquals("203.0.113.2", first.links.getValue(r.id).server.ip)
+                Http.open = { u -> FakeHttps(u, 503) }
+                assertEquals(first.links, pick(first.remember).links)
+                assertTrue(pick(emptyMap()).blocked.getValue(r.id).message.orEmpty().contains("server group"))
+                Http.open = { u -> FakeHttps(u, 200, "[]") }
+                assertTrue(pick(first.remember).blocked[r.id] is app.unbraid.data.NoLongerOffered)
+            }
+        } finally { Http.open = original }
+    }
+
+    @Test fun aNordP2pPinCanUseItsSavedServerWhenTheListIsUnavailable() {
+        val pin = Server("Test", "test1.nordvpn.com", "203.0.113.1", key1, 0)
+        val loc = Location("nord", 153, "NL", group = "legacy_p2p", pinned = pin)
+        val blob = NordApi.json.encodeToString(Nord.Account.serializer(), Nord.Account("t", priv))
+        val original = Http.open
+        Http.open = { u -> FakeHttps(u, 503) }
+        try {
+            assertEquals(pin, Nord.connect(loc, blob).server)
+            Http.open = { u -> FakeHttps(u, 200, "[]") }
+            try { Nord.connect(loc, blob); fail() } catch (_: app.unbraid.data.NoLongerOffered) { }
+        } finally { Http.open = original }
+    }
+
+    @Test fun nordPinnedFavouritesUseTheGroupFilter() {
+        val pin = Server("Test", "test1.nordvpn.com", "203.0.113.1", "", 0)
+        val standard = Location("nord", 153, "NL", protocol = "openvpn_udp", pinned = pin)
+        val saved = standard.asFavourite()
+        assertTrue(matchesNordGroup(saved, null))
+        assertEquals(standard.favKey(), saved.favKey())
+        val original = Http.open
+        try {
+            for (group in Nord.openVpnOnly) {
+                val loc = standard.copy(group = group)
+                val fav = loc.asFavourite()
+                assertFalse(matchesNordGroup(saved, group))
+                assertFalse(matchesNordGroup(fav, null))
+                assertTrue(matchesNordGroup(fav, group))
+                assertTrue(saved.favKey() != fav.favKey())
+                assertTrue(LinkPicker.goneKey(standard) != LinkPicker.goneKey(loc))
+                val r = Route("pin", loc)
+                val setup = Setup(routes = listOf(r), defaultRoute = r.id)
+                val accounts = mapOf("nord" to NordApi.json.encodeToString(Nord.Account.serializer(), Nord.Account("t", priv, "u", "p")))
+                val previous = "nord|${loc.copy(pinned = null)}|${pin.ip}"
+                val cache = mapOf(previous to OvpnLink(pin, OvpnProfile("Test", "remote ${pin.ip} 1194")))
+                for (status in listOf(200, 503)) {
+                    Http.open = { u ->
+                        assertEquals("/v1/servers", u.path)
+                        assertTrue("servers_groups%5D%5Bidentifier%5D=$group" in u.query)
+                        FakeHttps(u, status, """[{"name":"Other","hostname":"other.nordvpn.com","station":"203.0.113.2"}]""")
+                    }
+                    val result = LinkPicker.pick(setup, emptyMap(), null, emptyMap(), accounts, cache) { Nord }
+                    assertTrue(result.links.isEmpty())
+                    val error = result.blocked.getValue(r.id)
+                    if (status == 200) assertTrue(error is app.unbraid.data.NoLongerOffered)
+                    else {
+                        assertFalse(error is app.unbraid.data.Unsupported)
+                        assertTrue(retryNeeded(setup, result.blocked) { false })
+                    }
+                    assertTrue(blockedText(setup, result.blocked).orEmpty().contains("server group"))
+                }
+            }
+        } finally { Http.open = original }
     }
 
     /**
