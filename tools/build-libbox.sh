@@ -25,7 +25,7 @@ go mod download github.com/ProtonMail/go-srp@v0.0.7
 # their own advisories need because the other releases require them.
 BUMPS="github.com/andybalholm/brotli@v1.2.7 github.com/go-chi/chi/v5@v5.5.0 github.com/klauspost/compress@v1.20.2
 github.com/pion/dtls/v3@v3.1.14 github.com/pion/stun/v3@v3.1.5 github.com/pkg/sftp@v1.13.13 golang.org/x/crypto@v0.60.0 golang.org/x/mod@v0.42.0 golang.org/x/net@v0.64.0
-google.golang.org/grpc@v1.83.2"
+google.golang.org/grpc@v1.84.0"
 for m in $BUMPS; do go mod edit -require "$m"; done
 go mod download $BUMPS
 export GOFLAGS=-mod=mod
