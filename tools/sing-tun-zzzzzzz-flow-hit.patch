@@ -1,0 +1,19 @@
+Changes to sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de (GPL-3.0-or-later),
+made by the unbraid authors on 2026-12-27:
+Copy the packet descriptor only when calling the flow miss handler.
+
+diff --git a/flow_dispatch.go b/flow_dispatch.go
+index 07b62aa..c660746 100644
+--- a/flow_dispatch.go
++++ b/flow_dispatch.go
+@@ -279,7 +279,9 @@ func (d *ForwardDispatcher) dispatchParsed(packet []byte, parsed forwardPacket,
+ 		return false
+ 	}
+ 	if miss != nil {
+-		return miss(key, &parsed, packet)
++		// Keep the packet on the stack on hits. Only the miss callback can retain its address.
++		first := parsed
++		return miss(key, &first, packet)
+ 	}
+ 	return d.judgeAndInstall(key, &parsed, packet)
+ }
