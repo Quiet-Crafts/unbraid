@@ -6,6 +6,7 @@ import app.unbraid.data.OwnServer
 import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
+import app.unbraid.data.WgPeer
 import app.unbraid.ui.connectedHeader
 import app.unbraid.ui.connectedLabel
 import app.unbraid.ui.currentExitReport
@@ -94,6 +95,27 @@ class OwnRouteStatusTest {
         assertEquals(failed, ownFailures(down, exception, 11L))
         assertNull(defaultAlert(own.id, exception, warning, null))
         assertNull(defaultAlert(other.id, exception, ownWarning(true, other, failed, down), null))
+    }
+
+    @Test fun aWireGuardRenameKeepsTheExitAddressOnlyForTheSameTunnel() {
+        val server = Server("Old", "192.0.2.1", "", "peer", 0)
+        val renamed = server.copy(name = "New")
+        val wg = WgPeer(renamed.name, "private", listOf("10.0.0.2/32"), server.publicKey, endpoint = "${server.host}:51820", allowedIps = listOf("0.0.0.0/0"))
+        val s = Setup(routes = listOf(Route(own.id, wg = wg)), defaultRoute = own.id)
+        val vpn = VpnState(VpnState.Phase.On, engine = 2, servers = mapOf(own.id to renamed))
+        val report = ExitReport("192.0.2.10", 1L, 2, server, 11L)
+        val samples = mapOf(own.id to report)
+        assertEquals(report, currentExitReport(report, vpn, own.id, 11L, false))
+        assertEquals(samples, publishExits(samples, emptyMap(), vpn, s, 11L))
+        assertEquals(samples, publishExits(emptyMap(), samples, vpn, s, 11L))
+        assertNull(currentExitReport(report, vpn.copy(engine = 3), own.id, 11L, false))
+        assertNull(currentExitReport(report, vpn, own.id, 12L, false))
+        for (changed in listOf(renamed.copy(host = "192.0.2.2"), renamed.copy(publicKey = "other"), renamed.copy(spare = "backup"))) {
+            assertNull(currentExitReport(report, vpn.copy(servers = mapOf(own.id to changed)), own.id, 11L, false))
+        }
+        val provider = server.copy(ip = server.host)
+        val changed = vpn.copy(servers = mapOf(own.id to provider.copy(name = "New")))
+        assertNull(currentExitReport(report.copy(server = provider), changed, own.id, 11L, false))
     }
 
     @Test fun retireTheCachedAddressAndRejectALateAnswerUntilRecovery() = runBlocking {
