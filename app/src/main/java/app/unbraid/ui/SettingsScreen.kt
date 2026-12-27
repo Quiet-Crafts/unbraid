@@ -1437,9 +1437,12 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     } }
     LaunchedEffect(devicesOpen, devicesSheet) { if (devicesOpen != null && devicesSheet == null) devicesOpen = null }
     // "Send file" on a device card: the files are chosen with Android's own picker, which grants this app just those.
-    var sendSeen by remember { mutableStateOf(0L) } // the permission as it stood when the button was tapped
+    // Saved, unlike the open device: the phone may turn while the picker is open. The id only says where the files go.
+    var sendTo by rememberSaveable { mutableStateOf<String?>(null) }
+    var sendSeen by rememberSaveable { mutableStateOf(0L) } // the permission as it stood when the button was tapped
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        val peer = devicesOpen
+        val peer = sendTo
+        sendTo = null
         if (peer != null && uris.isNotEmpty()) scope.launch {
             TaildropShare.sendPicked(context, peer, uris, sendSeen)?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
         }
@@ -1449,7 +1452,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
         val canSend = dev.id != tsDir?.self?.id && dev.canReceiveFiles && dev.online &&
             TaildropIntake.gate(Onboarding.termsOk, false, taildrop.choice, setup.home.tailscale, vpn.phase, tsStored, vpn.tsState) == ShareGate.Ready
         DeviceSheet(dev, owner, canPing = vpn.phase == Phase.On && vpn.tsState == "Running" && deviceCanPing(dev, tsDir?.self?.id),
-            sendFile = if (canSend) { { sendSeen = ui.taildropGeneration(); context.openSystemScreen(NO_FILE_PICKER) { pickFiles.launch(arrayOf("*/*")) } } } else null) { devicesOpen = null }
+            sendFile = if (canSend) { { sendTo = dev.id; sendSeen = ui.taildropGeneration(); context.openSystemScreen(NO_FILE_PICKER) { pickFiles.launch(arrayOf("*/*")) } } } else null) { devicesOpen = null }
     }
     nbOpen?.let { id ->
         val dev = nbDir?.let { d -> (listOfNotNull(d.self) + d.owners.flatMap { it.devices }).firstOrNull { it.id == id } }
