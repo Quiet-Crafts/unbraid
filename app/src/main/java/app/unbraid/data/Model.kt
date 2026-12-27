@@ -797,16 +797,24 @@ data class Setup(
     val tailscale get() = home.tailscale || tsExit != null
     /** The NetBird exit node in use, if any active route goes out through one (NetBird uses one at a time). */
     val nbExit get() = activeRoutes.firstNotNullOfOrNull { it.nbExit }
-    /** One NetBird exit per profile. An exit with a Via stays blocked until the Via is cleared. */
-    internal fun conflictingNbExits(old: Setup): Boolean {
-        if (routes.none { it.nbExit != null } || routes.mapNotNull { it.nbExit }.distinct().size <= 1) return false
-        fun Setup.clash(name: String?): Boolean {
+    /**
+     * The network, if any, whose exit nodes a change from [old] would newly set against each other in a profile: Tailscale
+     * and NetBird use one at a time. A clash already held stays editable (renamed, copied, narrowed); the engine blocks its
+     * second node. An exit with a Via stays blocked until the Via is cleared, so it doesn't count.
+     */
+    internal fun newExitClash(old: Setup): String? = listOf<Pair<String, (Route) -> String?>>("Tailscale" to { it.tsExit }, "NetBird" to { it.nbExit })
+        .firstOrNull { (_, node) ->
+            if (routes.mapNotNull(node).distinct().size <= 1) return@firstOrNull false
             // A speed test brings up extra routes only in the setup in use.
-            val s = if (name == profile) this else viewAs(name).copy(testing = emptySet())
-            return s.activeRoutes.filter { it.via == null }.mapNotNull { it.nbExit }.distinct().size > 1
-        }
-        return (listOf(profile) + profiles.map { it.name }).distinct().any { name -> clash(name) && !old.clash(name) }
-    }
+            fun Setup.exits(name: String?) = (if (name == profile) this else viewAs(name).copy(testing = emptySet()))
+                .activeRoutes.filter { it.via == null }.mapNotNull(node).toSet()
+            val before = (listOf(old.profile) + old.profiles.map { it.name }).distinct()
+            (listOf(profile) + profiles.map { it.name }).distinct().any { name ->
+                val mine = exits(name)
+                // A renamed or copied profile has no namesake before: any earlier profile may vouch for it.
+                mine.size > 1 && (if (name in before) listOf(name) else before).none { old.exits(it).containsAll(mine) }
+            }
+        }?.first
     /** NetBird runs for its peers and networks or for an exit-node route, once it can sign in. */
     val netbird get() = (home.netbird || nbExit != null) && home.netbirdReady
     /** Nothing goes through a VPN (Direct default, no app on a route, no home tunnel): running protects nothing. */
