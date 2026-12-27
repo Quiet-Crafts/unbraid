@@ -13,6 +13,7 @@ import app.unbraid.data.Sites
 import app.unbraid.data.VERSION
 import app.unbraid.data.WgLink
 import app.unbraid.ui.siteHint
+import app.unbraid.ui.siteSearch
 import app.unbraid.ui.siteState
 import app.unbraid.ui.sitesBy
 import app.unbraid.ui.summary
@@ -112,6 +113,31 @@ class SitesStateTest {
         assertEquals(mapOf("x.example.org" to BLOCK, "example.org" to "it"), Sites.applied(base.copy(sites = mapOf("x.example.org" to BLOCK, "example.org" to "it"))))
         // Only a name under it: "notexample.com" is not.
         assertEquals("Italy", siteState(base.copy(sites = mapOf("example.com" to BLOCK, "notexample.com" to "it")), "notexample.com"))
+    }
+
+    @Test fun websiteSearchPutsOnlyTheClosestParentBeforeOrdinaryHits() {
+        val s = base.copy(sites = mapOf("bank.example" to BLOCK, "pay.bank.example" to "it", "extra.login.pay.bank.example" to DIRECT))
+        val query = "login.pay.bank.example"
+        val (parent, rows) = siteSearch(s, query, null)
+        assertEquals("pay.bank.example", parent)
+        assertEquals(listOf("pay.bank.example", "extra.login.pay.bank.example"), rows)
+        assertEquals("Italy", siteState(s, rows.first()))
+        assertEquals("pay.bank.example" to listOf("pay.bank.example"), siteSearch(s, query, "it"))
+        // Neither a hidden parent nor an exact child on another route reveals the broader block.
+        for (host in listOf(query, "pay.bank.example")) {
+            assertEquals(null to emptyList<String>(), siteSearch(s, host, BLOCK))
+        }
+        val exact = siteSearch(s, "pay.bank.example", null)
+        assertEquals(null to listOf("pay.bank.example", "extra.login.pay.bank.example"), exact)
+        assertEquals(null to listOf("pay.bank.example", "bank.example", "extra.login.pay.bank.example"), siteSearch(s, "", null))
+    }
+
+    @Test fun parentRowsKeepTheirBlockedAndInactiveStates() {
+        val s = base.copy(prefs = base.prefs.copy(lan = true), sites = mapOf("bank.example" to BLOCK, "x.fritz.box" to "it"))
+        val blocked = siteSearch(s, "login.bank.example", null).second.single()
+        val inactive = siteSearch(s, "login.x.fritz.box", null).second.single()
+        assertEquals("Blocked, no traffic", siteState(s, blocked))
+        assertEquals("Not applied: your network answers this name while Local network bypasses the VPN is on", siteState(s, inactive))
     }
 
     /** A route with no tunnel (signed out, waiting) is still in use: it waits; its website is refused, fresh or by an address from before. */

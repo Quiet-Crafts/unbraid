@@ -269,7 +269,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     val direct = apps.count { it.pkg in setup.apps && setup.apps[it.pkg] == DIRECT }
     val blocked = apps.count { setup.apps[it.pkg] == BLOCK }
     val routed = apps.count { it.pkg in setup.apps } - direct - blocked
-    val visibleSites = remember(setup, siteQ, siteFilter) { shownSites(setup, siteQ.trim(), siteFilter) }
+    val visibleSites = remember(setup, siteQ, siteFilter) { siteSearch(setup, siteQ.trim(), siteFilter).second }
     var lastSiteRoute by remember(viewing) { mutableStateOf<Pair<String, String>?>(null) }
     val openSiteRoute = openSite?.let(setup.sites::get)
 
@@ -365,7 +365,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
         },
     ) {
         if (sites) {
-            websites(ui, setup, siteRoutes, visibleSites, siteQ.trim(), siteFilter, { siteFilter = null }, openSite, { openSite = it }, outside = !lockdown && setup.apps.keys.any(setup::outside))
+            websites(ui, setup, siteRoutes, siteQ.trim(), siteFilter, { siteFilter = null }, openSite, { openSite = it }, outside = !lockdown && setup.apps.keys.any(setup::outside))
             return@Screen
         }
         if (!disclosed) item("disclose") {

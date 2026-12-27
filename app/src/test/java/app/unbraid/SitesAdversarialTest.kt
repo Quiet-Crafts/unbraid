@@ -9,6 +9,7 @@ import app.unbraid.data.VERSION
 import app.unbraid.ui.shortName
 import app.unbraid.ui.shownSites
 import app.unbraid.ui.siteError
+import app.unbraid.ui.siteSearch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -267,6 +268,22 @@ class SitesAdversarialTest {
         val s = Setup(routes = listOf(Route("it", Location("nord", 106, "IT", "Italy"))), defaultRoute = DIRECT, sites = mapOf("xn--bcher-kva.de" to "it", "example.com" to "it"), version = VERSION)
         assertEquals(listOf("xn--bcher-kva.de"), shownSites(s, "bücher", null)); assertEquals(listOf("xn--bcher-kva.de"), shownSites(s, "xn--bcher", null))
         assertEquals(listOf("example.com", "xn--bcher-kva.de"), shownSites(s, "", null).sorted())
+    }
+
+    @Test fun onlyABareHostGetsAParentAndWwwIsPartOfItsName() {
+        val s = Setup(sites = mapOf("bank.example" to DIRECT, "xn--bcher-kva.de" to DIRECT))
+        val parent = "bank.example" to listOf("bank.example")
+        assertEquals(parent, siteSearch(s, "LOGIN.Bank.Example.", null))
+        assertEquals(parent, siteSearch(s, "www.bank.example", null))
+        assertEquals(null to listOf("bank.example"), siteSearch(s, "BANK.EXAMPLE.", null))
+        assertEquals("xn--bcher-kva.de", siteSearch(s, "www.xn--bcher-kva.de", null).first)
+        for (q in listOf("notbank.example", "login.bank.example..", "bad..bank.example", "*.bank.example",
+            "https://login.bank.example", "login.bank.example/path", "login.bank.example:443", "bücher.bank.example", "www.bücher.de")) {
+            assertEquals(q, null to emptyList<String>(), siteSearch(s, q, null))
+        }
+        for (q in listOf("", "bank", "bücher", "xn--bcher", "example")) {
+            assertEquals(q, null to shownSites(s, q, null), siteSearch(s, q, null))
+        }
     }
 
     /** A long name is cut in the middle so both ends show, and a short one is left alone. */

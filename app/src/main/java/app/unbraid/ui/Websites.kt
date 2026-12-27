@@ -167,6 +167,17 @@ internal fun siteFollowIndex(
     return if (onScreen) null else at + headerItems
 }
 
+/** The parent to explain, if any, and the rows to show. A hidden closer rule must never give way to a broader one. */
+internal fun siteSearch(s: Setup, query: String, filter: String?): Pair<String?, List<String>> {
+    val host = query.removeSuffix(".").lowercase()
+    val closest = if (query.all { it.code < 128 } && Sites.stored(host)) Sites.match(host, s.sites.keys) else null
+    val hits = shownSites(s, query, filter)
+    if (closest == null || filter != null && s.sites[closest] != filter) return null to hits
+    // A trailing dot can leave even an exact match out of the substring hits.
+    val rows = if (closest in hits) hits else listOf(closest) + hits
+    return closest.takeUnless { it == host } to rows
+}
+
 /** The Websites list when nothing shows: why, and whether "Show all" brings websites back (a route filter hides them). */
 internal fun emptySites(any: Boolean, query: String, filter: String?): Pair<String, Boolean> = when {
     !any -> "No websites yet. Give one its own route in apps that pass through $APP." to false
@@ -289,11 +300,12 @@ private fun ImportSiteSheet(ui: Ui, setup: Setup, profile: String?, onDismiss: (
     }
 }
 
-/** The Websites list: [shown] of the setup's addresses, each opening the same route tiles as an app; then what a rule covers. */
+/** The Websites list: each saved address opens the same route tiles as an app. */
 internal fun LazyListScope.websites(
-    ui: Ui, setup: Setup, offered: List<Route>, shown: List<String>, query: String, filter: String?, showAll: () -> Unit,
+    ui: Ui, setup: Setup, offered: List<Route>, query: String, filter: String?, showAll: () -> Unit,
     open: String?, onOpen: (String?) -> Unit, outside: Boolean,
 ) {
+    val (parent, shown) = siteSearch(setup, query, filter)
     if (shown.isEmpty()) item("sites-empty") {
         val name = when (filter) { null -> null; DIRECT -> "Direct"; BLOCK -> "Block"; else -> setup.route(filter)?.choiceName ?: "this route" }
         val (text, all) = emptySites(setup.sites.isNotEmpty(), query, name)
@@ -302,7 +314,12 @@ internal fun LazyListScope.websites(
             if (all) Secondary("Show all", showAll)
         }
     }
-    items(shown, key = { "site:$it" }) { site -> Box(Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) { SiteRow(ui, site, setup, offered, open == site) { onOpen(site.takeIf { open != site }) } } }
+    items(shown, key = { "site:$it" }) { site ->
+        Column(Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) {
+            if (site == parent) SectionLabel("Closest saved rule")
+            SiteRow(ui, site, setup, offered, open == site) { onOpen(site.takeIf { open != site }) }
+        }
+    }
     item("sites-note") { Text(sitesNote(outside), style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) }
 }
 
