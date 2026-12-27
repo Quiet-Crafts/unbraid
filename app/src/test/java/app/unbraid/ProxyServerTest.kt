@@ -9,6 +9,7 @@ import app.unbraid.ui.proxyApps
 import app.unbraid.ui.proxyDirect
 import app.unbraid.ui.proxyLabel
 import app.unbraid.ui.proxyStatus
+import app.unbraid.ui.startWithProxy
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.Health
 import app.unbraid.vpn.VpnState
@@ -35,6 +36,22 @@ class ProxyServerTest {
         assertEquals(ProxyDirect.Grant(true, DIRECT), filtered.proxyDirect(null, app, false))
         assertTrue(filtered.copy(profiles = listOf(Profile("Other", DIRECT, apps = mapOf(app.pkg to DIRECT))))
             .proxyDirect(null, app, false) is ProxyDirect.Refuse)
+    }
+
+    @Test fun firstProxyRequiresTheExactDirectChangeShown() {
+        val fresh = newSetup()
+        val shown = fresh.proxyDirect(null, app, false)
+        assertNull(fresh.copy(sites = mapOf("example.org" to fresh.defaultRoute)).startWithProxy(server, app, false, shown))
+        assertNull(fresh.startWithProxy(server, app, true, shown))
+        assertNull(fresh.startWithProxy(server, app.copy(identity = null), false, shown))
+        assertNull(fresh.startWithProxy(server, app, false, fresh.proxyDirect(null, app, true)))
+        val filtered = fresh.copy(prefs = fresh.prefs.copy(filter = Filter(id = "quad9", directApps = true)))
+        assertNull(filtered.startWithProxy(server, app, false, shown))
+        val accepted = filtered.startWithProxy(server, app, false, filtered.proxyDirect(null, app, false))!!
+        assertEquals(mapOf(app.pkg to false), accepted.prefs.filter.apps)
+        assertTrue(accepted.outside(app.pkg))
+        assertTrue(accepted.stuckDefaults().isEmpty())
+        assertNull(Compiler.socksRouteProblem(accepted, accepted.routes.single()))
     }
 
     @Test fun udpUpdatesAllCopiesAndRejectsStaleOrUnconfirmedEnable() {

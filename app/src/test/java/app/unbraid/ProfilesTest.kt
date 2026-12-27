@@ -12,6 +12,8 @@ import app.unbraid.data.graphemes
 import app.unbraid.data.newSetup
 import app.unbraid.data.restoredFrom
 import app.unbraid.data.takeGraphemes
+import app.unbraid.ui.ImportDraft
+import app.unbraid.ui.firstProxy
 import app.unbraid.ui.nbReplacements
 import app.unbraid.ui.nbNode
 import app.unbraid.ui.profileMoves
@@ -211,6 +213,15 @@ class ProfilesTest {
         val kept = here.restoredFrom(base, app.unbraid.data.BEFORE_RESTORE, 0)!!
         assertEquals(listOf(server), kept.servers)
         assertEquals(listOf(app.unbraid.data.BEFORE_RESTORE), kept.profiles.map { p -> p.name })
+    }
+
+    @Test fun signingOutDoesNotOfferToReplaceASavedDefaultWithAProxy() {
+        val d = ImportDraft().apply { proxyTarget = "" }
+        val fresh = newSetup()
+        for (saved in listOf(Setup(), fresh.copy(defaultRoute = DIRECT), fresh.saveAs("Home"),
+            fresh.copy(servers = listOf(app.unbraid.data.OwnServer("s1"))))) {
+            assertEquals(false, d.firstProxy(saved, signedIn = false, hasAccounts = false))
+        }
     }
 
     /** A switch is done once the engine runs that exact setup in full, undone once it refused it, and waits otherwise. */

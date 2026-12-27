@@ -1300,7 +1300,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 Text("Add connection", style = Type.title, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
                 val opts = listOf(
                     Triple("Sign in to a provider", Providers.all.filter { it.id !in accounts }.take(4).joinToString(", ") { it.name } + " and more") { dialog = null; addProvider() },
-                    Triple("Proxy server", "SOCKS5, from a proxy app on this phone") { dialog = null; ui.openProxy(null) },
+                    Triple("Proxy server", PROXY_LIMIT) { dialog = null; ui.openProxy(null) },
                     Triple("Import a config file", CONFIG_FORMATS) { dialog = null; importer.file() },
                     Triple("Server link", "VLESS, Trojan or VMess · paste, open a file or scan a QR code") { dialog = null; importer.serverLink() },
                     Triple("Shadowsocks link", "Paste an ss:// access key") { dialog = null; importer.shadowsocks() },

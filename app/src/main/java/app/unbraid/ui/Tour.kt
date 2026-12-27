@@ -385,9 +385,16 @@ fun LeakSheet(alwaysOn: Boolean, lockdown: Boolean, proxy: Boolean, open: () -> 
         FlagRow(Icons.power, "Always-on VPN", "Starts $APP when the phone starts", true)
         FlagRow(Icons.block, "Block connections without VPN", "Apps can't go online without $APP", true)
     }
-    InfoSheet(Icons.shield, "One more step", "Stay protected when $APP is off", "Open Android settings", open, later, foot = VPN_SCOPE, actionIcon = Icons.external) {
-        Text("Right now apps use your normal connection before $APP connects, while it's paused and if it stops. " + if (proxy) "Always-on VPN starts $APP again." else "Android can block that.", style = Type.sub.copy(fontSize = 15.sp, lineHeight = 22.sp), color = Ink.dim)
-        listOf("In Android's VPN settings, tap the gear next to $APP.", if (proxy) "Turn on Always-on VPN. Leave Block connections without VPN off: a proxy server can't be used with it." else "Turn on Always-on VPN, then Block connections without VPN.").forEachIndexed { i, t ->
+    if (proxy && lockdown) return InfoSheet(
+        Icons.block, "Android blocking is on", "Local proxies can't work", "Close", done, done, later = null,
+    ) {
+        Text("To keep blocking on, choose routes without local proxies.", style = Type.sub, color = Ink.dim)
+    }
+    InfoSheet(Icons.shield, "One more step", if (proxy) "Restart $APP automatically" else "Stay protected when $APP is off", "Open Android settings", open, later, foot = VPN_SCOPE, actionIcon = Icons.external) {
+        Text(if (proxy) "Always-on restarts $APP. Without blocking, apps can still go online while it's off."
+            else "Right now apps use your normal connection before $APP connects, while it's paused and if it stops. Android can block that.",
+            style = Type.sub.copy(fontSize = 15.sp, lineHeight = 22.sp), color = Ink.dim)
+        listOf("In Android's VPN settings, tap the gear next to $APP.", if (proxy) "Turn on Always-on VPN." else "Turn on Always-on VPN, then Block connections without VPN.").forEachIndexed { i, t ->
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Box(Modifier.size(24.dp).border(1.5.dp, Ink.dim, CircleShape), Alignment.Center) { Text("${i + 1}", style = Type.code, color = Ink.text) }
                 Text(t, style = Type.sub.copy(fontSize = 15.sp, lineHeight = 22.sp), color = Ink.text)
@@ -395,7 +402,7 @@ fun LeakSheet(alwaysOn: Boolean, lockdown: Boolean, proxy: Boolean, open: () -> 
         }
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Ink.surfaceTop).padding(horizontal = 14.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Icon(Icons.block, null, Modifier.size(20.dp), tint = Ink.accent)
-            Text(if (proxy) "The catch: without blocking, apps use your normal connection whenever $APP is off, paused or stops." else "The catch: ${LEAK_TRADEOFF.replaceFirstChar { it.lowercase() }}", style = Type.sub, color = Ink.text)
+            Text(if (proxy) "To keep Android blocking, choose a route without a local proxy." else "The catch: ${LEAK_TRADEOFF.replaceFirstChar { it.lowercase() }}", style = Type.sub, color = Ink.text)
         }
         var asking by rememberSaveable { mutableStateOf(false) }
         Secondary("Don't remind me again", { asking = true }, Modifier.padding(start = 0.dp), color = Ink.dim)

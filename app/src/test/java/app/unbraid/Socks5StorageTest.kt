@@ -1,5 +1,6 @@
 package app.unbraid
 
+import app.unbraid.data.AppIdentity
 import app.unbraid.data.Backup
 import app.unbraid.data.DIRECT
 import app.unbraid.data.OwnServer
@@ -12,6 +13,9 @@ import app.unbraid.data.Store
 import app.unbraid.data.newSetup
 import app.unbraid.data.refilled
 import app.unbraid.data.restoredFrom
+import app.unbraid.ui.AppInfo
+import app.unbraid.ui.proxyDirect
+import app.unbraid.ui.startWithProxy
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -79,6 +83,27 @@ class Socks5StorageTest {
             val forged = bytes.toString(Charsets.UTF_8).replace("\"version\":8", "\"version\":7")
             assertThrows(Backup.Failed::class.java) { Backup.read(forged.toByteArray()) }
         }
+    }
+
+    @Test fun firstProxyAndItsDirectHelperAreSavedInOneEdit() {
+        val dir = tmp.newFolder()
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val store = Store(dir) { key }
+        val helper = AppInfo(proxy.packageName, proxy.name, false, 1, AppIdentity(proxy.identity, emptySet()))
+        val starter = store.setup.value
+        val shown = starter.proxyDirect(null, helper, false)
+        val accepted = mutableListOf<Setup>()
+        store.onSetupAccepted = { _, next -> accepted += next }
+        assertTrue(store.update { it.startWithProxy(server, helper, false, shown)!! })
+        val saved = Store(dir) { key }.setup.value
+        assertEquals(accepted.single().routes, saved.routes)
+        assertEquals(starter.defaultRoute, saved.defaultRoute)
+        assertEquals(Route(saved.defaultRoute, own = server.id, socks5 = proxy), saved.routes.single())
+        assertEquals(server, saved.servers.single())
+        assertEquals(mapOf(helper.pkg to DIRECT), saved.apps)
+        assertEquals(mapOf(helper.pkg to proxy.identity), saved.appSigners)
+        assertEquals(9, saved.stamped.version)
+        assertFalse(saved.untouched)
     }
 
     @Test fun creatingOrAssigningALocalProxyNeverTakesTheDefault() {

@@ -25,7 +25,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -41,6 +43,8 @@ import app.unbraid.data.OwnServer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+internal const val PROXY_LIMIT = "SOCKS5 on this phone. Incompatible with Android’s ‘Block connections without VPN’."
 
 /** Adds, edits or confirms a proxy server as a provider is signed in to: choose its app, then its details. */
 @Composable
@@ -133,10 +137,19 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
     val helper = ui.apps.collectAsStateWithLifecycle().value.proxyLabel(app.pkg)
     val setup by ui.setup.collectAsStateWithLifecycle()
     val accounts by ui.accounts.collectAsStateWithLifecycle()
+    val signedIn by ui.signedIn.collectAsStateWithLifecycle()
     val lockdown = ui.vpn.collectAsStateWithLifecycle().value.lockdown
     val context = LocalContext.current
+    val focus = LocalFocusManager.current
     val direct = remember(setup, app) { ui.proxyDirect(app) }
-    val ready = draft.port.isNotEmpty() && !draft.proxyChecking
+    val first = draft.firstProxy(setup, signedIn, accounts.isNotEmpty())
+    val disclosure = when {
+        !first -> directText(setup.viewAs(draft.proxyProfile), app.pkg, helper, direct)
+        !lockdown && direct is ProxyDirect.Grant -> "$helper will connect directly without the DNS filter. Other apps will use its proxy."
+        else -> null
+    }
+    val ready = draft.port.isNotEmpty() && !draft.proxyChecking && (!first || disclosure != null)
+    fun actionLabel(action: String) = if (disclosure == null) Modifier else Modifier.semantics { contentDescription = "$action. $disclosure" }
     val feedback = Modifier.padding(horizontal = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }
     Screen(
         overline = if (draft.refill == null) "Add proxy server" else "Proxy server", title = app.label, sub = "Enter its details",
@@ -146,7 +159,15 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
             Column(
                 Modifier.fillMaxWidth().background(Ink.ground).imePadding().navigationBarsPadding()
                     .padding(start = Gutter, end = Gutter, top = 8.dp, bottom = 16.dp),
-            ) { Primary(if (draft.proxySilent) "Try again" else "Continue", { ui.submitProxy(direct) }, enabled = ready, busy = draft.proxyChecking) }
+            ) {
+                val action = when {
+                    first && draft.proxySilent -> "Retry and use as default"
+                    first -> "Use as default"
+                    draft.proxySilent -> "Try again"
+                    else -> "Continue"
+                }
+                Primary(action, { ui.submitProxy(direct, asDefault = first) }, actionLabel(action), enabled = ready, busy = draft.proxyChecking)
+            }
         },
     ) {
         item {
@@ -156,8 +177,12 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
                 fun field(label: String, value: String, hint: String, secret: Boolean = false, numeric: Boolean = false, last: Boolean = false, set: (String) -> Unit) {
                     Text(label, style = Type.sub.copy(fontWeight = FontWeight.Medium), color = Ink.text, modifier = Modifier.padding(horizontal = 8.dp))
                     PillField(value, { set(it); draft.proxyEdited() }, label, placeholder = hint, secret = secret, numeric = numeric,
-                        imeAction = if (last) ImeAction.Done else ImeAction.Next, onDone = { if (ready) ui.submitProxy(direct) })
+                        imeAction = if (last) ImeAction.Done else ImeAction.Next,
+                        onDone = { if (first) focus.clearFocus() else if (ready) ui.submitProxy(direct, asDefault = false) })
                 }
+                disclosure?.let { Text(it, style = Type.sub, color = Ink.text, modifier = Modifier.padding(horizontal = 8.dp)) }
+                if (first && direct is ProxyDirect.Refuse)
+                    Text("⚠ $helper can't be the default because ${direct.reason}.", style = Type.sub, color = Ink.bad, modifier = feedback)
                 Text("Start the SOCKS5 proxy in ${app.label}. Leave its VPN off.", style = Type.sub, color = Ink.text, modifier = Modifier.padding(horizontal = 8.dp))
                 if (lockdown) Text("⚠ Android blocks this proxy. Choose a Shadowsocks link or a VPN file to keep blocking on.", style = Type.caption, color = Ink.bad, modifier = feedback)
                 Secondary("Paste SOCKS5 link", { ui.pasteProxy() })
@@ -170,12 +195,16 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
                 if (draft.proxySilent) {
                     Text("⚠ Nothing answers on port ${draft.port}. Start the proxy in ${app.label}, or check the port.", style = Type.caption, color = Ink.bad, modifier = feedback)
                     context.packageManager.getLaunchIntentForPackage(app.pkg)?.let { open -> Secondary("Open ${app.label}", { runCatching { context.startActivity(open) } }) }
-                    Secondary("Save without checking", { ui.submitProxy(direct, check = false) }, color = Ink.dim)
+                    if (ready && !first) {
+                        val action = "Save without checking"
+                        Secondary(action, { ui.submitProxy(direct, asDefault = false, check = false) }, actionLabel(action), color = Ink.dim)
+                    }
                 }
                 Text("This only checks if the port answers. Your login is used when you connect.", style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp))
-                Text(directText(setup.viewAs(draft.proxyProfile), app.pkg, helper, direct),
-                    style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp))
-                if (setup.untouched && accounts.isEmpty()) {
+                if (first && disclosure != null) {
+                    Text("UDP is off. Some calls and video may fail. You can't use this proxy for website routes or with Android's Block connections without VPN.",
+                        style = Type.sub, color = Ink.dim)
+                } else if (!first && setup.untouched && accounts.isEmpty()) {
                     Text("On a new setup, also choose a default in Routes for your other apps.",
                         style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp))
                 }

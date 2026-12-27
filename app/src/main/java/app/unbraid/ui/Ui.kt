@@ -255,6 +255,18 @@ private fun nextHue(s: Setup) = (0..6).firstOrNull { h -> s.routes.none { it.hue
 
 private fun Setup.blankRoute(id: String) = route(id)?.copy(loc = Location(), wg = null, ovpn = null, ss = null, relay = null, socks5 = null, tsExit = null, tsName = null, nbExit = null, nbName = null, own = null, keyless = false) ?: Route(id, hue = nextHue(this))
 
+/** Only the signed-out chooser on a new install. The route picker also uses an empty target. */
+internal fun ImportDraft.firstProxy(s: Setup, signedIn: Boolean, hasAccounts: Boolean) =
+    !signedIn && !hasAccounts && proxyTarget == "" && proxyRefill == null && proxyProfile == null && s.servers.isEmpty() && s.untouched
+
+/** Replace the starter route in the same edit that puts the helper on Direct. */
+internal fun Setup.startWithProxy(server: OwnServer, app: AppInfo, sharedUid: Boolean, shown: ProxyDirect): Setup? {
+    val identity = app.identity ?: return null
+    if (!untouched || shown !is ProxyDirect.Grant || proxyDirect(null, app, sharedUid) != shown) return null
+    val route = blankRoute(defaultRoute).copy(own = server.id, socks5 = server.socks5)
+    return copy(servers = servers + server).goingDirect(null, app.pkg, identity).copy(routes = listOf(route))
+}
+
 /** Whether anything but profile [d] uses route [id]: the setup in use or another profile, also as the entry of one of its routes. */
 internal fun Setup.sharedRoute(d: String?, id: String): Boolean {
     val others = saved.filter { it.name != (d ?: profile) }.flatMap { it.own }.toSet()
@@ -1446,8 +1458,8 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** What saving the open proxy page does to its app's own route. */
     internal fun proxyDirect(app: AppInfo) = setup.value.proxyDirect(importDraft.proxyProfile, app, sharesUid(app.pkg))
 
-    /** Checks and saves the open proxy page; without [check] the port isn't tried first. */
-    internal fun submitProxy(shown: ProxyDirect, check: Boolean = true) {
+    /** The first default always needs a listening port. Later saves can skip the check. */
+    internal fun submitProxy(shown: ProxyDirect, asDefault: Boolean, check: Boolean = true) {
         val d = importDraft
         val app = d.proxyApp ?: return
         if (d.proxyChecking) return
@@ -1462,7 +1474,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
                     ?: throw IllegalStateException("The proxy app changed. Choose it again.")
                 require(old?.socks5?.let { (it.needsConfirmation || old.keyless) && it.authRequired } != true || user.isNotEmpty()) { "Enter this proxy server's username and password again." }
                 val proxy = Socks5Profile(name, "127.0.0.1", port, app.pkg, signer.current, user, pass).checked()
-                signer to proxy.takeIf { !check || accepts(port) }
+                signer to proxy.takeIf { (!check && !asDefault) || accepts(port) }
             } }) { r ->
                 d.proxyChecking = false
                 try {
@@ -1476,6 +1488,14 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
                     val server = OwnServer(id, socks5 = proxy)
                     var refused: String? = null
                     val saved = store.update { s ->
+                        if (asDefault) {
+                            if (s.profile != live || !d.firstProxy(s, signedIn.value, accounts.value.isNotEmpty()))
+                                throw IllegalStateException("Your routes changed. Choose a connection again.")
+                            val first = s.startWithProxy(server, app.copy(identity = signer), sharesUid(app.pkg), shown)
+                                ?: throw IllegalStateException("The proxy app can't go Direct as shown. Choose it again.")
+                            if (strands(s, first)) throw IllegalStateException(refusal.value.also { refusal.value = null })
+                            return@update first
+                        }
                         val next = if (s.profile != live) null else if (old != null) s.refilled(id, server, old) else if (target == null || s.allowsLocalProxy(target, app.pkg)) s.copy(servers = s.servers + server) else null
                         refused = if (next != null) null else if (s.profile != live) moved else if (old != null) "That server changed or was removed. Open its settings again." else "A proxy server can't be used there any more."
                         // Only what the page said: anything else leaves the app's route as it is.
@@ -1486,7 +1506,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
                     refused?.let { throw IllegalStateException(it) }
                     _signedIn.value = true
                     var landed = target // not the default after all: its own page instead, with the reason
-                    if (old == null) setup.value.importFor(target, alone = store.accounts.value.isEmpty() && draft == null)?.let { to ->
+                    if (old == null && !asDefault) setup.value.importFor(target, alone = store.accounts.value.isEmpty() && draft == null)?.let { to ->
                         useServer(to, server).let { route -> if (to == "default" && (route.isEmpty() || !setDefault(route))) landed = null }
                     }
                     if (saved) {

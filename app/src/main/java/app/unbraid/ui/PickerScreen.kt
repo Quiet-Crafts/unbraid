@@ -570,7 +570,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
             GroupRow(i, n, s.name, "SOCKS5 · $words", onClick = { useServer(s) },
                 leading = { ToneDot(tone) }, trailing = { if (route?.own == s.id) Icon(Icons.checkCircle, "Selected", tint = tint, modifier = Modifier.size(22.dp)) })
         }
-        if (add) item(key = "proxyAdd") { GroupRow(n - 1, n, "Add a proxy server", titleColor = Ink.accent, onClick = { ui.openProxy(target) }, trailing = { Icon(Icons.add, null, Modifier.size(22.dp), tint = Ink.accent) }) }
+        if (add) item(key = "proxyAdd") { GroupRow(n - 1, n, "Add a proxy server", PROXY_LIMIT, titleColor = Ink.accent, onClick = { ui.openProxy(target) }, trailing = { Icon(Icons.add, null, Modifier.size(22.dp), tint = Ink.accent) }) }
     }
 
     // NetBird exit nodes, from the running client; one at a time, like Tailscale's.

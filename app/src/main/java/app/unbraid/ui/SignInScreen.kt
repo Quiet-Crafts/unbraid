@@ -97,7 +97,7 @@ private fun Choose(ui: Ui, importFor: String, proxy: (() -> Unit)?, onImported: 
             Other("Import a config file", CONFIG_FORMATS) { importer.file() },
             Other("Shadowsocks link", "Paste an ss:// access key") { importer.shadowsocks() },
             Other("Server link", "VLESS, Trojan or VMess · paste, open a file or scan a QR code") { importer.serverLink() }.takeIf { onClose == null },
-            Other("Proxy server", "SOCKS5, from a proxy app on this phone") { proxy?.invoke() }.takeIf { proxy != null && setup.allowsLocalProxy(importFor) },
+            Other("Proxy server", PROXY_LIMIT) { proxy?.invoke() }.takeIf { proxy != null && setup.allowsLocalProxy(importFor) },
             Other("Tailscale only", "No VPN provider, just your tailnet") { ui.useTailscaleOnly() }.takeIf { onClose == null },
             Other("NetBird only", "No VPN provider, just your NetBird network") { ui.useNetbirdOnly() }.takeIf { onClose == null },
             Other("Restore a backup", "A file saved with Back up settings") { ui.backup.startRestore() }.takeIf { onClose == null },

@@ -10,9 +10,11 @@ import app.unbraid.data.Setup
 import app.unbraid.data.SsProfile
 import app.unbraid.data.WgPeer
 import app.unbraid.data.withoutSecrets
+import app.unbraid.data.newSetup
 import app.unbraid.ui.allowsLocalProxy
 import app.unbraid.ui.allowsServerLink
 import app.unbraid.ui.AppInfo
+import app.unbraid.ui.firstProxy
 import app.unbraid.ui.ImportDraft
 import app.unbraid.ui.unlessReplaced
 import kotlinx.coroutines.CompletableDeferred
@@ -146,6 +148,24 @@ class ImportDraftTest {
         assertFalse(s.copy(profiles = listOf(Profile("Travel", DIRECT, sites = mapOf("example.org" to route.id)))).allowsLocalProxy(route.id))
         assertFalse(s.copy(routes = listOf(route.copy(via = other.id), other)).allowsLocalProxy(route.id))
         assertFalse(s.copy(routes = listOf(route, other.copy(via = route.id))).allowsLocalProxy(route.id))
+    }
+
+    @Test fun firstProxyIsOfferedOnlyFromTheSignedOutChooser() {
+        val d = ImportDraft()
+        val fresh = newSetup()
+        for (target in listOf(null, "app:org.example.browser", "default", fresh.defaultRoute)) {
+            d.proxyTarget = target
+            assertFalse(d.firstProxy(fresh, signedIn = false, hasAccounts = false))
+        }
+        d.proxyTarget = ""
+        assertTrue(d.firstProxy(fresh, signedIn = false, hasAccounts = false))
+        assertFalse(d.firstProxy(fresh, signedIn = true, hasAccounts = false))
+        assertFalse(d.firstProxy(fresh, signedIn = false, hasAccounts = true))
+        d.proxyProfile = "Travel"
+        assertFalse(d.firstProxy(fresh, false, false))
+        d.proxyProfile = null
+        d.proxyRefill = OwnServer("p")
+        assertFalse(d.firstProxy(fresh, false, false))
     }
 
     @Test fun anotherProxyAppNeverGetsTheLoginTypedForTheFirst() {
