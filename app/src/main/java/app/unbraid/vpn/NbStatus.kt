@@ -83,6 +83,9 @@ data class NbStatus(
     val running get() = state == "running"
     /** Its server couldn't be reached; the engine keeps trying. */
     val retrying get() = state == "starting" && !error.isNullOrEmpty()
+
+    /** [retrying], and it won't help: the server's certificate isn't trusted. */
+    val untrusted get() = retrying && "certificate not trusted" in error.orEmpty()
     /** NetBird's network and its routed networks, for the engine's rules ([Compiler.Input.nbNets]). */
     val networks get() = Compiler.NbNets(network, routes.sorted())
     /** The DNS domain NetBird's names are under, as the device's own name shows it. */

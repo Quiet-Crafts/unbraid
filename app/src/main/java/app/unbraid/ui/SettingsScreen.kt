@@ -206,6 +206,7 @@ internal fun netbirdSub(ready: Boolean, on: Boolean, nb: app.unbraid.vpn.NbStatu
     on && nb?.state == "failed" && !nb.needsLogin -> NbSignIn.reason(nb.error.orEmpty()).let { if (it.startsWith("NetBird stopped")) it else "Couldn't connect: ${it.ifEmpty { "unknown error" }}" }
     !ready || nb?.needsLogin == true -> "Sign-in needed"
     !on -> "Connects with $APP"
+    nb?.untrusted == true -> NbSignIn.said(nb.error)
     nb?.retrying == true -> "Can't reach its server yet, trying again"
     nb?.running == true -> if (nb.management) "Connected" else "Connected · management server unreachable"
     else -> "Starting"

@@ -61,6 +61,7 @@ internal fun nbDevicesWait(ready: Boolean, phase: Phase, nb: app.unbraid.vpn.NbS
     !ready || nb?.needsLogin == true -> "Sign in to NetBird first" to false
     phase == Phase.Off || phase == Phase.Paused -> "Connect to load devices" to true
     nb?.state == "failed" -> "NetBird couldn't connect" to false
+    nb?.untrusted == true -> app.unbraid.vpn.NbSignIn.said(nb.error) to false
     nb?.retrying == true -> "NetBird can't reach its server yet, trying again" to false
     else -> "Waiting for NetBird…" to false
 }

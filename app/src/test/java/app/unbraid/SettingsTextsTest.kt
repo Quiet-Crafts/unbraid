@@ -68,6 +68,8 @@ class SettingsTextsTest {
         assertEquals("Connected", netbirdSub(true, true, runs))
         assertEquals("Connected · management server unreachable", netbirdSub(true, true, runs.copy(management = false)))
         assertEquals("Can't reach its server yet, trying again", netbirdSub(true, true, app.unbraid.vpn.NbStatus("starting", "dial tcp: timeout")))
+        assertEquals("This server's certificate isn't trusted. unbraid needs one from a public certificate authority.",
+            netbirdSub(true, true, app.unbraid.vpn.NbStatus("starting", "dial context: certificate not trusted: x509: certificate signed by unknown authority")))
         assertEquals("Couldn't connect: the server refused this setup key", netbirdSub(true, true, app.unbraid.vpn.NbStatus("failed", "login: rpc error: code = PermissionDenied desc = setup key is invalid")))
         assertEquals("NetBird stopped. Connect again.", netbirdSub(true, true, app.unbraid.vpn.NbStatus("failed", "NetBird stopped. Connect again.")))
         assertEquals("Couldn't connect: no route", netbirdSub(true, true, app.unbraid.vpn.NbStatus("failed", "no route")))
