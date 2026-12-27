@@ -351,6 +351,16 @@ class ManualTest {
         assertEquals("tls;host=a.example", Manual.parseSs("ss://$userinfo@ss.example.net:8388/?plugin=v2ray-plugin%3Btls%3Bhost%3Da.example#x").pluginOpts)
     }
 
+    @Test fun ssV2rayPluginUsesFirstMode() {
+        val link = "ss://aes-256-gcm:pw@h.example:443/?plugin=v2ray-plugin%3B"
+        for (opts in listOf("mode%3Dquic", "tls;mode=quic", "mode=hysteria2", "m%5Code=quic;mode=websocket", "mode")) {
+            rejects("WebSocket") { Manual.parseSs(link + opts) }
+        }
+        for (opts in listOf("tls", "mode=websocket;mode=quic", "path=/x\\;mode=quic", "mode\\=quic")) {
+            assertEquals(opts, Manual.parseSs(link + opts).pluginOpts)
+        }
+    }
+
     @Test fun ssSip002PlainWithPlugin() {
         val pw = java.net.URLEncoder.encode(key32, "UTF-8")
         val o = ss("ss-sip002-plain", "ss://2022-blake3-aes-256-gcm:$pw@[2001:db8::1]:443/?plugin=v2ray-plugin%3Bhost%3Dcdn.example.net%3Bpath%3D%2Fws#IPv6")

@@ -3,6 +3,7 @@ package app.unbraid
 import app.unbraid.data.AUTO_PROTOCOL
 import app.unbraid.data.AuthException
 import app.unbraid.data.AutoProtocol
+import app.unbraid.data.Backup
 import app.unbraid.data.Country
 import app.unbraid.data.DIRECT
 import app.unbraid.data.Disguise
@@ -19,6 +20,7 @@ import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
 import app.unbraid.data.SsHop
+import app.unbraid.data.SsProfile
 import app.unbraid.data.Vmess
 import app.unbraid.data.WgLink
 import app.unbraid.data.WgPeer
@@ -76,6 +78,16 @@ class LinkPickerTest {
     private val b = server("bb", "203.0.113.9")
     /** Server [a]'s tunnel, as Automatic's port steps count it ([LinkPicker.serverKey]). */
     private val ka = "fake|${a.ip}"
+
+    @Test fun unsupportedPluginModeBlocksOnlyItsOwnRoute() {
+        val ss = SsProfile("App", "h.example", 443, "aes-256-gcm", "pw", "v2ray-plugin", "mode=quic")
+        val s = setup(Route("main", ss = ss.copy(pluginOpts = "mode=websocket")), Route("other", ss = ss))
+        val restored = Backup.read(Backup.export(s, "3.9", 0)).setup
+        val result = pick(restored, Fake(listOf(a)))
+        assertEquals(setOf("main"), result.links.keys)
+        assertEquals("Use WebSocket mode for v2ray-plugin", result.blocked.getValue("other").message)
+        assertFalse(retryNeeded(restored, result.blocked) { false })
+    }
 
     @Test fun unpinnedCollisionMovesToAnotherServerByIpNotHostname() {
         val p = Fake(listOf(a, b))

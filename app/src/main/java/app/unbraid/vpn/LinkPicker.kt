@@ -9,6 +9,7 @@ import app.unbraid.data.DIRECT
 import app.unbraid.data.DnsRules
 import app.unbraid.data.Ivpn
 import app.unbraid.data.Link
+import app.unbraid.data.Manual
 import app.unbraid.data.Mullvad
 import app.unbraid.data.OvpnLink
 import app.unbraid.data.Provider
@@ -189,7 +190,10 @@ object LinkPicker {
                 r.socks5 != null -> Socks5Link(Server(r.socks5.name, "", "", "", 0))
                 r.wg != null -> WgLink(Server(r.wg.name, r.wg.endpoint.substringBeforeLast(':'), "", r.wg.publicKey, 0), r.wg)
                 r.ovpn != null -> OvpnLink(Server(r.ovpn.name, r.ovpn.name, "", "", 0), r.ovpn)
-                r.ss != null -> SsLink(Server(r.ss.name, r.ss.server, r.ss.server, "", 0), r.ss)
+                r.ss != null -> {
+                    Manual.ssModeProblem(r.ss)?.let { throw AuthException(it) }
+                    SsLink(Server(r.ss.name, r.ss.server, r.ss.server, "", 0), r.ss)
+                }
                 r.tsExit != null -> TsLink(Server(r.name, r.tsExit, "", "", 0))
                 // Signed out of NetBird: the route waits for it, as one of a provider signed out of.
                 r.nbExit != null -> if (setup.home.netbirdReady) NbLink(Server(r.name, r.nbExit, "", "", 0)) else throw AuthException("Sign in to NetBird in Settings for ${r.name}")

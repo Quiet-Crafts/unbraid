@@ -525,7 +525,12 @@ object Manual {
     }.getOrNull()
 
     /** Parses a SIP002 (`ss://base64(method:password)@host:port/?plugin=…#name`, or with plain userinfo) or legacy `ss://base64(method:password@host:port)#name` link. */
-    fun parseSs(link: String, name: String = ""): SsProfile {
+    fun parseSs(link: String, name: String = ""): SsProfile = readSs(link, name).also { p ->
+        ssModeProblem(p)?.let { throw IllegalArgumentException(it) }
+    }
+
+    // Older backups may contain modes the picker has to block. Keep those servers readable.
+    internal fun readSs(link: String, name: String): SsProfile {
         require(link.length <= MAX_SS_LINK) { "That link is too long to be a Shadowsocks key" }
         val s = link.trim()
         require(!s.startsWith("ssconf://", ignoreCase = true)) { "Dynamic ssconf:// keys aren't supported; use the ss:// key" }
@@ -583,7 +588,29 @@ object Manual {
         return SsProfile(label, host, port, method, password, pluginName, opts)
     }
 
-    /** [p] as an ss:// link that [parseSs] reads back to [p] (given its name). Every byte but letters and digits is escaped. */
+    /** SIP003 takes the first mode and treats a backslash as quoting the next character. */
+    internal fun ssModeProblem(p: SsProfile): String? {
+        if (p.plugin != "v2ray-plugin" || p.pluginOpts == null) return null
+        val part = StringBuilder()
+        var key: String? = null
+        var escaped = false
+        for (c in p.pluginOpts + ";") when {
+            escaped -> { part.append(c); escaped = false }
+            c == '\\' -> escaped = true
+            c == '=' && key == null -> { key = part.toString(); part.clear() }
+            c == ';' -> {
+                if ((key ?: part.toString()) == "mode") {
+                    return if (key != null && part.toString() == "websocket") null else "Use WebSocket mode for v2ray-plugin"
+                }
+                key = null
+                part.clear()
+            }
+            else -> part.append(c)
+        }
+        return null
+    }
+
+    /** [p] as an ss:// link that [readSs] reads back to [p] (given its name). Every byte but letters and digits is escaped. */
     fun ssLink(p: SsProfile): String {
         fun esc(v: String) = v.toByteArray().joinToString("") { b -> val c = b.toInt() and 0xff; if (c < 128 && c.toChar().isLetterOrDigit()) "${c.toChar()}" else "%%%02X".format(c) }
         val host = if (':' in p.server) "[${p.server}]" else p.server
