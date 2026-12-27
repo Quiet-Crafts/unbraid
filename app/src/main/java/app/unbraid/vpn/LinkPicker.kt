@@ -212,7 +212,7 @@ object LinkPicker {
             out[r.id] = link
         }
         // A server no longer offered is gone for every route pinned to it, not only the one that asked.
-        val gone = blocked.entries.filter { it.value is app.unbraid.data.NoLongerOffered }.mapNotNull { (id, e) -> setup.route(id)?.loc?.let(::goneKey)?.let { it to e } }.toMap()
+        val gone = blocked.entries.filter { it.value is app.unbraid.data.NoLongerOffered }.mapNotNull { (id, e) -> setup.route(id)?.loc?.let(::goneKey)?.let { it to e } }.toMap().toMutableMap()
         setup.activeRoutes.filter { !it.imported && it.id in out }.forEach { r -> goneKey(r.loc)?.let { gone[it] }?.let { blocked[r.id] = it; out.remove(r.id) } }
         // A provider that refused its account refuses it for every route: none of them keeps a tunnel on it.
         val refusedBy = blocked.entries.filter { it.value is AuthException }.mapNotNull { (id, e) -> setup.route(id)?.takeIf { !it.imported }?.let { it.loc.provider to e } }.toMap()
@@ -223,26 +223,33 @@ object LinkPicker {
         // The provider's own multi-hop: the exit's tunnel goes to its forwarding port at the entry's server. The entry needs
         // no tunnel of its own: its server is asked for when no app uses it. Anything missing blocks the route.
         val bases = HashMap<String, Link>() // the exits as picked, for the fallback cache: a multi-hop is never kept there
+        fun entryGone(r: Route, e: Route, x: Exception) = EntryGone("${r.name}: its entry ${e.name} is on a server that's no longer offered. Choose another for ${e.name}", x)
         setup.activeRoutes.filter { it.viaNative && it.id in out }.forEach { r ->
             try {
                 val e = setup.route(r.via!!)!!
                 val l = out[r.id] as? WgLink ?: throw Fail("${r.name}: multi-hop works for WireGuard routes only")
                 val port = l.hopPort ?: throw Fail("${r.name}: ${l.server.name} doesn't say how to reach it by multi-hop right now. Try again later, or use two tunnels")
-                val goneMsg = "${r.name}: its entry ${e.name} is on a server that's no longer offered. Choose another for ${e.name}"
                 // Found gone once, it stays gone: also while the list can't be read and the saved pin would stand in.
-                refused[e.id]?.takeIf { it is app.unbraid.data.NoLongerOffered }?.let { throw EntryGone(goneMsg, it) }
+                // Also when an app's own use of the entry found it gone just now.
+                (refused[e.id]?.takeIf { it is app.unbraid.data.NoLongerOffered } ?: goneKey(e.loc)?.let { gone[it] })?.let { throw entryGone(r, e, it) }
                 // Running as it was built ([sameHop]): built again only if the entry's own tunnel is on another server now.
                 if (l.hopEntry != null && (out[e.id] as? WgLink)?.server?.ip.let { it == null || it == l.hopEntry }) return@forEach
                 // Asked for only online: an offline pass blocks the route until then, never leaves it straight.
                 val entry = (out[e.id] as? WgLink)?.server ?: if (offline) throw Waiting() else try {
                     providers(e.loc.provider)!!.connect(e.loc, accounts[e.loc.provider]!!).server
-                } catch (x: app.unbraid.data.NoLongerOffered) { throw EntryGone(goneMsg, x) }
+                } catch (x: app.unbraid.data.NoLongerOffered) { goneKey(e.loc)?.let { gone[it] = x }; throw entryGone(r, e, x) }
                 if (entry.ip == l.server.ip) throw Fail("${r.name} and its entry are on the same server")
                 val countries = listOf(entry.country.ifEmpty { e.loc.countryCode.orEmpty() }, l.server.country.ifEmpty { r.loc.countryCode.orEmpty() })
                 if (countries.any { it.isEmpty() } || countries[0].equals(countries[1], true)) throw Fail("${r.name} and its entry must be in two different countries. Pick servers in two countries")
                 bases[r.id] = l
                 out[r.id] = l.copy(peer = l.peer.copy(endpoint = "${entry.ip}:$port"), hopEntry = entry.ip)
             } catch (x: Exception) { if (x is AuthException) throw x; out.remove(r.id); blocked[r.id] = x }
+        }
+        // An entry found gone just now is gone for every route on its server, also those settled before it was asked for.
+        setup.activeRoutes.filter { !it.imported && it.id in out }.forEach { r ->
+            val entry = setup.route(r.via)?.takeIf { r.viaNative }
+            val why = goneKey(r.loc)?.let { gone[it] } ?: entry?.let { e -> goneKey(e.loc)?.let { gone[it] }?.let { entryGone(r, e, it) } }
+            if (why != null) { out.remove(r.id); blocked[r.id] = why }
         }
         shareRunningShadowsocks(setup, keep, out)
         // A tunnel that would clash with another one's identity is blocked, never started beside it. Checked on the ports

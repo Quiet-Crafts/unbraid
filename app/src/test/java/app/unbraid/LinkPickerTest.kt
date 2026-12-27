@@ -55,6 +55,11 @@ class LinkPickerTest {
         override fun trusts(link: Link, account: String) = trusted
     }
 
+    private fun ivpn(answer: (Location) -> Link) = object : Provider by Fake(listOf(a)) {
+        override val id = "ivpn"
+        override fun connect(loc: Location, account: String): Link = answer(loc)
+    }
+
     private fun setup(vararg routes: Route) = Setup(routes = routes.toList(), defaultRoute = routes[0].id, apps = routes.drop(1).associate { "app.${it.id}" to it.id })
     private fun pick(s: Setup, p: Fake, last: Map<String, Link> = emptyMap()) =
         LinkPicker.pick(s, emptyMap(), null, emptyMap(), mapOf("fake" to "acc"), last) { if (it == "fake") p else null }
@@ -417,6 +422,40 @@ class LinkPickerTest {
         assertEquals(fresh, a.asListed(listOf(fresh)))
         assertEquals(a, a.asListed(null))
         try { a.asListed(listOf(b.copy(host = "elsewhere.example"))); fail() } catch (e: app.unbraid.data.NoLongerOffered) {}
+    }
+
+    /** The provider's own multi-hop: when an app's own use of the entry finds its server gone, the exit running through it stops too. */
+    @Test fun multiHopUsesTheLatestEntryStatus() {
+        val exit = b.copy(host = "exit.example")
+        val p = ivpn { throw app.unbraid.data.NoLongerOffered(a) }
+        val s = Setup(routes = listOf(Route("in", Location("ivpn", countryCode = "NL", pinned = a)),
+            Route("out", Location("ivpn", countryCode = "SE", pinned = exit), via = "in", viaNative = true)), defaultRoute = "out")
+        val running = link(exit).copy(hopPort = 2049, hopEntry = a.ip)
+        val acc = mapOf("ivpn" to "acc")
+        fun next(now: Setup) = LinkPicker.pick(now, mapOf("out" to running), s, acc, acc, emptyMap()) { p }
+        assertEquals(running, next(s).links["out"]) // no app uses the entry: it runs on
+        val out = next(s.copy(apps = mapOf("app" to "in")))
+        assertTrue(out.blocked.getValue("in") is app.unbraid.data.NoLongerOffered)
+        assertTrue(out.blocked.getValue("out") is LinkPicker.EntryGone)
+    }
+
+    /** A second exit that finds the shared entry gone stops the one already running through it, whichever is listed first. */
+    @Test fun sharedEntriesUseOneStatusPerPass() {
+        val one = b.copy(host = "one.example")
+        val two = Server("two", "two.example", "203.0.113.10", "pub2", 0)
+        val p = ivpn { if (it.pinned == a) throw app.unbraid.data.NoLongerOffered(a) else link(it.pinned!!).copy(hopPort = 2050) }
+        val entry = Route("in", Location("ivpn", countryCode = "NL", pinned = a))
+        val x = Route("x", Location("ivpn", countryCode = "SE", pinned = one), via = "in", viaNative = true)
+        val y = Route("y", Location("ivpn", countryCode = "DE", pinned = two), via = "in", viaNative = true)
+        val running = link(one).copy(hopPort = 2049, hopEntry = a.ip)
+        val acc = mapOf("ivpn" to "acc")
+        for (order in listOf(listOf(entry, x, y), listOf(entry, y, x))) {
+            val before = Setup(routes = order, defaultRoute = "x")
+            val out = LinkPicker.pick(before.copy(apps = mapOf("app" to "y")), mapOf("x" to running), before, acc, acc, emptyMap()) { p }
+            assertTrue(out.links.isEmpty())
+            assertEquals(setOf("x", "y"), out.blocked.keys)
+            assertTrue(out.blocked.values.all { it is LinkPicker.EntryGone })
+        }
     }
 
     @Test fun onlyCachedRemovalsAndAccountRefusalsWaitForAnEdit() {
