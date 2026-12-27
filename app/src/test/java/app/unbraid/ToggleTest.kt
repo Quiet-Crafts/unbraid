@@ -1,8 +1,10 @@
 package app.unbraid
 
+import android.service.quicksettings.Tile
 import app.unbraid.ui.tailscaleSub
 import app.unbraid.vpn.Ask
 import app.unbraid.vpn.VpnState.Phase
+import app.unbraid.vpn.profileTileDescription
 import app.unbraid.vpn.vpnOn
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,6 +38,14 @@ class ToggleTest {
         assertEquals("Paused", app.unbraid.vpn.tileSubtitle(Phase.Paused, null))
         for (phase in Phase.values()) for (ask in listOf(null, Ask(1, true), Ask(1, false)))
             if (!vpnOn(phase, ask)) assertTrue(app.unbraid.vpn.tileSubtitle(phase, ask) != "On")
+    }
+
+    @Test fun profileTileAnnouncesTheActionForItsCurrentState() {
+        val use = "Activate to switch to this profile or open it in unbraid."
+        assertEquals("Not in use. $use", profileTileDescription(Tile.STATE_INACTIVE, null))
+        assertEquals("In use. Activating pauses the VPN for 15 minutes.", profileTileDescription(Tile.STATE_ACTIVE, "In use"))
+        assertEquals("Disconnecting. $use", profileTileDescription(Tile.STATE_INACTIVE, "Disconnecting"))
+        assertEquals("Unavailable", profileTileDescription(Tile.STATE_UNAVAILABLE, null))
     }
 
     /** Tailscale's states read as what they are; no status yet while connected is starting, not idle. */

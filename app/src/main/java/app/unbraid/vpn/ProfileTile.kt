@@ -106,6 +106,15 @@ abstract class LiveTile<T>(private val changes: () -> Flow<T>) : TileService() {
     }
 }
 
+private const val PAUSE_MINUTES = 15
+
+/** Android needs the state and action spelled out for a profile tile. */
+internal fun profileTileDescription(state: Int, subtitle: CharSequence?) = when (state) {
+    QsTile.STATE_UNAVAILABLE -> "Unavailable"
+    QsTile.STATE_ACTIVE -> "In use. Activating pauses the VPN for $PAUSE_MINUTES minutes."
+    else -> "${subtitle ?: "Not in use"}. Activate to switch to this profile or open it in unbraid."
+}
+
 /** A tile for the profile in [slot]: shows whether it is in use, switches to it (connecting if needed), or pauses when it is. */
 abstract class ProfileTile(private val slot: Int) : LiveTile<Setup>({ combine(UnbraidVpn.state, Unbraid.store.setup, UnbraidVpn.asked) { _, s, _ -> s } }) {
     override fun render(value: Setup) {
@@ -115,6 +124,7 @@ abstract class ProfileTile(private val slot: Int) : LiveTile<Setup>({ combine(Un
             label = p?.name ?: "Profile ${slot + 1}"
             state = if (p == null) QsTile.STATE_UNAVAILABLE else if (lit) QsTile.STATE_ACTIVE else QsTile.STATE_INACTIVE
             subtitle = if (lit) "In use" else if (p != null && value.profile == p.name && stopping(UnbraidVpn.state.value.phase, UnbraidVpn.asked.value)) "Disconnecting" else null
+            stateDescription = profileTileDescription(state, subtitle)
         }
     }
 
@@ -124,7 +134,7 @@ abstract class ProfileTile(private val slot: Int) : LiveTile<Setup>({ combine(Un
         val old = Unbraid.store.setup.value
         val profile = old.profiles.getOrNull(slot) ?: return
         val name = profile.name
-        if (old.profile == name && running()) { UnbraidVpn.pause(this, 15); return }
+        if (old.profile == name && running()) { UnbraidVpn.pause(this, PAUSE_MINUTES); return }
         // Over a provider's connection limit the app asks first, and Android's VPN consent needs the app too.
         val acc = Unbraid.store.accounts.value
         // A setup in use that no profile holds is first kept as "Previous", so the switch loses nothing.

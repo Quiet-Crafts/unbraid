@@ -12,6 +12,8 @@ class Tile : LiveTile<VpnState>({ combine(UnbraidVpn.state, UnbraidVpn.asked) { 
     override fun render(value: VpnState) = updateTile {
         state = if (running(value.phase)) QsTile.STATE_ACTIVE else QsTile.STATE_INACTIVE
         subtitle = tileSubtitle(value.phase, UnbraidVpn.asked.value)
+        // Android already announces On and Off for a toggle.
+        stateDescription = subtitle.takeUnless { it == "On" || it == "Off" }
     }
 
     override fun onClick() = unlockAndRun(::toggle)
