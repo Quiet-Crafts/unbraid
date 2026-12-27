@@ -1,0 +1,80 @@
+Changes to wireguard-go v0.0.8-0.20261125120826-afd160a056dc (MIT), made by the unbraid authors on 2026-12-27:
+Keep the dummy peer local so replaced prefix tables can be collected.
+Drop this patch when the engine includes tailscale/wireguard-go 23d18d66172c.
+
+diff --git a/device/allowedips.go b/device/allowedips.go
+index e098872..a0069a6 100644
+--- a/device/allowedips.go
++++ b/device/allowedips.go
+@@ -452,9 +452,6 @@ func (peer *Peer) AllowedPeerSourceIP(src netip.Addr) bool {
+ 	return false
+ }
+ 
+-// fakePeer is a zero Peer used only as a placeholder in tries used by mkIPInCIDRsTestFunc.
+-var fakePeer Peer
+-
+ // mkIPInCIDRsTestFunc returns a function that tests whether an IP address is
+ // contained in any of the given CIDRs.
+ func mkIPInCIDRsTestFunc(cidrs []netip.Prefix) func(netip.Addr) bool {
+@@ -477,17 +474,20 @@ func mkIPInCIDRsTestFunc(cidrs []netip.Prefix) func(netip.Addr) bool {
+ 			return false
+ 		}
+ 	}
+-	// Make a trie for faster lookups. We use a dummy Peer.
++	// Make a trie for faster lookups. Use a local dummy Peer so its
++	// trieEntries and the whole trie can be collected once the returned
++	// closure is gone.
++	fakePeer := new(Peer)
+ 	var a AllowedIPs
+ 	for _, c := range cidrs {
+-		a.Insert(c, &fakePeer)
++		a.Insert(c, fakePeer)
+ 	}
+ 	return func(addr netip.Addr) bool {
+ 		switch {
+ 		case addr.Is4():
+-			return a.ipv4.lookup4(addr.As4()) == &fakePeer
++			return a.ipv4.lookup4(addr.As4()) == fakePeer
+ 		default:
+-			return a.ipv6.lookup6(addr.As16()) == &fakePeer
++			return a.ipv6.lookup6(addr.As16()) == fakePeer
+ 		}
+ 	}
+ }
+diff --git a/device/prefix_table_test.go b/device/prefix_table_test.go
+new file mode 100644
+index 0000000..fdde8d0
+--- /dev/null
++++ b/device/prefix_table_test.go
+@@ -0,0 +1,31 @@
++package device
++
++import (
++	"net/netip"
++	"runtime"
++	"testing"
++)
++
++func TestPeerReleasesReplacedPrefixTables(t *testing.T) {
++	var prefixes []netip.Prefix
++	for i := range 5 { // More than four prefixes use a trie.
++		addr := netip.AddrFrom4([4]byte{10, byte(i)})
++		prefixes = append(prefixes, netip.PrefixFrom(addr, 16))
++	}
++	live := func() int64 {
++		var m runtime.MemStats
++		runtime.GC()
++		runtime.ReadMemStats(&m)
++		return int64(m.HeapObjects)
++	}
++	p := &Peer{device: &Device{}}
++	before := live()
++	for range 1000 {
++		p.SetAllowedIPs(prefixes)
++		p.SetAllowedIPs(nil)
++	}
++	// A shared dummy peer would retain at least 5,000 nodes, plus their list entries.
++	if growth := live() - before; growth > 1000 {
++		t.Fatalf("cleared prefix tables retained %d objects", growth)
++	}
++}
