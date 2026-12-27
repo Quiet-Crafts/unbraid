@@ -229,6 +229,9 @@ private const val NB_LEFT = "Couldn't remove this phone from your NetBird networ
 /** Picking the same node again keeps the name the user gave this route. */
 internal fun Route.nbNode(exit: String, name: String) = if (nbExit == exit) this else copy(nbExit = exit, nbName = name)
 
+/** The active routes whose exit node is used: with two of one network, the second one is blocked. */
+internal fun Setup.exitsInUse() = app.unbraid.vpn.Compiler.otherNodes(this).let { blocked -> activeRoutes.filter { it.id !in blocked } }
+
 /**
  * The NetBird routes the picker says will change. A route only another profile lists stays there. One that kept a Via
  * stays blocked as an exit: it is never reused, unless it is the route being changed.
@@ -1566,7 +1569,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     }
 
     /** [tsLock] for NetBird: while a profile not in use is edited, the live route through another NetBird exit node. */
-    fun nbLock(id: String) = if (draft == null) null else setup.value.activeRoutes.firstOrNull { it.nbExit != null && it.nbExit != id }
+    fun nbLock(id: String) = if (draft == null) null else setup.value.exitsInUse().firstOrNull { it.nbExit != null && it.nbExit != id }
 
     /**
      * NetBird's saved map ([app.unbraid.data.Store.nbMap]) with the sign-in it belongs to, for while NetBird isn't running.
@@ -1723,7 +1726,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
      * While a profile not in use is edited: the live route through another Tailscale exit node, which keeps [ip] from
      * being chosen (Tailscale uses one exit node at a time, and the live one must not change before Use).
      */
-    fun tsLock(ip: String) = if (draft == null) null else setup.value.activeRoutes.firstOrNull { it.tsExit != null && it.tsExit != ip }
+    fun tsLock(ip: String) = if (draft == null) null else setup.value.exitsInUse().firstOrNull { it.tsExit != null && it.tsExit != ip }
 
     /** Shows profile [name] without using it: nothing reconnects until [useProfile]. */
     fun view(name: String?) { viewing.value = name?.takeIf { it != setup.value.profile } }

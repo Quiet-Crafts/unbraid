@@ -4,6 +4,7 @@ import app.unbraid.data.AppIdentity
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.data.Store
+import app.unbraid.ui.exitsInUse
 import app.unbraid.ui.nbReplacements
 import app.unbraid.ui.pickExit
 import javax.crypto.KeyGenerator
@@ -48,6 +49,11 @@ class RouteReuseTest {
         assertEquals("100.64.0.2" to null, ts.setup.value.route(other)?.let { it.tsExit to it.via })
         assertEquals(old, ts.setup.value.route("t"))
         nb.flush(); ts.flush()
+    }
+
+    @Test fun theBlockedOneOfTwoNodesHoldsNoOtherProfile() {
+        val s = Setup(routes = listOf(Route("x", nbExit = "1"), Route("y", nbExit = "2")), defaultRoute = "y", apps = mapOf("one" to "x"))
+        assertEquals(listOf("y"), s.exitsInUse().map { it.id })
     }
 
     @Test fun anAppStillReusesAnExitRouteWithoutAVia() {
