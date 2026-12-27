@@ -296,7 +296,8 @@ object Widgets {
         setTextViewText(R.id.tsText, if (spelled) net else if (g.nb) "NB" else if (g.hs) "HS" else "TS")
         val ts = when (g.ts) { Glance.Ts.Up -> ", $net connected"; Glance.Ts.Down -> ", $net not connected"; else -> "" }
         val routes = if (g.phase != Phase.On || g.held) "" else g.spoken
-        setContentDescription(android.R.id.background, "$APP: ${headline(g).lowercase()}$routes${g.profile?.let { ", profile $it" }.orEmpty()}$ts. Open $APP")
+        val resume = if (g.phase == Phase.Paused && g.until != 0L) ". ${status(ctx, g, short = false).first}" else ""
+        setContentDescription(android.R.id.background, "$APP: ${headline(g).lowercase()}$routes${g.profile?.let { ", profile $it" }.orEmpty()}$ts$resume. Open $APP")
         val open = open(ctx)
         setOnClickPendingIntent(android.R.id.background, open)
         val d = a.does
@@ -378,7 +379,9 @@ object Widgets {
         setTextColor(R.id.action, a.ink)
     }
 
-    private fun health(ctx: Context, g: Glance, @Suppress("UNUSED_PARAMETER") height: Int) = RemoteViews(ctx.packageName, R.layout.widget_health).apply { head(ctx, g, act(g), short = false, tag = true, spelled = true) }
+    private fun health(ctx: Context, g: Glance, @Suppress("UNUSED_PARAMETER") height: Int) = RemoteViews(ctx.packageName, R.layout.widget_health).apply {
+        head(ctx, g, act(g), short = g.phase == Phase.Paused, tag = true, spelled = true)
+    }
 
     /** Every route as a tile, three to a line: the default first, the rest reached by scrolling. A tile is as tall as the widget leaves ([height] dp). */
     private fun routes(ctx: Context, g: Glance, height: Int) = RemoteViews(ctx.packageName, R.layout.widget_routes).apply {
