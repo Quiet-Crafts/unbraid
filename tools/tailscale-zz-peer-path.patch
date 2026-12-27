@@ -1,11 +1,20 @@
 Changes to Tailscale v1.102.1-sing-box-1.14-mod.5.0.20261019070639-79c1732442a9 (BSD-3-Clause), made by the unbraid authors on 2026-12-27:
 Keep the snapshot used to skip unchanged full maps current when the relay or endpoints change.
+Retry reachability and address feedback with the release pacing so WireGuard keeps its receive loop.
 
 diff --git a/wgengine/magicsock/magicsock.go b/wgengine/magicsock/magicsock.go
-index 64be765..6cf95be 100644
+index 64be765..efbd85d 100644
 --- a/wgengine/magicsock/magicsock.go
 +++ b/wgengine/magicsock/magicsock.go
-@@ -362,9 +362,14 @@ type Conn struct {
+@@ -23,6 +23,7 @@ import (
+ 	"strings"
+ 	"sync"
+ 	"sync/atomic"
++	"syscall"
+ 	"time"
+ 
+ 	"github.com/sagernet/tailscale/control/controlknobs"
+@@ -362,9 +363,14 @@ type Conn struct {
  	// magicsock could do with any complexity reduction it can get.
  	netInfoLast *tailcfg.NetInfo
  
@@ -23,7 +32,24 @@ index 64be765..6cf95be 100644
  
  	filt               *filter.Filter     // from last SetFilter
  	relayClientEnabled bool               // whether we can allocate UDP relay endpoints on UDP relay servers or receive CallMeMaybeVia messages from peers
-@@ -3966,13 +3971,39 @@ func simpleDur(d time.Duration) time.Duration {
+@@ -1808,6 +1814,16 @@ func (c *Conn) mkReceiveFunc(ruc *RebindingUDPConn, healthItem *health.ReceiveFu
+ 				if neterror.PacketWasTruncated(err) {
+ 					continue
+ 				}
++				// A route or address can disappear during a network change.
++				// Returning this feedback to WireGuard stops the receive loop.
++				if errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EADDRNOTAVAIL) {
++					select {
++					case <-c.connCtx.Done():
++						return 0, net.ErrClosed
++					case <-time.After(100 * time.Millisecond):
++						continue
++					}
++				}
+ 				return 0, err
+ 			}
+ 
+@@ -3966,13 +3982,39 @@ func simpleDur(d time.Duration) time.Duration {
  // UpdateNetmapDelta applies the given node mutations to the connection's peer
  // state. It must be called synchronously from the caller's goroutine to ensure
  // magicsock has the current state before subsequent operations proceed.
@@ -64,7 +90,7 @@ index 64be765..6cf95be 100644
  		ep, ok := c.peerMap.endpointForNodeID(nodeID)
  		if !ok {
  			continue
-@@ -3986,6 +4017,9 @@ func (c *Conn) UpdateNetmapDelta(muts []netmap.NodeMutation) {
+@@ -3986,6 +4028,9 @@ func (c *Conn) UpdateNetmapDelta(muts []netmap.NodeMutation) {
  			ep.mu.Unlock()
  		}
  	}
@@ -76,19 +102,23 @@ index 64be765..6cf95be 100644
  	// receiving one we should infer we have switched out of the cached state.
 diff --git a/wgengine/magicsock/peer_snapshot_test.go b/wgengine/magicsock/peer_snapshot_test.go
 new file mode 100644
-index 0000000..8ce99a1
+index 0000000..ce3d6df
 --- /dev/null
 +++ b/wgengine/magicsock/peer_snapshot_test.go
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,56 @@
 +package magicsock
 +
 +import (
++	"errors"
++	"net"
 +	"net/netip"
++	"syscall"
 +	"testing"
 +	"time"
 +
 +	"github.com/sagernet/tailscale/tailcfg"
 +	"github.com/sagernet/tailscale/types/netmap"
++	"github.com/sagernet/tailscale/types/nettype"
 +)
 +
 +func TestDeltaUpdatesPeerSnapshot(t *testing.T) {
@@ -105,5 +135,30 @@ index 0000000..8ce99a1
 +	n := c.peersByID[1]
 +	if n.Equal(peer) || n.HomeDERP() != 5 || n.Endpoints().Len() != 1 || n.Endpoints().At(0) != addr {
 +		t.Fatal("stale snapshot would skip a full map restoring the original path")
++	}
++}
++
++type feedbackConn struct {
++	nettype.PacketConn
++	err error
++}
++
++func (p *feedbackConn) ReadFromUDPAddrPort([]byte) (int, netip.AddrPort, error) {
++	err := p.err
++	p.err = net.ErrClosed
++	return 0, netip.AddrPort{}, err
++}
++
++func TestReceiveDuringNetworkChange(t *testing.T) {
++	c := newConn(t.Logf)
++	c.connCtx = t.Context()
++	for _, errno := range []error{syscall.EHOSTUNREACH, syscall.ENETUNREACH, syscall.EADDRNOTAVAIL} {
++		var p nettype.PacketConn = &feedbackConn{err: &net.OpError{Op: "read", Net: "udp", Err: errno}}
++		c.pconn4.pconn = p
++		c.pconn4.pconnAtomic.Store(&p)
++		recv := c.mkReceiveFunc(&c.pconn4, nil, nil, nil, nil, nil)
++		if _, err := recv([][]byte{make([]byte, 1280)}, nil, nil); !errors.Is(err, net.ErrClosed) {
++			t.Errorf("receive loop exited on %v before socket closed", err)
++		}
 +	}
 +}
