@@ -1,13 +1,15 @@
 Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
 The second pushed DNS server gets its share of the time when the first one is silent.
 Move on to the next remote at the usual retry interval after a failed lookup.
+Build resolver lists and preferred routes from all the numbered DNS groups.
+Keep scoped resolver setup errors local to their suffixes.
 
 diff --git a/protocol/openvpn/dns_resolvers_test.go b/protocol/openvpn/dns_resolvers_test.go
 new file mode 100644
-index 0000000..0666889
+index 0000000..248c5fc
 --- /dev/null
 +++ b/protocol/openvpn/dns_resolvers_test.go
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,206 @@
 +package openvpn
 +
 +import (
@@ -15,13 +17,18 @@ index 0000000..0666889
 +	"errors"
 +	"net"
 +	"net/netip"
++	"slices"
 +	"strings"
 +	"testing"
 +	"testing/synctest"
 +	"time"
 +
 +	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
++	boxDNS "github.com/sagernet/sing-box/dns"
 +	dnsTransport "github.com/sagernet/sing-box/dns/transport"
++	"github.com/sagernet/sing-box/log"
++	ovpntransport "github.com/sagernet/sing-box/transport/openvpn"
 +	ovpn "github.com/sagernet/sing-openvpn"
 +	M "github.com/sagernet/sing/common/metadata"
 +	N "github.com/sagernet/sing/common/network"
@@ -133,8 +140,84 @@ index 0000000..0666889
 +		}
 +	})
 +}
++
++type groupDevice struct {
++	ovpntransport.Device
++	asked []string
++}
++
++func (d *groupDevice) UpdateConfiguration(ovpntransport.Configuration) error { return nil }
++
++func (d *groupDevice) DialContext(_ context.Context, _ string, dest M.Socksaddr) (net.Conn, error) {
++	d.asked = append(d.asked, dest.String())
++	return nil, errors.New("try next")
++}
++
++func TestPushedDNSGroups(t *testing.T) {
++	group := func(priority int, address string, domains ...string) ovpn.TunnelDNSServer {
++		return ovpn.TunnelDNSServer{Priority: priority, Addresses: []netip.AddrPort{netip.MustParseAddrPort(address)}, ResolveDomains: domains}
++	}
++	for _, scopedFirst := range []bool{false, true} {
++		device := new(groupDevice)
++		d := &DNSTransport{
++			TransportAdapter: boxDNS.NewTransportAdapter(C.DNSTypeOpenVPN, "test", nil),
++			ctx:              t.Context(), logger: log.NewNOPFactory().NewLogger("test"), dialer: device, acceptDefaultResolvers: true,
++		}
++		c := &ClientEndpoint{device: device, deviceStarted: true, dnsTransport: d, statusUpdated: make(chan struct{})}
++		c.state.Store(new(clientState))
++		groups := []ovpn.TunnelDNSServer{
++			group(4, "10.0.0.4:53"),
++			group(3, "10.0.0.3:53", "corp.example"),
++			group(2, "10.0.0.2:53", "corp.example"),
++			group(1, "10.0.0.1:53"),
++			group(5, "10.0.0.5:53", "lab.corp.example"),
++		}
++		if scopedFirst {
++			groups[2].Priority = 0
++		}
++		err := c.handleTunnelConfiguration(ovpn.TunnelConfigurationEvent{Configuration: ovpn.TunnelConfiguration{
++			DNSServers: groups, SearchDomains: []string{"team.corp.example"},
++		}})
++		if err != nil {
++			t.Fatal(err)
++		}
++		check := func(name string, want ...string) {
++			t.Helper()
++			device.asked = nil
++			_, err := d.Exchange(t.Context(), new(mDNS.Msg).SetQuestion(name, mDNS.TypeA))
++			if len(want) == 0 && !errors.Is(err, boxDNS.RcodeNameError) {
++				t.Errorf("%s: expected NXDOMAIN, got %v", name, err)
++			}
++			if !slices.Equal(device.asked, want) {
++				t.Errorf("scoped first %t, %s: got %v, want %v", scopedFirst, name, device.asked, want)
++			}
++		}
++		check("www.example.", "10.0.0.1:53", "10.0.0.4:53")
++		check("a.corp.example.", "10.0.0.2:53", "10.0.0.3:53")
++		check("a.team.corp.example.", "10.0.0.2:53", "10.0.0.3:53")
++		check("a.lab.corp.example.", "10.0.0.5:53")
++		state := c.state.Load()
++		if !slices.Contains(state.preferredDomains, "lab.corp.example") || !state.routeSet.Contains(netip.MustParseAddr("10.0.0.5")) {
++			t.Error("last DNS group missing from preferred routes")
++		}
++		groups[2].DNSSEC = "yes"
++		err = c.handleTunnelConfiguration(ovpn.TunnelConfigurationEvent{Configuration: ovpn.TunnelConfiguration{
++			DNSServers: []ovpn.TunnelDNSServer{groups[0], groups[2], groups[3], groups[4]}, SearchDomains: []string{"team.corp.example"},
++		}})
++		if err != nil {
++			t.Fatal(err)
++		}
++		check("www.example.", "10.0.0.1:53", "10.0.0.4:53")
++		check("corp.example.")
++		check("a.team.corp.example.")
++		check("a.lab.corp.example.", "10.0.0.5:53")
++		if d.resolverScope != nil {
++			d.resolverScope.Close()
++		}
++	}
++}
 diff --git a/protocol/openvpn/dns_transport.go b/protocol/openvpn/dns_transport.go
-index 5395222..561ea13 100644
+index 5395222..934f365 100644
 --- a/protocol/openvpn/dns_transport.go
 +++ b/protocol/openvpn/dns_transport.go
 @@ -11,6 +11,7 @@ import (
@@ -145,7 +228,107 @@ index 5395222..561ea13 100644
  
  	"github.com/sagernet/sing-box/adapter"
  	boxTLS "github.com/sagernet/sing-box/common/tls"
-@@ -393,19 +394,34 @@ func (t *DNSTransport) exchangeOnce(ctx context.Context, message *mDNS.Msg, allo
+@@ -142,37 +143,28 @@ func (t *DNSTransport) updateResolvers(configuration ovpntransport.Configuration
+ 	slices.SortFunc(servers, func(left ovpntransport.DNSServer, right ovpntransport.DNSServer) int {
+ 		return left.Priority - right.Priority
+ 	})
+-	var selectedResolvers []adapter.DNSTransport
+-	if len(servers) > 0 {
+-		server := servers[0]
+-		if server.DNSSEC == "yes" {
+-			return t.failResolverUpdate(resolverScope, E.New("DNSSEC validation is required but is not supported"))
+-		}
+-		for _, address := range server.Addresses {
+-			resolver, err := t.createResolver(server, address)
+-			if err != nil {
+-				return t.failResolverUpdate(resolverScope, err)
+-			}
+-			err = resolver.Start(adapter.StartStateStart, resolverScope)
+-			if err != nil {
++	for _, server := range servers {
++		selectedResolvers, err := t.startResolverGroup(server, resolverScope)
++		if err != nil {
++			if len(server.ResolveDomains) == 0 {
+ 				return t.failResolverUpdate(resolverScope, err)
+ 			}
+-			selectedResolvers = append(selectedResolvers, resolver)
+-		}
+-		if len(selectedResolvers) == 0 {
+-			return t.failResolverUpdate(resolverScope, E.New("DNS server ", server.Priority, " has no addresses"))
++			// Keep an empty route for each suffix with no working group.
++			t.logger.Error(E.Cause(err, "start scoped DNS group ", server.Priority))
+ 		}
+ 		if len(server.ResolveDomains) == 0 {
+-			defaultResolvers = slices.Clone(selectedResolvers)
++			defaultResolvers = append(defaultResolvers, selectedResolvers...)
+ 		} else {
+ 			for _, domain := range server.ResolveDomains {
+ 				normalizedDomain := normalizeOpenVPNDomain(domain)
+ 				if normalizedDomain != "" {
+-					routes[normalizedDomain] = slices.Clone(selectedResolvers)
++					routes[normalizedDomain] = append(routes[normalizedDomain], selectedResolvers...)
+ 				}
+ 			}
+ 		}
+-	} else {
++	}
++	selectedResolvers := defaultResolvers
++	if len(servers) == 0 {
+ 		for _, address := range configuration.DNS {
+ 			resolver := dnsTransport.NewUDPRaw(t.logger, t.TransportAdapter, t.dialer, M.SocksaddrFrom(address, 53))
+ 			err := resolver.Start(adapter.StartStateStart, resolverScope)
+@@ -204,11 +196,20 @@ func (t *DNSTransport) updateResolvers(configuration ovpntransport.Configuration
+ 			defaultResolvers = []adapter.DNSTransport{resolver}
+ 		}
+ 	}
+-	if len(searchDomains) > 0 && len(selectedResolvers) == 0 {
++	if len(searchDomains) > 0 && len(selectedResolvers) == 0 && len(servers) == 0 {
+ 		return t.failResolverUpdate(resolverScope, E.New("search domains require pushed DNS servers"))
+ 	}
++search:
+ 	for _, searchDomain := range searchDomains {
+-		routes[searchDomain] = slices.Clone(selectedResolvers)
++		// A search suffix within a group's domain uses that group.
++		for domain := range routes {
++			if openVPNDomainMatches(domain, searchDomain) {
++				continue search
++			}
++		}
++		if len(selectedResolvers) > 0 {
++			routes[searchDomain] = slices.Clone(selectedResolvers)
++		}
+ 	}
+ 
+ 	t.access.Lock()
+@@ -242,6 +243,27 @@ func (t *DNSTransport) failResolverUpdate(resolverScope *adapter.Scope, updateEr
+ 	return E.Errors(updateErr, newCloseErr, oldCloseErr)
+ }
+ 
++func (t *DNSTransport) startResolverGroup(server ovpntransport.DNSServer, scope *adapter.Scope) ([]adapter.DNSTransport, error) {
++	if server.DNSSEC == "yes" {
++		return nil, E.New("DNSSEC validation is required but is not supported")
++	}
++	if len(server.Addresses) == 0 {
++		return nil, E.New("DNS server ", server.Priority, " has no addresses")
++	}
++	var resolvers []adapter.DNSTransport
++	for _, address := range server.Addresses {
++		resolver, err := t.createResolver(server, address)
++		if err != nil {
++			return nil, err
++		}
++		if err = resolver.Start(adapter.StartStateStart, scope); err != nil {
++			return nil, err
++		}
++		resolvers = append(resolvers, resolver)
++	}
++	return resolvers, nil
++}
++
+ func (t *DNSTransport) createResolver(server ovpntransport.DNSServer, address netip.AddrPort) (adapter.DNSTransport, error) {
+ 	transportType := strings.ToLower(server.Transport)
+ 	if transportType == "" {
+@@ -393,19 +415,34 @@ func (t *DNSTransport) exchangeOnce(ctx context.Context, message *mDNS.Msg, allo
  	defaultResolvers := slices.Clone(t.defaultResolvers)
  	t.access.RUnlock()
  	if len(matchedResolvers) > 0 {
@@ -153,8 +336,9 @@ index 5395222..561ea13 100644
 +		dnsTransport.ExchangeSequential(ctx, openVPNResolverExchangers(matchedResolvers, message), openVPNAnswered, callback)
  		return
  	}
- 	if allowDefaultResolvers && len(defaultResolvers) > 0 {
+-	if allowDefaultResolvers && len(defaultResolvers) > 0 {
 -		dnsTransport.ExchangeSequential(ctx, openVPNResolverExchangers(defaultResolvers, message), nil, callback)
++	if matchedLength < 0 && allowDefaultResolvers && len(defaultResolvers) > 0 {
 +		dnsTransport.ExchangeSequential(ctx, openVPNResolverExchangers(defaultResolvers, message), openVPNAnswered, callback)
  		return
  	}
@@ -184,7 +368,7 @@ index 5395222..561ea13 100644
  		}
  	})
 diff --git a/protocol/openvpn/client.go b/protocol/openvpn/client.go
-index 65f7d8a4..2abb076e 100644
+index 65f7d8a..a084aeb 100644
 --- a/protocol/openvpn/client.go
 +++ b/protocol/openvpn/client.go
 @@ -480,7 +480,11 @@ func (c *ClientEndpoint) transportDialContextWithAddressIndex(ctx context.Contex
@@ -200,3 +384,41 @@ index 65f7d8a4..2abb076e 100644
  		}
  		if addressIndex < 0 || addressIndex >= len(destinationAddresses) {
  			return nil, ovpn.ErrRemoteAddressExhausted
+@@ -537,12 +541,8 @@ func (c *ClientEndpoint) handleTunnelConfiguration(event ovpn.TunnelConfiguratio
+ 	}
+ 	preferredDomains := slices.Clone(configuration.DNSRoutes)
+ 	preferredDomains = append(preferredDomains, configuration.SearchDomains...)
+-	if len(configuration.DNSServers) > 0 {
+-		servers := slices.Clone(configuration.DNSServers)
+-		slices.SortFunc(servers, func(left ovpntransport.DNSServer, right ovpntransport.DNSServer) int {
+-			return left.Priority - right.Priority
+-		})
+-		preferredDomains = append(preferredDomains, servers[0].ResolveDomains...)
++	for _, server := range configuration.DNSServers {
++		preferredDomains = append(preferredDomains, server.ResolveDomains...)
+ 	}
+ 	c.updateState(func(state *clientState) {
+ 		state.tunnelConfigured = true
+diff --git a/protocol/openvpn/endpoint.go b/protocol/openvpn/endpoint.go
+index 33cd43a1..218e0c5c 100644
+--- a/protocol/openvpn/endpoint.go
++++ b/protocol/openvpn/endpoint.go
+@@ -232,13 +232,11 @@ func configurationFromClientEvent(event ovpn.TunnelConfigurationEvent, logger lo
+ 	}
+ 	var dnsAddresses []netip.Addr
+ 	if len(configuration.DNSServers) > 0 {
+-		servers := slices.Clone(configuration.DNSServers)
+-		slices.SortFunc(servers, func(left ovpn.TunnelDNSServer, right ovpn.TunnelDNSServer) int {
+-			return left.Priority - right.Priority
+-		})
+-		for _, address := range servers[0].Addresses {
+-			if address.Addr().IsValid() && !slices.Contains(dnsAddresses, address.Addr()) {
+-				dnsAddresses = append(dnsAddresses, address.Addr())
++		for _, server := range configuration.DNSServers {
++			for _, address := range server.Addresses {
++				if address.Addr().IsValid() && !slices.Contains(dnsAddresses, address.Addr()) {
++					dnsAddresses = append(dnsAddresses, address.Addr())
++				}
+ 			}
+ 		}
+ 	} else {
