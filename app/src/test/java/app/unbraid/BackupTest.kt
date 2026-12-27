@@ -332,6 +332,25 @@ class BackupTest {
         }
     }
 
+    @Test fun restoredStandaloneRoutesShareOneSavedServerImmediately() {
+        val source = Setup(routes = listOf(Route("one", wg = wg), Route("two", wg = wg)), defaultRoute = "one")
+        for (keys in listOf(true, false)) {
+            val dir = tmp.newFolder()
+            val s = Store(dir) { storeKey }
+            val b = Backup.read(Backup.export(source, "", 0, keys))
+            if (keys) assertTrue(b.setup.servers.isEmpty())
+            val expected = s.setup.value
+            assertTrue(s.restore(expected, expected.restoredFrom(b.setup, null, 0, b.keys)!!) { assertTrue(it) })
+            val restored = s.setup.value
+            val server = restored.servers.single()
+            assertEquals(!keys, server.keyless)
+            if (keys) assertEquals(wg, server.wg)
+            assertEquals(listOf(server.id, server.id), restored.routes.map { it.own })
+            assertTrue(restored.routes.all { it.keyless == !keys })
+            assertEquals(restored.servers, Store(dir) { storeKey }.setup.value.servers)
+        }
+    }
+
     @Test fun restoringAnotherHomePeerClearsTrustedWifi() {
         val s = trustedStore(wg.copy(name = "LAN", allowedIps = listOf("192.168.1.0/24")))
         val other = trusted(full()).let { x -> x.copy(home = x.home.copy(wg = x.home.wg!!.copy(publicKey = "C".repeat(42) + "E="))) }

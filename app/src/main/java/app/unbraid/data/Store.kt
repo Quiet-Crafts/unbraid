@@ -394,7 +394,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         var migrating = false
         val accepted = synchronized(changing) {
             if (_unreadable.value || _setup.value !== expected) return@synchronized false
-            val next = acceptedSetup(expected, target) ?: return@synchronized false
+            val next = acceptedSetup(expected, target)?.withImportedServers() ?: return@synchronized false
             if (next != expected) synchronized(publishingRestore) {
                 val stale = choices.any { it.now.value.choice }
                 told(expected, next)

@@ -42,6 +42,8 @@ import app.unbraid.data.Location
 import app.unbraid.data.Mullvad
 import app.unbraid.data.Manual
 import app.unbraid.data.OwnServer
+import app.unbraid.data.newServerId
+import app.unbraid.data.withImportedServers
 import app.unbraid.data.refilled
 import app.unbraid.data.setProxyUdp
 import app.unbraid.data.Socks5Profile
@@ -1279,22 +1281,6 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     // ---- own servers ----
 
-    /** Before saved servers existed, an imported config lived only in its route: save each one once and link it. */
-    private fun saveImportedServers() {
-        if (setup.value.routes.none { (it.wg != null || it.ovpn != null || it.ss != null) && it.own == null }) return
-        store.edit { s ->
-            var servers = s.servers
-            s.copy(routes = s.routes.map { r ->
-                if ((r.wg == null && r.ovpn == null && r.ss == null) || r.own != null) return@map r
-                val o = servers.firstOrNull { it.wg == r.wg && it.ovpn == r.ovpn && it.ss == r.ss }
-                    ?: OwnServer(newServerId(servers), r.wg, r.ovpn, r.ss).also { servers = servers + it }
-                r.copy(own = o.id)
-            }, servers = servers)
-        }
-    }
-
-    private fun newServerId(taken: List<OwnServer>) = generateSequence { "s" + java.util.UUID.randomUUID().toString().take(8) }.first { id -> taken.none { it.id == id } }
-
     /**
      * Saves one of the user's own servers; with a [target] ("" new route, "app:<pkg>" or a route id) that route uses it too, as
      * does a new route for the first import into a new install ([Setup.importFor]). False if not written.
@@ -1916,7 +1902,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     init {
         // Catalogs are multi-MB: refreshed once a day, not on every launch (the picker refreshes an empty one itself).
         store.accounts.value.keys.filterNot(store::countriesFresh).forEach(::refreshCountries)
-        saveImportedServers()
+        if (setup.value.routes.any { (it.wg != null || it.ovpn != null || it.ss != null) && it.own == null }) store.edit(Setup::withImportedServers)
         // Device slots a sign-out couldn't release, maybe because the app closed first: tried again when due.
         releasePending()
     }

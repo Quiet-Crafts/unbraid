@@ -884,6 +884,20 @@ data class Setup(
 /** The setup of a new install (or of a reset): the current format, and [Setup.pristine]. */
 fun newSetup() = Setup(version = VERSION, pristine = true)
 
+internal fun newServerId(taken: List<OwnServer>) = generateSequence { "s" + java.util.UUID.randomUUID().toString().take(8) }.first { id -> taken.none { it.id == id } }
+
+/** Before saved servers existed, an imported config lived only in its route. Link each config once on startup or restore. */
+internal fun Setup.withImportedServers(): Setup {
+    var saved = servers
+    val linked = routes.map { r ->
+        if ((r.wg == null && r.ovpn == null && r.ss == null) || r.own != null) return@map r
+        val server = saved.firstOrNull { it.wg == r.wg && it.ovpn == r.ovpn && it.ss == r.ss }
+            ?: OwnServer(newServerId(saved), r.wg, r.ovpn, r.ss).also { saved = saved + it }
+        r.copy(own = server.id)
+    }
+    return copy(routes = linked, servers = saved)
+}
+
 /** A removal refused: [name] carries the default route of the setup in use ([live]) or of the saved [profiles]. */
 data class CarriesDefault(val name: String, val live: Boolean, val profiles: List<String>) {
     /** One sentence for the screen. */
