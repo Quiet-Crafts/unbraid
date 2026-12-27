@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,6 +56,15 @@ class ImportDraft {
     var socksOpen by mutableStateOf(false)
     internal var proxyApp by mutableStateOf<AppInfo?>(null)
     var port by mutableStateOf("")
+    /** Each paste hides the password again. Editing the fields never makes a pasted draft manual. */
+    internal var proxyPastes by mutableIntStateOf(0)
+        private set
+    internal val manualProxyPassword get() = pass.takeIf { proxyPastes == 0 && it.isNotEmpty() }
+    /** Kept only until the fields change, to clear this exact clip after a successful save. */
+    internal var proxyClip: String? = null
+        private set
+    internal var proxyFeedback by mutableStateOf<String?>(null)
+        private set
     internal var proxyRefill: OwnServer? = null
     /** Where the proxy server is used once saved (null: from Settings, nowhere yet) and the profile shown when it was opened. */
     internal var proxyTarget: String? = null
@@ -116,17 +126,33 @@ class ImportDraft {
     }
 
     /** A proxy field changed: what was being checked for the old one no longer counts. */
-    internal fun proxyEdited() { generation++; proxyChecking = false; proxySilent = false; error = null }
+    internal fun resetProxyCheck() { generation++; proxyChecking = false; proxySilent = false; error = null; proxyFeedback = null }
+
+    internal fun proxyEdited() { resetProxyCheck(); proxyClip = null }
+
+    internal fun pasteProxy(text: String?): Boolean {
+        val app = proxyApp ?: return false
+        val fields = try { Manual.parseLocalSocks(text) } catch (e: IllegalArgumentException) {
+            proxyFeedback = "⚠ ${e.message}"
+            return false
+        }
+        proxyEdited()
+        port = fields.port.toString(); user = fields.username; pass = fields.password
+        proxyClip = text
+        proxyPastes++
+        proxyFeedback = "✓ Details filled for ${app.label}. " + if (user.isEmpty()) "No login in this link." else "Check the port and login."
+        return true
+    }
 
     internal fun proxyChoice(item: AppInfo) {
         // The login stays with the app it was saved or typed for.
         val (pkg, pin) = proxyApp?.let { it.pkg to it.identity?.current } ?: proxyRefill?.socks5.let { it?.packageName to it?.identity }
-        if (pkg != item.pkg || item.identity?.accepts(pin) != true) { user = ""; pass = "" }
+        if (pkg != item.pkg || item.identity?.accepts(pin) != true) { user = ""; pass = ""; proxyClip = null }
         proxyApp = item
-        proxyEdited()
+        resetProxyCheck()
     }
 
-    fun clear() { ovpn = null; user = ""; pass = ""; link = null; serverLink = null; preview = null; socksOpen = false; proxyApp = null; proxyRefill = null; proxyTarget = null; proxyProfile = null; proxyChecking = false; proxySilent = false; port = ""; wg = null; name = ""; error = null; warning = null; generation++ }
+    fun clear() { ovpn = null; user = ""; pass = ""; link = null; serverLink = null; preview = null; socksOpen = false; proxyApp = null; proxyRefill = null; proxyTarget = null; proxyProfile = null; proxyEdited(); proxyPastes = 0; port = ""; wg = null; name = ""; warning = null }
 }
 
 /**

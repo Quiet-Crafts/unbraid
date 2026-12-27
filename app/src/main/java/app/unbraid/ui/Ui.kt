@@ -839,6 +839,15 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         if (secret.isNotBlank() && cb.primaryClip?.getItemAt(0)?.text?.toString()?.trim() == secret.trim()) cb.clearPrimaryClip()
     }
 
+    /** A single plain text item, never a request to read a URI. */
+    private fun android.content.ClipboardManager.proxyText(): String? = primaryClip
+        ?.takeIf { it.itemCount == 1 && it.description.hasMimeType("text/plain") }
+        ?.getItemAt(0)?.takeIf { it.uri == null && it.intent == null && it.htmlText == null }?.text?.toString()
+
+    internal fun pasteProxy() = importDraft.pasteProxy(runCatching {
+        getApplication<Application>().getSystemService(android.content.ClipboardManager::class.java).proxyText()
+    }.getOrNull())
+
     private fun warn(text: String) = notice.update { listOfNotNull(it, text).joinToString("\n") }
 
     /** True if the provider released this phone's slot (or has nothing to release). */
@@ -1442,7 +1451,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         val d = importDraft
         val app = d.proxyApp ?: return
         if (d.proxyChecking) return
-        d.proxyEdited()
+        d.resetProxyCheck()
         d.proxyChecking = true
         val old = d.proxyRefill; val target = d.proxyTarget; val profile = d.proxyProfile; val live = d.proxyLive
         val port = d.port.toIntOrNull() ?: 0; val user = d.user; val pass = d.pass
@@ -1480,7 +1489,13 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
                     if (old == null) setup.value.importFor(target, alone = store.accounts.value.isEmpty() && draft == null)?.let { to ->
                         useServer(to, server).let { route -> if (to == "default" && (route.isEmpty() || !setDefault(route))) landed = null }
                     }
-                    if (saved && pass.isNotEmpty()) clearClipboardIf(pass)
+                    if (saved) {
+                        val clip = d.proxyClip
+                        if (clip != null) runCatching {
+                            val cb = getApplication<Application>().getSystemService(android.content.ClipboardManager::class.java)
+                            if (cb.proxyText() == clip) cb.clearPrimaryClip()
+                        } else d.manualProxyPassword?.let(::clearClipboardIf)
+                    }
                     d.clear()
                     proxySaved.value = landed to id
                 } catch (e: Exception) { d.error = problem(e) }

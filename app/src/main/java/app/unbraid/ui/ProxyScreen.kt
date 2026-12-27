@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -24,6 +25,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -46,7 +50,7 @@ fun ProxyScreen(ui: Ui) {
     val close = { draft.clear() }
     var choosing by rememberSaveable { mutableStateOf(false) }
     // Leaving the details drops a check still running: nothing is saved behind the list.
-    val choose = { draft.proxyEdited(); choosing = true }
+    val choose = { draft.resetProxyCheck(); choosing = true }
     when {
         !disclosed -> {
             Box(Modifier.fillMaxSize().background(Ink.ground))
@@ -129,9 +133,11 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
     val helper = ui.apps.collectAsStateWithLifecycle().value.proxyLabel(app.pkg)
     val setup by ui.setup.collectAsStateWithLifecycle()
     val accounts by ui.accounts.collectAsStateWithLifecycle()
+    val lockdown = ui.vpn.collectAsStateWithLifecycle().value.lockdown
     val context = LocalContext.current
     val direct = remember(setup, app) { ui.proxyDirect(app) }
     val ready = draft.port.isNotEmpty() && !draft.proxyChecking
+    val feedback = Modifier.padding(horizontal = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }
     Screen(
         overline = if (draft.refill == null) "Add proxy server" else "Proxy server", title = app.label, sub = "Enter its details",
         navigation = { IconTap(Icons.back, "Back", back) }, scrollHeader = shortScreen(),
@@ -152,20 +158,27 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
                     PillField(value, { set(it); draft.proxyEdited() }, label, placeholder = hint, secret = secret, numeric = numeric,
                         imeAction = if (last) ImeAction.Done else ImeAction.Next, onDone = { if (ready) ui.submitProxy(direct) })
                 }
+                Text("Start the SOCKS5 proxy in ${app.label}. Leave its VPN off.", style = Type.sub, color = Ink.text, modifier = Modifier.padding(horizontal = 8.dp))
+                if (lockdown) Text("⚠ Android blocks this proxy. Choose a Shadowsocks link or a VPN file to keep blocking on.", style = Type.caption, color = Ink.bad, modifier = feedback)
+                Secondary("Paste SOCKS5 link", { ui.pasteProxy() })
+                draft.proxyFeedback?.let { Text(it, style = Type.caption, color = Ink.text, modifier = feedback) }
                 field("SOCKS5 port", draft.port, "From ${app.label}'s settings", numeric = true) { draft.port = it.filter(Char::isDigit).take(5) }
                 field("Username", draft.user, "Only if ${app.label} asks for one") { draft.user = it }
-                field("Password", draft.pass, "Only if ${app.label} asks for one", secret = true, last = true) { draft.pass = it }
-                draft.error?.let { Text(it, style = Type.caption, color = Ink.bad, modifier = Modifier.padding(horizontal = 8.dp)) }
+                // A password just pasted starts hidden even if the previous one was showing.
+                key(draft.proxyPastes) { field("Password", draft.pass, "Only if ${app.label} asks for one", secret = true, last = true) { draft.pass = it } }
+                draft.error?.let { Text("⚠ $it", style = Type.caption, color = Ink.bad, modifier = feedback) }
                 if (draft.proxySilent) {
-                    Text("Nothing answers on port ${draft.port}. Start the proxy in ${app.label}, or check the port.", style = Type.caption, color = Ink.bad, modifier = Modifier.padding(horizontal = 8.dp))
+                    Text("⚠ Nothing answers on port ${draft.port}. Start the proxy in ${app.label}, or check the port.", style = Type.caption, color = Ink.bad, modifier = feedback)
                     context.packageManager.getLaunchIntentForPackage(app.pkg)?.let { open -> Secondary("Open ${app.label}", { runCatching { context.startActivity(open) } }) }
                     Secondary("Save without checking", { ui.submitProxy(direct, check = false) }, color = Ink.dim)
                 }
-                Text(
-                    "Start the SOCKS5 proxy in ${app.label}; its settings show the port. ${directText(setup.viewAs(draft.proxyProfile), app.pkg, helper, direct)} " +
-                        (if (setup.untouched && accounts.isEmpty()) "On a new setup, also choose a default in Routes for your other apps. " else "") + "Stored encrypted on this phone.",
-                    style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp),
-                )
+                Text("This only checks if the port answers. Your login is used when you connect.", style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp))
+                Text(directText(setup.viewAs(draft.proxyProfile), app.pkg, helper, direct),
+                    style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp))
+                if (setup.untouched && accounts.isEmpty()) {
+                    Text("On a new setup, also choose a default in Routes for your other apps.",
+                        style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp))
+                }
             }
         }
     }

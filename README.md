@@ -374,12 +374,14 @@ whose chosen route no longer exists is blocked rather than sent out over your no
 
 ### Can I use a proxy app like v2RayTun?
 
-Yes, if it offers a SOCKS5 proxy on the phone. Start its proxy mode, then in unbraid open Settings, Providers &
-servers, Add connection, Proxy server, and choose the app, its port and its login if it has one. You can pick the
-proxy for single apps or make it the default route.
+Yes, if it offers a SOCKS5 proxy on the phone. Start its proxy mode and leave its VPN mode off. In unbraid open
+Settings, Providers & servers, Add connection, Proxy server, and choose the app. Tap **Paste SOCKS5 link** to fill
+in the port and login from a link for this phone (`socks5://127.0.0.1:1080`, for example), or enter them by hand.
+Check the details and tap **Continue**. This only checks if the port answers. Your login is used when you connect.
+You can pick the proxy for single apps or make it the default route.
 
-Before unbraid sends a connection or a password, it checks that the port belongs to the app you chose. Calls and
-video (UDP) are off until you turn them on in the proxy server's settings. The proxy app itself stays on Direct, and
+Before unbraid sends traffic or a password through the proxy, it checks that the port belongs to the app you chose.
+UDP is off. Some calls and video may fail until you turn it on in the proxy server's settings. The proxy app itself stays on Direct, and
 unbraid refuses changes that would break that. If the proxy app stops while unbraid runs, the apps whose route is the
 proxy are offline rather than going around it (website, home network and local network rules still come first).
 

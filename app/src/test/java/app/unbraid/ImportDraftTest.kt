@@ -1,5 +1,6 @@
 package app.unbraid
 
+import app.unbraid.data.AppIdentity
 import app.unbraid.data.DIRECT
 import app.unbraid.data.OvpnProfile
 import app.unbraid.data.OwnServer
@@ -11,6 +12,7 @@ import app.unbraid.data.WgPeer
 import app.unbraid.data.withoutSecrets
 import app.unbraid.ui.allowsLocalProxy
 import app.unbraid.ui.allowsServerLink
+import app.unbraid.ui.AppInfo
 import app.unbraid.ui.ImportDraft
 import app.unbraid.ui.unlessReplaced
 import kotlinx.coroutines.CompletableDeferred
@@ -171,6 +173,75 @@ class ImportDraftTest {
         d.proxyEdited()
         assertFalse(d.proxyChecking)
         assertTrue(d.generation > started)
+    }
+
+    @Test fun pastingReplacesTheWholeLoginAndDropsAnEarlierPortCheck() {
+        val app = AppInfo("org.example.proxy", "Harbor", false, 1, AppIdentity("aa".repeat(32), emptySet()))
+        val link = " socks5://local:marker@127.0.0.1:1080/\n"
+        val d = ImportDraft()
+        assertFalse(d.pasteProxy(link))
+        d.proxyChoice(app)
+        d.proxyChecking = true
+        val applied = runBlocking { d.unlessReplaced({ d.pasteProxy(link) }) { error("stale check") } }
+        assertFalse(applied)
+        assertFalse(d.proxyChecking)
+        assertEquals(app, d.proxyApp)
+        assertEquals(listOf("1080", "local", "marker"), listOf(d.port, d.user, d.pass))
+        assertEquals("✓ Details filled for Harbor. Check the port and login.", d.proxyFeedback)
+        d.resetProxyCheck()
+        assertEquals(link, d.proxyClip)
+        d.proxySilent = true
+        for (invalid in listOf(null, "socks5://:marker@127.0.0.1:80")) {
+            assertFalse(d.pasteProxy(invalid))
+            assertFalse("marker" in d.proxyFeedback.orEmpty())
+            assertEquals(listOf("1080", "local", "marker"), listOf(d.port, d.user, d.pass))
+            assertTrue(d.proxySilent)
+            assertEquals(link, d.proxyClip)
+        }
+        assertTrue(d.pasteProxy("socks5://127.0.0.1:9000"))
+        assertFalse(d.proxySilent)
+        assertEquals(listOf("9000", "", ""), listOf(d.port, d.user, d.pass))
+        assertEquals("✓ Details filled for Harbor. No login in this link.", d.proxyFeedback)
+        d.proxyEdited()
+        assertNull(d.proxyClip)
+        assertNull(d.proxyFeedback)
+    }
+
+    @Test fun changingAPastedPortLeavesASeparatelyCopiedPasswordAlone() {
+        val app = AppInfo("org.example.proxy", "Harbor", false, 1, AppIdentity("aa".repeat(32), emptySet()))
+        val d = ImportDraft().apply { proxyChoice(app) }
+        val link = "socks5://local:marker@127.0.0.1:1080"
+        assertTrue(d.pasteProxy(link))
+        val copied = d.pass
+        d.port = "1081"
+        d.proxyEdited()
+        d.resetProxyCheck()
+        assertEquals(copied, d.pass)
+        assertNull(d.proxyClip)
+        assertNull(d.manualProxyPassword)
+        assertTrue(d.pasteProxy(link))
+        assertEquals(link, d.proxyClip)
+        assertNull(d.manualProxyPassword)
+
+        d.clear()
+        d.proxyChoice(app)
+        d.pass = copied
+        d.proxyEdited()
+        assertFalse(d.pasteProxy("invalid"))
+        assertEquals(copied, d.manualProxyPassword)
+    }
+
+    @Test fun pastedLinkStaysOnlyWithTheSameAppAndSignerUntilDismissed() {
+        val app = AppInfo("org.example.proxy", "Harbor", false, 1, AppIdentity("aa".repeat(32), emptySet()))
+        val link = "socks5://local:marker@127.0.0.1:1080"
+        for (other in listOf(null, app.copy(pkg = "org.example.other"), app.copy(identity = AppIdentity("bb".repeat(32), emptySet())))) {
+            val d = ImportDraft().apply { proxyChoice(app); pasteProxy(link) }
+            d.proxyChoice(app)
+            assertEquals(link, d.proxyClip)
+            if (other == null) d.clear() else d.proxyChoice(other)
+            assertNull(d.proxyClip)
+            assertEquals("", d.user + d.pass)
+        }
     }
 
     @Test fun cancellingLocalProxyEntryDiscardsCredentialsAndSelection() {
