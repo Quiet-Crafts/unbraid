@@ -402,7 +402,14 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
             if (scrollControls && !typing) listControls()
         },
         // Websites are added from the bar under their list, where Profiles has Add profile.
-        bottom = if (!sites) null else { { AddSiteBar(ui, setup, routes.profileName) { addSite = routes.profileName.orEmpty() } } },
+        bottom = {
+            if (sites) AddSiteBar(ui, setup, routes.profileName) { addSite = routes.profileName.orEmpty() }
+            else ui.appUndo.collectAsStateWithLifecycle().value?.takeIf { it.current(routes.saved) }?.let { offer ->
+                fun choice(id: String?) = if (id == null) "Follow default (${setup.appChoice(setup.defaultRoute)})" else setup.appChoice(id)
+                Notice(Icons.apps, Ink.accent, "${offer.label}: ${choice(offer.chosen)}.",
+                    "Undo", dismiss = { ui.appUndo.compareAndSet(offer, null) }, live = true) { ui.undoApp(offer) }
+            }
+        },
         belowSearch = {
             // A switch the engine refused is the whole setup's, not this list's: said over the list, as Routes says it, with
             // Try again — never as a row of it, where scrolling down and tapping Use would leave the news above the screen.
@@ -538,7 +545,8 @@ private fun AppRow(ui: Ui, a: AppInfo, routes: AppRoutes, offered: List<app.unbr
                     ?: blockNote(BLOCK_NOTE, ui.inbound.collectAsStateWithLifecycle().value.choice, setup.prefs, lockdown).takeIf { explicit == BLOCK }
             }
             RouteTiles(tiles, tickedTile(setup, a.pkg), note) { id ->
-                when (id) { "" -> ui.appPicker(a, routes.profileName)?.let(openPicker); FOLLOW -> ui.followDefault(a, routes.profileName); else -> ui.assign(a.pkg, id, a.identity?.current, routes.profileName) }
+                if (id.isEmpty()) ui.appPicker(a, routes.profileName)?.let(openPicker)
+                else ui.chooseTile(a, routes, id.takeUnless { it == FOLLOW })
             }
         }
         if (expanded) Secondary("How this app connects", explain, Modifier.padding(start = 52.dp, end = 8.dp, bottom = 8.dp)

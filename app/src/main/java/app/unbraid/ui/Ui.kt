@@ -174,6 +174,22 @@ internal class AppRoutes(raw: Setup, val profileName: String? = raw.profile, ins
     val saved = raw.viewAs(profileName)
     val effective = raw.resolveWaiting(now, installed, effective = true).viewAs(profileName).checkedApps(identity)
     fun held(pkg: String) = effective.apps[pkg] == BLOCK && saved.apps[pkg] != BLOCK
+
+    fun undoFor(app: AppInfo, accepted: Setup): AppUndo? {
+        val pkg = app.pkg
+        val previous = saved.apps[pkg]
+        val pin = app.identity?.current ?: return null
+        if (profileName != saved.profile || held(pkg) || pkg in saved.waiting || previous == accepted.apps[pkg]) return null
+        if (pkg in saved.appsOnMissing || previous == null && saved.defaultMissing) return null
+        // A choice can also clear a DNS exception. Offer only what one choice can put back.
+        if (accepted.chooseAppRoute(null, pkg, previous, app.identity) != saved) return null
+        return AppUndo(accepted, pkg, app.label, previous, accepted.apps[pkg], pin, profileName)
+    }
+}
+
+internal class AppUndo(val setup: Setup, val pkg: String, val label: String, val previous: String?, val chosen: String?,
+                       val pin: String, val profileName: String?) {
+    fun current(now: Setup) = setup === now
 }
 
 /** The user's explicit choice applies to this profile. A different app cannot inherit a per-app DNS exception. */
@@ -1926,6 +1942,30 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         editRoutes { p -> p.copy(sites = if (routeId == null) p.sites - site else p.sites + (site to routeId)) }
     }
 
+    private suspend fun waitForUndo() {
+        val baseline = 10_000
+        val manager = getApplication<Application>().getSystemService(AccessibilityManager::class.java)
+        val timeout = manager?.getRecommendedTimeoutMillis(baseline, AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS) ?: baseline
+        delay(timeout.toLong())
+    }
+
+    internal val appUndo = MutableStateFlow<AppUndo?>(null)
+
+    internal fun chooseTile(app: AppInfo, routes: AppRoutes, choice: String?) {
+        val before = setup.value
+        assign(app.pkg, choice, app.identity?.current, routes.profileName)
+        val accepted = setup.value
+        if (before === accepted || before !== routes.saved) return
+        val offer = routes.undoFor(app, accepted) ?: return
+        appUndo.value = offer
+        viewModelScope.launch { waitForUndo(); appUndo.compareAndSet(offer, null) }
+    }
+
+    internal fun undoApp(offer: AppUndo) {
+        if (appUndo.compareAndSet(offer, null) && offer.current(setup.value))
+            assign(offer.pkg, offer.previous, offer.pin, offer.profileName)
+    }
+
     internal val siteUndo = MutableStateFlow<SiteImport.Batch?>(null)
 
     internal fun blockSites(names: Set<String>, target: String?): Boolean {
@@ -1935,13 +1975,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         editRoutes { p -> batch.add(p).also { added = it !== p } }
         if (!added || store.unreadable.value) return false
         siteUndo.value = batch
-        viewModelScope.launch {
-            val baseline = 10_000
-            val manager = getApplication<Application>().getSystemService(AccessibilityManager::class.java)
-            val timeout = manager?.getRecommendedTimeoutMillis(baseline, AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS) ?: baseline
-            delay(timeout.toLong())
-            siteUndo.compareAndSet(batch, null)
-        }
+        viewModelScope.launch { waitForUndo(); siteUndo.compareAndSet(batch, null) }
         return true
     }
 

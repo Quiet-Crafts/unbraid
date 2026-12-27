@@ -47,6 +47,43 @@ class AppConnectionTest {
     private val server = Server("Test", "test.example", "203.0.113.1", "", 0)
     private val on = VpnState(VpnState.Phase.On, servers = mapOf(r.id to server), engine = 3)
 
+    @Test fun undoRestoresTheExactChoiceUntilAnotherChange() {
+        val signer = AppIdentity("current", emptySet())
+        val app = AppInfo(reader, "Reader", false, 1, signer)
+        for ((from, to) in listOf(null to r.id, r.id to null, DIRECT to BLOCK, BLOCK to DIRECT)) {
+            val before = s.chooseAppRoute(null, reader, from, signer)
+            val saved = before.chooseAppRoute(null, reader, to, signer)
+            val offer = AppRoutes(before) { signer }.undoFor(app, saved)!!
+            assertEquals(to, offer.chosen)
+            assertEquals(before, saved.chooseAppRoute(offer.profileName, offer.pkg, offer.previous, signer))
+            assertTrue(offer.current(saved))
+            assertFalse(offer.current(saved.copy(defaultRoute = DIRECT)))
+            assertFalse(offer.current(saved.copy()))
+        }
+    }
+
+    @Test fun noUndoForAHeldOrWaitingAppOrAMissingRoute() {
+        val signer = AppIdentity("current", emptySet())
+        val app = AppInfo(reader, "Reader", false, 1, signer)
+        val before = s.chooseAppRoute(null, reader, r.id, signer)
+        val blocked = before.chooseAppRoute(null, reader, BLOCK, null)
+        assertNull(AppRoutes(before) { null }.undoFor(app, blocked))
+        val waiting = before.copy(waiting = setOf(reader), waitingUntil = 50)
+        assertNull(AppRoutes(waiting) { signer }.undoFor(app, waiting.chooseAppRoute(null, reader, BLOCK, null)))
+        val missing = before.copy(apps = mapOf(reader to "gone"))
+        assertNull(AppRoutes(missing) { signer }.undoFor(app, blocked))
+    }
+
+    @Test fun noUndoWhenChoosingDirectClearsADnsException() {
+        val signer = AppIdentity("current", emptySet())
+        val app = AppInfo(reader, "Reader", false, 1, signer)
+        val filter = Filter(id = "quad9", directApps = true, apps = mapOf(reader to false))
+        val before = s.copy(apps = mapOf(reader to BLOCK), prefs = Prefs(filter = filter))
+        val saved = before.chooseAppRoute(null, reader, DIRECT, signer)
+        assertFalse(reader in saved.prefs.filter.apps)
+        assertNull(AppRoutes(before) { signer }.undoFor(app, saved))
+    }
+
     @Test fun appRulesCountOnlyInstalledChoicesWhileDirectIncludesFollowers() {
         val signer = AppIdentity("current", emptySet())
         val installed = listOf("one", "two", "three", reader, "system").mapIndexed { i, pkg -> AppInfo(pkg, pkg, pkg == "system", i, signer) }
