@@ -3,9 +3,12 @@ package app.unbraid
 import app.unbraid.data.Backup
 import app.unbraid.data.Manual
 import app.unbraid.data.OvpnProfile
+import app.unbraid.data.OwnServer
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.data.WgConf
+import app.unbraid.vpn.LinkPicker
+import app.unbraid.vpn.retryNeeded
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -154,6 +157,9 @@ class ManualTest {
         rejects("proxy") { Manual.parseOvpn(with("http-proxy 10.0.0.1 8080"), "x", "u", "p") }
         rejects("2FA") { Manual.parseOvpn(with("static-challenge \"Code\" 1"), "x", "u", "p") }
         rejects("fragment only works over UDP") { Manual.parseOvpn(ex.replace("proto udp", "proto tcp"), "x", "u", "p") }
+        val mtu = ex.replace("fragment 1300", "fragment 1300 mtu")
+        rejects("mtu option on a fragment line") { Manual.parseOvpn(mtu, "x", "u", "p") }
+        savedOvpnWaits(mtu, "mtu option on a fragment line")
         rejects("Unsupported OpenVPN option at line") { Manual.parseOvpn(with("frobnicate 1"), "x", "u", "p") }
         rejects("Encrypted private key") {
             Manual.parseOvpn(with("<cert>\n-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n</cert>\n<key>\n-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nAA==\n-----END RSA PRIVATE KEY-----\n</key>"), "x", "u", "p")
@@ -273,6 +279,19 @@ class ManualTest {
         assertEquals("AES-192-CBC", flipped.str("data_ciphers_fallback"))
         val onlyFallback = ovpn("fallback-only", base.replace("cipher AES-256-CBC\n", "") + "\ndata-ciphers-fallback AES-128-CBC")
         assertEquals("AES-128-CBC", onlyFallback.str("data_ciphers_fallback"))
+    }
+
+    private fun savedOvpnWaits(text: String, reason: String) {
+        val old = OvpnProfile("App", text, "u", "p")
+        val good = Manual.parseOvpn(base, "Main", "u", "p")
+        val s = Setup(servers = listOf(OwnServer("s", ovpn = old)), defaultRoute = "main", apps = mapOf("app.other" to "other"),
+            routes = listOf(Route("main", ovpn = good), Route("other", own = "s", ovpn = old)))
+        val restored = Backup.read(Backup.export(s, "3.9", 0)).setup
+        assertEquals(old, restored.servers.single().ovpn)
+        val picked = LinkPicker.pick(restored, emptyMap(), null, emptyMap(), emptyMap(), emptyMap(), offline = true) { null }
+        assertEquals(setOf("main"), picked.links.keys)
+        assertTrue(picked.blocked.getValue("other").message.orEmpty().contains(reason))
+        assertFalse(retryNeeded(restored, picked.blocked) { false })
     }
 
     @Test fun compatModeRestoresTheLegacyCipherOnlyWhereOpenVpnDoes() {

@@ -238,6 +238,11 @@ object Manual {
         require(CIPHERS.matches(it)) { "Unsupported cipher in $k (use AES-GCM, ChaCha20 or an AES/Camellia/ARIA CBC cipher)" }
     }
 
+    // Older versions saved these profiles. Keep them readable in backups and check them when picking a route.
+    private fun Cfg.problem() = "The mtu option on a fragment line isn't supported.".takeIf { arg("fragment", 1) == "mtu" }
+
+    internal fun ovpnProblem(p: OvpnProfile) = read(p.config).problem()
+
     private fun JsonObjectBuilder.put(key: String, v: List<String>) = putJsonArray(key) { v.forEach { add(it) } }
 
     /** Validates a .ovpn and keeps it with its login. Throws IllegalArgumentException with a readable reason. */
@@ -371,6 +376,7 @@ object Manual {
         // OpenVPN stores `cipher` and `data-ciphers-fallback` in one slot, so whichever comes last names the cipher.
         val named = c.seq.filter { it.first == "cipher" || it.first == "data-ciphers-fallback" }.map { (k, a) -> single(k, a) }.lastOrNull()
         val explicit = (c.arg("data-ciphers") ?: c.arg("ncp-ciphers"))?.let { ciphers("data-ciphers", it) }
+        if (importing) c.problem()?.let { throw IllegalArgumentException(it) }
         val pinned = if (c.has("ncp-disable")) listOf(requireNotNull(c.arg("cipher")?.let { single("cipher", listOf(it)) }) { "ncp-disable needs a cipher line" }) else null
         require(!before24 || named != null) { "compat-mode below 2.4.0 needs a cipher line (the old BF-CBC default isn't supported)" }
         // OpenVPN 2.6 negotiates only from data-ciphers; a lone `cipher` is the fallback only for compat-mode < 2.4.0 or data-ciphers-fallback.

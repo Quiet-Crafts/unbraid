@@ -233,6 +233,9 @@ object LinkPicker {
                             " right now. Pick another server, or turn Disguise off on the ${providers(r.loc.provider)?.name} page")
                     }
                 }
+            }.also { l ->
+                // A provider can also be using an older cached profile. It can fetch another one.
+                if (l is OvpnLink) Manual.ovpnProblem(l.profile)?.let { throw if (r.imported) AuthException(it) else Fail(it) }
             } } catch (e: Exception) { blocked[r.id] = e; continue }
             if (!r.imported) used += "${r.loc.provider}|${serverId(link.server)}"
             out[r.id] = link
