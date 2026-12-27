@@ -258,6 +258,41 @@ class ManualTest {
         rejects("alpn") { Manual.parseRelay("$vless&type=http&security=tls&alpn=http%2F1.1") }
     }
 
+    @Test fun standardTlsFrom3xUiKeepsCertificateChecksAndCipherSuites() {
+        val first = "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"
+        val second = "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256"
+        val json = """{"add":"server.test","port":443,"id":"$id","tls":"tls","fp":"unsafe","cs":"$first:$second"}"""
+        val options = "security=tls&fp=unsafe&cs=$first%3A$second"
+        for (link in listOf("$vless&$options", "trojan://test@server.test:443?$options", vmess(json))) {
+            val p = Manual.parseRelay(link)
+            val out = Manual.relayOutbound("a", p)
+            val tls = out.obj("tls")
+            assertEquals("true", tls.str("enabled"))
+            assertNull(tls["utls"])
+            assertNull(tls["insecure"])
+            assertEquals("server.test", tls.str("server_name"))
+            assertEquals(listOf(first, second), tls.strings("cipher_suites"))
+            write("${p.protocol}-standard-tls", "a", outbound = out)
+        }
+        rejects("cs") { Manual.parseRelay("$vless&security=tls&fp=unsafe&cs=TLS_RSA_WITH_RC4_128_SHA") }
+        rejects("cs") { Manual.parseRelay("$vless&security=tls&fp=chrome&cs=$first") }
+        rejects("insecure") { Manual.parseRelay("$vless&$options&insecure=1") }
+        rejects("fp") { Manual.parseRelay("$vless&security=reality&fp=unsafe") }
+    }
+
+    @Test fun inlineEchIsPassedToTheTlsClient() {
+        val ech = "AD3+DQA5AAAgACABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fIAAEAAEAAQAKY292ZXIudGVzdAAA"
+        val link = "$vless&security=tls&ech=${ech.replace("+", "%2B")}"
+        val out = Manual.relayOutbound("a", Manual.parseRelay(link))
+        val tls = out.obj("tls")
+        assertEquals("true", tls.obj("ech").str("enabled"))
+        assertEquals("-----BEGIN ECH CONFIGS-----\n$ech\n-----END ECH CONFIGS-----", tls.obj("ech").str("config"))
+        write("vless-ech", "a", outbound = out)
+        rejects("ech") { Manual.parseRelay(link.dropLast(4)) }
+        rejects("fp") { Manual.parseRelay("$link&fp=safari") }
+        rejects("ech") { Manual.parseRelay("$vless&security=tls&ech=example.test%2Bhttps%3A%2F%2Fresolver.test") }
+    }
+
     @Test fun tlsNameWithoutAnExplicitSni() {
         fun name(server: String, query: String) = Manual.relayOutbound("a",
             Manual.parseRelay("vless://$id@$server:443?security=tls&$query")).obj("tls").str("server_name")

@@ -662,6 +662,10 @@ object Manual {
     private val TLS_DOMAIN = Regex("(?:[a-zA-Z0-9](?:[\\w-]*[a-zA-Z0-9])?\\.)+(?:[a-zA-Z]{2,63}|xn--[\\w-]*\\w)")
     private val FINGERPRINTS = setOf("chrome", "firefox", "edge", "safari", "360", "qq", "ios", "android", "random", "randomized")
 
+    // sing-box accepts the names in Go's tls.CipherSuites().
+    private val TLS_SUITE = Regex("TLS_(AES_128_GCM_SHA256|AES_256_GCM_SHA384|CHACHA20_POLY1305_SHA256|" +
+        "ECDHE_(ECDSA|RSA)_WITH_(AES_(128|256)_CBC_SHA|AES_128_GCM_SHA256|AES_256_GCM_SHA384|CHACHA20_POLY1305_SHA256))")
+
     // Use known parameter names in query errors.
     private fun parameter(key: String, credential: String) =
         key.takeIf { (credential.isEmpty() || !it.contains(credential, true)) && it.matches(Regex("[a-zA-Z][a-zA-Z0-9_.-]{0,39}")) } ?: "parameter"
@@ -750,7 +754,7 @@ object Manual {
         fun take(key: String, asKey: String = key) {
             values.remove(key)?.takeIf { it.isNotEmpty() }?.let { opts[asKey] = it }
         }
-        for (key in listOf("host", "sni", "fp", "alpn", "scy")) take(key)
+        for (key in listOf("host", "sni", "fp", "alpn", "scy", "ech", "cs")) take(key)
         if (opts["security"] == "reality") {
             take("pbk")
             take("sid")
@@ -869,10 +873,20 @@ object Manual {
             require(if (reality) WgConf.hostname(sni) && sni.any(Char::isLetter) else WgConf.hostname(sni) || WgConf.ipv6(sni)) { "Invalid or missing sni" }
             put("server_name", sni)
             val fp = opts.remove("fp") ?: "chrome"
-            require(fp in FINGERPRINTS) { "Unsupported fp (TLS fingerprint)" }
-            require(fp != "android" || !reality) { "This fp can't be used with REALITY" }
-            require(fp !in setOf("android", "randomized") || !http2 && "alpn" !in opts) { "This fp can't be used with HTTP/2, gRPC or alpn" }
-            putJsonObject("utls") { put("enabled", true); put("fingerprint", fp) }
+            // Xray calls standard TLS without a browser fingerprint "unsafe". Certificate checks stay on.
+            if (fp == "unsafe") {
+                require(!reality) { "REALITY needs a browser fp" }
+                opts.remove("cs")?.let { cs ->
+                    val suites = cs.split(':').map { it.trim() }
+                    require(suites.all(TLS_SUITE::matches)) { "Unsupported TLS cipher suite (cs)" }
+                    putJsonArray("cipher_suites") { suites.forEach { add(it) } }
+                }
+            } else {
+                require(fp in FINGERPRINTS) { "Unsupported fp (TLS fingerprint)" }
+                require(fp != "android" || !reality) { "This fp can't be used with REALITY" }
+                require(fp !in setOf("android", "randomized") || !http2 && "alpn" !in opts) { "This fp can't be used with HTTP/2, gRPC or alpn" }
+                putJsonObject("utls") { put("enabled", true); put("fingerprint", fp) }
+            }
             // These REALITY presets already advertise the panel's default list.
             if (reality && fp in listOf("chrome", "firefox", "safari")) opts.remove("alpn", "h2,http/1.1")
             opts.remove("alpn")?.let {
@@ -882,6 +896,19 @@ object Manual {
                 require(!reality && protocols.all { a -> a == "h2" || a == "http/1.1" } &&
                     (tcp || required in protocols)) { "Unsupported alpn for this transport" }
                 putJsonArray("alpn") { if (tcp) protocols.forEach { a -> add(a) } else add(required) }
+            }
+            opts.remove("ech")?.let { encoded ->
+                // Xray's inline ECHConfigList is the payload of sing-box's PEM block.
+                val data = runCatching { Base64.getDecoder().decode(encoded) }.getOrNull()
+                require(!reality && data != null && data.size > 6 &&
+                    (data[0].toUByte().toInt() * 256 + data[1].toUByte().toInt()) == data.size - 2) {
+                    "Use an inline ech configuration with TLS"
+                }
+                require(fp in listOf("chrome", "firefox", "unsafe")) { "Use standard TLS or a Chrome or Firefox fp for ech" }
+                putJsonObject("ech") {
+                    put("enabled", true)
+                    put("config", "-----BEGIN ECH CONFIGS-----\n${Base64.getEncoder().encodeToString(data)}\n-----END ECH CONFIGS-----")
+                }
             }
             if (reality) {
                 val key = opts.remove("pbk").orEmpty()
