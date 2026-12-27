@@ -1,0 +1,47 @@
+Changes to Tailscale v1.102.1-sing-box-1.14-mod.5.0.20261019070639-79c1732442a9 (BSD-3-Clause), made by the unbraid authors on 2026-12-27:
+Closing the link releases writers waiting on a full queue after the reader stops.
+
+diff --git a/wgengine/netstack/close_link_test.go b/wgengine/netstack/close_link_test.go
+new file mode 100644
+index 0000000..417eb8d
+--- /dev/null
++++ b/wgengine/netstack/close_link_test.go
+@@ -0,0 +1,26 @@
++package netstack
++
++import (
++	"context"
++	"testing"
++
++	"github.com/sagernet/gvisor/pkg/tcpip/stack"
++)
++
++func TestCloseDrainsFullLink(t *testing.T) {
++	ep := newLinkEndpoint(1, 1280, "", groNotSupported)
++	defer ep.Close()
++	p := stack.NewPacketBuffer(stack.PacketBufferOptions{})
++	defer p.DecRef()
++	if err := ep.q.Write(p); err != nil {
++		t.Fatal(err)
++	}
++	ctx, cancel := context.WithCancel(t.Context())
++	ns := &Impl{ctx: ctx, ctxCancel: cancel, ipstack: stack.New(stack.Options{}), linkEP: ep}
++	if err := ns.Close(); err != nil {
++		t.Fatal(err)
++	}
++	if ep.NumQueued() != 0 || ep.q.Write(p) == nil {
++		t.Fatal("full outbound queue still open after shutdown")
++	}
++}
+diff --git a/wgengine/netstack/netstack.go b/wgengine/netstack/netstack.go
+index 910f9fd..71b0c11 100644
+--- a/wgengine/netstack/netstack.go
++++ b/wgengine/netstack/netstack.go
+@@ -451,6 +451,7 @@ func Create(logf logger.Logf, tundev *tstun.Wrapper, e wgengine.Engine, mc *magi
+ func (ns *Impl) Close() error {
+ 	stacksForMetrics.Delete(ns)
+ 	ns.ctxCancel()
++	ns.linkEP.Close()
+ 	ns.ipstack.Close()
+ 	ns.ipstack.Wait()
+ 	ns.injectWG.Wait()
