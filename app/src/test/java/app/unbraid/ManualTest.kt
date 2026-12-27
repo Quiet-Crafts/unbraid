@@ -351,6 +351,27 @@ class ManualTest {
         assertEquals("tls;host=a.example", Manual.parseSs("ss://$userinfo@ss.example.net:8388/?plugin=v2ray-plugin%3Btls%3Bhost%3Da.example#x").pluginOpts)
     }
 
+    @Test fun ssRequiresUdpOverTcpToBeOff() {
+        val pw = java.net.URLEncoder.encode(key32, "UTF-8")
+        val link = "ss://2022-blake3-aes-256-gcm:$pw@h.example:443/"
+        rejects("uot") { Manual.parseSs(link + "?uot=true&hiddify=1") }
+        rejects("uot") { Manual.parseSs(link + "?uot=1") }
+        for (off in listOf("false", "0", "off", "no")) {
+            assertEquals(Manual.parseSs(link), Manual.parseSs(link + "?uot=$off&hiddify=1"))
+        }
+    }
+
+    @Test fun ssChecksTransportAndSecuritySettings() {
+        val link = "ss://aes-256-gcm:pw@h.example:8388"
+        val ws = "type=ws&path=%2Fss&host=h.example&security=tls&sni=h.example&fp=chrome&alpn=http%2F1.1"
+        rejects("transport type") { Manual.parseSs("$link/?$ws") }
+        rejects("security") { Manual.parseSs("$link/?type=tcp&security=tls") }
+        rejects("transport type") { Manual.parseSs("$link/?type=%77s&type=tcp") }
+        for (params in listOf("type=tcp&security=none", "type=raw", "outline=1")) {
+            assertEquals(Manual.parseSs(link), Manual.parseSs("$link/?$params"))
+        }
+    }
+
     @Test fun ssTakesOneLinkAtATime() {
         val first = "ss://aes-256-gcm:pw@a.example:443"
         val second = "ss://aes-256-gcm:pw@b.example:443#Two"

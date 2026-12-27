@@ -573,7 +573,16 @@ object Manual {
         require(host.length <= MAX_HOST) { "The link's server host is too long" }
         require(port != null && port in 1..65535) { "The link has an invalid port" }
 
-        val params = query.split('&').filter { it.isNotEmpty() }.associate { it.substringBefore('=') to unpercent(it.substringAfter('=', "")) }
+        val params = query.split('&').filter { it.isNotEmpty() }.associate {
+            val key = unpercent(it.substringBefore('='))
+            val value = unpercent(it.substringAfter('=', ""))
+            when (key.lowercase()) {
+                "type" -> require(value.lowercase() in listOf("", "tcp", "raw")) { "Unsupported Shadowsocks transport type. Use TCP or raw" }
+                "security" -> require(value.lowercase() in listOf("", "none")) { "This Shadowsocks security setting isn't supported" }
+                "uot" -> require(value.lowercase() in listOf("false", "0", "off", "no")) { "UDP over TCP (uot) isn't supported for Shadowsocks links" }
+            }
+            key to value
+        }
         require("prefix" !in params) { "Outline connection prefixes aren't supported" }
         val spec = params["plugin"]?.takeIf { it.isNotBlank() }
         val pluginName = spec?.substringBefore(';')?.let { SS_PLUGINS[it] ?: throw IllegalArgumentException("Unsupported Shadowsocks plugin (only obfs-local and v2ray-plugin)") }
