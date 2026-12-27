@@ -25,7 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.navigationBars
@@ -53,6 +53,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -236,7 +237,9 @@ fun TourOverlay(step: Int, appsShown: Boolean, inbound: Boolean, back: () -> Uni
         val first = remember { FocusRequester() }
         LaunchedEffect(step, LocalInputModeManager.current.inputMode) { first.requestFocus() }
         Column(
-            Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }.width(with(d) { noteW.toDp() }).onSizeChanged { noteH = it.height }.heightIn(max = with(d) { room.toDp().coerceAtLeast(96.dp) })
+            // The spotlight and its line use physical coordinates in both directions.
+            Modifier.align(AbsoluteAlignment.TopLeft).absoluteOffset { IntOffset(x.roundToInt(), y.roundToInt()) }
+                .width(with(d) { noteW.toDp() }).onSizeChanged { noteH = it.height }.heightIn(max = with(d) { room.toDp().coerceAtLeast(96.dp) })
                 .focusProperties { onExit = { cancelFocusChange() } }.focusGroup()
                 .clip(RoundedCornerShape(20.dp)).background(Ink.surfaceHigh).border(1.dp, Ink.surfaceTop, RoundedCornerShape(20.dp)).verticalScroll(scroll)
                 .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 12.dp),

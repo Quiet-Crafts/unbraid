@@ -57,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -66,12 +67,14 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.PI
@@ -198,7 +201,8 @@ private fun Braid() {
         contentDescription = "Three braided strands leave the phone and part into three routes: the Netherlands for everything else, the United States for streaming, Direct for the bank."
     }) {
         val s = maxWidth.value / 342f
-        Canvas(Modifier.fillMaxSize()) {
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        Canvas(Modifier.fillMaxSize().scale(if (rtl) -1f else 1f, 1f)) {
             clipRect(right = size.width * reveal.value.coerceIn(0f, 1f)) {
                 scale(size.width / 342f, size.width / 342f, pivot = Offset.Zero) {
                     strands.forEach { (path, i, front) ->
