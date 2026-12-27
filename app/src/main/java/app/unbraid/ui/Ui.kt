@@ -1038,7 +1038,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
             if (!whileStopped("sign out") {
                 now = store.signOutAll()
             }) return@finishIdentityChange
-            form.clear(); formError.clear(); importDraft.clear()
+            form.clear(); formError.clear(); importDraft.clear(); importDraft.siteList = null
             _signedIn.value = false
             tailscaleLeft(loggedOut.takeIf { listed })
             netbirdLeft(netbird)

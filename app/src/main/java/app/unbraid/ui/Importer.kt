@@ -41,6 +41,8 @@ class ImportDraft {
     var ovpn by mutableStateOf<Pair<String, String>?>(null)
     var user by mutableStateOf("")
     var pass by mutableStateOf("")
+    /** A website list can fill Android's saved state on its own. Keep it here while its sheet is open: opening a profile clears the server forms only. */
+    internal var siteList by mutableStateOf<String?>(null)
     /** The Shadowsocks link being typed; null = no prompt. */
     var link by mutableStateOf<String?>(null)
     /** The proxy server page ([ProxyScreen]) is open. */

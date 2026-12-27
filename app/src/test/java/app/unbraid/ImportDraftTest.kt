@@ -132,8 +132,9 @@ class ImportDraftTest {
     }
 
     @Test fun cancellingLocalProxyEntryDiscardsCredentialsAndSelection() {
-        val d = ImportDraft().apply { socksOpen = true; port = "1080"; user = "local"; pass = "private" }
+        val d = ImportDraft().apply { socksOpen = true; port = "1080"; user = "local"; pass = "private"; siteList = "example.com" }
         d.clear()
+        assertEquals("example.com", d.siteList) // its own sheet: opening a profile from a tile doesn't erase it
         assertFalse(d.socksOpen)
         assertNull(d.proxyApp)
         assertEquals("", d.port)

@@ -175,17 +175,16 @@ internal fun siteRoom(s: Setup) = s.sites.size < Sites.MAX
 @Composable
 internal fun AddSiteBar(ui: Ui, setup: Setup, profile: String?, onAdd: () -> Unit) {
     val room = siteRoom(setup)
-    var importing by rememberSaveable { mutableStateOf(false) }
     val undo by ui.siteUndo.collectAsStateWithLifecycle()
     undo?.let { batch ->
         Notice(Icons.link, Ink.accent, "Blocked ${siteCount(batch.names.size)}", "Undo", dismiss = { ui.siteUndo.compareAndSet(batch, null) }, live = true) {
             ui.undoSites(batch)
         }
     }
-    if (importing) ImportSiteSheet(ui, setup, profile) { importing = false }
+    ImportSiteSheet(ui, setup, profile) { ui.importDraft.siteList = null }
     if (!room) Text("This profile is full (${Sites.MAX_TEXT} websites). Remove one to add another.", style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = Gutter))
     Row(Modifier.fillMaxWidth().padding(Gutter), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-        Secondary("Import list", { importing = true })
+        Secondary("Import list", { ui.importDraft.siteList = "" })
         Box(
             Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(if (room) Ink.accent else Ink.surfaceHigh)
                 // Nothing to add at the limit: no button role and no tap for a control that could only do nothing.
@@ -201,8 +200,8 @@ private fun siteCount(n: Int) = if (n == 1) "1 website" else "${String.format(ja
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ImportSiteSheet(ui: Ui, setup: Setup, profile: String?, onDismiss: () -> Unit) {
+    val raw = ui.importDraft.siteList ?: return
     val target by rememberSaveable { mutableStateOf(profile) }
-    var raw by rememberSaveable { mutableStateOf("") }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     var reading by remember { mutableStateOf(false) }
     val limit = "${SiteImport.CAP / 1024} KiB"
@@ -212,7 +211,7 @@ private fun ImportSiteSheet(ui: Ui, setup: Setup, profile: String?, onDismiss: (
         if (uri != null) scope.launch {
             reading = true
             val text = withContext(Dispatchers.IO) { readCapped(context.contentResolver, uri, SiteImport.CAP) }
-            raw = text.orEmpty()
+            if (text != null) ui.importDraft.siteList = text
             error = if (text == null) "Couldn't read that file. Choose a text file up to $limit." else null
             reading = false
         }
@@ -240,7 +239,7 @@ private fun ImportSiteSheet(ui: Ui, setup: Setup, profile: String?, onDismiss: (
             OutlinedTextField(
                 raw, {
                     error = if (SiteImport.tooLarge(it)) tooLarge else null
-                    if (error == null) raw = it
+                    if (error == null) ui.importDraft.siteList = it
                 }, Modifier.fillMaxWidth(), enabled = !reading, minLines = 3, maxLines = 6,
                 label = { Text("One website per line", style = Type.caption) }, textStyle = Type.body,
                 colors = inkFieldColors(), shape = RoundedCornerShape(16.dp),
