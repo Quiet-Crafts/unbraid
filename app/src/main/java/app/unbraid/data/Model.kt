@@ -143,7 +143,7 @@ data class RelayProfile(
     }
     val security get() = (if (options["security"] == "reality") "REALITY" else "TLS") +
         when {
-            options["flow"] == "xtls-rprx-vision" -> " · Vision"
+            options["flow"].orEmpty().startsWith("xtls-rprx-vision") -> " · Vision"
             options["obfs"] == "salamander" -> " · Salamander"
             options["obfs"] == "gecko" -> " · Gecko"
             else -> ""

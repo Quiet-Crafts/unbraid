@@ -34,6 +34,8 @@ object Manual {
     private val TLS_VERSIONS = setOf("1.0", "1.1", "1.2", "1.3")
     private val PROFILES = setOf("legacy", "preferred", "insecure", "suiteb")
     private const val MAX_LINK = 8 * 1024
+    // An Xray server answers the plain mode on the same service when a panel turns multi mode on.
+    private val GRPC_MODES = listOf(null, "gun", "multi", "multigun")
     private const val MAX_LINKS = 50
     private const val MAX_SUBSCRIPTION = 200
     internal const val MAX_LIST = 2 * MAX_LINKS * MAX_LINK
@@ -1082,7 +1084,7 @@ object Manual {
             take("sid")
         }
         if (net == "grpc") {
-            require(values.remove("mode") in listOf(null, "gun")) { "Unsupported gRPC mode" }
+            require(values.remove("mode") in GRPC_MODES) { "Unsupported gRPC mode" }
             take("authority")
         }
         take("path", if (net == "grpc") "serviceName" else "path")
@@ -1332,7 +1334,8 @@ object Manual {
                 put("security", if (cipher == "auto") "aes-128-gcm" else cipher)
             } else {
                 require(opts.remove("encryption") in listOf(null, "none")) { "Only VLESS encryption=none is supported" }
-                val flow = opts.remove("flow").orEmpty()
+                // In Xray the suffix only lets the client send UDP 443.
+                val flow = opts.remove("flow").orEmpty().removeSuffix("-udp443")
                 require(flow.isEmpty() || flow == "xtls-rprx-vision" && tcp) { "Unsupported flow. Vision needs TCP." }
                 if (flow.isNotEmpty()) put("flow", flow)
             }
@@ -1406,11 +1409,11 @@ object Manual {
         if (!tcp) putJsonObject("transport") {
             put("type", type)
             if (type == "grpc") {
-                require(opts.remove("mode") in listOf(null, "gun")) { "Unsupported gRPC mode" }
-                // The built-in gRPC client always sends the TLS name and port.
+                require(opts.remove("mode") in GRPC_MODES) { "Unsupported gRPC mode" }
+                // The built-in gRPC client always sends the TLS name and port. Marzban writes the name alone.
                 val authority = if (':' in sni) "[$sni]:${p.port}" else "$sni:${p.port}"
-                require(opts.remove("authority") in listOf(null, authority)) { "Unsupported gRPC authority" }
-                if (vmess) require(opts.remove("host") in listOf(null, authority)) { "Unsupported gRPC host (authority)" }
+                require(opts.remove("authority") in listOf(null, authority, sni)) { "Unsupported gRPC authority" }
+                if (vmess) require(opts.remove("host") in listOf(null, authority, sni)) { "Unsupported gRPC host (authority)" }
                 val service = opts.remove("serviceName").orEmpty()
                 require(service.matches(Regex("[A-Za-z0-9_.-]*"))) { "Unsupported gRPC serviceName" }
                 put("service_name", service)
