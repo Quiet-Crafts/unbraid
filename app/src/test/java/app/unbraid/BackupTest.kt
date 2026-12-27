@@ -406,7 +406,8 @@ class BackupTest {
     @Test fun restoreCanKeepTheSetupInUseAsAProfile() {
         val mine = Route("w1", wg = wg.copy(name = "Mine"), own = "s1") // same names as the backup's, other content
         val here = Setup(routes = listOf(Route("nl", Location("nord", 153, "NL", "Netherlands")), mine, Route("only", Location("nord", 228, "US", "United States"))),
-            defaultRoute = "w1", apps = mapOf("org.example.z" to "only", "org.example.y" to "gone"), servers = listOf(OwnServer("s1", wg = wg.copy(name = "Mine"))), version = VERSION)
+            defaultRoute = "w1", apps = mapOf("org.example.z" to "only", "org.example.y" to "gone"), sites = mapOf("lost.example" to "gone"),
+            servers = listOf(OwnServer("s1", wg = wg.copy(name = "Mine"))), version = VERSION)
         val b = Backup.read(Backup.export(full(), "", 0)).setup
         val r = here.restoredFrom(b, PREVIOUS, 0)!!
         Backup.valid(r)
@@ -416,7 +417,9 @@ class BackupTest {
         assertTrue(moved.id != "w1"); assertEquals("Mine", moved.name)
         assertEquals("Home box", r.route("w1")!!.name)
         assertEquals(r.servers.single { it.id == moved.own }.wg, mine.wg)
-        assertEquals(mapOf("org.example.z" to "only"), kept.apps)
+        // A choice whose route is gone was blocked here; it stays blocked, not moved to the kept default.
+        assertEquals(mapOf("org.example.z" to "only", "org.example.y" to BLOCK), kept.apps)
+        assertEquals(mapOf("lost.example" to BLOCK), kept.sites)
         assertEquals(b.routes.size + 2, r.routes.size)
         assertEquals("Home", r.profile)
         // A backup's own "Previous" stays; this one gets a number.
@@ -501,10 +504,12 @@ class BackupTest {
 
     @Test fun everySavedProfileMustBeAbleToRun() {
         val f = full()
-        val two = f.copy(routes = f.routes + Route("t1", tsExit = "100.64.0.1") + Route("t2", tsExit = "100.64.0.2"),
+        val two = f.copy(routes = f.routes + Route("t1", nbExit = "exit-1") + Route("t2", nbExit = "exit-2"),
             profiles = f.profiles + Profile("Odd", "t1", mapOf("org.example.a" to "t2")))
         assertEquals(Reason.Invalid, reason { Backup.valid(two) })
         Backup.valid(two.copy(profiles = f.profiles + Profile("Fine", "t1", mapOf("org.example.a" to "t1"))))
+        // Tailscale routes on two nodes run: one of them is blocked.
+        Backup.valid(two.copy(routes = f.routes + Route("t1", tsExit = "100.64.0.1") + Route("t2", tsExit = "100.64.0.2")))
     }
 
     @Test fun olderReadersMustRefuseLocalGrantsWhileTheirInstallWindowIsPending() {

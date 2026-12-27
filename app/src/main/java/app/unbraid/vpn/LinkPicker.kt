@@ -187,6 +187,7 @@ object LinkPicker {
             r.viaNative && applied?.route(r.id)?.let { it.viaNative && it.via == r.via } == true && applied?.route(r.via)?.loc == setup.route(r.via)?.loc
         val out = linkedMapOf<String, Link>()
         val blocked = linkedMapOf<String, Exception>()
+        val otherNodes = Compiler.otherNodes(setup)
         for (r in setup.activeRoutes) {
             refused[r.id]?.let { blocked[r.id] = it; continue }
             // Also a route given a server still waiting for its config, however it got there.
@@ -196,6 +197,8 @@ object LinkPicker {
             }
             // A Via that can't be used stops the route before its provider is asked anything (PIA's set-up would reach the exit).
             (Compiler.socksRouteProblem(setup, r) ?: setup.viaProblem(r))?.let { blocked[r.id] = Fail(it); continue }
+            // Never retried, as only an edit changes it, and a running one is stopped at once.
+            otherNodes[r.id]?.let { blocked[r.id] = AuthException("${if (r.tsExit != null) "Tailscale" else "NetBird"} uses one exit node at a time, now the one of ${it.name}. Choose the same node for ${r.name}"); continue }
             val link = try { when {
                 r.socks5 != null -> Socks5Link(Server(r.socks5.name, "", "", "", 0))
                 r.wg != null -> WgLink(Server(r.wg.name, r.wg.endpoint.substringBeforeLast(':'), "", r.wg.publicKey, 0), r.wg)

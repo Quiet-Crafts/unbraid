@@ -25,7 +25,9 @@ import app.unbraid.data.WgPeer
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.Compiler.NbNets
 import app.unbraid.vpn.FakePool
+import app.unbraid.vpn.LinkPicker
 import app.unbraid.vpn.afterNbRegistration
+import app.unbraid.vpn.retryNeeded
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -356,6 +358,73 @@ class NetbirdRoutingTest {
         assertNull(Compiler.nbFilter(input(s.copy(prefs = Prefs(filter = filter.copy(routes = false, direct = false))), ran.nbNets)))
         for (local in listOf(s, saved.copy(prefs = s.prefs.copy(filter = filter.copy(value = "192.168.77.1"))),
             saved.copy(home = saved.home.copy(netbird = false)))) assertNull(config(input(local)).servers.getValue("dns-filter")["detour"])
+    }
+
+    /** A home tunnel or tailnet subnet added later that holds the filter's address takes it over from NetBird. */
+    @Test fun aHomeNetworkAddedLaterTakesTheRememberedFilter() {
+        val s = setup.copy(home = home.copy(nbFilter = "192.168.77.53"), prefs = Prefs(lan = false, filter = Filter(Filters.OWN, "192.168.77.53", routes = true)))
+        fun via(h: Home, nets: NbNets = NbNets()) = Compiler.homeVia(s.copy(home = h), s.prefs.filter.server()!!, nb = nets)
+        assertEquals("home-wg", via(s.home.copy(wg = peer("192.168.77.0/24"))))
+        assertEquals(Compiler.TS_TAG, via(s.home.copy(tailscale = true, subnets = listOf("192.168.77.0/24"))))
+        // With neither it stays NetBird's, its network there or gone.
+        for (h in listOf(s.home, s.home.copy(wg = peer("192.168.78.0/24")), s.home.copy(tailscale = true)))
+            for (nets in listOf(NbNets(), NbNets(routed = listOf("192.168.77.0/24")))) assertEquals(Compiler.NB_TAG, via(h, nets))
+    }
+
+    private val m = Route("m", wg = peer("0.0.0.0/0"))
+    private fun exits(ts: Boolean, two: String, default: String = "one", via: String? = null) = setup.copy(
+        routes = listOf("two" to two, "one" to "node-1").map { (id, node) -> if (ts) Route(id, tsExit = node) else Route(id, nbExit = node) }
+            .map { if (it.id == "one") it.copy(via = via) else it } + m,
+        home = if (ts) Home() else home, defaultRoute = default, sites = mapOf("site.example.com" to "two"),
+        apps = mapOf("com.one" to "one", "com.two" to "two", "com.m" to "m", "com.b" to BLOCK))
+    private fun picked(s: Setup) = LinkPicker.pick(s, emptyMap(), null, emptyMap(), emptyMap(), emptyMap(), offline = true) { null }
+    private fun out(c: RestoreTraffic.Config, pkg: String, name: String = "www.example.com") = RestoreTraffic.connect(c, setOf(pkg), name)!!.exit
+    private fun looked(c: RestoreTraffic.Config, pkg: String, name: String = "www.example.com") = RestoreTraffic.lookup(c, setOf(pkg), name, "TXT")!!.let { it.tag ?: it.out.exit }
+
+    /** Two exit routes on different nodes: the default's node is used, and the other route is refused, never sent out there or Direct. */
+    @Test fun aSecondExitNodeIsBlockedAndTheRestRuns() {
+        for (ts in listOf(false, true)) {
+            val tag = if (ts) Compiler.TS_TAG else Compiler.NB_TAG
+            val s = exits(ts, "node-2")
+            val p = picked(s)
+            assertEquals(setOf("two"), p.blocked.keys)
+            assertFalse(retryNeeded(s, p.blocked) { false }) // only an edit changes it
+            // The compiler decides the same on its own.
+            for (blocked in listOf(p.blocked.keys, emptySet())) {
+                val i = Compiler.Input(s, p.links, "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", blocked = blocked)
+                val c = config(i)
+                for (pkg in listOf("com.a", "com.one")) { assertEquals(tag, out(c, pkg)); assertEquals("dns-r-one", looked(c, pkg)) }
+                assertEquals("r-m", out(c, "com.m")); assertEquals("dns-r-m", looked(c, "com.m"))
+                assertEquals(RestoreTraffic.REJECT, out(c, "com.two")); assertEquals(RestoreTraffic.REJECT, looked(c, "com.two"))
+                for (pkg in listOf("com.a", "com.m")) { assertEquals(RestoreTraffic.REJECT, out(c, pkg, "site.example.com")); assertEquals(RestoreTraffic.REJECT, looked(c, pkg, "site.example.com")) }
+                assertEquals(RestoreTraffic.REJECT, out(c, "com.b"))
+                assertEquals(setOf("one"), if (ts) Compiler.tailscaleRouting(i)!!.routes else Compiler.netbirdRoutes(i))
+                assertFalse("node-2" in Compiler.compile(i))
+            }
+        }
+    }
+
+    /** Without an exit as the default the first route's node is used; a route its Via blocks never holds the node. */
+    @Test fun theNodeUsedIsTheFirstRoutesThatCanRun() {
+        for (ts in listOf(false, true)) {
+            assertEquals(setOf("one"), picked(exits(ts, "node-2", default = "m")).blocked.keys)
+            val s = exits(ts, "node-2", via = "m")
+            val p = picked(s)
+            assertEquals(setOf("one"), p.blocked.keys)
+            val c = config(Compiler.Input(s, p.links, "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", blocked = p.blocked.keys))
+            assertEquals(if (ts) Compiler.TS_TAG else Compiler.NB_TAG, out(c, "com.two"))
+            assertEquals(RestoreTraffic.REJECT, out(c, "com.a"))
+        }
+    }
+
+    @Test fun twoRoutesOnOneExitNodeBothRun() {
+        for (ts in listOf(false, true)) {
+            val s = exits(ts, "node-1")
+            val p = picked(s)
+            assertTrue(p.blocked.isEmpty())
+            val c = config(Compiler.Input(s, p.links, "app.unbraid", false, "/tmp/ts", "/tmp/cache.db"))
+            for (pkg in listOf("com.one", "com.two")) assertEquals(if (ts) Compiler.TS_TAG else Compiler.NB_TAG, out(c, pkg))
+        }
     }
 
     /** A sign-in page saved as a website on the NetBird exit skips that exit while it is open, and only then. */

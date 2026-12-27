@@ -360,7 +360,7 @@ class CompilerTest {
         // The device key comes from the app's sealed setup; NetBird gets no file to keep it in.
         assertEquals(key, ep.str("private_key")); assertNull(ep["config_path"]); assertEquals("exit-home", ep.str("exit_node"))
         // A blocked NetBird route (a Via it can't use) never names the node: the one that runs does.
-        val blockedFirst = s.copy(routes = listOf(Route("nbA", nbExit = "exit-a", nbName = "a")) + s.routes, apps = s.apps + ("com.a" to "nbA"))
+        val blockedFirst = s.copy(routes = listOf(Route("nbA", nbExit = "exit-a", nbName = "a", via = example.routes.first().id)) + s.routes, apps = s.apps + ("com.a" to "nbA"))
         val runs = Json.parseToJsonElement(Compiler.compile(Compiler.Input(blockedFirst, links(blockedFirst) - "nbA", "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", blocked = setOf("nbA"),
             nbNets = Compiler.NbNets("100.101.0.0/16")))).jsonObject
         assertEquals("exit-home", runs["endpoints"]!!.jsonArray.map { it.jsonObject }.single { it.str("type") == "netbird" }.str("exit_node"))
@@ -414,9 +414,10 @@ class CompilerTest {
         val asked = records["dns"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }.filter { it.str("server") == "dns-netbird" }
         assertEquals(setOf("""["own.example"]"""), asked.mapNotNull { it["domain"]?.toString() }.toSet())
         assertEquals(setOf("""[".dev.example"]"""), asked.mapNotNull { it["domain_suffix"]?.toString() }.toSet() - """["netbird.cloud","netbird.selfhosted"]""")
-        // One exit node at a time.
+        // One exit node at a time: the other route's app is refused.
         val two = s.copy(routes = s.routes + Route("nby", nbExit = "exit-other", hue = 4), apps = s.apps + ("com.m" to "nby"))
-        assertThrows(IllegalArgumentException::class.java) { run(two) }
+        assertFalse("exit-other" in run(two).toString())
+        assertTrue(run(two).rules().any { r -> r["package_name"]?.jsonArray?.any { it.jsonPrimitive.content == "com.m" } == true && r.str("action") == "reject" })
     }
 
     /** Each new domain table hands out fake IPs from its block of the pool and refuses the others, before any exit is chosen. */

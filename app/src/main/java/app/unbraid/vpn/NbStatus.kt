@@ -14,19 +14,28 @@ internal fun Setup.afterNbRegistration(account: String, key: String) =
     if (home.nbSetupKey == key && home.nbAccount == account) copy(home = home.copy(nbSetupKey = null, nbNew = false)) else this
 
 /**
- * Each reload restarts every tunnel. Apply additions and the first removal at once. Space out later removals
- * so a peer that returns in time needs no restart.
+ * Each reload restarts every tunnel. Apply the first removal at once and space out later ones, so a peer that returns
+ * in time needs no restart. Additions and changed DNS answers go at once too, but only three in a minute: then they are
+ * spaced out as well, a minute apart at most.
  */
 internal class NbReloads {
     private var at = 0L
     private var wait = 0L
+    /** The last additions applied at once, and the wait once there were too many. */
+    private var news = emptyList<Long>()
+    private var newsWait = 0L
 
-    fun due(running: Compiler.NbNets, reported: Compiler.NbNets, now: Long): Boolean {
-        if (now - at >= 600_000L) wait = 0
-        if (Compiler.nbUsed(running).all.containsAll(Compiler.nbUsed(reported).all)) {
+    /** [dns]: its DNS answers changed too. */
+    fun due(running: Compiler.NbNets, reported: Compiler.NbNets, now: Long, dns: Boolean = false): Boolean {
+        if (now - at >= 600_000L) { wait = 0; newsWait = 0 }
+        if (!dns && Compiler.nbUsed(running).all.containsAll(Compiler.nbUsed(reported).all)) {
             if (now - at < wait) return false
             wait = (wait * 2).coerceIn(10_000L, 300_000L)
-        }
+        } else if (newsWait > 0 || news.count { now - it < 60_000L } >= 3) {
+            val next = newsWait.coerceAtLeast(10_000L)
+            if (now - at < next) return false
+            newsWait = (next * 2).coerceAtMost(60_000L)
+        } else news = (news + now).takeLast(3)
         at = now
         return true
     }

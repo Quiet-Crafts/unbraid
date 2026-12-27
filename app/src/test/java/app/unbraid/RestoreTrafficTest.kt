@@ -495,6 +495,21 @@ class RestoreTrafficTest {
         assertFalse(said.toString(), RestoreTraffic.UNKNOWN in said)
     }
 
+    @Test fun aNarrowerOrWiderWebsiteRuleThatChangesTheExitDeviceIsSaid() {
+        fun on(site: String, id: String): Setup {
+            val s = Setup(routes = listOf(Route("w", wg = wg(1)), Route(id, nbExit = "exit-$id")), defaultRoute = "w",
+                sites = mapOf(site to id))
+            return Backup.read(Backup.export(s, "3.9.0", 0)).setup
+        }
+        val wide = on("example.org", "b")
+        val narrow = on("shop.example.org", "c")
+        val said = "1 website exits through another NetBird device: exit-c instead of exit-b."
+        assertTrue(notes(wide, narrow).toString(), said in notes(wide, narrow))
+        assertTrue(notes(narrow, wide).any { "another NetBird device: exit-b instead of exit-c." in it })
+        // Unrelated names are not matched with each other.
+        assertTrue(notes(wide, on("shop.example.net", "c")).none { "another NetBird device" in it })
+    }
+
     @Test fun aNetBirdExitOnAnotherPhonesRouteIsSaidApartFromTailscale() {
         fun on(id: String, exit: String, ts: String) = Setup(
             routes = listOf(Route(id, nbExit = exit, nbName = "box"), Route("t$id", tsExit = ts)),
@@ -560,8 +575,8 @@ class RestoreTrafficTest {
     }
 
     @Test fun aSetupThatCanNotBeCompiledIsSaidSo() {
-        val two = base.copy(routes = base.routes + Route("t1", tsExit = "100.64.0.1") + Route("t2", tsExit = "100.64.0.2"), apps = mapOf("org.a" to "t1", "org.b" to "t2"))
-        assertEquals(listOf(RestoreTraffic.UNKNOWN), notes(two, base))
+        val broken = base.copy(home = base.home.copy(tailscale = true, tsControlUrl = "http://hs.example.org"))
+        assertEquals(listOf(RestoreTraffic.UNKNOWN), notes(broken, base))
     }
 
     @Test fun theLargestSetupIsComparedQuickly() {

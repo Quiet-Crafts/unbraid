@@ -3550,3 +3550,238 @@ index 5f04284..0337da8 100644
 +	_, err = conn.Write(payload)
 +	require.ErrorIs(t, err, net.ErrClosed)
 +}
+diff --git a/client/grpc/dialer.go b/client/grpc/dialer.go
+index 9a6bc06..535cfc0 100644
+--- a/client/grpc/dialer.go
++++ b/client/grpc/dialer.go
+@@ -4,8 +4,11 @@ import (
+ 	"context"
+ 	"crypto/tls"
+ 	"crypto/x509"
++	"errors"
+ 	"fmt"
++	"net"
+ 	"runtime"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/cenkalti/backoff/v4"
+@@ -26,10 +29,42 @@ func Backoff(ctx context.Context) backoff.BackOff {
+ 	return backoff.WithContext(b, ctx)
+ }
+ 
++// ErrCertNotTrusted is wrapped into the error of a dial that the server's certificate failed: the certificate checks
++// are never relaxed, so the cause is for the caller to show.
++var ErrCertNotTrusted = errors.New("certificate not trusted")
++
++// certWatch remembers the handshake's refusal of the server's certificate.
++type certWatch struct {
++	credentials.TransportCredentials
++	failed func(error)
++}
++
++func (c certWatch) ClientHandshake(ctx context.Context, authority string, conn net.Conn) (net.Conn, credentials.AuthInfo, error) {
++	conn, info, err := c.TransportCredentials.ClientHandshake(ctx, authority, conn)
++	if err != nil {
++		var verify *tls.CertificateVerificationError
++		var unknown x509.UnknownAuthorityError
++		var host x509.HostnameError
++		var invalid x509.CertificateInvalidError
++		if errors.As(err, &verify) || errors.As(err, &unknown) || errors.As(err, &host) || errors.As(err, &invalid) {
++			c.failed(err)
++		}
++	}
++	return conn, info, err
++}
++
++func (c certWatch) Clone() credentials.TransportCredentials {
++	return certWatch{c.TransportCredentials.Clone(), c.failed}
++}
++
+ // CreateConnection creates a gRPC client connection with the appropriate transport options.
+ // The component parameter specifies the WebSocket proxy component path (e.g., "/management", "/signal").
+ func CreateConnection(ctx context.Context, addr string, tlsEnabled bool, component string, extraOpts ...grpc.DialOption) (*grpc.ClientConn, error) {
+ 	transportOption := grpc.WithTransportCredentials(insecure.NewCredentials())
++	connCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
++	defer cancel()
++	// A refused certificate ends the dial at once: waiting would only repeat the same refusal.
++	var untrusted atomic.Pointer[error]
+ 	// for js, the outer websocket layer takes care of tls
+ 	if tlsEnabled && runtime.GOOS != "js" {
+ 		certPool, err := x509.SystemCertPool()
+@@ -38,14 +73,17 @@ func CreateConnection(ctx context.Context, addr string, tlsEnabled bool, compone
+ 			certPool = embeddedroots.Get()
+ 		}
+ 
+-		transportOption = grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
+-			RootCAs: certPool,
+-		}))
++		transportOption = grpc.WithTransportCredentials(certWatch{
++			credentials.NewTLS(&tls.Config{
++				RootCAs: certPool,
++			}),
++			func(err error) {
++				untrusted.CompareAndSwap(nil, &err)
++				cancel()
++			},
++		})
+ 	}
+ 
+-	connCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+-	defer cancel()
+-
+ 	opts := []grpc.DialOption{
+ 		transportOption,
+ 		WithCustomDialer(tlsEnabled, component),
+@@ -59,6 +97,9 @@ func CreateConnection(ctx context.Context, addr string, tlsEnabled bool, compone
+ 
+ 	conn, err := grpc.DialContext(connCtx, addr, opts...)
+ 	if err != nil {
++		if cause := untrusted.Load(); cause != nil {
++			return nil, fmt.Errorf("dial context: %w: %w", ErrCertNotTrusted, *cause)
++		}
+ 		return nil, fmt.Errorf("dial context: %w", err)
+ 	}
+ 
+diff --git a/client/grpc/dialer_test.go b/client/grpc/dialer_test.go
+new file mode 100644
+index 0000000..4e6a78d
+--- /dev/null
++++ b/client/grpc/dialer_test.go
+@@ -0,0 +1,80 @@
++package grpc
++
++import (
++	"context"
++	"crypto/tls"
++	"crypto/x509"
++	"errors"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++	"time"
++
++	"google.golang.org/grpc/credentials"
++)
++
++const notTrusted = "certificate not trusted"
++
++func TestCreateConnectionRefusedCertificate(t *testing.T) {
++	server := httptest.NewUnstartedServer(http.NotFoundHandler())
++	server.EnableHTTP2 = true // as gRPC asks
++	server.StartTLS()         // with a certificate no root vouches for
++	defer server.Close()
++	_, port, err := net.SplitHostPort(server.Listener.Addr().String())
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, host := range []string{"127.0.0.1", "localhost"} {
++		start := time.Now()
++		_, err := CreateConnection(context.Background(), net.JoinHostPort(host, port), true, "/management")
++		if err == nil || !strings.Contains(err.Error(), notTrusted) {
++			t.Fatalf("%s: %v", host, err)
++		}
++		var verify *tls.CertificateVerificationError
++		if !errors.Is(err, ErrCertNotTrusted) || !errors.As(err, &verify) {
++			t.Fatalf("%s: cause lost: %v", host, err)
++		}
++		if took := time.Since(start); took > 10*time.Second {
++			t.Fatalf("%s: took %v", host, took)
++		}
++	}
++}
++
++// A certificate whose root is trusted but which names another host.
++func TestCertWatchWrongHost(t *testing.T) {
++	server := httptest.NewUnstartedServer(http.NotFoundHandler())
++	server.EnableHTTP2 = true
++	server.StartTLS()
++	defer server.Close()
++	pool := x509.NewCertPool()
++	pool.AddCert(server.Certificate())
++	conn, err := net.Dial("tcp", server.Listener.Addr().String())
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer conn.Close()
++	var seen error
++	watch := certWatch{credentials.NewTLS(&tls.Config{RootCAs: pool}), func(err error) { seen = err }}
++	_, _, err = watch.ClientHandshake(context.Background(), "wrong.invalid", conn)
++	var name x509.HostnameError
++	if !errors.As(err, &name) || !errors.As(seen, &name) {
++		t.Fatal(err, seen)
++	}
++}
++
++func TestCreateConnectionClosedPort(t *testing.T) {
++	l, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	addr := l.Addr().String()
++	l.Close()
++	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++	defer cancel()
++	_, err = CreateConnection(ctx, addr, true, "/management")
++	if err == nil || strings.Contains(err.Error(), notTrusted) || errors.Is(err, ErrCertNotTrusted) {
++		t.Fatal(err)
++	}
++}
+diff --git a/client/embed/certificate_test.go b/client/embed/certificate_test.go
+new file mode 100644
+index 0000000..59ee0e8
+--- /dev/null
++++ b/client/embed/certificate_test.go
+@@ -0,0 +1,50 @@
++package embed
++
++import (
++	"context"
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++
++	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
++)
++
++// Browser sign-in, a setup key and a saved identity each say why a server with an unknown certificate is not reached.
++func TestRefusedCertificateIsReported(t *testing.T) {
++	server := httptest.NewUnstartedServer(http.NotFoundHandler())
++	server.EnableHTTP2 = true // as gRPC asks
++	server.StartTLS()         // with a certificate no root vouches for
++	t.Cleanup(server.Close)
++	key, err := wgtypes.GeneratePrivateKey()
++	if err != nil {
++		t.Fatal(err)
++	}
++	start := func(t *testing.T, setupKey string) error {
++		client, err := New(Options{DeviceName: "test", PrivateKey: key.String(), SetupKey: setupKey, ManagementURL: server.URL, LogOutput: io.Discard})
++		if err != nil {
++			t.Fatal(err)
++		}
++		ctx, cancel := context.WithTimeout(context.Background(), serverTimeout+serverTimeout)
++		defer cancel()
++		err = client.Start(ctx)
++		if err == nil {
++			_ = client.Stop(ctx)
++		}
++		return err
++	}
++	for name, connect := range map[string]func(*testing.T) error{
++		"browser sign-in": func(*testing.T) error {
++			return SignIn(context.Background(), server.URL, key.String(), "test", func(string, string) {})
++		},
++		"setup key":      func(t *testing.T) error { return start(t, "00000000-0000-0000-0000-000000000000") },
++		"saved identity": func(t *testing.T) error { return start(t, "") },
++	} {
++		t.Run(name, func(t *testing.T) {
++			if err := connect(t); err == nil || !strings.Contains(err.Error(), "certificate not trusted") {
++				t.Fatal(err)
++			}
++		})
++	}
++}

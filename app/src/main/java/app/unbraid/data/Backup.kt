@@ -829,8 +829,9 @@ private fun Setup.mergeBackup(source: Setup, keepAs: String?, now: Long, keys: B
     val fresh = { prefix: String, taken: Set<String> -> generateSequence { prefix + java.util.UUID.randomUUID().toString().take(8) }.first { it !in taken } }
     val here = routes.mapTo(HashSet()) { it.id }
     val ok = { id: String -> builtIn(id) || id in here }
-    val apps = apps.filterValues(ok)
-    val sites = sites.filterValues(ok)
+    // A choice whose route is gone is blocked here; dropping it would send it to the kept default, maybe Direct.
+    val apps = apps.mapValues { if (ok(it.value)) it.value else BLOCK }
+    val sites = sites.mapValues { if (ok(it.value)) it.value else BLOCK }
     // Without profiles every route here shows, those no app uses too: all of them are kept, as saving a first profile does.
     val listed = if (profiles.isEmpty()) (added + (routes.map { it.id } - (setOf(defaultRoute) + apps.values + sites.values + added))).distinct() else added
     // A kept route's Via entry is kept with it, entries first: a Via route then points at the entry's id as kept.

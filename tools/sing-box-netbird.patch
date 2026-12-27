@@ -835,10 +835,10 @@ index 0000000..c8dcfc3
 +}
 diff --git a/protocol/netbird/endpoint.go b/protocol/netbird/endpoint.go
 new file mode 100644
-index 0000000..596fd4e
+index 0000000..d9edef9
 --- /dev/null
 +++ b/protocol/netbird/endpoint.go
-@@ -0,0 +1,567 @@
+@@ -0,0 +1,595 @@
 +// Package netbird runs NetBird's embeddable client (userspace network stack) as a sing-box endpoint: connections
 +// sent to it go to NetBird peers, their routed networks, or the selected exit node.
 +package netbird
@@ -1010,12 +1010,20 @@ index 0000000..596fd4e
 +
 +// A missing default interface pauses the box without calling InterfaceUpdated.
 +func followNetwork(scope *adapter.Scope, monitor tun.DefaultInterfaceMonitor, available func(bool)) {
-+	change := monitor.RegisterCallback(func(i *control.Interface, _ int) { available(i != nil) })
++	// One lock for both sources, each publishing the interface as it is then, so an older state never lands last. No
++	// deadlock: the monitor holds none of its own locks while it runs callbacks.
++	var access sync.Mutex
++	publish := func() {
++		access.Lock()
++		defer access.Unlock()
++		available(monitor.DefaultInterface() != nil)
++	}
++	change := monitor.RegisterCallback(func(*control.Interface, int) { publish() })
 +	scope.Add(func() error {
 +		monitor.UnregisterCallback(change)
 +		return nil
 +	})
-+	available(monitor.DefaultInterface() != nil)
++	publish()
 +}
 +
 +// run starts the engine, which waits for the management server: the box starts without it. A start that fails for
@@ -1081,13 +1089,19 @@ index 0000000..596fd4e
 +		return
 +	}
 +	var mapped any // the engine seen with a network map applied: until then its routes may not all be in place
++	var seen any   // the engine whose age counts, and when it was first seen
++	var since time.Time
 +	for {
 +		// NetBird selects the pinned exit node itself, on every map; this only follows whether it is in use.
 +		engine := client.EngineToken()
++		if engine != seen {
++			seen, since = engine, time.Now()
++		}
 +		if client.MapToken() != nil {
 +			mapped = engine
 +		}
 +		ok, pause := exitSelected(e.options.ExitNode, engine, mapped, client.ExitNodes)
++		pause = slowDown(pause, time.Since(since))
 +		var local map[netip.Prefix][]string
 +		if engine != nil && engine == mapped {
 +			local = reached(client)
@@ -1107,10 +1121,24 @@ index 0000000..596fd4e
 +	}
 +}
 +
++// slowDown keeps a short pause only for the first [fastPeriod] of an engine: one that has no map by then gets the
++// usual pause, and a map that comes later is still seen.
++func slowDown(pause, age time.Duration) time.Duration {
++	if age >= fastPeriod {
++		return max(pause, usualPause)
++	}
++	return pause
++}
++
++const (
++	fastPeriod = 10 * time.Second
++	usualPause = 5 * time.Second
++)
++
 +// exitSelected: [id] is the exit node in use, and no other one is.
 +// Until this engine has its first map, look again soon: it can arrive just after the client starts.
 +func exitSelected(id string, engine, mapped any, list func() ([]embed.ExitNode, error)) (bool, time.Duration) {
-+	const usual = 5 * time.Second
++	const usual = usualPause
 +	if engine == nil {
 +		return false, usual
 +	}
@@ -2053,10 +2081,10 @@ index 0000000..74dd158
 +}
 diff --git a/protocol/netbird/endpoint_test.go b/protocol/netbird/endpoint_test.go
 new file mode 100644
-index 0000000..742c281
+index 0000000..dc071b9
 --- /dev/null
 +++ b/protocol/netbird/endpoint_test.go
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,213 @@
 +package netbird
 +
 +import (
@@ -2065,7 +2093,10 @@ index 0000000..742c281
 +	"net"
 +	"net/netip"
 +	"slices"
++	"sync"
++	"sync/atomic"
 +	"testing"
++	"time"
 +
 +	"github.com/netbirdio/netbird/client/embed"
 +	"github.com/sagernet/sing-box/adapter"
@@ -2093,9 +2124,26 @@ index 0000000..742c281
 +type networkMonitor struct {
 +	tun.DefaultInterfaceMonitor
 +	callbacks list.List[tun.DefaultInterfaceUpdateCallback]
++	current   atomic.Pointer[control.Interface]
++	during    func() // runs once, after the first reading is taken and before it is returned
 +}
 +
-+func (m *networkMonitor) DefaultInterface() *control.Interface { return nil }
++func (m *networkMonitor) DefaultInterface() *control.Interface {
++	current := m.current.Load()
++	if during := m.during; during != nil {
++		m.during = nil
++		during()
++	}
++	return current
++}
++
++// update is what a monitor does: it stores the interface, then tells the callbacks.
++func (m *networkMonitor) update(i *control.Interface) {
++	m.current.Store(i)
++	for _, cb := range m.callbacks.Array() {
++		cb(i, 0)
++	}
++}
 +
 +func (m *networkMonitor) RegisterCallback(cb tun.DefaultInterfaceUpdateCallback) *list.Element[tun.DefaultInterfaceUpdateCallback] {
 +	return m.callbacks.PushBack(cb)
@@ -2110,16 +2158,77 @@ index 0000000..742c281
 +	monitor := new(networkMonitor)
 +	var states []bool
 +	followNetwork(scope, monitor, func(up bool) { states = append(states, up) })
-+	for _, cb := range monitor.callbacks.Array() {
-+		cb(&control.Interface{Index: 1}, 0)
-+		cb(nil, 0)
-+		cb(&control.Interface{Index: 2}, 0)
-+	}
++	monitor.update(&control.Interface{Index: 1})
++	monitor.update(nil)
++	monitor.update(&control.Interface{Index: 2})
 +	if !slices.Equal(states, []bool{false, true, false, true}) {
 +		t.Fatal(states)
 +	}
 +	if err := scope.Close(); err != nil || len(monitor.callbacks.Array()) != 0 {
 +		t.Fatal("still watching", err)
++	}
++}
++
++// An update that arrives while the first reading is taken is newer than it: it must be the last one published.
++func TestFollowNetworkFirstReadingIsNotLast(t *testing.T) {
++	scope := adapter.NewScope(context.Background(), nil)
++	monitor := new(networkMonitor)
++	var states []bool
++	var delivered sync.WaitGroup
++	monitor.during = func() {
++		done := make(chan struct{})
++		delivered.Add(1)
++		go func() {
++			defer delivered.Done()
++			defer close(done)
++			monitor.update(&control.Interface{Index: 1})
++		}()
++		select { // the update is published at once when nothing holds it back
++		case <-done:
++		case <-time.After(200 * time.Millisecond):
++		}
++	}
++	followNetwork(scope, monitor, func(up bool) { states = append(states, up) })
++	delivered.Wait()
++	if !slices.Equal(states, []bool{false, true}) {
++		t.Fatal(states)
++	}
++	_ = scope.Close()
++}
++
++// A callback that runs late, with an interface already replaced, must publish the present state.
++func TestFollowNetworkLateCallback(t *testing.T) {
++	scope := adapter.NewScope(context.Background(), nil)
++	monitor := new(networkMonitor)
++	var states []bool
++	followNetwork(scope, monitor, func(up bool) { states = append(states, up) })
++	monitor.current.Store(&control.Interface{Index: 1})
++	for _, cb := range monitor.callbacks.Array() {
++		cb(nil, 0)
++	}
++	if !slices.Equal(states, []bool{false, true}) {
++		t.Fatal(states)
++	}
++	_ = scope.Close()
++}
++
++func TestSlowDown(t *testing.T) {
++	const fast, usual = 200 * time.Millisecond, 5 * time.Second
++	for _, c := range []struct{ pause, age, want time.Duration }{
++		{fast, 0, fast},
++		{fast, 9 * time.Second, fast},
++		{fast, 10 * time.Second, usual},
++		{fast, time.Hour, usual},
++		{usual, 0, usual},
++		{usual, time.Hour, usual},
++	} {
++		if got := slowDown(c.pause, c.age); got != c.want {
++			t.Fatalf("%v at %v: %v, want %v", c.pause, c.age, got, c.want)
++		}
++	}
++	// Before a map, an engine in its fast period is checked soon.
++	if _, pause := exitSelected("A", 1, nil, nil); slowDown(pause, time.Second) > time.Second {
++		t.Fatal(pause)
 +	}
 +}
 +
