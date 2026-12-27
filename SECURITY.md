@@ -36,10 +36,14 @@ routes, profiles, favourites, settings and own servers. Own servers' keys and pa
 from a VPN provider with the login inside them) and the home WireGuard peer go in only when the user turns on
 *Include server keys and passwords*, which is off by default and can't be turned on when there is nothing for it to
 include. With keys included, the passphrase must get the app's best rating. Without keys, a WireGuard server keeps its name,
-endpoint and server public key. An OpenVPN server keeps its name. Shadowsocks keeps its name, address, port, method and plugin name. After restoring a new backup without keys,
+endpoint and server public key. An OpenVPN server keeps its name. Shadowsocks keeps its name, address, port, method
+and plugin name. A name containing a server link becomes "Shadowsocks". After restoring a new backup without keys,
 WireGuard routes stay blocked until their config is imported again, even on the same phone. Earlier backups that
-kept the full WireGuard settings can still reuse an exact local match. OpenVPN and Shadowsocks servers can reuse a matching local config. A proxy app is confirmed again. A file never sets the
-address or key of a provider's server: after a restore, each provider looks its servers up again. The file never holds accounts signed in through unbraid's
+kept the full WireGuard settings can still reuse an exact local match. OpenVPN and Shadowsocks servers can reuse a
+matching local config. A Shadowsocks server with the generic name can't. On re-import, unbraid asks the user to
+check a changed WireGuard address or public key, a changed Shadowsocks address, or the hosts in the new OpenVPN file.
+A proxy app is confirmed again. A file never sets the address or key of a provider's server: after a restore, each
+provider looks its servers up again. The file never holds accounts signed in through unbraid's
 provider sign-in screens (their logins, tokens and device keys), Tailscale state, NetBird sign-ins or statistics.
 
 - **Key:** scrypt ([RFC 7914](https://www.rfc-editor.org/rfc/rfc7914)) with N = 2^16, r = 8 and p = 2 and a random

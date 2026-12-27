@@ -62,7 +62,8 @@ without a VPN. Every app follows the *default route* unless you give it one of i
 - Block an app or a website. While unbraid is connected, it refuses the blocked app's internet connections and name
   lookups.
 - Block a whole list of websites at once: paste it or open a text file (one website per line, or a hosts file),
-  check what will be blocked, then confirm. *Undo* takes it back for a few seconds. A profile holds up to 5,000 websites.
+  check what will be blocked, then confirm. *Undo* takes it back for ten seconds or more. A profile holds up to 5,000
+  websites.
 - Use the VPN accounts you already have, and mix them: one route can go through Mullvad while another uses NordVPN.
 - Send apps through a proxy app on the same phone, such as v2RayTun, which helps where VPNs are blocked. unbraid
   works with any app that offers a SOCKS5 proxy (a common, simple way for apps to hand traffic to each other), for
@@ -96,10 +97,11 @@ without a VPN. Every app follows the *default route* unless you give it one of i
   own. You choose whether it covers your VPN routes, Direct traffic or single Direct apps.
 - Save setups as profiles and let them switch by themselves on Wi-Fi and on mobile data. A Wi-Fi with a password
   can have a profile of its own, by its name. There are home-screen widgets, a quick-settings tile, and a pause
-  that reconnects by itself.
+  that reconnects by itself. On Android 14 or later it stays off if you stop unbraid in Android's Active apps.
 - Back up your setup to a file locked with a passphrase, and restore it on this phone or a new one. Before a
   restore, unbraid says what the backup changes: the DNS filter it adds (the service, your NextDNS profile or your
-  own server's address) or switches to, and a home WireGuard tunnel it adds, with where that tunnel connects.
+  own server's address) or switches to, whether it turns Tailscale or NetBird DNS rules on or off, and a home
+  WireGuard tunnel it adds, with where that tunnel connects.
 - See stats on the phone: data per provider, app and routed website, when you were connected over the last 13
   weeks, and speed tests across several exits at once.
 - No ads, no unbraid account and no analytics of our own. unbraid is free software under the GPL.
@@ -240,8 +242,8 @@ app and choose **Send over Tailscale**, or tap **Send file** in **Devices**. Fil
 
 Yes. Tailscale is built in, so you don't need the Tailscale app, which Android would stop anyway, since it runs one
 VPN app at a time. Apps routed through unbraid can reach your tailnet devices and their MagicDNS names while their
-internet traffic uses a VPN exit, and a Tailscale exit node can be a route's exit. All Tailscale routes share one exit
-node.
+internet traffic uses a VPN exit, and a Tailscale exit node can be a route's exit. Tailscale routes in the same
+profile share one exit node.
 
 The tailnet's own DNS rules apply too. *Use your tailnet's rules*, on by default, runs the rules your tailnet's admin
 set for particular domains the same safe way as your own rules, and your own rule wins for the same names. *Local
@@ -252,9 +254,10 @@ sign in again, those names are refused.
 
 *Devices*, in Settings under *Tailscale*, lists this phone and every device in your tailnet, grouped by its owner,
 with search. A dot before each name is green while that device is online and a grey ring while it is not. A device's
-sheet shows its IPv4 and IPv6 addresses and its MagicDNS name, each with a copy button, and a *Ping* button: up to
-five replies or ten seconds, each with its time and whether it went direct, through a peer relay or through a relay
-region.
+sheet shows its IPv4 and IPv6 addresses and its MagicDNS name, each with a copy button. While connected, you can
+*Ping* other devices with an IPv4 address: up to five replies or ten seconds, each with its time and whether it went direct,
+through a peer relay or through a relay region. An expired device needs to sign in again before the app offers it as
+an exit node.
 
 Other tailnet devices can't open connections to apps on your phone unless you turn that on (see the next question).
 Turning on Taildrop lets unbraid receive files from your own devices. Tailscale SSH stays off.
@@ -262,10 +265,10 @@ Turning on Taildrop lets unbraid receive files from your own devices. Tailscale 
 ### Can I use NetBird?
 
 Yes, alone, with a VPN or next to Tailscale. In **Settings > NetBird**, sign in with your browser or with a setup key.
-If you run your own NetBird server, choose it first; browser sign-in works there if your server offers it. Apps routed
-through unbraid then reach your NetBird peers by address and by name, and the private networks behind your routing
-peers. Networks shared by domain name only, or with public addresses, aren't reached yet. A NetBird exit node can be a
-route's exit. All NetBird routes in a profile share one exit node.
+If you run your own NetBird server, choose it first; browser sign-in works there if your server offers it over HTTPS.
+Apps routed through unbraid then reach your NetBird peers by address and by name, and the private networks behind your
+routing peers. Networks shared by domain name only, or with public addresses, aren't reached yet. A NetBird exit node
+can be a route's exit. All NetBird routes in a profile share one exit node.
 
 NetBird answers every name under its own domains, such as netbird.cloud. If a server of your own uses another domain,
 NetBird answers names there only after you allow it in **Settings > NetBird > Advanced settings**. A MagicDNS name
@@ -419,8 +422,9 @@ The build script keeps its work files in `~/.cache/unbraid-libbox`. Set `WORK` t
 `tools/` stop libbox from writing the running configuration, which holds private keys, to disk, seal the Tailscale node
 state with an Android Keystore key, refuse files sent through Taildrop unless you turn on receiving them, let tailnet
 devices connect to the phone's apps once you turn that on, add NetBird's client as an endpoint, let the tunnel stay in
-place when the engine restarts, give an OpenVPN tunnel a resolver inside it when its server pushes none, add the Kyber
-key exchange IVPN uses for its extra WireGuard key, send optional junk packets before each WireGuard handshake, let the
+place when the engine restarts, give an OpenVPN tunnel a resolver inside it when its server pushes none (the
+config's own plain IPv4 DNS server if it can use one, otherwise Quad9), add the Kyber key exchange IVPN
+uses for its extra WireGuard key, send optional junk packets before each WireGuard handshake, let the
 app's connection checks look up their servers through the tunnel being checked, release every network part a tunnel
 built when it stops or fails to start, send a connection that the local network or home rules take to only the addresses
 those rules cover, and never hand a stand-in (fake) address to a second name while its table lives: a used-up block of
@@ -466,15 +470,21 @@ If you use NetBird, unbraid connects to its management server (NetBird's or your
 STUN servers that one names. As NetBird's own app does, it tells the management server this phone's name there, its
 maker and model, its Android, kernel and NetBird versions. For a browser sign-in with a device code, unbraid
 contacts the identity provider over your phone's normal connection to get the code and check for approval, even
-before you open the sign-in page.
+before you open the sign-in page. Once you open it and until sign-in ends, for ten minutes at most, the sign-in host
+and the NetBird server skip a NetBird exit in every app. If you let your browser connect directly, all its tabs use
+your own IP address for that time, except for websites and names with a rule of their own. Block still applies.
 
 unbraid reads the list of installed apps on the phone so you can assign routes, and that list never leaves the
 phone. To read the name of the Wi-Fi you're on, for Wi-Fi profiles or *Pause on trusted Wi-Fi*, unbraid needs
 Android's location permission; it uses it only for that name. The Wi-Fi names you give it stay on the phone (Wi-Fi
 profile rules also go into your backup files; trusted Wi-Fi names don't), and unbraid never logs them, shows them
-in its notification or sends them anywhere.
+in its notification or sends them anywhere. On Android 17 or later, connecting to a server on your local network
+can bring up a request for Nearby devices, including when you connect from a widget or tile.
 "Copy a report" in the app's settings only copies text to the clipboard: the phone model, Android version,
-app version, which providers and countries you use, and counts. It holds no keys, accounts, addresses or app names.
+app version, providers and countries, NordVPN protocol, settings and counts. It includes how many apps await
+verification, which Direct traffic uses the filter, Nearby devices permission on Android 17 or later, changes
+waiting to take effect, missing tunnels, sign-ins needed, failed restarts and exit check results. It holds no
+keys, accounts, addresses or app names.
 
 App data is left out of Android's own backups. A backup file you save in Settings is locked with your passphrase
 ([how](SECURITY.md#backup-files)) and stays wherever you save it. Your own servers' keys and passwords go in only if
