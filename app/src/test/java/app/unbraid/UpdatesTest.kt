@@ -127,6 +127,7 @@ class UpdatesTest {
         val r = Updates.toAnnounce(s, 71)!!
         assertNull(Updates.toAnnounce(Updates.notified(s, r), 71))
         assertNull(Updates.toAnnounce(s.copy(enabled = false), 71))
+        assertNull(Updates.toAnnounce(s.copy(dismissedCode = r.versionCode), 71))
         assertNull(Updates.toAnnounce(s, 72))
         assertEquals(r, Updates.toAnnounce(Updates.notified(s, Release(71, "3.2.2")), 71))
     }

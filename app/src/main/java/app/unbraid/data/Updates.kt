@@ -73,13 +73,13 @@ object Updates {
     }
 
     /**
-     * The release [s] knows of that is newer than [installed] and has had no notification yet; the caller shows one and
+     * The release [s] knows of that is newer than [installed], not dismissed and has had no notification yet; the caller shows one and
      * saves [notified]. Null when there is none, or checks are off.
      */
     /** [s] with checks on by default, once per install ([UpdateState.turnedOn]). */
     fun onByDefault(s: UpdateState) = if (s.turnedOn) s else s.copy(enabled = true, asked = true, turnedOn = true)
 
-    fun toAnnounce(s: UpdateState, installed: Int): Release? = if (!s.enabled) null else newer(s, installed)?.takeIf { it.versionCode > s.notifiedCode }
+    fun toAnnounce(s: UpdateState, installed: Int): Release? = if (!s.enabled) null else newer(s, installed)?.takeIf { it.versionCode > maxOf(s.notifiedCode, s.dismissedCode) }
     fun notified(s: UpdateState, r: Release) = s.copy(notifiedCode = maxOf(s.notifiedCode, r.versionCode))
 
     suspend fun check(store: Store, installed: Int, now: Long = System.currentTimeMillis(), force: Boolean = false, fetch: suspend () -> String? = { fetchLatest() }): UpdateState = mutex.withLock {
