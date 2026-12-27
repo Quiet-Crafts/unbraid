@@ -40,6 +40,11 @@ class GoDefaults(unittest.TestCase):
             tags = next(line for line in script if line.startswith("TAGS=")).strip().split("=", 1)[1].split(",")
         self.assertIn("ts_omit_cachenetmap", tags)
 
+    def test_hysteria2_is_built_in(self):
+        with open(SCRIPT) as script:
+            tags = next(line for line in script if line.startswith("TAGS=")).strip().split("=", 1)[1].split(",")
+        self.assertIn("with_quic", tags)
+
     def test_installed_defaults(self):
         with zipfile.ZipFile(os.path.join(ROOT, "app/libs/libbox.aar")) as aar:
             native = aar.read("jni/arm64-v8a/libbox.so")

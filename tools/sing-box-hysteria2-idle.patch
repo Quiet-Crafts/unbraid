@@ -1,0 +1,84 @@
+Changes to sing-box 1.14.11 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
+Close an idle Hysteria2 connection even while its route stays selected.
+Let the DNS pool close its UDP socket after 30 seconds without a packet.
+Close a connection that no stream or UDP session has used within 30 seconds of a failed request.
+
+diff --git a/protocol/hysteria2/outbound.go b/protocol/hysteria2/outbound.go
+index 8376810..be9542d 100644
+--- a/protocol/hysteria2/outbound.go
++++ b/protocol/hysteria2/outbound.go
+@@ -22,6 +22,7 @@ import (
+ 	"github.com/sagernet/sing-quic/hysteria2/realm"
+ 	"github.com/sagernet/sing/common"
+ 	"github.com/sagernet/sing/common/bufio"
++	"github.com/sagernet/sing/common/canceler"
+ 	E "github.com/sagernet/sing/common/exceptions"
+ 	"github.com/sagernet/sing/common/logger"
+ 	M "github.com/sagernet/sing/common/metadata"
+@@ -44,6 +45,8 @@ type Outbound struct {
+ 	outbound.Adapter
+ 	logger logger.ContextLogger
+ 	client *hysteria2.Client
++	// A refused or cancelled request can leave a connection no stream or UDP session will release.
++	unused *time.Timer
+ }
+ 
+ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.Hysteria2OutboundOptions) (adapter.Outbound, error) {
+@@ -170,6 +173,7 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
+ 		Adapter: outbound.NewAdapterWithDialerOptions(C.TypeHysteria2, tag, networkList, options.DialerOptions),
+ 		logger:  logger,
+ 		client:  client,
++		unused:  time.AfterFunc(30*time.Second, client.CloseIdleConnections),
+ 	}, nil
+ }
+ 
+@@ -196,12 +200,22 @@ func (h *Outbound) DialContext(ctx context.Context, network string, destination
+ 	switch N.NetworkName(network) {
+ 	case N.NetworkTCP:
+ 		h.logger.InfoContext(ctx, "outbound connection to ", destination)
+-		return h.client.DialConn(ctx, destination)
++		conn, err := h.client.DialConn(ctx, destination)
++		if err != nil {
++			h.unused.Reset(30 * time.Second)
++			return nil, err
++		}
++		return conn, nil
+ 	case N.NetworkUDP:
+ 		conn, err := h.ListenPacket(ctx, destination)
+ 		if err != nil {
+ 			return nil, err
+ 		}
++		if destination.Port == 53 {
++			// A read timeout lets the DNS pool close its idle socket and release the QUIC session.
++			_, dnsConn := canceler.NewTimeoutPacketConn(ctx, bufio.NewPacketConn(conn), 30*time.Second)
++			conn = bufio.NewNetPacketConn(dnsConn)
++		}
+ 		return bufio.NewBindPacketConn(conn, destination), nil
+ 	default:
+ 		return nil, E.New("unsupported network: ", network)
+@@ -210,7 +224,12 @@ func (h *Outbound) DialContext(ctx context.Context, network string, destination
+ 
+ func (h *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+ 	h.logger.InfoContext(ctx, "outbound packet connection to ", destination)
+-	return h.client.ListenPacket(ctx)
++	conn, err := h.client.ListenPacket(ctx)
++	if err != nil {
++		h.unused.Reset(30 * time.Second)
++		return nil, err
++	}
++	return conn, nil
+ }
+ 
+ func (h *Outbound) InterfaceUpdated(ctx context.Context) {
+@@ -221,8 +240,9 @@ func (h *Outbound) MultiplexEnabled() bool {
+ 	return true
+ }
+ 
+-func (h *Outbound) SetKeepIdleConnections(keep bool) {
+-	h.client.SetKeepIdleConnections(keep)
++func (h *Outbound) SetKeepIdleConnections(bool) {
++	// A route can stay selected all day. Stop QUIC keepalives after its last stream or UDP session.
++	h.client.SetKeepIdleConnections(false)
+ }
+ 
+ func (h *Outbound) CloseIdleConnections() {

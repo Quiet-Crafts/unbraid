@@ -108,7 +108,7 @@ for h in gomobile gobind; do
 done
 # Every other version follows from the pinned go.mod files; this lets the bind record their checksums.
 export GOFLAGS=-mod=mod
-TAGS=with_gvisor,with_wireguard,with_utls,with_tailscale,ts_omit_logtail,ts_omit_cachenetmap,ts_omit_ssh,ts_omit_drive,ts_omit_taildrop,ts_omit_webclient,ts_omit_doctor,ts_omit_capture,ts_omit_kube,ts_omit_aws,ts_omit_synology,ts_omit_bird,with_openvpn,badlinkname,tfogo_checklinkname0,unbraid
+TAGS=with_gvisor,with_wireguard,with_quic,with_utls,with_tailscale,ts_omit_logtail,ts_omit_cachenetmap,ts_omit_ssh,ts_omit_drive,ts_omit_taildrop,ts_omit_webclient,ts_omit_doctor,ts_omit_capture,ts_omit_kube,ts_omit_aws,ts_omit_synology,ts_omit_bird,with_openvpn,badlinkname,tfogo_checklinkname0,unbraid
 # The engine's packages initialised once on this host, as the phone does when it loads the library: a panic there (two
 # protocol files with one name, say) stops the build here instead of on a phone. The environment's own protobuf policy
 # could let such a clash pass: left out.
