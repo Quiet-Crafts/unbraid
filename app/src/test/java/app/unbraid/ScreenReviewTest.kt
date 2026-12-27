@@ -41,3 +41,10 @@ class ScreenReviewTest {
         assertFalse(compactStatus(220))
     }
 }
+
+class NbReasonTest {
+    @Test fun aRefusedKeyIsSaidInPlainWords() {
+        assertEquals("the server refused this setup key", app.unbraid.vpn.NbSignIn.reason("rpc error: desc = couldn't add peer: setup key is invalid"))
+        assertEquals("connection refused", app.unbraid.vpn.NbSignIn.reason("sign in: connection refused"))
+    }
+}

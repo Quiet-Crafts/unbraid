@@ -951,7 +951,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             }
 
             p == "nbdevices" -> Page("Devices", back, over = "NetBird") {
-                devicesPage(nbDir, nbDevicesWait(home.netbirdReady && !home.nbLoginRefused(vpn.nb), vpn.phase, vpn.nb), nbQuery, { nbQuery = it }, connect) { nbOpen = it.id }
+                devicesPage(nbDir, nbDevicesWait(home.netbirdReady && !home.nbLoginRefused(vpn.nb), vpn.phase, vpn.nb), nbQuery, { nbQuery = it }, connect, "NetBird links to a device when you first use it. Until then it shows Not connected.") { nbOpen = it.id }
             }
 
             p == "local" -> {
