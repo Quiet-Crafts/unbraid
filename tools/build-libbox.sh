@@ -25,7 +25,7 @@ go mod download github.com/ProtonMail/go-srp@v0.0.7
 # their own advisories need because the other releases require them.
 BUMPS="github.com/andybalholm/brotli@v1.2.7 github.com/go-chi/chi/v5@v5.5.0 github.com/klauspost/compress@v1.20.2
 github.com/pion/dtls/v3@v3.1.14 github.com/pion/stun/v3@v3.1.5 github.com/pkg/sftp@v1.13.13 golang.org/x/crypto@v0.60.0 golang.org/x/mod@v0.42.0 golang.org/x/net@v0.64.0
-google.golang.org/grpc@v1.84.0"
+google.golang.org/grpc@v1.85.0"
 for m in $BUMPS; do go mod edit -require "$m"; done
 go mod download $BUMPS
 export GOFLAGS=-mod=mod
@@ -51,14 +51,14 @@ patch_dependency github.com/sagernet/sing-tun sing-tun
 patch_dependency github.com/sagernet/gvisor gvisor
 patch_dependency github.com/sagernet/wireguard-go wireguard-go
 patch_dependency github.com/sagernet/tailscale tailscale
-# NetBird's embeddable client for the NetBird endpoint: release v0.83.1 with unbraid's patches, used in place of the
+# NetBird's embeddable client for the NetBird endpoint: release v0.86.0 with unbraid's patches, used in place of the
 # published module. Its own replaces don't carry over to a module that requires it, so they are repeated here;
 # route53 1.6 is the release built for the libdns 1.x that sing-box uses.
-NB_PIN=499a86f4bc4795310ead5f06ecd5907e585acef4
-[ -d "$WORK/netbird" ] || git clone -q --depth 1 --branch v0.83.1 https://github.com/netbirdio/netbird.git "$WORK/netbird"
-[ "$(git -C "$WORK/netbird" rev-parse HEAD)" = $NB_PIN ] || git -C "$WORK/netbird" fetch -q --depth 1 origin tag v0.83.1
+NB_PIN=238c80ebf915cd3492dd06eac0d2db18592d8590
+[ -d "$WORK/netbird" ] || git clone -q --depth 1 --branch v0.86.0 https://github.com/netbirdio/netbird.git "$WORK/netbird"
+[ "$(git -C "$WORK/netbird" rev-parse HEAD)" = $NB_PIN ] || git -C "$WORK/netbird" fetch -q --depth 1 origin tag v0.86.0
 git -C "$WORK/netbird" checkout -q -f $NB_PIN && git -C "$WORK/netbird" clean -qfd
-[ "$(git -C "$WORK/netbird" rev-parse HEAD)" = $NB_PIN ] || { echo "netbird checkout is not v0.83.1"; exit 1; }
+[ "$(git -C "$WORK/netbird" rev-parse HEAD)" = $NB_PIN ] || { echo "netbird checkout is not v0.86.0"; exit 1; }
 git -C "$WORK/netbird" apply "$ROOT/tools/netbird-embed.patch"
 # NetBird's daemon.proto and sing-box's own protocol file are both proto package "daemon" and both define
 # daemon.LogLevel: Go's protobuf stops the app as the library loads. NetBird's is renamed, to a name of the same length
@@ -78,7 +78,7 @@ PY
 # Nothing here turns Rosenpass on, so the patch leaves it out and circl stays sing-box's.
 go mod edit -replace github.com/netbirdio/netbird=../netbird \
   -replace github.com/mailru/easyjson=github.com/netbirdio/easyjson@v0.9.0
-go get github.com/netbirdio/netbird@v0.83.1 github.com/libdns/route53@v1.6.3
+go get github.com/netbirdio/netbird@v0.86.0 github.com/libdns/route53@v1.6.3
 # NetBird's own fork of wireguard-go, apart from sing-box's.
 patch_dependency github.com/netbirdio/wireguard-go netbird-wireguard-go
 export ANDROID_HOME=${ANDROID_HOME:-$HOME/Library/Android/sdk} ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$HOME/Library/Android/sdk/ndk/28.2.13676358}
@@ -110,7 +110,7 @@ OUT="$ROOT/app/libs/libbox.new.aar" # gomobile insists on the .aar suffix
 # Go marks freed heap pages for lazy release on Android. Use madvdontneed=1 so Android
 # stops counting them immediately instead of showing a huge app after heavy traffic until memory pressure.
 "$BIN/gomobile" bind -o "$OUT" -target android/arm64 -androidapi 33 -javapkg=io.nekohasekai -libname=box -trimpath -buildvcs=false \
-  -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.14.7 -X github.com/netbirdio/netbird/version.version=0.83.1 -X runtime.godebugDefault=multipathtcp=0,tlssha1=1,madvdontneed=1 -checklinkname=0 -s -w -buildid=" \
+  -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.14.7 -X github.com/netbirdio/netbird/version.version=0.86.0 -X runtime.godebugDefault=multipathtcp=0,tlssha1=1,madvdontneed=1 -checklinkname=0 -s -w -buildid=" \
   -tags "$TAGS" ./experimental/libbox
 # The NDK's start-up object (crtbegin_so.o) carries the label of the compiler that built that NDK, and the macOS and
 # Linux NDKs differ in it, so the same source gave a different libbox.so on each. Drop that label (.comment, unused at

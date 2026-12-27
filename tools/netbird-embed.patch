@@ -100,18 +100,10 @@ index 0000000..32740aa
 +	return reply, nil
 +}
 diff --git a/client/embed/embed.go b/client/embed/embed.go
-index 5905c1c..f165813 100644
+index e41159d..3d32c09 100644
 --- a/client/embed/embed.go
 +++ b/client/embed/embed.go
-@@ -10,6 +10,7 @@ import (
- 	"net/netip"
- 	"os"
- 	"sync"
-+	"sync/atomic"
- 
- 	"github.com/sirupsen/logrus"
- 
-@@ -21,6 +22,7 @@ import (
+@@ -22,6 +22,7 @@ import (
  	"github.com/netbirdio/netbird/client/internal/peer"
  	"github.com/netbirdio/netbird/client/internal/profilemanager"
  	"github.com/netbirdio/netbird/client/mdm"
@@ -119,7 +111,7 @@ index 5905c1c..f165813 100644
  	nbssh "github.com/netbirdio/netbird/client/ssh"
  	"github.com/netbirdio/netbird/client/system"
  	"github.com/netbirdio/netbird/shared/management/domain"
-@@ -43,23 +45,49 @@ const (
+@@ -48,26 +49,50 @@ const (
  // PeerConnStatus is a peer's connection status.
  type PeerConnStatus = peer.ConnStatus
  
@@ -140,7 +132,10 @@ index 5905c1c..f165813 100644
 -	setupKey   string
 -	jwtToken   string
 -	connect    *internal.ConnectClient
--	recorder   *peer.Status
+-	// exit belongs to the current connect; read lock-free so callers never wait on a
+-	// Start or Stop holding mu.
+-	exit     atomic.Pointer[runExit]
+-	recorder *peer.Status
 +	interfaceDiscover InterfaceDiscover
 +	pinnedExit        string
 +	netEvents         *netevents.Manager
@@ -151,6 +146,7 @@ index 5905c1c..f165813 100644
 +	setupKey          string
 +	jwtToken          string
 +	connect           *internal.ConnectClient
++	exit              atomic.Pointer[runExit]
 +	recorder          *peer.Status
 +	// loginStatus reads the run loop's state: whether management turned this peer's login down.
 +	loginStatus func() internal.StatusType
@@ -177,7 +173,7 @@ index 5905c1c..f165813 100644
  	// DeviceName is this peer's name in the network
  	DeviceName string
  	// SetupKey is used for authentication
-@@ -142,26 +170,15 @@ type Performance struct {
+@@ -150,26 +175,15 @@ type Performance struct {
  	MaxBatchSize *uint32
  }
  
@@ -209,7 +205,7 @@ index 5905c1c..f165813 100644
  	return nil
  }
  
-@@ -190,16 +207,16 @@ func New(opts Options) (*Client, error) {
+@@ -198,16 +212,20 @@ func New(opts Options) (*Client, error) {
  	}
  
  	if !opts.NoUserspace {
@@ -218,6 +214,10 @@ index 5905c1c..f165813 100644
  			return nil, fmt.Errorf("setenv: %w", err)
  		}
 -		if err := os.Setenv(netstack.EnvSkipProxy, "true"); err != nil {
++		// Do not discover routers or request port mappings on the host network.
++		if err := setenv("NB_DISABLE_NAT_MAPPER", "true"); err != nil {
++			return nil, fmt.Errorf("setenv: %w", err)
++		}
 +		if err := setenv(netstack.EnvSkipProxy, "true"); err != nil {
  			return nil, fmt.Errorf("setenv: %w", err)
  		}
@@ -229,7 +229,7 @@ index 5905c1c..f165813 100644
  			return nil, fmt.Errorf("setenv: %w", err)
  		}
  	}
-@@ -261,18 +278,27 @@ func New(opts Options) (*Client, error) {
+@@ -274,18 +292,27 @@ func New(opts Options) (*Client, error) {
  		wgbackend.SetMaxBatchSizeOverride(*opts.Performance.MaxBatchSize)
  	}
  
@@ -248,7 +248,7 @@ index 5905c1c..f165813 100644
 +		jwtToken:          opts.JWTToken,
 +		config:            config,
 +		recorder:          recorder,
- 		// Without a path the default would be the installed agent's state
+ 		// Without a path the default would be the installed client's state
  		// file, which this client must neither read nor overwrite.
  		inMemoryState: opts.StatePath == "" && !opts.NoUserspace,
  	}, nil
@@ -262,7 +262,7 @@ index 5905c1c..f165813 100644
  // Start begins client operation and blocks until the engine has been started successfully or a startup error occurs.
  // Pass a context with a deadline to limit the time spent waiting for the engine to start.
  func (c *Client) Start(startCtx context.Context) error {
-@@ -283,6 +309,9 @@ func (c *Client) Start(startCtx context.Context) error {
+@@ -299,6 +326,9 @@ func (c *Client) Start(startCtx context.Context) error {
  	}
  
  	ctx, cancel := context.WithCancel(internal.CtxInitState(context.Background()))
@@ -272,8 +272,8 @@ index 5905c1c..f165813 100644
  	defer func() {
  		if c.connect == nil {
  			cancel()
-@@ -292,16 +321,28 @@ func (c *Client) Start(startCtx context.Context) error {
- 	// nolint:staticcheck
+@@ -308,16 +338,28 @@ func (c *Client) Start(startCtx context.Context) error {
+ 	//nolint:staticcheck
  	ctx = context.WithValue(ctx, system.DeviceNameCtxKey, c.deviceName)
  
 -	authClient, err := auth.NewAuth(ctx, c.config.PrivateKey, c.config.ManagementURL, c.config)
@@ -309,27 +309,27 @@ index 5905c1c..f165813 100644
  	if c.inMemoryState {
  		connectOpts = append(connectOpts, internal.WithInMemoryState())
  	}
-@@ -337,6 +378,7 @@ func (c *Client) Start(startCtx context.Context) error {
+@@ -354,6 +396,7 @@ func (c *Client) Start(startCtx context.Context) error {
  
  	c.connect = client
  	c.cancel = cancel
 +	c.loginStatus = internal.CtxGetState(ctx).CurrentStatus
+ 	c.exit.Store(exit)
  
  	return nil
- }
 diff --git a/client/embed/embed_test.go b/client/embed/embed_test.go
-index 30ad346..40527d4 100644
+index 54b7870..045716b 100644
 --- a/client/embed/embed_test.go
 +++ b/client/embed/embed_test.go
-@@ -15,6 +15,7 @@ import (
+@@ -18,6 +18,7 @@ import (
  	"github.com/netbirdio/netbird/management/internals/controllers/peerliveness/peerlivenesstest"
  	"github.com/netbirdio/netbird/management/internals/modules/peers"
  	"github.com/netbirdio/netbird/management/internals/modules/peers/ephemeral/manager"
 +	"github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service"
+ 	networkmapdb "github.com/netbirdio/netbird/management/internals/network_map_db"
+ 	networkmapdbfactory "github.com/netbirdio/netbird/management/internals/network_map_db/factory"
  	"github.com/netbirdio/netbird/management/internals/server/config"
- 	nbgrpc "github.com/netbirdio/netbird/management/internals/shared/grpc"
- 	mgmt "github.com/netbirdio/netbird/management/server"
-@@ -60,9 +61,11 @@ func TestClientStartTimeoutRollback(t *testing.T) {
+@@ -79,9 +80,11 @@ func TestClientStartTimeoutRollback(t *testing.T) {
  		startErr <- client.Start(startCtx)
  	}()
  
@@ -341,9 +341,9 @@ index 30ad346..40527d4 100644
  	case <-time.After(60 * time.Second):
  		t.Fatal("client.Start did not return after its context expired: Engine.Stop deadlocked against Engine.Start waiting for the signal stream")
  	}
-@@ -151,6 +154,10 @@ func startManagement(t *testing.T, signalAddr string) string {
- 	accountManager, err := mgmt.BuildManager(context.Background(), cfg, testStore, networkMapController, jobManager, nil, "", eventStore, nil, false, iv, metrics, settingsMockManager, permissionsManager, false, cacheStore, peerLiveness)
- 	require.NoError(t, err)
+@@ -254,6 +257,10 @@ func startManagement(t *testing.T, signalAddr string) testManagement {
+ 	peersManager.SetAccountManager(accountManager)
+ 	peersManager.SetIntegratedPeerValidator(mgmt.MockIntegratedValidator{})
  
 +	serviceManager := service.NewMockManager(ctrl)
 +	serviceManager.EXPECT().GetServiceIDByTargetID(gomock.Any(), gomock.Any(), gomock.Any()).Return("", nil).AnyTimes()
@@ -594,46 +594,28 @@ index 0000000..c5d6158
 +}
 diff --git a/client/embed/running_test.go b/client/embed/running_test.go
 new file mode 100644
-index 0000000..6d89d89
+index 0000000..d53101e
 --- /dev/null
 +++ b/client/embed/running_test.go
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,104 @@
 +package embed
 +
 +import (
 +	"context"
-+	"net"
 +	"net/netip"
 +	"testing"
 +	"time"
 +
 +	"github.com/miekg/dns"
 +	"github.com/stretchr/testify/require"
-+	"go.opentelemetry.io/otel"
 +	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
-+	"google.golang.org/grpc"
 +
 +	mgmProto "github.com/netbirdio/netbird/shared/management/proto"
-+	"github.com/netbirdio/netbird/shared/signal/proto"
-+	signal "github.com/netbirdio/netbird/signal/server"
 +)
-+
-+func startSignal(t *testing.T) string {
-+	t.Helper()
-+	lis, err := net.Listen("tcp", "localhost:0")
-+	require.NoError(t, err)
-+	s := grpc.NewServer()
-+	srv, err := signal.NewServer(context.Background(), otel.Meter(""))
-+	require.NoError(t, err)
-+	proto.RegisterSignalExchangeServer(s, srv)
-+	go func() { _ = s.Serve(lis) }()
-+	t.Cleanup(s.Stop)
-+	return lis.Addr().String()
-+}
 +
 +// A device that connects, asks NetBird's own resolver, signs out of its server and is then refused there.
 +func TestRunningClient(t *testing.T) {
-+	url := "http://" + startManagement(t, startSignal(t))
++	url := "http://" + startManagement(t, startSignal(t)).addr
 +	key, err := wgtypes.GeneratePrivateKey()
 +	require.NoError(t, err)
 +	port := 0
@@ -1020,7 +1002,7 @@ index 0000000..acd2ad4
 +	require.Error(t, err)
 +}
 diff --git a/client/firewall/uspfilter/filter.go b/client/firewall/uspfilter/filter.go
-index 5e2ca62..bd2087f 100644
+index 93de6d1..574bd53 100644
 --- a/client/firewall/uspfilter/filter.go
 +++ b/client/firewall/uspfilter/filter.go
 @@ -936,11 +936,8 @@ func (m *Manager) filterOutbound(packetData []byte, size int) bool {
@@ -1054,7 +1036,7 @@ index 5e2ca62..bd2087f 100644
  	case layers.LayerTypeUDP:
  		if m.udpHooksDrop(uint16(d.udp.DstPort), dstIP, packetData) {
 diff --git a/client/firewall/uspfilter/fragment_test.go b/client/firewall/uspfilter/fragment_test.go
-index 8f99864..3a72541 100644
+index 93e87f9..ab7e888 100644
 --- a/client/firewall/uspfilter/fragment_test.go
 +++ b/client/firewall/uspfilter/fragment_test.go
 @@ -334,6 +334,41 @@ func TestFragment_ConntrackAllowsFirstFragment(t *testing.T) {
@@ -1129,10 +1111,10 @@ index 03e7d48..1dde4ab 100644
  
  // worker is the main goroutine that processes log messages
 diff --git a/client/internal/auth/auth.go b/client/internal/auth/auth.go
-index 7c156b5..5356349 100644
+index b7b036e..6b624c2 100644
 --- a/client/internal/auth/auth.go
 +++ b/client/internal/auth/auth.go
-@@ -473,7 +473,7 @@ func (a *Auth) withRetry(ctx context.Context, operation func(client *mgm.GrpcCli
+@@ -478,7 +478,7 @@ func (a *Auth) withRetry(ctx context.Context, operation func(client *mgm.GrpcCli
  			}
  
  			// For authentication errors, don't retry
@@ -1260,10 +1242,10 @@ index 6a433cb..18f6389 100644
 +	require.NotContains(t, err.Error(), "parsing token response failed", "the app retries a lost poll")
 +}
 diff --git a/client/internal/auth/pkce_flow.go b/client/internal/auth/pkce_flow.go
-index ebb0d4f..5902519 100644
+index a494cc9..8731590 100644
 --- a/client/internal/auth/pkce_flow.go
 +++ b/client/internal/auth/pkce_flow.go
-@@ -96,6 +96,9 @@ type PKCEAuthorizationFlow struct {
+@@ -99,6 +99,9 @@ type PKCEAuthorizationFlow struct {
  
  // NewPKCEAuthorizationFlow returns new PKCE authorization code flow.
  func NewPKCEAuthorizationFlow(config PKCEAuthProviderConfig) (*PKCEAuthorizationFlow, error) {
@@ -1273,22 +1255,17 @@ index ebb0d4f..5902519 100644
  	var availableRedirectURL string
  
  	excludedRanges := getSystemExcludedPortRanges()
-@@ -218,7 +221,13 @@ func (p *PKCEAuthorizationFlow) WaitToken(ctx context.Context, info AuthFlowInfo
+@@ -235,7 +238,8 @@ func (p *PKCEAuthorizationFlow) WaitToken(ctx context.Context, info AuthFlowInfo
  		return TokenInfo{}, fmt.Errorf("failed to parse redirect URL: %v", err)
  	}
  
--	server := &http.Server{Addr: fmt.Sprintf(":%s", parsedURL.Port())}
-+	// Only this device's browser comes here.
-+	host := "127.0.0.1"
-+	if parsedURL.Hostname() == "::1" {
-+		host = "::1"
-+	}
+-	server := &http.Server{Addr: callbackListenAddr(parsedURL.Port())}
 +	// waitCtx: a cancelled sign-in ends the token exchange too.
-+	server := &http.Server{Addr: net.JoinHostPort(host, parsedURL.Port()), BaseContext: func(net.Listener) context.Context { return waitCtx }}
++	server := &http.Server{Addr: callbackListenAddr(parsedURL), BaseContext: func(net.Listener) context.Context { return waitCtx }}
  	defer func() {
  		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
  		defer cancel()
-@@ -228,7 +237,11 @@ func (p *PKCEAuthorizationFlow) WaitToken(ctx context.Context, info AuthFlowInfo
+@@ -245,7 +249,11 @@ func (p *PKCEAuthorizationFlow) WaitToken(ctx context.Context, info AuthFlowInfo
  		}
  	}()
  
@@ -1301,7 +1278,7 @@ index ebb0d4f..5902519 100644
  
  	select {
  	case <-waitCtx.Done():
-@@ -240,23 +253,21 @@ func (p *PKCEAuthorizationFlow) WaitToken(ctx context.Context, info AuthFlowInfo
+@@ -257,23 +265,21 @@ func (p *PKCEAuthorizationFlow) WaitToken(ctx context.Context, info AuthFlowInfo
  	}
  }
  
@@ -1332,7 +1309,7 @@ index ebb0d4f..5902519 100644
  		if err != nil {
  			renderPKCEFlowTmpl(w, err)
  			errChan <- fmt.Errorf("PKCE authorization flow failed: %v", err)
-@@ -300,6 +311,9 @@ func (p *PKCEAuthorizationFlow) handleRequest(req *http.Request) (*oauth2.Token,
+@@ -317,6 +323,9 @@ func (p *PKCEAuthorizationFlow) handleRequest(req *http.Request) (*oauth2.Token,
  		code,
  		oauth2.SetAuthURLParam("code_verifier", p.codeVerifier),
  	)
@@ -1342,25 +1319,63 @@ index ebb0d4f..5902519 100644
  	if err != nil {
  		return nil, err
  	}
+@@ -411,7 +420,7 @@ func isRedirectURLPortUsed(redirectURL string, excludedRanges []excludedPortRang
+ 		return true
+ 	}
+ 
+-	if !canBindCallbackPort(port) {
++	if !canBindCallbackPort(parsedURL) {
+ 		return true
+ 	}
+ 
+@@ -421,8 +430,9 @@ func isRedirectURLPortUsed(redirectURL string, excludedRanges []excludedPortRang
+ // canBindCallbackPort probes the port with the bind the callback server makes. A dial alone
+ // misses a port held by a socket that is not listening, such as an outbound connection that
+ // got it as its ephemeral local port.
+-func canBindCallbackPort(port string) bool {
+-	listener, err := net.Listen("tcp", callbackListenAddr(port))
++func canBindCallbackPort(parsedURL *url.URL) bool {
++	port := parsedURL.Port()
++	listener, err := net.Listen("tcp", callbackListenAddr(parsedURL))
+ 	if err != nil {
+ 		log.Infof("pkce flow: callback port %s is unavailable, skipping: %v", port, err)
+ 		return false
+@@ -433,8 +443,13 @@ func canBindCallbackPort(port string) bool {
+ 	return true
+ }
+ 
+-func callbackListenAddr(port string) string {
+-	return ":" + port
++func callbackListenAddr(parsedURL *url.URL) string {
++	// Only this device's browser comes here.
++	host := "127.0.0.1"
++	if parsedURL.Hostname() == "::1" {
++		host = "::1"
++	}
++	return net.JoinHostPort(host, parsedURL.Port())
+ }
+ 
+ func isPortListening(host, port string) bool {
 diff --git a/client/internal/auth/pkce_flow_test.go b/client/internal/auth/pkce_flow_test.go
-index ccbca10..a2132cd 100644
+index 049ea69..8f52258 100644
 --- a/client/internal/auth/pkce_flow_test.go
 +++ b/client/internal/auth/pkce_flow_test.go
-@@ -4,7 +4,11 @@ import (
+@@ -4,9 +4,12 @@ import (
  	"context"
  	"fmt"
  	"net"
 +	"net/http"
 +	"net/http/httptest"
-+	"net/url"
+ 	"net/url"
+ 	"runtime"
  	"testing"
 +	"time"
  
  	"github.com/stretchr/testify/assert"
  	"github.com/stretchr/testify/require"
-@@ -245,3 +249,71 @@ func TestIsRedirectURLPortUsed(t *testing.T) {
- 		})
- 	}
+@@ -319,3 +322,71 @@ func TestIsRedirectURLPortUsed_EphemeralPortHeldByOutboundConn(t *testing.T) {
+ 	assert.True(t, isRedirectURLPortUsed(redirectURL, nil),
+ 		"port %d held by an outbound connection must be reported as used", heldPort)
  }
 +
 +func TestPKCEServiceURL(t *testing.T) {
@@ -1517,10 +1532,10 @@ index 0000000..f05d827
 +		strings.HasPrefix(err.Error(), "invalid provider configuration")
 +}
 diff --git a/client/internal/connect.go b/client/internal/connect.go
-index fa6808b..70f5db8 100644
+index 44c696f..2fdbdec 100644
 --- a/client/internal/connect.go
 +++ b/client/internal/connect.go
-@@ -44,6 +44,7 @@ import (
+@@ -46,6 +46,7 @@ import (
  	"github.com/netbirdio/netbird/client/ssh"
  	sshconfig "github.com/netbirdio/netbird/client/ssh/config"
  	"github.com/netbirdio/netbird/client/system"
@@ -1528,7 +1543,7 @@ index fa6808b..70f5db8 100644
  	mgm "github.com/netbirdio/netbird/shared/management/client"
  	mgmProto "github.com/netbirdio/netbird/shared/management/proto"
  	"github.com/netbirdio/netbird/shared/relay/auth/hmac"
-@@ -58,6 +59,11 @@ import (
+@@ -60,6 +61,11 @@ import (
  var androidRunOverride func(c *ConnectClient, runningChan chan struct{}, logPath string) error
  
  type ConnectClient struct {
@@ -1540,7 +1555,7 @@ index fa6808b..70f5db8 100644
  	ctx            context.Context
  	runCancel      context.CancelFunc
  	runExited      chan struct{}
-@@ -93,6 +99,31 @@ func WithInMemoryState() ConnectClientOption {
+@@ -98,6 +104,31 @@ func WithInMemoryState() ConnectClientOption {
  	return func(c *ConnectClient) { c.inMemoryState = true }
  }
  
@@ -1572,7 +1587,7 @@ index fa6808b..70f5db8 100644
  // WithNetEvents injects the OS network event handling.
  func WithNetEvents(events *netevents.Manager) ConnectClientOption {
  	return func(c *ConnectClient) { c.netMgr = events }
-@@ -359,7 +390,12 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan
+@@ -376,7 +407,12 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan
  			if c.ctx.Err() != nil {
  				return nil
  			}
@@ -1586,7 +1601,7 @@ index fa6808b..70f5db8 100644
  		}
  		mgmNotifier := statusRecorderToMgmConnStateNotifier(c.statusRecorder)
  		mgmClient.SetConnStateListener(mgmNotifier)
-@@ -392,8 +428,15 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan
+@@ -409,8 +445,15 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan
  				c.runCancel()
  				return backoff.Permanent(wrapErr(err)) // unrecoverable error
  			}
@@ -1602,7 +1617,7 @@ index fa6808b..70f5db8 100644
  		c.clientMetrics.RecordLoginDuration(engineCtx, time.Since(loginStarted), true)
  		c.statusRecorder.MarkManagementConnected()
  
-@@ -448,6 +491,9 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan
+@@ -465,6 +508,9 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan
  		peerConfig := loginResp.GetPeerConfig()
  
  		engineConfig, err := createEngineConfig(myPrivateKey, c.config, peerConfig, logPath)
@@ -1613,10 +1628,10 @@ index fa6808b..70f5db8 100644
  			log.Error(err)
  			return wrapErr(err)
 diff --git a/client/internal/connect_android_default.go b/client/internal/connect_android_default.go
-index b05e91f..9591ceb 100644
+index a69e08d..d13e4ab 100644
 --- a/client/internal/connect_android_default.go
 +++ b/client/internal/connect_android_default.go
-@@ -65,8 +65,12 @@ func init() {
+@@ -61,8 +61,12 @@ func init() {
  	// Applications that need P2P ICE or real DNS should replace this by
  	// setting androidRunOverride before calling Start().
  	androidRunOverride = func(c *ConnectClient, runningChan chan struct{}, logPath string) error {
@@ -1728,10 +1743,10 @@ index 0000000..4c46a4f
 +	require.Equal(t, dns.RcodeNameError, ask("closed.example.com.").Rcode)
 +}
 diff --git a/client/internal/dns/server.go b/client/internal/dns/server.go
-index 3af9127..e957e65 100644
+index 339767c..2f55231 100644
 --- a/client/internal/dns/server.go
 +++ b/client/internal/dns/server.go
-@@ -254,7 +254,13 @@ func NewDefaultServerPermanentUpstream(
+@@ -256,7 +256,13 @@ func NewDefaultServerPermanentUpstream(
  	ds.currentConfig = dnsConfigToHostDNSConfig(config, ds.service.RuntimeIP(), ds.service.RuntimePort())
  	ds.searchDomainNotifier = newNotifier(ds.searchDomains())
  	ds.searchDomainNotifier.setListener(listener)
@@ -1746,7 +1761,7 @@ index 3af9127..e957e65 100644
  	return ds
  }
  
-@@ -499,6 +505,27 @@ func (s *DefaultServer) SetPeerActivator(a local.PeerActivator) {
+@@ -502,6 +508,27 @@ func (s *DefaultServer) SetPeerActivator(a local.PeerActivator) {
  	s.localResolver.SetPeerActivator(a)
  }
  
@@ -1799,10 +1814,10 @@ index 0000000..341b696
 +	require.Len(t, config.NameServerGroups[0].NameServers, 1)
 +}
 diff --git a/client/internal/engine.go b/client/internal/engine.go
-index 4de0209..82db382 100644
+index 8f2c65c..fd153d2 100644
 --- a/client/internal/engine.go
 +++ b/client/internal/engine.go
-@@ -110,6 +110,9 @@ var ErrResetConnection = fmt.Errorf("reset connection")
+@@ -113,6 +113,9 @@ var ErrResetConnection = fmt.Errorf("reset connection")
  var ErrEngineAlreadyStarted = errors.New("engine already started")
  
  type EngineConfig struct {
@@ -1812,7 +1827,7 @@ index 4de0209..82db382 100644
  	WgPort      int
  	WgIfaceName string
  
-@@ -253,6 +256,14 @@ type Engine struct {
+@@ -285,6 +288,14 @@ type Engine struct {
  
  	// networkSerial is the latest CurrentSerial (state ID) of the network sent by the Management service
  	networkSerial uint64
@@ -1827,7 +1842,7 @@ index 4de0209..82db382 100644
  
  	// latestComponents is the most-recent NetworkMapComponents decoded from
  	// a NetworkMapEnvelope (capability=3 peers only). Held alongside the
-@@ -626,6 +637,9 @@ func (e *Engine) Start(netbirdConfig *mgmProto.NetbirdConfig, mgmtURL *url.URL)
+@@ -765,6 +776,9 @@ func (e *Engine) Start(netbirdConfig *mgmProto.NetbirdConfig, mgmtURL *url.URL)
  		return fmt.Errorf("create dns server: %w", err)
  	}
  	e.dnsServer = dnsServer
@@ -1837,7 +1852,7 @@ index 4de0209..82db382 100644
  
  	// Populate DNS cache with NetbirdConfig and management URL for early resolution
  	if err := e.PopulateNetbirdConfig(netbirdConfig, mgmtURL); err != nil {
-@@ -644,6 +658,8 @@ func (e *Engine) Start(netbirdConfig *mgmProto.NetbirdConfig, mgmtURL *url.URL)
+@@ -783,6 +797,8 @@ func (e *Engine) Start(netbirdConfig *mgmProto.NetbirdConfig, mgmtURL *url.URL)
  		PeerStore:           e.peerStore,
  		DisableClientRoutes: e.config.DisableClientRoutes,
  		DisableServerRoutes: e.config.DisableServerRoutes,
@@ -1846,7 +1861,7 @@ index 4de0209..82db382 100644
  	})
  	if err := e.routeManager.Init(); err != nil {
  		log.Errorf("Failed to initialize route manager: %s", err)
-@@ -677,6 +693,7 @@ func (e *Engine) Start(netbirdConfig *mgmProto.NetbirdConfig, mgmtURL *url.URL)
+@@ -816,6 +832,7 @@ func (e *Engine) Start(netbirdConfig *mgmProto.NetbirdConfig, mgmtURL *url.URL)
  		return fmt.Errorf("up wg interface: %w", err)
  	}
  	e.wgDevice.Store(e.wgInterface.GetWGDevice())
@@ -1854,7 +1869,7 @@ index 4de0209..82db382 100644
  
  	// Start after interface is up since port may have been resolved from 0 or changed if occupied
  	e.shutdownWg.Add(1)
-@@ -1243,7 +1260,7 @@ func toFlowLoggerConfig(config *mgmProto.FlowConfig) (*nftypes.FlowConfig, error
+@@ -1417,7 +1434,7 @@ func toFlowLoggerConfig(config *mgmProto.FlowConfig) (*nftypes.FlowConfig, error
  		return nil, errors.New("flow interval is nil")
  	}
  	return &nftypes.FlowConfig{
@@ -1863,7 +1878,7 @@ index 4de0209..82db382 100644
  		Counters:           config.GetCounters(),
  		URL:                config.GetUrl(),
  		TokenPayload:       config.GetTokenPayload(),
-@@ -1615,6 +1632,8 @@ func (e *Engine) updateNetworkMap(networkMap *mgmProto.NetworkMap) error {
+@@ -1803,6 +1820,8 @@ func (e *Engine) updateNetworkMap(networkMap *mgmProto.NetworkMap) error {
  		log.Debugf("received outdated NetworkMap with serial %d, ignoring", serial)
  		return nil
  	}
@@ -1872,7 +1887,7 @@ index 4de0209..82db382 100644
  
  	// Only update the flag when the sync carries a peer config; a nil peer config
  	// (e.g. a partial update) must not reset the cached flag to false.
-@@ -1669,8 +1688,10 @@ func (e *Engine) updateNetworkMap(networkMap *mgmProto.NetworkMap) error {
+@@ -1857,8 +1876,10 @@ func (e *Engine) updateNetworkMap(networkMap *mgmProto.NetworkMap) error {
  
  	done = e.phase("routes_apply")
  	dnsRouteFeatureFlag := toDNSFeatureFlag(networkMap)
@@ -1883,7 +1898,7 @@ index 4de0209..82db382 100644
  	}
  	done()
  
-@@ -1702,6 +1723,12 @@ func (e *Engine) updateNetworkMap(networkMap *mgmProto.NetworkMap) error {
+@@ -1890,6 +1911,12 @@ func (e *Engine) updateNetworkMap(networkMap *mgmProto.NetworkMap) error {
  	done()
  
  	e.networkSerial = serial
@@ -1896,7 +1911,7 @@ index 4de0209..82db382 100644
  
  	return nil
  }
-@@ -1870,8 +1897,14 @@ func toDNSConfig(protoDNSConfig *mgmProto.DNSConfig, addr wgaddr.Address) nbdns.
+@@ -2063,8 +2090,14 @@ func toDNSConfig(protoDNSConfig *mgmProto.DNSConfig, addr wgaddr.Address) nbdns.
  			SearchDomainsEnabled: nsGroup.GetSearchDomainsEnabled(),
  		}
  		for _, ns := range nsGroup.GetNameServers() {
@@ -1912,7 +1927,7 @@ index 4de0209..82db382 100644
  				NSType: nbdns.NameServerType(ns.GetNSType()),
  				Port:   int(ns.GetPort()),
  			}
-@@ -2503,6 +2536,7 @@ func (e *Engine) stopDNSServer() {
+@@ -2742,6 +2775,7 @@ func (e *Engine) stopDNSServer() {
  	if e.dnsServer == nil {
  		return
  	}
@@ -1920,7 +1935,7 @@ index 4de0209..82db382 100644
  	e.dnsServer.Stop()
  	e.dnsServer = nil
  	err := fmt.Errorf("DNS server stopped")
-@@ -2717,6 +2751,58 @@ func (e *Engine) GetNet() (*wgbackend.NetstackNet, error) {
+@@ -2957,6 +2991,58 @@ func (e *Engine) GetNet() (*wgbackend.NetstackNet, error) {
  	return nsnet, nil
  }
  
@@ -1979,7 +1994,7 @@ index 4de0209..82db382 100644
  func (e *Engine) Address() (netip.Addr, error) {
  	e.syncMsgMux.Lock()
  	intf := e.wgInterface
-@@ -2725,7 +2811,8 @@ func (e *Engine) Address() (netip.Addr, error) {
+@@ -2965,7 +3051,8 @@ func (e *Engine) Address() (netip.Addr, error) {
  		return netip.Addr{}, errors.New("wireguard interface not initialized")
  	}
  
@@ -1990,19 +2005,10 @@ index 4de0209..82db382 100644
  
  // SetCapture sets or clears packet capture on the WireGuard device.
 diff --git a/client/internal/relay/relay.go b/client/internal/relay/relay.go
-index e39eed3..5a9be3c 100644
+index 31a5d7d..4d43f9b 100644
 --- a/client/internal/relay/relay.go
 +++ b/client/internal/relay/relay.go
-@@ -11,7 +11,7 @@ import (
- 	"time"
- 
- 	"github.com/pion/stun/v3"
--	"github.com/pion/turn/v3"
-+	"github.com/pion/turn/v4"
- 	log "github.com/sirupsen/logrus"
- 
- 	"github.com/netbirdio/netbird/client/internal/stdnet"
-@@ -201,11 +201,8 @@ func (p *StunTurnProbe) probeSTUN(ctx context.Context, uri *stun.URI) (addr stri
+@@ -202,11 +202,8 @@ func (p *StunTurnProbe) probeSTUN(ctx context.Context, uri *stun.URI) (addr stri
  		}
  	}()
  
@@ -2093,10 +2099,10 @@ index 0000000..bb8b3a8
 +func (*Manager) OnConnected(string, []byte, string, string) {}
 +func (*Manager) IsPresharedKeyInitialized(string) bool      { return false }
 diff --git a/client/internal/routemanager/manager.go b/client/internal/routemanager/manager.go
-index 7d699fb..16e28d0 100644
+index 4f72fd1..84fc5bf 100644
 --- a/client/internal/routemanager/manager.go
 +++ b/client/internal/routemanager/manager.go
-@@ -81,6 +81,12 @@ type ManagerConfig struct {
+@@ -82,6 +82,12 @@ type ManagerConfig struct {
  	PeerStore           *peerstore.Store
  	DisableClientRoutes bool
  	DisableServerRoutes bool
@@ -2109,7 +2115,7 @@ index 7d699fb..16e28d0 100644
  }
  
  // DefaultManager is the default instance of a route manager
-@@ -110,6 +116,8 @@ type DefaultManager struct {
+@@ -112,6 +118,8 @@ type DefaultManager struct {
  	useNewDNSRoute      bool
  	disableClientRoutes bool
  	disableServerRoutes bool
@@ -2118,7 +2124,7 @@ index 7d699fb..16e28d0 100644
  	activeRoutes        map[route.HAUniqueID]client.RouteHandler
  	fakeIPManager       *fakeip.Manager
  	dnsForwarderPort    atomic.Uint32
-@@ -140,6 +148,8 @@ func NewManager(config ManagerConfig) *DefaultManager {
+@@ -144,6 +152,8 @@ func NewManager(config ManagerConfig) *DefaultManager {
  		peerStore:           config.PeerStore,
  		disableClientRoutes: config.DisableClientRoutes,
  		disableServerRoutes: config.DisableServerRoutes,
@@ -2127,7 +2133,7 @@ index 7d699fb..16e28d0 100644
  		activeRoutes:        make(map[route.HAUniqueID]client.RouteHandler),
  	}
  	dm.dnsForwarderPort.Store(uint32(nbdns.ForwarderClientPort))
-@@ -436,7 +446,10 @@ func (m *DefaultManager) UpdateRoutes(
+@@ -457,7 +467,10 @@ func (m *DefaultManager) UpdateRoutes(
  		// Update route selector based on management server's isSelected status
  		m.updateRouteSelectorFromManagement(clientRoutes)
  
@@ -2139,7 +2145,7 @@ index 7d699fb..16e28d0 100644
  
  		if err := m.updateSystemRoutes(filteredClientRoutes); err != nil {
  			merr = multierror.Append(merr, fmt.Errorf("update system routes: %w", err))
-@@ -502,7 +515,7 @@ func (m *DefaultManager) GetSelectedClientRoutes() route.HAMap {
+@@ -523,7 +536,7 @@ func (m *DefaultManager) GetSelectedClientRoutes() route.HAMap {
  	m.mux.Lock()
  	defer m.mux.Unlock()
  
@@ -2148,7 +2154,7 @@ index 7d699fb..16e28d0 100644
  }
  
  // GetActiveClientRoutes returns the subset of selected client routes
-@@ -510,7 +523,7 @@ func (m *DefaultManager) GetSelectedClientRoutes() route.HAMap {
+@@ -531,7 +544,7 @@ func (m *DefaultManager) GetSelectedClientRoutes() route.HAMap {
  // the one actively carrying the route (not just an HA sibling).
  func (m *DefaultManager) GetActiveClientRoutes() route.HAMap {
  	m.mux.Lock()
@@ -2157,7 +2163,7 @@ index 7d699fb..16e28d0 100644
  	recorder := m.statusRecorder
  	m.mux.Unlock()
  
-@@ -555,7 +568,7 @@ func (m *DefaultManager) TriggerSelection(networks route.HAMap) {
+@@ -576,7 +589,7 @@ func (m *DefaultManager) TriggerSelection(networks route.HAMap) {
  	m.mux.Lock()
  	defer m.mux.Unlock()
  
@@ -2166,7 +2172,7 @@ index 7d699fb..16e28d0 100644
  
  	m.notifier.OnNewRoutes(networks)
  
-@@ -730,6 +743,11 @@ func (m *DefaultManager) updateRouteSelectorFromManagement(clientRoutes route.HA
+@@ -751,6 +764,11 @@ func (m *DefaultManager) updateRouteSelectorFromManagement(clientRoutes route.HA
  		return
  	}
  
@@ -2178,7 +2184,7 @@ index 7d699fb..16e28d0 100644
  	info := m.collectExitNodeInfo(clientRoutes)
  	if len(info.allIDs) == 0 {
  		return
-@@ -758,6 +776,71 @@ func (m *DefaultManager) mirrorV6ExitPairSelections(clientRoutes route.HAMap) {
+@@ -779,6 +797,71 @@ func (m *DefaultManager) mirrorV6ExitPairSelections(clientRoutes route.HAMap) {
  	}
  }
  
@@ -2250,7 +2256,7 @@ index 7d699fb..16e28d0 100644
  type exitNodeInfo struct {
  	allIDs               []route.NetID
  	selectedByManagement []route.NetID
-@@ -864,7 +947,7 @@ func (m *DefaultManager) overlayNetworks() []string {
+@@ -885,7 +968,7 @@ func (m *DefaultManager) overlayNetworks() []string {
  
  // clientRouteRange returns the static client route networks of the selected exit nodes together with the fake IP blocks.
  func (m *DefaultManager) clientRouteRange() []string {
@@ -2446,10 +2452,10 @@ index 0000000..d52924a
 +	require.Empty(t, m.selected(routes))
 +}
 diff --git a/client/internal/stdnet/stdnet.go b/client/internal/stdnet/stdnet.go
-index 32f0306..1bbc815 100644
+index 35a4422..9ddf016 100644
 --- a/client/internal/stdnet/stdnet.go
 +++ b/client/internal/stdnet/stdnet.go
-@@ -53,9 +53,11 @@ func NewNetWithDiscover(ctx context.Context, iFaceDiscover ExternalIFaceDiscover
+@@ -57,9 +57,11 @@ func NewNetWithDiscover(ctx context.Context, iFaceDiscover ExternalIFaceDiscover
  		interfaceFilter: InterfaceFilter(disallowList, detector),
  		ctx:             ctx,
  	}
@@ -2465,10 +2471,10 @@ index 32f0306..1bbc815 100644
  	} else {
  		n.iFaceDiscover = newMobileIFaceDiscover(iFaceDiscover)
 diff --git a/shared/management/client/grpc.go b/shared/management/client/grpc.go
-index 61cd96b..7ca09a1 100644
+index ffdc179..31cc5c6 100644
 --- a/shared/management/client/grpc.go
 +++ b/shared/management/client/grpc.go
-@@ -162,6 +162,7 @@ func NewClient(ctx context.Context, addr string, ourPrivateKey wgtypes.Key, tlsE
+@@ -170,6 +170,7 @@ func NewClient(ctx context.Context, addr string, ourPrivateKey wgtypes.Key, tlsE
  		return nil, err
  	}
  
@@ -2476,7 +2482,7 @@ index 61cd96b..7ca09a1 100644
  	c.conn = conn
  	c.realClient = proto.NewManagementServiceClient(conn)
  	return c, nil
-@@ -235,9 +236,6 @@ func (c *GrpcClient) withMgmtStream(
+@@ -243,9 +244,6 @@ func (c *GrpcClient) withMgmtStream(
  			return nil //nolint:nilerr // a cancelled context means shutdown, not a retryable failure
  		} else if waited {
  			backOff.Reset()
@@ -2486,7 +2492,7 @@ index 61cd96b..7ca09a1 100644
  		}
  
  		connState := c.conn.GetState()
-@@ -600,7 +598,7 @@ func (c *GrpcClient) login(req *proto.LoginRequest) (*proto.LoginResponse, error
+@@ -608,7 +606,7 @@ func (c *GrpcClient) login(req *proto.LoginRequest) (*proto.LoginResponse, error
  
  	var resp *proto.EncryptedMessage
  	operation := func() error {
@@ -2582,428 +2588,14 @@ index 0000000..7de1bca
 +		}
 +	})
 +}
-diff --git a/client/iface/bind/ice_bind.go b/client/iface/bind/ice_bind.go
-index 28f8cec..e98248e 100644
---- a/client/iface/bind/ice_bind.go
-+++ b/client/iface/bind/ice_bind.go
-@@ -171,11 +171,13 @@ func (b *ICEBind) SetEndpoint(fakeIP netip.Addr, conn net.Conn) {
- 	b.endpointsMu.Unlock()
- }
- 
--func (b *ICEBind) RemoveEndpoint(fakeIP netip.Addr) {
-+func (b *ICEBind) RemoveEndpoint(fakeIP netip.Addr, conn net.Conn) {
- 	b.endpointsMu.Lock()
- 	defer b.endpointsMu.Unlock()
- 
--	delete(b.endpoints, fakeIP)
-+	if b.endpoints[fakeIP] == conn {
-+		delete(b.endpoints, fakeIP)
-+	}
- }
- 
- func (b *ICEBind) ReceiveFromEndpoint(ctx context.Context, ep *Endpoint, buf []byte) {
-diff --git a/client/iface/bind/relay_bind.go b/client/iface/bind/relay_bind.go
-index 2f962e6..ad51385 100644
---- a/client/iface/bind/relay_bind.go
-+++ b/client/iface/bind/relay_bind.go
-@@ -108,11 +108,13 @@ func (b *RelayBindJS) SetEndpoint(fakeIP netip.Addr, conn net.Conn) {
- 	b.endpointsMu.Unlock()
- }
- 
--func (s *RelayBindJS) RemoveEndpoint(fakeIP netip.Addr) {
-+func (s *RelayBindJS) RemoveEndpoint(fakeIP netip.Addr, conn net.Conn) {
- 	s.endpointsMu.Lock()
- 	defer s.endpointsMu.Unlock()
- 
--	delete(s.endpoints, fakeIP)
-+	if s.endpoints[fakeIP] == conn {
-+		delete(s.endpoints, fakeIP)
-+	}
- }
- 
- // GetICEMux returns the ICE UDPMux that was created and used by ICEBind
-diff --git a/client/iface/device/endpoint_manager.go b/client/iface/device/endpoint_manager.go
-index b53888b..54403ab 100644
---- a/client/iface/device/endpoint_manager.go
-+++ b/client/iface/device/endpoint_manager.go
-@@ -9,5 +9,5 @@ import (
- // Implemented by bind.ICEBind and bind.RelayBindJS.
- type EndpointManager interface {
- 	SetEndpoint(fakeIP netip.Addr, conn net.Conn)
--	RemoveEndpoint(fakeIP netip.Addr)
-+	RemoveEndpoint(fakeIP netip.Addr, conn net.Conn)
- }
-diff --git a/client/iface/wgproxy/bind/proxy.go b/client/iface/wgproxy/bind/proxy.go
-index fcaee15..ae92a3a 100644
---- a/client/iface/wgproxy/bind/proxy.go
-+++ b/client/iface/wgproxy/bind/proxy.go
-@@ -18,7 +18,7 @@ import (
- 
- type Bind interface {
- 	SetEndpoint(addr netip.Addr, conn net.Conn)
--	RemoveEndpoint(addr netip.Addr)
-+	RemoveEndpoint(addr netip.Addr, conn net.Conn)
- 	ReceiveFromEndpoint(ctx context.Context, ep *bind.Endpoint, buf []byte)
- }
- 
-@@ -164,7 +164,7 @@ func (p *ProxyBind) close() error {
- 	p.pausedCond.Signal()
- 	p.pausedCond.L.Unlock()
- 
--	p.bind.RemoveEndpoint(p.wgRelayedEndpoint.Addr())
-+	p.bind.RemoveEndpoint(p.wgRelayedEndpoint.Addr(), p.remoteConn)
- 
- 	if rErr := p.remoteConn.Close(); rErr != nil && !errors.Is(rErr, net.ErrClosed) {
- 		return rErr
-diff --git a/client/iface/wgproxy/bind/proxy_test.go b/client/iface/wgproxy/bind/proxy_test.go
-new file mode 100644
-index 0000000..c5a94a9
---- /dev/null
-+++ b/client/iface/wgproxy/bind/proxy_test.go
-@@ -0,0 +1,88 @@
-+package bind
-+
-+import (
-+	"net"
-+	"testing"
-+	"time"
-+
-+	"github.com/stretchr/testify/require"
-+
-+	"github.com/netbirdio/netbird/client/iface/bind"
-+	"github.com/netbirdio/netbird/client/iface/wgaddr"
-+)
-+
-+func TestProxyBind_Handover(t *testing.T) {
-+	peer := &net.UDPAddr{IP: net.IPv4(100, 64, 79, 126), Port: 51820}
-+	for _, tc := range []struct {
-+		name                           string
-+		unused, early, drop, closeTurn bool
-+	}{
-+		{name: "close standby"},
-+		{name: "drop standby", drop: true},
-+		{name: "close unused", unused: true},
-+		{name: "close before takeover", early: true},
-+		{name: "close active", closeTurn: true},
-+	} {
-+		t.Run(tc.name, func(t *testing.T) {
-+			ice := bind.NewICEBind(nil, wgaddr.Address{}, 1280)
-+			newPath := func() (*ProxyBind, net.Conn) {
-+				local, remote := net.Pipe()
-+				p := NewProxyBind(ice, 1280)
-+				require.NoError(t, p.AddRelayedConn(t.Context(), peer, local))
-+				t.Cleanup(func() {
-+					p.CloseConn()
-+					remote.Close()
-+				})
-+				require.NoError(t, local.SetWriteDeadline(time.Now().Add(5*time.Second)))
-+				return p, remote
-+			}
-+			send := func(p *ProxyBind, remote net.Conn) {
-+				t.Helper()
-+				got := make(chan []byte, 1)
-+				go func() {
-+					buf := make([]byte, 1)
-+					n, _ := remote.Read(buf)
-+					got <- buf[:n]
-+				}()
-+				require.NoError(t, ice.Send([][]byte{{42}}, p.wgRelayedEndpoint))
-+				require.Equal(t, []byte{42}, <-got)
-+			}
-+
-+			relay, relayPeer := newPath()
-+			turn, turnPeer := newPath()
-+			if !tc.unused {
-+				relay.Work()
-+				relay.Pause()
-+			}
-+			if tc.early {
-+				require.NoError(t, relay.CloseConn())
-+			}
-+			turn.Work()
-+			if !tc.early && !tc.unused {
-+				relay.RedirectAs(turn.EndpointAddr())
-+			}
-+			send(turn, turnPeer)
-+
-+			switch {
-+			case tc.closeTurn:
-+				require.NoError(t, turn.CloseConn())
-+				relay.Work()
-+				send(relay, relayPeer)
-+				return
-+			case tc.early:
-+				return
-+			case tc.drop:
-+				dropped := make(chan struct{})
-+				relay.SetDisconnectListener(func() { close(dropped) })
-+				require.NoError(t, relayPeer.Close())
-+				select {
-+				case <-dropped:
-+				case <-time.After(5 * time.Second):
-+					t.Fatal("relay missed disconnect")
-+				}
-+			}
-+			require.NoError(t, relay.CloseConn())
-+			send(turn, turnPeer)
-+		})
-+	}
-+}
-diff --git a/client/internal/lazyconn/activity/listener_bind.go b/client/internal/lazyconn/activity/listener_bind.go
-index 72a0cfc..2951afd 100644
---- a/client/internal/lazyconn/activity/listener_bind.go
-+++ b/client/internal/lazyconn/activity/listener_bind.go
-@@ -120,7 +120,7 @@ func (d *BindListener) ReadPackets() {
- 
- 	d.peerCfg.Log.Debugf("removing lazy endpoint for peer %s", d.peerCfg.PublicKey)
- 	_ = d.lazyConn.Close()
--	d.bind.RemoveEndpoint(d.fakeIP)
-+	d.bind.RemoveEndpoint(d.fakeIP, d.lazyConn)
- 	d.done.Done()
- }
- 
-diff --git a/client/internal/lazyconn/activity/listener_bind_test.go b/client/internal/lazyconn/activity/listener_bind_test.go
-index 7026a9c..14886f1 100644
---- a/client/internal/lazyconn/activity/listener_bind_test.go
-+++ b/client/internal/lazyconn/activity/listener_bind_test.go
-@@ -3,6 +3,7 @@ package activity
- import (
- 	"net"
- 	"net/netip"
-+	"sync"
- 	"testing"
- 	"time"
- 
-@@ -19,6 +20,7 @@ import (
- 
- // mockEndpointManager implements device.EndpointManager for testing
- type mockEndpointManager struct {
-+	mu        sync.Mutex
- 	endpoints map[netip.Addr]net.Conn
- }
- 
-@@ -29,14 +31,22 @@ func newMockEndpointManager() *mockEndpointManager {
- }
- 
- func (m *mockEndpointManager) SetEndpoint(fakeIP netip.Addr, conn net.Conn) {
-+	m.mu.Lock()
-+	defer m.mu.Unlock()
- 	m.endpoints[fakeIP] = conn
- }
- 
--func (m *mockEndpointManager) RemoveEndpoint(fakeIP netip.Addr) {
--	delete(m.endpoints, fakeIP)
-+func (m *mockEndpointManager) RemoveEndpoint(fakeIP netip.Addr, conn net.Conn) {
-+	m.mu.Lock()
-+	defer m.mu.Unlock()
-+	if m.endpoints[fakeIP] == conn {
-+		delete(m.endpoints, fakeIP)
-+	}
- }
- 
- func (m *mockEndpointManager) GetEndpoint(fakeIP netip.Addr) net.Conn {
-+	m.mu.Lock()
-+	defer m.mu.Unlock()
- 	return m.endpoints[fakeIP]
- }
- 
-diff --git a/client/internal/lazyconn/inactivity/manager.go b/client/internal/lazyconn/inactivity/manager.go
-index 0120f44..1950e4b 100644
---- a/client/internal/lazyconn/inactivity/manager.go
-+++ b/client/internal/lazyconn/inactivity/manager.go
-@@ -3,6 +3,8 @@ package inactivity
- import (
- 	"context"
- 	"fmt"
-+	"maps"
-+	"sync"
- 	"time"
- 
- 	log "github.com/sirupsen/logrus"
-@@ -14,6 +16,11 @@ import (
- const (
- 	checkInterval = 1 * time.Minute
- 
-+	// connectTimeout is how long a watched peer may go without a connection and without
-+	// receiving data before it is reported inactive, so a wake that cannot connect stops
-+	// retrying instead of waiting out the inactivity threshold.
-+	connectTimeout = 1 * time.Minute
-+
- 	DefaultInactivityThreshold = 15 * time.Minute
- 	MinimumInactivityThreshold = 1 * time.Minute
- )
-@@ -22,15 +29,31 @@ type WgInterface interface {
- 	LastActivities() map[string]monotime.Time
- }
- 
-+// ConnStateFunc reports whether the connection to the peer with the given public key is
-+// up. It is called from the manager's check goroutine without any manager lock held.
-+type ConnStateFunc func(peerKey string) bool
-+
-+type interestedPeer struct {
-+	cfg *lazyconn.PeerConfig
-+	// addedAt is when the peer started being watched. Activity older than this does not
-+	// count against the peer, so it gets a full threshold from the moment it is added.
-+	addedAt monotime.Time
-+}
-+
- type Manager struct {
- 	inactivePeersChan chan map[string]struct{}
- 
--	iface               WgInterface
--	interestedPeers     map[string]*lazyconn.PeerConfig
-+	iface       WgInterface
-+	isConnected ConnStateFunc
-+	// interestedPeers is guarded by interestedPeersMu: AddPeer and RemovePeer may run on any
-+	// goroutine, and checkStats reads it on the ticker goroutine.
-+	interestedPeers     map[string]interestedPeer
-+	interestedPeersMu   sync.Mutex
- 	inactivityThreshold time.Duration
- }
- 
--func NewManager(iface WgInterface, configuredThreshold *time.Duration) *Manager {
-+// NewManager creates an inactivity manager. isConnected must not be nil.
-+func NewManager(iface WgInterface, configuredThreshold *time.Duration, isConnected ConnStateFunc) *Manager {
- 	inactivityThreshold, err := validateInactivityThreshold(configuredThreshold)
- 	if err != nil {
- 		inactivityThreshold = DefaultInactivityThreshold
-@@ -41,7 +64,8 @@ func NewManager(iface WgInterface, configuredThreshold *time.Duration) *Manager
- 	return &Manager{
- 		inactivePeersChan:   make(chan map[string]struct{}, 1),
- 		iface:               iface,
--		interestedPeers:     make(map[string]*lazyconn.PeerConfig),
-+		isConnected:         isConnected,
-+		interestedPeers:     make(map[string]interestedPeer),
- 		inactivityThreshold: inactivityThreshold,
- 	}
- }
-@@ -60,12 +84,15 @@ func (m *Manager) AddPeer(peerCfg *lazyconn.PeerConfig) {
- 		return
- 	}
- 
-+	m.interestedPeersMu.Lock()
-+	defer m.interestedPeersMu.Unlock()
-+
- 	if _, exists := m.interestedPeers[peerCfg.PublicKey]; exists {
- 		return
- 	}
- 
- 	peerCfg.Log.Infof("adding peer to inactivity manager")
--	m.interestedPeers[peerCfg.PublicKey] = peerCfg
-+	m.interestedPeers[peerCfg.PublicKey] = interestedPeer{cfg: peerCfg, addedAt: monotime.Now()}
- }
- 
- func (m *Manager) RemovePeer(peer string) {
-@@ -73,12 +100,15 @@ func (m *Manager) RemovePeer(peer string) {
- 		return
- 	}
- 
-+	m.interestedPeersMu.Lock()
-+	defer m.interestedPeersMu.Unlock()
-+
- 	pi, ok := m.interestedPeers[peer]
- 	if !ok {
- 		return
- 	}
- 
--	pi.Log.Debugf("remove peer from inactivity manager")
-+	pi.cfg.Log.Debugf("remove peer from inactivity manager")
- 	delete(m.interestedPeers, peer)
- }
- 
-@@ -123,20 +153,34 @@ func (m *Manager) notifyInactivePeers(ctx context.Context, inactivePeers map[str
- func (m *Manager) checkStats() (map[string]struct{}, error) {
- 	lastActivities := m.iface.LastActivities()
- 
-+	m.interestedPeersMu.Lock()
-+	peers := maps.Clone(m.interestedPeers)
-+	m.interestedPeersMu.Unlock()
-+
- 	idlePeers := make(map[string]struct{})
- 
- 	checkTime := time.Now()
--	for peerID, peerCfg := range m.interestedPeers {
-+	for peerID, peer := range peers {
- 		lastActive, ok := lastActivities[peerID]
-+		if (!ok || lastActive < peer.addedAt) && m.connectTimedOut(peerID, peer) {
-+			idlePeers[peerID] = struct{}{}
-+			continue
-+		}
-+
- 		if !ok {
- 			// when peer is in connecting state
--			peerCfg.Log.Warnf("peer not found in wg stats")
-+			peer.cfg.Log.Warnf("peer not found in wg stats")
- 			continue
- 		}
- 
-+		if lastActive < peer.addedAt {
-+			peer.cfg.Log.Tracef("last activity predates watch start, measuring inactivity from watch start")
-+			lastActive = peer.addedAt
-+		}
-+
- 		since := monotime.Since(lastActive)
- 		if since > m.inactivityThreshold {
--			peerCfg.Log.Infof("peer is inactive since time: %s", checkTime.Add(-since).String())
-+			peer.cfg.Log.Infof("peer is inactive since time: %s", checkTime.Add(-since).String())
- 			idlePeers[peerID] = struct{}{}
- 		}
- 	}
-@@ -144,6 +188,18 @@ func (m *Manager) checkStats() (map[string]struct{}, error) {
- 	return idlePeers, nil
- }
- 
-+// connectTimedOut reports whether a peer that has received no data since it started being
-+// watched has also gone without a connection for longer than connectTimeout.
-+func (m *Manager) connectTimedOut(peerID string, peer interestedPeer) bool {
-+	waited := monotime.Since(peer.addedAt)
-+	if waited <= connectTimeout || m.isConnected(peerID) {
-+		return false
-+	}
-+
-+	peer.cfg.Log.Infof("peer not connected and no traffic received %s after watch start, marking inactive", waited.Round(time.Second))
-+	return true
-+}
-+
- func validateInactivityThreshold(configuredThreshold *time.Duration) (time.Duration, error) {
- 	if configuredThreshold == nil {
- 		return DefaultInactivityThreshold, nil
 diff --git a/client/internal/lazyconn/inactivity/manager_test.go b/client/internal/lazyconn/inactivity/manager_test.go
-index 10b4ef1..bfda481 100644
+index 3e09ab0..f91a73f 100644
 --- a/client/internal/lazyconn/inactivity/manager_test.go
 +++ b/client/internal/lazyconn/inactivity/manager_test.go
-@@ -40,8 +40,9 @@ func TestPeerTriggersInactivity(t *testing.T) {
- 		Log:       peerLog,
- 	}
- 
--	manager := NewManager(wgMock, nil)
-+	manager := NewManager(wgMock, nil, alwaysConnected)
- 	manager.AddPeer(peerCfg)
-+	backdateWatchStart(manager, peerID, 20*time.Minute)
- 
- 	ctx, cancel := context.WithCancel(context.Background())
- 	defer cancel()
-@@ -81,7 +82,7 @@ func TestPeerTriggersActivity(t *testing.T) {
- 		Log:       peerLog,
- 	}
- 
--	manager := NewManager(wgMock, nil)
-+	manager := NewManager(wgMock, nil, alwaysConnected)
- 	manager.AddPeer(peerCfg)
- 
- 	ctx, cancel := context.WithCancel(context.Background())
-@@ -112,3 +113,46 @@ func (f *fakeTickerMock) C() <-chan time.Time {
+@@ -272,3 +272,38 @@ func backdateWatchStart(m *Manager, peerID string, ago time.Duration) {
+ 	peer.addedAt = monotime.Time(int64(monotime.Now()) - int64(ago))
+ 	m.interestedPeers[peerID] = peer
  }
- 
- func (f *fakeTickerMock) Stop() {}
-+
-+func alwaysConnected(string) bool { return true }
-+
-+func backdateWatchStart(m *Manager, id string, age time.Duration) {
-+	peer := m.interestedPeers[id]
-+	peer.addedAt -= monotime.Time(age)
-+	m.interestedPeers[id] = peer
-+}
 +
 +func TestWakeInactivity(t *testing.T) {
 +	stale := monotime.Now() - monotime.Time(30*time.Minute)
@@ -3039,100 +2631,11 @@ index 10b4ef1..bfda481 100644
 +		})
 +	}
 +}
-diff --git a/client/internal/lazyconn/inactivity/manager_race_test.go b/client/internal/lazyconn/inactivity/manager_race_test.go
-new file mode 100644
-index 0000000..f66efe0
---- /dev/null
-+++ b/client/internal/lazyconn/inactivity/manager_race_test.go
-@@ -0,0 +1,56 @@
-+package inactivity
-+
-+import (
-+	"context"
-+	"io"
-+	"strconv"
-+	"testing"
-+	"time"
-+
-+	log "github.com/sirupsen/logrus"
-+
-+	"github.com/netbirdio/netbird/client/internal/lazyconn"
-+	"github.com/netbirdio/netbird/monotime"
-+)
-+
-+// The lazy manager adds and removes peers from its event loop while the inactivity
-+// manager's ticker goroutine iterates the same peer set. Run with -race.
-+func TestAddRemoveWhileCheckingStats(t *testing.T) {
-+	prevTicker := newTicker
-+	t.Cleanup(func() { newTicker = prevTicker })
-+
-+	fakeTick := make(chan time.Time)
-+	newTicker = func(time.Duration) Ticker {
-+		return &fakeTickerMock{CChan: fakeTick}
-+	}
-+
-+	logger := log.New()
-+	logger.SetOutput(io.Discard)
-+
-+	manager := NewManager(&mockWgInterface{lastActivities: map[string]monotime.Time{}}, nil, alwaysConnected)
-+
-+	ctx, cancel := context.WithCancel(context.Background())
-+	t.Cleanup(cancel)
-+	go manager.Start(ctx)
-+
-+	const rounds = 500
-+
-+	ticksDone := make(chan struct{})
-+	go func() {
-+		defer close(ticksDone)
-+		for range rounds {
-+			select {
-+			case fakeTick <- time.Now():
-+			case <-ctx.Done():
-+				return
-+			}
-+		}
-+	}()
-+
-+	for i := range rounds {
-+		id := "peer" + strconv.Itoa(i)
-+		manager.AddPeer(&lazyconn.PeerConfig{PublicKey: id, Log: logger.WithField("peer", id)})
-+		manager.RemovePeer(id)
-+	}
-+	<-ticksDone
-+}
-diff --git a/client/internal/lazyconn/manager/manager.go b/client/internal/lazyconn/manager/manager.go
-index b7424bb..9632d37 100644
---- a/client/internal/lazyconn/manager/manager.go
-+++ b/client/internal/lazyconn/manager/manager.go
-@@ -85,7 +85,7 @@ func NewManager(config Config, engineCtx context.Context, peerStore *peerstore.S
- 	}
- 
- 	if wgIface.IsUserspaceBind() {
--		m.inactivityManager = inactivity.NewManager(wgIface, config.InactivityThreshold)
-+		m.inactivityManager = inactivity.NewManager(wgIface, config.InactivityThreshold, m.isPeerConnected)
- 	} else {
- 		log.Warnf("inactivity manager not supported for kernel mode, wait for remote peer to close the connection")
- 	}
-@@ -473,6 +473,13 @@ func (m *Manager) close() {
- 	log.Infof("lazy connection manager closed")
- }
- 
-+// isPeerConnected reports whether the peer has an open connection that is up. It takes no
-+// manager lock, so it is safe to call from the inactivity manager's goroutine.
-+func (m *Manager) isPeerConnected(peerKey string) bool {
-+	conn, ok := m.peerStore.PeerConn(peerKey)
-+	return ok && conn.IsConnected()
-+}
-+
- // shouldDeferIdleForHA checks if peer should stay connected due to HA group requirements
- // armRoutedAllowedIPs re-applies the peer's routed allowed IPs onto its freshly armed wake
- // endpoint. The activity listener creates the wake peer with the overlay /32 only, so without
 diff --git a/client/internal/peer/conn.go b/client/internal/peer/conn.go
-index b3d3a95..ec0cc03 100644
+index 38920b9..51289cf 100644
 --- a/client/internal/peer/conn.go
 +++ b/client/internal/peer/conn.go
-@@ -302,7 +302,7 @@ func (conn *Conn) Close(signalToRemote bool) {
+@@ -387,7 +387,7 @@ func (conn *Conn) Close(signalToRemote bool) {
  		return
  	}
  
@@ -3141,142 +2644,12 @@ index b3d3a95..ec0cc03 100644
  		if err := conn.signaler.SignalIdle(conn.config.Key); err != nil {
  			conn.Log.Errorf("failed to signal idle state to peer: %v", err)
  		}
-@@ -311,11 +311,7 @@ func (conn *Conn) Close(signalToRemote bool) {
- 	conn.Log.Infof("close peer connection")
- 	conn.ctxCancel()
- 
--	if conn.wgWatcherCancel != nil {
--		conn.wgWatcherCancel()
--		conn.wgWatcher = nil
--		conn.wgWatcherCancel = nil
--	}
-+	conn.dropWgWatcher()
- 	conn.workerRelay.CloseConn()
- 	if conn.workerICE != nil {
- 		conn.workerICE.Close()
-@@ -520,6 +516,7 @@ func (conn *Conn) onICEStateDisconnected(sessionChanged bool) {
- 		// todo consider to move after the ConfigureWGEndpoint
- 		conn.wgProxyRelay.Work()
- 
-+		conn.enableWgWatcherIfNeeded(time.Now())
- 		presharedKey := conn.presharedKey(conn.rosenpassRemoteKey)
- 		if err := conn.endpointUpdater.SwitchWGEndpoint(conn.wgProxyRelay.EndpointAddr(), presharedKey); err != nil {
- 			conn.Log.Errorf("failed to switch to relay conn: %v", err)
-@@ -714,6 +711,7 @@ func (conn *Conn) onWGDisconnected(watcherCtx context.Context) {
- 		conn.Log.Debugf("No active connection to close on WG timeout")
- 	}
- 
-+	conn.dropWgWatcher()
- 	conn.escalateWGTimeoutLocked()
- }
- 
-@@ -884,7 +882,14 @@ func (conn *Conn) enableWgWatcherIfNeeded(enabledTime time.Time) {
- // waits for the goroutine: the timeout path reentrantly calls back here under conn.mu, so
- // blocking would deadlock. Caller must hold conn.mu.
- func (conn *Conn) disableWgWatcherIfNeeded() {
--	if conn.currentConnPriority != conntype.None || conn.wgWatcher == nil {
-+	if conn.currentConnPriority != conntype.None {
-+		return
-+	}
-+	conn.dropWgWatcher()
-+}
-+
-+func (conn *Conn) dropWgWatcher() {
-+	if conn.wgWatcher == nil {
- 		return
- 	}
- 	conn.wgWatcherCancel()
-diff --git a/client/internal/peer/conn_test.go b/client/internal/peer/conn_test.go
-index b481c95..ba88b4a 100644
---- a/client/internal/peer/conn_test.go
-+++ b/client/internal/peer/conn_test.go
-@@ -396,6 +396,48 @@ func TestConn_onWGDisconnected_NoEscalationWithoutRosenpass(t *testing.T) {
- 	assert.Empty(t, disconnected, "escalation must be limited to rosenpass connections")
- }
- 
-+type fallbackProxy struct {
-+	wgproxy.Proxy
-+	working bool
-+}
-+
-+func (p *fallbackProxy) Work() { p.working = true }
-+func (p *fallbackProxy) EndpointAddr() *net.UDPAddr {
-+	return &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 51820}
-+}
-+
-+func TestConn_onICEStateDisconnected_RestartsWatcherOnRelayFallback(t *testing.T) {
-+	var disconnected []string
-+	conn := newWGTimeoutTestConn(false, &disconnected)
-+	conn.ctx, conn.ctxCancel = context.WithCancel(t.Context())
-+	defer conn.wgWatcherWg.Wait()
-+	defer conn.ctxCancel()
-+	conn.config.WgConfig.WgInterface = &stubWGIface{}
-+	conn.endpointUpdater = NewEndpointUpdater(conn.Log, conn.config.WgConfig, true)
-+	conn.statusRecorder = NewRecorder("https://mgm")
-+	conn.dumpState = newStateDump(conn.config.Key, conn.Log, conn.statusRecorder)
-+	conn.statusICE = worker.NewAtomicStatus()
-+	conn.statusRelay = worker.NewAtomicStatus()
-+	conn.workerICE = &WorkerICE{}
-+	proxy := &fallbackProxy{}
-+	conn.wgProxyRelay = proxy
-+	conn.currentConnPriority = conntype.ICEP2P
-+
-+	stale := &WGWatcher{}
-+	conn.wgWatcher = stale
-+	watcherCtx, cancel := context.WithCancel(conn.ctx)
-+	conn.wgWatcherCancel = cancel
-+	conn.onWGDisconnected(watcherCtx)
-+	assert.ErrorIs(t, watcherCtx.Err(), context.Canceled)
-+	assert.Nil(t, conn.wgWatcher)
-+
-+	conn.onICEStateDisconnected(false)
-+	assert.Equal(t, conntype.Relay, conn.currentConnPriority)
-+	assert.True(t, proxy.working)
-+	assert.NotNil(t, conn.wgWatcher)
-+	assert.NotSame(t, stale, conn.wgWatcher)
-+}
-+
- func TestMetricsConnType(t *testing.T) {
- 	tests := []struct {
- 		name     string
-diff --git a/shared/relay/client/client.go b/shared/relay/client/client.go
-index 9bb061f..e344d78 100644
---- a/shared/relay/client/client.go
-+++ b/shared/relay/client/client.go
-@@ -186,6 +186,7 @@ type Client struct {
- 	muInstanceURL    sync.Mutex
- 
- 	onDisconnectListener func(string)
-+	disconnectPending    bool
- 	listenerMutex        sync.Mutex
- 
- 	stateSubscription *PeersStateSubscription
-@@ -372,6 +373,10 @@ func (c *Client) SetOnDisconnectListener(fn func(string)) {
- 	c.listenerMutex.Lock()
- 	defer c.listenerMutex.Unlock()
- 	c.onDisconnectListener = fn
-+	if fn != nil && c.disconnectPending {
-+		c.disconnectPending = false
-+		go fn(c.connectionURL)
-+	}
- }
- 
- // HasConns returns true if there are connections.
-@@ -866,6 +871,8 @@ func (c *Client) notifyDisconnected() {
- 	defer c.listenerMutex.Unlock()
- 
- 	if c.onDisconnectListener == nil {
-+		// The read loop can end before the manager adopts the connected client.
-+		c.disconnectPending = true
- 		return
- 	}
- 	go c.onDisconnectListener(c.connectionURL)
 diff --git a/shared/relay/client/early_disconnect_test.go b/shared/relay/client/early_disconnect_test.go
 new file mode 100644
-index 0000000..55e294f
+index 0000000..6f03443
 --- /dev/null
 +++ b/shared/relay/client/early_disconnect_test.go
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,62 @@
 +package client
 +
 +import (
@@ -3292,13 +2665,14 @@ index 0000000..55e294f
 +	m := NewManager(t.Context(), nil, "local", 1280)
 +	c := &Client{connectionURL: address}
 +	// The read loop can finish before Connect's caller has published the client.
-+	c.notifyDisconnected()
++	s := &session{client: c, done: make(chan struct{})}
++	close(s.done)
 +	// A different connection to that URL became home during the foreign dial.
 +	m.reconnectGuard.netWatcher = offlineWatcher{waiting: make(chan struct{})}
-+	m.storeClient(&Client{connectionURL: address, serviceIsRunning: true})
++	m.adoptHome(&session{client: &Client{connectionURL: address}})
 +	rt := NewRelayTrack()
 +	m.relayClients[address] = rt
-+	m.storeForeignClient(rt, c)
++	m.publishForeignSession(address, rt, s)
 +	require.Eventually(t, func() bool {
 +		m.relayClientsMutex.RLock()
 +		defer m.relayClientsMutex.RUnlock()
@@ -3329,253 +2703,14 @@ index 0000000..55e294f
 +	w := offlineWatcher{waiting: make(chan struct{})}
 +	m.reconnectGuard.netWatcher = w
 +	c := &Client{connectionURL: address}
-+	c.notifyDisconnected()
-+	m.storeClient(c)
++	s := &session{client: c, done: make(chan struct{})}
++	close(s.done)
++	go m.superviseHome(s)
 +	select {
 +	case <-w.waiting:
 +	case <-time.After(time.Second):
 +		t.Fatal("home relay did not wait for the network after an early disconnect")
 +	}
-+}
-diff --git a/shared/relay/client/manager.go b/shared/relay/client/manager.go
-index 518a4a5..375b8c0 100644
---- a/shared/relay/client/manager.go
-+++ b/shared/relay/client/manager.go
-@@ -336,14 +336,17 @@ func (m *Manager) openConnVia(ctx context.Context, serverAddress, peerKey string
- 		m.relayClientsMutex.Unlock()
- 		return nil, err
- 	}
--	// if connection closed then delete the relay client from the list
--	relayClient.SetOnDisconnectListener(m.onServerDisconnected)
-+	m.storeForeignClient(rt, relayClient)
-+	return relayClient.OpenConn(ctx, peerKey)
-+}
-+
-+func (m *Manager) storeForeignClient(rt *RelayTrack, relayClient *Client) {
- 	rt.Lock()
- 	rt.relayClient = relayClient
- 	rt.Unlock()
-+	// Publish before subscribing so an early disconnect can evict this track.
-+	relayClient.SetOnDisconnectListener(m.evictForeignRelay)
- 	close(rt.ready)
--
--	return relayClient.OpenConn(ctx, peerKey)
- }
- 
- // openConnOnTrack opens a peer connection through an existing relay track,
-diff --git a/shared/relay/client/dialer/quic/conn.go b/shared/relay/client/dialer/quic/conn.go
-index e5ad77b..5d343ab 100644
---- a/shared/relay/client/dialer/quic/conn.go
-+++ b/shared/relay/client/dialer/quic/conn.go
-@@ -5,15 +5,20 @@ import (
- 	"errors"
- 	"fmt"
- 	"net"
-+	"os"
-+	"sync"
- 	"time"
- 
- 	"github.com/quic-go/quic-go"
-+	log "github.com/sirupsen/logrus"
- 
- 	netErr "github.com/netbirdio/netbird/shared/relay/client/dialer/net"
- )
- 
- const (
- 	Network = "quic"
-+
-+	writeTimeout = 10 * time.Second
- )
- 
- type Addr struct {
-@@ -31,13 +36,21 @@ func (a Addr) String() string {
- type Conn struct {
- 	session *quic.Conn
- 	ctx     context.Context
-+
-+	writeMu      sync.Mutex
-+	writeTimeout time.Duration
-+	writeTimer   *time.Timer
- }
- 
- func NewConn(session *quic.Conn) net.Conn {
--	return &Conn{
--		session: session,
--		ctx:     context.Background(),
-+	c := &Conn{
-+		session:      session,
-+		ctx:          context.Background(),
-+		writeTimeout: writeTimeout,
- 	}
-+	c.writeTimer = time.AfterFunc(writeTimeout, c.closeOnWriteTimeout)
-+	c.writeTimer.Stop()
-+	return c
- }
- 
- func (c *Conn) Read(b []byte) (n int, err error) {
-@@ -51,10 +64,19 @@ func (c *Conn) Read(b []byte) (n int, err error) {
- }
- 
- func (c *Conn) Write(b []byte) (int, error) {
--	if err := c.session.SendDatagram(b); err != nil {
--		return 0, c.writeErrHandling(err, len(b))
-+	c.writeMu.Lock()
-+	defer c.writeMu.Unlock()
-+
-+	c.writeTimer.Reset(c.writeTimeout)
-+	err := c.session.SendDatagram(b)
-+	timedOut := !c.writeTimer.Stop()
-+	if err == nil {
-+		return len(b), nil
-+	}
-+	if timedOut {
-+		return 0, fmt.Errorf("write timed out after %s: %w", c.writeTimeout, os.ErrDeadlineExceeded)
- 	}
--	return len(b), nil
-+	return 0, c.writeErrHandling(err, len(b))
- }
- 
- // Protocol returns the transport name for this connection.
-@@ -91,7 +113,7 @@ func (c *Conn) Close() error {
- 
- func (c *Conn) remoteCloseErrHandling(err error) error {
- 	var appErr *quic.ApplicationError
--	if errors.As(err, &appErr) && appErr.ErrorCode == 0x0 {
-+	if errors.As(err, &appErr) && appErr.ErrorCode == 0x0 && appErr.Remote {
- 		return netErr.ErrClosedByServer
- 	}
- 	return err
-@@ -108,3 +130,9 @@ func (c *Conn) writeErrHandling(err error, size int) error {
- 	}
- 	return c.remoteCloseErrHandling(err)
- }
-+
-+func (c *Conn) closeOnWriteTimeout() {
-+	if err := c.session.CloseWithError(0, "write timeout"); err != nil {
-+		log.Debugf("failed to close relay quic connection after a write timeout: %v", err)
-+	}
-+}
-diff --git a/shared/relay/client/dialer/ws/conn.go b/shared/relay/client/dialer/ws/conn.go
-index 5dc147f..caf93e7 100644
---- a/shared/relay/client/dialer/ws/conn.go
-+++ b/shared/relay/client/dialer/ws/conn.go
-@@ -4,15 +4,24 @@ import (
- 	"context"
- 	"fmt"
- 	"net"
-+	"os"
-+	"sync"
- 	"time"
- 
- 	"github.com/coder/websocket"
-+	log "github.com/sirupsen/logrus"
- )
- 
-+const writeTimeout = 10 * time.Second
-+
- type Conn struct {
- 	ctx context.Context
- 	*websocket.Conn
- 	remoteAddr net.Addr
-+
-+	writeMu      sync.Mutex
-+	writeTimeout time.Duration
-+	writeTimer   *time.Timer
- }
- 
- // NewConn builds a relay ws.Conn. underlying is the raw TCP/TLS conn captured
-@@ -26,11 +35,15 @@ func NewConn(wsConn *websocket.Conn, serverAddress string, underlying net.Conn)
- 			addr = ra
- 		}
- 	}
--	return &Conn{
--		ctx:        context.Background(),
--		Conn:       wsConn,
--		remoteAddr: addr,
-+	c := &Conn{
-+		ctx:          context.Background(),
-+		Conn:         wsConn,
-+		remoteAddr:   addr,
-+		writeTimeout: writeTimeout,
- 	}
-+	c.writeTimer = time.AfterFunc(writeTimeout, c.closeOnWriteTimeout)
-+	c.writeTimer.Stop()
-+	return c
- }
- 
- // Protocol returns the transport name for this connection.
-@@ -53,7 +66,15 @@ func (c *Conn) Read(b []byte) (n int, err error) {
- }
- 
- func (c *Conn) Write(b []byte) (n int, err error) {
--	return 0, c.Conn.Write(c.ctx, websocket.MessageBinary, b)
-+	c.writeMu.Lock()
-+	defer c.writeMu.Unlock()
-+
-+	c.writeTimer.Reset(c.writeTimeout)
-+	err = c.Conn.Write(c.ctx, websocket.MessageBinary, b)
-+	if !c.writeTimer.Stop() && err != nil {
-+		return 0, fmt.Errorf("write timed out after %s: %w", c.writeTimeout, os.ErrDeadlineExceeded)
-+	}
-+	return 0, err
- }
- 
- func (c *Conn) RemoteAddr() net.Addr {
-@@ -79,3 +100,9 @@ func (c *Conn) SetDeadline(t time.Time) error {
- func (c *Conn) Close() error {
- 	return c.closeConn()
- }
-+
-+func (c *Conn) closeOnWriteTimeout() {
-+	if err := c.closeConn(); err != nil {
-+		log.Debugf("failed to close relay websocket after a write timeout: %v", err)
-+	}
-+}
-diff --git a/shared/relay/client/dialer/ws/ws_test.go b/shared/relay/client/dialer/ws/ws_test.go
-index 5f04284..0337da8 100644
---- a/shared/relay/client/dialer/ws/ws_test.go
-+++ b/shared/relay/client/dialer/ws/ws_test.go
-@@ -5,8 +5,12 @@ import (
- 	"net"
- 	"net/http"
- 	"net/http/httptest"
-+	"os"
- 	"testing"
- 	"time"
-+
-+	"github.com/coder/websocket"
-+	"github.com/stretchr/testify/require"
- )
- 
- func TestPrepareURL(t *testing.T) {
-@@ -171,3 +175,28 @@ func TestDialByIPSendsServerNameAsHost(t *testing.T) {
- 		})
- 	}
- }
-+
-+func TestWriteTimesOutWhenPeerStopsReading(t *testing.T) {
-+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-+		peer, err := websocket.Accept(w, r, nil)
-+		if err == nil {
-+			t.Cleanup(func() { peer.CloseNow() }) // Leave the socket open without reading.
-+		}
-+	}))
-+	defer srv.Close()
-+	conn, err := (Dialer{}).Dial(t.Context(), "rel://"+srv.Listener.Addr().String(), "")
-+	require.NoError(t, err)
-+	defer conn.Close()
-+	conn.(*Conn).writeTimeout = 200 * time.Millisecond
-+
-+	// Unblock the test even if the write timer never fires.
-+	stop := time.AfterFunc(5*time.Second, func() { conn.Close() })
-+	payload := make([]byte, 64*1024)
-+	for err == nil {
-+		_, err = conn.Write(payload)
-+	}
-+	require.True(t, stop.Stop(), "write stayed blocked")
-+	require.ErrorIs(t, err, os.ErrDeadlineExceeded)
-+	_, err = conn.Write(payload)
-+	require.ErrorIs(t, err, net.ErrClosed)
 +}
 diff --git a/client/grpc/dialer.go b/client/grpc/dialer.go
 index 9a6bc06..797bdb8 100644
@@ -3929,10 +3064,10 @@ index 0000000..eeba3bb
 +	}
 +}
 diff --git a/client/internal/metrics/metrics.go b/client/internal/metrics/metrics.go
-index 5edf1d9..b351234 100644
+index 23f2f3c..7fa9ea0 100644
 --- a/client/internal/metrics/metrics.go
 +++ b/client/internal/metrics/metrics.go
-@@ -257,8 +257,14 @@ func (c *ClientMetrics) UpdatePushFromMgm(ctx context.Context, enabled bool) {
+@@ -292,8 +292,14 @@ func (c *ClientMetrics) UpdatePushFromMgm(ctx context.Context, enabled bool) {
  	}
  }
  
@@ -4049,10 +3184,10 @@ index 474cbfa..cfa35bb 100644
  func (m *Manager) IsOnline() bool {
  	if m == nil {
 diff --git a/shared/signal/client/grpc.go b/shared/signal/client/grpc.go
-index 18392d6..80cacd2 100644
+index dabf5c2..1b952dd 100644
 --- a/shared/signal/client/grpc.go
 +++ b/shared/signal/client/grpc.go
-@@ -154,6 +154,7 @@ func NewClient(ctx context.Context, addr string, key wgtypes.Key, tlsEnabled boo
+@@ -169,6 +169,7 @@ func NewClient(ctx context.Context, addr string, key wgtypes.Key, tlsEnabled boo
  
  	log.Debugf("connected to Signal Service: %v", conn.Target())
  
@@ -4060,7 +3195,7 @@ index 18392d6..80cacd2 100644
  	c.signalConn = conn
  	c.realClient = proto.NewSignalExchangeClient(conn)
  	return c, nil
-@@ -216,9 +217,6 @@ func (c *GrpcClient) Receive(ctx context.Context, msgHandler func(msg *proto.Mes
+@@ -257,9 +258,6 @@ func (c *GrpcClient) Receive(ctx context.Context, msgHandler func(msg *proto.Mes
  			return nil
  		} else if waited {
  			backOff.Reset()
@@ -4144,3 +3279,90 @@ index 0000000..53475b0
 +	// The outstanding stream dial must not sleep through the first 1s backoff.
 +	require.Eventually(t, func() bool { return state() == connectivity.Ready }, 500*time.Millisecond, time.Millisecond)
 +}
+diff --git a/encryption/encryption.go b/encryption/encryption.go
+index 2e30926..af24d90 100644
+--- a/encryption/encryption.go
++++ b/encryption/encryption.go
+@@ -2,10 +2,11 @@ package encryption
+ 
+ import (
+ 	"crypto/rand"
+-	"crypto/subtle"
+ 	"fmt"
+ 
++	"golang.org/x/crypto/curve25519"
+ 	"golang.org/x/crypto/nacl/box"
++	"golang.org/x/crypto/salsa20/salsa"
+ 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+ )
+ 
+@@ -50,23 +51,15 @@ func Decrypt(encryptedMsg []byte, peerPublicKey wgtypes.Key, privateKey wgtypes.
+ 	return opened, nil
+ }
+ 
+-// lowOrderBoxKey is the box key every low-order peer key produces: X25519 yields all
+-// zeros for any private key, so the key is a constant anyone can compute.
+-var lowOrderBoxKey = func() [32]byte {
+-	var key, zeroPeer, anyPriv [32]byte
+-	anyPriv[0] = 1
+-	box.Precompute(&key, &zeroPeer, &anyPriv)
+-	return key
+-}()
+-
+-// precompute derives the box shared key with box.Precompute and refuses a low-order peer
+-// key, whose box key would be independent of our private key.
++// x/crypto v0.60.0 box.Precompute panics on a low-order public key.
++// Use the same derivation and return the X25519 error to the caller.
+ func precompute(peerPublicKey, privateKey wgtypes.Key) (*[32]byte, error) {
+-	shared := new([32]byte)
+-	box.Precompute(shared, (*[32]byte)(&peerPublicKey), (*[32]byte)(&privateKey))
+-	if subtle.ConstantTimeCompare(shared[:], lowOrderBoxKey[:]) == 1 {
+-		return nil, fmt.Errorf("derive shared key with peer %s: low-order public key", peerPublicKey.String())
++	secret, err := curve25519.X25519(privateKey[:], peerPublicKey[:])
++	if err != nil {
++		return nil, fmt.Errorf("derive shared key: %w", err)
+ 	}
++	shared := new([32]byte)
++	salsa.HSalsa20(shared, &[16]byte{}, (*[32]byte)(secret), &salsa.Sigma)
+ 	return shared, nil
+ }
+ 
+diff --git a/encryption/loworder_test.go b/encryption/loworder_test.go
+index 78303f2..6f4042b 100644
+--- a/encryption/loworder_test.go
++++ b/encryption/loworder_test.go
+@@ -52,7 +52,6 @@ func TestPrecomputeMatchesBox(t *testing.T) {
+ // key is, so a party that distributes such a key could read and forge the messages.
+ func TestLowOrderPeerKeyRefused(t *testing.T) {
+ 	priv, _ := newKeyPair(t)
+-	attackerPriv, _ := newKeyPair(t)
+ 	msg := []byte("offer")
+ 
+ 	for _, s := range lowOrderKeys {
+@@ -62,22 +61,16 @@ func TestLowOrderPeerKeyRefused(t *testing.T) {
+ 			_, err := Encrypt(msg, bad, priv)
+ 			assert.Error(t, err, "Encrypt must refuse a low-order peer key")
+ 
+-			// The attacker computes the constant box key from its own private key and
+-			// forges a message that claims to come from the low-order key.
+-			var constant [32]byte
+-			box.Precompute(&constant, (*[32]byte)(&bad), (*[32]byte)(&attackerPriv))
+-			nonce, err := genNonce()
+-			require.NoError(t, err)
+-			sealed := box.SealAfterPrecomputation(nonce[:], msg, nonce, &constant)
+-
++			// A full-length message must fail at key derivation, before authentication.
++			sealed := make([]byte, nonceSize+len(msg)+box.Overhead)
+ 			_, err = Decrypt(sealed, bad, priv)
+-			assert.Error(t, err, "Decrypt must refuse a message forged with the constant key")
++			assert.ErrorContains(t, err, "derive shared key")
+ 
+ 			cache := NewSharedKeyCache(priv)
+ 			_, err = cache.Encrypt(msg, bad)
+ 			assert.Error(t, err, "cached Encrypt must refuse a low-order peer key")
+ 			_, err = cache.Decrypt(sealed, bad)
+-			assert.Error(t, err, "cached Decrypt must refuse a low-order peer key")
++			assert.ErrorContains(t, err, "derive shared key")
+ 			_, cached := cache.cached(bad)
+ 			assert.False(t, cached, "a refused key must not be cached")
+ 		})

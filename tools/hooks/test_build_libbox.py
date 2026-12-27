@@ -93,7 +93,7 @@ class Helpers(unittest.TestCase):
         # git: pretend the sing-box and netbird checkouts are already at their pins, and apply every patch.
         exe(os.path.join(self.bin, "git"),
             'case "$*" in\n'
-            ' *netbird*rev-parse*) echo 499a86f4bc4795310ead5f06ecd5907e585acef4 ;;\n'
+            ' *netbird*rev-parse*) echo 238c80ebf915cd3492dd06eac0d2db18592d8590 ;;\n'
             ' rev-parse*) echo %s ;;\n'
             'esac\nexit 0\n' % self.pin)
         # go: `install` writes helpers into $GOBIN, `version -m` reports STUB_VERSION for them, `list` and
