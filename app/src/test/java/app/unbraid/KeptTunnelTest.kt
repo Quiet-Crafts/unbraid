@@ -18,7 +18,10 @@ import app.unbraid.vpn.KEEP_TUNNEL
 import app.unbraid.vpn.KeptTunnel
 import app.unbraid.vpn.TunSpec
 import app.unbraid.vpn.TunState
+import app.unbraid.vpn.VpnState
+import app.unbraid.vpn.confirmedExit
 import app.unbraid.vpn.emptyTunnel
+import app.unbraid.vpn.sameConnection
 import java.io.File
 import java.lang.reflect.Modifier
 import kotlinx.serialization.json.Json
@@ -27,6 +30,7 @@ import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -63,6 +67,39 @@ class KeptTunnelTest {
             next(); assertFalse("$s", take(state = s))
         }
         assertEquals("Android asked although it differs", 0, asked)
+    }
+
+    @Test fun theAppPreviewNeedsTheSameEngineAndNetwork() {
+        val vpn = VpnState(VpnState.Phase.On, engine = 4)
+        assertTrue(vpn.sameConnection(4, 21, 21, false))
+        assertFalse(vpn.copy(lockdown = true).sameConnection(4, 21, 21, false))
+        assertFalse(vpn.sameConnection(4, 21, 21, true))
+        assertFalse(vpn.restarted(5).sameConnection(4, 21, 21, false))
+        assertFalse(vpn.sameConnection(4, 21, 22, false))
+        assertFalse(vpn.sameConnection(4, 21, null, false))
+        assertFalse(vpn.copy(phase = VpnState.Phase.Paused).sameConnection(4, 21, 21, false))
+    }
+
+    @Test fun theAppPreviewWaitsForTheConfiguredExitAfterATest() {
+        val vpn = VpnState(VpnState.Phase.On, tsRouting = Compiler.TailscaleRouting("Exit", setOf("work")))
+        assertTrue(vpn.confirmedExit("work", "Exit", false, false, 1, 1))
+        assertFalse(vpn.confirmedExit("work", "Other", false, false, 1, 1))
+        assertFalse(vpn.confirmedExit("other", "Exit", false, false, 1, 1))
+        assertFalse(vpn.confirmedExit("work", "Exit", true, false, 1, 1))
+        assertFalse(vpn.confirmedExit("work", "Exit", false, true, 1, 1))
+        assertFalse(vpn.confirmedExit("work", "Exit", false, false, 1, 2))
+    }
+
+    @Test fun onlyTheInstalledTunnelCanConfirmAnAppIsOutside() {
+        ran()
+        assertEquals(true, kept.excludes(tunnel, 10001))
+        assertEquals(false, kept.excludes(tunnel, 10003))
+        assertNull(kept.excludes(Any(), 10001))
+        kept.starting(1_000)
+        assertNull(kept.excludes(tunnel, 10001))
+        assertTrue(take())
+        kept.opened(tunnel, state, setOf("com.a"))
+        assertNull(kept.excludes(tunnel, 10001))
     }
 
     @Test fun aNoteServesOneStart() {

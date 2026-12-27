@@ -249,6 +249,46 @@ object RestoreTraffic {
 
     private fun refusesUdp(r: JsonObject) = r.str("action") == "reject" && "port" !in r && strings(r["network"]) == listOf("udp")
 
+    internal enum class AppRule(val label: String) {
+        Outside("Outside the VPN"), Block("App blocked"), Proxy("Proxy app"), SignIn("Sign-in exception"), App("App rule"), Default("Default route")
+    }
+    internal class AppPath(val rule: AppRule, val route: String, val blocked: Boolean, val tcpOnly: Boolean, val shared: Boolean)
+
+    /** One ordinary internet address. Only credit a choice whose rule and tunnel both agree. */
+    internal fun preview(text: String, input: Compiler.Input, tags: Map<String, String>, pkgs: Set<String>, excluded: Boolean?): AppPath? {
+        val s = input.setup
+        val c = Config(text, s)
+        val outside = pkgs.any { it in c.left }
+        if (pkgs.isEmpty() || outside != (excluded == true)) return null
+        if (!c.known) return null
+        val tcp = walk(c, pkgs, null, ip(PUBLIC), "tcp", null) ?: return null
+        val tag = tcp.out.exit
+        val udp = connect(c, pkgs, null, net = "udp")?.exit ?: return null
+        val tcpOnly = tag in c.tcpOnly && udp == TCP_ONLY
+        if (!tcpOnly && udp != tag) return null
+        val blocked = tag == REJECT || tag == HELD
+        fun agrees(id: String) = if (blocked) id != DIRECT && id !in tags else tags[id] == tag
+        val id = when {
+            tag == DIRECT_TAG && tcp.by != By.Address -> DIRECT
+            blocked && pkgs.any { s.apps[it] == BLOCK } -> BLOCK
+            tcp.by == By.None -> s.defaultRoute.takeIf(::agrees)
+            tcp.by == By.App -> pkgs.mapNotNull { s.apps[it] }.distinct().filter(::agrees).singleOrNull()
+            else -> null
+        } ?: return null
+        val rule = when {
+            outside -> AppRule.Outside
+            id == BLOCK -> AppRule.Block
+            pkgs.any { it in input.socksCompanions } -> AppRule.Proxy
+            tcp.by == By.None -> AppRule.Default
+            id == DIRECT && pkgs.any {
+                val r = s.route(s.routeOf(it))
+                (it == input.tsLoginApp && input.tsLoginPending && r?.tsExit != null) || (it == s.home.nbSignInApp && r?.nbExit != null)
+            } -> AppRule.SignIn
+            else -> AppRule.App
+        }
+        return AppPath(rule, id, blocked, tcpOnly, pkgs.size > 1)
+    }
+
     /**
      * [s] compiled with stand-in tunnels for its provider routes (and, [given], for routes waiting for their config, as
      * once it is added), in situation [at]; null when the compiler refuses it. [kin]: the apps sharing a user id with an app.

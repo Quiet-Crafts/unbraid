@@ -60,6 +60,9 @@ internal class KeptTunnel<T : Any>(private val on: Boolean = KEEP_TUNNEL) {
         note = if (sure && !over) Note(tunnel, state) else null
     }
 
+    /** Only a completed build can confirm that Android left [uid] outside this tunnel. */
+    @Synchronized fun excludes(tunnel: T?, uid: Int) = note?.takeIf { it.tunnel === tunnel }?.state?.ids?.containsValue(uid)
+
     /** An engine was closed or ended with no start following it, or Android took the tunnel away: also in the middle of a start. */
     @Synchronized fun forget() { note = null; offered = null; over = true }
 

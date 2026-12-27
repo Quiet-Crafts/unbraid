@@ -164,6 +164,8 @@ file private. The picker doesn't accept vpn:// links or relay settings.
 5. To send some apps somewhere else, tap +, then Route, and choose another country or server. Open the Apps tab
    and tap Show my apps (the list stays on your phone). Then tap an app and pick its route. Pick Direct for apps
    that should not use the VPN at all, like a banking app, or Block for an app that should get no internet connection.
+   Tap **How this app connects** to see the saved choice and, while connected, which rule applies to a new
+   internet connection and how the last route check went.
 6. To route a website, switch the Apps tab to Websites, tap +, type its address and pick a route. It applies in
    the apps that go through unbraid and look names up through it.
 

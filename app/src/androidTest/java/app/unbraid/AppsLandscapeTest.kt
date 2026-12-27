@@ -66,15 +66,30 @@ class AppsLandscapeTest {
             instrumentation.runOnMainSync {
                 typing = activity.window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == true
             }
-            if (typing) assertTrue("The match must show without a swipe", find(By.text("Landscape test fixture")).visibleBounds.height() > 0)
-            else assertReachable(appRow)
+            if (typing) {
+                assertTrue("The match must show without a swipe", find(By.text("Landscape test fixture")).visibleBounds.height() > 0)
+                device.pressBack()
+                device.waitForIdle()
+            }
+            assertReachable(appRow)
+            find(appRow).click()
+            device.waitForIdle()
+            val explain = By.desc("How Landscape test fixture connects")
+            assertReachable(explain)
+            find(explain).click()
+            device.waitForIdle()
+            assertReachable(By.textStartsWith("Saved · "), control = false)
+            val back = By.text("Back to app routes")
+            assertReachable(back)
+            find(back).click()
+            find(explain)
         } finally {
             device.unfreezeRotation()
         }
     }
 
-    private fun assertReachable(selector: BySelector) {
-        val minimumHeight = 48 * instrumentation.targetContext.resources.displayMetrics.density
+    private fun assertReachable(selector: BySelector, control: Boolean = true) {
+        val minimumHeight = if (control) 48 * instrumentation.targetContext.resources.displayMetrics.density else 1f
         repeat(5) {
             val row = device.findObject(selector)
             if (row != null && row.visibleBounds.height() >= minimumHeight) return
@@ -83,6 +98,6 @@ class AppsLandscapeTest {
             device.swipe(x, height * 3 / 4, x, height * 2 / 5, 25)
             device.waitForIdle()
         }
-        throw AssertionError("The app list must expose a usable row below search and filters")
+        throw AssertionError("Could not scroll to $selector")
     }
 }

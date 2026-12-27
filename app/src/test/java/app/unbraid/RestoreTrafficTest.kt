@@ -14,18 +14,28 @@ import app.unbraid.data.OwnServer
 import app.unbraid.data.Prefs
 import app.unbraid.data.Profile
 import app.unbraid.data.RestoreTraffic
+import app.unbraid.data.RestoreTraffic.AppRule
 import app.unbraid.data.RestoreTraffic.Loss
 import app.unbraid.data.RestoreTraffic.Outcome
 import app.unbraid.data.RestoreTraffic.REJECT
 import app.unbraid.data.RestoreTraffic.Resolver
 import app.unbraid.data.Route
+import app.unbraid.data.Server
 import app.unbraid.data.Setup
 import app.unbraid.data.Sites
+import app.unbraid.data.Socks5Link
+import app.unbraid.data.Socks5Profile
+import app.unbraid.data.SsLink
+import app.unbraid.data.SsProfile
+import app.unbraid.data.TsLink
 import app.unbraid.data.VERSION
 import app.unbraid.data.WgConf
+import app.unbraid.data.WgLink
 import app.unbraid.data.WgPeer
 import app.unbraid.data.restoredFrom
 import app.unbraid.data.withoutSecrets
+import app.unbraid.ui.appCaption
+import app.unbraid.vpn.Compiler
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -121,6 +131,94 @@ class RestoreTrafficTest {
         assertEquals(Outcome(REJECT), walk(s, "org.d", OTHER_NAME, kin = kin))
         // A Direct default with apps on a VPN: the default program goes Direct.
         assertEquals("direct", walk(s.copy(defaultRoute = DIRECT), null, OTHER_NAME).exit)
+    }
+
+    private val server = Server("Test", "203.0.113.1", "203.0.113.1", wg(1).publicKey, 0)
+    private val signed = Setup(routes = listOf(Route("one", wg = wg(1)), Route("two", wg = wg(1))),
+        defaultRoute = "one", apps = mapOf("org.reader" to "two", "org.bank" to DIRECT, "org.stop" to BLOCK),
+        appSigners = mapOf("org.reader" to "a".repeat(64), "org.bank" to "b".repeat(64)))
+
+    private fun installed(s: Setup = signed, lockdown: Boolean = false, kin: Set<String> = emptySet()) =
+        Compiler.Input(s, s.routes.associate { it.id to WgLink(server, wg(1)) }, "app.unbraid", lockdown, "", "",
+            probe = 12345 to "test", blockedKin = kin)
+
+    private fun preview(i: Compiler.Input, pkg: String, kin: Set<String> = emptySet(), excluded: Boolean? = false) =
+        RestoreTraffic.preview(Compiler.compile(i), i, Compiler.shared(i.setup, i.links, i.blocked + i.unavailableSocks) +
+            Compiler.tailscaleRouting(i)?.routes.orEmpty().associateWith { Compiler.TS_TAG } +
+            Compiler.netbirdRoutes(i).associateWith { Compiler.NB_TAG }, kin + pkg, excluded)
+
+    @Test fun theAppPreviewNamesTheRuleEvenWhenTwoChoicesShareATunnel() {
+        val i = installed()
+        val tags = Compiler.shared(signed, i.links)
+        assertEquals(tags["one"], tags["two"])
+        val plain = preview(i, OTHER)!!
+        assertEquals(AppRule.Default, plain.rule)
+        assertEquals("one", plain.route)
+        val chosen = preview(i, "org.reader")!!
+        assertEquals(AppRule.App, chosen.rule)
+        assertEquals("two", chosen.route)
+        assertFalse(chosen.blocked)
+        assertFalse(chosen.tcpOnly)
+    }
+
+    @Test fun theAppPreviewUsesAndroidsExclusionAndAllPackagesOfOneUserId() {
+        val i = installed()
+        assertNull(preview(i, "org.bank", excluded = null))
+        assertNull(preview(i, "org.bank", excluded = false))
+        assertEquals(AppRule.Outside, preview(i, "org.bank", excluded = true)!!.rule)
+        val inside = preview(installed(lockdown = true), "org.bank")!!
+        assertEquals(AppRule.App, inside.rule)
+        assertEquals(DIRECT, inside.route)
+        val held = preview(installed(kin = setOf("org.bank")), "org.bank", setOf("org.stop"))!!
+        assertTrue(held.shared)
+        assertEquals(AppRule.Block, held.rule)
+        assertTrue(held.blocked)
+        val missing = signed.copy(apps = mapOf(OTHER to "gone"))
+        val refused = preview(installed(missing), OTHER)!!
+        assertEquals("gone", refused.route)
+        assertTrue(refused.blocked)
+    }
+
+    @Test fun theAppPreviewReadsUdpRefusalsForTheBridgeAndPlugin() {
+        val p = Socks5Profile("Proxy", "127.0.0.1", 10808, "org.proxy", "a".repeat(64), "test", "test")
+        val s = Setup(routes = listOf(Route("p", socks5 = p)), defaultRoute = DIRECT, apps = mapOf(OTHER to "p", "org.proxy" to DIRECT))
+        val i = Compiler.Input(s, mapOf("p" to Socks5Link(server)), "app.unbraid", false, "", "",
+            socksBridges = mapOf("p" to Compiler.SocksBridge(22331, "test", "test")))
+        val text = Compiler.compile(i)
+        val config = RestoreTraffic.Config(text, s)
+        assertTrue(config.known)
+        assertEquals(RestoreTraffic.TCP_ONLY, RestoreTraffic.connect(config, setOf(OTHER), null, net = "udp")!!.exit)
+        val app = preview(i, OTHER)!!
+        assertFalse(app.blocked)
+        assertTrue(app.tcpOnly)
+        assertEquals(AppRule.Proxy, preview(i, "org.proxy")!!.rule)
+        val unknown = text.replace("\"network\":\"udp\",\"action\":\"reject\"", "\"network\":\"udp\",\"port\":80,\"action\":\"reject\"")
+        assertNull(RestoreTraffic.preview(unknown, i, mapOf("p" to "r-p"), setOf(OTHER), false))
+        val plugin = SsProfile("Box", "203.0.113.2", 8388, "aes-256-gcm", "test", "obfs-local", "obfs=http")
+        val ss = Setup(routes = listOf(Route("s", ss = plugin)), defaultRoute = "s")
+        assertTrue(preview(Compiler.Input(ss, mapOf("s" to SsLink(server, plugin)), "app.unbraid", false, "", ""), OTHER)!!.tcpOnly)
+    }
+
+    @Test fun aRefusedNetBirdExitStillAllowsSignInPages() {
+        val home = Home(nbManagementUrl = "https://nb.example.org", nbSignInHost = "login.example.org", nbPrivateKey = "A".repeat(43) + "=")
+        val s = Setup(routes = listOf(Route("n", nbExit = "exit-home")), defaultRoute = "n", home = home)
+        val i = Compiler.Input(s, emptyMap(), "app.unbraid", false, "", "", blocked = setOf("n"))
+        val path = preview(i, OTHER)!!
+        assertTrue(path.blocked)
+        assertEquals("direct", RestoreTraffic.connect(RestoreTraffic.Config(Compiler.compile(i), s), setOf(OTHER), home.nbSignInHost)!!.exit)
+        assertEquals("Website and local rules can change this route. Sign-in pages may go Direct.", appCaption(path.rule, s.route(path.route)!!.meshExit))
+        assertEquals("Website and local rules can change this route.", appCaption(AppRule.App, false))
+        assertNull(appCaption(AppRule.Block, true))
+    }
+
+    @Test fun browserSignInUsesTheConfiguredException() {
+        val ts = Setup(routes = listOf(Route("t", tsExit = "100.101.102.103")), defaultRoute = "t")
+        fun browser(pending: Boolean) = preview(Compiler.Input(ts, mapOf("t" to TsLink(server)), "app.unbraid", false, "", "",
+            tsLoginPending = pending, tsLoginApp = OTHER), OTHER)!!
+        assertEquals("t", browser(false).route)
+        val signingIn = browser(true)
+        assertEquals(AppRule.SignIn, signingIn.rule)
+        assertEquals(DIRECT, signingIn.route)
     }
 
     @Test fun groupedBlocksMatchWholeLabelsInBothWalks() {

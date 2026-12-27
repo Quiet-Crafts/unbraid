@@ -135,7 +135,7 @@ fun nearbyAfterConnect(waiting: Boolean, on: Boolean, needs: Boolean, free: Bool
 private val LAN_IP = Regex("""^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|f[cd][0-9a-f]{2}:)""", RegexOption.IGNORE_CASE)
 
 /** An own server on the local network (a router or NAS): Unbraid's sockets to it need the local-network permission too. */
-private fun app.unbraid.data.Route.onLan() = (listOfNotNull(wg?.endpoint?.substringBeforeLast(':'), ss?.server, relay?.server) +
+internal fun app.unbraid.data.Route.onLan() = (listOfNotNull(wg?.endpoint?.substringBeforeLast(':'), ss?.server, relay?.server) +
     ovpn?.let(Manual::ovpnHosts).orEmpty()).any {
     val host = it.removeSurrounding("[", "]").trimEnd('.').lowercase()
     LAN_IP.containsMatchIn(host) || Compiler.LOCAL_NAMES.any { name -> Sites.under(host, name) }

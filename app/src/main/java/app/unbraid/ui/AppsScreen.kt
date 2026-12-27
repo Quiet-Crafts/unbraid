@@ -3,6 +3,7 @@
 package app.unbraid.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.animation.shrinkVertically
@@ -19,8 +20,11 @@ import app.unbraid.APP
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.runtime.LaunchedEffect
@@ -43,17 +47,22 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.ToggleButtonShapes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -63,18 +72,30 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
 import app.unbraid.data.Prefs
+import app.unbraid.data.RestoreTraffic.AppPath
+import app.unbraid.data.RestoreTraffic.AppRule
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
+import app.unbraid.stats.SpeedTest
+import app.unbraid.vpn.AppExplanation
+import app.unbraid.vpn.AutoSwitch
+import app.unbraid.vpn.Health
+import app.unbraid.vpn.UnbraidVpn
+import app.unbraid.vpn.VpnState
 
 private fun Setup.codeOf(id: String) = route(id)?.code ?: "··"
 private fun Setup.colorOf(id: String) = route(id)?.let { Ink.route(it.hue) } ?: if (id == BLOCK) Ink.bad else Ink.direct
@@ -201,6 +222,9 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     // The profile it was opened for ("" = none): the sheet goes when another is in use.
     var addSite by rememberSaveable { mutableStateOf<String?>(null) }
     var open by rememberSaveable(viewing) { mutableStateOf<String?>(null) }
+    // The app and profile it was opened for: a restored tab never opens it for another.
+    val explaining = "$open|${routes.profileName}|${setup.profile}"
+    var explain by rememberSaveable(explaining) { mutableStateOf("") }
     // The exit the open app had when it was opened: it keeps its place (and filter) until closed, then regroups.
     var openedAs by rememberSaveable(viewing) { mutableStateOf<String?>(null) }
     fun placeOf(pkg: String) = openedAs?.takeIf { pkg == open } ?: setup.routeOf(pkg)
@@ -366,12 +390,13 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
                     AppRow(ui, a, routes, offered, byUid[a.uid].orEmpty().filter { it.pkg != a.pkg }, expanded = open == a.pkg, onToggle = {
                         if (open == a.pkg) { if (openedAs != setup.routeOf(a.pkg)) land = a.pkg; open = null; openedAs = null }
                         else { open = a.pkg; openedAs = setup.routeOf(a.pkg) }
-                    }, openPicker, draft = viewing != null && viewing != setup.profile, lockdown = lockdown)
+                    }, openPicker, draft = viewing != null && viewing != setup.profile, lockdown = lockdown, explain = { explain = explaining })
                 }
             }
         }
     }
 
+    if (explain == explaining) apps.firstOrNull { it.pkg == open }?.let { a -> AppConnectionSheet(ui, routes, a) { explain = "" } }
     if (addSite == routes.profileName.orEmpty()) SiteSheet(setup, siteRoutes, ui.vpn.collectAsStateWithLifecycle().value.tsSuffix, { site, to -> ui.site(site, to); addSite = null }, { addSite = null })
 }
 
@@ -403,7 +428,7 @@ private fun FilterChip(label: String, dot: Color?, on: Boolean, direct: Boolean 
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun AppRow(ui: Ui, a: AppInfo, routes: AppRoutes, offered: List<app.unbraid.data.Route>, kin: List<AppInfo>, expanded: Boolean, onToggle: () -> Unit, openPicker: (String) -> Unit, draft: Boolean = false, lockdown: Boolean = false) {
+private fun AppRow(ui: Ui, a: AppInfo, routes: AppRoutes, offered: List<app.unbraid.data.Route>, kin: List<AppInfo>, expanded: Boolean, onToggle: () -> Unit, openPicker: (String) -> Unit, draft: Boolean = false, lockdown: Boolean = false, explain: () -> Unit) {
     val haptic = LocalHapticFeedback.current
     val setup = routes.effective
     val held = routes.held(a.pkg)
@@ -450,6 +475,8 @@ private fun AppRow(ui: Ui, a: AppInfo, routes: AppRoutes, offered: List<app.unbr
                 when (id) { "" -> ui.appPicker(a, routes.profileName)?.let(openPicker); FOLLOW -> ui.followDefault(a, routes.profileName); else -> ui.assign(a.pkg, id, a.identity?.current, routes.profileName) }
             }
         }
+        if (expanded) Secondary("How this app connects", explain, Modifier.padding(start = 52.dp, end = 8.dp, bottom = 8.dp)
+            .semantics { contentDescription = "How ${a.label} connects" })
         if (filterName != null) {
             val on = f.through(a.pkg)
             GroupRow(0, 1, "Filter its lookups", lookupsSub(setup, a.pkg),
@@ -527,3 +554,137 @@ internal fun routeTiles(setup: Setup, offered: List<Route>) = offered.sortedByDe
     Tile(it.id, if (it.imported) it.name else it.loc.pinName ?: it.loc.city ?: it.name, if (it.meshExit) Icons.home else Icons.tunnel,
         Ink.route(it.hue), sub = it.source.takeIf { s -> s != it.name }, wrap = it.loc.pinCity != null)
 } + Tile(DIRECT, "Direct", Icons.direct, Ink.direct, tinted = false) + Tile(BLOCK, "Block", Icons.block, Ink.bad, tinted = false, sub = "No internet")
+
+private fun Setup.appChoice(id: String): String {
+    if (id == DIRECT) return "Direct"
+    if (id == BLOCK) return "Block"
+    if (id.isEmpty()) return "Not set"
+    val r = route(id) ?: return "Missing route"
+    if (r.meshExit && r.tsName.isNullOrBlank() && r.nbName.isNullOrBlank()) return "Route ${r.source} exit"
+    val same = routes.filter { it.choiceName == r.choiceName }
+    return "Route " + if (same.size == 1) r.choiceName else viaLabels(same, profiles).getValue(id)
+}
+
+internal fun savedAppChoice(s: Setup, pkg: String) = (if (s.follows(pkg)) "Follows default → " else "") + s.appChoice(s.routeOf(pkg))
+
+internal fun Setup.appProtocols(pkg: String, path: AppPath): String {
+    val way = if (path.blocked) "Blocked" else appChoice(path.route)
+    val lines = "TCP · $way\nUDP · ${if (path.tcpOnly) "Not available. Calls may fail." else way}"
+    val saved = routeOf(pkg)
+    return if (saved != path.route && appChoice(saved) == way) "A different route with the same name applies.\n$lines" else lines
+}
+
+internal fun appCaption(rule: AppRule, mesh: Boolean) = if (rule in setOf(AppRule.Outside, AppRule.Block, AppRule.Proxy)) null
+    else "Website and local rules can change this route." + if (mesh) " Sign-in pages may go Direct." else ""
+
+internal fun savedOnly(routes: AppRoutes, vpn: VpnState, homePaused: Boolean): String? = when {
+    routes.profileName != routes.saved.profile -> "Saved choice only · ${routes.profileName} isn't in use."
+    vpn.phase == VpnState.Phase.Off -> "VPN is off. Open Routes to connect."
+    vpn.phase == VpnState.Phase.Paused -> "VPN is paused. Open Routes to resume."
+    vpn.phase == VpnState.Phase.Connecting -> "Connecting…"
+    homePaused -> "Trusted Wi-Fi can change home tunnel routing. Only the saved choice is shown."
+    else -> null
+}
+
+private const val NO_CHECK = "No current route check."
+
+/** A check belongs to one route, network and engine. An idle mesh peer tells us nothing. */
+internal fun appRouteCheck(r: Route, vpn: VpnState, net: Long?, testing: Boolean): String {
+    if (testing || vpn.phase != VpnState.Phase.On || net == null || net == 0L || r.id !in vpn.servers) return NO_CHECK
+    if (r.meshExit) return when {
+        offlineExit(vpn, r) != null -> "⚠ The exit device is offline. Choose another device on Routes."
+        tsDown(vpn, r) && vpn.tsState == "NeedsLogin" -> "⚠ Sign in to Tailscale in Settings."
+        tsDown(vpn, r) -> "⚠ Tailscale isn't connected. Check Settings → Tailscale."
+        nbFailed(vpn, r) -> "⚠ NetBird couldn't connect. Check Settings → NetBird."
+        exitGone(vpn, r) != null -> "⚠ This exit is no longer listed. Choose another device on Routes."
+        r.tsExit != null && vpn.servers[r.id]?.host == r.tsExit && vpn.tsState == "Running" &&
+            vpn.tsExitNodes.any { it.ip == r.tsExit && it.inUse && it.online } -> "Last Tailscale report · exit online"
+        r.nbExit != null && vpn.servers[r.id]?.host == r.nbExit && vpn.nb?.running == true &&
+            vpn.nb.exitNodes.any { it.id == r.nbExit && it.selected && it.online } -> "Last NetBird report · exit connected"
+        else -> NO_CHECK
+    }
+    if (!Health.eligible(r)) return "Route checks are off."
+    val checked = vpn.passed?.takeIf { it.engine == vpn.engine && it.net == net } ?: return NO_CHECK
+    return when {
+        Health.failed(checked, r) && (r.id in vpn.notAnswering || r.id in vpn.stalled) ->
+            "⚠ This route stopped answering. " + if (r.socks5 != null) "Check that the proxy app is running." else "Choose another server on Routes."
+        Health.failed(checked, r) -> "⚠ The last route check didn't answer. Check Routes."
+        Health.answered(checked, r) -> "✓ The last route check answered. That doesn't test this app."
+        else -> NO_CHECK
+    }
+}
+
+/** The problem and where to act on it come before the protocol details, even on a short screen. */
+internal fun appAdvice(answer: AppExplanation?, s: Setup, vpn: VpnState, inbound: Boolean, needsLan: Boolean): String? {
+    val ready = when (answer) {
+        null -> return "Reading rules…"
+        AppExplanation.Partial -> return "Can't confirm all saved rules yet. Check Routes."
+        AppExplanation.Pending -> return "⚠ Your latest change isn't in use. Check Routes."
+        AppExplanation.Changed -> return "Rules changed. Reopen this sheet to check again."
+        AppExplanation.Tailscale -> return "Can't confirm the Tailscale exit right now. Check Routes."
+        AppExplanation.Unknown -> return "Can't tell which rule would apply."
+        is AppExplanation.Ready -> answer
+    }
+    val p = ready.path
+    val r = s.route(p.route)
+    val keyless = r != null && (r.keyless || s.servers.any { it.id == r.own && it.keyless })
+    return when {
+        p.rule == AppRule.Block -> blockNote("⚠ No internet while connected.", inbound, s.prefs, vpn.lockdown) +
+            if (ready.held) " Choose a route for this installed app." else ""
+        p.rule == AppRule.Outside || p.rule == AppRule.Proxy -> "${p.rule.label} · Direct. Website rules don't apply."
+        p.route == DIRECT -> "Direct through $APP"
+        r == null -> "⚠ The saved route is missing. Choose another route."
+        r.socks5 != null && (keyless || r.socks5.needsConfirmation) -> "⚠ Confirm the proxy app in Settings → Providers & servers."
+        keyless -> "⚠ This server needs its config again. Open Settings → Providers & servers."
+        r.socks5 != null && vpn.lockdown -> "⚠ Android's Block connections without VPN prevents this proxy. Choose another route."
+        r.nbExit != null && nbSignInWarning(s.home, r, vpn.nb) != null -> "⚠ Sign in to NetBird in Settings."
+        p.blocked -> "⚠ This connection is blocked. Check the warning on Routes."
+        needsLan && r.onLan() -> "⚠ Nearby devices permission is missing. Check Settings → Local & home access."
+        else -> null
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AppConnectionSheet(ui: Ui, routes: AppRoutes, app: AppInfo, close: () -> Unit) {
+    val vpn by ui.vpn.collectAsStateWithLifecycle()
+    val net = AutoSwitch.net.collectAsStateWithLifecycle().value?.id
+    val inbound = ui.inbound.collectAsStateWithLifecycle().value.choice
+    val run by SpeedTest.run.collectAsStateWithLifecycle()
+    val all by SpeedTest.all.collectAsStateWithLifecycle()
+    val testing = remember(run, all) { SpeedTest.testing }
+    val s = routes.saved
+    val only = savedOnly(routes, vpn, UnbraidVpn.wifiStatus.collectAsStateWithLifecycle().value.paused)
+    val context = LocalContext.current
+    var resumed by remember { mutableStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumed++ }
+    val needsLan = remember(s, vpn.lockdown, resumed) { context.needsLocalNetwork(s, vpn.lockdown) }
+    val revision = SpeedTest.tsSwitchRevision
+    val answer = if (only != null) null else key(routes, vpn.engine, vpn.lockdown, vpn.applied, vpn.refused, net, testing, revision, vpn.tsRouting) {
+        produceState<AppExplanation?>(null) { value = UnbraidVpn.explainApp(app.pkg, app.uid, s, vpn.engine, net, revision) }.value
+    }
+    val path = (answer as? AppExplanation.Ready)?.path
+    ModalBottomSheet(close, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text,
+        properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
+        SecureWindow()
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(app.label, style = Type.title, modifier = Modifier.semantics { heading() })
+            Text(routes.profileName?.let { "Profile · $it" } ?: "Current setup", style = Type.caption, color = Ink.dim)
+            val note = only ?: appAdvice(answer, s, vpn, inbound, needsLan)
+                ?: s.route(path?.route)?.let { appRouteCheck(it, vpn, net, testing) }
+            Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (note != null) Text(note, style = Type.body)
+                Text("Saved · ${savedAppChoice(s, app.pkg)}", style = Type.sub)
+                if (path != null) {
+                    val mesh = s.route(path.route)?.meshExit == true
+                    Text("${if (mesh) "Typical" else "New"} internet connection · ${path.rule.label}", style = Type.body)
+                    if (path.shared) Text("Other apps share this Android user ID. Their rules apply together.", style = Type.sub)
+                    Text(s.appProtocols(app.pkg, path), style = Type.sub)
+                    appCaption(path.rule, mesh)?.let { Text(it, style = Type.caption, color = Ink.dim) }
+                }
+            }
+            Secondary("Back to app routes", close, Modifier.fillMaxWidth())
+        }
+    }
+}

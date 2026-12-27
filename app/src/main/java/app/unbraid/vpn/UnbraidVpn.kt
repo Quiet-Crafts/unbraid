@@ -45,6 +45,7 @@ import app.unbraid.data.AuthException
 import app.unbraid.data.Link
 import app.unbraid.data.Mullvad
 import app.unbraid.data.Providers
+import app.unbraid.data.RestoreTraffic
 import app.unbraid.data.WgLink
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
@@ -185,6 +186,29 @@ data class VpnState(
 /** Live Wi-Fi trust state for Settings only: [name] is never logged and never put in notifications. */
 data class WifiStatus(val paused: Boolean = false, val wifi: Boolean = false, val name: String? = null, val secure: Boolean = false)
 
+internal sealed interface AppExplanation {
+    class Ready(val path: RestoreTraffic.AppPath, val held: Boolean) : AppExplanation
+    data object Tailscale : AppExplanation
+    data object Changed : AppExplanation
+    data object Partial : AppExplanation
+    data object Pending : AppExplanation
+    data object Unknown : AppExplanation
+}
+
+internal fun VpnState.unconfirmedRules(saved: Setup, hash: Int, installed: Setup?, rejected: Setup?): AppExplanation? = when {
+    installed != saved -> AppExplanation.Pending
+    applied != hash || rejected == saved -> AppExplanation.Partial // A retry can be refused while the saved setup still runs.
+    else -> null
+}
+
+/** Whether the connection the Apps sheet asked about is still the one in use. */
+internal fun VpnState.sameConnection(engine: Int, network: Long?, now: Long?, installedLockdown: Boolean?) =
+    phase == VpnState.Phase.On && this.engine == engine && network == now && lockdown == installedLockdown
+
+/** A test can move the exit without changing the engine or its compiled tunnel tag. */
+internal fun VpnState.confirmedExit(id: String, exit: String, testing: Boolean, recovering: Boolean, before: Long, now: Long) =
+    tsRouting != null && tsRouting.exit == exit && id in tsRouting.routes && !testing && !recovering && before == now
+
 /** A Tailscale sign-out stops the VPN while Tailscale is in use, or the engine running now still holds it. */
 internal fun signOutStopsVpn(inUse: Boolean, engine: Compiler.TailscaleRouting?) = inUse || engine != null
 
@@ -254,6 +278,45 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         fun taildropCancel(token: Long) { taildrop?.cancel(token) }
         /** Runs [block] under the running service's lifecycle lock, so no engine starts meanwhile; null when none runs. Blocks: never on the main thread nor under that lock. */
         fun <T> underLock(block: () -> T): T? = kotlinx.coroutines.runBlocking { lock.withLock { current?.takeIf { !it.destroyed }?.let { block() } } }
+
+        /** Package manager, disk and rule walk stay outside the lock that starts and stops the VPN. */
+        internal suspend fun explainApp(pkg: String, uid: Int, saved: Setup, engine: Int, network: Long?, revision: Long): AppExplanation =
+            withContext(Dispatchers.IO) {
+                val service = current ?: return@withContext AppExplanation.Changed
+                fun owners() = runCatching {
+                    if (service.uidOf(pkg) == uid) service.packageManager.getPackagesForUid(uid)?.toSet()?.takeIf { pkg in it } else null
+                }.getOrNull()
+                val pkgs = owners() ?: return@withContext AppExplanation.Unknown
+                val hash = saved.hashCode()
+                fun currentConnection() = service.mayServe() && state.value.sameConnection(engine, network, AutoSwitch.net.value?.id, service.lastInput?.lockdown) &&
+                    service.trusted == null && service.store.setup.value == saved && service.ranRestores == service.store.restoreGeneration &&
+                    service.installs.get() == service.builtInstalls
+                val (read, valid) = lock.withLock {
+                    if (!currentConnection()) return@withContext AppExplanation.Changed
+                    state.value.unconfirmedRules(saved, hash, service.applied, service.rejected?.setup)?.let { return@withContext it }
+                    val input = service.lastInput ?: return@withContext AppExplanation.Unknown
+                    val text = service.lastGood ?: return@withContext AppExplanation.Unknown
+                    val gen = service.generation
+                    val tun = service.tun ?: return@withContext AppExplanation.Unknown
+                    val excluded = service.kept.excludes(tun, uid)
+                    val tunnels = tags
+                    val held = input.setup.apps[pkg] == BLOCK && saved.apps[pkg] != BLOCK
+                    val evaluate = { RestoreTraffic.preview(text, input, tunnels, pkgs, excluded)?.let { AppExplanation.Ready(it, held) } }
+                    evaluate to { currentConnection() && service.generation == gen && service.lastInput === input && service.tun === tun }
+                }
+                val result = runCatching { read() }.getOrNull() ?: return@withContext AppExplanation.Unknown
+                if (owners() != pkgs) return@withContext AppExplanation.Changed
+                val id = result.path.route
+                val exit = saved.route(id)?.tsExit?.takeUnless { result.path.blocked }
+                val recovering = exit != null && service.store.tsTestFrom != null
+                lock.withLock {
+                    if (!valid()) AppExplanation.Changed
+                    else if (exit != null && !state.value.confirmedExit(id, exit, SpeedTest.testing, recovering, revision, SpeedTest.tsSwitchRevision))
+                        AppExplanation.Tailscale
+                    else result
+                }
+            }
+
         /** A test may have switched the exit even if its RPC failed. Give up that engine if it can't be cleared. */
         internal fun recoverTailscaleAfterTest(engine: Int, revision: Long, restart: Boolean) {
             val service = current ?: return
