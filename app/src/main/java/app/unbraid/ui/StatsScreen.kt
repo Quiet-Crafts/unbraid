@@ -1354,7 +1354,8 @@ private fun SpeedAll(v: View, exits: List<Ex>, nodes: List<Ex>, setup: app.unbra
     val picked = exits.filter { it.id !in chosen }
     val phase = a?.phase
     val measuring = phase == SpeedTest.Phase.Download || phase == SpeedTest.Phase.Upload
-    val working = phase == SpeedTest.Phase.Preparing || phase == SpeedTest.Phase.Deciding
+    val preparing = phase == SpeedTest.Phase.Preparing
+    val working = preparing || phase == SpeedTest.Phase.Deciding
     val done = phase == SpeedTest.Phase.Done
     val ex = { id: String -> exits.firstOrNull { it.id == id } }
     var asking by rememberSaveable { mutableStateOf(false) }
@@ -1462,7 +1463,7 @@ private fun SpeedAll(v: View, exits: List<Ex>, nodes: List<Ex>, setup: app.unbra
                 startError?.let { Caption(it, color = Ink.bad) }
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     val ready = picked.size >= 2
-                    Go(150, if (ready) Ink.text else Ink.faint, "GO", if (ready) "Test ${picked.size} routes together" else "Tick at least two routes", preparing = working, enabled = ready) {
+                    Go(150, if (ready) Ink.text else Ink.faint, "GO", if (ready) "Test ${picked.size} routes together" else "Tick at least two routes", preparing = preparing, enabled = ready && !working) {
                         if (Unbraid.store.mlabConsent) begin() else asking = true
                     }
                 }
