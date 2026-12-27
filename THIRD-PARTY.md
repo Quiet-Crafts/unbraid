@@ -23,7 +23,7 @@ app in `app/src/main/assets/notices.txt`. `tools/notices.sh` regenerates that fi
 | [lzokay](https://github.com/jackoalan/lzokay) | The LZO code in go-lzo derives from it | MIT |
 | [uTLS](https://github.com/metacubex/utls) | TLS fingerprints | BSD-3-Clause, with parts under LGPL-3.0 (with a static-linking exception) and MIT |
 | [Big Shoulders Display](https://github.com/xotypeco/big_shoulders) | Font | SIL Open Font License 1.1 |
-| [Onest](https://github.com/googlefonts/onest) | Font | SIL Open Font License 1.1 |
+| [Onest](https://github.com/simpals/onest) | Font | SIL Open Font License 1.1 |
 | [Martian Mono](https://github.com/evilmartians/mono) | Font | SIL Open Font License 1.1 |
 | [gluetun](https://github.com/qdm12/gluetun) | ExpressVPN OpenVPN profile and provider notes | MIT |
 | [PIA manual-connections](https://github.com/pia-foss/manual-connections) | Sign-in and region steps for Private Internet Access | MIT |

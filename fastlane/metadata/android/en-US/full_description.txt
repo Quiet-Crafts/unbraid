@@ -11,30 +11,37 @@ Sign in with:
 - Private Internet Access
 - IVPN
 - ExpressVPN (manual-configuration login)
+- AirVPN (with an API key, or paste a WireGuard config)
 
 Add your WireGuard key or config once, then pick from your plan's servers:
-- Proton VPN
+- Proton VPN (or an experimental sign-in)
 - Surfshark
 - Windscribe
-- AirVPN
 
 Or add your own servers: a WireGuard or OpenVPN config file, or a Shadowsocks key.
 
 FEATURES
 - Per-app routes: an app gets its own exit or uses the default. Direct skips the VPN.
-- Website routes: an address gets its own exit, Direct or Block in apps that go through unbraid. It applies to names unbraid looks up, so not to apps Android leaves outside the VPN or a browser using its own secure DNS.
+- Website routes: an address gets its own exit, Direct or Block in apps that go through unbraid. It applies to names unbraid looks up, so not to apps Android leaves outside the VPN or a browser using its own secure DNS. Website rules don't apply while Android's Private DNS names a provider.
 - Block: an app on Block gets no internet connection while unbraid is connected. A switch decides whether it can still reach your local network.
+- Block a whole list of websites at once.
 - Profiles can switch by themselves on Wi-Fi and on mobile data.
 - Several exits connected at once.
 - Direct apps use your normal connection: Android leaves them out of the VPN, unless "Block connections without VPN" is on or unbraid's DNS filter covers Direct. When Direct is the default route, the apps that follow it still go through unbraid, IPv4 only.
 - Tailscale is built in: reach devices on your tailnet from apps routed through unbraid, or send apps through a Tailscale exit node.
 - NetBird is built in as well, for NetBird's own service or a server you run yourself: reach your peers and the networks behind them, or send apps through a NetBird exit node.
+- Send and receive files with your Tailscale devices (Taildrop).
+- Send apps through a SOCKS5 proxy app on your phone.
+- Send a WireGuard route through another route first (Via).
+- Options for networks that block VPNs.
 - Low-load server picked where providers publish load.
 - Pick a country, a city or one server. Favourites stay on top.
 - Per-route ad and tracker blocking with the provider's own blocking DNS, where it has one.
 - Pause for 5 minutes to an hour; it reconnects by itself (Android may delay it).
 - Home-screen widgets and a quick-settings tile.
 - Back up your setup to a passphrase-locked file.
+- Light or dark theme.
+- Wi-Fi Calling keeps working with most carriers, and you can add your carrier's server name.
 - Custom DNS (it replaces provider blocking) and local network access.
 
 LIMITS
@@ -57,7 +64,7 @@ No ads and no unbraid account. We add no analytics of our own. unbraid has no se
 Logins and keys are encrypted with an Android Keystore key and sent only to the service they belong to. Your installed-app list stays on your phone. Privacy policy: https://unbraid.app/privacy
 
 PERMISSIONS
-unbraid asks to see all installed apps, because per-app routing needs the full list. It uses a foreground service and a notification while the VPN runs.
+unbraid asks to see all installed apps, because per-app routing needs the full list. It uses a foreground service and a notification while the VPN runs. Wi-Fi profiles and Pause on trusted Wi-Fi need location access, precise and allowed all the time, because Android treats the name of your Wi-Fi as location. On Android 17 or later unbraid may also ask for Nearby devices, to reach servers on your local network.
 
 OPEN SOURCE AND SUPPORT
 unbraid is free software under the GPL-3.0 licence. Source and issues: https://github.com/quiet-crafts/unbraid

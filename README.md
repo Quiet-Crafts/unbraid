@@ -89,8 +89,9 @@ without a VPN. Every app follows the *default route* unless you give it one of i
 - *Local names*, in Settings under *Protection*, answers names ending in a domain you pick, such as lan or
   home.example, from the DNS server you choose, through Tailscale, NetBird or your home WireGuard tunnel. Such a name is
   answered only by that server, through that tunnel, and connects only through it: when the tunnel is off or can't
-  carry the answer the name is refused at once, never sent over a VPN route, Direct or the local network. Only while
-  *Pause on trusted Wi-Fi* holds your home tunnel are your home's server and devices reached over that Wi-Fi. A whole
+  carry the answer the name is refused at once, never sent over a VPN route, Direct or the local network. There is
+  one exception: while *Pause on trusted Wi-Fi* has paused your home tunnel, your home's server and devices are reached
+  over that Wi-Fi. A whole
   public ending such as com gets a warning first.
 - Let unbraid pick a server with little load when the provider publishes it, or pin one server yourself. If a
   provider's server keeps failing, unbraid can move to another port or another server that matches your choice
@@ -142,8 +143,7 @@ app runs on the phone, or join a Tailscale or NetBird network (a self-hosted Hea
 2. Turn off any other VPN app, including your provider's own app, and its "Always-on VPN" setting. Android only
    lets one VPN app run at a time.
 3. Open unbraid, accept the terms and choose your VPN. You can sign in to a provider, import a WireGuard or
-   OpenVPN file, paste a Shadowsocks key, or use Tailscale or NetBird on its own. Proxy servers are added later, in
-   Settings.
+   OpenVPN file, paste a Shadowsocks link, add a proxy app on your phone, or use Tailscale or NetBird on its own.
 4. On the Routes tab, tap the default route, choose Change location and pick a country. This is where every app
    goes unless you say otherwise. If you imported a file, its server is already set. Then tap the power button to
    connect and allow the VPN when Android asks. With Tailscale on its own, open Settings, then Tailscale, and tap
@@ -179,7 +179,8 @@ for them. Apps that Android leaves outside the VPN can still use your normal IPv
 
 The app needs Android 13 or later on a 64-bit ARM phone. To update, download the new APK from the releases page and
 install it over the old one. Your settings stay. The GitHub version can check for updates about once a day.
-If a check fails, it can retry after an hour. From 3.2.2 checks are on by default, even if previously off.
+If a check fails, it can retry after an hour. Checks are on by default.
+Version 3.2.2 also turned them on once for people who had turned them off.
 The app shows a notification when a new version is out. Turn checks off in Settings, About & support.
 The app asks unbraid.app for a small file and identifies itself only as
 "unbraid" and its version, such as "unbraid/3.2.2".
@@ -204,9 +205,8 @@ also don't apply while Android's Private DNS names a provider.
 
 A change to a website rule, or to a setting that decides whether it applies (Local network bypasses the VPN, Reach
 your tailnet), takes effect for connections made after the app looks the name up again. An app that kept an address
-from before the change follows the old path until it does; reopening the app or the page usually does it. (That holds
-for an address a name really has. A stand-in address kept for a name that one of your saved website rules covers, and
-that your local network or your tailnet has since taken over, is refused until the app looks the name up again.)
+from before the change follows the old path until it does; reopening the app or the page usually does it. In some
+cases unbraid refuses the old address instead, until the app looks the name up again.
 
 Names that your local network, your tailnet or your NetBird network answer (such as printer.lan, or your tailnet's
 own names) go to them first, so a website rule doesn't apply to those while that setting is on, and the list says so. A route used only by
@@ -216,15 +216,18 @@ leaves it out when it is restored, and the check before a restore names the rule
 
 ### What does Block do?
 
-While unbraid is connected, it refuses the blocked app's internet connections and name lookups. A switch decides whether
-the app can still reach devices on your local network. Block works only while unbraid is connected. For the time it is
+While unbraid is connected, it refuses the blocked app's internet connections and name lookups. If you set Android's
+Private DNS to a provider, Android looks names up itself, so a blocked app can still look names up, but it can't
+connect. A switch decides whether the app can still reach devices on your local network. Block works only while
+unbraid is connected. For the time it is
 off, and for the moments in which it sets Android's VPN up again, use Android's "Block connections without VPN". If you
 let your Tailscale devices connect to apps on this phone, Block has an exception, described under [Can my other devices
 connect to apps on my phone?](#can-my-other-devices-connect-to-apps-on-my-phone).
 
-While any app is blocked, unbraid refuses pings and connections that Android can't tie to an app, and a name lookup
-Android can't tie to an app is refused for tailnet names. Local names use the local resolver if the switch allows it.
-For other permitted names, address lookups get a stand-in, HTTPS and SVCB lookups get an empty answer, and other
+While any app is blocked, unbraid refuses pings and connections that Android can't match to an app. Name lookups it
+can't match are refused for tailnet names. Names on your local network are looked up only if the switch for your local
+network allows it. For other permitted names, address lookups get a stand-in, HTTPS and SVCB lookups get an empty
+answer, and other
 record types are refused. A blocked website can't be looked up in the apps that go through unbraid, unless a more
 specific website under it has a route of its own.
 
@@ -427,36 +430,10 @@ tools/build-libbox.sh                 # builds app/libs/libbox.aar from sing-box
 ```
 
 The build script keeps its work files in `~/.cache/unbraid-libbox`. Set `WORK` to use another folder. The patches in
-`tools/` stop libbox from writing the running configuration, which holds private keys, to disk, seal the Tailscale node
-state with an Android Keystore key, refuse files sent through Taildrop unless you turn on receiving them, let tailnet
-devices connect to the phone's apps once you turn that on, add NetBird's client as an endpoint, let the tunnel stay in
-place when the engine restarts, give an OpenVPN tunnel a resolver inside it when its server pushes none (the
-config's own plain IPv4 DNS server if it can use one, otherwise Quad9), add the Kyber key exchange IVPN
-uses for its extra WireGuard key, send optional junk packets before each WireGuard handshake, let the
-app's connection checks look up their servers through the tunnel being checked, release every network part a tunnel
-built when it stops or fails to start, send a connection that the local network or home rules take to only the addresses
-those rules cover, and never hand a stand-in (fake) address to a second name while its table lives: a used-up block of
-them answers new names with a failure, and the app moves to the next of eight blocks, with a new table, when less than a
-quarter of the block is left, at most once every 10 minutes (a block that runs low sooner moves at the first check after
-those 10 minutes). While a block is low, each app Android can identify has a limited share of new addresses. Lookups
-from shared or unidentified callers draw from one larger share. A caller that uses its share can still look up names
-already in the table. While the table has free addresses, other callers can resolve new names up to their own limits.
-The no-reuse guarantee holds across crashes and across any error the engine's cache reports (a failed read or write, a
-damaged file): the table then hands out no more addresses, as if used up. After such an error within 10 minutes of the
-last block change, new names fail until those 10 minutes are up; then the app moves to a new block. A fresh connect is
-not affected: it always starts on the next block. A cache file changed without any error is not covered: it is the app's
-own private file, deleted at every connect, app start and new block (only the engine that keeps apps offline while the
-saved settings can't be read starts even when that delete failed). A block apps were using comes back only after the
-seven others, so an address an app kept longer than that (across eight moves, reconnects or pauses) can name another
-site by then; apps that keep an old block's address are refused until they look the name up again. A move restarts the
-setup the engine runs on the next block, so a change it refused before stays refused; one that can't get ready (the old
-table not deleted, its block not saved) leaves the current engine running and is tried again at the next check, 15
-seconds later; if the old table was deleted but the block could not be saved, a settings change made meanwhile takes a
-new block. If the app is killed in the instant between saving a new block's number and starting on it, that block is
-skipped, so in that rare case a block can come back after six others, not seven. After a cache error, new names fail
-until the next block move, except that if removing the cache's saved position also fails and the storage recovers at
-once, a settings change may resume handing out addresses on the same block sooner (still never giving an address to a
-second name).
+`tools/` change the engine for unbraid. Among other things they keep the running configuration, which holds private
+keys, off the disk, seal the Tailscale node state with an Android Keystore key, add NetBird's client, control Taildrop
+and incoming tailnet connections, add IVPN's Kyber key exchange and the junk packets, and look after the stand-in
+addresses that website rules use. Most patches start with a note on what they change and why.
 
 A release build is signed only if `.secrets/signing.properties` exists, so a plain checkout builds an unsigned APK.
 
@@ -474,6 +451,12 @@ through that route's own tunnel instead: Google's or Cloudflare's servers then s
 
 The update check sends only the app's name and version. [When it runs and how to turn it off](#good-to-know).
 
+A speed test runs only when you start one. It uses M-Lab's servers, and M-Lab sees the public IP address of the route
+you test. M-Lab publishes its test results, including that address.
+
+If you use Tailscale, unbraid connects to Tailscale's servers and relays, or to your own Headscale server. When a route
+has no DNS server of its own, unbraid uses Quad9.
+
 If you use NetBird, unbraid connects to its management server (NetBird's or your own), and to the signal, relay and
 STUN servers that one names. As NetBird's own app does, it tells the management server this phone's name there, its
 maker and model, its Android, kernel and NetBird versions. It doesn't report your traffic or usage timings, also when
@@ -485,7 +468,8 @@ your own IP address for that time, except for websites and names with a rule of 
 
 unbraid reads the list of installed apps on the phone so you can assign routes, and that list never leaves the
 phone. To read the name of the Wi-Fi you're on, for Wi-Fi profiles or *Pause on trusted Wi-Fi*, unbraid needs
-Android's location permission; it uses it only for that name. The Wi-Fi names you give it stay on the phone (Wi-Fi
+Android's location permission, precise and allowed all the time so that it works while the app is closed. It uses it
+only for that name. The Wi-Fi names you give it stay on the phone (Wi-Fi
 profile rules also go into your backup files; trusted Wi-Fi names don't), and unbraid never logs them, shows them
 in its notification or sends them anywhere. On Android 17 or later, connecting to a server on your local network
 can bring up a request for Nearby devices, including when you connect from a widget or tile.
