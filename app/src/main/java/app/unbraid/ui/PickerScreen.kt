@@ -108,14 +108,6 @@ internal fun exitViaNote(route: app.unbraid.data.Route?, network: String) = rout
     "A $network exit node can't use Via. To use this node, choose “Straight to the server” under Via first."
 }
 
-/** Reusing a route can bring its entry into use too, even a different NetBird exit. */
-internal fun tsExitViaNote(s: app.unbraid.data.Setup, target: String, ip: String, draft: String?): String? {
-    if (target != "default" && !target.startsWith("app:")) return exitViaNote(s.route(target), "Tailscale")
-    val exits = s.offered(draft).filter { it.tsExit != null }
-    val reused = exits.firstOrNull { it.tsExit == ip } ?: exits.firstOrNull() ?: return null
-    return exitViaNote(reused, "Tailscale")?.let { "In Routes, open ${reused.name} and choose Change location. $it" }
-}
-
 val NordGroups = listOf<Pair<String?, String>>(
     null to "Standard", "legacy_p2p" to "P2P", "legacy_dedicated_ip" to "Dedicated IP",
     "legacy_double_vpn" to "Double VPN", "legacy_onion_over_vpn" to "Onion",
@@ -388,10 +380,10 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         }.distinctBy { it.favKey() }
     }
     val nodes = vpn.tsExitNodes.sortedByDescending { it.online }
-    val exitRoute = setup.offered(draft).firstOrNull { it.tsExit != null }
+    val exitRoute = setup.offered(draft).firstOrNull { it.tsExit != null && (it.id == target || it.via == null) }
     val exitNode = exitRoute?.let { it.tsName ?: it.tsExit }
     fun exit(ip: String, name: String) {
-        tsExitViaNote(setup, target, ip, draft)?.let { ui.refusal.value = it; return }
+        exitViaNote(setup.route(target), "Tailscale")?.let { ui.refusal.value = it; return }
         ui.tsLock(ip)?.let { r ->
             ui.refusal.value = "${setup.profile ?: "The setup in use"} uses the Tailscale exit node ${r.tsName ?: r.tsExit}. Tailscale uses one exit node at a time: pick that one here, or this one once this profile is in use."
             return

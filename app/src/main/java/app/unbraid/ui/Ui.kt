@@ -229,9 +229,12 @@ private const val NB_LEFT = "Couldn't remove this phone from your NetBird networ
 /** Picking the same node again keeps the name the user gave this route. */
 internal fun Route.nbNode(exit: String, name: String) = if (nbExit == exit) this else copy(nbExit = exit, nbName = name)
 
-/** The NetBird routes the picker says will change. A route only another profile lists stays there. */
+/**
+ * The NetBird routes the picker says will change. A route only another profile lists stays there. One that kept a Via
+ * stays blocked as an exit: it is never reused, unless it is the route being changed.
+ */
 internal fun Setup.nbReplacements(target: String, draft: String?): List<Route> {
-    val listed = offered(draft).filter { it.nbExit != null }
+    val listed = offered(draft).filter { it.nbExit != null && (it.id == target || it.via == null) }
     if (draft != null) return listed // pickExit gives the profile its own copies of shared routes
     val active = activeRoutes.filter { it.nbExit != null && it in listed }
     // Editing an idle route changes it alone. Adding a route reuses an idle one when none is in use.
@@ -274,9 +277,7 @@ internal fun Store.pickExit(target: String, exit: String, name: String, draft: S
     var changedFrom: Setup? = null
     save { s ->
         var next = s
-        // A route that kept a Via stays blocked as an exit: never reuse one, unless it is the route being changed.
-        val replace = (if (tailscale) s.offered(draft).filter { it.tsExit != null } else s.nbReplacements(target, draft))
-            .filter { it.id == target || it.via == null }
+        val replace = if (tailscale) s.offered(draft).filter { it.tsExit != null && (it.id == target || it.via == null) } else s.nbReplacements(target, draft)
         fun own(id: String): String {
             if (!s.sharedRoute(draft, id)) return id
             val copy = next.newId()
@@ -287,7 +288,7 @@ internal fun Store.pickExit(target: String, exit: String, name: String, draft: S
         val route = move[target] ?: s.route(target)?.let { if (tailscale || it.meshExit) own(target) else target }
             ?: replace.firstOrNull { it.node() == exit }?.id
             ?: move.values.firstOrNull()
-            ?: s.routes.firstOrNull { !tailscale && draft != null && it.nbExit == exit }?.id
+            ?: s.routes.firstOrNull { !tailscale && draft != null && it.nbExit == exit && it.via == null }?.id
             ?: next.newId()
         if (move.isNotEmpty()) next = next.copy(routes = next.routes.map { if (it.id in move.values) it.atNode() else it })
         if (next.route(route)?.node() == null) {

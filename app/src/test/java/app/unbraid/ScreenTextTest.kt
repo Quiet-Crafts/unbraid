@@ -396,17 +396,6 @@ class ScreenTextTest {
         }
     }
 
-    @Test fun reusingATailscaleRouteChecksItsEntryBeforeMovingAnyExit() {
-        val ts = Route("ts", tsExit = "100.64.0.1", tsName = "Office", via = "b")
-        val s = Setup(routes = listOf(ts, Route("a", nbExit = "x"), Route("b", nbExit = "y")), defaultRoute = "a").saveAs("Home").add("Trip", false)
-        assertEquals(setOf("x", "y"), s.copy(apps = mapOf("one" to "ts")).activeRoutes.mapNotNull { it.nbExit }.toSet())
-        for (d in listOf(null, "Trip")) for (target in listOf("app:one", "default")) {
-            val note = app.unbraid.ui.tsExitViaNote(s, target, "100.64.0.2", d).orEmpty()
-            assertTrue("Office" in note && "Straight to the server" in note)
-            assertNull(app.unbraid.ui.tsExitViaNote(s.copy(routes = listOf(ts.copy(via = null))), target, "100.64.0.2", d))
-        }
-    }
-
     /** A Via route's chip has two slashes and its line carries the entry route's code as a tag, never "via" words. */
     @Test fun viaRouteShowsEntryTag() {
         val v = us.copy(via = "nl")

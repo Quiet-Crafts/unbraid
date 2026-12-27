@@ -4,6 +4,7 @@ import app.unbraid.data.AppIdentity
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.data.Store
+import app.unbraid.ui.nbReplacements
 import app.unbraid.ui.pickExit
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -31,6 +32,22 @@ class RouteReuseTest {
         assertNull(s.setup.value.route(id!!)?.via)
         assertEquals("r", s.setup.value.route("a")?.via)
         s.flush()
+    }
+
+    @Test fun aProfileNotInUseAndTailscaleGetANewRouteToo() {
+        val nb = store(Route("a", nbExit = "x", nbName = "Home", via = "r"))
+        nb.update { it.saveAs("Home").add("Trip", false) }
+        val s = nb.setup.value
+        val id = nb.pickExit("app:two", "x", "X", "Trip", signer, false, nb::edit)!!
+        assertNull(nb.setup.value.route(id)?.via)
+        assertEquals(s.route("a"), nb.setup.value.route("a"))
+        assertEquals(emptyList<Route>(), s.nbReplacements("app:two", null))
+        val old = Route("t", tsExit = "100.64.0.1", tsName = "Office", via = "r")
+        val ts = store(old)
+        val other = ts.pickExit("app:two", "100.64.0.2", "Lab", null, signer, true, ts::edit)!!
+        assertEquals("100.64.0.2" to null, ts.setup.value.route(other)?.let { it.tsExit to it.via })
+        assertEquals(old, ts.setup.value.route("t"))
+        nb.flush(); ts.flush()
     }
 
     @Test fun anAppStillReusesAnExitRouteWithoutAVia() {
