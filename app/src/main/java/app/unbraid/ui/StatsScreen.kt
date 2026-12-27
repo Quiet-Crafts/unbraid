@@ -1,5 +1,6 @@
 package app.unbraid.ui
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.material3.LoadingIndicator
@@ -1204,7 +1205,7 @@ private fun Speed(ui: Ui, v: View, go: (String?) -> Unit, from: String? = null) 
                     // Testing another exit node moves the apps on your Tailscale route to it meanwhile: ask first.
                     var confirmNode by rememberSaveable { mutableStateOf(false) }
                     val start = { if (node && (vpn.tsRouting?.exit != null || UnbraidVpn.state.value.tsRouting?.exit != null)) confirmNode = true else begin() }
-                    if (asking) MlabConsent({ asking = false }) { asking = false; Unbraid.store.mlabConsent = true; start() }
+                    if (asking) MlabConsent({ asking = false }) { asking = false; start() }
                     if (confirmNode) Prompt("Test through ${ex?.name}?", "Test", { confirmNode = false; begin() }, { confirmNode = false }) {
                         Text("For about 20 seconds, apps on your Tailscale route leave through ${ex?.name} instead of their usual exit node. Test only through a node you trust with their traffic.", style = Type.sub)
                     }
@@ -1339,7 +1340,7 @@ private fun SpeedAll(v: View, exits: List<Ex>, nodes: List<Ex>, setup: app.unbra
         startError = if (SpeedTest.startAll(picked.map { it.id }, UnbraidVpn.metered)) null
             else "The test couldn't start. Check the connection and try again."
     }
-    if (asking) MlabConsent({ asking = false }) { asking = false; Unbraid.store.mlabConsent = true; begin() }
+    if (asking) MlabConsent({ asking = false }) { asking = false; begin() }
     a?.takeIf { phase == SpeedTest.Phase.Deciding }?.let { BeforeTogether(it, ex, setup, gb, SpeedTest.PER_DAY - Unbraid.store.testsToday) }
 
     Column {
@@ -1617,7 +1618,10 @@ private fun MlabConsent(dismiss: () -> Unit, accept: () -> Unit) {
                 Icons.block to "Also sent: the time, the app's name and version, and the route's country when it's known. When routes are tested together, each test server is told how many. Nothing about your phone or accounts. Up to ${SpeedTest.PER_DAY} tests a day.",
             ).forEach { (i, t) -> Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) { Icon(i, null, Modifier.size(24.dp), tint = Ink.dim); Text(t, style = Type.sub, color = Ink.text) } }
             LinkButton(Icons.external, "M-Lab privacy policy") { context.openUrl("https://www.measurementlab.net/privacy/") }
-            SheetButtons("Not now", dismiss, "Agree and test", accept, Modifier.padding(top = 8.dp))
+            SheetButtons("Not now", dismiss, "Agree and test", {
+                if (Unbraid.store.saveMlabConsent()) accept()
+                else Toast.makeText(context, "Couldn't save your choice. Try again.", Toast.LENGTH_LONG).show()
+            }, Modifier.padding(top = 8.dp))
         }
     }
 }

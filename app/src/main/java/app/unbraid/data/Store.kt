@@ -938,8 +938,10 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     @Synchronized
     fun saveTsName(name: String?, gen: Int): Boolean {
         if (gen != tsNameGen) return false
-        if (name == null) File(dir, TS_NAME).delete() else write(TS_NAME, name)
-        return tsName == name
+        return safely {
+            if (name == null) File(dir, TS_NAME).let { !it.exists() || it.delete() }
+            else write(TS_NAME, name) && tsName == name
+        }
     }
 
     // --- This phone's own choices, each a [DeviceChoice]: Taildrop, and whether the tailnet may reach this phone's apps. -----------
@@ -1128,9 +1130,10 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         set(v) = check(write("blockon", if (v) "1" else "0"))
 
     /** The user agreed to M-Lab's terms for speed tests (results, with the exit's IP address, are published). */
-    var mlabConsent: Boolean
-        get() = File(dir, "mlab").exists()
-        set(v) { if (v) write("mlab", "1") else File(dir, "mlab").delete() }
+    val mlabConsent: Boolean
+        get() = File(dir, "mlab").isFile
+
+    fun saveMlabConsent() = safely { write("mlab", "1") }
 
     /** Speed tests run today, for M-Lab's limit of 40 a day per user: "epochDay count". */
     var testsToday: Int

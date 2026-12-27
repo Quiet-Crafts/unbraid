@@ -1213,6 +1213,31 @@ class StoreTest {
         assertFalse(File(dir, "tsname").exists())
     }
 
+    @Test fun aFailedPhoneNameSaveLeavesTheOldNameInPlace() {
+        val dir = tmp.newFolder()
+        val s = Store(dir) { key }
+        assertTrue(s.saveTsName("first", s.tsNameGen))
+        assertTrue(File(dir, "tsname.tmp").mkdir())
+        assertFalse(s.saveTsName("second", s.tsNameGen))
+        assertEquals("first", Store(dir) { key }.tsName)
+        assertTrue(s.saveTsName("second", s.tsNameGen))
+    }
+
+    @Test fun speedTestConsentNeedsBothTheWriteAndTheRename() {
+        val dir = tmp.newFolder()
+        val s = Store(dir) { key }
+        assertTrue(File(dir, "mlab.tmp").mkdir())
+        assertFalse(s.saveMlabConsent())
+        assertFalse(s.mlabConsent)
+        val target = File(dir, "mlab")
+        assertTrue(target.mkdir())
+        assertFalse(s.saveMlabConsent())
+        assertFalse(s.mlabConsent)
+        assertTrue(target.delete())
+        assertTrue(s.saveMlabConsent())
+        assertTrue(Store(dir) { key }.mlabConsent)
+    }
+
     /** A sign-out or reset beats a name picked before it: the save for the identity that went writes nothing. */
     @Test fun aResetBeatsANameSavedBeforeIt() {
         val dir = tmp.newFolder()

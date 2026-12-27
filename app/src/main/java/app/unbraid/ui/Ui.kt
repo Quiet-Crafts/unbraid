@@ -351,7 +351,11 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     fun setTsName(name: String?) {
         val gen = store.tsNameGen // on the caller's thread: a sign-out or reset after this never takes this name
         viewModelScope.launch(Dispatchers.IO) {
-            if (store.saveTsName(name, gen)) _tsName.value = name
+            if (!store.saveTsName(name, gen)) {
+                if (gen == store.tsNameGen) notice.value = "Couldn't save this phone's name. Try again."
+                return@launch
+            }
+            _tsName.value = name
             // The service compares it with what runs: a name already applied reloads nothing, an unapplied one is retried.
             UnbraidVpn.refreshFlags(getApplication())
         }
