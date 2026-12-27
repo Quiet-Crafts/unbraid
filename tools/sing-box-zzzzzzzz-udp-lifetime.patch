@@ -1,0 +1,105 @@
+Changes to sing-box 1.14.7 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
+Use the ordinary UDP lifetime for port 3478 unless the protocol or a rule sets another one.
+
+diff --git a/constant/timeout.go b/constant/timeout.go
+index bedfddf..5e7f82d 100644
+--- a/constant/timeout.go
++++ b/constant/timeout.go
+@@ -19,11 +19,11 @@ const (
+ 	TLSFragmentFallbackDelay  = 500 * time.Millisecond
+ )
+ 
++// Port 3478 also carries long-lived TURN allocations. Only identified STUN gets its short timeout.
+ var PortProtocols = map[uint16]string{
+-	53:   ProtocolDNS,
+-	123:  ProtocolNTP,
+-	3478: ProtocolSTUN,
+-	443:  ProtocolQUIC,
++	53:  ProtocolDNS,
++	123: ProtocolNTP,
++	443: ProtocolQUIC,
+ }
+ 
+ var ProtocolTimeouts = map[string]time.Duration{
+diff --git a/route/udp_lifetime_test.go b/route/udp_lifetime_test.go
+new file mode 100644
+index 0000000..a1f12df
+--- /dev/null
++++ b/route/udp_lifetime_test.go
+@@ -0,0 +1,76 @@
++//go:build with_gvisor
++
++package route
++
++import (
++	"context"
++	"io"
++	"net"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	O "github.com/sagernet/sing-box/adapter/outbound"
++	"github.com/sagernet/sing-box/common/sniff"
++	"github.com/sagernet/sing/common/buf"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// Record the lifetime set by the socket route without starting any traffic.
++type idleSocket struct {
++	N.NetPacketConn
++	timeout time.Duration
++}
++
++func (s *idleSocket) Timeout() time.Duration { return s.timeout }
++func (s *idleSocket) SetTimeout(d time.Duration) bool {
++	s.timeout = d
++	return true
++}
++func (*idleSocket) ReadPacket(*buf.Buffer) (M.Socksaddr, error) { return M.Socksaddr{}, io.EOF }
++func (*idleSocket) Close() error                               { return nil }
++
++type idleDialer struct{ N.Dialer }
++
++func (idleDialer) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
++	return &idleSocket{}, nil
++}
++
++func TestUDPRelayLifetime(t *testing.T) {
++	r := flowTestRouter(flowTestDNS{})
++	port := &pingTestPort{Adapter: O.NewAdapter("test", "proxy", []string{N.NetworkUDP}, nil)}
++	r.outbound = udpTestOutbounds{byTag: map[string]adapter.Outbound{"proxy": port}}
++	manager := NewConnectionManager(t.Context(), r.logger)
++	for _, test := range []struct {
++		stun       bool
++		rule, want time.Duration
++	}{
++		{false, 0, 0},
++		{true, 0, 10 * time.Second},
++		{true, time.Minute, time.Minute},
++	} {
++		m := flowTestMetadata()
++		m.Destination = M.ParseSocksaddr("198.51.100.1:3478")
++		m.UDPTimeout = test.rule
++		if test.stun {
++			request := [20]byte{0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42}
++			if err := sniff.STUNMessage(t.Context(), &m, request[:]); err != nil {
++				t.Fatal(err)
++			}
++		}
++		flow := r.preMatchFlow(t.Context(), &m, m.Destination, nil, "")
++		if flow.Action != adapter.PreMatchFlow || flow.UDPTimeout != test.want {
++			t.Errorf("flow action %v, timeout %v, want forwarding with %v", flow.Action, flow.UDPTimeout, test.want)
++		}
++		socket := &idleSocket{timeout: 30 * time.Minute}
++		manager.NewPacketConnection(t.Context(), idleDialer{}, socket, m, nil)
++		want := test.want
++		if want == 0 {
++			want = 30 * time.Minute
++		}
++		if socket.timeout != want {
++			t.Errorf("socket timeout %v, want %v", socket.timeout, want)
++		}
++	}
++}
