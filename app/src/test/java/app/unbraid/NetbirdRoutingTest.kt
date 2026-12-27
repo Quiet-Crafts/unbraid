@@ -360,6 +360,17 @@ class NetbirdRoutingTest {
             saved.copy(home = saved.home.copy(netbird = false)))) assertNull(config(input(local)).servers.getValue("dns-filter")["detour"])
     }
 
+    /** A home tunnel or tailnet subnet added later that holds the filter's address takes it over from NetBird. */
+    @Test fun aHomeNetworkAddedLaterTakesTheRememberedFilter() {
+        val s = setup.copy(home = home.copy(nbFilter = "192.168.77.53"), prefs = Prefs(lan = false, filter = Filter(Filters.OWN, "192.168.77.53", routes = true)))
+        fun via(h: Home, nets: NbNets = NbNets()) = Compiler.homeVia(s.copy(home = h), s.prefs.filter.server()!!, nb = nets)
+        assertEquals("home-wg", via(s.home.copy(wg = peer("192.168.77.0/24"))))
+        assertEquals(Compiler.TS_TAG, via(s.home.copy(tailscale = true, subnets = listOf("192.168.77.0/24"))))
+        // With neither it stays NetBird's, its network there or gone.
+        for (h in listOf(s.home, s.home.copy(wg = peer("192.168.78.0/24")), s.home.copy(tailscale = true)))
+            for (nets in listOf(NbNets(), NbNets(routed = listOf("192.168.77.0/24")))) assertEquals(Compiler.NB_TAG, via(h, nets))
+    }
+
     private val m = Route("m", wg = peer("0.0.0.0/0"))
     private fun exits(ts: Boolean, two: String, default: String = "one", via: String? = null) = setup.copy(
         routes = listOf("two" to two, "one" to "node-1").map { (id, node) -> if (ts) Route(id, tsExit = node) else Route(id, nbExit = node) }

@@ -1128,11 +1128,11 @@ object Compiler {
                 tsDomains: List<String> = if (reported != null) tsDomains(s.home, reported) else listOfNotNull(if (officialTs(s.home)) "ts.net" else s.home.tsSuffixAllowed),
                 nb: NbNets = NbNets(),
                 rule: app.unbraid.data.DnsRule? = filterRule(s, d, reported)?.takeIf { it.placed }?.rule): String? = when {
-        s.home.netbird && s.home.netbirdReady && s.home.nbFilter == d.ip -> NB_TAG
         inHomeWg(s, d.ip) -> "home-wg"
         nb.own?.let { within(d.ip, it) } == true || Filters.byName(d) && nbFirst(s.home, d.ip.lowercase().trimEnd('.'), tsDomains) -> NB_TAG
         s.home.tailscale && ((homeSubnets(s) + TAILNET).any { within(d.ip, it) } || Filters.byName(d) && tsDomains.any { Sites.under(d.ip, it) }) -> TS_TAG
-        nb.routed.any { within(d.ip, it) } -> NB_TAG
+        // Remembered from before its network went: still NetBird's, unless a tunnel above holds it now.
+        s.home.netbird && s.home.netbirdReady && s.home.nbFilter == d.ip || nb.routed.any { within(d.ip, it) } -> NB_TAG
         else -> when (rule?.via) { "wg" -> "home-wg"; DnsRules.VIA_NB -> NB_TAG; "ts", DnsRules.VIA_TAILNET -> TS_TAG; else -> null }
     }
 
