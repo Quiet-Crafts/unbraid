@@ -318,6 +318,8 @@ fun GroupRow(
     modifier: Modifier = Modifier,
     subColor: Color = Ink.dim,
     titleStyle: TextStyle = Type.body,
+    /** A line of its own under [sub]. */
+    below: (@Composable () -> Unit)? = null,
 ) {
     // A tappable row presses like the cards: the shared squish, ripple kept.
     val source = remember { MutableInteractionSource() }
@@ -339,6 +341,7 @@ fun GroupRow(
             Text(wordmarked(title), style = titleStyle, color = titleColor)
             // Wraps in full: a row's description (a privacy note, what a switch does) is never cut short.
             sub?.let { Text(it, style = Type.caption, color = subColor) }
+            below?.invoke()
         }
         trailing?.invoke()
     }

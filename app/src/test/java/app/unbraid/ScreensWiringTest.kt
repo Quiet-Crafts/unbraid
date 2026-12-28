@@ -97,6 +97,14 @@ class ScreensWiringTest {
         assertTrue("siteUndo.value = null" in restored)
     }
 
+    @Test fun aSavedServersCheckHasItsOwnLineAndTheTickIsApart() {
+        val row = src("ui/PickerScreen.kt").substringAfter("LazyListScope.saved(").substringBefore("LazyListScope.settingsNote")
+        assertTrue("CheckLine(it)" in row && "selected = route?.own == s.id" in row)
+        val probe = src("vpn/Probe.kt")
+        for (text in listOf("Passed · ", "Last route check passed", "Last route check failed", "Not checked: needs Via")) assertTrue(text, text in probe)
+        assertFalse("Works" in probe.substringAfter("class ServerCheck").substringBefore("fun answers"))
+    }
+
     @Test fun aServerListIsFetchedInTheScreenModelAndSaysHowManyCanBeSaved() {
         val file = src("ui/Importer.kt")
         assertTrue("{ ui.getServerList(address) }" in file && "importDraft.getList(viewModelScope)" in src("ui/Ui.kt"))
@@ -119,7 +127,7 @@ class ScreensWiringTest {
 
     @Test fun aServerLinkBlockedByViaCannotBeTapped() {
         val row = src("ui/PickerScreen.kt").substringAfter("LazyListScope.saved(").substringBefore("LazyListScope.settingsNote")
-        val blocked = row.substringAfter("blocked(s)) return@itemsIndexed").substringBefore("val status")
+        val blocked = row.substringAfter("blocked(s)) return@itemsIndexed").substringBefore("            GroupRow(")
         assertTrue("Blocked by Via" in blocked && "disabled()" in blocked && "block.full" in blocked)
         assertFalse("onClick" in blocked)
         assertTrue("!setup.value.allowsServerLink(target)" in src("ui/Ui.kt"))

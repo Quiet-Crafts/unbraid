@@ -115,6 +115,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** A saved server's check, on a line of its own. */
+@Composable
+private fun CheckLine(c: Probe.ServerCheck) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    val color = if (c.passed == false) Ink.bad else Ink.dim
+    Icon(when (c.passed) { true -> Icons.check; false -> Icons.error; null -> WifiIcons.unchecked }, null, Modifier.size(16.dp), tint = color)
+    Text(c.text, style = Type.caption, color = color)
+}
+
 /** The Via choice that uses no other route. */
 internal const val STRAIGHT = "Straight to the server"
 
@@ -679,7 +687,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         check = scope.launch {
             try {
                 UnbraidVpn.checkServers(setup, vpn.engine, network).collect { (id, result) -> answers[id] = result }
-                val missed = if (answers.isEmpty()) "– Connect and try again" else "– Not checked in time"
+                val missed = if (answers.isEmpty()) "Connect and try again" else "Not checked in time"
                 savedServers.filterNot { it.keyless || it.id in answers }.forEach { answers[it.id] = Probe.ServerCheck(missed) }
             } finally { check = null }
         }
@@ -760,8 +768,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         val add = query.isEmpty() && block == null
         if (list.isEmpty() && !add) return
         item(key = "savedLabel") { SectionLabel("Saved servers") }
-        // A server without its settings says that first, as a tap on it does.
-        fun blocked(s: OwnServer) = s.relay != null && !s.keyless && block != null
+        fun blocked(s: OwnServer) = s.relay != null && block != null
         if (block != null && list.any(::blocked)) item(key = "viaBlock") {
             Row(
                 Modifier.padding(horizontal = Gutter).padding(bottom = 8.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).border(1.dp, Ink.line, RoundedCornerShape(20.dp)).padding(start = 16.dp, end = 4.dp),
@@ -788,16 +795,19 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
             if (linkAdded) Caption("Choose a saved server to change this route", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
         itemsIndexed(list, key = { _, s -> "own:${s.id}" }) { i, s ->
+            val result = if (s.keyless) null else answers[s.id]?.latest(vpn, network, UnbraidVpn.running) ?: Probe.ServerCheck("Checking…").takeIf { checking }
+            val below: (@Composable () -> Unit)? = result?.let { { CheckLine(it) } }
             if (block != null && blocked(s)) return@itemsIndexed GroupRow(
-                i, list.size, s.name, "${s.kind} · Blocked by Via", leading = { Code(s.code, Ink.dim, filled = false) },
+                i, list.size, s.name, if (s.keyless) "${s.kind} · needs its config again" else "${s.kind} · Blocked by Via", leading = { Code(s.code, Ink.dim, filled = false) },
                 trailing = { Icon(Icons.block, null, Modifier.size(22.dp), tint = Ink.dim) },
-                modifier = Modifier.clearAndSetSemantics { contentDescription = "${s.name}, ${s.kind}. ${block.full}"; disabled() },
+                modifier = Modifier.clearAndSetSemantics { contentDescription = listOfNotNull("${s.name}, ${s.kind}", "Needs its config again".takeIf { s.keyless }, result?.text, block.full).joinToString(". "); disabled() },
+                below = below,
             )
-            val status = if (s.keyless) "needs its config again" else answers[s.id]?.label(vpn, network, UnbraidVpn.running) ?: "… Checking".takeIf { checking }
             GroupRow(
-                i, list.size, s.name, listOfNotNull(s.kind, status).joinToString(" · "), onClick = { useServer(s) },
+                i, list.size, s.name, if (s.keyless) "${s.kind} · needs its config again" else s.kind, onClick = { useServer(s) }, selected = route?.own == s.id,
                 leading = { Code(s.code, Ink.dim, filled = false) },
-                trailing = { if (route?.own == s.id) Icon(Icons.checkCircle, "Selected", tint = tint, modifier = Modifier.size(22.dp)) },
+                trailing = { if (route?.own == s.id) Icon(Icons.checkCircle, null, tint = tint, modifier = Modifier.size(22.dp)) },
+                below = below,
             )
         }
     }

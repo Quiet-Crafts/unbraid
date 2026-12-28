@@ -548,16 +548,16 @@ class HealthTest {
             Probe.checkServers(setup.servers, installed(setup, links), { tried += it.id; 84L }) { id, result -> answers[id] = result }
             val idle = if (used == "a") "b" else "a"
             assertEquals(listOf(idle), tried)
-            assertEquals("✓ Works, 84 ms", answers.getValue(idle).text)
+            assertEquals("Passed · 84 ms", answers.getValue(idle).text)
             val live = answers.getValue(used)
             val passed = Health.Passed(3, 5L, mapOf(main.id to Health.checkedAs(main)))
             val vpn = VpnState(VpnState.Phase.On, engine = 3, passed = passed)
-            assertEquals("✓ Works · Last route check", live.label(vpn, 5L, setup))
+            assertEquals("Last route check passed", live.latest(vpn, 5L, setup).text)
             val failed = passed.copy(routes = emptyMap(), failed = passed.routes)
-            assertEquals("✗ No answer · Last route check", live.label(vpn.copy(passed = failed), 5L, setup))
-            assertEquals("– In use, no check yet", live.label(vpn, 6L, setup))
-            assertEquals("– In use, no check yet", live.label(vpn.restarted(4), 5L, setup))
-            assertEquals("– In use, checks off", live.label(vpn, 5L, setup.copy(routes = listOf(main.copy(checkInternet = false)))))
+            assertEquals("Last route check failed", live.latest(vpn.copy(passed = failed), 5L, setup).text)
+            assertEquals("In use, no check yet", live.latest(vpn, 6L, setup).text)
+            assertEquals("In use, no check yet", live.latest(vpn.restarted(4), 5L, setup).text)
+            assertEquals("In use, checks off", live.latest(vpn, 5L, setup.copy(routes = listOf(main.copy(checkInternet = false)))).text)
         }
     }
 
@@ -576,11 +576,11 @@ class HealthTest {
         }
         assertTrue(tried.isEmpty())
         assertEquals(main.id, answers.getValue(copy.id).route)
-        assertEquals("– WireGuard key in use", answers.getValue(changed.id).text)
-        for (server in behind) assertEquals("– Needs its Via route", answers.getValue(server.id).text)
+        assertEquals("WireGuard key in use", answers.getValue(changed.id).text)
+        for (server in behind) assertEquals("Not checked: needs Via", answers.getValue(server.id).text)
         assertFalse(spare.id in answers)
         val home = setup.copy(home = app.unbraid.data.Home(wg = wg))
-        assertEquals("– WireGuard key in use", Probe.inUse(copy, installed(home, emptyMap()))?.text)
+        assertEquals("WireGuard key in use", Probe.inUse(copy, installed(home, emptyMap()))?.text)
     }
 
     @Test fun aCommentInAnOpenVpnCopyDoesNotStartAnotherSession() = runBlocking {
@@ -602,11 +602,11 @@ class HealthTest {
         val filter = app.unbraid.data.Filter(app.unbraid.data.Filters.OWN, "10.0.0.1", routes = true)
         val home = setup.copy(home = app.unbraid.data.Home(wg = wg.copy(allowedIps = listOf("10.0.0.0/8"))),
             prefs = setup.prefs.copy(filter = filter))
-        assertEquals("– Needs the route's DNS filter", Probe.inUse(spare, installed(home, emptyMap()))?.text)
+        assertEquals("Not checked: needs the DNS filter", Probe.inUse(spare, installed(home, emptyMap()))?.text)
         val old = spare.copy(ovpn = ovpn.copy(config = "client\nfragment 1200 mtu"))
         val answers = mutableListOf<String>()
         Probe.checkServers(listOf(old), installed(setup), { error("Unsupported") }) { _, result -> answers += result.text }
-        assertEquals(listOf("– The mtu option on a fragment line isn't supported."), answers)
+        assertEquals(listOf("The mtu option on a fragment line isn't supported."), answers)
     }
 
     private fun checkProfile(host: String): OvpnProfile {
@@ -637,7 +637,7 @@ class HealthTest {
             active = false
             84L
         }) { id, result -> answers[id] = result.text }
-        assertEquals(mapOf(first.id to "✓ Works, 84 ms", copy.id to "✓ Works, 84 ms"), answers)
+        assertEquals(mapOf(first.id to "Passed · 84 ms", copy.id to "Passed · 84 ms"), answers)
     }
 
     @Test fun differentOpenVpnServersAreCheckedTogether() = runBlocking {
@@ -650,7 +650,7 @@ class HealthTest {
             kotlinx.coroutines.yield()
             active--
             84L
-        }) { _, result -> assertEquals("✓ Works, 84 ms", result.text) }
+        }) { _, result -> assertEquals("Passed · 84 ms", result.text) }
         assertEquals(2, peak)
     }
 
@@ -661,7 +661,7 @@ class HealthTest {
             Manual.ovpnEndpoint(Compiler.CHECK, checkNotNull(it.ovpn))
             84L
         }) { id, result -> answers[id] = result.text }
-        assertEquals(mapOf(broken.id to "– Couldn't start OpenVPN"), answers)
+        assertEquals(mapOf(broken.id to "Couldn't start OpenVPN"), answers)
     }
 
     @Test fun serverChecksReportAnswersSeparatelyAndKeepErrorsPrivate() = runBlocking {
@@ -682,9 +682,9 @@ class HealthTest {
         }) { id, result -> answers[id] = result.text }
         assertEquals(4, peak)
         assertEquals(20, answers.size)
-        assertEquals("✗ No answer", answers["1"])
-        assertEquals("– Couldn't start OpenVPN", answers["2"])
-        assertEquals(18, answers.values.count { it == "✓ Works, 84 ms" })
+        assertEquals("No answer", answers["1"])
+        assertEquals("Couldn't start OpenVPN", answers["2"])
+        assertEquals(18, answers.values.count { it == "Passed · 84 ms" })
     }
 
     @Test fun cancellingServerChecksStopsOpenAndWaitingAttempts() = runBlocking {

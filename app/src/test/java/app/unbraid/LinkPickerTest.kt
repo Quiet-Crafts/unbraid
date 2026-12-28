@@ -1269,7 +1269,7 @@ class LinkPickerTest {
             assertNull(pair.copy(servers = listOf(pair.servers.first(), OwnServer(spare.id, ss = ss(host)))).spareRoute(main))
             val answers = mutableListOf<String>()
             app.unbraid.vpn.Probe.checkServers(listOf(own), Compiler.Input(pair, emptyMap(), "app.unbraid", true, "", ""), { error("Not asked") }) { _, r -> answers += r.text }
-            assertEquals(listOf("– A server link can't use this phone's own address or a tailnet address"), answers)
+            assertEquals(listOf("A server link can't use this phone's own address or a tailnet address"), answers)
         }
     }
 

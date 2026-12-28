@@ -34,16 +34,17 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 object Probe {
     /** A running server follows its route's latest check, including one that comes in while the list is open. */
-    internal class ServerCheck(val text: String, val route: String? = null) {
-        fun label(vpn: VpnState, net: Long?, running: Setup?): String {
-            val r = running?.route(route) ?: return text
+    internal class ServerCheck(val text: String, val route: String? = null, /** Null when it wasn't tried. */ val passed: Boolean? = null) {
+        fun latest(vpn: VpnState, net: Long?, running: Setup?): ServerCheck {
+            val r = running?.route(route) ?: return this
             val p = vpn.passed?.takeIf { vpn.phase == VpnState.Phase.On && it.engine == vpn.engine && it.net == net && net != 0L }
             return when {
-                !Health.eligible(r) -> "– In use, checks off"
-                p == null -> text
-                Health.answered(p, r) -> "✓ Works · Last route check"
-                Health.failed(p, r) -> "✗ No answer · Last route check"
-                else -> text
+                !Health.eligible(r) -> ServerCheck("In use, checks off")
+                p == null -> this
+                // The route's own check: this saved server wasn't tried separately.
+                Health.answered(p, r) -> ServerCheck("Last route check passed", passed = true)
+                Health.failed(p, r) -> ServerCheck("Last route check failed", passed = false)
+                else -> this
             }
         }
     }
@@ -67,18 +68,18 @@ object Probe {
         val setup = input.setup
         val routes = setup.activeRoutes.filter { r -> input.links[r.id]?.let { (it.server.spare ?: r.own) == s.id || s.matches(it) } == true }
         val used = routes.firstOrNull(Health::eligible) ?: routes.firstOrNull()
-        if (used != null) return ServerCheck("– In use, no check yet", used.id)
+        if (used != null) return ServerCheck("In use, no check yet", used.id)
         if (s.wg != null && (s.wg.sameKeys(setup.home.wg) || input.links.values.any { it is WgLink && s.wg.sameKeys(it.peer) }))
-            return ServerCheck("– WireGuard key in use")
+            return ServerCheck("WireGuard key in use")
         for (r in setup.routes) {
             if (r.via == null) continue
             val copy = s.wg != null && (s.wg.sameKeys(r.wg) || setup.servers.any { it.id == r.spare && s.wg.sameKeys(it.wg) })
-            if (r.own == s.id || r.spare == s.id || copy) return ServerCheck("– Needs its Via route")
+            if (r.own == s.id || r.spare == s.id || copy) return ServerCheck("Not checked: needs Via")
         }
         val filter = setup.prefs.filter
         val dns = filter.server()
         if (filter.routes && dns != null && (Compiler.homeVia(setup, dns, input.tsSuffix, nb = Compiler.nbHome(setup, input.nbNets)) != null ||
-                Compiler.filterRule(setup, dns, input.tsSuffix) != null)) return ServerCheck("– Needs the route's DNS filter")
+                Compiler.filterRule(setup, dns, input.tsSuffix) != null)) return ServerCheck("Not checked: needs the DNS filter")
         return null
     }
 
@@ -96,14 +97,14 @@ object Probe {
         waiting.groupBy { s -> s.wg?.let { it.privateKey to it.publicKey } ?: s.ovpn?.checkEndpoint() ?: s.id }.values.forEach { group ->
             launch {
                 for (s in group) gate.withPermit {
-                    val text = try {
+                    val result = try {
                         val problem = s.ss?.let(Manual::ssModeProblem) ?: s.ovpn?.let(Manual::ovpnProblem)
                             ?: Compiler.linkProblem(input.setup, s.relay, s.ss)
-                        if (problem != null) "– $problem"
-                        else withTimeoutOrNull(Health.BUDGET) { check(s) }?.let { "✓ Works, $it ms" } ?: "✗ No answer"
+                        if (problem != null) ServerCheck(problem)
+                        else withTimeoutOrNull(Health.BUDGET) { check(s) }?.let { ServerCheck("Passed · $it ms", passed = true) } ?: ServerCheck("No answer", passed = false)
                     } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { "– Couldn't start ${s.kind}" }
-                    report(s.id, ServerCheck(text))
+                    catch (_: Exception) { ServerCheck("Couldn't start ${s.kind}") }
+                    report(s.id, result)
                 }
             }
         }
