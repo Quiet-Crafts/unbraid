@@ -1,0 +1,80 @@
+# Builds the unsigned release APK from this commit on a clean GitHub machine, so its result can be compared with a build
+# made elsewhere. It holds no key and publishes nothing: releases are signed away from GitHub.
+# No secrets, no caches, no actions but GitHub's own, each pinned to a commit.
+name: Build
+
+on:
+  push:
+    branches: [github-build-test]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash # with -e and -o pipefail
+
+jobs:
+  apk:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      # A folder of its own with only the pinned parts: the machine's own SDK holds newer platforms and another NDK.
+      ANDROID_HOME: /home/runner/android-sdk
+      ANDROID_SDK_ROOT: /home/runner/android-sdk
+      ANDROID_NDK_HOME: /home/runner/android-sdk/ndk/28.2.13676358
+      WORK: /home/runner/engine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Android tools
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          export JAVA_HOME=$JAVA_HOME_21_X64
+          sdkmanager=/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager
+          (yes || true) | "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses > /dev/null
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" "platforms;android-36" "platforms;android-37.0" \
+            "build-tools;36.0.0" "build-tools;37.0.0" "ndk;28.2.13676358" > /dev/null
+          "$JAVA_HOME/bin/java" -version
+      - name: Engine, which must be the committed one
+        run: tools/build-libbox.sh --check
+      - name: Tests of the build scripts
+        run: python3 tools/hooks/test_build_libbox.py
+      - name: App and its tests
+        run: ./gradlew --no-daemon :app:testFossDebugUnitTest :app:assembleFossRelease
+      - name: One unsigned, aligned APK from an untouched tree
+        run: |
+          git status --porcelain
+          [ -z "$(git status --porcelain)" ]
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]
+          # Still the committed engine, by the checksum the commit holds.
+          (cd app/libs && git show "$GITHUB_SHA:app/libs/libbox.aar.sha256" | sha256sum -c)
+          apks=(app/build/outputs/apk/foss/release/*.apk)
+          [ "${#apks[@]}" = 1 ]
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/zipalign" -c -P 16 4 "${apks[0]}"
+          # Only "no signature" will do: a crash of the tool or a broken signature is no proof.
+          verdict=$("$tools/apksigner" verify "${apks[0]}" 2>&1 || true)
+          [ "$verdict" = $'DOES NOT VERIFY\nERROR: Missing META-INF/MANIFEST.MF' ] || { echo "$verdict"; exit 1; }
+          mkdir out
+          cp "${apks[0]}" out/unbraid-unsigned.apk
+          (cd out && sha256sum unbraid-unsigned.apk) | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unbraid-unsigned
+          path: out
+          if-no-files-found: error
+          retention-days: 7
+      - name: The engine that differs, for a closer look
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-that-differs
+          path: app/libs/libbox.new.aar
+          if-no-files-found: ignore
+          retention-days: 7
