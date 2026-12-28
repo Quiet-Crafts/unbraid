@@ -2,6 +2,7 @@
 
 package app.unbraid.data
 
+import app.unbraid.stats.Stats
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.Serializable
 
@@ -691,8 +692,9 @@ data class Setup(
         return servers.firstOrNull { it.id == id }?.let { r.through(it) } ?: r
     }
 
+    /** As it runs. A spare that only differs from its main in the login is marked by [Route.spare], so the two keep a history each. */
     internal fun onSpares(live: Map<String, Server>) = if (live.values.none { it.spare != null }) this
-        else copy(routes = routes.map { runningRoute(it, live) })
+        else copy(routes = routes.map { r -> runningRoute(r, live).let { if (it !== r && Stats.idOf(it) == Stats.idOf(r)) it.copy(spare = it.own) else it } })
 
     /** Changes the default and exceptions of profile [name] with [f]: only its saved copy, unless it is the one in use (or null). */
     fun editing(name: String?, f: (Profile) -> Profile): Setup {

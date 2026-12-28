@@ -75,7 +75,11 @@ class CompilerTest {
     private fun compile(s: Setup, lockdown: Boolean = false, links: Map<String, Link> = links(s), tsSuffix: String? = null, blocked: Set<String> = emptySet(), login: Boolean = false, tsName: String? = null): JsonObject {
         val out = Compiler.compile(Compiler.Input(s, links - blocked, "app.unbraid", lockdown, "/tmp/ts", "/tmp/cache.db", tsSuffix, blocked = blocked, tsLoginPending = login, tsName = tsName))
         File("build/compiled").apply { mkdirs() }.resolve("${s.hashCode()}-$lockdown-${blocked.sorted()}-$login.json").writeText(out)
-        return Json.parseToJsonElement(out).jsonObject.also { assertRefusesOtherBlocks(it) }
+        return Json.parseToJsonElement(out).jsonObject.also { c ->
+            assertRefusesOtherBlocks(c)
+            // A name read out of the traffic could choose the route: no setup compiled here may ask for one.
+            assertTrue(c.rules().none { it["action"] == JsonPrimitive("sniff") })
+        }
     }
 
     private fun JsonObject.rules() = this["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }

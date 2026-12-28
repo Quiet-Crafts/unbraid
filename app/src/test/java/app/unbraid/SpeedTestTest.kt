@@ -135,4 +135,20 @@ class SpeedTestTest {
         assertEquals("Main on spare Second", s.spareLabel(actual.route("r")!!))
         assertNull(s.spareLabel(other))
     }
+
+    @Test fun aSpareAtTheSameServerKeepsItsOwnHistory() {
+        val wg = WgPeer("Main", "k", listOf("10.0.0.2/32"), "p", endpoint = "192.0.2.1:51820", allowedIps = listOf("0.0.0.0/0"))
+        val second = wg.copy(name = "Second", privateKey = "other")
+        val main = Route("r", own = "a", wg = wg, spare = "b")
+        val s = Setup(routes = listOf(main), defaultRoute = main.id, servers = listOf(OwnServer("a", wg = wg), OwnServer("b", wg = second)))
+        val actual = s.onSpares(mapOf("r" to Server("Second", "192.0.2.1", "", "", 0, spare = "b")))
+        val onMain = Stats.idOf("r", s)
+        val onSpare = Stats.idOf("r", actual)
+        assertTrue(onMain != onSpare)
+        val names = statsExits(s, actual, emptyMap())
+        assertEquals("Main", names.getValue(onMain).name)
+        assertEquals("Main on spare Second", names.getValue(onSpare).name)
+        // The main's history keeps the key it always had, with a spare or without one.
+        assertEquals(Stats.idOf(main.copy(own = null, spare = null)), onMain)
+    }
 }

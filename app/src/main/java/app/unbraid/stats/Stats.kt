@@ -232,6 +232,8 @@ object Stats {
             r.nbExit != null -> listOf("nb", r.nbExit)
             else -> listOf(l.provider, l.countryCode, l.countryId, l.cityId, l.city, l.region, l.group, l.protocol, l.pinned?.host).map { "$it" }
         }
+        // Running on a spare at the main's own address ([Setup.onSpares]).
+        val spare = if (r.own != null && r.spare == r.own) listOf("spare", r.own) else emptyList()
         // A Via entry can change server in place. Use its own fingerprint from the same setup, one hop only.
         val via = r.via?.let { entry ->
             val first = setup?.route(entry)
@@ -239,7 +241,7 @@ object Stats {
             fun pin(hop: Route) = if (hop.imported) null else hop.loc.pinned?.let { LinkPicker.pinKey(hop.loc.provider, it) }
             listOfNotNull("via", first?.let { idOf(it) } ?: entry, first?.let(::pin), if (r.viaNative) "one" else "two", pin(r))
         }.orEmpty()
-        val digest = java.security.MessageDigest.getInstance("SHA-256").digest((what + via).joinToString("\u0000").toByteArray())
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest((what + spare + via).joinToString("\u0000").toByteArray())
         return r.id + "@" + digest.take(5).joinToString("") { "%02x".format(it) }
     }
 
