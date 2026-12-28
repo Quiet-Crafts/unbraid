@@ -1,5 +1,6 @@
 """Tests for build-libbox.sh and the installed libbox.aar (no rebuild):
 python3 tools/hooks/test_build_libbox.py"""
+import hashlib
 import os
 import re
 import shutil
@@ -77,10 +78,7 @@ class Helpers(unittest.TestCase):
         # NetBird's generated protocol files, as far as the script's rename reads them.
         self.proto = os.path.join(t, "work/netbird/client/proto")
         os.makedirs(self.proto)
-        with open(os.path.join(self.proto, "daemon.pb.go"), "w") as f:
-            f.write('"\\fdaemon.proto\\x12\\x06daemon\\x1a .daemon.LogLevel"\n')
-        with open(os.path.join(self.proto, "daemon_grpc.pb.go"), "w") as f:
-            f.write('"/daemon.DaemonService/Up" "daemon.DaemonService"\n')
+        self.fresh_netbird()
         # The module source `go mod download -json` reports and patch_dependency copies.
         self.module = os.path.join(t, "module")
         os.makedirs(self.module)
@@ -106,9 +104,19 @@ class Helpers(unittest.TestCase):
             ' version) case "$3" in */libbox.so) cat "$STUB_ENGINE" ;;\n'
             '   *) printf "\\tmod\\tgithub.com/sagernet/gomobile\\t%%s\\th1:x\\n" "${STUB_VERSION:-v0.1.13}" ;; esac ;;\n'
             ' list) [ "$GOOS" = android ] && [ -n "$STUB_PHONE_ONLY" ] && echo "$STUB_PHONE_ONLY"; echo v1.0.0 ;;\n'
-            ' mod) case "$2" in download) printf \'{"Dir": "%%s"}\\n\' \'%s\' ;; edit) : ;; esac ;;\n'
+            ' mod) case "$2" in download) printf \'{"Dir": "%%s"}\\n\' \'%s\' ;; verify) exit "${STUB_VERIFY_EXIT:-0}" ;; edit) : ;; esac ;;\n'
             ' test) [ -n "$STUB_TEST_OUT" ] && cat "$STUB_TEST_OUT"; exit "${STUB_TEST_EXIT:-0}" ;;\n'
             'esac\n' % (self.log, self.module))
+        # The Android tools the script insists on.
+        self.ndk = os.path.join(t, "ndk")
+        os.makedirs(self.ndk)
+        self.ndk_version("28.2.13676358")
+        self.sdk = os.path.join(t, "sdk")
+        for platform in ("android-35", "android-36", "android-37.0"):
+            os.makedirs(os.path.join(self.sdk, "platforms", platform))
+        self.jdk = os.path.join(t, "jdk")
+        os.makedirs(os.path.join(self.jdk, "bin"))
+        exe(os.path.join(self.jdk, "bin/javac"), 'echo "javac ${STUB_JAVAC:-21.0.8}"\n')
         self.stale = os.path.join(t, "stale")  # a custom GOBIN and a GOPATH/bin with old helpers
         os.makedirs(self.stale)
         for h in ("gomobile", "gobind"):
@@ -118,9 +126,38 @@ class Helpers(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_script(self, **env):
-        e = dict(os.environ, PATH=self.bin + ":" + os.environ["PATH"], WORK=self.work, GOPATH=self.stale, **env)
-        return subprocess.run(["bash", self.script], env=e, capture_output=True, text=True)
+    def fresh_netbird(self):
+        """The real script resets this checkout on every run; the git stub can't."""
+        with open(os.path.join(self.proto, "daemon.pb.go"), "w") as f:
+            f.write('"\\fdaemon.proto\\x12\\x06daemon\\x1a .daemon.LogLevel"\n')
+        with open(os.path.join(self.proto, "daemon_grpc.pb.go"), "w") as f:
+            f.write('"/daemon.DaemonService/Up" "daemon.DaemonService"\n')
+
+    def ndk_version(self, version):
+        with open(os.path.join(self.ndk, "source.properties"), "w") as f:
+            f.write("Pkg.Desc = Android NDK\nPkg.Revision = %s\n" % version)
+
+    def run_script(self, *args, **env):
+        e = dict(os.environ, PATH=self.bin + ":" + os.environ["PATH"], WORK=self.work, GOPATH=self.stale,
+                 ANDROID_HOME=self.sdk, ANDROID_NDK_HOME=self.ndk, JAVA_HOME=self.jdk, **env)
+        return subprocess.run(["bash", self.script, *args], env=e, capture_output=True, text=True)
+
+    def test_other_android_tools_stop_before_bind(self):
+        self.assertIn("is not a JDK 21", self.run_script(STUB_JAVAC="25.0.5").stdout)
+        self.fresh_netbird()
+        os.makedirs(os.path.join(self.sdk, "platforms/android-38"))
+        self.assertIn("android-36 must be the highest", self.run_script().stdout)
+        self.fresh_netbird()
+        self.ndk_version("27.3.13750724")
+        self.assertIn("is not NDK 28.2.13676358", self.run_script().stdout)
+        self.assertFalse(os.path.exists(self.log), "bind must not run")
+
+    def test_an_unknown_option_is_refused(self):
+        for args in (["--chek"], [""], ["", "--check"], ["--check", "x"]):
+            r = self.run_script(*args)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("usage", r.stdout)
+        self.assertFalse(os.path.exists(self.log), "bind must not run")
 
     def test_private_helpers_are_used(self):
         r = self.run_script(GOBIN=self.stale)
@@ -135,23 +172,27 @@ class Helpers(unittest.TestCase):
         self.assertIn("is not v0.1.13", r.stdout)
         self.assertFalse(os.path.exists(self.log), "bind must not run")
 
-    def finish_build(self, info):
-        """Run the script to the end with a bind that yields an engine described by info; returns the installed AAR."""
+    def finish_build(self, info, *args, committed="0" * 64):
+        """Run the script to the end with a bind that yields an engine described by info; returns the installed AAR.
+        committed is the checksum the repo holds beforehand."""
         t = self.tmp.name
-        ndk = os.path.join(t, "ndk/toolchains/llvm/prebuilt/host/bin")
-        os.makedirs(ndk)
+        ndk = os.path.join(self.ndk, "toolchains/llvm/prebuilt/host/bin")
+        os.makedirs(ndk, exist_ok=True)
         exe(os.path.join(ndk, "llvm-objcopy"), "exit 0\n")
-        os.makedirs(os.path.join(t, "repo/app/libs"))
+        os.makedirs(os.path.join(t, "repo/app/libs"), exist_ok=True)
+        self.sum = os.path.join(t, "repo/app/libs/libbox.aar.sha256")
+        with open(self.sum, "w") as f:
+            f.write(committed + "  libbox.aar\n")
         exe(os.path.join(t, "repo/tools/notices.sh"), "exit 0\n")
         installed = os.path.join(t, "repo/app/libs/libbox.aar")
         with open(installed, "w") as f:
             f.write("previous engine")
         bound, engine = os.path.join(t, "bound.aar"), os.path.join(t, "engine.txt")
         with zipfile.ZipFile(bound, "w") as z:
-            z.writestr("jni/arm64-v8a/libbox.so", "engine")
+            z.writestr(zipfile.ZipInfo("jni/arm64-v8a/libbox.so"), "engine")  # no clock in it
         with open(engine, "w") as f:
             f.write(info)
-        r = self.run_script(ANDROID_NDK_HOME=os.path.join(t, "ndk"), STUB_AAR=bound, STUB_ENGINE=engine)
+        r = self.run_script(*args, STUB_AAR=bound, STUB_ENGINE=engine)
         with open(installed, "rb") as f:
             return r, f.read()
 
@@ -159,6 +200,42 @@ class Helpers(unittest.TestCase):
         r, installed = self.finish_build(build_info(*pins()))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(installed.startswith(b"PK"))
+
+    def committed(self):
+        with open(self.sum) as f:
+            return f.read().split()[0]
+
+    def test_a_plain_build_writes_the_checksum(self):
+        r, installed = self.finish_build(build_info(*pins()))
+        self.assertEqual(self.committed(), hashlib.sha256(installed).hexdigest(), r.stdout + r.stderr)
+
+    def test_check_refuses_another_engine_and_keeps_the_checksum(self):
+        r, installed = self.finish_build(build_info(*pins()), "--check")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("is not the committed one", r.stdout)
+        self.assertEqual(installed, b"previous engine")
+        self.assertEqual(self.committed(), "0" * 64)
+
+    def test_check_installs_the_committed_engine(self):
+        self.finish_build(build_info(*pins()))
+        want = self.committed()
+        self.fresh_netbird()
+        r, installed = self.finish_build(build_info(*pins()), "--check", committed=want + " kept")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(hashlib.sha256(installed).hexdigest(), want)
+        with open(self.sum) as f:
+            self.assertIn("kept", f.read(), "the checksum file must not be written")
+
+    def test_check_without_a_committed_checksum_stops_first(self):
+        r, installed = self.finish_build(build_info(*pins()), "--check", committed="")
+        self.assertIn("holds no checksum", r.stdout)
+        self.assertEqual(installed, b"previous engine")
+        self.assertFalse(os.path.exists(self.log), "bind must not run")
+
+    def test_changed_sources_stop_before_bind(self):
+        r = self.run_script(STUB_VERIFY_EXIT="1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(os.path.exists(self.log), "bind must not run")
 
     def test_engine_without_a_pinned_release_is_not_installed(self):
         toolchain, releases = pins()

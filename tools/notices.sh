@@ -2,6 +2,7 @@
 # Writes app/src/main/assets/notices.txt: every licence the APK must carry. Run after tools/build-libbox.sh (it does).
 # Go modules are the ones actually linked into libbox, for the same build tags.
 set -euo pipefail
+export LC_ALL=C # one sort order on every host
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SB=${WORK:-$HOME/.cache/unbraid-libbox}/sing-box
 TAGS=$(sed -n 's/^TAGS=//p' "$ROOT/tools/build-libbox.sh")
