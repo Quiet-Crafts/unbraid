@@ -418,7 +418,9 @@ In **Settings > Tailscale > Home subnets**, enter the private ranges your subnet
 
 A kill switch keeps apps offline when the VPN isn't running. unbraid works with Android's own "Always-on VPN" and "Block
 connections without VPN" settings, which you can open from the app's settings. With blocking on, apps cannot go online
-without unbraid, Direct apps included. Apps you set to Direct still use your normal connection while unbraid is
+without unbraid, Direct apps included. Android leaves one gap: while no VPN is up, for example just after the phone starts,
+apps can still look up names. If unbraid crashes or Android closes it, the VPN starts again by itself. That usually takes
+a few seconds, longer if it keeps happening. Apps you set to Direct still use your normal connection while unbraid is
 connected, and unbraid's own requests can still go online (see Privacy). For most changes to your setup, unbraid tries
 to keep Android's VPN in place while it applies them. A few set it up again, for example when you change which apps are
 on Direct. Unless blocking is on, apps can use your normal connection while that happens, including apps on Block. A
