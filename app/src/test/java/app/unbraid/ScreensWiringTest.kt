@@ -183,6 +183,14 @@ class ScreensWiringTest {
         assertTrue("info = directPingInfo(prefs.directPing)" in page)
     }
 
+    /** The warning about Android's Private DNS is one and the same on Routes, in Protection and in Local names. */
+    @Test fun privateDnsIsWarnedAboutInThreePlaces() {
+        for (file in listOf("RoutesScreen", "SettingsScreen", "LocalNames")) assertTrue(file, "PrivateDnsNote(" in src("ui/$file.kt"))
+        val names = src("ui/LocalNames.kt")
+        assertTrue("\"Private DNS bypasses website rules. Set it to Automatic\"" in names)
+        assertTrue("InfoNote(PRIVATE_DNS, privateDnsInfo(host), modifier.padding(start = 24.dp, end = Gutter), warn = true)" in names)
+    }
+
     @Test fun rotatingKeepsTheProtonQuestionButNotWhatWasTyped() {
         val dialog = src("ui/ProtonDirectDialog.kt")
         for (field in listOf("username", "password", "code")) assertTrue(dialog.contains("var $field by remember {"))

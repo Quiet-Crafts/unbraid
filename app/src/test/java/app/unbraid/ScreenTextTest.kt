@@ -1,5 +1,6 @@
 package app.unbraid
 
+import app.unbraid.ui.*
 import app.unbraid.data.DIRECT
 import app.unbraid.data.AutoProtocol
 import app.unbraid.data.Ivpn
@@ -88,6 +89,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /** What the main screens say and tick, from the setup alone. */
 class ScreenTextTest {
@@ -711,5 +713,60 @@ class ScreenTextTest {
             tailnetSummary(withRoutes(ok, rev), vpn)!!,
         )
         for (t in texts) assertFalse(t, t.contains('-') || t.contains('–') || t.contains('—'))
+    }
+}
+
+/** Where a screen says a few words, the sheet behind its ⓘ still holds every fact. */
+class ShortNotesTest {
+    private fun src(name: String) = File("src/main/java/app/unbraid/$name").readText()
+    private fun Info.all() = "$lead ${points.joinToString(" ")}"
+    private fun holds(info: Info, vararg facts: String) = facts.forEach { assertTrue("${info.title}: $it", it in info.all()) }
+
+    @Test fun protectionSheetsKeepEveryFact() {
+        holds(DIRECT_FILTER_INFO, "Direct default", "also filters Direct sites in all apps")
+        holds(FILTER_ROUTES_INFO, "inside each route's own tunnel")
+        holds(DIRECT_DNS_INFO, "phone's DNS", "stay in unbraid if Android blocking is on")
+        holds(SEEN_INFO, "can see a VPN is on", "banking and streaming apps refuse")
+        holds(KEPT_IN_INFO, "every app in this profile passes through unbraid")
+        holds(otherDnsInfo("dns.example"), "dns.example", "applies to every app", "skip their routes' DNS", "copy it")
+        holds(privateDnsInfo("dns.example"), "Android uses dns.example for name lookups across all apps", "website routes and website blocks don't apply",
+            "Blocked apps can still look names up, though not connect", "Automatic")
+        val page = src("ui/SettingsScreen.kt").substringAfter("p == \"dns\" -> ").substringBefore("p == \"stats\" -> ")
+        for (part in listOf("if (filter.directApps) note(\"Apps can see the VPN\", SEEN_INFO)", "info = FILTER_ROUTES_INFO.takeIf { filter.routes && !atHome }",
+            "if (vpn.lockdown && running) note(\"Android keeps Direct apps in \$APP\", KEPT_IN_INFO)")) assertTrue(part, part in page)
+    }
+
+    @Test fun localNamesHomeAndBackupSheetsKeepEveryFact() {
+        holds(LOCAL_NAMES_INFO, "answer their own domains first", "your rules come before theirs", "unbraid never asks another server", "skip unbraid's filter", "only when unbraid handles the name lookup", "phone's DNS")
+        holds(NAMES_INFO, "only your home network", "printer.lan")
+        holds(LAN_INFO, "printers, casting, network drives and your router can be reached", "Nearby devices permission")
+        holds(BACKUP_INFO, BACKUP_HOLDS, BACKUP_LEAVES, "profiles assigned to networks but omit your list of trusted networks", "same version of unbraid or a newer one", "passphrase")
+        holds(HISTORY_INFO, "only on this phone, never uploaded", "keeps what's saved")
+        holds(UPDATE_INFO, "unbraid.app", "about once a day", "not your VPN, so the site sees your own IP address", "retry after an hour")
+        assertTrue("note(\"The check bypasses your VPN\", UPDATE_INFO, warn = true)" in src("ui/SettingsScreen.kt"))
+    }
+
+    /** The Block sheet keeps its sentences; the settings row says the same in a few words. */
+    @Test fun theLocalBlockRowIsShortAndItsSheetIsNot() {
+        assertEquals("Blocked apps may still reach devices on your Wi-Fi.", blockLanLine(false, false))
+        assertEquals("Blocked apps: no local devices", blockLanLine(false, true))
+        for (lockdown in listOf(true, false)) {
+            assertEquals("Casting and printing may fail", blockLanLine(true, lockdown))
+            // The sheet's sentence is what happens now; what the switch would change is said as an "if".
+            for (on in listOf(true, false)) assertEquals(blockLanSub(on, lockdown), blockLanInfo(on, lockdown).lead)
+            assertTrue(blockLanInfo(false, lockdown).points.single().startsWith("If you turn this on, "))
+        }
+        assertTrue("blockLanSub(setup.prefs.blockLan, vpn.lockdown)" in src("ui/RoutesScreen.kt"))
+    }
+
+    /** A sheet is short, without dashes, and names a guide by its page. */
+    @Test fun everySheetIsShort() {
+        for (i in listOf(NB_INFO, NB_LINK_INFO, TS_PAGE_INFO, HEADSCALE_INFO, SUBNETS_INFO, BLOCKING_INFO, SCOPE_INFO, LAN_INFO, blockLanInfo(true, true), DIRECT_FILTER_INFO,
+            FILTER_ROUTES_INFO, DIRECT_DNS_INFO, SEEN_INFO, KEPT_IN_INFO, otherDnsInfo("h"), BACKUP_INFO, HISTORY_INFO, UPDATE_INFO, LOCAL_NAMES_INFO, NAMES_INFO, privateDnsInfo("h"),
+            directPingInfo(true), directPingInfo(false), inboundInfo(null))) {
+            assertTrue(i.title, i.points.size <= 3)
+            assertFalse(i.title, (i.title + i.all()).any { it == '–' || it == '—' })
+            i.learnMore?.let { assertTrue(it, Regex("[a-z0-9]+(-[a-z0-9]+)+").matches(it)) }
+        }
     }
 }

@@ -189,7 +189,7 @@ internal fun tailnetRoutes(setup: Setup): List<TsDnsRoute> =
 
 /** The "Use your tailnet's rules" switch sub line: where the rules live, or why the switch is held off. */
 internal fun tailnetSwitchSub(setup: Setup): String =
-    if (setup.home.tailscale) "Set by your tailnet's admin. Read here, changed in Tailscale"
+    if (setup.home.tailscale) "Set by your tailnet's admin, in Tailscale"
     else "Off while Reach your tailnet is off"
 
 /** What "From your tailnet" says when it has no rows: the tailnet set none, or its rules haven't been read yet. */
@@ -464,14 +464,26 @@ internal fun ruleReady(setup: Setup, rawNames: String, rawServer: String, via: S
         DnsRules.canonical(rawNames) != null && DnsRules.server(rawServer) != null
 
 /** What the page says under the rules: which rule wins, what an off tunnel means, and what these names skip. */
-internal const val LOCAL_NAMES_NOTE = "Tailscale and NetBird answer their own domains first. For other names your rules come before theirs. " +
-    "When a tunnel is off, its names don't resolve: they never go to another server. These names skip $APP's filter; " +
-    "blocked websites stay blocked. Apps kept outside $APP use the phone's DNS."
+internal val LOCAL_NAMES_INFO = Info("Local names", "How local names work",
+    "Tailscale and NetBird answer their own domains first. For other names your rules come before theirs.", listOf(
+        "These names skip $APP's filter. Website blocks work only when $APP handles the name lookup.",
+        "When a tunnel is off, its names don't resolve: $APP never asks another server.",
+        "Apps kept outside $APP use the phone's DNS.",
+    ), "tailscale-split-dns-android")
+internal val NAMES_INFO = Info("Local names", "What a name does", "Add names that only your home network can answer.",
+    listOf("Names like printer.lan are then answered at home."))
 
 /** With Android's Private DNS on, names are looked up there: said on Routes, in Protection and in Local names. */
-internal fun privateDnsNote(host: String) = "Android's Private DNS ($host) looks names up itself, for every app. Routes' DNS, " +
-    "website routes and website blocks don't apply, and blocked apps can still look names up, though not connect. " +
-    "Set it to Automatic in Android settings."
+internal const val PRIVATE_DNS = "Private DNS bypasses website rules. Set it to Automatic"
+internal fun privateDnsInfo(host: String) = Info("Protection", "Private DNS is on", "Android uses $host for name lookups across all apps.", listOf(
+    "Routes' DNS, website routes and website blocks don't apply.",
+    "Blocked apps can still look names up, though not connect.",
+    "Set Private DNS to Automatic in Android settings.",
+), "private-dns-vpn-android")
+
+@Composable
+internal fun PrivateDnsNote(host: String, modifier: Modifier = Modifier) =
+    InfoNote(PRIVATE_DNS, privateDnsInfo(host), modifier.padding(start = 24.dp, end = Gutter), warn = true)
 
 /**
  * As many characters a sheet takes for a name: two more than a name can have (a final dot is dropped), so a pasted name is never cut down to a
@@ -546,10 +558,7 @@ private fun LazyListScope.localNames(
     val rows = rules.size + (if (addable || noTunnel) 1 else 0)
     item("names-label") { SectionLabel("Your rules") }
     if (rules.isEmpty() && !noTunnel) item("names-empty") {
-        Text(
-            "No names yet. Add one so names like printer.lan are answered at home.",
-            style = Type.sub, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
-        )
+        InfoNote("No names yet", NAMES_INFO, Modifier.padding(start = 24.dp, end = Gutter))
     }
     rules.forEachIndexed { i, rule ->
         item("names:" + rule.names) {
@@ -634,8 +643,8 @@ private fun LazyListScope.localNames(
             )
         }
     }
-    item("names-note") { Caption(LOCAL_NAMES_NOTE) }
-    privateDns?.let { host -> item("names-private-dns") { Caption(privateDnsNote(host)) } }
+    item("names-note") { InfoNote("Names here skip $APP's filter", LOCAL_NAMES_INFO, Modifier.padding(start = 24.dp, end = Gutter)) }
+    privateDns?.let { host -> item("names-private-dns") { PrivateDnsNote(host) } }
 }
 
 /** Adding a rule: its name ending, the server that answers it, and the tunnel it asks through. */

@@ -178,6 +178,41 @@ internal val BLOCKING_INFO = Info("VPN behaviour", "How Android blocking works",
 internal val SCOPE_INFO = Info("VPN behaviour", "What this doesn't cover", "Private Space and work profiles have separate VPN settings.",
     listOf("Devices on your hotspot usually need their own VPN."), "private-space-work-profile-vpn-android")
 
+internal val LAN_INFO = Info("Local & home access", "What stays reachable", "With this on, printers, casting, network drives and your router can be reached outside the VPN.",
+    listOf("Newer Android versions also need the Nearby devices permission for it."))
+internal fun blockLanLine(on: Boolean, lockdown: Boolean) = when {
+    on -> "Casting and printing may fail"
+    lockdown -> "Blocked apps: no local devices"
+    else -> blockLanSub(false, false)
+}
+internal fun blockLanInfo(on: Boolean, lockdown: Boolean) = Info("Local & home access", "Blocked apps on your Wi-Fi", blockLanSub(on, lockdown),
+    if (on) emptyList() else listOf("If you turn this on, the local network goes through $APP while an app is blocked: casting or printing may not find devices."), "local-network-media-server-vpn-android")
+
+/** Protection: what each part of the filter reaches. */
+internal val DIRECT_FILTER_INFO = Info("Protection", "Filtering Direct apps", "This covers apps on a Direct default.",
+    listOf("Filtering even one Direct app also filters Direct sites in all apps through $APP."))
+internal val FILTER_ROUTES_INFO = Info("Protection", "Where the filter runs", "On VPN routes the filter is asked inside each route's own tunnel.")
+internal val DIRECT_DNS_INFO = Info("Protection", "Direct apps outside $APP", "They use the phone's DNS, not this filter.",
+    listOf("Apps stay in $APP if Android blocking is on."))
+internal val SEEN_INFO = Info("Protection", "Apps notice the VPN", "Apps that pass through $APP can see a VPN is on.",
+    listOf("Some banking and streaming apps refuse to work then."))
+internal val KEPT_IN_INFO = Info("Protection", "Android blocking is on", "Block connections without VPN is on, so every app in this profile passes through $APP.")
+internal fun otherDnsInfo(host: String) = Info("Protection", "Private DNS for other apps", "Android can send apps outside $APP to $host.", listOf(
+    "It then applies to every app, and apps on routes skip their routes' DNS.",
+    "Tap the row to copy it and open Android settings.",
+), "private-dns-vpn-android")
+
+internal val BACKUP_INFO = Info("Backup and restore", "What a backup holds", "Your setup, in a file locked with a passphrase you choose.", listOf(
+    BACKUP_HOLDS,
+    BACKUP_LEAVES,
+    "Backups include profiles assigned to networks but omit your list of trusted networks. Restore works on this phone or another one, with the same version of $APP or a newer one.",
+))
+internal val HISTORY_INFO = Info("Statistics", "Where your history stays", "It is only on this phone, never uploaded.", listOf("Turning recording off keeps what's saved."))
+internal val UPDATE_INFO = Info("About & support", "Update check", "$APP asks unbraid.app for the latest version about once a day.", listOf(
+    "It uses your normal connection, not your VPN, so the site sees your own IP address.",
+    "If a check fails, $APP can retry after an hour.",
+))
+
 /** The browser sign-in row's line: what a tap does now. */
 internal fun tsBrowserSub(controlUrl: String?, off: Boolean, waiting: Boolean) = when {
     waiting -> "Getting the sign-in page…"
@@ -369,8 +404,8 @@ internal fun disguiseLabel(mode: String?) = when (mode) {
 }
 
 /** [rise]: the first rows' index on a page that plays the first-load reveal (the hub), or null. */
-private fun LazyListScope.group(title: String?, items: List<Item>, rise: Pair<Boolean, Int>? = null) {
-    item { if (title != null) SectionLabel(title) else Gap(16.dp) }
+private fun LazyListScope.group(title: String?, items: List<Item>, rise: Pair<Boolean, Int>? = null, info: Info? = null) {
+    item { if (title != null) SectionLabel(title, tall = info != null, trailing = info?.let { { InfoTap(it) } }) else Gap(16.dp) }
     items.forEachIndexed { i, r ->
         item {
           Rise("settings", if (rise == null) 99 else rise.second + i, rise?.first == true) {
@@ -1018,9 +1053,9 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 Page("Local & home access", back) {
                     notice(ui, notice)
                     group("This network", listOfNotNull(
-                        Item("Local network bypasses the VPN", "Printers, casting, network drives and your router stay reachable", { ui.setPrefs { it.copy(lan = !it.lan) } }, checked = prefs.lan, icon = Icons.lan) { Toggle(prefs.lan) },
+                        Item("Local network bypasses the VPN", if (prefs.lan) "On · allows local access" else "Off", { ui.setPrefs { it.copy(lan = !it.lan) } }, checked = prefs.lan, info = LAN_INFO) { Toggle(prefs.lan) },
                         // For apps on Block, where the local network bypasses the VPN: whether it is cut off for them too.
-                        Item(BLOCK_LAN, blockLanSub(prefs.blockLan, vpn.lockdown), { ui.setPrefs { it.copy(blockLan = !it.blockLan) } }, checked = prefs.blockLan, icon = Icons.block) { Toggle(prefs.blockLan) }.takeIf { prefs.lan },
+                        Item(BLOCK_LAN, blockLanLine(prefs.blockLan, vpn.lockdown), { ui.setPrefs { it.copy(blockLan = !it.blockLan) } }, checked = prefs.blockLan, info = blockLanInfo(prefs.blockLan, vpn.lockdown)) { Toggle(prefs.blockLan) }.takeIf { prefs.lan },
                         Item(
                             "Allow Nearby devices",
                             nearbyReason(setup, vpn.lockdown, settings = true),
@@ -1038,7 +1073,6 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         },
                     ))
                     wgError?.let { e -> item { Text(e, style = Type.caption, color = Ink.bad, modifier = Modifier.padding(start = 24.dp, end = Gutter, top = 8.dp)) } }
-                    caption("Reach home from anywhere through Tailscale, NetBird, or a WireGuard tunnel to your router (e.g. a FRITZ!Box).")
                 }
             }
 
@@ -1116,35 +1150,31 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     group("Where it applies", listOf(
                         Item("VPN routes", if (filter.routes) "Replaces each provider's own blocking" + (if (providers.isNotEmpty()) " (${providers.joinToString()})" else "")
                             else "Off · each route uses its provider's own DNS and blocking", { setFilter { it.copy(routes = !it.routes) } }, checked = filter.routes) { Toggle(filter.routes) },
-                        Item("Direct traffic through $APP", "Apps on a Direct default. Filtering even one Direct app also filters Direct sites in all apps through $APP.", { setFilter { it.copy(direct = !it.direct) } }, checked = filter.direct) { Toggle(filter.direct) },
-                    ))
+                        Item("Direct traffic through $APP", "Filters apps using Direct by default", { setFilter { it.copy(direct = !it.direct) } }, checked = filter.direct, info = DIRECT_FILTER_INFO) { Toggle(filter.direct) },
+                    ), info = FILTER_ROUTES_INFO.takeIf { filter.routes && !atHome })
                     group("Apps set to Direct", listOf(
-                        Item("Outside $APP", "Use the phone's DNS. Apps stay in $APP if Android blocking is on.", { setFilter { it.copy(directApps = false) } }, selected = !filter.directApps) { Radio(!filter.directApps) },
+                        Item("Outside $APP", "Uses the phone's DNS", { setFilter { it.copy(directApps = false) } }, selected = !filter.directApps) { Radio(!filter.directApps) },
                         Item("Through $APP", "Use this DNS filter. $DIRECT_RULES",
                             { setFilter { it.copy(directApps = true) } }, selected = filter.directApps) { Radio(filter.directApps) },
-                    ))
-                    caption(listOfNotNull(
-                        "On VPN routes the filter is asked inside each route's own tunnel.".takeIf { filter.routes && !atHome },
-                        "Apps that pass through can see a VPN is on, which some banking and streaming apps refuse.".takeIf { filter.directApps },
-                        if (vpn.lockdown && running) "Block connections without VPN is on, so every app in this profile passes through $APP." else "Each Direct app can be set on its own in Apps.",
-                    ).joinToString(" "))
+                    ), info = DIRECT_DNS_INFO)
+                    if (filter.directApps) note("Apps can see the VPN", SEEN_INFO)
+                    if (vpn.lockdown && running) note("Android keeps Direct apps in $APP", KEPT_IN_INFO) else caption("Each Direct app can be set on its own in Apps.")
                     filterDns.privateDns?.takeIf { !filter.directApps }?.let { host ->
-                        group(null, listOf(Item("Private DNS for apps outside $APP", "Android can send them to $host. It then applies to every app, and apps on routes skip their routes' DNS. Tap to copy it and open Android settings", {
+                        group(null, listOf(Item("Private DNS for apps outside $APP", "Would change DNS for every app", info = otherDnsInfo(host), onClick = {
                             context.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(android.content.ClipData.newPlainText("Private DNS", host))
                             start(Intent(Settings.ACTION_WIRELESS_SETTINGS))
                         }) { Icon(Icons.external, null, Modifier.size(20.dp), tint = Ink.dim) }))
                     }
                 }
-                privateDns?.let { caption(privateDnsNote(it)) }
+                privateDns?.let { item { PrivateDnsNote(it) } }
                 // The user's own local names, last: names only the home network answers.
                 group(null, listOf(Item("Local names", localNamesSummary(setup, vpn), { go("localnames") }) { Chevron() }))
-                caption("Names that only your home network can answer, like printer.lan.")
             }
 
             p == "stats" -> Page("Statistics", back) {
                 notice(ui, notice)
                 group(null, listOfNotNull(
-                    Item("Record usage statistics", "Only on this phone, never uploaded. Turning it off keeps what's saved.", { if (prefs.stats) ui.setStats(false) else dialog = "statsConsent" }, checked = prefs.stats, icon = Icons.stats) { Toggle(prefs.stats) },
+                    Item("Record usage statistics", if (prefs.stats) "On this phone only" else "History stays here when recording stops", { if (prefs.stats) ui.setStats(false) else dialog = "statsConsent" }, checked = prefs.stats, info = HISTORY_INFO) { Toggle(prefs.stats) },
                     Item("Saved history", "${"%.1f".format(statsSize / 1e6)} MB · hourly for 9 days, daily for 400 days", null).takeIf { statsSize > 0 },
                     Item("Delete saved history", "Erase everything recorded so far", { dialog = "statsDelete" }, danger = true) { Icon(Icons.deleteForever, null, Modifier.size(24.dp), tint = Ink.bad) }.takeIf { statsSize > 0 },
                 ))
@@ -1185,12 +1215,10 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             p == "backup" -> Page("Backup and restore", back) {
                 notice(ui, notice)
                 group(null, listOf(
-                    Item("Back up settings", "Save a file locked with a passphrase you choose", { ui.backup.startSave() }) { Chevron() },
-                    Item("Restore settings", "Replace this setup with one from a backup file", { ui.backup.startRestore() }) { Chevron() },
+                    Item("Back up settings", "Passphrase-locked file", { ui.backup.startSave() }) { Chevron() },
+                    Item("Restore settings", "Replaces this setup", { ui.backup.startRestore() }) { Chevron() },
                 ))
-                caption("A backup holds: ${BACKUP_HOLDS.replaceFirstChar(Char::lowercase)}")
-                caption(BACKUP_LEAVES)
-                caption("Restore works on this phone or another one, with the same version of unbraid or a newer one.")
+                note("Sign-ins aren't saved", BACKUP_INFO)
             }
 
             p == "about" -> Page("About & support", back) {
@@ -1211,10 +1239,10 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     group(null, listOfNotNull(
                         Item("Updates", line, newer?.let { { context.openUrl(app.unbraid.data.Updates.DOWNLOAD) } },
                             trailing = newer?.let { { Icon(Icons.external, null, Modifier.size(20.dp), tint = Ink.dim) } }).takeIf { updates.enabled },
-                        Item("Check for updates", "Checks unbraid.app for the latest version about once a day. If a check fails, $APP can retry after an hour.",
+                        Item("Check for updates", "About once a day",
                             { ui.setUpdateCheck(!updates.enabled) }, checked = updates.enabled) { Toggle(updates.enabled) },
                     ))
-                    caption("The check uses your normal connection, not your VPN, so the site sees your own IP address.")
+                    note("The check bypasses your VPN", UPDATE_INFO, warn = true)
                 }
                 group("Support", listOf(
                     when {

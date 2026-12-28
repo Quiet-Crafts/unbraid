@@ -327,7 +327,7 @@ class LocalNamesTailnetTextTest {
     @Test fun switchOffAndReachYourTailnetOffSaySo() {
         val route = TsDnsRoute("internal.example.net", listOf(srv("10.1.0.53", tailnet = true)))
         val switchOff = setupWith(route, tailnetDns = false)
-        assertEquals("Set by your tailnet's admin. Read here, changed in Tailscale", tailnetSwitchSub(switchOff))
+        assertEquals("Set by your tailnet's admin, in Tailscale", tailnetSwitchSub(switchOff))
         assertEquals("Not used: the switch is off", tailnetRuleLine(route, switchOff, on))
 
         val reachOff = setupWith(route, tailscale = false, tailnetDns = true)

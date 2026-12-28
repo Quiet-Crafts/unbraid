@@ -682,11 +682,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                 }
                 privateDns?.let { host ->
                     item(key = "privateDns") {
-                        Text(
-                            privateDnsNote(host),
-                            style = Type.caption, color = Ink.accent,
-                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp).tap({ openSettings(Settings.ACTION_WIRELESS_SETTINGS) }),
-                        )
+                        PrivateDnsNote(host, Modifier.tap({ openSettings(Settings.ACTION_WIRELESS_SETTINGS) }))
                     }
                 }
                 // A switch the engine couldn't run: the last profile is back, said once, with Try again.
