@@ -169,6 +169,15 @@ internal val HEADSCALE_INFO = Info("Tailscale", "Using Headscale", "Change the s
 internal val SUBNETS_INFO = Info("Tailscale", "Home subnets", "These are the private ranges your Tailscale subnet router advertises.",
     listOf("They don't change your internet exit."))
 
+/** VPN behaviour: what Android's two switches do, and what no VPN on this phone covers. */
+internal val BLOCKING_INFO = Info("VPN behaviour", "How Android blocking works", "Without blocking, apps can use your normal connection. Android decides both switches; $APP can only open their page.", listOf(
+    "It happens before you first connect, while $APP is paused, and if $APP stops.",
+    LEAK_TRADEOFF,
+    "Direct apps stay in $APP when blocking is on or you filter their DNS. $DIRECT_RULES",
+), "vpn-kill-switch-android")
+internal val SCOPE_INFO = Info("VPN behaviour", "What this doesn't cover", "Private Space and work profiles have separate VPN settings.",
+    listOf("Devices on your hotspot usually need their own VPN."), "private-space-work-profile-vpn-android")
+
 /** The browser sign-in row's line: what a tap does now. */
 internal fun tsBrowserSub(controlUrl: String?, off: Boolean, waiting: Boolean) = when {
     waiting -> "Getting the sign-in page…"
@@ -1077,15 +1086,16 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                             Text("LEAK-PROOF", style = Type.overline, color = Ink.dim)
                             Text(if (!running) "CONNECT TO CHECK" else "$done OF 2", style = Type.code, color = if (!running) Ink.dim else if (done == 2) Ink.good else Ink.accent)
                         }
-                        Text("Two switches in Android keep apps offline whenever $APP isn't running. Android decides both; $APP can only open its page." + if (setup.usesProxy) " A proxy server can't be used with the second one." else "", style = Type.body.copy(fontWeight = FontWeight.Normal), color = Ink.text)
-                        FlagRow(Icons.power, "Always-on VPN", "Starts $APP when the phone starts", vpn.alwaysOn.takeIf { running })
-                        FlagRow(Icons.block, "Block connections without VPN", "Apps can't go online without $APP", vpn.lockdown.takeIf { running })
-                        Text(VPN_SCOPE, style = Type.sub, color = Ink.dim)
+                        Text(if (setup.usesProxy) "Android blocking stops local proxy routes" else "Set in Android", style = Type.body.copy(fontWeight = FontWeight.Normal), color = Ink.text)
+                        FlagRow(Icons.power, "Always-on VPN", "Starts with the phone", vpn.alwaysOn.takeIf { running })
+                        FlagRow(Icons.block, "Block connections without VPN", "If on: no internet without $APP", vpn.lockdown.takeIf { running })
+                        InfoNote("Not for Private Space or work apps", SCOPE_INFO)
                         Primary("Open Android VPN settings", vpnSettings)
                     }
                 }
-                caption((if (running) "" else "Connect to see how they're set. ") + "Blocking off: before the first connect, while paused and if $APP stops, apps use your normal connection. $LEAK_TRADEOFF Direct apps stay in $APP when blocking is on or you filter their DNS. $DIRECT_RULES")
-                group("Ping", listOf(Item(DIRECT_PING, directPingSub(prefs.directPing), { ui.setPrefs { it.copy(directPing = !it.directPing) } }, checked = prefs.directPing, icon = Icons.direct) { Toggle(prefs.directPing) }))
+                val blocks = vpn.phase == Phase.On && vpn.lockdown // only Android's own word counts, and paused it says nothing
+                note(if (blocks) "Blocking is on" else "Apps can bypass the VPN", BLOCKING_INFO, warn = !blocks)
+                group("Ping", listOf(Item(DIRECT_PING, directPingSub(prefs.directPing), { ui.setPrefs { it.copy(directPing = !it.directPing) } }, checked = prefs.directPing, info = directPingInfo(prefs.directPing)) { Toggle(prefs.directPing) }))
             }
 
             p == "dns" -> Page("Protection", back) {

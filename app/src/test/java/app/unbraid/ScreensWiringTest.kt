@@ -174,6 +174,15 @@ class ScreensWiringTest {
         assertTrue("let { (line, info) -> if (info == null) caption(line) else note(line, info) }" in src("ui/SettingsScreen.kt"))
     }
 
+    /** VPN behaviour warns until Android itself says that blocking is on. */
+    @Test fun appsCanBypassTheVpnUntilAndroidSaysOtherwise() {
+        val page = src("ui/SettingsScreen.kt").substringAfter("p == \"behaviour\" -> ").substringBefore("p == \"dns\" -> ")
+        assertTrue("val blocks = vpn.phase == Phase.On && vpn.lockdown" in page)
+        assertTrue("note(if (blocks) \"Blocking is on\" else \"Apps can bypass the VPN\", BLOCKING_INFO, warn = !blocks)" in page)
+        assertTrue("if (setup.usesProxy) \"Android blocking stops local proxy routes\" else \"Set in Android\"" in page)
+        assertTrue("info = directPingInfo(prefs.directPing)" in page)
+    }
+
     @Test fun rotatingKeepsTheProtonQuestionButNotWhatWasTyped() {
         val dialog = src("ui/ProtonDirectDialog.kt")
         for (field in listOf("username", "password", "code")) assertTrue(dialog.contains("var $field by remember {"))

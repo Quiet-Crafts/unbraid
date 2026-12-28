@@ -673,10 +673,20 @@ class ScreenTextTest {
 
     /** Ping on the normal connection says what it gives away and that Block still holds, without dashes. */
     @Test fun thePingSettingSaysWhatItGivesAway() {
-        val on = directPingSub(true)
-        assertTrue(on.contains("real address") && on.contains("Block"))
-        assertTrue(directPingSub(false).startsWith("Off"))
-        assertFalse(listOf(on, directPingSub(false)).any { it.contains('–') || it.contains('—') })
+        assertEquals("On · may show your IP", directPingSub(true))
+        assertEquals("Off · may block internet ping", directPingSub(false))
+        val (on, off) = listOf(true, false).map { with(app.unbraid.ui.directPingInfo(it)) { "$lead ${points.joinToString(" ")}" } }
+        for (fact in listOf("normal connection", "real IP address", "looked up outside the VPN", "Block")) assertTrue(fact, fact in on)
+        for (fact in listOf("ping to the internet is refused", "home devices still answer while no app is blocked", "Blocking any app also blocks local pings")) assertTrue(fact, fact in off)
+        assertFalse((on + off).any { it == '–' || it == '—' })
+    }
+
+    /** Whatever is short on VPN behaviour, the sheet still says who loses internet, and when apps go out unprotected. */
+    @Test fun theBlockingSheetKeepsEveryWarning() {
+        val all = with(app.unbraid.ui.BLOCKING_INFO) { "$lead ${points.joinToString(" ")}" }
+        for (fact in listOf("Without blocking, apps can use your normal connection", "before you first connect", "is paused", "if unbraid stops", "including Direct apps, loses internet whenever unbraid is paused or off",
+            "Direct apps stay in unbraid", "Website and local rules can override Direct", "can only open their page")) assertTrue(fact, fact in all)
+        assertTrue("Devices on your hotspot" in app.unbraid.ui.SCOPE_INFO.points.single())
     }
 
     /** "From your tailnet" texts say what happens without dashes. */

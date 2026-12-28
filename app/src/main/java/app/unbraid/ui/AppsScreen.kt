@@ -117,9 +117,16 @@ internal fun blockLanSub(on: Boolean, lockdown: Boolean) = when {
 
 /** Ping while an app is on a VPN: whether it goes out on the phone's own connection, and what each position costs. */
 internal const val DIRECT_PING = "Ping over your normal connection"
-internal fun directPingSub(on: Boolean) =
-    if (on) "When Direct is the default, ping goes out on your normal connection. If an app on a VPN pings (some games do), the server sees your real address, and a name it pings is looked up outside the VPN. Ping stays blocked while an app is on Block."
-    else "Off · when Direct is the default and an app is on a VPN, ping to the internet is refused. Your router and home devices still answer."
+internal fun directPingSub(on: Boolean) = if (on) "On · may show your IP" else "Off · may block internet ping"
+internal fun directPingInfo(on: Boolean) =
+    if (on) Info("VPN behaviour", "Ping can show your address", "When Direct is the default, ping goes out on your normal connection.", listOf(
+        "If an app on a VPN pings, as some games do, the server sees your real IP address.",
+        "A name it pings is looked up outside the VPN.",
+        "Ping stays blocked while an app is on Block.",
+    )) else Info("VPN behaviour", "When ping is blocked", "When Direct is the default and an app is on a VPN, ping to the internet is refused.", listOf(
+        "Your router and home devices still answer while no app is blocked.",
+        "Blocking any app also blocks local pings that pass through $APP.",
+    ))
 
 /**
  * The Apps list when nothing shows: why, and the one action that brings apps back ("Show system apps" or "Show all"),
