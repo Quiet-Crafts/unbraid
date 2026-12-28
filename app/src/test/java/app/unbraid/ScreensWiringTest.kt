@@ -197,6 +197,14 @@ class ScreensWiringTest {
         assertTrue("item(\"sites-note\") { InfoNote(sitesLine(outside), sitesInfo(outside), Modifier.padding(start = 24.dp, end = Gutter), warn = true) }" in src("ui/Websites.kt"))
     }
 
+    /** Another exit node takes the apps on its route along for a speed test: said in full, as are the test's own effects. */
+    @Test fun aSpeedTestSaysWhatItMoves() {
+        val stats = src("ui/StatsScreen.kt")
+        for (part in listOf("if (!done && !node) InfoNote(\"Real data, about 20 seconds\"", "Tailscale switches to \${ex?.name} for the test, then back.", "\"VPN restarts for the test\"",
+            "Nothing runs until every route has a server or you decide.")) assertTrue(part, part in stats)
+        assertTrue("EARLIER_INFO, Modifier.padding(start = 24.dp, end = Gutter), warn = true)" in src("ui/SignInScreen.kt"))
+    }
+
     @Test fun rotatingKeepsTheProtonQuestionButNotWhatWasTyped() {
         val dialog = src("ui/ProtonDirectDialog.kt")
         for (field in listOf("username", "password", "code")) assertTrue(dialog.contains("var $field by remember {"))

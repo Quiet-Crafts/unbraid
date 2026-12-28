@@ -202,6 +202,7 @@ internal fun otherDnsInfo(host: String) = Info("Protection", "Private DNS for ot
     "Tap the row to copy it and open Android settings.",
 ), "private-dns-vpn-android")
 
+internal val EXITS_INFO = Info("Providers & servers", "Where exit nodes are", "Tailscale and NetBird exit nodes are on their own pages in Settings.")
 internal val BACKUP_INFO = Info("Backup and restore", "What a backup holds", "Your setup, in a file locked with a passphrase you choose.", listOf(
     BACKUP_HOLDS,
     BACKUP_LEAVES,
@@ -439,7 +440,7 @@ private fun LazyListScope.note(line: String, info: Info, warn: Boolean = false) 
  */
 private fun LazyListScope.advanced(open: Boolean, toggle: () -> Unit, summary: String, rows: List<Item>) {
     if (rows.isEmpty()) return
-    group(null, listOf(Item("Advanced settings", if (open) "For when something doesn't work. A wrong choice can stop connections" else summary, toggle, icon = Icons.sliders, state = if (open) "Expanded" else "Collapsed") {
+    group(null, listOf(Item("Advanced settings", if (open) "Only if something fails. A wrong choice can cut you off" else summary, toggle, icon = Icons.sliders, state = if (open) "Expanded" else "Collapsed") {
         val turn by androidx.compose.animation.core.animateFloatAsState(if (open) 180f else 0f, androidx.compose.material3.MaterialTheme.motionScheme.fastSpatialSpec(), label = "advanced")
         Icon(Icons.expand, null, Modifier.size(24.dp).rotate(turn), tint = Ink.dim)
     }) + if (open) rows else emptyList())
@@ -742,7 +743,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                             Gap(8.dp); Chevron()
                         }
                     }
-                }.ifEmpty { listOf(Item("No provider yet", "Sign in to one with Add connection", null)) })
+                }.ifEmpty { listOf(Item("No provider yet", "Sign in to one with Add connection", null)) }, info = EXITS_INFO)
                 val (proxies, own) = setup.servers.partition { it.socks5 != null }
                 if (proxies.isNotEmpty()) group("Proxy servers", proxies.map { sv ->
                     val n = setup.routes.count { it.own == sv.id }
@@ -757,7 +758,6 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 })
                 item { Box(Modifier.padding(horizontal = Gutter, vertical = 16.dp)) { Tonal("Add connection", Icons.add) { importer.error = null; dialog = "add" } } }
                 importer.error?.let { e -> item { Text(e, style = Type.caption, color = Ink.bad, modifier = Modifier.padding(start = 24.dp, end = Gutter)) } }
-                caption("Tailscale and NetBird exit nodes are on their own pages in Settings.")
             }
 
             p.startsWith("proxy:") -> {
@@ -817,7 +817,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         icon = Icons.dns,
                     ) { Chevron() }))
                     if (proton != null) group(null, listOf(Item("Use third-party server list",
-                        if (useCatalogue) "From Gluetun · turning this off may block routes that use it" else "Pick Proton servers with one WireGuard key",
+                        if (useCatalogue) "From Gluetun · off may block routes" else "Pick Proton servers with one WireGuard key",
                         { if (useCatalogue) ui.setProtonCatalogue(proton, acc, false) else confirmCatalogue = true },
                         checked = useCatalogue, icon = Icons.dns) { Toggle(useCatalogue) }))
                     notice(ui, notice)

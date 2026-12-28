@@ -38,6 +38,11 @@ internal fun wifiCallingSummary(names: List<String>) = when (names.size) {
     else -> "${names.size} servers added"
 }
 
+internal val CARRIER_INFO = Info("Wi-Fi Calling", "Carrier server name", "Wi-Fi Calling needs the real address of your carrier's server. unbraid already recognises most carriers.", listOf(
+    "Only add a name if Wi-Fi Calling stops working with unbraid on.",
+    "Ask your carrier for its Wi-Fi Calling server name, also called ePDG.",
+))
+
 /** Settings › Wi-Fi Calling: the carrier servers the user added by name, one row each (a tap edits it). */
 @Composable
 internal fun WifiCallingPage(ui: Ui, setup: Setup, tsSuffix: String?, onBack: () -> Unit) {
@@ -47,9 +52,8 @@ internal fun WifiCallingPage(ui: Ui, setup: Setup, tsSuffix: String?, onBack: ()
     val full = names.size >= CallingNames.MAX
     val rows = names.size + if (full) 0 else 1
     Page("Wi-Fi Calling", onBack) {
-        item("intro") { Note("Wi-Fi Calling needs the real address of your carrier's server. unbraid already recognises most carriers.") }
         item("label") { SectionLabel("Your server names") }
-        item("help") { Note("Only add a name if Wi-Fi Calling stops working with unbraid on. Ask your carrier for its Wi-Fi Calling server name, also called ePDG.") }
+        item("help") { InfoNote("Only if Wi-Fi Calling fails", CARRIER_INFO, Modifier.padding(start = 24.dp, end = Gutter, bottom = 4.dp)) }
         names.forEachIndexed { i, name ->
             item("name:$name") {
                 val held = CallingNames.held(name, setup, tsSuffix)

@@ -663,7 +663,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
             ) {
                 if (news) item(key = "update") {
                     val release = updates.latest!!
-                    AskCard("Update", "Version ${release.versionName} is out", "Download it from GitHub and install it over this one. Your settings stay.", { ui.dismissUpdate(release.versionCode) }, "Dismiss") {
+                    AskCard("Update", "Version ${release.versionName} is out", "Install it from GitHub over this one. Your settings stay.", { ui.dismissUpdate(release.versionCode) }, "Dismiss") {
                         Primary("Download", { context.openUrl(Updates.DOWNLOAD) })
                     }
                 } else if (support) item(key = "support") {
@@ -788,7 +788,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                 }
                 // Nothing set apart yet: say what that means instead of leaving the page empty.
                 if (!hideApps && shown.apps.values.all { it == shown.defaultRoute } && sitesBy.isEmpty() && shown.defaultRoute.isNotEmpty()) item(key = "allDefault") {
-                    Text("All apps use the default route. Tap + to send some apps through another route.", style = Type.sub, color = Ink.dim, modifier = Modifier.padding(start = 24.dp, end = Gutter, top = 12.dp))
+                    Text("Tap + to split apps", style = Type.sub, color = Ink.dim, modifier = Modifier.padding(start = 24.dp, end = Gutter, top = 12.dp))
                 }
                 // One home is one row; with both, Tailscale's row and the Home tunnel's are drawn one under the other.
                 val homes = homeRows(setup.home)
@@ -809,10 +809,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                     }
                 }
                 if (setup.activeRoutes.count { !it.imported && it.loc.provider == "nord" } > 6) item(key = "note") {
-                    Text(
-                        "Nord allows 10 connections per account; each active location uses one.",
-                        style = Type.caption, color = Ink.dim, modifier = Modifier.padding(start = 24.dp, end = Gutter, top = 12.dp),
-                    )
+                    InfoNote("Nord: 10 connections at most", NORD_INFO, Modifier.padding(start = 24.dp, end = Gutter))
                 }
                 if (fabEnd == 0) item(key = "fabSpace") { Spacer(Modifier.height(88.dp)) }
             }
@@ -982,6 +979,8 @@ internal fun Notice(
 }
 
 /** A card on Routes that asks or tells one thing: [buttons] under the text, [onClose] puts it away. */
+internal val NORD_INFO = Info("Routes", "Nord's limit", "Nord allows 10 connections per account; each active location uses one.")
+
 @Composable
 private fun AskCard(overline: String, title: String, text: String, onClose: () -> Unit, closeLabel: String, footer: String? = null, buttons: @Composable () -> Unit) = Column(
     Modifier.padding(horizontal = Gutter, vertical = 8.dp).fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Ink.surface)

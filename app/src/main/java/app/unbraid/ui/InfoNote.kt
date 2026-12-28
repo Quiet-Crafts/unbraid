@@ -43,8 +43,8 @@ private fun infoSheet(info: Info): () -> Unit {
 
 /** A few words with ⓘ, which TalkBack reads as the sheet's title; [warn] adds the triangle. [line] may follow the state shown. */
 @Composable
-internal fun InfoNote(line: String, info: Info, modifier: Modifier = Modifier, warn: Boolean = false) =
-    Row(modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+internal fun InfoNote(line: String, info: Info, modifier: Modifier = Modifier, warn: Boolean = false, side: Alignment.Horizontal = Alignment.Start) =
+    Row(modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, side), Alignment.CenterVertically) {
         if (warn) Icon(WifiIcons.warning, null, Modifier.size(20.dp), tint = Ink.accent)
         Text(line, Modifier.weight(1f, fill = false), style = Type.caption, color = if (warn) Ink.text else Ink.dim)
         InfoTap(info)

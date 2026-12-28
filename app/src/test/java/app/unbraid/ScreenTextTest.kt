@@ -767,11 +767,23 @@ class ShortNotesTest {
         assertTrue(blockNote(BLOCK_NOTE, true, app.unbraid.data.Prefs(blockLan = false), false).contains("Some local addresses may bypass this block. Some Tailscale devices may still connect."))
     }
 
+    @Test fun statsSpeedTestAndCallingSheetsKeepEveryFact() {
+        holds(COUNT_INFO, "passes through unbraid", "unless connections without VPN are blocked or they pass through for the Protection filter", "follow a Direct default route are counted", "Flows")
+        holds(FASTEST_INFO, "fastest speed test in this period", "measured apart")
+        holds(TEST_INFO, "M-Lab", "in the route's country, or a nearby one", "Ten seconds each way, with real data")
+        holds(TOGETHER_INFO, "finds a test server for every route", "all upload together: ten seconds each", "At most 10 routes", "VPN restarts for a moment before and after")
+        holds(CARRIER_INFO, "real address of your carrier's server", "already recognises most carriers", "stops working with unbraid on", "ePDG")
+        holds(NORD_INFO, "10 connections per account", "each active location uses one")
+        holds(EARLIER_INFO, "offline until you sign in again or choose other routes")
+        holds(EXITS_INFO, "on their own pages in Settings")
+    }
+
     /** A sheet is short, without dashes, and names a guide by its page. */
     @Test fun everySheetIsShort() {
         for (i in listOf(NB_INFO, NB_LINK_INFO, TS_PAGE_INFO, HEADSCALE_INFO, SUBNETS_INFO, BLOCKING_INFO, SCOPE_INFO, LAN_INFO, blockLanInfo(true, true), DIRECT_FILTER_INFO,
             FILTER_ROUTES_INFO, DIRECT_DNS_INFO, SEEN_INFO, KEPT_IN_INFO, otherDnsInfo("h"), BACKUP_INFO, HISTORY_INFO, UPDATE_INFO, LOCAL_NAMES_INFO, NAMES_INFO, privateDnsInfo("h"),
-            directPingInfo(true), directPingInfo(false), inboundInfo(null), sitesInfo(true), PORT_INFO)) {
+            directPingInfo(true), directPingInfo(false), inboundInfo(null), sitesInfo(true), PORT_INFO,
+            COUNT_INFO, FASTEST_INFO, TEST_INFO, TOGETHER_INFO, CARRIER_INFO, NORD_INFO, EARLIER_INFO, EXITS_INFO)) {
             assertTrue(i.title, i.points.size <= 3)
             assertFalse(i.title, (i.title + i.all()).any { it == '–' || it == '—' })
             i.learnMore?.let { assertTrue(it, Regex("[a-z0-9]+(-[a-z0-9]+)+").matches(it)) }

@@ -78,6 +78,8 @@ fun SignInScreen(ui: Ui, importFor: String = "", onImported: (() -> Unit)? = nul
  */
 internal fun importTarget(picker: String?, s: app.unbraid.data.Setup) = picker?.takeIf { it.startsWith("app:") || s.route(it) != null } ?: ""
 
+internal val EARLIER_INFO = Info("Sign in", "Your earlier routes", "They stay. While unbraid is connected, apps on them are offline until you sign in again or choose other routes for them.")
+
 private class Other(val title: String, val sub: String, val go: () -> Unit)
 
 /** Only the first sign-in has a shortcut. Its row comes before the providers, after any notice and scrolling title. */
@@ -142,7 +144,7 @@ private fun Choose(ui: Ui, importFor: String, proxy: (() -> Unit)?, onImported: 
         itemsIndexed(other) { i, o -> GroupRow(i, other.size, o.title, o.sub, onClick = o.go, trailing = { Chevron() }) }
         // Signed out of every provider: routes set up before stay (their apps wait offline), nothing moves them by itself.
         if (onClose == null && !setup.untouched && setup.routes.any { !it.imported }) item {
-            Caption("Your earlier routes stay. Apps on them are offline until you sign in again or choose other routes for them.")
+            InfoNote("Your earlier routes need a sign-in", EARLIER_INFO, Modifier.padding(start = 24.dp, end = Gutter), warn = true)
         }
         importer.error?.let { e -> item { Caption(e, color = Ink.bad) } }
         // For people without an account: the website lists providers (its links are marked when they may earn a commission).
@@ -330,8 +332,8 @@ private fun Form(ui: Ui, provider: Provider, onClose: (() -> Unit)?, back: () ->
                     onClick = { if (!busy) { if (useCatalogue) useCatalogue = false else confirmCatalogue = true } },
                     checked = useCatalogue, trailing = { Toggle(useCatalogue, enabled = !busy) })
                 val help = when {
-                    direct != null -> "Load the whole Proton .conf file to keep its settings, or paste its private key to use the defaults."
-                    proton && useCatalogue -> "Load a config from Proton or paste its WireGuard private key."
+                    direct != null -> "A whole .conf file keeps its settings; a key alone uses the defaults."
+                    proton && useCatalogue -> "Proton config or its WireGuard private key."
                     else -> provider.help
                 }
                 Text(

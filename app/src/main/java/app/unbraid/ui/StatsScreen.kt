@@ -721,7 +721,7 @@ private fun Usage(v: View, p: Period, periodPicker: LazyListScope.() -> Unit, go
             }
         })
     }
-    item(key = "note") { Caption("Data that passes through unbraid. Apps you set to Direct skip it and aren't counted, unless connections without VPN are blocked or they pass through for the Protection filter. Apps that follow a Direct default route are counted. By route and app: Flows.") }
+    item(key = "note") { InfoNote("Direct apps often not counted", COUNT_INFO, Modifier.padding(start = 24.dp, end = Gutter)) }
     item(key = "links") { Row(Modifier.padding(start = Gutter, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { LinkButton(Icons.flows, "Flows") { go("flows") }; LinkButton(Icons.tunnel, "Routes") { go("tunnels") } } }
 }
 
@@ -1039,7 +1039,7 @@ private fun Tunnels(v: View, p: Period, periodPicker: LazyListScope.() -> Unit, 
                 })
             }
         }
-        item(key = "note") { Caption("Each route's fastest speed test in this period. Download (↓) and upload (↑) are measured apart.") }
+        item(key = "note") { InfoNote("Fastest test per route", FASTEST_INFO, Modifier.padding(start = 24.dp, end = Gutter)) }
         item(key = "speed") { Row(Modifier.padding(start = Gutter, top = 12.dp)) { LinkButton(Icons.speed, "Speed test") { go("speed") } } }
     }
 }
@@ -1272,12 +1272,12 @@ private fun Speed(ui: Ui, v: View, go: (String?) -> Unit, from: String? = null) 
                         return@Column
                     }
                     if (done) TestServer(r.server, ex, server)
-                    Text(
+                    if (!done && !node) InfoNote("Real data, about 20 seconds", TEST_INFO, Modifier.padding(horizontal = 24.dp, vertical = 4.dp), side = Alignment.CenterHorizontally)
+                    else Text(
                         when {
                             done -> if (setup.prefs.stats) "Test complete · saved with your statistics" else "Test complete · not saved: statistics are off"
-                            node -> "Tailscale switches to ${ex?.name} for the test, then back." + (if (vpn.tsRouting?.exit != null) " Apps on your Tailscale route use it meanwhile." else "") +
+                            else -> "Tailscale switches to ${ex?.name} for the test, then back." + (if (vpn.tsRouting?.exit != null) " Apps on your Tailscale route use it meanwhile." else "") +
                                 " Tested with M-Lab, about 20 seconds of real data."
-                            else -> "Tested with M-Lab on a server in the route's country, or a nearby one: ten seconds each way, real data."
                         },
                         style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp), textAlign = TextAlign.Center,
                     )
@@ -1288,6 +1288,20 @@ private fun Speed(ui: Ui, v: View, go: (String?) -> Unit, from: String? = null) 
         }
     }
 }
+
+/** Statistics and the speed tests: what a few words on the page stand for. */
+internal val COUNT_INFO = Info("Stats", "What is counted", "Only data that passes through $APP is counted.", listOf(
+    "Apps you set to Direct are left out, unless connections without VPN are blocked or they pass through for the Protection filter.",
+    "Apps that follow a Direct default route are counted.",
+    "See Flows for each route and app.",
+))
+internal val FASTEST_INFO = Info("Stats", "What this shows", "Each route's fastest speed test in this period. Download (↓) and upload (↑) are measured apart.")
+internal val TEST_INFO = Info("Speed test", "How the test works", "Tested with M-Lab on a server in the route's country, or a nearby one.", listOf("Ten seconds each way, with real data."))
+internal val TOGETHER_INFO = Info("Speed test", "Testing together", "GO first finds a test server for every route.", listOf(
+    "Then all download together, then all upload together: ten seconds each.",
+    "At most ${SpeedTest.MAX_TOGETHER} routes run together.",
+    "A route not in use yet connects just for the test: the VPN then restarts for a moment before and after.",
+))
 
 /** The screen stopped or went away: a real leave cancels a running test, a recreation for a new configuration does not. */
 internal fun leavesPage(changingConfigurations: Boolean) = !changingConfigurations
@@ -1492,16 +1506,17 @@ private fun SpeedAll(v: View, exits: List<Ex>, nodes: List<Ex>, setup: app.unbra
                         if (Unbraid.store.mlabConsent) begin() else asking = true
                     }
                 }
-                Text(
-                    when {
-                        working -> "No test data is sent yet. Nothing runs until every route has a server or you decide."
-                        picked.size < 2 -> "Tick at least two routes."
-                        else -> "GO first finds a test server for every route. Then all download together, then all upload together: ten seconds each." +
-                            (if (picked.size > SpeedTest.MAX_TOGETHER || (picked.size == SpeedTest.MAX_TOGETHER && exits.size > SpeedTest.MAX_TOGETHER)) " At most ${SpeedTest.MAX_TOGETHER} routes run together: untick one to pick another." else "") +
-                            (if (picked.any { p -> setup.activeRoutes.none { it.id == p.id } }) " Routes without apps connect just for the test, so the VPN restarts for a moment before and after." else "")
-                    },
+                val ready = !working && picked.size >= 2
+                if (ready) InfoNote("Finds the servers first", TOGETHER_INFO, Modifier.padding(horizontal = 24.dp, vertical = 4.dp), side = Alignment.CenterHorizontally)
+                listOfNotNull(
+                    "No test data is sent yet. Nothing runs until every route has a server or you decide.".takeIf { working },
+                    "Tick at least two routes.".takeIf { !working && !ready },
+                    "${SpeedTest.MAX_TOGETHER} routes at most: untick one".takeIf { ready && (picked.size > SpeedTest.MAX_TOGETHER || (picked.size == SpeedTest.MAX_TOGETHER && exits.size > SpeedTest.MAX_TOGETHER)) },
+                    "VPN restarts for the test".takeIf { ready && picked.any { p -> setup.activeRoutes.none { it.id == p.id } } },
+                ).takeIf { it.isNotEmpty() }?.let { lines -> Text(
+                    lines.joinToString("\n"),
                     style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp), textAlign = TextAlign.Center,
-                )
+                ) }
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (working) Secondary("Cancel", { SpeedTest.cancel() }, color = Ink.text)
                     else LinkButton(Icons.history, "History", history)
