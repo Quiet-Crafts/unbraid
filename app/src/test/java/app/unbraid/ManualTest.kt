@@ -75,7 +75,7 @@ class ManualTest {
 
     private fun servers(text: String, saved: List<OwnServer>) = Manual.parseServers(text, saved).also { lines ->
         for (s in saved + lines.mapNotNull { it.server }) {
-            if (!s.keyless) assertEquals(s.copy(id = ""), Manual.parseServer(Manual.serverLink(s)))
+            if (!s.keyless && s.ss == null) assertEquals(s.copy(id = ""), Manual.parseServer(Manual.serverLink(s)))
         }
     }
 
@@ -427,10 +427,27 @@ class ManualTest {
     @Test fun rowsThatAreNotServersHereSayWhatToDo() {
         val good = "trojan://test@server.test:443"
         val note = "trojan://1@18.32--2026.12.27.time:1832?sni=fake_ip_for_sub_link&security=tls#name%20%E2%8F%B3%203.1%2F50GB"
-        val rows = servers("$note\nss://aes-256-gcm:pw@a.example:443\nwireguard://key@a.example:51820\nwg://key@a.example:51820\nother://a\n$good", emptyList())
+        val rows = servers("$note\nss://aes-256-cfb:pw@a.example:443\nwireguard://key@a.example:51820\nwg://key@a.example:51820\nother://a\n$good", emptyList())
         assertEquals(listOf("Hiddify's note about your plan, not a server", "Import this Shadowsocks link on its own",
             "Import this server's .conf file", "Import this server's .conf file",
             "Expected a VLESS, Trojan, VMess, Hysteria2 or AnyTLS link", null), rows.map { it.problem })
+    }
+
+    @Test fun shadowsocksLinksInAListReadLikeTheOthers() {
+        val ss = "ss://aes-256-gcm:pw@a.example:443"
+        val saved = OwnServer("s", ss = Manual.parseSs("ss://aes-256-gcm:pw@b.example:443#Old"))
+        val rows = servers("\uFEFF$ss#Home\ntrojan://test@server.test:443#Home\n$ss#Again\nss://aes-256-gcm:pw@b.example:443\nss://aes-256-gcm:pw@a.example", listOf(saved))
+        assertEquals(listOf(null, null, "Same as line 1", "Already saved", "The link has an invalid port"), rows.map { it.problem })
+        assertEquals(listOf("Home", "Home 2", "Again", "b.example", null), rows.map { it.server?.name })
+        assertEquals("a.example", rows.first().server?.ss?.server)
+    }
+
+    @Test fun aShadowsocksServerIsSavedUnderAHostItsOwnLinkCanCarry() {
+        val p = Manual.parseSs("ss://aes-256-gcm:pw@münchen.example:443#Home")
+        assertEquals("xn--mnchen-3ya.example", p.server)
+        assertEquals(p, Manual.parseSs(Manual.serverLink(OwnServer("s", ss = p))))
+        assertEquals("2001:db8::1", Manual.parseSs("ss://aes-256-gcm:pw@[2001:db8::1]:443").server)
+        assertTrue(Manual.isSsLink("\uFEFFss://aes-256-gcm:pw@a.example:443\n"))
     }
 
     @Test fun atMostFiftyNonblankLinesAreAcceptedTogether() {

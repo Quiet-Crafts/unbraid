@@ -151,7 +151,6 @@ class ImportDraft {
 
     /** Compare only the server details a backup keeps. The name is editable and starts out as the old one. */
     internal fun accepts(saved: OwnServer?, next: OwnServer): Boolean {
-        fun SsProfile.address() = if (':' in server) "[$server]:$port" else "$server:$port"
         val change = when {
             saved?.wg != null && next.wg != null -> {
                 val old = saved.wg
@@ -166,9 +165,9 @@ class ImportDraft {
                         if (key) "\nSaved public key: ${Backup.label(old.publicKey, "unknown", 64)}\nNew public key: ${new.publicKey}" else ""
                 }
             }
-            saved?.ss != null && next.ss != null && saved.ss.address() != next.ss.address() ->
+            saved?.ss != null && next.ss != null && saved.ss.address != next.ss.address ->
                 "The Shadowsocks address changed for “${Backup.label(saved.name, "this server")}”.\n" +
-                    "Saved: ${Backup.safe(saved.ss.address(), 261)}\nNew: ${next.ss.address()}"
+                    "Saved: ${Backup.safe(saved.ss.address, 261)}\nNew: ${next.ss.address}"
             saved?.ovpn != null && next.ovpn != null -> {
                 val hosts = Manual.ovpnHosts(next.ovpn).distinct().joinToString { Backup.label(it, "unknown", 253) }
                 "The backup kept only the OpenVPN name “${Backup.label(saved.name, "this server")}”. Check the address before importing.\nNew: $hosts"
@@ -232,7 +231,7 @@ internal fun Setup.serversToImport(incoming: List<OwnServer>): List<OwnServer> {
     val taken = servers.toMutableList()
     val keys by lazy { Manual.relayKeys(servers) }
     return incoming.map { server ->
-        server.relay?.let { require(keys.add(Compiler.relayKey(it))) { "That server link is already saved" } }
+        if (incoming.size > 1 || server.relay != null) Manual.linkKey(server)?.let { require(keys.add(it)) { "That server link is already saved" } }
         importedServer(newServerId(taken), server).also { taken += it }
     }
 }
@@ -427,9 +426,9 @@ class Importer(
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Column(Modifier.weight(1f)) {
-                            val relay = line.server?.relay
-                            Text("Line ${line.number}" + if (relay == null) "" else " · ${relay.label}", style = Type.body, color = Ink.text)
-                            if (relay != null) Text("${relay.kind} · ${relay.address}", style = Type.caption)
+                            val server = line.server
+                            Text("Line ${line.number}" + if (server == null) "" else " · ${server.name}", style = Type.body, color = Ink.text)
+                            if (server != null) Text("${server.kind} · ${server.relay?.address ?: server.ss?.address}", style = Type.caption)
                             line.problem?.let { Text(it, style = Type.sub) }
                         }
                         Checkbox(checked, null, enabled = enabled, colors = CheckboxDefaults.colors(

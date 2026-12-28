@@ -168,6 +168,7 @@ data class RelayProfile(
 @Serializable
 data class SsProfile(val name: String, val server: String, val port: Int, val method: String, val password: String, val plugin: String? = null, val pluginOpts: String? = null) {
     val label get() = if (Manual.hasLink(name) || Manual.nameHolds(name, listOf(password))) "Shadowsocks" else name
+    val address get() = if (':' in server) "[$server]:$port" else "$server:$port"
 }
 
 /** A TCP proxy owned by a signed Android app on this phone. Trust in the local listener never transfers in a backup. */

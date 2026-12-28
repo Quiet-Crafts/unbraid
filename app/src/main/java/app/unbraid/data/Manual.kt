@@ -590,14 +590,16 @@ object Manual {
     }.getOrNull()
 
     /** Parses a SIP002 (`ss://base64(method:password)@host:port/?plugin=…#name`, or with plain userinfo) or legacy `ss://base64(method:password@host:port)#name` link. */
-    fun parseSs(link: String, name: String = ""): SsProfile = readSs(link, name).also { p ->
+    fun parseSs(link: String, name: String = ""): SsProfile = readSs(link.removePrefix("\uFEFF"), name).let { p ->
         ssModeProblem(p)?.let { throw IllegalArgumentException(it) }
+        // The form a shared link can carry: "münchen.example" is xn--mnchen-3ya.example.
+        if (p.server.all { it.code < 128 }) p else p.copy(server = runCatching { java.net.IDN.toASCII(p.server) }.getOrDefault(p.server))
     }
 
     private val LINK = Regex("(?i)(?<!https?)://")
 
     /** One Shadowsocks link on its own, which has a prompt of its own. */
-    internal fun isSsLink(text: String) = text.trim().let { it.startsWith("ss://", ignoreCase = true) && '\n' !in it }
+    internal fun isSsLink(text: String) = text.removePrefix("\uFEFF").trim().let { it.startsWith("ss://", ignoreCase = true) && '\n' !in it }
 
     /** Distinguish a server link in [s] from a web address. */
     internal fun hasLink(s: String) = LINK.containsMatchIn(s)
@@ -867,9 +869,14 @@ object Manual {
 
     internal class ServerLine(val number: Int, val server: OwnServer?, val problem: String? = null)
 
-    internal fun relayKeys(saved: List<OwnServer>) = saved.mapNotNullTo(mutableSetOf()) {
-        if (it.keyless) null else it.relay?.let(Compiler::relayKey)
-    }
+    internal fun relayKeys(saved: List<OwnServer>) = saved.mapNotNullTo(mutableSetOf()) { if (it.keyless) null else linkKey(it) }
+
+    /** The same for two links to one server under different names. */
+    internal fun linkKey(s: OwnServer): Any? = s.relay?.let(Compiler::relayKey) ?: s.ss?.copy(name = "")
+
+    /** A cipher that needs a warning first is imported on its own, where the prompt shows it. */
+    private fun parseLine(line: String): OwnServer = if (!isSsLink(line)) OwnServer("", relay = parseRelay(line))
+        else OwnServer("", ss = parseSs(line).also { require(weakness(it) == null) { "Import this Shadowsocks link on its own" } })
 
     /** A single address gets its own preview. Never follow an address in a list. */
     internal fun subscription(text: String): URI? {
@@ -937,28 +944,28 @@ object Manual {
         } else if (lines.size <= 1) return listOf(ServerLine(1, parseServer(input)))
 
         val keys = relayKeys(saved)
-        val seen = mutableMapOf<String, Int>()
+        val seen = mutableMapOf<Any, Int>()
         val names = saved.mapTo(mutableSetOf()) { it.name }
         return lines.map { (index, line) ->
             val number = index + 1
-            val p = try { parseRelay(line) } catch (e: IllegalArgumentException) {
+            val s = try { parseLine(line) } catch (e: IllegalArgumentException) {
                 return@map ServerLine(number, null, Redact.message(e, "Couldn't read that server link"))
             }
-            val key = Compiler.relayKey(p)
+            val key = linkKey(s)!!
             val previous = seen.putIfAbsent(key, number)
             val problem = when {
-                p.options["sni"] == "fake_ip_for_sub_link" -> "Hiddify's note about your plan, not a server"
+                s.relay?.options?.get("sni") == "fake_ip_for_sub_link" -> "Hiddify's note about your plan, not a server"
                 key in keys -> "Already saved"
                 previous != null -> "Same as line $previous"
                 else -> null
             }
-            var name = p.name
+            var name = s.name
             var n = 2
             while (problem == null && !names.add(name)) {
                 val suffix = " ${n++}"
-                name = fitName(p.name, 256 - suffix.length).takeGraphemes(40 - suffix.length).trimEnd() + suffix
+                name = fitName(s.name, 256 - suffix.length).takeGraphemes(40 - suffix.length).trimEnd() + suffix
             }
-            ServerLine(number, OwnServer("", relay = p.copy(name = name)), problem)
+            ServerLine(number, s.copy(relay = s.relay?.copy(name = name), ss = s.ss?.copy(name = name)), problem)
         }
     }
 
