@@ -68,6 +68,9 @@ internal object SiteImport {
             return p.copy(sites = p.sites + names.associateWith { BLOCK })
         }
 
+        /** Whether this went into [profile] (null: the setup in use): the offer shows and works only there. */
+        fun into(profile: String?) = target == profile
+
         fun undo(s: Setup) = s.editing(target) { p ->
             if (p.name != target.orEmpty()) p else p.copy(sites = p.sites - names.filter { p.sites[it] == BLOCK }.toSet())
         }

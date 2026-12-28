@@ -72,6 +72,13 @@ class ScreensWiringTest {
         assertTrue("PlaceLine(text, tag," in routes && "contentDescription = text + spoken" in routes)
     }
 
+    @Test fun theWebsiteUndoShowsAndWorksOnlyInItsOwnProfile() {
+        val bar = src("ui/Websites.kt").substringAfter("fun AddSiteBar(").substringBefore("Notice(")
+        assertTrue("it.into(profile)" in bar)
+        val undo = src("ui/Ui.kt").substringAfter("fun undoSites(").substringBefore("fun ")
+        assertTrue("batch.into(viewing.value ?: setup.value.profile)" in undo)
+    }
+
     @Test fun restoringASetupClearsTheWebsiteUndoOffer() {
         val restored = src("ui/Ui.kt").substringAfter("fun restored(before: Setup)").substringBefore("\n    }")
         assertTrue("siteUndo.value = null" in restored)

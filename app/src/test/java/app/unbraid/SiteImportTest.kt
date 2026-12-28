@@ -142,6 +142,16 @@ class SiteImportTest {
         assertEquals(mapOf("b.example" to BLOCK), undone.sites)
     }
 
+    @Test fun undoIsOfferedOnlyInTheProfileTheImportWentInto() {
+        val offer = SiteImport.Batch(null, preview.names)
+        assertTrue(offer.into(null) && !offer.into("Trip"))
+        // Also after the setup in use was saved as a profile, and after a rename.
+        val home = offer.moved(null, "Home")!!
+        assertTrue(home.into("Home") && !home.into(null) && !home.into("Trip"))
+        val work = home.moved("Home", "Work")!!
+        assertTrue(work.into("Work") && !work.into("Home"))
+    }
+
     @Test fun undoFollowsTheFirstSaveAndRenameEvenWhenAnotherProfileTakesTheName() {
         val offer = SiteImport.Batch(null, preview.names)
         val home = Setup(defaultRoute = DIRECT).editing(null, offer::add).saveAs("Home")

@@ -218,7 +218,7 @@ internal fun siteRoom(s: Setup) = s.sites.size < Sites.MAX
 internal fun AddSiteBar(ui: Ui, setup: Setup, profile: String?, onAdd: () -> Unit) {
     val room = siteRoom(setup)
     val undo by ui.siteUndo.collectAsStateWithLifecycle()
-    undo?.let { batch ->
+    undo?.takeIf { it.into(profile) }?.let { batch ->
         Notice(Icons.link, Ink.accent, "Blocked ${siteCount(batch.names.size)}", "Undo", dismiss = { ui.siteUndo.compareAndSet(batch, null) }, live = true) {
             ui.undoSites(batch)
         }

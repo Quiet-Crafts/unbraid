@@ -2005,7 +2005,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     }
 
     internal fun undoSites(batch: SiteImport.Batch) {
-        if (siteUndo.compareAndSet(batch, null)) store.edit(batch::undo)
+        if (batch.into(viewing.value ?: setup.value.profile) && siteUndo.compareAndSet(batch, null)) store.edit(batch::undo)
     }
 
     /** App [a] gives up its own route and follows the default of the profile being viewed. */
