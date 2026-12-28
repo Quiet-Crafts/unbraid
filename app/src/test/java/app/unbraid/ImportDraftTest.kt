@@ -107,6 +107,17 @@ class ImportDraftTest {
         assertFalse(Manual.isSsLink(Manual.listText(java.util.Base64.getEncoder().encodeToString("$link\n$link".toByteArray()))))
     }
 
+    /** Two links are a list whatever ends their lines: a lone carriage return counts for the list, so for the one-link check too. */
+    @Test fun twoShadowsocksLinksAreAListWithAnyLineEnding() {
+        val one = "ss://YWVzLTI1Ni1nY206dGVzdA@one.test:8388#One"
+        val two = "ss://YWVzLTI1Ni1nY206dGVzdA@two.test:8388#Two"
+        for (end in listOf("\n", "\r\n", "\r")) {
+            assertFalse(Manual.isSsLink(Manual.listText("$one$end$two")))
+            assertEquals(listOf("one.test", "two.test"), Manual.parseServers("$one$end$two", emptyList()).map { it.server?.ss?.server })
+            assertTrue(Manual.isSsLink(Manual.listText("$one$end")))
+        }
+    }
+
     /** The fetch runs in the model's scope and only [ImportDraft.clear] stops it. */
     @Test fun aListIsFetchedOnceAndStopsWithItsPrompt() = runBlocking {
         val d = ImportDraft()
