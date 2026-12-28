@@ -1073,12 +1073,13 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             wifiNames.start(store.setup)
             var saved = setup
             watch = combine(store.setup, store.accounts, store.restores, app.unbraid.data.ProtonDirectory.revocations) { s, a, _, _ -> s to a }.debounce { (s, _) ->
-                // Edits in a row are taken together, but one that moves apps off Direct or turns Disguise on doesn't wait.
+                // Edits in a row are taken together, but one that moves apps off Direct, turns Disguise on or takes a running spare server away doesn't wait.
                 // Against what was saved just before too: a Block taken back and set again while its removal is still being
                 // installed is new only there.
                 val before = saved.also { saved = s }
                 val routes = s.activeRoutes.mapTo(HashSet()) { it.id }
-                if (listOf(applied, before).any { LinkPicker.leavesDirect(it, s, routes, lastInput?.tsSuffix, store.tsSuffix) } || LinkPicker.tightensDisguise(applied, s)) 0L else 400L
+                if (listOf(applied, before).any { LinkPicker.leavesDirect(it, s, routes, lastInput?.tsSuffix, store.tsSuffix) } || LinkPicker.tightensDisguise(applied, s) ||
+                    LinkPicker.withdrawnSpares(s, lastInput?.links.orEmpty()).isNotEmpty()) 0L else 400L
             }.onEach { (s, a) ->
                 if (!s.tailscale) tsLoginApp.value = null // signed out or turned off: the yes for that sign-in goes with it
                 val allowed = s.activeRoutes.filter { it.imported && Health.eligible(it) }.map { it.id }.toSet()
@@ -1633,6 +1634,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             // And Tailscale, turned off or signed out of: its node is let go at once.
             // And a NetBird account signed out of or replaced: its engine never serves the home network meanwhile.
             // And its networks, new or gone, also with Reach turned on or off.
+            // And a route on a spare server that was taken away from it: back on its main at once.
             val nbChanged = lastInput?.let {
                 Compiler.nbHome(it.setup, it.nbNets) != Compiler.nbHome(setup, nbMap(setup)) || Compiler.nbDomains(it.setup.home) != Compiler.nbDomains(setup.home)
             } == true
@@ -1640,6 +1642,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 ready.blocked.keys.any { id -> setup.route(id)?.via != null && (id in links || applied?.let { LinkPicker.movedOnto(it, setup, id) } == true) } ||
                 ready.blocked.keys.any { id -> applied?.let { LinkPicker.movedOntoDisguised(it, setup, id) } == true } ||
                 links.keys.any { id -> setup.route(id)?.via != applied?.route(id)?.via || plain(setup, id) } ||
+                LinkPicker.withdrawnSpares(setup, lastInput?.links.orEmpty()).isNotEmpty() ||
                 !LinkPicker.stillSuits(setup, links, Providers::get) || // also a running tunnel left out of [keep] by a health move
                 lastInput?.let { FakePool.blockedProton(it, links, appliedAccounts, accounts) !== it } == true
             // So does an app installed into what Android may leave out: applied now, not once the provider answers.
@@ -1735,6 +1738,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // ([FakePool.restoreInput]), else the VPN stops. And one whose NetBird networks changed meanwhile gets them now: the
         // refused edit would keep them out until it is undone.
         val outcome = FakePool.afterFailure(restarted || LinkPicker.plainRoutes(store.setup.value, lastInput?.setup, lastInput?.links.orEmpty()).isNotEmpty() ||
+            LinkPicker.withdrawnSpares(store.setup.value, lastInput?.links.orEmpty()).isNotEmpty() ||
             lastInput?.tsLoginApp.let { it != null && it != letOutNow() } || // a browser let out for a sign-in that is over
             lastInput?.let { FakePool.unruled(it, store.setup.value) || FakePool.blockedProton(it, links, appliedAccounts, store.accounts.value) !== it } == true || staleNb() || movedNb() ||
             // Nor one that still lets apps out to a sign-in page, or a browser, of a sign-in that ended or changed since.

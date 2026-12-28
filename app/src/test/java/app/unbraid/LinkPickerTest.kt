@@ -1177,6 +1177,63 @@ class LinkPickerTest {
         assertEquals("New", reload(changed).server.name)
     }
 
+    @Test fun aRemovedReplacedOrUnusableSpareIsWithdrawn() {
+        val live = mapOf(main.id to LinkPicker.retryOwn(pair, main.id, pickOwn().links.getValue(main.id))!!)
+        val replacement = spare.copy(id = "c", ovpn = ovpn.copy(name = "Third"))
+        val removed = pair.copy(routes = listOf(main.copy(spare = null)))
+        val replaced = pair.copy(routes = listOf(main.copy(spare = replacement.id)), servers = pair.servers + replacement)
+        val keyless = pair.copy(servers = listOf(pair.servers.first(), spare.copy(keyless = true)))
+        for (s in listOf(removed, replaced, pair.withoutServer(spare.id), keyless)) {
+            assertEquals(setOf(main.id), LinkPicker.withdrawnSpares(s, live))
+        }
+
+        val peer = wg.copy(name = "Second", publicKey = "second")
+        val withWireGuard = pair.copy(servers = listOf(pair.servers.first(), OwnServer(spare.id, wg = peer)))
+        val onWireGuard = mapOf(main.id to LinkPicker.retryOwn(withWireGuard, main.id, pickOwn().links.getValue(main.id))!!)
+        val clash = withWireGuard.copy(home = withWireGuard.home.copy(wg = peer.copy(endpoint = "192.0.2.2:51820")))
+        assertEquals(setOf(main.id), LinkPicker.withdrawnSpares(clash, onWireGuard))
+    }
+
+    @Test fun aRunningSpareIsKeptIfStillOfferedOrNowTheMain() {
+        val first = pickOwn().links
+        val live = mapOf(main.id to LinkPicker.retryOwn(pair, main.id, first.getValue(main.id))!!)
+        val swapped = pair.copy(routes = listOf(main.copy(own = spare.id, wg = null, ovpn = ovpn, spare = main.own)))
+        assertTrue(LinkPicker.withdrawnSpares(pair, live).isEmpty())
+        assertTrue(LinkPicker.withdrawnSpares(swapped, live).isEmpty())
+        assertTrue(LinkPicker.withdrawnSpares(pair, first).isEmpty())
+    }
+
+    @Test fun withdrawingAnEntrysSpareAlsoWithdrawsItsViaExit() {
+        val exit = Route("exit", wg = wg.copy(publicKey = "exit", endpoint = "192.0.2.3:51820"), via = main.id)
+        val s = pair.copy(routes = listOf(main, exit), apps = mapOf("org.example" to exit.id))
+        val first = pickOwn(s).links
+        val live = first + (main.id to LinkPicker.retryOwn(s, main.id, first.getValue(main.id))!!)
+        assertEquals(setOf(main.id, exit.id), LinkPicker.withdrawnSpares(s.withoutServer(spare.id), live))
+    }
+
+    @Test fun recoveryRefusesTheAppOnAWithdrawnSpareUntilReloadPicksItsMain() {
+        val other = Route("other", wg = wg.copy(privateKey = "A".repeat(42) + "E=", publicKey = "A".repeat(42) + "I=",
+            endpoint = "192.0.2.3:51820"))
+        val before = pair.copy(routes = listOf(main, other), apps = pair.apps + ("org.example.other" to other.id))
+        val first = pickOwn(before).links
+        val live = first + (main.id to LinkPicker.retryOwn(before, main.id, first.getValue(main.id))!!)
+        val saved = before.withoutServer(spare.id)
+        val last = Compiler.Input(before, live, "app.unbraid", false, "/tmp/ts", "/tmp/cache.db")
+        for (move in listOf(false, true)) {
+            val restored = app.unbraid.vpn.FakePool.restoreInput(last, if (move) 4 else null, 3, 2 to "probe", null, null, false, false, move) { emptySet() }
+            val blocked = app.unbraid.vpn.FakePool.blockedPlain(restored, saved)
+            assertEquals(setOf(main.id), blocked.blocked)
+            assertEquals(mapOf(other.id to live.getValue(other.id)), blocked.links)
+            val route = Json.parseToJsonElement(Compiler.compile(blocked)).jsonObject.getValue("route").jsonObject
+            val rule = route.getValue("rules").let { it as kotlinx.serialization.json.JsonArray }.map { it.jsonObject }.first {
+                (it["package_name"] as? kotlinx.serialization.json.JsonArray)?.any { pkg -> pkg.jsonPrimitive.content == "org.example" } == true
+            }
+            assertEquals("reject", rule.getValue("action").jsonPrimitive.content)
+            assertEquals(first, pickOwn(saved, blocked.links).links)
+            assertEquals(first, pickOwn(before, blocked.links).links)
+        }
+    }
+
     @Test fun aSpareNeverTakesAnotherRoutesTunnelInEitherOrder() {
         val first = pickOwn().links.getValue("r")
         val peer = wg.copy(name = "Second", publicKey = "another")

@@ -110,10 +110,11 @@ object FakePool {
      * [input] with every route [LinkPicker.plainRoutes] finds given no tunnel (blocked): a failed change that kept or
      * restored it must never run plain once [saved] requires a disguise. [saved] is the currently saved setup
      * ([app.unbraid.data.Store.setup]), the authority for what disguise is required now; the input's own setup, what its
-     * links were compiled with, may be older and have had Disguise off.
+     * links were compiled with, may be older and have had Disguise off. Nor may it run on a spare server taken away
+     * from its route since ([LinkPicker.withdrawnSpares]).
      */
     fun blockedPlain(input: Compiler.Input, saved: Setup): Compiler.Input =
-        blockRoutes(input, LinkPicker.plainRoutes(saved, input.setup, input.links))
+        blockRoutes(input, LinkPicker.plainRoutes(saved, input.setup, input.links) + LinkPicker.withdrawnSpares(saved, input.links))
 
     /** Drop list-based Proton links after opt-out. [links] holds the selections before the engine applies MTU and other options. */
     fun blockedProton(input: Compiler.Input, links: Map<String, Link>, before: Map<String, String>, now: Map<String, String>): Compiler.Input =

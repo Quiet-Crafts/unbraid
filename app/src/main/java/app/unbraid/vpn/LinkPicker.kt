@@ -499,13 +499,28 @@ object LinkPicker {
      * without a WireGuard tunnel, or whose provider page has Disguise off, complies.
      */
     fun plainRoutes(saved: Setup, ran: Setup?, links: Map<String, Link>): Set<String> {
-        val broken = saved.activeRoutes.filterTo(HashSet()) { r ->
+        val routes = saved.activeRoutes
+        val broken = routes.filterTo(HashSet()) { r ->
             !r.imported && saved.disguise(r.loc.provider)?.let { mode ->
                 (links[r.id] as? WgLink)?.let { !it.offers(mode) || ran?.disguise(r.loc.provider) != mode } == true
             } == true
         }.mapTo(HashSet()) { it.id }
-        return broken + saved.activeRoutes.filterTo(HashSet()) { it.via in broken }.mapTo(HashSet()) { it.id }
+        return withViaExits(routes, broken)
     }
+
+    /** Routes on a spare that the saved setup no longer gives them, and exits through any of those routes. */
+    fun withdrawnSpares(saved: Setup, links: Map<String, Link>): Set<String> {
+        if (links.values.none { it.server.spare != null }) return emptySet()
+        val routes = saved.activeRoutes
+        val broken = routes.mapNotNullTo(HashSet()) { r ->
+            val spare = links[r.id]?.server?.spare ?: return@mapNotNullTo null
+            r.id.takeIf { r.own != spare && (r.spare != spare || saved.spareRoute(r) == null) }
+        }
+        return withViaExits(routes, broken)
+    }
+
+    private fun withViaExits(routes: List<Route>, ids: Set<String>): Set<String> =
+        if (ids.isEmpty()) ids else ids + routes.mapNotNull { r -> r.id.takeIf { r.via in ids } }
 
     /** A kept or cached tunnel is reused only if its provider still vouches for its server key ([Provider.trusts]). */
     private fun trusted(l: Link, r: Route, accounts: Map<String, String>, providers: (String) -> Provider?): Boolean {
