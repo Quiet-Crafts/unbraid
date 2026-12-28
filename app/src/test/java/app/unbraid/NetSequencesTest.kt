@@ -577,7 +577,7 @@ class NetSequencesTest {
         assertFalse(net.contains("AutoSwitch.net.value ="))
         // A pick made with the VPN off says whether the phone's own network couldn't be told; the note lists a restore among the ends of a pick.
         assertTrue(java.io.File("src/main/java/app/unbraid/vpn/AutoSwitch.kt").readText().contains("own?.net, own?.unknown == true"))
-        assertTrue(app.unbraid.ui.ON_NET_NOTE.contains("when you restore a backup"))
+        assertTrue(app.unbraid.ui.switchingInfo(false).points.last().contains("when you restore a backup"))
         val watch = java.io.File("src/main/java/app/unbraid/vpn/AutoSwitch.kt").readText().substringAfter("fun watch(")
         // The switch is made first and the decision marked done only once it happened, so a setup that has no room left
         // to keep this one as Previous (an edit since the decision) is not noted as done.

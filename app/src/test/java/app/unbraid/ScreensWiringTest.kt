@@ -205,6 +205,16 @@ class ScreensWiringTest {
         assertTrue("EARLIER_INFO, Modifier.padding(start = 24.dp, end = Gutter), warn = true)" in src("ui/SignInScreen.kt"))
     }
 
+    /** What location is asked for is said in full before either switch goes on; a copied name and a paused tunnel keep their triangle. */
+    @Test fun theWifiPagesKeepTheirLocationNoteAndWarnAboutCopiedNames() {
+        val (trusted, profiles) = listOf("TrustedWifi", "WifiProfiles").map { src("ui/$it.kt") }
+        assertTrue("WarningLine(WifiIcons.location, TRUSTED_WIFI_LOCATION_NOTE)" in trusted && "WarningLine(WifiIcons.notifications, TRUSTED_WIFI_REMINDER_NOTE)" in trusted)
+        assertTrue("WarningLine(WifiIcons.location, WIFI_PROFILES_LOCATION_NOTE)" in profiles && "WarningLine(WifiIcons.notifications, WIFI_PROFILES_REMINDER_NOTE)" in profiles)
+        assertTrue("InfoNote(\"Copied names can bypass the tunnel\", COPIED_TRUST_INFO, warn = true)" in trusted)
+        assertTrue("InfoNote(\"Copied names can switch profiles\", COPIED_PROFILE_INFO, warn = true)" in profiles)
+        assertTrue("warn = card.kind == TrustedWifiKind.Paused)" in trusted)
+    }
+
     @Test fun rotatingKeepsTheProtonQuestionButNotWhatWasTyped() {
         val dialog = src("ui/ProtonDirectDialog.kt")
         for (field in listOf("username", "password", "code")) assertTrue(dialog.contains("var $field by remember {"))

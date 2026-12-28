@@ -29,6 +29,9 @@ import org.junit.Test
 class TrustedWifiTextsTest {
     private val homeList = listOf("Home-5G", "Home-2.4")
 
+    /** The line on the card, and all that its ⓘ says. */
+    private fun app.unbraid.ui.TrustedWifiCard.said() = body to info!!.let { (listOf(it.lead) + it.points).joinToString(" ") }
+
     private fun ready(
         on: Boolean = true,
         trusted: List<String> = homeList,
@@ -64,7 +67,7 @@ class TrustedWifiTextsTest {
         assertEquals("HOME TUNNEL STAYS ON", c.label)
         assertEquals(Tone.Warn, c.tone)
         assertEquals("Precise location isn't allowed yet", c.headline)
-        assertEquals("unbraid can't read the Wi-Fi name without it, so it never pauses.", c.body)
+        assertEquals("Never pauses without it" to "unbraid can't read the Wi-Fi name without it, so it never pauses.", c.said())
         assertEquals(3, c.checks.size)
         assertFalse(c.checks[0].done)
         assertFalse(c.checks[1].done)
@@ -94,7 +97,7 @@ class TrustedWifiTextsTest {
         assertEquals("HOME TUNNEL STAYS ON", downgraded.label)
         assertEquals(Tone.Warn, downgraded.tone)
         assertEquals("Location is allowed only while using the app", downgraded.headline)
-        assertEquals("unbraid can't read the Wi-Fi name in the background, so it never pauses.", downgraded.body)
+        assertEquals("Never pauses with this setting" to "unbraid can't read the Wi-Fi name in the background, so it never pauses.", downgraded.said())
         assertEquals(TrustedWifiAction.BackgroundLocation, downgraded.action)
     }
 
@@ -104,7 +107,7 @@ class TrustedWifiTextsTest {
         assertEquals("HOME TUNNEL STAYS ON", c.label)
         assertEquals(Tone.Warn, c.tone)
         assertEquals("Location is switched off", c.headline)
-        assertEquals("Android hides the Wi-Fi name while location is off, so unbraid never pauses.", c.body)
+        assertEquals("Never pauses while location is off" to "Android hides the Wi-Fi name while location is off, so unbraid never pauses.", c.said())
         assertEquals(3, c.checks.size)
         assertTrue(c.checks[0].done)
         assertTrue(c.checks[1].done)
@@ -142,7 +145,7 @@ class TrustedWifiTextsTest {
         assertEquals("UNBRAID IS OFF", c.label)
         assertEquals(Tone.Idle, c.tone)
         assertEquals("Nothing is routed right now", c.headline)
-        assertEquals("The Home tunnel isn't running. Your trusted Wi-Fi list is kept for when you connect.", c.body)
+        assertEquals("Home tunnel off. List kept." to "The Home tunnel isn't running. Your trusted Wi-Fi list is kept for when you connect.", c.said())
         assertTrue(c.checks.isEmpty())
         assertNull(c.action)
 
@@ -182,7 +185,7 @@ class TrustedWifiTextsTest {
         assertEquals("HOME TUNNEL PAUSED", c.label)
         assertEquals(Tone.Good, c.tone)
         assertEquals("On Home-5G", c.headline)
-        assertEquals("Home devices are reached directly. This traffic counts as Direct in Stats. The rest of the VPN stays on.", c.body)
+        assertEquals("Home is reached outside the tunnel" to "Home devices are reached directly. This traffic counts as Direct in Stats. The rest of the VPN stays on.", c.said())
         assertTrue(c.checks.isEmpty())
         assertNull(c.action)
     }
@@ -194,7 +197,7 @@ class TrustedWifiTextsTest {
         assertEquals("HOME TUNNEL STAYS ON", cListed.label)
         assertEquals(Tone.Warn, cListed.tone)
         assertEquals("This Wi-Fi isn't secure enough", cListed.headline)
-        assertEquals("unbraid never pauses on open or WEP Wi-Fi. Another network could copy this one's name.", cListed.body)
+        assertEquals("No pause on open or WEP Wi-Fi" to "unbraid never pauses on open or WEP Wi-Fi. Another network could copy this one's name.", cListed.said())
         assertTrue(cListed.checks.isEmpty())
         assertNull(cListed.action)
         assertEquals("This Wi-Fi isn't secure enough" to true, trustedWifiRow(listedOpen))
@@ -255,7 +258,7 @@ class TrustedWifiTextsTest {
         assertEquals("HOME TUNNEL STAYS ON", unknown.label)
         assertEquals(Tone.Warn, unknown.tone)
         assertEquals("Can't verify this Wi-Fi", unknown.headline)
-        assertEquals("Android didn't give a Wi-Fi name, or the connection is changing. unbraid pauses only when it is sure.", unknown.body)
+        assertEquals("Not sure, so not paused" to "Android didn't give a Wi-Fi name, or the connection is changing. unbraid pauses only when it is sure.", unknown.said())
         assertEquals(3, unknown.checks.size)
         assertTrue(unknown.checks.all { it.done })
         assertEquals(TrustedWifiAction.CheckAgain, unknown.action)

@@ -65,6 +65,7 @@ internal const val TRUSTED_WIFI_VPN_STAYS = "The rest of the VPN stays on."
 internal const val TRUSTED_WIFI_LOCATION_NOTE = "Android treats Wi-Fi names as location. To recognise your Wi-Fi while the app is closed, unbraid needs precise location and 'Allow all the time'. The Wi-Fi name stays on this phone."
 internal const val TRUSTED_WIFI_REMINDER_NOTE = "Android may remind you now and then that unbraid used location in the background."
 internal const val TRUSTED_WIFI_COPIED_NOTE = "Another network can copy a trusted Wi-Fi name and make unbraid pause the Home tunnel there too."
+internal val COPIED_TRUST_INFO = Info("Trusted Wi-Fi", "A copied Wi-Fi name", TRUSTED_WIFI_COPIED_NOTE)
 internal const val TRUSTED_WIFI_EMPTY = "None yet. Nothing is paused until you add one."
 internal const val TRUSTED_WIFI_TYPE_HINT = "Exactly as your phone shows it, capitals included."
 
@@ -111,7 +112,11 @@ internal enum class TrustedWifiKind {
 internal data class TrustedWifiCard(
     val kind: TrustedWifiKind, val label: String, val tone: Tone, val headline: String, val body: String,
     val checks: List<CheckItem> = emptyList(), val action: TrustedWifiAction? = null,
+    /** What [body] stands for, where it is only a few words. */
+    val info: Info? = null,
 )
+
+private fun why(text: String) = Info("Trusted Wi-Fi", "Why it doesn't pause", text)
 
 /** State of the "Add the Wi-Fi I'm on now" button and the reason shown underneath while disabled. */
 internal data class AddCurrentWifi(val label: String, val addName: String? = null, val reason: String? = null) {
@@ -134,7 +139,8 @@ internal fun trustedWifiCard(i: TrustedWifiInput): TrustedWifiCard = when {
     !i.on -> TrustedWifiCard(TrustedWifiKind.Off, "BEFORE YOU TURN IT ON", Tone.Idle, TRUSTED_WIFI_LEAD, TRUSTED_WIFI_VPN_STAYS)
     !i.fine -> TrustedWifiCard(
         TrustedWifiKind.NeedsPrecise, LABEL_STAYS_ON, Tone.Warn, "Precise location isn't allowed yet",
-        "unbraid can't read the Wi-Fi name without it, so it never pauses.", checksFor(i), TrustedWifiAction.PreciseLocation,
+        "Never pauses without it", checksFor(i), TrustedWifiAction.PreciseLocation,
+        why("unbraid can't read the Wi-Fi name without it, so it never pauses."),
     )
     !i.background && i.trusted.isEmpty() -> TrustedWifiCard(
         TrustedWifiKind.NeedsBackgroundSetup, LABEL_STAYS_ON, Tone.Warn, "One more step in Android settings",
@@ -142,32 +148,38 @@ internal fun trustedWifiCard(i: TrustedWifiInput): TrustedWifiCard = when {
     )
     !i.background -> TrustedWifiCard(
         TrustedWifiKind.NeedsBackgroundDowngraded, LABEL_STAYS_ON, Tone.Warn, "Location is allowed only while using the app",
-        "unbraid can't read the Wi-Fi name in the background, so it never pauses.", checksFor(i), TrustedWifiAction.BackgroundLocation,
+        "Never pauses with this setting", checksFor(i), TrustedWifiAction.BackgroundLocation,
+        why("unbraid can't read the Wi-Fi name in the background, so it never pauses."),
     )
     !i.locationOn -> TrustedWifiCard(
         TrustedWifiKind.LocationOff, LABEL_STAYS_ON, Tone.Warn, "Location is switched off",
-        "Android hides the Wi-Fi name while location is off, so unbraid never pauses.", checksFor(i), TrustedWifiAction.LocationOn,
+        "Never pauses while location is off", checksFor(i), TrustedWifiAction.LocationOn,
+        why("Android hides the Wi-Fi name while location is off, so unbraid never pauses."),
     )
     i.showLocalNetwork && !i.localNetwork -> TrustedWifiCard(
         TrustedWifiKind.NeedsLocalNetwork, LABEL_STAYS_ON, Tone.Warn, "Local network access isn't allowed yet",
-        "Android blocks direct access to home devices without it, so unbraid never pauses.", checksFor(i), TrustedWifiAction.LocalNetwork,
+        "Never pauses without it", checksFor(i), TrustedWifiAction.LocalNetwork,
+        why("Android blocks direct access to home devices without it, so unbraid never pauses."),
     )
     !i.vpnOn -> TrustedWifiCard(
         TrustedWifiKind.VpnOff, "UNBRAID IS OFF", Tone.Idle, "Nothing is routed right now",
-        "The Home tunnel isn't running. Your trusted Wi-Fi list is kept for when you connect.",
+        "Home tunnel off. List kept.",
+        info = Info("Trusted Wi-Fi", "While unbraid is off", "The Home tunnel isn't running. Your trusted Wi-Fi list is kept for when you connect."),
     )
     i.wifiStatus.paused -> TrustedWifiCard(
         TrustedWifiKind.Paused, "HOME TUNNEL PAUSED", Tone.Good, i.wifiStatus.name?.let { "On $it" } ?: "On a trusted Wi-Fi",
-        "Home devices are reached directly. This traffic counts as Direct in Stats. The rest of the VPN stays on.",
+        "Home is reached outside the tunnel",
+        info = Info("Trusted Wi-Fi", "Paused at home", "Home devices are reached directly.", listOf("This traffic counts as Direct in Stats.", TRUSTED_WIFI_VPN_STAYS)),
     )
     i.wifiStatus.wifi && i.wifiStatus.name != null && !i.wifiStatus.secure -> TrustedWifiCard(
         TrustedWifiKind.OpenWifi, LABEL_STAYS_ON, Tone.Warn, "This Wi-Fi isn't secure enough",
-        "unbraid never pauses on open or WEP Wi-Fi. Another network could copy this one's name.",
+        "No pause on open or WEP Wi-Fi", info = why("unbraid never pauses on open or WEP Wi-Fi. Another network could copy this one's name."),
     )
     i.trusted.isEmpty() -> TrustedWifiCard(
         TrustedWifiKind.EmptyList, LABEL_IN_USE, Tone.Idle, "No trusted Wi-Fi yet",
         i.wifiStatus.name?.takeIf { i.wifiStatus.wifi }?.let { "You're on $it. Add it below to trust it." }
-            ?: "Add a Wi-Fi name below. On trusted Wi-Fi, home devices are reached directly.",
+            ?: "Add a Wi-Fi name below",
+        info = Info("Trusted Wi-Fi", "What trusting does", "On trusted Wi-Fi, home devices are reached directly.", listOf(TRUSTED_WIFI_VPN_STAYS)),
     )
     !i.wifiStatus.wifi && i.mobile -> TrustedWifiCard(
         TrustedWifiKind.MobileData, LABEL_IN_USE, Tone.Idle, "Mobile data", "Home goes through the tunnel.",
@@ -180,8 +192,8 @@ internal fun trustedWifiCard(i: TrustedWifiInput): TrustedWifiCard = when {
     )
     else -> TrustedWifiCard(
         TrustedWifiKind.CantVerify, LABEL_STAYS_ON, Tone.Warn, "Can't verify this Wi-Fi",
-        "Android didn't give a Wi-Fi name, or the connection is changing. unbraid pauses only when it is sure.",
-        checksFor(i), TrustedWifiAction.CheckAgain,
+        "Not sure, so not paused", checksFor(i), TrustedWifiAction.CheckAgain,
+        why("Android didn't give a Wi-Fi name, or the connection is changing. unbraid pauses only when it is sure."),
     )
 }
 
@@ -519,12 +531,13 @@ private fun TrustedWifiStatusCard(card: TrustedWifiCard, onAction: (TrustedWifiA
 ) {
     Text(card.label, style = Type.overline, color = when (card.tone) { Tone.Good -> Ink.good; Tone.Warn -> Ink.accent; else -> Ink.dim })
     Text(card.headline, style = Type.title.copy(fontSize = 22.sp, lineHeight = 28.sp), color = Ink.text)
-    Text(card.body, style = Type.sub, color = Ink.dim)
+    // Paused: home traffic leaves the tunnel, so its line keeps the triangle.
+    if (card.info == null) Text(card.body, style = Type.sub, color = Ink.dim) else InfoNote(card.body, card.info, warn = card.kind == TrustedWifiKind.Paused)
     if (card.kind == TrustedWifiKind.Off) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             WarningLine(WifiIcons.location, TRUSTED_WIFI_LOCATION_NOTE)
             WarningLine(WifiIcons.notifications, TRUSTED_WIFI_REMINDER_NOTE)
-            WarningLine(WifiIcons.warning, TRUSTED_WIFI_COPIED_NOTE)
+            InfoNote("Copied names can bypass the tunnel", COPIED_TRUST_INFO, warn = true)
         }
     }
     if (card.checks.isNotEmpty()) WifiChecklist(card.checks)

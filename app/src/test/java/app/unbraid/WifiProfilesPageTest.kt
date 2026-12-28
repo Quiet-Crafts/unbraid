@@ -16,14 +16,10 @@ import app.unbraid.ui.ANY_OTHER_WIFI_SUB
 import app.unbraid.ui.CANT_READ_WIFI
 import app.unbraid.ui.NO_READY_PROFILES
 import app.unbraid.ui.NOT_ON_WIFI
-import app.unbraid.ui.ON_NET_NOTE
-import app.unbraid.ui.ON_NET_PER_WIFI_NOTE
 import app.unbraid.ui.OPEN_WIFI_REASON
-import app.unbraid.ui.SWITCH_BY_ITSELF_FOOTER_NOTE
-import app.unbraid.ui.SWITCH_BY_ITSELF_INFO_LABEL
-import app.unbraid.ui.SWITCH_BY_ITSELF_INFO_OK
-import app.unbraid.ui.SWITCH_BY_ITSELF_INFO_TITLE
-import app.unbraid.ui.SWITCH_BY_ITSELF_SHORT_NOTE
+import app.unbraid.ui.PROFILES_INFO
+import app.unbraid.ui.SWITCHING_LINE
+import app.unbraid.ui.switchingInfo
 import app.unbraid.ui.SwitchRuleKind
 import app.unbraid.ui.SwitchRuleRow
 import app.unbraid.ui.WIFI_NAME_BLANK
@@ -35,10 +31,6 @@ import app.unbraid.ui.addCurrentWifiRow
 import app.unbraid.ui.effectivePageWifi
 import app.unbraid.ui.onNetPickerTitle
 import app.unbraid.ui.reassignPrompt
-import app.unbraid.ui.switchByItselfFooter
-import app.unbraid.ui.switchByItselfInfo
-import app.unbraid.ui.switchByItselfNote
-import app.unbraid.ui.switchByItselfShortNote
 import app.unbraid.ui.typedWifiName
 import app.unbraid.ui.wifiPickerProfiles
 import app.unbraid.ui.wifiPickerTitle
@@ -93,8 +85,7 @@ class WifiProfilesPageTest {
             ),
             rows,
         )
-        assertEquals(ON_NET_NOTE, switchByItselfNote(false))
-        assertTrue(switchByItselfNote(false).contains("unbraid can't tell one Wi-Fi from another: each one gets the Wi-Fi profile."))
+        assertTrue(said(switchingInfo(false)).contains("unbraid can't tell one Wi-Fi from another: each one gets the Wi-Fi profile."))
         assertEquals("On Wi-Fi, switch to", onNetPickerTitle(WIFI, perWifi = false))
         assertEquals("On mobile data, switch to", onNetPickerTitle(MOBILE, perWifi = false))
     }
@@ -134,45 +125,26 @@ class WifiProfilesPageTest {
 
         // Exact per-Wi-Fi caption and picker titles.
         assertEquals(
-            "Switches while unbraid is connected, a few seconds after the phone moves to another network, and not while unbraid is open on screen. " +
+            "It happens while unbraid is connected, a few seconds after the phone moves to another network, and not while unbraid is open on screen. " +
+                "Every app reconnects for a moment. " +
                 "A Wi-Fi with its own profile wins over Any other Wi-Fi. The name must match exactly, and another network can copy a name. " +
                 "A profile you pick by hand stays while the phone stays on the network you picked it on, also if you turn unbraid off and on. " +
-                "It ends when the phone joins another network or rejoins this one, when you change the profile for that kind of network, when you restore a backup, or when unbraid restarts. " +
-                "Every app reconnects for a moment.",
-            switchByItselfNote(true),
+                "It ends when the phone joins another network or rejoins this one, when you change the profile for that kind of network, when you restore a backup, or when unbraid restarts.",
+            said(switchingInfo(true)),
         )
         assertEquals("On any other Wi-Fi, switch to", onNetPickerTitle(WIFI, perWifi = true))
         assertEquals("On mobile data, switch to", onNetPickerTitle(MOBILE, perWifi = true))
         assertEquals("On Home-5G, switch to", wifiPickerTitle("Home-5G"))
     }
 
-    @Test fun shortCaptionAndInfoDialogShowRightTextForOffAndOn() {
-        val expectedShort = "Switches by itself a few seconds after the network changes, never while unbraid is open."
-        assertEquals(expectedShort, SWITCH_BY_ITSELF_SHORT_NOTE)
-        assertEquals(expectedShort, switchByItselfShortNote(false))
-        assertEquals(expectedShort, switchByItselfShortNote(true))
-        assertEquals("About switching by itself", SWITCH_BY_ITSELF_INFO_LABEL)
+    private fun said(i: app.unbraid.ui.Info) = (listOf(i.lead) + i.points).joinToString(" ")
 
-        // The notes that used to sit at the bottom of the page now form the dialog's second paragraph, in both states.
-        val expectedFooter = "The first three are also Quick Settings tiles and launcher shortcuts. " +
-            "Removing a route moves its apps to each profile's default route. A profile whose default it is needs a new default first."
-        assertEquals(expectedFooter, SWITCH_BY_ITSELF_FOOTER_NOTE)
-        assertEquals(expectedFooter, switchByItselfFooter(false))
-        assertEquals(expectedFooter, switchByItselfFooter(true))
-        assertFalse(switchByItselfShortNote(false).contains(expectedFooter))
-        assertFalse(switchByItselfShortNote(true).contains(expectedFooter))
-
-        val offDialog = switchByItselfInfo(false)
-        assertEquals("Switch by itself", offDialog.title)
-        assertEquals(ON_NET_NOTE, offDialog.body)
-        assertEquals(expectedFooter, offDialog.footer)
-        assertEquals("OK", offDialog.confirm)
-
-        val onDialog = switchByItselfInfo(true)
-        assertEquals("Switch by itself", onDialog.title)
-        assertEquals(ON_NET_PER_WIFI_NOTE, onDialog.body)
-        assertEquals(expectedFooter, onDialog.footer)
-        assertEquals("OK", onDialog.confirm)
+    @Test fun theLineIsShortAndBothSheetsAreOnThePage() {
+        assertEquals("Only while unbraid is connected", SWITCHING_LINE)
+        assertEquals("The first three are also Quick Settings tiles and launcher shortcuts. " +
+            "Removing a route moves its apps to each profile's default route. A profile whose default it is needs a new default first.", said(PROFILES_INFO))
+        val page = java.io.File("src/main/java/app/unbraid/ui/Profiles.kt").readText()
+        assertTrue("action = { InfoTap(PROFILES_INFO) }" in page && "InfoTap(switchingInfo(setup.perWifi))" in page)
     }
 
     @Test fun currentWifiAddableOnlyWithAPassword() {
@@ -331,12 +303,7 @@ class WifiProfilesPageTest {
             WIFI_NAME_CONTROL,
             WIFI_NAME_INVALID,
             NO_READY_PROFILES,
-            ON_NET_PER_WIFI_NOTE,
-            SWITCH_BY_ITSELF_SHORT_NOTE,
-            SWITCH_BY_ITSELF_FOOTER_NOTE,
-            SWITCH_BY_ITSELF_INFO_TITLE,
-            SWITCH_BY_ITSELF_INFO_LABEL,
-            SWITCH_BY_ITSELF_INFO_OK,
+            SWITCHING_LINE, said(switchingInfo(true)), said(switchingInfo(false)), said(PROFILES_INFO),
             onNetPickerTitle(WIFI, true),
             onNetPickerTitle(MOBILE, true),
             wifiPickerTitle("Office"),

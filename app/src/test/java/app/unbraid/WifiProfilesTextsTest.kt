@@ -2,11 +2,10 @@ package app.unbraid
 
 import app.unbraid.ui.CheckItem
 import app.unbraid.ui.Tone
-import app.unbraid.ui.WIFI_PROFILES_CAPTION
+import app.unbraid.ui.WIFI_NAMES_INFO
 import app.unbraid.ui.WIFI_PROFILES_COPIED_NOTE
 import app.unbraid.ui.WIFI_PROFILES_LEAD
 import app.unbraid.ui.WIFI_PROFILES_LOCATION_NOTE
-import app.unbraid.ui.WIFI_PROFILES_OFF_BODY
 import app.unbraid.ui.WIFI_PROFILES_PASSWORD_NOTE
 import app.unbraid.ui.WIFI_PROFILES_REMINDER_NOTE
 import app.unbraid.ui.WifiProfilesAction
@@ -39,8 +38,8 @@ class WifiProfilesTextsTest {
         assertEquals(Tone.Idle, c.tone)
         assertEquals(WIFI_PROFILES_LEAD, c.headline)
         assertEquals("Give a Wi-Fi its own profile, by name", c.headline)
-        assertEquals(WIFI_PROFILES_OFF_BODY, c.body)
-        assertEquals("Off, nothing changes: one profile for every Wi-Fi, one for mobile data.", c.body)
+        assertNull(c.body)
+        assertEquals("While it is off, one profile is for every Wi-Fi and one for mobile data.", WIFI_NAMES_INFO.points[1])
         assertTrue(c.checks.isEmpty())
         assertNull(c.action)
 
@@ -54,7 +53,7 @@ class WifiProfilesTextsTest {
         assertNull(wifiProfilesCard(ready(on = true, count = 3)))
         assertEquals(
             "Assign Wi-Fi names on the Profiles page or from Routes. Turning this off keeps them for later.",
-            WIFI_PROFILES_CAPTION,
+            "${WIFI_NAMES_INFO.lead} ${WIFI_NAMES_INFO.points[0]}",
         )
     }
 
@@ -150,12 +149,11 @@ class WifiProfilesTextsTest {
         )
         val texts = listOf(
             WIFI_PROFILES_LEAD,
-            WIFI_PROFILES_OFF_BODY,
             WIFI_PROFILES_LOCATION_NOTE,
             WIFI_PROFILES_REMINDER_NOTE,
             WIFI_PROFILES_COPIED_NOTE,
             WIFI_PROFILES_PASSWORD_NOTE,
-            WIFI_PROFILES_CAPTION,
+            WIFI_NAMES_INFO.lead, WIFI_NAMES_INFO.points.joinToString(" "),
             wifiProfilesRow(ready(on = false)).first,
             wifiProfilesRow(ready(on = true, count = 0)).first,
             wifiProfilesRow(ready(on = true, count = 1)).first,

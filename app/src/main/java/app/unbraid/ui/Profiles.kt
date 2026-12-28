@@ -85,7 +85,6 @@ import app.unbraid.data.DIRECT
 import app.unbraid.data.MAX_PROFILES
 import app.unbraid.data.MOBILE
 import app.unbraid.data.WIFI
-import app.unbraid.APP
 import app.unbraid.data.PROFILE_NAME
 import app.unbraid.data.PREVIOUS
 import androidx.compose.material3.AlertDialog
@@ -381,12 +380,6 @@ internal fun onNetSub(s: Setup, kind: String): String? = when {
     else -> null
 }
 
-internal const val ON_NET_NOTE = "Switches while $APP is connected, a few seconds after the phone moves to another network, and not while $APP is open on screen. " +
-    "$APP can't tell one Wi-Fi from another: each one gets the Wi-Fi profile. " +
-    "A profile you pick by hand stays while the phone stays on the network you picked it on, also if you turn $APP off and on. " +
-    "It ends when the phone joins another network or rejoins this one, when you change the profile for that kind of network, when you restore a backup, or when $APP restarts. " +
-    "Every app reconnects for a moment."
-
 /** The handle's menu and TalkBack offer the same moves. */
 internal fun profileMoves(index: Int, last: Int, move: (Int) -> Unit) = buildList {
     if (index > 0) add(CustomAccessibilityAction("Move up") { move(-1); true })
@@ -405,7 +398,6 @@ fun ProfilesPage(ui: Ui, setup: Setup, onBack: () -> Unit, onAdd: (empty: Boolea
     var rowPx by remember { mutableFloatStateOf(1f) }
     // The kind of network whose profile is being chosen.
     var picking by rememberSaveable { mutableStateOf<String?>(null) }
-    var showSwitchInfo by rememberSaveable { mutableStateOf(false) }
     // Named Wi-Fi picker, typed-name prompt, reassign confirmation, and save error (only while perWifi is on).
     var pickingWifi by rememberSaveable { mutableStateOf<String?>(null) }
     var pickingWifiConfirmReassign by rememberSaveable { mutableStateOf(false) }
@@ -494,17 +486,12 @@ fun ProfilesPage(ui: Ui, setup: Setup, onBack: () -> Unit, onAdd: (empty: Boolea
             onDismiss = { reassignWifi = null; reassignFrom = null; reassignTo = null },
         )
     }
-    if (showSwitchInfo) {
-        SwitchByItselfInfoDialog(
-            info = switchByItselfInfo(setup.perWifi),
-            onDismiss = { showSwitchInfo = false },
-        )
-    }
     Box(Modifier.fillMaxSize()) {
         Screen(
             overline = "Routes", title = "Profiles",
             sub = "${profiles.size} of $MAX_PROFILES · drag or tap to reorder",
             navigation = { IconTap(Icons.back, "Back", onBack) },
+            action = { InfoTap(PROFILES_INFO) },
         ) {
             itemsIndexed(profiles, key = { _, p -> "profile:" + p.name }) { i, p ->
                 val route = setup.route(p.defaultRoute)
@@ -558,9 +545,7 @@ fun ProfilesPage(ui: Ui, setup: Setup, onBack: () -> Unit, onAdd: (empty: Boolea
             // With a profile to switch to: which one each kind of network takes, by itself.
             if (profiles.isNotEmpty()) {
                 item(key = "netLabel") {
-                    SectionLabel("Switch by itself", tall = true) {
-                        IconTap(Icons.info, SWITCH_BY_ITSELF_INFO_LABEL, { showSwitchInfo = true }, tint = Ink.dim)
-                    }
+                    SectionLabel("Switch by itself", tall = true) { InfoTap(switchingInfo(setup.perWifi)) }
                 }
                 if (setup.perWifi) {
                     perWifiSwitchSection(
@@ -580,7 +565,7 @@ fun ProfilesPage(ui: Ui, setup: Setup, onBack: () -> Unit, onAdd: (empty: Boolea
                             leading = { Box(Modifier.size(40.dp).clip(RoundedCornerShape(14.dp)).background(Ink.surfaceTop), contentAlignment = Alignment.Center) { Icon(if (kind == WIFI) Icons.router else Icons.phone, null, Modifier.size(22.dp), tint = Ink.text) } },
                             trailing = { Text(name ?: "Don't switch", style = Label, color = if (name == null) Ink.dim else Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis) })
                     }
-                    item(key = "netNote") { Caption(switchByItselfShortNote(false)) }
+                    item(key = "netNote") { Caption(SWITCHING_LINE) }
                 }
             }
             item(key = "fabSpace") { Gap(88.dp) }

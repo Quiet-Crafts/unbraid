@@ -20,12 +20,15 @@ import androidx.compose.ui.unit.sp
  */
 
 internal const val WIFI_PROFILES_LEAD = "Give a Wi-Fi its own profile, by name"
-internal const val WIFI_PROFILES_OFF_BODY = "Off, nothing changes: one profile for every Wi-Fi, one for mobile data."
 internal const val WIFI_PROFILES_LOCATION_NOTE = "Android treats Wi-Fi names as location. To read the name while the app is closed, unbraid needs precise location and 'Allow all the time'. Saved Wi-Fi names are included when you export a backup."
 internal const val WIFI_PROFILES_REMINDER_NOTE = "Android may remind you now and then that unbraid used location in the background."
 internal const val WIFI_PROFILES_COPIED_NOTE = "Another network can copy a Wi-Fi name. unbraid would then switch to that name's profile there too."
 internal const val WIFI_PROFILES_PASSWORD_NOTE = "Only Wi-Fi networks with a password switch by name."
-internal const val WIFI_PROFILES_CAPTION = "Assign Wi-Fi names on the Profiles page or from Routes. Turning this off keeps them for later."
+internal val COPIED_PROFILE_INFO = Info("Profiles by Wi-Fi", "A copied Wi-Fi name", WIFI_PROFILES_COPIED_NOTE)
+internal val WIFI_NAMES_INFO = Info("Profiles by Wi-Fi", "Choosing the names", "Assign Wi-Fi names on the Profiles page or from Routes.", listOf(
+    "Turning this off keeps them for later.",
+    "While it is off, one profile is for every Wi-Fi and one for mobile data.",
+))
 
 private const val LABEL_BEFORE = "BEFORE YOU TURN IT ON"
 private const val LABEL_NOT_SWITCHING = "NOT SWITCHING BY NAME YET"
@@ -58,7 +61,7 @@ internal data class WifiProfilesCard(
     val label: String,
     val tone: Tone,
     val headline: String,
-    val body: String,
+    val body: String?,
     val checks: List<CheckItem> = emptyList(),
     val action: WifiProfilesAction? = null,
 )
@@ -72,7 +75,7 @@ private fun checksFor(i: WifiProfilesInput): List<CheckItem> = listOf(
 /** Chooses the card to show on Profiles by Wi-Fi, or null when on with every requirement met. */
 internal fun wifiProfilesCard(i: WifiProfilesInput): WifiProfilesCard? = when {
     !i.on -> WifiProfilesCard(
-        WifiProfilesKind.Off, LABEL_BEFORE, Tone.Idle, WIFI_PROFILES_LEAD, WIFI_PROFILES_OFF_BODY,
+        WifiProfilesKind.Off, LABEL_BEFORE, Tone.Idle, WIFI_PROFILES_LEAD, null,
     )
     !i.fine -> WifiProfilesCard(
         WifiProfilesKind.NeedsPrecise, LABEL_NOT_SWITCHING, Tone.Warn,
@@ -153,11 +156,8 @@ internal fun WifiProfilesPage(
         item(key = "switch") {
             GroupRow(
                 0, 1, "Switch profiles by Wi-Fi name", if (perWifi) "On" else "Off",
-                onClick = ::onToggle, leading = { WifiTile() }, checked = perWifi, trailing = { Toggle(perWifi) },
+                onClick = ::onToggle, checked = perWifi, trailing = { Toggle(perWifi) }, info = WIFI_NAMES_INFO,
             )
-        }
-        if (perWifi) {
-            item(key = "caption") { Caption(WIFI_PROFILES_CAPTION, modifier = Modifier.padding(top = 4.dp)) }
         }
     }
 }
@@ -169,12 +169,12 @@ private fun WifiProfilesStatusCard(card: WifiProfilesCard, onAction: (WifiProfil
 ) {
     Text(card.label, style = Type.overline, color = when (card.tone) { Tone.Good -> Ink.good; Tone.Warn -> Ink.accent; else -> Ink.dim })
     Text(card.headline, style = Type.title.copy(fontSize = 22.sp, lineHeight = 28.sp), color = Ink.text)
-    Text(card.body, style = Type.sub, color = Ink.dim)
+    card.body?.let { Text(it, style = Type.sub, color = Ink.dim) }
     if (card.kind == WifiProfilesKind.Off) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             WarningLine(WifiIcons.location, WIFI_PROFILES_LOCATION_NOTE)
             WarningLine(WifiIcons.notifications, WIFI_PROFILES_REMINDER_NOTE)
-            WarningLine(WifiIcons.warning, WIFI_PROFILES_COPIED_NOTE)
+            InfoNote("Copied names can switch profiles", COPIED_PROFILE_INFO, warn = true)
             WarningLine(Icons.lock, WIFI_PROFILES_PASSWORD_NOTE)
         }
     }

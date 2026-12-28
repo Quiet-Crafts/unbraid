@@ -778,12 +778,18 @@ class ShortNotesTest {
         holds(EXITS_INFO, "on their own pages in Settings")
     }
 
+    @Test fun theCopiedNameSheetsKeepTheWholeWarning() {
+        holds(COPIED_TRUST_INFO, TRUSTED_WIFI_COPIED_NOTE)
+        holds(COPIED_PROFILE_INFO, WIFI_PROFILES_COPIED_NOTE)
+    }
+
     /** A sheet is short, without dashes, and names a guide by its page. */
     @Test fun everySheetIsShort() {
         for (i in listOf(NB_INFO, NB_LINK_INFO, TS_PAGE_INFO, HEADSCALE_INFO, SUBNETS_INFO, BLOCKING_INFO, SCOPE_INFO, LAN_INFO, blockLanInfo(true, true), DIRECT_FILTER_INFO,
             FILTER_ROUTES_INFO, DIRECT_DNS_INFO, SEEN_INFO, KEPT_IN_INFO, otherDnsInfo("h"), BACKUP_INFO, HISTORY_INFO, UPDATE_INFO, LOCAL_NAMES_INFO, NAMES_INFO, privateDnsInfo("h"),
             directPingInfo(true), directPingInfo(false), inboundInfo(null), sitesInfo(true), PORT_INFO,
-            COUNT_INFO, FASTEST_INFO, TEST_INFO, TOGETHER_INFO, CARRIER_INFO, NORD_INFO, EARLIER_INFO, EXITS_INFO)) {
+            COUNT_INFO, FASTEST_INFO, TEST_INFO, TOGETHER_INFO, CARRIER_INFO, NORD_INFO, EARLIER_INFO, EXITS_INFO, COPIED_TRUST_INFO,
+            COPIED_PROFILE_INFO, WIFI_NAMES_INFO, PROFILES_INFO, switchingInfo(true), switchingInfo(false))) {
             assertTrue(i.title, i.points.size <= 3)
             assertFalse(i.title, (i.title + i.all()).any { it == '–' || it == '—' })
             i.learnMore?.let { assertTrue(it, Regex("[a-z0-9]+(-[a-z0-9]+)+").matches(it)) }
