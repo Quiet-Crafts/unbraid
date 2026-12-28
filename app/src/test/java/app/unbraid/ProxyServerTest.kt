@@ -3,6 +3,7 @@ package app.unbraid
 import app.unbraid.data.*
 import app.unbraid.ui.AppInfo
 import app.unbraid.ui.ProxyDirect
+import app.unbraid.ui.directLine
 import app.unbraid.ui.directText
 import app.unbraid.ui.goingDirect
 import app.unbraid.ui.proxyApps
@@ -158,6 +159,10 @@ class ProxyServerTest {
     }
 
     @Test fun textNeverSaysThatAnAppOnDirectWillMove() {
+        assertEquals("Harbor goes Direct, without VPN", directLine("Harbor", ProxyDirect.Grant(false, "n")))
+        assertEquals("Harbor goes Direct, without VPN or DNS filter", directLine("Harbor", ProxyDirect.Grant(true, "n")))
+        assertEquals("Harbor goes Direct, without VPN", directLine("Harbor", ProxyDirect.Already))
+        assertEquals(null, directLine("Harbor", ProxyDirect.Refuse("it is on Block")))
         val text = directText(setup, app.pkg, "Harbor", setup.proxyDirect(null, app, false))
         assertTrue(text, text.startsWith("Harbor goes Direct like your other apps"))
         val none = setup.copy(defaultRoute = "")

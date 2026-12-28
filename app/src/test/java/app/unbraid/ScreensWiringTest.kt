@@ -97,6 +97,15 @@ class ScreensWiringTest {
         assertTrue("siteUndo.value = null" in restored)
     }
 
+    /** Android tells a socket's owner only to the running VPN: in setup the login can't be checked safely, so nothing may claim it was. */
+    @Test fun proxySetupShortensItsNotesWithoutClaimingTheLoginWorks() {
+        val page = src("ui/ProxyScreen.kt")
+        assertTrue("This only checks if the port answers. Your login is used when you connect." in page)
+        assertTrue("disclosure == null) Modifier else Modifier.semantics" in page)
+        assertTrue("No UDP: some calls may fail" in page && "UDP is off. Some calls and video may fail." in page)
+        assertFalse("login OK" in page)
+    }
+
     @Test fun aServerLinkBlockedByViaCannotBeTapped() {
         val row = src("ui/PickerScreen.kt").substringAfter("LazyListScope.saved(").substringBefore("LazyListScope.settingsNote")
         val blocked = row.substringAfter("blocked(s)) return@itemsIndexed").substringBefore("val status")

@@ -187,10 +187,14 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
                         imeAction = if (last) ImeAction.Done else ImeAction.Next,
                         onDone = { if (first) focus.clearFocus() else if (ready) submit() })
                 }
-                disclosure?.let { Text(it, style = Type.sub, color = Ink.text, modifier = Modifier.padding(horizontal = 8.dp)) }
+                disclosure?.let { full ->
+                    val line = directLine(helper, direct)
+                    if (line == null) Text(full, style = Type.sub, color = Ink.text, modifier = Modifier.padding(horizontal = 8.dp))
+                    else InfoNote(line, Info("Proxy server", "Why it goes Direct", full), Modifier.padding(start = 8.dp))
+                }
                 if (first && direct is ProxyDirect.Refuse)
                     Text("⚠ $helper can't be the default because ${direct.reason}.", style = Type.sub, color = Ink.bad, modifier = feedback)
-                Text("Start the SOCKS5 proxy in ${app.label}. Leave its VPN off.", style = Type.sub, color = Ink.text, modifier = Modifier.padding(horizontal = 8.dp))
+                Text("Start SOCKS5. Leave ${app.label}’s VPN off.", style = Type.sub, color = Ink.text, modifier = Modifier.padding(horizontal = 8.dp))
                 if (lockdown) Text("⚠ Android blocks this proxy. Choose a Shadowsocks link or a VPN file to keep blocking on.", style = Type.caption, color = Ink.bad, modifier = feedback)
                 Secondary("Paste SOCKS5 link", { ui.pasteProxy() })
                 draft.proxyFeedback?.let { Text(it, style = Type.caption, color = Ink.text, modifier = feedback) }
@@ -209,8 +213,8 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
                 }
                 Text("This only checks if the port answers. Your login is used when you connect.", style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp))
                 if (first && disclosure != null) {
-                    Text("UDP is off. Some calls and video may fail. You can't use this proxy for website routes or with Android's Block connections without VPN.",
-                        style = Type.sub, color = Ink.dim)
+                    InfoNote("No UDP: some calls may fail", Info("Proxy server", "What this proxy can't do",
+                        "UDP is off. Some calls and video may fail. You can't use this proxy for website routes or with Android's Block connections without VPN."), Modifier.padding(start = 8.dp))
                 } else if (!first && setup.untouched && accounts.isEmpty()) {
                     Text("On a new setup, also choose a default in Routes for your other apps.",
                         style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp))
@@ -218,6 +222,12 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
             }
         }
     }
+}
+
+/** [directText] in a few words; null when the app doesn't go Direct, which is said in full. */
+internal fun directLine(label: String, direct: ProxyDirect) = when (direct) {
+    is ProxyDirect.Refuse -> null
+    else -> "$label goes Direct, without VPN" + if ((direct as? ProxyDirect.Grant)?.filterChanges == true) " or DNS filter" else ""
 }
 
 /** What becomes of the proxy app's own traffic, in words: [direct] is what saving does. */
