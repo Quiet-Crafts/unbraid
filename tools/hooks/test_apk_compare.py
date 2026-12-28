@@ -73,6 +73,9 @@ class Compare(unittest.TestCase):
     def test_something_else_in_the_block(self):
         self.refuses("something other than", sign(self.u, block(((ac.V2, b"sig"), (0x1234, b"payload")))))
 
+    def test_data_hidden_in_the_padding(self):
+        self.refuses("padding is not empty", sign(self.u, block(((ac.V2, b"sig"), (ac.PADDING, b"\0payload")))))
+
     def test_no_v2_signature(self):
         self.refuses("something other than", sign(self.u, block(((ac.PADDING, b""),))))
 

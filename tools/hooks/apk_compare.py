@@ -48,6 +48,7 @@ def compare(signed, unsigned):
         need(at + 12 <= scd - 24, "the signing block is cut short")
         length, key = struct.unpack_from("<QI", signed, at)
         need(4 <= length <= scd - 24 - at - 8, "the signing block is cut short")
+        need(key != PADDING or not any(signed[at + 12:at + 8 + length]), "the signing block's padding is not empty")
         ids.append(key)
         at += 8 + length
     need(ids.count(V2) == 1 and set(ids) <= {V2, PADDING}, "the signing block holds something other than one v2 signature")

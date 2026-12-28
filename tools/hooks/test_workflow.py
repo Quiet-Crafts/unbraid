@@ -32,6 +32,9 @@ class Workflow(unittest.TestCase):
         self.assertEqual(re.findall(r"([\w-]+): write", self.jobs["attest"]), ["id-token", "attestations"])
         self.assertNotIn("write-all", self.text)
 
+    def test_the_script_tests_leave_the_tree_untouched(self):
+        self.assertIn("PYTHONDONTWRITEBYTECODE: 1", self.jobs["apk"])
+
     def test_the_attest_job_runs_no_build_code(self):
         job = self.jobs["attest"]
         self.assertNotIn("actions/checkout", job)

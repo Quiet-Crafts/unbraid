@@ -33,6 +33,7 @@ jobs:
       ANDROID_SDK_ROOT: /home/runner/android-sdk
       ANDROID_NDK_HOME: /home/runner/android-sdk/ndk/28.2.13676358
       WORK: /home/runner/engine
+      PYTHONDONTWRITEBYTECODE: 1 # the tests must not leave files in the tree
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
