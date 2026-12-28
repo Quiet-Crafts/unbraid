@@ -141,6 +141,6 @@ fun UnbraidTheme(content: @Composable () -> Unit) {
             headlineLarge = Type.headline,
         ),
         shapes = Shapes(small = RoundedCornerShape(12.dp), medium = RoundedCornerShape(20.dp), large = RoundedCornerShape(28.dp)),
-        content = content,
+        content = { InfoHost(content) },
     )
 }

@@ -154,9 +154,11 @@ class ScreensWiringTest {
     /** Every ⓘ opens the same sheet with one button, stays open over a rotation and is read by its title. */
     @Test fun everyInfoButtonOpensTheSameSheet() {
         val file = src("ui/InfoNote.kt")
-        assertTrue("rememberSaveable(info.title)" in file)
+        // Held around the whole app and never saved: a turn moves a page's title and rows, not the open sheet.
+        assertTrue("var open by retain" in file && "rememberSaveable" !in file)
+        assertTrue("InfoHost(content)" in src("ui/Theme.kt"))
         assertTrue("InfoSheet(Icons.info, info.page, info.title, \"Close\", close, close, later = null)" in file)
-        assertEquals(1, Regex("InfoButtonSheet\\(info\\) ").findAll(file).count())
+        assertEquals(1, Regex("InfoButtonSheet\\(it\\) ").findAll(file).count())
         assertTrue("IconTap(Icons.info, info.title, infoSheet(info)" in file)
     }
 

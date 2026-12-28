@@ -15,10 +15,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,13 +35,22 @@ import androidx.compose.ui.unit.dp
  */
 internal class Info(val page: String, val title: String, val lead: String, val points: List<String> = emptyList(), val learnMore: String? = null)
 
-/** Whether [info]'s sheet is open, kept over a rotation; the sheet itself is drawn here. Returns what opens it. */
+private val LocalInfo = staticCompositionLocalOf<(Info) -> Unit> { error("No InfoHost") }
+
+/**
+ * Around the whole app: the sheet an ⓘ opened is held and drawn here. Held beside its ⓘ it was lost on a turn, as a page's
+ * title moves into the list on a short screen and every row then has another place. In memory only: a text can name a host.
+ */
 @Composable
-private fun infoSheet(info: Info): () -> Unit {
-    var open by rememberSaveable(info.title) { mutableStateOf(false) }
-    if (open) InfoButtonSheet(info) { open = false }
-    return { open = true }
+internal fun InfoHost(content: @Composable () -> Unit) {
+    var open by retain { mutableStateOf<Info?>(null) }
+    CompositionLocalProvider(LocalInfo provides { open = it }, content)
+    open?.let { InfoButtonSheet(it) { open = null } }
 }
+
+/** What opens [info]'s sheet. */
+@Composable
+private fun infoSheet(info: Info): () -> Unit = LocalInfo.current.let { show -> { show(info) } }
 
 /** A few words with ⓘ, which TalkBack reads as the sheet's title; [warn] adds the triangle. [line] may follow the state shown. */
 @Composable
