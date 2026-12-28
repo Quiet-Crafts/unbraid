@@ -1,4 +1,4 @@
-Changes to sing-box v1.14.11 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-27:
+Changes to sing-box v1.14.11 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-28:
 a new WireGuard endpoint option Junk (option/wireguard.go, transport/wireguard/endpoint_options.go,
 protocol/wireguard/endpoint.go) sends that many random packets of 30 to 100 bytes to the peer on the same socket
 just before each handshake initiation (type 1, 148 bytes), in transport/wireguard/client_bind.go (ClientBind.Send).
@@ -11,14 +11,17 @@ still share one socket and its source port, but an ICMP error no longer comes ba
 Imported AmneziaWG profiles use amneziawg-go on the same userspace stack and dialer. Only a single peer,
 without reserved bytes or a listen port. Signature packets and up to 128 junk packets go out before the
 initiation on the same socket. A failed write stops this handshake. Keep IPC keys out of errors.
-Resolve a named peer for each initiation. Other packets go only to its authenticated address.
+One sender per open bind takes the newest initiation, so an outage piles up no
+senders and an old sender never takes the next bind's packets.
+Resolve a named peer before sending an initiation. Other packets go only to its authenticated address.
 The device handles S1 to S4, H1 to H4 and the 3.1 settings, including the peer's keepalive range.
 
 Why: junk packets get a connection past some VPN blocking, the way AmneziaWG's compatible mode does, and the peer
 needs nothing changed because WireGuard drops what it cannot read. Off by default.
 
 Tests: TestJunkBeforeHandshake, TestJunkErrorDoesNotStopHandshake, TestJunkErrorKeepsUnconnectedHandshake,
-TestBindSelection, TestJunkCappedAt16, TestConnectConcurrent, and 14 more (transport/wireguard/client_bind_junk_test.go;
+TestBindSelection, TestJunkCappedAt16, TestConnectConcurrent, TestAmneziaRetryAfterClose, TestAmneziaBoundedInitiations,
+and 14 more (transport/wireguard/client_bind_junk_test.go;
 TestConnectConcurrent is the -race proof of the socket race upstream fixes with an atomic pointer).
 
 diff --git a/option/wireguard.go b/option/wireguard.go
@@ -37,7 +40,7 @@ index d25d0d2..1c118d9 100644
  }
  
 diff --git a/protocol/wireguard/endpoint.go b/protocol/wireguard/endpoint.go
-index c31a2b0..c01c9fb 100644
+index c9ad939..542b58b 100644
 --- a/protocol/wireguard/endpoint.go
 +++ b/protocol/wireguard/endpoint.go
 @@ -99,7 +99,9 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
@@ -69,10 +72,10 @@ index c31a2b0..c01c9fb 100644
  }
 diff --git a/transport/wireguard/amnezia.go b/transport/wireguard/amnezia.go
 new file mode 100644
-index 0000000..af1ca8e
+index 0000000..0f901db
 --- /dev/null
 +++ b/transport/wireguard/amnezia.go
-@@ -0,0 +1,323 @@
+@@ -0,0 +1,366 @@
 +package wireguard
 +
 +import (
@@ -87,7 +90,6 @@ index 0000000..af1ca8e
 +	"strconv"
 +	"strings"
 +	"sync"
-+	"sync/atomic"
 +
 +	awgConn "github.com/amnezia-vpn/amneziawg-go/v3/conn"
 +	awg "github.com/amnezia-vpn/amneziawg-go/v3/device"
@@ -280,20 +282,32 @@ index 0000000..af1ca8e
 +type amneziaBind struct {
 +	*ClientBind
 +	endpoint *Endpoint
-+	opening  sync.WaitGroup
-+	waiting  atomic.Pointer[[][]byte]
++	opening  sync.Mutex
++	waiting  chan *amneziaInitiation
++}
++
++type amneziaInitiation struct {
++	packets [][]byte
++	ep      awgConn.Endpoint
 +}
 +
 +func (b *amneziaBind) Close() error {
 +	err := b.ClientBind.Close()
-+	// A queued initiation must finish acquiring its socket before Open can reuse this bind.
-+	b.opening.Wait()
++	// Only connect reads the bind state that the next Open replaces.
++	b.opening.Lock()
++	b.opening.Unlock()
++	b.waiting = nil
 +	return err
 +}
 +
 +func (b *amneziaBind) Open(port uint16) ([]awgConn.ReceiveFunc, uint16, error) {
 +	_, port, err := b.ClientBind.Open(port)
-+	return []awgConn.ReceiveFunc{b.read}, port, err
++	if err != nil {
++		return nil, 0, err
++	}
++	b.waiting = make(chan *amneziaInitiation, 1)
++	go b.sendInitiations(b.bindCtx, b.waiting)
++	return []awgConn.ReceiveFunc{b.read}, port, nil
 +}
 +
 +func (b *amneziaBind) read(packets [][]byte, sizes []int, eps []awgConn.Endpoint) (int, error) {
@@ -340,48 +354,81 @@ index 0000000..af1ca8e
 +	if !dst.IsDomain() && ep == nil {
 +		return errors.New("missing AmneziaWG endpoint")
 +	}
-+	// Even a single packet can need DNS to open a socket through a named entry.
-+	ctx := b.bindCtx
++	if b.waiting == nil {
++		return net.ErrClosed
++	}
 +	packets := make([][]byte, len(bufs))
 +	for i, p := range bufs {
 +		packets[i] = bytes.Clone(p)
 +	}
-+	b.waiting.Store(&packets)
-+	b.opening.Add(1)
-+	go func() {
-+		socket, err := b.connect()
-+		b.opening.Done()
-+		if err != nil || ctx.Err() != nil {
++	batch := &amneziaInitiation{packets, ep}
++	for {
++		select {
++		case b.waiting <- batch:
++			return nil
++		case <-b.waiting:
++		}
++	}
++}
++
++func (b *amneziaBind) sendInitiations(ctx context.Context, waiting chan *amneziaInitiation) {
++	dst := b.endpoint.peers[0].destination
++	for {
++		var batch *amneziaInitiation
++		select {
++		case <-ctx.Done():
 +			return
++		case batch = <-waiting:
++		}
++		b.opening.Lock()
++		if ctx.Err() != nil {
++			b.opening.Unlock()
++			return
++		}
++		socket, err := b.connect()
++		b.opening.Unlock()
++		if err != nil || ctx.Err() != nil {
++			continue
 +		}
 +		var peers []netip.AddrPort
 +		if dst.IsDomain() {
-+			ctx, cancel := context.WithTimeout(ctx, C.DNSTimeout)
-+			defer cancel()
-+			ips, err := b.endpoint.options.ResolvePeer(ctx, dst.Fqdn)
-+			if err != nil || ctx.Err() != nil {
-+				return
++			lookupCtx, cancel := context.WithTimeout(ctx, C.DNSTimeout)
++			ips, err := b.endpoint.options.ResolvePeer(lookupCtx, dst.Fqdn)
++			lookupErr := lookupCtx.Err()
++			cancel()
++			if err != nil || lookupErr != nil || len(ips) == 0 {
++				continue
 +			}
 +			for _, ip := range ips {
 +				peers = append(peers, netip.AddrPortFrom(ip, dst.Port))
 +			}
-+		} else {
-+			peers = []netip.AddrPort{netip.AddrPort(ep.(remoteEndpoint))}
 +		}
++		// Only the newest initiation can still be answered.
++		var newer *amneziaInitiation
 +		select {
-+		case <-socket.done: // closed during the lookup: the retry belongs to the next socket
-+			return
++		case newer = <-waiting:
++			batch = newer
 +		default:
 +		}
-+		// Of the retries that waited, only the newest can still be answered.
-+		packets := b.waiting.Swap(nil)
-+		if packets == nil {
-+			return
++		select {
++		case <-socket.done:
++			// Only a retry that hasn't had its own lookup gets another socket.
++			if newer != nil {
++				select {
++				case waiting <- newer:
++				default:
++				}
++			}
++			continue
++		default:
++		}
++		if !dst.IsDomain() {
++			peers = []netip.AddrPort{netip.AddrPort(batch.ep.(remoteEndpoint))}
 +		}
 +		failed := 0
 +		for _, addr := range peers {
 +			dst := net.UDPAddrFromAddrPort(addr)
-+			for _, p := range *packets {
++			for _, p := range batch.packets {
 +				if _, err := socket.WriteTo(p, dst); err != nil {
 +					b.logger.Error("failed to send AmneziaWG handshake")
 +					failed++
@@ -393,8 +440,7 @@ index 0000000..af1ca8e
 +		if failed > 0 && failed == len(peers) {
 +			socket.Close()
 +		}
-+	}()
-+	return nil
++	}
 +}
 diff --git a/transport/wireguard/client_bind.go b/transport/wireguard/client_bind.go
 index fa9d382..c8d2f02 100644
@@ -445,10 +491,10 @@ index fa9d382..c8d2f02 100644
  			udpConn.Close()
 diff --git a/transport/wireguard/client_bind_junk_test.go b/transport/wireguard/client_bind_junk_test.go
 new file mode 100644
-index 0000000..666687e
+index 0000000..e900542
 --- /dev/null
 +++ b/transport/wireguard/client_bind_junk_test.go
-@@ -0,0 +1,918 @@
+@@ -0,0 +1,1032 @@
 +package wireguard
 +
 +import (
@@ -459,10 +505,12 @@ index 0000000..666687e
 +	"errors"
 +	"net"
 +	"net/netip"
++	"runtime"
 +	"strings"
 +	"sync"
 +	"sync/atomic"
 +	"testing"
++	"testing/synctest"
 +	"time"
 +
 +	awg "github.com/amnezia-vpn/amneziawg-go/v3/device"
@@ -1175,6 +1223,118 @@ index 0000000..666687e
 +	}
 +}
 +
++type retrySocket struct {
++	net.PacketConn
++	retry chan *retrySocket
++}
++
++func (s *retrySocket) Close() error { return nil }
++
++func (s *retrySocket) WriteTo(p []byte, _ net.Addr) (int, error) {
++	if p[0] == 2 {
++		s.retry <- s
++	}
++	return len(p), nil
++}
++
++func TestAmneziaRetryAfterClose(t *testing.T) {
++	for _, name := range []string{"reopen", "socket"} {
++		t.Run(name, func(t *testing.T) {
++			dst := M.Socksaddr{Fqdn: "peer.test"}
++			ips := []netip.Addr{netip.IPv4Unspecified()}
++			timeout := time.After(30 * time.Second)
++			for round := range 2000 {
++				retry := make(chan *retrySocket, 2)
++				next := &retrySocket{retry: retry}
++				entry := nextSocket{N.SystemDialer, make(chan net.PacketConn, 2)}
++				entry.sockets <- &retrySocket{retry: retry}
++				entry.sockets <- next
++				resolved := make(chan struct{}, 2)
++				bind := &amneziaBind{ClientBind: NewClientBind(t.Context(), logger.NOP(), entry, dst, [3]uint8{}), endpoint: &Endpoint{
++					peers: []peerConfig{{destination: dst}},
++					options: EndpointOptions{ResolvePeer: func(context.Context, string) ([]netip.Addr, error) {
++						resolved <- struct{}{}
++						return ips, nil
++					}},
++				}}
++				bind.Open(0)
++				bind.SendInitiation([][]byte{{1}}, nil)
++				select {
++				case <-resolved:
++				case <-timeout:
++					bind.Close()
++					t.Fatalf("round %d: no lookup", round)
++				}
++				if name == "reopen" {
++					bind.Close()
++					bind.Open(0)
++				} else {
++					bind.conn.Load().Close()
++				}
++				bind.SendInitiation([][]byte{{2}}, nil)
++				select {
++				case socket := <-retry:
++					bind.Close()
++					if socket != next {
++						t.Fatalf("round %d: retry sent on the closed socket", round)
++					}
++				case <-timeout:
++					bind.Close()
++					t.Fatalf("round %d: missing retry", round)
++				}
++			}
++		})
++	}
++}
++
++type blockedEntry struct {
++	N.Dialer
++	dials chan struct{}
++	fail  chan struct{}
++}
++
++func (d blockedEntry) ListenPacket(ctx context.Context, _ M.Socksaddr) (net.PacketConn, error) {
++	d.dials <- struct{}{}
++	select {
++	case <-d.fail:
++	case <-ctx.Done():
++	}
++	return nil, net.ErrClosed
++}
++
++func TestAmneziaBoundedInitiations(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		const attempts = 32
++		entry := blockedEntry{N.SystemDialer, make(chan struct{}, attempts), make(chan struct{})}
++		dst := M.Socksaddr{Addr: netip.IPv4Unspecified()}
++		bind := &amneziaBind{ClientBind: NewClientBind(t.Context(), logger.NOP(), entry, dst, [3]uint8{}),
++			endpoint: &Endpoint{peers: []peerConfig{{destination: dst}}}}
++		bind.Open(0)
++		defer bind.Close()
++		for i := range attempts {
++			if err := bind.SendInitiation([][]byte{{byte(i)}}, remoteEndpoint(dst.AddrPort())); err != nil {
++				t.Fatal(err)
++			}
++			if i == 0 {
++				<-entry.dials
++			}
++		}
++		stacks := make([]byte, 1<<20)
++		n := runtime.Stack(stacks, true)
++		if senders := bytes.Count(stacks[:n], []byte("(*ClientBind).connect(")); senders > 1 {
++			t.Errorf("%d senders waiting in connect, want at most 1", senders)
++		}
++		if len(entry.dials) != 0 {
++			t.Error("more than one pending dial")
++		}
++		close(entry.fail)
++		synctest.Wait()
++		if dials := 1 + len(entry.dials); dials != 2 {
++			t.Fatalf("%d dials for %d initiations, want the first and one retry", dials, attempts)
++		}
++	})
++}
++
 +func TestAmneziaLookupOutlivesSocket(t *testing.T) {
 +	listener, peer := listenLoopback(t)
 +	entry := nextSocket{N.SystemDialer, make(chan net.PacketConn, 2)}
@@ -1201,8 +1361,8 @@ index 0000000..666687e
 +	old := <-lookups
 +	bind.conn.Load().Close()
 +	bind.SendInitiation([][]byte{{2}}, nil)
-+	next := <-lookups
 +	close(old)
++	next := <-lookups
 +	time.Sleep(50 * time.Millisecond)
 +	close(next)
 +	if p := readPayloads(t, listener, 1)[0]; !bytes.Equal(p, []byte{2}) {
@@ -1395,7 +1555,7 @@ index 3321ef8..3b53618 100644
  	select {
  	case packet, ok := <-w.outbound:
 diff --git a/transport/wireguard/endpoint.go b/transport/wireguard/endpoint.go
-index bc1ea64..5899c05 100644
+index 8c64ffd..d301d8e 100644
 --- a/transport/wireguard/endpoint.go
 +++ b/transport/wireguard/endpoint.go
 @@ -27,6 +27,14 @@ import (
