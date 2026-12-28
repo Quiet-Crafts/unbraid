@@ -138,7 +138,6 @@ class ScreensWiringTest {
     @Test fun proxySetupShortensItsNotesWithoutClaimingTheLoginWorks() {
         val page = src("ui/ProxyScreen.kt")
         assertTrue("This only checks if the port answers. Your login is used when you connect." in page)
-        assertTrue("disclosure == null) Modifier else Modifier.semantics" in page)
         assertTrue("No UDP: some calls may fail" in page && "UDP is off. Some calls and video may fail." in page)
         assertFalse("login OK" in page)
     }
@@ -166,6 +165,14 @@ class ScreensWiringTest {
         val routes = src("ui/RoutesScreen.kt")
         assertTrue(".fold(homeError(e, setup, vpn.blocked))" in routes && "subLines = if (shownError == null) 2 else if (scrollHeader) Int.MAX_VALUE else 8," in routes)
         assertTrue("maxLines = subLines" in src("ui/Components.kt"))
+    }
+
+    /** Where the proxy app's own traffic goes is read in full once, on its line: the buttons only say what they do. */
+    @Test fun theProxyFormReadsWhereTheAppGoesOnce() {
+        val form = src("ui/ProxyScreen.kt")
+        assertTrue("\"Why it goes Direct\", full), Modifier.padding(start = 8.dp), spoken = full)" in form)
+        assertFalse("contentDescription = " in form)
+        assertTrue("semantics { contentDescription = spoken }" in src("ui/InfoNote.kt"))
     }
 
     /** Every ⓘ opens the same sheet with one button, stays open over a rotation and is read by its title. */

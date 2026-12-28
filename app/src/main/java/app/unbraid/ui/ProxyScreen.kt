@@ -28,7 +28,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -153,7 +152,6 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
         else -> null
     }
     val ready = draft.port.isNotEmpty() && !draft.proxyChecking && (!first || disclosure != null)
-    fun actionLabel(action: String) = if (disclosure == null) Modifier else Modifier.semantics { contentDescription = "$action. $disclosure" }
     var losing by remember { mutableStateOf<(() -> Unit)?>(null) }
     var agreed by retain { mutableStateOf<String?>(null) } // a retry doesn't ask the same again, also after turning the phone
     val loss = setup.spareLoss(draft.proxyTarget, draft.proxyProfile, helper)
@@ -178,7 +176,7 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
                     draft.proxySilent -> "Try again"
                     else -> "Continue"
                 }
-                Primary(action, { submit() }, actionLabel(action), enabled = ready, busy = draft.proxyChecking)
+                Primary(action, { submit() }, enabled = ready, busy = draft.proxyChecking)
             }
         },
     ) {
@@ -195,7 +193,7 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
                 disclosure?.let { full ->
                     val line = directLine(helper, direct)
                     if (line == null) Text(full, style = Type.sub, color = Ink.text, modifier = Modifier.padding(horizontal = 8.dp))
-                    else InfoNote(line, Info("Proxy server", "Why it goes Direct", full), Modifier.padding(start = 8.dp))
+                    else InfoNote(line, Info("Proxy server", "Why it goes Direct", full), Modifier.padding(start = 8.dp), spoken = full)
                 }
                 if (first && direct is ProxyDirect.Refuse)
                     Text("⚠ $helper can't be the default because ${direct.reason}.", style = Type.sub, color = Ink.bad, modifier = feedback)
@@ -212,8 +210,7 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
                     Text("⚠ Nothing answers on port ${draft.port}. Start the proxy in ${app.label}, or check the port.", style = Type.caption, color = Ink.bad, modifier = feedback)
                     context.packageManager.getLaunchIntentForPackage(app.pkg)?.let { open -> Secondary("Open ${app.label}", { runCatching { context.startActivity(open) } }) }
                     if (ready && !first) {
-                        val action = "Save without checking"
-                        Secondary(action, { submit(check = false) }, actionLabel(action), color = Ink.dim)
+                        Secondary("Save without checking", { submit(check = false) }, color = Ink.dim)
                     }
                 }
                 InfoNote("Checks the port only", PORT_INFO, Modifier.padding(start = 8.dp))

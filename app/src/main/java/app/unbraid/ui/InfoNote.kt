@@ -27,6 +27,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 /**
@@ -52,12 +54,12 @@ internal fun InfoHost(content: @Composable () -> Unit) {
 @Composable
 private fun infoSheet(info: Info): () -> Unit = LocalInfo.current.let { show -> { show(info) } }
 
-/** A few words with ⓘ, which TalkBack reads as the sheet's title; [warn] adds the triangle. [line] may follow the state shown. */
+/** A few words with ⓘ, which TalkBack reads as the sheet's title; [warn] adds the triangle. [line] may follow the state shown; TalkBack reads [spoken] for it. */
 @Composable
-internal fun InfoNote(line: String, info: Info, modifier: Modifier = Modifier, warn: Boolean = false, side: Alignment.Horizontal = Alignment.Start) =
+internal fun InfoNote(line: String, info: Info, modifier: Modifier = Modifier, warn: Boolean = false, side: Alignment.Horizontal = Alignment.Start, spoken: String = line) =
     Row(modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, side), Alignment.CenterVertically) {
         if (warn) Icon(WifiIcons.warning, null, Modifier.size(20.dp), tint = Ink.accent)
-        Text(line, Modifier.weight(1f, fill = false), style = Type.caption, color = if (warn) Ink.text else Ink.dim)
+        Text(line, Modifier.weight(1f, fill = false).semantics { contentDescription = spoken }, style = Type.caption, color = if (warn) Ink.text else Ink.dim)
         InfoTap(info)
     }
 
