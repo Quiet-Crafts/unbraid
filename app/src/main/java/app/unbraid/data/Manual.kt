@@ -1249,6 +1249,7 @@ object Manual {
         require(p.protocol in RELAY_KINDS) { "Unsupported server link" }
         require(p.ports == null || hysteria) { "Only Hysteria2 supports port hopping" }
         WgConf.checkEndpoint(if (':' in p.server) "[${p.server}]:${p.port}" else "${p.server}:${p.port}")
+        require(Addr.linkServer(p.server)) { "A server link can't use this phone's own address or a tailnet address" }
         val opts = p.options.toMutableMap()
         require(opts.entries.sumOf { it.key.length + it.value.length } <= MAX_LINK) { "That server link is too long" }
         put("type", p.protocol)

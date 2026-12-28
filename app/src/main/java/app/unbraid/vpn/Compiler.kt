@@ -1423,6 +1423,13 @@ object Compiler {
      */
     fun tsDomains(h: Home, reported: String?) = listOfNotNull("ts.net".takeIf { officialTs(h) }, trustedSuffix(reported, h)).distinct()
 
+    /** Whether [host] is a name only a private network of [s] knows, or one its name rules answer: a server's name is looked up by the phone's own DNS, which must never get it. */
+    fun privateServer(s: Setup, host: String) = host.lowercase().trimEnd('.').let { n ->
+        val h = s.home
+        !app.unbraid.data.Addr.linkServer(n) || h.tailscale && h.tsSuffixAllowed?.let { Sites.under(n, it) } == true || nbAnswers(h, n) || DnsRules.all(s).any { DnsRules.covers(it, n) }
+    }
+    const val PRIVATE_SERVER = "its server is in your private network, which a server link can't reach"
+
     /** Name endings the local network answers while it bypasses the VPN, before any website rule ([Sites.off]). */
     val LOCAL_NAMES = listOf("local", "lan", "home.arpa", "fritz.box")
 

@@ -165,7 +165,8 @@ object LinkPicker {
             WgLink(Server(peer.label, peer.endpoint.substringBeforeLast(':'), "", peer.publicKey, 0, spare = spare), peer)
         }
         r.ovpn != null -> OvpnLink(Server(r.name, r.name, "", "", 0, spare = spare), r.ovpn)
-        r.relay != null -> RelayLink(Server(r.relay.kind, r.relay.server, r.relay.server, "", 0, spare = spare), r.relay)
+        r.relay != null -> if (Compiler.privateServer(setup, r.relay.server)) throw AuthException("${r.name}: ${Compiler.PRIVATE_SERVER}")
+            else RelayLink(Server(r.relay.kind, r.relay.server, r.relay.server, "", 0, spare = spare), r.relay)
         r.ss != null -> {
             Manual.ssModeProblem(r.ss)?.let { throw AuthException(it) }
             SsLink(Server(r.name, r.ss.server, r.ss.server, "", 0, spare = spare), r.ss)
@@ -183,7 +184,8 @@ object LinkPicker {
     internal fun retryOwn(setup: Setup, id: String, link: Link, tried: Boolean = false): Link? {
         val r = setup.route(id) ?: return null
         if (r.spare == null || r.keyless || !r.checksInternet) return null
-        if (link.server.spare != null) return ownLink(setup, r)
+        // The main may have become one that can't be used since.
+        if (link.server.spare != null) return try { ownLink(setup, r) } catch (_: AuthException) { null }
         // [tried]: back on the main because the spare failed too.
         if (tried) return null
         return setup.spareRoute(r)?.let { ownLink(setup, it, r.spare) }

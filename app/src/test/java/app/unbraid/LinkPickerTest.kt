@@ -1234,6 +1234,27 @@ class LinkPickerTest {
         }
     }
 
+    @Test fun aServerLinkWithAPrivateNetworksNameIsRefusedAndNeverASpare() {
+        val relay = app.unbraid.data.Manual.parseRelay("trojan://mockpass@relay.corp.example:443")
+        val home = app.unbraid.data.Home(tailscale = true, tsControlUrl = "https://head.example", tsSuffixAllowed = "corp.example")
+        val s = pair.copy(routes = listOf(Route("r", relay = relay, own = "a")), servers = listOf(OwnServer("a", relay = relay)))
+        assertTrue("r" in pickOwn(s).links)
+        val refused = pickOwn(s.copy(home = home))
+        assertTrue(refused.links.isEmpty())
+        assertTrue(refused.blocked.getValue("r").message!!.contains("in your private network"))
+        assertTrue("r" in pickOwn(s.copy(home = home.copy(tsSuffixAllowed = "other.example"))).links)
+        // The same for a name of a name rule, whose private server answers it.
+        val ruled = s.copy(prefs = s.prefs.copy(dnsRules = listOf(app.unbraid.data.DnsRule("corp.example", "100.64.0.53", "ts"))))
+        assertTrue(pickOwn(ruled).links.isEmpty())
+        // On its spare when the main became one of those: nothing to go back to.
+        val away = s.copy(home = home, routes = listOf(s.routes.single().copy(spare = spare.id)), servers = s.servers + spare)
+        val live = LinkPicker.retryOwn(away.copy(home = app.unbraid.data.Home()), "r", pickOwn(s).links.getValue("r"))!!
+        assertNull(LinkPicker.retryOwn(away, "r", live))
+        val backup = pair.copy(servers = listOf(pair.servers.first(), OwnServer(spare.id, relay = relay)))
+        assertEquals(spare.id, backup.spareRoute(main)?.own)
+        assertNull(backup.copy(home = home).spareRoute(main))
+    }
+
     @Test fun aSpareNeverTakesAnotherRoutesTunnelInEitherOrder() {
         val first = pickOwn().links.getValue("r")
         val peer = wg.copy(name = "Second", publicKey = "another")

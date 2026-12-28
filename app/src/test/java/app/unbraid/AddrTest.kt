@@ -31,6 +31,22 @@ class AddrTest {
         for (ip in bad) assertFalse(ip, Addr.server(ip))
     }
 
+    @Test fun aServerLinkMayNameTheInternetOrTheLocalNetworkOnly() {
+        for (h in listOf("1.2.3.4", "192.168.1.9", "10.0.0.9", "172.16.0.1", "relay.example", "nas.lan", "localhost.example", "2001:db8::1", "fd00::1", "myts.net"))
+            assertTrue(h, Addr.linkServer(h))
+        for (h in listOf("127.0.0.1", "127.8.9.1", "0.0.0.0", "169.254.1.1", "224.0.0.1", "255.255.255.255", "100.64.0.1", "100.127.1.1", "localhost", "LOCALHOST.",
+            "a.localhost", "nas.tail1234.ts.net", "Nas.Tail1234.TS.net.", "::1", "0:0:0:0:0:0:0:1", "::", "fe80::1", "ff02::1", "::ffff:127.0.0.1", "fd7a:115c:a1e0::1"))
+            assertFalse(h, Addr.linkServer(h))
+    }
+
+    @Test fun aServerLinkToThisPhoneOrATailnetIsRefusedOnImport() {
+        fun link(host: String) = app.unbraid.data.Manual.parseRelay("trojan://mockpass@$host:443")
+        assertEquals("192.168.1.9", link("192.168.1.9").server)
+        assertEquals("relay.example", link("relay.example").server)
+        for (h in listOf("127.0.0.1", "localhost", "100.64.0.1", "nas.tail1234.ts.net", "[::1]"))
+            assertTrue(h, runCatching { link(h) }.exceptionOrNull() is IllegalArgumentException)
+    }
+
     @Test fun assignedAddresses() {
         assertEquals("10.68.1.2", Addr.assigned("10.68.1.2/32"))
         assertEquals("172.16.1.2", Addr.assigned("172.16.1.2"))

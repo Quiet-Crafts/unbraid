@@ -66,7 +66,7 @@ class ManualTest {
     }
 
     private val id = "12345678-1234-4234-8234-1234567890ab"
-    private val vless = "vless://$id@127.0.0.1:443?encryption=none&sni=server.test"
+    private val vless = "vless://$id@192.0.2.1:443?encryption=none&sni=server.test"
 
     // Every link accepted below must carry the whole profile to another phone.
     private fun relay(link: String) = Manual.parseRelay(link).also {
@@ -154,7 +154,7 @@ class ManualTest {
     }
 
     @Test fun hysteria2KeepsUserAndPasswordAndHopsOnlyOnTheListedPorts() {
-        val link = "hy2://test:local%2Bauth@127.0.0.1:443,5000-6000/?sni=server.test&obfs=salamander&obfs-password=cover%2Btest#Home%20VPN"
+        val link = "hy2://test:local%2Bauth@192.0.2.1:443,5000-6000/?sni=server.test&obfs=salamander&obfs-password=cover%2Btest#Home%20VPN"
         val p = relay(link)
         assertEquals("Home VPN", p.name)
         assertEquals("Hysteria2", p.kind)
@@ -162,7 +162,7 @@ class ManualTest {
         assertEquals("TLS · Salamander", p.security)
         assertEquals("443,5000-6000", p.portText)
         val out = Manual.relayOutbound("r-a", p)
-        assertEquals(Json.parseToJsonElement("""{"type":"hysteria2","tag":"r-a","server":"127.0.0.1","server_ports":["443:443","5000:6000"],
+        assertEquals(Json.parseToJsonElement("""{"type":"hysteria2","tag":"r-a","server":"192.0.2.1","server_ports":["443:443","5000:6000"],
             "password":"test:local+auth","tls":{"enabled":true,"server_name":"server.test"},"obfs":{"type":"salamander","password":"cover+test"}}"""), out)
         write("hysteria2", "r-a", outbound = out)
         for (secret in listOf("local+auth", "cover+test")) assertEquals(p.kind, Manual.parseRelay(link.substringBefore('#') + "#Home-$secret").name)
@@ -173,12 +173,12 @@ class ManualTest {
     }
 
     @Test fun anyTlsChecksTheCertificateAndDefaultsToPort443() {
-        val p = relay("anytls://test%3Alocal%2Bauth@127.0.0.1/?sni=server.test&insecure=0#Office")
+        val p = relay("anytls://test%3Alocal%2Bauth@192.0.2.1/?sni=server.test&insecure=0#Office")
         assertEquals("Office", p.name)
         assertEquals("AnyTLS", p.kind)
         assertEquals("TCP", p.transport)
         val out = Manual.relayOutbound("r-a", p)
-        assertEquals(Json.parseToJsonElement("""{"type":"anytls","tag":"r-a","server":"127.0.0.1","server_port":443,
+        assertEquals(Json.parseToJsonElement("""{"type":"anytls","tag":"r-a","server":"192.0.2.1","server_port":443,
             "password":"test:local+auth","tls":{"enabled":true,"server_name":"server.test"}}"""), out)
         write("anytls", "r-a", outbound = out)
         val ip = relay("anytls://test@[2001:db8::1]:8443?sni=192.0.2.1")
@@ -290,7 +290,7 @@ class ManualTest {
         assertEquals("VLESS", p.toString())
         assertEquals("REALITY · Vision", p.security)
         val out = Manual.relayOutbound("r-a", p)
-        assertEquals(Json.parseToJsonElement("""{"type":"vless","tag":"r-a","server":"127.0.0.1","server_port":443,
+        assertEquals(Json.parseToJsonElement("""{"type":"vless","tag":"r-a","server":"192.0.2.1","server_port":443,
             "uuid":"$id","flow":"xtls-rprx-vision","tls":{"enabled":true,"server_name":"server.test",
             "utls":{"enabled":true,"fingerprint":"chrome"},"reality":{"enabled":true,"public_key":"$key","short_id":"1a2b3c4d"}}}"""), out)
         write("vless-vision", "r-a", outbound = out)
@@ -320,7 +320,7 @@ class ManualTest {
 
     @Test fun realityLinksFromPanelsAndAmnezia() {
         val key = "a".repeat(42) + "A"
-        val base = "vless://$id@127.0.0.1:443?"
+        val base = "vless://$id@192.0.2.1:443?"
         val settings = "encryption=none&security=reality&flow=xtls-rprx-vision&sni=server.test&fp=firefox&pbk=$key&sid=1a2b3c4d"
         val amnezia = relay("$base$settings&spiderX=%2F#Home%20office")
         val panel = relay("$base$settings&type=tcp&spx=%2F123456789abcdef&support-x25519mlkem768=true#Home%20office")
@@ -354,7 +354,7 @@ class ManualTest {
 
     @Test fun hiddifyMarkerIsOptionalOnServerUris() {
         for (link in listOf(
-            "trojan://pass@127.0.0.1:443/?sni=server.test&security=tls&alpn=h2%2Chttp%2F1.1&type=tcp&headerType=none",
+            "trojan://pass@192.0.2.1:443/?sni=server.test&security=tls&alpn=h2%2Chttp%2F1.1&type=tcp&headerType=none",
             "$vless&security=reality&pbk=${"a".repeat(42)}A&sid=1234&type=tcp&flow=xtls-rprx-vision"
         )) {
             val marked = link.replace("?", "?hiddify=1&")
@@ -483,7 +483,7 @@ class ManualTest {
         val ws = "$vless&security=tls&type=ws&host=&path=/test"
         fun early(suffix: String) = Manual.relayOutbound("r-a", relay(ws + suffix))
         val ed = early("?ed=2048")
-        assertEquals(Json.parseToJsonElement("""{"type":"vless","tag":"r-a","server":"127.0.0.1","server_port":443,
+        assertEquals(Json.parseToJsonElement("""{"type":"vless","tag":"r-a","server":"192.0.2.1","server_port":443,
             "uuid":"$id","tls":{"enabled":true,"server_name":"server.test","utls":{"enabled":true,"fingerprint":"chrome"}},
             "transport":{"type":"ws","path":"/test","max_early_data":2048,"early_data_header_name":"Sec-WebSocket-Protocol",
             "headers":{"Host":"server.test"}}}"""), ed)
@@ -506,11 +506,11 @@ class ManualTest {
     }
 
     @Test fun webSocketKeepsTheHostPortOutOfTheTlsNameAndServerAddress() {
-        val base = "vless://$id@127.0.0.1:443?security=tls&type=ws&host="
+        val base = "vless://$id@192.0.2.1:443?security=tls&type=ws&host="
         fun out(link: String) = Manual.relayOutbound("a", Manual.parseRelay(link))
         val link = base + "cdn.test%3A8443"
         val ws = out(link)
-        assertEquals("127.0.0.1", ws.str("server"))
+        assertEquals("192.0.2.1", ws.str("server"))
         assertEquals("443", ws.str("server_port"))
         assertEquals("cdn.test:8443", ws.obj("transport").obj("headers").str("Host"))
         assertEquals("cdn.test", ws.obj("tls").str("server_name"))
@@ -527,7 +527,7 @@ class ManualTest {
     @Test fun vlessTransportsKeepTheHostAndPath() {
         fun out(params: String) = Manual.relayOutbound("r-a", relay("$vless&security=tls&$params"))
         val ws = out("type=ws&path=%2Ftest")
-        assertEquals(Json.parseToJsonElement("""{"type":"vless","tag":"r-a","server":"127.0.0.1","server_port":443,
+        assertEquals(Json.parseToJsonElement("""{"type":"vless","tag":"r-a","server":"192.0.2.1","server_port":443,
             "uuid":"$id","tls":{"enabled":true,"server_name":"server.test","utls":{"enabled":true,"fingerprint":"chrome"}},
             "transport":{"type":"ws","path":"/test","headers":{"Host":"server.test"}}}"""), ws)
         write("vless-ws", "r-a", outbound = ws)
@@ -549,11 +549,11 @@ class ManualTest {
         assertEquals("test", grpc.obj("transport").str("service_name"))
         assertEquals("firefox", grpc.obj("tls").obj("utls").str("fingerprint"))
         assertEquals(listOf("h2"), grpc.obj("tls").strings("alpn"))
-        assertEquals(Json.parseToJsonElement("""{"type":"vless","tag":"r-a","server":"127.0.0.1","server_port":443,
+        assertEquals(Json.parseToJsonElement("""{"type":"vless","tag":"r-a","server":"192.0.2.1","server_port":443,
             "uuid":"$id","tls":{"enabled":true,"server_name":"server.test","utls":{"enabled":true,"fingerprint":"chrome"}},
             "transport":{"type":"grpc","service_name":"test"}}"""), out("type=grpc&serviceName=test"))
         val upgrade = out("type=httpupgrade&host=server.test&path=%2Fteam+one%2B%252Fb")
-        assertEquals(Json.parseToJsonElement("""{"type":"vless","tag":"r-a","server":"127.0.0.1","server_port":443,
+        assertEquals(Json.parseToJsonElement("""{"type":"vless","tag":"r-a","server":"192.0.2.1","server_port":443,
             "uuid":"$id","tls":{"enabled":true,"server_name":"server.test","utls":{"enabled":true,"fingerprint":"chrome"}},
             "transport":{"type":"httpupgrade","path":"/team one+%252Fb","host":"server.test"}}"""), upgrade)
         assertEquals("/a%25", out("type=httpupgrade&path=/a%25").obj("transport").str("path"))
@@ -565,7 +565,7 @@ class ManualTest {
         val alpn = "h2%2Chttp%2F1.1"
         for (scheme in listOf("vless", "trojan", "vmess")) {
             for ((type, expected) in listOf("ws" to "http/1.1", "httpupgrade" to "http/1.1", "grpc" to "h2")) {
-                val uri = "$scheme://$id@127.0.0.1:443?security=tls&sni=server.test&type=$type"
+                val uri = "$scheme://$id@192.0.2.1:443?security=tls&sni=server.test&type=$type"
                 val out = Manual.relayOutbound("a", relay("$uri&alpn=$alpn"))
                 assertEquals(listOf(expected), out.obj("tls").strings("alpn"))
                 assertEquals(type, out.obj("transport").str("type"))
@@ -628,13 +628,13 @@ class ManualTest {
             relay("vless://$id@$server:443?security=tls&$query")).obj("tls").str("server_name")
         for (type in listOf("ws", "httpupgrade")) {
             val host = "type=$type&host=server.test"
-            assertEquals("server.test", name("127.0.0.1", host))
+            assertEquals("server.test", name("192.0.2.1", host))
             assertEquals("server.test", name("relay.test", "$host&sni="))
             assertEquals("other.test", name("relay.test", "$host&sni=other.test"))
             assertEquals("relay.test", name("relay.test", "type=$type&host=127.0.0.2"))
             assertEquals("relay.test", name("relay.test", "type=$type&host=local"))
-            assertEquals("127.0.0.2", name("127.0.0.1", "type=$type&host=127.0.0.2"))
-            assertEquals("127.0.0.1", name("127.0.0.1", "type=$type"))
+            assertEquals("127.0.0.2", name("192.0.2.1", "type=$type&host=127.0.0.2"))
+            assertEquals("192.0.2.1", name("192.0.2.1", "type=$type"))
         }
     }
 
@@ -661,10 +661,10 @@ class ManualTest {
     }
 
     @Test fun trojanAlwaysChecksTlsAndKeepsThePassword() {
-        val link = "trojan://test+pass%401@127.0.0.1:443?sni=server.test"
+        val link = "trojan://test+pass%401@192.0.2.1:443?sni=server.test"
         val p = relay(link)
         val out = Manual.relayOutbound("r-a", p)
-        assertEquals(Json.parseToJsonElement("""{"type":"trojan","tag":"r-a","server":"127.0.0.1","server_port":443,
+        assertEquals(Json.parseToJsonElement("""{"type":"trojan","tag":"r-a","server":"192.0.2.1","server_port":443,
             "password":"test+pass@1","tls":{"enabled":true,"server_name":"server.test","utls":{"enabled":true,"fingerprint":"chrome"}}}"""), out)
         write("trojan", "r-a", outbound = out)
         assertFalse(p.toString().contains("pass"))
@@ -673,7 +673,7 @@ class ManualTest {
         assertEquals("server.test", transport.obj("headers").str("Host"))
         assertEquals("/one two+", transport.str("path"))
         assertEquals("US+East", ws.name)
-        val base = "trojan://test%2Bpass%401@127.0.0.1:443?"
+        val base = "trojan://test%2Bpass%401@192.0.2.1:443?"
         val noSni = relay("${base}type=ws&host=server.test&path=/one+two%2B")
         assertEquals(Manual.relayOutbound("a", ws), Manual.relayOutbound("a", noSni))
         val remnawave = relay("${base}type=grpc&serviceName=test&mode=gun&security=tls&sni=server.test&fp=chrome#My%20server")
@@ -692,11 +692,11 @@ class ManualTest {
     @Test fun trojanAndVmessRealityFromPanels() {
         val key = "a".repeat(42) + "A"
         val suffix = "security=reality&type=grpc&sni=server.test&fp=chrome&pbk=$key&sid=12ab&spx=%2Fprobe&serviceName=test"
-        val tr = relay("trojan://pass@127.0.0.1:443?$suffix")
+        val tr = relay("trojan://pass@192.0.2.1:443?$suffix")
         val domain = relay("trojan://pass@server.test:443?security=reality&pbk=$key")
         assertEquals("server.test", Manual.relayOutbound("a", domain).obj("tls").str("server_name"))
-        val uri = relay("vmess://$id@127.0.0.1:443?$suffix")
-        val json = """{"v":"2","ps":"Home-$key","add":"127.0.0.1","port":443,"id":"$id","scy":"auto",
+        val uri = relay("vmess://$id@192.0.2.1:443?$suffix")
+        val json = """{"v":"2","ps":"Home-$key","add":"192.0.2.1","port":443,"id":"$id","scy":"auto",
             "net":"grpc","type":"none","authority":"","path":"test","tls":"reality","sni":"server.test","fp":"chrome","pbk":"$key","sid":"12ab","spx":"/probe"}"""
         val vm = relay(vmess(json))
         assertEquals("VMess", vm.name)
@@ -710,13 +710,13 @@ class ManualTest {
         }
         assertEquals(Manual.relayOutbound("a", uri), Manual.relayOutbound("a", vm))
         for (scheme in listOf("vless", "trojan", "vmess")) {
-            val link = "$scheme://$id@127.0.0.1:443?$suffix"
+            val link = "$scheme://$id@192.0.2.1:443?$suffix"
             fun out(value: String) = Manual.relayOutbound("a", relay(value))
             assertEquals(out(link), out("$link&alpn=h2%2Chttp%2F1.1"))
             rejects("alpn") { out("$link&alpn=http%2F1.1") }
         }
         rejects("pqv") { Manual.parseRelay(vmess(json.dropLast(1) + ""","pqv":"required"}""")) }
-        rejects("flow") { Manual.parseRelay("trojan://pass@127.0.0.1:443?$suffix&flow=xtls-rprx-vision") }
+        rejects("flow") { Manual.parseRelay("trojan://pass@192.0.2.1:443?$suffix&flow=xtls-rprx-vision") }
     }
 
     @Test fun trojanQueryErrorsUseFieldNames() {
@@ -739,8 +739,8 @@ class ManualTest {
     }
 
     @Test fun xrayVmessUriMatchesThePanelJson() {
-        val uri = "vmess://$id@127.0.0.1:443?security=tls&type=ws&host=server.test&path=%2Ftest"
-        val json = vmess("""{"add":"127.0.0.1","port":443,"id":"$id","net":"ws","host":"server.test","path":"/test","tls":"tls"}""")
+        val uri = "vmess://$id@192.0.2.1:443?security=tls&type=ws&host=server.test&path=%2Ftest"
+        val json = vmess("""{"add":"192.0.2.1","port":443,"id":"$id","net":"ws","host":"server.test","path":"/test","tls":"tls"}""")
         assertEquals(relay(json), relay(uri))
         val named = relay("$uri&encryption=chacha20-poly1305#Home")
         assertEquals("Home", named.name)
@@ -751,7 +751,7 @@ class ManualTest {
     }
 
     @Test fun hiddifyVmessTcpUsesNoHttpHeader() {
-        val fields = """"v":"2","add":"127.0.0.1","port":443,"id":"$id","aid":0,"scy":"auto","net":"tcp",
+        val fields = """"v":"2","add":"192.0.2.1","port":443,"id":"$id","aid":0,"scy":"auto","net":"tcp",
             "type":"none","host":"cdn.test","path":"/panel","alpn":"h2,http/1.1","sni":"server.test","fp":"chrome""""
         fun out(extra: String) = Manual.relayOutbound("a", relay(vmess("{$fields,$extra}")))
         val tls = out("\"tls\":\"tls\"")
@@ -768,14 +768,14 @@ class ManualTest {
     }
 
     @Test fun vmessJsonOverTls() {
-        val json = """{"v":"2","ps":"private: label","add":"127.0.0.1","port":443,"id":"$id","aid":"0","scy":"auto",
+        val json = """{"v":"2","ps":"private: label","add":"192.0.2.1","port":443,"id":"$id","aid":"0","scy":"auto",
             "net":"ws","type":"none","host":"server.test","path":"/test","tls":"tls","sni":"","alpn":"","fp":""}"""
         val p = relay(vmess(json))
         assertEquals("private: label", p.name)
         assertEquals("VMess", p.toString())
         assertFalse(p.options.containsKey("ps"))
         val out = Manual.relayOutbound("r-a", p)
-        assertEquals(Json.parseToJsonElement("""{"type":"vmess","tag":"r-a","server":"127.0.0.1","server_port":443,
+        assertEquals(Json.parseToJsonElement("""{"type":"vmess","tag":"r-a","server":"192.0.2.1","server_port":443,
             "uuid":"$id","security":"aes-128-gcm","tls":{"enabled":true,"server_name":"server.test","utls":{"enabled":true,"fingerprint":"chrome"}},
             "transport":{"type":"ws","path":"/test","headers":{"Host":"server.test"}}}"""), out)
         write("vmess-ws", "r-a", outbound = out)

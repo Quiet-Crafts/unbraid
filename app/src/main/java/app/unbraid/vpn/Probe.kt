@@ -98,6 +98,7 @@ object Probe {
                 for (s in group) gate.withPermit {
                     val text = try {
                         val problem = s.ss?.let(Manual::ssModeProblem) ?: s.ovpn?.let(Manual::ovpnProblem)
+                            ?: Compiler.PRIVATE_SERVER.takeIf { s.relay != null && Compiler.privateServer(input.setup, s.relay.server) }
                         if (problem != null) "– $problem"
                         else withTimeoutOrNull(Health.BUDGET) { check(s) }?.let { "✓ Works, $it ms" } ?: "✗ No answer"
                     } catch (e: CancellationException) { throw e }
