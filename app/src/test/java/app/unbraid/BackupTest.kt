@@ -798,6 +798,30 @@ class BackupTest {
         }
     }
 
+    @Test fun aPastedLinkIsNoNameForAnyServer() {
+        val proxy = app.unbraid.data.Socks5Profile("Local Proxy", "127.0.0.1", 1080, "org.example.proxy", "a".repeat(64), "Local", "mockpass")
+        fun servers(name: String) = listOf(OwnServer("w", wg = wg.copy(name = name)), OwnServer("a", wg = wg.copy(name = name, amnezia = mapOf("S1" to "15"))),
+            OwnServer("o", ovpn = ovpn.copy(name = name)), OwnServer("p", socks5 = proxy.copy(name = name)))
+        for (link in listOf("trojan://demo@server.test:443", "ss://YWVzOmRlbW8@server.test:443", "Home vpn://AAAAdemo", "VLESS://demo@server.test")) for (server in servers(link)) {
+            assertEquals(server.kind, server.name)
+            val saved = Backup.contents(Setup(servers = listOf(server)), keys = false).servers.single()
+            assertFalse(link, "demo" in saved.toString() || "demo" in listOfNotNull(saved.wg?.name, saved.ovpn?.name, saved.socks5?.name).single())
+        }
+    }
+
+    @Test fun junkPacketsStayWhenTheSameFileComesBackUnderALink() {
+        val s = Setup(servers = listOf(OwnServer("s", wg = wg, junkPackets = true)))
+        assertTrue(s.importedServer("copy", OwnServer("", wg = wg.copy(name = "vpn://demo"))).junkPackets)
+        assertFalse(s.importedServer("other", OwnServer("", wg = wg.copy(name = "vpn://demo", mtu = 1300))).junkPackets)
+    }
+
+    @Test fun ordinaryNamesAndWebAddressesStayForEveryServer() {
+        val proxy = app.unbraid.data.Socks5Profile("Local Proxy", "127.0.0.1", 1080, "org.example.proxy", "a".repeat(64), "Local", "mockpass")
+        for (name in listOf("Home", "Work: office / 2", "Home // cabin", "vpn.example.org:51820", "https://vpn.example.org", "HTTP://192.0.2.1/", "ss"))
+            for (server in listOf(OwnServer("w", wg = wg.copy(name = name)), OwnServer("o", ovpn = ovpn.copy(name = name)), OwnServer("p", socks5 = proxy.copy(name = name))))
+                assertEquals(name, server.name)
+    }
+
     @Test fun realityShortIdStaysOutOfBackupsWithoutKeys() {
         val id = "12345678-1234-4234-8234-1234567890ab"
         val pbk = "a".repeat(42) + "A"

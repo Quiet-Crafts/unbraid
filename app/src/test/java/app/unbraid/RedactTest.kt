@@ -51,6 +51,16 @@ class RedactTest {
         }
     }
 
+    @Test fun shadowsocksAndAmneziaLinksGoWhole() {
+        for (link in listOf("ss://cmM0LW1kNTpwYXNzQGEuY286OA", "SS://cGFzcw#Home", "vpn://cGFzcw", "Vpn://AAAAcGFzcw"))
+            assertEquals("bad link [hidden]", Redact.clean("bad link $link"))
+    }
+
+    @Test fun webSocketAddressesStay() {
+        assertEquals("dial wss://host.invalid/x failed", Redact.clean("dial wss://host.invalid/x failed"))
+        assertEquals("wss://[hidden]@host.invalid/x", Redact.clean("wss://user:p@host.invalid/x"))
+    }
+
     @Test fun quotedSecretsGoWhole() {
         val out = Redact.clean("auth failed: password=\"alpha beta gamma\" for user x")
         assertFalse(out.contains("beta"))

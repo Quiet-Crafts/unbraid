@@ -83,7 +83,7 @@ data class WgPeer(
     val transportPadding get() = amnezia["S4"]?.toIntOrNull() ?: 0
     internal val isAmnezia get() = amneziaLabel || amnezia.isNotEmpty()
     val protocol get() = if (isAmnezia) "AmneziaWG" else "WireGuard"
-    val label get() = if (Manual.nameHolds(name, listOf(privateKey, presharedKey) + amnezia.values.filter { it.length >= 32 })) protocol else name
+    val label get() = if (Manual.hasLink(name) || Manual.nameHolds(name, listOf(privateKey, presharedKey) + amnezia.values.filter { it.length >= 32 })) protocol else name
     /** The keys never print. */
     override fun toString() = protocol
 }
@@ -115,7 +115,7 @@ data class SsHop(val server: String, val port: Int, val method: String, val pass
 @Serializable
 data class OvpnProfile(val name: String, val config: String, val username: String = "", val password: String = "") {
     /** A login can sit in the config too: a line for the user name, one for the password. */
-    val label get() = if (Manual.nameHolds(name, listOf(password, config.substringAfter("<auth-user-pass>", "").substringBefore("</auth-user-pass>")
+    val label get() = if (Manual.hasLink(name) || Manual.nameHolds(name, listOf(password, config.substringAfter("<auth-user-pass>", "").substringBefore("</auth-user-pass>")
             .lines().filter(String::isNotBlank).getOrNull(1)))) "OpenVPN" else name
 }
 
@@ -179,7 +179,7 @@ data class Socks5Profile(
     val needsConfirmation: Boolean = false, val authRequired: Boolean = username.isNotEmpty(),
     val allowUdp: Boolean = false,
 ) {
-    val label get() = if (Manual.nameHolds(name, listOf(password))) "SOCKS5" else name
+    val label get() = if (Manual.hasLink(name) || Manual.nameHolds(name, listOf(password))) "SOCKS5" else name
     /** Display-only renames leave active sockets on the same verified companion. */
     fun sameConnection(other: Socks5Profile?) = other != null && (this == other || copy(name = other.name) == other)
 
@@ -849,7 +849,7 @@ data class Setup(
     fun importFor(target: String?, alone: Boolean) = target ?: "".takeIf { alone && untouched }
     /** Importing the same WireGuard file again keeps the switch, even under another name. */
     internal fun importedServer(id: String, server: OwnServer): OwnServer {
-        val previous = if (server.plainWireGuard) servers.lastOrNull { it.wg?.copy(name = server.name) == server.wg } else null
+        val previous = server.wg?.takeIf { server.plainWireGuard }?.let { new -> servers.lastOrNull { it.wg?.copy(name = new.name) == new } }
         return server.copy(id = id, junkPackets = previous?.junkPackets == true)
     }
     /** A proxy server carries something: Android's Block connections without VPN can't be used with it. */
