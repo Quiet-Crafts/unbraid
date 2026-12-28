@@ -1804,7 +1804,7 @@ class CompilerTest {
             val c = compile(setup, true, picked.links)
             val expected = JsonObject(Manual.relayOutbound("r-a", p) + ("domain_resolver" to serverResolver))
             assertEquals(expected, c["outbounds"]!!.jsonArray.single { it.jsonObject.str("type") == scheme })
-            assertEquals("udp", c.dnsServer("dns-r-a").str("type"))
+            assertEquals("tcp", c.dnsServer("dns-r-a").str("type"))
             assertEquals("r-a", c.dnsServer("dns-r-a").str("detour"))
         }
     }
@@ -1823,7 +1823,7 @@ class CompilerTest {
             val c = compile(setup, lockdown, picked.links)
             val expected = JsonObject(Manual.relayOutbound("r-a", p) + ("domain_resolver" to serverResolver))
             assertEquals(expected, c["outbounds"]!!.jsonArray.single { it.jsonObject.str("type") == "vless" })
-            assertEquals("udp", c.dnsServer("dns-r-a").str("type"))
+            assertEquals("tcp", c.dnsServer("dns-r-a").str("type"))
             assertEquals("r-a", c.dnsServer("dns-r-b").str("detour"))
             assertEquals("9.9.9.9", c.dnsServer("dns-r-a").str("server"))
         }
@@ -1870,6 +1870,16 @@ class CompilerTest {
         // Health checks read which tunnels carry TCP only, and send no UDP through those.
         assertEquals(setOf("r-s"), Compiler.tcpOnly(m.toString()))
         assertEquals(setOf("r-s"), Compiler.tcpOnly(c.toString()))
+    }
+
+    /** Its server may refuse UDP, which the link doesn't say. Apps' own UDP still goes to it. */
+    @Test fun aServerLinkRouteLooksUpOverTcpAndKeepsUdp() = listOf("vless://12345678-1234-4234-8234-1234567890ab@relay.example:443?security=tls",
+        "trojan://mockpass@relay.example:443", "hysteria2://mockpass@relay.example:443").forEach { link ->
+        val p = app.unbraid.data.Manual.parseRelay(link)
+        val s = Setup(routes = listOf(Route("s", relay = p)), defaultRoute = "s", home = Home(), prefs = Prefs(lan = false))
+        val c = compile(s, links = mapOf("s" to app.unbraid.data.RelayLink(sv("s"), p)))
+        c.dnsServers()["dns-r-s"]!!.let { assertEquals(link, "tcp", it.str("type")); assertEquals(link, "r-s", it.str("detour")) }
+        assertTrue(link, Compiler.tcpOnly(c.toString()).isEmpty())
     }
 
     @Test fun aWebsiteOnATcpOnlyRouteRefusesUdp() {

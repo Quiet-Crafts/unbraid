@@ -459,8 +459,8 @@ object Compiler {
             i.links[id] is Socks5Link && i.socksBridges[id]?.allowUdp != true ||
                 (i.links[id] as? SsLink)?.profile?.plugin != null
         }
-        // Keep SOCKS DNS independent of UDP relay availability so TCP still works with a TCP-only companion.
-        val tcpDns = { id: String -> i.links[id] is Socks5Link || tcpOnly(id) }
+        // A SOCKS companion or a link's server may carry TCP only, and nothing says so beforehand: names never depend on its UDP.
+        val tcpDns = { id: String -> i.links[id] is Socks5Link || i.links[id] is RelayLink || tcpOnly(id) }
         val dnsFor = { id: String -> if (id == FILTERED) "dns-filter" else if (id == DIRECT) "local" else if (ovpnDns(id)) "dns-ovpn-${tag(id)}" else "dns-r-$id" }
         val directFiltered = filter != null && s.prefs.filter.direct && s.defaultRoute == DIRECT
         // Direct websites are looked up with the filter when Direct traffic passing through is: also when the only filtered
