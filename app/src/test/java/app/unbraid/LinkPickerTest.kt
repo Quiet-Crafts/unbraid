@@ -1198,6 +1198,47 @@ class LinkPickerTest {
         assertEquals("New", reload(changed).server.name)
     }
 
+    @Test fun aChangedMainIsTriedAgain() {
+        val live = mapOf(main.id to LinkPicker.retryOwn(pair, main.id, pickOwn().links.getValue(main.id))!!)
+        fun spareAfter(s: Setup, applied: Setup = pair, keep: Map<String, Link> = live) =
+            LinkPicker.pick(s, keep, applied, emptyMap(), emptyMap(), emptyMap(), offline = true) { error("No provider") }.links.getValue(main.id).server.spare
+        val entry = Route("entry", wg = wg.copy(privateKey = "second", publicKey = "entry", endpoint = "192.0.2.3:51820"))
+        val peer = wg.copy(endpoint = "192.0.2.9:51820")
+        val junk = pair.servers.map { if (it.id == main.own) it.copy(junkPackets = true) else it }
+        for ((what, s) in mapOf(
+            "config" to pair.copy(routes = listOf(main.copy(wg = peer)), servers = listOf(OwnServer("a", wg = peer), spare)),
+            "junk packets" to pair.copy(servers = junk),
+            "via" to pair.copy(routes = listOf(main.copy(via = entry.id), entry)),
+        )) assertNull(what, spareAfter(s))
+        for (relay in listOf("vless://11111111-1111-4111-8111-111111111111@192.0.2.4:443?security=tls&sni=example.com", "trojan://secret@192.0.2.4:443?sni=example.com").map(app.unbraid.data.Manual::parseRelay)) {
+            val on = pair.copy(routes = listOf(main.copy(wg = null, relay = relay)), servers = listOf(OwnServer("a", relay = relay), spare))
+            val moved = relay.copy(port = 8443)
+            assertEquals("b", spareAfter(on, on))
+            assertNull(relay.kind, spareAfter(on.copy(routes = listOf(on.routes.single().copy(relay = moved)), servers = listOf(OwnServer("a", relay = moved), spare)), on))
+        }
+        // The other way round: switched off again, or a Via taken away.
+        assertNull(spareAfter(pair, pair.copy(servers = junk)))
+        assertNull(spareAfter(pair, pair.copy(routes = listOf(main.copy(via = entry.id), entry))))
+    }
+
+    @Test fun otherEditsLeaveARouteOnItsSpare() {
+        val live = mapOf(main.id to LinkPicker.retryOwn(pair, main.id, pickOwn().links.getValue(main.id))!!)
+        val named = wg.copy(name = "New")
+        val other = Route("other", wg = wg.copy(privateKey = "second", publicKey = "other", endpoint = "192.0.2.3:51820"))
+        for ((what, s) in mapOf(
+            "nothing" to pair,
+            "name" to pair.copy(routes = listOf(main.copy(wg = named)), servers = listOf(OwnServer("a", wg = named), spare)),
+            "colour" to pair.copy(routes = listOf(main.copy(hue = 4))),
+            "checks off" to pair.copy(routes = listOf(main.copy(checkInternet = false))),
+            "another route" to pair.copy(routes = listOf(main, other)),
+            "apps" to pair.copy(apps = pair.apps + ("org.example.other" to main.id)),
+            "default" to pair.copy(defaultRoute = main.id),
+        )) {
+            val picked = LinkPicker.pick(s, live, pair, emptyMap(), emptyMap(), emptyMap(), offline = true) { error("No provider") }
+            assertEquals(what, live[main.id], picked.links[main.id])
+        }
+    }
+
     @Test fun aRemovedReplacedOrUnusableSpareIsWithdrawn() {
         val live = mapOf(main.id to LinkPicker.retryOwn(pair, main.id, pickOwn().links.getValue(main.id))!!)
         val replacement = spare.copy(id = "c", ovpn = ovpn.copy(name = "Third"))

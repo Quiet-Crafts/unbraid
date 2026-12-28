@@ -158,9 +158,17 @@ object LinkPicker {
 
     private fun ofPin(r: Route, l: Link) = r.loc.pinned == null || pinKey(r.loc.provider, l.server) == pinKey(r.loc.provider, r.loc.pinned)
 
+    private fun junkPackets(s: Setup, r: Route) = s.servers.any { it.id == r.own && it.junkPackets && it.plainWireGuard && it.wg == r.wg }
+
+    /** Whether own route [r] of [now] reaches its main server as it did in [before]: a new name or colour, or its checks, doesn't count. */
+    private fun sameMain(before: Setup, now: Setup, r: Route): Boolean {
+        fun main(s: Setup, r: Route) = Health.checkedAs(r).run { listOf(own, via, viaNative, wg, ovpn, ss, relay, junkPackets(s, r)) }
+        return before.route(r.id)?.let { main(before, it) } == main(now, r)
+    }
+
     private fun ownLink(setup: Setup, r: Route, spare: String? = null): Link = Compiler.linkProblem(setup, r.relay, r.ss)?.let { throw AuthException("${r.name}: $it") } ?: when {
         r.wg != null -> {
-            val junk = setup.servers.any { it.id == r.own && it.junkPackets && it.plainWireGuard && it.wg == r.wg }
+            val junk = junkPackets(setup, r)
             val peer = if (junk) r.wg.copy(junk = app.unbraid.data.JUNK_COUNT) else r.wg
             WgLink(Server(peer.label, peer.endpoint.substringBeforeLast(':'), "", peer.publicKey, 0, spare = spare), peer)
         }
@@ -238,8 +246,8 @@ object LinkPicker {
                 // Signed out of NetBird: the route waits for it, as one of a provider signed out of.
                 r.nbExit != null -> if (setup.home.netbirdReady) NbLink(Server(r.name, r.nbExit, "", "", 0)) else throw AuthException("Sign in to NetBird in Settings for ${r.name}")
                 r.imported -> {
-                    // On its spare already, with the same main: stays there, on the spare as saved now.
-                    val spare = if (r.spare != null && keep[r.id]?.server?.spare == r.spare && applied?.route(r.id)?.own == r.own) setup.spareRoute(r) else null
+                    // On its spare already, with nothing about the main changed: stays there, on the spare as saved now.
+                    val spare = if (r.spare != null && keep[r.id]?.server?.spare == r.spare && applied?.let { sameMain(it, setup, r) } == true) setup.spareRoute(r) else null
                     if (spare == null) ownLink(setup, r) else ownLink(setup, spare, r.spare)
                 }
                 else -> {

@@ -787,6 +787,20 @@ class HealthTest {
         assertEquals(app.unbraid.data.JUNK_COUNT, (link as WgLink).peer.junk)
     }
 
+    @Test fun junkPacketsOnTheMainGiveTheSpareAnotherTry() {
+        val second = OwnServer("b", ovpn = ovpn)
+        val s = setup.copy(routes = listOf(main), servers = listOf(OwnServer("a", wg = wg), second))
+        val trials = Health.OwnTrials()
+        trials.round(s, 1)
+        val back = pick(s).links
+        trials.failed(s, setOf("r"), back)
+        trials.round(s.copy(apps = mapOf("org.example.other" to "r")), 1)
+        assertTrue(trials.replacements(s, listOf("r"), back, Health.COOLDOWN).isEmpty())
+        val junk = s.copy(servers = listOf(OwnServer("a", wg = wg, junkPackets = true), second))
+        trials.round(junk, 1)
+        assertEquals("b", trials.replacements(junk, listOf("r"), back, Health.COOLDOWN)["r"]?.server?.spare)
+    }
+
     @Test fun anEntryRenameKeepsTheTrialAndAReplacementClearsIt() {
         val entry = Route("in", own = "c", ovpn = ovpn)
         val via = main.copy(via = entry.id)

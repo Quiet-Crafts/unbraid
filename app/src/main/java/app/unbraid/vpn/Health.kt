@@ -271,12 +271,13 @@ object Health {
                     fun spare(x: app.unbraid.data.Setup?) = x?.servers?.firstOrNull { it.id == t.route.spare }?.let {
                         it.copy(wg = it.wg?.copy(name = ""), ovpn = it.ovpn?.copy(name = ""), ss = it.ss?.copy(name = ""), relay = it.relay?.copy(name = ""))
                     }
+                    fun junk(x: app.unbraid.data.Setup?) = x?.servers?.firstOrNull { it.id == t.route.own }?.junkPackets
                     val entry = entryServer(s, t.route, links)
                     val changedEntry = entry != null && t.entry != null && entry != t.entry
                     // No link for the entry says nothing about which server it will come back on.
                     if (t.entry == null) t.entry = entry
                     active[id]?.let(::checkedAs) != t.route || changedEntry || previous !== s &&
-                        (spare(previous) != spare(s) || via != null && previous?.route(via)?.let(::checkedAs) != s.route(via)?.let(::checkedAs))
+                        (spare(previous) != spare(s) || junk(previous) != junk(s) || via != null && previous?.route(via)?.let(::checkedAs) != s.route(via)?.let(::checkedAs))
                 }
             }
             previous = s
