@@ -834,4 +834,189 @@ class HealthTest {
         assertTrue(trials.replacements(setup, listOf("r"), first, Health.COOLDOWN - 1).isEmpty())
         assertEquals(second, trials.replacements(setup, listOf("r"), first, Health.COOLDOWN))
     }
+
+    @Test fun aSpareThatFailsToStartWaitsForANewNetworkOrEdit() {
+        val newSpare = spare.copy(id = "c")
+        val saved = setup.copy(servers = setup.servers + newSpare)
+        val live = pick(saved).links
+        val ids = listOf(main.id)
+        val trials = Health.OwnTrials()
+        trials.round(saved, 1)
+        fun next(s: Setup = saved) = trials.replacements(s, ids, live, 10 * Health.COOLDOWN)
+        val move = next()
+        assertEquals("b", move[main.id]?.server?.spare)
+        trials.failed(saved, move.keys, live)
+        trials.round(saved, 1)
+        assertTrue(next().isEmpty())
+        trials.round(saved, 2)
+        assertEquals(move, next())
+        trials.failed(saved, move.keys, live)
+        val edited = saved.copy(routes = listOf(main.copy(spare = newSpare.id)))
+        trials.round(edited, 2)
+        assertEquals(newSpare.id, next(edited)[main.id]?.server?.spare)
+        trials.failed(edited, move.keys, live)
+        val updated = edited.copy(servers = saved.servers.dropLast(1) + newSpare.copy(ovpn = ovpn.copy(config = ovpn.config + "\nremote 192.0.2.4 1194")))
+        trials.round(updated, 2)
+        assertEquals(newSpare.id, next(updated)[main.id]?.server?.spare)
+    }
+
+    private val entryPeer = wg.copy(name = "Entry", publicKey = "entry", endpoint = "192.0.2.3:51820")
+    private val entry = Route("in", own = "c", wg = entryPeer, spare = "d")
+    private val via = main.copy(via = entry.id)
+    private val viaSetup = setup.copy(routes = listOf(via, entry), servers = listOf(
+        OwnServer("a", wg = wg), OwnServer("b", wg = wg.copy(endpoint = "192.0.2.2:51820")),
+        OwnServer("c", wg = entryPeer), OwnServer("d", ovpn = ovpn),
+    ))
+
+    @Test fun anUnstartableBatchRetriesOneAtATimeAndTheOtherRouteCanMove() {
+        val s = viaSetup.copy(routes = listOf(main, entry), defaultRoute = entry.id)
+        val live = pick(s).links
+        val trials = Health.OwnTrials()
+        val ids = listOf(main.id, entry.id)
+        trials.round(s, 1)
+        fun next() = trials.replacements(s, ids, live, Health.COOLDOWN)
+        val together = next()
+        assertEquals(ids.toSet(), together.keys)
+        trials.failed(s, together.keys, live)
+
+        val tags = Compiler.shared(s, live)
+        val byTag: Map<String?, List<String>> = tags.entries.groupBy({ it.value }, { it.key })
+        val mainTag = tags.getValue(main.id)
+        val early = Health.Streak(3, 0, 36_000, validated = true)
+        assertEquals(1, trials.earlySpares(s, byTag, live, tags.values.associateWith { early }, emptyMap(), 36_000).size)
+        val confirmed = mapOf(mainTag to Health.Streak(4, 0, 68_000))
+        val streaks = tags.values.associateWith { early } + confirmed
+        val (earlyTags, moves) = trials.moves(s, byTag, live, streaks, emptyMap(), confirmed.keys, 68_000, tags)
+        assertTrue(earlyTags.isEmpty())
+        assertEquals(setOf(main.id), moves.keys)
+
+        val first = next()
+        assertEquals(setOf(main.id), first.keys)
+        trials.failed(s, first.keys, live)
+        val other = next()
+        assertEquals(setOf(entry.id), other.keys)
+        assertEquals(entry.spare, other[entry.id]?.server?.spare)
+        trials.installed(entry, other.getValue(entry.id), Health.COOLDOWN)
+        assertTrue(next().isEmpty())
+        trials.round(s, 2)
+        assertEquals(together, next())
+    }
+
+    @Test fun aMainThatFailsToStartLeavesTheRouteOnItsSpare() {
+        val trials = Health.OwnTrials()
+        val ids = listOf(main.id)
+        val first = pick().links
+        trials.round(setup, 1)
+        val second = trials.replacements(setup, ids, first, 0)
+        trials.installed(main, second.getValue(main.id), 0)
+        val back = trials.replacements(setup, ids, second, Health.COOLDOWN)
+        assertEquals(first, back)
+        trials.failed(setup, back.keys, second)
+        assertTrue(trials.replacements(setup, ids, second, 10 * Health.COOLDOWN).isEmpty())
+        repeat(3) { trials.checked(main.id, true) }
+        assertEquals(back, trials.replacements(setup, ids, second, 10 * Health.COOLDOWN))
+    }
+
+    @Test fun aFailingEntryMovesEarlyBeforeItsExit() {
+        val trials = Health.OwnTrials()
+        val live = pick(viaSetup).links
+        val tags = Compiler.shared(viaSetup, live)
+        val byTag: Map<String?, List<String>> = tags.entries.groupBy({ it.value }, { it.key })
+        val entryTag = tags.getValue(entry.id)
+        val exitTag = tags.getValue(via.id)
+        val early = Health.Streak(3, 0, 36_000, validated = true)
+        val first = Health.Streak(1, 36_000, 36_000, validated = true)
+        for (exit in listOf(first, early)) {
+            val moves = trials.earlySpares(viaSetup, byTag, live, mapOf(entryTag to early, exitTag to exit), emptyMap(), 36_000)
+            assertEquals(setOf(entryTag), moves.keys)
+            assertEquals(entry.spare, moves[entryTag]?.get(entry.id)?.server?.spare)
+        }
+        assertEquals(setOf(exitTag), trials.earlySpares(viaSetup, byTag, live, mapOf(exitTag to early), emptyMap(), 36_000).keys)
+        val noSpare = viaSetup.copy(routes = listOf(via, entry.copy(spare = null)))
+        assertTrue(trials.earlySpares(noSpare, byTag, live, mapOf(entryTag to early, exitTag to early), emptyMap(), 36_000).isEmpty())
+    }
+
+    @Test fun aConfirmedExitFailureWaitsForItsFailingEntry() {
+        val trials = Health.OwnTrials()
+        val live = pick(viaSetup).links
+        val tags = Compiler.shared(viaSetup, live)
+        val byTag: Map<String?, List<String>> = tags.entries.groupBy({ it.value }, { it.key })
+        val entryTag = tags.getValue(entry.id)
+        val exitTag = tags.getValue(via.id)
+        val confirmed = Health.Streak(4, 0, 68_000)
+        val both = mapOf(entryTag to confirmed, exitTag to confirmed)
+        assertEquals(setOf(entry.id), trials.replacements(viaSetup, listOf(via.id, entry.id), live, 68_000).keys)
+        assertEquals(setOf(entry.id), trials.moves(viaSetup, byTag, live, both, emptyMap(), both.keys, 68_000, tags).second.keys)
+        val exitOnly = mapOf(exitTag to confirmed)
+        val judgingEntry = exitOnly + (entryTag to Health.Streak(1, 68_000, 68_000))
+        assertTrue(trials.moves(viaSetup, byTag, live, judgingEntry, emptyMap(), exitOnly.keys, 68_000, tags).second.isEmpty())
+        assertEquals(setOf(via.id), trials.moves(viaSetup, byTag, live, exitOnly, emptyMap(), exitOnly.keys, 68_000, tags).second.keys)
+        val noSpare = viaSetup.copy(routes = listOf(via, entry.copy(spare = null)))
+        assertTrue(trials.moves(noSpare, byTag, live, both, emptyMap(), both.keys, 68_000, tags).second.isEmpty())
+    }
+
+    @Test fun anUncheckedEntryOnASharedFailingTunnelAlsoHoldsBackItsExit() {
+        val other = entry.copy(id = "other", spare = null)
+        val s = viaSetup.copy(routes = listOf(via, entry.copy(checkInternet = false), other), defaultRoute = other.id)
+        val live = pick(s).links
+        val tags = Compiler.shared(s, live)
+        val byTag: Map<String?, List<String>> = tags.entries.filter { it.key != entry.id }.groupBy({ it.value }, { it.key })
+        assertEquals(tags[entry.id], tags[other.id])
+        val exitTag = tags.getValue(via.id)
+        val streaks = mapOf(exitTag to Health.Streak(4, 0, 68_000), tags.getValue(other.id) to Health.Streak(1, 68_000, 68_000))
+        assertTrue(Health.OwnTrials().moves(s, byTag, live, streaks, emptyMap(), setOf(exitTag), 68_000, tags).second.isEmpty())
+    }
+
+    @Test fun anEntryThatMovesToItsSpareGivesItsExitAnotherTry() {
+        val trials = Health.OwnTrials()
+        val live = pick(viaSetup).links
+        val ids = listOf(via.id)
+        trials.round(viaSetup, 1, live)
+        trials.installed(via, live.getValue(via.id), 0, live)
+        fun next(links: Map<String, Link>) = trials.replacements(viaSetup, ids, links, Health.COOLDOWN)
+        val before = live.getValue(entry.id) as WgLink
+        val refreshed = live + (entry.id to before.copy(server = before.server.copy(load = 30, name = "Renamed"),
+            peer = before.peer.copy(name = "Renamed", mtu = 1280)))
+        trials.round(viaSetup, 1, refreshed)
+        assertTrue(next(refreshed).isEmpty())
+        trials.round(viaSetup, 1, live - entry.id)
+        assertTrue(next(live - entry.id).isEmpty())
+        val moved = live + trials.replacements(viaSetup, listOf(entry.id), live, Health.COOLDOWN)
+        assertEquals(entry.spare, moved[entry.id]?.server?.spare)
+        trials.round(viaSetup, 1, moved)
+        assertEquals(via.spare, next(moved)[via.id]?.server?.spare)
+    }
+
+    @Test fun aProviderEntryThatMovesGivesItsExitAnotherTry() {
+        val providerEntry = Route(entry.id, Location(provider = "nord"))
+        val s = viaSetup.copy(routes = listOf(via, providerEntry))
+        val live = pick(viaSetup).links
+        val before = live.getValue(entry.id) as WgLink
+        val ids = listOf(via.id)
+        val trials = Health.OwnTrials()
+        for (server in listOf(before.peer.copy(endpoint = "192.0.2.4:51820"), before.peer.copy(publicKey = "another"))) {
+            trials.round(s, 1, live)
+            trials.installed(via, live.getValue(via.id), 0, live)
+            assertTrue(trials.replacements(s, ids, live, Health.COOLDOWN).isEmpty())
+            val moved = live + (entry.id to before.copy(peer = server))
+            trials.round(s, 1, moved)
+            assertEquals(via.spare, trials.replacements(s, ids, moved, Health.COOLDOWN)[via.id]?.server?.spare)
+        }
+    }
+
+    @Test fun aRouteCanTryItsSpareAgainAfterLeavingTheActiveProfile() {
+        val active = setup.saveAs("First").add("Second", empty = true)
+        val away = active.viewAs("Second")
+        val live = pick(active).links
+        val trials = Health.OwnTrials()
+        val ids = listOf(main.id)
+        trials.round(active, 1)
+        trials.installed(main, live.getValue(main.id), 0)
+        assertTrue(trials.replacements(active, ids, live, Health.COOLDOWN).isEmpty())
+        assertEquals(main, away.route(main.id))
+        assertTrue(away.activeRoutes.isEmpty())
+        trials.round(away, 1)
+        trials.round(active, 1)
+        assertEquals(main.spare, trials.replacements(active, ids, live, Health.COOLDOWN)[main.id]?.server?.spare)
+    }
 }

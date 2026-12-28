@@ -1697,7 +1697,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
      * read now, for [rejected]: a sign-in that begins or ends meanwhile isn't what was refused.
      */
     private fun install(srv: CommandServer, setup: Setup, selection: LinkPicker.Result, accounts: Map<String, String>, seen: Long, pinRetry: PinRetry? = null,
-                        login: Int = tsLoginTurns, pinsOnly: Boolean = false): Boolean = try {
+                        login: Int = tsLoginTurns, pinsOnly: Boolean = false, started: Int = starts): Boolean = try {
         val previousLinks = links
         val previousStart = starts
         val picked = prepareSocks(setup, selection)
@@ -1725,6 +1725,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         false
     } catch (e: Exception) {
         Log.e(TAG, "reload: ${logLine(e)}")
+        // A spare the engine couldn't start with. [links] are still those of before.
+        if (starts == started && !destroyed && store.restoreGeneration == seen && pinRetry?.isCurrent() == true)
+            pinRetry.failed(links, selection.links, selection.blocked.keys)
         rejected = Refused(setup, accounts, login) // don't retry the same broken pair in a loop; [applied] stays what runs
         // libbox stops the old engine before starting the new one: only then bring the last good config back. It comes
         // back with a new probe pair too: the old password may have been seen while the old engine's port was free.
@@ -1824,12 +1827,13 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 checkedGeneration = generation
                 val s = (running ?: return@withLock emptyMap()).also { ran = it }
                 shadowsocks.round(network.networkHandle, links.values)
-                trials.round(s, network.networkHandle)
+                trials.round(s, network.networkHandle, links)
                 // Pinned routes still keep their relay; Mullvad Shadowsocks can change the hop on that relay.
                 links.keys.filter { id -> s.route(id)?.let(Health::eligible) == true }
                     .groupBy { tags[it] }.filterKeys { it != null && it != Compiler.TS_TAG }
                     .also { groups ->
                         servers = groups.mapValues { (_, ids) -> ids.mapNotNull { id -> s.route(id)?.takeIf { !it.imported }?.let { r -> links[id]?.let { LinkPicker.serverKey(r, it) } } } }
+                        streaks.keys.removeAll { it !in groups } // no longer checked: an old failure says nothing about it now
                         val changed = Health.changedProviderOrProtocol(s, groups, choices)
                         if (changed.isNotEmpty()) {
                             moves.keys.removeAll(changed); holds.keys.removeAll(changed)
@@ -1918,10 +1922,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     }
                 }
                 val confirmed = checked.filterTo(HashSet()) { t -> streaks[t]?.let { Health.dead(it, now, holds[t] ?: 0) } == true }
-                val early = if (pending == current) trials.earlySpares(current, byTag, links, streaks, holds, now) else emptyMap()
-                val deadTags = confirmed + early.keys
-                val ownMoves = if (pending != current) emptyMap() else
-                    early.values.fold(trials.replacements(current, confirmed.flatMap { byTag[it].orEmpty() }, links, now)) { all, next -> all + next }
+                val (early, ownMoves) = if (pending == current) trials.moves(current, byTag, links, streaks, holds, confirmed, now, tags)
+                    else emptySet<String>() to emptyMap()
+                val deadTags = confirmed + early
                 val failedRoutes = byTag.filterKeys { it in deadTags }.values.flatten().toSet()
                 state.update { it.copy(notAnswering = Health.answering(it.notAnswering, imports, passed, failedRoutes)) }
                 // The next connect, even a manual one, avoids them.
@@ -2056,12 +2059,17 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             if (link == links[id] || link == own[id]) before[id] ?: link else link
         }
 
+        private fun ownTried(before: Map<String, Link>, picked: Map<String, Link>, blocked: Set<String>) =
+            own.filter { (id, next) -> before[id] != next && picked[id] == next && id !in blocked }
+
+        fun failed(before: Map<String, Link>, picked: Map<String, Link>, blocked: Set<String>) {
+            trials.failed(setup, ownTried(before, picked, blocked).keys, before)
+        }
+
         // Record only the replacement a pair installed and still current consumes: a blocked route's hop is not spent.
         fun record(before: Map<String, Link>, picked: Map<String, Link>, blocked: Set<String>) {
-            for ((id, next) in own) {
-                if (before[id] != next && picked[id] == next && id !in blocked)
-                    setup.route(id)?.let { trials.installed(it, next, SystemClock.elapsedRealtime()) }
-            }
+            for ((id, next) in ownTried(before, picked, blocked))
+                setup.route(id)?.let { trials.installed(it, next, SystemClock.elapsedRealtime(), picked) }
             for ((id, next) in links) {
                 val old = before[id] as? WgLink ?: continue
                 val hop = next.ss ?: continue

@@ -255,22 +255,42 @@ object Health {
     /** Routes may split and rejoin one tunnel. Only the probes belong to its tag. */
     internal class OwnTrials {
         /** [back]: the last move was to the main again, as the spare failed too. */
-        private class Trial(val main: String?, val spare: String?, val via: String?, val back: Boolean, val hold: Long, var answers: List<Boolean> = emptyList())
+        private class Trial(val route: app.unbraid.data.Route, val back: Boolean, val hold: Long, val failedStart: Boolean,
+                            var entry: String?, var answers: List<Boolean> = emptyList())
         private val tried = HashMap<String, Trial>()
         private var on: Long? = null
         private var previous: app.unbraid.data.Setup? = null
+        private var oneAtATime = false
 
-        fun round(s: app.unbraid.data.Setup, network: Long) {
-            if (on != network) { tried.clear(); on = network }
-            // The entry can change servers without changing its route id, and Junk packets can be turned on for the spare.
-            tried.entries.removeIf { (id, t) ->
-                val r = s.route(id)
-                fun junk(x: app.unbraid.data.Setup) = x.servers.firstOrNull { it.id == t.spare }?.junkPackets
-                r == null || r.own != t.main || r.spare != t.spare || r.via != t.via ||
-                    previous?.let(::junk) != junk(s) ||
-                    t.via != null && previous !== s && previous?.route(t.via)?.let(::checkedAs) != s.route(t.via)?.let(::checkedAs)
+        fun round(s: app.unbraid.data.Setup, network: Long, links: Map<String, app.unbraid.data.Link> = emptyMap()) {
+            if (on != network) { tried.clear(); oneAtATime = false; on = network }
+            if (tried.isNotEmpty()) {
+                val active = s.activeRoutes.associateBy { it.id }
+                tried.entries.removeIf { (id, t) ->
+                    val via = t.route.via
+                    fun spare(x: app.unbraid.data.Setup?) = x?.servers?.firstOrNull { it.id == t.route.spare }?.let {
+                        it.copy(wg = it.wg?.copy(name = ""), ovpn = it.ovpn?.copy(name = ""), ss = it.ss?.copy(name = ""), relay = it.relay?.copy(name = ""))
+                    }
+                    val entry = entryServer(s, t.route, links)
+                    val changedEntry = entry != null && t.entry != null && entry != t.entry
+                    // No link for the entry says nothing about which server it will come back on.
+                    if (t.entry == null) t.entry = entry
+                    active[id]?.let(::checkedAs) != t.route || changedEntry || previous !== s &&
+                        (spare(previous) != spare(s) || via != null && previous?.route(via)?.let(::checkedAs) != s.route(via)?.let(::checkedAs))
+                }
             }
             previous = s
+        }
+
+        private fun entryServer(s: app.unbraid.data.Setup?, r: app.unbraid.data.Route, links: Map<String, app.unbraid.data.Link>): String? {
+            val via = r.via?.takeUnless { r.viaNative } ?: return null
+            val link = links[via] ?: return null
+            val entry = s?.route(via) ?: return null
+            return when {
+                link is app.unbraid.data.WgLink -> "wg|${link.peer.endpoint}|${link.peer.publicKey}"
+                entry.imported -> "own|${link.server.spare ?: entry.own ?: entry.id}"
+                else -> LinkPicker.serverKey(entry, link)
+            }
         }
 
         fun checked(id: String, ok: Boolean) {
@@ -279,33 +299,64 @@ object Health {
             if (settled(t.answers)) tried.remove(id)
         }
 
-        fun replacements(s: app.unbraid.data.Setup, dead: List<String>, links: Map<String, app.unbraid.data.Link>, now: Long) =
-            dead.mapNotNull { id ->
+        private fun waitingForEntry(s: app.unbraid.data.Setup, id: String, failing: Set<String>) =
+            s.route(id)?.let { r -> !r.viaNative && r.via in failing } == true
+
+        private fun failingRoutes(byTag: Map<String?, List<String>>, streaks: Map<String, Streak>) =
+            streaks.filterValues { it.fails > 0 }.keys.flatMapTo(HashSet()) { byTag[it].orEmpty() }
+
+        fun replacements(s: app.unbraid.data.Setup, dead: List<String>, links: Map<String, app.unbraid.data.Link>, now: Long,
+                         failing: Set<String> = dead.toSet()) =
+            dead.asSequence().mapNotNull { id ->
                 val t = tried[id]
-                if (t != null && now < t.hold) return@mapNotNull null
+                if (t?.failedStart == true || t != null && now < t.hold || waitingForEntry(s, id, failing)) return@mapNotNull null
                 LinkPicker.retryOwn(s, id, links.getValue(id), t?.back == true)?.let { id to it }
-            }.toMap()
+            }.take(if (oneAtATime) 1 else Int.MAX_VALUE).toMap()
 
         /** Each failure already had an answer elsewhere. On a validated network the two quick checks can be
          * enough, but only if every route sharing the tunnel's warning and cooldown moves to a spare. */
         fun earlySpares(s: app.unbraid.data.Setup, ids: List<String>, links: Map<String, app.unbraid.data.Link>,
-                        streak: Streak, hold: Long): Map<String, app.unbraid.data.Link> {
+                        streak: Streak, hold: Long, failing: Set<String> = emptySet()): Map<String, app.unbraid.data.Link> {
             if (!streak.validated || streak.fails < 3 || streak.last - streak.since < SPARE_AFTER || streak.last < hold) return emptyMap()
-            val next = replacements(s, ids, links, streak.last)
+            val next = replacements(s, ids, links, streak.last, failing)
             return if (ids.all { next[it]?.server?.spare != null }) next else emptyMap()
         }
 
         /** The same for all failing tunnels, by tag. A move restarts every tunnel and every count of failures,
-         * so nothing moves early while another failing one is still being judged. */
+         * so nothing moves early while another failing one is still being judged on its own server. */
         fun earlySpares(s: app.unbraid.data.Setup, byTag: Map<String?, List<String>>, links: Map<String, app.unbraid.data.Link>,
-                        streaks: Map<String, Streak>, holds: Map<String, Long>, now: Long): Map<String, Map<String, app.unbraid.data.Link>> {
-            val judged = streaks.filter { (tag, streak) -> (holds[tag] ?: 0L).let { now >= it && !dead(streak, now, it) } }
-            val next = judged.mapValues { (tag, streak) -> earlySpares(s, byTag[tag].orEmpty(), links, streak, holds[tag] ?: 0) }
-            return if (next.values.all { it.isNotEmpty() }) next else emptyMap()
+                        streaks: Map<String, Streak>, holds: Map<String, Long>, now: Long,
+                        failing: Set<String> = failingRoutes(byTag, streaks)): Map<String, Map<String, app.unbraid.data.Link>> {
+            val judged = streaks.filter { (tag, streak) ->
+                val ids = byTag[tag].orEmpty()
+                (holds[tag] ?: 0L).let { now >= it && !dead(streak, now, it) } &&
+                    (ids.isEmpty() || ids.any { !waitingForEntry(s, it, failing) })
+            }
+            val next = judged.mapValues { (tag, streak) -> earlySpares(s, byTag[tag].orEmpty(), links, streak, holds[tag] ?: 0, failing) }
+            if (next.values.any { it.isEmpty() }) return emptyMap()
+            return if (oneAtATime) next.entries.take(1).associate { it.toPair() } else next
         }
 
-        fun installed(r: app.unbraid.data.Route, l: app.unbraid.data.Link, now: Long) {
-            tried[r.id] = Trial(r.own, r.spare, r.via, l.server.spare == null, now + COOLDOWN)
+        fun moves(s: app.unbraid.data.Setup, byTag: Map<String?, List<String>>, links: Map<String, app.unbraid.data.Link>,
+                  streaks: Map<String, Streak>, holds: Map<String, Long>, confirmed: Set<String>, now: Long,
+                  tags: Map<String, String>): Pair<Set<String>, Map<String, app.unbraid.data.Link>> {
+            // An entry with checks off may share a failing tunnel with a route that is checked.
+            val failing = tags.filterValues { (streaks[it]?.fails ?: 0) > 0 }.keys
+            val next = replacements(s, confirmed.flatMap { byTag[it].orEmpty() }, links, now, failing)
+            val early = if (oneAtATime && next.isNotEmpty()) emptyMap() else earlySpares(s, byTag, links, streaks, holds, now, failing)
+            return early.keys to early.values.fold(next) { all, more -> all + more }
+        }
+
+        fun installed(r: app.unbraid.data.Route, l: app.unbraid.data.Link, now: Long, links: Map<String, app.unbraid.data.Link> = emptyMap()) {
+            tried[r.id] = Trial(checkedAs(r), l.server.spare == null, now + COOLDOWN, false, entryServer(previous, r, links))
+        }
+
+        fun failed(s: app.unbraid.data.Setup, ids: Set<String>, links: Map<String, app.unbraid.data.Link>) {
+            // If several moved, the start cannot tell us which one broke it. Try them separately from now on.
+            if (ids.size > 1) oneAtATime = true
+            else ids.singleOrNull()?.let(s::route)?.let { r ->
+                tried[r.id] = Trial(checkedAs(r), false, 0, true, entryServer(s, r, links))
+            }
         }
     }
 
