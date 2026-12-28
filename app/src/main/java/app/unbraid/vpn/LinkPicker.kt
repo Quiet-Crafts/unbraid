@@ -162,9 +162,9 @@ object LinkPicker {
         r.wg != null -> {
             val junk = setup.servers.any { it.id == r.own && it.junkPackets && it.plainWireGuard && it.wg == r.wg }
             val peer = if (junk) r.wg.copy(junk = app.unbraid.data.JUNK_COUNT) else r.wg
-            WgLink(Server(peer.name, peer.endpoint.substringBeforeLast(':'), "", peer.publicKey, 0, spare = spare), peer)
+            WgLink(Server(peer.label, peer.endpoint.substringBeforeLast(':'), "", peer.publicKey, 0, spare = spare), peer)
         }
-        r.ovpn != null -> OvpnLink(Server(r.ovpn.name, r.ovpn.name, "", "", 0, spare = spare), r.ovpn)
+        r.ovpn != null -> OvpnLink(Server(r.name, r.name, "", "", 0, spare = spare), r.ovpn)
         r.relay != null -> RelayLink(Server(r.relay.kind, r.relay.server, r.relay.server, "", 0, spare = spare), r.relay)
         r.ss != null -> {
             Manual.ssModeProblem(r.ss)?.let { throw AuthException(it) }
@@ -232,7 +232,7 @@ object LinkPicker {
             // Never retried, as only an edit changes it, and a running one is stopped at once.
             otherNodes[r.id]?.let { blocked[r.id] = AuthException("${if (r.tsExit != null) "Tailscale" else "NetBird"} uses one exit node at a time, now the one of ${it.name}. Choose the same node for ${r.name}"); continue }
             val link = try { when {
-                r.socks5 != null -> Socks5Link(Server(r.socks5.name, "", "", "", 0))
+                r.socks5 != null -> Socks5Link(Server(r.name, "", "", "", 0))
                 r.tsExit != null -> TsLink(Server(r.name, r.tsExit, "", "", 0))
                 // Signed out of NetBird: the route waits for it, as one of a provider signed out of.
                 r.nbExit != null -> if (setup.home.netbirdReady) NbLink(Server(r.name, r.nbExit, "", "", 0)) else throw AuthException("Sign in to NetBird in Settings for ${r.name}")

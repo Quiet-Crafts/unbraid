@@ -798,6 +798,82 @@ class BackupTest {
         }
     }
 
+    @Test fun realityShortIdStaysOutOfBackupsWithoutKeys() {
+        val id = "12345678-1234-4234-8234-1234567890ab"
+        val pbk = "a".repeat(42) + "A"
+        val sid = "1a2b3c4d"
+        val name = "Office" + sid.uppercase()
+        val parsed = Manual.parseRelay("vless://$id@server.test:443?security=reality&sni=server.test&pbk=$pbk&sid=$sid#$name")
+        assertEquals("VLESS", parsed.name)
+        for (relay in listOf(parsed, parsed.copy(name = name))) {
+            val setup = Setup(servers = listOf(OwnServer("s", relay = relay)),
+                routes = listOf(Route("r", relay = relay, own = "s")), defaultRoute = "r")
+            val bytes = Backup.export(setup, "3.9.3", 0, keys = false)
+            assertFalse(bytes.decodeToString().contains(sid, ignoreCase = true))
+            val read = Backup.read(bytes).setup
+            assertEquals("VLESS", read.servers.single().name)
+            assertEquals("VLESS", read.routes.single().name)
+        }
+    }
+
+    @Test fun openVpnPasswordInAnOldNameStaysOutOfBackupsWithoutKeys() {
+        val profile = ovpn.copy(name = "Office" + ovpn.password.uppercase())
+        val setup = Setup(servers = listOf(OwnServer("s", ovpn = profile)),
+            routes = listOf(Route("r", ovpn = profile, own = "s")), defaultRoute = "r")
+        val picked = LinkPicker.pick(setup, emptyMap(), null, emptyMap(), emptyMap(), emptyMap(), offline = true) { null }
+        assertEquals("OpenVPN", picked.links.getValue("r").server.name)
+        val bytes = Backup.export(setup, "3.9.3", 0, keys = false)
+        assertFalse(bytes.decodeToString().contains(ovpn.password, ignoreCase = true))
+        val read = Backup.read(bytes).setup
+        assertEquals("OpenVPN", read.servers.single().name)
+        assertEquals("OpenVPN", read.routes.single().name)
+        val restored = setup.restoredFrom(read, null, 0, keys = false)!!
+        assertTrue(restored.servers.single().keyless)
+        assertTrue(restored.routes.single().keyless)
+    }
+
+    @Test fun onlyANameThatHoldsACredentialIsReplacedWhenShownOrSavedWithoutKeys() {
+        val preshared = "C".repeat(42) + "E="
+        val header = "D".repeat(42) + "E="
+        val relay = Manual.parseRelay("trojan://mockpass@server.test:443#Office")
+        val proxy = app.unbraid.data.Socks5Profile("Local Proxy", "127.0.0.1", 1080, "org.example.proxy", "a".repeat(64), "Local", "mockpass")
+        val awg = wg.copy(amnezia = mapOf("HeaderProtectionKey" to header))
+        val normal = listOf(OwnServer("w", wg = wg), OwnServer("a", wg = awg), OwnServer("o", ovpn = ovpn),
+            OwnServer("s", ss = ss), OwnServer("r", relay = relay), OwnServer("p", socks5 = proxy))
+        val unsafe = listOf(OwnServer("w", wg = wg.copy(name = key)), OwnServer("k", wg = wg.copy(name = preshared, presharedKey = preshared)),
+            OwnServer("a", wg = awg.copy(name = header)), OwnServer("o", ovpn = ovpn.copy(name = ovpn.password)),
+            OwnServer("s", ss = ss.copy(name = ss.password)), OwnServer("r", relay = relay.copy(name = relay.credential)),
+            OwnServer("p", socks5 = proxy.copy(name = proxy.password)))
+        fun storedName(server: OwnServer) = listOfNotNull(server.wg?.name, server.ovpn?.name, server.ss?.name, server.relay?.name, server.socks5?.name).single()
+        val setup = Setup()
+        for (server in normal) {
+            assertEquals(storedName(server), server.name)
+            val saved = Backup.contents(setup.copy(servers = listOf(server)), keys = false).servers.single()
+            assertEquals(storedName(server), storedName(saved))
+        }
+        for (server in unsafe) {
+            assertEquals(server.kind, server.name)
+            val saved = Backup.contents(setup.copy(servers = listOf(server)), keys = false).servers.single()
+            assertEquals(server.kind, storedName(saved))
+        }
+        // The name field cut a pasted key short.
+        assertEquals("WireGuard", OwnServer("w", wg = wg.copy(name = key.take(40))).name)
+        assertEquals("WireGuard", OwnServer("w", wg = wg.copy(name = "Work " + key.take(35))).name)
+        val inline = "client\n<auth-user-pass>\nsomeone\nmockpass\n</auth-user-pass>"
+        assertEquals("OpenVPN", OwnServer("o", ovpn = app.unbraid.data.OvpnProfile("My mockpass", inline)).name)
+        assertEquals("For someone", OwnServer("o", ovpn = app.unbraid.data.OvpnProfile("For someone", inline)).name)
+        // Two servers shown as "OpenVPN" stay two servers.
+        val other = OwnServer("p", ovpn = ovpn.copy(name = "Other " + ovpn.password))
+        assertFalse(OwnServer("o", ovpn = ovpn.copy(name = ovpn.password)).sameAs(other))
+    }
+
+    @Test fun formatThirteenBackupWithoutKeysRoundTripsByteForByte() {
+        val setup = full().let { it.copy(version = 13, routes = it.routes + Route("nb", nbExit = "node", nbName = "Office mesh")) }
+        val bytes = Backup.export(setup, "3.9.3", 0, keys = false)
+        assertTrue("\"version\":13" in bytes.decodeToString())
+        assertArrayEquals(bytes, Backup.export(Backup.read(bytes).setup, "3.9.3", 0, keys = false))
+    }
+
     @Test fun shadowsocksUsesTheSameLabelOnTheServerAndRoute() {
         val old = ss.copy(name = "Oness://aes-256-gcm:pw@b.example:443#Two", plugin = "v2ray-plugin", pluginOpts = "tls;path=/one")
         val s = Setup(servers = listOf(OwnServer("s", ss = old)), routes = listOf(Route("r", own = "s", ss = old)), defaultRoute = "r")
@@ -856,6 +932,9 @@ class BackupTest {
         assertFalse(String(template).contains("12345678-22222222"))
         val waiting = phone.restoredFrom(Backup.read(template).setup, null, 0, keys = false)!!
         assertTrue(waiting.servers.single().keyless && waiting.routes.single().keyless)
+        assertEquals(15, Setup(routes = waiting.routes).stamped.version)
+        assertEquals(15, Setup(servers = waiting.servers).stamped.version)
+        assertEquals(15, Setup(home = Home(wg = waiting.servers.single().wg)).stamped.version)
         val dir = tmp.newFolder()
         assertTrue(Store(dir) { storeKey }.update { waiting })
         val reopened = Store(dir) { storeKey }.setup.value
@@ -865,10 +944,11 @@ class BackupTest {
             assertEquals("AmneziaWG", s.routes.single().source)
             assertTrue(s.servers.single().wg!!.amnezia.isEmpty())
             assertTrue(s.routes.single().wg!!.amnezia.isEmpty())
-            assertTrue(s.stamped.version < 15)
+            assertEquals(15, s.stamped.version)
         }
-        // An older reader ignores the extra label and still sees a blocked WireGuard server.
-        val legacy = Backup.read(String(template).replace(",\"amnezia\":true", "").toByteArray()).setup
+        val older = String(template).replace("\"version\":15", "\"version\":14")
+        assertEquals(Reason.Invalid, reason { Backup.read(older.toByteArray()) })
+        val legacy = Backup.read(older.replace(",\"amnezia\":true", "").toByteArray()).setup
         assertEquals("WireGuard", legacy.servers.single().kind)
         assertTrue(legacy.routes.single().keyless)
         fun pick(s: Setup) = LinkPicker.pick(s, emptyMap(), null, emptyMap(), emptyMap(), emptyMap(), offline = true) { null }
@@ -876,6 +956,21 @@ class BackupTest {
         val ready = waiting.refilled("s", server)!!
         assertEquals(peer, ready.routes.single().wg)
         assertTrue("r" in pick(ready).links)
+    }
+
+    @Test fun wireGuardPeerAndItsContainersDoNotPrintKeys() {
+        val preshared = "C".repeat(42) + "E="
+        val header = "D".repeat(42) + "E="
+        val hop = app.unbraid.data.SsHop("server.test", 443, "aes-256-gcm", "mock-hop-password")
+        val vmess = app.unbraid.data.Vmess("server.test", 443, "mock-vmess-id")
+        val peer = wg.copy(presharedKey = preshared, amnezia = mapOf("HeaderProtectionKey" to header), ss = hop, vmess = vmess)
+        val route = Route("r", wg = peer, own = "s")
+        val setup = Setup(routes = listOf(route), defaultRoute = "r", servers = listOf(OwnServer("s", wg = peer)), home = Home(wg = peer))
+        assertEquals("WireGuard", wg.toString())
+        assertEquals("AmneziaWG", peer.toString())
+        for (printed in listOf(peer.toString(), route.toString(), setup.toString())) {
+            for (secret in listOf(key, preshared, header, hop.password, vmess.uuid)) assertFalse(secret in printed)
+        }
     }
 
     @Test fun sharedWireGuardTemplatesContainOnlyThePublicServerLabel() {
@@ -1028,9 +1123,13 @@ class BackupTest {
         assertTrue(Store(dir) { storeKey }.update { phone })
         val reopened = Store(dir) { storeKey }.setup.value
         for (keys in listOf(true, false)) {
-            val b = Backup.read(Backup.export(reopened, "", 0, keys))
+            val bytes = Backup.export(reopened, "", 0, keys)
+            val b = Backup.read(bytes)
             assertEquals(if (keys) 1 else 2, b.format)
-            assertEquals(2, b.setup.stamped.version)
+            assertEquals(14, b.setup.stamped.version)
+            assertEquals(Reason.Invalid, reason { Backup.read(String(bytes).replace("\"version\":14", "\"version\":13").toByteArray()) })
+            val off = reopened.copy(servers = listOf(reopened.servers.single().copy(junkPackets = false)))
+            assertEquals(2, Backup.read(Backup.export(off, "", 0, keys)).setup.stamped.version)
             val restored = newSetup().restoredFrom(b.setup, null, 0, b.keys)!!
             assertEquals(!keys, restored.servers.single().keyless)
             assertTrue(restored.servers.single().junkPackets)

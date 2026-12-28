@@ -304,6 +304,20 @@ class ManualTest {
         rejects("REALITY") { Manual.parseRelay("$vless&security=reality&type=ws&pbk=$key") }
     }
 
+    @Test fun shortRealityIdInANameMustBeAWholeWord() {
+        val key = "a".repeat(42) + "A"
+        val link = "$vless&security=reality&pbk=$key&sid=ab"
+        assertEquals("VLESS", relay("$link#Abby%20(AB)").name)
+        assertEquals("Abby", relay("$link#Abby").name)
+        assertEquals("1ab2", relay("$link#1ab2").name)
+    }
+
+    @Test fun aShadowsocksTagThatRepeatsThePasswordIsNotShown() {
+        val link = "ss://chacha20-ietf-poly1305:mockpass@server.test:443"
+        assertEquals("Shadowsocks", shadowsocks("$link#HomeMOCKPASS").label)
+        assertEquals("Home", shadowsocks("$link#Home").label)
+    }
+
     @Test fun realityLinksFromPanelsAndAmnezia() {
         val key = "a".repeat(42) + "A"
         val base = "vless://$id@127.0.0.1:443?"
@@ -717,6 +731,12 @@ class ManualTest {
     }
 
     private fun vmess(json: String) = "vmess://" + Base64.getEncoder().encodeToString(json.toByteArray())
+
+    @Test fun vmessRealityShortIdIsLeftOutOfTheName() {
+        val key = "a".repeat(42) + "A"
+        val json = """{"ps":"Home (AB)","add":"server.test","port":443,"id":"$id","net":"tcp","tls":"reality","pbk":"$key","sid":"ab"}"""
+        assertEquals("VMess", relay(vmess(json)).name)
+    }
 
     @Test fun xrayVmessUriMatchesThePanelJson() {
         val uri = "vmess://$id@127.0.0.1:443?security=tls&type=ws&host=server.test&path=%2Ftest"

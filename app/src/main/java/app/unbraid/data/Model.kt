@@ -83,6 +83,9 @@ data class WgPeer(
     val transportPadding get() = amnezia["S4"]?.toIntOrNull() ?: 0
     internal val isAmnezia get() = amneziaLabel || amnezia.isNotEmpty()
     val protocol get() = if (isAmnezia) "AmneziaWG" else "WireGuard"
+    val label get() = if (Manual.nameHolds(name, listOf(privateKey, presharedKey) + amnezia.values.filter { it.length >= 32 })) protocol else name
+    /** The keys never print. */
+    override fun toString() = protocol
 }
 
 /** A WireGuard server label a backup can share. It contains no client configuration. */
@@ -110,7 +113,11 @@ data class SsHop(val server: String, val port: Int, val method: String, val pass
 
 /** An imported OpenVPN profile (ExpressVPN, CyberGhost…): the raw .ovpn plus its login. */
 @Serializable
-data class OvpnProfile(val name: String, val config: String, val username: String = "", val password: String = "")
+data class OvpnProfile(val name: String, val config: String, val username: String = "", val password: String = "") {
+    /** A login can sit in the config too: a line for the user name, one for the password. */
+    val label get() = if (Manual.nameHolds(name, listOf(password, config.substringAfter("<auth-user-pass>", "").substringBefore("</auth-user-pass>")
+            .lines().filter(String::isNotBlank).getOrNull(1)))) "OpenVPN" else name
+}
 
 /**
  * One of this phone's own choices at one moment ([Store.taildropChoice], [Store.inboundChoice]), never saved in a setup, backup or profile.
@@ -151,8 +158,8 @@ data class RelayProfile(
         }
     /** For a link without a name: its kind, numbered once a server in [taken] has that name. */
     fun unnamed(taken: List<String>) = (sequenceOf(kind) + generateSequence(2) { it + 1 }.map { "$kind $it" }).first { it !in taken }
-    /** A link typed into the name field never shows, or reaches a backup without keys. */
-    val label get() = if (Manual.hasLink(name)) kind else name
+    /** A link or a credential typed into the name field never shows, or reaches a backup without keys. */
+    val label get() = if (Manual.hasLink(name) || Manual.nameHolds(name, Manual.relaySecrets(credential, options))) kind else name
     fun withoutSecrets() = RelayProfile(label, protocol)
     override fun toString() = kind
 }
@@ -160,7 +167,7 @@ data class RelayProfile(
 /** A Shadowsocks server (e.g. an Outline access key). */
 @Serializable
 data class SsProfile(val name: String, val server: String, val port: Int, val method: String, val password: String, val plugin: String? = null, val pluginOpts: String? = null) {
-    val label get() = if (Manual.hasLink(name)) "Shadowsocks" else name
+    val label get() = if (Manual.hasLink(name) || Manual.nameHolds(name, listOf(password))) "Shadowsocks" else name
 }
 
 /** A TCP proxy owned by a signed Android app on this phone. Trust in the local listener never transfers in a backup. */
@@ -171,6 +178,7 @@ data class Socks5Profile(
     val needsConfirmation: Boolean = false, val authRequired: Boolean = username.isNotEmpty(),
     val allowUdp: Boolean = false,
 ) {
+    val label get() = if (Manual.nameHolds(name, listOf(password))) "SOCKS5" else name
     /** Display-only renames leave active sockets on the same verified companion. */
     fun sameConnection(other: Socks5Profile?) = other != null && (this == other || copy(name = other.name) == other)
 
@@ -256,7 +264,7 @@ data class Route(
     /** A second [OwnServer] to try if [own] stops answering. Its config stays on the server. */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val spare: String? = null,
 ) {
-    val name get() = wg?.name ?: ovpn?.name ?: ss?.label ?: relay?.label ?: socks5?.name ?: tsName ?: tsExit ?: nbName ?: nbExit ?: loc.country ?: loc.automaticLabel
+    val name get() = wg?.label ?: ovpn?.label ?: ss?.label ?: relay?.label ?: socks5?.label ?: tsName ?: tsExit ?: nbName ?: nbExit ?: loc.country ?: loc.automaticLabel
     /** Two routes can pin different servers in the same country. */
     internal val choiceName get() = loc.pinName ?: name
     val code get() = when { wg != null -> "WG"; ovpn != null -> "OV"; ss != null -> "SS"; relay != null -> relay.code; socks5 != null -> "S5"; tsExit != null -> "TS"; nbExit != null -> "NB"; else -> loc.code }
@@ -431,7 +439,7 @@ data class OwnServer(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val socks5: Socks5Profile? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val relay: RelayProfile? = null,
 ) {
-    val name get() = wg?.name ?: ovpn?.name ?: ss?.label ?: relay?.label ?: socks5?.name.orEmpty()
+    val name get() = wg?.label ?: ovpn?.label ?: ss?.label ?: relay?.label ?: socks5?.label.orEmpty()
     val kind get() = when { wg != null -> wg.protocol; ovpn != null -> "OpenVPN"; socks5 != null -> "SOCKS5"; relay != null -> relay.kind; else -> "Shadowsocks" }
     val code get() = when { wg != null -> "WG"; ovpn != null -> "OVPN"; socks5 != null -> "S5"; relay != null -> relay.code; else -> "SS" }
     /** Only a complete historical WireGuard descriptor can identify a local config for automatic refill. */
@@ -440,6 +448,8 @@ data class OwnServer(
         if (relay != null || o.relay != null) return this == o
         // Ask for a configuration when the Shadowsocks label is generic.
         if (ss != null && (ss.name != o.ss?.name || ss.label == "Shadowsocks")) return false
+        // Two names replaced by "OpenVPN" aren't the same server.
+        if (ovpn?.name != o.ovpn?.name) return false
         val peer = wg ?: return withoutSecrets() == o.withoutSecrets()
         val local = o.wg ?: return false
         return peer.address.isNotEmpty() && peer.allowedIps.isNotEmpty() &&
@@ -450,12 +460,12 @@ data class OwnServer(
     internal val plainWireGuard get() = kind == "WireGuard"
 }
 
-fun WgPeer.identity() = WgIdentity(name, endpoint, publicKey, isAmnezia)
+fun WgPeer.identity() = WgIdentity(label, endpoint, publicKey, isAmnezia)
 fun WgPeer.withoutSecrets() = identity().waiting()
 /** An OpenVPN profile holds its keys inside the config: only the name stays. */
-fun OvpnProfile.withoutSecrets() = OvpnProfile(name, "")
+fun OvpnProfile.withoutSecrets() = OvpnProfile(label, "")
 fun SsProfile.withoutSecrets() = copy(name = label, password = "", pluginOpts = null)
-fun Socks5Profile.withoutSecrets() = copy(username = "", password = "", needsConfirmation = true)
+fun Socks5Profile.withoutSecrets() = copy(name = label, username = "", password = "", needsConfirmation = true)
 fun OwnServer.withoutSecrets() = copy(wg = wg?.withoutSecrets(), ovpn = ovpn?.withoutSecrets(), ss = ss?.withoutSecrets(), relay = relay?.withoutSecrets(), socks5 = socks5?.withoutSecrets(), keyless = true)
 fun Route.withoutSecrets() = if (!imported || meshExit) this else copy(wg = wg?.withoutSecrets(), ovpn = ovpn?.withoutSecrets(), ss = ss?.withoutSecrets(), relay = relay?.withoutSecrets(), socks5 = socks5?.withoutSecrets(), keyless = true)
 
@@ -927,6 +937,8 @@ data class Setup(
     fun site(name: String?, site: String, routeId: String?) = editing(name) { it.copy(sites = if (routeId == null) it.sites - site else it.sites + (site to routeId)) }
 
     /**
+     * Format 17 with a Hysteria2 or AnyTLS link, 16 with a spare server, 15 with an AmneziaWG server, also one a backup
+     * keeps only the label of, and 14 with another server link or an own server's Junk packets switch.
      * Format 13 with NetBird: an exit route, a local name rule through it, a key or the switch. Only what a build from
      * before it would misread counts: a server address left behind after signing out is like a Tailscale one, which an
      * older build reads as it always did.
@@ -940,8 +952,8 @@ data class Setup(
     val stamped get() = copy(version = when {
         hasHysteriaOrAnyTls -> 17
         routes.any { it.spare != null } -> 16
-        hasAmnezia -> 15
-        routes.any { it.relay != null } || servers.any { it.relay != null } -> 14
+        anyPeer { it.isAmnezia } -> 15
+        routes.any { it.relay != null } || servers.any { it.relay != null || it.junkPackets } -> 14
         // An exit route a build from before NetBird would take for a provider route, or NetBird signed in in a way it
         // would drop: its key, or the switch that runs it.
         routes.any { it.nbExit != null } || home.netbird || home.nbSetupKey != null || home.nbPrivateKey != null ||
@@ -962,8 +974,8 @@ data class Setup(
     internal val hasHysteriaOrAnyTls get() = routes.any { it.relay != null && it.relay.protocol in FORMAT_17_LINKS } ||
         servers.any { it.relay != null && it.relay.protocol in FORMAT_17_LINKS }
 
-    internal val hasAmnezia get() = !home.wg?.amnezia.isNullOrEmpty() || routes.any { !it.wg?.amnezia.isNullOrEmpty() } ||
-        servers.any { !it.wg?.amnezia.isNullOrEmpty() }
+    /** Whether [test] holds for any WireGuard peer in it. */
+    internal fun anyPeer(test: (WgPeer) -> Boolean) = (listOf(home.wg) + routes.map { it.wg } + servers.map { it.wg }).any { it != null && test(it) }
 
     /** The profiles (null: none) whose default is a proxy that can't work there, its app ([packageName]) not on Direct without the filter. */
     fun stuckDefaults(): Map<String?, String> = (listOf(profile) + profiles.map { it.name }).distinct().mapNotNull { name ->

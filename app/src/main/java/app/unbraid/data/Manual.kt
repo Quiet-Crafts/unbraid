@@ -601,6 +601,23 @@ object Manual {
     /** Distinguish a server link in [s] from a web address. */
     internal fun hasLink(s: String) = LINK.containsMatchIn(s)
 
+    /**
+     * Whether a server's [name] repeats one of its [secrets], or is one cut short to fit. Up to three characters count only
+     * as a word of their own: REALITY's short id can be two, and "ab" is no reason to refuse "Abby".
+     */
+    internal fun nameHolds(name: String, secrets: List<String?>) = secrets.any { s ->
+        when {
+            s.isNullOrBlank() -> false
+            s.length < 4 -> Regex("(?<![\\p{L}\\p{N}])${Regex.escape(s)}(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE).containsMatchIn(name)
+            else -> name.contains(s, true) || name.windowed(24).any { s.contains(it, true) } ||
+                UUID.matches(s) && name.replace("-", "").contains(s.replace("-", ""), true)
+        }
+    }
+
+    /** What must never show in a server link's name. The user name before a password isn't a secret on its own. */
+    internal fun relaySecrets(credential: String, options: Map<String, String>) =
+        listOf(credential, linkPassword(credential), options["pbk"], options["sid"], options["obfs-password"])
+
     // Older backups may contain modes the picker has to block. Keep those servers readable.
     internal fun readSs(link: String, name: String): SsProfile {
         require(link.length <= MAX_LINK) { "That link is too long to be a Shadowsocks key" }
@@ -999,7 +1016,7 @@ object Manual {
             for (key in listOf("insecure", "allowInsecure", "allow_insecure", "disable_sni", "fastopen")) {
                 if (opts[key] == "0" || opts[key] == "false") opts.remove(key)
             }
-            val name = relayName(unpercent(fragment.substringBefore("?serverDescription=")), secret, fallback, opts["obfs-password"])
+            val name = relayName(unpercent(fragment.substringBefore("?serverDescription=")), credential, fallback, opts)
             if (protocol == "anytls") {
                 opts.remove("type", "tcp")
                 opts.remove("headerType", "none")
@@ -1031,7 +1048,7 @@ object Manual {
             opts.remove("encryption")?.let { opts["scy"] = it }
         } else opts.remove("hiddify", "1")
         if (protocol == "vless") opts.remove("packetEncoding", "xudp") // sing-box's VLESS default
-        val name = relayName(unpercent(fragment), credential, fallback, opts["pbk"])
+        val name = relayName(unpercent(fragment), credential, fallback, opts)
         return RelayProfile(name, protocol, server, port, credential, relayOptions(opts))
     }
 
@@ -1091,7 +1108,7 @@ object Manual {
         val type = values.remove("type")
         if (!type.isNullOrEmpty() && type != "none") opts[if (net == "grpc") "mode" else "headerType"] = type
         require(values.isEmpty()) { "Unsupported ${parameter(values.keys.first(), id)} in the VMess link" }
-        return RelayProfile(relayName(name, id, "VMess", opts["pbk"]), "vmess", server, port, id, opts)
+        return RelayProfile(relayName(name, id, "VMess", opts), "vmess", server, port, id, opts)
     }
 
     /** Only share a link the other phone can read back with every saved field intact. */
@@ -1148,10 +1165,9 @@ object Manual {
         return link
     }
 
-    private fun relayName(raw: String, credential: String, fallback: String, key: String?): String {
+    private fun relayName(raw: String, credential: String, fallback: String, options: Map<String, String>): String {
         val name = plain(raw)
-        if (name.contains(credential, true) || key != null && name.contains(key, true) || "://" in name) return fallback
-        if (UUID.matches(credential) && name.replace("-", "").contains(credential.replace("-", ""), true)) return fallback
+        if ("://" in name || nameHolds(name, relaySecrets(credential, options))) return fallback
         return cleanName(name, 40).ifEmpty { fallback }
     }
 
