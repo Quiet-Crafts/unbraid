@@ -1395,7 +1395,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     }
                 }
                 d.startsWith("server:") -> setup.servers.firstOrNull { it.id == arg }?.let { s ->
-                    var name by rememberSaveable(s.id) { mutableStateOf(s.name) }
+                    var name by retain(s.id) { mutableStateOf(s.name) } // may hold a password pasted by mistake: never in saved state
                     var junk by rememberSaveable(s.id) { mutableStateOf(s.junkPackets) }
                     var showQr by remember(s.id) { mutableStateOf(false) }
                     val used = setup.routes.count { it.own == s.id || it.spare == s.id }
@@ -1433,7 +1433,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     }
                 }
                 d.startsWith("rename:") -> setup.servers.firstOrNull { it.id == arg }?.let { s ->
-                    var name by rememberSaveable(s.id) { mutableStateOf(s.name) }
+                    var name by retain(s.id) { mutableStateOf(s.name) } // may hold a password pasted by mistake: never in saved state
                     Prompt("Rename", "Save", { ui.editServer(s.id, name); dialog = null }, { dialog = null }, enabled = name.isNotBlank()) { DialogField(name, { name = it.asServerName() }, "Name") }
                 }
                 d.startsWith("direct:") -> setup.servers.firstOrNull { it.id == arg }?.let { s ->

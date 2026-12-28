@@ -97,6 +97,12 @@ class ScreensWiringTest {
         assertTrue("siteUndo.value = null" in restored)
     }
 
+    @Test fun aNameBeingTypedIsNeverInSavedState() {
+        val settings = src("ui/SettingsScreen.kt")
+        assertEquals(2, Regex("var name by retain\\(s\\.id\\)").findAll(settings).count())
+        assertTrue("var newName by retain {" in src("ui/RoutesScreen.kt"))
+    }
+
     @Test fun anOpenAppRowShowsItsWholePackageNameAndRouteRowsShareTheRunningList() {
         assertTrue("Text(a.pkg, style = Type.small, color = Ink.dim, maxLines = if (expanded) Int.MAX_VALUE else 1" in src("ui/AppsScreen.kt"))
         assertEquals(1, Regex("onSpares\\(live\\)").findAll(src("ui/RoutesScreen.kt")).count())

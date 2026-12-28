@@ -2,6 +2,7 @@
 
 package app.unbraid.ui
 
+import androidx.compose.runtime.retain.retain
 import app.unbraid.APP
 
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -442,7 +443,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     val apps by ui.apps.collectAsStateWithLifecycle()
     val disclosed by ui.disclosed.collectAsStateWithLifecycle()
     var sheet by rememberSaveable { mutableStateOf<Pair<String, String?>?>(null) }
-    var renaming by rememberSaveable { mutableStateOf<String?>(null) }
+    var renaming by retain { mutableStateOf<String?>(null) }
     // Profiles: the Manage page, the sheet ("" = new, else the name being edited), the note shown at the limit.
     var managing by rememberSaveable { mutableStateOf(false) }
     var profileSheet by rememberSaveable { mutableStateOf<String?>(null) }
@@ -459,7 +460,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     val netModel by app.unbraid.vpn.AutoSwitch.model.collectAsStateWithLifecycle()
     val switchTo = rememberProfileSwitch(ui)
     val addProfile = { empty: Boolean -> if (setup.profiles.size < MAX_PROFILES) { full = false; sheetEmpty = empty; profileSheet = "" } else full = true }
-    var newName by rememberSaveable { mutableStateOf("") }
+    var newName by retain { mutableStateOf("") } // may hold a password pasted by mistake: never in saved state
     val on = vpn.phase == Phase.On
     // A profile shown but not in use (a draft): the page shows its routes, the connection stays the live one's.
     val viewing by ui.viewing.collectAsStateWithLifecycle()
