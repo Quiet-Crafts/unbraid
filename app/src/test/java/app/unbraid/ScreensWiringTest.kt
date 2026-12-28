@@ -159,6 +159,14 @@ class ScreensWiringTest {
         assertTrue("IconTap(Icons.info, info.title, infoSheet(info)" in file)
     }
 
+    /** NetBird says "Experimental" at the top of its page, whatever its state. */
+    @Test fun netbirdIsMarkedExperimental() {
+        val page = src("ui/SettingsScreen.kt").substringAfter("p == \"netbird\" -> Page(\"NetBird\", back)").substringBefore("p == \"nbdevices\"")
+        assertTrue(page.lines()[1].trim().removePrefix("item { ").startsWith("ExperimentalMark(NB_INFO, Modifier.padding(start = 16.dp)) }"))
+        assertTrue("Text(\"Experimental\"" in src("ui/InfoNote.kt"))
+        assertTrue("\"Connects on first use\" to NB_LINK_INFO" in src("ui/SettingsScreen.kt"))
+    }
+
     @Test fun rotatingKeepsTheProtonQuestionButNotWhatWasTyped() {
         val dialog = src("ui/ProtonDirectDialog.kt")
         for (field in listOf("username", "password", "code")) assertTrue(dialog.contains("var $field by remember {"))

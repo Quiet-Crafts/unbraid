@@ -196,15 +196,21 @@ class SettingsTextsTest {
     @Test fun netbirdsDomainSwitchSaysWhatItDoes() {
         assertEquals("Device names under corp.example.com · Off", app.unbraid.ui.nbDomainSummary("corp.example.com", false))
         assertEquals("Device names under corp.example.com · On", app.unbraid.ui.nbDomainSummary("corp.example.com", true))
-        assertTrue(app.unbraid.ui.nbDomainSub("corp.example.com", false).startsWith("Off · turn on"))
-        assertTrue(app.unbraid.ui.nbDomainSub("corp.example.com", true).startsWith("On · "))
+        assertTrue(app.unbraid.ui.nbDomainSub("corp.example.com", false) == "Off · if on, your NetBird server sees corp.example.com lookups")
+        assertTrue(app.unbraid.ui.nbDomainSub("corp.example.com", true) == "On · server handles every corp.example.com lookup")
+        assertEquals("Allowed · used while NetBird is on", app.unbraid.ui.nbDomainSub("corp.example.com", true, active = false))
     }
 
-    /** The page calls itself experimental, and the code's note names the browser only when it was let out. */
-    @Test fun netbirdPageAndCodeNotes() {
-        for (ready in listOf(false, true)) assertTrue(app.unbraid.ui.nbPageNote(ready).startsWith("This feature is new and experimental. "))
-        assertTrue(app.unbraid.ui.nbPageNote(false).endsWith("A setup key skips browser sign-in. Your own server needs a publicly trusted certificate."))
-        assertTrue("Routes" in app.unbraid.ui.nbPageNote(true))
+    /** What the NetBird page said in full is behind its marks. */
+    @Test fun netbirdsNotesKeepEveryFact() {
+        val all = with(app.unbraid.ui.NB_INFO) { "$lead ${points.joinToString(" ")}" }
+        for (fact in listOf("new and experimental", "own NetBird devices and networks", "exit node in Routes", "select it before signing in", "publicly trusted certificate",
+            "setup key skips the browser", "shared by website name or with public addresses", "can't reach this phone")) assertTrue(fact, fact in all)
+        assertTrue(app.unbraid.ui.NB_LINK_INFO.lead.endsWith("Until then it shows Not connected."))
+    }
+
+    /** The code's note names the browser only when it was let out. */
+    @Test fun netbirdCodeNotes() {
         assertEquals("If the page asks for a code, enter this one. If it shows a different code, cancel the sign-in.", app.unbraid.ui.nbCodeNote(false))
         assertTrue(app.unbraid.ui.nbCodeNote(true).endsWith("connects directly until you're signed in."))
     }

@@ -73,9 +73,9 @@ internal fun nbDevicesWait(ready: Boolean, phase: Phase, nb: app.unbraid.vpn.NbS
 }
 
 /** Settings › Tailscale or NetBird › Devices: this phone, then every other device by owner; a tap opens that device's addresses. */
-fun LazyListScope.devicesPage(
+internal fun LazyListScope.devicesPage(
     dir: TsDirectory?, wait: Pair<String, Boolean>, query: String, onQuery: (String) -> Unit, connect: () -> Unit,
-    note: String? = null, open: (TsDevice) -> Unit,
+    note: Pair<String, Info>? = null, open: (TsDevice) -> Unit,
 ) {
     val now = System.currentTimeMillis() / 1000
     if (dir == null) {
@@ -98,7 +98,7 @@ fun LazyListScope.devicesPage(
     item("devices-search") {
         PillField(query, onQuery, "Search devices", Modifier.padding(horizontal = Gutter, vertical = 8.dp), placeholder = "Search name or address", form = false)
     }
-    note?.let { item("devices-note") { Caption(it, Modifier.padding(horizontal = 24.dp, vertical = 4.dp)) } }
+    note?.let { (line, info) -> item("devices-note") { InfoNote(line, info, Modifier.padding(start = 24.dp, end = Gutter)) } }
     val owners = dir.owners.map { o -> o to o.devices.filter { TsDevices.matches(it, query) } }.filter { it.second.isNotEmpty() }
     if (owners.isEmpty()) item("devices-none") {
         Text(

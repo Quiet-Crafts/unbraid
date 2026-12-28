@@ -232,14 +232,20 @@ internal fun nbCodeNote(letOut: Boolean) = "If the page asks for a code, enter t
 
 /** The collapsed line, and the row, for device names under [domain]; [on]: the user allowed it. */
 internal fun nbDomainSummary(domain: String, on: Boolean) = "Device names under $domain · ${if (on) "On" else "Off"}"
-internal fun nbDomainSub(domain: String, on: Boolean) =
-    if (on) "On · your NetBird server answers every lookup for names ending in $domain"
-    else "Off · turn on to reach your devices by name. Your NetBird server then answers every lookup for names ending in $domain"
+internal fun nbDomainSub(domain: String, on: Boolean, active: Boolean = true) =
+    if (on && !active) "Allowed · used while NetBird is on"
+    else if (on) "On · server handles every $domain lookup"
+    else "Off · if on, your NetBird server sees $domain lookups"
 
-/** What the NetBird page says under its first rows; [ready]: a sign-in or a saved key is there. */
-internal fun nbPageNote(ready: Boolean) = "This feature is new and experimental. " +
-    if (ready) "To send apps' internet through one of your devices, choose it as a route's exit node in Routes. Not possible yet: networks shared by website name or with public addresses, and reaching this phone from your other devices."
-    else "It connects this phone to your own devices and networks. If you run your own NetBird, change the server first. A setup key skips browser sign-in. Your own server needs a publicly trusted certificate."
+/** Behind "Experimental" on the NetBird page. */
+internal val NB_INFO = Info("NetBird", "NetBird in unbraid", "Your apps can reach your own NetBird devices and networks. This is new and experimental.", listOf(
+    "For internet through a device, pick it as a route's exit node in Routes.",
+    "If you run your own NetBird server, select it before signing in. It needs a publicly trusted certificate. A setup key skips the browser.",
+    "Not yet: networks shared by website name or with public addresses. Other devices can't reach this phone.",
+), "netbird-and-vpn-android")
+
+/** On NetBird's Devices page: why a device can look offline. */
+internal val NB_LINK_INFO = Info("NetBird", "Not connected?", "NetBird links to a device when you first use it. Until then it shows Not connected.")
 
 /** The first key turns Reach on. A replacement keeps it off if the user turned it off. */
 internal fun nbKeyWait(s: app.unbraid.data.Setup) = (if (s.home.nbRefused) "To sign in, turn on “Reach your NetBird network”." else "To sign in, turn on “Reach your NetBird network” or use a NetBird exit route.").takeIf {
@@ -907,6 +913,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             }
 
             p == "netbird" -> Page("NetBird", back) {
+                item { ExperimentalMark(NB_INFO, Modifier.padding(start = 16.dp)) }
                 notice(ui, notice)
                 val nb = vpn.nb
                 val failed = nb?.state == "failed" || home.nbLoginRefused(nb) // the refusal outlives the connection it came on
@@ -950,13 +957,12 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         Item("Cancel sign-in", null, { NbSignIn.cancel() }),
                     ))
                 }
-                caption(nbPageNote(home.netbirdReady))
                 // A self-hosted server can name any domain: its devices' names answer apps only once the user allows it.
                 val domains = nbDeviceDomains(home, vpn, nbSaved)
                 if (domains.isNotEmpty() && home.netbirdReady) {
                     advanced(advOpen, { advOpen = !advOpen }, nbDomainSummary(domains.first(), home.nbSuffixAllowed == domains.first()), domains.map { domain ->
                         val on = home.nbSuffixAllowed == domain
-                        Item("Device names under $domain", nbDomainSub(domain, on), { ui.setHome { it.copy(nbSuffixAllowed = if (on) null else domain) } }, checked = on) { Toggle(on) }
+                        Item("Device names under $domain", nbDomainSub(domain, on, active = home.netbird), { ui.setHome { it.copy(nbSuffixAllowed = if (on) null else domain) } }, checked = on) { Toggle(on) }
                     })
                 }
                 nb?.exitNodes?.takeIf { it.isNotEmpty() }?.let { nodes -> group("Exit nodes", nodes.map { n ->
@@ -971,7 +977,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             }
 
             p == "nbdevices" -> Page("Devices", back, over = "NetBird") {
-                devicesPage(nbDir, nbDevicesWait(home.netbirdReady && !home.nbLoginRefused(vpn.nb), vpn.phase, vpn.nb), nbQuery, { nbQuery = it }, connect, "NetBird links to a device when you first use it. Until then it shows Not connected.") { nbOpen = it.id }
+                devicesPage(nbDir, nbDevicesWait(home.netbirdReady && !home.nbLoginRefused(vpn.nb), vpn.phase, vpn.nb), nbQuery, { nbQuery = it }, connect, "Connects on first use" to NB_LINK_INFO) { nbOpen = it.id }
             }
 
             p == "local" -> {
