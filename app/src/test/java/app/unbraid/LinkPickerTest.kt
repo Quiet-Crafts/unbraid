@@ -107,6 +107,27 @@ class LinkPickerTest {
         assertFalse("Private label" in shown)
     }
 
+    /** Routes names the server, as its card does, also beside a route blocked for another reason; every reason stays. */
+    @Test fun routesNamesTheServerThatWaitsForItsConfig() {
+        fun waiting(id: String, name: String) = Route(id, relay = app.unbraid.data.Manual.parseRelay("vless://11111111-1111-1111-1111-111111111111@203.0.113.1:443?security=tls#$name").withoutSecrets(), keyless = true)
+        fun home(vararg r: Route): String { val s = setup(*r); val b = pick(s, Fake(emptyList())).blocked; return app.unbraid.ui.homeError(blockedText(s, b)!!, s, b.keys.toList()) }
+        assertEquals("Traffic via Office is blocked. Add the config for Office again in Settings, Providers & servers", home(waiting("a", "Office")))
+        assertEquals("Traffic via Office, Shop is blocked. Add the config for Office again in Settings, Providers & servers", home(waiting("a", "Office"), waiting("b", "Shop")))
+        assertEquals("Traffic via Office, Shop and 2 more is blocked. Add", home(waiting("a", "Office"), waiting("b", "Shop"), waiting("c", "Home"), waiting("d", "Lab")).take(51))
+        val s = setup(waiting("a", "Office"), Route("r"))
+        val sweden = s.route("r")!!.name
+        for (ids in listOf(listOf("a", "r"), listOf("r", "a"))) {
+            val e = ids.associateWith { if (it == "a") LinkPicker.KeyLeftOut("VLESS") else app.unbraid.data.AuthException("Sign in again") }
+            val said = app.unbraid.ui.homeError(blockedText(s, e)!!, s, ids)
+            assertEquals("Traffic via ${ids.joinToString { if (it == "a") "Office" else sweden }} is blocked. " +
+                if (ids[0] == "a") "Add the config for Office again in Settings, Providers & servers" else "Sign in again", said)
+        }
+        val other = "Couldn't start the VPN"
+        assertEquals(other, app.unbraid.ui.homeError(other, s, listOf("a", "r")))
+        assertEquals(other, app.unbraid.ui.homeError(other, s, listOf("gone")))
+        assertEquals(other, app.unbraid.ui.homeError(other, s, emptyList()))
+    }
+
     @Test fun unsupportedPluginModeBlocksOnlyItsOwnRoute() {
         val ss = SsProfile("App", "h.example", 443, "aes-256-gcm", "pw", "v2ray-plugin", "mode=quic")
         val s = setup(Route("main", ss = ss.copy(pluginOpts = "mode=websocket")), Route("other", ss = ss))

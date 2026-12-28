@@ -267,6 +267,17 @@ internal fun ownWarning(lit: Boolean, route: Route?, failed: Set<String>, vpn: V
 internal fun wifiSignInNotice(net: Long?, signInOn: Long?) =
     if (net != null && net == signInOn) "Android reports a Wi-Fi sign-in. Check the system notification." else null
 
+/** The engine's [error] with the [blocked] server links by the name the user gave them (the engine says only their kind), and of many routes two names, so the reason stays in view. */
+internal fun homeError(error: String, setup: Setup, blocked: List<String>): String {
+    val routes = blocked.map { setup.route(it) ?: return error }
+    val engine = "Traffic via ${routes.joinToString { it.relay?.kind ?: it.name }} is blocked. "
+    if (!error.startsWith(engine)) return error
+    val why = error.removePrefix(engine) // the first route's reason
+    val first = routes.first()
+    val names = routes.take(2).joinToString { it.name } + if (routes.size > 2) " and ${routes.size - 2} more" else ""
+    return "Traffic via $names is blocked. " + (first.relay?.let { why.replaceFirst("config for ${it.kind} again", "config for ${first.name} again") } ?: why)
+}
+
 internal fun defaultAlert(id: String, running: Setup?, failed: Boolean, notice: String?) =
     if (failed && id == running?.defaultRoute && notice == null) "VPN on" to "⚠ Default route isn’t answering" else null
 
@@ -504,7 +515,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     val missingSites = shown.sitesOnMissing
     val shownError = vpn.error?.let { e ->
         listOf(serviceMissingLine.takeIf { missingApps.isNotEmpty() }, app.unbraid.vpn.Compiler.MISSING_DEFAULT.takeIf { shown.defaultMissing })
-            .fold(e) { t, line -> if (line == null) t else t.replace(line, "") }.trim().ifEmpty { null }
+            .fold(homeError(e, setup, vpn.blocked)) { t, line -> if (line == null) t else t.replace(line, "") }.trim().ifEmpty { null }
     }
     val exits by ui.exits.collectAsStateWithLifecycle()
     // The network the phone is on: a report holds only for the network it was asked on too.
@@ -649,6 +660,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                     Phase.Paused -> "Paused"; Phase.Connecting -> "Connecting"; Phase.Off -> "Unprotected"
                 },
                 subColor = if (vpn.error != null) Ink.bad else Ink.dim,
+                subLines = if (shownError == null) 2 else if (scrollHeader) Int.MAX_VALUE else 8, // read in full; a fixed title leaves room for the list
                 sub = notice ?: when (vpn.phase) {
                     Phase.On -> connected.second
                     Phase.Paused -> if (vpn.lockdown) "Apps are offline (Block connections without VPN) · tap to resume" else "Apps skip the VPN · tap to resume"

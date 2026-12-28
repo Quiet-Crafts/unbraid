@@ -161,6 +161,13 @@ class ScreensWiringTest {
         assertTrue("secure = true)" in src("ui/ProtonDirectDialog.kt"))
     }
 
+    /** Routes shows the whole reason a route is blocked, with the servers' own names. */
+    @Test fun routesShowsTheWholeErrorWithTheServersName() {
+        val routes = src("ui/RoutesScreen.kt")
+        assertTrue(".fold(homeError(e, setup, vpn.blocked))" in routes && "subLines = if (shownError == null) 2 else if (scrollHeader) Int.MAX_VALUE else 8," in routes)
+        assertTrue("maxLines = subLines" in src("ui/Components.kt"))
+    }
+
     /** Every ⓘ opens the same sheet with one button, stays open over a rotation and is read by its title. */
     @Test fun everyInfoButtonOpensTheSameSheet() {
         val file = src("ui/InfoNote.kt")

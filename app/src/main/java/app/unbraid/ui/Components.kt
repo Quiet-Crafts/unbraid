@@ -133,6 +133,7 @@ fun Screen(
     overline: String,
     title: String,
     sub: String,
+    subLines: Int = 2,
     overlineColor: Color = Ink.dim,
     overlineContent: (@Composable () -> Unit)? = null,
     titleColor: Color = Ink.text,
@@ -175,7 +176,7 @@ fun Screen(
                         style = wholeWords(shown, Type.headline, maxWidth), color = titleColor, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (sub.isNotEmpty()) Text(sub, style = Type.sub, color = subColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (sub.isNotEmpty()) Text(sub, style = Type.sub, color = subColor, maxLines = subLines, overflow = TextOverflow.Ellipsis)
             }
             action?.invoke()
         }

@@ -154,6 +154,8 @@ data class VpnState(
     val alwaysOn: Boolean = false,
     /** Providers whose routes have no tunnel right now: provider id → whether it refused the account (the user must sign in again). */
     val stuck: Map<String, Boolean> = emptyMap(),
+    /** The routes [error] calls blocked, in its order ([app.unbraid.ui.homeError]). */
+    val blocked: List<String> = emptyList(),
     /** Routes whose tunnel keeps dropping ([app.unbraid.vpn.Health.dropping]). */
     val dropping: Set<String> = emptySet(),
     /** Provider routes moved to other servers again and again that still don't work: not moved again on this network ([Health.doesntWork]). */
@@ -1054,7 +1056,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             // With the tailnet domain the engine was just compiled with: a reload that changes nothing never sets it again.
             val installed = state.value
             state.value = VpnState(VpnState.Phase.On, System.currentTimeMillis(), installed.servers, blockedText(setup, picked.blocked), tsSuffix = lastInput?.tsSuffix,
-                lockdown = isLockdownEnabled, alwaysOn = isAlwaysOn, stuck = stuck(setup, picked.blocked), engine = starts,
+                lockdown = isLockdownEnabled, alwaysOn = isAlwaysOn, stuck = stuck(setup, picked.blocked), blocked = picked.blocked.keys.toList(), engine = starts,
                 applied = if (picked.blocked.values.none { it is LinkPicker.Waiting }) setup.hashCode() else 0, tsRouting = installed.tsRouting)
             noteBlock()
             stopWanted = false
@@ -1705,7 +1707,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         if (renewBlockedRetry(pinsOnly, retrying, picked.blocked)) retryBlocked(picked.blocked)
         requireCurrent(seen)
         ranRestores = seen
-        state.update { it.copy(error = blockedText(setup, picked.blocked), stuck = stuck(setup, picked.blocked)) }
+        state.update { it.copy(error = blockedText(setup, picked.blocked), stuck = stuck(setup, picked.blocked), blocked = picked.blocked.keys.toList()) }
         notify(setup)
         if (state.value.tsRouting != null && ts == null) watchTailscale()
         if (pinRetry != null && store.restoreGeneration == seen) {
