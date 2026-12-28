@@ -61,6 +61,48 @@ class RestoreTrafficTest {
         RestoreTraffic.connect(RestoreTraffic.compile(s, kin)!!, (pkg?.let { kin(it) + it } ?: setOf(OTHER)), name, address)!!.let { Outcome(it.exit, it.resolver) }
     private fun notes(a: Setup, b: Setup, kin: (String) -> Set<String> = { emptySet() }) = RestoreTraffic.notes(a, b, kin)
 
+    @Test fun aRestoreSaysWhenARouteLosesItsSpareOrTheSpareNeedsItsSettings() {
+        val main = Route("r", wg = wg(1), own = "a", spare = "b")
+        val here = Setup(servers = listOf(OwnServer("a", wg = wg(1)), OwnServer("b", wg = wg(2))), routes = listOf(main), defaultRoute = "r")
+        val gone = here.copy(routes = listOf(main.copy(spare = null)))
+        assertEquals(listOf("\"Box 1\" loses its spare, \"Box 2\""), notes(here, gone))
+        assertEquals(emptyList<String>(), notes(gone, gone))
+        val bare = here.copy(servers = listOf(here.servers.first(), OwnServer("b", wg = wg(2).withoutSecrets(), keyless = true)))
+        assertEquals(listOf("\"Box 1\": add \"Box 2\"'s settings again before it can take over"), notes(here, bare))
+        val off = here.copy(routes = listOf(main.copy(checkInternet = false)))
+        assertEquals(listOf("\"Box 1\": spare off, no internet check"), notes(here, off).filter { "spare" in it })
+        assertEquals(emptyList<String>(), notes(off, off))
+        assertEquals(2, notes(here, bare.copy(routes = off.routes)).count { "spare off" in it || "settings again" in it })
+        assertEquals(emptyList<String>(), notes(here, here))
+    }
+
+    @Test fun aChangedPasswordIsNotAnotherServer() {
+        fun at(link: String) = Manual.parseRelay(link).let { p -> Setup(servers = listOf(OwnServer("a", relay = p)), routes = listOf(Route("r", relay = p, own = "a")), defaultRoute = "r") }
+        fun said(a: String, b: String) = notes(at(a), at(b)).first().substringAfter(": ")
+        val here = "trojan://mockpass@relay.example:443?sni=www.example.com#Office"
+        assertEquals("same address, new settings", said(here, here.replace("mockpass", "otherpass")))
+        assertEquals("new server identity, same address", said(here, here.replace("www.example.com", "cdn.example.com")))
+        assertEquals("now 203.0.113.9, was relay.example", said(here, here.replace("relay.example", "203.0.113.9")))
+        assertEquals("now relay.example:8443, was relay.example:443", said(here, here.replace(":443", ":8443")))
+        assertTrue(notes(at(here), at(here)).isEmpty())
+        // Without a name of its own, the certificate is checked against the web host.
+        val hosted = "trojan://mockpass@203.0.113.7:443?type=ws&host=one.example#Office"
+        assertEquals("new server identity, same address", said(hosted, hosted.replace("one.example", "two.example")))
+        fun ss(password: String) = SsProfile("Box", "203.0.113.7", 8388, "aes-256-gcm", password).let { p -> Setup(servers = listOf(OwnServer("a", ss = p)), routes = listOf(Route("r", ss = p, own = "a")), defaultRoute = "r") }
+        assertEquals("\"Box\": same address, new settings", notes(ss("one"), ss("two")).single())
+    }
+
+    @Test fun addedAndRemovedOpenVpnAddressesAreAllNamed() {
+        fun at(vararg hosts: String) = Manual.parseOvpn("client\ndev tun\n" + hosts.joinToString("") { "remote ${if (' ' in it) it else "$it 1194"}\n" } + "remote-cert-tls server\n<ca>\n-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n</ca>\n", "Office", "u", "p")
+            .let { o -> Setup(servers = listOf(OwnServer("a", ovpn = o)), routes = listOf(Route("r", ovpn = o, own = "a")), defaultRoute = "r") }
+        assertEquals("\"Office\": now 203.0.113.3, was 203.0.113.2, 203.0.113.3", notes(at("203.0.113.2", "203.0.113.3"), at("203.0.113.3")).first())
+        assertEquals("\"Office\": now 203.0.113.2, 203.0.113.3, was 203.0.113.2", notes(at("203.0.113.2"), at("203.0.113.2", "203.0.113.3")).first())
+        assertEquals("\"Office\": now 203.0.113.4, was 203.0.113.3", notes(at("203.0.113.2", "203.0.113.3"), at("203.0.113.2", "203.0.113.4")).first())
+        assertEquals("\"Office\": now 203.0.113.4, 203.0.113.5, was 203.0.113.2, 203.0.113.3", notes(at("203.0.113.2", "203.0.113.3"), at("203.0.113.4", "203.0.113.5")).first())
+        val ports = notes(at("203.0.113.2 1194", "203.0.113.3 1194"), at("203.0.113.3 1195", "203.0.113.2 1195")).first()
+        assertTrue(ports, "203.0.113.3:1195" in ports && "203.0.113.2:1194" in ports)
+    }
+
     @Test fun restoreComparesTheChosenSpareEvenWhenBothServersAreSaved() {
         val main = Route("r", wg = wg(1), own = "a", spare = "b")
         val servers = listOf(OwnServer("a", wg = wg(1)), OwnServer("b", wg = wg(2)), OwnServer("c", wg = wg(3, dns = "192.0.2.53")))
@@ -118,7 +160,7 @@ class RestoreTrafficTest {
         val awg = next.copy(home = Home(wg = peer))
         assertTrue("Your home AmneziaWG is added and connects to 203.0.113.7." in notes(base, awg))
         val moved = awg.copy(home = Home(wg = peer.copy(endpoint = "203.0.113.8:51820")))
-        assertTrue("Your home AmneziaWG connects to 203.0.113.8 instead of 203.0.113.7." in notes(awg, moved))
+        assertTrue("Your home AmneziaWG: now 203.0.113.8, was 203.0.113.7" in notes(awg, moved))
     }
 
     @Test fun aServerLinkFollowsAppAndWebsiteRulesAndWaitsForItsKeys() {
@@ -465,16 +507,16 @@ class RestoreTrafficTest {
         val here = base.copy(routes = base.routes + Route("o", ovpn = o, own = "so"), servers = base.servers + OwnServer("so", ovpn = o))
         val moved = Manual.parseOvpn(cfg("198.51.100.9"), "Office", "u", "p")
         val next = here.copy(routes = here.routes.map { if (it.id == "o") it.copy(ovpn = moved) else it }, servers = here.servers.map { if (it.id == "so") it.copy(ovpn = moved) else it })
-        assertEquals(listOf("\"Office\" connects to another server at 198.51.100.9."), notes(here, next))
+        assertEquals(listOf("\"Office\": now 198.51.100.9, was 203.0.113.3"), notes(here, next))
         // Hosts are compared whole: two long names that differ only at their start are two servers.
         val long = "a".repeat(100) + ".example.net"
         val w1 = here.copy(servers = here.servers.map { if (it.id == "s") it.copy(wg = wg(1).copy(endpoint = "x$long:51820")) else it })
         val w2 = here.copy(servers = here.servers.map { if (it.id == "s") it.copy(wg = wg(1).copy(endpoint = "y$long:51820")) else it })
-        assertTrue(notes(w1, w2).toString(), notes(w1, w2).any { it.startsWith("\"Box 1\" connects to another server at …") && it.length < 120 })
+        assertTrue(notes(w1, w2).toString(), notes(w1, w2).any { it.startsWith("\"Box 1\": another server at …") && it.length < 120 })
         // The home tunnel by its address, key and DNS servers.
         val home = base.copy(home = Home(wg = wg(7, allowed = "10.20.0.0/16", dns = "10.20.0.1").copy(name = "Home")))
         assertEquals(listOf("Your home WireGuard uses other DNS servers: 9.9.9.9."), notes(home, home.copy(home = Home(wg = home.home.wg!!.copy(dns = listOf("9.9.9.9"))))))
-        assertEquals(listOf("Your home WireGuard connects to another server at 203.0.113.7."), notes(home, home.copy(home = Home(wg = home.home.wg!!.copy(publicKey = "C".repeat(42) + "E=")))))
+        assertEquals(listOf("Your home WireGuard: new server identity, same address"), notes(home, home.copy(home = Home(wg = home.home.wg!!.copy(publicKey = "C".repeat(42) + "E=")))))
     }
 
     @Test fun aChangeBetweenWireGuardAndAmneziaOnTheSameServerIsShown() {
@@ -1176,7 +1218,7 @@ class RestoreTrafficTest {
         val here = base.copy(routes = base.routes + Route("b", wg = blank, own = "sb"), servers = base.servers + OwnServer("sb", wg = blank), defaultRoute = "b")
         assertEquals("The default route goes from a VPN to Direct.", notes(here, here.copy(defaultRoute = DIRECT)).first())
         val moved = here.copy(servers = here.servers.map { if (it.id == "sb") it.copy(wg = blank.copy(endpoint = "198.51.100.9:51820")) else it })
-        assertEquals("An own server connects to 198.51.100.9 instead of 203.0.113.3.", notes(here, moved).first())
+        assertEquals("An own server: now 198.51.100.9, was 203.0.113.3", notes(here, moved).first())
     }
 
     /** A Shadowsocks route waiting for its config keeps its plugin's limit: UDP stays refused once the config is added. */

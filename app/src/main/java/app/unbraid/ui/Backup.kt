@@ -11,12 +11,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Text
@@ -31,6 +33,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -120,8 +124,9 @@ fun keysSwitch(secrets: Boolean, on: Boolean): Pair<Boolean, String> = secrets t
 class RestoreGate {
     /** What the confirm sheet says of a backup: its sentences, its weak servers, whether the setup here can be kept, and own servers left without config. */
     /** [keptAs]: the name the setup here would be kept under, when it can be kept. */
-    class Result internal constructor(val notes: List<String>, val weak: List<String>, val keepable: Boolean, val missing: String?, val keptAs: String?,
+    class Result internal constructor(val said: List<RestoreTraffic.Note>, val weak: List<String>, val keepable: Boolean, val missing: String?, val keptAs: String?,
                                       private val observed: Map<String, InstallState>, private val peers: Map<String, Set<String>>, private val checkedAt: Long, private val nextDeadline: Long?) {
+        val notes get() = said.map { it.text }
         internal fun timeValid(now: Long) = now >= checkedAt && (nextDeadline == null || now < nextDeadline)
 
         internal fun stillApplies(now: Long, fresh: Map<String, InstallState>, kin: (String) -> Set<String> = { emptySet() }): Boolean {
@@ -196,7 +201,7 @@ class RestoreGate {
                 return eligible.checkedApps(::signer).copy(profiles = eligible.profiles.map { it.checkedApps(::signer) })
             }
             val peers = mutableMapOf<String, Set<String>>()
-            val notes = RestoreTraffic.notes(checked(a.here), checked(next), { pkg -> peers.getOrPut(pkg) { kin(pkg) } }, tick,
+            val said = RestoreTraffic.check(checked(a.here), checked(next), { pkg -> peers.getOrPut(pkg) { kin(pkg) } }, RestoreTraffic.Budget(tick = tick),
                 a.here.home.nbAccount?.let { app.unbraid.vpn.NbStatus.parse(Unbraid.store.nbMap(it)).networks } ?: app.unbraid.vpn.Compiler.NbNets())
             val pending = next.resolveWaiting(now, ::seen)
             val unresolved = (pending.profiles + pending.live).flatMap { profile ->
@@ -213,7 +218,7 @@ class RestoreGate {
             val nextDeadline = (a.here.profiles + a.here.live).minOfOrNull { profile ->
                 profile.apps.keys.mapNotNull { a.here.deadline(profile, it) }.filter { it > now }.minOrNull() ?: Long.MAX_VALUE
             }?.takeUnless { it == Long.MAX_VALUE }
-            return Result(notes + listOfNotNull(limit), Backup.weak(plain, a.here), kept != null, missingConfigNote(c.keys, next),
+            return Result(said + listOfNotNull(limit?.let { RestoreTraffic.Note(it) }), Backup.weak(plain, a.here), kept != null, missingConfigNote(c.keys, next),
                 kept?.profiles?.lastOrNull()?.name, observations, peers, now, nextDeadline)
         }
     }
@@ -255,7 +260,7 @@ class BackupFlow(private val ui: Ui) {
     /** Bumped on every change of [gate], so the sheet follows it. */
     private var seen by mutableIntStateOf(0)
     /** What restoring [opened] makes weaker ([RestoreTraffic.notes]); null while it is worked out. */
-    val notes: List<String>? get() = seen.let { gate.result?.notes }
+    val notes: List<RestoreTraffic.Note>? get() = seen.let { gate.result?.said }
     /** Servers in [opened] an import would warn about, not already on this phone ([Backup.weak]); worked out with [notes]. */
     val weak: List<String> get() = seen.let { gate.result?.weak.orEmpty() }
     /** Whether the setup here can be kept as a profile beside [opened]'s; null while it is worked out. */
@@ -555,7 +560,16 @@ private fun Confirm(ui: Ui, flow: BackupFlow) {
     LaunchedEffect(c, here, flow.keep, apps, disclosed) { flow.judge(here) }
     val notes = flow.notes
     if (notes == null) Text("Checking what the restore changes…", style = Type.caption, color = Ink.dim)
-    else if (notes.isNotEmpty()) Text(notes.joinToString("\n"), style = Type.caption, color = Ink.bad)
+    else {
+        for (group in RestoreTraffic.Group.entries) notes.filter { it.group == group }.ifEmpty { null }?.let { said ->
+            Row(Modifier.semantics(mergeDescendants = true) { heading() }, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                Icon(when (group) { RestoreTraffic.Group.Server -> Icons.dns; RestoreTraffic.Group.Spare -> Icons.swap; else -> Icons.sliders }, null, Modifier.size(20.dp), tint = Ink.bad)
+                Text(group.title, style = Type.sub, color = Ink.text)
+            }
+            Text(said.joinToString("\n") { it.text }, Modifier.padding(start = 28.dp), style = Type.caption, color = Ink.bad)
+        }
+        notes.filter { it.group == null }.ifEmpty { null }?.let { rest -> Text(rest.joinToString("\n") { it.text }, style = Type.caption, color = Ink.bad) }
+    }
     if (notes != null && flow.weak.isNotEmpty()) Switch(WEAK_TITLE, weakCaption(flow.weak), flow.acceptWeak) { flow.acceptWeak = it }
     if (vpn.phase == VpnState.Phase.On) Text("unbraid is connected. It reconnects with the restored setup, and apps may be offline for a few seconds.", style = Type.caption, color = Ink.dim)
     if (canKeep) Switch("Keep my current setup", "Saved as the profile ${flow.keptAs ?: BEFORE_RESTORE}, to switch back later. Your other profiles here are replaced.", flow.keep) { flow.keep = it }

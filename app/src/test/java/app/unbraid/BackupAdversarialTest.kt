@@ -76,7 +76,7 @@ class BackupAdversarialTest {
             // Left outside unbraid: its blocked website and home tunnel go with it, said once as the app's.
             listOf("1 app goes from a VPN route to Direct.") to { it.copy(apps = it.apps + ("org.example.mail" to DIRECT)) },
             listOf("1 website goes from a VPN route to Direct.") to { it.copy(sites = it.sites + ("work.example" to DIRECT)) },
-            listOf("\"Box\" connects to 198.51.100.66 instead of 203.0.113.1.") to { s -> wg.copy(endpoint = "198.51.100.66:51820").let { e -> s.copy(servers = listOf(OwnServer("s", wg = e)), routes = s.routes.map { if (it.id == "w") it.copy(wg = e) else it }) } },
+            listOf("\"Box\": now 198.51.100.66, was 203.0.113.1") to { s -> wg.copy(endpoint = "198.51.100.66:51820").let { e -> s.copy(servers = listOf(OwnServer("s", wg = e)), routes = s.routes.map { if (it.id == "w") it.copy(wg = e) else it }) } },
             listOf("Your home WireGuard uses other DNS servers: 198.51.100.53.") to { it.copy(home = it.home.copy(wg = it.home.wg!!.copy(dns = listOf("198.51.100.53")))) },
             // With the local network closed the rest of a home range goes through the VPN, not Direct: open here.
             listOf("Part of the home network goes Direct instead of through the home tunnel.", "Apps can reach the local network again.") to
@@ -87,7 +87,7 @@ class BackupAdversarialTest {
         val noFilter = phone.copy(prefs = phone.prefs.copy(filter = Filter()))
         assertEquals(listOf("The default route loses the provider's ad and tracker blocking it has now."),
             RestoreTraffic.notes(noFilter, noFilter.copy(opts = mapOf("nord" to mapOf("protect" to "off")))))
-        assertEquals(listOf("The DNS filter is turned off.", "\"Box\" connects to 198.51.100.66 instead of 203.0.113.1.", "Your home WireGuard uses other DNS servers: 198.51.100.53.", leaves,
+        assertEquals(listOf("The DNS filter is turned off.", "\"Box\": now 198.51.100.66, was 203.0.113.1", "Your home WireGuard uses other DNS servers: 198.51.100.53.", leaves,
             "The default route goes from Netherlands to Direct.", "1 app and 1 website go from a VPN route to Direct.", "Part of the home network goes Direct instead of through the home tunnel.",
             "Apps can reach the local network again.", "1 app that is blocked now goes Direct.", "1 website that is blocked now goes Direct.",
             // The game no longer blocked and the default on Direct: what Android ties to no app is no longer held off Direct.
@@ -235,7 +235,7 @@ class BackupAdversarialTest {
         val lab = wg.copy(name = "Lab⁠VPN")
         val here = phone.copy(servers = listOf(OwnServer("s", wg = lab)), routes = phone.routes.map { if (it.id == "w") it.copy(wg = lab) else it })
         val moved = here.copy(servers = listOf(OwnServer("s", wg = lab.copy(endpoint = "198.51.100.66:51820"))))
-        assertTrue(RestoreTraffic.notes(here, moved).toString(), "\"LabVPN\" connects to 198.51.100.66 instead of 203.0.113.1." in RestoreTraffic.notes(here, moved))
+        assertTrue(RestoreTraffic.notes(here, moved).toString(), "\"LabVPN\": now 198.51.100.66, was 203.0.113.1" in RestoreTraffic.notes(here, moved))
     }
 
     /**

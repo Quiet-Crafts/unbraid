@@ -788,7 +788,10 @@ object RestoreTraffic {
     const val WIFI_OFF = "This restore turns off switching profiles by Wi-Fi name."
 
     /** A sentence of the sheet, with the loss and what it is said for when it comes from the walk. */
-    data class Note(val text: String, val loss: Loss? = null, val who: Set<Who> = emptySet())
+    data class Note(val text: String, val loss: Loss? = null, val who: Set<Who> = emptySet(), val group: Group? = null)
+
+    /** What a sentence about one server or route is shown under, in this order; the others have no heading. */
+    enum class Group(val title: String) { Server("New server"), Spare("Spare server"), Settings("Settings") }
 
     /** [check]'s sentences. Slow for a large setup: never on the main thread; [tick] may throw to stop it. */
     fun notes(current: Setup, next: Setup, kin: (String) -> Set<String> = { emptySet() }, tick: () -> Unit = {},
@@ -852,7 +855,7 @@ object RestoreTraffic {
         if (next.servers.any { it.socks5?.needsConfirmation == true }) {
             out += Note("Restored proxy servers stay blocked until you confirm the proxy app on this phone.")
         }
-        exitChanges(current, next, kin).forEach { if (out.none { n -> n.text == it }) out += Note(it) }
+        exitChanges(current, next, kin).forEach { if (out.none { n -> n.text == it.text }) out += it }
         out += ruleChanges(current, next).map(::Note)
         out += callingChanges(current, next).map(::Note)
         val wifi = wifiNote(current, next)
@@ -916,7 +919,10 @@ object RestoreTraffic {
 
     /** One exit the user set up: its key (a server's or route's id), name, where it connects and the DNS servers it sets. */
     private data class Exit(val key: String, val name: String, val host: String?, val remotes: List<String>, val peer: String?, val dns: List<String>,
-                            val openVpnTrust: OpenVpnTrust?, val wgProtocol: String?)
+                            val openVpnTrust: OpenVpnTrust?, val wgProtocol: String?, val settings: Any? = null)
+
+    /** What says which server answers a link: the TLS name, key and pin it is held to. The rest, its password included, only says how. */
+    private fun linkIdentity(p: RelayProfile) = "${p.protocol}|" + Manual.relayOutbound("", p).obj("tls")?.filterKeys { it !in setOf("alpn", "utls", "cipher_suites") }
 
     private data class OpenVpnTrust(
         val authorities: Set<String>, val fingerprints: Set<String>, val name: String?, val nameType: String?,
@@ -982,8 +988,8 @@ object RestoreTraffic {
                     .map { "${it.str("server")}:${it["server_port"]}/${it.str("network")}" }
             }.orEmpty()
             val host = wg?.endpoint?.substringBeforeLast(':')?.trim('[', ']') ?: relay?.server ?: ss?.server ?: socks5?.host ?: remotes.firstOrNull()?.let(::hostOf)
-            return Exit(key, name, host, remotes.map { it.lowercase() }, wg?.publicKey ?: relay?.let(Compiler::relayKey) ?: socks5?.let { "${it.packageName}/${it.identity}" }, wg?.dns.orEmpty(),
-                endpoint?.obj("tls")?.let(::openVpnTrust), wg?.protocol)
+            return Exit(key, name, host, remotes.map { it.lowercase() }, wg?.publicKey ?: relay?.let(::linkIdentity) ?: socks5?.let { "${it.packageName}/${it.identity}" }, wg?.dns.orEmpty(),
+                endpoint?.obj("tls")?.let(::openVpnTrust), wg?.protocol, relay?.let(Compiler::relayKey) ?: ss?.copy(name = ""))
         }
         return s.servers.filter { !it.keyless }.map { exit("s:" + it.id, it.name, it.wg, it.ovpn, it.ss, it.socks5, it.relay) } +
             s.routes.filter { it.imported && !it.meshExit && !it.keyless }.map { exit("r:" + it.id, it.name, it.wg, it.ovpn, it.ss, it.socks5, it.relay) } +
@@ -995,7 +1001,7 @@ object RestoreTraffic {
      * server or key, or sets other DNS servers: a familiar name is no sign the traffic goes where it went. Hosts are
      * compared whole and shortened only to be shown; never a key.
      */
-    private fun exitChanges(current: Setup, next: Setup, kin: (String) -> Set<String>): List<String> {
+    private fun exitChanges(current: Setup, next: Setup, kin: (String) -> Set<String>): List<Note> {
         val was = exits(current)
         val after = exits(next)
         // A spare that clashes here may run in another profile, even one only the backup has.
@@ -1003,23 +1009,45 @@ object RestoreTraffic {
             .map { current.viewAs(it.name) to next.viewAs(it.name) }
         return after.flatMap { n ->
             val c = was.firstOrNull { it.key == n.key } ?: was.firstOrNull { n.key != "home" && it.key != "home" && it.name == n.name }
-                ?: return@flatMap if (n.key == "home" && n.host != null) listOf("Your home ${n.wgProtocol} is added and connects to ${shown(n.host)}.") else emptyList()
+                ?: return@flatMap if (n.key == "home" && n.host != null) listOf(Note("Your home ${n.wgProtocol} is added and connects to ${shown(n.host)}.")) else emptyList()
             val who = if (n.key == "home") "Your home ${n.wgProtocol}" else Backup.label(n.name, "", 256).let { if (it.isEmpty()) "An own server" else "\"${shown(it)}\"" }
+            // The address that is new and the one it takes the place of; with their ports when only those differ.
+            // All of them when some were only added or removed.
+            val added = n.remotes - c.remotes.toSet()
+            val gone = c.remotes - n.remotes.toSet()
+            val (to, from) = if (added.isEmpty() == gone.isEmpty()) added to gone else n.remotes to c.remotes
+            fun named(l: List<String>) = l.joinToString(transform = ::shown)
+            fun hosts(l: List<String>) = l.map(::hostOf).distinct()
+            val (now, was) = if (hosts(to).toSet() == hosts(from).toSet()) named(to) to named(from) else named(hosts(to)) to named(hosts(from))
             listOfNotNull(
                 when {
                     // Compared whole, shown shortened: two long names that differ only at their start are still two servers.
-                    n.host != null && c.host != null && !n.host.equals(c.host, ignoreCase = true) && shown(n.host) != shown(c.host) -> "$who connects to ${shown(n.host)} instead of ${shown(c.host)}."
-                    !n.host.equals(c.host, ignoreCase = true) || n.remotes != c.remotes || n.peer != c.peer ->
-                        "$who connects to another server at ${shown((n.remotes.firstOrNull { it !in c.remotes }?.let(::hostOf) ?: n.host).orEmpty())}."
+                    (added + gone).isNotEmpty() && now.isNotEmpty() && was.isNotEmpty() -> Note(if (now != was) "$who: now $now, was $was" else "$who: another server at $now", group = Group.Server)
+                    (added + gone).isNotEmpty() -> Note("$who: another server at ${now + was}", group = Group.Server)
+                    n.peer != c.peer -> Note("$who: new server identity, same address", group = Group.Server)
+                    n.remotes != c.remotes || n.settings != c.settings -> Note("$who: same address, new settings", group = Group.Settings)
                     else -> null
                 },
+            ) + listOfNotNull(
                 if (n.wgProtocol != null && c.wgProtocol != null && n.wgProtocol != c.wgProtocol)
                     "${if (n.key == "home") "Your home tunnel" else who} uses ${n.wgProtocol} instead of ${c.wgProtocol}." else null,
                 if (n.openVpnTrust != null && c.openVpnTrust != null && n.openVpnTrust != c.openVpnTrust)
                     "$who changes how it verifies the OpenVPN server's identity." else null,
                 if (n.dns == c.dns) null else if (n.dns.isEmpty()) "$who no longer sets its own DNS servers." else "$who uses other DNS servers: ${n.dns.joinToString(", ") { shown(it) }}.",
-            )
-        }.plus(next.routes.filter { it.spare != null }.mapNotNull { n ->
+            ).map(::Note)
+        }.plus(next.routes.flatMap { n ->
+            fun server(s: Setup, id: String?) = s.servers.firstOrNull { it.id == id }
+            val old = current.route(n.id)
+            val lost = old?.spare?.takeIf { n.spare == null }?.let { server(current, it) }
+            val empty = server(next, n.spare)?.takeIf { it.keyless }
+            fun label(s: OwnServer) = "\"${shown(Backup.label(s.name, s.kind, 256))}\""
+            val who = "\"${shown(Backup.label(n.name, n.source, 256))}\""
+            listOfNotNull(
+                lost?.let { "$who loses its spare, ${label(it)}" },
+                "$who: spare off, no internet check".takeIf { n.spare != null && !n.checksInternet && old?.checksInternet == true && old.spare != null },
+                empty?.let { "$who: add ${label(it)}'s settings again before it can take over" },
+            ).map { Note(it, group = Group.Spare) }
+        }).plus(next.routes.filter { it.spare != null }.mapNotNull { n ->
             val old = current.route(n.id)
             val spare = views.firstNotNullOfOrNull { (a, b) ->
                 if (b !== next && n.id !in b.withEntries(b.live.own)) return@firstNotNullOfOrNull null
@@ -1030,15 +1058,15 @@ object RestoreTraffic {
             val host = exit.host?.let { " at ${shown(it)}" }.orEmpty()
             val dns = if (exit.dns.isEmpty()) "" else " with DNS ${exit.dns.joinToString(", ") { shown(it) }}"
             val action = if (n.checksInternet && !n.keyless) "can switch to" else "has"
-            "\"${shown(Backup.label(n.name, n.source))}\" $action spare server \"${shown(Backup.label(spare.name, spare.source))}\"$host$dns."
+            Note("\"${shown(Backup.label(n.name, n.source))}\" $action spare server \"${shown(Backup.label(spare.name, spare.source))}\"$host$dns.", group = Group.Spare)
         }).plus(next.routes.filter { it.tsExit != null }.mapNotNull { n ->
             // A Tailscale exit route keeping its id but exiting through another device: both compile to the same tunnel.
             val c = current.route(n.id)?.takeIf { it.tsExit != null && !it.tsExit.equals(n.tsExit, true) && !oneDevice(it, n) } ?: return@mapNotNull null
-            "\"${shown(Backup.label(n.name, n.source, 256))}\" exits through another ${n.source} device: ${devices(c, n)}."
+            Note("\"${shown(Backup.label(n.name, n.source, 256))}\" exits through another ${n.source} device: ${devices(c, n)}.")
         }).plus(next.routes.filter { it.nbExit != null }.mapNotNull { n ->
             val c = current.route(n.id)?.takeIf { it.nbExit != null && it.nbExit != n.nbExit } ?: return@mapNotNull null
-            "\"${shown(Backup.label(n.name, n.source, 256))}\" exits through another ${n.source} device: ${devices(c, n)}."
-        }).plus(movedExits(current, next, kin)).distinct()
+            Note("\"${shown(Backup.label(n.name, n.source, 256))}\" exits through another ${n.source} device: ${devices(c, n)}.")
+        }).plus(movedExits(current, next, kin).map(::Note)).distinct()
     }
 
     /** Each device by its name, or by what its network is told, whole, when the names are the same; all cleaned for showing. */
