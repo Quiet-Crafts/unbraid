@@ -28,7 +28,7 @@ import app.unbraid.ui.routeTiles
 import app.unbraid.ui.siteAddLabels
 import app.unbraid.ui.siteError
 import app.unbraid.ui.siteState
-import app.unbraid.ui.sitesNote
+import app.unbraid.ui.sitesInfo
 import app.unbraid.ui.summary
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.LinkPicker
@@ -373,9 +373,12 @@ class SitesTest {
         // A website under a blocked one keeps its own route: the most specific rule wins.
         assertEquals(siteState(setup.copy(sites = mapOf("api.example.com" to "us")), "api.example.com"), siteState(setup.copy(sites = mapOf("example.com" to app.unbraid.data.BLOCK, "api.example.com" to "us")), "api.example.com"))
         assertEquals("Blocked, no traffic", siteState(setup.copy(sites = mapOf("example.com" to app.unbraid.data.BLOCK)), "example.com"))
-        assertTrue(sitesNote(true).endsWith("Website rules don't apply to Direct apps kept outside unbraid."))
-        assertTrue("unless a more specific rule applies" in sitesNote(false))
-        assertFalse("Direct" in sitesNote(false))
+        val (all, some) = listOf(false, true).map { with(sitesInfo(it)) { "$lead ${points.joinToString(" ")}" } }
+        assertTrue("Website rules don't apply to Direct apps kept outside unbraid." in some)
+        for (fact in listOf("override app routes unless the app is blocked", "only in apps that pass through unbraid", "covers www.example.com unless a more specific rule applies",
+            "needs each added", "secure DNS keeps its app's route")) assertTrue(fact, fact in all)
+        assertFalse("Direct" in all)
+        assertEquals(listOf("A browser's secure DNS skips rules", "Direct apps and a browser's secure DNS can skip rules"), listOf(false, true).map { app.unbraid.ui.sitesLine(it) })
         assertTrue(app.unbraid.ui.siteNote(app.unbraid.data.BLOCK)!!.contains("apps that pass through it, even on Direct"))
         assertTrue(app.unbraid.ui.TourStop.Websites.body.startsWith("In apps that pass through unbraid"))
         // A route's row names its apps and websites while they fit, then counts them.
@@ -409,7 +412,7 @@ class SitesTest {
         assertEquals(listOf("api.example.com"), shownSites(s, "example", "us"))
         assertEquals(listOf("bank.example"), shownSites(s, "", DIRECT))
         assertTrue(shownSites(s, "nothing", null).isEmpty())
-        assertEquals("No websites yet. Give one its own route in apps that pass through unbraid." to false, emptySites(false, "", null))
+        assertEquals("No websites yet" to false, emptySites(false, "", null))
         assertEquals("No websites use Italy." to true, emptySites(true, "", "Italy"))
         assertEquals("No websites on Italy match \"x\"." to true, emptySites(true, "x", "Italy"))
         assertEquals("No websites match \"x\"." to false, emptySites(true, "x", null))

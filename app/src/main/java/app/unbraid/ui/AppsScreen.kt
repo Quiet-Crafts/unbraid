@@ -103,7 +103,7 @@ private fun Setup.colorOf(id: String) = route(id)?.let { Ink.route(it.hue) } ?: 
 
 /** Said under an app's choices and on the Block sheet. */
 internal const val BLOCK_NOTE = "$APP blocks internet access only while connected."
-internal const val BLOCK_SHEET = "While $APP is connected, apps here have no internet. Websites here can't be looked up or reached by name in apps that pass through $APP. Paused or off, $APP blocks nothing. Assign them in Apps."
+internal const val BLOCK_SHEET = "While $APP is connected, apps here have no internet. Websites here are blocked in apps that pass through $APP, only when it handles the name lookup. Paused or off, $APP blocks nothing. Assign them in Apps."
 internal fun blockNote(text: String, inbound: Boolean, prefs: Prefs, lockdown: Boolean) = text +
     (if (prefs.lan && !prefs.blockLan && !lockdown) " Some local addresses may bypass this block." else "") +
     (if (inbound) " Some Tailscale devices may still connect. See Settings › Tailscale › $INBOUND_SWITCH." else "")

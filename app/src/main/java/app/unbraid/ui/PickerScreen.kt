@@ -190,21 +190,26 @@ internal fun Setup.spareLoss(target: String?, draft: String?, to: String, server
 internal fun SpareLossPrompt(text: String, change: () -> Unit, cancel: () -> Unit) =
     Prompt(SPARE_LOSS, SPARE_LOSS_YES, change, cancel) { Text(text, style = Type.sub, color = Ink.text) }
 
-internal fun app.unbraid.data.Setup.exitChangeNote(target: String, draft: String?, tailscale: Boolean): String? {
+private const val NB_SHARED = "Changes other profiles too"
+private const val NB_ACROSS = "May change routes across profiles"
+
+/** What choosing an exit node changes besides this route, and what its ⓘ opens where that takes more words. */
+internal fun app.unbraid.data.Setup.exitChangeNote(target: String, draft: String?, tailscale: Boolean): Pair<String, Info?>? {
     val count = exitReplacements(target, draft, tailscale).size
     // Use the same distinction between exits and other routes as the picker.
     val route = route(target)
     if (!tailscale && draft == null && route != null && !route.meshExit && sharedRoute(null, target)) {
-        return if (count == 0) "Choosing a NetBird exit changes this route in other profiles too."
-        else "Choosing an exit can change other NetBird routes here and this route in other profiles."
+        return if (count == 0) NB_SHARED to Info("Location", "This route in other profiles", "Choosing a NetBird exit changes this route in other profiles too.")
+        else NB_ACROSS to Info("Location", "Other routes can change", "NetBird uses one exit node at a time.",
+            listOf("Choosing an exit can change other NetBird routes here and this route in other profiles."))
     }
     if (count == 0) return null
     // An idle route in a draft may already use the selected exit.
-    if (!tailscale && draft != null && count > 1) return "Other NetBird routes in $draft may switch to the exit you choose."
+    if (!tailscale && draft != null && count > 1) return "Other NetBird routes in $draft may switch to this exit." to null
     val network = if (tailscale) "Tailscale" else "NetBird"
     val routes = if (count == 1) "1 $network route" else "$count $network routes"
     val where = (draft ?: profile)?.let { " in $it" }.orEmpty()
-    return "Choosing another exit changes $routes$where."
+    return "Choosing another exit changes $routes$where." to null
 }
 
 /** A change of location keeps the entry route. An exit node couldn't use it. */
@@ -655,7 +660,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         item(key = "tsLabel") { SectionLabel("Tailscale exit node") }
         val note = listOfNotNull(
             "Connect and sign in to Tailscale to see your devices.".takeIf { query.isEmpty() && vpn.tsExitNodes.isEmpty() },
-            setup.exitChangeNote(target, draft, tailscale = true),
+            setup.exitChangeNote(target, draft, tailscale = true)?.first,
         ).joinToString(" ")
         if (note.isNotEmpty()) item(key = "tsNote") { Caption(note) }
         itemsIndexed(list, key = { _, n -> "ts:${n.ip}" }) { i, n ->
@@ -735,16 +740,15 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         }
         if (!setup.home.netbirdReady) return
         item(key = "nbLabel") { SectionLabel("NetBird exit node") }
-        val note = listOfNotNull(
-            when {
-                nbNodes.isNotEmpty() || query.isNotEmpty() -> null
-                !setup.netbird -> "In Settings → NetBird, turn on “Reach your NetBird network” and connect. Or type the exit node's network ID above."
-                vpn.nb?.running == true -> "Your NetBird network offers this phone no exit nodes."
-                else -> "Connect to see your NetBird exit nodes, or type a network ID above."
-            },
-            setup.exitChangeNote(target, draft, tailscale = false),
-        ).joinToString(" ")
-        if (note.isNotEmpty()) item(key = "nbNote") { Caption(note) }
+        when {
+            nbNodes.isNotEmpty() || query.isNotEmpty() -> null
+            !setup.netbird -> "In Settings → NetBird, turn on “Reach your NetBird network” and connect. Or type the exit node's network ID above."
+            vpn.nb?.running == true -> "Your NetBird network offers this phone no exit nodes."
+            else -> "Connect to see your NetBird exit nodes, or type a network ID above."
+        }?.let { item(key = "nbNote") { Caption(it) } }
+        setup.exitChangeNote(target, draft, tailscale = false)?.let { (line, info) ->
+            item(key = "nbChange") { if (info == null) Caption(line) else InfoNote(line, info, Modifier.padding(start = 24.dp, end = Gutter)) }
+        }
         // As the route's card says it: NetBird runs and no longer offers this route's node.
         if (query.isEmpty() && exitGone(vpn, route) == "NetBird") item(key = "nbGone") {
             Caption("NetBird no longer offers this route's exit node, ${route?.nbName ?: route?.nbExit}. This route is offline until you pick another.", color = Ink.text)

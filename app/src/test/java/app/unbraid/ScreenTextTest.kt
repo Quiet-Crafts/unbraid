@@ -759,11 +759,19 @@ class ShortNotesTest {
         assertTrue("blockLanSub(setup.prefs.blockLan, vpn.lockdown)" in src("ui/RoutesScreen.kt"))
     }
 
+    @Test fun blockAndProxyTextsKeepEveryFact() {
+        holds(PORT_INFO, "only checks if the port answers", "login is used when you connect")
+        assertTrue("InfoNote(\"Checks the port only\", PORT_INFO" in src("ui/ProxyScreen.kt"))
+        assertTrue("only when it handles the name lookup" in BLOCK_SHEET && "Paused or off, unbraid blocks nothing." in BLOCK_SHEET)
+        // A blocked app's own ways out are said on its row, in full.
+        assertTrue(blockNote(BLOCK_NOTE, true, app.unbraid.data.Prefs(blockLan = false), false).contains("Some local addresses may bypass this block. Some Tailscale devices may still connect."))
+    }
+
     /** A sheet is short, without dashes, and names a guide by its page. */
     @Test fun everySheetIsShort() {
         for (i in listOf(NB_INFO, NB_LINK_INFO, TS_PAGE_INFO, HEADSCALE_INFO, SUBNETS_INFO, BLOCKING_INFO, SCOPE_INFO, LAN_INFO, blockLanInfo(true, true), DIRECT_FILTER_INFO,
             FILTER_ROUTES_INFO, DIRECT_DNS_INFO, SEEN_INFO, KEPT_IN_INFO, otherDnsInfo("h"), BACKUP_INFO, HISTORY_INFO, UPDATE_INFO, LOCAL_NAMES_INFO, NAMES_INFO, privateDnsInfo("h"),
-            directPingInfo(true), directPingInfo(false), inboundInfo(null))) {
+            directPingInfo(true), directPingInfo(false), inboundInfo(null), sitesInfo(true), PORT_INFO)) {
             assertTrue(i.title, i.points.size <= 3)
             assertFalse(i.title, (i.title + i.all()).any { it == '–' || it == '—' })
             i.learnMore?.let { assertTrue(it, Regex("[a-z0-9]+(-[a-z0-9]+)+").matches(it)) }

@@ -132,9 +132,15 @@ internal fun siteError(s: Setup, raw: String): String? = if (raw.isBlank()) null
     else -> null
 }
 
-/** Said under the websites: what a rule covers and what it can't reach. [outside] = some app is left outside unbraid by Android. */
-internal fun sitesNote(outside: Boolean) = "In apps that pass through $APP, a website's route beats the app's. A rule for example.com also covers www.example.com unless a more specific rule applies. " +
-    "A service that uses other addresses too needs each added. A browser set to its own secure DNS keeps its app's route." + if (outside) " Website rules don't apply to Direct apps kept outside $APP." else ""
+/** Under the websites: what the rules on the list don't reach. */
+internal fun sitesLine(outside: Boolean) = if (outside) "Direct apps and a browser's secure DNS can skip rules" else "A browser's secure DNS skips rules"
+
+/** Behind the line under the websites: what a rule covers and what it can't reach. [outside] = some app is left outside unbraid by Android. */
+internal fun sitesInfo(outside: Boolean) = Info("Websites", "How website rules work", "Website routes override app routes unless the app is blocked.", listOf(
+    "They work only in apps that pass through $APP." + if (outside) " Website rules don't apply to Direct apps kept outside $APP." else "",
+    "A rule for example.com also covers www.example.com unless a more specific rule applies. A service that uses other addresses too needs each added.",
+    "A browser set to its own secure DNS keeps its app's route, and website blocks don't apply there.",
+), "exclude-website-from-vpn")
 
 /**
  * The websites the list shows: those on route [filter] (null = all) whose address has [query] in it, grouped like the
@@ -185,7 +191,7 @@ internal fun siteSearch(s: Setup, query: String, filter: String?): Pair<String?,
 
 /** The Websites list when nothing shows: why, and whether "Show all" brings websites back (a route filter hides them). */
 internal fun emptySites(any: Boolean, query: String, filter: String?): Pair<String, Boolean> = when {
-    !any -> "No websites yet. Give one its own route in apps that pass through $APP." to false
+    !any -> "No websites yet" to false
     filter != null -> (if (query.isEmpty()) "No websites use $filter." else "No websites on $filter match \"$query\".") to true
     else -> "No websites match \"$query\"." to false
 }
@@ -346,7 +352,7 @@ internal fun LazyListScope.websites(
             SiteRow(ui, site, setup, offered, open == site) { onOpen(site.takeIf { open != site }) }
         }
     }
-    item("sites-note") { Text(sitesNote(outside), style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) }
+    item("sites-note") { InfoNote(sitesLine(outside), sitesInfo(outside), Modifier.padding(start = 24.dp, end = Gutter), warn = true) }
 }
 
 @Composable

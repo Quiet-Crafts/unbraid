@@ -46,7 +46,8 @@ class ScreensWiringTest {
     }
 
     @Test fun proxyEntriesExplainAndroidBlockingBeforeChoosingAnApp() {
-        assertTrue("Block connections without VPN" in app.unbraid.ui.PROXY_LIMIT)
+        assertTrue("not with Android's blocking" in app.unbraid.ui.PROXY_LIMIT)
+        assertTrue("Triple(\"Proxy server\", PROXY_ABOUT)" in src("ui/SettingsScreen.kt") && "Block connections without VPN" in src("ui/ProxyScreen.kt"))
     }
 
     /** The picker's note about servers opens Providers & servers, not the Settings hub. */
@@ -189,6 +190,11 @@ class ScreensWiringTest {
         val names = src("ui/LocalNames.kt")
         assertTrue("\"Private DNS bypasses website rules. Set it to Automatic\"" in names)
         assertTrue("InfoNote(PRIVATE_DNS, privateDnsInfo(host), modifier.padding(start = 24.dp, end = Gutter), warn = true)" in names)
+    }
+
+    /** A browser that skips the website rules is warned about under the list, whatever is in it. */
+    @Test fun theWebsitesListWarnsAboutSecureDns() {
+        assertTrue("item(\"sites-note\") { InfoNote(sitesLine(outside), sitesInfo(outside), Modifier.padding(start = 24.dp, end = Gutter), warn = true) }" in src("ui/Websites.kt"))
     }
 
     @Test fun rotatingKeepsTheProtonQuestionButNotWhatWasTyped() {

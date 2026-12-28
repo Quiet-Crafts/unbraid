@@ -104,22 +104,28 @@ class ProfilesTest {
         val b = Route("b", tsExit = "x")
         val s = Setup(routes = listOf(a, b), defaultRoute = a.id, apps = mapOf("one" to a.id), added = listOf(b.id))
         assertNull(base.exitChangeNote("", null, true))
-        assertEquals("Choosing another exit changes 2 Tailscale routes.", s.exitChangeNote("app:two", null, true))
+        assertEquals("Choosing another exit changes 2 Tailscale routes." to null, s.exitChangeNote("app:two", null, true))
         val both = s.saveAs("Home").add("Work", true).editing("Work") { Profile("Work", b.id) }
-        assertEquals("Choosing another exit changes 2 Tailscale routes in Home.", both.exitChangeNote("default", null, true))
-        assertEquals("Choosing another exit changes 1 Tailscale route in Work.", both.exitChangeNote("", "Work", true))
+        assertEquals("Choosing another exit changes 2 Tailscale routes in Home." to null, both.exitChangeNote("default", null, true))
+        assertEquals("Choosing another exit changes 1 Tailscale route in Work." to null, both.exitChangeNote("", "Work", true))
         assertNull(both.exitChangeNote("", "Work", false))
     }
 
     @Test fun netbirdExitNotesFollowTheRouteType() {
         val shared = base.saveAs("Home").add("Work", true).editing("Work") { Profile("Work", nl.id) }
-        assertEquals("Choosing a NetBird exit changes this route in other profiles too.", shared.exitChangeNote(nl.id, null, false))
+        with(shared.exitChangeNote(nl.id, null, false)!!) {
+            assertEquals("Changes other profiles too", first)
+            assertEquals("Choosing a NetBird exit changes this route in other profiles too.", second!!.lead)
+        }
         assertNull(shared.exitChangeNote(nl.id, "Work", false))
         assertNull(shared.exitChangeNote(nl.id, null, true))
         assertNull(shared.exitChangeNote(us.id, null, false))
         val exit = Route("x", nbExit = "exit-x")
         val both = shared.copy(routes = shared.routes + exit, apps = mapOf("one" to exit.id))
-        assertEquals("Choosing an exit can change other NetBird routes here and this route in other profiles.", both.exitChangeNote(nl.id, null, false))
+        with(both.exitChangeNote(nl.id, null, false)!!) {
+            assertEquals("May change routes across profiles", first)
+            assertEquals("Choosing an exit can change other NetBird routes here and this route in other profiles.", second!!.points.single())
+        }
         // A shared exit is copied, so the other profile keeps the one it has.
         val tailnet = Route("t", tsExit = "x")
         val mesh = Setup(routes = listOf(tailnet), defaultRoute = tailnet.id).saveAs("Home").add("Work", true).editing("Work") { Profile("Work", tailnet.id) }
@@ -132,7 +138,7 @@ class ProfilesTest {
         val s = Setup(routes = listOf(nl, a, b), defaultRoute = nl.id, profile = "Home",
             profiles = listOf(Profile("Home", nl.id), Profile("Work", b.id, added = listOf(a.id))))
         assertEquals(listOf(a, b), s.nbReplacements(b.id, "Work"))
-        assertEquals("Other NetBird routes in Work may switch to the exit you choose.", s.exitChangeNote(b.id, "Work", false))
+        assertEquals("Other NetBird routes in Work may switch to this exit." to null, s.exitChangeNote(b.id, "Work", false))
         assertNull(s.exitChangeNote("", null, false))
     }
 
@@ -149,7 +155,7 @@ class ProfilesTest {
         assertEquals(listOf(b), s.nbReplacements("", null))
         assertEquals(listOf(b), s.copy(defaultRoute = DIRECT, sites = mapOf("example.org" to b.id)).nbReplacements("", null))
         assertEquals(listOf(a), s.nbReplacements(a.id, null)) // editing the idle route itself
-        assertEquals("Choosing another exit changes 1 NetBird route.", s.exitChangeNote("", null, false))
+        assertEquals("Choosing another exit changes 1 NetBird route." to null, s.exitChangeNote("", null, false))
     }
 
     @Test fun anotherRouteThroughTheSameNetbirdNodeKeepsTheFirstOnesName() {

@@ -45,7 +45,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal const val PROXY_LIMIT = "SOCKS5 on this phone. Incompatible with Android’s ‘Block connections without VPN’."
+internal val PORT_INFO = Info("Proxy server", "What is checked", "This only checks if the port answers. Your login is used when you connect.")
+/** In the Add connection sheet, and in a few words on a screen. */
+internal const val PROXY_ABOUT = "SOCKS5 on this phone. Incompatible with Android’s ‘Block connections without VPN’."
+internal const val PROXY_LIMIT = "SOCKS5 · not with Android's blocking"
 
 /** Adds, edits or confirms a proxy server as a provider is signed in to: choose its app, then its details. */
 @Composable
@@ -213,7 +216,7 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
                         Secondary(action, { submit(check = false) }, actionLabel(action), color = Ink.dim)
                     }
                 }
-                Text("This only checks if the port answers. Your login is used when you connect.", style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp))
+                InfoNote("Checks the port only", PORT_INFO, Modifier.padding(start = 8.dp))
                 if (first && disclosure != null) {
                     InfoNote("No UDP: some calls may fail", Info("Proxy server", "What this proxy can't do",
                         "UDP is off. Some calls and video may fail. You can't use this proxy for website routes or with Android's Block connections without VPN."), Modifier.padding(start = 8.dp))
