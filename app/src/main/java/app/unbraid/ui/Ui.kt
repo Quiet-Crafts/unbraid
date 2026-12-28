@@ -808,6 +808,8 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** Import prompts waiting for input; same lifetime as [form]. */
     val importDraft = ImportDraft()
 
+    internal fun getServerList(address: java.net.URI) = importDraft.getList(viewModelScope) { Manual.fetchSubscription(address, setup.value.servers) }
+
     /**
      * Signs in to [provider] using [input] as typed: secrets are never trimmed. The outcome lands in [formError]
      * (or [accounts] on success). Ignored while one is already running for this provider. [extra] is what a

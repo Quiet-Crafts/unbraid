@@ -919,19 +919,23 @@ object Manual {
         val bytes = try { withTimeoutOrNull(limit) { readSubscription(address) } ?: error("too slow") } catch (e: CancellationException) { throw e } catch (e: Http.Status) {
             throw Fail(if (e.code in 300..399) "This address redirects. Use the final HTTPS address."
                 else "Couldn't get the server list (error ${e.code}).")
-        } catch (_: Exception) { throw Fail("Couldn't get the server list. Check the address and your connection.") }
+        } catch (_: Exception) { throw Fail("Check the address and connection.") }
         require(bytes.size <= MAX_LIST) { "The server list is too large." }
         return parseServers(bytes.toString(Charsets.UTF_8), saved, subscription = true)
+    }
+
+    /** The links in [text], which may be one Base64 text. */
+    internal fun listText(text: String): String {
+        val raw = text.removePrefix("\uFEFF")
+        return if (':' in raw) raw else b64(raw.filterNot(Char::isWhitespace))?.takeIf { "://" in it } ?: raw
     }
 
     /** One config or link keeps its own preview. For a list, keep the line numbers but never quote a bad line. */
     internal fun parseServers(text: String, saved: List<OwnServer>, subscription: Boolean = false): List<ServerLine> {
         require(text.length <= MAX_LIST) { "The server list is too large." }
         if (!subscription && isWgConfig(text)) return listOf(ServerLine(1, parseServer(text)))
-        val raw = text.removePrefix("\uFEFF")
         val most = if (subscription) MAX_SUBSCRIPTION else MAX_LINKS
-        val input = if (':' in raw) raw
-            else b64(raw.filterNot(Char::isWhitespace))?.takeIf { "://" in it } ?: raw
+        val input = listText(text)
         // Panels put notes about the list on lines of their own.
         val lines = input.removePrefix("\uFEFF").lineSequence().withIndex().filterNot { (_, line) ->
             line.isBlank() || subscription && line.trimStart().let { it.startsWith("#") || it.startsWith("//") }

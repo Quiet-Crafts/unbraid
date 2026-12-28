@@ -90,6 +90,42 @@ class ImportDraftTest {
         } finally { Http.open = original }
     }
 
+    @Test fun oneShadowsocksLinkInABase64ListOpensItsOwnPrompt() {
+        val link = "ss://YWVzLTI1Ni1nY206dGVzdA@one.test:8388#One"
+        val list = java.util.Base64.getEncoder().encodeToString("$link\n".toByteArray())
+        assertTrue(Manual.isSsLink(Manual.listText(list)))
+        assertEquals("one.test", Manual.parseSs(Manual.listText(list).trim()).server)
+        assertFalse(Manual.isSsLink(Manual.listText(java.util.Base64.getEncoder().encodeToString("$link\n$link".toByteArray()))))
+    }
+
+    /** The fetch runs in the model's scope and only [ImportDraft.clear] stops it. */
+    @Test fun aListIsFetchedOnceAndStopsWithItsPrompt() = runBlocking {
+        val d = ImportDraft()
+        val lines = Manual.parseServers("trojan://test@one.test:443\ntrojan://test@two.test:443", emptyList())
+        val answer = kotlinx.coroutines.CompletableDeferred<List<Manual.ServerLine>>()
+        var asked = 0
+        d.getList(this) { asked++; answer.await() }
+        val job = checkNotNull(d.fetching)
+        d.getList(this) { asked++; lines }
+        assertTrue(d.fetching === job)
+        answer.complete(lines)
+        job.join()
+        assertEquals(1, asked)
+        assertEquals(2, d.links.size)
+        assertNull(d.fetching)
+        // Closed while waiting: nothing arrives, and a new list can be asked for at once.
+        d.clear()
+        d.getList(this) { kotlinx.coroutines.awaitCancellation() }
+        val stopped = checkNotNull(d.fetching)
+        d.clear()
+        d.getList(this) { throw IllegalArgumentException("why") }
+        val next = checkNotNull(d.fetching)
+        stopped.join(); next.join()
+        assertTrue(stopped.isCancelled && d.links.isEmpty())
+        assertEquals("why", d.error)
+        assertNull(d.fetching)
+    }
+
     @Test fun onlyNewServersStartTickedAndImportKeepsTheirOrder() {
         val saved = "trojan://test@saved.test:443"
         val setup = Setup(servers = listOf(Manual.parseServer(saved).copy(id = "s")))
@@ -139,7 +175,7 @@ class ImportDraftTest {
         d.previewWg(peer, "pending")
         assertNull(d.serverLink)
         assertEquals(peer, d.wg)
-        assertEquals("pending", d.wgClip)
+        assertEquals("pending", d.clip)
         assertEquals("one.example", d.name)
         d.clear()
         d.name = "Office"
@@ -151,7 +187,7 @@ class ImportDraftTest {
         val (d, applied) = run { it.clear() }
         assertTrue(applied.isEmpty())
         assertNull(d.wg)
-        assertNull(d.wgClip)
+        assertNull(d.clip)
     }
 
     @Test fun wireGuardRefillConfirmsChangesToEitherServerDetail() {

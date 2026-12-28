@@ -110,7 +110,7 @@ class HttpTest {
         answer(403, "private")
         assertEquals("Couldn't get the server list (error 403).", error())
         Http.open = { throw IllegalArgumentException(it.toString()) }
-        assertEquals("Couldn't get the server list. Check the address and your connection.", error())
+        assertEquals("Check the address and connection.", error())
     }
 
     @Test fun cancellingTheListDisconnectsWhileWaitingForTheReply() = runBlocking {
@@ -137,7 +137,7 @@ class HttpTest {
             override fun disconnect() { closed.countDown() }
         } }
         val e = runCatching { Manual.fetchSubscription(address, emptyList(), limit = 100) }.exceptionOrNull()
-        assertEquals("Couldn't get the server list. Check the address and your connection.", e?.message)
+        assertEquals("Check the address and connection.", e?.message)
         assertTrue(closed.await(2, TimeUnit.SECONDS))
     }
 

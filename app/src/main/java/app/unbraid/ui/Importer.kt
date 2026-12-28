@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -44,6 +46,7 @@ import app.unbraid.data.newServerId
 import app.unbraid.vpn.Compiler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -108,7 +111,8 @@ class ImportDraft {
     var proxySilent by mutableStateOf(false)
     /** A valid WireGuard config waiting for its name; null = no prompt. */
     var wg by mutableStateOf<WgPeer?>(null)
-    internal var wgClip: String? = null
+    /** What the open prompt was read from, when its field shows something else: cleared from the clipboard once saved. */
+    internal var clip: String? = null
     /** What the user calls this server, prefilled from the file name or host. */
     var name by mutableStateOf("")
     /** Why the open prompt's last import failed. */
@@ -126,7 +130,7 @@ class ImportDraft {
 
     internal fun previewWg(peer: WgPeer, text: String) {
         wg = peer
-        wgClip = text
+        clip = text
         serverLink = null
         if (name.isEmpty()) name = Manual.cleanName(peer.endpoint.substringBeforeLast(':'), 40)
     }
@@ -140,6 +144,23 @@ class ImportDraft {
             null
         } catch (e: IllegalArgumentException) { problem(e) }
         return true
+    }
+
+    /** The list being fetched. In the screen model's [scope], so turning the phone doesn't stop it; [clear] does. */
+    internal var fetching by mutableStateOf<Job?>(null)
+        private set
+
+    internal fun getList(scope: CoroutineScope, fetch: suspend () -> List<Manual.ServerLine>) {
+        if (fetching != null) return
+        error = null
+        fetching = scope.launch(start = CoroutineStart.LAZY) {
+            val job = coroutineContext[Job]
+            try {
+                unlessReplaced({ withContext(Dispatchers.Default) { fetch() } }) { r ->
+                    error = try { previewLinks(r.getOrThrow()); null } catch (e: Exception) { problem(e) }
+                }
+            } finally { if (fetching === job) fetching = null }
+        }.also { it.start() }
     }
 
     internal fun previewLinks(lines: List<Manual.ServerLine>) {
@@ -208,7 +229,7 @@ class ImportDraft {
         resetProxyCheck()
     }
 
-    fun clear() { ovpn = null; user = ""; pass = ""; link = null; serverLink = null; preview = null; subscription = null; links = emptyList(); unticked = emptySet(); socksOpen = false; proxyApp = null; proxyRefill = null; proxyTarget = null; proxyProfile = null; proxyEdited(); proxyPastes = 0; port = ""; wg = null; wgClip = null; name = ""; warning = null }
+    fun clear() { fetching?.cancel(); fetching = null; ovpn = null; user = ""; pass = ""; link = null; serverLink = null; preview = null; subscription = null; links = emptyList(); unticked = emptySet(); socksOpen = false; proxyApp = null; proxyRefill = null; proxyTarget = null; proxyProfile = null; proxyEdited(); proxyPastes = 0; port = ""; wg = null; clip = null; name = ""; warning = null }
 }
 
 /**
@@ -225,6 +246,8 @@ internal suspend fun <T> ImportDraft.unlessReplaced(work: suspend () -> T, apply
 
 /** What to show for a config that failed to parse: our own reason, cleaned of anything that looks like a secret. */
 internal fun problem(e: Throwable): String = app.unbraid.vpn.Redact.message(e, "Couldn't read that config")
+
+internal fun saveServers(n: Int) = if (n == 0) "Save servers" else if (n == 1) "Save 1 server" else "Save $n servers"
 
 /** Give each new server its own id and check the links against what's saved at import time. */
 internal fun Setup.serversToImport(incoming: List<OwnServer>): List<OwnServer> {
@@ -343,7 +366,7 @@ class Importer(
     // The prompt's fields are read here, on the main thread, before the parse runs elsewhere.
     private fun wg(peer: WgPeer) {
         val server = OwnServer("", wg = peer.copy(name = named(peer.protocol)))
-        attempt(listOfNotNull(draft.wgClip), { server }) { save(it) }
+        attempt(listOfNotNull(draft.clip), { server }) { save(it) }
     }
 
     private fun importOvpn(text: String, name: String) {
@@ -355,7 +378,7 @@ class Importer(
 
     private fun importSs(link: String) {
         val typed = Manual.cleanName(draft.name, 40)
-        attempt(listOf(link), { Manual.parseSs(link.trim()).let { it.copy(name = typed.ifEmpty { it.name.ifBlank { it.server } }) } }) { p ->
+        attempt(listOfNotNull(link, draft.clip), { Manual.parseSs(link.trim()).let { it.copy(name = typed.ifEmpty { it.name.ifBlank { it.server } }) } }) { p ->
             save(OwnServer("", ss = p))
         }
     }
@@ -366,9 +389,11 @@ class Importer(
         if (draft.previewSubscription(link)) return
         val old = ui.setup.value.servers.firstOrNull { it.id == draft.refill }
         val wrong = "Use " + (if (old?.wg != null) "a WireGuard or AmneziaWG config" else "the ${old?.kind} link") + " for this server"
-        if (Manual.isSsLink(link)) {
+        // Alone in a Base64 list too: that prompt shows the warning a weak cipher needs.
+        val text = Manual.listText(link)
+        if (Manual.isSsLink(text)) {
             if (old != null && old.ss == null) draft.error = wrong
-            else { shadowsocks(draft.refill); draft.link = link }
+            else { shadowsocks(draft.refill); draft.link = text.trim(); draft.clip = link }
             return
         }
         attempt(emptyList(), { Manual.parseServers(link, ui.setup.value.servers) }) { lines ->
@@ -410,12 +435,14 @@ class Importer(
         val address = draft.subscription
         if (draft.links.isNotEmpty()) {
             val selected = draft.selectedLinks
-            Prompt("Choose servers", "Import", {
+            val good = draft.links.count { it.problem == null }
+            Prompt("Choose servers", saveServers(selected.size), {
                 attempt(listOf(link), { selected }) { ui.importServers(target, it) }
             }, { dismiss() }, enabled = selected.isNotEmpty(), secure = true) {
                 Problems()
                 Text(if (target == "") "This adds a route through the first ticked server. On first setup it becomes your default."
-                    else "Choose them on your routes when you're ready.", style = Type.caption)
+                    else "Pick them on your routes later.", style = Type.caption)
+                Text(if (good == 0) "Nothing can be saved" else "$good of ${draft.links.size} can be saved", style = Type.sub, color = Ink.text)
                 for (line in draft.links) {
                     val checked = draft.ticked(line)
                     val enabled = line.problem == null
@@ -437,17 +464,16 @@ class Importer(
                 }
             }
         } else if (address != null) {
-            Prompt("Get the server list?", "Get list", {
-                draft.error = null
-                attempt(emptyList(), { Manual.fetchSubscription(address, ui.setup.value.servers) }) { lines ->
-                    draft.previewLinks(lines)
-                    null
-                }
-            }, { dismiss() }, enabled = !busy, secure = true) {
+            val getting = draft.fetching != null
+            val failed = draft.error
+            Prompt(if (failed == null) "Get the server list?" else "Couldn't get the list", if (failed == null) "Get list" else "Try again",
+                { ui.getServerList(address) }, { dismiss() }, enabled = !getting, secure = true) {
                 Text("unbraid asks ${address.host} for the list once. It sees your IP address.", style = Type.sub)
-                val status = if (busy) "Getting the list…" else draft.error
-                if (status != null) Text(status, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    style = Type.caption, color = if (busy) Ink.dim else Ink.bad)
+                Row(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    if (getting) CircularProgressIndicator(Modifier.size(16.dp), color = Ink.accent, strokeWidth = 2.dp)
+                    val status = if (getting) "Getting list from ${address.host}…" else failed
+                    if (status != null) Text(status, style = Type.caption, color = if (getting) Ink.dim else Ink.bad)
+                }
             }
         } else if (p == null) {
             val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { readLink(it, false) }
@@ -456,7 +482,7 @@ class Importer(
                     val hint = if (draft.refill == null) "One link per line, vpn:// or .conf" else "Paste a link, vpn:// key or .conf"
                     DialogField(link, { draft.serverLink = it; draft.error = null }, "Link, key or config", hint, secret = true, singleLine = false)
                 }
-                if (draft.refill == null) Text("For a subscription, enter one HTTPS address.", style = Type.caption)
+                if (draft.refill == null) Text("Subscription: one HTTPS address", style = Type.caption)
                 Secondary("Open a text file", { context.openSystemScreen(NO_FILE_PICKER) { file.launch(arrayOf("*/*")) } })
                 Secondary("Take a QR photo", scan.photo)
                 Secondary("Choose a QR picture", scan.picture)
@@ -518,7 +544,7 @@ class Importer(
             SecureWindow()
             Prompt("Shadowsocks link", importLabel(), { importSs(link) }, { dismiss() }, enabled = link.isNotBlank(), danger = draft.warning != null, secure = true) {
                 Problems()
-                DialogField(link, { draft.link = it; draft.error = null; draft.warning = null }, "Link", "ss://…", secret = true)
+                DialogField(link, { draft.link = it; draft.clip = null; draft.error = null; draft.warning = null }, "Link", "ss://…", secret = true)
                 DialogField(draft.name, { draft.name = it; draft.error = null }, "Name (optional)", "e.g. Outline")
             }
         }

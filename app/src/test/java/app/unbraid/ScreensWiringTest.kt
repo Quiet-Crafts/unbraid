@@ -97,6 +97,17 @@ class ScreensWiringTest {
         assertTrue("siteUndo.value = null" in restored)
     }
 
+    @Test fun aServerListIsFetchedInTheScreenModelAndSaysHowManyCanBeSaved() {
+        val file = src("ui/Importer.kt")
+        assertTrue("{ ui.getServerList(address) }" in file && "importDraft.getList(viewModelScope)" in src("ui/Ui.kt"))
+        assertFalse("Manual.fetchSubscription" in file)
+        assertTrue("fetching?.cancel(); fetching = null; ovpn = null" in file)
+        assertTrue("can be saved" in file && "Nothing can be saved" in file && "Couldn't get the list" in file)
+        assertTrue("val text = Manual.listText(link)" in file && "Manual.isSsLink(text)" in file)
+        // Another link typed over it: what was copied isn't in what gets saved.
+        assertTrue("draft.link = it; draft.clip = null" in file)
+    }
+
     /** Android tells a socket's owner only to the running VPN: in setup the login can't be checked safely, so nothing may claim it was. */
     @Test fun proxySetupShortensItsNotesWithoutClaimingTheLoginWorks() {
         val page = src("ui/ProxyScreen.kt")
