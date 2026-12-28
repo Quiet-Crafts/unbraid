@@ -15,6 +15,7 @@ import app.unbraid.data.withoutSecrets
 import app.unbraid.data.newSetup
 import app.unbraid.ui.allowsLocalProxy
 import app.unbraid.ui.allowsServerLink
+import app.unbraid.ui.viaBlock
 import app.unbraid.ui.AppInfo
 import app.unbraid.ui.firstProxy
 import app.unbraid.ui.ImportDraft
@@ -227,6 +228,20 @@ class ImportDraftTest {
         for (target in listOf("", "default", "app:org.example.browser", "free")) assertTrue(s.allowsServerLink(target))
         assertFalse(s.allowsServerLink("entry"))
         assertFalse(s.allowsServerLink("exit"))
+    }
+
+    @Test fun aBlockedServerLinkNamesTheRoutesToChange() {
+        fun route(id: String, name: String, via: String? = null) = Route(id, app.unbraid.data.Location(country = name), via = via)
+        val s = Setup(routes = listOf(route("exit", "Oslo", "entry"), route("entry", "Paris"), route("free", "Rome")), defaultRoute = "free")
+        assertEquals("Change Via on Oslo to use these", s.viaBlock("entry")!!.line)
+        assertEquals("Oslo connects through Paris. To use these servers, change Via on Oslo.", s.viaBlock("entry")!!.full)
+        assertEquals("Set Via to Straight to the server", s.viaBlock("exit")!!.line)
+        assertEquals("Oslo connects through Paris. To use these servers, choose Straight to the server under Via.", s.viaBlock("exit")!!.full)
+        val two = s.copy(routes = s.routes + route("other", "Bern", "entry"))
+        assertEquals("Change Via on Oslo and Bern to use these", two.viaBlock("entry")!!.line)
+        assertEquals("Oslo and Bern connect through Paris. To use these servers, change Via on each.", two.viaBlock("entry")!!.full)
+        assertEquals(null, s.viaBlock("free"))
+        assertTrue("removed" in s.copy(routes = s.routes.filter { it.id != "entry" }).viaBlock("exit")!!.full)
     }
 
     @Test fun importOffersLocalProxyForAppsAndTheDefaultButNeverWebsitesOrVia() {

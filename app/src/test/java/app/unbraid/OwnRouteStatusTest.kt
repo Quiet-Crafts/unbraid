@@ -18,6 +18,8 @@ import app.unbraid.ui.ownWarning
 import app.unbraid.ui.publishExits
 import app.unbraid.ui.recoveredExit
 import app.unbraid.ui.spareChoice
+import app.unbraid.ui.spareLine
+import app.unbraid.ui.spareOffInfo
 import app.unbraid.vpn.ExitCheck
 import app.unbraid.vpn.ExitReport
 import app.unbraid.vpn.Health
@@ -47,6 +49,24 @@ class OwnRouteStatusTest {
         assertEquals("Checks off · Work", s.spareChoice(route.copy(checkInternet = false)))
         assertEquals("Needs its config · Work", s.copy(servers = listOf(spare.copy(keyless = true))).spareChoice(route))
         assertEquals("Unavailable · Work", s.spareChoice(route.copy(via = "missing")))
+    }
+
+    @Test fun aRouteRowNamesItsSpareAndWhyItIsOff() {
+        val route = own.copy(own = "a", spare = "b")
+        val spare = OwnServer("b", ovpn = other.ovpn)
+        val s = running.copy(routes = listOf(route), servers = listOf(OwnServer("a", ovpn = route.ovpn), spare))
+        fun line(r: Route, setup: Setup = s, live: Map<String, Server> = emptyMap()) = setup.spareLine(r, live)?.let { it.text to it.warn }
+        assertEquals(null, line(route.copy(spare = null)))
+        assertEquals("Spare: Work" to false, line(route))
+        assertEquals("Using spare: Work" to false, line(route, live = mapOf(route.id to Server("Work", "Work", "", "", 0, spare = "b"))))
+        assertEquals("Spare off: no internet check" to true, line(route.copy(checkInternet = false)))
+        assertEquals("Add the spare server’s settings again" to true, line(route, s.copy(servers = listOf(spare.copy(keyless = true)))))
+        assertEquals("Spare unusable: check settings" to true, line(route.copy(via = "missing")))
+        assertEquals(null, line(route.copy(keyless = true)))
+        // Beside a twin the name already says which spare: it isn't given twice.
+        assertEquals(null, line(route, s.copy(routes = listOf(route, route.copy(id = "two", spare = null)))))
+        assertTrue("Use Work first" in spareOffInfo("Work").lead)
+        assertFalse("first" in spareOffInfo(null).lead)
     }
 
     @Test fun onlyAConfirmedFailureOfTheCurrentExitCounts() {

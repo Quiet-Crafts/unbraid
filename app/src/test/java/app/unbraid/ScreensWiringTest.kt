@@ -97,6 +97,14 @@ class ScreensWiringTest {
         assertTrue("siteUndo.value = null" in restored)
     }
 
+    @Test fun aServerLinkBlockedByViaCannotBeTapped() {
+        val row = src("ui/PickerScreen.kt").substringAfter("LazyListScope.saved(").substringBefore("LazyListScope.settingsNote")
+        val blocked = row.substringAfter("blocked(s)) return@itemsIndexed").substringBefore("val status")
+        assertTrue("Blocked by Via" in blocked && "disabled()" in blocked && "block.full" in blocked)
+        assertFalse("onClick" in blocked)
+        assertTrue("!setup.value.allowsServerLink(target)" in src("ui/Ui.kt"))
+    }
+
     /** Every ⓘ opens the same sheet with one button, stays open over a rotation and is read by its title. */
     @Test fun everyInfoButtonOpensTheSameSheet() {
         val file = src("ui/InfoNote.kt")

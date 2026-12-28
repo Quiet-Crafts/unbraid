@@ -241,8 +241,24 @@ internal fun Setup.goingDirect(profileName: String?, pkg: String, identity: AppI
         .let { if (!filtered) it else it.copy(prefs = it.prefs.copy(filter = it.prefs.filter.copy(apps = it.prefs.filter.apps + (pkg to false)))) }
 }
 
+/** Why route [target] can't use a server link, as its Own servers list says it. */
+internal class ViaBlock(val line: String, val full: String)
+
 /** A server link can't use Via or carry another route. */
-internal fun Setup.allowsServerLink(target: String) = route(target)?.via == null && routes.none { it.via == target }
+internal fun Setup.viaBlock(target: String): ViaBlock? {
+    val r = route(target) ?: return null
+    if (r.via != null) return ViaBlock("Set Via to $STRAIGHT", route(r.via).let { via ->
+        if (via == null) "${r.name} connects through a route that was removed." else "${r.name} connects through ${via.name}."
+    } + " To use these servers, choose $STRAIGHT under Via.")
+    val others = routes.filter { it.via == target }.ifEmpty { return null }
+    val labels = viaLabels(others)
+    val names = others.map { o -> if (routes.count { it.name == o.name } == 1) o.name else labels[o.id] ?: o.name }
+    val all = listOf(names.dropLast(1).joinToString(), names.last()).filter { it.isNotEmpty() }.joinToString(" and ")
+    return ViaBlock("Change Via on $all to use these", if (others.size == 1) "$all connects through ${r.name}. To use these servers, change Via on $all."
+        else "$all connect through ${r.name}. To use these servers, change Via on each.")
+}
+
+internal fun Setup.allowsServerLink(target: String) = viaBlock(target) == null
 
 /** An existing route can change globally, including for inactive profiles. Local proxies serve apps and the default. */
 internal fun Setup.allowsLocalProxy(target: String?, proxyPackage: String? = null): Boolean {

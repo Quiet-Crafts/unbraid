@@ -393,8 +393,8 @@ private fun ViaTag(tag: String, broken: Boolean) {
 
 /** A route's line with its entry tag after it: the text ellipsises, the tag never. [spoken] is what TalkBack reads instead. */
 @Composable
-private fun PlaceLine(text: String, tag: String?, spoken: String, maxLines: Int = 1, end: Boolean = false, color: Color = Ink.dim, broken: Boolean = false) {
-    val line = @Composable { m: Modifier -> Text(text, style = Type.caption, color = color, maxLines = maxLines, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null, modifier = m) }
+private fun PlaceLine(text: String, tag: String?, spoken: String, maxLines: Int = 1, end: Boolean = false, broken: Boolean = false) {
+    val line = @Composable { m: Modifier -> Text(text, style = Type.caption, color = Ink.dim, maxLines = maxLines, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null, modifier = m) }
     if (tag == null) line(Modifier) else Row(
         Modifier.clearAndSetSemantics { contentDescription = text + spoken }, verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = if (end) Arrangement.spacedBy(6.dp, Alignment.End) else Arrangement.spacedBy(6.dp),
@@ -1272,6 +1272,7 @@ private fun RouteRow(
     // The default row says more than an exception ("123 apps · 12 chosen", the server): its lines wrap, as its card's did.
     val full = appsLabel != null
     val spare = route?.let { setup.runningRoute(it, live) }?.takeUnless { it === route }
+    val spareLine = remember(setup, route, live) { route?.let { setup.spareLine(it, live) } }
     val apps = @Composable {
         // Websites only: their mark in place of the empty app slot.
         if (pkgs.isEmpty() && sites.isNotEmpty()) Box(Modifier.size(24.dp).clip(RoundedCornerShape(8.dp)).background(Ink.surfaceTop), Alignment.Center) { Icon(Icons.link, null, Modifier.size(16.dp), tint = Ink.text) }
@@ -1287,18 +1288,23 @@ private fun RouteRow(
             maxLines = if (suffix.isNotEmpty()) Int.MAX_VALUE else if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null)
         val routes = setup.routes
         val lines = when {
-            spare != null || route?.loc?.pinCity != null || stacked && full -> Int.MAX_VALUE
+            route?.loc?.pinCity != null || stacked && full -> Int.MAX_VALUE
             stacked -> 2
             else -> 1
         }
-        val line = spare?.let { "On spare server ${it.name} · ${it.source}" } ?: meta ?: route?.let { place(it, live, routes) } ?: if (blocked) "No internet" else "Your normal connection"
+        val line = spare?.let { place(it, live, routes) } ?: meta ?: route?.let { place(it, live, routes) } ?: if (blocked) "No internet" else "Your normal connection"
         val broken = route?.let { setup.viaProblem(it) } != null
         // The entry can be on its spare too.
         val running = setup.onSpares(live)
         val tag = route?.let { viaTag(it, running.routes) }
         val text = if (broken && tag != "?") "Via unavailable · $line" else line
-        PlaceLine(text, tag, route?.let { running.viaSpoken(it) }.orEmpty(), if (broken) Int.MAX_VALUE else lines, end,
-            color = if (spare == null) Ink.dim else Ink.text, broken = broken)
+        PlaceLine(text, tag, route?.let { running.viaSpoken(it) }.orEmpty(), if (broken) Int.MAX_VALUE else lines, end, broken = broken)
+        spareLine?.let { s ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(if (s.warn) WifiIcons.warning else Icons.swap, null, Modifier.size(16.dp), tint = if (s.warn) Ink.accent else Ink.dim)
+                Text(s.text, Modifier.weight(1f, fill = false), style = Type.caption, color = if (spare == null && !s.warn) Ink.dim else Ink.text, textAlign = if (end) TextAlign.End else null)
+            }
+        }
         // The server it exits through, under the place it reads beside.
         extra?.let { Text(it, style = Type.code, color = Ink.dim, maxLines = if (stacked) Int.MAX_VALUE else 1, textAlign = if (end) TextAlign.End else null, overflow = TextOverflow.Ellipsis) }
         (warning ?: keyNote)?.let { Text(it, style = Type.caption, color = if (warning != null) Ink.bad else Ink.dim, textAlign = if (end) TextAlign.End else null) }

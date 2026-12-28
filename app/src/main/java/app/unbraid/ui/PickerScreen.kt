@@ -5,6 +5,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
 import app.unbraid.APP
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -112,6 +115,33 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** The Via choice that uses no other route. */
+internal const val STRAIGHT = "Straight to the server"
+
+private val SPARE_INFO = Info("Route", "About the spare server",
+    "Used when the main server stops answering. If the spare fails too, the route goes back to the main. Reconnecting starts on the main.")
+internal const val SPARE_OFF = "Spare off: no internet check"
+/** [draft]: the profile shown while another is in use; its route menu has no switch. */
+internal fun spareOffInfo(draft: String?) = Info("Route", "Why the spare is off", "The spare can't take over while internet checks are off." +
+    draft?.let { " Use $it first, then turn on Check internet access in the route menu." }.orEmpty())
+
+/** What route [r]'s row says about its spare: [warn] when it can't take over. */
+internal class SpareLine(val text: String, val warn: Boolean = false)
+
+/** Nothing for a route that stays blocked until its own config is back; no name where [spareSuffix] already gives it. */
+internal fun Setup.spareLine(r: app.unbraid.data.Route, live: Map<String, app.unbraid.data.Server>): SpareLine? {
+    if (r.spare == null || r.keyless) return null
+    val named = spareSuffix(r).isNotEmpty()
+    val spare = servers.firstOrNull { it.id == r.spare }
+    return when {
+        runningRoute(r, live) !== r -> SpareLine(if (named) "Using spare" else "Using spare: ${spare?.name}")
+        spare?.keyless == true -> SpareLine("Add the spare server’s settings again", warn = true)
+        spareRoute(r) == null -> SpareLine("Spare unusable: check settings", warn = true)
+        !r.checksInternet -> SpareLine(SPARE_OFF, warn = true)
+        else -> if (named) null else SpareLine("Spare: ${spare?.name}")
+    }
+}
+
 internal fun Setup.spareChoice(r: app.unbraid.data.Route): String {
     val spare = servers.firstOrNull { it.id == r.spare } ?: return "None"
     return when {
@@ -171,7 +201,7 @@ internal fun app.unbraid.data.Setup.exitChangeNote(target: String, draft: String
 
 /** A change of location keeps the entry route. An exit node couldn't use it. */
 internal fun exitViaNote(route: app.unbraid.data.Route?, network: String) = route?.via?.let {
-    "A $network exit node can't use Via. To use this node, choose “Straight to the server” under Via first."
+    "A $network exit node can't use Via. To use this node, choose “$STRAIGHT” under Via first."
 }
 
 val NordGroups = listOf<Pair<String?, String>>(
@@ -726,9 +756,22 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     val importer = rememberImporter(ui, null) { linkAdded = true }
     importer.Dialogs()
     fun LazyListScope.saved(list: List<OwnServer>) {
-        val add = query.isEmpty() && setup.allowsServerLink(target)
+        val block = setup.viaBlock(target)
+        val add = query.isEmpty() && block == null
         if (list.isEmpty() && !add) return
         item(key = "savedLabel") { SectionLabel("Saved servers") }
+        // A server without its settings says that first, as a tap on it does.
+        fun blocked(s: OwnServer) = s.relay != null && !s.keyless && block != null
+        if (block != null && list.any(::blocked)) item(key = "viaBlock") {
+            Row(
+                Modifier.padding(horizontal = Gutter).padding(bottom = 8.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).border(1.dp, Ink.line, RoundedCornerShape(20.dp)).padding(start = 16.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(Icons.block, null, Modifier.size(20.dp), tint = Ink.dim)
+                Text(block.line, Modifier.weight(1f).padding(vertical = 12.dp), style = Type.caption, color = Ink.text)
+                InfoTap(Info("Route", "Why these are blocked", block.full))
+            }
+        }
         if (query.isEmpty() && list.any { !it.keyless }) item(key = "checkServers") {
             val need = when {
                 vpn.phase != VpnState.Phase.On -> "Connect $APP to check your servers."
@@ -745,6 +788,11 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
             if (linkAdded) Caption("Choose a saved server to change this route", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
         itemsIndexed(list, key = { _, s -> "own:${s.id}" }) { i, s ->
+            if (block != null && blocked(s)) return@itemsIndexed GroupRow(
+                i, list.size, s.name, "${s.kind} · Blocked by Via", leading = { Code(s.code, Ink.dim, filled = false) },
+                trailing = { Icon(Icons.block, null, Modifier.size(22.dp), tint = Ink.dim) },
+                modifier = Modifier.clearAndSetSemantics { contentDescription = "${s.name}, ${s.kind}. ${block.full}"; disabled() },
+            )
             val status = if (s.keyless) "needs its config again" else answers[s.id]?.label(vpn, network, UnbraidVpn.running) ?: "… Checking".takeIf { checking }
             GroupRow(
                 i, list.size, s.name, listOfNotNull(s.kind, status).joinToString(" · "), onClick = { useServer(s) },
@@ -860,8 +908,8 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
                 fun label(r: app.unbraid.data.Route) = names[r.id] ?: setup.viaLabels(listOf(r)).getValue(r.id)
                 Row(Modifier.padding(horizontal = Gutter).padding(bottom = 8.dp)) {
                     val hops = Providers.get(route.loc.provider)?.takeIf { !route.imported && it.nativeHop }
-                    Dropdown("Via", setup.route(route.via.orEmpty())?.let { label(it) + if (route.viaNative) ", one tunnel" else "" } ?: if (route.via != null) "Entry route removed" else "Straight to the server") { done ->
-                        MenuRow("Straight to the server", selected = route.via == null, tint = tint) { ui.setVia(route.id, null); done() }
+                    Dropdown("Via", setup.route(route.via.orEmpty())?.let { label(it) + if (route.viaNative) ", one tunnel" else "" } ?: if (route.via != null) "Entry route removed" else STRAIGHT) { done ->
+                        MenuRow(STRAIGHT, selected = route.via == null, tint = tint) { ui.setVia(route.id, null); done() }
                         // Heads the routes below it, not the straight choice above.
                         if (entries.isNotEmpty()) Text("Connect through another route first", style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).semantics { heading() })
                         entries.forEach { e ->
@@ -873,17 +921,16 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
                     }
                 }
             }
-            if (mine && route?.own != null && route.socks5 == null && !route.meshExit) Row(Modifier.padding(horizontal = Gutter).padding(bottom = 8.dp)) {
+            if (mine && route?.own != null && route.socks5 == null && !route.meshExit) Column(Modifier.padding(horizontal = Gutter).padding(bottom = 8.dp)) {
+              Row(verticalAlignment = Alignment.CenterVertically) {
                 Dropdown("Spare server", shownSetup.spareChoice(route)) { done ->
                     val others = savedServers.filter { it.id != route.own }
                     val note = when {
                         others.isEmpty() -> "Add another server in Settings to use a spare."
-                        !route.checksInternet -> "Turn on Check internet access in the route menu to switch servers automatically."
-                        else -> "Used when the main server stops answering. If the spare fails too, the route goes back to the main. Reconnecting starts on the main."
+                        draft == null && setup.sharedRoute(null, route.id) -> "Changes all profiles using this route."
+                        else -> null
                     }
-                    val shared = draft == null && setup.sharedRoute(null, route.id)
-                    Text(if (shared) "Changing the spare affects all profiles using this route. $note" else note,
-                        style = Type.caption, color = Ink.dim, modifier = Modifier.padding(12.dp))
+                    note?.let { Text(it, style = Type.caption, color = Ink.dim, modifier = Modifier.padding(12.dp)) }
                     MenuRow("None", selected = route.spare == null, tint = tint) { ui.setSpare(route.id, null); done() }
                     others.forEach { s ->
                         val usable = shownSetup.spareRoute(route, s.id) != null
@@ -891,6 +938,12 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
                             selected = s.id == route.spare, enabled = usable, tint = tint) { ui.setSpare(route.id, s.id); done() }
                     }
                 }
+                InfoTap(SPARE_INFO)
+              }
+              if (route.spare != null && !route.checksInternet) {
+                  InfoNote(SPARE_OFF, spareOffInfo(draft), warn = true)
+                  if (draft == null) Secondary("Turn on checks", { ui.setCheckInternet(route.id, true) })
+              }
             }
             SearchField(q, { q = it }, if (mine) "Server or device" else "Country or city")
             Gap(4.dp)
