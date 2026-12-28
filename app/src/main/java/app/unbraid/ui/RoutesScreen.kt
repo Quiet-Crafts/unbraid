@@ -748,7 +748,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                         val tint = displayed?.let { if (lit) Ink.route(it.hue) else Ink.dim }
                         RouteRow(
                             // No icons when the app list can't be trusted, as the card before it showed none then.
-                            ui, appRoutes.saved, displayed, live, if (hideApps || !disclosed) emptyList() else defaultPkgs, labels, lit, RoundedCornerShape(24.dp),
+                            ui, appRoutes.saved, actual, displayed, live, if (hideApps || !disclosed) emptyList() else defaultPkgs, labels, lit, RoundedCornerShape(24.dp),
                             exit = exitOf(shown.defaultRoute)?.takeIf { !exitDown(vpn, route) }?.let { it to pendingOf(it) },
                             keyNote = keyNote(route),
                             warning = warning(shown.defaultRoute, route, defaultFailed),
@@ -780,7 +780,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                 itemsIndexed(exceptions, key = { _, id -> id }) { i, id ->
                     val route = shown.route(id)
                     Rise("routes", i + 1, reveal) { RouteRow(
-                        ui, appRoutes.saved, route?.let(::placeRoute), live, byRoute[id].orEmpty(), labels, lit, groupShape(i, exceptions.size), sites = sitesBy[id].orEmpty(), hideApps = hideApps,
+                        ui, appRoutes.saved, actual, route?.let(::placeRoute), live, byRoute[id].orEmpty(), labels, lit, groupShape(i, exceptions.size), sites = sitesBy[id].orEmpty(), hideApps = hideApps,
                         exit = if (route == null || exitDown(vpn, route)) null else exitOf(id)?.let { it to pendingOf(it) },
                         keyNote = keyNote(route),
                         warning = warning(id, route, ownWarning(lit, route, failedOwn, vpn)), blocked = id == BLOCK,
@@ -1255,7 +1255,7 @@ internal fun appsLabel(pkgs: List<String>, labels: Map<String, String>, sites: L
  */
 @Composable
 private fun RouteRow(
-    ui: Ui, setup: Setup, route: Route?, live: Map<String, Server>, pkgs: List<String>, labels: Map<String, String>, lit: Boolean, shape: Shape,
+    ui: Ui, setup: Setup, /** With the servers in use: the entry can be on its spare too. */ running: Setup, route: Route?, live: Map<String, Server>, pkgs: List<String>, labels: Map<String, String>, lit: Boolean, shape: Shape,
     exit: Pair<ExitReport, Boolean>? = null, warning: String? = null, keyNote: String? = null, sites: List<String> = emptyList(), blocked: Boolean = false, hideApps: Boolean = false,
     appsLabel: String? = null, meta: String? = null, outline: Color? = null, soft: Color? = null, extra: String? = null,
     shared: String? = route?.id, modifier: Modifier = Modifier, onClick: () -> Unit,
@@ -1294,8 +1294,6 @@ private fun RouteRow(
         }
         val line = spare?.let { place(it, live, routes) } ?: meta ?: route?.let { place(it, live, routes) } ?: if (blocked) "No internet" else "Your normal connection"
         val broken = route?.let { setup.viaProblem(it) } != null
-        // The entry can be on its spare too.
-        val running = setup.onSpares(live)
         val tag = route?.let { viaTag(it, running.routes) }
         val text = if (broken && tag != "?") "Via unavailable · $line" else line
         PlaceLine(text, tag, route?.let { running.viaSpoken(it) }.orEmpty(), if (broken) Int.MAX_VALUE else lines, end, broken = broken)

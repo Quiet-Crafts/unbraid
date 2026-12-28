@@ -522,7 +522,7 @@ private fun AppRow(ui: Ui, a: AppInfo, routes: AppRoutes, offered: List<app.unbr
                 // The row already announces the choice, including when the package takes its place.
                 if (held || !showPackage) Text(appRowChoice(routes, a.pkg, destination), modifier = Modifier.clearAndSetSemantics {},
                     style = Type.caption, color = if (held) Ink.bad else Ink.dim)
-                if (showPackage) Text(a.pkg, style = Type.small, color = Ink.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (showPackage) Text(a.pkg, style = Type.small, color = Ink.dim, maxLines = if (expanded) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
             }
             // An empty profile has no default route yet: its unassigned apps have no exit.
             // Filled: the app chose this route (the default too); outlined: it follows the default.

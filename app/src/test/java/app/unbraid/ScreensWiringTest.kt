@@ -97,6 +97,11 @@ class ScreensWiringTest {
         assertTrue("siteUndo.value = null" in restored)
     }
 
+    @Test fun anOpenAppRowShowsItsWholePackageNameAndRouteRowsShareTheRunningList() {
+        assertTrue("Text(a.pkg, style = Type.small, color = Ink.dim, maxLines = if (expanded) Int.MAX_VALUE else 1" in src("ui/AppsScreen.kt"))
+        assertEquals(1, Regex("onSpares\\(live\\)").findAll(src("ui/RoutesScreen.kt")).count())
+    }
+
     @Test fun aSavedServersCheckHasItsOwnLineAndTheTickIsApart() {
         val row = src("ui/PickerScreen.kt").substringAfter("LazyListScope.saved(").substringBefore("LazyListScope.settingsNote")
         assertTrue("CheckLine(it)" in row && "selected = route?.own == s.id" in row)
