@@ -71,8 +71,8 @@ without a VPN. Every app follows the *default route* unless you give it one of i
 - Send apps through a proxy app on the same phone, such as v2RayTun, which helps where VPNs are blocked. unbraid
   works with any app that offers a SOCKS5 proxy (a common, simple way for apps to hand traffic to each other), for
   chosen apps or as the default route.
-- Chain two servers: a WireGuard route can go through another route first (*Via*), even one from another provider,
-  so the second server sees the first server's address instead of yours. IVPN's own multi-hop works too.
+- Chain two servers: a WireGuard or AmneziaWG route can go through another route first (*Via*), even one from another
+  provider, so the second server sees the first server's address instead of yours. IVPN's own multi-hop works too.
 - Get through networks that block VPNs: IVPN's V2Ray disguise, Mullvad's Shadowsocks disguise (for routes made
   through the Mullvad sign-in), junk packets before each WireGuard connection starts,
   and OpenVPN over TCP for AirVPN and NordVPN (much slower). AirVPN's *Automatic* can switch to it by itself when
@@ -98,6 +98,8 @@ without a VPN. Every app follows the *default route* unless you give it one of i
 - Let unbraid pick a server with little load when the provider publishes it, or pin one server yourself. If a
   provider's server keeps failing, unbraid can move to another port or another server that matches your choice
   (pinned servers stay put).
+- Choose a spare for a route through a server of your own. If the main server stops answering, unbraid can try the
+  spare, and the route shows which of the two it is using.
 - Block ads and trackers per route with the provider's own blocking, where it has some, or use a DNS filter
   instead: AdGuard DNS, AdGuard DNS Family, Cloudflare 1.1.1.2 or 1.1.1.3, NextDNS, Quad9, or a DNS server of your
   own. You choose whether it covers your VPN routes, Direct traffic or single Direct apps.
@@ -112,6 +114,7 @@ without a VPN. Every app follows the *default route* unless you give it one of i
   restore, unbraid says what the backup changes: the DNS filter it adds (the service, your NextDNS profile or your
   own server's address) or switches to, whether it turns Tailscale or NetBird DNS rules on or off, and a home
   WireGuard tunnel it adds, with where that tunnel connects.
+  Changes to your servers and spare servers are listed too.
 - See stats on the phone: data per provider, app and routed website, when you were connected over the last 13
   weeks, and speed tests across several exits at once.
 - No ads, no unbraid account and no analytics of our own. unbraid is free software under the GPL.
@@ -132,15 +135,18 @@ excluded): *Sign in to Proton* shows Proton's own server list, and *Use third-pa
 trusts the list from gluetun-servers. Your Proton password and codes are used only to sign in; the session is kept
 in encrypted storage on the phone.
 
-You can also import your own WireGuard or OpenVPN config, paste a Shadowsocks key or a server link,
-add a SOCKS5 proxy that another app runs on the phone, or join a Tailscale or NetBird network (a self-hosted
-Headscale or NetBird server works as well).
+You can also import your own WireGuard, AmneziaWG or OpenVPN config, or add a VLESS, Trojan, VMess, Shadowsocks,
+Hysteria2 or AnyTLS [server link](#how-do-i-add-a-server-link). A SOCKS5 proxy that another app runs on the phone
+works too, and so does a Tailscale or NetBird network, including a self-hosted Headscale or NetBird server.
 
 While connected, tap *Check servers* under *Change location* → *Own servers* to see which saved servers reach the
-internet on this network. A server already in use shows its last route check. Leaving the list clears the results.
+internet on this network. A server already in use shows its last route check. A server that needs *Via* can be
+skipped. Leaving the list clears the results.
 
-Choose a *Spare server* there for when *Check internet access* finds that the main server has stopped answering.
-If the spare fails too, the route goes back to the main. Reconnecting starts on the main.
+For a route through one of your own servers, choose a *Spare server* in the same place. When *Check internet access*
+finds that the main server has stopped answering, unbraid can try the spare. If the spare fails too, the route goes
+back to the main. Reconnecting starts on the main. A route that uses *Via* needs a WireGuard or AmneziaWG spare with
+an IPv4 address. If a change of main server would remove the spare, unbraid asks first.
 
 For WireGuard or AmneziaWG, pick the .conf file with **Import a config file** or use **Server link or QR code**
 to paste the config or scan its QR code. Check the protocol and server address before tapping **Import**.
@@ -148,6 +154,7 @@ to paste the config or scan its QR code. Check the protocol and server address b
 One peer with AllowedIPs covering all IPv4 addresses can serve as an app route. Jc, Jmin, Jmax and I1 to I5
 send extra packets before each handshake and work with a regular WireGuard server. Use at most 128 junk
 packets, with Jmin and Jmax set, and up to 1400 bytes per packet. Signature packets can use the b, r, rc, rd and t tags.
+For a regular WireGuard server you can also turn on *Junk packets* under *Advanced settings* on that server's page.
 
 For an AmneziaWG server, keep its S1 to S4 padding and H1 to H4 headers in [Interface]. Headers can be single
 numbers or ranges such as 10000-20000. They mustn't overlap. The app leaves room for S4 (up to 256 bytes)
@@ -169,10 +176,11 @@ and Amnezia backups aren't supported.
    when there's an update.
 2. Turn off any other VPN app, including your provider's own app, and its "Always-on VPN" setting. Android only
    lets one VPN app run at a time.
-3. Open unbraid, accept the terms and choose your VPN. You can sign in to a provider, import a WireGuard or
-   OpenVPN file, paste a Shadowsocks link, add a proxy app on your phone, or use Tailscale or NetBird on its own.
+3. Open unbraid, accept the terms and choose your VPN. You can sign in to a provider, or tap *Files, links, private
+   networks & backup* to import a WireGuard, AmneziaWG or OpenVPN file, add a server link or QR code, use a proxy app
+   on your phone, or start with Tailscale or NetBird on its own.
 4. On the Routes tab, tap the default route, choose Change location and pick a country. This is where every app
-   goes unless you say otherwise. If you imported a file, its server is already set. Then tap the power button to
+   goes unless you say otherwise. If you imported a server, it is already set. Then tap the power button to
    connect and allow the VPN when Android asks. With Tailscale on its own, open Settings, then Tailscale, and tap
    Sign in with your browser (it connects first) or Sign in with an auth key. With NetBird on its own, open Settings,
    then NetBird, and sign in with your browser or a setup key.
@@ -268,30 +276,37 @@ register that way, so there are no plans to publish it there. The APK on the rel
 
 ### Can I use it without a VPN subscription?
 
-Yes. The free Proton VPN plan works, and so does a server of your own. You can import a WireGuard or OpenVPN file,
-paste a Shadowsocks key, use a proxy app on the phone, or use only Tailscale or NetBird, for example with an exit node
-at home.
+Yes. The free Proton VPN plan works, and so does a server of your own. You can import a WireGuard, AmneziaWG or
+OpenVPN file, add a [server link](#how-do-i-add-a-server-link), use a proxy app on the phone, or use only Tailscale or
+NetBird, for example with an exit node at home.
 
 ### How do I add a server link?
 
-In **Settings > Providers & servers > Add connection > Server link or QR code**, paste a `vless://`, `trojan://`, `vmess://`,
-`hysteria2://` (`hy2://`), `anytls://` or `ss://` link, open a text file or scan a QR code.
-Check the server, transport and security, edit the suggested name if needed
-and tap **Save**.
+In **Settings > Providers & servers > Add connection > Server link or QR code**, paste a `vless://`, `trojan://`,
+`vmess://`, `hysteria2://` (`hy2://`), `anytls://` or `ss://` link and tap **Preview**. You can also open a text file
+or read a QR code. Check the server, transport and security, edit the suggested name if needed and tap **Save**. A
+single `ss://` link opens its own page with an **Import** button.
 
-To share a server added from a link, open it under **Providers & servers > Own servers** and tap **Show QR code**. Anyone who scans it can use the server.
+To share a server added from a link, open it under **Providers & servers > Own servers** and tap **Show QR code**.
+Anyone who scans it can use the server.
 
-To add several servers, paste up to 50 links, one per line, and tap **Preview**. Leave the servers you want ticked
-and tap **Import**. A list encoded in Base64 works too.
+To add several servers, paste up to 50 links, one per line, and tap **Preview**. You can mix the link types. Leave the
+servers you want ticked and save them together. If a line asks you to import it on its own, open that link separately to
+read the warning. A list encoded in Base64 works too. WireGuard and AmneziaWG configs go in one at a time.
 
 If you have an HTTPS subscription address, paste it on its own and tap **Preview**, or scan its QR code.
 Check the site and tap **Get list**. The site sees your IP address. unbraid asks once, without following
 redirects, and doesn't save the address. Paste it again to see what's new. Servers you already have are
-marked **Already saved**. A list can hold up to 200 links. Add Shadowsocks links from it one at a time.
+marked **Already saved**. A list can hold up to 200 links.
 
-Saving from Settings leaves your routes alone. On first launch, **Sign in > Server link or QR code** sets up your
-default route. For a list, it uses the first ticked server.
-You can use the server for apps and websites, including UDP and DNS, but not with Via.
+Saving from Settings leaves your routes alone. To use a saved server, pick it under **Change location > Own servers**.
+On first launch, **Sign in > Server link or QR code** sets up your default route. For a list, it uses the first ticked
+server.
+
+You can use these servers for apps and websites, including UDP if the server allows it. VLESS, Trojan, VMess, Hysteria2
+and AnyTLS servers can't be part of a *Via* chain. A Shadowsocks server can be the first one in a chain if it has no
+plugin and supports UDP. If a Shadowsocks server without a plugin has UDP turned off, names can't be looked up through
+it, so sites don't load. Links to the phone itself or to a tailnet address are refused.
 
 VLESS, Trojan and VMess support TLS over TCP, WebSocket, gRPC, HTTP/2 and HTTPUpgrade,
 and REALITY over TCP or gRPC.
@@ -308,9 +323,9 @@ and check the server certificate. Use `sni` if the name on the certificate diffe
 While an app or a DNS filter over HTTPS or TLS keeps an idle connection open, Hysteria2 sends a small packet
 every 10 seconds, which uses more battery on mobile data.
 
-Keep your link private. A backup saved without keys keeps only the name and protocol. To restore the link,
-open the server under **Settings > Providers & servers** and tap **Add its config again**.
-A route without its main server's config stays blocked even if you restore the spare.
+Keep your link private. A backup saved without keys keeps only the name and protocol, and for Shadowsocks also the
+address and cipher. To restore the link, open the server under **Settings > Providers & servers** and tap
+**Add its config again**. A route without its main server's config stays blocked even if you restore the spare.
 
 ### Can I send files to my other devices with Taildrop?
 
@@ -439,7 +454,8 @@ Android allows one VPN app at a time, so unbraid runs a single `VpnService` with
 
 ```
 apps -> TUN -> sing-box -> rules: block, DNS, home, LAN, website routes, the app's route, default
-                           |- one WireGuard, OpenVPN or Shadowsocks exit per location
+                           |- one WireGuard, AmneziaWG or OpenVPN exit per location
+                           |- a VLESS, Trojan, VMess, Shadowsocks, Hysteria2 or AnyTLS server
                            |- a SOCKS5 proxy app on the phone
                            |- Tailscale node, NetBird client (home)
                            '- direct
@@ -468,7 +484,7 @@ choice is installed, or when an install or removal changes which apps share a us
 default route always go through unbraid.
 
 Only the default route, the routes your apps and websites use, and the routes those go *Via* with two tunnels are
-connected.
+connected. A spare server is connected only when a route switches to it.
 
 A restored app assignment waits up to 30 days for the matching signed app to be installed. An app installed later
 follows the default until you choose a route for it in Apps. With a Direct default, its traffic still passes through
@@ -488,7 +504,7 @@ before then can't start on the new block either. If Android refuses even the tun
 says some apps may be online and tries again soon.
 
 For NordVPN, unbraid picks a server from the provider's low-load recommendations when it connects, unless you
-pinned one. Server lists come from each provider's public API where there is one, and otherwise from
+pinned one. Lists for these providers come from each provider's public API where there is one, and otherwise from
 [gluetun-servers](https://github.com/qdm12/gluetun-servers).
 
 ## Build
