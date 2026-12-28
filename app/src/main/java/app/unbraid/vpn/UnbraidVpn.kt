@@ -2341,15 +2341,17 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /** A separate engine with no command socket, phone tunnel or subscription to the VPN's network updates. */
     private suspend fun checkServer(s: OwnServer, input: Compiler.Input, network: Long): Long? {
-        val device = checkNotNull(net.defaultInterface?.takeIf { it.network.networkHandle == network }?.device)
+        fun checkedInterface() = net.defaultInterface?.takeIf { it.network.networkHandle == network }
+        val device = checkNotNull(checkedInterface()?.device)
         val platform = object : PlatformInterface by this@UnbraidVpn {
             override fun openTun(o: TunOptions): Int = error("No tunnel for a server check")
             override fun readWIFIState(): WIFIState? = null
             override fun startDefaultInterfaceMonitor(l: InterfaceUpdateListener) = l.updateDefaultInterface(device.name, device.index, false, false)
             override fun closeDefaultInterfaceMonitor(l: InterfaceUpdateListener) {}
             override fun autoDetectInterfaceControl(fd: Int) {
-                check(mayServe() && net.defaultInterface?.network?.networkHandle == network && protect(fd))
+                check(mayServe() && checkedInterface() != null && protect(fd))
             }
+            override fun localDNSTransport() = LocalDns { if (mayServe()) checkedInterface()?.network else null }
         }
         val credentials = newProbe()
         val cache = File.createTempFile("check", ".db", cacheDir)
@@ -3421,7 +3423,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     override fun readWIFIState(): WIFIState? =
         synchronized(wifiLock) { WifiTrust.served(trusted, trustedNet, currentWifi())?.also { markerServed = true } }
             ?.let { WIFIState(it, "") }
-    override fun localDNSTransport() = LocalDns(net)
+    override fun localDNSTransport() = LocalDns { net.network }
     override fun sendNotification(n: io.nekohasekai.libbox.Notification) {}
     override fun cancelNotification(id: String, type: Int) {}
     override fun startNeighborMonitor(l: NeighborUpdateListener?) {}

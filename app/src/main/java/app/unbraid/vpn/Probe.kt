@@ -3,6 +3,7 @@ package app.unbraid.vpn
 import app.unbraid.data.Link
 import app.unbraid.data.Manual
 import app.unbraid.data.OvpnLink
+import app.unbraid.data.OvpnProfile
 import app.unbraid.data.OwnServer
 import app.unbraid.data.RelayLink
 import app.unbraid.data.Setup
@@ -50,13 +51,13 @@ object Probe {
     /** A second session would take the first one's place, even at another address of the same peer. */
     private fun WgPeer.sameKeys(other: WgPeer?) = other != null && privateKey == other.privateKey && publicKey == other.publicKey
 
+    private fun OvpnProfile.checkEndpoint() = runCatching { Manual.ovpnEndpoint(Compiler.CHECK, this) }.getOrNull()
+
     /** The same config can have been imported again under another name. */
     private fun OwnServer.matches(l: Link) = when (l) {
         is WgLink -> wg?.let { it.copy(name = l.peer.name, mtu = minOf(it.mtu, app.unbraid.data.MTU_MIN),
             junk = if (junkPackets && plainWireGuard) app.unbraid.data.JUNK_COUNT else it.junk) } == l.peer
-        is OvpnLink -> runCatching {
-            ovpn != null && Manual.ovpnEndpoint(Compiler.CHECK, ovpn) == Manual.ovpnEndpoint(Compiler.CHECK, l.profile)
-        }.getOrDefault(false)
+        is OvpnLink -> ovpn?.checkEndpoint()?.let { it == l.profile.checkEndpoint() } == true
         is SsLink -> ss?.copy(name = l.profile.name) == l.profile
         is RelayLink -> relay?.copy(name = l.profile.name) == l.profile
         else -> false
@@ -91,8 +92,8 @@ object Probe {
             if (used != null) report(s.id, used)
             used == null
         }
-        // Copies of one WireGuard peer can only be tried one at a time.
-        waiting.groupBy { s -> s.wg?.let { it.privateKey to it.publicKey } ?: s.id }.values.forEach { group ->
+        // Copies of one WireGuard peer or OpenVPN profile can only be tried one at a time.
+        waiting.groupBy { s -> s.wg?.let { it.privateKey to it.publicKey } ?: s.ovpn?.checkEndpoint() ?: s.id }.values.forEach { group ->
             launch {
                 for (s in group) gate.withPermit {
                     val text = try {

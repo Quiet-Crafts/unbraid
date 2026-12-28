@@ -302,12 +302,12 @@ internal class InterfacePush(private val current: () -> Pair<String, Int>) {
 private val dnsPool = Executors.newCachedThreadPool { Thread(it, "local-dns").apply { isDaemon = true } }
 
 /** sing-box "local" DNS: the system resolver, pinned to the underlying network so it never loops into the VPN. */
-class LocalDns(private val net: NetMonitor) : LocalDNSTransport {
+class LocalDns(private val network: () -> Network?) : LocalDNSTransport {
 
     override fun raw() = true
 
     override fun exchange(ctx: ExchangeContext, message: ByteArray) {
-        val n = net.network ?: error("no network")
+        val n = network() ?: error("no network")
         val done = CountDownLatch(1)
         val signal = CancellationSignal()
         ctx.onCancel { signal.cancel(); done.countDown() }

@@ -609,8 +609,63 @@ class HealthTest {
         assertEquals(listOf("– The mtu option on a fragment line isn't supported."), answers)
     }
 
+    private fun checkProfile(host: String): OvpnProfile {
+        val config = """
+        client
+        dev tun
+        remote $host 1194
+        remote-cert-tls server
+        <ca>
+        -----BEGIN CERTIFICATE-----
+        AAAA
+        -----END CERTIFICATE-----
+        </ca>
+    """.trimIndent()
+        return OvpnProfile("Check", config)
+    }
+
+    @Test fun openVpnCopiesAreCheckedOneAtATime() = runBlocking {
+        val profile = checkProfile("vpn.example")
+        val first = OwnServer("first", ovpn = profile)
+        val copy = OwnServer("copy", ovpn = profile.copy(name = "Copy", config = profile.config + "\n# copy"))
+        var active = false
+        val answers = mutableMapOf<String, String>()
+        Probe.checkServers(listOf(first, copy), installed(setup), {
+            assertFalse(active)
+            active = true
+            kotlinx.coroutines.yield()
+            active = false
+            84L
+        }) { id, result -> answers[id] = result.text }
+        assertEquals(mapOf(first.id to "✓ Works, 84 ms", copy.id to "✓ Works, 84 ms"), answers)
+    }
+
+    @Test fun differentOpenVpnServersAreCheckedTogether() = runBlocking {
+        val servers = (1..2).map { OwnServer(it.toString(), ovpn = checkProfile("vpn$it.example")) }
+        var active = 0
+        var peak = 0
+        Probe.checkServers(servers, installed(setup), {
+            active++
+            peak = maxOf(peak, active)
+            kotlinx.coroutines.yield()
+            active--
+            84L
+        }) { _, result -> assertEquals("✓ Works, 84 ms", result.text) }
+        assertEquals(2, peak)
+    }
+
+    @Test fun aBrokenOpenVpnConfigStillGetsItsCheckResult() = runBlocking {
+        val broken = OwnServer("broken", ovpn = OvpnProfile("Broken", "client\ndev tun"))
+        val answers = mutableMapOf<String, String>()
+        Probe.checkServers(listOf(broken), installed(setup), {
+            Manual.ovpnEndpoint(Compiler.CHECK, checkNotNull(it.ovpn))
+            84L
+        }) { id, result -> answers[id] = result.text }
+        assertEquals(mapOf(broken.id to "– Couldn't start OpenVPN"), answers)
+    }
+
     @Test fun serverChecksReportAnswersSeparatelyAndKeepErrorsPrivate() = runBlocking {
-        val servers = (1..20).map { spare.copy(id = it.toString()) }
+        val servers = (1..20).map { OwnServer(it.toString(), ovpn = checkProfile("vpn$it.example")) }
         var active = 0
         var peak = 0
         val answers = mutableMapOf<String, String>()
