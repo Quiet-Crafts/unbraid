@@ -17,6 +17,7 @@ import app.unbraid.data.Socks5Link
 import app.unbraid.data.RelayLink
 import app.unbraid.data.RelayProfile
 import app.unbraid.data.SsLink
+import app.unbraid.data.SsProfile
 import app.unbraid.data.TsLink
 import app.unbraid.data.NbLink
 import app.unbraid.data.validWgKey
@@ -1429,6 +1430,16 @@ object Compiler {
         !app.unbraid.data.Addr.linkServer(n) || h.tailscale && h.tsSuffixAllowed?.let { Sites.under(n, it) } == true || nbAnswers(h, n) || DnsRules.all(s).any { DnsRules.covers(it, n) }
     }
     const val PRIVATE_SERVER = "its server is in your private network, which a server link can't reach"
+
+    /**
+     * Why the server of a link can't be used in [s], or null. A Shadowsocks server may keep a name that a name rule answers:
+     * home servers were saved that way before links had this check.
+     */
+    fun linkProblem(s: Setup, relay: RelayProfile?, ss: SsProfile?): String? = when {
+        relay != null -> PRIVATE_SERVER.takeIf { privateServer(s, relay.server) }
+        ss != null -> app.unbraid.data.Addr.LINK_SERVER.takeIf { !app.unbraid.data.Addr.linkServer(ss.server) }
+        else -> null
+    }
 
     /** Name endings the local network answers while it bypasses the VPN, before any website rule ([Sites.off]). */
     val LOCAL_NAMES = listOf("local", "lan", "home.arpa", "fritz.box")

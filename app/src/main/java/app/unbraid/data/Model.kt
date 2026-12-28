@@ -687,7 +687,7 @@ data class Setup(
         if (id == null || id == r.own || r.own == null || !r.imported || r.socks5 != null || r.meshExit) return null
         val s = servers.firstOrNull { it.id == id && !it.keyless && it.socks5 == null } ?: return null
         if (s.ss?.let(Manual::ssModeProblem) != null || s.ovpn?.let(Manual::ovpnProblem) != null ||
-            s.relay != null && app.unbraid.vpn.Compiler.privateServer(this, s.relay.server)) return null
+            app.unbraid.vpn.Compiler.linkProblem(this, s.relay, s.ss) != null) return null
         val next = r.through(s)
         if (!next.imported || viaProblem(next) != null) return null
         // Checked last and beside the other routes' spares too, so it never takes a tunnel another route is on or may move to.

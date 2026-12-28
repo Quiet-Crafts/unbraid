@@ -1255,6 +1255,35 @@ class LinkPickerTest {
         assertNull(backup.copy(home = home).spareRoute(main))
     }
 
+    @Test fun aSavedShadowsocksServerOnThisPhoneOrATailnetIsRefusedAsMainSpareAndInACheck() = kotlinx.coroutines.runBlocking {
+        fun ss(host: String) = app.unbraid.data.SsProfile("Mock", host, 443, "aes-256-gcm", "mockpass")
+        for (host in listOf("127.0.0.1", "localhost.", "100.64.0.1", "nas.tail1234.ts.net")) {
+            val own = OwnServer("a", ss = ss(host))
+            // A setup saved or backed up before this check still loads; only the route is stopped.
+            val saved = Setup(routes = listOf(Route("r", own = "a", ss = own.ss)), servers = listOf(own), defaultRoute = DIRECT, apps = mapOf("org.example" to "r"))
+            val s = app.unbraid.data.Backup.read(app.unbraid.data.Backup.export(saved, "3.9.3", 0)).setup
+            assertEquals(host, s.servers.single().ss?.server)
+            val picked = pickOwn(s)
+            assertTrue(host, picked.links.isEmpty())
+            assertTrue(picked.blocked.getValue("r").message!!.contains("this phone's own address or a tailnet address"))
+            assertNull(pair.copy(servers = listOf(pair.servers.first(), OwnServer(spare.id, ss = ss(host)))).spareRoute(main))
+            val answers = mutableListOf<String>()
+            app.unbraid.vpn.Probe.checkServers(listOf(own), Compiler.Input(pair, emptyMap(), "app.unbraid", true, "", ""), { error("Not asked") }) { _, r -> answers += r.text }
+            assertEquals(listOf("– A server link can't use this phone's own address or a tailnet address"), answers)
+        }
+    }
+
+    @Test fun aSavedShadowsocksServerAtHomeKeepsWorking() {
+        val rule = app.unbraid.data.DnsRule("corp.example", "192.168.1.1", "ts")
+        for (host in listOf("192.168.1.9", "nas.corp.example", "nas.lan", "relay.example")) {
+            val ss = app.unbraid.data.SsProfile("Mock", host, 443, "aes-256-gcm", "mockpass")
+            val s = Setup(routes = listOf(Route("r", own = "a", ss = ss)), servers = listOf(OwnServer("a", ss = ss)), defaultRoute = DIRECT,
+                apps = mapOf("org.example" to "r"), prefs = app.unbraid.data.Prefs(dnsRules = listOf(rule)))
+            assertTrue(host, "r" in pickOwn(s).links)
+            assertEquals(spare.id, pair.copy(prefs = s.prefs, servers = listOf(pair.servers.first(), OwnServer(spare.id, ss = ss))).spareRoute(main)?.own)
+        }
+    }
+
     @Test fun aSpareNeverTakesAnotherRoutesTunnelInEitherOrder() {
         val first = pickOwn().links.getValue("r")
         val peer = wg.copy(name = "Second", publicKey = "another")

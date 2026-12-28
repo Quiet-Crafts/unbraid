@@ -26,19 +26,25 @@ object Addr {
 
     private val LAN = listOf("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16").map { Compiler.ipv4(it)!! }
 
+    /** An address in the short, octal or hexadecimal forms some resolvers still read: "127.1", "0x7f000001". */
+    private val NUMBERS = Regex("(\\d+|0x[0-9a-f]*)(\\.(\\d+|0x[0-9a-f]*)){0,3}")
+
+    const val LINK_SERVER = "A server link can't use this phone's own address or a tailnet address"
+
     /**
      * Whether a server link may name [host]: a server on the internet or in the local network. Never this phone, whose
      * local proxies are used only after their app was checked, and never a tailnet: the phone's own DNS and network would be
      * asked for it, outside the tailnet.
      */
     fun linkServer(host: String): Boolean {
-        val h = host.lowercase().trimEnd('.')
+        // Read as the resolver would: letters of another alphabet can stand for "localhost", and "127.1" is an address.
+        val h = runCatching { java.net.IDN.toASCII(host) }.getOrDefault(host).lowercase().trimEnd('.')
         if (':' in h) {
             val a = runCatching { java.net.InetAddress.getByName(h) }.getOrNull() ?: return false // a literal, nothing is looked up
             if (a is java.net.Inet4Address) return linkServer(a.hostAddress!!)
             return !a.isLoopbackAddress && !a.isAnyLocalAddress && !a.isLinkLocalAddress && !a.isMulticastAddress && !a.hostAddress!!.startsWith("fd7a:115c:a1e0:")
         }
-        val (a, _) = Compiler.ipv4(h) ?: return listOf("localhost", "ts.net").none { Sites.under(h, it) }
+        val (a, _) = Compiler.ipv4(h) ?: return h.isNotEmpty() && !NUMBERS.matches(h) && listOf("localhost", "ts.net").none { Sites.under(h, it) }
         return server(h) || LAN.any { (b, m) -> (a xor b) shr (32 - m) == 0L }
     }
 

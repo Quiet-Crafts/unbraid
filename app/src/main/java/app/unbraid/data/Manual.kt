@@ -593,7 +593,9 @@ object Manual {
     fun parseSs(link: String, name: String = ""): SsProfile = readSs(link.removePrefix("\uFEFF"), name).let { p ->
         ssModeProblem(p)?.let { throw IllegalArgumentException(it) }
         // The form a shared link can carry: "münchen.example" is xn--mnchen-3ya.example.
-        if (p.server.all { it.code < 128 }) p else p.copy(server = runCatching { java.net.IDN.toASCII(p.server) }.getOrDefault(p.server))
+        val host = if (p.server.all { it.code < 128 }) p.server else runCatching { java.net.IDN.toASCII(p.server) }.getOrDefault(p.server)
+        require(Addr.linkServer(host)) { Addr.LINK_SERVER }
+        p.copy(server = host)
     }
 
     private val LINK = Regex("(?i)(?<!https?)://")
@@ -1262,7 +1264,7 @@ object Manual {
         require(p.protocol in RELAY_KINDS) { "Unsupported server link" }
         require(p.ports == null || hysteria) { "Only Hysteria2 supports port hopping" }
         WgConf.checkEndpoint(if (':' in p.server) "[${p.server}]:${p.port}" else "${p.server}:${p.port}")
-        require(Addr.linkServer(p.server)) { "A server link can't use this phone's own address or a tailnet address" }
+        require(Addr.linkServer(p.server)) { Addr.LINK_SERVER }
         val opts = p.options.toMutableMap()
         require(opts.entries.sumOf { it.key.length + it.value.length } <= MAX_LINK) { "That server link is too long" }
         put("type", p.protocol)

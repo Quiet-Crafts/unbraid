@@ -47,6 +47,28 @@ class AddrTest {
             assertTrue(h, runCatching { link(h) }.exceptionOrNull() is IllegalArgumentException)
     }
 
+    @Test fun aShadowsocksLinkToThisPhoneOrATailnetIsRefusedOnImport() {
+        val own = listOf("127.0.0.1", "127.8.9.1", "127.1", "2130706433", "0x7f.0.0.1", "0.0.0.0", "localhost", "LOCALHOST.", "localhost.", "a.localhost", "[::1]",
+            "[::ffff:127.0.0.1]", "100.64.0.1", "[fd7a:115c:a1e0::1]", "nas.tail1234.ts.net", "nas.tail1234.ts.net.",
+            "\uFF4C\uFF4F\uFF43\uFF41\uFF4C\uFF48\uFF4F\uFF53\uFF54", "nas.tail1234.\uFF54\uFF53.net", "\uFF11\uFF12\uFF17.0.0.1")
+        fun link(host: String) = "ss://aes-256-gcm:mockpass@$host:443"
+        for (h in own) {
+            val e = runCatching { app.unbraid.data.Manual.parseSs(link(h)) }.exceptionOrNull()
+            assertTrue("$h: $e", e is IllegalArgumentException)
+        }
+        assertEquals("A server link can't use this phone's own address or a tailnet address",
+            runCatching { app.unbraid.data.Manual.parseSs(link("127.0.0.1")) }.exceptionOrNull()?.message)
+        val rows = app.unbraid.data.Manual.parseServers(link("relay.example") + "\n" + link("localhost"), emptyList())
+        assertEquals(listOf(null, "A server link can't use this phone's own address or a tailnet address"), rows.map { it.problem })
+    }
+
+    @Test fun aShadowsocksLinkToAnOrdinaryOrHomeServerIsRead() {
+        for (h in listOf("192.168.1.9", "10.0.0.2", "nas.lan", "ss.home.example", "relay.example", "203.0.113.7", "1.example", "nas.123", "relay.0xabc"))
+            assertEquals(h, app.unbraid.data.Manual.parseSs("ss://aes-256-gcm:mockpass@$h:443").server)
+        val plugin = app.unbraid.data.Manual.parseSs("ss://aes-256-gcm:mockpass@relay.example:443/?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dwww.example.com")
+        assertEquals("obfs-local", plugin.plugin)
+    }
+
     @Test fun assignedAddresses() {
         assertEquals("10.68.1.2", Addr.assigned("10.68.1.2/32"))
         assertEquals("172.16.1.2", Addr.assigned("172.16.1.2"))

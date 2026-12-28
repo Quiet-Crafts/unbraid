@@ -159,14 +159,14 @@ object LinkPicker {
     private fun ofPin(r: Route, l: Link) = r.loc.pinned == null || pinKey(r.loc.provider, l.server) == pinKey(r.loc.provider, r.loc.pinned)
 
     private fun ownLink(setup: Setup, r: Route, spare: String? = null): Link = when {
+        Compiler.linkProblem(setup, r.relay, r.ss) != null -> throw AuthException("${r.name}: ${Compiler.linkProblem(setup, r.relay, r.ss)}")
         r.wg != null -> {
             val junk = setup.servers.any { it.id == r.own && it.junkPackets && it.plainWireGuard && it.wg == r.wg }
             val peer = if (junk) r.wg.copy(junk = app.unbraid.data.JUNK_COUNT) else r.wg
             WgLink(Server(peer.label, peer.endpoint.substringBeforeLast(':'), "", peer.publicKey, 0, spare = spare), peer)
         }
         r.ovpn != null -> OvpnLink(Server(r.name, r.name, "", "", 0, spare = spare), r.ovpn)
-        r.relay != null -> if (Compiler.privateServer(setup, r.relay.server)) throw AuthException("${r.name}: ${Compiler.PRIVATE_SERVER}")
-            else RelayLink(Server(r.relay.kind, r.relay.server, r.relay.server, "", 0, spare = spare), r.relay)
+        r.relay != null -> RelayLink(Server(r.relay.kind, r.relay.server, r.relay.server, "", 0, spare = spare), r.relay)
         r.ss != null -> {
             Manual.ssModeProblem(r.ss)?.let { throw AuthException(it) }
             SsLink(Server(r.name, r.ss.server, r.ss.server, "", 0, spare = spare), r.ss)
