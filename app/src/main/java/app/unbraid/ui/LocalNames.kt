@@ -474,12 +474,13 @@ internal val NAMES_INFO = Info("Local names", "What a name does", "Add names tha
     listOf("Names like printer.lan are then answered at home."))
 
 /** With Android's Private DNS on, names are looked up there: said on Routes, in Protection and in Local names. */
-internal const val PRIVATE_DNS = "Private DNS bypasses website rules. Set it to Automatic"
-internal fun privateDnsInfo(host: String) = Info("Protection", "Private DNS is on", "Android uses $host for name lookups across all apps.", listOf(
+internal const val PRIVATE_DNS = "Private DNS bypasses routes' DNS and website rules. Set it to Automatic"
+internal val PRIVATE_DNS_EFFECTS = listOf(
     "Routes' DNS, website routes and website blocks don't apply.",
     "Blocked apps can still look names up, though not connect.",
-    "Set Private DNS to Automatic in Android settings.",
-), "private-dns-vpn-android")
+)
+internal fun privateDnsInfo(host: String) = Info("Protection", "Private DNS is on", "Android uses $host for name lookups across all apps.",
+    PRIVATE_DNS_EFFECTS + "Set Private DNS to Automatic in Android settings.", "private-dns-vpn-android")
 
 @Composable
 internal fun PrivateDnsNote(host: String, modifier: Modifier = Modifier) =

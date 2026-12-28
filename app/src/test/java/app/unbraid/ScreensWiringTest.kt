@@ -221,7 +221,7 @@ class ScreensWiringTest {
     @Test fun privateDnsIsWarnedAboutInThreePlaces() {
         for (file in listOf("RoutesScreen", "SettingsScreen", "LocalNames")) assertTrue(file, "PrivateDnsNote(" in src("ui/$file.kt"))
         val names = src("ui/LocalNames.kt")
-        assertTrue("\"Private DNS bypasses website rules. Set it to Automatic\"" in names)
+        assertTrue("\"Private DNS bypasses routes' DNS and website rules. Set it to Automatic\"" in names)
         assertTrue("InfoNote(PRIVATE_DNS, privateDnsInfo(host), modifier.padding(start = 24.dp, end = Gutter), warn = true)" in names)
     }
 

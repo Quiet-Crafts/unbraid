@@ -689,6 +689,7 @@ class ScreenTextTest {
         for (fact in listOf("Without blocking, apps can use your normal connection", "before you first connect", "is paused", "if unbraid stops", "including Direct apps, loses internet whenever unbraid is paused or off",
             "Direct apps stay in unbraid", "Website and local rules can override Direct", "can only open their page")) assertTrue(fact, fact in all)
         assertTrue("Devices on your hotspot" in app.unbraid.ui.SCOPE_INFO.points.single())
+        assertTrue("InfoNote(\"Not for Private Space, work apps or hotspot devices\", SCOPE_INFO)" in java.io.File("src/main/java/app/unbraid/ui/SettingsScreen.kt").readText())
     }
 
     /** "From your tailnet" texts say what happens without dashes. */
@@ -728,7 +729,9 @@ class ShortNotesTest {
         holds(DIRECT_DNS_INFO, "phone's DNS", "stay in unbraid if Android blocking is on")
         holds(SEEN_INFO, "can see a VPN is on", "banking and streaming apps refuse")
         holds(KEPT_IN_INFO, "every app in this profile passes through unbraid")
-        holds(otherDnsInfo("dns.example"), "dns.example", "applies to every app", "skip their routes' DNS", "copy it")
+        holds(otherDnsInfo("dns.example"), "dns.example", "applies to every app", "copy it")
+        // Turned on for the other apps, it does all that the warning about it says.
+        assertTrue(otherDnsInfo("h").points.containsAll(privateDnsInfo("h").points.dropLast(1)))
         holds(privateDnsInfo("dns.example"), "Android uses dns.example for name lookups across all apps", "website routes and website blocks don't apply",
             "Blocked apps can still look names up, though not connect", "Automatic")
         val page = src("ui/SettingsScreen.kt").substringAfter("p == \"dns\" -> ").substringBefore("p == \"stats\" -> ")

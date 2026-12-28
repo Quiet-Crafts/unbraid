@@ -197,10 +197,8 @@ internal val DIRECT_DNS_INFO = Info("Protection", "Direct apps outside $APP", "T
 internal val SEEN_INFO = Info("Protection", "Apps notice the VPN", "Apps that pass through $APP can see a VPN is on.",
     listOf("Some banking and streaming apps refuse to work then."))
 internal val KEPT_IN_INFO = Info("Protection", "Android blocking is on", "Block connections without VPN is on, so every app in this profile passes through $APP.")
-internal fun otherDnsInfo(host: String) = Info("Protection", "Private DNS for other apps", "Android can send apps outside $APP to $host.", listOf(
-    "It then applies to every app, and apps on routes skip their routes' DNS.",
-    "Tap the row to copy it and open Android settings.",
-), "private-dns-vpn-android")
+internal fun otherDnsInfo(host: String) = Info("Protection", "Private DNS for other apps", "Android can send apps outside $APP to $host. It then applies to every app.",
+    PRIVATE_DNS_EFFECTS + "Tap the row to copy it and open Android settings.", "private-dns-vpn-android")
 
 internal val EXITS_INFO = Info("Providers & servers", "Where exit nodes are", "Tailscale and NetBird exit nodes are on their own pages in Settings.")
 internal val BACKUP_INFO = Info("Backup and restore", "What a backup holds", "Your setup, in a file locked with a passphrase you choose.", listOf(
@@ -1122,7 +1120,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         Text(if (setup.usesProxy) "Android blocking stops local proxy routes" else "Set in Android", style = Type.body.copy(fontWeight = FontWeight.Normal), color = Ink.text)
                         FlagRow(Icons.power, "Always-on VPN", "Starts with the phone", vpn.alwaysOn.takeIf { running })
                         FlagRow(Icons.block, "Block connections without VPN", "If on: no internet without $APP", vpn.lockdown.takeIf { running })
-                        InfoNote("Not for Private Space or work apps", SCOPE_INFO)
+                        InfoNote("Not for Private Space, work apps or hotspot devices", SCOPE_INFO)
                         Primary("Open Android VPN settings", vpnSettings)
                     }
                 }
