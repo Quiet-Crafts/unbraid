@@ -419,8 +419,8 @@ pinned one. Server lists come from each provider's public API where there is one
 
 ## Build
 
-You need JDK 17 or newer, Android SDK 37, NDK 28 and Go 1.26 (Go fetches the exact toolchain itself through
-`GOTOOLCHAIN`).
+You need JDK 21, Android SDK platforms 36 and 37, NDK 28.2.13676358 and Go 1.26 (Go fetches the exact toolchain itself
+through `GOTOOLCHAIN`). `tools/build-libbox.sh --check` stops unless your engine is byte for byte the committed one.
 
 ```bash
 tools/build-libbox.sh                 # builds app/libs/libbox.aar from sing-box v1.14.7 with the patches in tools/

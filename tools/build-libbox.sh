@@ -1,8 +1,16 @@
 #!/bin/bash
 # Reproducible build of app/libs/libbox.aar (sing-box v1.14.7, arm64, unbraid patches applied).
+# With --check it installs the engine only if it is the committed one (libbox.aar.sha256), and never writes the checksum.
 set -euo pipefail
+export LC_ALL=C # one sort order on every host
+CHECK=${1-}
+case "$#$CHECK" in 0 | 1--check) ;; *) echo "usage: build-libbox.sh [--check]"; exit 1 ;; esac
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WORK=${WORK:-$HOME/.cache/unbraid-libbox}
+if [ "$CHECK" ]; then # read before any downloaded code runs
+  want=$(cut -d' ' -f1 "$ROOT/app/libs/libbox.aar.sha256")
+  [[ $want =~ ^[0-9a-f]{64}$ ]] || { echo "app/libs/libbox.aar.sha256 holds no checksum"; exit 1; }
+fi
 mkdir -p "$WORK" && cd "$WORK"
 [ -d sing-box ] || git clone -q --depth 1 --branch v1.14.7 https://github.com/SagerNet/sing-box.git
 cd sing-box
@@ -47,6 +55,7 @@ patch_dependency() {
 }
 # Files ignored by an upstream module can survive the ordinary checkout clean.
 git clean -qfdx -- .unbraid-src
+go mod verify # the downloaded sources, before they are patched
 patch_dependency github.com/sagernet/sing-tun sing-tun
 patch_dependency github.com/sagernet/gvisor gvisor
 patch_dependency github.com/sagernet/wireguard-go wireguard-go
@@ -79,11 +88,17 @@ PY
 go mod edit -replace github.com/netbirdio/netbird=../netbird \
   -replace github.com/mailru/easyjson=github.com/netbirdio/easyjson@v0.9.0
 go get github.com/netbirdio/netbird@v0.86.0 github.com/libdns/route53@v1.6.3
+go mod verify # NetBird's too
 # NetBird's own fork of wireguard-go, apart from sing-box's.
 patch_dependency github.com/netbirdio/wireguard-go netbird-wireguard-go
 export ANDROID_HOME=${ANDROID_HOME:-$HOME/Library/Android/sdk} ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$HOME/Library/Android/sdk/ndk/28.2.13676358}
 # gomobile needs a JDK; Android Studio ships one.
 export JAVA_HOME=${JAVA_HOME:-"/Applications/Android Studio.app/Contents/jbr/Contents/Home"}
+export PATH="$JAVA_HOME/bin:$PATH" # gomobile runs the javac it finds there
+# These shape the engine too, and gomobile takes whatever it finds (the highest android-N platform).
+grep -Fqx 'Pkg.Revision = 28.2.13676358' "$ANDROID_NDK_HOME/source.properties" || { echo "$ANDROID_NDK_HOME is not NDK 28.2.13676358"; exit 1; }
+[ "$(ls "$ANDROID_HOME/platforms" | sed -n 's/^android-\([0-9]*\)$/\1/p' | sort -n | tail -1)" = 36 ] || { echo "android-36 must be the highest whole-numbered platform in $ANDROID_HOME"; exit 1; }
+[[ $(javac -version 2>&1) = "javac 21."* ]] || { echo "$JAVA_HOME is not a JDK 21"; exit 1; }
 go install github.com/sagernet/gomobile/cmd/gomobile@v0.1.13 github.com/sagernet/gomobile/cmd/gobind@v0.1.13
 for h in gomobile gobind; do
   go version -m "$BIN/$h" | grep -q "mod[[:space:]]*github.com/sagernet/gomobile[[:space:]]*v0.1.13" || { echo "$h in $BIN is not v0.1.13"; exit 1; }
@@ -139,7 +154,11 @@ grep -q ": $GOTOOLCHAIN$" <<<"$built" || { echo "libbox was not built with $GOTO
 for m in $BUMPS; do
   grep -qF "$(printf 'dep\t%s\t%s\t' "${m%@*}" "${m#*@}")" <<<"$built" || { echo "libbox does not hold $m"; exit 1; }
 done
+if [ "$CHECK" ]; then
+  got=$(shasum -a 256 "$OUT" | cut -d' ' -f1)
+  [ "$got" = "$want" ] || { echo "the engine built here ($got, left in $OUT) is not the committed one ($want)"; exit 1; }
+fi
 mv "$OUT" "$ROOT/app/libs/libbox.aar"
 # The app build checks this: commit it with the change that needs the new engine.
-(cd "$ROOT/app/libs" && shasum -a 256 libbox.aar > libbox.aar.sha256)
+[ "$CHECK" ] || (cd "$ROOT/app/libs" && shasum -a 256 libbox.aar > libbox.aar.sha256)
 "$ROOT/tools/notices.sh"
