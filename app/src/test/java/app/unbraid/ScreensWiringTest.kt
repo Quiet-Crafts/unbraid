@@ -97,6 +97,15 @@ class ScreensWiringTest {
         assertTrue("siteUndo.value = null" in restored)
     }
 
+    /** Every ⓘ opens the same sheet with one button, stays open over a rotation and is read by its title. */
+    @Test fun everyInfoButtonOpensTheSameSheet() {
+        val file = src("ui/InfoNote.kt")
+        assertTrue("rememberSaveable(info.title)" in file)
+        assertTrue("InfoSheet(Icons.info, info.page, info.title, \"Close\", close, close, later = null)" in file)
+        assertEquals(1, Regex("InfoButtonSheet\\(info\\) ").findAll(file).count())
+        assertTrue("IconTap(Icons.info, info.title, infoSheet(info)" in file)
+    }
+
     @Test fun rotatingKeepsTheProtonQuestionButNotWhatWasTyped() {
         val dialog = src("ui/ProtonDirectDialog.kt")
         for (field in listOf("username", "password", "code")) assertTrue(dialog.contains("var $field by remember {"))
