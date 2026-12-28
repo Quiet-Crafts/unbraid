@@ -771,7 +771,7 @@ class ShortNotesTest {
         holds(COUNT_INFO, "passes through unbraid", "unless connections without VPN are blocked or they pass through for the Protection filter", "follow a Direct default route are counted", "Flows")
         holds(FASTEST_INFO, "fastest speed test in this period", "measured apart")
         holds(TEST_INFO, "M-Lab", "in the route's country, or a nearby one", "Ten seconds each way, with real data")
-        holds(TOGETHER_INFO, "finds a test server for every route", "all upload together: ten seconds each", "At most 10 routes", "VPN restarts for a moment before and after")
+        holds(TOGETHER_INFO, "finds a test server for every route", "all upload together: ten seconds each", "At most 10 routes", "not in use yet connects just for the test", "the VPN then restarts for a moment before and after")
         holds(CARRIER_INFO, "real address of your carrier's server", "already recognises most carriers", "stops working with unbraid on", "ePDG")
         holds(NORD_INFO, "10 connections per account", "each active location uses one")
         holds(EARLIER_INFO, "offline until you sign in again or choose other routes")
