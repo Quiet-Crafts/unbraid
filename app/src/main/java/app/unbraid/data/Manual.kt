@@ -1187,7 +1187,7 @@ object Manual {
     private fun relayName(raw: String, credential: String, fallback: String, options: Map<String, String>): String {
         val name = plain(raw)
         if ("://" in name || nameHolds(name, relaySecrets(credential, options))) return fallback
-        return cleanName(name, 40).ifEmpty { fallback }
+        return cleanName(name.replace("\uFFFD", ""), 40).ifEmpty { fallback } // a letter in another encoding: not shareable
     }
 
     // Drop panel defaults only after checking for repeated keys.

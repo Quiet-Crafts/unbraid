@@ -374,6 +374,12 @@ class ManualTest {
         }
     }
 
+    @Test fun aVmessNameInAnotherEncodingIsKeptWithoutItsBrokenLetterAndShares() {
+        val p = Manual.parseRelay("vmess://11111111-2222-3333-4444-555555555555@example.com:443?security=tls&type=ws#Caf%E9")
+        assertEquals("Caf", p.name)
+        assertEquals(p, Manual.parseRelay(Manual.serverLink(OwnServer("s1", relay = p))))
+    }
+
     @Test fun serverLinksKeepGoodLinesAndExplainBadOnesByLineNumber() {
         val good = "$vless&security=tls#Office"
         val bad = "$vless&security=tls&allowInsecure=private-value#private-name"

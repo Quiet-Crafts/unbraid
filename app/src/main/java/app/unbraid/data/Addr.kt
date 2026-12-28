@@ -44,7 +44,7 @@ object Addr {
             if (a is java.net.Inet4Address) return linkServer(a.hostAddress!!)
             return !a.isLoopbackAddress && !a.isAnyLocalAddress && !a.isLinkLocalAddress && !a.isMulticastAddress && !a.hostAddress!!.startsWith("fd7a:115c:a1e0:")
         }
-        val (a, _) = Compiler.ipv4(h) ?: return h.isNotEmpty() && !NUMBERS.matches(h) && listOf("localhost", "ts.net").none { Sites.under(h, it) }
+        val (a, _) = Compiler.ipv4(h) ?: return h.isNotEmpty() && !NUMBERS.matches(h) && listOf("localhost", "ip6-localhost", "ts.net").none { Sites.under(h, it) }
         return server(h) || LAN.any { (b, m) -> (a xor b) shr (32 - m) == 0L }
     }
 

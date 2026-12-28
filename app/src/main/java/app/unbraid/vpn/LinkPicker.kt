@@ -517,15 +517,17 @@ object LinkPicker {
         return withViaExits(routes, broken)
     }
 
-    /** Routes on a spare that the saved setup no longer gives them, and exits through any of those routes. */
+    /**
+     * Routes on a spare that the saved setup no longer gives them, and exits through any of those routes. Also routes no
+     * longer in use or gone: a failed change can bring back what ran, and never on a server that was removed.
+     */
     fun withdrawnSpares(saved: Setup, links: Map<String, Link>): Set<String> {
-        if (links.values.none { it.server.spare != null }) return emptySet()
-        val routes = saved.activeRoutes
-        val broken = routes.mapNotNullTo(HashSet()) { r ->
-            val spare = links[r.id]?.server?.spare ?: return@mapNotNullTo null
-            r.id.takeIf { r.own != spare && (r.spare != spare || saved.spareRoute(r) == null) }
+        val broken = links.entries.mapNotNullTo(HashSet()) { (id, link) ->
+            val spare = link.server.spare ?: return@mapNotNullTo null
+            val r = saved.route(id)
+            id.takeIf { if (r == null) saved.servers.none { it.id == spare } else r.own != spare && (r.spare != spare || saved.spareRoute(r) == null) }
         }
-        return withViaExits(routes, broken)
+        return withViaExits(saved.routes, broken)
     }
 
     private fun withViaExits(routes: List<Route>, ids: Set<String>): Set<String> =

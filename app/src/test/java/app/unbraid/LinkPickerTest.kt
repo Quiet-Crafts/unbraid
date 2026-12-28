@@ -1256,6 +1256,17 @@ class LinkPickerTest {
         assertEquals(setOf(main.id), LinkPicker.withdrawnSpares(clash, onWireGuard))
     }
 
+    @Test fun aRemovedSpareIsWithdrawnAlsoFromARouteNoLongerInUse() {
+        val live = mapOf(main.id to LinkPicker.retryOwn(pair, main.id, pickOwn().links.getValue(main.id))!!)
+        val unused = pair.copy(routes = pair.routes + Route("other", wg = wg), defaultRoute = "other", apps = emptyMap())
+        assertFalse(unused.activeRoutes.any { it.id == main.id })
+        assertTrue(LinkPicker.withdrawnSpares(unused, live).isEmpty())
+        assertEquals(setOf(main.id), LinkPicker.withdrawnSpares(unused.withoutServer(spare.id), live))
+        val gone = unused.copy(routes = unused.routes.filter { it.id != main.id })
+        assertTrue(LinkPicker.withdrawnSpares(gone, live).isEmpty())
+        assertEquals(setOf(main.id), LinkPicker.withdrawnSpares(gone.withoutServer(spare.id), live))
+    }
+
     @Test fun aRunningSpareIsKeptIfStillOfferedOrNowTheMain() {
         val first = pickOwn().links
         val live = mapOf(main.id to LinkPicker.retryOwn(pair, main.id, first.getValue(main.id))!!)

@@ -34,7 +34,7 @@ class AddrTest {
     @Test fun aServerLinkMayNameTheInternetOrTheLocalNetworkOnly() {
         for (h in listOf("1.2.3.4", "192.168.1.9", "10.0.0.9", "172.16.0.1", "relay.example", "nas.lan", "localhost.example", "2001:db8::1", "fd00::1", "myts.net"))
             assertTrue(h, Addr.linkServer(h))
-        for (h in listOf("127.0.0.1", "127.8.9.1", "0.0.0.0", "169.254.1.1", "224.0.0.1", "255.255.255.255", "100.64.0.1", "100.127.1.1", "localhost", "LOCALHOST.",
+        for (h in listOf("127.0.0.1", "127.8.9.1", "0.0.0.0", "169.254.1.1", "224.0.0.1", "255.255.255.255", "100.64.0.1", "100.127.1.1", "localhost", "ip6-localhost", "LOCALHOST.",
             "a.localhost", "nas.tail1234.ts.net", "Nas.Tail1234.TS.net.", "::1", "0:0:0:0:0:0:0:1", "::", "fe80::1", "ff02::1", "::ffff:127.0.0.1", "fd7a:115c:a1e0::1"))
             assertFalse(h, Addr.linkServer(h))
     }
