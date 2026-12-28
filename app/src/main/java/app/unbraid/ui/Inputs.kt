@@ -21,14 +21,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BasicAlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -38,6 +43,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import app.unbraid.APP
@@ -348,19 +354,38 @@ internal fun AboveKeyboard() {
 fun Prompt(
     title: String, confirm: String, onConfirm: () -> Unit, onDismiss: () -> Unit,
     enabled: Boolean = true, danger: Boolean = false, secure: Boolean = false, content: @Composable ColumnScope.() -> Unit,
-) = AlertDialog(
-    onDismissRequest = onDismiss, containerColor = Ink.surface, textContentColor = Ink.dim,
-    properties = DialogProperties(securePolicy = if (secure) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit),
-    text = {
+) = FormDialog(
+    onDismiss, { Secondary(confirm, onConfirm, color = if (!enabled) Ink.faint else if (danger) Ink.bad else Ink.accent, enabled = enabled) },
+    { Secondary("Cancel", onDismiss, color = Ink.dim) }, secure,
+) {
+    Text(title, style = Type.title, color = Ink.text)
+    content()
+}
+
+/**
+ * The dialog under every question and form. In a low, wide window (a phone on its side) the buttons go beside the content: under
+ * it, with the keyboard open, they and the dialog's own margins left no room for the field. Decided by the window alone,
+ * since a layout that changed when the keyboard opens would drop the focus and close it again.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun FormDialog(onDismiss: () -> Unit, confirm: @Composable () -> Unit, dismiss: @Composable () -> Unit, secure: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    val low = LocalConfiguration.current.run { screenHeightDp < 480 && screenWidthDp >= 600 }
+    val properties = DialogProperties(securePolicy = if (secure) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit, usePlatformDefaultWidth = !low)
+    val body = @Composable { modifier: Modifier ->
         AboveKeyboard()
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, style = Type.title, color = Ink.text)
-            content()
+        Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+    }
+    if (low) BasicAlertDialog(onDismiss, Modifier.padding(horizontal = 24.dp).widthIn(max = 640.dp), properties) {
+        Surface(shape = RoundedCornerShape(28.dp), color = Ink.surface, contentColor = Ink.dim) {
+            Row(Modifier.padding(start = 24.dp, end = 12.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                ProvideTextStyle(Type.sub) { body(Modifier.weight(1f)) }
+                dismiss()
+                confirm()
+            }
         }
-    },
-    confirmButton = { Secondary(confirm, onConfirm, color = if (!enabled) Ink.faint else if (danger) Ink.bad else Ink.accent, enabled = enabled) },
-    dismissButton = { Secondary("Cancel", onDismiss, color = Ink.dim) },
-)
+    } else AlertDialog(onDismiss, confirm, dismissButton = dismiss, text = { body(Modifier) }, containerColor = Ink.surface, textContentColor = Ink.dim, properties = properties)
+}
 
 @Composable
 fun Caption(text: String, modifier: Modifier = Modifier, color: Color = Ink.dim) =

@@ -1,13 +1,8 @@
 package app.unbraid.ui
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -19,8 +14,6 @@ import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import app.unbraid.Unbraid
 import app.unbraid.data.Http
 import app.unbraid.data.ProtonAuth
@@ -106,27 +99,17 @@ internal fun ProtonLoginDialog(dismiss: () -> Unit, authorized: suspend (ProtonA
             }
         }.invokeOnCompletion { secret.fill(0) }
     }
-    AlertDialog(
-        onDismissRequest = { if (!busy) dismiss() },
-        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        containerColor = Ink.surface,
-        textContentColor = Ink.dim,
-        text = {
-            AboveKeyboard()
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(if (pending == null) "Sign in to Proton" else "Two-factor authentication", style = Type.title, color = Ink.text)
-                if (pending == null) {
-                    Text("Get the server list directly from Proton. Your password is never saved.")
-                    PillField(username, { username = it }, "Proton username or email")
-                    PillField(password, { password = it }, "Proton password", secret = true, onDone = { submit() })
-                } else {
-                    Text("Enter the six-digit code from your authenticator app.")
-                    PillField(code, { code = it.filter { ch -> ch in '0'..'9' }.take(6) }, "One-time code", secret = true, onDone = { submit() })
-                }
-                error?.let { Text(it, color = Ink.bad) }
-            }
-        },
-        confirmButton = { Primary(if (pending == null) "Sign in" else "Verify", { submit() }, Modifier.widthIn(min = 150.dp).width(IntrinsicSize.Max), enabled = ready, busy = busy) },
-        dismissButton = { Secondary("Cancel", { if (!busy) dismiss() }) },
-    )
+    val leave = { if (!busy) dismiss() }
+    FormDialog(leave, { Primary(if (pending == null) "Sign in" else "Verify", { submit() }, Modifier.widthIn(min = 150.dp).width(IntrinsicSize.Max), enabled = ready, busy = busy) }, { Secondary("Cancel", leave) }, secure = true) {
+        Text(if (pending == null) "Sign in to Proton" else "Two-factor authentication", style = Type.title, color = Ink.text)
+        if (pending == null) {
+            Text("Get the server list directly from Proton. Your password is never saved.")
+            PillField(username, { username = it }, "Proton username or email")
+            PillField(password, { password = it }, "Proton password", secret = true, onDone = { submit() })
+        } else {
+            Text("Enter the six-digit code from your authenticator app.")
+            PillField(code, { code = it.filter { ch -> ch in '0'..'9' }.take(6) }, "One-time code", secret = true, onDone = { submit() })
+        }
+        error?.let { Text(it, color = Ink.bad) }
+    }
 }

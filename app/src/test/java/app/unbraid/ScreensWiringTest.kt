@@ -151,6 +151,16 @@ class ScreensWiringTest {
         assertTrue("!setup.value.allowsServerLink(target)" in src("ui/Ui.kt"))
     }
 
+    /** One dialog holds every question and form: with little height its buttons stand beside the field, whether the keyboard is open or not. */
+    @Test fun aDialogsFieldKeepsItsRoomOnALowWindow() {
+        val dialog = src("ui/Inputs.kt").substringAfter("internal fun FormDialog(", "").substringBefore("fun Caption(")
+        assertTrue("val low = LocalConfiguration.current.run { screenHeightDp < 480 && screenWidthDp >= 600 }" in dialog && "WindowInsets" !in dialog)
+        assertTrue(dialog.indexOf("body(Modifier.weight(1f))") in 0 until dialog.indexOf(" dismiss()\n"))
+        assertTrue("if (secure) SecureFlagPolicy.SecureOn" in dialog && "AboveKeyboard()" in dialog)
+        for (file in listOf("Inputs", "Profiles", "ProtonDirectDialog")) assertEquals(file, if (file == "Inputs") 1 else 0, Regex("(?m)(^| )AlertDialog\\(").findAll(src("ui/$file.kt")).count())
+        assertTrue("secure = true)" in src("ui/ProtonDirectDialog.kt"))
+    }
+
     /** Every ⓘ opens the same sheet with one button, stays open over a rotation and is read by its title. */
     @Test fun everyInfoButtonOpensTheSameSheet() {
         val file = src("ui/InfoNote.kt")

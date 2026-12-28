@@ -87,7 +87,6 @@ import app.unbraid.data.MOBILE
 import app.unbraid.data.WIFI
 import app.unbraid.data.PROFILE_NAME
 import app.unbraid.data.PREVIOUS
-import androidx.compose.material3.AlertDialog
 import app.unbraid.data.Profile
 import app.unbraid.data.Setup
 import app.unbraid.data.graphemes
@@ -232,34 +231,26 @@ fun rememberProfileSwitch(ui: Ui): (String) -> Unit {
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     asking?.let { target ->
         val close = { asking = null; error = null }
-        AlertDialog(
-            onDismissRequest = close, containerColor = Ink.surface, textContentColor = Ink.dim,
-            text = {
-                AboveKeyboard()
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Save your current setup first?", style = Type.title, color = Ink.text)
-                    Text("No profile holds the routes your apps use now. Without saving, $target replaces them.", style = Type.sub)
-                    DialogField(name, { name = it.takeGraphemes(PROFILE_NAME); error = null }, "Save as", PREVIOUS)
-                    if (name.isBlank() && setup.profiles.any { it.name.equals(PREVIOUS, ignoreCase = true) })
-                        Text("Left blank, it replaces your older $PREVIOUS profile.", style = Type.caption, color = Ink.dim)
-                    error?.let { Text(it, style = Type.caption, color = Ink.bad) }
-                }
-            },
-            confirmButton = {
-                Row {
-                    Secondary("Don't save", { close(); ui.useProfile(target) }, color = Ink.dim)
-                    Secondary("Save", {
-                        val (keep, why) = keepName(ui.setup.value, name, target)
-                        when {
-                            keep == null -> error = why
-                            ui.useProfile(target, keepAs = keep) -> close()
-                            else -> error = NO_ROOM
-                        }
-                    })
-                }
-            },
-            dismissButton = { Secondary("Cancel", close, color = Ink.dim) },
-        )
+        FormDialog(close, {
+            Row {
+                Secondary("Don't save", { close(); ui.useProfile(target) }, color = Ink.dim)
+                Secondary("Save", {
+                    val (keep, why) = keepName(ui.setup.value, name, target)
+                    when {
+                        keep == null -> error = why
+                        ui.useProfile(target, keepAs = keep) -> close()
+                        else -> error = NO_ROOM
+                    }
+                })
+            }
+        }, { Secondary("Cancel", close, color = Ink.dim) }) {
+            Text("Save your current setup first?", style = Type.title, color = Ink.text)
+            Text("No profile holds the routes your apps use now. Without saving, $target replaces them.", style = Type.sub)
+            DialogField(name, { name = it.takeGraphemes(PROFILE_NAME); error = null }, "Save as", PREVIOUS)
+            if (name.isBlank() && setup.profiles.any { it.name.equals(PREVIOUS, ignoreCase = true) })
+                Text("Left blank, it replaces your older $PREVIOUS profile.", style = Type.caption, color = Ink.dim)
+            error?.let { Text(it, style = Type.caption, color = Ink.bad) }
+        }
     }
     return { target -> if (ui.switchLoses(target)) { name = ""; error = null; asking = target } else ui.useProfile(target) }
 }
