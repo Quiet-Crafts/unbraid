@@ -38,14 +38,17 @@ internal fun inboundRow(reach: Boolean, exitNode: Boolean, signedIn: Boolean, st
 /** Tailscale's line on the Settings page, [status] unless devices can really connect now. */
 internal fun inboundHub(status: String, state: InboundState) = if (state == InboundState.Open) "Connected · devices can reach this phone" else status
 
-internal fun inboundHow(address: String) = "On the other device, enter this address and the port the app shows, for example $address:8080."
-private const val INBOUND_IPV4 = "In this version, devices connect to this phone's IPv4 address, not its IPv6 address."
 internal const val INBOUND_SEEN = "While the switch is on, every app on this phone can see the phone's tailnet address, even apps set to Block or Direct. It stays the same on every network and over time, so an app could recognise the phone by it."
 
-private const val INBOUND_NEW = "This feature is new and experimental."
+/** Under the group while it is open: what to do with the address above. */
+internal const val INBOUND_ADDRESS = "Use this address and the app's port"
 
-/** Under the group: [INBOUND_NEW] always, the rest while the switch is on; [address] only while open. */
-internal fun inboundNote(on: Boolean, address: String?) = if (on) listOfNotNull(INBOUND_NEW, address?.let(::inboundHow), INBOUND_IPV4).joinToString(" ") else INBOUND_NEW
+/** Behind "Experimental" under the group, also while it is off; [address] only while open. */
+internal fun inboundInfo(address: String?) = Info(INBOUND, "About incoming connections",
+    "If you allow incoming connections, your Tailscale rules decide who can connect. This is new and experimental.", listOf(
+        "On the other device, enter ${if (address == null) "this phone's address" else "this address"} and the port the app shows, for example ${address ?: "address"}:8080.",
+        "Devices connect to this phone's IPv4 address. Its IPv6 address doesn't work in this version.",
+    ))
 
 /** Asked every time the switch is turned on; it stays off until [turnOn]. */
 @Composable
@@ -61,7 +64,7 @@ internal fun InboundSheet(turnOn: () -> Unit, dismiss: () -> Unit) {
 }
 
 @Composable
-internal fun InboundHelp(close: () -> Unit) = InfoSheet(Icons.help, INBOUND, INBOUND_HELP, "Close", close, close, later = null) {
+internal fun InboundHelp(close: () -> Unit) = InfoSheet(Icons.info, INBOUND, INBOUND_HELP, "Close", close, close, later = null) {
     SheetLine(Icons.group, "Devices in your tailnet that run Tailscale themselves, if its access rules allow them. People outside your tailnet stay out, even if you shared this phone with them.")
     SheetLine(Icons.apps, "Apps that accept connections, and wireless debugging while it is on in Android. Apps that only follow a Direct default route can be reached too.")
     SheetLine(Icons.block, "Not reachable: apps on Block, apps you set to Direct, apps kept offline because their route can't be used, your SOCKS5 proxy app, and $APP itself. One exception: if one of these apps uses the same port as an app that can be reached, or has just taken over its port, devices your tailnet allows may reach it on that port too.")

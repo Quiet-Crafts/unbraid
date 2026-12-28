@@ -167,6 +167,13 @@ class ScreensWiringTest {
         assertTrue("\"Connects on first use\" to NB_LINK_INFO" in src("ui/SettingsScreen.kt"))
     }
 
+    /** Beside a row that does something, the ⓘ is a button of its own: a tap there never moves the row's switch. */
+    @Test fun anInfoTileIsApartFromItsRow() {
+        assertTrue("    info?.let { InfoTile(it) }" in src("ui/Components.kt").lines())
+        assertTrue("{ dialog = \"subnets\" }, info = SUBNETS_INFO)" in src("ui/SettingsScreen.kt"))
+        assertTrue("let { (line, info) -> if (info == null) caption(line) else note(line, info) }" in src("ui/SettingsScreen.kt"))
+    }
+
     @Test fun rotatingKeepsTheProtonQuestionButNotWhatWasTyped() {
         val dialog = src("ui/ProtonDirectDialog.kt")
         for (field in listOf("username", "password", "code")) assertTrue(dialog.contains("var $field by remember {"))
@@ -209,7 +216,7 @@ class ScreensWiringTest {
     /** The address is there only while the engine says open. */
     @Test fun onlyAnOpenPhoneShowsItsAddress() {
         val s = src("ui/SettingsScreen.kt")
-        for (part in listOf("val address = inboundOpen.takeIf { r.open }", "address?.let { Item(it, \"This phone's tailnet address", "caption(inboundNote(r.checked, address))")) assertTrue(part, s.contains(part))
+        for (part in listOf("val address = inboundOpen.takeIf { r.open }", "address?.let { Item(it, \"This phone's tailnet address", "item { ExperimentalMark(inboundInfo(address), ", "if (address != null) caption(INBOUND_ADDRESS)")) assertTrue(part, s.contains(part))
     }
 
     /** The page is told the saved choice, the engine's own word and a refused change, each in its place. */

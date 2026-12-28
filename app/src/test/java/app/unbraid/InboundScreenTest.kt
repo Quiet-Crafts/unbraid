@@ -7,9 +7,8 @@ import app.unbraid.ui.INBOUND_SEEN
 import app.unbraid.ui.TourStop
 import app.unbraid.ui.blockLanSub
 import app.unbraid.ui.blockNote
-import app.unbraid.ui.inboundHow
 import app.unbraid.ui.inboundHub
-import app.unbraid.ui.inboundNote
+import app.unbraid.ui.inboundInfo
 import app.unbraid.ui.inboundRow
 import app.unbraid.ui.taildropRow
 import app.unbraid.ui.tailscaleHubSub
@@ -90,16 +89,14 @@ class InboundScreenTest {
         }
     }
 
-    @Test fun theExampleUsesThePhonesOwnAddress() =
-        assertEquals("On the other device, enter this address and the port the app shows, for example 100.64.0.12:8080.", inboundHow(open))
-
-    /** Which of its two addresses takes connections is said all the time the switch is on, the example only while open. That this is experimental is said while it is off too. */
+    /** Which of its two addresses takes connections, who decides, and that this is experimental, in every state; the phone's own address only while open. */
     @Test fun theNoteNamesTheAddressThatTakesConnections() {
-        val ipv4 = "In this version, devices connect to this phone's IPv4 address, not its IPv6 address."
-        val new = "This feature is new and experimental."
-        assertEquals("$new ${inboundHow(open)} $ipv4", inboundNote(true, open))
-        assertEquals("$new $ipv4", inboundNote(true, null))
-        for (address in listOf(null, open)) assertEquals(new, inboundNote(false, address))
+        for (address in listOf(null, open)) with(inboundInfo(address)) {
+            assertEquals("If you allow incoming connections, your Tailscale rules decide who can connect. This is new and experimental.", lead)
+            assertEquals("Devices connect to this phone's IPv4 address. Its IPv6 address doesn't work in this version.", points[1])
+        }
+        assertEquals("On the other device, enter this address and the port the app shows, for example 100.64.0.12:8080.", inboundInfo(open).points[0])
+        assertEquals("On the other device, enter this phone's address and the port the app shows, for example address:8080.", inboundInfo(null).points[0])
     }
 
     /** The help says both: who sees the phone's tailnet address, whatever its route, and that the address lasts. */

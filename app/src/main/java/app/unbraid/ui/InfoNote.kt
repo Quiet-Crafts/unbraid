@@ -22,7 +22,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -66,10 +65,10 @@ internal fun ExperimentalMark(info: Info, modifier: Modifier = Modifier) = Row(
     Icon(Icons.info, info.title, Modifier.size(20.dp), tint = Ink.dim)
 }
 
-/** The ⓘ beside a row that does something of its own, as high as the row. */
+/** The ⓘ beside a [GroupRow] that does something of its own, as high as the row. */
 @Composable
-internal fun InfoTile(info: Info, shape: Shape, modifier: Modifier = Modifier) = Box(
-    modifier.width(56.dp).fillMaxHeight().heightIn(min = 56.dp).clip(shape).background(Ink.surface).clickable(role = Role.Button, onClick = infoSheet(info)),
+internal fun InfoTile(info: Info) = Box(
+    Modifier.width(56.dp).fillMaxHeight().clip(RoundedCornerShape(6.dp)).background(Ink.surface).clickable(role = Role.Button, onClick = infoSheet(info)),
     Alignment.Center,
 ) { Icon(Icons.info, info.title, Modifier.size(24.dp), tint = Ink.dim) }
 

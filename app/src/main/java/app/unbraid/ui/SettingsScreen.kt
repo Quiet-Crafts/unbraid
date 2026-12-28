@@ -123,6 +123,8 @@ private class Item(
     val state: String? = null,
     /** An address, in the mono face. */
     val mono: Boolean = false,
+    /** What its ⓘ opens, on a tile beside the row; such a row has no [icon]. */
+    val info: Info? = null,
     val trailing: (@Composable () -> Unit)? = null,
 )
 
@@ -152,12 +154,20 @@ internal fun tsSignOutText(stops: Boolean, lockdown: Boolean?, restarts: Boolean
 /**
  * While a route uses a Tailscale exit node and this phone isn't signed in: only the sign-in pages of the server skip the
  * exit, so a page of another company asked for on the way can't load through it. No browser leaves its route without the
- * user's yes ([rememberTsLogin]); [letOut]: one does now.
+ * user's yes ([rememberTsLogin]); [letOut]: one does now, which is said in full.
  */
-internal fun tsSignInExitNote(exit: Boolean, signedIn: Boolean, letOut: Boolean = false): String? = if (!exit || signedIn) null else if (letOut)
-    "Your browser connects directly until you are signed in, for ten minutes at most." else
-    "A sign-in page of another company, like Google or GitHub, can't load through a Tailscale exit node before this phone is signed in. " +
-        "If your browser uses one, $APP asks to let it connect directly for the sign-in, or set it to another route or Direct until you are signed in."
+internal fun tsSignInExitNote(exit: Boolean, signedIn: Boolean, letOut: Boolean = false): Pair<String, Info?>? = if (!exit || signedIn) null else if (letOut)
+    "Your browser connects directly until you are signed in, for ten minutes at most." to null else "Sign-in page stuck?" to TS_PAGE_INFO
+
+internal val TS_PAGE_INFO = Info("Tailscale", "Signing in with another company",
+    "Pages like Google's or GitHub's can't load through a Tailscale exit node before this phone is signed in.", listOf(
+        "If your browser uses one, $APP asks to let it connect directly for the sign-in.",
+        "Or set the browser to another route or Direct until you are signed in.",
+    ))
+internal val HEADSCALE_INFO = Info("Tailscale", "Using Headscale", "Change the server before you sign in.",
+    listOf("Both ways to sign in work with Tailscale and with your own server."))
+internal val SUBNETS_INFO = Info("Tailscale", "Home subnets", "These are the private ranges your Tailscale subnet router advertises.",
+    listOf("They don't change your internet exit."))
 
 /** The browser sign-in row's line: what a tap does now. */
 internal fun tsBrowserSub(controlUrl: String?, off: Boolean, waiting: Boolean) = when {
@@ -230,12 +240,12 @@ internal fun rememberNbSaved(ui: Ui, home: app.unbraid.data.Home): app.unbraid.v
 /** Under the sign-in code: what to do if the page differs, and ([letOut]) that the browser skips the VPN meanwhile. */
 internal fun nbCodeNote(letOut: Boolean) = "If the page asks for a code, enter this one. If it shows a different code, cancel the sign-in." + if (letOut) " Your browser connects directly until you're signed in." else ""
 
-/** The collapsed line, and the row, for device names under [domain]; [on]: the user allowed it. */
+/** The collapsed line, and the row, for device names under [domain], answered by [server]; [on]: the user allowed it. */
 internal fun nbDomainSummary(domain: String, on: Boolean) = "Device names under $domain · ${if (on) "On" else "Off"}"
-internal fun nbDomainSub(domain: String, on: Boolean, active: Boolean = true) =
+internal fun nbDomainSub(domain: String, on: Boolean, server: String = "your NetBird server", active: Boolean = true) =
     if (on && !active) "Allowed · used while NetBird is on"
     else if (on) "On · server handles every $domain lookup"
-    else "Off · if on, your NetBird server sees $domain lookups"
+    else "Off · if on, $server sees $domain lookups"
 
 /** Behind "Experimental" on the NetBird page. */
 internal val NB_INFO = Info("NetBird", "NetBird in unbraid", "Your apps can reach your own NetBird devices and networks. This is new and experimental.", listOf(
@@ -359,7 +369,7 @@ private fun LazyListScope.group(title: String?, items: List<Item>, rise: Pair<Bo
                 i, items.size, r.title, r.sub, if (r.danger) Ink.bad else if (r.cta) Ink.accent else Ink.text, r.onClick, checked = r.checked, selected = r.selected,
                 leading = r.icon?.let { ic -> { Box(Modifier.size(40.dp).clip(RoundedCornerShape(14.dp)).background(Ink.surfaceTop), Alignment.Center) { Icon(ic, null, Modifier.size(22.dp), tint = Ink.text) } } },
                 trailing = r.trailing, modifier = (r.anchor?.let { tourAnchor(it) } ?: Modifier).then(r.state?.let { st -> Modifier.semantics { stateDescription = st } } ?: Modifier),
-                titleStyle = if (r.mono) Type.body.copy(fontFamily = Mono) else Type.body,
+                titleStyle = if (r.mono) Type.body.copy(fontFamily = Mono) else Type.body, info = r.info,
             )
           }
         }
@@ -377,6 +387,7 @@ private fun LazyListScope.notice(ui: Ui, text: String?) = text?.let { n ->
 }
 
 private fun LazyListScope.caption(text: String) = item { Caption(text, modifier = Modifier.padding(top = 4.dp)) }
+private fun LazyListScope.note(line: String, info: Info, warn: Boolean = false) = item { InfoNote(line, info, Modifier.padding(start = 24.dp, end = Gutter), warn) }
 
 /**
  * The same collapsible "Advanced settings" group on every page that has settings most people never need, just above the
@@ -873,10 +884,9 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     Item("Devices", devicesSub(tsDir, vpn.phase == Phase.On), { go("tsdevices") }, icon = Icons.phone) { Chevron() }
                         .takeIf { setup.tailscale && tsShown != null },
                     Item("Local names", localNamesSummary(setup, vpn), { go("localnames") }, icon = Icons.lan) { Chevron() }.takeIf { setup.tailscale },
-                    Item("Home subnets", home.subnets.joinToString(", ").ifEmpty { "None" }, { dialog = "subnets" }, icon = Icons.router) { Chevron() },
+                    Item("Home subnets", home.subnets.joinToString(", ").ifEmpty { "None" }, { dialog = "subnets" }, info = SUBNETS_INFO) { Chevron() },
                 ))
-                caption("Enter the private ranges your Tailscale subnet router advertises. Your internet exit stays the same.")
-                if (vpn.tsState != "NeedsMachineAuth") tsSignInExitNote(setup.tsExit != null, tsShown != null, tsLetOut != null)?.let { caption(it) }
+                if (vpn.tsState != "NeedsMachineAuth") tsSignInExitNote(setup.tsExit != null, tsShown != null, tsLetOut != null)?.let { (line, info) -> if (info == null) caption(line) else note(line, info) }
                 taildropRow(home.tailscale, setup.tsExit != null, tsShown != null, taildrop.choice, taildropFailed, shareOff = tsDir?.canShareFiles == false)?.let { r ->
                     group("Files", listOf(Item("Send and receive files", r.sub, { ui.setTaildrop(!r.checked) }.takeIf { r.enabled }, checked = r.checked, icon = Icons.file) { Toggle(r.checked, enabled = r.enabled) }))
                 }
@@ -885,11 +895,12 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     group(INBOUND, listOfNotNull(
                         Item(INBOUND_SWITCH, r.sub, { if (r.checked) ui.setInbound(false) else { dialog = "inbound" } }.takeIf { r.enabled }, checked = r.checked, icon = Icons.input) { Toggle(r.checked, enabled = r.enabled) },
                         address?.let { Item(it, "This phone's tailnet address · tap to copy", { copy(context, "Address", it) }, icon = Icons.copy, mono = true) },
-                        Item(INBOUND_HELP, null, { dialog = "inboundhelp" }, icon = Icons.help) { Chevron() },
+                        Item(INBOUND_HELP, null, { dialog = "inboundhelp" }, icon = Icons.info) { Chevron() },
                     ))
-                    caption(inboundNote(r.checked, address))
+                    item { ExperimentalMark(inboundInfo(address), Modifier.padding(start = 16.dp)) }
+                    if (address != null) caption(INBOUND_ADDRESS)
                 }
-                if (setup.tailscale && tsShown == null && vpn.tsState != "NeedsMachineAuth") caption("Using Headscale? Change the server first. Both ways to sign in work with Tailscale and with your own server.")
+                if (setup.tailscale && tsShown == null && vpn.tsState != "NeedsMachineAuth") note("Headscale? Change server first", HEADSCALE_INFO)
                 if (setup.tailscale && vpn.tsExitNodes.isNotEmpty()) group("Exit nodes", vpn.tsExitNodes.sortedByDescending { it.online }.map { n ->
                     val used = setup.routes.count { it.tsExit == n.ip }
                     Item(n.name, "${if (n.online) "Online" else "Offline"} · ${if (used == 0) "not used" else "used by $used ${if (used == 1) "route" else "routes"}"}")
@@ -900,7 +911,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 if (sfx != null) advanced(advOpen, { advOpen = !advOpen }, nbDomainSummary(sfx, home.tsSuffixAllowed == sfx), listOfNotNull(
                     sfx.let { d ->
                         val on = home.tsSuffixAllowed == d
-                        Item("Device names under $d", if (on) "On · your server answers every lookup under $d" else "Off · allow to reach devices by name; your server then answers every lookup under $d",
+                        Item("Device names under $d", nbDomainSub(d, on, "your server"),
                             { ui.setHome { it.copy(tsSuffixAllowed = if (on) null else d) } }, checked = on) { Toggle(on) }
                     },
                 ))
@@ -1552,7 +1563,7 @@ private fun HomeSubnetsDialog(current: List<String>, ui: Ui, onDismiss: () -> Un
         OutlinedTextField(
             text, { text = it }, isError = bad, textStyle = Type.body.copy(fontFamily = Mono, fontSize = 14.sp),
             placeholder = { Text("192.168.178.0/24", style = Type.body.copy(fontFamily = Mono, fontSize = 14.sp)) },
-            supportingText = { Text(if (bad) "Private ranges only, in CIDR notation, e.g. 192.168.178.0/24" else "Separate several with commas.", style = Type.caption) },
+            supportingText = { Text(if (bad) "Private ranges only, in CIDR notation, e.g. 192.168.178.0/24" else "Your Tailscale subnet router's ranges, separated by commas.", style = Type.caption) },
             colors = inkFieldColors(),
         )
     }
