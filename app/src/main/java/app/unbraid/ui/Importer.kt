@@ -277,17 +277,14 @@ class Importer(
         launcher()
     }
 
-    fun shadowsocks(refill: String? = null) {
+    private fun fresh(refill: String?) {
         error = null; draft.clear(); draft.refill = refill
         draft.name = refill?.let { id -> ui.setup.value.servers.firstOrNull { it.id == id }?.name }.orEmpty()
-        draft.link = ""
     }
 
-    fun serverLink(refill: String? = null) {
-        error = null; draft.clear(); draft.refill = refill
-        draft.name = refill?.let { id -> ui.setup.value.servers.firstOrNull { it.id == id }?.name }.orEmpty()
-        draft.serverLink = ""
-    }
+    fun shadowsocks(refill: String? = null) { fresh(refill); draft.link = "" }
+
+    fun serverLink(refill: String? = null) { fresh(refill); draft.serverLink = "" }
 
     /** Saves [server]: as the config of the server being given its keys back ([ImportDraft.refill]), else as a new one. */
     private fun save(server: OwnServer): Boolean? {

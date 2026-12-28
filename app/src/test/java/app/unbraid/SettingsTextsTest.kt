@@ -146,16 +146,16 @@ class SettingsTextsTest {
     @Test fun noFilterNoSummary() = assertNull(filterSummary(Filter(), "nl", emptyMap()))
 
     @Test fun removingTheServerThatCarriesTheDefaultSaysSo() {
-        assertEquals("Home carries your default route. Choose another default route first.", removeServerText(2, CarriesDefault("Home", true, emptyList())))
-        assertEquals("It isn't used by any route.", removeServerText(0, null))
-        assertEquals("Routes that use it as a spare keep their main servers.", removeServerText(0, null, spare = true))
+        assertEquals("Home carries your default route. Choose another default route first.", CarriesDefault("Home", true, emptyList()).text)
+        assertEquals("It isn't used by any route.", removeServerText(0))
+        assertEquals("Routes that use it as a spare keep their main servers.", removeServerText(0, spare = true))
         assertEquals("Routes that use it as their main server are removed. Their apps follow the default route. Routes that use it as a spare keep their main servers.",
-            removeServerText(1, null, spare = true))
-        assertEquals("Its routes are removed. Their apps follow the default route.", removeServerText(1, null))
+            removeServerText(1, spare = true))
+        assertEquals("Its routes are removed. Their apps follow the default route.", removeServerText(1))
         assertEquals("Its routes are removed. Their apps follow the default route. 2 website rules are removed. A broader rule like Direct or Block takes over. Otherwise the app's route applies.",
-            removeServerText(2, null, sites = 2))
+            removeServerText(2, sites = 2))
         assertEquals("Japan goes through it and will be blocked until you change Via. Its routes are removed. Their apps follow the default route.",
-            removeServerText(1, null, through = listOf("Japan")))
+            removeServerText(1, through = listOf("Japan")))
     }
 
     /** A refused removal leads to the default picker of the setup that carries it: the one in use, or the saved profile named. */

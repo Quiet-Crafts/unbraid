@@ -182,12 +182,12 @@ internal class AppRoutes(raw: Setup, val profileName: String? = raw.profile, ins
         if (pkg in saved.appsOnMissing || previous == null && saved.defaultMissing) return null
         // A choice can also clear a DNS exception. Offer only what one choice can put back.
         if (accepted.chooseAppRoute(null, pkg, previous, app.identity) != saved) return null
-        return AppUndo(accepted, pkg, app.label, previous, accepted.apps[pkg], pin, profileName)
+        return AppUndo(accepted, pkg, app.label, previous, pin, profileName)
     }
 }
 
-internal class AppUndo(val setup: Setup, val pkg: String, val label: String, val previous: String?, val chosen: String?,
-                       val pin: String, val profileName: String?) {
+internal class AppUndo(val setup: Setup, val pkg: String, val label: String, val previous: String?, val pin: String, val profileName: String?) {
+    val chosen get() = setup.apps[pkg]
     fun current(now: Setup) = setup === now
 }
 
@@ -1531,7 +1531,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     internal fun proxyDirect(app: AppInfo) = setup.value.proxyDirect(importDraft.proxyProfile, app, sharesUid(app.pkg))
 
     /** The first default always needs a listening port. Later saves can skip the check. */
-    internal fun submitProxy(shown: ProxyDirect, asDefault: Boolean, check: Boolean = true) {
+    internal fun submitProxy(shown: ProxyDirect, asDefault: Boolean, check: Boolean) {
         val d = importDraft
         val app = d.proxyApp ?: return
         if (d.proxyChecking) return

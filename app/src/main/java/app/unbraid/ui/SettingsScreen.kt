@@ -377,9 +377,8 @@ internal fun taildropRow(reach: Boolean, exitNode: Boolean, signedIn: Boolean, c
     else -> TaildropRow(true, false, "Send and receive files with your other devices")
 }
 
-/** What removing a saved server says: the refusal when it carries a default route, else what is removed with it. */
-internal fun removeServerText(used: Int, refused: app.unbraid.data.CarriesDefault?, sites: Int = 0, through: List<String> = emptyList(), spare: Boolean = false): String {
-    if (refused != null) return refused.text
+/** What removing a saved server says: what is removed with it. */
+internal fun removeServerText(used: Int, sites: Int = 0, through: List<String> = emptyList(), spare: Boolean = false): String {
     val kept = "Routes that use it as a spare keep their main servers."
     if (used == 0) return if (spare) kept else "It isn't used by any route."
     val gone = if (spare) "Routes that use it as their main server are removed." else "Its routes are removed."
@@ -1516,7 +1515,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     if (refused != null) Prompt("Choose another default first", "Choose default", { dialog = null; pickDefault(refused) }, { dialog = null }) {
                         Text(refused.text, style = Type.sub)
                     } else Prompt("Remove ${s.name}?", "Remove", { dialog = null; ui.removeServer(s.id)?.let { ui.notice.value = it.text } }, { dialog = null }, danger = true) {
-                        Text(removeServerText(used.size, null, setup.removedSiteCount(used), setup.routes.filter { it.via in used && it.id !in used }.map { it.name }, setup.routes.any { it.spare == s.id }) +
+                        Text(removeServerText(used.size, setup.removedSiteCount(used), setup.routes.filter { it.via in used && it.id !in used }.map { it.name }, setup.routes.any { it.spare == s.id }) +
                             if (s.socks5 != null) " Its proxy app keeps its own route." else "", style = Type.sub)
                     }
                 }

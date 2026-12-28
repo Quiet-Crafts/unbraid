@@ -405,7 +405,7 @@ private fun ViaTag(tag: String, broken: Boolean) {
 
 /** A route's line with its entry tag after it: the text ellipsises, the tag never. [spoken] is what TalkBack reads instead. */
 @Composable
-private fun PlaceLine(text: String, tag: String?, spoken: String, maxLines: Int = 1, end: Boolean = false, broken: Boolean = false) {
+private fun PlaceLine(text: String, tag: String?, spoken: String, maxLines: Int, end: Boolean, broken: Boolean) {
     val line = @Composable { m: Modifier -> Text(text, style = Type.caption, color = Ink.dim, maxLines = maxLines, overflow = TextOverflow.Ellipsis, textAlign = if (end) TextAlign.End else null, modifier = m) }
     if (tag == null) line(Modifier) else Row(
         Modifier.clearAndSetSemantics { contentDescription = text + spoken }, verticalAlignment = Alignment.CenterVertically,

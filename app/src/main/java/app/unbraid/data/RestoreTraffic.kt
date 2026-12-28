@@ -1068,7 +1068,7 @@ object RestoreTraffic {
         }).plus(next.routes.filter { it.nbExit != null }.mapNotNull { n ->
             val c = current.route(n.id)?.takeIf { it.nbExit != null && it.nbExit != n.nbExit } ?: return@mapNotNull null
             Note("\"${shown(Backup.label(n.name, n.source, 256))}\" exits through another ${n.source} device: ${devices(c, n)}.")
-        }).plus(movedExits(current, next, kin).map(::Note)).distinct()
+        }).plus(movedExits(current, next, kin).map(::Note))
     }
 
     /** Each device by its name, or by what its network is told, whole, when the names are the same; all cleaned for showing. */

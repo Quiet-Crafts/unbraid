@@ -158,8 +158,7 @@ object LinkPicker {
 
     private fun ofPin(r: Route, l: Link) = r.loc.pinned == null || pinKey(r.loc.provider, l.server) == pinKey(r.loc.provider, r.loc.pinned)
 
-    private fun ownLink(setup: Setup, r: Route, spare: String? = null): Link = when {
-        Compiler.linkProblem(setup, r.relay, r.ss) != null -> throw AuthException("${r.name}: ${Compiler.linkProblem(setup, r.relay, r.ss)}")
+    private fun ownLink(setup: Setup, r: Route, spare: String? = null): Link = Compiler.linkProblem(setup, r.relay, r.ss)?.let { throw AuthException("${r.name}: $it") } ?: when {
         r.wg != null -> {
             val junk = setup.servers.any { it.id == r.own && it.junkPackets && it.plainWireGuard && it.wg == r.wg }
             val peer = if (junk) r.wg.copy(junk = app.unbraid.data.JUNK_COUNT) else r.wg

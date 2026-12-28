@@ -700,9 +700,8 @@ internal fun appRouteCheck(r: Route, vpn: VpnState, net: Long?, testing: Boolean
     if (!Health.eligible(r)) return "Route checks are off."
     val checked = vpn.passed?.takeIf { it.engine == vpn.engine && it.net == net } ?: return NO_CHECK
     return when {
-        Health.failed(checked, r) && (r.id in vpn.notAnswering || r.id in vpn.stalled) ->
-            "⚠ This route stopped answering. " + if (r.socks5 != null) "Check that the proxy app is running." else "Choose another server on Routes."
-        Health.failed(checked, r) -> "⚠ The last route check didn't answer. Check Routes."
+        Health.failed(checked, r) -> if (r.id !in vpn.notAnswering && r.id !in vpn.stalled) "⚠ The last route check didn't answer. Check Routes."
+            else "⚠ This route stopped answering. " + if (r.socks5 != null) "Check that the proxy app is running." else "Choose another server on Routes."
         Health.answered(checked, r) -> "✓ The last route check answered. That doesn't test this app."
         else -> NO_CHECK
     }

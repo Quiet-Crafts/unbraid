@@ -1511,7 +1511,7 @@ private fun SpeedAll(v: View, exits: List<Ex>, nodes: List<Ex>, setup: app.unbra
                 listOfNotNull(
                     "No test data is sent yet. Nothing runs until every route has a server or you decide.".takeIf { working },
                     "Tick at least two routes.".takeIf { !working && !ready },
-                    "${SpeedTest.MAX_TOGETHER} routes at most: untick one".takeIf { ready && (picked.size > SpeedTest.MAX_TOGETHER || (picked.size == SpeedTest.MAX_TOGETHER && exits.size > SpeedTest.MAX_TOGETHER)) },
+                    "${SpeedTest.MAX_TOGETHER} routes at most: untick one".takeIf { ready && picked.size == SpeedTest.MAX_TOGETHER && exits.size > SpeedTest.MAX_TOGETHER },
                     "VPN restarts for the test".takeIf { ready && picked.any { p -> setup.activeRoutes.none { it.id == p.id } } },
                 ).takeIf { it.isNotEmpty() }?.let { lines -> Text(
                     lines.joinToString("\n"),

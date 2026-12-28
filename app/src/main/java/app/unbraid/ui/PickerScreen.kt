@@ -772,7 +772,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         val add = query.isEmpty() && block == null
         if (list.isEmpty() && !add) return
         item(key = "savedLabel") { SectionLabel("Saved servers") }
-        fun blocked(s: OwnServer) = s.relay != null && block != null
+        fun blocked(s: OwnServer) = s.relay != null
         if (block != null && list.any(::blocked)) item(key = "viaBlock") {
             Row(
                 Modifier.padding(horizontal = Gutter).padding(bottom = 8.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).border(1.dp, Ink.line, RoundedCornerShape(20.dp)).padding(start = 16.dp, end = 4.dp),
