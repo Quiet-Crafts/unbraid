@@ -127,10 +127,30 @@ internal fun Setup.locationChangeNote(id: String, draft: String?): String? {
     if (r.meshExit && draft != null || !sharedRoute(draft, id)) return null
     if (r.meshExit) return "Choosing a provider or your own server also changes other profiles using this route."
     if (draft != null) return "You're editing $draft only."
-    val note = if (tailscale) "A Tailscale exit changes only this profile. Other locations affect all profiles using this route."
+    return if (tailscale) "A Tailscale exit changes only this profile. Other locations affect all profiles using this route."
         else "Changing this location also changes other profiles using this route."
-    return note + if (r.spare == null) "" else " Replacing the main server removes the spare."
 }
+
+internal const val SPARE_LOSS = "Change main server?"
+internal const val SPARE_LOSS_YES = "Change server"
+
+/**
+ * What to ask before route [target] of profile [draft] exits through [to] (saved server [server], null for anything else),
+ * or null: it has no spare to lose, or keeps the server it has. An exit that [copies] a shared route leaves the other
+ * profiles' route alone.
+ */
+internal fun Setup.spareLoss(target: String?, draft: String?, to: String, server: String? = null, copies: Boolean = false): String? {
+    val r = target?.let(::route) ?: return null
+    val spare = servers.firstOrNull { it.id == r.spare }?.name ?: return null
+    if (server != null && server == r.own) return null
+    val loss = if (server == r.spare) "$spare becomes the main server. No spare remains."
+        else (if (draft == null) "" else "In $draft, ") + "${r.name} will use $to and lose its spare, $spare."
+    return if (copies || !sharedRoute(draft, r.id)) loss else "$loss Also changes other profiles using this route."
+}
+
+@Composable
+internal fun SpareLossPrompt(text: String, change: () -> Unit, cancel: () -> Unit) =
+    Prompt(SPARE_LOSS, SPARE_LOSS_YES, change, cancel) { Text(text, style = Type.sub, color = Ink.text) }
 
 internal fun app.unbraid.data.Setup.exitChangeNote(target: String, draft: String?, tailscale: Boolean): String? {
     val count = exitReplacements(target, draft, tailscale).size
@@ -395,6 +415,13 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     val hasLoad = browsingDirect || Providers.get(provider.orEmpty())?.hasLoad == true
     var closed by remember { mutableStateOf(false) } // a second tap while the picker closes must not run the action again
     fun once(f: () -> Unit) { if (!closed) { closed = true; f() } }
+    // Nothing changes before the answer when the choice costs the route its spare.
+    var losing by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    fun sparing(to: String, server: String? = null, copies: Boolean = false, change: () -> Unit) {
+        val loss = setup.spareLoss(target, draft, to, server, copies)
+        if (loss == null) change() else if (!closed) losing = loss to change
+    }
+    losing?.let { (text, change) -> SpareLossPrompt(text, { losing = null; change() }) { losing = null } }
     var directChanged by remember(provider, listChoice) { mutableStateOf(false) }
     val pick = Pick(provider.orEmpty(), current, group, protocol, tint, hasLoad) { picked ->
         val selection = if (picked.group == PROTON_DIRECT && proton != null) {
@@ -407,8 +434,8 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
             sheet = null
             return@Pick
         }
-        once {
-            val loc = toSave(selection)
+        val loc = toSave(selection)
+        sparing(loc.label) { once {
             when {
                 target.isEmpty() -> ui.addRoute(loc)
                 target == "default" -> if (draft != null) ui.chooseDefault(loc) else ui.setDefault(ui.addRoute(loc))
@@ -419,7 +446,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
                 }
             }
             close()
-        }
+        } }
     }
     val query = q.trim()
     fun hit(s: String) = query.isEmpty() || s.contains(query, ignoreCase = true)
@@ -440,7 +467,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
             ui.refusal.value = "${setup.profile ?: "The setup in use"} uses the Tailscale exit node ${r.tsName ?: r.tsExit}. Tailscale uses one exit node at a time: pick that one here, or this one once this profile is in use."
             return
         }
-        if (!closed && ui.addExit(target, ip, name, tailscale = true) != null) once(close)
+        sparing(name, copies = true) { if (!closed && ui.addExit(target, ip, name, tailscale = true) != null) once(close) }
     }
     // Protocol and server type are part of the choice: both go with the location tapped, never before.
     fun setProtocol(p: String?) { protocolChoice = p; protocolOwner = provider }
@@ -628,9 +655,11 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         }
     }
     fun useServer(s: OwnServer) {
-        if (closed) return
-        val id = ui.useServer(target, s)
-        if (id.isNotEmpty() && (target != "default" || ui.setDefault(id))) once(close)
+        if (closed || ui.refusesServer(target, s)) return
+        sparing(s.name, s.id) {
+            val id = ui.useServer(target, s)
+            if (id.isNotEmpty() && (target != "default" || ui.setDefault(id))) once(close)
+        }
     }
 
     fun LazyListScope.proxies(list: List<OwnServer>, add: Boolean) {
@@ -655,7 +684,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
             ui.refusal.value = "${setup.profile ?: "The setup in use"} uses the NetBird exit node ${lock.name}. NetBird uses one exit node at a time: pick that one here, or this one once this profile is in use."
             return
         }
-        if (!closed && ui.addExit(target, id, name, tailscale = false) != null) once(close)
+        sparing(name) { if (!closed && ui.addExit(target, id, name, tailscale = false) != null) once(close) }
     }
 
     fun LazyListScope.netbird(list: List<app.unbraid.vpn.NbStatus.ExitNode>, typed: String? = null) {

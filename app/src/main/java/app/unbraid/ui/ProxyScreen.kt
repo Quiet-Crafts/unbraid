@@ -150,6 +150,13 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
     }
     val ready = draft.port.isNotEmpty() && !draft.proxyChecking && (!first || disclosure != null)
     fun actionLabel(action: String) = if (disclosure == null) Modifier else Modifier.semantics { contentDescription = "$action. $disclosure" }
+    var losing by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val loss = setup.spareLoss(draft.proxyTarget, draft.proxyProfile, helper)
+    fun submit(check: Boolean = true) {
+        val save = { ui.submitProxy(direct, asDefault = first, check = check) }
+        if (loss == null) save() else losing = save
+    }
+    losing?.let { save -> loss?.let { SpareLossPrompt(it, { losing = null; save() }) { losing = null } } }
     val feedback = Modifier.padding(horizontal = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }
     Screen(
         overline = if (draft.refill == null) "Add proxy server" else "Proxy server", title = app.label, sub = "Enter its details",
@@ -166,7 +173,7 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
                     draft.proxySilent -> "Try again"
                     else -> "Continue"
                 }
-                Primary(action, { ui.submitProxy(direct, asDefault = first) }, actionLabel(action), enabled = ready, busy = draft.proxyChecking)
+                Primary(action, { submit() }, actionLabel(action), enabled = ready, busy = draft.proxyChecking)
             }
         },
     ) {
@@ -178,7 +185,7 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
                     Text(label, style = Type.sub.copy(fontWeight = FontWeight.Medium), color = Ink.text, modifier = Modifier.padding(horizontal = 8.dp))
                     PillField(value, { set(it); draft.proxyEdited() }, label, placeholder = hint, secret = secret, numeric = numeric,
                         imeAction = if (last) ImeAction.Done else ImeAction.Next,
-                        onDone = { if (first) focus.clearFocus() else if (ready) ui.submitProxy(direct, asDefault = false) })
+                        onDone = { if (first) focus.clearFocus() else if (ready) submit() })
                 }
                 disclosure?.let { Text(it, style = Type.sub, color = Ink.text, modifier = Modifier.padding(horizontal = 8.dp)) }
                 if (first && direct is ProxyDirect.Refuse)
@@ -197,7 +204,7 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
                     context.packageManager.getLaunchIntentForPackage(app.pkg)?.let { open -> Secondary("Open ${app.label}", { runCatching { context.startActivity(open) } }) }
                     if (ready && !first) {
                         val action = "Save without checking"
-                        Secondary(action, { ui.submitProxy(direct, asDefault = false, check = false) }, actionLabel(action), color = Ink.dim)
+                        Secondary(action, { submit(check = false) }, actionLabel(action), color = Ink.dim)
                     }
                 }
                 Text("This only checks if the port answers. Your login is used when you connect.", style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 8.dp))

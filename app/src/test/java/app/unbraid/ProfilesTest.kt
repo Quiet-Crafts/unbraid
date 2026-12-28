@@ -18,6 +18,7 @@ import app.unbraid.ui.copyRoute
 import app.unbraid.ui.exitChangeNote
 import app.unbraid.ui.firstProxy
 import app.unbraid.ui.locationChangeNote
+import app.unbraid.ui.spareLoss
 import app.unbraid.ui.nbReplacements
 import app.unbraid.ui.nbNode
 import app.unbraid.ui.profileMoves
@@ -53,12 +54,31 @@ class ProfilesTest {
         assertNull(opened.locationChangeNote("copy", "Travel"))
     }
 
-    @Test fun aSharedOwnServerWarnsAboutReplacingTheMainAndLosingTheSpare() {
+    @Test fun replacingTheMainServerAsksBeforeTheSpareIsLost() {
+        fun own(id: String, name: String) = app.unbraid.data.OwnServer(id, relay = RelayProfile(name, "vless"))
+        val r = Route("r", relay = RelayProfile("Home", "vless"), own = "a", spare = "b")
+        val s = Setup(routes = listOf(r, us), defaultRoute = r.id, servers = listOf(own("a", "Home"), own("b", "Attic"), own("c", "Office"))).saveAs("Work")
+        assertEquals("Home will use Office and lose its spare, Attic.", s.spareLoss("r", null, "Office", "c"))
+        assertEquals("Home will use Netherlands and lose its spare, Attic.", s.spareLoss("r", null, "Netherlands"))
+        assertEquals("Attic becomes the main server. No spare remains.", s.spareLoss("r", null, "Attic", "b"))
+        // Nothing to lose: the same server again, no spare, a new route.
+        assertNull(s.spareLoss("r", null, "Home", "a"))
+        assertNull(s.copy(routes = listOf(r.copy(spare = null))).spareLoss("r", null, "Office", "c"))
+        assertNull(s.spareLoss("us", null, "Office", "c"))
+        for (target in listOf("", "default", "app:browser", null)) assertNull(s.spareLoss(target, null, "Office", "c"))
+        val shared = s.add("Travel", false)
+        assertEquals("Home will use Office and lose its spare, Attic. Also changes other profiles using this route.", shared.spareLoss("r", null, "Office", "c"))
+        assertEquals("In Travel, Home will use Office and lose its spare, Attic. Also changes other profiles using this route.", shared.spareLoss("r", "Travel", "Office", "c"))
+        // A Tailscale exit gives this profile its own copy.
+        assertEquals("Home will use nas and lose its spare, Attic.", shared.spareLoss("r", null, "nas", copies = true))
+    }
+
+    @Test fun aSharedOwnServerWarnsThatOtherProfilesChange() {
         val r = Route("r", relay = RelayProfile("Home", "vless"), own = "a", spare = "b")
         val s = Setup(routes = listOf(r), defaultRoute = r.id).saveAs("Home")
         assertNull(s.locationChangeNote(r.id, null))
         val shared = s.add("Travel", false)
-        assertEquals("$sharedLocation Replacing the main server removes the spare.", shared.locationChangeNote(r.id, null))
+        assertEquals(sharedLocation, shared.locationChangeNote(r.id, null))
         assertEquals("You're editing Travel only.", shared.locationChangeNote(r.id, "Travel"))
         assertEquals(sharedLocation, shared.copy(routes = listOf(r.copy(spare = null))).locationChangeNote(r.id, null))
     }

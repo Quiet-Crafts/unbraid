@@ -1440,29 +1440,37 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
      * route already through [s] is reused, as a provider location's is, instead of adding another.
      */
     fun useServer(target: String, s: OwnServer): String {
+        if (refusesServer(target, s)) return ""
+        val reuse = setup.value.takeIf { it.route(target) == null }?.serverRoute(s, draft)
+            ?: return addImported(target) { setup, r -> setup.served(target, r, s) }
+        if (target.startsWith("app:")) assign(target.removePrefix("app:"), reuse) else if (target.isEmpty()) keep(reuse)
+        return reuse
+    }
+
+    /** Route [r] of [target] on [s] as saved now: a proxy server edited or removed meanwhile never comes back from an older copy. */
+    private fun Setup.served(target: String, r: Route, s: OwnServer): Route? =
+        (if (s.socks5 == null) s else servers.firstOrNull { it.id == s.id && it.socks5 != null })
+            ?.takeIf { it.socks5 == null || allowsLocalProxy(target, it.socks5.packageName) }
+            ?.let { r.copy(wg = it.wg, ovpn = it.ovpn, ss = it.ss, relay = it.relay, socks5 = it.socks5, own = it.id, keyless = it.keyless,
+                spare = route(r.id)?.takeIf { old -> old.own == it.id }?.spare) }
+
+    /** Whether [target] can't use saved server [s] now; says why. */
+    fun refusesServer(target: String, s: OwnServer): Boolean {
         if (s.relay != null && !setup.value.allowsServerLink(target)) {
             refusal.value = "Clear Via before choosing a server link."
-            return ""
+            return true
         }
         if (s.socks5 != null && !setup.value.allowsLocalProxy(target, s.socks5.packageName)) {
             notice.value = "A proxy server can't be used there: not for its own app, a website route or Via."
-            return ""
+            return true
         }
         // Asked first, so a default that is refused leaves no route behind.
         if (target == "default" && s.socks5 != null) setup.value.let { now ->
             val named = now.viewAs(draft).let { if (it.outside(s.socks5.packageName)) null else s.socks5.packageName }
-            if (named != null) { refusal.value = needsDirect(named, draft); return "" }
+            if (named != null) { refusal.value = needsDirect(named, draft); return true }
         }
-        val reuse = setup.value.takeIf { it.route(target) == null }?.serverRoute(s, draft)
-            ?: return addImported(target) { setup, r ->
-                // As saved now: a proxy server edited or removed meanwhile never comes back from an older copy.
-                val now = if (s.socks5 == null) s else setup.servers.firstOrNull { it.id == s.id && it.socks5 != null }
-                now?.takeIf { it.socks5 == null || setup.allowsLocalProxy(target, it.socks5.packageName) }
-                    ?.let { r.copy(wg = it.wg, ovpn = it.ovpn, ss = it.ss, relay = it.relay, socks5 = it.socks5, own = it.id, keyless = it.keyless,
-                        spare = setup.route(r.id)?.takeIf { old -> old.own == it.id }?.spare) }
-            }
-        if (target.startsWith("app:")) assign(target.removePrefix("app:"), reuse) else if (target.isEmpty()) keep(reuse)
-        return reuse
+        val now = setup.value
+        return now.route(target) != null && now.served(target, now.blankRoute(target), s)?.let { strands(now, now.imported(target, it, alone = false)) } == true
     }
 
     /**

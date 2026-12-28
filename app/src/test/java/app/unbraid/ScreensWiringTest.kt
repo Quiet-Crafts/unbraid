@@ -72,6 +72,19 @@ class ScreensWiringTest {
         assertTrue("PlaceLine(text, tag," in routes && "contentDescription = text + spoken" in routes)
     }
 
+    @Test fun everyWayToReplaceAMainServerAsksAboutItsSpareFirst() {
+        val picker = src("ui/PickerScreen.kt")
+        for (change in listOf("ui.setLocation(target", "ui.addExit(target, ip", "ui.addExit(target, id", "ui.useServer(target, s)")) {
+            assertEquals(change, 2, picker.split(change).size)
+            assertTrue(change, "sparing(" in picker.substringBefore(change).takeLast(700))
+        }
+        val proxy = src("ui/ProxyScreen.kt")
+        assertEquals(2, proxy.split("ui.submitProxy(").size)
+        assertTrue("setup.spareLoss(draft.proxyTarget, draft.proxyProfile" in proxy)
+        // Refused choices are refused before the question.
+        assertTrue("ui.refusesServer(target, s)" in picker.substringBefore("sparing(s.name, s.id)").takeLast(200))
+    }
+
     @Test fun theWebsiteUndoShowsAndWorksOnlyInItsOwnProfile() {
         val bar = src("ui/Websites.kt").substringAfter("fun AddSiteBar(").substringBefore("Notice(")
         assertTrue("it.into(profile)" in bar)
