@@ -59,7 +59,7 @@ jobs:
           tools="$ANDROID_HOME/build-tools/36.0.0"
           "$tools/zipalign" -c -P 16 4 "${apks[0]}"
           # Only "no signature" will do: a crash of the tool or a broken signature is no proof.
-          verdict=$("$tools/apksigner" verify "${apks[0]}" 2>&1 || true)
+          verdict=$({ "$tools/apksigner" verify "${apks[0]}" 2>&1 || true; } | tail -n 2) # Java's own warnings come first
           [ "$verdict" = $'DOES NOT VERIFY\nERROR: Missing META-INF/MANIFEST.MF' ] || { echo "$verdict"; exit 1; }
           mkdir out
           cp "${apks[0]}" out/unbraid-unsigned.apk
