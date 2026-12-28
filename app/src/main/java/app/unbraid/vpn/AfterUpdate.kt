@@ -19,10 +19,9 @@ import app.unbraid.R
 import androidx.core.content.edit
 
 /**
- * Replacing the app ends its process, and with it a running VPN; unless Android's Always-on is on, nothing brings it
- * back. So the service notes while it runs that it is on (since this boot), and clears that whenever it stops for any
- * reason it can see: the user's Disconnect or Pause, a failure, Android taking the VPN away. Only a VPN that was on when
- * the app was replaced reconnects; one the user had turned off never does, and nothing starts at boot.
+ * When the app's process dies, its VPN goes with it. The service notes while it runs that it is on (since this boot),
+ * and clears that when it sees a disconnect, pause, failure, or revoke. The update receiver and the restart service
+ * use this note to decide whether to reconnect.
  *
  * Force stop ends the process without telling it, so the note also names the process that ran the VPN, and Android's
  * record of how that process ended decides: replaced by the update reconnects; stopped by the user (Force stop, the
@@ -44,8 +43,9 @@ object AfterUpdate {
     const val RESUME = "$APP couldn't resume by itself. Tap to reconnect."
 
     /**
-     * The notice for a start that couldn't run or go foreground: the start after an update ([updated]) or a pause's timed
-     * resume ([timed]). Null for any other start, which the user made in the app or a control that shows its own error.
+     * The notice for a start that couldn't run or go foreground: the start after an update ([updated]), or a pause's timed
+     * resume or the start after the process died ([timed]). Null for any other start, which the user made in the app or a
+     * control that shows its own error.
      */
     fun refused(updated: Boolean, timed: Boolean) = when { updated -> OFF; timed -> RESUME; else -> null }
 
@@ -75,7 +75,7 @@ object AfterUpdate {
         reason == ApplicationExitInfo.REASON_PACKAGE_UPDATED -> if (fresh) End.Updated else End.Unclear
         reason == ApplicationExitInfo.REASON_USER_REQUESTED -> if (sdk >= 34) End.UserStopped else End.Unclear
         reason == ApplicationExitInfo.REASON_USER_STOPPED -> End.UserStopped
-        else -> End.Other // it ended before the update (a crash, memory): the VPN wasn't running then
+        else -> End.Other // a crash, or Android needed the memory: before an update, the VPN wasn't running
     }
 
     /** What to do once the app was replaced: [onBoot] is the boot the VPN was noted on in, or null when it wasn't on. */
@@ -109,13 +109,19 @@ object AfterUpdate {
         return end(marked, thisRun, exits, Build.VERSION.SDK_INT, System.currentTimeMillis())
     }
 
+    internal fun comeback(ctx: Context) = prefs(ctx).let { p -> Comeback.step(p.getInt(ON_BOOT, -1), boot(ctx), end(ctx, p)) }
+
     /** The VPN runs. Written at once: the process can end any moment after. */
     fun on(ctx: Context) {
         runCatching { prefs(ctx).edit(commit = true) { putInt(ON_BOOT, boot(ctx)); markRun(ctx, this) } }
+        runCatching { ctx.startService(Intent(ctx, Comeback::class.java)) }
     }
 
     /** The VPN stopped by a way the app sees (disconnect, pause, failure, revoke, service end). */
-    fun off(ctx: Context) { runCatching { if (prefs(ctx).contains(ON_BOOT)) prefs(ctx).edit(commit = true) { remove(ON_BOOT); remove(PID); remove(RUN) } } }
+    fun off(ctx: Context) {
+        runCatching { if (prefs(ctx).contains(ON_BOOT)) prefs(ctx).edit(commit = true) { remove(ON_BOOT); remove(PID); remove(RUN) } }
+        runCatching { ctx.stopService(Intent(ctx, Comeback::class.java)) }
+    }
 
     /** [text] ("unbraid is off after the update") with a tap that reconnects: only that notice's tap carries the token. */
     fun tell(ctx: Context, text: String = OFF) {

@@ -463,7 +463,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         }
         /** The start after the app was replaced ([AfterUpdate]): if it fails, the notice says so and offers a reconnect. */
         fun startAfterUpdate(ctx: Context) = ask(true) { ctx.startForegroundService(Intent(ctx, UnbraidVpn::class.java).putExtra(EXTRA_ASK, it).putExtra(EXTRA_UPDATED, true)) }
+        /** The start after the app's process died ([Comeback]). If it fails, also later, the notice offers a reconnect. */
+        fun startAfterDeath(ctx: Context) = ask(true) {
+            checkNotNull(ctx.startForegroundService(Intent(ctx, UnbraidVpn::class.java).putExtra(EXTRA_ASK, it).putExtra(EXTRA_COMEBACK, true)))
+        }
         private const val EXTRA_UPDATED = "updated"
+        private const val EXTRA_COMEBACK = "comeback"
         fun stop(ctx: Context, required: Boolean = false) = ask(false) {
             ctx.startService(Intent(ctx, UnbraidVpn::class.java).setAction(ACTION_STOP).putExtra(EXTRA_ASK, it).putExtra(EXTRA_REQUIRED, required))
         }
@@ -799,6 +804,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     /** The newest request ([Ask.n]) Android handed this instance. */
     private var delivered = 0
 
+    /** A pause's timed resume, or the start after the process died. */
+    private fun unasked(intent: Intent?) = intent != null && (intent.getIntExtra(EXTRA_PAUSE, 0) != 0 || intent.getBooleanExtra(EXTRA_COMEBACK, false))
+
     private fun mayStop(intent: Intent) = acceptsStop(intent.getBooleanExtra(EXTRA_REQUIRED, false)) { alwaysOnNow() }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -814,6 +822,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // notice a pause that outlived its service left are invalidated here, under [durable].
         if (intent?.action == ACTION_STOP && !locked) {
             synchronized(durable) { stopDelivered = true; endPause() }
+            AfterUpdate.off(this) // nor does [Comeback] or an update turn it on again
             shutInbound() // now too: [handle] may wait for a reload
         }
         if (intent?.action == ACTION_PAUSE && !locked) pausesAhead.asked() // the same for an unlocked Pause
@@ -822,7 +831,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // ([pausedLive]: only a pause it holds).
         val timedWhilePaused = (intent?.getIntExtra(EXTRA_PAUSE, 0) ?: 0) != 0 && pausedLive(state.value)
         // Only a tap on the notification's Resume or Android's Always-on start asks to prepare here.
-        // On automatic restarts and alarms, establish checks whether the VPN is still ours.
+        // On automatic restarts and alarms, establish checks whether the VPN is still ours: preparing would take it back
+        // from another VPN app the user turned to meanwhile.
         val requested = intent?.action == ACTION_RESUME || intent?.action == VpnService.SERVICE_INTERFACE
         if ((intent?.action == null || requested) && !timedWhilePaused) {
             val consent = !requested || vpnReady()
@@ -838,7 +848,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             if (!allowed && (state.value.phase == VpnState.Phase.Off || state.value.phase == VpnState.Phase.Paused)) {
                 cancelResume()
                 state.value = VpnState(error = "Open $APP to allow it as your VPN")
-                AfterUpdate.refused(intent?.getBooleanExtra(EXTRA_UPDATED, false) == true, (intent?.getIntExtra(EXTRA_PAUSE, 0) ?: 0) != 0)?.let { AfterUpdate.tell(this, it) }
+                AfterUpdate.off(this)
+                AfterUpdate.refused(intent?.getBooleanExtra(EXTRA_UPDATED, false) == true, unasked(intent))?.let { AfterUpdate.tell(this, it) }
                 handled(intent)
                 stopWanted = true
                 stopIfIdle()
@@ -888,6 +899,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 // A connect ahead of this command may only now have learned of Always-on. Reading the flags by a new
                 // start gives the service its restart policy back, which this command had ended.
                 if (mayStop(intent)) teardown(null) else {
+                    if (state.value.phase == VpnState.Phase.On) AfterUpdate.on(this)
                     runCatching { startService(Intent(this, UnbraidVpn::class.java).setAction(ACTION_FLAGS)) }
                     inboundGate.wake()
                 }
@@ -972,7 +984,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     if (paused.phase == VpnState.Phase.Off || paused.phase == VpnState.Phase.Paused) PauseNote.pending(this)?.let { pause(0, again = true, wakeAt = it); return }
                     // No note, or one whose end has come: the start goes as any other.
                 }
-                connect(AfterUpdate.refused(intent?.getBooleanExtra(EXTRA_UPDATED, false) == true, p != 0))
+                connect(AfterUpdate.refused(intent?.getBooleanExtra(EXTRA_UPDATED, false) == true, unasked(intent)))
             }
         }
     }

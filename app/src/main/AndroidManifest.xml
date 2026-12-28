@@ -91,6 +91,10 @@
             </intent-filter>
         </service>
 
+        <service
+            android:name=".vpn.Comeback"
+            android:exported="false" />
+
         <!-- The Cancel button of a file send's notification: reached only by that notification's own PendingIntent. -->
         <receiver
             android:name=".vpn.TaildropCancelReceiver"
