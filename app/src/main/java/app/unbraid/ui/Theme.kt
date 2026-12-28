@@ -1,6 +1,7 @@
 package app.unbraid.ui
 
 import android.app.UiModeManager
+import androidx.activity.compose.LocalActivity
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MotionScheme
@@ -11,6 +12,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -21,6 +23,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.R
 import app.unbraid.Unbraid
@@ -121,6 +124,13 @@ fun UnbraidTheme(content: @Composable () -> Unit) {
     val mode by Unbraid.themeMode.collectAsStateWithLifecycle()
     val dark = darkTheme(mode, isSystemInDarkTheme())
     palette = if (dark) Dark else Light
+    // The status and navigation icons follow what is shown. Android recreates the screen only when the theme it keeps for the
+    // app changes, and that one can differ from ours.
+    LocalActivity.current?.let { activity ->
+        SideEffect {
+            WindowCompat.getInsetsController(activity.window, activity.window.decorView).run { isAppearanceLightStatusBars = !dark; isAppearanceLightNavigationBars = !dark }
+        }
+    }
     MaterialExpressiveTheme(
         colorScheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(
             primary = Ink.accent, onPrimary = Ink.onAccent,

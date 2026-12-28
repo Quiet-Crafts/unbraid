@@ -175,6 +175,13 @@ class ScreensWiringTest {
         assertTrue("semantics { contentDescription = spoken }" in src("ui/InfoNote.kt"))
     }
 
+    /** The system's icons take the colour of the theme that is shown, also when Android sees no change and keeps the screen. */
+    @Test fun theSystemIconsFollowTheThemeShown() {
+        val theme = src("ui/Theme.kt").substringAfter("fun UnbraidTheme(").substringBefore("MaterialExpressiveTheme(")
+        assertTrue("SideEffect" in theme && "isAppearanceLightStatusBars = !dark; isAppearanceLightNavigationBars = !dark" in theme)
+        for (screen in listOf("MainActivity.kt", "ui/TaildropShareActivity.kt", "ui/PauseActivity.kt")) assertTrue(screen, "UnbraidTheme" in src(screen))
+    }
+
     /** Every ⓘ opens the same sheet with one button, stays open over a rotation and is read by its title. */
     @Test fun everyInfoButtonOpensTheSameSheet() {
         val file = src("ui/InfoNote.kt")
