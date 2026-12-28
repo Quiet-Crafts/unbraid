@@ -1,13 +1,23 @@
-Changes to sing-box 1.14.11 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-27:
+Changes to sing-box 1.14.11 (GPL-3.0-or-later), made by the unbraid authors last on 2026-12-28:
 Close an idle Hysteria2 connection even while its route stays selected.
 Let the DNS pool close its UDP socket after 30 seconds without a packet.
 Close a connection that no stream or UDP session has used within 30 seconds of a failed request.
+A closed outbound leaves no timer and no dial running.
+Tests: TestOutboundUnusedTimer and TestOutboundLateRequest.
 
 diff --git a/protocol/hysteria2/outbound.go b/protocol/hysteria2/outbound.go
-index 8376810..be9542d 100644
+index 8376810..f1648c9 100644
 --- a/protocol/hysteria2/outbound.go
 +++ b/protocol/hysteria2/outbound.go
-@@ -22,6 +22,7 @@ import (
+@@ -7,6 +7,7 @@ import (
+ 	"net/netip"
+ 	"net/url"
+ 	"os"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
+@@ -22,6 +23,7 @@ import (
  	"github.com/sagernet/sing-quic/hysteria2/realm"
  	"github.com/sagernet/sing/common"
  	"github.com/sagernet/sing/common/bufio"
@@ -15,31 +25,25 @@ index 8376810..be9542d 100644
  	E "github.com/sagernet/sing/common/exceptions"
  	"github.com/sagernet/sing/common/logger"
  	M "github.com/sagernet/sing/common/metadata"
-@@ -44,6 +45,8 @@ type Outbound struct {
+@@ -44,6 +46,10 @@ type Outbound struct {
  	outbound.Adapter
  	logger logger.ContextLogger
  	client *hysteria2.Client
 +	// A refused or cancelled request can leave a connection no stream or UDP session will release.
-+	unused *time.Timer
++	unusedMu sync.Mutex
++	unused   *time.Timer
++	closed   bool
  }
  
  func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.Hysteria2OutboundOptions) (adapter.Outbound, error) {
-@@ -170,6 +173,7 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
- 		Adapter: outbound.NewAdapterWithDialerOptions(C.TypeHysteria2, tag, networkList, options.DialerOptions),
- 		logger:  logger,
- 		client:  client,
-+		unused:  time.AfterFunc(30*time.Second, client.CloseIdleConnections),
- 	}, nil
- }
- 
-@@ -196,12 +200,22 @@ func (h *Outbound) DialContext(ctx context.Context, network string, destination
+@@ -196,12 +202,22 @@ func (h *Outbound) DialContext(ctx context.Context, network string, destination
  	switch N.NetworkName(network) {
  	case N.NetworkTCP:
  		h.logger.InfoContext(ctx, "outbound connection to ", destination)
 -		return h.client.DialConn(ctx, destination)
 +		conn, err := h.client.DialConn(ctx, destination)
 +		if err != nil {
-+			h.unused.Reset(30 * time.Second)
++			h.scheduleIdleClose()
 +			return nil, err
 +		}
 +		return conn, nil
@@ -56,21 +60,37 @@ index 8376810..be9542d 100644
  		return bufio.NewBindPacketConn(conn, destination), nil
  	default:
  		return nil, E.New("unsupported network: ", network)
-@@ -210,7 +224,12 @@ func (h *Outbound) DialContext(ctx context.Context, network string, destination
+@@ -210,7 +226,28 @@ func (h *Outbound) DialContext(ctx context.Context, network string, destination
  
  func (h *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
  	h.logger.InfoContext(ctx, "outbound packet connection to ", destination)
 -	return h.client.ListenPacket(ctx)
 +	conn, err := h.client.ListenPacket(ctx)
 +	if err != nil {
-+		h.unused.Reset(30 * time.Second)
++		h.scheduleIdleClose()
 +		return nil, err
 +	}
 +	return conn, nil
++}
++
++func (h *Outbound) scheduleIdleClose() {
++	h.unusedMu.Lock()
++	defer h.unusedMu.Unlock()
++	if h.closed {
++		// A request that came too late can have started a new connection.
++		h.client.CloseWithError(os.ErrClosed)
++		return
++	}
++	const delay = 30 * time.Second
++	if h.unused == nil {
++		h.unused = time.AfterFunc(delay, h.client.CloseIdleConnections)
++	} else {
++		h.unused.Reset(delay)
++	}
  }
  
  func (h *Outbound) InterfaceUpdated(ctx context.Context) {
-@@ -221,8 +240,9 @@ func (h *Outbound) MultiplexEnabled() bool {
+@@ -221,8 +258,9 @@ func (h *Outbound) MultiplexEnabled() bool {
  	return true
  }
  
@@ -82,3 +102,141 @@ index 8376810..be9542d 100644
  }
  
  func (h *Outbound) CloseIdleConnections() {
+@@ -234,6 +272,12 @@ func (h *Outbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+ 		return nil
+ 	}
+ 	scope.Add(func() error {
++		h.unusedMu.Lock()
++		h.closed = true
++		if h.unused != nil {
++			h.unused.Stop()
++		}
++		h.unusedMu.Unlock()
+ 		return h.client.CloseWithError(os.ErrClosed)
+ 	})
+ 	return nil
+diff --git a/protocol/hysteria2/outbound_idle_test.go b/protocol/hysteria2/outbound_idle_test.go
+new file mode 100644
+index 0000000..e2ea68d
+--- /dev/null
++++ b/protocol/hysteria2/outbound_idle_test.go
+@@ -0,0 +1,119 @@
++package hysteria2
++
++import (
++	"context"
++	"net"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/sing/service"
++)
++
++type testDetour struct {
++	adapter.OutboundManager
++	detour adapter.Outbound
++}
++
++func (d testDetour) Outbound(string) (adapter.Outbound, bool) { return d.detour, d.detour != nil }
++
++var dest = M.ParseSocksaddr("127.0.0.1:443")
++
++func startOutbound(t *testing.T, detour adapter.Outbound) (*Outbound, *adapter.Scope) {
++	t.Helper()
++	ctx := service.ContextWith[adapter.OutboundManager](t.Context(), testDetour{detour: detour})
++	logger := log.NewNOPFactory().Logger()
++	out, err := NewOutbound(ctx, nil, logger, "test", option.Hysteria2OutboundOptions{
++		DialerOptions:               option.DialerOptions{Detour: "entry"},
++		ServerOptions:               option.ServerOptions{Server: dest.Addr.String(), ServerPort: dest.Port},
++		OutboundTLSOptionsContainer: option.OutboundTLSOptionsContainer{TLS: &option.OutboundTLSOptions{Enabled: true}},
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	h := out.(*Outbound)
++	scope := adapter.NewScope(ctx, logger)
++	if err = h.Start(adapter.StartStateInitialize, scope); err != nil {
++		t.Fatal(err)
++	}
++	return h, scope
++}
++
++func TestOutboundUnusedTimer(t *testing.T) {
++	h, scope := startOutbound(t, nil)
++	if h.unused != nil {
++		t.Error("timer created before first failure")
++	}
++	fail := func(network string) {
++		if conn, err := h.DialContext(t.Context(), network, dest); err == nil {
++			conn.Close()
++			t.Error("unexpected success through missing detour")
++		}
++	}
++	fail(N.NetworkTCP)
++	if h.unused == nil || !h.unused.Stop() {
++		t.Error("TCP failure did not arm timer")
++	}
++	fail(N.NetworkUDP)
++	timer := h.unused
++	if timer == nil || !timer.Reset(30*time.Second) {
++		t.Error("UDP failure did not restart timer")
++	}
++	var wg sync.WaitGroup
++	wg.Go(func() { fail(N.NetworkTCP) })
++	if err := scope.Close(); err != nil {
++		t.Error(err)
++	}
++	wg.Wait()
++	if timer != nil && timer.Stop() {
++		t.Error("timer still running after close")
++	}
++	fail(N.NetworkUDP)
++	if h.unused != nil && h.unused.Stop() {
++		t.Error("failure after close restarted timer")
++	}
++}
++
++type pendingDetour struct {
++	adapter.Outbound
++	dials chan context.Context
++}
++
++func (d pendingDetour) DialContext(ctx context.Context, _ string, _ M.Socksaddr) (net.Conn, error) {
++	d.dials <- ctx
++	<-ctx.Done()
++	return nil, ctx.Err()
++}
++
++func (d pendingDetour) ListenPacket(ctx context.Context, dst M.Socksaddr) (net.PacketConn, error) {
++	_, err := d.DialContext(ctx, "", dst)
++	return nil, err
++}
++
++// The client keeps dialing after a request gives up. A closed outbound has nobody left to end that.
++func TestOutboundLateRequest(t *testing.T) {
++	entry := pendingDetour{dials: make(chan context.Context, 1)}
++	h, scope := startOutbound(t, entry)
++	if err := scope.Close(); err != nil {
++		t.Fatal(err)
++	}
++	ctx, cancel := context.WithCancel(t.Context())
++	done := make(chan struct{})
++	go func() {
++		h.DialContext(ctx, N.NetworkTCP, dest)
++		close(done)
++	}()
++	dial := <-entry.dials
++	cancel()
++	<-done
++	select {
++	case <-dial.Done():
++	case <-time.After(5 * time.Second):
++		t.Fatal("dial left running after close")
++	}
++}

@@ -1,10 +1,10 @@
-Changes to sing-box v1.14.11 (GNU GPL v3.0 or later), made by the unbraid authors on 2026-12-27:
+Changes to sing-box v1.14.11 (GNU GPL v3.0 or later), made by the unbraid authors last on 2026-12-28:
 adapter/endpoint/manager.go no longer holds its lock while it starts the endpoints.
 
 Why: a WireGuard endpoint with a detour looks the other endpoint up in this manager while it starts. Since
 v1.14.11 every userspace WireGuard endpoint starts in a stage that held the lock, so the engine never finished
 starting and no app had a connection.
-Test: TestEndpointThroughAnotherStarts in experimental/libbox/endpoint_detour_test.go.
+Test: TestEndpointThroughAnotherStarts (WireGuard and AmneziaWG, and that the exit's socket opens through its entry) in experimental/libbox/endpoint_detour_test.go.
 
 diff --git a/adapter/endpoint/manager.go b/adapter/endpoint/manager.go
 index c4abc31..69f7f35 100644
@@ -31,45 +31,119 @@ index c4abc31..69f7f35 100644
  		if err != nil {
 diff --git a/experimental/libbox/endpoint_detour_test.go b/experimental/libbox/endpoint_detour_test.go
 new file mode 100644
-index 0000000..9a9dc63
+index 0000000..81bcc4a
 --- /dev/null
 +++ b/experimental/libbox/endpoint_detour_test.go
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,112 @@
 +//go:build with_gvisor && with_wireguard
 +
 +package libbox
 +
 +import (
++	"crypto/ecdh"
++	"crypto/rand"
++	"encoding/base64"
++	"encoding/binary"
++	"errors"
++	"fmt"
++	"net"
++	"os"
 +	"testing"
 +	"time"
 +
 +	box "github.com/sagernet/sing-box"
++	"github.com/sagernet/wireguard-go/device"
 +)
 +
-+// An endpoint looks its detour up while it starts: the manager's lock must be free by then.
++func detourTestEndpoint(t *testing.T, tag, extra string) (string, *net.UDPConn) {
++	t.Helper()
++	// On macOS the plain WireGuard bind can fail to send to IPv4 loopback with EADDRNOTAVAIL.
++	server, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback})
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { server.Close() })
++	key := func() *ecdh.PrivateKey {
++		k, err := ecdh.X25519().GenerateKey(rand.Reader)
++		if err != nil {
++			t.Fatal(err)
++		}
++		return k
++	}
++	address, keepalive := "fd00::2/128", 0
++	if tag == "exit" {
++		address, keepalive = "fd00::3/128", 25
++		extra += `,"detour":"entry"`
++	}
++	return fmt.Sprintf(`{"tag":%q,"type":"wireguard","address":[%q],"private_key":%q%s,
++		"peers":[{"address":"::1","port":%d,"public_key":%q,
++		"allowed_ips":["::/0"],"persistent_keepalive_interval":%d}]}`,
++		tag, address, base64.StdEncoding.EncodeToString(key().Bytes()), extra,
++		server.LocalAddr().(*net.UDPAddr).Port, base64.StdEncoding.EncodeToString(key().PublicKey().Bytes()), keepalive), server
++}
++
 +func TestEndpointThroughAnotherStarts(t *testing.T) {
-+	const rest = `,"type":"wireguard","private_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","peers":[{"address":"127.0.0.1","port":51820,"public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","allowed_ips":["0.0.0.0/0"]}]}`
-+	ctx := baseContext(nil)
-+	options, err := parseConfig(ctx, `{"log":{"disabled":true},"endpoints":[`+
-+		`{"tag":"exit","detour":"entry","address":["10.0.0.3/32"]`+rest+`,{"tag":"entry","address":["10.0.0.2/32"]`+rest+`]}`)
-+	if err != nil {
-+		t.Fatal(err)
-+	}
-+	instance, err := box.New(box.Options{Context: ctx, Options: options})
-+	if err != nil {
-+		t.Fatal(err)
-+	}
-+	started := make(chan error, 1)
-+	go func() { started <- instance.Start() }()
-+	select {
-+	case err = <-started:
-+	case <-time.After(5 * time.Second):
-+		t.Fatal("the engine is still starting")
-+	}
-+	if err != nil {
-+		t.Fatal(err)
-+	}
-+	if err = instance.Close(); err != nil {
-+		t.Fatal(err)
++	const amnezia = `,"amnezia":{"Jc":"0"}`
++	for _, tc := range []struct {
++		name, entry, exit string
++		exitFirst         bool
++	}{
++		{"WireGuard", "", "", true},
++		{"AmneziaExit", "", amnezia, false},
++		{"AmneziaEntry", amnezia, "", false},
++		{"AmneziaBoth", amnezia, amnezia, false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			first, entry := detourTestEndpoint(t, "entry", tc.entry)
++			second, exit := detourTestEndpoint(t, "exit", tc.exit)
++			if tc.exitFirst {
++				// This order once deadlocked startup and can lose the first handshake.
++				first, second = second, first
++			}
++			ctx := baseContext(nil)
++			options, err := parseConfig(ctx, `{"log":{"disabled":true},"endpoints":[`+first+`,`+second+`]}`)
++			if err != nil {
++				t.Fatal(err)
++			}
++			instance, err := box.New(box.Options{Context: ctx, Options: options})
++			if err != nil {
++				t.Fatal(err)
++			}
++			started := make(chan error, 1)
++			go func() { started <- instance.Start() }()
++			select {
++			case err = <-started:
++				if err != nil {
++					t.Fatal(err)
++				}
++			case <-time.After(10 * time.Second):
++				t.Fatal("the engine is still starting")
++			}
++			defer func() {
++				if err := instance.Close(); err != nil {
++					t.Error(err)
++				}
++			}()
++
++			// Only the exit sends keepalives, so its packet must trigger the entry's handshake.
++			var packet [2048]byte
++			if err := entry.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
++				t.Fatal(err)
++			}
++			n, err := entry.Read(packet[:])
++			if err != nil {
++				t.Errorf("entry received no initiation: %v", err)
++			} else if n != device.MessageInitiationSize || binary.LittleEndian.Uint32(packet[:4]) != device.MessageInitiationType {
++				t.Errorf("expected entry handshake initiation, got %d bytes with type %d", n, packet[0])
++			}
++			if err := exit.SetReadDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
++				t.Fatal(err)
++			}
++			if n, err := exit.Read(packet[:]); err == nil {
++				t.Errorf("exit received %d bytes directly", n)
++			} else if !errors.Is(err, os.ErrDeadlineExceeded) {
++				t.Fatal(err)
++			}
++		})
 +	}
 +}
