@@ -1,11 +1,14 @@
-# Builds the unsigned release APK from this commit on a clean GitHub machine, so its result can be compared with a build
-# made elsewhere. It holds no key and publishes nothing: releases are signed away from GitHub.
+# Builds the unsigned release APK from this commit on a clean GitHub machine and attests where it came from. It holds no
+# key and publishes no release: releases are signed away from GitHub, and the signed APK is this file plus a signature.
 # No secrets, no caches, no actions but GitHub's own, each pinned to a commit.
 name: Build
 
+# Only a build/<version> branch gets an attestation. A manual start on any other branch builds and tests, nothing more.
+# A branch and not a tag: a push to main is a release and version tags can't be moved, so the commit is built first.
 on:
   push:
-    branches: [github-build-test]
+    branches: ['build/**']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -22,6 +25,8 @@ jobs:
   apk:
     runs-on: ubuntu-26.04
     timeout-minutes: 60
+    outputs:
+      sha256: ${{ steps.apk.outputs.sha256 }}
     env:
       # A folder of its own with only the pinned parts: the machine's own SDK holds newer platforms and another NDK.
       ANDROID_HOME: /home/runner/android-sdk
@@ -44,10 +49,11 @@ jobs:
       - name: Engine, which must be the committed one
         run: tools/build-libbox.sh --check
       - name: Tests of the build scripts
-        run: python3 tools/hooks/test_build_libbox.py
+        run: python3 -m unittest discover -s tools/hooks -p 'test_*.py'
       - name: App and its tests
-        run: ./gradlew --no-daemon :app:testFossDebugUnitTest :app:assembleFossRelease
+        run: ./gradlew --no-daemon :app:testFossDebugUnitTest :app:testPlayDebugUnitTest :app:assembleFossRelease
       - name: One unsigned, aligned APK from an untouched tree
+        id: apk
         run: |
           git status --porcelain
           [ -z "$(git status --porcelain)" ]
@@ -64,6 +70,7 @@ jobs:
           mkdir out
           cp "${apks[0]}" out/unbraid-unsigned.apk
           (cd out && sha256sum unbraid-unsigned.apk) | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "sha256=$(sha256sum out/unbraid-unsigned.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unbraid-unsigned
@@ -78,3 +85,25 @@ jobs:
           path: app/libs/libbox.new.aar
           if-no-files-found: ignore
           retention-days: 7
+
+  # The only job that can write anything. It runs no code from the repository and nothing the build downloaded.
+  attest:
+    needs: apk
+    if: startsWith(github.ref, 'refs/heads/build/')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unbraid-unsigned
+          path: out
+      - name: The file the build job made
+        env:
+          SHA256: ${{ needs.apk.outputs.sha256 }}
+        run: echo "$SHA256  out/unbraid-unsigned.apk" | sha256sum --strict -c
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: out/unbraid-unsigned.apk
