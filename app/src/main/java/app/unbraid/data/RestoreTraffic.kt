@@ -1005,8 +1005,9 @@ object RestoreTraffic {
         val was = exits(current)
         val after = exits(next)
         // A spare that clashes here may run in another profile, even one only the backup has.
-        val views = listOf(current to next) + next.profiles.filter { it.ready && it.name != next.profile }
-            .map { current.viewAs(it.name) to next.viewAs(it.name) }
+        // With each: how a note says it is about another profile, as the kept copy of the setup from before.
+        val views = listOf(Triple("", current, next)) + next.profiles.filter { it.ready && it.name != next.profile }
+            .map { Triple("In profile \"${shown(Backup.label(it.name, "?", 256))}\", ", current.viewAs(it.name), next.viewAs(it.name)) }
         return after.flatMap { n ->
             val c = was.firstOrNull { it.key == n.key } ?: was.firstOrNull { n.key != "home" && it.key != "home" && it.name == n.name }
                 ?: return@flatMap if (n.key == "home" && n.host != null) listOf(Note("Your home ${n.wgProtocol} is added and connects to ${shown(n.host)}.")) else emptyList()
@@ -1043,22 +1044,23 @@ object RestoreTraffic {
             fun label(s: OwnServer) = "\"${shown(Backup.label(s.name, s.kind, 256))}\""
             val who = "\"${shown(Backup.label(n.name, n.source, 256))}\""
             listOfNotNull(
-                lost?.let { "$who loses its spare, ${label(it)}" },
+                lost?.let { "Restored $who loses its spare, ${label(it)}" },
                 "$who: spare off, no internet check".takeIf { n.spare != null && !n.checksInternet && old?.checksInternet == true && old.spare != null },
                 empty?.let { "$who: add ${label(it)}'s settings again before it can take over" },
             ).map { Note(it, group = Group.Spare) }
         }).plus(next.routes.filter { it.spare != null }.mapNotNull { n ->
             val old = current.route(n.id)
-            val spare = views.firstNotNullOfOrNull { (a, b) ->
-                if (b !== next && n.id !in b.withEntries(b.live.own)) return@firstNotNullOfOrNull null
+            fun uses(s: Setup) = n.id in s.withEntries(s.live.own)
+            val (place, spare) = views.sortedBy { (_, _, b) -> !uses(b) }.firstNotNullOfOrNull { (place, a, b) ->
+                if (b !== next && !uses(b)) return@firstNotNullOfOrNull null
                 if (old != null && old.spare == n.spare && (!n.checksInternet || old.checksInternet && a.spareRoute(old) != null)) null
-                else b.spareRoute(n)
+                else b.spareRoute(n)?.let { place to it }
             } ?: return@mapNotNull null
             val exit = after.first { it.key == "s:" + spare.own }
             val host = exit.host?.let { " at ${shown(it)}" }.orEmpty()
             val dns = if (exit.dns.isEmpty()) "" else " with DNS ${exit.dns.joinToString(", ") { shown(it) }}"
             val action = if (n.checksInternet && !n.keyless) "can switch to" else "has"
-            Note("\"${shown(Backup.label(n.name, n.source))}\" $action spare server \"${shown(Backup.label(spare.name, spare.source))}\"$host$dns.", group = Group.Spare)
+            Note("$place\"${shown(Backup.label(n.name, n.source))}\" $action spare server \"${shown(Backup.label(spare.name, spare.source))}\"$host$dns.", group = Group.Spare)
         }).plus(next.routes.filter { it.tsExit != null }.mapNotNull { n ->
             // A Tailscale exit route keeping its id but exiting through another device: both compile to the same tunnel.
             val c = current.route(n.id)?.takeIf { it.tsExit != null && !it.tsExit.equals(n.tsExit, true) && !oneDevice(it, n) } ?: return@mapNotNull null

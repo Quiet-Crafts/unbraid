@@ -65,7 +65,7 @@ class RestoreTrafficTest {
         val main = Route("r", wg = wg(1), own = "a", spare = "b")
         val here = Setup(servers = listOf(OwnServer("a", wg = wg(1)), OwnServer("b", wg = wg(2))), routes = listOf(main), defaultRoute = "r")
         val gone = here.copy(routes = listOf(main.copy(spare = null)))
-        assertEquals(listOf("\"Box 1\" loses its spare, \"Box 2\""), notes(here, gone))
+        assertEquals(listOf("Restored \"Box 1\" loses its spare, \"Box 2\""), notes(here, gone))
         assertEquals(emptyList<String>(), notes(gone, gone))
         val bare = here.copy(servers = listOf(here.servers.first(), OwnServer("b", wg = wg(2).withoutSecrets(), keyless = true)))
         assertEquals(listOf("\"Box 1\": add \"Box 2\"'s settings again before it can take over"), notes(here, bare))
@@ -74,6 +74,16 @@ class RestoreTrafficTest {
         assertEquals(emptyList<String>(), notes(off, off))
         assertEquals(2, notes(here, bare.copy(routes = off.routes)).count { "spare off" in it || "settings again" in it })
         assertEquals(emptyList<String>(), notes(here, here))
+    }
+
+    /** The kept copy of the old setup still has the spare the restored route loses: each line says which one it is about. */
+    @Test fun aLostSpareAndTheKeptCopysSpareAreToldApart() {
+        val main = Route("r", wg = wg(1), own = "a", spare = "b")
+        val here = Setup(servers = listOf(OwnServer("a", wg = wg(1)), OwnServer("b", wg = wg(2))), routes = listOf(main), defaultRoute = "r")
+        val kept = Route("old", wg = wg(1), own = "a", spare = "b")
+        val next = here.copy(routes = listOf(main.copy(spare = null), kept), profile = "Home", profiles = listOf(Profile("Home", "r"), Profile("Old setup", "old")))
+        assertEquals(listOf("Restored \"Box 1\" loses its spare, \"Box 2\"", "In profile \"Old setup\", \"Box 1\" can switch to spare server \"Box 2\" at 203.0.113.2."),
+            notes(here, next).filter { "spare" in it })
     }
 
     @Test fun aChangedPasswordIsNotAnotherServer() {
@@ -134,10 +144,14 @@ class RestoreTrafficTest {
         val added = next.copy(routes = listOf(main.copy(spare = null), entry, home))
         val unavailable = next.editing(mobile.name) { it.copy(apps = mapOf("app" to home.id)) }
         for (old in listOf(added, unavailable, added.copy(profiles = next.profiles.take(1), onNet = emptyMap()))) {
-            assertEquals("\"Box 1\" can switch to spare server \"Box 2\" at 203.0.113.2 with DNS 192.0.2.53.",
+            assertEquals("In profile \"Mobile\", \"Box 1\" can switch to spare server \"Box 2\" at 203.0.113.2 with DNS 192.0.2.53.",
                 notes(old, next).single { "spare server" in it })
         }
         assertTrue(notes(next, next).none { "spare server" in it })
+        // An earlier profile has the route too, but not its spare: the one that can use it is named.
+        val both = next.copy(profiles = listOf(next.profiles.first(), Profile("Away", home.id, added = listOf(main.id)), mobile))
+        assertEquals("In profile \"Mobile\", \"Box 1\" can switch to spare server \"Box 2\" at 203.0.113.2 with DNS 192.0.2.53.",
+            notes(both.copy(routes = added.routes), both).single { "spare server" in it })
     }
 
     @Test fun anAddedDnsFilterNamesItsServer() {
