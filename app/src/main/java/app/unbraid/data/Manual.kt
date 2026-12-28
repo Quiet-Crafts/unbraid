@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -657,8 +658,10 @@ object Manual {
         require(host.length <= MAX_HOST) { "The link's server host is too long" }
         require(port != null && port in 1..65535) { "The link has an invalid port" }
 
+        val seen = mutableSetOf<String>()
         val params = query.split('&').filter { it.isNotEmpty() }.associate {
             val key = unpercent(it.substringBefore('='))
+            require(seen.add(key.lowercase())) { "A setting is repeated in the link" }
             val value = unpercent(it.substringAfter('=', ""))
             when (key.lowercase()) {
                 "type" -> require(value.lowercase() in listOf("", "tcp", "raw")) { "Unsupported Shadowsocks transport type. Use TCP or raw" }
@@ -902,8 +905,9 @@ object Manual {
         }
     }
 
-    internal suspend fun fetchSubscription(address: URI, saved: List<OwnServer>): List<ServerLine> {
-        val bytes = try { readSubscription(address) } catch (e: CancellationException) { throw e } catch (e: Http.Status) {
+    /** [limit] is for the whole reply: a server that keeps sending a little never runs into the read timeout. */
+    internal suspend fun fetchSubscription(address: URI, saved: List<OwnServer>, limit: Long = 30_000): List<ServerLine> {
+        val bytes = try { withTimeoutOrNull(limit) { readSubscription(address) } ?: error("too slow") } catch (e: CancellationException) { throw e } catch (e: Http.Status) {
             throw Fail(if (e.code in 300..399) "This address redirects. Use the final HTTPS address."
                 else "Couldn't get the server list (error ${e.code}).")
         } catch (_: Exception) { throw Fail("Couldn't get the server list. Check the address and your connection.") }
@@ -913,10 +917,11 @@ object Manual {
 
     /** One config or link keeps its own preview. For a list, keep the line numbers but never quote a bad line. */
     internal fun parseServers(text: String, saved: List<OwnServer>, subscription: Boolean = false): List<ServerLine> {
+        require(text.length <= MAX_LIST) { "The server list is too large." }
         if (!subscription && isWgConfig(text)) return listOf(ServerLine(1, parseServer(text)))
         val raw = text.removePrefix("\uFEFF")
         val most = if (subscription) MAX_SUBSCRIPTION else MAX_LINKS
-        val input = if (':' in raw || raw.length > MAX_LIST) raw
+        val input = if (':' in raw) raw
             else b64(raw.filterNot(Char::isWhitespace))?.takeIf { "://" in it } ?: raw
         // Panels put notes about the list on lines of their own.
         val lines = input.removePrefix("\uFEFF").lineSequence().withIndex().filterNot { (_, line) ->
@@ -1003,7 +1008,8 @@ object Manual {
             require('=' in pair) { "Invalid query in the server link" }
             val key = unpercent(pair.substringBefore('='))
             require(key !in opts) { "Repeated ${parameter(key, secret, opts["obfs-password"])} in the link" }
-            opts[key] = unpercent(pair.substringAfter('=').replace('+', ' '))
+            // Panels write a space as "+", but a password or Base64 holds a "+" of its own.
+            opts[key] = unpercent(pair.substringAfter('=').let { if (key == "obfs-password" || key == "ech") it else it.replace('+', ' ') })
         }
         val fallback = RELAY_KINDS.getValue(protocol)
         if (tlsLink) {

@@ -440,6 +440,22 @@ class ManualTest {
         rejects("up to 50 server links") { Manual.parseServers(text + link, emptyList()) }
     }
 
+    @Test fun aPastePastTheLimitIsRefusedEvenWhenItIsMostlyBlank() {
+        val link = "trojan://test@server.test:443"
+        rejects("too large") { Manual.parseServers("$link\n" + "\n".repeat(Manual.MAX_LIST) + "$link?type=ws", emptyList()) }
+    }
+
+    @Test fun aRepeatedShadowsocksSettingIsRefused() {
+        val link = "ss://aes-256-gcm:pw@a.example:443/?plugin=v2ray-plugin%3Btls%3Bhost%3Da.example"
+        assertEquals("v2ray-plugin", Manual.parseSs(link).plugin)
+        for (again in listOf("plugin=", "Plugin=", "%70lugin=")) rejects("repeated") { Manual.parseSs("$link&$again") }
+    }
+
+    @Test fun aPlusStaysInAPasswordAndInBase64() {
+        val p = relay("hy2://test@192.0.2.1:443/?sni=server.test&obfs=salamander&obfs-password=cover+test")
+        assertEquals("cover+test", p.options["obfs-password"])
+    }
+
     @Test fun emptyPanelFieldsDoNotChangeTheServer() {
         val base = "vless://$id@relay.example:443?security=tls"
         val marzban = relay("$base&type=tcp&headerType=none&path=&host=&sni=&fp=#Home")

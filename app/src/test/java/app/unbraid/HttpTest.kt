@@ -130,6 +130,17 @@ class HttpTest {
         assertTrue(closed.await(2, TimeUnit.SECONDS))
     }
 
+    @Test fun aListThatKeepsTricklingInIsGivenUp() = runBlocking {
+        val closed = CountDownLatch(1)
+        Http.open = { url -> object : FakeHttps(url, 200, link) {
+            override fun getResponseCode(): Int { closed.await(10, TimeUnit.SECONDS); return 200 }
+            override fun disconnect() { closed.countDown() }
+        } }
+        val e = runCatching { Manual.fetchSubscription(address, emptyList(), limit = 100) }.exceptionOrNull()
+        assertEquals("Couldn't get the server list. Check the address and your connection.", e?.message)
+        assertTrue(closed.await(2, TimeUnit.SECONDS))
+    }
+
     /** A redirect is never followed, so a credential header can't travel to the host it names. */
     @Test fun redirectsAreNotFollowed() {
         answer(302)
