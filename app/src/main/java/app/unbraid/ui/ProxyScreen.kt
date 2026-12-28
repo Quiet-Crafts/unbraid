@@ -21,6 +21,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -151,12 +152,13 @@ private fun Details(ui: Ui, draft: ImportDraft, back: () -> Unit, chooseApp: () 
     val ready = draft.port.isNotEmpty() && !draft.proxyChecking && (!first || disclosure != null)
     fun actionLabel(action: String) = if (disclosure == null) Modifier else Modifier.semantics { contentDescription = "$action. $disclosure" }
     var losing by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var agreed by retain { mutableStateOf<String?>(null) } // a retry doesn't ask the same again, also after turning the phone
     val loss = setup.spareLoss(draft.proxyTarget, draft.proxyProfile, helper)
     fun submit(check: Boolean = true) {
         val save = { ui.submitProxy(direct, asDefault = first, check = check) }
-        if (loss == null) save() else losing = save
+        if (loss == null || loss == agreed) save() else losing = save
     }
-    losing?.let { save -> loss?.let { SpareLossPrompt(it, { losing = null; save() }) { losing = null } } }
+    losing?.let { save -> loss?.let { SpareLossPrompt(it, { losing = null; agreed = it; save() }) { losing = null } } }
     val feedback = Modifier.padding(horizontal = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }
     Screen(
         overline = if (draft.refill == null) "Add proxy server" else "Proxy server", title = app.label, sub = "Enter its details",

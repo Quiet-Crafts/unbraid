@@ -103,6 +103,12 @@ class ScreensWiringTest {
         assertTrue("var newName by retain {" in src("ui/RoutesScreen.kt"))
     }
 
+    @Test fun everyTargetedImportAsksBeforeItDropsTheSpare() {
+        val file = src("ui/Importer.kt")
+        assertEquals(1, Regex("ui\\.importServers\\(").findAll(file).count())
+        assertTrue("ui.importLoss(target, servers.first())" in file.substringBefore("ui.importServers("))
+    }
+
     @Test fun anOpenAppRowShowsItsWholePackageNameAndRouteRowsShareTheRunningList() {
         assertTrue("Text(a.pkg, style = Type.small, color = Ink.dim, maxLines = if (expanded) Int.MAX_VALUE else 1" in src("ui/AppsScreen.kt"))
         assertEquals(1, Regex("onSpares\\(live\\)").findAll(src("ui/RoutesScreen.kt")).count())

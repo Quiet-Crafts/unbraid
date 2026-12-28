@@ -90,6 +90,15 @@ class ImportDraftTest {
         } finally { Http.open = original }
     }
 
+    @Test fun anImportThatDropsTheSpareAsksOnceMore() {
+        val d = ImportDraft()
+        val server = Manual.parseServer("trojan://test@one.test:443#One")
+        assertFalse(d.accepts(null, server, "Office will use One and lose its spare, Box."))
+        assertEquals("Office will use One and lose its spare, Box.", d.warning)
+        assertTrue(d.accepts(null, server, "Office will use One and lose its spare, Box."))
+        assertTrue(d.accepts(null, server))
+    }
+
     @Test fun oneShadowsocksLinkInABase64ListOpensItsOwnPrompt() {
         val link = "ss://YWVzLTI1Ni1nY206dGVzdA@one.test:8388#One"
         val list = java.util.Base64.getEncoder().encodeToString("$link\n".toByteArray())

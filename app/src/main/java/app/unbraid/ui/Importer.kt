@@ -171,7 +171,7 @@ class ImportDraft {
     }
 
     /** Compare only the server details a backup keeps. The name is editable and starts out as the old one. */
-    internal fun accepts(saved: OwnServer?, next: OwnServer): Boolean {
+    internal fun accepts(saved: OwnServer?, next: OwnServer, loss: String? = null): Boolean {
         val change = when {
             saved?.wg != null && next.wg != null -> {
                 val old = saved.wg
@@ -196,7 +196,7 @@ class ImportDraft {
             else -> null
         }
         val weak = next.ovpn?.let(Manual::weakness) ?: next.ss?.let(Manual::weakness)
-        val notice = listOfNotNull(change, weak?.let { "Weak security: $it" }).joinToString("\n\n")
+        val notice = listOfNotNull(loss, change, weak?.let { "Weak security: $it" }).joinToString("\n\n")
         if (notice.isEmpty() || notice == warning) return true
         warning = notice
         return false
@@ -293,9 +293,13 @@ class Importer(
     private fun save(server: OwnServer): Boolean? {
         val id = draft.refill
         val saved = id?.let { ui.setup.value.servers.firstOrNull { it.id == id } }
-        if (!draft.accepts(saved, server)) return null
-        return if (id == null) ui.importServers(target, listOf(server)) else ui.refillServer(id, server)
+        if (id == null) return add(listOf(server))
+        return if (draft.accepts(saved, server)) ui.refillServer(id, server) else null
     }
+
+    /** Saves new servers. Where the first becomes a route's main server, losing that route's spare is asked like a weak cipher. */
+    private fun add(servers: List<OwnServer>): Boolean? =
+        if (draft.accepts(null, servers.first(), ui.importLoss(target, servers.first()))) ui.importServers(target, servers) else null
 
     /** The name typed in the open prompt, or [fallback] when it was left empty. */
     private fun named(fallback: String) = Manual.cleanName(draft.name, 40).ifEmpty { fallback }
@@ -437,7 +441,7 @@ class Importer(
             val selected = draft.selectedLinks
             val good = draft.links.count { it.problem == null }
             Prompt("Choose servers", saveServers(selected.size), {
-                attempt(listOf(link), { selected }) { ui.importServers(target, it) }
+                attempt(listOf(link), { selected }, ::add)
             }, { dismiss() }, enabled = selected.isNotEmpty(), secure = true) {
                 Problems()
                 Text(if (target == "") "This adds a route through the first ticked server. On first setup it becomes your default."

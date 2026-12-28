@@ -1446,12 +1446,18 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     fun importServers(target: String?, servers: List<OwnServer>): Boolean {
         val added = setup.value.serversToImport(servers)
         val s = added.first()
-        val to = if (s.relay != null) target else setup.value.importFor(target, alone = store.accounts.value.isEmpty() && draft == null)
+        val to = importedTo(target, s)
         val saved = store.update { it.copy(servers = it.servers + added) }
         _signedIn.value = true
         to?.let { useServer(it, s) }
         return saved
     }
+
+    private fun importedTo(target: String?, s: OwnServer) =
+        if (s.relay != null) target else setup.value.importFor(target, alone = store.accounts.value.isEmpty() && draft == null)
+
+    /** What importing [s] for [target] costs that route: its spare. */
+    internal fun importLoss(target: String?, s: OwnServer) = setup.value.spareLoss(importedTo(target, s), draft, s.name)
 
     /**
      * Route [target] exits through saved server [s]; returns the route id. For a new route ("", "app:<pkg>", "default") a
