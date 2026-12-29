@@ -40,7 +40,7 @@ class StatsReplayTest {
         val applyEvents = owner.getDeclaredMethod("apply", List::class.java, Boolean::class.javaPrimitiveType)
         applyEvents.isAccessible = true
         fun send(type: Long, total: Pair<Long, Long>?, reset: Boolean) {
-            val e = event.newInstance(type, "peer", total, 0L to 0L, -1, null, false, if (total == null) 0L else 1L, null, null, null, false)
+            val e = event.newInstance(type, "peer", total, 0L to 0L, -1, null, false, if (total == null) 0L else 1L, null, null, null, false, null)
             applyEvents.invoke(Collector, listOf(e), reset)
         }
         fun field(name: String) = owner.getDeclaredField(name).apply { isAccessible = true }.get(null)

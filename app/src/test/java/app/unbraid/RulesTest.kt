@@ -512,6 +512,7 @@ class RulesTest {
         val t = text(listOf("example.org")); val l = described("l", t).copy(url = "https://lists.example/get?token=sEcReT", auto = true)
         val here = phone(base.with(l to "us"), t)
         assertFalse(Backup.hasSecrets(base)); assertTrue(Backup.hasSecrets(here.setup.value))
+        for ((url, secret) in listOf("https://me:pass@lists.example/a.json" to true, "https://lists.example/a.json" to false, "https://cdn.example/gh/owner/repo@main/a.json" to false)) assertEquals(url, secret, l.copy(url = url).secret)
         assertTrue("sEcReT" in here.saved().decodeToString()); assertFalse("sEcReT" in "$l")
         val plain = here.saved(keys = false); assertFalse("lists.example" in plain.decodeToString())
         // Elsewhere it is a list like the user's own, with what it held. This phone knows its address.

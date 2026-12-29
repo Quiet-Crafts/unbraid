@@ -44,7 +44,7 @@ data class RuleList(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val text: ListText? = null,
 ) {
     /** Its [url] may hold a key or a password: a backup without keys leaves it out ([Backup.contents]). */
-    val secret get() = url.orEmpty().any { it == '?' || it == '@' }
+    val secret get() = url.orEmpty().let { '?' in it || '@' in it.substringAfter("://").substringBefore('/') }
     override fun toString() = "RuleList($id, $digest)" // never where it comes from
 }
 
