@@ -1026,7 +1026,7 @@ object Manual {
         } catch (e: CancellationException) { throw e } catch (e: Http.Status) {
             throw Fail(if (e.code in 300..399) "This address redirects. Use the final HTTPS address."
                 else "Couldn't get the server list (error ${e.code}).")
-        } catch (_: Exception) { throw Fail("Check the address and connection.") }
+        } catch (e: Fail) { throw e } catch (_: Exception) { throw Fail("Check the address and connection.") }
         val bytes = reply.body ?: throw Fail("Check the subscription address.")
         require(bytes.size <= MAX_LIST) { "The server list is too large." }
         val text = runCatching { bytes.decodeToString(throwOnInvalidSequence = true) }.getOrNull()

@@ -575,7 +575,7 @@ class ManualTest {
         val plain = Manual.parseSs("ss://2022-blake3-aes-128-gcm:AAECAwQFBgcICQoLDA0ODw==@server.example:443")
         val shadow = Manual.parseSs("ss://${encode("2022-blake3-aes-128-gcm:AAECAwQFBgcICQoLDA0ODw==@server.example:443")}?shadow-tls=" +
             encode("""{"version":"3","host":"cover.example","password":"cover"}"""))
-        val servers = relays.map { OwnServer("s", relay = it) } + listOf(plain, plain.copy(mux = "h2mux"), shadow, shadow.copy(shadow = shadow.shadow!!.copy(fingerprint = "firefox"))).map { OwnServer("s", ss = it) }
+        val servers = relays.map { OwnServer("s", relay = it) } + listOf(plain, plain.copy(mux = "h2mux"), shadow, shadow.copy(mux = "smux", shadow = shadow.shadow!!.copy(fingerprint = "firefox"))).map { OwnServer("s", ss = it) }
         for (s in servers) {
             val f = java.io.File.createTempFile("link", ".json")
             try {
