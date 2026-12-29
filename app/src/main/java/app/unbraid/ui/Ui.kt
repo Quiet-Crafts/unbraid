@@ -1479,9 +1479,9 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         val s = added.first()
         val to = importedTo(target, s)
         val saved = store.update { setup ->
+            require(setup.servers.size + added.size <= app.unbraid.data.Backup.MAX_EACH) { "Choose fewer servers." }
             if (subscription == null) setup.copy(servers = setup.servers + added) else {
                 require(setup.subscriptions.size < Subscriptions.MAX) { "Keep up to 16 subscriptions. Remove one or turn off Keep and refresh." }
-                require(setup.servers.size + added.size <= app.unbraid.data.Backup.MAX_EACH) { "Choose fewer servers." }
                 val via = setup.route(setup.defaultRoute)?.takeIf { it.socks5 == null }?.id
                 setup.copy(servers = setup.servers + added, subscriptions = setup.subscriptions + subscription.copy(via = via))
             }
