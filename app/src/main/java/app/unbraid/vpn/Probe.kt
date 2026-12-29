@@ -139,14 +139,20 @@ object Probe {
     }
 
     /** The HTTPS part of a route check. The STUN command would go to the running VPN instead. */
-    internal suspend fun responseMs(tag: String, credentials: Pair<Int, String>, waitForOpenVpn: Boolean = false): Long? {
-        suspend fun answers() = Health.reachable(udp = false, stun = { false }) { site ->
+    internal suspend fun responseMs(tag: String, credentials: Pair<Int, String>, waitForOpenVpn: Boolean = false): Long? =
+        responseMs(waitForOpenVpn, android.os.SystemClock::elapsedRealtime) { site ->
             runCatching { cancellable { raw -> open(tag, site, timeoutMs = 5_000, raw = raw, credentials = credentials).close(); true } }.getOrDefault(false)
         }
-        while (!answers()) if (!waitForOpenVpn) return null
-        // Time one more HTTPS check once the tunnel is up.
-        val start = android.os.SystemClock.elapsedRealtime()
-        return if (answers()) android.os.SystemClock.elapsedRealtime() - start else null
+
+    internal suspend fun responseMs(waitForOpenVpn: Boolean, now: () -> Long, answers: suspend (String) -> Boolean): Long? {
+        var site: String?
+        do {
+            site = Health.respondingSite(udp = false, stun = { false }, https = answers)
+        } while (site == null && waitForOpenVpn)
+        if (site == null) return null
+        // Time only a fresh handshake with the site that answered, without a second fallback delay.
+        val start = now()
+        return if (answers(site)) now() - start else null
     }
 
     /** The most a whole head may take, however slowly it trickles in. */

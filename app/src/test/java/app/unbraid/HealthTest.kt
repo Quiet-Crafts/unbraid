@@ -397,6 +397,18 @@ class HealthTest {
         assertEquals(listOf("www.google.com"), asked)
     }
 
+    @Test fun onlyTheSiteThatAnsweredIsTimedAfterWarmup() = runBlocking {
+        val asked = mutableListOf<String>()
+        var clock = 0L
+        val elapsed = Probe.responseMs(false, { clock }) { site ->
+            asked += site
+            clock += if (asked.size == 3) 37L else 1_000L
+            site == "www.cloudflare.com"
+        }
+        assertEquals(listOf("www.google.com", "www.cloudflare.com", "www.cloudflare.com"), asked)
+        assertEquals(37L, elapsed)
+    }
+
     @Test fun routeEligibilityAndMovement() {
         val wg = WgPeer("wg", "private", listOf("10.0.0.2/32"), "public", endpoint = "host:1", allowedIps = listOf("10.0.0.0/8"))
         val provider = Route("provider")

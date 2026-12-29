@@ -104,16 +104,19 @@ object Health {
      */
     suspend fun reachable(tag: String) = reachable(tag !in UnbraidVpn.tcpOnly, { binding(it, tag) }) { https(tag, it) }
 
-    internal suspend fun reachable(udp: Boolean, stun: suspend (String) -> Boolean, https: suspend (String) -> Boolean) = withTimeoutOrNull(BUDGET) {
-        channelFlow {
+    internal suspend fun reachable(udp: Boolean, stun: suspend (String) -> Boolean, https: suspend (String) -> Boolean) =
+        respondingSite(udp, stun, https) != null
+
+    internal suspend fun respondingSite(udp: Boolean, stun: suspend (String) -> Boolean, https: suspend (String) -> Boolean) = withTimeoutOrNull(BUDGET) {
+        channelFlow<String> {
             // A quick answer saves a second DNS lookup and STUN session on every healthy tunnel.
             if (udp) SERVERS.forEachIndexed { i, server -> launch {
                 if (i > 0) delay(250)
-                send(stun(server))
+                if (stun(server)) send(server)
             } }
-            SITES.forEachIndexed { i, site -> launch { delay((if (udp) 3_000L else 0) + i * 2_000L); send(https(site)) } }
-        }.firstOrNull { it }
-    } == true
+            SITES.forEachIndexed { i, site -> launch { delay((if (udp) 3_000L else 0) + i * 2_000L); if (https(site)) send(site) } }
+        }.firstOrNull()
+    }
 
     /** A TLS handshake with [site] through [tag], over the app's own way into that exit ([Probe]). */
     private suspend fun https(tag: String, site: String) = runCatching { Probe.cancellable { raw -> Probe.open(tag, site, timeoutMs = 5_000, raw = raw).close(); true } }.getOrDefault(false)
