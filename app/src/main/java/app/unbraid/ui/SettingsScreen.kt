@@ -1689,10 +1689,13 @@ private fun SubscriptionDialog(ui: Ui, setup: Setup, sub: Subscription, phase: P
                 busy = true
                 problem = null
                 scope.launch {
-                    try { preview = ui.refreshSubscription(sub, phone) }
-                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                    catch (_: Exception) { problem = "Couldn't refresh the list. Check the address and connection. Your servers haven't changed." }
-                    finally { busy = false }
+                    try {
+                        preview = ui.refreshSubscription(sub, phone)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        problem = "Couldn't refresh the list. Check the address and connection. Your servers haven't changed."
+                    } finally { busy = false }
                 }
             }, enabled = !busy && !changed && (phone || ready))
             problem?.let { Text(it, style = Type.sub, color = Ink.bad) }

@@ -116,6 +116,19 @@ class SubscriptionsTest {
         assertEquals(1, switched.added.size)
     }
 
+    @Test fun aFailedAttemptAndAManualRefreshBothPostponeDailyRefresh() {
+        val day = Subscriptions.DAY
+        assertTrue(Subscriptions.due(sub, day * 2, day))
+        assertFalse(Subscriptions.due(sub, day * 2 - 1, day))
+        assertFalse(Subscriptions.due(sub.copy(refreshed = day + 1), day * 2, day))
+        assertFalse(Subscriptions.due(sub.copy(auto = false), day * 2, 0))
+        assertFalse(Subscriptions.due(sub.copy(url = null), day * 2, 0))
+        assertFalse(Subscriptions.due(sub.copy(via = null), day * 2, 0))
+        val s = saved(link("a")).tidy(setOf("nl"))
+        assertNull(s.subscriptions.single().via)
+        assertFalse(s.subscriptions.single().auto)
+    }
+
     @Test fun onlyPlanHeadersBecomePlainText() {
         val encoded = Base64.getEncoder().encodeToString("Work".toByteArray())
         assertEquals("Work", Subscriptions.title("base64:$encoded"))

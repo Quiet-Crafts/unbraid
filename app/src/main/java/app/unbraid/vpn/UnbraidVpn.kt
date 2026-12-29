@@ -43,7 +43,9 @@ import app.unbraid.data.resolveWaiting
 import app.unbraid.data.checkedApps
 import app.unbraid.data.AuthException
 import app.unbraid.data.Link
+import app.unbraid.data.Manual
 import app.unbraid.data.Mullvad
+import app.unbraid.data.Subscriptions
 import app.unbraid.data.OwnServer
 import app.unbraid.data.Providers
 import app.unbraid.data.RestoreTraffic
@@ -89,6 +91,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -738,6 +741,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // A revoked permission (switch off, Reach off, identity change) ends a send even while one of its writes is blocked.
         scope.launch { store.taildropChoice.collect { taildrop.recheck() } }
         scope.launch { store.inboundChoice.collect { inboundGate.wake() } }
+        scope.launch { refreshSubscriptions() }
         scope.launch {
             for (w in inboundGate.wakes) try { lock.withLock { letIn() } }
             catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { Log.e(TAG, "incoming: ${logLine(e)}") }
@@ -1780,6 +1784,35 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     } finally { inboundGate.wake() }
 
     private var health: Job? = null
+
+    /** A failed attempt consumes its day too. Keep this phone's clock separate from the last successful refresh. */
+    private suspend fun refreshSubscriptions() {
+        val attempts = getSharedPreferences("subscription-attempts", Context.MODE_PRIVATE)
+        state.map { if (it.phase == VpnState.Phase.On) it.engine else null }.distinctUntilChanged().collectLatest { engine ->
+            if (engine == null) return@collectLatest
+            while (true) {
+                for (sub in store.setup.value.subscriptions) {
+                    val via = sub.via ?: continue
+                    val now = System.currentTimeMillis()
+                    if (!Subscriptions.due(sub, now, attempts.getLong(sub.id, 0)) || ListFetch.resolver(via) == null) continue
+                    val before = store.setup.value
+                    if (sub !in before.subscriptions) continue
+                    try {
+                        val address = sub.url?.let(Manual::subscription) ?: continue
+                        attempts.edit().putLong(sub.id, now).apply()
+                        val list = Manual.fetchSubscription(address, emptyList(), via = via)
+                        val plan = Subscriptions.plan(before, sub, list)
+                        if (state.value.engine == engine && ListFetch.resolver(via) != null) store.update { Subscriptions.apply(it, plan) }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Leave the last working servers in place.
+                    }
+                }
+                delay(60_000)
+            }
+        }
+    }
 
     /**
      * Checks each eligible tunnel ([Health]) about once a minute. One that fails is checked twice more, each time

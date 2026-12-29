@@ -42,6 +42,9 @@ internal object Subscriptions {
     const val MAX = 16
     const val DAY = 86_400_000L
 
+    fun due(sub: Subscription, now: Long, attempted: Long) =
+        sub.auto && sub.url != null && sub.via != null && now - maxOf(sub.refreshed, attempted) >= DAY
+
     fun title(header: String?): String? {
         val raw = header?.trim() ?: return null
         val value = if (raw.startsWith("base64:", true)) runCatching {
