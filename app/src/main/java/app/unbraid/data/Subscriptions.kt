@@ -146,14 +146,18 @@ internal object Subscriptions {
             val was = previous.panel
             val assigned = if (was != null && name == was.name) was.assigned else server.name
             val display = if (was != null && previous.name != was.assigned) previous.name else assigned
-            val source = if (key == was?.key && !previous.keyless) previous else server
-            val relay = source.relay?.let { p ->
-                val prior = previous.relay
-                if (prior == null || previous.keyless) p else p.withFingerprint(prior.fingerprint).copy(split = prior.split, mux = prior.mux)
+            // Only a profile changed since the last panel key has local connection settings to carry over.
+            val edited = previous.takeIf { !it.keyless && digest(it) != was?.key }
+            val relay = server.relay?.let { p ->
+                val prior = edited?.relay ?: return@let p
+                val fp = prior.fingerprint
+                val tuned = if (fp != p.fingerprint && fp in Manual.fingerprints(p)) p.withFingerprint(fp) else p
+                tuned.copy(split = prior.split?.takeIf { Manual.canSplit(tuned) }, mux = prior.mux?.takeIf { tuned.canMux })
             }?.copy(name = display)
-            val ss = source.ss?.let { p ->
-                p.copy(name = display, mux = previous.ss?.mux, shadow = p.shadow?.let { it.copy(fingerprint = previous.ss?.shadow?.fingerprint ?: it.fingerprint) })
-            }
+            val ss = server.ss?.let { p ->
+                val prior = edited?.ss ?: return@let p
+                p.copy(mux = prior.mux, shadow = p.shadow?.let { it.copy(fingerprint = prior.shadow?.fingerprint ?: it.fingerprint) })
+            }?.copy(name = display)
             relay?.let { Manual.relayOutbound("", it) }
             ss?.let { Manual.ssOutbound("", it) }
             val updated = previous.copy(relay = relay, ss = ss, keyless = false, panel = PanelLink(name, assigned, key))

@@ -114,6 +114,45 @@ class SubscriptionsTest {
         assertThrows(IllegalArgumentException::class.java) { Subscriptions.apply(before, p) }
     }
 
+    @Test fun uneditedAndKeylessMembersFollowPanelSettings() {
+        fun config(mux: Boolean, fp: String) = """{"outbounds":[
+            {"type":"trojan","tag":"One","server":"one.example","server_port":443,"password":"demo",
+             "tls":{"enabled":true,"utls":{"enabled":true,"fingerprint":"$fp"}},"multiplex":{"enabled":$mux,"protocol":"smux"}},
+            {"type":"shadowsocks","tag":"Two","server":"two.example","server_port":443,"method":"aes-128-gcm",
+             "password":"demo","multiplex":{"enabled":$mux,"protocol":"smux"}}]}"""
+        val off = config(false, "chrome")
+        val on = config(true, "firefox")
+        val start = saved(off)
+        val next = Subscriptions.apply(start, plan(start, on))
+        assertEquals(saved(on).servers, next.servers)
+        assertTrue(plan(next, on).changed.isEmpty())
+        assertEquals(start.servers, Subscriptions.apply(next, plan(next, off)).servers)
+        val waiting = Backup.read(Backup.export(next, "", 1, keys = false)).setup
+        assertEquals(next.servers, Subscriptions.apply(waiting, plan(waiting, on)).servers)
+    }
+
+    @Test fun aChangedTransportDropsOnlyIncompatibleLocalSettings() {
+        val base = "vless://12345678-1234-4234-8234-123456789abc@one.example:443?"
+        val s = saved(base + "security=tls#One")
+        fun refreshed(fp: String, query: String): app.unbraid.data.RelayProfile {
+            val a = s.servers.single()
+            val local = a.relay!!.withFingerprint(fp).copy(split = "fragment", mux = "smux")
+            return plan(s.copy(servers = listOf(a.copy(relay = local))), "$base$query#One").changed.single().relay!!
+        }
+        val vision = refreshed("firefox", "security=tls&flow=xtls-rprx-vision")
+        assertEquals("firefox", vision.fingerprint)
+        assertEquals("fragment", vision.split)
+        assertNull(vision.mux)
+        val reality = refreshed("firefox", "security=reality&pbk=${"A".repeat(43)}")
+        assertEquals("firefox", reality.fingerprint)
+        assertNull(reality.split)
+        assertEquals("smux", reality.mux)
+        val grpc = refreshed("android", "security=tls&type=grpc")
+        assertEquals("chrome", grpc.fingerprint)
+        assertEquals("fragment", grpc.split)
+        assertEquals("smux", grpc.mux)
+    }
+
     @Test fun ignoresUntickedAndKeepsBothMainAndSpareWhenGone() {
         val before = saved(link("a"), link("b"), link("c"))
         val ignored = Subscriptions.digest(Manual.parseServer(link("d")))
