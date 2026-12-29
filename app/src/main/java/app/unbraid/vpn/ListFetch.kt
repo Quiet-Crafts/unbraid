@@ -9,7 +9,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** HTTPS uses an installed tunnel. Its resolver can ask the home filter directly on trusted Wi-Fi. */
 internal object ListFetch {
-    private const val LIMIT = 4 * 1024 * 1024
+    const val LIMIT = 4 * 1024 * 1024
     private const val INCOMPLETE = "The list didn't arrive in full. Try again."
     private const val SMALLER = "This list is too large. Choose a smaller one."
     private const val CONNECT = "Connect the chosen route or choose another running route."

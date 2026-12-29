@@ -114,17 +114,16 @@ internal fun List<RuleList>.freeName(name: String) = (sequenceOf(name) + generat
  */
 internal fun Setup.withRules(name: String?, ready: List<ReadyRule>): Setup {
     var all = lists
-    val came = HashSet<String>()
     val rules = ready.map { r ->
         val list = r.list ?: return@map ListRule(UDP443, BLOCK, r.rule.on)
         val same = all.firstOrNull { if (list.url != null) it.url == list.url && (it.noResolve == list.noResolve || it.ref == null && list.ref == null) else it.url == null && it.name == list.name && it.digest == list.digest }
         if (same == null) all = all + list.copy(name = all.freeName(list.name))
-        else if (list.url != null) { came += same.id; all = all.map { if (it.id == same.id) list.copy(id = same.id, name = same.name) else it } }
+        else if (list.url != null) all = all.map { if (it.id == same.id) list.copy(id = same.id, name = same.name) else it }
         ListRule((same ?: list).id, r.rule.to, r.rule.on)
     }
     // One that is off never stands in for one of the same list that is on.
     val new = rules.filter { r -> r.on || rules.none { it.on && it.list == r.list } }.distinctBy { it.list }
-    return came.fold(copy(lists = all)) { s, id -> s.arrived(id) }.editing(name) { p ->
+    return copy(lists = all).editing(name) { p ->
         val fresh = new.filter { n -> n.on || p.rules.none { it.list == n.list } }
         val inPlace = p.rules.map { r -> fresh.firstOrNull { it.list == r.list } ?: r } + fresh.filter { n -> p.rules.none { it.list == n.list } }
         p.copy(rules = if (inPlace.filter { it in fresh } == fresh) inPlace else p.rules.filter { r -> fresh.none { it.list == r.list } } + fresh)

@@ -100,6 +100,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -2136,36 +2137,43 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** Reads or downloads what [add] holds, then adds it all together. Where one can't be had, the rest waits for an answer: try again, or go on without it. */
     internal fun addRules(add: ListAdd) = reaching(add.via.takeIf { add.rules.any { it.url != null } }) {
         listAdd.value = add
-        listJob?.cancel()
         add.at = 0
         add.problem = null
         add.failed.clear()
-        listJob = viewModelScope.launch {
-            val s = setup.value
-            val name = draft
-            // Before anything is downloaded.
-            withContext(Dispatchers.Default) { s.noRoom(name, add.rules) }?.let { add.at = -1; add.problem = it; landed(); return@launch }
-            if (add.rules.any { it.url != null }) connecting(add.via)
-            for ((i, r) in add.rules.withIndex()) {
-                if (i in add.ready) continue
-                add.at = i
-                try { add.ready[i] = withContext(Dispatchers.IO) { readyRule(r, add) } }
-                catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                catch (e: Exception) { add.failed[i] = Redact.message(e, "Couldn't read this list.") }
-            }
-            add.at = -1
-            if (add.failed.isEmpty()) saveRules(add) else landed()
+        val s = setup.value
+        val name = draft
+        // Before anything is downloaded.
+        withContext(Dispatchers.Default) { s.noRoom(name, add.rules) }?.let { add.at = -1; add.problem = it; return@reaching }
+        if (add.rules.any { it.url != null }) connecting(add.via)
+        for ((i, r) in add.rules.withIndex()) {
+            if (i in add.ready) continue
+            add.at = i
+            try { add.ready[i] = withContext(Dispatchers.IO) { readyRule(r, add) } }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { add.failed[i] = Redact.message(e, "Couldn't read this list.") }
         }
+        add.at = -1
+        if (add.failed.isEmpty()) saveRules(add)
     }
 
-    /** Runs [then] with route [via] up, or on its way: one nothing uses is connected for a download, within its provider's limit, until it has [landed]. */
-    internal fun reaching(via: String?, then: () -> Unit) = if (via == null || ListFetch.resolver(via) != null) then() else guarded(after = then) { it.copy(fetching = via) }
+    /** Runs [job], one at a time. A route [via] nothing uses is connected for it, within its provider's limit, and goes down however it ends. */
+    private fun reaching(via: String?, job: suspend () -> Unit) {
+        val idle = via != null && setup.value.copy(testing = emptySet(), fetching = null).activeRoutes.none { it.id == via }
+        val start = {
+            val before = listJob
+            listJob = viewModelScope.launch {
+                try {
+                    before?.cancelAndJoin() // its route goes down before this one's comes up
+                    if (idle) store.update { it.copy(fetching = via) }
+                    job()
+                } finally { if (setup.value.fetching != null) store.update { it.copy(fetching = null) } }
+            }
+        }
+        if (idle) guarded(after = start) { it.copy(fetching = via) } else start()
+    }
 
     /** Waits until route [via] can carry a download; the download itself says so when it can't. */
     private suspend fun connecting(via: String?) { if (via != null) withTimeoutOrNull(45_000) { while (ListFetch.resolver(via) == null) delay(250) } }
-
-    /** The route that was up only for a download goes down again. */
-    private fun landed() { if (setup.value.fetching != null) store.update { it.copy(fetching = null) } }
 
     private suspend fun readyRule(r: NewRule, add: ListAdd): ReadyRule {
         if (r.udp443) return ReadyRule(r, null)
@@ -2181,19 +2189,27 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         val d = draft
         val change = { s: Setup -> s.withRules(d, ready).copy(fetching = null) }
         add.problem = if (appProfile() != add.profile) "The profile changed. Close this and add the lists again." else Lists.tooMany(change(setup.value))
-        if (add.problem != null) { landed(); return }
+        if (add.problem != null) return
         val done = { add.saved = true; dropRules(); listDraft = null }
         val texts = ready.mapNotNull { it.text }
         if (d != null) save(texts, done, change) else guarded(after = done, stillValid = { appProfile() == add.profile }, texts = texts, f = change)
     }
 
-    internal fun dropRules() { listJob?.cancel(); listJob = null; listAdd.value = null; landed() }
+    internal fun dropRules() { listJob?.cancel(); listAdd.value = null }
 
-    /** Asks for a list again, and says what came of it. */
-    internal suspend fun updateList(id: String): String = try {
-        connecting(setup.value.lists.firstOrNull { it.id == id }?.let { ListUpdate.via(setup.value, it) })
-        if (withContext(Dispatchers.IO) { ListUpdate.refresh(store, id) }) "Updated" else "No changes since the last time"
-    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { Redact.message(e, "Couldn't update this list. The saved one stays in use.") } finally { landed() }
+    /** The list asked for again last, and what came of it; null while it is being asked for. */
+    internal var listAsked by mutableStateOf<Pair<String, String?>?>(null)
+
+    /** Asks for a list again through [via]. */
+    internal fun updateList(id: String, via: String?) = reaching(via) {
+        listAsked = id to null
+        var said: String? = null
+        try {
+            connecting(via)
+            said = if (withContext(Dispatchers.IO) { ListUpdate.refresh(store, id) }) "Updated" else "No changes since the last time"
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { said = Redact.message(e, "Couldn't update this list. The saved one stays in use.") }
+        finally { listAsked = said?.let { id to it } }
+    }
 
     /** Opens a file of rules into [d]: text and JSON of any kind [pasted] reads, sing-box's compiled list, or a .dat file by its categories. */
     internal fun openRules(d: ListDraft, uri: android.net.Uri) {

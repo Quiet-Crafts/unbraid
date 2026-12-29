@@ -1803,18 +1803,22 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     if (!Subscriptions.due(sub, now, attempts.getLong(sub.id, 0)) || ListFetch.resolver(via) == null) continue
                     val before = store.setup.value
                     if (sub !in before.subscriptions) continue
+                    var asked = false
                     try {
                         val address = sub.url?.let(Manual::subscription) ?: continue
                         attempts.edit().putLong(sub.id, now).apply()
                         val list = Manual.fetchSubscription(address, emptyList(), via = via)
                         val plan = Subscriptions.plan(before, sub, list)
-                        if (state.value.engine == engine && ListFetch.resolver(via) != null) store.update { Subscriptions.apply(it, plan) }
+                        if (state.value.engine == engine && ListFetch.resolver(via) != null) { store.update { Subscriptions.apply(it, plan) }; asked = true }
                     } catch (e: kotlinx.coroutines.CancellationException) {
-                        // Cut off by a restart of the engine, not refused: the next engine asks again.
-                        attempts.edit().remove(sub.id).apply()
                         throw e
                     } catch (_: Exception) {
-                        // Leave the last working servers in place.
+                        // Leave the last working servers in place. A restart of the engine that cut this off is known, and ends the wait, a moment later.
+                        delay(10_000)
+                        asked = true
+                    } finally {
+                        // Cut off by a restart, not refused: the next engine asks again.
+                        if (!asked) attempts.edit().remove(sub.id).apply()
                     }
                 }
                 ListUpdate.daily(store)

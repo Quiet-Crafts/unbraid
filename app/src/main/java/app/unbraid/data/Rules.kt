@@ -52,11 +52,10 @@ data class RuleList(
 
 /**
  * A line of a profile's rules ([Profile.rules]): what [list] holds (a [RuleList.id], or [UDP443]) goes to [to], a route's id,
- * [DIRECT] or [BLOCK]. The first line that is [on] and holds a name or address decides about it. One that [waits] is off
- * only until its list is downloaded ([arrived]).
+ * [DIRECT] or [BLOCK]. The first line that is [on] and holds a name or address decides about it.
  */
 @Serializable
-data class ListRule(val list: String, val to: String, val on: Boolean = true, @EncodeDefault(EncodeDefault.Mode.NEVER) val waits: Boolean = false)
+data class ListRule(val list: String, val to: String, val on: Boolean = true)
 
 /** The list [r] goes by; null for [UDP443], and for one that is gone. */
 fun Setup.list(r: ListRule): RuleList? = lists.firstOrNull { it.id == r.list }
@@ -73,20 +72,18 @@ val Setup.listsOn: List<RuleList>
 fun Setup.withoutLists(gone: Set<String>): Setup =
     if (gone.isEmpty()) this else copy(rules = rules.filter { it.list !in gone }, profiles = profiles.map { p -> p.copy(rules = p.rules.filter { it.list !in gone }) })
 
-/** This setup with each of its rules, in use and in every saved profile, as [f] makes it. */
-private fun Setup.eachRule(f: (ListRule) -> ListRule) = copy(rules = rules.map(f), profiles = profiles.map { it.copy(rules = it.rules.map(f)) })
-
-/**
- * This setup as a restore leaves it: the rules whose list isn't [here] are off. Those that were on wait for a list that can
- * be downloaded; one of the user's own has to be added again.
- */
+/** This setup as a restore leaves it: the rules whose list isn't [here] are off, in use and in every saved profile, for the user to turn on once it is. */
 fun Setup.waitingFor(here: (RuleList) -> Boolean): Setup {
-    val away = lists.filterNot(here).associateBy { it.id }
-    return eachRule { r -> away[r.list]?.let { r.copy(on = false, waits = (r.on || r.waits) && it.url != null) } ?: if (r.waits) r.copy(on = true, waits = false) else r }
+    val away = lists.filterNot(here).mapTo(HashSet()) { it.id }
+    val off = { rules: List<ListRule> -> rules.map { if (it.list in away) it.copy(on = false) else it } }
+    return if (away.isEmpty()) this else copy(rules = off(rules), profiles = profiles.map { it.copy(rules = off(it.rules)) })
 }
 
-/** This setup now that what list [id] holds is on this phone: the rules that waited for it are on again. */
-fun Setup.arrived(id: String): Setup = eachRule { if (it.list == id && it.waits) it.copy(on = true, waits = false) else it }
+/** This setup with what its lists hold for each that brings it, or that holds the same as one that does: a file is kept by its contents. */
+fun Setup.sharedTexts(): Setup {
+    val texts = lists.mapNotNull { it.text }.associateBy { it.digest }
+    return if (texts.isEmpty()) this else copy(lists = lists.map { if (it.text == null) it.copy(text = texts[it.digest]) else it })
+}
 
 object Lists {
     /** Starting limits, before any was measured on a phone: raise them only with its memory and reconnect time seen. */

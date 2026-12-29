@@ -116,7 +116,7 @@ internal fun ruleState(s: Setup, r: ListRule, here: Boolean): String {
         DIRECT -> "Direct, skips the VPN"
         else -> s.choiceLabel(r.to) ?: "A route that no longer exists"
     }
-    return if (!here) when { s.list(r)?.url == null -> "Off · needs importing again"; r.waits -> "Off until it's downloaded"; else -> "Off · needs downloading again" }
+    return if (!here) "Off · needs ${if (s.list(r)?.url == null) "importing" else "downloading"} again"
     else if (r.on) where else "Off · $where"
 }
 
@@ -268,7 +268,7 @@ private fun RuleRow(ui: Ui, setup: Setup, r: ListRule, place: Int, offered: List
         AnimatedVisibility(expanded) {
             Column {
                 if (r.list != UDP443) RouteTiles(routeTiles(setup, offered), r.to, ruleNote(r.to)) { to -> change { it.copy(to = to) } }
-                GroupRow(0, 1, "Use this rule", if (here) null else if (list?.url == null) "Import the list again first." else "Download the list first, in Details.", onClick = { if (here || r.on) change { it.copy(on = !it.on, waits = false) } else onDetails() },
+                GroupRow(0, 1, "Use this rule", if (here) null else if (list?.url == null) "Import the list again first." else "Download the list first, in Details.", onClick = { if (here || r.on) change { it.copy(on = !it.on) } else onDetails() },
                     checked = r.on, trailing = { Toggle(r.on) })
                 FlowRow(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
                     if (place > 0) Secondary("Move up", { ui.editRules { it.moved(r.list, -1) } })
@@ -595,21 +595,20 @@ internal fun ListSheet(ui: Ui, setup: Setup, offered: List<Route>, id: String, h
     if (list == null) { LaunchedEffect(Unit) { close() }; return }
     val scope = rememberCoroutineScope()
     var name by rememberSaveable(id) { mutableStateOf(list.name) }
-    var busy by remember { mutableStateOf(false) }
-    var said by rememberSaveable(id) { mutableStateOf<String?>(null) }
+    val asked = ui.listAsked?.takeIf { it.first == id }
     var deleting by rememberSaveable(id) { mutableStateOf(false) }
     val used = (setup.saved + setup.live).any { p -> p.rules.any { it.list == id } }
-    ModalBottomSheet({ ui.renameList(id, name); close() }, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text) {
+    ModalBottomSheet({ ui.renameList(id, name); if (asked?.second != null) ui.listAsked = null; close() }, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text) {
         Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             SheetTitle(list.name, listCounts(list.names, list.addresses))
             NameField(name, "Name") { name = it }
             Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val from = list.url?.let { u -> list.ref?.let { r -> RuleCatalog.resolve(r).firstOrNull { it.url == u }?.publisher } ?: hostOf(u) }
-                if (from != null || here) Text(if (from != null) "From $from" else "Typed or imported on this phone", style = Type.sub)
+                if (from != null || here) Text(if (from != null) "From $from" else "Kept on this phone, with no address to update it from", style = Type.sub)
                 if (list.checked > 0) Text("Checked ${android.text.format.DateUtils.getRelativeTimeSpanString(list.checked)}", style = Type.caption, color = Ink.dim)
                 if (list.noResolve) Text(DIALLED, style = Type.caption, color = Ink.dim)
                 if (list.wide > 0) Text("Holds ${counted(list.wide, "whole ending", "whole endings")}. Each covers every website under it.", style = Type.caption, color = Ink.dim)
-                if (!here) Text("What it holds isn't on this phone. " + if (list.url != null) "Update it to use it: the rules that were on come back on." else "Import it again to use it.", style = Type.caption, color = Ink.text)
+                if (!here) Text("What it holds isn't on this phone. " + if (list.url != null) "Update it, then turn its rules on." else "Import it again to use it.", style = Type.caption, color = Ink.text)
             }
             if (list.url != null) {
                 val vpn by ui.vpn.collectAsStateWithLifecycle()
@@ -617,13 +616,13 @@ internal fun ListSheet(ui: Ui, setup: Setup, offered: List<Route>, id: String, h
                 val via = ListUpdate.via(setup, list)
                 Through(ways, setup, via, { v -> ui.editList(id) { it.copy(via = v) } }, list.auto) { on -> ui.editList(id) { it.copy(auto = on) } }
                 Column(Modifier.padding(horizontal = 24.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
-                    Primary("Update now", { ui.reaching(via) { scope.launch { busy = true; said = ui.updateList(id); busy = false } } }, enabled = ways.routes.any { it.id == via }, busy = busy)
-                    said?.let { Text(it, style = Type.sub, modifier = Modifier.padding(top = 8.dp)) }
+                    Primary("Update now", { ui.updateList(id, via) }, enabled = ways.routes.any { it.id == via }, busy = asked != null && asked.second == null)
+                    asked?.second?.let { Text(it, style = Type.sub, modifier = Modifier.padding(top = 8.dp)) }
                 }
             }
             if (setup.rules.none { it.list == id }) {
                 Text("Add a rule for it here", style = Type.sub, modifier = Modifier.padding(horizontal = 24.dp))
-                Box(Modifier.padding(start = 10.dp)) { RouteTiles(routeTiles(setup, offered), null, null, indent = false) { to -> ui.editRules { it + ListRule(id, to, on = here, waits = !here && list.url != null) } } }
+                Box(Modifier.padding(start = 10.dp)) { RouteTiles(routeTiles(setup, offered), null, null, indent = false) { to -> ui.editRules { it + ListRule(id, to, on = here) } } }
             }
             FlowRow(Modifier.padding(horizontal = 8.dp)) {
                 if (list.url == null && here) Secondary("Edit", { scope.launch { if (ui.openOwnList(id)) close() } })

@@ -1060,7 +1060,7 @@ object RestoreTraffic {
     fun check(current: Setup, next: Setup, kin: (String) -> Set<String> = { emptySet() }, budget: Budget = Budget(),
               nbNets: Compiler.NbNets = Compiler.NbNets(), files: () -> ListFiles = { Unbraid.store.lists }): List<Note> {
         val here = { l: RuleList -> l.text != null || files().has(l) }
-        val next = next.waitingFor(here)
+        val next = next.sharedTexts().waitingFor(here)
         val read = ReadLists()
         val out = mutableListOf<Note>()
         val was = current.prefs.filter.server()
@@ -1109,11 +1109,11 @@ object RestoreTraffic {
         return out
     }
 
-    /** Lists the restore brings without what they hold: those with an address get it when they are updated. */
+    /** Lists the restore brings without what they hold: those with an address get it when the user updates them. */
     private fun awayNotes(away: List<RuleList>): List<String> {
         val (come, own) = away.partition { it.url != null }
         return listOfNotNull(
-            come.size.takeIf { it > 0 }?.let { "${count(it, "list")} ${if (it == 1) "needs downloading before it works: tap Update now in its details on Lists. Its rules are" else "need downloading before they work: tap Update now in their details on Lists. Their rules are"} off until then." },
+            come.size.takeIf { it > 0 }?.let { "${count(it, "list")} ${if (it == 1) "needs downloading before it works, and its rules are off. Tap Update now in its details on Lists, then turn its rules on." else "need downloading before they work, and their rules are off. Tap Update now in their details on Lists, then turn their rules on."}" },
             own.size.takeIf { it > 0 }?.let { if (it == 1) "1 list isn't in this backup. Add what it holds again, then turn its rules on." else "$it lists aren't in this backup. Add what they hold again, then turn their rules on." },
         )
     }

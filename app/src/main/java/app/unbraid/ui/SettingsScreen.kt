@@ -1045,7 +1045,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     val used = setup.routes.count { it.nbExit == n.id }
                     Item(n.label, "${if (n.online) "Connected" else "Not connected"} · ${if (n.id == n.label) "" else "${n.id} · "}${if (used == 0) "not used" else "used by $used ${if (used == 1) "route" else "routes"}"}")
                 }) }
-                val leave: () -> Unit = { if (home.netbirdReady) { dialog = "nbout" } else { ui.signOutNetbird() } }
+                val leave: () -> Unit = { if (home.netbirdReady || setup.nbRouteIds.isNotEmpty()) { dialog = "nbout" } else { ui.signOutNetbird() } }
                 if (home.netbird || home.netbirdReady) group(null, listOf(ui.signOutNetbirdRefused().let { no ->
                     Item(if (home.netbirdReady) "Sign out of NetBird" else "Stop using NetBird", no?.text ?: if (home.netbirdReady) "Its exit routes are removed; their apps follow the default route." + (if (home.nbNew) "" else " Sign out to change the server or this phone's name.") else "Not signed in",
                         leave.takeIf { no == null }, danger = true)
@@ -1347,8 +1347,8 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 if (tsName != null) Secondary("Use unbraid", { dialog = null; ui.setTsName(null) })
             }
         }
-        "nbout" -> Prompt("Sign out of NetBird?", "Sign out", { dialog = null; ui.signOutNetbird()?.let { ui.notice.value = it.text } }, { dialog = null }, danger = true) {
-            Text("NetBird exit routes are removed. Their apps follow the default route. This phone is removed from your NetBird network.", style = Type.sub)
+        "nbout" -> Prompt(if (home.netbirdReady) "Sign out of NetBird?" else "Stop using NetBird?", if (home.netbirdReady) "Sign out" else "Stop using it", { dialog = null; ui.signOutNetbird()?.let { ui.notice.value = it.text } }, { dialog = null }, danger = true) {
+            Text("NetBird exit routes are removed. Their apps follow the default route." + if (home.netbirdReady) " This phone is removed from your NetBird network." else "", style = Type.sub)
             listsLose(setup.removedListCount(setup.nbRouteIds))?.let { Text(it, style = Type.sub) }
         }
         "nbserver" -> {

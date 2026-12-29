@@ -10,7 +10,6 @@ import app.unbraid.data.RuleList
 import app.unbraid.data.Setup
 import app.unbraid.data.Store
 import app.unbraid.data.Terms
-import app.unbraid.data.arrived
 import io.nekohasekai.libbox.Libbox
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -69,7 +68,7 @@ internal object ListUpdate {
         return s.copy(lists = s.lists.map {
             if (it.id != l.id) it
             else got.held?.list(l.id, it.name, l.url, it.ref, it.via, it.auto, got.etag, now) ?: it.copy(checked = now, etag = got.etag)
-        }).arrived(l.id)
+        })
     }
 
     /** Asks for list [id] again; true when what it holds changed. Throws with a sentence for the screen. */
@@ -83,18 +82,23 @@ internal object ListUpdate {
         return got.held != null && got.held.text.digest != l.digest
     }
 
-    /** The lists to look at again today: updated by themselves, used by a rule that is on, and not looked at for a day. One a rule waits for is due at once. */
+    /** The lists to look at again today: updated by themselves, used by a rule that is on, and not looked at for a day. */
     internal fun due(s: Setup, now: Long): List<String> {
-        val rules = (s.saved + s.live).flatMap { it.rules }
-        val used = rules.filter { it.on }.map { it.list }.toSet()
-        val waited = rules.filter { it.waits }.map { it.list }.toSet()
-        return s.lists.filter { it.auto && it.url != null && (it.id in waited || it.id in used && now - it.checked >= DAY) }.map { it.id }
+        val used = (s.saved + s.live).flatMap { p -> p.rules.filter { it.on }.map { it.list } }.toSet()
+        return s.lists.filter { it.auto && it.url != null && it.id in used && now - it.checked >= DAY }.map { it.id }
     }
 
-    /** The daily look, called by the service now and then while the VPN runs. What came is saved together: a list in use that changed starts the engine again. */
+    /** The daily look, called by the service now and then while the VPN runs. What came is saved together, up to a download's size at a time: a list in use that changed starts the engine again. */
     suspend fun daily(store: Store) {
         val now = System.currentTimeMillis()
         val came = ArrayList<Got>()
+        fun save() {
+            if (came.isEmpty()) return
+            val all = came.toList()
+            came.clear()
+            val saved = store.update(all.mapNotNull { it.held?.text }) { all.fold(it) { cur, g -> put(cur, g, now) } }
+            all.forEach { if (saved) failed.remove(it.list.id) else failed[it.list.id] = now }
+        }
         for (id in due(store.setup.value, now)) {
             val s = store.setup.value
             val l = s.lists.firstOrNull { it.id == id } ?: continue
@@ -106,9 +110,8 @@ internal object ListUpdate {
                 if (Lists.tooMany((came + got).fold(store.setup.value) { cur, g -> put(cur, g, now) }) == null) came += got else failed[id] = now
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (_: Exception) { failed[id] = now }
+            if (came.sumOf { it.held?.text?.bytes ?: 0 } >= ListFetch.LIMIT) save()
         }
-        if (came.isEmpty()) return
-        val saved = store.update(came.mapNotNull { it.held?.text }) { came.fold(it) { cur, g -> put(cur, g, now) } }
-        came.forEach { if (saved) failed.remove(it.list.id) else failed[it.list.id] = now }
+        save()
     }
 }
