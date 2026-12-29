@@ -2131,8 +2131,8 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         val n = name.trim()
         if (n.isNotEmpty() && setup.value.lists.any { it.id == id && it.name != n }) store.edit { s -> s.copy(lists = s.lists.map { l -> if (l.id == id) l.copy(name = s.lists.filter { it.id != id }.freeName(n)) else l }) }
     }
-    /** Its rules go with it, in every profile. */
-    internal fun deleteList(id: String) = store.edit { s -> s.copy(lists = s.lists.filter { it.id != id }) }
+    /** Its rules go with it, in every profile, and so does an update under way. */
+    internal fun deleteList(id: String) { dropRules(); store.edit { s -> s.copy(lists = s.lists.filter { it.id != id }) } }
 
     /** Reads or downloads what [add] holds, then adds it all together. Where one can't be had, the rest waits for an answer: try again, or go on without it. */
     internal fun addRules(add: ListAdd) = reaching(add.via.takeIf { add.rules.any { it.url != null } }) {
