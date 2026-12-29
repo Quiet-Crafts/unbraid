@@ -598,7 +598,7 @@ internal fun ListSheet(ui: Ui, setup: Setup, offered: List<Route>, id: String, h
     val asked = ui.listAsked?.takeIf { it.first == id }
     var deleting by rememberSaveable(id) { mutableStateOf(false) }
     val used = (setup.saved + setup.live).any { p -> p.rules.any { it.list == id } }
-    ModalBottomSheet({ ui.renameList(id, name); if (asked?.second != null) ui.listAsked = null; close() }, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text) {
+    ModalBottomSheet({ ui.renameList(id, name); ui.dropRules(); close() }, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text) {
         Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             SheetTitle(list.name, listCounts(list.names, list.addresses))
             NameField(name, "Name") { name = it }

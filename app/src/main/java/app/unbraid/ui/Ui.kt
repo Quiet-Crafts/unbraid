@@ -100,7 +100,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -2123,6 +2122,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** Lists being read or downloaded for a profile; null = none. */
     internal val listAdd = MutableStateFlow<ListAdd?>(null)
     private var listJob: kotlinx.coroutines.Job? = null
+    private val listTurn = kotlinx.coroutines.sync.Mutex()
 
     /** Changes the list rules of the profile being viewed. */
     internal fun editRules(f: (List<ListRule>) -> List<ListRule>) = editRoutes { p -> p.copy(rules = f(p.rules)) }
@@ -2156,18 +2156,16 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         if (add.failed.isEmpty()) saveRules(add)
     }
 
-    /** Runs [job], one at a time. A route [via] nothing uses is connected for it, within its provider's limit, and goes down however it ends. */
+    /** Runs [job] instead of the one before it. A route [via] nothing uses is connected for it, within its provider's limit, and goes down however it ends. */
     private fun reaching(via: String?, job: suspend () -> Unit) {
         val idle = via != null && setup.value.copy(testing = emptySet(), fetching = null).activeRoutes.none { it.id == via }
         val start = {
-            val before = listJob
-            listJob = viewModelScope.launch {
-                try {
-                    before?.cancelAndJoin() // its route goes down before this one's comes up
-                    if (idle) store.update { it.copy(fetching = via) }
-                    job()
-                } finally { if (setup.value.fetching != null) store.update { it.copy(fetching = null) } }
-            }
+            listJob?.cancel()
+            // The one before ends first, and takes its route down.
+            listJob = viewModelScope.launch { listTurn.withLock {
+                try { if (idle) store.update { it.copy(fetching = via) }; job() }
+                finally { if (setup.value.fetching != null) store.update { it.copy(fetching = null) } }
+            } }
         }
         if (idle) guarded(after = start) { it.copy(fetching = via) } else start()
     }
@@ -2195,7 +2193,8 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         if (d != null) save(texts, done, change) else guarded(after = done, stillValid = { appProfile() == add.profile }, texts = texts, f = change)
     }
 
-    internal fun dropRules() { listJob?.cancel(); listAdd.value = null }
+    /** A sheet about lists is closed: what it was waiting for is dropped. */
+    internal fun dropRules() { listJob?.cancel(); listAdd.value = null; listAsked = null }
 
     /** The list asked for again last, and what came of it; null while it is being asked for. */
     internal var listAsked by mutableStateOf<Pair<String, String?>?>(null)
