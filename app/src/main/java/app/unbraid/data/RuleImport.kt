@@ -62,6 +62,7 @@ data class Row(
     val on: Boolean = true,
     val lan: Boolean = false,
     val problem: String? = null,
+    val noResolve: Boolean = false,
 )
 
 data class Policy(
@@ -134,9 +135,12 @@ object RuleImport {
         ?: if (key !in this) default else throw IllegalArgumentException("A switch must say true or false. Check the exported rules.")
 
     private fun JsonObject.values(key: String): Sequence<String> = when (val v = get(key)) {
-        null, JsonNull -> emptySequence()
-        is JsonArray -> v.asSequence().map { it.value() }
-        else -> sequenceOf(v.value()).filter { it.isNotEmpty() }
+        null, JsonNull -> emptySequence<JsonElement>()
+        is JsonArray -> v.asSequence()
+        else -> sequenceOf(v).filter { it != JsonPrimitive("") }
+    }.map {
+        if (it !is JsonPrimitive || !it.isString && key != "port") unsupported("A rule entry must be text. Check the exported list.")
+        it.value()
     }
 
     private class Limits {
@@ -166,17 +170,21 @@ object RuleImport {
         private val keyword = linkedSetOf<String>()
         private val regex = linkedSetOf<String>()
         private val ip = linkedSetOf<String>()
-        private var ip6 = 0
+        var ip6 = 0
+            private set
         private var dropped = 0
         val refs = mutableListOf<Ref>()
         var lan = false
         var udp443 = false
         var all = false
+        var noResolve = false
 
         fun terms() = Terms(exact, suffix, under, keyword, regex, ip, ip6, dropped)
 
-        fun empty() = exact.isEmpty() && suffix.isEmpty() && under.isEmpty() && keyword.isEmpty() &&
-            regex.isEmpty() && ip.isEmpty() && ip6 == 0
+        private fun noDestinations() = exact.isEmpty() && suffix.isEmpty() && under.isEmpty() &&
+            keyword.isEmpty() && regex.isEmpty() && ip.isEmpty()
+
+        fun empty() = noDestinations() && ip6 == 0
 
         private fun add(set: MutableSet<String>, value: String) {
             limits.entry()
@@ -232,13 +240,14 @@ object RuleImport {
         fun check(act: Act) {
             if (udp443 && act != Act.BLOCK) unsupported("Only a block can use UDP port 443.")
             if (all || udp443) return
-            val private = refs.count { it.kind != Ref.Kind.URL && it.name.equals("private", true) }
-            if (lan || private > 0) {
-                if (!empty() || private != refs.size) unsupported("Keep the local network in a separate rule.")
+            val local = refs.count { it.kind != Ref.Kind.URL && it.name.equals("private", true) }
+            if (lan || local > 0) {
+                if (!empty() || local != refs.size) unsupported("Keep the local network in a separate rule.")
                 lan = true
-            } else if (refs.isEmpty() && empty()) unsupported("This rule has no destinations. Choose a list or add names or addresses.")
-            else if (ip6 > 0 && refs.isEmpty() && exact.isEmpty() && suffix.isEmpty() && under.isEmpty() &&
-                keyword.isEmpty() && regex.isEmpty() && ip.isEmpty()) unsupported("This rule has only IPv6 addresses. Choose an IPv4 list.")
+            } else if (refs.isEmpty() && noDestinations()) {
+                if (ip6 > 0) unsupported("This rule has only IPv6 addresses. Choose an IPv4 list.")
+                unsupported("This rule has no destinations. Choose a list or add names or addresses.")
+            }
         }
     }
 
@@ -265,11 +274,11 @@ object RuleImport {
                 match.check(act)
                 if (match.all) {
                     catchAll = rows.size
-                    unsupported("A rule for all traffic must come last. Check the order.")
+                    unsupported("Only an enabled last rule can set the default route. Check the order and switches.")
                 }
-                Row(label, act, target, match.terms(), match.refs, match.udp443, on, match.lan)
+                Row(label, act, target, match.terms(), match.refs, match.udp443, on, match.lan, noResolve = match.noResolve)
             } catch (e: Unsupported) {
-                Row(label, act, target, on = on, problem = e.message)
+                Row(label, act, target, Terms(ip6 = match.ip6), on = on, problem = e.message)
             }
         }
 
@@ -336,14 +345,25 @@ object RuleImport {
     private val xrayKeys = setOf("id", "remarks", "ruletag", "type", "ruletype", "enabled", "locked", "outboundtag",
         "domain", "ip", "network", "port")
 
-    private fun xray(items: JsonArray, format: String, wrapper: JsonObject? = null): Policy {
+    private fun xray(items: JsonArray, format: String, wrapper: JsonObject? = null, outbounds: JsonArray? = null): Policy {
         val rules = Rules()
         if (wrapper != null) rules.notes += OMITTED
+        val targets = outbounds.orEmpty().associate { it.obj().text("tag") to it.obj() }
         for (item in items) {
             val r = item.obj().keysBy { if (it.equals("domains", true)) "domain" else it.lowercase() }
             val tag = r.text("outboundtag")
-            rules.row(r.text("remarks") ?: r.text("ruletag"), tag, r.flag("enabled", true)) {
+            val target = tag?.let { targets[it] }
+            val act = when (target?.text("protocol")) {
+                "freedom" -> Act.DIRECT
+                "blackhole" -> Act.BLOCK
+                null -> action(tag)
+                else -> Act.PROXY
+            }
+            rules.row(r.text("remarks") ?: r.text("ruletag"), tag, r.flag("enabled", true), act) {
                 r.only(xrayKeys)
+                if (act == Act.DIRECT && (target?.get("settings") as? JsonObject)?.get("fragment") != null) {
+                    unsupported("This rule needs Direct with fragmentation. Choose a different rule.")
+                }
                 if (r.text("type")?.let { it != "field" } == true) unsupported("This is not a field rule. Choose a simple destination rule.")
                 if (r.text("ruletype")?.lowercase() !in setOf(null, "all", "routing", "0", "1")) {
                     unsupported("This rule is for DNS. Choose a routing rule.")
@@ -364,9 +384,9 @@ object RuleImport {
     private val routeKeys = headless + setOf("action", "outbound", "rule_set", "ip_is_private", "network", "port", "port_range")
 
     private fun Match.destinations(r: JsonObject) {
-        r.values("domain").forEach(::exact)
+        r.values("domain").forEach { exact(it) }
         r.values("domain_suffix").forEach { if (it.startsWith('.')) under(it.drop(1)) else suffix(it) }
-        r.values("domain_keyword").forEach(::keyword)
+        r.values("domain_keyword").forEach { keyword(it) }
         r.values("domain_regex").forEach(::pattern)
         r.values("ip_cidr").forEach(::address)
     }
@@ -406,7 +426,7 @@ object RuleImport {
         }
         // A legacy outbound named "block" can be a regular proxy. Only an explicit reject or a known type blocks.
         val types = outbounds.orEmpty().associate { it.obj().text("tag") to it.obj().text("type") }
-        fun target(tag: String?) = when (types[tag]) {
+        fun target(tag: String?) = when (tag?.let { types[it] }) {
             "direct" -> Act.DIRECT
             "block" -> Act.BLOCK
             null -> if (tag == "direct") Act.DIRECT else Act.PROXY
@@ -455,7 +475,7 @@ object RuleImport {
         o["route"]?.let { return sing(it.obj(), o["outbounds"]?.array()) }
         o["routing"]?.let {
             val routing = it.obj()
-            return xray(routing["rules"]?.array() ?: throw IllegalArgumentException(EMPTY), "Xray", routing)
+            return xray(routing["rules"]?.array() ?: throw IllegalArgumentException(EMPTY), "Xray", routing, o["outbounds"]?.array())
         }
         val lower = o.keysBy { it.lowercase() }
         lower["ruleset"]?.let {
@@ -536,8 +556,12 @@ object RuleImport {
             }
             rules.row(null, tag, act = act) {
                 if (tag == "REJECT-DROP" || tag == "PASS") unsupported("This Clash action is unavailable. Choose a route or a regular reject.")
-                if (parts.size != last + 1 && !(parts.size == 4 && parts.last() == "no-resolve" && type in ipConditions)) {
+                noResolve = parts.size == 4 && parts.last() == "no-resolve" && type in ipConditions
+                if (parts.size != last + 1 && !noResolve) {
                     unsupported("This rule has additional conditions. Choose a simple destination rule.")
+                }
+                if (type in ipConditions && !noResolve) {
+                    rules.notes += "Clash can look up names for IP rules without no-resolve. Here IP rules cover connections made by address only."
                 }
                 if (type == "MATCH") all = true else clash(type, parts[1], true)
             }
@@ -672,8 +696,8 @@ object RuleImport {
                     if (mixed) unsupported("This rule mixes a remote list with other destinations. Choose a separate list rule.")
                     remote(url.substringBefore('?').substringAfterLast('/'), url)
                 }
-                val network = when (val net = r.text("network")) {
-                    null, "0", "all" -> emptyList()
+                val network = when (val net = r.text("network").orEmpty()) {
+                    "", "0", "all" -> emptyList()
                     "2" -> listOf("udp")
                     else -> listOf(net)
                 }

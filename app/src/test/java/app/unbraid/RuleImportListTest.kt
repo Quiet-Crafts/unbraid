@@ -57,6 +57,8 @@ proxies: []
         assertEquals("Office", policy.rows[0].tag)
         assertEquals(setOf("example.org"), policy.rows[0].terms.suffix)
         assertEquals(setOf("203.0.113.0/24"), policy.rows[1].terms.ip)
+        assertTrue(policy.rows[1].noResolve)
+        assertTrue(RuleImport.read("GEOIP,example,DIRECT").notes.any { "no-resolve" in it })
         assertEquals(Act.BLOCK, policy.rows[2].act)
         assertNotNull(policy.rows[3].problem)
         assertNotNull(policy.rows[4].problem)

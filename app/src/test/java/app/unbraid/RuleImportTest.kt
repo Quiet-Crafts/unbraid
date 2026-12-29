@@ -66,6 +66,27 @@ class RuleImportTest {
         assertEquals(listOf(Ref(Ref.Kind.SITE, "example")), row.refs)
     }
 
+    @Test fun aForeignRouteNameDoesNotOverrideItsActualAction() {
+        val rows = RuleImport.read("""{"outbounds":[
+            {"tag":"direct","protocol":"socks"},
+            {"tag":"split","protocol":"freedom","settings":{"fragment":{}}},
+            {"tag":"stop","protocol":"blackhole"}
+        ],"routing":{"rules":[
+            {"outboundTag":"direct","domain":"example"},
+            {"outboundTag":"split","domain":"example"},
+            {"outboundTag":"stop","domain":"example"},
+            {"outboundTag":"stop","ip":"2001:db8::/32"},
+            {"outboundTag":"stop","domain":false}
+        ]}}""").rows
+        assertEquals(Act.PROXY, rows[0].act)
+        assertEquals("direct", rows[0].tag)
+        assertTrue("fragment" in rows[1].problem.orEmpty())
+        assertEquals(Act.BLOCK, rows[2].act)
+        assertEquals(Terms(ip6 = 1), rows[3].terms)
+        assertNotNull(rows[3].problem)
+        assertNotNull(rows[4].problem)
+    }
+
     @Test fun singBoxNamesAndAddressesAreAlternativesAndCompileSeparately() {
         val policy = RuleImport.read("""{"route":{"rules":[
             {"action":"reject","domain":"www.example.org","domain_suffix":["example.net",".example.com"],
