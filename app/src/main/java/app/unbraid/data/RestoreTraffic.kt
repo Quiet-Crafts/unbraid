@@ -1048,28 +1048,34 @@ object RestoreTraffic {
         }.plus(next.routes.flatMap { n ->
             fun server(s: Setup, id: String?) = s.servers.firstOrNull { it.id == id }
             val old = current.route(n.id)
-            val lost = old?.spare?.takeIf { n.spare == null }?.let { server(current, it) }
-            val empty = server(next, n.spare)?.takeIf { it.keyless }
+            val lost = old?.spares.orEmpty() - n.spares.toSet()
             fun label(s: OwnServer) = "\"${shown(Backup.label(s.name, s.kind, 256))}\""
             val who = "\"${shown(Backup.label(n.name, n.source, 256))}\""
-            listOfNotNull(
-                lost?.let { "Restored $who loses its spare, ${label(it)}" },
-                "$who: spare off, no internet check".takeIf { n.spare != null && !n.checksInternet && old?.checksInternet == true && old.spare != null },
-                empty?.let { "$who: add ${label(it)}'s settings again before it can take over" },
-            ).map { Note(it, group = Group.Spare) }
-        }).plus(next.routes.filter { it.spare != null }.mapNotNull { n ->
+            (lost.mapNotNull { server(current, it)?.let { s -> "Restored $who loses its spare, ${label(s)}" } } +
+                listOfNotNull(
+                    "$who: spare off, no internet check".takeIf { n.spare != null && !n.checksInternet && old?.checksInternet == true && old.spare != null },
+                    "$who starts on the fastest server.".takeIf { n.fastest && old?.fastest != true && n.checksInternet },
+                    "$who starts on the main server.".takeIf { !n.fastest && old?.fastest == true && n.spare != null },
+                ) + n.spares.mapNotNull { id ->
+                    server(next, id)?.takeIf { it.keyless }?.let { "$who: add ${label(it)}'s settings again before it can take over" }
+                }).map { Note(it, group = Group.Spare) }
+        }).plus(next.routes.filter { it.spare != null }.flatMap { n ->
             val old = current.route(n.id)
             fun uses(s: Setup) = n.id in s.withEntries(s.live.own)
-            val (place, spare) = views.sortedBy { (_, _, b) -> !uses(b) }.firstNotNullOfOrNull { (place, a, b) ->
-                if (b !== next && !uses(b)) return@firstNotNullOfOrNull null
-                if (old != null && old.spare == n.spare && (!n.checksInternet || old.checksInternet && a.spareRoute(old) != null)) null
-                else b.spareRoute(n)?.let { place to it }
-            } ?: return@mapNotNull null
-            val exit = after.first { it.key == "s:" + spare.own }
-            val host = exit.host?.let { " at ${shown(it)}" }.orEmpty()
-            val dns = if (exit.dns.isEmpty()) "" else " with DNS ${exit.dns.joinToString(", ") { shown(it) }}"
-            val action = if (n.checksInternet && !n.keyless) "can switch to" else "has"
-            Note("$place\"${shown(Backup.label(n.name, n.source))}\" $action spare server \"${shown(Backup.label(spare.name, spare.source))}\"$host$dns.", group = Group.Spare)
+            val ordered = views.sortedBy { (_, _, b) -> !uses(b) }
+            n.spares.mapIndexedNotNull { i, id ->
+                val (place, spare) = ordered.firstNotNullOfOrNull { (place, a, b) ->
+                    if (b !== next && !uses(b)) return@firstNotNullOfOrNull null
+                    if (old != null && old.spares.getOrNull(i) == id && (!n.checksInternet || old.checksInternet && a.spareRoute(old, id) != null)) null
+                    else b.spareRoute(n, id)?.let { place to it }
+                } ?: return@mapIndexedNotNull null
+                val exit = after.first { it.key == "s:" + spare.own }
+                val host = exit.host?.let { " at ${shown(it)}" }.orEmpty()
+                val dns = if (exit.dns.isEmpty()) "" else " with DNS ${exit.dns.joinToString(", ") { shown(it) }}"
+                val action = if (n.checksInternet && !n.keyless) "can switch to" else "has"
+                val number = if (n.moreSpares.isEmpty()) "" else " ${i + 1}"
+                Note("$place\"${shown(Backup.label(n.name, n.source))}\" $action spare server$number \"${shown(Backup.label(spare.name, spare.source))}\"$host$dns.", group = Group.Spare)
+            }
         }).plus(next.routes.filter { it.tsExit != null }.mapNotNull { n ->
             // A Tailscale exit route keeping its id but exiting through another device: both compile to the same tunnel.
             val c = current.route(n.id)?.takeIf { it.tsExit != null && !it.tsExit.equals(n.tsExit, true) && !oneDevice(it, n) } ?: return@mapNotNull null

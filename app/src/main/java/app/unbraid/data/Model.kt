@@ -244,6 +244,8 @@ internal fun validNode(s: String) = nodeName.matches(s) && (!dotted.matches(s) |
     o.size == 4 && s == o.joinToString(".") && o[0] == 100 && o[1] in 64..127
 })
 
+internal const val MAX_SPARES = 8
+
 /**
  * One exit. Exactly one source: a provider [loc], an imported [wg]/[ovpn]/[ss]/[relay]/[socks5] server, [tsExit] — a Tailscale
  * exit node (name or 100.x address) reached through the built-in Tailscale client — or [nbExit], a NetBird exit node.
@@ -288,9 +290,14 @@ data class Route(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val wgIdentity: WgIdentity? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val socks5: Socks5Profile? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val relay: RelayProfile? = null,
-    /** A second [OwnServer] to try if [own] stops answering. Its config stays on the server. */
+    /** Keep the first spare in its format 16 field so a single spare still opens on older builds. */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val spare: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val moreSpares: List<String> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val fastest: Boolean = false,
 ) {
+    internal val spares get() = listOfNotNull(spare) + moreSpares
+    internal fun withSpares(ids: List<String>) = copy(spare = ids.firstOrNull(), moreSpares = ids.drop(1), fastest = fastest && ids.isNotEmpty())
+
     val name get() = wg?.label ?: ovpn?.label ?: ss?.label ?: relay?.label ?: socks5?.label ?: tsName ?: tsExit ?: nbName ?: nbExit ?: loc.country ?: loc.automaticLabel
     /** Two routes can pin different servers in the same country. */
     internal val choiceName get() = loc.pinName ?: name
@@ -578,7 +585,7 @@ fun String.takeGraphemes(n: Int): String = chars(this).let { b -> var end = 0; r
  * 16: a spare server, which older builds would drop.
  * 17: Hysteria2 and AnyTLS server links.
  * 18: a website rule for a single label ("com"), which older builds would call damaged.
- * 20: TUIC, ShadowTLS v3 and server link settings older builds would drop.
+ * 20: TUIC, ShadowTLS v3, server link settings, several spares or starting on the fastest.
  */
 const val VERSION = 20
 
@@ -711,7 +718,7 @@ data class Setup(
         return (rs.firstOrNull { it.id !in hidden } ?: rs.firstOrNull())?.id
     }
 
-    private fun Route.through(s: OwnServer) = copy(own = s.id, spare = null, wg = s.wg, ovpn = s.ovpn, ss = s.ss, relay = s.relay)
+    private fun Route.through(s: OwnServer) = copy(own = s.id, spare = null, moreSpares = emptyList(), fastest = false, wg = s.wg, ovpn = s.ovpn, ss = s.ss, relay = s.relay)
 
     /** The same route over a spare. Its Via and any routes going through it must still work. */
     internal fun spareRoute(r: Route, id: String? = r.spare): Route? {
@@ -722,7 +729,11 @@ data class Setup(
         val next = r.through(s)
         if (!next.imported || viaProblem(next) != null) return null
         // Checked last and beside the other routes' spares too, so it never takes a tunnel another route is on or may move to.
-        val spares = activeRoutes.filter { it.id != r.id }.mapNotNull { o -> servers.firstOrNull { it.id == o.spare && !it.keyless }?.let { o.through(it).copy(id = "${o.id} spare") } }
+        val spares = activeRoutes.filter { it.id != r.id }.flatMap { o ->
+            o.spares.mapIndexedNotNull { i, other ->
+                servers.firstOrNull { it.id == other && !it.keyless }?.let { o.through(it).copy(id = "${o.id} spare $i") }
+            }
+        }
         val moved = copy(routes = routes.filterNot { it.id == r.id } + spares + next, testing = testing + r.id + spares.map { it.id })
         if (routes.any { it.via == r.id && viaProblem(it) == null && moved.viaProblem(it) != null }) return null
         return next.takeIf { app.unbraid.vpn.LinkPicker.fitsSpare(moved, it) }
@@ -731,7 +742,7 @@ data class Setup(
     /** Live details use the installed server. Edits and health checks still refer to the saved route. */
     internal fun runningRoute(r: Route, live: Map<String, Server>): Route {
         val id = live[r.id]?.spare ?: return r
-        if (id != r.spare) return r
+        if (id !in r.spares) return r
         return servers.firstOrNull { it.id == id }?.let { r.through(it) } ?: r
     }
 
@@ -974,7 +985,7 @@ data class Setup(
     fun site(name: String?, site: String, routeId: String?) = editing(name) { it.copy(sites = if (routeId == null) it.sites - site else it.sites + (site to routeId)) }
 
     /**
-     * Format 20 with new server link settings, 18 with a website rule for a single label, 17 with a Hysteria2 or AnyTLS link, 16 with a spare server,
+     * Format 20 with new server link settings or spare choices, 18 with a website rule for a single label, 17 with a Hysteria2 or AnyTLS link, 16 with a spare server,
      * 15 with an AmneziaWG server, also one a backup
      * keeps only the label of, and 14 with another server link or an own server's Junk packets switch.
      * Format 13 with NetBird: an exit route, a local name rule through it, a key or the switch. Only what a build from
@@ -988,7 +999,7 @@ data class Setup(
      * server, drop the websites, and take a blocked app for one on a route that is gone.
      */
     val stamped get() = copy(version = when {
-        hasFormat20Links || subscriptions.isNotEmpty() -> 20
+        hasFormat20Links || hasFormat20Spares || subscriptions.isNotEmpty() -> 20
         hasWholeEnding -> 18
         hasHysteriaOrAnyTls -> 17
         routes.any { it.spare != null } -> 16
@@ -1012,6 +1023,8 @@ data class Setup(
     })
 
     internal val hasWholeEnding get() = (profiles + live).any { p -> p.sites.keys.any { '.' !in it } }
+
+    internal val hasFormat20Spares get() = routes.any { it.moreSpares.isNotEmpty() || it.fastest }
 
     internal val hasFormat20Links get() = routes.any { it.relay?.needs20 == true || it.ss?.needs20 == true } ||
         servers.any { it.relay?.needs20 == true || it.ss?.needs20 == true }

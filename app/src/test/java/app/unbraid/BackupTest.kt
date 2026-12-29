@@ -646,6 +646,8 @@ class BackupTest {
         val main = Route("r", wg = wg, own = "a", spare = "b")
         val phone = Setup(routes = listOf(main), defaultRoute = "r", servers = listOf(OwnServer("a", wg = wg), OwnServer("b", ovpn = ovpn)))
         val full = Backup.export(phone, "", 0)
+        assertFalse(String(full).contains("moreSpares"))
+        assertFalse(String(full).contains("fastest"))
         assertEquals(16, phone.stamped.version)
         assertEquals(main, Backup.read(full).setup.routes.single())
         assertEquals(Reason.Invalid, reason { Backup.read(String(full).replace("\"version\":16", "\"version\":15").toByteArray()) })
@@ -673,6 +675,43 @@ class BackupTest {
         assertEquals(main.copy(spare = null), removed.route(removed.defaultRoute))
         assertEquals(2, Backup.contents(removed).stamped.version)
         assertFalse(String(Backup.export(removed, "", 0)).contains("\"spare\""))
+    }
+
+    @Test fun theSpareOrderAndStartingChoiceNeedFormat20AndFollowTheKeptServers() {
+        val main = Route("r", wg = wg, own = "a", spare = "b")
+        val phone = Setup(routes = listOf(main), defaultRoute = "r",
+            servers = listOf(OwnServer("a", wg = wg), OwnServer("b", ovpn = ovpn), OwnServer("c", ss = ss)))
+        val pair = main.withSpares(listOf("b", "c"))
+        for (r in listOf(pair, main.copy(fastest = true))) {
+            val s = phone.copy(routes = listOf(r))
+            assertEquals(20, s.stamped.version)
+            for (keys in listOf(true, false)) {
+                val full = Backup.export(s, "", 0, keys = keys)
+                val saved = Backup.read(full).setup.routes.single()
+                assertEquals(r.spares, saved.spares)
+                assertEquals(r.fastest, saved.fastest)
+                assertEquals(Reason.Invalid, reason { Backup.read(String(full).replace("\"version\":20", "\"version\":19").toByteArray()) })
+            }
+        }
+        for (bad in listOf(pair.copy(spare = null), main.copy(spare = null, fastest = true),
+            main.copy(moreSpares = listOf("b")), main.copy(moreSpares = listOf("missing")), main.copy(moreSpares = listOf("a"))))
+            assertEquals(Reason.Invalid, reason { Backup.valid(phone.copy(routes = listOf(bad))) })
+        val many = (1..9).map { OwnServer("s$it", ss = ss) }
+        fun group(n: Int) = phone.copy(servers = phone.servers + many, routes = listOf(main.withSpares(many.take(n).map { it.id })))
+        Backup.valid(group(8))
+        assertEquals(Reason.Invalid, reason { Backup.valid(group(9)) })
+
+        val saved = phone.copy(routes = listOf(pair.copy(fastest = true)))
+        val other = Setup(servers = listOf(OwnServer("c", ovpn = ovpn)))
+        val kept = saved.restoredFrom(other, "Old", 0)!!.viewAs("Old")
+        val ids = kept.route(kept.defaultRoute)!!.spares
+        assertEquals("b", ids.first())
+        assertTrue(ids.last() != "c")
+        assertEquals(ss, kept.servers.single { it.id == ids.last() }.ss)
+        assertEquals(main.copy(fastest = true), saved.withoutServer("c").routes.single())
+        val removed = saved.withoutServer("b")
+        assertEquals(main.copy(spare = "c", fastest = true), removed.routes.single())
+        assertEquals(main.copy(spare = null), removed.withoutServer("c").routes.single())
     }
 
     @Test fun serverLinksStayBlockedUntilRefilledEvenOnTheSamePhone() {

@@ -113,6 +113,18 @@ class RestoreTrafficTest {
         assertTrue(ports, "203.0.113.3:1195" in ports && "203.0.113.2:1194" in ports)
     }
 
+    @Test fun restoreNamesLaterSparesAndChangesInOrderOrStartingChoice() {
+        val main = Route("r", wg = wg(1), own = "a", spare = "b", moreSpares = listOf("c"))
+        val here = Setup(servers = listOf(OwnServer("a", wg = wg(1)), OwnServer("b", wg = wg(2)), OwnServer("c", wg = wg(3))),
+            routes = listOf(main), defaultRoute = "r")
+        val changed = here.copy(routes = listOf(main.withSpares(listOf("c", "b")).copy(fastest = true)))
+        val lines = notes(here, changed)
+        assertTrue(lines.any { "fastest server" in it })
+        assertTrue(lines.any { "spare server 1 \"Box 3\"" in it })
+        assertTrue(lines.any { "spare server 2 \"Box 2\"" in it })
+        assertTrue(notes(changed, changed).isEmpty())
+    }
+
     @Test fun restoreComparesTheChosenSpareEvenWhenBothServersAreSaved() {
         val main = Route("r", wg = wg(1), own = "a", spare = "b")
         val servers = listOf(OwnServer("a", wg = wg(1)), OwnServer("b", wg = wg(2)), OwnServer("c", wg = wg(3, dns = "192.0.2.53")))

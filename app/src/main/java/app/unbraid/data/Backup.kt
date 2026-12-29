@@ -403,6 +403,7 @@ object Backup {
             need(setup.version >= 20, "subscriptions need the newer setup format")
             need(c.keys || setup.subscriptions.none { it.url != null }, "a backup without keys holds a subscription address")
         }
+        if (setup.hasFormat20Spares) need(setup.version >= 20, "these spare server settings need the newer setup format")
         if (setup.hasFormat20Links) need(setup.version >= 20, "server link settings need the newer setup format")
         if (setup.hasHysteriaOrAnyTls) need(setup.version >= 17, "Hysteria2 and AnyTLS need the newer setup format")
         if (setup.hasWholeEnding) need(setup.version >= 18, "a rule for a whole ending needs the newer setup format")
@@ -534,7 +535,9 @@ object Backup {
             r.nbExit?.let { need(it.isNotBlank() && it.length <= 253 && it.none(Char::isISOControl), "a NetBird route is damaged") }
             // A route saved without keys gets them back only through its own server, which must be saved without them too.
             val own = r.own?.let(serverById::get)
-            r.spare?.let { id ->
+            need(r.spare != null || r.moreSpares.isEmpty() && !r.fastest, "a route needs a first spare server")
+            need(r.spares.size <= MAX_SPARES && r.spares.distinct().size == r.spares.size, "a route has too many or repeated spare servers")
+            r.spares.forEach { id ->
                 val spare = serverById[id]
                 need(own != null && r.imported && !r.meshExit && r.socks5 == null && spare != null && spare.socks5 == null && id != r.own,
                     "a route has an invalid spare server")
@@ -881,7 +884,7 @@ private fun Setup.mergeBackup(source: Setup, keepAs: String?, now: Long, keys: B
     val pins = HashMap<String, Location>()
     val addRoutes = used.mapNotNull { x ->
         // An entry gone here gets an id nothing has, so the route stays blocked instead of going through the backup's route of that id.
-        val c = x.copy(own = x.own?.let { sv[it] ?: it }, spare = x.spare?.let(sv::get),
+        val c = x.withSpares(x.spares.mapNotNull(sv::get)).copy(own = x.own?.let { sv[it] ?: it },
             via = x.via?.let { v -> rt[v] ?: fresh("r", routeIds).also { routeIds += it; rt[v] = it } })
         val there = r.route(x.id)
         // The same route as the file holds it ([Backup.named], [Backup.shown]); one tied here to no own server is the same as the file's tied one.

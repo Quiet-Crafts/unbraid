@@ -320,7 +320,7 @@ internal fun Setup.nbReplacements(target: String, draft: String?): List<Route> {
 private fun Setup.newId() = generateSequence { "r" + java.util.UUID.randomUUID().toString().take(8) }.first { id -> routes.none { it.id == id } }
 private fun nextHue(s: Setup) = (0..6).firstOrNull { h -> s.routes.none { it.hue == h } } ?: s.routes.size
 
-private fun Setup.blankRoute(id: String) = route(id)?.copy(loc = Location(), wg = null, ovpn = null, ss = null, relay = null, socks5 = null, tsExit = null, tsName = null, nbExit = null, nbName = null, own = null, spare = null, keyless = false) ?: Route(id, hue = nextHue(this))
+private fun Setup.blankRoute(id: String) = route(id)?.copy(loc = Location(), wg = null, ovpn = null, ss = null, relay = null, socks5 = null, tsExit = null, tsName = null, nbExit = null, nbName = null, own = null, spare = null, moreSpares = emptyList(), fastest = false, keyless = false) ?: Route(id, hue = nextHue(this))
 
 /** Only the signed-out chooser on a new install. The route picker also uses an empty target. */
 internal fun ImportDraft.firstProxy(s: Setup, signedIn: Boolean, hasAccounts: Boolean) =
@@ -411,7 +411,7 @@ internal fun Setup.editedServer(id: String, name: String, junk: Boolean?, relay:
 }
 
 internal fun Setup.withoutServer(id: String) = without(serverRoutes(id)).let { s ->
-    s.copy(servers = s.servers.filter { it.id != id }, routes = s.routes.map { if (it.spare == id) it.copy(spare = null) else it })
+    s.copy(servers = s.servers.filter { it.id != id }, routes = s.routes.map { if (id in it.spares) it.withSpares(it.spares - id) else it })
 }
 
 /** [f]'s setup, unless removing routes [gone] of it (named [name]) is refused: then [refused] gets why and nothing changes. */
@@ -426,7 +426,7 @@ internal fun Setup.withVia(id: String, via: String?, native: Boolean, draft: Str
     val after = next.viewAs(draft)
     val why = (if (via == null) null else next.viaProblem(r) ?: routes.firstOrNull { it.via == id && viaProblem(it) == null }?.let(next::viaProblem))
         ?: (listOfNotNull(r, route(via)) + after.activeRoutes).distinctBy { it.id }.firstOrNull {
-            it.spare != null && after.spareRoute(it) == null && route(it.id)?.let { old -> before.spareRoute(old) } != null
+            it.spares.any { spare -> after.spareRoute(it, spare) == null && route(it.id)?.let { old -> before.spareRoute(old, spare) } != null }
         }?.let { "Clear the spare server for ${it.name} before changing this Via." }
     if (why == null) return next
     refused(why)
@@ -777,7 +777,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     fun setCheckInternet(id: String, on: Boolean) = store.edit { s -> s.copy(routes = s.routes.map { if (it.id == id) it.copy(checkInternet = on) else it }) }
 
     fun setSpare(id: String, server: String?) = store.edit { s ->
-        s.copy(routes = s.routes.map { if (it.id == id) it.copy(spare = server) else it })
+        s.copy(routes = s.routes.map { if (it.id == id) it.withSpares(listOfNotNull(server)) else it })
     }
 
     /** An action failure or sign-out notice for the user; shown in Settings and sign-in, cleared via [dismissNotice]. */
@@ -1418,7 +1418,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
      */
     fun setLocation(id: String, loc: Location, blocking: Boolean? = null) = guarded { s ->
         // A route's blocking choice belongs to its provider: another provider starts from its own page.
-        s.copy(routes = s.routes.map { if (it.id == id) it.copy(loc = loc, wg = null, ovpn = null, ss = null, relay = null, socks5 = null, tsExit = null, tsName = null, nbExit = null, nbName = null, own = null, spare = null, keyless = false, filter = it.filter.takeIf { _ -> it.loc.provider == loc.provider && !it.imported }) else it })
+        s.copy(routes = s.routes.map { if (it.id == id) it.copy(loc = loc, wg = null, ovpn = null, ss = null, relay = null, socks5 = null, tsExit = null, tsName = null, nbExit = null, nbName = null, own = null, spare = null, moreSpares = emptyList(), fastest = false, keyless = false, filter = it.filter.takeIf { _ -> it.loc.provider == loc.provider && !it.imported }) else it })
             .let { n -> if (blocking == null) n else n.blocking(id, blocking) }
     }
 
@@ -1545,8 +1545,11 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     private fun Setup.served(target: String, r: Route, s: OwnServer): Route? =
         (if (s.socks5 == null) s else servers.firstOrNull { it.id == s.id && it.socks5 != null })
             ?.takeIf { it.socks5 == null || allowsLocalProxy(target, it.socks5.packageName) }
-            ?.let { r.copy(wg = it.wg, ovpn = it.ovpn, ss = it.ss, relay = it.relay, socks5 = it.socks5, own = it.id, keyless = it.keyless,
-                spare = route(r.id)?.takeIf { old -> old.own == it.id }?.spare) }
+            ?.let {
+                val old = route(r.id)?.takeIf { old -> old.own == it.id }
+                r.copy(wg = it.wg, ovpn = it.ovpn, ss = it.ss, relay = it.relay, socks5 = it.socks5, own = it.id, keyless = it.keyless,
+                    spare = old?.spare, moreSpares = old?.moreSpares.orEmpty(), fastest = old?.fastest == true)
+            }
 
     /** Whether [target] can't use saved server [s] now; says why. */
     fun refusesServer(target: String, s: OwnServer): Boolean {
