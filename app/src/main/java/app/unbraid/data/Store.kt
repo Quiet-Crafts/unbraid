@@ -366,6 +366,23 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     @Synchronized
     fun update(f: (Setup) -> Setup): Boolean = (change(f) && saveSetup()).also { settleChoices() }
 
+    /** What the lists of names and addresses hold ([Setup.lists]), next to the settings that name them. */
+    val lists = ListFiles(File(dir, "lists"))
+
+    /** [update] for lists that hold [texts], which are on the phone before a rule can go by them. False also when they couldn't be written. */
+    @Synchronized
+    fun update(texts: List<ListText>, f: (Setup) -> Setup): Boolean = texts.all(lists::save) && update(f)
+
+    /**
+     * Deletes what neither the settings' lists hold any more nor those of [running], the setup the engine reads its files
+     * for and goes back to when a change fails: only once a setup runs, or before any does. Not while the settings on disk
+     * may be other ones than here: they would come back without theirs.
+     */
+    @Synchronized
+    fun tidyLists(running: Setup? = null) {
+        if (!_unreadable.value && !setupFailed) lists.keep((_setup.value.lists + running?.lists.orEmpty()).mapTo(HashSet()) { it.digest })
+    }
+
     /**
      * Runs on the caller's thread, inside its lock, each time a changed setup is accepted by an edit or a restore: before
      * anyone can read or load the new one. It must not wait or call back into the store, and it can't refuse the change.
@@ -392,10 +409,13 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     @Synchronized
     internal fun restore(expected: Setup, target: Setup, taken: (Boolean) -> Unit): Boolean {
         var migrating = false
+        // What the backup's own lists hold goes to its files first; the settings only name it.
+        if (!target.lists.mapNotNull { it.text }.all(lists::save)) { taken(false); return false }
+        val bare = target.copy(lists = target.lists.map { it.copy(text = null) })
         val accepted = synchronized(changing) {
             if (_unreadable.value || _setup.value !== expected) return@synchronized false
             // A backup may hold two exit devices of a network: it comes back as saved, the second one blocked.
-            val next = acceptedSetup(expected, target, restoring = true)?.withImportedServers() ?: return@synchronized false
+            val next = acceptedSetup(expected, bare, restoring = true)?.withImportedServers() ?: return@synchronized false
             if (next != expected) synchronized(publishingRestore) {
                 val stale = choices.any { it.now.value.choice }
                 told(expected, next)
@@ -451,14 +471,25 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         new.copy(home = new.home.trustFollowing(old.home).let { h ->
             if (h.nbFilter == null || h.netbird && h.netbirdReady && h.nbFilter == new.prefs.filter.server()?.ip) h else h.copy(nbFilter = null)
         }).tidy(old.routes.map { it.id }.toSet() - new.routes.map { it.id }.toSet())
+            .withoutLists(old.lists.map { it.id }.toSet() - new.lists.map { it.id }.toSet())
             .after(old).tidyAppSigners()
             .takeIf { next ->
                 val clash = if (restoring) null else next.newExitClash(old)
-                if (clash != null) {
-                    refusal.value = "$clash uses one exit node at a time. Choose the same node for every $clash route in a profile."
+                val why = clash?.let { "$it uses one exit node at a time. Choose the same node for every $it route in a profile." } ?: listProblem(old, next)
+                if (why != null) {
+                    refusal.value = why
                     false
                 } else next.supportsSocks5Assignments() && reserved.none { g -> next.refusesRemoving(g(next), "") != null }
             }
+
+    /**
+     * Why the lists and rules of [new] can't follow [old]'s: too much for the engine, or a rule turned on, in any profile,
+     * whose list isn't on this phone. Null when they can. Whatever was wrong in [old] already stays open to change.
+     */
+    private fun listProblem(old: Setup, new: Setup): String? {
+        val on = old.listsOn.map { it.digest }
+        return Lists.tooMany(new)?.takeIf { Lists.tooMany(old) == null } ?: new.listsOn.firstOrNull { it.digest !in on && !lists.has(it) }?.let(Lists::notHere)
+    }
 
     /** Routes about to be removed, each set as [reserve] named it: no change makes one of them a default meanwhile. */
     private val reserved = java.util.concurrent.CopyOnWriteArrayList<(Setup) -> Set<String>>()
@@ -621,7 +652,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     private val _accounts = MutableStateFlow(readAccounts() ?: if (ACCOUNTS in bad) emptyMap() else migrateNord())
     val accounts: StateFlow<Map<String, String>> = _accounts.asStateFlow()
     private fun readAccounts() = marked(ACCOUNTS) { json.decodeFromString(accountsSer, it) }
-    init { _unreadable.value = bad.isNotEmpty(); finishSignOuts() }
+    init { _unreadable.value = bad.isNotEmpty(); finishSignOuts(); tidyLists() }
 
     /**
      * Sign-outs whose device slot the provider hasn't released yet ([signOut]): kept sealed, retried until [released] or
@@ -751,6 +782,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         if (!protonSessionFiles().all(File::delete)) return false
         listOf(SETUP, ACCOUNTS, RELEASES, "links.bin", "token.bin", "nlk.bin", "servers.json", "tssuffix", "expiry",
             "setup.bin.bad", "accounts.bin.bad", "links.bin.bad", RELEASES_BAD, SIGN_INS, NB_MAP).forEach { File(dir, it).delete() }
+        lists.keep(emptySet())
         // The domain table only when no engine has it open (one keeping apps offline meanwhile): that engine deletes it
         // once it has stopped, so a new table never starts in the same block.
         app.unbraid.vpn.LookupTable.forget(dir)

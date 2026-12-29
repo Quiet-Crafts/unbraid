@@ -26,6 +26,7 @@ import app.unbraid.data.TsLink
 import app.unbraid.data.NbLink
 import app.unbraid.data.WgLink
 import app.unbraid.data.disguise
+import app.unbraid.data.listRoutes
 
 /** Chooses the tunnel each active route runs. Kept free of Android so it can be tested. */
 object LinkPicker {
@@ -457,7 +458,8 @@ object LinkPicker {
      * Direct that [new] sends to them. [oldSuffix] is the tailnet domain the installed config was compiled with,
      * [newSuffix] the one the new config gets. So does an app or website newly on Block, also a website whose own rule
      * under a blocked one is gone: what refuses it is installed at once, not after the routes that wait.
-     * So does adding or removing a home subnet through Tailscale.
+     * So does adding or removing a home subnet through Tailscale. And any change to the rules that are on, their order and
+     * what their lists hold included: one on Block refuses with no route in use too.
      * And the browser let out for a NetBird sign-in, and the end of that. And the local network or a ping, no longer let through.
      */
     @OptIn(app.unbraid.data.SavedSites::class)
@@ -468,6 +470,7 @@ object LinkPicker {
         new.apps.any { (pkg, to) -> to == BLOCK && old.apps[pkg] != BLOCK } || new.sites.any { (site, to) -> to == BLOCK && old.sites[site] != BLOCK } || // newly blocked: not a moment longer on what it had
         // So is one let through under a blocked site, once its own rule is gone: the nearest rule above it decides.
         old.sites.any { (site, to) -> to != BLOCK && site !in new.sites && generateSequence(site) { it.substringAfter('.', "").ifEmpty { null } }.firstNotNullOfOrNull(new.sites::get) == BLOCK } ||
+        old.listRoutes != new.listRoutes ||
         // A home rule applies even with no route in use. Only the checks below need a route.
         routes.isNotEmpty() && (
             new.defaultRoute in routes && old.defaultRoute == DIRECT ||

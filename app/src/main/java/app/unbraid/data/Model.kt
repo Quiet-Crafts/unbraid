@@ -486,6 +486,11 @@ data class Profile(
     val appSigners: Map<String, String> = emptyMap(),
     /** Local wait overrides only when profiles disagree about the same package and route. */
     val waitOverrides: Map<String, Long> = emptyMap(),
+    /**
+     * Its lists of names and addresses with a route of their own ([ListRule]), the first that matches wins. After the
+     * websites, before the apps. Left out of a saved setup while empty, as [Setup.perWifi] is.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val rules: List<ListRule> = emptyList(),
 ) {
     val ready get() = defaultRoute.isNotEmpty()
     /** App [pkg] on route [routeId], its default included: a choice that stays when the default changes. Null = it follows the default. */
@@ -493,8 +498,8 @@ data class Profile(
         apps = if (routeId == null) apps - pkg else apps + (pkg to routeId),
         appSigners = if (routeId == null || routeId == BLOCK || signer == null) appSigners - pkg else appSigners + (pkg to signer),
     )
-    /** The routes this profile lists: its default, those its apps and websites use, and those added to it. */
-    val own get() = setOf(defaultRoute) + apps.values + sites.values + added
+    /** The routes this profile lists: its default, those its apps, websites and rules use (a rule that is off too), and those added to it. */
+    val own get() = setOf(defaultRoute) + apps.values + sites.values + rules.map { it.to } + added
 }
 
 /** The kinds of network a profile can be set to follow ([Setup.onNet]): Wi-Fi (a cable too) and mobile data. */
@@ -550,8 +555,9 @@ fun String.takeGraphemes(n: Int): String = chars(this).let { b -> var end = 0; r
  * 16: a spare server, which older builds would drop.
  * 17: Hysteria2 and AnyTLS server links.
  * 18: a website rule for a single label ("com"), which older builds would call damaged.
+ * 19: lists of names and addresses, whose rules older builds would drop.
  */
-const val VERSION = 18
+const val VERSION = 19
 
 @Serializable
 data class Setup(
@@ -607,6 +613,10 @@ data class Setup(
     /** Choices of waiting apps a later restore kept ([restoredFrom]), app → route → deadline: each until its own instead of [waitingUntil]. */
     val waitingEach: Map<String, Map<String, Long>> = emptyMap(),
     val waitOverrides: Map<String, Long> = emptyMap(),
+    /** The lists of names and addresses rules can go by, shared by every profile. Left out of a saved setup while empty, as [perWifi] is. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val lists: List<RuleList> = emptyList(),
+    /** The profile in use's [Profile.rules], kept live like [sites]. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val rules: List<ListRule> = emptyList(),
     /** Routes without apps connected only for a combined speed test; never saved. */
     @kotlinx.serialization.Transient val testing: Set<String> = emptySet(),
 ) {
@@ -616,7 +626,7 @@ data class Setup(
     val saved get() = profiles.map { if (it.name == profile) live else it }
 
     /** This setup routing as [p] does. */
-    private fun routedAs(p: Profile) = copy(defaultRoute = p.defaultRoute, apps = p.apps, added = p.added, sites = p.sites, appSigners = p.appSigners, waitOverrides = p.waitOverrides)
+    private fun routedAs(p: Profile) = copy(defaultRoute = p.defaultRoute, apps = p.apps, added = p.added, sites = p.sites, appSigners = p.appSigners, waitOverrides = p.waitOverrides, rules = p.rules)
 
     /** Discard identities whose app rule was removed, on every store change and before exporting. */
     internal fun tidyAppSigners(): Setup {
@@ -626,7 +636,7 @@ data class Setup(
     }
 
     /** The live setup as a profile: what is in use. */
-    internal val live get() = Profile(profile.orEmpty(), defaultRoute, apps, added, sites, appSigners, waitOverrides)
+    internal val live get() = Profile(profile.orEmpty(), defaultRoute, apps, added, sites, appSigners, waitOverrides, rules)
 
     /** No profile is in use and none holds the setup in use: switching to another would lose it, unless [use] keeps it. */
     val loose get() = profile == null && profiles.none { it.copy(name = "") == live.copy(name = "") }
@@ -758,7 +768,8 @@ data class Setup(
         }.toMap()
         return copy(profiles = saved, profile = same?.name,
             defaultRoute = ran.defaultRoute.takeIf(ok) ?: defaultRoute, apps = ran.apps.filterValues(ok),
-            appSigners = pins, added = ran.added.filter(ok), sites = ran.sites.filterValues(ok)).rollbackWaits(this, ran)
+            appSigners = pins, added = ran.added.filter(ok), sites = ran.sites.filterValues(ok),
+            rules = ran.rules.filter { r -> ok(r.to) && (r.list == UDP443 || lists.any { it.id == r.list }) }).rollbackWaits(this, ran)
     }
 
     /** Moves profile [name] [by] places (negative = earlier). */
@@ -775,16 +786,16 @@ data class Setup(
     }
 
     /**
-     * After routes [gone] were removed: apps on them follow their default and websites on them their app, here and in
-     * every saved profile, and the lists drop them. A default is never changed here: removing one is refused first ([refusesRemoving]). Only [gone] is
+     * After routes [gone] were removed: apps on them follow their default, websites on them their app and rules on them
+     * go, here and in every saved profile, and the lists drop them. A default is never changed here: removing one is refused first ([refusesRemoving]). Only [gone] is
      * mended: a route missing since the settings were read stays named, for [defaultMissing] and [appsOnMissing] to report.
      */
     fun tidy(gone: Set<String>): Setup {
         val ok = { id: String -> id !in gone }
-        val whole = { p: Profile -> p.apps.values.all(ok) && p.added.all(ok) && p.sites.values.all(ok) }
-        if (gone.isEmpty() || whole(live) && profiles.all(whole)) return this
-        val mend = { p: Profile -> p.copy(apps = p.apps.filterValues(ok), added = p.added.filter(ok), sites = p.sites.filterValues(ok)) }
-        return routedAs(mend(live)).copy(profiles = profiles.map(mend))
+        val whole = { p: Profile -> p.apps.values.all(ok) && p.added.all(ok) && p.sites.values.all(ok) && p.rules.all { ok(it.to) } }
+        if (gone.isEmpty() || whole(live) && profiles.all(whole) && lists.none { it.via in gone }) return this
+        val mend = { p: Profile -> p.copy(apps = p.apps.filterValues(ok), added = p.added.filter(ok), sites = p.sites.filterValues(ok), rules = p.rules.filter { ok(it.to) }) }
+        return routedAs(mend(live)).copy(profiles = profiles.map(mend), lists = lists.map { if (it.via in gone) it.copy(via = null) else it })
     }
 
     /** The default of the setup in use names no route (damaged or older settings): the engine refuses to connect until another is chosen. */
@@ -820,7 +831,7 @@ data class Setup(
     }
 
     /** A new install's setup as it started ([pristine]): only the placeholder route, as the default, nothing chosen or saved. */
-    val untouched get() = pristine && Setup().let { routes == it.routes && defaultRoute == it.defaultRoute } && apps.isEmpty() && sites.isEmpty() && profiles.isEmpty() && added.isEmpty()
+    val untouched get() = pristine && Setup().let { routes == it.routes && defaultRoute == it.defaultRoute } && apps.isEmpty() && sites.isEmpty() && profiles.isEmpty() && added.isEmpty() && lists.isEmpty() && rules.isEmpty()
 
     /** Nothing here for a restore to replace: [untouched], and no own server saved before a route was chosen. */
     val nothingToReplace get() = untouched && servers.isEmpty()
@@ -830,7 +841,7 @@ data class Setup(
      * server alone routes nothing: an import saves it first, then gives it the route that replaces the placeholder.
      */
     fun after(old: Setup) = if (!pristine || (routes == old.routes && defaultRoute == old.defaultRoute && apps == old.apps && sites == old.sites && profiles == old.profiles &&
-        added == old.added && profile == old.profile && home == old.home)) this else copy(pristine = false)
+        added == old.added && profile == old.profile && home == old.home && lists == old.lists && rules == old.rules)) this else copy(pristine = false)
 
     /**
      * Route [r] (id [id], new or replacing one) given an imported source. With no provider signed in ([alone]) a new
@@ -869,12 +880,12 @@ data class Setup(
     /** How many of [installed] follow the default: the apps a new default would move. */
     fun followers(installed: Collection<String>) = installed.count(::follows)
     /**
-     * Routes in use: the default plus any with apps or saved websites, those up for a speed test, and the entry routes
+     * Routes in use: the default plus any with apps, saved websites or a rule that is on, those up for a speed test, and the entry routes
      * of active two-tunnel Via routes.
      * A website counts whether its rule applies or not, so tunnels, clash order and route ownership never depend on what
      * answers a name; a route used only by a website that is "Not applied" keeps its tunnel open.
      */
-    val activeRoutes get() = routes.filter { r -> r.id == defaultRoute || r.id in testing || apps.containsValue(r.id) || sites.containsValue(r.id) }
+    val activeRoutes get() = routes.filter { r -> r.id == defaultRoute || r.id in testing || apps.containsValue(r.id) || sites.containsValue(r.id) || rules.any { it.on && it.to == r.id } }
         .let { used -> val entries = used.filter { !it.viaNative }.mapNotNullTo(HashSet()) { it.via }; if (entries.isEmpty()) used else routes.filter { it in used || it.id in entries } }
 
     /**
@@ -933,14 +944,14 @@ data class Setup(
     val directOnly get() = directOnly(tsDown = false)
 
     /** As [directOnly], with Tailscale counting for nothing while it says it isn't signed in or is stopped ([tsDown]), and NetBird until its server takes this phone. */
-    fun directOnly(tsDown: Boolean, homePaused: Boolean = false) = defaultRoute == DIRECT && (apps.values + Sites.applied(this).values).all { it == DIRECT } &&
+    fun directOnly(tsDown: Boolean, homePaused: Boolean = false) = defaultRoute == DIRECT && (apps.values + Sites.applied(this).values + rules.filter { it.on }.map { it.to }).all { it == DIRECT } &&
         (home.wg == null || homePaused && app.unbraid.vpn.Compiler.pausesInFull(home.wg)) && (!home.tailscale || tsDown) && !(home.netbird && home.netbirdReady && !home.nbNew && !home.nbRefused)
 
     /** Website [site] (as [Sites.clean] gives it) on route [routeId], or with no route of its own (null), in profile [name] ([editing]). */
     fun site(name: String?, site: String, routeId: String?) = editing(name) { it.copy(sites = if (routeId == null) it.sites - site else it.sites + (site to routeId)) }
 
     /**
-     * Format 18 with a website rule for a single label, 17 with a Hysteria2 or AnyTLS link, 16 with a spare server,
+     * Format 19 with a list of names and addresses or a rule for one, 18 with a website rule for a single label, 17 with a Hysteria2 or AnyTLS link, 16 with a spare server,
      * 15 with an AmneziaWG server, also one a backup
      * keeps only the label of, and 14 with another server link or an own server's Junk packets switch.
      * Format 13 with NetBird: an exit route, a local name rule through it, a key or the switch. Only what a build from
@@ -954,6 +965,7 @@ data class Setup(
      * server, drop the websites, and take a blocked app for one on a route that is gone.
      */
     val stamped get() = copy(version = when {
+        hasLists -> 19
         hasWholeEnding -> 18
         hasHysteriaOrAnyTls -> 17
         routes.any { it.spare != null } -> 16
@@ -976,6 +988,8 @@ data class Setup(
         else -> 3
     })
 
+    internal val hasLists get() = lists.isNotEmpty() || (profiles + live).any { it.rules.isNotEmpty() }
+
     internal val hasWholeEnding get() = (profiles + live).any { p -> p.sites.keys.any { '.' !in it } }
 
     internal val hasHysteriaOrAnyTls get() = routes.any { it.relay != null && it.relay.protocol in FORMAT_17_LINKS } ||
@@ -990,12 +1004,12 @@ data class Setup(
         s.route(s.defaultRoute)?.socks5?.packageName?.takeIf { !s.outside(it) }?.let { name to it }
     }.toMap()
 
-    /** Local proxies carry apps and a default, never websites, with no Via on either side. */
+    /** Local proxies carry apps and a default, never websites or lists, with no Via on either side. */
     fun supportsSocks5Assignments(): Boolean {
         if (routes.none { it.socks5 != null }) return true
         val proxies = routes.filter { it.socks5 != null }.mapTo(HashSet()) { it.id }
         return routes.none { it.via in proxies || it.socks5 != null && it.via != null } &&
-            (profiles + live).none { it.sites.values.any(proxies::contains) }
+            (profiles + live).none { p -> p.sites.values.any(proxies::contains) || p.rules.any { it.to in proxies } }
     }
 
     /** [provider]'s page setting [key], or its default. */

@@ -1130,7 +1130,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         } catch (e: Exception) {
             Log.e(TAG, "connect: ${logLine(e)}")
             // A setup restored meanwhile refused this one: Android may have the VPN up already, so apps wait for the restored one.
-            if (FakePool.waits(lost != null, from, store.restoreGeneration)) lose(Redact.message(e, "Could not connect"))
+            // So they do without a list a rule goes by, as for settings that won't open: online, they'd go where the rule doesn't let them.
+            if (e is Compiler.MissingList || FakePool.waits(lost != null, from, store.restoreGeneration)) lose(Redact.message(e, "Could not connect"))
             else if (failureNotice != null) { teardown(null, reconnect = failureNotice); AfterUpdate.tell(this, failureNotice) }
             else teardown(Redact.message(e, "Could not connect"))
         }
@@ -1316,6 +1317,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val counted = installs.get() // before the user ids are read for the setup: one installed after is counted after
         val links = picked.links
         val blocked = picked.blocked.keys
+        store.lists.missing(setup)?.let { throw Compiler.MissingList(it) }
         var input = input(setup, links, blocked)
         var json = Compiler.compile(input)
         var newBlock = false
@@ -1403,6 +1405,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         rejected = null
         policyRecovery.applied()
         this.links = links
+        store.tidyLists(input.setup)
     }
 
     private var retry: Job? = null
@@ -2176,7 +2179,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         return verifiedSetup(setup).let { checked ->
             fun on(block: Int) = Compiler.Input(checked, LinkPicker.ported(checked, links, portStep), packageName, blockSetting(isLockdownEnabled, tun != null, checked.usesProxy) { store.blockOn }, File(filesDir, "tailscale").path, File(filesDir, "cache.db").path, store.tsSuffix, p, block, blocked, tsLoginPending, blockedKin(checked), socksBridges = socksEndpoints(), tsName = store.tsName, taildrop = store.taildropSnapshot(), inbound = store.inboundSnapshot(),
                 // Alone with its Android user id, looked at again each time: another app installed with it would go out too.
-                tsLoginApp = letOutNow(), nbNets = nbNets, dnsRoute = dnsRoute)
+                tsLoginApp = letOutNow(), nbNets = nbNets, dnsRoute = dnsRoute, listDir = store.lists.path)
             on(fakeBlock()).let { i -> FakePool.renewed(i.fakeBlock, dnsLeft, Compiler.phoneDnsBarred(i)).let { if (it == i.fakeBlock) i else on(it) } }
         }
     }
@@ -3244,14 +3247,14 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private fun alert(text: String) = problem(this, text, "$APP is off", 2)
 
     private fun notify(setup: Setup, keepAlert: Boolean = false) {
-        // Only websites whose rule applies, by the tailnet domain the running config was compiled with.
+        // Only websites whose rule applies, by the tailnet domain the running config was compiled with, and rules that are on.
         val reported = lastInput?.tsSuffix
         val sites = app.unbraid.data.Sites.applied(setup, reported = reported)
         // The profile in use first: a switch made by itself ([AutoSwitch]) shows here, without a sound. The paused Home
         // tunnel is said too, never the Wi-Fi it is paused on.
         val live = state.value.servers
         val routes = setup.activeRoutes.map { r ->
-            noticeRoute(setup, r, live, setup.apps.count { it.value == r.id } + sites.count { it.value == r.id })
+            noticeRoute(setup, r, live, setup.apps.count { it.value == r.id } + sites.count { it.value == r.id } + setup.rules.count { it.on && it.to == r.id })
         }
         notice(runningNoticeText(setup, routes, homePaused = trusted != null), keepAlert)
     }

@@ -1,0 +1,435 @@
+package app.unbraid
+
+import app.unbraid.data.BLOCK
+import app.unbraid.data.DIRECT
+import app.unbraid.data.Filter
+import app.unbraid.data.Filters
+import app.unbraid.data.Home
+import app.unbraid.data.Link
+import app.unbraid.data.ListFiles
+import app.unbraid.data.ListRule
+import app.unbraid.data.ListTerms
+import app.unbraid.data.ListText
+import app.unbraid.data.Lists
+import app.unbraid.data.Location
+import app.unbraid.data.Prefs
+import app.unbraid.data.Profile
+import app.unbraid.data.Route
+import app.unbraid.data.RuleList
+import app.unbraid.data.Server
+import app.unbraid.data.Setup
+import app.unbraid.data.Socks5Profile
+import app.unbraid.data.SsLink
+import app.unbraid.data.SsProfile
+import app.unbraid.data.Store
+import app.unbraid.data.UDP443
+import app.unbraid.data.VERSION
+import app.unbraid.data.WgConf
+import app.unbraid.data.listRoutes
+import app.unbraid.ui.copyRoute
+import app.unbraid.ui.withoutTailscale
+import app.unbraid.vpn.Compiler
+import app.unbraid.vpn.LinkPicker
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+
+/** Lists of names and addresses as ordered rules: what is saved, what is on the phone, and where the engine sends what they hold. */
+class RulesTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val key: SecretKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+    private val files by lazy { ListFiles(File(tmp.root, "lists")) }
+
+    /** NL default, A on US, B blocked. */
+    private val base = Setup(
+        routes = listOf(Route("nl", Location("nord", 153, "NL", "Netherlands")), Route("us", Location("nord", 228, "US", "United States")), Route("it", Location("nord", 106, "IT", "Italy"))),
+        defaultRoute = "nl", apps = mapOf("com.a" to "us", "com.b" to BLOCK), version = VERSION,
+    )
+    private val types = listOf("A", "AAAA", "TXT", "HTTPS", "SVCB")
+
+    /** As a list's files say it. A name with a leading dot: only those under it. */
+    private fun text(names: List<String> = emptyList(), ips: List<String> = emptyList()): ListText {
+        fun file(key: String, l: List<String>) = l.takeIf { it.isNotEmpty() }?.let { """{"version":2,"rules":[{"$key":[${it.joinToString(",") { v -> "\"$v\"" }}]}]}""" }
+        return ListText(file("domain_suffix", names), file("ip_cidr", ips))
+    }
+
+    private fun described(id: String, text: ListText) = ListTerms.of(text)!!.let { RuleList(id, "List $id", text.digest, it.names, it.ranges.size, it.wide) }
+
+    /** A list that is on this phone. */
+    private fun list(id: String, names: List<String> = emptyList(), ips: List<String> = emptyList()): RuleList {
+        assertTrue(files.save(text(names, ips)))
+        return described(id, text(names, ips))
+    }
+
+    /** Rules in this order, all on; no list means UDP to port 443. */
+    private fun Setup.with(vararg rules: Pair<RuleList?, String>) = copy(lists = rules.mapNotNull { it.first }.distinctBy { it.id }, rules = rules.map { (l, to) -> ListRule(l?.id ?: UDP443, to) })
+    private fun Setup.off() = copy(rules = rules.map { it.copy(on = false) })
+
+    /** [s] compiled, asked where things go. C is an app without a route of its own. */
+    private inner class Engine(s: Setup, blocked: Set<String> = emptySet(), links: Map<String, Link>? = null) {
+        private val config = RoutingProbe.compiled(s, null, blocked, links, files)
+        val dns get() = config.first
+        val route get() = config.second
+        fun ask(name: String, type: String = "A", app: String = "com.c", wifi: Boolean = false) = RoutingProbe.lookup(dns, app, name, type, trustedWifi = wifi)
+        /** Where a connection to [dest], a name or an address the app dials itself, goes; "reject" also when its lookup was refused. [kept]: by a stand-in address from before. */
+        fun go(dest: String, app: String = "com.c", kept: Boolean = false, network: String = "tcp", port: Int = 443, uid: Int? = null) =
+            RoutingProbe.dial(route, dns, app, dest, if (kept) "fake" else null, network = network, port = port, uid = uid).first.replace("none", "reject")
+    }
+
+    private fun raw(s: Setup) = RoutingProbe.compiled(s, null, lists = files).let { (dns, route) -> "$dns$route" }
+
+    // ---- what the engine does with them ----
+
+    @Test fun aListsNamesGoToItsRoute() = Engine(base.with(list("l", listOf("example.org", ".kids.example")) to "us")).run {
+        assertEquals(listOf("fake", "fake", "dns-r-us", "empty", "empty"), types.map { ask("www.example.org", it) })
+        for (name in listOf("example.org", "www.example.org", "a.kids.example")) assertEquals(name, "r-us", go(name))
+        // Neither a name that only ends alike nor, for a list of what is under a name, the name itself.
+        for (name in listOf("notexample.org", "kids.example")) { assertEquals(name, "r-nl", go(name)); assertEquals(name, "dns-r-nl", ask(name, "TXT")) }
+    }
+
+    /** For every app, kind of lookup and state of the route: a list on a route does what a website on it does. */
+    @Test fun aListOnARouteIsAWebsiteOnIt() {
+        val l = list("l", listOf("example.org"))
+        val filter = Filter("quad9", routes = true, direct = true)
+        for (s in listOf(base, base.copy(defaultRoute = DIRECT), base.copy(defaultRoute = DIRECT, prefs = Prefs(filter = filter)), base.copy(apps = emptyMap(), prefs = Prefs(filter = filter)), base.copy(home = Home(tailscale = true))))
+            for (exit in listOf("us", "nl", DIRECT, BLOCK, "gone")) for (blocked in listOf(emptySet(), setOf("us"))) {
+                val site = Engine(s.copy(sites = mapOf("example.org" to exit)), blocked)
+                val rule = Engine(s.with(l to exit), blocked)
+                // While the route can't run, a website's address lookup still gets a stand-in that leads nowhere; a list's is refused at once.
+                val alike = if (exit == "gone" || exit in blocked) types - "A" - "AAAA" else types
+                for (name in listOf("example.org", "www.example.org", "other.example")) for (app in listOf("com.a", "com.b", "com.c", "")) {
+                    val why = "$exit $blocked $app $name ${s.defaultRoute} ${s.prefs.filter}"
+                    for (type in if (app.isEmpty()) alike - "AAAA" - "HTTPS" - "SVCB" else alike) assertEquals("$why $type", site.ask(name, type, app), rule.ask(name, type, app))
+                    for (kept in listOf(true, false)) assertEquals("$why $kept", site.go(name, app, kept), rule.go(name, app, kept))
+                }
+            }
+    }
+
+    /** Nothing of a blocked app gets out by a list: no lookup, no connection by name or address. */
+    @Test fun aBlockedAppGetsNothingFromAList() {
+        val l = list("l", listOf("example.org"), listOf("203.0.113.0/24"))
+        for (exit in listOf("us", DIRECT, BLOCK)) Engine(base.with(null to BLOCK, l to exit)).run {
+            for (type in types) assertEquals("reject", ask("example.org", type, "com.b"))
+            for (network in listOf("tcp", "udp")) {
+                assertEquals("reject", go("example.org", "com.b", kept = true, network = network))
+                assertEquals("reject", go("203.0.113.5", "com.b", network = network))
+            }
+        }
+    }
+
+    @Test fun theFirstRuleThatMatchesDecides() {
+        val all = list("all", listOf("example.org"), listOf("203.0.113.0/24"))
+        val one = list("one", listOf("www.example.org"), listOf("203.0.113.7/32"))
+        Engine(base.with(all to "us", one to BLOCK)).run {
+            for (dest in listOf("www.example.org", "203.0.113.7")) assertEquals("r-us", go(dest))
+            assertEquals("dns-r-us", ask("www.example.org", "TXT"))
+        }
+        Engine(base.with(one to BLOCK, all to "us")).run {
+            for (type in types) assertEquals("reject", ask("www.example.org", type))
+            assertEquals("reject", go("www.example.org", kept = true)); assertEquals("reject", go("203.0.113.7"))
+            for (dest in listOf("example.org", "203.0.113.8")) assertEquals("r-us", go(dest))
+        }
+        // Also where the first one's route can't run: its traffic never falls to the next one.
+        for (exit in listOf("it", "gone")) Engine(base.with(one to exit, all to DIRECT), blocked = setOf("it")).run {
+            assertEquals("reject", ask("www.example.org")); assertEquals("reject", go("www.example.org", kept = true)); assertEquals("reject", go("203.0.113.7"))
+            assertEquals("direct", go("example.org"))
+        }
+    }
+
+    @Test fun aWebsiteTypedByHandComesBeforeEveryList() {
+        val l = list("l", listOf("example.org"))
+        Engine(base.with(l to BLOCK).copy(sites = mapOf("ok.example.org" to "it"))).run {
+            assertEquals(listOf("fake", "fake", "dns-r-it", "empty", "empty"), types.map { ask("ok.example.org", it) })
+            for (name in listOf("ok.example.org", "a.ok.example.org")) assertEquals("r-it", go(name))
+            assertEquals("reject", ask("example.org"))
+        }
+        // A blocked one too, except for a name under it with a route of its own.
+        Engine(base.with(l to "it").copy(sites = mapOf("ads.example.org" to BLOCK, "ok.ads.example.org" to "us"))).run {
+            assertEquals("reject", ask("ads.example.org")); assertEquals("reject", go("ads.example.org", kept = true))
+            assertEquals("r-us", go("ok.ads.example.org")); assertEquals("r-it", go("example.org"))
+        }
+        // One whose route is down is refused, not left to the list.
+        Engine(base.with(l to DIRECT).copy(sites = mapOf("ok.example.org" to "it")), blocked = setOf("it")).run {
+            assertEquals("reject", ask("ok.example.org", "TXT")); assertEquals("reject", go("ok.example.org")); assertEquals("direct", go("example.org"))
+        }
+    }
+
+    /** The local network, the tailnet and the home network keep their names and addresses, whatever a list says about them. */
+    @Test fun yourOwnNetworksComeBeforeEveryList() {
+        val l = list("l", listOf("lan", "ts.net", "example.org"), listOf("0.0.0.0/0"))
+        Engine(base.copy(home = Home(tailscale = true)).with(l to "it")).run {
+            assertEquals("local", ask("printer.lan")); assertEquals("dns-tailnet", ask("nas.ts.net"))
+            assertEquals("direct", go("192.168.1.20")); assertEquals("home-ts", go("100.100.1.1"))
+            // By a stand-in given out while the list still had the name: refused, so the app looks it up again.
+            assertEquals("reject", go("printer.lan", kept = true)); assertEquals("reject", go("nas.ts.net", kept = true))
+            assertEquals("r-it", go("203.0.113.5"))
+        }
+    }
+
+    /** Android's own resolver asks for every app: no list takes it, by its server's name or address, and none lets it out while its route is down. */
+    @Test fun noListTakesAndroidsOwnResolver() {
+        val l = list("l", listOf("dns.example"), listOf("203.0.113.0/24"))
+        fun resolver(s: Setup, blocked: Set<String> = emptySet()) = Engine(s, blocked).let { e -> setOf(e.go("dns.example", "", kept = true, port = 853, uid = 1051), e.go("203.0.113.5", "", port = 853, uid = 1051), e.go("dns.example", "", kept = true, network = "udp", uid = 1051)) }
+        for (exit in listOf("it", DIRECT, BLOCK)) for (apps in listOf(base.apps, emptyMap())) {
+            val s = base.copy(apps = apps).with(null to BLOCK, l to exit)
+            assertEquals(exit, setOf("r-nl"), resolver(s))
+            assertEquals(exit, setOf("reject"), resolver(s, blocked = setOf("nl")))
+            assertEquals(exit, setOf(if (apps.isEmpty()) "direct" else "r-us"), resolver(s.copy(defaultRoute = DIRECT)))
+        }
+        // A website typed by hand takes it where it did without the list.
+        val site = base.copy(apps = emptyMap(), sites = mapOf("dns.example" to "us"))
+        for (s in listOf(site, site.with(l to "it"))) assertEquals("r-us", Engine(s).go("dns.example", "", kept = true, port = 853, uid = 1051))
+    }
+
+    /** A filter in the home network is asked straight on a trusted Wi-Fi, for a list's names as for any other. */
+    @Test fun aListsLookupsFollowTheTrustedWifi() {
+        val home = Home(wg = WgConf.parse(CompilerTest.FRITZ, "Home"), pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi"))
+        val s = base.copy(home = home, prefs = Prefs(filter = Filter(Filters.OWN, "192.168.178.53", routes = true)), sites = mapOf("ok.example.org" to "it"))
+        Engine(s.with(list("l", listOf("example.org")) to "us")).run {
+            assertEquals("dns-r-us-lan", ask("example.org", "TXT", wifi = true)); assertEquals("dns-r-us", ask("example.org", "TXT"))
+            assertEquals("dns-r-it-lan", ask("ok.example.org", "TXT", wifi = true)); assertEquals("r-us", go("example.org"))
+        }
+    }
+
+    /** An address counts only where the app dials it: a name is never looked up to see whether its address is in a list. */
+    @Test fun anAddressListTakesOnlyConnectionsWithoutAName() = Engine(base.with(list("l", ips = listOf("203.0.113.0/24")) to "it")).run {
+        for (app in listOf("com.a", "com.c")) for (network in listOf("tcp", "udp")) assertEquals("r-it", go("203.0.113.5", app, network = network))
+        assertEquals("r-nl", go("198.51.100.7")); assertEquals("r-us", go("198.51.100.7", "com.a"))
+        // The tunnel's own addresses are no destination of an app.
+        assertEquals("r-nl", Engine(base.copy(prefs = Prefs(lan = false)).with(list("any", ips = listOf("0.0.0.0/0")) to "it")).go("172.19.0.2"))
+        val asked = mutableListOf<String>()
+        assertEquals("r-nl" to listOf("203.0.113.5", "198.51.100.7"), RoutingProbe.dial(route, dns, "com.c", "example.org", answer = listOf("203.0.113.5", "198.51.100.7"), resolved = asked))
+        assertEquals(listOf("dns-r-nl"), asked) // the route it takes anyway, and nobody else
+    }
+
+    /** An app keeps the stand-in address it got: the name it carries goes by the list as it is now. */
+    @Test fun aKeptStandInFollowsTheListAsItIsNow() {
+        val before = base.with(list("l", listOf("example.org")) to "it")
+        val after = base.with(list("l", listOf("example.net")) to "it")
+        assertEquals("r-it", Engine(before).go("example.org", kept = true)); assertEquals("r-nl", Engine(before).go("example.net", kept = true))
+        assertEquals("r-nl", Engine(after).go("example.org", kept = true)); assertEquals("r-it", Engine(after).go("example.net", kept = true))
+        assertNotEquals(raw(before), raw(after))
+    }
+
+    @Test fun udpToPort443IsRefusedInItsPlace() {
+        val l = list("l", listOf("example.org"), listOf("203.0.113.0/24"))
+        for (dest in listOf("example.org", "203.0.113.5", "other.example")) {
+            val listed = dest != "other.example"
+            Engine(base.with(null to BLOCK, l to "it")).run {
+                assertEquals("reject", go(dest, network = "udp"))
+                assertEquals(if (listed) "r-it" else "r-nl", go(dest)); assertEquals(if (listed) "r-it" else "r-nl", go(dest, network = "udp", port = 444))
+            }
+            Engine(base.with(l to "it", null to BLOCK)).run { assertEquals(if (listed) "r-it" else "reject", go(dest, network = "udp")) }
+        }
+    }
+
+    /** A route that carries TCP only refuses UDP at once, for a list's names and addresses too. */
+    @Test fun aTcpOnlyRouteRefusesAListsUdp() {
+        val ss = SsProfile("s", "198.51.100.4", 8388, "aes-256-gcm", "p", plugin = "obfs-local", pluginOpts = "obfs=http;obfs-host=a.example")
+        val s = base.copy(routes = listOf(Route("ss", ss = ss)), defaultRoute = DIRECT, apps = emptyMap()).with(list("l", listOf("example.org"), listOf("203.0.113.0/24")) to "ss")
+        Engine(s, links = mapOf("ss" to SsLink(Server("s", "198.51.100.4", "198.51.100.4", "", 0), ss))).run {
+            for (dest in listOf("example.org", "203.0.113.5")) { assertEquals("r-ss", go(dest)); assertEquals("reject", go(dest, network = "udp", port = 444)) }
+        }
+    }
+
+    /** A rule that is off isn't there, and neither is a list without a rule. */
+    @Test fun aRuleThatIsOffChangesNothing() {
+        val on = base.with(null to BLOCK, list("l", listOf("example.org")) to "it")
+        assertNotEquals(raw(base), raw(on)); assertEquals(raw(base), raw(on.off())); assertEquals(raw(base), raw(on.copy(rules = emptyList())))
+        assertEquals(listOf("nl", "us", "it"), on.activeRoutes.map { it.id }); assertEquals(listOf("nl", "us"), on.off().activeRoutes.map { it.id })
+    }
+
+    /** The engine gets files named by what they hold, each once, and the websites typed by hand once for all lists. */
+    @Test fun theEngineReadsTheListsFilesItself() {
+        val both = list("both", listOf("example.org"), listOf("203.0.113.0/24"))
+        val s = base.with(both to "us", both.copy(id = "again") to "it", list("ip", ips = listOf("198.51.100.0/24")) to DIRECT).copy(sites = mapOf("a.example" to "it", "b.example" to BLOCK))
+        val route = Json.parseToJsonElement(Compiler.compile(Compiler.Input(s, s.routes.associate { it.id to wg(it.id) }, "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", listDir = files.path))).jsonObject["route"]!!.jsonObject
+        val sets = route["rule_set"]!!.jsonArray.map { it.jsonObject }
+        val (one, other) = listOf(both.digest, s.lists.last().digest)
+        assertEquals(listOf(Lists.tag(one, true), Lists.tag(one, false), Lists.tag(other, false), "websites"), sets.map { it["tag"]!!.jsonPrimitive.content })
+        assertEquals(listOf("$one.names.json", "$one.ips.json", "$other.ips.json").map { "${files.path}/$it" }, sets.dropLast(1).map { it["path"]!!.jsonPrimitive.content })
+        assertEquals("""{"type":"inline","tag":"websites","rules":[{"domain":["a.example"],"domain_suffix":[".a.example"]}]}""", sets.last().toString())
+        assertFalse("example.org" in route.toString())
+    }
+
+    private fun wg(id: String) = Server("$id #1", "$id.example", "192.0.2.1", "5p4RkybdRU5uaDi90eu4KZPTFif0lKCg4Qp6t1c4F30=", 10).let { app.unbraid.data.WgLink(it, app.unbraid.data.Nord.peer(it, "aGVsbG8taGVsbG8taGVsbG8taGVsbG8taGVsbG8tMTI=")) }
+
+    /** A rule whose list is gone, or never got its contents, stops the start: its traffic would go where the rule doesn't let it. */
+    @Test fun nothingStartsWithoutAListARuleGoesBy() {
+        val empty = RuleList("l", "My list", ListText().digest)
+        for (s in listOf(base.copy(rules = listOf(ListRule("gone", "us"))), base.with(empty to "us"))) {
+            val e = assertThrows(Compiler.MissingList::class.java) { raw(s) }
+            assertTrue(e.message!!, e.message!!.endsWith("isn't on this phone. To connect without it, turn its rule off."))
+            raw(s.off())
+        }
+        val here = list("here", listOf("example.org"))
+        val s = base.with(here to "us", empty.copy(id = "it", digest = "0".repeat(64), names = 1) to "it")
+        assertEquals("it", files.missing(s)?.id); assertNull(files.missing(s.off())); assertNull(files.missing(base.with(here to "us")))
+    }
+
+    // ---- what a list may hold ----
+
+    @Test fun aListIsMatchedAsTheEngineMatchesIt() {
+        val t = ListTerms.of(ListText("""{"version":2,"rules":[{"domain":["one.example"],"domain_suffix":["example.org",".kids.example","com"],"domain_keyword":["tracker"]}]}""", """{"version":2,"rules":[{"ip_cidr":["203.0.113.0/24","198.51.100.7/32"]}]}"""))!!
+        assertEquals(5, t.names); assertEquals(1, t.wide); assertEquals(2, t.ranges.size)
+        for (name in listOf("one.example", "example.org", "a.b.example.org", "x.kids.example", "shop.com", "my-tracker.example")) assertEquals(name, true, t.covers(name))
+        for (name in listOf("www.one.example", "notexample.org", "kids.example", "example")) assertEquals(name, false, t.covers(name))
+        assertTrue(t.holds("203.0.113.9")); assertTrue(t.holds("198.51.100.7")); assertFalse(t.holds("198.51.100.8"))
+        // A pattern is the engine's to run: here it only means nobody can say.
+        val pattern = ListTerms.of(ListText("""{"version":2,"rules":[{"domain":["one.example"],"domain_regex":["(a+)+$"]}]}"""))!!
+        assertEquals(true, pattern.covers("one.example")); assertNull(pattern.covers("two.example"))
+    }
+
+    /** The engine would take more in such a file than names or addresses: an app, a port, a rule turned round. */
+    @Test fun aListHoldsNothingButNamesOrAddresses() {
+        fun names(rule: String) = ListTerms.of(ListText(names = """{"version":2,"rules":[$rule]}"""))
+        assertNotNull(names("""{"domain":["example.org"]}"""))
+        for (rule in listOf("""{"domain":["example.org"],"package_name":["com.a"]}""", """{"domain":["example.org"],"port":[443]}""", """{"domain":["example.org"],"invert":true}""",
+            """{"type":"logical","mode":"and","rules":[{"domain":["example.org"]}]}""", """{"ip_cidr":["203.0.113.0/24"]}""", """{"domain":[]}""", """{"domain":[""]}""", """{"domain":[1]}""", """{"domain":"example.org"}""", "{}", ""))
+            assertNull(rule, names(rule))
+        for (range in listOf("2001:db8::/32", "203.0.113.5/24", "203.0.113.5", "example.org")) assertNull(range, ListTerms.of(text(ips = listOf(range))))
+        for (file in listOf("""{"version":1,"rules":[{"domain":["example.org"]}]}""", """{"rules":[{"domain":["example.org"]}]}""", "<html>", "")) assertNull(file, ListTerms.of(ListText(names = file)))
+        assertNull(ListTerms.of(ListText()))
+    }
+
+    // ---- what is saved ----
+
+    /** Older versions would drop the rules without a word, so they must not open such settings; all others stay as they were. */
+    @Test fun settingsWithListsAreFormat19() {
+        val l = list("l", listOf("example.org"))
+        val explicit = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        assertTrue(base.stamped.version < 19)
+        explicit.encodeToString(Setup.serializer(), base.copy(profiles = listOf(Profile("Trip", "nl")))).let { assertFalse(it, "\"rules\"" in it || "\"lists\"" in it) }
+        for (s in listOf(base.with(l to "us"), base.copy(lists = listOf(l)), base.copy(profiles = listOf(Profile("Trip", "nl", rules = listOf(ListRule(UDP443, BLOCK, on = false)))))).map { it.stamped }) {
+            assertEquals(19, s.version)
+            assertEquals(s, explicit.decodeFromString(Setup.serializer(), explicit.encodeToString(Setup.serializer(), s)))
+        }
+    }
+
+    @Test fun rulesFollowTheirProfileTheirRouteAndTheirList() {
+        val l = list("l", listOf("example.org")).copy(via = "us"); val m = list("m", listOf("example.net"))
+        val s = base.with(l to "us", m to "it", null to BLOCK).saveAs("Work").add("Trip", empty = false)
+        assertEquals(s.rules, s.profiles[1].rules)
+        assertEquals(s.rules, s.editing("Trip") { it.copy(rules = emptyList()) }.use("Trip").use("Work").rules)
+        assertEquals(emptyList<ListRule>(), s.editing("Trip") { it.copy(rules = emptyList()) }.use("Trip").rules)
+        // A route removed takes its rules with it, and the updates that went through it wait for another.
+        val without = s.copy(routes = s.routes.filter { it.id != "us" }).tidy(setOf("us"))
+        for (p in without.profiles + without.live) assertEquals(listOf("m", UDP443), p.rules.map { it.list })
+        assertEquals(listOf(null, null), without.lists.map { it.via })
+        // One copied for a profile keeps that profile's rules.
+        assertEquals(listOf("copy", "it", BLOCK), s.copyRoute("Trip", "us", "copy").profiles.single { it.name == "Trip" }.rules.map { it.to })
+        assertEquals(listOf("us", "it", BLOCK), s.copyRoute("Trip", "us", "copy").rules.map { it.to })
+        val ts = base.copy(routes = base.routes + Route("ts", tsExit = "100.64.0.9"), defaultRoute = DIRECT, apps = emptyMap(), home = Home(tailscale = true)).with(l to "ts")
+        assertTrue(withoutTailscale(ts).directOnly)
+    }
+
+    /** With a list on a VPN or on Block not everything is on the normal connection, so the screens don't say it is. */
+    @Test fun aRuleThatIsOnCountsAsProtection() {
+        val s = base.copy(defaultRoute = DIRECT, apps = emptyMap())
+        assertTrue(s.directOnly); assertTrue(s.with(list("l", listOf("example.org")) to DIRECT).directOnly)
+        assertFalse(s.with(null to BLOCK).directOnly); assertTrue(s.with(null to BLOCK).off().directOnly)
+        val proxy = Route("p", socks5 = Socks5Profile("Proxy", "127.0.0.1", 1080, "com.proxy", "a".repeat(64)))
+        assertFalse(s.copy(routes = s.routes + proxy).with(list("l", listOf("example.org")) to "p").off().supportsSocks5Assignments())
+    }
+
+    @Test fun aChangeToTheRulesIsInstalledAtOnce() {
+        val a = list("a", listOf("example.org")); val b = list("b", listOf("www.example.org"))
+        val s = base.with(a to DIRECT, b to BLOCK)
+        fun changed(new: Setup) = LinkPicker.leavesDirect(s, new, emptySet())
+        assertTrue(changed(s.copy(rules = s.rules.reversed()))); assertTrue(changed(s.off())); assertTrue(changed(s.copy(rules = s.rules.map { it.copy(to = "us") })))
+        assertTrue("an update of what it holds", changed(s.copy(lists = listOf(a, b.copy(digest = "0".repeat(64))))))
+        assertFalse(changed(s)); assertFalse(changed(s.copy(lists = s.lists.map { it.copy(name = "Renamed", auto = true) }, rules = s.rules + ListRule(UDP443, BLOCK, on = false))))
+        assertEquals(listOf(a.digest to DIRECT, b.digest to BLOCK), s.listRoutes)
+    }
+
+    @Test fun thereIsALimitToWhatTheEngineLoads() {
+        fun s(lists: Int, on: Int, each: Int) = base.copy(lists = List(lists) { RuleList("l$it", "L", "", names = each) }, rules = List(lists) { ListRule("l$it", "us", on = it < on) })
+        assertNull(Lists.tooMany(s(Lists.MAX, Lists.MAX_ON, 1))); assertNull(Lists.tooMany(s(3, 2, Lists.MAX_TERMS / 2)))
+        assertNotNull(Lists.tooMany(s(Lists.MAX + 1, 0, 1))); assertNotNull(Lists.tooMany(s(Lists.MAX, Lists.MAX_ON + 1, 1))); assertNotNull(Lists.tooMany(s(3, 3, Lists.MAX_TERMS / 2)))
+        val saved = s(3, 3, Lists.MAX_TERMS / 2).let { it.copy(rules = emptyList(), profiles = listOf(Profile("Trip", "nl", rules = it.rules))) }
+        assertNotNull("a saved profile's too", Lists.tooMany(saved))
+    }
+
+    // ---- what is on the phone ----
+
+    private fun store(dir: File) = Store(dir) { key }.apply { assertTrue(update { base }) }
+
+    @Test fun aListIsOnThePhoneBeforeItsRule() {
+        val dir = tmp.newFolder(); val store = store(dir)
+        val t = text(listOf("example.org"), listOf("203.0.113.0/24")); val l = described("l", t)
+        // Without its files the rule can't be turned on, in the setup in use or a saved profile. The list itself can be kept.
+        assertTrue(store.update { it.copy(lists = listOf(l), rules = listOf(ListRule("l", "us", on = false))) })
+        for (f in listOf<(Setup) -> Setup>({ it.copy(rules = listOf(ListRule("l", "us"))) }, { it.copy(profiles = listOf(Profile("Trip", "nl", rules = listOf(ListRule("l", "us"))))) })) {
+            val before = store.setup.value
+            store.refusal.value = null; store.update(f)
+            assertEquals(before, store.setup.value)
+            assertEquals("The list List l isn't on this phone yet. Add what it holds again, then turn its rule on.", store.refusal.value)
+        }
+        assertTrue(store.update(listOf(t)) { it.copy(rules = listOf(ListRule("l", "us"))) })
+        assertTrue(store.setup.value.rules.single().on); assertEquals(t, store.lists.read(l))
+        assertEquals(setOf("${t.digest}.names.json", "${t.digest}.ips.json"), File(dir, "lists").list()!!.toSet())
+        // Read back as saved, the files too.
+        assertEquals(store.setup.value.lists, Store(dir) { key }.setup.value.lists); assertTrue(Store(dir) { key }.lists.has(l))
+        // A list that lost its files can be turned off, but not on again.
+        assertTrue(File(dir, "lists").deleteRecursively())
+        store.update { it.off() }; assertFalse(store.setup.value.rules.single().on)
+        store.update { s -> s.copy(rules = s.rules.map { it.copy(on = true) }) }; assertFalse(store.setup.value.rules.single().on)
+    }
+
+    /** An update is another file: the one the engine runs on stays until the new one runs, also when the change fails. */
+    @Test fun filesStayWhileAnythingGoesByThem() {
+        val dir = tmp.newFolder(); val store = store(dir)
+        fun held() = File(dir, "lists").list()!!.toSet()
+        fun file(t: ListText) = "${t.digest}.names.json"
+        val (one, two, three) = listOf("one.example", "two.example", "three.example").map { text(listOf(it)) }
+        store.update(listOf(one)) { it.with(described("l", one) to "us") }
+        val running = store.setup.value
+        store.update(listOf(two)) { it.copy(lists = listOf(described("l", two))) }
+        assertEquals(setOf(file(one), file(two)), held())
+        store.tidyLists(running); assertEquals(setOf(file(one), file(two)), held())
+        store.tidyLists(store.setup.value); assertEquals(setOf(file(two)), held())
+        // A list removed takes its rule with it, in every profile. Its file goes when nothing runs on it: at the latest with the next start.
+        store.update { it.saveAs("Work") }
+        store.update { it.copy(lists = emptyList()) }
+        assertEquals(emptyList<ListRule>(), store.setup.value.rules + store.setup.value.profiles.flatMap { it.rules })
+        assertEquals(setOf(file(two)), held())
+        assertTrue(File(dir, "lists/list1.tmp").createNewFile()) // cut short by a crash
+        Store(dir) { key }; assertEquals(emptySet<String>(), held())
+        // Not while the settings on disk may still name it.
+        store.update(listOf(three)) { it.copy(lists = listOf(described("m", three))) }
+        val staging = File(dir, "setup.bin.tmp").apply { assertTrue(mkdir()); resolve("fixture").writeText("x") }
+        assertFalse(store.update { it.copy(lists = emptyList()) })
+        store.tidyLists(); assertEquals(setOf(file(three)), held())
+        assertTrue(staging.deleteRecursively()); assertTrue(store.saveAgain()); store.tidyLists(); assertEquals(emptySet<String>(), held())
+    }
+
+    /** Settings that won't open decide nothing, so nothing of theirs is deleted. */
+    @Test fun settingsThatWontOpenKeepTheirFiles() {
+        val dir = tmp.newFolder(); val t = text(listOf("example.org"))
+        assertTrue(store(dir).update(listOf(t)) { it.with(described("l", t) to "us") })
+        val other = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        assertTrue(Store(dir) { other }.unreadable.value)
+        assertEquals(listOf("${t.digest}.names.json"), File(dir, "lists").list()!!.toList())
+    }
+
+    @Test fun oneListTooManyIsRefused() {
+        val store = store(tmp.newFolder())
+        val many = List(Lists.MAX) { RuleList("l$it", "L", "") }
+        assertTrue(store.update { it.copy(lists = many) }); store.update { it.copy(lists = many + RuleList("more", "L", "")) }
+        assertEquals(Lists.MAX, store.setup.value.lists.size); assertEquals("unbraid keeps at most 64 lists. Remove one, then add this one.", store.refusal.value)
+    }
+}

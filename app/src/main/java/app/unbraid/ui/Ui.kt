@@ -323,7 +323,7 @@ internal fun Setup.copyRoute(d: String?, id: String, copy: String): Setup {
     val r = route(id) ?: return this
     return this.copy(routes = routes + r.copy(id = copy, hue = nextHue(this))).editing(d) { p ->
         p.copy(defaultRoute = if (p.defaultRoute == id) copy else p.defaultRoute, apps = p.apps.mapValues { (_, v) -> if (v == id) copy else v }, added = p.added.map { if (it == id) copy else it },
-            sites = p.sites.mapValues { (_, v) -> if (v == id) copy else v })
+            sites = p.sites.mapValues { (_, v) -> if (v == id) copy else v }, rules = p.rules.map { if (it.to == id) it.copy(to = copy) else it })
     }
 }
 
@@ -453,7 +453,7 @@ internal fun staleNotice(name: String) = "An old device of this phone may still 
 private val Setup.tsRoutes get() = routes.filter { it.tsExit != null }.map { it.id }.toSet()
 
 /** [s] without Tailscale: its exit routes gone, their apps on the default. */
-internal fun withoutTailscale(s: Setup) = s.without(s.tsRoutes).copy(sites = s.sites - s.sites.filterValues { it in s.tsRoutes }.keys, home = s.home.copy(tailscale = false, tsAuthKey = null, tsDns = null))
+internal fun withoutTailscale(s: Setup) = s.without(s.tsRoutes).copy(sites = s.sites - s.sites.filterValues { it in s.tsRoutes }.keys, rules = s.rules.filter { it.to !in s.tsRoutes }, home = s.home.copy(tailscale = false, tsAuthKey = null, tsDns = null))
 
 /** The single screen-facing model. Thin: state lives in [app.unbraid.data.Store] and [UnbraidVpn.state]. */
 class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : AndroidViewModel(app) {
@@ -1839,7 +1839,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** Taking route [id] out of the profile being viewed removes it altogether: no other profile lists it ([Setup.unlisted]). */
     fun dropRemoves(id: String) = draft?.let { d -> setup.value.dropped(d, id).unlisted(setOf(id)).isNotEmpty() } ?: false
 
-    private fun Setup.dropped(d: String, id: String) = editing(d) { p -> p.copy(apps = p.apps.filterValues { v -> v != id }, added = p.added - id, sites = p.sites.filterValues { v -> v != id }) }
+    private fun Setup.dropped(d: String, id: String) = editing(d) { p -> p.copy(apps = p.apps.filterValues { v -> v != id }, added = p.added - id, sites = p.sites.filterValues { v -> v != id }, rules = p.rules.filter { r -> r.to != id }) }
 
     /**
      * While a profile not in use is edited: the live route through another Tailscale exit node, which keeps [ip] from
