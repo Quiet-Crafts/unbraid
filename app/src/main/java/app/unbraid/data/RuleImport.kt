@@ -667,15 +667,16 @@ object RuleImport {
         val fallback = if ("GlobalProxy" in o) {
             if (o.flag("GlobalProxy", false)) "proxy" else "direct"
         } else null
-        // The export groups destinations by action and can put the same category in opposing groups.
-        for (key in o.keys) {
+        val order = o.text("RouteOrder")?.lowercase()?.split('-')
+        val keys = if (order == null) o.keys else o.keys.sortedBy { order.indexOf(groups[it].orEmpty()) }
+        for (key in keys) {
             val tag = groups[key] ?: continue
             val entries = o.values(key)
             if (entries.any()) rules.row(key, tag) {
                 entries.forEach { if (key.endsWith("Ip")) xrayIp(it) else site(it, true) }
             }
         }
-        rules.notes += "Happ groups are shown in file order. Check which rule comes first when groups overlap."
+        if (order == null) rules.notes += "Happ groups are shown in file order. Check which rule comes first when groups overlap."
         return rules.policy("Happ", o.text("Name"), fallback)
     }
 

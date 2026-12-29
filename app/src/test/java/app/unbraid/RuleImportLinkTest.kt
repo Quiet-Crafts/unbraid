@@ -28,6 +28,17 @@ class RuleImportLinkTest {
         assertEquals(Act.PROXY, RuleImport.read("""{"GlobalProxy":true,"DirectSites":[]}""").final)
     }
 
+    @Test fun happRouteOrderDecidesWhichOverlappingGroupWins() {
+        val file = """{"RouteOrder":"block-proxy-direct","DirectSites":["full:pay.example"],
+            "BlockIp":["192.0.2.1"],"ProxySites":["full:pay.example"],"BlockSites":["full:pay.example"]}"""
+        val policy = RuleImport.read(file)
+        assertEquals(listOf("BlockIp", "BlockSites", "ProxySites", "DirectSites"), policy.rows.map { it.name })
+        assertTrue(policy.rows.all { it.problem == null })
+        assertFalse(policy.notes.any { "file order" in it })
+        val other = RuleImport.read(file.replace("block-proxy-direct", "proxy-direct-block"))
+        assertEquals(listOf(Act.PROXY, Act.DIRECT, Act.BLOCK, Act.BLOCK), other.rows.map { it.act })
+    }
+
     @Test fun numericHiddifyFilesAndDoubleQuotedLinksHaveTheSameOrder() {
         val file = """{"1":[
             {"1":2,"2":true,"3":"Block","4":3,"9":2,"10":["443"]},
