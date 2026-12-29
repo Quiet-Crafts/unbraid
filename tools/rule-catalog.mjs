@@ -43,6 +43,8 @@ for (const kind of ["geosite", "geoip"]) {
     if (!lists.length) throw Error(`No lists under ${src.base}${prefix}`);
     for (const { path, size } of lists) {
       const tag = path.slice(prefix.length, -4);
+      // Hiddify copies Iran's domains to af and br, and Russian government domains to id and tr.
+      if (src === hiddify && prefix === "country/geosite-" && ["af", "br", "id", "tr"].includes(tag)) continue;
       if (!/^[a-z0-9.!@_-]+$/.test(tag) || !Number.isSafeInteger(size) || size <= 0) throw Error(`Check ${path}`);
       // Keep publisher choices. Add MetaCubeX for tags the other families don't offer.
       if (size > limit || (src === meta && rows.has(tag))) continue;

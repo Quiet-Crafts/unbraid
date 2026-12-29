@@ -60,7 +60,6 @@ adobe@telemetry 46 50 50
 ads - - 721
 aerogard 85 88 88
 aerogard@cn 50 54 54
-af - - - 310185
 afdian 80 83 83
 afp 52 56 56
 agilebits 268 271 271
@@ -255,7 +254,6 @@ borneoschematics 120 124 124
 boslife 62 65 65
 boxun 57 62 62
 boylove 98 102 102
-br - - - 310185
 braveux 132 136 136
 brazzers 103 106 106
 bridgestone 1286 1289 1289
@@ -1010,7 +1008,6 @@ icbc@!cn 414 418 418
 icloud 548 549 576
 icloud@cn 120 123 123
 icloudprivaterelay 79 83 83
-id - - - 3070
 ideco-ru 79 83 83
 identrust 82 86 86
 idg 157 160 160
@@ -1832,7 +1829,6 @@ tongcheng 121 124 124
 tongfang 79 82 82
 tor 51 55 55
 torproject 49 53 53
-tr - - - 3070
 tracker - - - - - 2468
 tracker@!cn - - - - - 164
 trackernetwork 94 97 97

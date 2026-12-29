@@ -38,7 +38,10 @@ class RuleCatalogTest {
         assertEquals("https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ru.srs", ru.url)
         assertTrue(RuleCatalog.resolve("geosite:ru-blocked", "runetfreedom").single().url.endsWith("/sing-box/rule-set-geosite/geosite-ru-blocked.srs"))
         assertTrue(RuleCatalog.resolve("geosite:ir", "Chocolate4U").single().url.endsWith("/rule-set/geosite-ir.srs"))
-        assertTrue(RuleCatalog.resolve("geosite:tr", "hiddify").single().url.endsWith("/country/geosite-tr.srs"))
+        for (code in listOf("af", "br", "id", "tr")) {
+            assertTrue(RuleCatalog.resolve("geosite:$code", "hiddify").isEmpty())
+            assertTrue(RuleCatalog.resolve("geoip:$code", "hiddify").isNotEmpty())
+        }
         assertTrue(RuleCatalog.resolve("geosite:phishing", "hiddify").single().url.endsWith("/block/geosite-phishing.srs"))
         assertTrue(RuleCatalog.resolve("geosite:tracker@!cn", "MetaCubeX").single().url.endsWith("/sing/geo/geosite/tracker@!cn.srs"))
         assertTrue(RuleCatalog.resolve("geosite:ru-blocked", "SagerNet").isEmpty())
