@@ -1073,13 +1073,17 @@ object Manual {
     /** Names a repeated or saved server, by its [place] in what was pasted, and gives each other one a name of its own. */
     private fun distinct(read: List<ServerLine>, saved: List<OwnServer>, subscription: Boolean, place: String): List<ServerLine> {
         fun identity(s: OwnServer) = linkKey(s) ?: s.wg?.copy(name = "")
+        fun OwnServer.named(name: String) = copy(relay = relay?.copy(name = name), ss = ss?.copy(name = name), wg = wg?.copy(name = name))
         val keys = saved.mapNotNullTo(HashSet()) { if (it.keyless) null else identity(it) }
         val seen = mutableMapOf<Any, Int>()
         val names = saved.mapTo(mutableSetOf()) { it.name }
         return read.map { line ->
             val number = line.number
-            val s = line.server ?: return@map line
-            if (subscription && "://" in s.name) return@map ServerLine(number, null, "Use a server name without a link.")
+            val raw = line.server ?: return@map line
+            // Removing invisible characters can reveal a credential. Use the profile's label check again.
+            val s = if (subscription) raw.named(Backup.label(raw.name, raw.ss?.server ?: raw.kind, 256)) else raw
+            val label = s.name
+            if (subscription && "://" in label) return@map ServerLine(number, null, "Use a server name without a link.")
             val key = identity(s)!!
             val previous = seen.putIfAbsent(key, number)
             val problem = when {
@@ -1090,13 +1094,13 @@ object Manual {
                 previous != null -> "Same as $place $previous"
                 else -> null
             }
-            var name = s.name
+            var name = label
             var n = 2
             while (problem == null && !names.add(name)) {
                 val suffix = " ${n++}"
-                name = fitName(s.name, 256 - suffix.length).takeGraphemes(40 - suffix.length).trimEnd() + suffix
+                name = fitName(label, 256 - suffix.length).takeGraphemes(40 - suffix.length).trimEnd() + suffix
             }
-            ServerLine(number, s.copy(relay = s.relay?.copy(name = name), ss = s.ss?.copy(name = name), wg = s.wg?.copy(name = name)), problem, s.name)
+            ServerLine(number, s.named(name), problem, label)
         }
     }
 

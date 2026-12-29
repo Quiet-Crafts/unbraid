@@ -45,6 +45,35 @@ class SubscriptionsTest {
         assertNull(d.selectedSubscription())
     }
 
+    @Test fun panelNamesSurviveBothBackupModesAfterImportAndRefresh() {
+        assertEquals("Trojan", saved(link("a", "de%E2%80%8Bmo")).servers.single().panel!!.name)
+        val s = saved(link("a", "Pa%E2%80%8Bris"), link("b", "Paris"))
+        val next = Subscriptions.apply(s, plan(s, link("a", "Ro%E2%80%8Bme"), link("b", "Paris")))
+        for ((setup, label) in listOf(s to "Paris", next to "Rome")) for (keys in listOf(true, false)) {
+            val servers = Backup.read(Backup.export(setup, "", 1, keys)).setup.servers
+            assertEquals(listOf(label, "Paris 2"), servers.map { it.name })
+            assertEquals(label, servers.first().panel!!.name)
+            assertEquals(label, servers.first().panel!!.assigned)
+        }
+    }
+
+    @Test fun generatedAndTruncatedNamesOnlyMatchByKey() {
+        val prefix = "A".repeat(40)
+        for ((a, b) in listOf(
+            link("a", "") to link("b", ""),
+            link("a", prefix + "1") to link("b", prefix + "2"),
+            "ss://aes-128-gcm:demo@one.example:443" to "ss://aes-128-gcm:new@one.example:443",
+        )) {
+            val s = saved(a)
+            val used = s.copy(routes = listOf(Route("r", own = "s0", relay = s.servers.single().relay, ss = s.servers.single().ss)))
+            assertTrue(plan(used, a).changed.isEmpty())
+            val next = plan(used, b)
+            assertTrue(next.changed.isEmpty())
+            assertEquals("s0", next.kept.single().id)
+            assertNotEquals("s0", next.added.single().id)
+        }
+    }
+
     @Test fun reorderAndPanelRenameRespectPersonalNames() {
         val s = saved(link("a", "One"), link("b", "Two"))
         val b = s.servers.last()

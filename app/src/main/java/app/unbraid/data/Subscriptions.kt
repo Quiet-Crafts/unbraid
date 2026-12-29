@@ -131,7 +131,10 @@ internal object Subscriptions {
             val server = line.server!!
             val name = line.panelName
             val previous = known[key] ?: labels[name]?.singleOrNull()?.takeIf {
-                counts[name] == 1 && it.id !in matched && it.relay?.protocol == server.relay?.protocol && it.ss?.shadowTls == server.ss?.shadowTls
+                // Generated names and names cut to the display limit cannot identify a replacement.
+                name.isNotBlank() && graphemes(name) < 40 && name != (server.relay?.kind ?: "Shadowsocks") &&
+                    name != server.ss?.server && name != it.ss?.server && counts[name] == 1 && it.id !in matched &&
+                    it.relay?.protocol == server.relay?.protocol && it.ss?.shadowTls == server.ss?.shadowTls
             }
             if (previous == null) {
                 if (Manual.linkKey(server)!! in others) continue
