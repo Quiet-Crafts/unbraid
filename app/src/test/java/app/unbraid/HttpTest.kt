@@ -82,14 +82,19 @@ class HttpTest {
         }
     }
 
-    @Test fun aSubscriptionAcceptsOnlyAListOfLinksWithinTheLimits() = runBlocking {
+    @Test fun aSubscriptionAcceptsConfigsAndListsOfLinksWithinTheLimits() = runBlocking {
         suspend fun refused(body: String, why: String) {
             answer(200, body)
             assertEquals(why, runCatching { Manual.fetchSubscription(address, emptyList()) }.exceptionOrNull()?.message)
         }
-        for (body in listOf("<html>private</html>", "proxies:\n  - name: private", """{"outbounds":[]}""", "[Interface]\nPrivateKey = private", "private")) {
+        for (body in listOf("<html>private</html>", "[Interface]\nPrivateKey = private", "private")) {
             refused(body, "Expected a list of server links, one per line or in Base64.")
         }
+        answer(200, "proxies:\n  - name: private")
+        val row = Manual.fetchSubscription(address, emptyList()).single()
+        assertTrue(row.server == null)
+        assertEquals("Choose a supported server type.", row.problem)
+        refused("""{"outbounds":[]}""", "This config has no servers.")
         refused("\r\n ", "The server list is empty.")
         refused("$link\n".repeat(201), "The server list has more than 200 links.")
         refused("x".repeat(2 * 50 * 8192 + 1), "The server list is too large.")
