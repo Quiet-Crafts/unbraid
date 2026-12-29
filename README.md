@@ -320,9 +320,12 @@ servers you want ticked and save them together. If a line asks you to import it 
 read the warning. A list encoded in Base64 works too. WireGuard and AmneziaWG configs go in one at a time.
 
 If you have an HTTPS subscription address, paste it on its own and tap **Preview**, or scan its QR code.
-Check the site and tap **Get list**. The site sees your IP address. unbraid asks once, without following
-redirects, and doesn't save the address. Paste it again to see what's new. Servers you already have are
-marked **Already saved**. A list can hold up to 200 links.
+Check the site and tap **Get list**. The site sees your IP address, and unbraid doesn't follow redirects. Servers you
+already have are marked **Already saved**. A list can hold up to 200 links. Leave **Keep and refresh this subscription**
+on to save the address on this phone: under **Settings > Providers & servers > Subscriptions** you can then get the list
+again and check what changes before it is applied. **Refresh every day** does it by itself, through a route you choose
+and only while that route runs. Your names, routes and spares stay as they are. A server the list no longer has is
+marked and stays while a route uses it.
 
 Saving from Settings leaves your routes alone. To use a saved server, pick it under **Change location > Own servers**.
 On first launch, **Sign in > Server link or QR code** sets up your default route. For a list, it uses the first ticked
