@@ -163,7 +163,7 @@ class RestoreGateTest {
         val withServer = here.copy(routes = here.routes + Route("w", wg = wg, own = "s"), servers = listOf(OwnServer("s", wg = wg)))
         val keyless = Backup.read(Backup.export(withServer, "3.0.2", 0, keys = false))
         val fresh = RestoreGate.check(RestoreGate.Ask(Setup(pristine = true), keyless, true))
-        assertEquals("No server keys or passwords. Add 1 server config. Routes without a main server config stay blocked. Website, home and local rules still apply.",
+        assertEquals("No server keys or passwords. Add 1 server config. Routes without a main server config stay blocked. Website, list, home and local rules still apply.",
             fresh.missing)
         // Keeping the phone’s setup gives that profile its local server. The incoming WireGuard route still needs its config.
         assertFalse(fresh.keepable)

@@ -1215,6 +1215,9 @@ class BackupTest {
         assertTrue(offText, "WireGuard and AmneziaWG configs and server links again, even on this phone" in offText)
         assertTrue(keysSwitch(true, on = true).second.contains("strong passphrase"))
         assertTrue(offText, "traffic on those routes is blocked" in offText)
+        assertTrue("list addresses" in offText)
+        assertTrue("list addresses" in noneText)
+        assertTrue("lists and their rules" in BACKUP_HOLDS)
         // Provider sign-ins are never offered: the texts say so and never suggest they can be included.
         assertTrue(BACKUP_LEAVES.startsWith("Provider sign-ins are never saved"))
         assertFalse(BACKUP_HOLDS.contains("sign-in", ignoreCase = true))

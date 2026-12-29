@@ -286,7 +286,7 @@ internal fun Setup.allowsLocalProxy(target: String?, proxyPackage: String? = nul
     if (target == null || target.isEmpty() || target == "default" || target.startsWith("app:")) return true
     val current = route(target) ?: return false
     return current.via == null && routes.none { it.via == target } &&
-        (profiles + live).none { target in it.sites.values }
+        (profiles + live).none { p -> target in p.sites.values || p.rules.any { it.to == target } }
 }
 
 /** Said while a device signed out of here is still listed there. */
@@ -1561,7 +1561,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
             return true
         }
         if (s.socks5 != null && !setup.value.allowsLocalProxy(target, s.socks5.packageName)) {
-            notice.value = "A proxy server can't be used there: not for its own app, a website route or Via."
+            notice.value = "A proxy server can't be used for its own app, websites, lists or Via."
             return true
         }
         // Asked first, so a default that is refused leaves no route behind.

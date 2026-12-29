@@ -119,7 +119,7 @@ private fun liveLocalNetworkReason(setup: Setup, lockdown: Boolean): String? = w
     // As with lockdown above, Compiler keeps LAN traffic in the tunnel when it has to block it for an app.
     setup.defaultRoute == DIRECT || (setup.prefs.lan && setup.prefs.blockLan && BLOCK in setup.apps.values) ||
         setup.apps.any { (pkg, id) -> id == DIRECT && (lockdown || !setup.outside(pkg)) } ||
-        Sites.applied(setup).containsValue(DIRECT) ||
+        Sites.applied(setup).containsValue(DIRECT) || setup.rules.any { it.on && it.to == DIRECT } ||
         setup.activeRoutes.any { it.socks5 != null && Compiler.socksRouteProblem(setup, it) == null } ->
         "Lets apps reach printers, network drives and other devices on this network through unbraid."
     else -> null

@@ -5,6 +5,7 @@ import app.unbraid.data.DIRECT
 import app.unbraid.data.DnsRule
 import app.unbraid.data.Filter
 import app.unbraid.data.Home
+import app.unbraid.data.ListRule
 import app.unbraid.data.Manual
 import app.unbraid.data.OvpnProfile
 import app.unbraid.data.OwnServer
@@ -78,6 +79,13 @@ class NearbyRoutingTest {
         assertEquals(directReason, localNetworkReason(s))
         assertNull(localNetworkReason(s.copy(sites = mapOf("example.com" to "b"))))
         assertNull(localNetworkReason(s.copy(prefs = s.prefs.copy(dnsRules = listOf(DnsRule("example.com", "192.0.2.53", "wg"))))))
+    }
+
+    @Test fun directListOnlyWhenItsRuleIsOn() {
+        val rule = ListRule("news", DIRECT)
+        assertEquals(directReason, localNetworkReason(base.copy(rules = listOf(rule))))
+        assertNull(localNetworkReason(base.copy(rules = listOf(rule.copy(on = false)))))
+        assertNull(localNetworkReason(base.copy(rules = listOf(rule.copy(to = "b")))))
     }
 
     @Test fun localProxyCompanionPassesThroughEvenWithoutTheFilter() {

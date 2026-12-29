@@ -3,6 +3,7 @@ package app.unbraid
 import app.unbraid.data.AppIdentity
 import app.unbraid.data.DIRECT
 import app.unbraid.data.Http
+import app.unbraid.data.ListRule
 import app.unbraid.data.Manual
 import app.unbraid.data.OvpnProfile
 import app.unbraid.data.OwnServer
@@ -321,7 +322,7 @@ class ImportDraftTest {
         assertTrue("removed" in s.copy(routes = s.routes.filter { it.id != "entry" }).viaBlock("exit")!!.full)
     }
 
-    @Test fun importOffersLocalProxyForAppsAndTheDefaultButNeverWebsitesOrVia() {
+    @Test fun importOffersLocalProxyForAppsAndTheDefaultButNeverWebsitesListsOrVia() {
         val route = Route("own")
         val other = Route("other")
         val s = Setup(routes = listOf(route, other), defaultRoute = other.id)
@@ -330,6 +331,11 @@ class ImportDraftTest {
         assertFalse(s.allowsLocalProxy("app:org.example.proxy", "org.example.proxy"))
         assertTrue(s.copy(profiles = listOf(Profile("Travel", route.id))).allowsLocalProxy(route.id))
         assertFalse(s.copy(profiles = listOf(Profile("Travel", DIRECT, sites = mapOf("example.org" to route.id)))).allowsLocalProxy(route.id))
+        val rule = ListRule("news", route.id)
+        assertFalse(s.copy(rules = listOf(rule)).allowsLocalProxy(route.id))
+        val travel = Profile("Travel", DIRECT, rules = listOf(rule.copy(on = false)))
+        assertFalse(s.copy(profiles = listOf(travel)).allowsLocalProxy(route.id))
+        assertTrue(s.copy(profiles = listOf(travel)).allowsLocalProxy(other.id))
         assertFalse(s.copy(routes = listOf(route.copy(via = other.id), other)).allowsLocalProxy(route.id))
         assertFalse(s.copy(routes = listOf(route, other.copy(via = route.id))).allowsLocalProxy(route.id))
     }
