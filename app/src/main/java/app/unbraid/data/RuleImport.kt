@@ -719,6 +719,7 @@ object RuleImport {
                 if (name?.startsWith("builtin:") == true && refs.isEmpty() && empty() && !udp443 && !all) {
                     unsupported("Only the name of this built-in rule was exported. Choose a file with its destinations.")
                 }
+                if (all) unsupported("A port range alone cannot set the default route in Hiddify.")
             }
         }
         return rules.policy("Hiddify")

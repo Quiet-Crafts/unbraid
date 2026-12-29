@@ -47,6 +47,14 @@ class RuleImportLinkTest {
         assertTrue(policy.rows[2].udp443)
     }
 
+    @Test fun hiddifyPortRangesAloneNeverSetTheDefault() {
+        for (range in listOf("0-65535", "1:65535")) {
+            val policy = RuleImport.read("""{"rules":[{"enabled":true,"outbound":"direct","port_range":["$range"]}]}""")
+            assertNull(policy.final)
+            assertNotNull(policy.rows.single().problem)
+        }
+    }
+
     @Test fun namedHiddifyConditionsStayAttached() {
         val proxy = RuleImport.read("""{"rules":[{"enabled":true,"domain":"example.org"}]}""").rows.single()
         assertEquals(Act.PROXY, proxy.act)
