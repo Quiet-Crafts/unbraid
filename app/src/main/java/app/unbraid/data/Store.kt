@@ -409,9 +409,10 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
     @Synchronized
     internal fun restore(expected: Setup, target: Setup, taken: (Boolean) -> Unit): Boolean {
         var migrating = false
-        // What the backup's own lists hold goes to its files first; the settings only name it.
+        // What the backup's own lists hold goes to its files first; the settings only name it. The rules of a list this
+        // phone hasn't wait, off, until its next update.
         if (!target.lists.mapNotNull { it.text }.all(lists::save)) { taken(false); return false }
-        val bare = target.copy(lists = target.lists.map { it.copy(text = null) })
+        val bare = target.copy(lists = target.lists.map { it.copy(text = null) }).waitingFor(lists::has)
         val accepted = synchronized(changing) {
             if (_unreadable.value || _setup.value !== expected) return@synchronized false
             // A backup may hold two exit devices of a network: it comes back as saved, the second one blocked.

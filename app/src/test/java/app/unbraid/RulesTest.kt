@@ -1,6 +1,7 @@
 package app.unbraid
 
 import app.unbraid.data.BLOCK
+import app.unbraid.data.Backup
 import app.unbraid.data.DIRECT
 import app.unbraid.data.Filter
 import app.unbraid.data.Filters
@@ -26,6 +27,7 @@ import app.unbraid.data.UDP443
 import app.unbraid.data.VERSION
 import app.unbraid.data.WgConf
 import app.unbraid.data.listRoutes
+import app.unbraid.data.restoredFrom
 import app.unbraid.ui.copyRoute
 import app.unbraid.ui.withoutTailscale
 import app.unbraid.vpn.Compiler
@@ -431,5 +433,85 @@ class RulesTest {
         val many = List(Lists.MAX) { RuleList("l$it", "L", "") }
         assertTrue(store.update { it.copy(lists = many) }); store.update { it.copy(lists = many + RuleList("more", "L", "")) }
         assertEquals(Lists.MAX, store.setup.value.lists.size); assertEquals("unbraid keeps at most 64 lists. Remove one, then add this one.", store.refusal.value)
+    }
+
+    // ---- in a backup ----
+
+    /** A phone with setup [s] and what its lists hold. */
+    private fun phone(s: Setup, vararg texts: ListText) = Store(tmp.newFolder()) { key }.apply { assertTrue(update(texts.asList()) { s }) }
+    private fun Store.saved(keys: Boolean = true) = Backup.export(setup.value, "", 0, keys) { lists }
+    private fun Store.restored(plain: ByteArray, keepAs: String? = null): Setup {
+        val c = Backup.read(plain); val here = setup.value
+        assertTrue(restore(here, here.restoredFrom(c.setup, keepAs, 0, c.keys)!!) { assertTrue(it) })
+        return setup.value
+    }
+
+    /** What a list of the user's own holds is nowhere else. One with an address is downloaded again, once the user says so. */
+    @Test fun aBackupHoldsTheListsNothingElseBringsBack() {
+        val (t, u) = listOf(text(listOf("example.org", "com"), listOf("203.0.113.0/24")), text(listOf("example.net")))
+        val own = described("own", t); val far = described("far", u).copy(url = "https://lists.example/a.txt", via = "it", auto = true)
+        val here = phone(base.with(own to "us", far to BLOCK, null to BLOCK).copy(profiles = listOf(Profile("Trip", "nl", rules = listOf(ListRule("far", "it"), ListRule("own", DIRECT))))), t, u)
+        val plain = here.saved(); assertFalse("example.net" in plain.decodeToString())
+        val new = Store(tmp.newFolder()) { key }; val r = new.restored(plain)
+        assertEquals(listOf(own, far.copy(auto = false)), r.lists)
+        assertEquals(listOf(true, false, true), r.rules.map { it.on }); assertEquals(listOf(false, true), r.profiles.single { it.name == "Trip" }.rules.map { it.on })
+        assertEquals(t, new.lists.read(own)); assertNull(new.lists.read(far))
+        // The phone that has the very list needs no download, and goes on with the updates the user allowed there.
+        val before = here.setup.value
+        here.restored(plain).let { assertEquals(before.lists, it.lists); assertEquals(before.rules, it.rules) }
+    }
+
+    @Test fun anAddressThatMayHoldAKeyIsLeftOutWithoutKeys() {
+        val t = text(listOf("example.org")); val l = described("l", t).copy(url = "https://lists.example/get?token=sEcReT", auto = true)
+        val here = phone(base.with(l to "us"), t)
+        assertFalse(Backup.hasSecrets(base)); assertTrue(Backup.hasSecrets(here.setup.value))
+        assertTrue("sEcReT" in here.saved().decodeToString()); assertFalse("sEcReT" in "$l")
+        val plain = here.saved(keys = false); assertFalse("lists.example" in plain.decodeToString())
+        // Elsewhere it is a list like the user's own, with what it held. This phone knows its address.
+        val r = Store(tmp.newFolder()) { key }.restored(plain)
+        assertEquals(l.copy(url = null, auto = false), r.lists.single()); assertTrue(r.rules.single().on)
+        assertEquals(l, here.restored(plain).lists.single())
+    }
+
+    @Test fun aBackupTakesTheListsThatFit() {
+        fun big(n: Int) = text(List(45_000) { "name-$n-$it.example.org" })
+        val texts = listOf(big(1), big(2), text(listOf("example.net")))
+        assertTrue(texts.take(2).all { it.bytes < Lists.BACKUP } && texts.take(2).sumOf { it.bytes } > Lists.BACKUP)
+        val here = phone(base.with(*texts.mapIndexed { n, t -> described("l$n", t) to "us" }.toTypedArray()), *texts.toTypedArray())
+        val plain = here.saved()
+        assertEquals(listOf(true, false, true), Backup.read(plain).setup.lists.map { it.text != null })
+        assertEquals(listOf(true, false, true), Store(tmp.newFolder()) { key }.restored(plain).rules.map { it.on })
+    }
+
+    @Test fun aBackupsListsAreCheckedLikeTheRest() {
+        val t = text(listOf("example.org")); val l = described("l", t); val s = base.with(l to "us")
+        fun refused(s: Setup) { assertThrows(Backup.Failed::class.java) { Backup.valid(s) } }
+        assertEquals(s, Backup.valid(s)); assertNull(Backup.valid(s.copy(lists = listOf(l.copy(via = "gone")))).lists.single().via)
+        for (bad in listOf(l.copy(id = "../l"), l.copy(digest = "../x"), l.copy(names = -1), l.copy(names = Lists.MAX_TERMS + 1), l.copy(wide = 2), l.copy(url = "http://lists.example/a"), l.copy(url = "https://lists.example/a\nb")))
+            refused(base.copy(lists = listOf(bad)))
+        refused(s.copy(lists = listOf(l, l))); refused(s.copy(rules = s.rules + s.rules)); refused(s.copy(lists = List(Lists.MAX + 1) { l.copy(id = "l$it") }, rules = emptyList()))
+        for (r in listOf(ListRule("gone", "us"), ListRule("l", "gone"), ListRule(UDP443, "us"))) { refused(s.copy(rules = listOf(r))); refused(s.copy(profiles = listOf(Profile("Trip", "nl", rules = listOf(r))))) }
+        // What a list brings along counts, not what the file says of it, and it can bring nothing but names and addresses.
+        val plain = phone(s, t).saved().decodeToString()
+        fun read(text: String) = Backup.read(text.toByteArray()).setup
+        assertEquals(listOf(l), read(plain.replace(l.digest, "0".repeat(64)).replace("\"names\":1", "\"names\":5").also { assertNotEquals(plain, it) }).lists.map { it.copy(text = null) })
+        for (bad in listOf(plain.replace("domain_suffix", "process_name"), plain.replace("\"version\":19", "\"version\":18"))) { assertNotEquals(plain, bad); assertThrows(Backup.Failed::class.java) { read(bad) } }
+    }
+
+    /** The setup in use, kept as a profile beside the backup's: its rules go by its own lists to its own routes. */
+    @Test fun aSetupKeptBesideABackupKeepsItsRules() {
+        val (mine, theirs) = listOf("example.org", "example.net").map { text(listOf(it)) }
+        val here = phone(base.with(described("l", mine) to "it", null to BLOCK), mine)
+        val other = phone(Setup(routes = listOf(Route("it", Location("nord", 81, "DE", "Germany"))), defaultRoute = "it", version = VERSION).with(described("l", theirs) to "it"), theirs)
+        val r = here.restored(other.saved(), keepAs = "Old"); val old = r.profiles.single { it.name == "Old" }
+        assertEquals(listOf(theirs.digest, mine.digest), r.lists.map { it.digest }); assertEquals(theirs.digest to "it", r.listRoutes.single())
+        val kept = r.viewAs("Old"); assertEquals(listOf(mine.digest, UDP443), kept.listRoutes.map { it.first }); assertEquals("Italy", kept.route(old.rules.first().to)!!.loc.country)
+        assertEquals(listOf(theirs, mine), r.lists.map { here.lists.read(it) })
+        Backup.valid(r)
+        // The very same list is there once, and a list more than unbraid keeps leaves no room.
+        val same = phone(base.with(described("l", mine) to "it"), mine)
+        assertEquals(1, same.restored(same.saved(), keepAs = "Old").lists.size)
+        fun many(id: String) = base.copy(lists = List(Lists.MAX / 2 + 1) { RuleList("$id$it", "L", "") })
+        assertNull(many("a").restoredFrom(many("b"), "Old", 0)); assertNotNull(many("a").restoredFrom(many("b"), null, 0))
     }
 }

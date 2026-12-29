@@ -39,6 +39,8 @@ data class RuleList(
     /** Backup wire form only ([Backup.export]): what one without a [url] holds. A restore moves it to [ListFiles]. */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val text: ListText? = null,
 ) {
+    /** Its [url] may hold a key or a password: a backup without keys leaves it out ([Backup.contents]). */
+    val secret get() = '?' in url.orEmpty()
     override fun toString() = "RuleList($id, $digest)" // never where it comes from
 }
 
@@ -60,6 +62,13 @@ val Setup.listsOn: List<RuleList>
 /** This setup once lists [gone] were removed: the rules that went by them go too, here and in every saved profile. */
 fun Setup.withoutLists(gone: Set<String>): Setup =
     if (gone.isEmpty()) this else copy(rules = rules.filter { it.list !in gone }, profiles = profiles.map { p -> p.copy(rules = p.rules.filter { it.list !in gone }) })
+
+/** This setup as a restore leaves it: the rules whose list isn't [here] are off, in use and in every saved profile, until it is. */
+fun Setup.waitingFor(here: (RuleList) -> Boolean): Setup {
+    val away = lists.filterNot(here).mapTo(HashSet()) { it.id }
+    val off = { rules: List<ListRule> -> rules.map { if (it.list in away) it.copy(on = false) else it } }
+    return if (away.isEmpty()) this else copy(rules = off(rules), profiles = profiles.map { it.copy(rules = off(it.rules)) })
+}
 
 object Lists {
     /** Starting limits, before any was measured on a phone: raise them only with its memory and reconnect time seen. */
@@ -133,6 +142,8 @@ class ListTerms(val exact: Set<String>, val suffix: Set<String>, val under: Set<
     companion object {
         private val NAMES = setOf("domain", "domain_suffix", "domain_keyword", "domain_regex")
         private val IPS = setOf("ip_cidr")
+        /** As an import takes: the engine tries each of them on every name. */
+        private const val PATTERNS = 256
 
         /**
          * [text] read, or null when it holds nothing or anything but names and addresses: the engine would take apps, ports
@@ -147,14 +158,14 @@ class ListTerms(val exact: Set<String>, val suffix: Set<String>, val under: Set<
                     require(r.isNotEmpty() && keys.containsAll(r.keys))
                     for ((k, v) in r) {
                         val l = v.jsonArray.map { it.jsonPrimitive.also { p -> require(p.isString) }.content }
-                        require(l.isNotEmpty() && l.all { t -> t.isNotEmpty() && t.length <= (if (k == "domain_regex") 1024 else 254) && t.none { it.isISOControl() } })
+                        require(l.isNotEmpty() && l.all { it.length in 1..1024 })
                         terms.getValue(k) += l
                     }
                 }
             }
             val (under, suffix) = terms.getValue("domain_suffix").partition { it.startsWith('.') }
             val ranges = terms.getValue("ip_cidr")
-            require(ranges.all { Compiler.canonical(it) == it })
+            require(ranges.all { Compiler.canonical(it) == it } && terms.getValue("domain_regex").size <= PATTERNS)
             ListTerms(terms.getValue("domain"), suffix.toSet(), under.mapTo(LinkedHashSet()) { it.drop(1) }, terms.getValue("domain_keyword"), terms.getValue("domain_regex"), ranges)
                 .also { require(it.names + ranges.size > 0) }
         }.getOrNull()
