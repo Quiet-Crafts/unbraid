@@ -10,11 +10,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -392,7 +395,9 @@ internal fun FindListSheet(ui: Ui, setup: Setup, offered: List<Route>, profile: 
             SheetTitle("Getting lists", null)
             Progress(ui, running)
         } else if (!next) Column(Modifier.imePadding(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SheetTitle("Public lists", "Kept by volunteers. $APP downloads only the ones you pick.")
+            // With the keyboard up there may be room for no more than the search and what it finds.
+            @OptIn(ExperimentalLayoutApi::class) val typing = WindowInsets.isImeVisible
+            if (!typing) SheetTitle("Public lists", "Kept by volunteers. $APP downloads only the ones you pick.")
             SearchField(query, { query = it }, "Country, service or list name")
             LazyColumn(Modifier.weight(1f, fill = false)) {
                 val found = shown
@@ -401,7 +406,7 @@ internal fun FindListSheet(ui: Ui, setup: Setup, offered: List<Route>, profile: 
                     TickRow(e.title(), e.about(), e.url in picked) { picked = if (e.url in picked) picked - e.url else picked + e.url }
                 }
             }
-            Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (!typing || picked.isNotEmpty()) Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Primary(if (picked.isEmpty()) "Pick a list" else "Next · ${counted(picked.size, "list", "lists")}", { next = true }, enabled = picked.isNotEmpty())
             }
         } else Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {

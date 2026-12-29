@@ -71,15 +71,16 @@ internal object ListUpdate {
         })
     }
 
-    /** Asks for list [id] again; true when what it holds changed. Throws with a sentence for the screen. */
+    /** Asks for list [id] again; true when what it holds changed, or wasn't on this phone. Throws with a sentence for the screen. */
     suspend fun refresh(store: Store, id: String): Boolean {
         val s = store.setup.value
         val l = s.lists.firstOrNull { it.id == id && it.url != null } ?: return false
+        val had = store.lists.has(l)
         val got = ask(store, l, via(s, l) ?: error("Choose the route to download it through."))
         val now = System.currentTimeMillis()
         Lists.tooMany(put(store.setup.value, got, now))?.let { error(it) }
         check(store.update(listOfNotNull(got.held?.text)) { put(it, got, now) }) { "Couldn't save this list on this phone." }
-        return got.held != null && got.held.text.digest != l.digest
+        return got.held != null && (!had || got.held.text.digest != l.digest)
     }
 
     /** The lists to look at again today: updated by themselves, used by a rule that is on, and not looked at for a day. */
