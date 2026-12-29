@@ -1,0 +1,444 @@
+Changes to sing-box 1.14.11 (GPL-3.0-or-later), made by the unbraid authors on 2026-12-29:
+Recover destination lists through the SRS reader after bounding the wire data and the terms it expands to.
+
+diff --git a/common/srs/rule_list.go b/common/srs/rule_list.go
+new file mode 100644
+index 0000000..21abe55
+--- /dev/null
++++ b/common/srs/rule_list.go
+@@ -0,0 +1,300 @@
++package srs
++
++import (
++	"bytes"
++	"compress/zlib"
++	"encoding/binary"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"net/netip"
++	"strings"
++	"unicode/utf8"
++
++	C "github.com/sagernet/sing-box/constant"
++
++	"go4.org/netipx"
++)
++
++const listBytes = 16 << 20
++const listTerms = 250_000
++
++var (
++	badList  = errors.New("Choose a complete sing-box rule list")
++	tooMany  = errors.New("Choose a list with at most 250,000 terms")
++	tooLarge = errors.New("Choose a list that expands to at most 16 MiB")
++)
++
++// ReadList checks the wire lengths and expansion of each rule before asking
++// the normal SRS reader to recover it. Don't retain a matcher per rule.
++func ReadList(content []byte) (string, error) {
++	if len(content) > 4<<20 {
++		return "", errors.New("Choose a list of at most 4 MiB")
++	}
++	if len(content) < 4 || !bytes.Equal(content[:3], MagicBytes[:]) || content[3] < 1 || content[3] > C.RuleSetVersionCurrent {
++		return "", badList
++	}
++	input := bytes.NewReader(content[4:])
++	z, err := zlib.NewReader(input)
++	if err != nil {
++		return "", badList
++	}
++	defer z.Close()
++	data, err := io.ReadAll(io.LimitReader(z, listBytes+1))
++	if len(data) > listBytes {
++		return "", tooLarge
++	}
++	if err != nil || input.Len() != 0 {
++		return "", badList
++	}
++	r := listReader{bytes.NewBuffer(data), listTerms, listBytes}
++	count, err := binary.ReadUvarint(r)
++	if err != nil || count == 0 {
++		return "", badList
++	}
++	if count > listTerms {
++		return "", tooMany
++	}
++	var out strings.Builder
++	out.WriteString(`{"version":2,"rules":[`)
++	for i := range count {
++		start := r.Bytes()
++		if err := r.checkRule(); err != nil {
++			return "", err
++		}
++		line, err := listRule(start[:len(start)-r.Len()])
++		if err != nil {
++			return "", err
++		}
++		if out.Len()+len(line)+3 > listBytes {
++			return "", tooLarge
++		}
++		if i != 0 {
++			out.WriteByte(',')
++		}
++		out.Write(line)
++	}
++	if r.Len() != 0 {
++		return "", badList
++	}
++	out.WriteString("]}")
++	return out.String(), nil
++}
++
++func listRule(data []byte) (line []byte, err error) {
++	// Matcher.Dump assumes valid reversed UTF-8 keys. Bad input must not
++	// take the mobile process down.
++	defer func() {
++		if recover() != nil {
++			line, err = nil, badList
++		}
++	}()
++	rule, err := readRule(bytes.NewReader(data), true, 0)
++	if err != nil {
++		return nil, badList
++	}
++	d := rule.DefaultOptions
++	return json.Marshal(struct {
++		Domain  []string `json:"domain,omitempty"`
++		Suffix  []string `json:"domain_suffix,omitempty"`
++		Keyword []string `json:"domain_keyword,omitempty"`
++		Regex   []string `json:"domain_regex,omitempty"`
++		IP      []string `json:"ip_cidr,omitempty"`
++	}{d.Domain, d.DomainSuffix, d.DomainKeyword, d.DomainRegex, d.IPCIDR})
++}
++
++type listReader struct {
++	*bytes.Buffer
++	terms, size int
++}
++
++var itemName = [...]string{
++	"query_type", "network", "domain", "domain_keyword", "domain_regex", "source_ip_cidr", "ip_cidr",
++	"source_port", "source_port_range", "port", "port_range", "process_name", "process_path", "package_name",
++	"wifi_ssid", "wifi_bssid", "adguard_domain", "process_path_regex", "network_type", "network_is_expensive",
++	"network_is_constrained", "network_interface_address", "default_interface_address", "package_name_regex",
++}
++
++func (r *listReader) checkRule() error {
++	kind, err := r.ReadByte()
++	if kind == 1 {
++		return errors.New("Choose a list without logical rules")
++	}
++	if err != nil || kind != 0 {
++		return badList
++	}
++	var seen [len(itemName)]bool
++	before := r.terms
++	for {
++		item, err := r.ReadByte()
++		if err != nil {
++			return badList
++		}
++		if item == ruleItemFinal {
++			invert, err := r.ReadByte()
++			if invert != 0 {
++				return errors.New("Choose a list without invert")
++			}
++			if err != nil || before == r.terms {
++				return badList
++			}
++			return nil
++		}
++		if int(item) >= len(itemName) {
++			return fmt.Errorf("Choose a list without item %d", item)
++		}
++		if seen[item] {
++			return fmt.Errorf("Choose a list without duplicate %s fields", itemName[item])
++		}
++		seen[item] = true
++		switch item {
++		case ruleItemDomain:
++			err = r.domains()
++		case ruleItemDomainKeyword, ruleItemDomainRegex:
++			err = r.strings()
++		case ruleItemIPCIDR:
++			err = r.addresses()
++		default:
++			return fmt.Errorf("Choose a list without %s", itemName[item])
++		}
++		if err != nil {
++			return err
++		}
++	}
++}
++
++// A length on the wire is never an allocation size.
++func (r *listReader) slice(width int) ([]byte, error) {
++	n, err := binary.ReadUvarint(r)
++	if err != nil || n > uint64(r.Len()/width) {
++		return nil, badList
++	}
++	return r.Next(int(n) * width), nil
++}
++
++func (r *listReader) strings() error {
++	n, err := binary.ReadUvarint(r)
++	if err != nil || n == 0 {
++		return badList
++	}
++	if n > uint64(r.terms) {
++		return tooMany
++	}
++	r.terms -= int(n)
++	for range n {
++		s, err := r.slice(1)
++		if err != nil || len(s) == 0 || !utf8.Valid(s) {
++			return badList
++		}
++		r.size -= len(s)
++		if r.size < 0 {
++			return tooLarge
++		}
++	}
++	return nil
++}
++
++func (r *listReader) addresses() error {
++	version, err := r.ReadByte()
++	var n uint64
++	if err != nil || version != 1 || binary.Read(r, binary.BigEndian, &n) != nil || n == 0 {
++		return badList
++	}
++	if n > uint64(r.terms) {
++		return tooMany
++	}
++	var scratch []netip.Prefix
++	for range n {
++		from, err := readIPSetAddr(r)
++		if err != nil {
++			return badList
++		}
++		to, err := readIPSetAddr(r)
++		span := netipx.IPRangeFrom(from, to)
++		if err != nil || !span.IsValid() {
++			return badList
++		}
++		scratch = span.AppendPrefixes(scratch[:0])
++		r.terms -= len(scratch)
++		if r.terms < 0 {
++			return tooMany
++		}
++	}
++	return nil
++}
++
++// Words are big-endian, with bit zero in the last byte.
++func listBit(words []byte, i int) bool {
++	return i/64 < len(words)/8 && words[i/8^7]&(1<<(i%8)) != 0
++}
++
++// In the succinct trie a zero is a child, a one ends a node. Walk in
++// breadth-first order to count the bytes Dump will copy for each key.
++func (r *listReader) domains() error {
++	if _, err := r.ReadByte(); err != nil {
++		return badList
++	}
++	leaves, err := r.slice(8)
++	if err != nil || listBit(leaves, 0) {
++		return badList
++	}
++	bitmap, err := r.slice(8)
++	if err != nil {
++		return badList
++	}
++	labels, err := r.slice(1)
++	if err != nil || len(labels) == 0 || 2*len(labels)+1 > len(bitmap)*8 {
++		return badList
++	}
++	// Legacy suffixes store the apex and its ".\r" child separately.
++	// Mark the intermediate dot so the pair costs just one output term.
++	dots := make([]byte, len(labels)/8+1)
++	end, depth, child := 1, 1, 0
++	for node := 0; node <= len(labels); node++ {
++		if node == end {
++			end = child + 1
++			depth++
++		}
++		// A name has at most 255 bytes, plus a suffix marker.
++		if node > child || depth > 256+1 {
++			return badList
++		}
++		marker := node > 0 && (labels[node-1] == '\n' || labels[node-1] == '\r')
++		if marker && (depth <= 2 || !listBit(leaves, node) || !listBit(bitmap, node+child)) {
++			return badList
++		}
++		prev := -1
++		for !listBit(bitmap, node+child) {
++			if child == len(labels) {
++				return badList
++			}
++			label := labels[child]
++			if int(label) <= prev {
++				return badList
++			}
++			prev = int(label)
++			child++
++			if label == '.' && listBit(leaves, node) {
++				dots[child/8] |= 1 << (child % 8)
++			}
++			if !listBit(leaves, child) {
++				continue
++			}
++			if label != '\r' || dots[node/8]&(1<<(node%8)) == 0 {
++				r.terms--
++				if r.terms < 0 {
++					return tooMany
++				}
++			}
++			r.size -= depth
++			if r.size < 0 {
++				return tooLarge
++			}
++		}
++	}
++	if child != len(labels) {
++		return badList
++	}
++	return nil
++}
+diff --git a/experimental/libbox/rule_list.go b/experimental/libbox/rule_list.go
+new file mode 100644
+index 0000000..298e624
+--- /dev/null
++++ b/experimental/libbox/rule_list.go
+@@ -0,0 +1,8 @@
++package libbox
++
++import "github.com/sagernet/sing-box/common/srs"
++
++// ReadRuleList converts a destination-only binary list to version 2 source JSON.
++func ReadRuleList(content []byte) (string, error) {
++	return srs.ReadList(content)
++}
+diff --git a/experimental/libbox/rule_list_test.go b/experimental/libbox/rule_list_test.go
+new file mode 100644
+index 0000000..1461cd8
+--- /dev/null
++++ b/experimental/libbox/rule_list_test.go
+@@ -0,0 +1,115 @@
++package libbox
++
++import (
++	"bytes"
++	"compress/zlib"
++	"encoding/binary"
++	"encoding/json"
++	"strings"
++	"testing"
++
++	"github.com/sagernet/sing-box/common/srs"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/option"
++)
++
++func binaryList(t *testing.T, version uint8, rules ...option.DefaultHeadlessRule) []byte {
++	t.Helper()
++	var set option.PlainRuleSet
++	for _, r := range rules {
++		set.Rules = append(set.Rules, option.HeadlessRule{Type: C.RuleTypeDefault, DefaultOptions: r})
++	}
++	var b bytes.Buffer
++	if err := srs.Write(&b, set, version); err != nil {
++		t.Fatal(err)
++	}
++	return b.Bytes()
++}
++
++func TestReadRuleList(t *testing.T) {
++	names := option.DefaultHeadlessRule{Domain: []string{"www.example.net"}, DomainSuffix: []string{".example.org", "example.com"},
++		DomainKeyword: []string{"example"}, DomainRegex: []string{`^x\.example$`}}
++	ips := option.DefaultHeadlessRule{IPCIDR: []string{"192.0.2.0/25", "192.0.2.128/25", "2001:db8::/32"}}
++	for _, version := range []uint8{1, 2, C.RuleSetVersionCurrent} {
++		src, err := ReadRuleList(binaryList(t, version, names, ips))
++		if err != nil {
++			t.Fatal(err)
++		}
++		var got option.PlainRuleSetCompat
++		if err := json.Unmarshal([]byte(src), &got); err != nil {
++			t.Fatal(err)
++		}
++		if got.Version != 2 || len(got.Options.Rules) != 2 || src != `{"version":2,"rules":[{"domain":["www.example.net"],"domain_suffix":[".example.org","example.com"],"domain_keyword":["example"],"domain_regex":["^x\\.example$"]},{"ip_cidr":["192.0.2.0/24","2001:db8::/32"]}]}` {
++			t.Fatal(src)
++		}
++	}
++}
++
++func rawList(t *testing.T, data []byte) []byte {
++	t.Helper()
++	var b bytes.Buffer
++	b.WriteString("SRS\x02")
++	w := zlib.NewWriter(&b)
++	if _, err := w.Write(data); err != nil {
++		t.Fatal(err)
++	}
++	if err := w.Close(); err != nil {
++		t.Fatal(err)
++	}
++	return b.Bytes()
++}
++
++func refuseList(t *testing.T, data []byte, why string) {
++	t.Helper()
++	if got, err := ReadRuleList(data); err == nil || got != "" || !strings.Contains(err.Error(), why) {
++		t.Fatalf("wanted %q, got %d bytes and %v", why, len(got), err)
++	}
++}
++
++func TestReadRuleListRefusesOtherConditions(t *testing.T) {
++	names := option.DefaultHeadlessRule{Domain: []string{"example.org"}}
++	for field, r := range map[string]option.DefaultHeadlessRule{
++		"invert":         {Invert: true, Domain: names.Domain},
++		"source_ip_cidr": {SourceIPCIDR: []string{"192.0.2.0/24"}},
++		"port":           {Port: []uint16{443}},
++		"network":        {Network: []string{"udp"}},
++		"process_name":   {ProcessName: []string{"example"}},
++	} {
++		refuseList(t, binaryList(t, 2, names, r), field)
++	}
++	refuseList(t, rawList(t, []byte{1, 1}), "logical")
++	refuseList(t, rawList(t, []byte{1, 0, 16}), "adguard_domain")
++	refuseList(t, rawList(t, []byte{1, 0, 3, 1, 1, 'x', 3}), "duplicate domain_keyword")
++}
++
++func TestReadRuleListLimits(t *testing.T) {
++	refuseList(t, make([]byte, 4<<20+1), "4 MiB")
++	refuseList(t, rawList(t, make([]byte, 16<<20+1)), "16 MiB")
++	refuseList(t, rawList(t, binary.AppendUvarint([]byte{1, 0, 3}, ^uint64(0))), "250,000")
++	for _, start := range [][]byte{{1, 0, 3, 1}, {1, 0, 2, 0}, {1, 0, 2, 0, 0, 0}} {
++		refuseList(t, rawList(t, binary.AppendUvarint(start, ^uint64(0))), "complete")
++	}
++	// A range can cost many more terms than its two endpoints.
++	data := binary.BigEndian.AppendUint64([]byte{1, 0, 6, 1}, 6000)
++	for i := range 6000 {
++		data = append(data, 16, 0x20, 1, 0xd, 0xb8, byte(i>>8), byte(i))
++		data = append(data, make([]byte, 9)...)
++		data = append(data, 1, 16, 0x20, 1, 0xd, 0xb8, byte(i>>8), byte(i))
++		data = append(data, bytes.Repeat([]byte{255}, 10)...)
++	}
++	refuseList(t, rawList(t, append(data, 255, 0)), "250,000")
++	// The v1 apex and child-only pair contributes a single suffix.
++	keywords := make([]string, 249999)
++	for i := range keywords {
++		keywords[i] = "example"
++	}
++	names := option.DefaultHeadlessRule{DomainSuffix: []string{"example.org"}}
++	other := option.DefaultHeadlessRule{DomainKeyword: keywords}
++	valid := binaryList(t, 1, other, names)
++	if _, err := ReadRuleList(valid); err != nil {
++		t.Fatal(err)
++	}
++	refuseList(t, binaryList(t, 1, other, names, names), "250,000")
++	refuseList(t, valid[:len(valid)-1], "complete")
++	refuseList(t, append(valid, 0), "complete")
++}
