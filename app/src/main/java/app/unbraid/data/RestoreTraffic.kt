@@ -1,6 +1,7 @@
 @file:OptIn(app.unbraid.data.SavedSites::class)
 package app.unbraid.data
 
+import app.unbraid.Unbraid
 import app.unbraid.vpn.AutoSwitch
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.LinkPicker
@@ -28,11 +29,14 @@ import java.util.IdentityHashMap
  *    each own server with its config except local SOCKS5 proxies, which are always refused (the socket owner can't
  *    be checked), a route waiting for its config refused, and the real user ids of apps that share one.
  *    A connection is an app (a user id, or none: Android names no app), the name it looked up (or none), the
- *    address it really goes to, and how: TCP, UDP (which goes as TCP does but where an exit carries TCP only) or a
- *    ping. A lookup alone has a question type. Every condition a rule can test is a package list or pattern, a name list,
+ *    address it really goes to, and how: TCP, UDP (which goes as TCP does but where an exit carries TCP only, and to port
+ *    443 where a rule refuses that) or a ping. A lookup alone has a question type. Every condition a rule can test is a package list or pattern, a name list,
  *    an address range, the network and port, or the question type, so the classes are read from the configs' own rules:
  *    every user id a package list names, one none names, and none; every name a rule names, and one no rule covers;
  *    one address between every two range boundaries; each question type a rule names, and one it doesn't. A made-up probe is checked against every rule. Classes that meet the same conditions are walked once.
+ *    What a list of names and addresses holds is read too ([Contents]): of its thousands, one name and one address for
+ *    each set of lists and other rules that hold it. Its patterns are never run, so where they or the parts of names it
+ *    goes by meet names of other rules isn't known, and said when it may matter ([LOOSE]).
  * 3. Outcomes, part by part ([Outcome]): the exit (refused, an empty answer, a tunnel or Direct, per protocol), who
  *    answered the name and the way that question went out, and what that resolver blocks. Each part is compared on its
  *    own ([losses]): refused above any tunnel above Direct; a question kept on the phone or sent through a tunnel above
@@ -45,7 +49,8 @@ import java.util.IdentityHashMap
  *    each kind of thing in its own sentence ([trafficNotes]).
  * 6. Cost. Before anything is built or walked, its cost is worked out from the setups and the configs' rule counts and
  *    taken from one [Budget] for the whole check: nothing is done that the budget can't pay for, and what is left out
- *    is said ([CUT]). Range lists are tested by binary search, so a long one costs no more per test than a short one.
+ *    is said ([CUT]). Range lists are tested by binary search, so a long one costs no more per test than a short one. What a
+ *    list of names and addresses holds is paid for as it is read, and once more as it is sorted into classes.
  */
 object RestoreTraffic {
     const val REJECT = "reject"
@@ -76,8 +81,11 @@ object RestoreTraffic {
      */
     enum class By { None, App, AppFirst, Address, Name }
 
-    /** An outcome, what decided its exit ([by]), what decided who answered its name ([rby]), and the tag of the resolver that did. */
-    class Step(val out: Outcome, val by: By, val rby: By, val tag: String? = null)
+    /**
+     * An outcome, what decided its exit ([by]), what decided who answered its name ([rby]), the tag of the resolver that
+     * did, and the list whose rule decided its exit, or else its resolver ([ListRule.list]).
+     */
+    class Step(val out: Outcome, val by: By, val rby: By, val tag: String? = null, val list: String? = null)
 
     /** One state of the phone that changes what the compiler builds ([RestoreTraffic] point 1). */
     data class Situation(val lockdown: Boolean, val suffix: String? = null, val signIn: Boolean = false)
@@ -116,10 +124,25 @@ object RestoreTraffic {
             from = LongArray(merged.size) { merged[it][0] }; to = LongArray(merged.size) { merged[it][1] }
         }
         fun has(ip: Long): Boolean { val i = from.binarySearch(ip).let { if (it < 0) -it - 2 else it }; return i >= 0 && ip < to[i] }
+        /** Where a stretch starts, and where the addresses after one do. */
+        val edges get() = from.asSequence() + to.asSequence()
     }
 
-    /** A compiled config, read for walking. */
-    class Config(text: String, setup: Setup) {
+    /**
+     * What the list with this digest holds, as the walk tests it. Its patterns are written for the engine and never run
+     * here: [fits] is a made-up name that stands for all they take.
+     */
+    class Contents(digest: String, val terms: ListTerms) {
+        val ranges = Ranges(terms.ranges.mapNotNull(Compiler::ipv4))
+        val fits = "#$digest"
+        fun holds(name: String) = if (name.startsWith("#")) name == fits else terms.covers(name) == true
+        private val asked = HashMap<String, Boolean>()
+        /** [holds], for the few names that are walked again and again. */
+        fun has(name: String) = asked.getOrPut(name) { holds(name) }
+    }
+
+    /** A compiled config, read for walking. [contents]: what the list with a digest holds, null when that isn't known. */
+    class Config(text: String, setup: Setup, contents: (String) -> Contents? = { null }) {
         private val o = Json.parseToJsonElement(text).jsonObject
         private val dns = o.obj("dns")
         val dnsRules = dns.list("rules")
@@ -152,18 +175,28 @@ object RestoreTraffic {
         /** The provider whose blocking a resolver is, by its tag. */
         val providerOf = policy.mapValues { it.value.first }
         val filterBlocks = setup.prefs.filter.server()?.let { blocks(it.blocks) }.orEmpty()
+        private val ruleSets = o.obj("route").list("rule_set")
+        /** What its lists hold, by the tags its rules have for them ([Lists.tag]). */
+        val lists = ruleSets.filter { it.str("type") == "local" }.associate { it.str("tag").orEmpty() to contents(it.str("path").orEmpty().substringAfterLast('/').substringBefore('.')) }
+        private val typed = ruleSets.filter { it.str("type") == "inline" }.flatMap { it.list("rules") }
+        /** Whether [host] is under a website typed by hand, which the lists' lookup rules leave alone. */
+        fun byHand(host: String) = typed.any { named(host, it["domain"], it["domain_suffix"]) }
+        /** The list each rule goes by ([ListRule.list]); null for any other rule. */
+        private val listBy = { r: JsonObject -> if (refusesQuic(r)) UDP443 else tagsOf(r).firstNotNullOfOrNull { Lists.ofRule("rule_set=$it", setup)?.second?.id } }
+        val dnsList = dnsRules.map(listBy)
+        val routeList = rules.map(listBy)
         val dnsBy = decided(dnsRules)
         val routeBy = decided(rules)
-        /** Refusals of what no app is named for, or of pings: there to keep a VPN app's traffic off Direct, they count as a tunnel ([level]). */
-        val held = rules.map { r -> r.str("action") == "reject" && ("network" in keys(r) || unnamed(r)) }
-        /** UDP refused for a website whose exit carries TCP only. */
+        /** Refusals of what no app is named for, or of pings: there to keep a VPN app's traffic off Direct, they count as a tunnel ([level]). Never a list's: that is a block. */
+        val held = rules.mapIndexed { i, r -> r.str("action") == "reject" && routeList[i] == null && ("network" in keys(r) || unnamed(r)) }
+        /** UDP refused for a website or list whose exit carries TCP only. */
         val udpRefused = rules.map(::refusesUdp)
         /** The same for lookups: those of what no app is named for. */
         val heldDns = dnsRules.map { r -> r.str("action") == "reject" && unnamed(r) }
         private fun unnamed(r: JsonObject): Boolean = ((r["invert"] as? JsonPrimitive)?.booleanOrNull == true && "package_name_regex" in r) ||
             (r["rules"] as? JsonArray).orEmpty().any { it is JsonObject && unnamed(it) }
-        /** Every network and port a rule tests is one the walk knows: TCP, UDP refused by a TCP-only exit, a ping, and UDP to port 53 taken over as a lookup. */
-        val known = (dnsRules + rules).all(::transports)
+        /** Every network and port a rule tests is one the walk knows: TCP, UDP refused by a TCP-only exit or to port 443, a ping, and UDP to port 53 taken over as a lookup. And so is what every list holds. */
+        val known = (dnsRules + rules).all(::transports) && lists.values.all { it != null }
         // By the list itself, then by what it holds: the address rules come again after every app group, as equal lists.
         private val sets = IdentityHashMap<JsonElement, Set<String>>()
         private val setsByContent = HashMap<JsonElement, Set<String>>()
@@ -201,6 +234,8 @@ object RestoreTraffic {
 
         /** Every list under [key] in every rule, those inside a rule of rules too. */
         fun atoms(key: String): List<Set<String>> = (dnsRules + rules).flatMap { all(it, key) }.map(::set)
+        /** Every name a rule goes by, but for what lists hold. */
+        val names get() = (atoms("domain") + atoms("domain_suffix")).flatten().toSet()
         private fun all(r: JsonObject, key: String): List<JsonElement> = listOfNotNull(r[key]) + (r["rules"] as? JsonArray).orEmpty().flatMap { all(it as? JsonObject ?: return@flatMap emptyList(), key) }
 
         /** The ranges an address rule sends through a home tunnel, and those it lets go to the local network straight. */
@@ -227,10 +262,16 @@ object RestoreTraffic {
     /** The condition keys of [r], those of its rules of rules too. */
     private fun keys(r: JsonObject): Set<String> = r.keys + (r["rules"] as? JsonArray).orEmpty().flatMap { (it as? JsonObject)?.let(::keys).orEmpty() }
 
+    /** The rule sets [r] goes by, those of its rules of rules too. */
+    private fun tagsOf(r: JsonObject): List<String> = strings(r["rule_set"]) + (r["rules"] as? JsonArray).orEmpty().flatMap { (it as? JsonObject)?.let(::tagsOf).orEmpty() }
+
     /** What each rule of [list] decides by; an app's rule before any rule about where or how a connection goes holds for all of them. */
     private fun decided(list: List<JsonObject>): List<By> {
-        val first = list.indexOfFirst { r -> keys(r).any { it in setOf("domain", "domain_suffix", "domain_regex", "ip_cidr", "network", "port", "protocol", "query_type") } }.let { if (it < 0) Int.MAX_VALUE else it }
+        val first = list.indexOfFirst { r -> keys(r).any { it in setOf("domain", "domain_suffix", "domain_regex", "rule_set", "ip_cidr", "network", "port", "protocol", "query_type") } }.let { if (it < 0) Int.MAX_VALUE else it }
         return list.mapIndexed { i, r -> keys(r).let { k -> when {
+            // A list's rule for its addresses tests the app and the name too: it only takes connections that have no name.
+            "rule_set" in k -> if (tagsOf(r).any { it.endsWith("-n") }) By.Name else By.Address
+            refusesQuic(r) -> By.Address
             "domain" in k || "domain_suffix" in k || "domain_regex" in k -> By.Name
             "ip_cidr" in k -> By.Address
             "package_name" in k || "package_name_regex" in k -> if (i < first) By.AppFirst else By.App
@@ -241,23 +282,31 @@ object RestoreTraffic {
 
     private fun transports(r: JsonObject): Boolean {
         val net = strings(r["network"]); val port = strings(r["port"])
-        val ok = net.all { it in setOf("tcp", "udp", "icmp") } && (r["rules"] as? JsonArray).orEmpty().all { it is JsonObject && transports(it) }
+        val ok = net.all { it in setOf("tcp", "udp", "icmp") } && (r["rules"] as? JsonArray).orEmpty().all { it is JsonObject && (transports(it) || it == UDP_ONLY && refusesUdp(r)) }
         // Port 53 appears twice: taken over as a lookup over UDP, and refused over TCP at the tunnel's own DNS address.
         val fiftyThree = port == listOf("53") && (net == listOf("udp") && r.str("action") == "hijack-dns" || net == listOf("tcp") && r.str("action") == "reject")
-        return ok && ("udp" !in net && port.isEmpty() || fiftyThree || refusesUdp(r))
+        // Any TCP and UDP: a list's addresses, which a ping never takes.
+        val both = port.isEmpty() && net.containsAll(listOf("tcp", "udp"))
+        return ok && ("udp" !in net && port.isEmpty() || both || fiftyThree || refusesUdp(r) || refusesQuic(r))
     }
 
-    private fun refusesUdp(r: JsonObject) = r.str("action") == "reject" && "port" !in r && strings(r["network"]) == listOf("udp")
+    /** What keeps a rule of rules to UDP. */
+    private val UDP_ONLY = JsonObject(mapOf("network" to JsonPrimitive("udp")))
+    private fun refusesUdp(r: JsonObject) = r.str("action") == "reject" && "port" !in r && (strings(r["network"]) == listOf("udp") || UDP_ONLY in (r["rules"] as? JsonArray).orEmpty())
+    /** The rule for [UDP443]. */
+    private fun refusesQuic(r: JsonObject) = r.str("action") == "reject" && strings(r["port"]) == listOf("443") && strings(r["network"]) == listOf("udp")
 
     internal enum class AppRule(val label: String) {
         Outside("Outside the VPN"), Block("App blocked"), Proxy("Proxy app"), SignIn("Sign-in exception"), App("App rule"), Default("Default route")
     }
     internal class AppPath(val rule: AppRule, val route: String, val blocked: Boolean, val tcpOnly: Boolean, val shared: Boolean)
 
+    private val NOTHING = Contents("", ListTerms(emptySet(), emptySet(), emptySet(), emptySet(), emptySet(), emptySet()))
+
     /** One ordinary internet address. Only credit a choice whose rule and tunnel both agree. */
     internal fun preview(text: String, input: Compiler.Input, tags: Map<String, String>, pkgs: Set<String>, excluded: Boolean?): AppPath? {
         val s = input.setup
-        val c = Config(text, s)
+        val c = Config(text, s) { NOTHING } // an ordinary address is in no list
         val outside = pkgs.any { it in c.left }
         if (pkgs.isEmpty() || outside != (excluded == true)) return null
         if (!c.known) return null
@@ -294,9 +343,10 @@ object RestoreTraffic {
      * once it is added), in situation [at]; null when the compiler refuses it. [kin]: the apps sharing a user id with an app.
      * [nbNets]: the networks NetBird reported, as [Store.nbMap] holds them; empty, a DNS filter at a peer's private
      * address is taken for one out on the internet. A NetBird sign-in page open now is left out: it is over in minutes.
+     * [contents]: what the list with a digest holds.
      */
     fun compile(s: Setup, kin: (String) -> Set<String>, given: Boolean = false, at: Situation = Situation(false),
-                nbNets: Compiler.NbNets = Compiler.NbNets()): Config? = runCatching {
+                nbNets: Compiler.NbNets = Compiler.NbNets(), contents: (String) -> Contents? = { null }): Config? = runCatching {
         val p = LinkPicker.pick(s, emptyMap(), null, emptyMap(), emptyMap(), emptyMap(), offline = true) { Providers.get(it) }
         // The preview cannot verify a live socket owner, even in its hypothetical "after refill" pass.
         val active = s.activeRoutes
@@ -307,16 +357,17 @@ object RestoreTraffic {
         val providers = active.filter { it.id !in local && (!it.imported || given && p.blocked[it.id] is LinkPicker.KeyLeftOut || nb(it)) }
         val links = (p.links - local) + providers.mapIndexed { n, r -> r.id to standIn(r, n) }
         Config(Compiler.compile(Compiler.Input(s.copy(home = s.home.copy(nbSignInHost = null, nbSignInApp = null)), links, "app.unbraid", at.lockdown, "", "", at.suffix, blocked = (p.blocked.keys + local) - providers.map { it.id }.toSet(),
-            tsLoginPending = at.signIn, blockedKin = Compiler.keptIn(s, kin), nbNets = nbNets)), s)
+            tsLoginPending = at.signIn, blockedKin = Compiler.keptIn(s, kin), nbNets = nbNets)), s, contents)
     }.getOrNull()
 
-    /** About how many entries [s]'s config holds, known before it is built: the address rules come again after every app group and website. */
+    /** About how many entries [s]'s config holds, known before it is built: the address rules come again after every app group, website and list. What a list holds isn't in it. */
     internal fun size(s: Setup): Long {
         val homeWg = s.home.wg?.let(Compiler::homeCidrs)?.size ?: 0
         val paused = if (homeWg > 0 && s.home.pauseOnWifi) homeWg + 2 else 0
         val ranges = homeWg + paused + s.home.subnets.size + 12
         val sites = Sites.applied(s).size
-        return (s.apps.values.toSet().size + sites + 3L) * (ranges + 6) + s.apps.size + sites * 8L + s.routes.size * 8L + s.prefs.dnsRules.size
+        val lists = s.rules.count { it.on }.let { n -> if (n == 0) 0L else n * (ranges + 120L) + ranges + sites * 2 + 40 } // the websites once more, in one set for all of them
+        return (s.apps.values.toSet().size + sites + 3L) * (ranges + 6) + s.apps.size + sites * 8L + s.routes.size * 8L + s.prefs.dnsRules.size + lists
     }
 
     /**
@@ -335,7 +386,7 @@ object RestoreTraffic {
 
     /**
      * A connection from an app of user id [pkgs] (empty: Android names no app) to [name] (looked up as the app would) whose
-     * real address is [address], by TCP ([net] "tcp"), UDP ("udp") or a ping ("icmp"). Null when a rule holds something this walk doesn't know.
+     * real address is [address], by TCP ([net] "tcp"), UDP ("udp", or [UDP443] to port 443) or a ping ("icmp"). Null when a rule holds something this walk doesn't know.
      */
     fun connect(c: Config, pkgs: Set<String>, name: String?, address: String = PUBLIC, net: String = "tcp"): Outcome? = walk(c, pkgs, name, ip(address), net, null)?.out
 
@@ -347,7 +398,8 @@ object RestoreTraffic {
         var host = name
         var resolver: String? = null
         var rby = By.None
-        val outcome = { tag: String -> if (net == "udp" && tag in c.tcpOnly) Outcome(TCP_ONLY) else if (name == null) Outcome(tag) else (resolver ?: c.resolver).let { Outcome(tag, kind(c, it), via(c, it), blocksOf(c, it)) } }
+        var list: String? = null // whose rule chose the resolver
+        val outcome = { tag: String -> if ((net == "udp" || net == UDP443) && tag in c.tcpOnly) Outcome(TCP_ONLY) else if (name == null) Outcome(tag) else (resolver ?: c.resolver).let { Outcome(tag, kind(c, it), via(c, it), blocksOf(c, it)) } }
         val answered = { name?.let { resolver ?: c.resolver } }
         if (name != null) {
             // The app's lookup: refused, a stand-in address (the name goes on with the connection), or the real one from another resolver.
@@ -359,7 +411,7 @@ object RestoreTraffic {
             val r = i?.let(c.dnsRules::get)
             val server = r?.str("server") ?: if (r == null) c.dnsFinal else resolver.takeIf { r.str("action") == "respond" }
             when {
-                r?.str("action") == "reject" -> return Step(Outcome(if (c.heldDns[i]) HELD else REJECT), c.dnsBy[i], c.dnsBy[i])
+                r?.str("action") == "reject" -> return Step(Outcome(if (c.heldDns[i]) HELD else REJECT), c.dnsBy[i], c.dnsBy[i], list = c.dnsList[i])
                 server == "fake" -> { ip = c.fake; real = false }
                 server != null -> { resolver = server; host = null; rby = i?.let(c.dnsBy::get) ?: By.None }
                 else -> return null
@@ -372,13 +424,14 @@ object RestoreTraffic {
             if (!(match(c, r, pkgs, host, ip, real, null, net, touch) ?: return null)) continue
             val d = c.routeBy[i]
             // Sent on with its name not yet looked up: the exit looks it up, as this rule decided.
-            r.str("outbound")?.let { if (host != null && !real) rby = d; return Step(outcome(it), d, rby, answered()) }
+            r.str("outbound")?.let { if (host != null && !real) rby = d; return Step(outcome(it), d, rby, answered(), c.routeList[i] ?: list) }
             when (r.str("action")) {
-                "reject" -> return if (c.udpRefused[i]) Step(Outcome(TCP_ONLY), d, rby, answered()) else Step(Outcome(if (c.held[i]) HELD else REJECT), d, d)
+                "reject" -> return if (c.udpRefused[i]) Step(Outcome(TCP_ONLY), d, rby, answered(), c.routeList[i] ?: list)
+                    else Step(Outcome(if (c.held[i]) HELD else REJECT), d, d, list = c.routeList[i])
                 // A rule's server is taken to answer with an address its tunnel carries. A MagicDNS stand-in, only
                 // given to apps on the TUN, keeps the address tested at the lookup.
                 "resolve" -> if (host != null && !real) {
-                    resolver = r.str("server") ?: c.resolver; rby = d
+                    resolver = r.str("server") ?: c.resolver; rby = d; list = c.routeList[i]
                     ip = if (resolver == "dns-tailnet" && "inbound" in r) address else ruled(c, resolver) ?: address
                     real = true
                 }
@@ -404,13 +457,14 @@ object RestoreTraffic {
             val r = c.dnsRules[i]
             if (!(match(c, r, pkgs, name, null, false, type, "udp", null) ?: return null)) continue
             val by = c.dnsBy[i]
+            val list = c.dnsList[i]
             when (r.str("action")) {
-                "reject" -> return Step(Outcome(if (c.heldDns[i]) HELD else REJECT), by, by)
-                "predefined" -> return Step(Outcome(EMPTY), by, by)
+                "reject" -> return Step(Outcome(if (c.heldDns[i]) HELD else REJECT), by, by, list = list)
+                "predefined" -> return Step(Outcome(EMPTY), by, by, list = list)
                 // A rule asks its own server: what it answered is what `respond` hands on, and a stand-in follows for addresses.
                 "evaluate" -> evaluated = r.str("server")
                 "respond" -> return (evaluated ?: return null).let { Step(answer(c, it), by, by, it) }
-                else -> return (r.str("server") ?: return null).let { Step(answer(c, it), by, by, it) }
+                else -> return (r.str("server") ?: return null).let { Step(answer(c, it), by, by, it, list) }
             }
         }
         return Step(answer(c, c.dnsFinal), By.None, By.None, c.dnsFinal)
@@ -440,9 +494,17 @@ object RestoreTraffic {
             // The app's own tests, and DNS: never a connection walked here (lookups are walked as lookups).
             // Nor Android's own resolver, by its user id.
             "auth_user", "protocol", "user_id" -> hit = false
-            "network" -> hit = hit && net in strings(v)
-            // Ports appear only on the lookups taken over at port 53: no connection walked here goes there.
-            "port" -> hit = false
+            "network" -> hit = hit && (if (net == UDP443) "udp" else net) in strings(v)
+            // Else ports appear only on the lookups taken over at port 53: no connection walked here goes there.
+            "port" -> hit = hit && net == UDP443 && "443" in strings(v)
+            "rule_set" -> hit = hit && strings(v).any { tag ->
+                val list = c.lists[tag]
+                when {
+                    list == null -> host != null && c.byHand(host)
+                    tag.endsWith("-n") -> host != null && list.has(host)
+                    else -> { if (real) touch?.hit = true; ip != null && list.ranges.has(ip) }
+                }
+            }
             "query_type" -> hit = hit && dns != null && dns in strings(v)
             "ip_cidr" -> { if (real) touch?.hit = true; hit = hit && ip != null && c.ranges(v).has(ip) }
             "package_name" -> hit = hit && pkgs.any { it in c.set(v) }
@@ -535,16 +597,21 @@ object RestoreTraffic {
         data object Home : Who
         /** Tailscale's sign-in pages, which skip the exit while Tailscale waits for a sign-in. */
         data object SignIn : Who
+        /** What the list [id] holds. */
+        data class Listed(val id: String) : Who
+        /** UDP to port 443 where the rule for it refuses it ([UDP443]). */
+        data object Quic : Who
     }
 
     /**
      * What a restore makes weaker, by what it is said for; [later]: what gets weaker once the routes waiting for their
      * config get it, both setups compared that way (the sheet says what it adds to now); [leaving]: apps that go outside unbraid (left out by Android), where no website rule, filter or home
      * tunnel reaches them, with the worst their own traffic loses; [cut] when the budget left part of it unchecked;
-     * [answered]: each provider whose own blocking answered some traffic before, with what that traffic no longer gets blocked.
+     * [answered]: each provider whose own blocking answered some traffic before, with what that traffic no longer gets blocked;
+     * [loose] when names that a list takes by a part or a pattern may have got another rule, which isn't walked.
      */
     data class Found(val losses: Map<Who, Set<Loss>>, val leaving: Map<Who, Loss?> = emptyMap(), val cut: Boolean = false, val later: Map<Who, Set<Loss>> = emptyMap(),
-        val answered: Map<String, Set<String>> = emptyMap())
+        val answered: Map<String, Set<String>> = emptyMap(), val loose: Boolean = false)
 
     private class Program(val pkgs: Set<String>, val members: List<Set<String>>, val ping: Boolean = false)
     private class Name(val name: String?, val members: List<String>)
@@ -563,15 +630,27 @@ object RestoreTraffic {
     /**
      * What restoring [next] over [current] makes weaker, class by class, in every [situations]; null when a config
      * can't be built or walked. [kin]: the apps sharing an Android user id with an app (Android and the engine decide by
-     * user id). Paid from [budget]: what it can't pay for is left out and [Found.cut] set.
+     * user id). Paid from [budget]: what it can't pay for is left out and [Found.cut] set. What the lists hold comes with
+     * them ([RuleList.text]) or from [files], and stays in [read] for the next two setups; null also when one can't be read.
      */
     fun found(current: Setup, next: Setup, kin: (String) -> Set<String> = { emptySet() }, budget: Budget = Budget(),
-              nbNets: Compiler.NbNets = Compiler.NbNets()): Found? {
+              nbNets: Compiler.NbNets = Compiler.NbNets(), files: () -> ListFiles = { Unbraid.store.lists }, read: MutableMap<String, Contents> = HashMap()): Found? {
         val waiting = listOf(current, next).any { s -> s.routes.any { it.keyless } || s.servers.any { it.keyless } }
         val sits = situations(current, next)
         // Too large to hold and walk, or more app choices than are checked: said so before anything is built.
         if (maxOf(size(current), size(next)) > MAX_ENTRIES || listOf(current, next).any { it.apps.size > Backup.MAX_APPS || it.prefs.filter.apps.size > Backup.MAX_APPS })
             return Found(emptyMap(), cut = true)
+        val used = listOf(current, next).flatMap { s -> s.lists.filter { l -> s.rules.any { it.on && it.list == l.id } } }
+        read.keys.retainAll(used.mapTo(HashSet()) { it.digest }) // the most of them in memory: two profiles' ([Lists.MAX_TERMS])
+        for (l in used) if (l.digest !in read) {
+            if (!budget.take(60L * (l.names + l.addresses))) return Found(emptyMap(), cut = true)
+            read[l.digest] = (l.text ?: files().read(l))?.let { ListTerms.of(it) }?.let { Contents(l.digest, it) } ?: return null
+        }
+        val lists = read.values.toList()
+        val patterned = lists.any { it.terms.keyword.isNotEmpty() || it.terms.regex.isNotEmpty() }
+        var loose = patterned && current.listRoutes.map { it.first } != next.listRoutes.map { it.first }
+        var fromLists = emptyList<String>()
+        var beside: Set<String>? = null // the other rules' names [fromLists] was picked beside
         class Side(val was: Config, val now: Config, val wasGiven: Config?, val nowGiven: Config?) { val all = listOfNotNull(was, now, wasGiven, nowGiven) }
         val keys = (current.apps.keys + next.apps.keys + current.prefs.filter.apps.keys + next.prefs.filter.apps.keys).toSortedSet()
         // Whose a name is: a website's, the local network's, the tailnet's, or else one of Tailscale's sign-in pages.
@@ -588,10 +667,13 @@ object RestoreTraffic {
         // One situation at a time, so only its configs are held.
         sides@ for (x in sits) {
             if (!budget.take((if (waiting) 2L else 1L) * (size(current) + size(next)))) { cut = true; break }
-            val side = Side(compile(current, kin, at = x, nbNets = nbNets) ?: return null, compile(next, kin, at = x, nbNets = nbNets) ?: return null,
-                if (waiting) compile(current, kin, true, x, nbNets) ?: return null else null, if (waiting) compile(next, kin, true, x, nbNets) ?: return null else null)
+            val side = Side(compile(current, kin, false, x, nbNets, read::get) ?: return null, compile(next, kin, false, x, nbNets, read::get) ?: return null,
+                if (waiting) compile(current, kin, true, x, nbNets, read::get) ?: return null else null, if (waiting) compile(next, kin, true, x, nbNets, read::get) ?: return null else null)
             val all = side.all
             if (all.any { !it.known }) return null
+            // The rules decide in their order: where the lists' and the names the others go by are as they were, a name meets
+            // the rule it met before, and each rule is checked by names of its own.
+            if (patterned && side.was.names != side.now.names) loose = true
             // A name a rule of yours covers is that rule's, ahead of any website, as the compiler orders them; but the
             // tailnet's own names, while Reach your tailnet is on with this situation's domain, stay the tailnet's.
             val ts = listOf(current, next).filter { it.home.tailscale }.flatMap { Compiler.tsDomains(it.home, x.suffix) }
@@ -616,15 +698,29 @@ object RestoreTraffic {
                 .filter { it != Compiler.CARRIERS.toSet() }
             val roots = (exact.flatten() + under.flatten()).map { it.removePrefix(".") }.toSortedSet()
             val endings = { n: String -> generateSequence(n) { it.substringAfter('.', "").ifEmpty { null } }.toList() }
-            val covered = { n: String -> endings(n).any { it in roots } }
-            val top = fresh({ if (it == 0) "unbraid-check.example" else "unbraid-check-$it.t$it" }, covered)
+            val covered = { n: String -> endings(n).any { it in roots } || lists.any { it.has(n) } }
+            // A list may take any name with "check" in it, so the next ones are one letter over and over.
+            val top = (sequenceOf("unbraid-check.example") + ('a'..'z').asSequence().flatMap { c -> (3..8).asSequence().map { "$c".repeat(it).let { l -> "$l.$l" } } })
+                .firstOrNull { !covered(it) } ?: return null
+            // A list may hold thousands of names. What one meets depends on the lists that hold it and on the other rules'
+            // names above it, so one is walked for each such case: of the lists' own names, and of the names under one that a
+            // list takes without them, or them without it. Then one with each part of names a list goes by, and one for its patterns.
+            if (lists.isNotEmpty() && roots != beside) {
+                if (!budget.take(lists.sumOf { it.terms.names * 2L } * (lists.size * 30L + lists.sumOf { it.terms.keyword.size }))) { cut = true; break@sides }
+                val label = top.substringBefore('.')
+                fromLists = lists.asSequence().flatMap { c ->
+                    sequenceOf(c.terms.exact, c.terms.suffix).flatten() + sequenceOf(c.terms.exact, c.terms.under).flatten().map { "$label.$it" } +
+                        c.terms.keyword.map { "$it.$top" } + listOfNotNull(c.fits.takeIf { c.terms.regex.isNotEmpty() })
+                }.distinctBy { n -> endings(n).filter { it in roots } to lists.map { it.holds(n) } }.toList()
+                beside = roots
+            }
             val patterns = all.flatMap { it.atoms("domain_regex") }.flatten().distinct().map(::Regex)
-            val nameSig = { n: String -> patterns.map { it.containsMatchIn(n) }.toString() + endings(n).let { e -> exact.map { n in it } + under.map { l -> e.withIndex().any { (i, x) -> x in l || (i > 0 && ".$x" in l) } } }.toString() }
+            val nameSig = { n: String -> patterns.map { it.containsMatchIn(n) }.toString() + endings(n).let { e -> exact.map { n in it } + under.map { l -> e.withIndex().any { (i, x) -> x in l || (i > 0 && ".$x" in l) } } }.toString() + lists.map { it.has(n) } }
             // A name under a rule's name meets the same rules as that name: every list the compiler writes takes a name with the
             // names under it, but the sign-in host while Tailscale waits, whose names are walked without that rule too.
             // One of NetBird's own records takes its name alone, or, a wildcard, only the names under it: one below is walked too.
             val below = rules.filter(DnsRules::record).mapNotNull { r -> "unbraid-check.${r.names.removePrefix("*.")}".takeIf { n -> rules.any { DnsRules.covers(it, n) } || Sites.match(n, sites) != null } }
-            val candidates = (listOf(top) + roots + below).distinct()
+            val candidates = (listOf(top) + roots + below + fromLists).distinct()
             val names = listOf(Name(null, emptyList())) + candidates.groupBy(nameSig).values.map { Name(it.first(), it) }.sortedBy { it.name != top }
 
             // Range lists once each, tested by binary search: one address between every two boundaries, those alike everywhere walked once.
@@ -635,13 +731,17 @@ object RestoreTraffic {
             val pool = Compiler.FAKE_RANGES.mapNotNull(Compiler::ipv4)
             val bounds = (cidrLists.flatten().distinct() + parse(all.flatMap { it.home + it.local }.distinct()) + pool).flatMap { (a, l) -> val lo = if (l == 0) 0L else a and (0xFFFFFFFFL shl (32 - l)) and 0xFFFFFFFFL; listOf(lo, lo + (1L shl (32 - l))) }
                 .plus(listOf(0L, 1L shl 32, ip(PUBLIC), ip(PUBLIC) + 1)).toSortedSet().toList()
-            val lists = cidrLists.map(::Ranges)
+            val ranges = cidrLists.map(::Ranges) + lists.map { it.ranges }
             val poolRanges = Ranges(pool)
             // The stand-in pool (a benchmark range) is no real destination: only lookups' stand-ins point there.
             // Paid before it is done: every address against every range list, and against each config's routes and exclusions.
-            if (!budget.take(bounds.size * (cidrLists.size + all.sumOf { it.included.size + it.excluded.size } + 1L))) { cut = true; break@sides }
-            val addresses = bounds.zipWithNext().filter { (a, _) -> !poolRanges.has(a) }.map { (a, b) -> Address(if (b - a > 2) a + 1 else a, homeRanges.has(a), localRanges.has(a)) }
-                .groupBy { a -> "${a.home}${a.local}" + lists.map { it.has(a.ip) } + all.map { it.inside(a.ip) } }.values
+            if (!budget.take(bounds.size * (ranges.size + all.sumOf { it.included.size + it.excluded.size } + 1L) + lists.sumOf { it.terms.ranges.size * 2L } * (lists.size * 8L + 20))) { cut = true; break@sides }
+            // Of the lists' ranges, as of their names, one address for each set of lists that hold it between two of the others' boundaries.
+            val fromRanges = lists.asSequence().flatMap { it.ranges.edges }.filter { it < (1L shl 32) && !poolRanges.has(it) }
+                .distinctBy { a -> bounds.binarySearch(a).let { if (it < 0) -it - 2 else it } to lists.map { it.ranges.has(a) } }
+                .map { Address(it, homeRanges.has(it), localRanges.has(it)) }
+            val addresses = (bounds.zipWithNext().filter { (a, _) -> !poolRanges.has(a) }.map { (a, b) -> Address(if (b - a > 2) a + 1 else a, homeRanges.has(a), localRanges.has(a)) } + fromRanges)
+                .groupBy { a -> "${a.home}${a.local}" + ranges.map { it.has(a.ip) } + all.map { it.inside(a.ip) } }.values
                 .map { g -> g.firstOrNull { it.ip == ip(PUBLIC) } ?: g.first() }
             val public = addresses.first { it.ip == ip(PUBLIC) }
 
@@ -649,8 +749,8 @@ object RestoreTraffic {
             val other2 = fresh({ listOf("TXT", "NULL", "CAA", "NAPTR")[it % 4] + if (it < 4) "" else "$it" }) { t -> typeLists.any { t in it } }
             val types = (typeLists.flatten() + "HTTPS" + other2).distinct().groupBy { t -> typeLists.map { t in it }.toString() }.values.map { it.first() }
                 .filter { t -> typeLists.map { t in it } != typeLists.map { "A" in it } }
-            // UDP goes as TCP does but where an exit carries TCP only.
-            val nets = if (all.any { it.tcpOnly.isNotEmpty() }) listOf("tcp", "udp") else listOf("tcp")
+            // UDP goes as TCP does but where an exit carries TCP only, and to port 443 where a rule refuses that.
+            val nets = listOfNotNull("tcp", "udp".takeIf { all.any { it.tcpOnly.isNotEmpty() } }, UDP443.takeIf { all.any { UDP443 in it.routeList } })
 
             // What a provider's blocking answered before, and what of it is gone after.
             val provided = { was: Step, cfg: Config, now: Step -> was.tag?.let(cfg.providerOf::get)?.takeIf { was.out.resolver == Resolver.Provider }?.let { answered.getOrPut(it) { HashSet() } += was.out.blocks - now.out.blocks } }
@@ -714,7 +814,7 @@ object RestoreTraffic {
                 }
             }
         }
-        return Found(lost, leaving.filterKeys { it in lost }, cut, later, answered)
+        return Found(lost, leaving.filterKeys { it in lost }, cut, later, answered, loose)
     }
 
     /** What an app's own traffic is said for: the app (and the apps sharing its user id) when its own rule decides it on either side, else the default route. */
@@ -736,8 +836,11 @@ object RestoreTraffic {
         return part(a.was.out) == part(b.was.out) && part(a.now.out) == part(b.now.out)
     }
 
-    /** A refusal lifted to the local or home network by an address range: said as opened, not as gone Direct. */
-    private fun opensNearby(d: Duo, l: Loss) = l == Loss.ToDirect && Loss.Unblocked in d.losses && d.now.by == By.Address
+    /** A refusal lifted to the local or home network by an address range: said as opened, not as gone Direct. A list's addresses may be anywhere. */
+    private fun opensNearby(d: Duo, l: Loss) = l == Loss.ToDirect && Loss.Unblocked in d.losses && d.now.by == By.Address && d.now.list == null
+
+    /** What the rule for list [id] ([ListRule.list]) is said for. */
+    private fun whose(id: String): Who = if (id == UDP443) Who.Quic else Who.Listed(id)
 
     /** What loss [l] of a class other than an app's own traffic is said for ([RestoreTraffic] point 5); [place]: whose name a name is. */
     private fun who(n: Name, a: Address?, d: Duo, own: Duo, pe: Set<Who>, place: (String, Boolean) -> Who, loss: Loss): Set<Who>? {
@@ -751,14 +854,16 @@ object RestoreTraffic {
         // Left out by Android or blocked now, the app's own rule decides all it does: the app's.
         if (d.now.by == By.AppFirst && d.now.out.exit == own.now.out.exit) return pe
         val at = a?.let { if (it.home) Who.Home else if (it.local) Who.Local else null }
-        // A website's names are its own; others the local network's, the tailnet's or Tailscale's sign-in pages.
-        val home = d.was.out.resolver == Resolver.Home || d.now.out.resolver == Resolver.Home
-        val names = { n.members.mapTo(HashSet()) { place(it, home) } }
+        val list = (d.was.list ?: d.now.list)?.let(::whose)
+        // A website's names are its own; others the list's whose rule decided, the local network's, the tailnet's or Tailscale's
+        // sign-in pages. One a list decided before was neither network's then, whatever it is called ("local", or under ts.net).
+        val home = list == null && (d.was.out.resolver == Resolver.Home || d.now.out.resolver == Resolver.Home)
+        val names = { n.members.mapTo(HashSet()) { m -> place(m, home).let { if (it == Who.SignIn || d.was.list != null && (it == Who.Local || it == Who.Home)) list ?: it else it } } }
         // A refusal lifted is said for what refused it.
         if (l == Loss.Unblocked) return when (d.was.by) {
             By.Name -> if (n.name != null) names() else pe
             By.App, By.AppFirst -> if (l in own.losses) pe else at?.let(::setOf) ?: pe
-            By.Address -> at?.let(::setOf) ?: pe
+            By.Address -> (d.was.list?.let(::whose) ?: at)?.let(::setOf) ?: pe
             By.None -> pe
         }
         // What answered a name is decided by what chose the resolver; a lower exit by what chose the exit.
@@ -770,7 +875,7 @@ object RestoreTraffic {
         // An address range decides when the name was resolved alike on both sides; else what resolved it does.
         if ((was == By.Address || now == By.Address) && range != null && d.was.rby == d.now.rby) return setOf(range)
         if (n.name != null && By.Name in listOf(was, now, d.was.rby, d.now.rby)) return names()
-        return range?.let(::setOf) ?: pe
+        return (range ?: list)?.let(::setOf) ?: pe
     }
 
     // ---- in the sheet's words ----
@@ -787,6 +892,9 @@ object RestoreTraffic {
     /** Said instead when the restored setup stops setting profiles by Wi-Fi name ([wifiNote]). */
     const val WIFI_OFF = "This restore turns off switching profiles by Wi-Fi name."
 
+    /** Said when a list goes by parts of names or patterns and the rules around it change ([Found.loose]). */
+    const val LOOSE = "Some lists go by parts of names or patterns. What changes for names they share with other rules isn't checked here."
+
     /** A sentence of the sheet, with the loss and what it is said for when it comes from the walk. */
     data class Note(val text: String, val loss: Loss? = null, val who: Set<Who> = emptySet(), val group: Group? = null)
 
@@ -795,7 +903,7 @@ object RestoreTraffic {
 
     /** [check]'s sentences. Slow for a large setup: never on the main thread; [tick] may throw to stop it. */
     fun notes(current: Setup, next: Setup, kin: (String) -> Set<String> = { emptySet() }, tick: () -> Unit = {},
-              nbNets: Compiler.NbNets = Compiler.NbNets()): List<String> = check(current, next, kin, Budget(tick = tick), nbNets).map { it.text }
+              nbNets: Compiler.NbNets = Compiler.NbNets(), files: () -> ListFiles = { Unbraid.store.lists }): List<String> = check(current, next, kin, Budget(tick = tick), nbNets, files).map { it.text }
 
     /**
      * What the phone runs on a network of [kind] after [s]: the setup the switch by network makes of it there, as it
@@ -839,10 +947,14 @@ object RestoreTraffic {
      * directly (the filter, providers' blocking choices, own servers and the home tunnel by every address they connect
      * to), then what each connection gets ([found]); then the same for every other pair of setups the phone can run
      * ([pairs]), under the sentence that says when. Then, when they change, the rules by Wi-Fi name the restore sets or
-     * stops ([wifiNote]): counted, as no network is walked here. All of it paid from one [budget].
+     * stops ([wifiNote]): counted, as no network is walked here. All of it paid from one [budget]. The rules of a list that
+     * neither [next] carries nor [files] has are compared as the restore leaves them, off ([waitingFor]), and it is counted.
      */
     fun check(current: Setup, next: Setup, kin: (String) -> Set<String> = { emptySet() }, budget: Budget = Budget(),
-              nbNets: Compiler.NbNets = Compiler.NbNets()): List<Note> {
+              nbNets: Compiler.NbNets = Compiler.NbNets(), files: () -> ListFiles = { Unbraid.store.lists }): List<Note> {
+        val here = { l: RuleList -> l.text != null || files().has(l) }
+        val next = next.waitingFor(here)
+        val read = HashMap<String, Contents>()
         val out = mutableListOf<Note>()
         val was = current.prefs.filter.server()
         val now = next.prefs.filter.server()
@@ -858,11 +970,12 @@ object RestoreTraffic {
         exitChanges(current, next, kin).forEach { if (out.none { n -> n.text == it.text }) out += it }
         out += ruleChanges(current, next).map(::Note)
         out += callingChanges(current, next).map(::Note)
+        out += awayNotes((next.lists - current.lists.toSet()).filterNot(here)).map(::Note)
         val wifi = wifiNote(current, next)
         // A new install's placeholder isn't the user's: there is no traffic to compare.
         if (current.untouched) return listOfNotNull(Note(FILTER_OFF).takeIf { filterOff }) + out + listOfNotNull(wifi)
-        val first = found(current, next, kin, budget, nbNets)
-        val others = pairs(current, next).map { it to found(it.second, it.third, kin, budget, nbNets) }
+        val first = found(current, next, kin, budget, nbNets, files, read)
+        val others = pairs(current, next).map { it to found(it.second, it.third, kin, budget, nbNets, files, read) }
         // A provider's blocking is said where it answered traffic, in any of the setups compared.
         val answered = (listOf(first) + others.map { it.second }).filterNotNull().flatMap { it.answered.entries }.groupBy({ it.key }, { it.value }).mapValues { it.value.flatten().toSet() }
         out += providerWeakens(current, next, answered).map(::Note)
@@ -878,8 +991,18 @@ object RestoreTraffic {
             if (said.isNotEmpty()) { out += Note(header); out += said }
         }
         wifi?.let { out += it }
+        if (first?.loose == true || others.any { it.second?.loose == true }) out += Note(LOOSE)
         if (cut) out += Note(CUT)
         return out
+    }
+
+    /** Lists the restore brings without what they hold: those with an address get it at their next update. */
+    private fun awayNotes(away: List<RuleList>): List<String> {
+        val (come, own) = away.partition { it.url != null }
+        return listOfNotNull(
+            come.size.takeIf { it > 0 }?.let { "${count(it, "list")} ${if (it == 1) "needs downloading before it works. Its rules are" else "need downloading before they work. Their rules are"} off until then." },
+            own.size.takeIf { it > 0 }?.let { if (it == 1) "1 list isn't in this backup. Add what it holds again, then turn its rules on." else "$it lists aren't in this backup. Add what they hold again, then turn their rules on." },
+        )
     }
 
     /**
@@ -1112,13 +1235,18 @@ object RestoreTraffic {
         fun closest(rules: Map<String, String>, name: String) =
             generateSequence(name) { it.substringAfter('.', "").ifEmpty { null } }.firstNotNullOfOrNull(rules::get)
         val sites = (was.keys + now.keys).mapNotNull { site -> closest(was, site)?.let { a -> closest(now, site)?.let { moved(a, it) } } }
-        return (listOfNotNull(default) + apps + sites).distinctBy { it.first.source }.map { (from, to) ->
+        // A list is the same one when it holds the same or, updated, by its id.
+        fun listed(s: Setup) = s.rules.filter { it.on }.mapNotNull { r -> s.lists.firstOrNull { it.id == r.list }?.let { it to r.to } }
+        val then = listed(next)
+        val lists = listed(current).mapNotNull { (l, a) -> then.firstOrNull { it.first.id == l.id || it.first.digest == l.digest }?.let { moved(a, it.second) } }
+        return (listOfNotNull(default) + apps + sites + lists).distinctBy { it.first.source }.map { (from, to) ->
             val main = default?.first?.source == from.source
             val n = apps.count { it.first.source == from.source }
             val m = sites.count { it.first.source == from.source }
+            val k = lists.count { it.first.source == from.source }
             val what = listOfNotNull("the default route".takeIf { main }, n.takeIf { it > 0 }?.let { count(it, "app") },
-                m.takeIf { it > 0 }?.let { count(it, "website") })
-            val one = (if (main) 1 else 0) + n + m == 1
+                m.takeIf { it > 0 }?.let { count(it, "website") }, k.takeIf { it > 0 }?.let { count(it, "list") })
+            val one = (if (main) 1 else 0) + n + m + k == 1
             "${list(what).replaceFirstChar(Char::uppercase)} ${if (one) "exits" else "exit"} through another ${from.source} device: ${devices(from, to)}."
         }
     }
@@ -1193,7 +1321,7 @@ object RestoreTraffic {
 
     /**
      * The losses in the sheet's sentences: for each kind of loss, one sentence for each kind of thing it is said for, the
-     * default route, the home and the local network in their own words, apps, websites and the rest counted together;
+     * default route, the home and the local network in their own words, apps, websites, lists and the rest counted together;
      * then what gets weaker once a waiting route gets its config.
      */
     fun trafficNotes(found: Found, current: Setup, filterOff: Boolean): List<Note> {
@@ -1210,14 +1338,17 @@ object RestoreTraffic {
         val apps = { w: Set<Who> -> w.filterIsInstance<Who.App>() }
         val sites = { w: Set<Who> -> w.filterIsInstance<Who.Site>() }
         val rules = { w: Set<Who> -> w.filterIsInstance<Who.Rule>() }
+        val lists = { w: Set<Who> -> w.filterIsInstance<Who.Listed>() }
         // The parts of a sentence, each with whether it reads as many.
         fun parts(w: Set<Who>): List<Pair<String, Boolean>> = listOfNotNull(
             ("the default route" to false).takeIf { Who.Default in w },
             apps(w).size.takeIf { it > 0 }?.let { count(it, "app") to (it > 1) },
             sites(w).size.takeIf { it > 0 }?.let { count(it, "website") to (it > 1) },
+            lists(w).size.takeIf { it > 0 }?.let { count(it, "list") to (it > 1) },
             rules(w).size.takeIf { it > 0 }?.let { if (it == 1) "1 name your DNS rules answer" to false else "$it names your DNS rules answer" to true },
             ("traffic Android can't tie to an app" to false).takeIf { Who.NoApp in w },
             ("Tailscale's sign-in pages" to true).takeIf { Who.SignIn in w },
+            ("QUIC (UDP to port 443)" to false).takeIf { Who.Quic in w },
             ("the local network" to false).takeIf { Who.Local in w },
             ("the home network" to false).takeIf { Who.Home in w },
         )
@@ -1227,7 +1358,7 @@ object RestoreTraffic {
         }
         val direct = with(Loss.ToDirect)
         if (Who.Default in direct) out += Note("The default route goes from ${Backup.label(current.route(current.defaultRoute)?.name, "a VPN")} to Direct.", Loss.ToDirect, setOf(Who.Default))
-        say(direct.filterTo(HashSet()) { it is Who.App || it is Who.Site || it is Who.Rule || it == Who.NoApp }, Loss.ToDirect)
+        say(direct.filterTo(HashSet()) { it is Who.App || it is Who.Site || it is Who.Listed || it is Who.Rule || it == Who.NoApp }, Loss.ToDirect)
         if (Who.SignIn in direct) out += Note("While Tailscale waits for you to sign in, its sign-in pages go Direct.", Loss.ToDirect, setOf(Who.SignIn))
         if (Who.Home in direct) out += Note("Part of the home network goes Direct instead of through the home tunnel.", Loss.ToDirect, setOf(Who.Home))
         if (Who.Local in direct) out += Note("Apps can reach the local network again.", Loss.ToDirect, setOf(Who.Local))
@@ -1247,17 +1378,19 @@ object RestoreTraffic {
             proxyCounted(current.defaultRoute) -> "The default route is a proxy route, which this comparison counts as blocked. After the restore its traffic $goes."
             else -> "The default route can't connect now. After the restore its traffic $goes."
         }, Loss.Unblocked, setOf(Who.Default))
-        val waiting = opened.filterTo(HashSet()) { w -> (w is Who.App && waits(current.routeOf(w.of))) || (w is Who.Site && waits(Sites.match(w.name, applied.keys)?.let(applied::get))) }
+        val waiting = opened.filterTo(HashSet()) { w -> (w is Who.App && waits(current.routeOf(w.of))) || (w is Who.Site && waits(Sites.match(w.name, applied.keys)?.let(applied::get))) ||
+            (w is Who.Listed && waits(current.rules.firstOrNull { it.on && it.list == w.id }?.to)) }
         val blockedApps = apps(opened).filterNot { it in waiting }
         val blockedSites = sites(opened).filterNot { it in waiting }
-        for ((what, all) in listOf("app" to blockedApps, "website" to blockedSites)) for (d in listOf(true, false)) all.filter { leavesDirect(it) == d }.takeIf { it.isNotEmpty() }?.let { w ->
+        val blockedLists = lists(opened).filterNot { it in waiting }
+        for ((what, all) in listOf("app" to blockedApps, "website" to blockedSites, "list" to blockedLists)) for (d in listOf(true, false)) all.filter { leavesDirect(it) == d }.takeIf { it.isNotEmpty() }?.let { w ->
             out += Note(if (w.size == 1) "1 $what that is blocked now ${if (d) "goes Direct" else "won't be"}." else "${w.size} ${what}s that are blocked now ${if (d) "go Direct" else "won't be"}.", Loss.Unblocked, w.toSet())
         }
         for (d in listOf(true, false)) say(waiting.filterTo(HashSet()) { leavesDirect(it) == d }, Loss.Unblocked) { many ->
             "that can't connect now, because ${if (many) "their routes wait" else "its route waits"} for a server's config, ${if (many) "go" else "goes"} out${if (d) " Direct" else ""} without it" }
         // Each in a sentence of its own (the names your DNS rules refused together), said Direct where it then leaves
         // outside any VPN.
-        val freed = listOf(Who.NoApp, Who.SignIn).filter { it in opened }.map { setOf(it) } + rules(opened).groupBy(leavesDirect).values.map { it.toSet() }
+        val freed = listOf(Who.NoApp, Who.SignIn, Who.Quic).filter { it in opened }.map { setOf(it) } + rules(opened).groupBy(leavesDirect).values.map { it.toSet() }
         for (w in freed) say(w, Loss.Unblocked) { many ->
             (if (many) "are no longer refused" else "is no longer refused") + if (!leavesDirect(w.first())) "" else if (many) " and go Direct" else " and goes Direct" }
         if (Who.Local in opened) out += Note("Blocked apps can reach the local network.", Loss.Unblocked, setOf(Who.Local))

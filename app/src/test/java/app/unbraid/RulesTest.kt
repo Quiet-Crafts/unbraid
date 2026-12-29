@@ -13,8 +13,10 @@ import app.unbraid.data.ListTerms
 import app.unbraid.data.ListText
 import app.unbraid.data.Lists
 import app.unbraid.data.Location
+import app.unbraid.data.OwnServer
 import app.unbraid.data.Prefs
 import app.unbraid.data.Profile
+import app.unbraid.data.RestoreTraffic
 import app.unbraid.data.Route
 import app.unbraid.data.RuleList
 import app.unbraid.data.Server
@@ -27,12 +29,17 @@ import app.unbraid.data.UDP443
 import app.unbraid.data.VERSION
 import app.unbraid.data.WgConf
 import app.unbraid.data.listRoutes
+import app.unbraid.data.newSetup
 import app.unbraid.data.restoredFrom
+import app.unbraid.data.withoutSecrets
 import app.unbraid.ui.copyRoute
 import app.unbraid.ui.withoutTailscale
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.LinkPicker
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -62,6 +69,9 @@ class RulesTest {
         defaultRoute = "nl", apps = mapOf("com.a" to "us", "com.b" to BLOCK), version = VERSION,
     )
     private val types = listOf("A", "AAAA", "TXT", "HTTPS", "SVCB")
+    /** Its plugin carries TCP only. */
+    private val ss = SsProfile("s", "198.51.100.4", 8388, "aes-256-gcm", "p", plugin = "obfs-local", pluginOpts = "obfs=http;obfs-host=a.example")
+    private val ssLink = mapOf("ss" to SsLink(Server("s", "198.51.100.4", "198.51.100.4", "", 0), ss))
 
     /** As a list's files say it. A name with a leading dot: only those under it. */
     private fun text(names: List<String> = emptyList(), ips: List<String> = emptyList()): ListText {
@@ -76,6 +86,9 @@ class RulesTest {
         assertTrue(files.save(text(names, ips)))
         return described(id, text(names, ips))
     }
+
+    /** One on this phone that goes by more than endings: [rule] as it stands in its file. */
+    private fun worded(id: String, rule: String) = ListText("""{"version":2,"rules":[$rule]}""").let { assertTrue(files.save(it)); described(id, it) }
 
     /** Rules in this order, all on; no list means UDP to port 443. */
     private fun Setup.with(vararg rules: Pair<RuleList?, String>) = copy(lists = rules.mapNotNull { it.first }.distinctBy { it.id }, rules = rules.map { (l, to) -> ListRule(l?.id ?: UDP443, to) })
@@ -241,9 +254,8 @@ class RulesTest {
 
     /** A route that carries TCP only refuses UDP at once, for a list's names and addresses too. */
     @Test fun aTcpOnlyRouteRefusesAListsUdp() {
-        val ss = SsProfile("s", "198.51.100.4", 8388, "aes-256-gcm", "p", plugin = "obfs-local", pluginOpts = "obfs=http;obfs-host=a.example")
         val s = base.copy(routes = listOf(Route("ss", ss = ss)), defaultRoute = DIRECT, apps = emptyMap()).with(list("l", listOf("example.org"), listOf("203.0.113.0/24")) to "ss")
-        Engine(s, links = mapOf("ss" to SsLink(Server("s", "198.51.100.4", "198.51.100.4", "", 0), ss))).run {
+        Engine(s, links = ssLink).run {
             for (dest in listOf("example.org", "203.0.113.5")) { assertEquals("r-ss", go(dest)); assertEquals("reject", go(dest, network = "udp", port = 444)) }
         }
     }
@@ -513,5 +525,148 @@ class RulesTest {
         assertEquals(1, same.restored(same.saved(), keepAs = "Old").lists.size)
         fun many(id: String) = base.copy(lists = List(Lists.MAX / 2 + 1) { RuleList("$id$it", "L", "") })
         assertNull(many("a").restoredFrom(many("b"), "Old", 0)); assertNotNull(many("a").restoredFrom(many("b"), null, 0))
+    }
+
+    // ---- the restore check ----
+
+    private fun said(here: Setup, next: Setup) = RestoreTraffic.notes(here, next, files = { files })
+    /** What the lists of [s] hold, as the check reads them. */
+    private fun contents(s: Setup) = { digest: String -> ListTerms.of(files.read(s.lists.first { it.digest == digest })!!)?.let { RestoreTraffic.Contents(digest, it) } }
+
+    /** The check walks the compiled rules by itself: whoever asks for whatever, it finds what [RoutingProbe] does. */
+    @Test fun theRestoreCheckFollowsTheRulesAsTheEngineDoes() {
+        val all = list("all", listOf("example.org", ".kids.example"), listOf("203.0.113.0/24", "192.168.0.0/16"))
+        val one = list("one", listOf("www.example.org"), listOf("203.0.113.7/32"))
+        val words = worded("words", """{"domain":["one.example"],"domain_keyword":["track"]}""")
+        val sites = base.copy(sites = mapOf("ok.example.org" to "it", "ads.example" to BLOCK))
+        val filtered = Prefs(filter = Filter("quad9", routes = true, direct = true))
+        for (s in listOf(
+            sites.with(null to BLOCK, one to BLOCK, all to "us", words to DIRECT), sites.with(words to "us", all to "it", null to BLOCK, one to DIRECT), sites.with(one to "gone", words to BLOCK, all to DIRECT),
+            sites.copy(defaultRoute = DIRECT).with(one to "us", all to BLOCK, words to "it"), base.copy(apps = emptyMap(), prefs = filtered).with(one to DIRECT, null to BLOCK, all to "us"),
+            base.copy(defaultRoute = DIRECT, prefs = filtered.copy(lan = false)).with(all to DIRECT, words to "us"),
+            base.copy(routes = listOf(Route("ss", ss = ss)), defaultRoute = DIRECT, apps = emptyMap()).with(one to DIRECT, all to "ss"),
+        )) {
+            val engine = Engine(s, links = ssLink.takeIf { s.route("ss") != null })
+            val config = RestoreTraffic.compile(s, { emptySet() }, contents = contents(s))!!
+            assertTrue(config.known)
+            fun exit(o: RestoreTraffic.Outcome) = if (o.exit == RestoreTraffic.HELD || o.exit == RestoreTraffic.TCP_ONLY) RestoreTraffic.REJECT else o.exit
+            for (app in listOf("com.a", "com.b", "com.c", "")) {
+                val pkgs = setOf(app) - ""
+                val why = "${s.listRoutes} ${s.defaultRoute} $app"
+                val names = listOf("example.org", "www.example.org", "ok.example.org", "a.kids.example", "kids.example", "ads.example", "one.example", "tracker.example", "other.example")
+                for ((net, port) in listOf("tcp" to 443, "udp" to 444, UDP443 to 443)) {
+                    for (ip in listOf("203.0.113.5", "203.0.113.7", "198.51.100.7", "192.168.1.20"))
+                        assertEquals("$why $ip $net", engine.go(ip, app, network = if (net == "tcp") net else "udp", port = port), exit(RestoreTraffic.connect(config, pkgs, null, ip, net)!!))
+                    // The address a name turns out to have is in a list too, which decides nothing.
+                    for (name in names)
+                        assertEquals("$why $name $net", engine.go(name, app, network = if (net == "tcp") net else "udp", port = port), exit(RestoreTraffic.connect(config, pkgs, name, "203.0.113.7", net)!!))
+                }
+                for (name in names) for (type in types)
+                    assertEquals("$why $name $type", engine.ask(name, type, app), RestoreTraffic.lookup(config, pkgs, name, type)!!.let { it.tag ?: exit(it.out) })
+            }
+        }
+    }
+
+    /** What gets weaker for what a list holds is said once, under the list, for its names and its addresses alike. */
+    @Test fun aRestoreSaysWhatGetsWeakerForAList() {
+        val direct = base.copy(defaultRoute = DIRECT)
+        val k = OwnServer("k", wg = WgConf.parse(CompilerTest.FRITZ, "Box").withoutSecrets(), keyless = true)
+        val waiting = base.copy(routes = base.routes + Route("k1", wg = k.wg, own = "k", keyless = true), servers = listOf(k))
+        val tcp = base.copy(routes = base.routes + Route("ss", ss = ss))
+        for (l in listOf(list("names", listOf("example.org")), list("ips", ips = listOf("198.51.100.0/24")), list("both", listOf("example.org"), listOf("198.51.100.0/24")))) {
+            for (to in listOf("us", DIRECT, BLOCK)) assertEquals(emptyList<String>(), base.with(null to BLOCK, l to to).let { said(it, it) })
+            assertEquals(emptyList<String>(), said(base.with(l to DIRECT), base.with(l to "us")) + said(base, base.with(l to BLOCK)))
+            assertEquals(l.id, listOf("1 list goes from a VPN route to Direct."), said(base.with(l to "us"), base.with(l to DIRECT)))
+            assertEquals(l.id, listOf("1 list that is blocked now won't be."), said(base.with(l to BLOCK), base))
+            assertEquals(l.id, listOf("1 list that is blocked now goes Direct."), said(direct.with(l to BLOCK), direct))
+            assertEquals(l.id, listOf("1 list that can't connect now, because its route waits for a server's config, goes out without it."), said(waiting.with(l to "k1"), waiting))
+            assertEquals(l.id, listOf("1 list sends UDP traffic through a VPN route, where it is refused now."), said(tcp.with(l to "ss"), tcp.with(l to "us")))
+        }
+    }
+
+    /** The first rule that holds a name decides, so another order is another route. A website typed by hand comes before them all. */
+    @Test fun aRestoreFollowsTheOrderOfTheRules() {
+        val site = list("site", listOf("example.org")); val ending = list("ending", listOf("org"))
+        assertEquals(listOf("1 list goes from a VPN route to Direct."), said(base.with(site to "us", ending to DIRECT), base.with(ending to DIRECT, site to "us")))
+        assertEquals("it decided nothing", emptyList<String>(), said(base.with(ending to DIRECT, site to "us"), base.with(ending to DIRECT)))
+        // Both hold the name, only one of them what is under it.
+        val exact = worded("exact", """{"domain":["example.org"]}""")
+        assertEquals(listOf("1 list that is blocked now won't be."), said(base.with(exact to "us", site to BLOCK), base.with(exact to "us")))
+        val typed = base.copy(sites = mapOf("example.org" to "it"))
+        assertEquals(emptyList<String>(), said(typed.with(site to "us"), typed.with(site to DIRECT)))
+        assertEquals(listOf("1 website goes from a VPN route to Direct."), said(typed.with(site to DIRECT), base.with(site to DIRECT)))
+    }
+
+    @Test fun aRestoreSaysWhenQuicIsNoLongerRefused() {
+        val direct = base.copy(defaultRoute = DIRECT)
+        assertEquals(listOf("QUIC (UDP to port 443) is no longer refused."), said(base.with(null to BLOCK), base))
+        assertEquals(listOf("QUIC (UDP to port 443) is no longer refused and goes Direct."), said(direct.with(null to BLOCK), direct))
+        assertEquals(emptyList<String>(), said(base, base.with(null to BLOCK)))
+    }
+
+    @Test fun aRestoreComparesListsInSavedProfilesAndOnTailnetExits() {
+        val l = list("l", listOf("example.org"))
+        fun trip(to: String) = base.copy(lists = listOf(l), profiles = listOf(Profile("Trip", "nl", rules = listOf(ListRule("l", to)))))
+        assertEquals(listOf("When you switch to the profile Trip, compared with Trip now:", "1 list goes from a VPN route to Direct."), said(trip("us"), trip(DIRECT)))
+        fun exit(r: Route) = base.copy(routes = base.routes + r).with(l to r.id)
+        assertEquals("1 list exits through another Tailscale device: box instead of nas.",
+            said(exit(Route("t", tsExit = "100.101.102.103", tsName = "nas")), exit(Route("u", tsExit = "100.101.102.104", tsName = "box"))).single { "device" in it })
+    }
+
+    /** A hosts file may name "local", and a list of bad sites hosts under ts.net: with neither network in use these are the list's. */
+    @Test fun aListsNamesAreNotTakenForYourNetworks() {
+        val s = base.copy(prefs = Prefs(lan = false))
+        for (name in listOf("local", "host.tail1234.ts.net")) assertEquals(name, listOf("1 list that is blocked now won't be."), said(s.with(list("l", listOf(name)) to BLOCK), s))
+    }
+
+    /** Nothing is called unchanged that couldn't be compared, and a list the restore brings without its contents is off until it has them. */
+    @Test fun aRestoreSaysWhichListsItCantCompare() {
+        assertEquals(listOf(RestoreTraffic.UNKNOWN), said(base.with(described("lost", text(listOf("example.org"))) to BLOCK), base))
+        val (one, two, own) = listOf("one", "two", "own").map { described(it, text(listOf("$it.example"))) }
+        fun far(l: RuleList) = l.copy(url = "https://lists.example/${l.id}")
+        val next = base.with(far(one) to "us", far(two) to BLOCK, own to DIRECT)
+        for (here in listOf(base, newSetup())) assertEquals(listOf("2 lists need downloading before they work. Their rules are off until then.",
+            "1 list isn't in this backup. Add what it holds again, then turn its rules on."), said(here, next))
+        assertEquals(listOf("1 list needs downloading before it works. Its rules are off until then."), said(base, base.with(far(one) to "us")))
+    }
+
+    /** Patterns are the engine's to run. What goes by them is compared as one, and where they may meet another rule than before, the sheet says it didn't look. */
+    @Test fun aRestoreSaysWhatItDidNotCheckOfPatterns() {
+        // The first is Go's way to write a group: run here, it would fail.
+        for (rule in listOf("""{"domain_regex":["(?P<x>ads)"]}""", """{"domain_keyword":["tracker"]}""")) {
+            val l = worded("l", rule); val s = base.with(l to BLOCK)
+            assertEquals(listOf("1 list that is blocked now won't be.", RestoreTraffic.LOOSE), said(s, base))
+            assertEquals(listOf("1 list goes from a VPN route to Direct."), said(base.with(l to "us"), base.with(l to DIRECT)))
+            // One of its names may be under a new website, or in the local network.
+            assertEquals(listOf(RestoreTraffic.LOOSE), said(s, s.copy(sites = mapOf("example.org" to "us"))))
+            assertTrue(RestoreTraffic.LOOSE in said(s.copy(prefs = Prefs(lan = false)), s))
+        }
+    }
+
+    /** A list as large as the usual ones is compared in full. What the budget can't pay for is said, never called unchanged. */
+    @Test fun aLargeListIsComparedInFull() {
+        val s = base.with(list("l", List(100_000) { "name-$it.example.org" }, List(10_000) { "20.${it / 128}.${it % 128 * 2}.0/24" }) to BLOCK)
+        val t = System.nanoTime()
+        assertEquals(listOf("1 list that is blocked now won't be."), said(s, base))
+        println("RESTORE-CHECK a list of 110000: ${(System.nanoTime() - t) / 1_000_000} ms")
+        assertEquals(listOf(RestoreTraffic.CUT), RestoreTraffic.check(s, base, budget = RestoreTraffic.Budget(1000), files = { files }).map { it.text })
+    }
+
+    /** What the rules for lists add to a config is in the estimate made before it is built. */
+    @Test fun theRestoreCheckKnowsWhatListsCost() {
+        fun entries(x: JsonElement): Int = when (x) { is JsonArray -> x.sumOf(::entries); is JsonObject -> x.values.sumOf(::entries); else -> 1 }
+        val home = Home(wg = WgConf.parse(CompilerTest.FRITZ, "Home"), pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi"))
+        val s = base.copy(home = home, prefs = Prefs(filter = Filter(Filters.OWN, "192.168.178.53", routes = true)), sites = List(20) { "site$it.example" to "it" }.toMap())
+            .with(*List(Lists.MAX_ON) { list("l$it", listOf("name$it.example"), listOf("203.0.113.$it/32")) to "us" }.toTypedArray())
+        val config = RestoreTraffic.compile(s, { emptySet() }, contents = contents(s))!!
+        assertTrue(RestoreTraffic.size(s) >= config.rules.sumOf(::entries) + config.dnsRules.sumOf(::entries))
+    }
+
+    /** The apps page shows where ordinary traffic goes, and reads no list for that. */
+    @Test fun theAppPreviewReadsNoLists() {
+        val s = base.with(null to BLOCK, described("l", text(listOf("example.org"), listOf("203.0.113.0/24"))) to BLOCK) // its files aren't there
+        val i = Compiler.Input(s, s.routes.associate { it.id to wg(it.id) }, "app.unbraid", false, "", "")
+        val path = RestoreTraffic.preview(Compiler.compile(i), i, Compiler.shared(s, i.links), setOf("com.c"), false)!!
+        assertEquals(RestoreTraffic.AppRule.Default to "nl", path.rule to path.route); assertFalse(path.blocked)
     }
 }
