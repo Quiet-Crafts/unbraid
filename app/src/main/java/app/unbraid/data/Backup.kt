@@ -1,6 +1,7 @@
 @file:OptIn(app.unbraid.data.SavedSites::class)
 package app.unbraid.data
 
+import app.unbraid.Unbraid
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -37,7 +38,7 @@ object Backup {
     private const val SUM = 32
     private const val TAG = 16
     private val HEAD = MAGIC.size + 5 + SALT + NONCE + CHECK + 4
-    /** No setup comes near this (20 profiles of [Sites.MAX] long website names are about 4.7 MB); a larger file is refused before it is read whole. */
+    /** No setup comes near this (20 profiles of [Sites.MAX] long website names are about 4.7 MB, beside them what [Lists.BACKUP] allows); a larger file is refused before it is read whole. */
     const val MAX = 8 shl 20
     /** The most app choices a setup may hold for the restore sheet to check it in full; a backup with more still opens. */
     const val MAX_APPS = 5000
@@ -335,7 +336,8 @@ object Backup {
      * What a backup of [s] holds: routes, app choices, favourites, profiles, own servers, the home WireGuard peer,
      * preferences, the profiles set for a Wi-Fi name and provider page settings. Never sign-ins (they live outside [Setup]), nor anything of Tailscale
      * (its auth key, server and subnets belong to this phone's sign-in), nor the statistics consent. Without [keys], own
-     * servers and the routes through them keep only what isn't secret ([withoutSecrets]), and the home peer is left out.
+     * servers and the routes through them keep only what isn't secret ([withoutSecrets]), and the home peer is left out, as
+     * is a list's address that may hold a key ([RuleList.secret]).
      */
     fun contents(s: Setup, keys: Boolean = true): Setup {
         val clean = s.tidyAppSigners().trimmedServerNames()
@@ -344,7 +346,8 @@ object Backup {
             waiting = emptySet(), waitingUntil = 0, waitingEach = emptyMap(), version = VERSION, testing = emptySet())
         if (keys) return if (c.routes.any { it.socks5 != null && c.servers.none { sv -> sv.id == it.own } }) linked(c, localOnly = true) else c
         val linked = linked(c)
-        return linked.copy(home = Home(), subscriptions = linked.subscriptions.map { it.copy(url = null, auto = false) }, servers = linked.servers.map { it.withoutSecrets() }, routes = linked.routes.map { it.withoutSecrets() })
+        return linked.copy(home = Home(), subscriptions = linked.subscriptions.map { it.copy(url = null, auto = false) }, servers = linked.servers.map { it.withoutSecrets() }, routes = linked.routes.map { it.withoutSecrets() },
+            lists = linked.lists.map { if (it.secret) it.copy(url = null) else it })
     }
 
     /** [s] with imported non-Tailscale routes tied to own servers (only SOCKS5 routes if [localOnly]). */
@@ -360,11 +363,20 @@ object Backup {
         return s.copy(routes = routes, servers = servers)
     }
 
-    /** Whether [s] holds anything [contents] leaves out without keys: own servers, imported routes or a home peer. */
-    fun hasSecrets(s: Setup) = s.subscriptions.any { it.url != null } || s.servers.isNotEmpty() || s.home.wg != null || s.routes.any { it.imported && !it.meshExit }
+    /** Whether [s] holds anything [contents] leaves out without keys: own servers, imported routes, a home peer, or a subscription's or list's address. */
+    fun hasSecrets(s: Setup) = s.subscriptions.any { it.url != null } || s.servers.isNotEmpty() || s.home.wg != null || s.routes.any { it.imported && !it.meshExit } || s.lists.any { it.secret }
 
-    fun export(s: Setup, app: String, now: Long, keys: Boolean = true): ByteArray {
-        val setup = contents(s, keys).stamped
+    /** What the lists of [s] that have no address to come from again hold, read from [files]: as many of them as fit ([Lists.BACKUP]). */
+    private fun withTexts(s: Setup, files: () -> ListFiles): Setup {
+        var room = Lists.BACKUP
+        return s.copy(lists = s.lists.map { l ->
+            if (l.url != null) l
+            else l.copy(text = (l.text ?: files().read(l))?.takeIf { it.bytes <= room && ListTerms.of(it) != null }?.also { room -= it.bytes })
+        })
+    }
+
+    fun export(s: Setup, app: String, now: Long, keys: Boolean = true, files: () -> ListFiles = { Unbraid.store.lists }): ByteArray {
+        val setup = withTexts(contents(s, keys).stamped, files)
         val compact = setup.servers.any { it.keyless && it.wg != null } || setup.routes.any { it.keyless && it.wg != null }
         val saved = if (!compact) setup else setup.copy(
             servers = setup.servers.map { if (it.keyless && it.wg != null) it.copy(wg = null, wgIdentity = it.wg.identity()) else it },
@@ -407,6 +419,7 @@ object Backup {
         if (setup.hasFormat20Links) need(setup.version >= 20, "server link settings need the newer setup format")
         if (setup.hasHysteriaOrAnyTls) need(setup.version >= 17, "Hysteria2 and AnyTLS need the newer setup format")
         if (setup.hasWholeEnding) need(setup.version >= 18, "a rule for a whole ending needs the newer setup format")
+        if (setup.hasLists) need(setup.version >= 19, "lists of names and addresses need the newer setup format")
         if (setup.routes.any { it.spare != null }) need(setup.version >= 16, "a spare server needs the newer setup format")
         if (netbird(setup)) need(setup.version >= 13, "NetBird needs the newer setup format")
         if (setup.servers.any { it.relay != null } || setup.routes.any { it.relay != null }) {
@@ -421,9 +434,19 @@ object Backup {
             need(setup.servers.none { it.socks5 != null && !it.keyless } && setup.routes.none { it.socks5 != null && !it.keyless },
                 "a backup without keys holds a local proxy config")
         }
-        val checked = valid(shown(named(setup.migrated())))
+        val checked = valid(held(shown(named(setup.migrated()))))
         return c.copy(app = c.app.takeIf { APP_VERSION.matches(it) }.orEmpty(), setup =
             if (c.format == CONTENTS) checkLegacyWgFields(checked, text) else checked)
+    }
+
+    /** [s] with each list that brings what it holds described by that, whatever the file says about it. */
+    private fun held(s: Setup): Setup {
+        need(s.lists.sumOf { it.text?.bytes ?: 0 } <= Lists.BACKUP, "its lists are larger than unbraid saves")
+        return s.copy(lists = s.lists.map { l ->
+            val text = l.text ?: return@map l
+            val terms = ListTerms.of(text) ?: bad("a list of names and addresses is damaged")
+            l.copy(digest = text.digest, names = terms.names, addresses = terms.ranges.size, wide = terms.wide)
+        })
     }
 
     /** The characters people see that a text from a file that is only shown keeps: no place or server a provider lists comes near it. */
@@ -432,7 +455,7 @@ object Backup {
     /**
      * [s] with every text from a file that is only shown cleaned ([safe], at most [SHOWN]), so the app, its widgets and
      * its notification never show what an older version let through: a pinned server's city and country, Tailscale
-     * and NetBird nodes' names. Texts that pick or match something stay exactly as the file has them, whatever a provider's list
+     * and NetBird nodes' names, the lists' names. Texts that pick or match something stay exactly as the file has them, whatever a provider's list
      * holds: a place's country, code and city and a pin's name (a location's identity, its favourite and its provider's
      * lookup), own servers' names (a server saved without keys gets its config back by its name), a pin's host, region,
      * group and the Tailscale address. The two that also go into a provider's or the speed test's request are kept only
@@ -441,7 +464,7 @@ object Backup {
      */
     /** Letters, digits and the dots shown for a country without a code: nothing a request could read as its own. */
     private val CODE = Regex("[\\p{L}\\p{N}·]{0,3}")
-    fun shown(s: Setup) = s.copy(routes = s.routes.map(::shown), favorites = s.favorites.map(::shown))
+    fun shown(s: Setup) = s.copy(routes = s.routes.map(::shown), favorites = s.favorites.map(::shown), lists = s.lists.map { it.copy(name = safe(it.name, SHOWN)) })
     fun shown(r: Route) = r.copy(loc = shown(r.loc), tsName = r.tsName?.let { safe(it, SHOWN) },
         // A NetBird route without a name shows its network ID, which only refuses control characters: named by it, cleaned.
         nbName = (r.nbName ?: r.nbExit)?.let { safe(it, SHOWN) })
@@ -508,6 +531,11 @@ object Backup {
     private val LABEL = Regex("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
     private fun savedSite(k: String) = Sites.clean(k) == k || k.split('.').let { l -> k.length <= 253 && l.all(LABEL::matches) && !l.last().all(Char::isDigit) }
 
+    private val DIGEST = Regex("([0-9a-f]{64})?")
+    /** A list as unbraid keeps it. Where it comes from, as long an address as a download takes, is only asked for with the user's consent, and checked again then. */
+    private fun listed(l: RuleList) = ID.matches(l.id) && l.id != UDP443 && DIGEST.matches(l.digest) && l.names in 0..Lists.MAX_TERMS && l.addresses in 0..Lists.MAX_TERMS && l.wide in 0..l.names &&
+        listOfNotNull(l.url, l.ref).all { it.length <= 8192 && it.none(Char::isISOControl) } && (l.url == null || l.url.startsWith("https://", ignoreCase = true))
+
     /**
      * [s] if every part of it is as unbraid itself would save it: own servers pass the same checks as an import, every
      * reference names something that exists, profiles follow their rules, and the engine can build it. Throws [Failed].
@@ -567,6 +595,12 @@ object Backup {
         }
         need(validPins(s.appSigners, s.apps) && s.profiles.all { validPins(it.appSigners, it.apps) }, "an app signing identity is damaged")
         need(sites(s.sites), "a website's route is damaged")
+        val listIds = s.lists.mapTo(HashSet()) { it.id }
+        need(s.lists.all(::listed) && listIds.size == s.lists.size, "a list of names and addresses is damaged")
+        // A list stands once in a profile, and UDP to port 443 can only be blocked.
+        val rules = { p: Profile -> p.rules.map { it.list }.toSet().size == p.rules.size && p.rules.all { ok(it.to) && if (it.list == UDP443) it.to == BLOCK else it.list in listIds } }
+        need((s.profiles + s.live).all(rules), "a rule for a list of names and addresses is damaged")
+        need(Lists.tooMany(s) == null, "it holds more lists or rules than unbraid keeps")
         need(s.onNet.all { (kind, name) -> kind in NET_KINDS && s.profiles.any { it.name == name } }, "a profile to switch to isn't there")
         // A Wi-Fi name is checked by the one rule a name has to pass, never shown in the reason: it is this phone's surroundings.
         need(s.onWifi.size <= MAX_WIFI_RULES, "it holds more Wi-Fi names than unbraid keeps")
@@ -587,8 +621,10 @@ object Backup {
             val p = app.unbraid.vpn.LinkPicker.pick(v, emptyMap(), null, emptyMap(), emptyMap(), emptyMap(), offline = true) { Providers.get(it) }
             app.unbraid.vpn.Compiler.compile(app.unbraid.vpn.Compiler.Input(v, p.links, "app.unbraid", false, "", "", blocked = p.blocked.keys))
         }.onFailure { bad("${name?.let { "profile $it" } ?: "its setup"} can't run (${it.message ?: "unknown reason"})") }
-        // A route copied from an own server that is gone keeps its config, no longer tied to it.
-        return s.copy(routes = s.routes.map { r -> if (r.own != null && s.servers.none { it.id == r.own }) r.copy(own = null) else r })
+        // A route copied from an own server that is gone keeps its config, no longer tied to it. A list whose updates went
+        // through a route that is gone waits for another, as when that route is removed.
+        return s.copy(routes = s.routes.map { r -> if (r.own != null && s.servers.none { it.id == r.own }) r.copy(own = null) else r },
+            lists = s.lists.map { if (it.via == null || it.via in routeIds) it else it.copy(via = null) })
     }
 
     /**
@@ -804,9 +840,11 @@ internal fun Setup.clearAppWait(name: String?, pkg: String): Setup {
 /**
  * This phone's setup replaced by backup [b] ([Backup.valid]). Tailscale and the statistics consent stay as they are
  * here. Apps in it wait for [WAIT_MS] to be installed. With [keepAs] (and something set up here), the setup in use is
- * kept as a profile of that name (or that name and a number), with its routes and own servers: a route or server
+ * kept as a profile of that name (or that name and a number), with its routes, own servers and lists: one
  * whose name the backup uses for something else gets a new one. Null when there is no room for that profile, or the two
- * together hold more routes or own servers than a setup may ([Backup.MAX_EACH]).
+ * together hold more routes, own servers ([Backup.MAX_EACH]) or lists ([Lists.tooMany]) than a setup may. The lists
+ * still carry what the backup holds of them ([RuleList.text]), and every rule is as it was saved: [Store.restore] writes
+ * the files and turns off the rules whose list isn't on this phone then ([waitingFor]).
  */
 fun Setup.restoredFrom(backup: Setup, keepAs: String?, now: Long, keys: Boolean = true, installedAt: (String) -> Long? = { null }): Setup? =
     restoredWithInstalls(backup, keepAs, now, keys) { pkg -> installedAt(pkg)?.let { InstallState.Present(it) } ?: InstallState.Absent }
@@ -825,6 +863,12 @@ private fun Setup.mergeBackup(source: Setup, keepAs: String?, now: Long, keys: B
     val backup = source.copy(
         servers = source.servers.map { s -> s.socks5?.let { s.copy(socks5 = it.copy(needsConfirmation = true, allowUdp = false)) } ?: s },
         routes = source.routes.map { r -> r.socks5?.let { r.copy(socks5 = it.copy(needsConfirmation = true, allowUdp = false)) } ?: r },
+        // Nor does it make this phone connect by itself to an address it didn't already. One left out as it may hold a key
+        // ([RuleList.secret]) comes back from this phone's own list.
+        lists = source.lists.map { l ->
+            val url = l.url ?: lists.firstOrNull { !keys && it.id == l.id && it.secret }?.url
+            l.copy(url = url, auto = l.auto && lists.any { it.auto && it.url == url })
+        },
     )
     // A compact WireGuard label cannot establish which tunnel settings to use. Older files carry the
     // settings on both the server and its route copies. Only a consistent, exact local match can refill them.
@@ -859,10 +903,11 @@ private fun Setup.mergeBackup(source: Setup, keepAs: String?, now: Long, keys: B
     // A choice whose route is gone is blocked here; dropping it would send it to the kept default, maybe Direct.
     val apps = apps.mapValues { if (ok(it.value)) it.value else BLOCK }
     val sites = sites.mapValues { if (ok(it.value)) it.value else BLOCK }
+    val rules = rules.map { if (ok(it.to)) it else it.copy(to = BLOCK) }
     // Without profiles every route here shows, those no app uses too: all of them are kept, as saving a first profile does.
-    val listed = if (profiles.isEmpty()) (added + (routes.map { it.id } - (setOf(defaultRoute) + apps.values + sites.values + added))).distinct() else added
+    val listed = if (profiles.isEmpty()) (added + (routes.map { it.id } - (setOf(defaultRoute) + apps.values + sites.values + rules.map { it.to } + added))).distinct() else added
     // A kept route's Via entry is kept with it, entries first: a Via route then points at the entry's id as kept.
-    val used = (setOf(defaultRoute) + apps.values + sites.values + listed).mapNotNull(::route)
+    val used = (setOf(defaultRoute) + apps.values + sites.values + rules.map { it.to } + listed).mapNotNull(::route)
         .let { u -> (u + u.mapNotNull { route(it.via) }).distinct().sortedBy { it.via != null } }
     val subIds = r.subscriptions.mapTo(mutableSetOf()) { it.id }
     val subs = subscriptions.associateWith { sub ->
@@ -901,16 +946,27 @@ private fun Setup.mergeBackup(source: Setup, keepAs: String?, now: Long, keys: B
     if (Backup.contents(r.copy(routes = r.routes + addRoutes, servers = r.servers + addServers), keys = false).let { it.routes.size > Backup.MAX_EACH || it.servers.size > Backup.MAX_EACH }) return null
     if (pins.isNotEmpty()) r = r.copy(routes = r.routes.map { x -> pins[x.id]?.let { x.copy(loc = it) } ?: x })
     val m = { id: String -> rt[id] ?: id }
+    // Every list here stays too, one no rule goes by included.
+    val listIds = r.lists.mapTo(HashSet()) { it.id }
+    val ls = HashMap<String, String>()
+    val addLists = lists.mapNotNull { l ->
+        val there = r.lists.firstOrNull { it.id == l.id }
+        if (there != null && there.digest == l.digest && there.url == l.url) return@mapNotNull null
+        val id = if (there == null) l.id else fresh("l", listIds)
+        ls[l.id] = id; listIds += id; l.copy(id = id, via = l.via?.let(rt::get))
+    }
     // The first profile: every route shown until now stays listed, as when the first profile is saved ([Setup.saveAs]).
-    if (r.profiles.isEmpty()) r = r.copy(added = (r.added + (r.routes.map { it.id } - (setOf(r.defaultRoute) + r.apps.values + r.sites.values + r.added))).distinct())
-    val kept = Profile(name, if (ok(defaultRoute) && defaultRoute.isNotEmpty()) m(defaultRoute) else "", apps.mapValues { m(it.value) }, listed.filter(ok).map(m), sites.mapValues { m(it.value) }, appSigners.filterKeys { it in apps })
+    if (r.profiles.isEmpty()) r = r.copy(added = (r.added + (r.routes.map { it.id } - (setOf(r.defaultRoute) + r.apps.values + r.sites.values + r.rules.map { it.to } + r.added))).distinct())
+    val kept = Profile(name, if (ok(defaultRoute) && defaultRoute.isNotEmpty()) m(defaultRoute) else "", apps.mapValues { m(it.value) }, listed.filter(ok).map(m), sites.mapValues { m(it.value) }, appSigners.filterKeys { it in apps },
+        rules = rules.map { it.copy(list = ls[it.list] ?: it.list, to = m(it.to)) })
     // The old profile keeps its own cutoff even when the new backup names the same package, route and signer.
     val prior = PendingProfile(kept, pending(live).due.filterKeys { it in apps })
     val keptSubs = subs.mapNotNull { (sub, id) ->
         if (r.subscriptions.any { it.id == id }) null else sub.via?.let(rt::get).let { via -> sub.copy(id = id, via = via, auto = sub.auto && via != null) }
     }
-    val merged = r.copy(routes = r.routes + addRoutes, servers = r.servers + addServers, subscriptions = r.subscriptions + keptSubs)
+    val merged = r.copy(routes = r.routes + addRoutes, servers = r.servers + addServers, subscriptions = r.subscriptions + keptSubs, lists = r.lists + addLists)
         .withWaits(r.pending(r.live), r.profiles.map(r::pending) + prior)
+    if (Lists.tooMany(merged) != null) return null
     // Kept, it must still fit a backup with keys: large OpenVPN configs of both setups together could pass the counts but not the size.
     if (runCatching { Backup.export(merged, "", now, true).size + 1024 > Backup.MAX }.getOrDefault(false)) return null
     return merged

@@ -5,7 +5,10 @@ import app.unbraid.data.Server
 import app.unbraid.data.Setup
 import app.unbraid.data.WgLink
 import app.unbraid.vpn.Compiler
+import java.io.File
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -16,6 +19,7 @@ import kotlinx.serialization.json.jsonPrimitive
  * rules (first match wins; the fields of one rule must all match, a name matches its `domain` or `domain_suffix`). An
  * address lookup answered with a stand-in address gives a connection that carries the name; one answered by another
  * resolver gives a plain address (the tailnet's, the local network's or a public one) and no name.
+ * A rule for a list of names or addresses is read with what the list's file holds in it, as the engine reads that file.
  * A rule with a field this reader doesn't know fails the test, so a new kind of rule can't be skipped by mistake.
  */
 object RoutingProbe {
@@ -27,27 +31,43 @@ object RoutingProbe {
         return apps.flatMap { app -> names.map { name -> "$app $name A=${lookup(dns, app, name, "A", trustedWifi = trustedWifi)} TXT=${lookup(dns, app, name, "TXT", trustedWifi = trustedWifi)} go=${connect(route, dns, app, name, trustedWifi = trustedWifi)}" } }
     }
 
-    /** The DNS and route sections of [s] compiled with the tailnet domain [tsSuffix], every exit a rule names checked to have its tunnel. */
-    fun compiled(s: Setup, tsSuffix: String?, blocked: Set<String> = emptySet(), given: Map<String, app.unbraid.data.Link>? = null): Pair<JsonObject, JsonObject> {
+    /** The DNS and route sections of [s] compiled with the tailnet domain [tsSuffix], every exit a rule names checked to have its tunnel. [lists]: where the lists' files are. */
+    fun compiled(s: Setup, tsSuffix: String?, blocked: Set<String> = emptySet(), given: Map<String, app.unbraid.data.Link>? = null, lists: app.unbraid.data.ListFiles? = null): Pair<JsonObject, JsonObject> {
         val links = given ?: s.routes.filter { it.tsExit == null }.associate { r -> Server("${r.id} #1", "${r.id}.nordvpn.com", "10.9.0.${r.id.hashCode() and 0x7f}", "5p4RkybdRU5uaDi90eu4KZPTFif0lKCg4Qp6t1c4F30=", 10).let { r.id to WgLink(it, Nord.peer(it, KEY)) } }
-        val c = Json.parseToJsonElement(Compiler.compile(Compiler.Input(s, links, "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", tsSuffix, blocked = blocked))).jsonObject
+        val c = Json.parseToJsonElement(Compiler.compile(Compiler.Input(s, links, "app.unbraid", false, "/tmp/ts", "/tmp/cache.db", tsSuffix, blocked = blocked, listDir = lists?.path.orEmpty()))).jsonObject
         val dns = c["dns"]!!.jsonObject
         val route = c["route"]!!.jsonObject
         // Every exit a rule names has its tunnel: the engine would refuse to start otherwise.
         val tags = listOf("endpoints", "outbounds").flatMap { k -> c[k]?.jsonArray.orEmpty().map { it.jsonObject.text("tag")!! } }.toSet()
         val named = route["rules"]!!.jsonArray.flatMap { r -> listOfNotNull(r.jsonObject.text("outbound")) + r.jsonObject["rules"]?.jsonArray.orEmpty().mapNotNull { it.jsonObject.text("outbound") } } + route.text("final")!!
         check(tags.containsAll(named)) { "Rules name exits without a tunnel: ${named - tags}" }
-        return dns to route
+        val sets = route["rule_set"]?.jsonArray.orEmpty().map { it.jsonObject }.associate { set ->
+            val from = if (set.text("type") == "inline") set else Json.parseToJsonElement(File(set.text("path")!!).readText()).jsonObject
+            set.text("tag")!! to from["rules"]!!.jsonArray.single().jsonObject
+        }
+        fun read(c: JsonObject) = JsonObject(c + ("rules" to spelled(c["rules"]!!, sets)))
+        return read(dns) to read(route)
+    }
+
+    /** Rules [e] with what a set of [sets] holds in place of its tag. */
+    private fun spelled(e: JsonElement, sets: Map<String, JsonObject>): JsonElement = when (e) {
+        is JsonArray -> JsonArray(e.map { spelled(it, sets) })
+        is JsonObject -> JsonObject(e.mapValues { spelled(it.value, sets) }).let { r ->
+            val held = r.list("rule_set")?.let { sets.getValue(it.single()) } ?: return@let r
+            check(r.keys.none { it in held }) { "A rule with a set and names or addresses of its own: $e" } // the engine takes either
+            JsonObject(r - "rule_set" + held)
+        }
+        else -> e
     }
 
     private fun JsonObject.list(k: String) = this[k]?.jsonArray?.map { it.jsonPrimitive.content }
     private fun JsonObject.text(k: String) = this[k]?.jsonPrimitive?.content
 
     private fun named(r: JsonObject, name: String?): Boolean? {
-        val exact = r.list("domain"); val suffix = r.list("domain_suffix"); val regex = r.list("domain_regex")
-        if (exact == null && suffix == null && regex == null) return null
+        val exact = r.list("domain"); val suffix = r.list("domain_suffix"); val regex = r.list("domain_regex"); val keyword = r.list("domain_keyword")
+        if (exact == null && suffix == null && regex == null && keyword == null) return null
         if (name == null) return false
-        return exact.orEmpty().any { it == name } || regex.orEmpty().any { Regex(it).containsMatchIn(name) } || suffix.orEmpty().any { if (it.startsWith(".")) name.endsWith(it) else name == it || name.endsWith(".$it") }
+        return exact.orEmpty().any { it == name } || keyword.orEmpty().any { it in name } || regex.orEmpty().any { Regex(it).containsMatchIn(name) } || suffix.orEmpty().any { if (it.startsWith(".")) name.endsWith(it) else name == it || name.endsWith(".$it") }
     }
 
     /**
@@ -76,7 +96,7 @@ object RoutingProbe {
                 val all = r["rules"]!!.jsonArray.map { match(it.jsonObject) }
                 return (if (r.text("mode") == "and") all.all { it } else all.any { it }) != (r.text("invert") == "true")
             }
-            val unknown = r.keys - setOf("domain", "domain_suffix", "domain_regex", "package_name", "package_name_regex", "invert", "inbound", "query_type",
+            val unknown = r.keys - setOf("domain", "domain_suffix", "domain_regex", "domain_keyword", "package_name", "package_name_regex", "invert", "inbound", "query_type",
                 "wifi_ssid", "server", "action", "rcode", "rewrite_ttl", "match_response", "ip_accept_any", "ip_cidr", "disable_cache", "disable_optimistic_cache")
             check(unknown.isEmpty()) { "DNS rule field the probe can't read: $unknown" }
             if (r.text("match_response") == "true" && (evaluated == null || evaluated == Answer.Timeout)) return r.text("invert") == "true"
@@ -145,31 +165,35 @@ object RoutingProbe {
      * [trustedWifi]: whether the phone is on a trusted Wi-Fi (matches `wifi_ssid` rules carrying [Compiler.TRUSTED_WIFI]).
      * A rule chosen by its own `ip_cidr` dials only the addresses it covers, as the engine is patched to
      * (tools/sing-box-address-rule-dials-its-addresses.patch); other rules dial all.
+     * [name] can also be an IPv4 address the app dials without a lookup. [network] and [port]: of the connection. [uid]: its
+     * Android user id, for the one a rule asks for (Android's own resolver, which has no app).
      */
     fun dial(route: JsonObject, dns: JsonObject, app: String, name: String, kept: String? = null, answer: List<String>? = null,
-        resolved: MutableList<String>? = null, down: Set<String> = emptySet(), trustedWifi: Boolean = false): Pair<String, List<String>> {
-        val a = kept ?: lookup(dns, app, name, "A", trustedWifi = trustedWifi)
+        resolved: MutableList<String>? = null, down: Set<String> = emptySet(), trustedWifi: Boolean = false,
+        network: String = "tcp", port: Int = 443, uid: Int? = null): Pair<String, List<String>> {
+        val dialled = name.takeIf { Compiler.ipv4(it) != null }
+        val a = dialled ?: kept ?: lookup(dns, app, name, "A", trustedWifi = trustedWifi)
         if (a == "reject" || a == "empty" || a == "nxdomain") return "none" to emptyList()
         // A stand-in address carries the name; any other answer is a plain address.
         var domain: String? = if (a == "fake") name else null
-        var ips = listOf(if (a == "fake") "198.18.0.5" else address(a, name))
+        var ips = listOf(dialled ?: if (a == "fake") "198.18.0.5" else address(a, name))
         fun match(r: JsonObject): Boolean {
             if (r.text("type") == "logical") {
                 val all = r["rules"]!!.jsonArray.map { match(it.jsonObject) }
                 return (if (r.text("mode") == "and") all.all { it } else all.any { it }) != (r["invert"]?.jsonPrimitive?.content == "true")
             }
-            val unknown = r.keys - setOf("domain", "domain_suffix", "package_name", "package_name_regex", "invert", "inbound", "auth_user", "user_id", "protocol", "port", "network", "ip_cidr", "wifi_ssid", "outbound", "action", "server", "no_drop", "strategy", "disable_optimistic_cache")
+            val unknown = r.keys - setOf("domain", "domain_suffix", "domain_regex", "domain_keyword", "package_name", "package_name_regex", "invert", "inbound", "auth_user", "user_id", "protocol", "port", "network", "ip_cidr", "wifi_ssid", "outbound", "action", "server", "no_drop", "strategy", "disable_optimistic_cache")
             check(unknown.isEmpty()) { "Route rule field the probe can't read: $unknown" }
             val checks = listOfNotNull(
                 named(r, domain),
                 r.list("package_name")?.contains(app),
                 r.list("package_name_regex")?.let { re -> app.isNotEmpty() && re.any { Regex(it).containsMatchIn(app) } },
-                r["user_id"]?.let { false }, // Android's own resolver, never an app: PrivateDnsTest walks it
+                r.text("user_id")?.let { it == "$uid" }, // Android's own resolver, never an app
                 r.list("inbound")?.contains("tun"),
                 r["auth_user"]?.let { false },
                 r["protocol"]?.let { false }, // TLS, not DNS
-                r["port"]?.jsonPrimitive?.content?.let { it == "443" },
-                r.text("network")?.let { it == "tcp" },
+                r.text("port")?.let { it == "$port" },
+                r["network"]?.let { if (it is JsonArray) r.list("network")!!.contains(network) else r.text("network") == network },
                 r.list("ip_cidr")?.let { c -> ips.any { ip -> c.any { inCidr(ip, it) } } },
                 r.list("wifi_ssid")?.let { trustedWifi && Compiler.TRUSTED_WIFI in it },
             )

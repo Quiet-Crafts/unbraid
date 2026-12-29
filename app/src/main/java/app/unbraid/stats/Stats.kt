@@ -10,8 +10,11 @@ import app.unbraid.Unbraid
 import app.unbraid.data.DIRECT
 import app.unbraid.data.DnsRule
 import app.unbraid.data.DnsRules
+import app.unbraid.data.ListRule
+import app.unbraid.data.Lists
 import app.unbraid.data.Sites
 import app.unbraid.data.Route
+import app.unbraid.data.RuleList
 import app.unbraid.data.Setup
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.LinkPicker
@@ -38,6 +41,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * Local traffic statistics. Off until the user agrees; then the engine's per-connection byte counts
  * are summed per hour, day, app and exit into an app-private SQLite file. Never uploaded. No destinations are kept,
  * but for a website the user gave a route of its own: its traffic is summed under that address, as the user wrote it.
+ * What goes by a list of names and addresses is summed under the list's name, not under the one it matched.
  *
  * One ordered worker thread owns all state and every write: engine callbacks, lifecycle (start, stop, delete) and
  * sessions are queued to it, so nothing needs a lock, and a callback from a stopped or deleted recording (an older
@@ -178,10 +182,13 @@ object Stats {
     }
 
     /** A real package name (not "?" or a bare uid). */
-    internal fun isPackage(pkg: String) = pkg != "?" && !pkg.startsWith("uid:") && !pkg.startsWith(SITE)
+    internal fun isPackage(pkg: String) = pkg != "?" && !pkg.startsWith("uid:") && !pkg.startsWith(SITE) && !pkg.startsWith(LIST)
 
     /** How a website with a route of its own is recorded in an app's place: this, then its address as the setup has it. */
     const val SITE = "site:"
+
+    /** The same for what goes by a list ([ListRule]): this, then the list's name. */
+    const val LIST = "list:"
 
     /** The row every uid-only app ("uid:N") is folded into. */
     const val OTHER = "uid:"
@@ -444,7 +451,9 @@ internal object Collector {
         /** The name the connection goes to, when the engine knows one. Only compared with the user's websites, never kept. */
         val host: String?,
         /** An address rule carried it (the home network or the LAN), not an app's or a website's route. */
-        val byAddress: Boolean = false)
+        val byAddress: Boolean = false,
+        /** The rule for a list that carried it, and the list. */
+        val listed: Pair<ListRule, RuleList>? = null)
 
     private var client: CommandClient? = null
     /** Every client's connect and disconnect, ordered on one thread ([ClientWorker]). */
@@ -542,7 +551,8 @@ internal object Collector {
 
     /** gomobile calls back on its own threads: copy the values out and queue them with this subscription's generation. */
     private class Handler(val gen: Int) : CommandClientHandler {
-        private val domains = engine.first.home.let { if (it.tailscale && it.netbird) Compiler.tsDomains(it, suffix) else emptyList() }
+        private val setup = engine.first
+        private val domains = setup.home.let { if (it.tailscale && it.netbird) Compiler.tsDomains(it, suffix) else emptyList() }
 
         override fun writeConnectionEvents(events: ConnectionEvents) {
             val list = ArrayList<Ev>()
@@ -558,7 +568,7 @@ internal object Collector {
                 list += Ev(e.type.toLong(), e.id, c?.let { x -> x.uplinkTotal to x.downlinkTotal }, e.uplinkDelta to e.downlinkDelta,
                     c?.processInfo?.userID ?: -1, tag, (c?.closedAt ?: 0) > 0, c?.createdAt ?: 0, c?.takeIf { it.inbound == Compiler.PROBE }?.user,
                     c?.processInfo?.packageNames()?.let { p -> buildList { while (p.hasNext()) add(p.next()) }.minOrNull() },
-                    host, byAddress)
+                    host, byAddress, Lists.ofRule(rule, setup))
             }
             val reset = events.reset
             Stats.post { if (gen == Stats.gen) { heard = System.currentTimeMillis(); retries = 0; apply(list, reset) } }
@@ -601,12 +611,13 @@ internal object Collector {
             // The setup and tailnet domain stay the same for this subscription.
             val applied = appliedSites ?: Sites.applied(setup, reported = suffix).also { appliedSites = it }
             // A connection to a website with a route of its own counts under that website, not under the app that opened it.
+            // One that went by a list counts under the list: the engine says which, after every website.
             val rule = if (e.probe != null) null else ruled(e.host, setup, suffix)
             val byRule = rule != null
             val site = if (e.probe != null) null else siteOf(e.host, applied.keys, byRule)
-            val app = if (e.probe != null) Stats.ctx.packageName else site?.let { Stats.SITE + it } ?: appOf(e).also(Stats::noteApp).pkg
+            val app = if (e.probe != null) Stats.ctx.packageName else site?.let { Stats.SITE + it } ?: e.listed?.let { (_, list) -> Stats.LIST + list.name } ?: appOf(e).also(Stats::noteApp).pkg
             val tested = if (e.probe != null) SpeedTest.exitOn(e.tag, engineNo, e.probe) else SpeedTest.nodeExitOn(e.tag, engineNo)
-            val exit = exitOf(e.tag, site?.let(applied::get) ?: setup.routeOf(app), rule, setup, tags, e.byAddress, tested)
+            val exit = exitOf(e.tag, site?.let(applied::get) ?: e.listed?.first?.to ?: setup.routeOf(app), rule, setup, tags, e.byAddress, tested)
             Conn(app, ids.getOrPut(exit) { Stats.note(exit, setup) }, servers[exit]?.name, 0, 0)
         }
         val replayed = HashSet<String>()

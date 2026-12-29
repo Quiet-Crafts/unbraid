@@ -31,8 +31,10 @@ data class WidgetRoute(val code: String, val name: String, val hue: Int, val app
     /** Failing because it has no tunnel at all: nothing could be checked. */
     val missing: Boolean = false,
     /** Listed in the live profile but not in use, even when the VPN is on. */
-    val savedOnly: Boolean = false) {
-    internal fun uses(short: Boolean = false) = if (savedOnly) "" else usesLabel(apps, sites, short)
+    val savedOnly: Boolean = false,
+    /** Lists a rule sends here: a count only, never a name. */
+    val lists: Int = 0) {
+    internal fun uses(short: Boolean = false) = if (savedOnly) "" else usesLabel(apps, sites, short, lists)
 
     /** What the dot alone says on the board, for a live VPN route with no failure. */
     internal val check get() = if (working) "Working" else "Not checked"
@@ -100,11 +102,12 @@ data class Glance(
     enum class Count { Good, Bad, Unknown }
 }
 
-/** What a route carries, in a widget's words: its apps, its websites, or both. */
-fun usesLabel(apps: Int, sites: Int, short: Boolean = false) = listOfNotNull(
-    (if (apps == 1) "1 app" else "$apps apps").takeIf { apps > 0 || sites == 0 },
+/** What a route carries, in a widget's words: its apps, its websites and its lists, those it has. */
+fun usesLabel(apps: Int, sites: Int, short: Boolean = false, lists: Int = 0) = listOfNotNull(
+    (if (apps == 1) "1 app" else "$apps apps").takeIf { apps > 0 || sites + lists == 0 },
     // A tile is narrow: with apps beside them, websites are "sites" there.
     (if (short && apps > 0) (if (sites == 1) "1 site" else "$sites sites") else if (sites == 1) "1 website" else "$sites websites").takeIf { sites > 0 },
+    (if (lists == 1) "1 list" else "$lists lists").takeIf { lists > 0 },
 ).joinToString(if (short) ", " else " · ")
 
 /**
@@ -144,24 +147,26 @@ fun glance(vpn: VpnState, setup: Setup, net: Long? = null, held: Boolean = false
     // Only websites whose rule applies count, as in the engine.
     val applied = app.unbraid.data.Sites.applied(setup, reported = vpn.tsSuffix)
     val active = setup.activeRoutes.map { it.id }.toSet()
+    val ruled = setup.rules.filter { it.on }.map { it.to }
     fun row(id: String): WidgetRoute? {
         val apps = setup.apps.count { it.value == id }
         val sites = applied.count { it.value == id }
-        val r = setup.route(id) ?: return if (id == DIRECT) WidgetRoute("", "Direct", 0, apps, direct = true, live = on, failing = false, sites = sites) else null
+        val lists = ruled.count { it == id }
+        val r = setup.route(id) ?: return if (id == DIRECT) WidgetRoute("", "Direct", 0, apps, direct = true, live = on, failing = false, sites = sites, lists = lists) else null
         // The name of an own server or a Tailscale device is the user's own: only its kind shows on a home screen.
         val name = if (r.imported) r.source else r.name
         if (id !in active) return WidgetRoute(r.code, name, r.hue, apps, direct = false, live = false, failing = false, savedOnly = true)
         val f = failing(id)
         val actual = if (on) setup.runningRoute(r, vpn.servers) else r
         return WidgetRoute(actual.code, if (actual === r) name else "Spare · ${actual.source}", r.hue, apps, direct = false,
-            live = on, failing = f, sites = sites, working = !f && working(r), missing = missing(id))
+            live = on, failing = f, sites = sites, working = !f && working(r), missing = missing(id), lists = lists)
     }
     val default = row(setup.defaultRoute)
     // A route is in use through its apps, through saved websites alone (applied or not), as another route's Via entry or
     // for a speed test: [Setup.activeRoutes] is all of them, and its tunnel is open either way. Direct is no route of it,
-    // but its apps and websites still get their row. Only the per-row website count is of applied ones.
+    // but its apps, websites and lists still get their row. Only the per-row website count is of applied ones.
     // Routes offers every saved route until there are profiles, then only the live profile's own.
-    @OptIn(app.unbraid.data.SavedSites::class) val others = (active + setup.apps.values + setup.sites.values + setup.offered(null).map { it.id } - setup.defaultRoute)
+    @OptIn(app.unbraid.data.SavedSites::class) val others = (active + setup.apps.values + setup.sites.values + ruled + setup.offered(null).map { it.id } - setup.defaultRoute)
         .mapNotNull(::row).sortedWith(compareBy({ !it.failing }, { it.direct }, { it.name.lowercase() }))
     val tunnels = (listOfNotNull(default) + others).filter { !it.direct && !it.savedOnly }
     val known = tunnels.filter { it.failing || it.working }

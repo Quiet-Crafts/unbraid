@@ -103,7 +103,7 @@ object FakePool {
         return Compiler.Input(setup, last.links - nbGone, last.selfPackage, blockNetwork, last.tsDir, last.cacheFile, if (move) last.tsSuffix else tsSuffix, probe,
             block ?: restoreBlock(last.fakeBlock, spent), last.blocked + nbGone, last.tsLoginPending && tsLoginPending, last.blockedKin + runCatching { kin(setup) }.getOrDefault(emptySet()), socksBridges = retainedBridges(last.socksBridges, socksBridges),
             tsName = last.tsName, taildrop = taildrop, inbound = inbound, // the name the restored engine ran with: the tailnet never sees it flip
-            nbNets = if (sameNb) nbNets else Compiler.NbNets(), dnsRoute = last.dnsRoute)
+            nbNets = if (sameNb) nbNets else Compiler.NbNets(), dnsRoute = last.dnsRoute, listDir = last.listDir)
     }
 
     /**
@@ -142,7 +142,7 @@ object FakePool {
     private fun blockRoutes(input: Compiler.Input, drop: Set<String>): Compiler.Input {
         if (drop.isEmpty()) return input
         return Compiler.Input(input.setup, input.links - drop, input.selfPackage, input.lockdown, input.tsDir, input.cacheFile,
-            input.tsSuffix, input.probe, input.fakeBlock, input.blocked + drop, input.tsLoginPending, input.blockedKin, input.socksBridges, tsName = input.tsName, taildrop = input.taildrop, taildropMinFree = input.taildropMinFree, inbound = input.inbound, nbNets = input.nbNets, dnsRoute = input.dnsRoute)
+            input.tsSuffix, input.probe, input.fakeBlock, input.blocked + drop, input.tsLoginPending, input.blockedKin, input.socksBridges, tsName = input.tsName, taildrop = input.taildrop, taildropMinFree = input.taildropMinFree, inbound = input.inbound, nbNets = input.nbNets, dnsRoute = input.dnsRoute, listDir = input.listDir)
     }
 
     /**
@@ -162,7 +162,7 @@ object FakePool {
             (!input.setup.prefs.netbirdDns || input.setup.home.nbDns == saved.home.nbDns && saved.prefs.netbirdDns)
         if (held && rules == running(input)) return input
         return Compiler.Input(input.setup.copy(prefs = input.setup.prefs.copy(dnsRules = rules, tailnetDns = false, netbirdDns = false)), input.links, input.selfPackage, input.lockdown, input.tsDir,
-            input.cacheFile, input.tsSuffix, input.probe, input.fakeBlock, input.blocked, input.tsLoginPending, input.blockedKin, input.socksBridges, tsName = input.tsName, taildrop = input.taildrop, taildropMinFree = input.taildropMinFree, inbound = input.inbound, nbNets = input.nbNets, dnsRoute = input.dnsRoute)
+            input.cacheFile, input.tsSuffix, input.probe, input.fakeBlock, input.blocked, input.tsLoginPending, input.blockedKin, input.socksBridges, tsName = input.tsName, taildrop = input.taildrop, taildropMinFree = input.taildropMinFree, inbound = input.inbound, nbNets = input.nbNets, dnsRoute = input.dnsRoute, listDir = input.listDir)
     }
 
     /** Whether [input] runs rules other than [ruled] would, a removed one too: a failed change then restarts on [ruled], once. */

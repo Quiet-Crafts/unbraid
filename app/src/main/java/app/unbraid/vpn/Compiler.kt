@@ -10,6 +10,8 @@ import app.unbraid.data.permitsApp
 import app.unbraid.data.Filters
 import app.unbraid.data.Home
 import app.unbraid.data.Link
+import app.unbraid.data.ListFiles
+import app.unbraid.data.Lists
 import app.unbraid.data.Manual
 import app.unbraid.data.OvpnLink
 import app.unbraid.data.OwnServer
@@ -23,9 +25,11 @@ import app.unbraid.data.NbLink
 import app.unbraid.data.validWgKey
 import app.unbraid.data.WgLink
 import app.unbraid.data.Route
+import app.unbraid.data.RuleList
 import app.unbraid.data.SavedSites
 import app.unbraid.data.Setup
 import app.unbraid.data.Sites
+import app.unbraid.data.UDP443
 import app.unbraid.data.WgConf
 import app.unbraid.data.WgPeer
 import java.security.MessageDigest
@@ -44,7 +48,7 @@ import kotlinx.serialization.json.putJsonObject
 /**
  * Turns a [Setup] into a sing-box config.
  *
- * Order of decisions for every connection: DNS → home networks → LAN → the website's route → the app's route → default route.
+ * Order of decisions for every connection: DNS → home networks → LAN → the website's route → the lists' routes, in their order → the app's route → default route.
  * Apps on Direct are excluded from the VPN at OS level, so they never see it; under system lockdown
  * (where Android would cut excluded apps off) they are routed through `direct` instead.
  */
@@ -66,6 +70,8 @@ object Compiler {
     /** The user id of Android's own resolver (AID_DNS), which no app can have. */
     private const val ANDROID_DNS = 1051
     const val NB_TAG = "home-nb"
+    /** The set of the websites typed by hand that the lists' lookup rules leave alone. */
+    private const val TYPED = "websites"
     /** Apps set to Direct that pass through unbraid for its filter, as one group of app rules. */
     private const val FILTERED = "direct+filter"
     private val LAN = listOf("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32")
@@ -146,13 +152,15 @@ object Compiler {
         val nbNets: NbNets = NbNets(),
         /** The route Android's own resolver moved to when the one it used stopped answering; it goes first while it can carry it ([phoneDns]). */
         val dnsRoute: String? = null,
+        /** Where the lists' files are ([ListFiles.path]). */
+        val listDir: String = "",
     ) {
         /** Keep exactly what ran for comparison and rollback, with the accepted key gone. */
         internal fun afterNbRegistration(account: String, key: String): Input {
             val accepted = setup.afterNbRegistration(account, key)
             if (accepted === setup) return this
             return Input(accepted, links, selfPackage, lockdown, tsDir, cacheFile, tsSuffix, probe, fakeBlock, blocked,
-                tsLoginPending, blockedKin, socksBridges, tsName, taildrop, taildropMinFree, inbound, tsLoginApp, nbNets, dnsRoute)
+                tsLoginPending, blockedKin, socksBridges, tsName, taildrop, taildropMinFree, inbound, tsLoginApp, nbNets, dnsRoute, listDir)
         }
 
         private val socksPolicy by lazy {
@@ -189,6 +197,7 @@ object Compiler {
                 "Confirm its proxy app in Settings, Providers & servers"
             runCatching(profile::checked).isFailure -> "Its proxy server settings are damaged"
             route.id in setup.sites.values -> "A proxy server can't be used for websites"
+            setup.rules.any { it.on && it.to == route.id } -> "A proxy server can't be used for lists"
             route.via != null -> "A proxy server can't use Via"
             !setup.outside(profile.packageName) -> "Set its proxy app to Direct, without the DNS filter"
             else -> null
@@ -289,9 +298,12 @@ object Compiler {
     /** The setup's default route names a route it no longer has: nothing starts, so no app ends up on the normal connection. */
     class MissingDefault : Fail(MISSING_DEFAULT)
 
-    /** Route ids that apps or websites are set to but the setup no longer has: their traffic is refused, never sent to the default. */
+    /** A rule is on whose list isn't all on this phone: nothing starts, as without it that traffic would go where the rule doesn't let it. */
+    class MissingList(list: RuleList?) : Fail(Lists.absent(list))
+
+    /** Route ids that apps, websites or rules are set to but the setup no longer has: their traffic is refused, never sent to the default. */
     @OptIn(SavedSites::class) // a website's rule is refused whether it applies or not
-    fun missing(s: Setup): Set<String> = (s.apps.values + s.sites.values).filterTo(HashSet()) { !builtIn(it) && s.route(it) == null }
+    fun missing(s: Setup): Set<String> = (s.apps.values + s.sites.values + s.rules.filter { it.on }.map { it.to }).filterTo(HashSet()) { !builtIn(it) && s.route(it) == null }
 
     /**
      * A config that refuses every app's connections and lookups ($APP itself stays outside the VPN, as always): what runs
@@ -534,6 +546,18 @@ object Compiler {
         }
         val runs = Sites.runs(Sites.applied(s, reported = i.tsSuffix))
         val sites = runs.map { (id, names) -> id to if (id == BLOCK) blockMatch(names) else match(names) }
+        // The rules that are on, each with its list; none for UDP to port 443.
+        val listed = s.rules.filter { it.on }.map { r ->
+            val list = s.lists.firstOrNull { it.id == r.list }
+            if (r.list != UDP443 && (list == null || list.names + list.addresses == 0)) throw MissingList(list)
+            r to list
+        }
+        val listNames = listed.mapNotNull { (r, l) -> l?.takeIf { it.names > 0 }?.let { r.to to obj("rule_set" to arr(Lists.tag(it.digest, names = true))) } }
+        // A website typed by hand wins over every list. The connections come to it first; a lookup is kept out of the lists by
+        // one shared set of these names, as thousands of them would otherwise stand in every list's rules.
+        val typed = if (listNames.isEmpty()) emptyList() else runs.filter { it.first != BLOCK }.flatMap { it.second }
+        fun untyped(names: JsonObject, vararg then: Pair<String, Any>) = if (typed.isEmpty()) JsonObject(names + obj(*then))
+            else obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(names, obj("rule_set" to arr(TYPED), "invert" to true))), *then)
         // The user's own rules, then the tailnet's ([DnsRules.all]): names ending in a rule's own names are answered by its
         // server through the tunnel it goes by ("ts" or "wg", the same tags the home routes use; a tailnet rule's Tailscale,
         // or the default route's tunnel for a server out on the internet), never through another one that happens to cover
@@ -558,8 +582,10 @@ object Compiler {
         val meshNames = listOfNotNull(nbNames?.to("dns-netbird"), obj("domain_suffix" to arr(*tsDomains.toTypedArray())).takeIf { homeTs && tsDomains.isNotEmpty() }?.to("dns-tailnet"))
             .let { l -> if (tsDomains.any { t -> nbDomains(s.home).any { Sites.under(t, it) } }) l.reversed() else l }
         val overlap = nbNets.own?.takeIf { homeTs && tsDomains.isNotEmpty() }
-        @OptIn(SavedSites::class) val retired = s.sites.filterValues { it != BLOCK }.keys
-            .flatMap { n -> answered.mapNotNull { x -> if (Sites.under(n, x)) n else x.takeIf { Sites.under(it, n) } } }.distinct().sorted()
+        // What a list holds isn't known here, so with one on every name the local network answers counts.
+        @OptIn(SavedSites::class) val retired = (s.sites.filterValues { it != BLOCK }.keys
+            .flatMap { n -> answered.mapNotNull { x -> if (Sites.under(n, x)) n else x.takeIf { Sites.under(it, n) } } } +
+            if (s.prefs.lan && listNames.isNotEmpty()) LOCAL_NAMES else emptyList()).distinct().sorted()
 
         val ruleNames = dnsRules.map { it.names }
         val ruleTag = dnsRules.map { when (it.via) { "wg" -> "home-wg"; DnsRules.VIA_NB -> NB_TAG; DnsRules.VIA_EXIT -> tag(s.defaultRoute); else -> TS_TAG } }
@@ -784,6 +810,15 @@ object Compiler {
                     // While an app is blocked, a lookup Android names no app for may be that app's: other than an address (or
                     // a local name allowed above), answered empty or refused before the remaining website rules.
                     if (barred.isNotEmpty()) unnamedLookups.forEach { add(it) }
+                    // The lists' names, the upper rule first, as a website's below: a stand-in for an address, hints answered
+                    // empty, the rest from the list's exit, and nothing at all where that is blocked or can't run. Before
+                    // whatever answers for the default or an app.
+                    for ((id, names) in listNames) {
+                        if (id in refused) { add(untyped(names, "action" to "reject")); continue }
+                        add(untyped(JsonObject(names + obj("query_type" to arr("A", "AAAA"))), "server" to "fake", "rewrite_ttl" to 1))
+                        add(untyped(JsonObject(names + obj("query_type" to arr("HTTPS", "SVCB"))), "action" to "predefined", "rcode" to "NOERROR"))
+                        byWifi(untyped(names, "server" to siteDns(id)), siteDns(id)).forEach { add(it) }
+                    }
                     // Wi-Fi Calling: the phone's calling service looks its carrier's gateway up here but connects outside the
                     // VPN, where a stand-in address leads nowhere. These names get their real address, from the default's own
                     // resolver, so nobody else learns them. A name a website rule of the user's covers keeps the stand-in (a rule for
@@ -1042,35 +1077,58 @@ object Compiler {
                             "action" to "reject", "no_drop" to true))
                     if (ruled) network.forEach { add(it) }
                     // Private DNS on a VPN route goes before the websites: one on Direct may cover the DNS server's own name.
+                    val ownDns = barred.isNotEmpty() || perApp.isNotEmpty() || phoneDns != DIRECT && sites.any { it.first == DIRECT }
                     fun privateDns() {
-                        if (phoneDns == null || barred.isEmpty() && perApp.isEmpty() && (phoneDns == DIRECT || sites.none { it.first == DIRECT })) return
+                        if (phoneDns == null) return
                         val dns = if (phoneDns == s.defaultRoute) defaultDns else dnsFor(phoneDns)
                         byWifi(obj("user_id" to ANDROID_DNS, "action" to "resolve", "server" to dns), dns).forEach { add(it) }
                         network.forEach { add(it) }
                         if (tcpOnly(phoneDns)) add(obj("user_id" to ANDROID_DNS, "network" to "udp", "action" to "reject", "no_drop" to true))
                         add(obj("user_id" to ANDROID_DNS, "outbound" to tag(phoneDns)))
                     }
-                    if (phoneDns != DIRECT) privateDns()
-                    if (sites.isNotEmpty()) {
-                        // Matched on the name the lookup gave (a fake-IP connection reaches these rules as that name), never on
-                        // one read off the connection: an app could write any name there and take a website's route, Direct
-                        // included, to an address of its choosing. So an app that looks names up itself keeps its own route.
-                        // A website's route beats its app's. Looked up at its exit, then the home and LAN rules, as for an app.
-                        // The most specific first, Block included: a blocked website's names go nowhere, except one under it
-                        // with a route of its own, which comes before it.
-                        for ((id, names) in sites) {
-                            // A blocked website was refused above when rules of your own exist: its routed exceptions reach
-                            // their own rule here.
-                            if (id == BLOCK && (ruled || overlap != null)) continue
-                            // A website on a Tailscale or NetBird exit that is itself its sign-in page skips the exit, as for an app.
-                            (if (id in refused) signIn(id) else login(id)).forEach { add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(obj(*names), obj(it))), "outbound" to "direct")) }
-                            if (id in refused) { add(obj(*names, "action" to "reject", "no_drop" to true)); continue }
-                            // Nor while that VPN route is down.
-                            if (id == DIRECT && phoneDns == null) add(obj(*names, "user_id" to ANDROID_DNS, "action" to "reject", "no_drop" to true))
-                            byWifi(obj(*names, "action" to "resolve", "server" to siteDns(id)), siteDns(id)).forEach { add(it) }
-                            network.forEach { add(it) }
-                            if (tcpOnly(id)) add(obj(*names, "network" to "udp", "action" to "reject", "no_drop" to true))
-                            add(obj(*names, "outbound" to tag(id)))
+                    if (ownDns && phoneDns != DIRECT) privateDns()
+                    // Matched on the name the lookup gave (a fake-IP connection reaches these rules as that name), never on
+                    // one read off the connection: an app could write any name there and take a website's route, Direct
+                    // included, to an address of its choosing. So an app that looks names up itself keeps its own route.
+                    // A website's or a list's route beats the app's. Looked up at its exit, then the home and LAN rules, as for an app.
+                    fun byName(id: String, names: JsonObject) {
+                        // One on a Tailscale or NetBird exit that is itself its sign-in page skips the exit, as for an app.
+                        (if (id in refused) signIn(id) else login(id)).forEach { add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(listOf(names, obj(it))), "outbound" to "direct")) }
+                        if (id in refused) { add(JsonObject(names + obj("action" to "reject", "no_drop" to true))); return }
+                        byWifi(JsonObject(names + obj("action" to "resolve", "server" to siteDns(id))), siteDns(id)).forEach { add(it) }
+                        network.forEach { add(it) }
+                        if (tcpOnly(id)) add(JsonObject(names + obj("network" to "udp", "action" to "reject", "no_drop" to true)))
+                        add(JsonObject(names + obj("outbound" to tag(id))))
+                    }
+                    // The most specific website first, Block included: a blocked website's names go nowhere, except one under it
+                    // with a route of its own, which comes before it.
+                    for ((id, names) in sites) {
+                        // A blocked website was refused above when rules of your own exist: its routed exceptions reach
+                        // their own rule here.
+                        if (id == BLOCK && (ruled || overlap != null)) continue
+                        // Android's own resolver never goes Direct while the VPN route it takes is down.
+                        if (id == DIRECT && phoneDns == null) add(obj(*names, "user_id" to ANDROID_DNS, "action" to "reject", "no_drop" to true))
+                        byName(id, obj(*names))
+                    }
+                    // No list ever takes Android's own resolver, which asks for every app: its Private DNS server may be in one.
+                    if (listed.isNotEmpty()) {
+                        if (phoneDns == null) add(obj("user_id" to ANDROID_DNS, "action" to "reject", "no_drop" to true))
+                        else if (!ownDns || phoneDns == DIRECT) privateDns()
+                    }
+                    for ((rule, list) in listed) {
+                        // Whatever the name or address: the app falls back to TCP, where it can.
+                        if (list == null) { add(obj("inbound" to arr("tun"), "package_name_regex" to arr("."), "network" to "udp", "port" to 443, "action" to "reject", "no_drop" to true)); continue }
+                        if (list.names > 0) byName(rule.to, obj("rule_set" to arr(Lists.tag(list.digest, names = true))))
+                        if (list.addresses > 0) {
+                            // Only where the app dialled an address: a connection that has a name went by names above, and
+                            // looking a name's address up to test it here would show it to a resolver no rule chose.
+                            val dialled = listOf(obj("inbound" to arr("tun"), "package_name_regex" to arr("."), "network" to arr("tcp", "udp")),
+                                obj("domain_regex" to arr("."), "invert" to true), obj("ip_cidr" to arr(canonical("$TUN_ADDR/$TUN_PREFIX")!!), "invert" to true),
+                                obj("rule_set" to arr(Lists.tag(list.digest, names = false))))
+                            fun all(rules: List<JsonObject>, vararg then: Pair<String, Any>) = add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(rules), *then))
+                            if (rule.to in refused) { all(dialled, "action" to "reject", "no_drop" to true); continue }
+                            if (tcpOnly(rule.to)) all(dialled + obj("network" to "udp"), "action" to "reject", "no_drop" to true)
+                            all(dialled, "outbound" to tag(rule.to))
                         }
                     }
                     // The browser the user let out directly while NetBird's sign-in page is open: that page may send it on to any host.
@@ -1097,7 +1155,7 @@ object Compiler {
                         pages.forEach { add(obj(it, "outbound" to "direct")) }
                         add(obj("action" to "reject", "no_drop" to true)); return@putJsonArray
                     }
-                    if (phoneDns == DIRECT) privateDns()
+                    if (ownDns && phoneDns == DIRECT && listed.isEmpty()) privateDns()
                     // A socket without an owner could belong to an app assigned another exit or one that's unavailable.
                     // Hold it before the default's sign-in exception and DNS. Ping follows the VPN default by design.
                     if (s.defaultRoute != DIRECT && (perApp.isNotEmpty() || socksDefault) && barred.isEmpty())
@@ -1126,6 +1184,15 @@ object Compiler {
                     // unless the user lets ping out on the normal connection, after the LAN and home rules (names
                     // resolved), so pinging the router or a home box still works.
                     if (s.defaultRoute == DIRECT && perApp.keys.any { it != DIRECT } && !s.prefs.directPing) add(obj("network" to "icmp", "action" to "reject"))
+                }
+                val sets = listed.mapNotNull { it.second }.distinctBy { it.digest }
+                if (sets.isNotEmpty()) putJsonArray("rule_set") {
+                    for (l in sets) {
+                        fun file(names: Boolean, name: String) = add(obj("type" to "local", "tag" to Lists.tag(l.digest, names), "format" to "source", "path" to "${i.listDir}/$name"))
+                        if (l.names > 0) file(true, ListFiles.names(l.digest))
+                        if (l.addresses > 0) file(false, ListFiles.ips(l.digest))
+                    }
+                    if (typed.isNotEmpty()) add(obj("type" to "inline", "tag" to TYPED, "rules" to JsonArray(listOf(obj(*blockMatch(typed))))))
                 }
                 put("final", if (active.isEmpty() || defaultBlocked) "direct" else tag(s.defaultRoute)) // blocked: never reached
                 put("auto_detect_interface", true)
