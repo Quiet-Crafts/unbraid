@@ -1,0 +1,113 @@
+package app.unbraid
+
+import app.unbraid.data.Act
+import app.unbraid.data.Ref
+import app.unbraid.data.RuleImport
+import app.unbraid.data.Terms
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Assert.*
+import org.junit.Test
+
+class RuleImportTest {
+    @Test fun v2rayNWrapperPreservesOrderAliasesAndSwitches() {
+        val rules = """[
+            {"Remarks":"First","Enabled":false,"OutboundTag":"Office","Domain":["# note","Example","full:www.Example.org"]},
+            {"outboundtag":"direct","ip":["geoip:private"]},
+            {"outboundTag":"block","network":"udp","port":443},
+            {"outboundtag":"Home","port":"0-65535"}
+        ]"""
+        val policy = RuleImport.read("""{"Remarks":"Test","RuleSet":${JsonPrimitive(rules)},"FinalOutboundTag":"direct"}""")
+        assertEquals("Test", policy.name)
+        assertEquals(3, policy.rows.size)
+        val first = policy.rows.first()
+        assertFalse(first.on)
+        assertEquals("First", first.name)
+        assertEquals(Act.PROXY, first.act)
+        assertEquals("Office", first.tag)
+        assertEquals(setOf("Example"), first.terms.keyword)
+        assertEquals(setOf("www.example.org"), first.terms.exact)
+        assertTrue(policy.rows[1].lan)
+        assertTrue(policy.rows[2].udp443)
+        assertEquals(Act.PROXY, policy.final)
+        assertEquals("Home", policy.finalTag)
+        assertThrows(IllegalArgumentException::class.java) {
+            RuleImport.read("""[{"outboundtag":"direct","outboundTag":"block","domain":"example"}]""")
+        }
+    }
+
+    @Test fun aConditionThatCannotBeKeptWithholdsTheEntireRow() {
+        val policy = RuleImport.read("""{"routing":{"rules":[
+            {"outboundTag":"direct","domain":"example","ip":["203.0.113.8"]},
+            {"outboundTag":"direct","domain":"example","process":["app.example"]},
+            {"outboundTag":"direct","domain":"example","protocol":["bittorrent"]},
+            {"outboundTag":"block","domain":"example","source":["192.0.2.1"]},
+            {"outboundTag":"block","domain":"example","network":"udp","port":"443"},
+            {"outboundTag":"direct","domain":["geosite:example","ext:other:example"]},
+            {"balancerTag":"group","domain":"example"},
+            {"outboundTag":"direct","port":"0-65535"},
+            {"outboundTag":"block","port":"443"},
+            {"outboundTag":"direct","port":"0-65535","enabled":false}
+        ]}}""")
+        assertNull(policy.final)
+        assertEquals(10, policy.rows.size)
+        policy.rows.forEach {
+            assertFalse(it.problem.isNullOrBlank())
+            assertEquals(Terms(), it.terms)
+            assertTrue(it.refs.isEmpty())
+            assertFalse(it.udp443)
+        }
+        assertFalse(policy.rows.last().on)
+    }
+
+    @Test fun xrayBareNamesAreKeywords() {
+        val row = RuleImport.read("""{"outboundTag":"direct","domains":["example","domain:example.org",
+            "keyword:shop","regexp:^a","geosite:example"]}""").rows.single()
+        assertEquals(Terms(suffix = setOf("example.org"), keyword = setOf("example", "shop"), regex = setOf("^a")), row.terms)
+        assertEquals(listOf(Ref(Ref.Kind.SITE, "example")), row.refs)
+    }
+
+    @Test fun singBoxNamesAndAddressesAreAlternativesAndCompileSeparately() {
+        val policy = RuleImport.read("""{"route":{"rules":[
+            {"action":"reject","domain":"www.example.org","domain_suffix":["example.net",".example.com"],
+             "domain_keyword":"news","domain_regex":"^a","ip_cidr":["203.0.113.8/24","2001:db8::/32"]},
+            {"outbound":"direct","ip_is_private":true},
+            {"outbound":"block","rule_set":"example"},
+            {"outbound":"direct","domain":"example","invert":true},
+            {"outbound":"direct","rule_set":"missing"}
+        ],"rule_set":[{"tag":"example","type":"remote","url":"https://example.org/a.srs"}],"final":"home"}}""")
+        assertEquals(Act.BLOCK, policy.rows[0].act)
+        val terms = policy.rows[0].terms
+        assertEquals(1, terms.ip6)
+        assertEquals(Terms(setOf("www.example.org"), setOf("example.net"), setOf("example.com"), setOf("news"), setOf("^a")),
+            RuleImport.list(terms.ruleSet()!!))
+        assertEquals(Terms(ip = setOf("203.0.113.0/24")), RuleImport.list(terms.ipSet()!!))
+        assertNull(Terms().ruleSet())
+        assertNull(Terms().ipSet())
+        assertTrue(policy.rows[1].lan)
+        assertEquals(Act.PROXY, policy.rows[2].act)
+        assertEquals("block", policy.rows[2].tag)
+        assertEquals(Ref(Ref.Kind.URL, "example", "https://example.org/a.srs"), policy.rows[2].refs.single())
+        assertNotNull(policy.rows[3].problem)
+        assertNotNull(policy.rows[4].problem)
+        assertEquals("home", policy.finalTag)
+    }
+
+    @Test fun aSourceWithAnUnsupportedRuleIsNotAListOfJustTheOthers() {
+        assertThrows(IllegalArgumentException::class.java) {
+            RuleImport.list("""{"version":2,"rules":[{"domain":"example.org"},{"ip_cidr":"192.0.2.1","port":80}]}""")
+        }
+    }
+
+    @Test fun limitsApplyBeforeDeduplicationAcrossTheWholeInput() {
+        fun rejected(part: String, read: () -> Unit) {
+            val why = assertThrows(IllegalArgumentException::class.java) { read() }.message.orEmpty()
+            assertTrue(why, part in why)
+        }
+        rejected("4 MiB") { RuleImport.read("é".repeat(2 * 1024 * 1024 + 1)) }
+        rejected("32") { RuleImport.read("[".repeat(33) + "]".repeat(33)) }
+        rejected("250,000") { RuleImport.list("""{"version":2,"rules":[{"domain":[${"\"a\",".repeat(250_000)}"b"]}]}""") }
+        rejected("1 KiB") { RuleImport.read("""[{"domain":"regexp:${"é".repeat(513)}","outboundTag":"direct"}]""") }
+        val row = """{"domain":"regexp:^example","outboundTag":"direct"}"""
+        rejected("256") { RuleImport.read(List(257) { row }.joinToString(",", "[", "]")) }
+    }
+}
