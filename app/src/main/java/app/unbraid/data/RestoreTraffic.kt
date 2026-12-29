@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
+import java.math.BigInteger
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.IdentityHashMap
@@ -50,7 +51,7 @@ import java.util.IdentityHashMap
  * 6. Cost. Before anything is built or walked, its cost is worked out from the setups and the configs' rule counts and
  *    taken from one [Budget] for the whole check: nothing is done that the budget can't pay for, and what is left out
  *    is said ([CUT]). Range lists are tested by binary search, so a long one costs no more per test than a short one. What a
- *    list of names and addresses holds is paid for as it is read, and once more as it is sorted into classes.
+ *    list of names and addresses holds is paid for as it is read, indexed and sorted into classes.
  */
 object RestoreTraffic {
     const val REJECT = "reject"
@@ -126,6 +127,7 @@ object RestoreTraffic {
         fun has(ip: Long): Boolean { val i = from.binarySearch(ip).let { if (it < 0) -it - 2 else it }; return i >= 0 && ip < to[i] }
         /** Where a stretch starts, and where the addresses after one do. */
         val edges get() = from.asSequence() + to.asSequence()
+        internal val edgeCount get() = from.size * 2
     }
 
     /**
@@ -139,6 +141,106 @@ object RestoreTraffic {
         private val asked = HashMap<String, Boolean>()
         /** [holds], for the few names that are walked again and again. */
         fun has(name: String) = asked.getOrPut(name) { holds(name) }
+    }
+
+    /** Kept between pairs of profiles while the same lists are on. */
+    class ReadLists {
+        internal val byDigest = HashMap<String, Contents>()
+        internal var index: ListIndex? = null
+    }
+
+    /** One bit per digest, up to [Lists.MAX] on each side. All names in just one list share its bit. */
+    internal class ListIndex(private val lists: List<Contents>) {
+        private val exact = HashMap<String, BigInteger>()
+        private val suffix = HashMap<String, BigInteger>()
+        private val under = HashMap<String, BigInteger>()
+        private val fits = HashMap<String, BigInteger>()
+        private val words = mutableListOf<Pair<Set<String>, BigInteger>>()
+        private val edges = LongArray(lists.sumOf { it.ranges.edgeCount })
+        init {
+            var at = 0
+            for ((i, c) in lists.withIndex()) {
+                val bit = BigInteger.ONE.shiftLeft(i)
+                fun add(map: HashMap<String, BigInteger>, names: Set<String>) {
+                    for (n in names) map[n] = map[n]?.or(bit) ?: bit
+                }
+                add(exact, c.terms.exact)
+                add(suffix, c.terms.suffix)
+                add(under, c.terms.under)
+                fits[c.fits] = bit
+                if (c.terms.keyword.isNotEmpty()) words += c.terms.keyword to bit
+                // Low byte: which list, then starts before ends, the order in Ranges.edges.
+                for ((j, a) in c.ranges.edges.withIndex())
+                    edges[at++] = (a shl 8) or (2L * i + if (j < c.ranges.edgeCount / 2) 0 else 1)
+            }
+            edges.sort()
+        }
+
+        private var beside: Set<String>? = null
+        private var fromLists = emptyList<String>()
+        /** The closest other rule's name determines all the ones above it. Patterns have only their own made-up name. */
+        internal fun names(roots: Set<String>, top: String, budget: Budget): List<String>? {
+            if (roots == beside) return fromLists
+            val label = top.substringBefore('.')
+            val candidates = lists.asSequence().flatMap { c ->
+                sequenceOf(c.terms.exact, c.terms.suffix).flatten() + sequenceOf(c.terms.exact, c.terms.under).flatten().map { "$label.$it" } +
+                    c.terms.keyword.asSequence().map { "$it.$top" } + listOfNotNull(c.fits.takeIf { c.terms.regex.isNotEmpty() })
+            }
+            val keywords = words.sumOf { it.first.size.toLong() }
+            val seen = HashSet<Pair<String?, BigInteger>>()
+            val out = mutableListOf<String>()
+            for (n in candidates) {
+                val pattern = n.startsWith("#")
+                // Per label: the other rules, a suffix and either an exact name or one taken only from below.
+                if (!budget.take(3L * (1 + n.count { it == '.' }) + 1 + (if (pattern) 0L else keywords))) return null
+                var held = if (pattern) fits[n] else exact[n]
+                var root: String? = null
+                var end = n
+                while (end.isNotEmpty()) {
+                    if (root == null && end in roots) root = end
+                    if (!pattern) {
+                        suffix[end]?.let { held = held?.or(it) ?: it }
+                        if (end != n) under[end]?.let { held = held?.or(it) ?: it }
+                    }
+                    end = end.substringAfter('.', "")
+                }
+                if (!pattern) for ((parts, bit) in words) if (parts.any { it in n }) held = held?.or(bit) ?: bit
+                if (seen.add(root to (held ?: BigInteger.ZERO))) out += n
+            }
+            beside = roots
+            fromLists = out
+            return out
+        }
+
+        private var between: List<Long>? = null
+        private var fromRanges = emptyList<Long>()
+        /** At a shared edge every stretch that ends is out and every one that starts is in. Keep the first sample in list order. */
+        internal fun addresses(bounds: List<Long>, pool: Ranges, budget: Budget): List<Long>? {
+            if (bounds == between) return fromRanges
+            if (!budget.take(3L * edges.size)) return null
+            val first = HashMap<Pair<Int, BigInteger>, Long>()
+            var held = BigInteger.ZERO
+            var b = 0
+            var i = 0
+            while (i < edges.size) {
+                val a = edges[i] shr 8
+                if (a == (1L shl 32)) break
+                val order = ((edges[i] and 255) shl 32) or a
+                do {
+                    held = held.flipBit(((edges[i] and 255) shr 1).toInt())
+                    i++
+                } while (i < edges.size && (edges[i] shr 8) == a)
+                if (pool.has(a)) continue
+                while (bounds[b + 1] <= a) b++
+                val key = b to held
+                first[key] = minOf(first[key] ?: order, order)
+            }
+            // Restore list order for just the samples. Like the edges, at most 2^20 of them.
+            if (!budget.take(20L * first.size)) return null
+            between = bounds
+            fromRanges = first.values.sorted().map { it and 0xFFFFFFFFL }
+            return fromRanges
+        }
     }
 
     /** A compiled config, read for walking. [contents]: what the list with a digest holds, null when that isn't known. */
@@ -639,23 +741,29 @@ object RestoreTraffic {
      * them ([RuleList.text]) or from [files], and stays in [read] for the next two setups; null also when one can't be read.
      */
     fun found(current: Setup, next: Setup, kin: (String) -> Set<String> = { emptySet() }, budget: Budget = Budget(),
-              nbNets: Compiler.NbNets = Compiler.NbNets(), files: () -> ListFiles = { Unbraid.store.lists }, read: MutableMap<String, Contents> = HashMap()): Found? {
+              nbNets: Compiler.NbNets = Compiler.NbNets(), files: () -> ListFiles = { Unbraid.store.lists }, read: ReadLists = ReadLists()): Found? {
         val waiting = listOf(current, next).any { s -> s.routes.any { it.keyless } || s.servers.any { it.keyless } }
         val sits = situations(current, next)
         // Too large to hold and walk, or more app choices than are checked: said so before anything is built.
         if (maxOf(size(current), size(next)) > MAX_ENTRIES || listOf(current, next).any { it.apps.size > Backup.MAX_APPS || it.prefs.filter.apps.size > Backup.MAX_APPS })
             return Found(emptyMap(), cut = true)
         val used = listOf(current, next).flatMap { s -> s.lists.filter { l -> s.rules.any { it.on && it.list == l.id } } }
-        read.keys.retainAll(used.mapTo(HashSet()) { it.digest }) // the most of them in memory: two profiles' ([Lists.MAX_TERMS])
-        for (l in used) if (l.digest !in read) {
+        val digests = used.mapTo(HashSet()) { it.digest }
+        val contents = read.byDigest
+        if (contents.keys != digests) read.index = null
+        contents.keys.retainAll(digests) // the most of them in memory: two profiles' ([Lists.MAX_TERMS])
+        for (l in used) if (l.digest !in contents) {
             if (!budget.take(60L * (l.names + l.addresses))) return Found(emptyMap(), cut = true)
-            read[l.digest] = (l.text ?: files().read(l))?.let { ListTerms.of(it) }?.let { Contents(l.digest, it) } ?: return null
+            contents[l.digest] = (l.text ?: files().read(l))?.let { ListTerms.of(it) }?.let { Contents(l.digest, it) } ?: return null
         }
-        val lists = read.values.toList()
+        val lists = contents.values.toList()
+        val index = read.index ?: run {
+            // One entry per name and one sort of at most a million edges (two profiles, two edges per range).
+            if (!budget.take(lists.sumOf { it.terms.names + 21L * it.ranges.edgeCount })) return Found(emptyMap(), cut = true)
+            ListIndex(lists).also { read.index = it }
+        }
         val patterned = lists.any { it.terms.keyword.isNotEmpty() || it.terms.regex.isNotEmpty() }
         var loose = patterned && current.listRoutes.map { it.first } != next.listRoutes.map { it.first }
-        var fromLists = emptyList<String>()
-        var beside: Set<String>? = null // the other rules' names [fromLists] was picked beside
         class Side(val was: Config, val now: Config, val wasGiven: Config?, val nowGiven: Config?) { val all = listOfNotNull(was, now, wasGiven, nowGiven) }
         val keys = (current.apps.keys + next.apps.keys + current.prefs.filter.apps.keys + next.prefs.filter.apps.keys).toSortedSet()
         // Whose a name is: a website's, the local network's, the tailnet's, or else one of Tailscale's sign-in pages.
@@ -672,8 +780,8 @@ object RestoreTraffic {
         // One situation at a time, so only its configs are held.
         sides@ for (x in sits) {
             if (!budget.take((if (waiting) 2L else 1L) * (size(current) + size(next)))) { cut = true; break }
-            val side = Side(compile(current, kin, false, x, nbNets, read::get) ?: return null, compile(next, kin, false, x, nbNets, read::get) ?: return null,
-                if (waiting) compile(current, kin, true, x, nbNets, read::get) ?: return null else null, if (waiting) compile(next, kin, true, x, nbNets, read::get) ?: return null else null)
+            val side = Side(compile(current, kin, false, x, nbNets, contents::get) ?: return null, compile(next, kin, false, x, nbNets, contents::get) ?: return null,
+                if (waiting) compile(current, kin, true, x, nbNets, contents::get) ?: return null else null, if (waiting) compile(next, kin, true, x, nbNets, contents::get) ?: return null else null)
             val all = side.all
             if (all.any { !it.known }) return null
             // The rules decide in their order: where the lists' and the names the others go by are as they were, a name meets
@@ -710,15 +818,8 @@ object RestoreTraffic {
             // A list may hold thousands of names. What one meets depends on the lists that hold it and on the other rules'
             // names above it, so one is walked for each such case: of the lists' own names, and of the names under one that a
             // list takes without them, or them without it. Then one with each part of names a list goes by, and one for its patterns.
-            if (lists.isNotEmpty() && roots != beside) {
-                if (!budget.take(lists.sumOf { it.terms.names * 2L } * (lists.size * 30L + lists.sumOf { it.terms.keyword.size }))) { cut = true; break@sides }
-                val label = top.substringBefore('.')
-                fromLists = lists.asSequence().flatMap { c ->
-                    sequenceOf(c.terms.exact, c.terms.suffix).flatten() + sequenceOf(c.terms.exact, c.terms.under).flatten().map { "$label.$it" } +
-                        c.terms.keyword.map { "$it.$top" } + listOfNotNull(c.fits.takeIf { c.terms.regex.isNotEmpty() })
-                }.distinctBy { n -> endings(n).filter { it in roots } to lists.map { it.holds(n) } }.toList()
-                beside = roots
-            }
+            val fromLists = index.names(roots, top, budget)
+            if (fromLists == null) { cut = true; break@sides }
             val patterns = all.flatMap { it.atoms("domain_regex") }.flatten().distinct().map(::Regex)
             val nameSig = { n: String -> patterns.map { it.containsMatchIn(n) }.toString() + endings(n).let { e -> exact.map { n in it } + under.map { l -> e.withIndex().any { (i, x) -> x in l || (i > 0 && ".$x" in l) } } }.toString() + lists.map { it.has(n) } }
             // A name under a rule's name meets the same rules as that name: every list the compiler writes takes a name with the
@@ -740,11 +841,11 @@ object RestoreTraffic {
             val poolRanges = Ranges(pool)
             // The stand-in pool (a benchmark range) is no real destination: only lookups' stand-ins point there.
             // Paid before it is done: every address against every range list, and against each config's routes and exclusions.
-            if (!budget.take(bounds.size * (ranges.size + all.sumOf { it.included.size + it.excluded.size } + 1L) + lists.sumOf { it.terms.ranges.size * 2L } * (lists.size * 8L + 20))) { cut = true; break@sides }
+            if (!budget.take(bounds.size * (ranges.size + all.sumOf { it.included.size + it.excluded.size } + 1L))) { cut = true; break@sides }
             // Of the lists' ranges, as of their names, one address for each set of lists that hold it between two of the others' boundaries.
-            val fromRanges = lists.asSequence().flatMap { it.ranges.edges }.filter { it < (1L shl 32) && !poolRanges.has(it) }
-                .distinctBy { a -> bounds.binarySearch(a).let { if (it < 0) -it - 2 else it } to lists.map { it.ranges.has(a) } }
-                .map { Address(it, homeRanges.has(it), localRanges.has(it)) }
+            val samples = index.addresses(bounds, poolRanges, budget)
+            if (samples == null) { cut = true; break@sides }
+            val fromRanges = samples.map { Address(it, homeRanges.has(it), localRanges.has(it)) }
             val addresses = (bounds.zipWithNext().filter { (a, _) -> !poolRanges.has(a) }.map { (a, b) -> Address(if (b - a > 2) a + 1 else a, homeRanges.has(a), localRanges.has(a)) } + fromRanges)
                 .groupBy { a -> "${a.home}${a.local}" + ranges.map { it.has(a.ip) } + all.map { it.inside(a.ip) } }.values
                 .map { g -> g.firstOrNull { it.ip == ip(PUBLIC) } ?: g.first() }
@@ -959,7 +1060,7 @@ object RestoreTraffic {
               nbNets: Compiler.NbNets = Compiler.NbNets(), files: () -> ListFiles = { Unbraid.store.lists }): List<Note> {
         val here = { l: RuleList -> l.text != null || files().has(l) }
         val next = next.waitingFor(here)
-        val read = HashMap<String, Contents>()
+        val read = ReadLists()
         val out = mutableListOf<Note>()
         val was = current.prefs.filter.server()
         val now = next.prefs.filter.server()

@@ -706,6 +706,32 @@ class RulesTest {
         assertEquals(listOf(RestoreTraffic.CUT), RestoreTraffic.check(s, base, budget = RestoreTraffic.Budget(1000), files = { files }).map { it.text })
     }
 
+    @Test fun manyLargeListsAreComparedInFull() {
+        val s = base.with(*List(Lists.MAX) { i ->
+            val ips = if (i < 4) List(2_500) { "20.$i.${it / 128}.${it % 128 * 2}/32" } else emptyList()
+            list("l$i", List(3_750) { "name-$i-$it.example.org" }, ips) to BLOCK
+        }.toTypedArray())
+        assertNull(Lists.tooMany(s))
+        val t = System.nanoTime()
+        assertEquals(listOf("64 lists that are blocked now won't be."), said(s, base))
+        println("RESTORE-CHECK 64 lists of 250000 together: ${(System.nanoTime() - t) / 1_000_000} ms")
+    }
+
+    /** One sample for each set of lists, also where another rule takes a whole ending. */
+    @Test fun overlappingListsKeepTheirOwnAndTheirSharedSamples() {
+        val a = RestoreTraffic.Contents("a", ListTerms(setOf("a.test", "both.test"), setOf("wide.test"), setOf("kids.test"),
+            emptySet(), emptySet(), setOf("20.0.0.0/24", "20.0.2.0/24")))
+        val b = RestoreTraffic.Contents("b", ListTerms(setOf("b.test", "both.test", "one.wide.test", "kids.test", "one.kids.test"),
+            emptySet(), emptySet(), emptySet(), emptySet(), setOf("20.0.0.64/26", "20.0.1.0/24")))
+        val index = RestoreTraffic.ListIndex(listOf(a, b))
+        val budget = RestoreTraffic.Budget()
+        assertEquals(listOf("a.test", "both.test", "wide.test", "probe.a.test", "probe.kids.test", "b.test", "one.wide.test", "kids.test", "one.kids.test"),
+            index.names(setOf("wide.test", "kids.test"), "probe.example", budget))
+        // A alone, B starting just where A ends, neither, then the part of B inside A, in list order.
+        assertEquals(listOf("20.0.0.0", "20.0.1.0", "20.0.3.0", "20.0.0.64").map { Compiler.ipv4(it)!!.first },
+            index.addresses(listOf(0L, 1L shl 32), RestoreTraffic.Ranges(emptyList()), budget))
+    }
+
     /** What the rules for lists add to a config is in the estimate made before it is built. */
     @Test fun theRestoreCheckKnowsWhatListsCost() {
         fun entries(x: JsonElement): Int = when (x) { is JsonArray -> x.sumOf(::entries); is JsonObject -> x.values.sumOf(::entries); else -> 1 }
