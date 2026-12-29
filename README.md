@@ -1,5 +1,5 @@
 <p align="center">
-  <img src=".github/banner.png" alt="unbraid: every app, its own exit. Per-app VPN routing for Android, free and open source." width="760">
+  <img src=".github/banner.png" alt="unbraid: every app, its own exit. Per-app VPN routing for Android, free and open source." width="560">
 </p>
 
 <p align="center">
@@ -12,11 +12,10 @@
 
 <table align="center">
   <tr>
-    <td align="center" width="732">
+    <td align="center" width="560">
       <h3>Support unbraid</h3>
-      <p>unbraid is free, with no ads and no paid features. If you find it useful, even a small amount really helps cover the costs we incur, such as signing certificates, test devices and the VPN subscriptions we test with. You can give once or every month.</p>
-      <p><a href="https://github.com/sponsors/giulioc84"><img src=".github/sponsor.png" alt="Sponsor unbraid on GitHub" height="48"></a></p>
-      <p><sub>Any amount helps. A donation doesn't unlock anything: everyone gets the same app.</sub></p>
+      <p>unbraid is free, with no ads and no paid features, but making it costs us money: VPN subscriptions for testing, AI subscriptions, and the AI inference that supports our coding. If you find the app useful, even a small amount, once or every month, really helps.</p>
+      <p><a href="https://github.com/sponsors/giulioc84"><img src=".github/sponsor.png" alt="Sponsor unbraid on GitHub" height="40"></a></p>
       <p></p>
     </td>
   </tr>
