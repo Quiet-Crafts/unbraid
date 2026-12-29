@@ -73,6 +73,9 @@ import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Limits
 import app.unbraid.data.Setup
+import app.unbraid.data.Subscription
+import app.unbraid.data.Subscriptions
+import app.unbraid.vpn.ListFetch
 import app.unbraid.data.SsProfile
 import app.unbraid.data.Store
 import app.unbraid.data.MAX_PROFILES
@@ -1471,14 +1474,53 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
      * Saves the servers together. A [target] ("" new route, "app:<pkg>" or a route id) uses the first one.
      * On a new install the first config gets a route too ([Setup.importFor]). False if not written.
      */
-    fun importServers(target: String?, servers: List<OwnServer>): Boolean {
+    fun importServers(target: String?, servers: List<OwnServer>, subscription: Subscription? = null): Boolean {
         val added = setup.value.serversToImport(servers)
         val s = added.first()
         val to = importedTo(target, s)
-        val saved = store.update { it.copy(servers = it.servers + added) }
+        val saved = store.update { setup ->
+            if (subscription == null) setup.copy(servers = setup.servers + added) else {
+                require(setup.subscriptions.size < Subscriptions.MAX) { "Keep up to 16 subscriptions. Remove one or turn off Keep and refresh." }
+                require(setup.servers.size + added.size <= app.unbraid.data.Backup.MAX_EACH) { "Choose fewer servers." }
+                val via = setup.route(setup.defaultRoute)?.takeIf { it.socks5 == null }?.id
+                setup.copy(servers = setup.servers + added, subscriptions = setup.subscriptions + subscription.copy(via = via))
+            }
+        }
         _signedIn.value = true
         to?.let { useServer(it, s) }
         return saved
+    }
+
+    internal fun saveSubscription(sub: Subscription) = store.edit { s ->
+        s.copy(subscriptions = s.subscriptions.map { if (it.id == sub.id) sub else it })
+    }
+
+    internal suspend fun refreshSubscription(sub: Subscription, phone: Boolean): Subscriptions.Plan = withContext(Dispatchers.IO) {
+        val before = setup.value
+        require(sub in before.subscriptions) { "The subscription changed. Open it again." }
+        val via = if (phone) {
+            require(vpn.value.phase == VpnState.Phase.Off) { "Choose a running route to refresh." }
+            null
+        } else sub.via?.takeIf { ListFetch.resolver(it) != null } ?: error("Choose a running route to refresh.")
+        val address = requireNotNull(sub.url?.let(Manual::subscription)) { "Enter the subscription address again." }
+        Subscriptions.plan(before, sub, Manual.fetchSubscription(address, emptyList(), via = via))
+    }
+
+    internal fun applySubscription(plan: Subscriptions.Plan) = store.edit { Subscriptions.apply(it, plan) }
+
+    internal fun removeSubscription(sub: Subscription, removeServers: Boolean): app.unbraid.data.CarriesDefault? {
+        var refused: app.unbraid.data.CarriesDefault? = null
+        store.edit { s ->
+            val ids = s.servers.filter { it.sub == sub.id }.mapTo(mutableSetOf()) { it.id }
+            val gone = if (removeServers) s.routes.filter { it.own in ids }.mapTo(mutableSetOf()) { it.id } else emptySet()
+            s.removing(gone, sub.name, { refused = it }) {
+                val rest = copy(subscriptions = subscriptions.filterNot { it.id == sub.id })
+                if (removeServers) ids.fold(rest) { next, id -> next.withoutServer(id) }
+                else rest.copy(servers = servers.map { if (it.id in ids) it.copy(sub = null, panel = null) else it })
+            }
+        }
+        if (refused == null) resetIfEmpty()
+        return refused
     }
 
     private fun importedTo(target: String?, s: OwnServer) =
@@ -1658,7 +1700,14 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** Removes a saved server and the routes using it; their apps follow the default route. Refused, changing nothing, while one of them is a default. */
     fun removeServer(id: String): app.unbraid.data.CarriesDefault? {
         var refused: app.unbraid.data.CarriesDefault? = null
-        store.edit { s -> s.removing(s.serverRoutes(id), s.serverName(id), { refused = it }) { withoutServer(id) } }
+        store.edit { s -> s.removing(s.serverRoutes(id), s.serverName(id), { refused = it }) {
+            val server = servers.firstOrNull { it.id == id }
+            val key = server?.panel?.key
+            val rest = withoutServer(id)
+            if (key == null) rest else rest.copy(subscriptions = subscriptions.map {
+                if (it.id == server?.sub) it.copy(ignored = it.ignored + key) else it
+            })
+        } }
         if (refused == null) resetIfEmpty()
         return refused
     }

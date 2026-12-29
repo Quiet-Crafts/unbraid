@@ -63,6 +63,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -75,6 +76,10 @@ import app.unbraid.BuildConfig
 import app.unbraid.data.DISGUISE_OPT
 import app.unbraid.data.JUNK
 import app.unbraid.data.Manual
+import app.unbraid.data.Setup
+import app.unbraid.data.Subscription
+import app.unbraid.data.Subscriptions
+import app.unbraid.vpn.ListFetch
 import app.unbraid.data.Providers
 import app.unbraid.data.disguise
 import app.unbraid.vpn.VpnState.Phase
@@ -750,9 +755,22 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         Row(verticalAlignment = Alignment.CenterVertically) { ToneDot(tone); Gap(8.dp); Chevron() }
                     }
                 })
+                if (setup.subscriptions.isNotEmpty()) group("Subscriptions", setup.subscriptions.map { sub ->
+                    val n = own.count { it.sub == sub.id }
+                    val status = when {
+                        sub.url == null -> "Add the address again"
+                        sub.auto && ListFetch.resolver(sub.via.orEmpty()) == null -> "Waiting for the chosen route"
+                        sub.auto -> "Daily refresh on"
+                        else -> "Refresh by hand"
+                    }
+                    Item(sub.name, listOfNotNull("$n ${if (n == 1) "server" else "servers"}", status, sub.usage?.text()).joinToString(" · "),
+                        { dialog = "subscription:${sub.id}" }) { Chevron() }
+                })
                 if (own.isNotEmpty()) group("Own servers", own.map { sv ->
                     val n = setup.routes.count { it.own == sv.id || it.spare == sv.id }
-                    Item(sv.name, if (sv.keyless) "${sv.kind} · needs its config again" else "${sv.kind} · ${if (n == 0) "not used" else "used by $n ${if (n == 1) "route" else "routes"}"}", { dialog = "server:${sv.id}" }) { Chevron() }
+                    val status = if (sv.keyless) "needs its config again" else if (n == 0) "not used" else "used by $n ${if (n == 1) "route" else "routes"}"
+                    val panel = if (sv.panel?.gone == true) "No longer in the subscription" else setup.subscriptions.firstOrNull { it.id == sv.sub }?.name
+                    Item(sv.name, listOfNotNull(sv.kind, status, panel).joinToString(" · "), { dialog = "server:${sv.id}" }) { Chevron() }
                 })
                 item { Box(Modifier.padding(horizontal = Gutter, vertical = 16.dp)) { Tonal("Add connection", Icons.add) { importer.error = null; dialog = "add" } } }
                 importer.error?.let { e -> item { Text(e, style = Type.caption, color = Ink.bad, modifier = Modifier.padding(start = 24.dp, end = Gutter)) } }
@@ -1447,6 +1465,9 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         }
                     }
                 }
+                d.startsWith("subscription:") -> setup.subscriptions.firstOrNull { it.id == arg }?.let { sub ->
+                    SubscriptionDialog(ui, setup, sub, vpn.phase, { dialog = null }, pickDefault)
+                }
                 d.startsWith("server:") -> setup.servers.firstOrNull { it.id == arg }?.let { s ->
                     var name by retain(s.id) { mutableStateOf(s.name) } // may hold a password pasted by mistake: never in saved state
                     var junk by rememberSaveable(s.id) { mutableStateOf(s.junkPackets) }
@@ -1589,6 +1610,96 @@ internal fun Tonal(text: String, icon: ImageVector, onClick: () -> Unit) = Row(
     Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(28.dp)).background(Ink.accentContainer).clickable(role = Role.Button, onClick = onClick),
     horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
 ) { Icon(icon, null, Modifier.size(22.dp), tint = Ink.accent); Text("  $text", style = Type.body, color = Ink.text) }
+
+@Composable
+private fun SubscriptionDialog(ui: Ui, setup: Setup, sub: Subscription, phase: Phase, dismiss: () -> Unit,
+                               pickDefault: (app.unbraid.data.CarriesDefault) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var via by remember(sub) { mutableStateOf(sub.via) }
+    var auto by remember(sub) { mutableStateOf(sub.auto) }
+    var address by remember(sub) { mutableStateOf("") }
+    var removing by remember { mutableStateOf(false) }
+    var removeServers by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var preview by remember { mutableStateOf<Subscriptions.Plan?>(null) }
+    val plan = preview
+    if (removing) {
+        val ids = setup.servers.filter { it.sub == sub.id }.mapTo(mutableSetOf()) { it.id }
+        val used = setup.routes.filter { it.own in ids }.mapTo(mutableSetOf()) { it.id }
+        val refused = if (removeServers) setup.refusesRemoving(used, sub.name) else null
+        Prompt("Remove ${sub.name}?", if (refused == null) "Remove" else "Choose default", {
+            dismiss()
+            if (refused != null) pickDefault(refused) else ui.removeSubscription(sub, removeServers)?.let { ui.notice.value = it.text }
+        }, { removing = false }, danger = refused == null) {
+            GroupRow(0, 1, "Remove its servers too", "Otherwise they stay as saved servers.", onClick = { removeServers = !removeServers },
+                checked = removeServers, trailing = { Toggle(removeServers) })
+            if (removeServers) Text(refused?.text ?: removeServerText(used.size, setup.removedSiteCount(used),
+                setup.routes.filter { it.via in used && it.id !in used }.map { it.name }, setup.routes.any { it.spare in ids }), style = Type.sub)
+        }
+    } else if (plan != null) {
+        Prompt("Refresh ${sub.name}?", "Apply changes", {
+            try { ui.applySubscription(plan); dismiss() }
+            catch (_: IllegalArgumentException) { preview = null; problem = "The saved servers or routes changed. Refresh again." }
+        }, { preview = null }, secure = true) {
+            plan.next.usage?.let { Text(it.text(), style = Type.sub) }
+            if (plan.partial) Text("Some links couldn't be read. All existing servers stay.", style = Type.sub)
+            for ((title, servers) in listOf("Added" to plan.added, "Changed" to plan.changed, "Removed" to plan.removed,
+                "No longer listed, kept for routes" to plan.kept)) {
+                Text("$title · ${servers.size}", style = Type.body, color = Ink.text)
+                if (servers.isNotEmpty()) Text(servers.joinToString { it.name }, style = Type.sub)
+            }
+        }
+    } else {
+        val routes = setup.routes.filter { it.socks5 == null }
+        val phone = phase == Phase.Off
+        val changed = auto != sub.auto || via != sub.via || sub.url == null
+        val ready = phase == Phase.On && via?.let(ListFetch::resolver) != null
+        Prompt(sub.name, "Save", {
+            val url = sub.url ?: runCatching { Manual.subscription(address)?.toString() }.getOrNull()
+            if (url == null) problem = "Enter the HTTPS address of the subscription."
+            else {
+                ui.saveSubscription(sub.copy(url = url, via = via, auto = auto))
+                if (address.isNotEmpty()) ui.clearClipboardIf(address)
+                dismiss()
+            }
+        }, dismiss, enabled = !busy && (sub.url != null || address.isNotBlank()), secure = true) {
+            if (sub.url == null) {
+                Text("Enter the address again to refresh these servers.", style = Type.sub)
+                val privacy = if (address.isBlank()) Modifier else Modifier.clearAndSetSemantics { contentDescription = "Subscription address entered" }
+                Box(privacy) { DialogField(address, { address = it }, "HTTPS address", secret = true) }
+            } else Text(sub.host.orEmpty(), style = Type.sub)
+            sub.usage?.let { Text(it.text(), style = Type.sub) }
+            if (sub.refreshed > 0) Text("Last refreshed ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(sub.refreshed))}", style = Type.caption)
+            Text("Refresh through", style = Type.body)
+            if (routes.isEmpty()) Text("Add a VPN route for daily refresh.", style = Type.sub)
+            routes.forEachIndexed { i, r ->
+                GroupRow(i, routes.size, r.name, if (ListFetch.resolver(r.id) == null) "Not running" else "Running",
+                    onClick = { via = r.id }.takeUnless { busy }, selected = via == r.id, trailing = { Radio(via == r.id) })
+            }
+            GroupRow(0, 1, "Refresh every day", "While the chosen route runs, apply changes without asking. This can change where your traffic goes.",
+                onClick = { auto = !auto }.takeIf { !busy && via != null }, checked = auto, trailing = { Toggle(auto, enabled = !busy && via != null) })
+            Text(when {
+                changed -> "Save these settings before refreshing."
+                phone -> "The VPN is off. Refresh now uses your phone's connection. ${sub.host} sees your phone's IP address."
+                !ready -> "Connect the chosen route first."
+                else -> "Review the changes before applying them."
+            }, style = Type.sub)
+            Secondary(if (busy) "Refreshing…" else "Refresh now", {
+                busy = true
+                problem = null
+                scope.launch {
+                    try { preview = ui.refreshSubscription(sub, phone) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { problem = "Couldn't refresh the list. Check the address and connection. Your servers haven't changed." }
+                    finally { busy = false }
+                }
+            }, enabled = !busy && !changed && (phone || ready))
+            problem?.let { Text(it, style = Type.sub, color = Ink.bad) }
+            Secondary("Remove subscription", { removing = true }, color = Ink.bad, enabled = !busy)
+        }
+    }
+}
 
 @Composable
 private fun LinkChoice(title: String, current: String, choices: List<String>, choose: (String) -> Unit) {

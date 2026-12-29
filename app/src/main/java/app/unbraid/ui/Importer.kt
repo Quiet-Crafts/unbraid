@@ -32,6 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -40,6 +42,8 @@ import app.unbraid.data.Manual
 import app.unbraid.data.OwnServer
 import app.unbraid.data.RelayProfile
 import app.unbraid.data.Setup
+import app.unbraid.data.Subscription
+import app.unbraid.data.Subscriptions
 import app.unbraid.data.SsProfile
 import app.unbraid.data.WgPeer
 import app.unbraid.data.newServerId
@@ -82,6 +86,9 @@ class ImportDraft {
     var preview by mutableStateOf<RelayProfile?>(null)
     internal var subscription by mutableStateOf<URI?>(null)
         private set
+    internal var offer by mutableStateOf<Subscription?>(null)
+        private set
+    internal var keep by mutableStateOf(true)
     internal var links by mutableStateOf(emptyList<Manual.ServerLine>())
         private set
     internal var unticked by mutableStateOf(emptySet<Int>())
@@ -165,9 +172,22 @@ class ImportDraft {
 
     internal fun previewLinks(lines: List<Manual.ServerLine>) {
         require(refill == null) { ONE_SERVER }
+        offer = subscription?.let { uri ->
+            val panel = lines as? Subscriptions.ListRead
+            Subscription("sub" + java.util.UUID.randomUUID(), panel?.title ?: uri.host, uri.toString(),
+                refreshed = panel?.time ?: System.currentTimeMillis(), usage = panel?.usage)
+        }
+        keep = true
         subscription = null
         links = lines
         unticked = emptySet()
+    }
+
+    internal fun selectedSubscription(): Subscription? {
+        val sub = offer?.takeIf { keep } ?: return null
+        val ignored = links.filter { it.number in unticked || it.problem == "Already saved" }
+            .mapNotNull { it.server }.mapTo(mutableSetOf(), Subscriptions::digest)
+        return sub.copy(ignored = ignored)
     }
 
     /** Compare only the server details a backup keeps. The name is editable and starts out as the old one. */
@@ -230,7 +250,7 @@ class ImportDraft {
         resetProxyCheck()
     }
 
-    fun clear() { fetching?.cancel(); fetching = null; ovpn = null; user = ""; pass = ""; link = null; serverLink = null; preview = null; subscription = null; links = emptyList(); unticked = emptySet(); socksOpen = false; proxyApp = null; proxyRefill = null; proxyTarget = null; proxyProfile = null; proxyEdited(); proxyPastes = 0; port = ""; wg = null; clip = null; name = ""; warning = null }
+    fun clear() { fetching?.cancel(); fetching = null; ovpn = null; user = ""; pass = ""; link = null; serverLink = null; preview = null; subscription = null; offer = null; keep = true; links = emptyList(); unticked = emptySet(); socksOpen = false; proxyApp = null; proxyRefill = null; proxyTarget = null; proxyProfile = null; proxyEdited(); proxyPastes = 0; port = ""; wg = null; clip = null; name = ""; warning = null }
 }
 
 /**
@@ -296,8 +316,12 @@ class Importer(
     }
 
     /** Saves new servers. Where the first becomes a route's main server, losing that route's spare is asked like a weak cipher. */
-    private fun add(servers: List<OwnServer>): Boolean? =
-        if (draft.accepts(null, servers.first(), ui.importLoss(target, servers.first()))) ui.importServers(target, servers) else null
+    private fun add(servers: List<OwnServer>): Boolean? {
+        if (!draft.accepts(null, servers.first(), ui.importLoss(target, servers.first()))) return null
+        val sub = draft.selectedSubscription()
+        val members = if (sub == null) servers else draft.links.filter(draft::ticked).map { Subscriptions.member(it, sub.id) }
+        return ui.importServers(target, members, sub)
+    }
 
     /** The name typed in the open prompt, or [fallback] when it was left empty. */
     private fun named(fallback: String) = Manual.cleanName(draft.name, 40).ifEmpty { fallback }
@@ -444,6 +468,11 @@ class Importer(
                 Problems()
                 Text(if (target == "") "This adds a route through the first ticked server. On first setup it becomes your default."
                     else "Pick them on your routes later.", style = Type.caption)
+                draft.offer?.let { sub ->
+                    Text(listOfNotNull(sub.name, sub.usage?.text()).joinToString(" · "), style = Type.sub)
+                    GroupRow(0, 1, "Keep and refresh this subscription", "Keep its address on this phone. Refresh in Settings.",
+                        onClick = { draft.keep = !draft.keep }, checked = draft.keep, trailing = { Toggle(draft.keep) })
+                }
                 Text(if (good == 0) "Nothing can be saved" else "$good of ${draft.links.size} can be saved", style = Type.sub, color = Ink.text)
                 for (line in draft.links) {
                     val checked = draft.ticked(line)
@@ -470,7 +499,7 @@ class Importer(
             val failed = draft.error
             Prompt(if (failed == null) "Get the server list?" else "Couldn't get the list", if (failed == null) "Get list" else "Try again",
                 { ui.getServerList(address) }, { dismiss() }, enabled = !getting, secure = true) {
-                Text("unbraid asks ${address.host} for the list once. It sees your IP address.", style = Type.sub)
+                Text("This asks ${address.host} for the list over your phone's connection. It sees your phone's IP address.", style = Type.sub)
                 Row(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                     if (getting) CircularProgressIndicator(Modifier.size(16.dp), color = Ink.accent, strokeWidth = 2.dp)
                     val status = if (getting) "Getting list from ${address.host}…" else failed
@@ -480,7 +509,8 @@ class Importer(
         } else if (p == null) {
             val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { readLink(it, false) }
             Prompt(SERVER_INPUT, "Preview", { preview(link) }, { dismiss() }, enabled = link.isNotBlank(), secure = true) {
-                Box(Modifier.heightIn(max = 160.dp)) {
+                val privacy = if (link.contains("https://", true)) Modifier.clearAndSetSemantics { contentDescription = "Subscription address entered" } else Modifier
+                Box(privacy.heightIn(max = 160.dp)) {
                     val hint = if (draft.refill == null) "One link per line, vpn:// or .conf" else "Paste a link, vpn:// key or .conf"
                     DialogField(link, { draft.serverLink = it; draft.error = null }, "Link, key or config", hint, secret = true, singleLine = false)
                 }

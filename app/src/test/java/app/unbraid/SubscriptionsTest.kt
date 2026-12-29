@@ -9,6 +9,7 @@ import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.data.Subscription
 import app.unbraid.data.Subscriptions
+import app.unbraid.ui.ImportDraft
 import app.unbraid.vpn.ListFetch
 import java.net.URI
 import java.util.Base64
@@ -25,6 +26,24 @@ class SubscriptionsTest {
         Subscriptions.member(line, sub.id).copy(id = "s$i")
     })
     private fun plan(s: Setup, vararg links: String) = Subscriptions.plan(s, s.subscriptions.single(), read(*links))
+
+    @Test fun onlyAnAddressOffersToKeepAndUntickedLinksLeaveJustTheirDigest() {
+        val d = ImportDraft()
+        val lines = read(link("a"), link("b"))
+        assertTrue(d.previewSubscription(sub.url!!))
+        d.previewLinks(lines)
+        assertTrue(d.keep)
+        d.unticked = setOf(2)
+        val kept = d.selectedSubscription()!!
+        assertEquals(setOf(Subscriptions.digest(lines.last().server!!)), kept.ignored)
+        assertEquals(sub.url, kept.url)
+        assertEquals("a", d.selectedLinks.single().name)
+        d.keep = false
+        assertNull(d.selectedSubscription())
+        d.clear()
+        d.previewLinks(lines)
+        assertNull(d.selectedSubscription())
+    }
 
     @Test fun reorderAndPanelRenameRespectPersonalNames() {
         val s = saved(link("a", "One"), link("b", "Two"))
