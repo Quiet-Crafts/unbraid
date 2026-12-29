@@ -82,7 +82,7 @@ class NewRulesTest {
         val out = s.withRules(null, listOf(ready(b), ReadyRule(NewRule("QUIC", BLOCK, udp443 = true), null), ready(again)))
         // The list under the same address keeps its id and takes what was just downloaded; its rule keeps its place and goes where the new one does.
         assertEquals(listOf("a" to again.digest, "b" to b.digest), out.lists.map { it.id to it.digest })
-        assertEquals(listOf(ListRule("a", DIRECT), ListRule("z", BLOCK), ListRule("b", DIRECT), ListRule(Lists.UDP443, BLOCK)), out.rules)
+        assertEquals(listOf(ListRule("a", DIRECT), ListRule("z", BLOCK), ListRule("b", DIRECT), ListRule(UDP443, BLOCK)), out.rules)
     }
 
     @Test fun aRuleThatIsOffNeverStandsInForOneThatIsOn() {

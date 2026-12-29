@@ -90,8 +90,8 @@ private fun List<Terms>.joined(): Terms {
     return Terms(all { it.exact }, all { it.suffix }, all { it.under }, all { it.keyword }, all { it.regex }, all { it.ip }, sumOf { it.ip6 }, sumOf { it.dropped })
 }
 
-/** A new rule with its list read and kept on this phone; null for the built-in rule. */
-internal class ReadyRule(val rule: NewRule, val list: RuleList?)
+/** A new rule with its list and what that holds, still to be saved; both null for the built-in rule. */
+internal class ReadyRule(val rule: NewRule, val list: RuleList?, val text: ListText? = null)
 
 /**
  * These rules added to profile [name] ([Setup.editing]), in their order, after those it has. A list saved already under
@@ -101,7 +101,7 @@ internal class ReadyRule(val rule: NewRule, val list: RuleList?)
 internal fun Setup.withRules(name: String?, ready: List<ReadyRule>): Setup {
     var all = lists
     val rules = ready.map { r ->
-        val list = r.list ?: return@map ListRule(Lists.UDP443, BLOCK, r.rule.on)
+        val list = r.list ?: return@map ListRule(UDP443, BLOCK, r.rule.on)
         val same = all.firstOrNull { if (list.url != null) it.url == list.url else it.url == null && it.name == list.name && it.digest == list.digest }
         if (same == null) all = all + list
         else if (list.url != null) all = all.map { if (it.id == same.id) list.copy(id = same.id, name = same.name) else it }
@@ -116,13 +116,15 @@ internal fun Setup.withRules(name: String?, ready: List<ReadyRule>): Setup {
 
 /** Why these can't all be added to profile [name], as far as it is known before anything is downloaded; null = there is room. */
 internal fun Setup.noRoom(name: String?, rules: List<NewRule>): String? =
-    withRules(name, rules.mapIndexed { i, r -> ReadyRule(r, if (r.udp443) null else RuleList("new$i", r.name, "new$i", url = r.url)) }).listProblem()
+    Lists.tooMany(withRules(name, rules.mapIndexed { i, r -> ReadyRule(r, if (r.udp443) null else RuleList("new$i", r.name, "new$i", url = r.url)) }))
 
 internal fun newListId(taken: List<RuleList>) = generateSequence { "l" + java.util.UUID.randomUUID().toString().take(8) }.first { id -> taken.none { it.id == id } }
 
-/** [RuleList] for what [Lists.put] kept. */
-internal fun Lists.Kept.list(id: String, name: String, url: String?, ref: String?, via: String?, auto: Boolean, etag: String?, now: Long) =
-    RuleList(id, name, digest, names, addresses, wide, url, ref, via, auto, etag, if (url == null) 0 else now)
+/** What a list holds as its files will ([text]), with what the setup says of it. */
+internal class Held(val text: ListText, private val terms: ListTerms) {
+    fun list(id: String, name: String, url: String?, ref: String?, via: String?, auto: Boolean, etag: String?, now: Long) =
+        RuleList(id, name, text.digest, terms.names, terms.ranges.size, terms.wide, url, ref, via, auto, etag, if (url == null) 0 else now)
+}
 
 /** Rule [list] moved [by] places in the order they are checked; a move past either end changes nothing. */
 internal fun List<ListRule>.moved(list: String, by: Int): List<ListRule> {

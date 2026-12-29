@@ -70,7 +70,6 @@ import app.unbraid.data.Act
 import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
 import app.unbraid.data.ListRule
-import app.unbraid.data.Lists
 import app.unbraid.data.NewRule
 import app.unbraid.data.Policy
 import app.unbraid.data.ReadyRule
@@ -80,6 +79,7 @@ import app.unbraid.data.RuleDat
 import app.unbraid.data.RuleImport
 import app.unbraid.data.Setup
 import app.unbraid.data.Terms
+import app.unbraid.data.UDP443
 import app.unbraid.data.builtIn
 import app.unbraid.data.families
 import app.unbraid.data.hostOf
@@ -105,7 +105,7 @@ internal fun listCounts(names: Int, addresses: Int) = listOfNotNull(counted(name
 
 private const val QUIC = "QUIC (UDP port 443)"
 
-internal fun ruleName(s: Setup, r: ListRule) = if (r.list == Lists.UDP443) QUIC else s.list(r)?.name ?: "A list that no longer exists"
+internal fun ruleName(s: Setup, r: ListRule) = if (r.list == UDP443) QUIC else s.list(r)?.name ?: "A list that no longer exists"
 
 /** Where a list's rule sends what it holds, for its row and for TalkBack. [here] = its list is on this phone. */
 internal fun ruleState(s: Setup, r: ListRule, here: Boolean): String {
@@ -217,7 +217,7 @@ internal fun LazyListScope.lists(ui: Ui, setup: Setup, offered: List<Route>, her
     }
     itemsIndexed(setup.rules, key = { _, r -> "rule:${r.list}" }) { i, r ->
         Box(Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) {
-            RuleRow(ui, setup, r, i, offered, r.list == Lists.UDP443 || here == null || r.list in here, open == r.list, { onOpen(r.list.takeIf { open != it }) }, { onDetails(r.list) })
+            RuleRow(ui, setup, r, i, offered, r.list == UDP443 || here == null || r.list in here, open == r.list, { onOpen(r.list.takeIf { open != it }) }, { onDetails(r.list) })
         }
     }
     val unused = setup.lists.filter { l -> setup.rules.none { it.list == l.id } }
@@ -227,9 +227,9 @@ internal fun LazyListScope.lists(ui: Ui, setup: Setup, offered: List<Route>, her
             GroupRow(i, unused.size, l.name, listCounts(l.names, l.addresses), onClick = { onDetails(l.id) }, trailing = { Chevron() })
         }
     }
-    if (setup.rules.none { it.list == Lists.UDP443 }) item("lists-quic") {
+    if (setup.rules.none { it.list == UDP443 }) item("lists-quic") {
         Gap(12.dp)
-        GroupRow(0, 1, "Block $QUIC", "Most apps then use ordinary HTTPS. Helps where a server carries UDP badly.", onClick = { ui.editRules { listOf(ListRule(Lists.UDP443, BLOCK)) + it } },
+        GroupRow(0, 1, "Block $QUIC", "Most apps then use ordinary HTTPS. Helps where a server carries UDP badly.", onClick = { ui.editRules { listOf(ListRule(UDP443, BLOCK)) + it } },
             checked = false, trailing = { Toggle(false) })
     }
     item("lists-note") { InfoNote("Checked from the top, after your own websites", LISTS_INFO, Modifier.padding(start = 24.dp, end = Gutter)) }
@@ -262,7 +262,7 @@ private fun RuleRow(ui: Ui, setup: Setup, r: ListRule, place: Int, offered: List
         }
         AnimatedVisibility(expanded) {
             Column {
-                if (r.list != Lists.UDP443) RouteTiles(routeTiles(setup, offered), r.to, ruleNote(r.to)) { to -> change { it.copy(to = to) } }
+                if (r.list != UDP443) RouteTiles(routeTiles(setup, offered), r.to, ruleNote(r.to)) { to -> change { it.copy(to = to) } }
                 GroupRow(0, 1, "Use this rule", if (here) null else "Download the list first, in Details.", onClick = { if (here || r.on) change { it.copy(on = !it.on) } else onDetails() },
                     checked = r.on, trailing = { Toggle(r.on) })
                 FlowRow(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {

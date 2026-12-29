@@ -378,8 +378,8 @@ class RulesTest {
 
     @Test fun thereIsALimitToWhatTheEngineLoads() {
         fun s(lists: Int, on: Int, each: Int) = base.copy(lists = List(lists) { RuleList("l$it", "L", "", names = each) }, rules = List(lists) { ListRule("l$it", "us", on = it < on) })
-        assertNull(Lists.tooMany(s(Lists.MAX, Lists.MAX_ON, 1))); assertNull(Lists.tooMany(s(3, 2, Lists.MAX_TERMS / 2)))
-        assertNotNull(Lists.tooMany(s(Lists.MAX + 1, 0, 1))); assertNotNull(Lists.tooMany(s(Lists.MAX, Lists.MAX_ON + 1, 1))); assertNotNull(Lists.tooMany(s(3, 3, Lists.MAX_TERMS / 2)))
+        assertNull(Lists.tooMany(s(Lists.MAX, Lists.MAX, 1))); assertNull(Lists.tooMany(s(3, 2, Lists.MAX_TERMS / 2)))
+        assertNotNull(Lists.tooMany(s(Lists.MAX + 1, 0, 1))); assertNotNull(Lists.tooMany(s(3, 3, Lists.MAX_TERMS / 2)))
         val saved = s(3, 3, Lists.MAX_TERMS / 2).let { it.copy(rules = emptyList(), profiles = listOf(Profile("Trip", "nl", rules = it.rules))) }
         assertNotNull("a saved profile's too", Lists.tooMany(saved))
     }
@@ -665,7 +665,7 @@ class RulesTest {
         fun entries(x: JsonElement): Int = when (x) { is JsonArray -> x.sumOf(::entries); is JsonObject -> x.values.sumOf(::entries); else -> 1 }
         val home = Home(wg = WgConf.parse(CompilerTest.FRITZ, "Home"), pauseOnWifi = true, trustedWifi = listOf("Home Wi-Fi"))
         val s = base.copy(home = home, prefs = Prefs(filter = Filter(Filters.OWN, "192.168.178.53", routes = true)), sites = List(20) { "site$it.example" to "it" }.toMap())
-            .with(*List(Lists.MAX_ON) { list("l$it", listOf("name$it.example"), listOf("203.0.113.$it/32")) to "us" }.toTypedArray())
+            .with(*List(Lists.MAX) { list("l$it", listOf("name$it.example"), listOf("203.0.113.$it/32")) to "us" }.toTypedArray())
         val config = RestoreTraffic.compile(s, { emptySet() }, contents = contents(s))!!
         assertTrue(RestoreTraffic.size(s) >= config.rules.sumOf(::entries) + config.dnsRules.sumOf(::entries))
     }

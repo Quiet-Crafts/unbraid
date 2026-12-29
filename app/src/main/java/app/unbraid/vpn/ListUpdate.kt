@@ -1,5 +1,8 @@
 package app.unbraid.vpn
 
+import app.unbraid.data.Held
+import app.unbraid.data.ListTerms
+import app.unbraid.data.ListText
 import app.unbraid.data.Lists
 import app.unbraid.data.Route
 import app.unbraid.data.RuleImport
@@ -7,8 +10,6 @@ import app.unbraid.data.RuleList
 import app.unbraid.data.Setup
 import app.unbraid.data.Store
 import app.unbraid.data.Terms
-import app.unbraid.data.list
-import app.unbraid.data.listProblem
 import io.nekohasekai.libbox.Libbox
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -26,14 +27,15 @@ internal object ListUpdate {
 
     fun compiled(body: ByteArray) = body.take(3) == "SRS".map { it.code.toByte() }
 
-    /** Keeps [terms] as files on this phone. The engine reads the patterns first: it would refuse the whole setup over a bad one. */
-    fun keep(terms: Terms): Lists.Kept {
+    /** [terms] as a list's files hold them. The engine reads the patterns first: it would refuse the whole setup over a bad one. */
+    fun held(terms: Terms): Held {
         if (terms.regex.isNotEmpty()) {
             val rule = JsonObject(mapOf("domain_regex" to JsonArray(terms.regex.map(::JsonPrimitive)), "outbound" to JsonPrimitive("direct")))
             val check = """{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"rules":[$rule]}}"""
             require(runCatching { Libbox.checkConfig(check) }.isSuccess) { "A regular expression in this list can't be used. Remove or correct it." }
         }
-        return Lists.put(terms.ruleSet(), terms.ipSet())
+        val text = ListText(terms.ruleSet(), terms.ipSet())
+        return Held(text, requireNotNull(ListTerms.of(text)) { "This list has no names or addresses that can be used here." })
     }
 
     /** The routes a download can take now: those running, but for one given as a bare SOCKS address of another app. */
@@ -48,18 +50,18 @@ internal object ListUpdate {
         val s = store.setup.value
         val l = s.lists.firstOrNull { it.id == id } ?: return false
         val url = l.url ?: return false
-        val got = ListFetch.get(via(s, l), url, l.etag.takeIf { Lists.here(l) })
-        val kept = got.body?.let { keep(read(it)) }
+        val got = ListFetch.get(via(s, l), url, l.etag.takeIf { store.lists.has(l) })
+        val new = got.body?.let { held(read(it)) }
         val now = System.currentTimeMillis()
         // The list may have been renamed, or its address changed, while the download ran.
         val change = { cur: Setup -> cur.copy(lists = cur.lists.map {
             if (it.id != id || it.url != url) it
-            else if (kept == null) it.copy(checked = now, etag = got.etag)
-            else kept.list(id, it.name, url, it.ref, it.via, it.auto, got.etag, now)
+            else if (new == null) it.copy(checked = now, etag = got.etag)
+            else new.list(id, it.name, url, it.ref, it.via, it.auto, got.etag, now)
         }) }
-        change(store.setup.value).listProblem()?.let { error(it) }
-        store.edit(change)
-        return kept != null && kept.digest != l.digest
+        Lists.tooMany(change(store.setup.value))?.let { error(it) }
+        check(store.update(listOfNotNull(new?.text), change)) { "Couldn't save this list on this phone." }
+        return new != null && new.text.digest != l.digest
     }
 
     /** The lists to look at again today: updated by themselves, used by a rule that is on, and not looked at for a day. */

@@ -28,7 +28,7 @@ data class RuleList(
     val digest: String,
     /** How many names and addresses it holds, and how many of the names cover a whole ending ([Sites.wide]). */
     val names: Int = 0, val addresses: Int = 0, val wide: Int = 0,
-    /** Where its updates come from; null for one the user keeps. With a query it may be a secret: never in a log or report. */
+    /** Where its updates come from; null for one the user keeps. It may hold a secret: never in a log or report. */
     val url: String? = null,
     /** Its entry in the app's catalogue of lists. */
     val ref: String? = null,
@@ -36,11 +36,15 @@ data class RuleList(
     val via: String? = null,
     /** Updates come by themselves. */
     val auto: Boolean = false,
+    /** The server's mark of what was last downloaded: an unchanged list isn't sent again. */
+    val etag: String? = null,
+    /** When its address was last asked; 0 for one without an address. */
+    val checked: Long = 0,
     /** Backup wire form only ([Backup.export]): what one without a [url] holds. A restore moves it to [ListFiles]. */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val text: ListText? = null,
 ) {
     /** Its [url] may hold a key or a password: a backup without keys leaves it out ([Backup.contents]). */
-    val secret get() = '?' in url.orEmpty()
+    val secret get() = url.orEmpty().any { it == '?' || it == '@' }
     override fun toString() = "RuleList($id, $digest)" // never where it comes from
 }
 
@@ -50,6 +54,9 @@ data class RuleList(
  */
 @Serializable
 data class ListRule(val list: String, val to: String, val on: Boolean = true)
+
+/** The list [r] goes by; null for [UDP443], and for one that is gone. */
+fun Setup.list(r: ListRule): RuleList? = lists.firstOrNull { it.id == r.list }
 
 /** The rules in use that are on, in order: the digest of each one's list ([UDP443] as it is, "" for a list that is gone), and where it goes. */
 val Setup.listRoutes: List<Pair<String, String>>
@@ -73,7 +80,6 @@ fun Setup.waitingFor(here: (RuleList) -> Boolean): Setup {
 object Lists {
     /** Starting limits, before any was measured on a phone: raise them only with its memory and reconnect time seen. */
     const val MAX = 64
-    const val MAX_ON = 16
     const val MAX_TERMS = 250_000
     /** The most that lists without a [RuleList.url] take in a backup, together: [Backup.MAX] has to hold them beside 20 full profiles. */
     const val BACKUP = 2 shl 20
@@ -84,7 +90,6 @@ object Lists {
         val terms = s.lists.associate { it.id to it.names + it.addresses }
         val on = (s.profiles + s.live).map { p -> p.rules.filter { it.on } }
         return when {
-            on.any { it.size > MAX_ON } -> "A profile can have at most $MAX_ON rules on. Turn one off first."
             on.any { l -> l.sumOf { terms[it.list] ?: 0 } > MAX_TERMS } -> String.format(java.util.Locale.ROOT,
                 "The rules a profile has on can hold %,d names and addresses together. Turn one off, or use a smaller list.", MAX_TERMS)
             else -> null

@@ -85,7 +85,6 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
-import app.unbraid.data.Lists
 import app.unbraid.data.Prefs
 import app.unbraid.data.RestoreTraffic.AppPath
 import app.unbraid.data.RestoreTraffic.AppRule
@@ -279,7 +278,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     var openRule by rememberSaveable(viewing) { mutableStateOf<String?>(null) }
     var openList by rememberSaveable { mutableStateOf<String?>(null) }
     // The lists whose contents are on this phone; null while that is being looked up.
-    val here by produceState<Set<String>?>(null, setup.lists) { value = withContext(Dispatchers.IO) { setup.lists.filter(Lists::here).mapTo(HashSet()) { it.id } } }
+    val here by produceState<Set<String>?>(null, setup.lists) { value = withContext(Dispatchers.IO) { setup.lists.filter(app.unbraid.Unbraid.store.lists::has).mapTo(HashSet()) { it.id } } }
     var openSite by rememberSaveable(viewing) { mutableStateOf<String?>(null) }
     // The websites' own search and exit filter: the two lists work alike, each on what it lists.
     var siteQ by rememberSaveable { mutableStateOf("") }

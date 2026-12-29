@@ -33,6 +33,7 @@ import app.unbraid.data.deadline
 import app.unbraid.data.resolveWaiting
 import app.unbraid.data.BLOCK
 import app.unbraid.data.ListRule
+import app.unbraid.data.ListText
 import app.unbraid.data.Lists
 import app.unbraid.data.NewRule
 import app.unbraid.data.ReadyRule
@@ -42,8 +43,6 @@ import app.unbraid.data.RuleList
 import app.unbraid.data.SiteImport
 import app.unbraid.data.Terms
 import app.unbraid.data.lines
-import app.unbraid.data.list
-import app.unbraid.data.listProblem
 import app.unbraid.data.newListId
 import app.unbraid.data.noRoom
 import app.unbraid.data.withRules
@@ -1446,26 +1445,31 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
      * [limitAsk]. With one route of that provider already on a server, it offers to put both routes on that server.
      * [after] runs once [f] is saved, whether at once or on the user's yes.
      */
-    private fun guarded(after: () -> Unit = {}, stillValid: () -> Boolean = { true }, f: (Setup) -> Setup) {
+    private fun guarded(after: () -> Unit = {}, stillValid: () -> Boolean = { true }, texts: List<ListText> = emptyList(), f: (Setup) -> Setup) {
         val old = setup.value
         val acc = accounts.value
-        val o = Limits.over(old, f(old), { Limits.others(it, acc[it]) }) { p -> acc[p]?.let { a -> Providers.get(p)?.limit(a) } } ?: run { store.edit(f); after(); return }
+        val o = Limits.over(old, f(old), { Limits.others(it, acc[it]) }) { p -> acc[p]?.let { a -> Providers.get(p)?.limit(a) } } ?: run { save(texts, after, f); return }
         val name = Providers.get(o.provider)?.name ?: o.provider
         // Only a route the engine runs as saved has a server worth sharing; checked again when the user answers.
         // Not with a Via of that provider: a route and its own entry on one server would clash, or be refused as the same server.
         val paired = f(old).let { n -> n.activeRoutes.any { r -> r.via != null && (r.loc.provider == o.provider || n.route(r.via)?.loc?.provider == o.provider) } }
         val anchor = old.activeRoutes.singleOrNull { !it.imported && it.loc.provider == o.provider }?.takeIf { a -> !paired && UnbraidVpn.running?.route(a.id)?.loc == a.loc }
         val server = anchor?.let { vpn.value.servers[it.id] }
-        limitAsk.value = LimitAsk(Limits.warning(name, o.limit, o.unit, o.n, o.others, o.noFixedCap), { if (stillValid()) { store.edit(f); after() } }, server?.let { sv ->
+        limitAsk.value = LimitAsk(Limits.warning(name, o.limit, o.unit, o.n, o.others, o.noFixedCap), { if (stillValid()) save(texts, after, f) }, server?.let { sv ->
             Location(o.provider, pinned = sv).label to {
                 if (stillValid() && setup.value.route(anchor.id)?.loc == anchor.loc && vpn.value.servers[anchor.id] == sv) {
-                    store.edit { s ->
+                    save(texts, after) { s ->
                         f(s).let { n -> n.copy(routes = n.routes.map { r -> if (!r.imported && r.loc.provider == o.provider && n.activeRoutes.any { it.id == r.id }) r.copy(loc = anchor.loc.copy(pinned = sv)) else r }) }
                     }
-                    after()
                 }
             }
         })
+    }
+
+    /** Saves [f], then runs [after]. What new lists hold ([texts]) is on the phone before a rule can go by them. */
+    private fun save(texts: List<ListText>, after: () -> Unit, f: (Setup) -> Setup) {
+        if (texts.isEmpty()) { store.edit(f); after(); return }
+        viewModelScope.launch { if (withContext(Dispatchers.IO) { store.update(texts, f) }) after() else warn("Couldn't save the lists on this phone. Free some space, then try again.") }
     }
 
     // ---- own servers ----
@@ -2152,8 +2156,8 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     private suspend fun readyRule(r: NewRule, add: ListAdd): ReadyRule {
         if (r.udp443) return ReadyRule(r, null)
         val got = r.url?.let { ListFetch.get(add.via ?: error("Connect first, then try again."), it) }
-        val kept = ListUpdate.keep(if (got != null) ListUpdate.read(got.body ?: error("The list didn't arrive in full. Try again.")) else r.terms!!)
-        return ReadyRule(r, kept.list(newListId(setup.value.lists), r.name.trim().asServerName(), r.url, r.ref, add.via.takeIf { r.url != null }, add.auto && r.url != null, got?.etag, System.currentTimeMillis()))
+        val held = ListUpdate.held(if (got != null) ListUpdate.read(got.body ?: error("The list didn't arrive in full. Try again.")) else r.terms!!)
+        return ReadyRule(r, held.list(newListId(setup.value.lists), r.name.trim().asServerName(), r.url, r.ref, add.via.takeIf { r.url != null }, add.auto && r.url != null, got?.etag, System.currentTimeMillis()), held.text)
     }
 
     /** Adds what is ready to the profile it was started for. */
@@ -2161,10 +2165,11 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         val ready = add.ready.toSortedMap().values.toList()
         val d = draft
         val change = { s: Setup -> s.withRules(d, ready) }
-        add.problem = if (appProfile() != add.profile) "The profile changed. Close this and add the lists again." else change(setup.value).listProblem()
+        add.problem = if (appProfile() != add.profile) "The profile changed. Close this and add the lists again." else Lists.tooMany(change(setup.value))
         if (add.problem != null) return
         val done = { add.saved = true; dropRules(); listDraft = null }
-        if (d != null) { store.edit(change); done() } else guarded(after = done, stillValid = { appProfile() == add.profile }, f = change)
+        val texts = ready.mapNotNull { it.text }
+        if (d != null) save(texts, done, change) else guarded(after = done, stillValid = { appProfile() == add.profile }, texts = texts, f = change)
     }
 
     internal fun dropRules() { listJob?.cancel(); listJob = null; listAdd.value = null }
@@ -2214,7 +2219,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** Opens a list of the user's own in the editor. */
     internal suspend fun openOwnList(id: String): Boolean {
         val l = setup.value.lists.firstOrNull { it.id == id } ?: return false
-        val text = withContext(Dispatchers.IO) { runCatching { Lists.body(l)?.let { b -> listOfNotNull(b.names, b.ips).joinToString("\n") { RuleImport.list(it).lines() } } }.getOrNull() }
+        val text = withContext(Dispatchers.IO) { runCatching { store.lists.read(l)?.let { b -> listOfNotNull(b.names, b.ips).joinToString("\n") { RuleImport.list(it).lines() } } }.getOrNull() }
         if (text == null || text.length > LIST_FIELD) { refusal.value = "This list is too long to edit here. Delete it and add a new one."; return false }
         listDraft = ListDraft(appProfile(), text, id, l.name)
         return true
@@ -2224,13 +2229,13 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     internal fun saveOwnList(d: ListDraft, id: String, name: String, terms: Terms) {
         d.busy = true; d.problem = null
         viewModelScope.launch {
-            val kept = withContext(Dispatchers.IO) { runCatching { ListUpdate.keep(terms) } }
+            val held = withContext(Dispatchers.IO) { runCatching { ListUpdate.held(terms) } }
             d.busy = false
             if (listDraft !== d) return@launch // closed meanwhile
-            val body = kept.getOrElse { d.problem = Redact.message(it, "Couldn't save this list."); return@launch }
-            val change = { s: Setup -> s.copy(lists = s.lists.map { if (it.id == id) body.list(id, name, null, null, null, false, null, 0) else it }) }
-            d.problem = change(setup.value).listProblem()
-            if (d.problem == null) { store.edit(change); listDraft = null }
+            val new = held.getOrElse { d.problem = Redact.message(it, "Couldn't save this list."); return@launch }
+            val change = { s: Setup -> s.copy(lists = s.lists.map { if (it.id == id) new.list(id, name, null, null, null, false, null, 0) else it }) }
+            d.problem = Lists.tooMany(change(setup.value))
+            if (d.problem == null) save(listOf(new.text), { listDraft = null }, change)
         }
     }
 
