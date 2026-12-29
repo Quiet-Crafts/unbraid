@@ -258,7 +258,7 @@ object RuleImport {
         }
     }
 
-    private fun action(tag: String?) = when (tag?.lowercase()) {
+    private fun action(tag: String?) = when (tag) {
         "direct" -> Act.DIRECT
         "block" -> Act.BLOCK
         else -> Act.PROXY

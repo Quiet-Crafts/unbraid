@@ -83,6 +83,22 @@ class RuleImportTest {
         assertFalse(policy.rows.last().on)
     }
 
+    @Test fun onlyExactBuiltInTagsChooseDirectOrBlock() {
+        val rules = """[
+            {"outboundTag":"DIRECT","domain":"one.example"},
+            {"outboundTag":"Block","domain":"two.example"},
+            {"outboundTag":"direct","domain":"three.example"},
+            {"outboundTag":"block","domain":"four.example"}
+        ]"""
+        val wrapper = RuleImport.read("""{"RuleSet":$rules,"FinalOutboundTag":"BLOCK"}""")
+        for (policy in listOf(RuleImport.read(rules), wrapper, RuleImport.read("""{"routing":{"rules":$rules}}"""))) {
+            assertEquals(listOf(Act.PROXY, Act.PROXY, Act.DIRECT, Act.BLOCK), policy.rows.map { it.act })
+            assertEquals(listOf("DIRECT", "Block", null, null), policy.rows.map { it.tag })
+        }
+        assertEquals(Act.PROXY, wrapper.final)
+        assertEquals("BLOCK", wrapper.finalTag)
+    }
+
     @Test fun xrayBareNamesAreKeywords() {
         val row = RuleImport.read("""{"outboundTag":"direct","domains":["example","domain:example.org",
             "keyword:shop","regexp:^a","geosite:example"]}""").rows.single()
