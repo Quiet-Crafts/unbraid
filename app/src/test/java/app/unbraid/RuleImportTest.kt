@@ -35,6 +35,30 @@ class RuleImportTest {
         }
     }
 
+    @Test fun onlyTheFirstEnabledCatchAllSetsTheDefault() {
+        val policy = RuleImport.read("""{"FinalOutboundTag":"direct","RuleSet":[
+            {"outboundTag":"block","port":"0-65535","enabled":false},
+            {"outboundTag":"direct","domain":"full:early.example"},
+            {"outboundTag":"Office","port":"0-65535"},
+            {"outboundTag":"direct","domain":"full:late.example"},
+            {"outboundTag":"block","port":"0-65535"}
+        ]}""")
+        assertEquals(Act.PROXY, policy.final)
+        assertEquals("Office", policy.finalTag)
+        assertEquals(4, policy.rows.size)
+        assertFalse(policy.rows.first().on)
+        assertNotNull(policy.rows.first().problem)
+        assertEquals(setOf("early.example"), policy.rows[1].terms.exact)
+        for (row in policy.rows.drop(2)) {
+            assertTrue("earlier rule" in row.problem.orEmpty())
+            assertEquals(Terms(), row.terms)
+        }
+        val clash = RuleImport.read("MATCH,REJECT\nDOMAIN,late.example,DIRECT\nMATCH,DIRECT")
+        assertEquals(Act.BLOCK, clash.final)
+        assertEquals(2, clash.rows.size)
+        assertTrue(clash.rows.all { it.problem != null })
+    }
+
     @Test fun aConditionThatCannotBeKeptWithholdsTheEntireRow() {
         val policy = RuleImport.read("""{"routing":{"rules":[
             {"outboundTag":"direct","domain":"example","ip":["203.0.113.8"]},
@@ -44,7 +68,7 @@ class RuleImportTest {
             {"outboundTag":"block","domain":"example","network":"udp","port":"443"},
             {"outboundTag":"direct","domain":["geosite:example","ext:other:example"]},
             {"balancerTag":"group","domain":"example"},
-            {"outboundTag":"direct","port":"0-65535"},
+            {"outboundTag":"direct","domain":"example","port":"0-65535"},
             {"outboundTag":"block","port":"443"},
             {"outboundTag":"direct","port":"0-65535","enabled":false}
         ]}}""")

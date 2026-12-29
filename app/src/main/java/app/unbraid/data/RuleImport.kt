@@ -280,8 +280,8 @@ object RuleImport {
                 if (act == Act.PROXY && tag.isNullOrBlank()) unsupported("No route was named. Choose a destination for this rule.")
                 match.check(act)
                 if (match.all) {
-                    catchAll = rows.size
-                    unsupported("Only an enabled last rule can set the default route. Check the order and switches.")
+                    if (!on) unsupported("A disabled rule cannot set the default route.")
+                    if (catchAll < 0) catchAll = rows.size
                 }
                 Row(label, act, target, match.terms(), match.refs, match.udp443, on, match.lan, noResolve = match.noResolve)
             } catch (e: Unsupported) {
@@ -290,10 +290,14 @@ object RuleImport {
         }
 
         fun policy(format: String, name: String? = null, fallback: String? = null, act: Act? = fallback?.let(::action)): Policy {
-            val last = if (catchAll >= 0 && catchAll == rows.lastIndex && rows.last().on) rows.removeAt(catchAll) else null
-            val final = last?.act ?: act
+            val first = if (catchAll >= 0) rows.removeAt(catchAll) else null
+            if (first != null) for (i in catchAll until rows.size) {
+                val r = rows[i]
+                rows[i] = Row(r.name, r.act, r.tag, on = r.on, problem = "An earlier rule already covers all traffic.")
+            }
+            val final = first?.act ?: act
             require(rows.isNotEmpty() || final != null) { EMPTY }
-            return Policy(format, name, rows, final, (last?.tag ?: fallback).takeIf { final == Act.PROXY }, notes.toList())
+            return Policy(format, name, rows, final, (first?.tag ?: fallback).takeIf { final == Act.PROXY }, notes.toList())
         }
     }
 
