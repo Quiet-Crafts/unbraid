@@ -551,7 +551,7 @@ object RuleImport {
             "DOMAIN" -> exact(value)
             "DOMAIN-SUFFIX" -> suffix(value)
             "DOMAIN-KEYWORD" -> keyword(value)
-            "DOMAIN-REGEX" -> pattern(value)
+            "DOMAIN-REGEX" -> pattern(if (value.isBlank()) value else "(?i)$value")
             "IP-CIDR", "IP-CIDR6" -> address(value)
             "GEOSITE", "GEOIP" -> {
                 if (!policy) unsupported("This provider refers to another list. Choose a list of names or addresses.")

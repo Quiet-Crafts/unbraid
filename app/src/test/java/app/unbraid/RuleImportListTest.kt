@@ -32,6 +32,18 @@ class RuleImportListTest {
         assertFalse(star.matches("one.examplexcom"))
     }
 
+    @Test fun clashRegexesIgnoreCaseInPoliciesAndProviders() {
+        val rule = "DOMAIN-REGEX,^[^A-Z]"
+        val policy = RuleImport.read("$rule,DIRECT").rows.single()
+        val provider = RuleImport.list("payload:\n - $rule")
+        assertEquals(provider.regex, policy.terms.regex)
+        val pattern = Regex(provider.regex.single())
+        assertFalse(pattern.containsMatchIn("example.org"))
+        assertTrue(pattern.containsMatchIn("1.example.org"))
+        assertNotNull(RuleImport.read("DOMAIN-REGEX,,DIRECT").rows.single().problem)
+        assertThrows(IllegalArgumentException::class.java) { RuleImport.list("DOMAIN-REGEX,") }
+    }
+
     @Test fun aClassicalProviderCarriesConditionsWithoutTargets() {
         val list = RuleImport.list("payload:\n - DOMAIN,a.example\n - DOMAIN-KEYWORD,shop\n - IP-CIDR,192.0.2.3/24,no-resolve")
         assertEquals(setOf("a.example"), list.exact)
