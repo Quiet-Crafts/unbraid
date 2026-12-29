@@ -325,8 +325,6 @@ object Backup {
         val format: Int = CONTENTS, val app: String = "", val created: Long = 0, val setup: Setup,
         /** False: saved without own servers' keys and passwords and without the home WireGuard peer ([contents]). */
         val keys: Boolean = true,
-        /** The names of the shared-ending website rules left out when reading, distinct and sorted; never supplied by the file itself. */
-        @kotlinx.serialization.Transient val droppedSharedSites: List<String> = emptyList(),
     )
 
     const val CONTENTS = 1
@@ -402,6 +400,7 @@ object Backup {
         if (!c.keys) need(!setup.anyPeer { it.amnezia.isNotEmpty() }, "a backup without keys holds AmneziaWG settings")
         if (setup.servers.any { it.junkPackets }) need(setup.version >= 14, "a server's Junk packets switch needs the newer setup format")
         if (setup.hasHysteriaOrAnyTls) need(setup.version >= 17, "Hysteria2 and AnyTLS need the newer setup format")
+        if (setup.hasWholeEnding) need(setup.version >= 18, "a rule for a whole ending needs the newer setup format")
         if (setup.routes.any { it.spare != null }) need(setup.version >= 16, "a spare server needs the newer setup format")
         if (netbird(setup)) need(setup.version >= 13, "NetBird needs the newer setup format")
         if (setup.servers.any { it.relay != null } || setup.routes.any { it.relay != null }) {
@@ -414,13 +413,8 @@ object Backup {
             need(setup.servers.none { it.socks5 != null && !it.keyless } && setup.routes.none { it.socks5 != null && !it.keyless },
                 "a backup without keys holds a local proxy config")
         }
-        val dropped = sortedSetOf<String>()
-        fun keepSites(sites: Map<String, String>) = sites.filterKeys { name ->
-            if (Sites.sharedEnding(name)) { dropped += name; false } else true
-        }
-        val migrated = shown(named(setup.migrated()))
-        val checked = valid(migrated.copy(sites = keepSites(migrated.sites), profiles = migrated.profiles.map { it.copy(sites = keepSites(it.sites)) }))
-        return c.copy(app = c.app.takeIf { APP_VERSION.matches(it) }.orEmpty(), droppedSharedSites = dropped.toList(), setup =
+        val checked = valid(shown(named(setup.migrated())))
+        return c.copy(app = c.app.takeIf { APP_VERSION.matches(it) }.orEmpty(), setup =
             if (c.format == CONTENTS) checkLegacyWgFields(checked, text) else checked)
     }
 
@@ -504,7 +498,7 @@ object Backup {
 
     /** A website as unbraid keeps it: as [Sites.clean] writes it, or as an older version saved it (labels of letters, digits and hyphens, the last not all digits). */
     private val LABEL = Regex("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
-    private fun savedSite(k: String) = Sites.clean(k) == k || k.split('.').let { l -> k.length <= 253 && l.size >= 2 && l.all(LABEL::matches) && !l.last().all(Char::isDigit) }
+    private fun savedSite(k: String) = Sites.clean(k) == k || k.split('.').let { l -> k.length <= 253 && l.all(LABEL::matches) && !l.last().all(Char::isDigit) }
 
     /**
      * [s] if every part of it is as unbraid itself would save it: own servers pass the same checks as an import, every

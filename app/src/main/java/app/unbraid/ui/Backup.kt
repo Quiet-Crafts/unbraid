@@ -552,7 +552,6 @@ private fun Confirm(ui: Ui, flow: BackupFlow) {
     if (!here.nothingToReplace) Text(if (canKeep && flow.keep) "It replaces your profiles, favourites and settings on this phone." else "It replaces what is on this phone now: ${count(here.routes.size, "route")}, " +
         "${count(appChoices(here), "app choice")}, ${websites(here)}${count(here.profiles.size, "profile")}, ${count(here.servers.size, "own server")}, your favourites and settings.", style = Type.sub)
     Text("Your sign-ins to providers, Tailscale and NetBird stay as they are." + (flow.signIns(b)?.let { " What goes through $it stays blocked until you sign in." } ?: ""), style = Type.caption, color = Ink.dim)
-    sharedSitesNote(c.droppedSharedSites)?.let { Text(it, style = Type.caption, color = Ink.bad) }
     flow.missing?.let { Text(it, style = Type.caption, color = Ink.bad) }
     val homePeer = here.home.wg
     if (homePeer != null && !(c.keys && b.home.wg == homePeer)) Text(homeNote(c.keys, b.home.wg != null, homePeer.protocol), style = Type.caption, color = if (c.keys && b.home.wg == null) Ink.bad else Ink.dim)
@@ -594,16 +593,6 @@ private fun Switch(title: String, sub: String, on: Boolean, enabled: Boolean = t
 const val WEAK_TITLE = "Accept weak security to restore"
 
 fun weakCaption(weak: List<String>) = (weak + "Someone between you and ${if (weak.size == 1) "this server" else "these servers"} may be able to read or change the traffic. Restore waits until you accept it.").joinToString("\n")
-
-/** Website rules left out of the backup because they cover shared endings: the one, or at most three named and how many more. */
-fun sharedSitesNote(names: List<String>): String? {
-    if (names.isEmpty()) return null
-    if (names.size == 1) return "The website rule for ${names[0]} was left out because it covers a shared ending."
-    // Names past the three shown are only counted.
-    val rest = names.size - 3
-    return "${count(names.size, "website rule")} were left out because they cover shared endings: ${names.take(3).joinToString(", ")}" +
-        (if (rest > 0) " and $rest more" else "") + "."
-}
 
 /**
  * What a backup holds of the profiles by Wi-Fi name ([Setup.onWifi], saved even while the switch is off), counted and

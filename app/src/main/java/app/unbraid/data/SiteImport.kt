@@ -38,6 +38,8 @@ internal object SiteImport {
                 }
                 val name = if (reason == null) runCatching { Sites.clean(candidate) }.getOrNull() else null
                 when {
+                    // One stray line of a list must not block a whole ending. By hand it can be added.
+                    name != null && Sites.wide(name) -> skipped += Skipped(index + 1, candidate, "Covers every name ending in .$name")
                     name == null -> skipped += Skipped(index + 1, candidate, reason ?: "Invalid name")
                     name in sites -> listed += name
                     else -> names += name

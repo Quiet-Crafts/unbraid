@@ -21,7 +21,7 @@ object CallingNames {
 
     /** [raw] as it is kept: lower case, no final dot; null when it is no full server name, or not in plain letters. */
     fun clean(raw: String): String? = raw.takeIf { r -> r.all { it.code < 128 } }?.let(DnsRules::canonical)
-        ?.takeIf { Sites.stored(it) && !Sites.under(it, "localhost") && !Sites.under(it, "arpa") }
+        ?.takeIf { '.' in it && Sites.stored(it) && !Sites.under(it, "localhost") && !Sites.under(it, "arpa") }
 
     /** What the field keeps of [raw]: runs of spaces as one, so a long paste is refused for what it is, never cut to a name that fits. */
     fun typed(raw: String) = raw.trim().replace(Regex("\\s+"), " ").take(TYPED)
@@ -65,7 +65,7 @@ object CallingNames {
             DnsRules.answer(name, s, reported)?.let { it.rule.names == name && DnsRules.record(it.rule) } == true -> "Not used: a NetBird record comes first"
             else -> Sites.off(name, null, s, reported)?.let { "Not used: ${it.why}" }
                 ?: "Not used: this is your Tailscale server".takeIf { s.tailscale && name == server(s) }
-                ?: site?.let { "Your rule for $it comes first" }
+                ?: site?.takeUnless(Sites::wide)?.let { "Your rule for $it comes first" }
         }
     }
 }

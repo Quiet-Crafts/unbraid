@@ -135,9 +135,7 @@ class SitesAdversarialTest {
     )
 
     /** What a browser opens, as a rule keeps it: no trailing dot, no leading "www.". */
-    private fun kept(host: String): String { var n = host.trim('.'); while (n.startsWith("www.") && '.' in n.drop(4) && !isShared(n.drop(4))) n = n.drop(4); return n }
-    private fun isShared(n: String) = Sites.refusal(n)?.contains("shared ending") == true
-    private fun shared(n: String) = "$n is a shared ending: many unrelated websites end in it, so one rule would cover them all. Add one website under it instead"
+    private fun kept(host: String): String { var n = host.trim('.'); while (n.startsWith("www.") && '.' in n.drop(4) && !Sites.wide(n.drop(4))) n = n.drop(4); return n }
 
     /** Whatever is saved is the website the browser opens. Refusing is always allowed, saving another website never. */
     @Test fun neverAnotherWebsiteThanTheBrowserOpens() {
@@ -179,13 +177,10 @@ class SitesAdversarialTest {
         for ((raw, why) in listOf(
             "192.168.1.10" to address, "10.1" to address, "0x7f.1" to address, "2130706433" to address, "example.0x1f" to address, "1.2.3.4." to address,
             "http://[::1]:80/" to address, "[2001:db8::1]" to address, "::1" to address, "2001:db8::1" to address,
-            "localhost" to "localhost is this phone itself, so unbraid can't give it a rule", "nas" to "Add the whole name, such as nas.com",
-            "com" to "Add the whole name, such as com.com",
+            "localhost" to "localhost is this phone itself, so unbraid can't give it a rule",
             "a.localhost" to "a.localhost is this phone itself, so unbraid can't give it a rule",
             "1.0.0.10.in-addr.arpa" to "1.0.0.10.in-addr.arpa is a lookup of an address, not a website, so unbraid can't give it a rule",
-            "k12.ca.us" to shared("k12.ca.us"), "x.sch.uk" to shared("x.sch.uk"), "sch.uk" to shared("sch.uk"), "com.jm" to shared("com.jm"),
             "a".repeat(Sites.PASTE + 1) to "That is too long for an address. Paste the link alone",
-            "co.uk" to shared("co.uk"), "CO.UK." to shared("co.uk"), "gob.mx" to shared("gob.mx"),
             "😀.com" to letters, "a\u202eb.com" to letters, "ex%61mple.com" to notName, "ex%2Ecom" to notName, "_dmarc.example.com" to notName, "a_b.com" to notName, "*.example.com" to notName, "-bad.com" to notName, "example..com" to notName,
             "ex ample.com" to notName, "a".repeat(64) + ".com" to notName, "a\u0000b.com" to notName, "https://example.com@" to notName, "//example.com" to notName, "" to notName,
         )) assertEquals(raw, why, Sites.refusal(raw))
@@ -193,21 +188,18 @@ class SitesAdversarialTest {
         for (raw in listOf("straße.de", "faß.de", "ας.gr", "a\u200db.com", "a\u200cb.com")) {
             assertEquals(raw, letters, Sites.refusal(raw)); assertNull(raw, Sites.clean(raw))
         }
-        // Without the list of shared endings no new name can be checked, so none is taken; names refused anyway say why.
-        assertEquals("unbraid can't check website names right now, so it can't add one. Reinstall unbraid to fix this", Sites.refusal("example.com", null))
-        assertEquals("localhost is this phone itself, so unbraid can't give it a rule", Sites.refusal("localhost", null))
         // Names a rule can work for in some setup are taken: local and tailnet names (marked "Not applied" while a lookup
         // rule answers them first), someone's Funnel site, a company's internal names on its VPN. And registrable names
-        // that only look like a shared ending.
-        for (ok in listOf("printer.lan", "myhost.local", "router.home.arpa", "x.fritz.box", "a.internal", "nas.tail1234.ts.net", "box.corp.example", "bbc.co.uk", "me.github.io",
+        // that only look like a shared ending. And whole endings, of any kind.
+        for (ok in listOf("com", "de", "рф", "nas", "lan", "k12.ca.us", "x.sch.uk", "com.jm", "CO.UK.", "gob.mx", "printer.lan", "myhost.local", "router.home.arpa", "x.fritz.box", "a.internal", "nas.tail1234.ts.net", "box.corp.example", "bbc.co.uk", "me.github.io",
             "go.co", "me.de", "www.ck", "city.kobe.jp", "school.k12.ca.us", "lan.example", "arpa.example", "ts.net.example", "localbank.com", "notlocal.com", "internal.example.org")) assertNull(ok, Sites.refusal(ok))
     }
 
     /**
      * The shipped endings are exactly the Public Suffix List's ICANN rules of two labels or more (exact, "*." and "!"
      * rules), nothing left out and nothing added, under the list's own notice and counted on the last line; and its "*."
-     * and "!" rules work: a rule for a level of shared endings ("kawasaki.jp") or for one of them is refused, a name the
-     * list takes back out ("city.kawasaki.jp") is not. Platforms from the list's private section (github.io) can be added.
+     * and "!" rules work: a rule for a level of shared endings ("kawasaki.jp") or for one of them is wide, a name the
+     * list takes back out ("city.kawasaki.jp") is not, nor are platforms from the list's private section (github.io).
      */
     @Test fun sharedEndingsAreTheIcannSection() {
         val psl = java.util.zip.GZIPInputStream(javaClass.classLoader!!.getResourceAsStream("public_suffix_list.dat.gz")!!).bufferedReader().readText()
@@ -226,14 +218,14 @@ class SitesAdversarialTest {
         assertTrue(text.startsWith(psl.lines().take(3).joinToString("\n"))) // the list's MPL-2.0 notice, word for word
         assertTrue(Regex("VERSION: ${Regex("VERSION: (\\S+)").find(psl)!!.groupValues[1]}").containsMatchIn(text))
         for (s in listOf("catholic.edu.au", "kawasaki.jp", "x.kawasaki.jp", "sch.uk", "x.sch.uk", "nom.br", "x.nom.br", "x.ck", "co.uk", "k12.ca.us", "gob.mx", "police.uk", "nhs.uk", "asn.au"))
-            assertEquals(s, shared(s), Sites.refusal(s))
+            assertTrue(s, Sites.wide(s))
         for (own in listOf("city.kawasaki.jp", "www.ck", "y.x.kawasaki.jp", "y.x.sch.uk", "school.catholic.edu.au", "kawasaki-city.jp",
-            "github.io", "githubusercontent.com", "googleapis.com", "onrender.com", "ts.net", "myshopify.com")) assertNull(own, Sites.refusal(own))
+            "github.io", "githubusercontent.com", "googleapis.com", "onrender.com", "ts.net", "myshopify.com")) assertFalse(own, Sites.wide(own))
         // "www." stays when what is left is a shared ending: the government portal at www.gob.mx is one website.
         for ((raw, kept) in listOf("https://www.gob.mx/" to "www.gob.mx", "www.co.uk" to "www.co.uk", "www.www.gob.mx" to "www.gob.mx", "www.googleapis.com" to "googleapis.com", "www.x.ck" to "www.x.ck")) {
             assertEquals(raw, kept, Sites.clean(raw)); assertNull(raw, Sites.refusal(raw))
         }
-        // A file that is missing, cut short or damaged gives no rules at all, so no new website is taken unchecked.
+        // A file that is missing, cut short or damaged gives no rules at all.
         val lines = text.lines().dropLastWhile { it.isEmpty() }
         assertEquals(rules, Sites.rules(lines))
         for (bad in listOf(null, emptyList(), lines.dropLast(1), lines.take(lines.size / 2) + lines.last(), lines.dropLast(2) + lines.last(), listOf("co.uk", "// RULES: 1")))
@@ -324,7 +316,7 @@ class SitesAdversarialTest {
             if (name != null && end in setOf(":99999/path", ":65536", ":1x", ":abc") && '\\' !in host) bad += "${raw.debugText()} saved as $name with a port browsers refuse"
             if (name != null) {
                 if (Sites.clean(name) != name) bad += "${raw.debugText()} saved as unstable $name"
-                if (name.length > 253 || name.split('.').size < 2 || name.startsWith("www.") && name.drop(4).contains('.') && !isShared(name.drop(4))) bad += "${raw.debugText()} saved as odd $name"
+                if (name.length > 253 || name.startsWith("www.") && name.drop(4).contains('.') && !Sites.wide(name.drop(4))) bad += "${raw.debugText()} saved as odd $name"
                 val shown = Sites.shown(name)
                 if (shown != name && (!shown.endsWith(" ($name)") || Sites.clean(shown.removeSuffix(" ($name)")) != name)) bad += "$name shown as $shown"
                 if (why == null && Sites.refusal(name) != null) bad += "${raw.debugText()} is taken but its saved form $name is refused"
@@ -383,8 +375,8 @@ class SitesAdversarialTest {
 
     /** A restored backup's websites are checked for what any version could have saved, so a name an older version kept stays. */
     @Test fun aStoredNameIsWhatAnyVersionSaved() {
-        for (ok in listOf("example.com", "x.0xff", "xn--ax-iuk.com", "xn--lcka6bwa0bnl60b.jp", "www.com", "a-b.c-d")) assertTrue(ok, Sites.stored(ok))
-        for (bad in listOf("", "com", "Example.com", "example..com", "-a.com", "a.123", "a b.com", "münchen.de", "a".repeat(64) + ".com", ("a".repeat(60) + ".").repeat(5) + "com"))
+        for (ok in listOf("com", "example.com", "x.0xff", "xn--ax-iuk.com", "xn--lcka6bwa0bnl60b.jp", "www.com", "a-b.c-d")) assertTrue(ok, Sites.stored(ok))
+        for (bad in listOf("", "Example.com", "example..com", "-a.com", "a.123", "a b.com", "münchen.de", "a".repeat(64) + ".com", ("a".repeat(60) + ".").repeat(5) + "com"))
             assertTrue(bad, !Sites.stored(bad))
         // Everything the reader keeps is a stored name.
         for (raw in listOf("https://www.Example.com/x", "カタカナ・テスト.jp", "col·legi.cat")) assertTrue(raw, Sites.stored(Sites.clean(raw)!!))

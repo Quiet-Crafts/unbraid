@@ -549,8 +549,9 @@ fun String.takeGraphemes(n: Int): String = chars(this).let { b -> var end = 0; r
  * 15: AmneziaWG, which older builds would connect to as plain WireGuard.
  * 16: a spare server, which older builds would drop.
  * 17: Hysteria2 and AnyTLS server links.
+ * 18: a website rule for a single label ("com"), which older builds would call damaged.
  */
-const val VERSION = 17
+const val VERSION = 18
 
 @Serializable
 data class Setup(
@@ -939,7 +940,8 @@ data class Setup(
     fun site(name: String?, site: String, routeId: String?) = editing(name) { it.copy(sites = if (routeId == null) it.sites - site else it.sites + (site to routeId)) }
 
     /**
-     * Format 17 with a Hysteria2 or AnyTLS link, 16 with a spare server, 15 with an AmneziaWG server, also one a backup
+     * Format 18 with a website rule for a single label, 17 with a Hysteria2 or AnyTLS link, 16 with a spare server,
+     * 15 with an AmneziaWG server, also one a backup
      * keeps only the label of, and 14 with another server link or an own server's Junk packets switch.
      * Format 13 with NetBird: an exit route, a local name rule through it, a key or the switch. Only what a build from
      * before it would misread counts: a server address left behind after signing out is like a Tailscale one, which an
@@ -952,6 +954,7 @@ data class Setup(
      * server, drop the websites, and take a blocked app for one on a route that is gone.
      */
     val stamped get() = copy(version = when {
+        hasWholeEnding -> 18
         hasHysteriaOrAnyTls -> 17
         routes.any { it.spare != null } -> 16
         anyPeer { it.isAmnezia } -> 15
@@ -972,6 +975,8 @@ data class Setup(
         (profiles + live).all { it.sites.isEmpty() && BLOCK !in it.apps.values } -> minOf(version, 2)
         else -> 3
     })
+
+    internal val hasWholeEnding get() = (profiles + live).any { p -> p.sites.keys.any { '.' !in it } }
 
     internal val hasHysteriaOrAnyTls get() = routes.any { it.relay != null && it.relay.protocol in FORMAT_17_LINKS } ||
         servers.any { it.relay != null && it.relay.protocol in FORMAT_17_LINKS }

@@ -247,9 +247,11 @@ cases unbraid refuses the old address instead, until the app looks the name up a
 
 Names that your local network, your tailnet or your NetBird network answer (such as printer.lan, or your tailnet's
 own names) go to them first, so a website rule doesn't apply to those while that setting is on, and the list says so. A route used only by
-such a "Not applied" website still keeps its VPN connection open. A shared ending such as co.uk or gov.au can't be
-added, as it would cover every website that ends in it; add the website itself. A backup that holds such a rule
-leaves it out when it is restored, and the check before a restore names the rules it left out.
+such a "Not applied" website still keeps its VPN connection open.
+
+A rule can cover a whole ending, such as com, de or co.uk: it then applies to every website that ends in it, except
+those with a more specific rule. An imported block list never adds such a rule; add it by hand. Versions before this
+one can't read settings or a backup with a rule for a single-word ending such as com.
 
 ### What does Block do?
 

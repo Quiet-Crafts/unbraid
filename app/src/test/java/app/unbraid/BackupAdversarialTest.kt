@@ -335,7 +335,7 @@ class BackupAdversarialTest {
         val restored = phone.restoredFrom(c.setup, null, 0)!!
         assertFalse(RestoreTraffic.notes(phone, restored).toString(), RestoreTraffic.UNKNOWN in RestoreTraffic.notes(phone, restored))
         assertEquals(DIRECT, c.setup.profiles.single().sites["y.0x1f"])
-        for (bad in listOf("Example.com", "x..com", "-x.com", "x.123", "com", "a b.com")) assertEquals(bad, Reason.Invalid, reason { Backup.read(Backup.export(phone.copy(sites = mapOf(bad to "nl")), "3.0.2", 0)) })
+        for (bad in listOf("Example.com", "x..com", "-x.com", "x.123", "123", "a b.com")) assertEquals(bad, Reason.Invalid, reason { Backup.read(Backup.export(phone.copy(sites = mapOf(bad to "nl")), "3.0.2", 0)) })
     }
 
     /** A name with nothing visible in it, joiners and other invisible characters only, is printed as the sheet's fallback; joiners inside a name stay. */

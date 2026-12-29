@@ -107,7 +107,8 @@ internal fun websitesText(s: Setup, sites: Map<String, String>, reported: String
 
 /** Said in the Add website sheet under the address: what the rule covers, and why it won't apply now when a lookup rule comes first. */
 internal fun siteHint(s: Setup, site: String, to: String?, reported: String? = null) =
-    "Covers ${Sites.shown(site)} and addresses under it. More specific rules can still apply." +
+    (if (Sites.wide(site)) "Covers every website ending in .${Sites.shown(site)}, unrelated ones too. More specific rules still apply."
+    else "Covers ${Sites.shown(site)} and addresses under it. More specific rules can still apply.") +
         (to?.let { offWhy(s, site, it, reported) }?.let { " Not applied now: $it" } ?: "")
 
 /** The button and the route name that can wrap above it. A restored choice must still be on offer. */

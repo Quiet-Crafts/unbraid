@@ -76,7 +76,8 @@ class SitesTest {
             "netflix.com" to "netflix.com", " https://www.Netflix.com/browse?x=1#top " to "netflix.com", "http://user:pw@Example.org:8080/a" to "example.org",
             "sub.example.co.uk." to "sub.example.co.uk", "www.rai.it" to "rai.it", "www.www.example.com" to "example.com", "WWW.www.com" to "www.com", "münchen.de" to "xn--mnchen-3ya.de", "www.com" to "www.com",
         )) assertEquals(raw, want, Sites.clean(raw))
-        for (bad in listOf("", "   ", "localhost", "com", "192.168.1.1", "http://10.0.0.1/x", "[2001:db8::1]", "exa mple.com", "-bad.com", "bad-.com", "a_b.com", "*.example.com",
+        for ((raw, want) in listOf("com" to "com", " .DE " to "de", "рф" to "xn--p1ai", "co.uk" to "co.uk", "lan" to "lan", "https://ru/" to "ru")) assertEquals(raw, want, Sites.clean(raw))
+        for (bad in listOf("", "   ", "123", "192.168.1.1", "http://10.0.0.1/x", "[2001:db8::1]", "exa mple.com", "-bad.com", "bad-.com", "a_b.com", "*.example.com",
             "example..com", "a".repeat(64) + ".com", ("a".repeat(60) + ".").repeat(5) + "com")) assertNull(bad, Sites.clean(bad))
         // What is kept reads back as itself: a saved address is checked that way.
         for (raw in listOf("WWW.netflix.com", "www.www.example.com", "www.com", "www.www.com", "https://www.a.b.example/x")) Sites.clean(raw)!!.let { assertEquals(it, Sites.clean(it)) }
@@ -111,6 +112,20 @@ class SitesTest {
         assertEquals(listOf("dns-r-us", "local", "dns-r-it"), dns.filter { it["domain"] != null && it["server"] != null && it.strings("domain") != null && it["query_type"] == null && it.strings("domain")!!.none { d -> d == "local" } }.map { it.text("server") })
         assertTrue(dns.indexOfFirst { it.strings("domain") == listOf("example.com") } < dns.indexOfFirst { it["package_name"] != null })
         assertTrue(dns.indexOfFirst { it.text("server") == "fake" } < dns.indexOfFirst { it.strings("domain") == listOf("example.com") })
+    }
+
+    /** A rule for a whole ending matches every name under it, after every website of its own under it; a block of it leaves those out. */
+    @Test fun aWholeEndingComesAfterTheWebsitesUnderIt() {
+        val c = compile(setup.copy(sites = mapOf("com" to DIRECT, "example.com" to "it")))
+        val out = c.rules().filter { it["domain"] != null && it["outbound"] != null }
+        assertEquals(listOf("r-it" to listOf(".example.com"), "direct" to listOf(".com")), out.map { it.text("outbound") to it.strings("domain_suffix") })
+        val block = compile(setup.copy(sites = mapOf("com" to BLOCK, "example.com" to "it"))).dns().first { it.text("action") == "reject" }
+        assertEquals(listOf(".com"), block["rules"]!!.jsonArray[0].jsonObject.strings("domain_suffix"))
+        assertEquals(listOf(".example.com"), block["rules"]!!.jsonArray[1].jsonObject.strings("domain_suffix"))
+        // The carrier's gateways keep their real addresses under a rule for org: it isn't about them.
+        fun gateways(site: String) = compile(setup.copy(sites = mapOf(site to DIRECT))).dns().first { "3gppnetwork.org" in it.toString() }.toString()
+        assertFalse("\".org\"" in gateways("org")); assertTrue("\".3gppnetwork.org\"" in gateways("3gppnetwork.org"))
+        assertEquals("Covers every website ending in .co.uk, unrelated ones too. More specific rules still apply.", app.unbraid.ui.siteHint(setup, "co.uk", "it"))
     }
 
     /** A name is only ever the one a lookup gave: nothing is read off a connection, where an app could write any name to take a website's route. */

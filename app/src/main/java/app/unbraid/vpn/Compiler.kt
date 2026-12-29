@@ -785,11 +785,12 @@ object Compiler {
                     if (barred.isNotEmpty()) unnamedLookups.forEach { add(it) }
                     // Wi-Fi Calling: the phone's calling service looks its carrier's gateway up here but connects outside the
                     // VPN, where a stand-in address leads nowhere. These names get their real address, from the default's own
-                    // resolver, so nobody else learns them. A name a website rule of the user's covers keeps the stand-in, and so does an
+                    // resolver, so nobody else learns them. A name a website rule of the user's covers keeps the stand-in (a rule for
+                    // a whole ending, such as org, doesn't: it isn't about the carrier), and so does an
                     // app with a route or resolver of its own, or, while one has, a lookup Android names no app for.
                     if (!defaultBlocked) {
                         val own = perApp.values.flatten()
-                        val ruled = runs.filter { it.first != BLOCK }.flatMap { it.second }.sorted()
+                        val ruled = runs.filter { it.first != BLOCK }.flatMap { it.second }.filterNot(Sites::wide).sorted()
                         val all = listOfNotNull(obj(*listOfNotNull(("domain" to arr(*s.prefs.callingNames.toTypedArray())).takeIf { s.prefs.callingNames.isNotEmpty() },
                             "domain_suffix" to arr(*CARRIERS.toTypedArray()), "domain_regex" to arr(GATEWAY)).toTypedArray()),
                             obj(*match(ruled), "invert" to true).takeIf { ruled.isNotEmpty() },

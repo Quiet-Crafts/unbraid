@@ -34,8 +34,7 @@ object Sites {
     /**
      * The Public Suffix List's ICANN section, its rules of two labels or more in ASCII form: endings registries hand out to
      * unrelated owners ("co.uk", "gov.au"); "*.x" makes every name one label under x such an ending, "!y" takes y back out
-     * of a "*." rule. Its last line gives the number of rules: a file that is missing, cut short or damaged reads as null,
-     * and then no new website is accepted ([refusal]).
+     * of a "*." rule. Its last line gives the number of rules: a file that is missing, cut short or damaged reads as null.
      */
     private val LINES by lazy { runCatching { Sites::class.java.getResourceAsStream("/shared_suffixes.txt")!!.bufferedReader().readLines() }.getOrNull() }
     private val SHARED by lazy { rules(LINES) }
@@ -48,7 +47,6 @@ object Sites {
     /** The rules in [lines] of that file, or null unless they are all there (as many as its last line says, and more than 5,000). */
     internal fun rules(lines: List<String>?): Set<String>? =
         lines?.filter { it.isNotBlank() && !it.startsWith("//") }?.toHashSet()?.takeIf { lines.lastOrNull() == "// RULES: ${it.size}" && it.size > 5000 }
-    private const val UNCHECKED = "unbraid can't check website names right now, so it can't add one. Reinstall unbraid to fix this"
 
     /** [name] is an ending many websites share, or holds a whole level of them ("*.kawasaki.jp" for kawasaki.jp), so a rule for it would cover them all. */
     private fun shared(name: String, rules: Set<String>) = name in rules || "*.$name" in rules || "*.${name.substringAfter('.')}" in rules && "!$name" !in rules
@@ -57,22 +55,21 @@ object Sites {
      * The address in [raw] as a rule keeps it, from what people type or paste ("https://www.Example.com/page" →
      * "example.com"): the name alone, lower case, international names in their ASCII form. Leading "www." is dropped
      * unless what remains is a single label or shared ending, or the list of shared endings is unavailable. A rule covers
-     * the name and every name under it. Null when it names no website: no dot, an IP address, or characters no name has.
+     * the name and every name under it, so a whole ending ("com", "co.uk") is a rule for all of its websites ([wide]).
+     * Null when it names no website: an IP address, or characters no name has.
      * What a saved setup may hold; what a new one may be is [refusal]'s to say.
      */
     fun clean(raw: String): String? = read(raw).first
 
-    /** Why [raw] can't be added as a website, in the Add website sheet's words; null when it can. Beyond what [clean] refuses: names no rule could ever work for, and endings many websites share. */
-    fun refusal(raw: String, endings: Set<String>? = SHARED): String? {
+    /** Why [raw] can't be added as a website, in the Add website sheet's words; null when it can. Beyond what [clean] refuses: names no rule could ever work for. */
+    fun refusal(raw: String): String? {
         val (name, why) = read(raw)
         if (name == null) return why
-        never(name)?.let { return "$name is $it, so unbraid can't give it a rule" }
-        val rules = endings ?: return UNCHECKED
-        return if (shared(name, rules)) "$name is a shared ending: many unrelated websites end in it, so one rule would cover them all. Add one website under it instead" else null
+        return never(name)?.let { "$name is $it, so unbraid can't give it a rule" }
     }
 
-    /** Whether a saved website is an ending many websites share, using the same list as [refusal]. */
-    internal fun sharedEnding(name: String) = SHARED?.let { shared(name, it) } == true
+    /** Whether a rule for [name] covers unrelated websites: a single label ("com", "lan") or an ending many share ("co.uk"). */
+    fun wide(name: String) = '.' !in name || SHARED?.let { shared(name, it) } == true
 
     /** What [name] is when no website rule can ever work for it: no connection is ever made to it by name. */
     private fun never(name: String) = when {
@@ -119,10 +116,10 @@ object Sites {
 
     /**
      * Whether [name] is a key a saved setup may hold: what any version's [clean] gave (letters, digits and inner hyphens in
-     * lower case, two labels or more, not ending in a number). A restored backup's websites are checked by it, so a name an
+     * lower case, not ending in a number). A restored backup's websites are checked by it, so a name an
      * older version saved stays; new input goes by [refusal].
      */
-    fun stored(name: String) = name.length <= 253 && name.split('.').let { l -> l.size >= 2 && l.all(LABEL::matches) && !l.last().all { it in '0'..'9' } }
+    fun stored(name: String) = name.length <= 253 && name.split('.').let { l -> l.all(LABEL::matches) && !l.last().all { it in '0'..'9' } }
 
     /** Whether [name] is [suffix] or a name under it. */
     fun under(name: String, suffix: String) = name == suffix || name.endsWith(".$suffix")
@@ -180,7 +177,6 @@ object Sites {
         val last = labels.last()
         if (last.all { it in '0'..'9' } || (last.startsWith("0x") && last.drop(2).all { it in "0123456789abcdef" })) return null to if (last.isNotEmpty()) ADDRESS else NOT_A_NAME
         if (name.length > 253 || !labels.all(LABEL::matches)) return null to NOT_A_NAME
-        if (labels.size < 2) return null to (never(name)?.let { "$name is $it, so unbraid can't give it a rule" } ?: "Add the whole name, such as $name.com")
         // Read back in its own letters, as a browser checks it: letters both rules write alike, in the one form, each
         // label starting with a letter or digit and written in a direction browsers accept. Else a browser opens another
         // name or none.
