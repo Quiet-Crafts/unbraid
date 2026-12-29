@@ -14,7 +14,10 @@ object RuleDat {
     data class Category(val name: String, val kind: Ref.Kind, val entries: Int, val bytes: Int, val attributes: Set<String>)
 
     fun categories(input: InputStream): List<Category> = buildList {
-        scan(input, emptyMap()) { add(it) }
+        scan(input, emptyMap()) {
+            require(size < 10_000) { "Choose a DAT file with at most 10,000 categories." }
+            add(it)
+        }
     }
 
     private class Pick(val key: String, limits: RuleImport.Limits) {

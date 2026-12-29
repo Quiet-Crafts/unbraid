@@ -100,6 +100,17 @@ class RuleDatTest {
         repeat(times) { write(row) }
     }.toByteArray()
 
+    @Test fun categoryDiscoveryStopsAtTenThousand() {
+        val row = domain(0, "x")
+        val file = ByteArrayOutputStream().apply {
+            repeat(10_000) { write(category("c$it", row)) }
+        }.toByteArray()
+        assertEquals(10_000, RuleDat.categories(file.inputStream()).size)
+        val larger = file + category("extra", row)
+        val limit = assertThrows(IllegalArgumentException::class.java) { RuleDat.categories(larger.inputStream()) }
+        assertTrue("10,000 categories" in limit.message.orEmpty())
+    }
+
     @Test fun budgetsAreSharedByChosenCategoriesAndCountBeforeDeduplication() {
         val first = category("FIRST", repeated(domain(1, "^a"), 256))
         val file = first + category("SECOND", domain(1, "^b")) + category("OTHER", domain(1, "é".repeat(513)))
