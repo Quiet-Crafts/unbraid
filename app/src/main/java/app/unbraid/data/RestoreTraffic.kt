@@ -609,7 +609,8 @@ object RestoreTraffic {
                 when {
                     list == null -> host != null && c.byHand(host)
                     tag.endsWith("-n") -> host != null && list.has(host)
-                    else -> { if (real) touch?.hit = true; ip != null && list.ranges.has(ip) }
+                    // A stand-in reaches the engine as its name: a list's addresses are asked once that is looked up.
+                    else -> { if (real) touch?.hit = true; real && ip != null && list.ranges.has(ip) }
                 }
             }
             "query_type" -> hit = hit && dns != null && dns in strings(v)

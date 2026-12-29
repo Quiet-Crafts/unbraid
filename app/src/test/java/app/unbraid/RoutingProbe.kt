@@ -178,6 +178,7 @@ object RoutingProbe {
         // A stand-in address carries the name; any other answer is a plain address.
         var domain: String? = if (a == "fake") name else null
         var ips = listOf(dialled ?: if (a == "fake") "198.18.0.5" else address(a, name))
+        var real = domain == null // the engine takes a stand-in for its name: no address yet
         fun match(r: JsonObject): Boolean {
             if (r.text("type") == "logical") {
                 val all = r["rules"]!!.jsonArray.map { match(it.jsonObject) }
@@ -195,7 +196,7 @@ object RoutingProbe {
                 r["protocol"]?.let { false }, // TLS, not DNS
                 r.text("port")?.let { it == "$port" },
                 r["network"]?.let { if (it is JsonArray) r.list("network")!!.contains(network) else r.text("network") == network },
-                r.list("ip_cidr")?.let { c -> ips.any { ip -> c.any { inCidr(ip, it) } } },
+                r.list("ip_cidr")?.let { c -> real && ips.any { ip -> c.any { inCidr(ip, it) } } },
                 r.list("wifi_ssid")?.let { trustedWifi && Compiler.TRUSTED_WIFI in it },
             )
             return checks.all { it } != (r.text("invert") == "true")
@@ -216,6 +217,7 @@ object RoutingProbe {
                     // A server that answers nothing (its tunnel is down) fails the connection: no rule below decides it.
                     if (server in down) return "reject" to emptyList()
                     ips = answer ?: listOf(address(server, domain))
+                    real = true
                 }
                 else -> error("Route action the probe can't follow: ${r.text("action")}")
             }
