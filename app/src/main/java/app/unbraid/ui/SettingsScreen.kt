@@ -1308,6 +1308,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             val runs = app.unbraid.vpn.signOutStopsVpn(setup.tailscale, vpn.tsRouting) && vpn.phase != Phase.Off
             val stays = app.unbraid.vpn.signOutKeepsVpn(vpn.phase, withoutTailscale(setup))
             Text(tsSignOutText(runs && !stays, vpn.lockdown.takeUnless { vpn.phase == Phase.Connecting }, restarts = runs && stays), style = Type.sub)
+            listsLose(setup.removedListCount(setup.tsRouteIds))?.let { Text(it, style = Type.sub) }
         }
         // Asked for a phone that can turn it on: a sign-out meanwhile takes the question away.
         "inbound" -> if (page == "tailscale" && home.tailscale && tsShown != null) InboundSheet({ dialog = null; ui.setInbound(true) }, { dialog = null }) else LaunchedEffect(Unit) { dialog = null }
@@ -1319,7 +1320,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             Prompt("Server", "Save", { dialog = null; ui.setTailscaleServer(url.trim().takeIf { own }, null)?.let { ui.notice.value = it.text } }, { dialog = null }, enabled = ok) {
                 ServerChoice(own, { own = it }, url, { url = it }, ok, "Tailscale", "Headscale or another compatible server", "https://headscale.example.com")
                 if (home.tsAuthKey != null && !app.unbraid.vpn.TsLogin.sameServer(url.trim().takeIf { own }, home.tsControlUrl)) Text("Changing the server forgets the key you saved.", style = Type.caption, color = Ink.accent)
-                if (tsServerDropsRoutes(url.trim().takeIf { own }, home, tsStored, setup.routes.filter { it.tsExit != null }.mapTo(HashSet()) { it.id })) Text("Routes through the old server's exit nodes are removed; their apps follow the default route.", style = Type.caption, color = Ink.accent)
+                if (tsServerDropsRoutes(url.trim().takeIf { own }, home, tsStored, setup.tsRouteIds)) Text(listOfNotNull("Routes through the old server's exit nodes are removed; their apps follow the default route.", listsLose(setup.removedListCount(setup.tsRouteIds))).joinToString(" "), style = Type.caption, color = Ink.accent)
             }
         }
         "tskey" -> if (!tsKeyOpened) LaunchedEffect(Unit) { dialog = null } else {
@@ -1348,6 +1349,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
         }
         "nbout" -> Prompt("Sign out of NetBird?", "Sign out", { dialog = null; ui.signOutNetbird()?.let { ui.notice.value = it.text } }, { dialog = null }, danger = true) {
             Text("NetBird exit routes are removed. Their apps follow the default route. This phone is removed from your NetBird network.", style = Type.sub)
+            listsLose(setup.removedListCount(setup.nbRouteIds))?.let { Text(it, style = Type.sub) }
         }
         "nbserver" -> {
             var own by rememberSaveable { mutableStateOf(nbServerName(home.nbManagementUrl) != "NetBird") }
@@ -1358,7 +1360,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             Prompt("Server", "Save", { dialog = null; ui.setNetbirdServer(next)?.let { ui.notice.value = it.text } }, { dialog = null }, enabled = ok) {
                 ServerChoice(own, { own = it }, url, { url = it }, ok, "NetBird", "NetBird running on your own server", "https://netbird.example.com")
                 if (ok && home.nbSetupKey != null && nbServerChanges(next, home.nbManagementUrl)) Text("Changing the server forgets the key you saved.", style = Type.caption, color = Ink.accent)
-                if (ok && nbServerDropsRoutes(next, home, setup.nbRouteIds)) Text("Routes through the old server's exit nodes are removed; their apps follow the default route.", style = Type.caption, color = Ink.accent)
+                if (ok && nbServerDropsRoutes(next, home, setup.nbRouteIds)) Text(listOfNotNull("Routes through the old server's exit nodes are removed; their apps follow the default route.", listsLose(setup.removedListCount(setup.nbRouteIds))).joinToString(" "), style = Type.caption, color = Ink.accent)
             }
         }
         "nbkey" -> if (!tsKeyOpened) LaunchedEffect(Unit) { dialog = null } else {

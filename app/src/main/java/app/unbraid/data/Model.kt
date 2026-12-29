@@ -658,6 +658,8 @@ data class Setup(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val rules: List<ListRule> = emptyList(),
     /** Routes without apps connected only for a combined speed test; never saved. */
     @kotlinx.serialization.Transient val testing: Set<String> = emptySet(),
+    /** A route nothing uses, connected only while a list is downloaded through it; never saved. */
+    @kotlinx.serialization.Transient val fetching: String? = null,
 ) {
     fun route(id: String?) = routes.firstOrNull { it.id == id }
 
@@ -932,12 +934,12 @@ data class Setup(
     /** How many of [installed] follow the default: the apps a new default would move. */
     fun followers(installed: Collection<String>) = installed.count(::follows)
     /**
-     * Routes in use: the default plus any with apps, saved websites or a rule that is on, those up for a speed test, and the entry routes
-     * of active two-tunnel Via routes.
+     * Routes in use: the default plus any with apps, saved websites or a rule that is on, those up for a speed test or a list's download,
+     * and the entry routes of active two-tunnel Via routes.
      * A website counts whether its rule applies or not, so tunnels, clash order and route ownership never depend on what
      * answers a name; a route used only by a website that is "Not applied" keeps its tunnel open.
      */
-    val activeRoutes get() = routes.filter { r -> r.id == defaultRoute || r.id in testing || apps.containsValue(r.id) || sites.containsValue(r.id) || rules.any { it.on && it.to == r.id } }
+    val activeRoutes get() = routes.filter { r -> r.id == defaultRoute || r.id in testing || r.id == fetching || apps.containsValue(r.id) || sites.containsValue(r.id) || rules.any { it.on && it.to == r.id } }
         .let { used -> val entries = used.filter { !it.viaNative }.mapNotNullTo(HashSet()) { it.via }; if (entries.isEmpty()) used else routes.filter { it in used || it.id in entries } }
 
     /**
@@ -980,8 +982,8 @@ data class Setup(
     internal fun newExitClash(old: Setup): String? = listOf<Pair<String, (Route) -> String?>>("Tailscale" to { it.tsExit }, "NetBird" to { it.nbExit })
         .firstOrNull { (_, node) ->
             if (routes.mapNotNull(node).distinct().size <= 1) return@firstOrNull false
-            // A speed test brings up extra routes only in the setup in use.
-            fun Setup.exits(name: String?) = (if (name == profile) this else viewAs(name).copy(testing = emptySet()))
+            // A speed test or a list's download brings up extra routes only in the setup in use.
+            fun Setup.exits(name: String?) = (if (name == profile) this else viewAs(name).copy(testing = emptySet(), fetching = null))
                 .activeRoutes.filter { it.via == null }.mapNotNull(node).toSet()
             val before = (listOf(old.profile) + old.profiles.map { it.name }).distinct()
             (listOf(profile) + profiles.map { it.name }).distinct().any { name ->

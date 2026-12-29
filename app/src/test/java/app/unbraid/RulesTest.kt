@@ -5,6 +5,7 @@ import app.unbraid.data.Backup
 import app.unbraid.data.DIRECT
 import app.unbraid.data.Filter
 import app.unbraid.data.Filters
+import app.unbraid.data.Held
 import app.unbraid.data.Home
 import app.unbraid.data.Link
 import app.unbraid.data.ListFiles
@@ -32,6 +33,7 @@ import app.unbraid.data.WgConf
 import app.unbraid.data.listRoutes
 import app.unbraid.data.newSetup
 import app.unbraid.data.restoredFrom
+import app.unbraid.data.waitingFor
 import app.unbraid.data.withoutSecrets
 import app.unbraid.stats.Collector
 import app.unbraid.stats.Stats
@@ -555,6 +557,22 @@ class RulesTest {
         here.restored(plain).let { assertEquals(before.lists, it.lists); assertEquals(before.rules, it.rules) }
     }
 
+    /** What a restore turned off for want of a list comes back on with it, in every profile. What the user had off stays off. */
+    @Test fun rulesComeBackOnWithTheirList() {
+        val t = text(listOf("example.net")); val own = described("own", t)
+        val far = described("far", t).copy(url = "https://lists.example/a.txt", auto = true, checked = 5)
+        val s = base.with(far to "us", own to "us").copy(profiles = listOf(Profile("Trip", "nl", rules = listOf(ListRule("far", "it"))), Profile("Home", "nl", rules = listOf(ListRule("far", BLOCK, on = false)))))
+        val waiting = s.waitingFor { false }
+        assertEquals(listOf(ListRule("far", "us", on = false, waits = true), ListRule("own", "us", on = false)), waiting.rules)
+        assertEquals("a second restore, or a backup of this one, keeps them waiting", waiting, waiting.waitingFor { false })
+        assertEquals("at once, not a day after the backup's last look", listOf("far"), ListUpdate.due(waiting, 6))
+        for (back in listOf(ListUpdate.put(waiting, ListUpdate.Got(far, null, Held(t, ListTerms.of(t)!!)), 7), waiting.waitingFor { it.url != null })) {
+            assertEquals(listOf(ListRule("far", "us"), ListRule("own", "us", on = false)), back.rules)
+            assertEquals(s.profiles, back.profiles)
+        }
+        assertEquals("a list deleted meanwhile stays deleted", emptyList<RuleList>(), ListUpdate.put(s.copy(lists = emptyList()), ListUpdate.Got(far, null, null), 7).lists)
+    }
+
     @Test fun anAddressThatMayHoldAKeyIsLeftOutWithoutKeys() {
         val t = text(listOf("example.org")); val l = described("l", t).copy(url = "https://lists.example/get?token=sEcReT", auto = true)
         val here = phone(base.with(l to "us"), t)
@@ -731,9 +749,9 @@ class RulesTest {
         val (one, two, own) = listOf("one", "two", "own").map { described(it, text(listOf("$it.example"))) }
         fun far(l: RuleList) = l.copy(url = "https://lists.example/${l.id}")
         val next = base.with(far(one) to "us", far(two) to BLOCK, own to DIRECT)
-        for (here in listOf(base, newSetup())) assertEquals(listOf("2 lists need downloading before they work. Their rules are off until then.",
+        for (here in listOf(base, newSetup())) assertEquals(listOf("2 lists need downloading before they work: tap Update now in their details on Lists. Their rules are off until then.",
             "1 list isn't in this backup. Add what it holds again, then turn its rules on."), said(here, next))
-        assertEquals(listOf("1 list needs downloading before it works. Its rules are off until then."), said(base, base.with(far(one) to "us")))
+        assertEquals(listOf("1 list needs downloading before it works: tap Update now in its details on Lists. Its rules are off until then."), said(base, base.with(far(one) to "us")))
     }
 
     /** Patterns are the engine's to run. What goes by them is compared as one, and where they may meet another rule than before, the sheet says it didn't look. */

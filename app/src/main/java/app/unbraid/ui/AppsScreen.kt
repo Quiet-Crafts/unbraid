@@ -91,6 +91,7 @@ import app.unbraid.data.RestoreTraffic.AppRule
 import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
+import app.unbraid.data.UDP443
 import app.unbraid.stats.SpeedTest
 import app.unbraid.vpn.AppExplanation
 import app.unbraid.vpn.AutoSwitch
@@ -418,7 +419,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
         overline = if (disclosed) "${apps.size} installed" else "", title = if (typing) "" else "Apps",
         sub = listOfNotNull(if (disclosed) routes.appRuleSummary(rules) else null,
             setup.sites.size.takeIf { it > 0 }?.let { if (it == 1) "1 website" else "$it websites" },
-            setup.rules.count { it.on }.takeIf { it > 0 }?.let { if (it == 1) "1 list" else "$it lists" }).joinToString(" · "),
+            setup.rules.count { it.on && it.list != UDP443 }.takeIf { it > 0 }?.let { if (it == 1) "1 list" else "$it lists" }).joinToString(" · "),
         scrollHeader = scrollControls,
         search = {
             searchControls()

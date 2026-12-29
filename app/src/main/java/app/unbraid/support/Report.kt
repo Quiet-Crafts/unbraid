@@ -101,7 +101,7 @@ object Report {
             "Android: ${plain(android)}",
             "Device: ${plain(device)}",
             "VPN: ${vpn.phase.name.lowercase()}",
-            "Unapplied changes: " + if (running != null && running != setup.copy(favorites = running.favorites, profiles = running.profiles, profile = running.profile, added = running.added, servers = running.servers, version = running.version, testing = running.testing)) "yes" else "no",
+            "Unapplied changes: " + if (running != null && running != setup.copy(favorites = running.favorites, profiles = running.profiles, profile = running.profile, added = running.added, servers = running.servers, version = running.version, testing = running.testing, fetching = running.fetching)) "yes" else "no",
             "",
             "Settings",
             "Local network bypasses the VPN: ${on(s.prefs.lan)}",

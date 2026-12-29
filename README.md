@@ -265,7 +265,8 @@ through unbraid, and a blocked app stays blocked.
 
 - **+** opens a catalogue of public lists. Search it by country, service or name (Germany, youtube, telegram), tick what
   you need and choose where it goes. The lists come from their publishers on GitHub, through a route you choose, never
-  beside the VPN. They can be updated once a day.
+  beside the VPN. If nothing uses that route yet, unbraid connects it just for the download. They can be updated once a
+  day.
 - **Type or import** takes names and addresses of your own, the address of a list, and rules from other apps: the
   routing part of a v2rayNG, Hiddify, Clash, sing-box or Happ setup, a sing-box `.srs` or JSON rule set, and
   `geosite.dat` or `geoip.dat` with the categories you pick. You see every rule before it is added, with what is left

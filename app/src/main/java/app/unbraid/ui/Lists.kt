@@ -91,6 +91,7 @@ import app.unbraid.data.size
 import app.unbraid.data.toAdd
 import app.unbraid.vpn.ListUpdate
 import app.unbraid.vpn.Redact
+import app.unbraid.vpn.VpnState
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -115,7 +116,8 @@ internal fun ruleState(s: Setup, r: ListRule, here: Boolean): String {
         DIRECT -> "Direct, skips the VPN"
         else -> s.choiceLabel(r.to) ?: "A route that no longer exists"
     }
-    return if (!here) "Off · needs downloading again" else if (r.on) where else "Off · $where"
+    return if (!here) when { s.list(r)?.url == null -> "Off · needs importing again"; r.waits -> "Off until it's downloaded"; else -> "Off · needs downloading again" }
+    else if (r.on) where else "Off · $where"
 }
 
 /** Under the tiles of a list's rule: what the choice means. */
@@ -266,7 +268,7 @@ private fun RuleRow(ui: Ui, setup: Setup, r: ListRule, place: Int, offered: List
         AnimatedVisibility(expanded) {
             Column {
                 if (r.list != UDP443) RouteTiles(routeTiles(setup, offered), r.to, ruleNote(r.to)) { to -> change { it.copy(to = to) } }
-                GroupRow(0, 1, "Use this rule", if (here) null else "Download the list first, in Details.", onClick = { if (here || r.on) change { it.copy(on = !it.on) } else onDetails() },
+                GroupRow(0, 1, "Use this rule", if (here) null else if (list?.url == null) "Import the list again first." else "Download the list first, in Details.", onClick = { if (here || r.on) change { it.copy(on = !it.on, waits = false) } else onDetails() },
                     checked = r.on, trailing = { Toggle(r.on) })
                 FlowRow(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
                     if (place > 0) Secondary("Move up", { ui.editRules { it.moved(r.list, -1) } })
@@ -296,7 +298,7 @@ internal fun AddListBar(ui: Ui, profile: String?, onFind: () -> Unit) = Row(
 @Composable
 private fun ChoiceRow(title: String, current: String, choices: List<Pair<String, String>>, choose: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    GroupRow(0, 1, title, choices.firstOrNull { it.first == current }?.second ?: "Choose a running route", onClick = { open = !open },
+    GroupRow(0, 1, title, choices.firstOrNull { it.first == current }?.second ?: "Choose a route", onClick = { open = !open },
         modifier = Modifier.semantics { stateDescription = if (open) "Expanded" else "Collapsed" },
         trailing = { Icon(Icons.expand, null, Modifier.size(24.dp).rotate(if (open) 180f else 0f), tint = Ink.dim) })
     if (open) choices.forEachIndexed { i, (id, label) ->
@@ -304,19 +306,29 @@ private fun ChoiceRow(title: String, current: String, choices: List<Pair<String,
     }
 }
 
-private const val CONNECT_FIRST = "Connect first. Lists are downloaded through one of your routes, never beside the VPN."
+/** The routes a download can take ([ListUpdate.choices]), and [idle], those of them that would be connected for it. */
+private class Ways(val on: Boolean, val routes: List<Route>, val idle: Set<String>)
 
-/** The running route a download takes: the [chosen] one, else the default, else the first. */
-private fun usable(routes: List<Route>, chosen: String?, setup: Setup) =
-    (routes.firstOrNull { it.id == chosen } ?: routes.firstOrNull { it.id == setup.defaultRoute } ?: routes.firstOrNull())?.id
-
-/** Which running route a download takes, and whether it is repeated every day. */
 @Composable
-private fun Through(routes: List<Route>, setup: Setup, via: String?, onVia: (String) -> Unit, auto: Boolean, onAuto: (Boolean) -> Unit) {
+private fun ways(vpn: VpnState, offered: List<Route>) = remember(vpn, offered) {
+    val running = ListUpdate.routes(vpn).mapTo(HashSet()) { it.id }
+    ListUpdate.choices(vpn, offered).let { all -> Ways(vpn.phase == VpnState.Phase.On, all, all.map { it.id }.filterTo(HashSet()) { it !in running }) }
+}
+
+/** The route a download takes: the [chosen] one, else a running one, the default first, else the one the lists go [to], else the first. */
+private fun usable(ways: Ways, chosen: String?, to: String?, setup: Setup): String? {
+    val running = ways.routes.filter { it.id !in ways.idle }
+    return (ways.routes.firstOrNull { it.id == chosen } ?: running.firstOrNull { it.id == setup.defaultRoute } ?: running.firstOrNull() ?: ways.routes.firstOrNull { it.id == to } ?: ways.routes.firstOrNull())?.id
+}
+
+/** Which route a download takes, and whether it is repeated every day. */
+@Composable
+private fun Through(ways: Ways, setup: Setup, via: String?, onVia: (String) -> Unit, auto: Boolean, onAuto: (Boolean) -> Unit) {
     Column {
-        if (routes.isEmpty()) Text(CONNECT_FIRST, style = Type.sub, color = Ink.text, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
-        else ChoiceRow("Download through", via.orEmpty(), routes.map { it.id to (setup.choiceLabel(it.id) ?: it.name) }, onVia)
-        GroupRow(0, 1, "Update every day", "Through the same route, while $APP is connected.", onClick = { onAuto(!auto) }, checked = auto, trailing = { Toggle(auto) })
+        if (ways.routes.isEmpty()) Text("${if (ways.on) "Add a VPN route" else "Connect"} first. Lists are downloaded through one of your routes, never beside the VPN.", style = Type.sub, color = Ink.text, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
+        else ChoiceRow("Download through", via.orEmpty(), ways.routes.map { it.id to (setup.choiceLabel(it.id) ?: it.name) }, onVia)
+        if (via in ways.idle) Text("Nothing uses this route now. $APP connects it for the download, which restarts the VPN.", style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
+        GroupRow(0, 1, "Update every day", "Through the same route, while it is in use.", onClick = { onAuto(!auto) }, checked = auto, trailing = { Toggle(auto) })
     }
 }
 
@@ -361,14 +373,14 @@ private fun TickRow(title: String, sub: String, on: Boolean, onTick: () -> Unit)
 internal fun FindListSheet(ui: Ui, setup: Setup, offered: List<Route>, profile: String?, close: () -> Unit) {
     val add by ui.listAdd.collectAsStateWithLifecycle()
     val vpn by ui.vpn.collectAsStateWithLifecycle()
-    val routes = remember(vpn) { ListUpdate.routes(vpn) }
+    val ways = ways(vpn, offered)
     var query by rememberSaveable { mutableStateOf("") }
     var picked by rememberSaveable { mutableStateOf(listOf<String>()) }
     var next by rememberSaveable { mutableStateOf(false) }
     var to by rememberSaveable { mutableStateOf<String?>(null) }
     var via by rememberSaveable { mutableStateOf<String?>(null) }
     var auto by rememberSaveable { mutableStateOf(true) }
-    val through = usable(routes, via, setup)
+    val through = usable(ways, via, to, setup)
     // Read off the main thread: the first search opens the whole index.
     val shown by produceState<List<RuleCatalog.Entry>?>(null, query) { value = withContext(Dispatchers.Default) { catalogue(query, Locale.getDefault().country) } }
     var last by remember { mutableStateOf<ListAdd?>(null) }
@@ -396,7 +408,7 @@ internal fun FindListSheet(ui: Ui, setup: Setup, offered: List<Route>, profile: 
             val entries = remember(picked) { picked.mapNotNull { url -> RuleCatalog.entries.firstOrNull { it.url == url } } }
             SheetTitle("Where should these go?", entries.joinToString { it.reference })
             Box(Modifier.padding(start = 10.dp)) { RouteTiles(routeTiles(setup, offered), to, to?.let(::ruleNote), indent = false) { to = it } }
-            Through(routes, setup, through, { via = it }, auto) { auto = it }
+            Through(ways, setup, through, { via = it }, auto) { auto = it }
             Column(Modifier.padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 val goal = to
                 Primary("Download and add", {
@@ -433,9 +445,9 @@ private fun OwnRules(ui: Ui, setup: Setup, offered: List<Route>, draft: ListDraf
     val dat = draft.dat
     val context = LocalContext.current
     val vpn by ui.vpn.collectAsStateWithLifecycle()
-    val routes = remember(vpn) { ListUpdate.routes(vpn) }
-    val through = usable(routes, draft.via, setup)
     val goal = draft.to
+    val ways = ways(vpn, offered)
+    val through = usable(ways, draft.via, goal, setup)
     val tiles = routeTiles(setup, offered)
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) ui.openRules(draft, uri) }
     LaunchedEffect(draft, draft.text) {
@@ -473,7 +485,7 @@ private fun OwnRules(ui: Ui, setup: Setup, offered: List<Route>, draft: ListDraf
             Text("A list to download from ${hostOf(read.url)}.", style = Type.sub, modifier = Modifier.padding(horizontal = 24.dp))
             NameField(draft.name, "Name") { draft.name = it }
             Destination(tiles, goal) { draft.to = it }
-            Through(routes, setup, through, { draft.via = it }, draft.auto) { draft.auto = it }
+            Through(ways, setup, through, { draft.via = it }, draft.auto) { draft.auto = it }
             Finish("Download and add", goal != null && through != null) {
                 if (goal != null) add(listOf(NewRule(draft.name.trim().ifEmpty { hostOf(read.url) }, goal, url = read.url)), through, draft.auto)
             }
@@ -516,7 +528,7 @@ private fun OwnRules(ui: Ui, setup: Setup, offered: List<Route>, draft: ListDraf
                 policy.final?.let { Text("It sends everything else ${when (it) { Act.DIRECT -> "Direct"; Act.BLOCK -> "nowhere"; Act.PROXY -> "through a proxy" }}. Your default route stays as it is; change it on Routes.", style = Type.caption, color = Ink.dim) }
                 policy.notes.forEach { Text(it, style = Type.caption, color = Ink.dim) }
             }
-            if (downloads) Through(routes, setup, through, { draft.via = it }, draft.auto) { draft.auto = it }
+            if (downloads) Through(ways, setup, through, { draft.via = it }, draft.auto) { draft.auto = it }
             Finish(if (rules.isEmpty()) "Nothing to add" else "Add ${counted(rules.size, "rule", "rules")}", rules.isNotEmpty() && (!proxied || to != null) && (!downloads || through != null)) {
                 add(rules, through.takeIf { downloads }, draft.auto)
             }
@@ -593,25 +605,25 @@ internal fun ListSheet(ui: Ui, setup: Setup, offered: List<Route>, id: String, h
             NameField(name, "Name") { name = it }
             Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val from = list.url?.let { u -> list.ref?.let { r -> RuleCatalog.resolve(r).firstOrNull { it.url == u }?.publisher } ?: hostOf(u) }
-                Text(if (from != null) "From $from" else "Typed or imported on this phone", style = Type.sub)
+                if (from != null || here) Text(if (from != null) "From $from" else "Typed or imported on this phone", style = Type.sub)
                 if (list.checked > 0) Text("Checked ${android.text.format.DateUtils.getRelativeTimeSpanString(list.checked)}", style = Type.caption, color = Ink.dim)
                 if (list.noResolve) Text(DIALLED, style = Type.caption, color = Ink.dim)
                 if (list.wide > 0) Text("Holds ${counted(list.wide, "whole ending", "whole endings")}. Each covers every website under it.", style = Type.caption, color = Ink.dim)
-                if (!here) Text("What it holds isn't on this phone. " + if (list.url != null) "Update it to use it." else "Import it again to use it.", style = Type.caption, color = Ink.text)
+                if (!here) Text("What it holds isn't on this phone. " + if (list.url != null) "Update it to use it: the rules that were on come back on." else "Import it again to use it.", style = Type.caption, color = Ink.text)
             }
             if (list.url != null) {
                 val vpn by ui.vpn.collectAsStateWithLifecycle()
-                val routes = remember(vpn) { ListUpdate.routes(vpn) }
+                val ways = ways(vpn, offered)
                 val via = ListUpdate.via(setup, list)
-                Through(routes, setup, via, { v -> ui.editList(id) { it.copy(via = v) } }, list.auto) { on -> ui.editList(id) { it.copy(auto = on) } }
+                Through(ways, setup, via, { v -> ui.editList(id) { it.copy(via = v) } }, list.auto) { on -> ui.editList(id) { it.copy(auto = on) } }
                 Column(Modifier.padding(horizontal = 24.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
-                    Primary("Update now", { scope.launch { busy = true; said = ui.updateList(id); busy = false } }, enabled = routes.any { it.id == via }, busy = busy)
+                    Primary("Update now", { ui.reaching(via) { scope.launch { busy = true; said = ui.updateList(id); busy = false } } }, enabled = ways.routes.any { it.id == via }, busy = busy)
                     said?.let { Text(it, style = Type.sub, modifier = Modifier.padding(top = 8.dp)) }
                 }
             }
             if (setup.rules.none { it.list == id }) {
                 Text("Add a rule for it here", style = Type.sub, modifier = Modifier.padding(horizontal = 24.dp))
-                Box(Modifier.padding(start = 10.dp)) { RouteTiles(routeTiles(setup, offered), null, null, indent = false) { to -> ui.editRules { it + ListRule(id, to, on = here) } } }
+                Box(Modifier.padding(start = 10.dp)) { RouteTiles(routeTiles(setup, offered), null, null, indent = false) { to -> ui.editRules { it + ListRule(id, to, on = here, waits = !here && list.url != null) } } }
             }
             FlowRow(Modifier.padding(horizontal = 8.dp)) {
                 if (list.url == null && here) Secondary("Edit", { scope.launch { if (ui.openOwnList(id)) close() } })

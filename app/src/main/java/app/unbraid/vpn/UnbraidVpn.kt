@@ -1810,6 +1810,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                         val plan = Subscriptions.plan(before, sub, list)
                         if (state.value.engine == engine && ListFetch.resolver(via) != null) store.update { Subscriptions.apply(it, plan) }
                     } catch (e: kotlinx.coroutines.CancellationException) {
+                        // Cut off by a restart of the engine, not refused: the next engine asks again.
+                        attempts.edit().remove(sub.id).apply()
                         throw e
                     } catch (_: Exception) {
                         // Leave the last working servers in place.

@@ -4,6 +4,7 @@ import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.vpn.Fail
 import app.unbraid.vpn.ListFetch
+import app.unbraid.vpn.ListUpdate
 import app.unbraid.vpn.Probe
 import app.unbraid.vpn.UnbraidVpn
 import app.unbraid.vpn.VpnState
@@ -57,13 +58,18 @@ class ListFetchTest {
         val tags = UnbraidVpn.tags
         val dns = UnbraidVpn.tunnelDns
         try {
-            UnbraidVpn.running = Setup(routes = listOf(Route("a"), Route("b"), Route("c")), defaultRoute = "a",
-                sites = mapOf("example.org" to "b"), testing = setOf("c"))
-            UnbraidVpn.tags = mapOf("a" to "r-a", "b" to "r-a", "c" to "r-c")
-            UnbraidVpn.tunnelDns = mapOf("r-a" to "dns-a", "r-c" to "dns-c")
+            UnbraidVpn.running = Setup(routes = listOf(Route("a"), Route("b"), Route("c"), Route("d")), defaultRoute = "a",
+                sites = mapOf("example.org" to "b"), testing = setOf("c"), fetching = "d")
+            UnbraidVpn.tags = mapOf("a" to "r-a", "b" to "r-a", "c" to "r-c", "d" to "r-d")
+            UnbraidVpn.tunnelDns = mapOf("r-a" to "dns-a", "r-c" to "dns-c", "r-d" to "dns-d")
             UnbraidVpn.state.value = VpnState(VpnState.Phase.On)
             assertEquals("dns-a", ListFetch.resolver("b"))
             assertNull(ListFetch.resolver("c"))
+            assertEquals("up for a download", "dns-d", ListFetch.resolver("d"))
+            // One nothing uses can be connected for a download, but not an exit that would push another out.
+            val offered = listOf(Route("a"), Route("c"), Route("e"), Route("ts", tsExit = "100.64.0.9"), Route("bare", keyless = true))
+            assertEquals(listOf("a", "b", "d", "c", "e"), ListUpdate.choices(UnbraidVpn.state.value, offered).map { it.id })
+            assertEquals(emptyList<Route>(), ListUpdate.choices(VpnState(), offered))
             assertNull(ListFetch.resolver("direct"))
             UnbraidVpn.state.value = VpnState(VpnState.Phase.Paused)
             assertNull(ListFetch.resolver("a"))
