@@ -557,6 +557,37 @@ class ManualTest {
         rejects("ShadowTLS") { Manual.parseSs(prefix) }
     }
 
+    /** The engine takes every kind of server link, with each local setting that kind can have. */
+    @Test fun theEngineTakesEveryKindOfServerLink() {
+        val bin = java.io.File(System.getenv("SING_BOX_CLI") ?: "${System.getenv("WORK") ?: "${System.getProperty("user.home")}/.cache/unbraid-libbox"}/sing-box-cli")
+        org.junit.Assume.assumeTrue("sing-box-cli not found", bin.canExecute())
+        fun encode(s: String) = Base64.getEncoder().encodeToString(s.toByteArray())
+        val reality = "$vless&security=reality&pbk=${"A".repeat(43)}&sid=0123456789abcdef"
+        val links = listOf("$vless&security=tls", "$vless&security=tls&type=ws&path=%2Fa%3Fed%3D2048", "$vless&security=tls&type=grpc&serviceName=a&mode=gun",
+            "$vless&security=tls&type=httpupgrade&path=%2Fa", "$vless&security=tls&type=http&path=%2Fa", "$vless&security=tls&flow=xtls-rprx-vision",
+            reality, "$reality&flow=xtls-rprx-vision&fp=firefox", "$reality&type=grpc&serviceName=a&mode=gun",
+            "trojan://demo@server.test:443?type=ws&path=%2Fa", "vmess://$id@server.test:443?security=tls&encryption=aes-128-gcm",
+            "hy2://demo@server.test:443,5000-6000?obfs=salamander&obfs-password=cover", "hy2://demo@server.test:443?obfs=gecko&obfs-password=cover",
+            "anytls://demo@server.test:443?fp=firefox", "tuic://$id:demo@server.test:443?congestion_control=bbr&udp_relay_mode=quic", "tuic://$id:demo@server.test:443?udp_over_stream=1")
+            .map(Manual::parseRelay)
+        val relays = links.flatMap { p -> listOf(p) + listOf("fragment", "record_fragment").map { p.copy(split = it) }.filter { Manual.canSplit(p) } +
+            (if (p.canMux) listOf("h2mux", "smux", "yamux").map { p.copy(mux = it) } else emptyList()) }
+        val plain = Manual.parseSs("ss://2022-blake3-aes-128-gcm:AAECAwQFBgcICQoLDA0ODw==@server.example:443")
+        val shadow = Manual.parseSs("ss://${encode("2022-blake3-aes-128-gcm:AAECAwQFBgcICQoLDA0ODw==@server.example:443")}?shadow-tls=" +
+            encode("""{"version":"3","host":"cover.example","password":"cover"}"""))
+        val servers = relays.map { OwnServer("s", relay = it) } + listOf(plain, plain.copy(mux = "h2mux"), shadow, shadow.copy(shadow = shadow.shadow!!.copy(fingerprint = "firefox"))).map { OwnServer("s", ss = it) }
+        for (s in servers) {
+            val f = java.io.File.createTempFile("link", ".json")
+            try {
+                f.writeText(app.unbraid.vpn.Compiler.serverCheck(s, app.unbraid.data.Filter(), 22331 to "test", "/tmp/check.db"))
+                val p = ProcessBuilder(bin.path, "check", "-c", f.path).redirectErrorStream(true).start()
+                val out = p.inputStream.bufferedReader().readText()
+                assertTrue("sing-box check timed out", p.waitFor(60, java.util.concurrent.TimeUnit.SECONDS))
+                assertEquals("${s.relay?.run { "$protocol $transport $security split=$split mux=$mux" } ?: "ss ${s.ss!!.plugin} mux=${s.ss!!.mux}"}: $out", 0, p.exitValue())
+            } finally { f.delete() }
+        }
+    }
+
     @Test fun shadowsocksLinksInAListReadLikeTheOthers() {
         val ss = "ss://aes-256-gcm:pw@a.example:443"
         val saved = OwnServer("s", ss = Manual.parseSs("ss://aes-256-gcm:pw@b.example:443#Old"))
