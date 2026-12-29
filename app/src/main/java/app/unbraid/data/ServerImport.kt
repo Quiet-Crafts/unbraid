@@ -202,6 +202,7 @@ internal object ServerImport {
         val q = mutableMapOf<String, String>()
         val stream = type in listOf("vless", "vmess", "trojan")
         val tls = if (clash) f else f.obj("tls")
+        var standardTls = false
         if (clash) {
             if (!f.flag("tls", type != "vless" && type != "vmess") || f.flag("skip-cert-verify") || f.flag("disable-sni")) refuse(TLS)
             q.option("sni", f.take("servername"))
@@ -214,7 +215,7 @@ internal object ServerImport {
             if (utls.flag("enabled")) {
                 q.option("fp", utls.take("fingerprint"))
                 utls.finish()
-            }
+            } else standardTls = true
         }
         q.option("alpn", tls.list("alpn").joinToString(","))
         if (stream) {
@@ -225,9 +226,14 @@ internal object ServerImport {
                 q.option("pbk", reality.take(if (clash) "public-key" else "public_key"))
                 q.option("sid", reality.take(if (clash) "short-id" else "short_id"))
                 reality.finish()
-            } else q["security"] = "tls"
+            } else {
+                q["security"] = "tls"
+                if (standardTls) q["fp"] = "unsafe" // Link spelling of standard TLS with certificate checks.
+            }
             val network = if (clash) f.take("network") else ""
             val opts = if (clash) f.obj("$network-opts") else f.obj("transport")
+            // In a sing-box path this is literal. Only an explicit max_early_data may add the link marker.
+            if (!clash && opts["type"] == JsonPrimitive("ws") && opts["path"]?.scalar()?.contains("?ed=") == true) refuse(TRANSPORT)
             transport(q, if (clash) network else opts.take("type"), opts, clash)
             // Manual escapes every percent sign in an HTTPUpgrade link. A sing-box path is already escaped.
             if (!clash && q["type"] == "httpupgrade") q["path"]?.let { path ->

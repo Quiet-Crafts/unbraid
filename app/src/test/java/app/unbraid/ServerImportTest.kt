@@ -4,6 +4,7 @@ import app.unbraid.data.Manual
 import app.unbraid.data.ServerImport
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -86,7 +87,7 @@ class ServerImportTest {
             """"type":"httpupgrade","host":"$server","path":"/up"""" to "httpupgrade&host=$server&path=/up",
             """"type":"httpupgrade","path":"/100%25"""" to "httpupgrade&path=/100%25",
         )
-        for ((transport, query) in cases) same(rows(box(""""transport":{$transport}""")).single(), "$link&type=$query#Test")
+        for ((transport, query) in cases) same(rows(box(""""transport":{$transport}""")).single(), "$link&fp=unsafe&type=$query#Test")
         val clash = """proxies:
             |  - name: Test
             |    type: vless
@@ -102,6 +103,25 @@ class ServerImportTest {
             |    icon: https://example.invalid/icon
         """.trimMargin()
         same(rows(clash).single(), "$link&type=ws&path=/a&host=$server#Test")
+    }
+
+    @Test fun singBoxStreamsOnlyUseBrowserTlsWhenEnabledOrRequiredByReality() {
+        fun tls(extra: String) = rows("""{"outbounds":[{$vless,"tls":{"enabled":true$extra}}]}""")
+            .single().server!!.relay!!.let { Manual.relayOutbound("", it).getValue("tls").jsonObject }
+        val standard = Json.parseToJsonElement("""{"enabled":true,"server_name":"$server"}""")
+        assertEquals(standard, tls(""))
+        assertEquals(standard, tls(""","utls":{"enabled":false,"fingerprint":"firefox"}"""))
+        assertTrue("utls" in tls(""","utls":{"enabled":true}"""))
+        assertTrue("utls" in tls(""","reality":{"enabled":true,"public_key":"$key"}"""))
+    }
+
+    @Test fun aSingBoxWebSocketPathCannotEnableEarlyData() {
+        fun ws(fields: String) = rows(box(""""transport":{"type":"ws",$fields}""")).single()
+        val literal = ws(""""path":"/ws?ed=1024"""")
+        assertNull(literal.server)
+        assertEquals("Use TCP, WebSocket, gRPC, HTTP/2 or HTTPUpgrade.", literal.problem)
+        val early = ws(""""path":"/ws","max_early_data":1024,"early_data_header_name":"Sec-WebSocket-Protocol"""")
+        assertEquals("/ws?ed=1024", early.server!!.relay!!.options["path"])
     }
 
     @Test fun aWebSocketHostDoesNotChangeTheNameOnTheCertificate() {
