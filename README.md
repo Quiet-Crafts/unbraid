@@ -100,8 +100,8 @@ without a VPN. Every app follows the *default route* unless you give it one of i
 - Let unbraid pick a server with little load when the provider publishes it, or pin one server yourself. If a
   provider's server keeps failing, unbraid can move to another port or another server that matches your choice
   (pinned servers stay put).
-- Choose a spare for a route through a server of your own. If the main server stops answering, unbraid can try the
-  spare, and the route shows which of the two it is using.
+- Choose up to eight spares for a route through a server of your own. If a server stops answering, unbraid can try the
+  next one, and the route shows which it is using. It can also start on the one that answers fastest.
 - Block ads and trackers per route with the provider's own blocking, where it has some, or use a DNS filter
   instead: AdGuard DNS, AdGuard DNS Family, Cloudflare 1.1.1.2 or 1.1.1.3, NextDNS, Quad9, or a DNS server of your
   own. You choose whether it covers your VPN routes, Direct traffic or single Direct apps.
@@ -145,10 +145,12 @@ While connected, tap *Check servers* under *Change location* → *Own servers* t
 internet on this network. A server already in use shows its last route check. A server that needs *Via* can be
 skipped. Leaving the list clears the results.
 
-For a route through one of your own servers, choose a *Spare server* in the same place. When *Check internet access*
-finds that the main server has stopped answering, unbraid can try the spare. If the spare fails too, the route goes
-back to the main. Reconnecting starts on the main. A route that uses *Via* needs a WireGuard or AmneziaWG spare with
-an IPv4 address. If a change of main server would remove the spare, unbraid asks first.
+For a route through one of your own servers, choose up to eight *Spare servers* in the same place and put them in order.
+When *Check internet access* finds that a server has stopped answering, unbraid can try the next one, and after the last
+spare the main again. Reconnecting starts on the main. With *Start on the fastest server*, unbraid times a check through
+each server once after connecting, and again when the one in use fails, and moves to the fastest. A route that uses
+*Via* needs WireGuard or AmneziaWG spares with an IPv4 address, tried in order only. If a change of main server would
+remove the spares, unbraid asks first.
 
 For WireGuard or AmneziaWG, pick the .conf file with **Import a config file** or use **Server link or QR code**
 to paste the config or scan its QR code. Check the protocol and server address before tapping **Import**.

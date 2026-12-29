@@ -104,7 +104,7 @@ internal fun localNetworkReason(setup: Setup, lockdown: Boolean = false, setting
     }
 
 private fun Setup.localServer(r: app.unbraid.data.Route) = r.onLan() ||
-    r.spare != null && !r.keyless && r.checksInternet && spareRoute(r)?.onLan() == true
+    !r.keyless && r.checksInternet && r.spares.any { spareRoute(r, it)?.onLan() == true }
 
 /** Plain Direct apps stay outside the tunnel, except under lockdown or when they pass through for the filter or a proxy. */
 private fun liveLocalNetworkReason(setup: Setup, lockdown: Boolean): String? = when {

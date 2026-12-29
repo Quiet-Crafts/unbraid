@@ -157,7 +157,7 @@ internal object Subscriptions {
             if (updated != previous) changed += updated
         }
         val missing = if (partial) emptyList() else old.filter { it.id !in matched }
-        val (kept, removed) = missing.partition { s -> setup.routes.any { it.own == s.id || it.spare == s.id } }
+        val (kept, removed) = missing.partition { s -> setup.routes.any { it.own == s.id || s.id in it.spares } }
         require(setup.servers.size - removed.size + added.size <= Backup.MAX_EACH) { "Remove some saved servers before refreshing." }
         val next = sub.copy(name = read.title ?: sub.name, usage = read.usage, refreshed = read.time)
         return Plan(setup, next, added, changed, removed, kept, partial)

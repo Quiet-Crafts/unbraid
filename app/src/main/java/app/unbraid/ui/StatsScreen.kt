@@ -1120,7 +1120,7 @@ private fun Tunnel(v: View, p: Period, id: String, periodPicker: LazyListScope.(
 
 // ---- speed test ------------------------------------------------------------------------------------------------
 
-internal fun Setup.spareLabel(r: Route) = route(r.id)?.takeIf { it.spare != null && it.spare == r.own }
+internal fun Setup.spareLabel(r: Route) = route(r.id)?.takeIf { r.own != null && r.own in it.spares }
     ?.let { "${it.choiceName} on spare ${r.choiceName}" }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

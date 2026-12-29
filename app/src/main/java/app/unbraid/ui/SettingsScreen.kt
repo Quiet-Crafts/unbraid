@@ -767,7 +767,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         { dialog = "subscription:${sub.id}" }) { Chevron() }
                 })
                 if (own.isNotEmpty()) group("Own servers", own.map { sv ->
-                    val n = setup.routes.count { it.own == sv.id || it.spare == sv.id }
+                    val n = setup.routes.count { it.own == sv.id || sv.id in it.spares }
                     val status = if (sv.keyless) "needs its config again" else if (n == 0) "not used" else "used by $n ${if (n == 1) "route" else "routes"}"
                     val panel = if (sv.panel?.gone == true) "No longer in the subscription" else setup.subscriptions.firstOrNull { it.id == sv.sub }?.name
                     Item(sv.name, listOfNotNull(sv.kind, status, panel).joinToString(" · "), { dialog = "server:${sv.id}" }) { Chevron() }
@@ -1477,7 +1477,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     val relay = s.relay?.let { it.withFingerprint(fp ?: it.fingerprint).copy(split = split, mux = mux) }
                     val ss = s.ss?.let { p -> p.copy(mux = mux, shadow = p.shadow?.let { it.copy(fingerprint = fp ?: it.fingerprint) }) }
                     var showQr by remember(s.id) { mutableStateOf(false) }
-                    val used = setup.routes.count { it.own == s.id || it.spare == s.id }
+                    val used = setup.routes.count { it.own == s.id || s.id in it.spares }
                     if (showQr) ServerQrSheet(s.copy(relay = relay)) { showQr = false }
                     else Prompt(s.name, "Save", { ui.editServer(s.id, name, junk, relay, ss); dialog = null }, { dialog = null }, enabled = name.isNotBlank()) {
                         Text("${s.kind}${if (used > 0) " · used by ${if (used == 1) "1 route" else "$used routes"}" else ""}", style = Type.sub)
@@ -1557,7 +1557,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     if (refused != null) Prompt("Choose another default first", "Choose default", { dialog = null; pickDefault(refused) }, { dialog = null }) {
                         Text(refused.text, style = Type.sub)
                     } else Prompt("Remove ${s.name}?", "Remove", { dialog = null; ui.removeServer(s.id)?.let { ui.notice.value = it.text } }, { dialog = null }, danger = true) {
-                        Text(removeServerText(used.size, setup.removedSiteCount(used), setup.routes.filter { it.via in used && it.id !in used }.map { it.name }, setup.routes.any { it.spare == s.id }) +
+                        Text(removeServerText(used.size, setup.removedSiteCount(used), setup.routes.filter { it.via in used && it.id !in used }.map { it.name }, setup.routes.any { s.id in it.spares }) +
                             if (s.socks5 != null) " Its proxy app keeps its own route." else "", style = Type.sub)
                     }
                 }
@@ -1635,7 +1635,7 @@ private fun SubscriptionDialog(ui: Ui, setup: Setup, sub: Subscription, phase: P
             GroupRow(0, 1, "Remove its servers too", "Otherwise they stay as saved servers.", onClick = { removeServers = !removeServers },
                 checked = removeServers, trailing = { Toggle(removeServers) })
             if (removeServers) Text(refused?.text ?: removeServerText(used.size, setup.removedSiteCount(used),
-                setup.routes.filter { it.via in used && it.id !in used }.map { it.name }, setup.routes.any { it.spare in ids }), style = Type.sub)
+                setup.routes.filter { it.via in used && it.id !in used }.map { it.name }, setup.routes.any { r -> r.spares.any { it in ids } }), style = Type.sub)
         }
     } else if (plan != null) {
         Prompt("Refresh ${sub.name}?", "Apply changes", {
@@ -1649,7 +1649,7 @@ private fun SubscriptionDialog(ui: Ui, setup: Setup, sub: Subscription, phase: P
                 Text("$title · ${servers.size}", style = Type.body, color = Ink.text)
                 if (servers.isNotEmpty()) Text(servers.joinToString { it.name }, style = Type.sub)
             }
-            val affected = plan.before.routes.filter { r -> plan.changed.any { it.id == r.own || it.id == r.spare } }
+            val affected = plan.before.routes.filter { r -> plan.changed.any { it.id == r.own || it.id in r.spares } }
             if (affected.isNotEmpty()) Text("Routes using changed servers · ${affected.joinToString { it.name }}", style = Type.sub)
         }
     } else {

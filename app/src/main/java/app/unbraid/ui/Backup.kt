@@ -607,7 +607,7 @@ private fun Setup.missingServers() = servers.filter { it.keyless && it.socks5 ==
 internal fun Setup.missingUses(missing: List<OwnServer>) = buildString {
     val ids = missing.map { it.id }
     if (routes.any { it.own in ids }) append(" Routes without a main server config stay blocked. Website, home and local rules still apply.")
-    if (routes.any { it.spare in ids }) append(" Spares without a config are unavailable.")
+    if (routes.any { r -> r.spares.any { it in ids } }) append(" Spares without a config are unavailable.")
 }
 
 internal fun missingConfigNote(keys: Boolean, setup: Setup): String? {
