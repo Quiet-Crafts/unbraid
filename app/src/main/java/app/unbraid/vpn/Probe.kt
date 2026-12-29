@@ -83,6 +83,35 @@ object Probe {
         return null
     }
 
+    /** Two copies of a WireGuard peer or OpenVPN profile must never connect at the same time. */
+    private fun session(s: OwnServer): Any = s.wg?.let { it.privateKey to it.publicKey } ?: s.ovpn?.checkEndpoint() ?: s.id
+
+    /** Time a shared server once. A slow check can't take the answers already in when the deadline expires. */
+    internal suspend fun fastest(
+        input: Compiler.Input, choices: Map<String, Map<String, Link>>,
+        check: suspend (OwnServer, String?) -> Long?,
+    ): Map<String, Link> {
+        val wanted = choices.values.flatMapTo(HashSet()) { it.keys }
+        val servers = input.setup.servers.filter { it.id in wanted }
+        val times = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        withTimeoutOrNull(4_000) {
+            servers.groupBy(::session).values.forEach { group ->
+                launch {
+                    for (s in group) {
+                        val used = inUse(s, input)
+                        // A key already in use, a Via or a DNS filter can rule out a separate test tunnel.
+                        if (used != null && used.route == null) continue
+                        try { check(s, used?.route)?.let { times[s.id] = it } }
+                        catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { /* No answer. */ }
+                    }
+                }
+            }
+        }
+        // Equal times, or no answers at all, keep the saved order.
+        return choices.mapValues { (_, servers) -> servers.entries.minBy { times[it.key] ?: Long.MAX_VALUE }.value }
+    }
+
     internal suspend fun checkServers(
         servers: List<OwnServer>, input: Compiler.Input, check: suspend (OwnServer) -> Long?,
         report: suspend (String, ServerCheck) -> Unit,
@@ -93,8 +122,7 @@ object Probe {
             if (used != null) report(s.id, used)
             used == null
         }
-        // Copies of one WireGuard peer or OpenVPN profile can only be tried one at a time.
-        waiting.groupBy { s -> s.wg?.let { it.privateKey to it.publicKey } ?: s.ovpn?.checkEndpoint() ?: s.id }.values.forEach { group ->
+        waiting.groupBy(::session).values.forEach { group ->
             launch {
                 for (s in group) gate.withPermit {
                     val result = try {
@@ -111,8 +139,14 @@ object Probe {
     }
 
     /** The HTTPS part of a route check. The STUN command would go to the running VPN instead. */
-    internal suspend fun answers(credentials: Pair<Int, String>) = Health.reachable(udp = false, stun = { false }) { site ->
-        runCatching { cancellable { raw -> open(Compiler.CHECK, site, timeoutMs = 5_000, raw = raw, credentials = credentials).close(); true } }.getOrDefault(false)
+    internal suspend fun responseMs(tag: String, credentials: Pair<Int, String>, waitForOpenVpn: Boolean = false): Long? {
+        suspend fun answers() = Health.reachable(udp = false, stun = { false }) { site ->
+            runCatching { cancellable { raw -> open(tag, site, timeoutMs = 5_000, raw = raw, credentials = credentials).close(); true } }.getOrDefault(false)
+        }
+        while (!answers()) if (!waitForOpenVpn) return null
+        // Time one more HTTPS check once the tunnel is up.
+        val start = android.os.SystemClock.elapsedRealtime()
+        return if (answers()) android.os.SystemClock.elapsedRealtime() - start else null
     }
 
     /** The most a whole head may take, however slowly it trickles in. */

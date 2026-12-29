@@ -539,6 +539,57 @@ class HealthTest {
     private fun installed(s: Setup, links: Map<String, Link> = pick(s).links) =
         Compiler.Input(s, LinkPicker.ported(s, links, emptyMap()), "app.unbraid", true, "", "")
 
+    @Test fun fastestChecksSharedServersOnceInParallelAndBreaksTiesInRouteOrder() = runBlocking {
+        val r = main.copy(moreSpares = listOf("c"), fastest = true)
+        val other = r.copy(id = "other", spare = "c", moreSpares = listOf("b"))
+        val s = setup.copy(routes = listOf(r, other), defaultRoute = other.id,
+            servers = setup.servers + OwnServer("c", wg = wg.copy(publicKey = "third", endpoint = "192.0.2.3:51820")))
+        fun choices(failed: String?) = s.activeRoutes.associate { route ->
+            route.id to LinkPicker.ownCandidates(s, route, failed).associateBy { it.server.spare ?: route.own!! }
+        }
+        val checked = mutableMapOf<String, String?>()
+        val ready = CompletableDeferred<Unit>()
+        val input = installed(s)
+        val best = Probe.fastest(input, choices(null)) { server, running ->
+            assertFalse(server.id in checked)
+            checked[server.id] = running
+            if (checked.size == 3) ready.complete(Unit)
+            ready.await()
+            if (server.id == "a") 90L else 12L
+        }
+        assertEquals(mapOf("a" to r.id, "b" to null, "c" to null), checked)
+        assertEquals("b", best.getValue(r.id).server.spare)
+        assertEquals("c", best.getValue(other.id).server.spare)
+        val none = Probe.fastest(input, choices(null)) { _, _ -> null }
+        assertEquals(pick(s).links, none)
+        val retry = Probe.fastest(input, choices("a")) { server, _ ->
+            assertTrue(server.id != "a")
+            null
+        }
+        assertEquals(best, retry)
+        val faster = Probe.fastest(input, choices("a")) { server, _ -> if (server.id == "c") 8L else 60L }
+        assertTrue(faster.values.all { it.server.spare == "c" })
+    }
+
+    @Test fun fastestSkipsFailedMembersUntilTheRouteRecovers() {
+        val r = main.copy(moreSpares = listOf("c"), fastest = true)
+        val s = setup.copy(routes = listOf(r), servers = setup.servers + spare.copy(id = "c"))
+        val trials = Health.OwnTrials()
+        trials.round(s, 1)
+        val first = pick(s).links
+        val last = LinkPicker.ownCandidates(s, r).last()
+        trials.installed(r, last, 0)
+        val back = trials.replacements(s, listOf("r"), mapOf("r" to last), Health.COOLDOWN)
+        assertEquals(first, back)
+        trials.installed(r, back.getValue("r"), Health.COOLDOWN, failedSpare = "c")
+        val b = trials.replacements(s, listOf("r"), back, 2 * Health.COOLDOWN)
+        assertEquals("b", b.getValue("r").server.spare)
+        trials.installed(r, b.getValue("r"), 2 * Health.COOLDOWN)
+        assertTrue(trials.replacements(s, listOf("r"), b, 3 * Health.COOLDOWN).isEmpty())
+        repeat(3) { trials.checked("r", true) }
+        assertEquals(last, trials.replacements(s, listOf("r"), b, 3 * Health.COOLDOWN)["r"])
+    }
+
     @Test fun serverCheckUsesTheLastAnswerOfTheServerActuallyCarryingTheRoute() = runBlocking {
         val first = pick().links
         val second = mapOf(main.id to LinkPicker.retryOwn(setup, main.id, first.getValue(main.id))!!)
@@ -566,8 +617,9 @@ class HealthTest {
         val changed = OwnServer("changed", wg = wg.copy(endpoint = "other.example:51820"))
         val via = OwnServer("via", wg = wg.copy(publicKey = "another"))
         val backup = OwnServer("backup", wg = wg.copy(publicKey = "backup"))
-        val behind = listOf(via, backup, via.copy(id = "via-copy"), backup.copy(id = "backup-copy"))
-        val route = main.copy(id = "idle", own = via.id, wg = via.wg, via = main.id, spare = backup.id)
+        val later = OwnServer("later", wg = wg.copy(publicKey = "later"))
+        val behind = listOf(via, backup, later, via.copy(id = "via-copy"), backup.copy(id = "backup-copy"), later.copy(id = "later-copy"))
+        val route = main.copy(id = "idle", own = via.id, wg = via.wg, via = main.id, spare = backup.id, moreSpares = listOf(later.id))
         val s = setup.copy(routes = setup.routes + route, servers = setup.servers + behind)
         val answers = mutableMapOf<String, Probe.ServerCheck>()
         val tried = mutableListOf<String>()

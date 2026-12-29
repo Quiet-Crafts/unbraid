@@ -1831,6 +1831,19 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val moves = HashMap<String, Health.Moves>() // tag → its dead tunnels handled in a row on this network
         val shadowsocks = Health.ShadowsocksAttempts()
         val trials = Health.OwnTrials()
+        val initial = lock.withLock {
+            val s = running ?: return@withLock null
+            val network = net.network ?: return@withLock null
+            val own = links.filterKeys { s.route(it)?.fastest == true }
+            if (own.isEmpty()) return@withLock null
+            trials.round(s, network.networkHandle, links)
+            val retry = PinRetry(network, s, store.accounts.value[Mullvad.id], shadowsocks, emptyMap(), trials, own)
+            Move(links, emptySet(), generation, emptySet(), true, retry, emptySet())
+        }
+        if (initial != null) {
+            val picked = initial.fastest(start = true)
+            if (picked.keep != initial.keep) reload(picked)
+        }
         var moved = -1 // the engine start the last move made: its restart keeps the history the move was judged on
         var slow = 1
         var grace = SystemClock.elapsedRealtime() + Health.GRACE // no check before this
@@ -1936,7 +1949,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             now = SystemClock.elapsedRealtime()
             if (asleep() - slept >= Health.SLEPT) { restart(now, slept = true); continue }
             var dnsMoved = false
-            val move = lock.withLock {
+            val ordered = lock.withLock {
                 // Stopped, restarted or moved to another network meanwhile: this round says nothing (the next starts afresh).
                 if (state.value.phase != VpnState.Phase.On || starts != engine || generation != checkedGeneration || net.network != network) return@withLock null
                 // What the widgets count as working, for every round: one blamed on the phone's network included.
@@ -2057,6 +2070,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     LinkPicker.nordPinsToRefresh(s, links, dead))
             }
             if (regular) round = now + jitter() * slow
+            val move = ordered?.fastest()
             if (move == null) { if (dnsMoved) { reload(); moved = starts }; continue }
             // A dead tunnel can mean the provider dropped this phone (its device removed on the website): then its routes
             // wait blocked for a new sign-in instead of trying server after server.
@@ -2096,9 +2110,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private class StalePinRetry : Exception()
 
     private inner class PinRetry(
-        private val network: android.net.Network, private val setup: Setup, private val account: String?,
+        val network: android.net.Network, val setup: Setup, private val account: String?,
         private val attempts: Health.ShadowsocksAttempts, private val links: Map<String, WgLink>,
-        private val trials: Health.OwnTrials, private val own: Map<String, Link>,
+        val trials: Health.OwnTrials, var own: Map<String, Link>,
     ) {
         fun isCurrent() = net.network == network && store.setup.value == setup && store.accounts.value[Mullvad.id] == account
 
@@ -2116,7 +2130,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // Record only the replacement a pair installed and still current consumes: a blocked route's hop is not spent.
         fun record(before: Map<String, Link>, picked: Map<String, Link>, blocked: Set<String>) {
             for ((id, next) in ownTried(before, picked, blocked))
-                setup.route(id)?.let { trials.installed(it, next, SystemClock.elapsedRealtime(), picked) }
+                setup.route(id)?.let { trials.installed(it, next, SystemClock.elapsedRealtime(), picked, before[id]?.server?.spare) }
             for ((id, next) in links) {
                 val old = before[id] as? WgLink ?: continue
                 val hop = next.ss ?: continue
@@ -2125,8 +2139,39 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         }
     }
 
-    private class Move(val keep: Map<String, Link>, val avoid: Set<String>, val generation: Int, val providers: Set<String>,
+    private data class Move(val keep: Map<String, Link>, val avoid: Set<String>, val generation: Int, val providers: Set<String>,
                        val anyMovable: Boolean, val pinRetry: PinRetry?, val nordPins: Set<String>)
+
+    /** A separate check needs a running VPN. Start in order, then choose once here and only after failures. */
+    private suspend fun Move.fastest(start: Boolean = false): Move = coroutineScope {
+        val retry = pinRetry ?: return@coroutineScope this@fastest
+        val setup = retry.setup
+        val routes = retry.own.keys.mapNotNull(setup::route).filter { it.fastest && it.checksInternet }
+        if (routes.isEmpty()) return@coroutineScope this@fastest
+        var selected = emptyMap<String, Link>()
+        val job = lock.withLock {
+            val input = lastInput ?: return@coroutineScope this@fastest
+            if (this@fastest.generation != this@UnbraidVpn.generation || !mayServe() || !retry.isCurrent() || setup != applied)
+                return@coroutineScope this@fastest
+            val runningTags = tags
+            checks?.cancelAndJoin()
+            launch {
+                val choices = routes.associate { r ->
+                    val failed = if (start) null else (input.links[r.id]?.server?.spare ?: r.own)
+                    val candidates = LinkPicker.ownCandidates(setup, r, failed, retry.trials.skipped(r.id))
+                    r.id to candidates.associateBy { it.server.spare ?: r.own!! }
+                }.filterValues { it.isNotEmpty() }
+                selected = Probe.fastest(input, choices) measure@{ server, running ->
+                    if (running == null) checkServer(server, input, retry.network.networkHandle)
+                    else Probe.responseMs(runningTags[running] ?: return@measure null, input.probe ?: return@measure null)
+                }
+            }.also { checks = it }
+        }
+        job.join()
+        if (job.isCancelled || selected.isEmpty()) return@coroutineScope this@fastest
+        retry.own = retry.own + selected
+        copy(keep = keep + selected)
+    }
 
     /** Tunnels the engine runs now, per route id. */
     private var links: Map<String, Link> = emptyMap()
@@ -2416,12 +2461,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             val test = CommandServer(this, platform)
             try {
                 test.startOrReloadService(config, OverrideOptions())
-                while (!Probe.answers(credentials)) {
-                    if (s.ovpn == null) return null
-                }
-                // Time one more HTTPS check once the tunnel is up.
-                val start = SystemClock.elapsedRealtime()
-                return if (Probe.answers(credentials)) SystemClock.elapsedRealtime() - start else null
+                return Probe.responseMs(Compiler.CHECK, credentials, s.ovpn != null)
             } finally {
                 runCatching { test.closeService() }
                 runCatching { test.close() }

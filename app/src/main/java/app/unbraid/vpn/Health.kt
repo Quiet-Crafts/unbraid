@@ -348,8 +348,14 @@ object Health {
             return early.keys to early.values.fold(next) { all, more -> all + more }
         }
 
-        fun installed(r: app.unbraid.data.Route, l: app.unbraid.data.Link, now: Long, links: Map<String, app.unbraid.data.Link> = emptyMap()) {
-            tried[r.id] = Trial(checkedAs(r), l.server.spare == null, now + COOLDOWN, tried[r.id]?.skipped.orEmpty(), entryServer(previous, r, links))
+        fun skipped(id: String) = tried[id]?.skipped.orEmpty()
+
+        fun installed(r: app.unbraid.data.Route, l: app.unbraid.data.Link, now: Long, links: Map<String, app.unbraid.data.Link> = emptyMap(),
+                      failedSpare: String? = null) {
+            // Ranking can visit spares out of order. Don't bounce between two failures before recovery.
+            val back = l.server.spare == null
+            val skip = skipped(r.id) + listOfNotNull(failedSpare, r.own.takeIf { back })
+            tried[r.id] = Trial(checkedAs(r), back && !r.fastest, now + COOLDOWN, skip, entryServer(previous, r, links))
         }
 
         fun failed(s: app.unbraid.data.Setup, attempted: Map<String, app.unbraid.data.Link>, links: Map<String, app.unbraid.data.Link>) {
