@@ -32,7 +32,20 @@ import app.unbraid.data.clearAppWait
 import app.unbraid.data.deadline
 import app.unbraid.data.resolveWaiting
 import app.unbraid.data.BLOCK
+import app.unbraid.data.ListRule
+import app.unbraid.data.Lists
+import app.unbraid.data.NewRule
+import app.unbraid.data.ReadyRule
+import app.unbraid.data.RuleDat
+import app.unbraid.data.RuleImport
+import app.unbraid.data.RuleList
 import app.unbraid.data.SiteImport
+import app.unbraid.data.Terms
+import app.unbraid.data.lines
+import app.unbraid.data.list
+import app.unbraid.data.listProblem
+import app.unbraid.data.newListId
+import app.unbraid.data.withRules
 import app.unbraid.data.checkedApps
 import app.unbraid.data.DIRECT
 import app.unbraid.stats.Stats
@@ -71,6 +84,9 @@ import app.unbraid.vpn.UnbraidVpn
 import app.unbraid.vpn.AutoSwitch
 import app.unbraid.vpn.ExitReport
 import app.unbraid.vpn.Health
+import app.unbraid.vpn.ListFetch
+import app.unbraid.vpn.ListUpdate
+import app.unbraid.vpn.Redact
 import app.unbraid.vpn.VpnState
 import io.nekohasekai.libbox.Libbox
 import app.unbraid.vpn.TsLogin
@@ -1224,7 +1240,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
             if (!whileStopped("sign out") {
                 now = store.signOutAll()
             }) return@finishIdentityChange
-            form.clear(); formError.clear(); importDraft.clear(); importDraft.siteList = null
+            form.clear(); formError.clear(); importDraft.clear(); importDraft.siteList = null; dropRules(); listDraft.close()
             _signedIn.value = false
             tailscaleLeft(loggedOut.takeIf { listed })
             netbirdLeft(netbird)
@@ -1843,7 +1859,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** Taking route [id] out of the profile being viewed removes it altogether: no other profile lists it ([Setup.unlisted]). */
     fun dropRemoves(id: String) = draft?.let { d -> setup.value.dropped(d, id).unlisted(setOf(id)).isNotEmpty() } ?: false
 
-    private fun Setup.dropped(d: String, id: String) = editing(d) { p -> p.copy(apps = p.apps.filterValues { v -> v != id }, added = p.added - id, sites = p.sites.filterValues { v -> v != id }) }
+    private fun Setup.dropped(d: String, id: String) = editing(d) { p -> p.copy(apps = p.apps.filterValues { v -> v != id }, added = p.added - id, sites = p.sites.filterValues { v -> v != id }, rules = p.rules.filter { it.to != id }) }
 
     /**
      * While a profile not in use is edited: the live route through another Tailscale exit node, which keeps [ip] from
@@ -2042,6 +2058,110 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     internal fun undoSites(batch: SiteImport.Batch) {
         if (batch.into(viewing.value ?: setup.value.profile) && siteUndo.compareAndSet(batch, null)) store.edit(batch::undo)
+    }
+
+    // ---- lists ----
+
+    internal val listDraft = ListDraft()
+    /** Lists being read or downloaded for a profile; null = none. */
+    internal val listAdd = MutableStateFlow<ListAdd?>(null)
+    private var listJob: kotlinx.coroutines.Job? = null
+
+    /** Changes the list rules of the profile being viewed. */
+    internal fun editRules(f: (List<ListRule>) -> List<ListRule>) = editRoutes { p -> p.copy(rules = f(p.rules)) }
+    internal fun editList(id: String, f: (RuleList) -> RuleList) = store.edit { s -> s.copy(lists = s.lists.map { if (it.id == id) f(it) else it }) }
+    internal fun renameList(id: String, name: String) { val n = name.trim(); if (n.isNotEmpty() && setup.value.lists.any { it.id == id && it.name != n }) editList(id) { it.copy(name = n) } }
+    /** Its rules go with it, in every profile. */
+    internal fun deleteList(id: String) = store.edit { s -> s.copy(lists = s.lists.filter { it.id != id }) }
+
+    /** Reads or downloads what [add] holds, then adds it all together. Where one can't be had, the rest waits for an answer: try again, or go on without it. */
+    internal fun addRules(add: ListAdd) {
+        listAdd.value = add
+        listJob?.cancel()
+        listJob = viewModelScope.launch {
+            add.failed.clear()
+            add.problem = null
+            for ((i, r) in add.rules.withIndex()) {
+                if (i in add.ready) continue
+                add.at = i
+                try { add.ready[i] = withContext(Dispatchers.IO) { readyRule(r, add) } }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { add.failed[i] = Redact.message(e, "Couldn't read this list.") }
+            }
+            add.at = -1
+            if (add.failed.isEmpty()) saveRules(add)
+        }
+    }
+
+    private suspend fun readyRule(r: NewRule, add: ListAdd): ReadyRule {
+        if (r.udp443) return ReadyRule(r, null)
+        val got = r.url?.let { ListFetch.get(add.via ?: error("Connect first, then try again."), it) }
+        val kept = if (got != null) ListUpdate.read(got.body ?: error("The list didn't arrive in full. Try again.")) else r.terms!!.let { Lists.put(it.ruleSet(), it.ipSet()) }
+        return ReadyRule(r, kept.list(newListId(setup.value.lists), r.name, r.url, r.ref, add.via.takeIf { r.url != null }, add.auto && r.url != null, got?.etag, System.currentTimeMillis()))
+    }
+
+    /** Adds what is ready to the profile it was started for. */
+    internal fun saveRules(add: ListAdd) {
+        val ready = add.ready.toSortedMap().values.toList()
+        val d = draft
+        val change = { s: Setup -> s.withRules(d, ready) }
+        add.problem = if (appProfile() != add.profile) "The profile changed. Close this and add the lists again." else change(setup.value).listProblem()
+        if (add.problem != null) return
+        if (d != null) store.edit(change) else guarded(stillValid = { appProfile() == add.profile }, f = change)
+        dropRules()
+        listDraft.close()
+    }
+
+    internal fun dropRules() { listJob?.cancel(); listJob = null; listAdd.value = null }
+
+    /** Asks for a list again, and says what came of it. */
+    internal suspend fun updateList(id: String): String = try {
+        if (withContext(Dispatchers.IO) { ListUpdate.refresh(store, id) }) "Updated" else "No changes since the last time"
+    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { Redact.message(e, "Couldn't update this list. The saved one stays in use.") }
+
+    /** Opens a file of rules: text and JSON of any kind [pasted] reads, sing-box's compiled list, or a .dat file by its categories. */
+    internal suspend fun openRules(uri: android.net.Uri) {
+        val cr = getApplication<Application>().contentResolver
+        val (name, read, dat) = withContext(Dispatchers.IO) {
+            val name = runCatching { cr.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } }.getOrNull() ?: "the file"
+            try {
+                if (name.endsWith(".dat", true)) Triple(name, null, cr.openInputStream(uri)!!.use(RuleDat::categories))
+                else {
+                    val body = cr.openInputStream(uri)!!.use { it.readNBytes(LIST_FILE + 1) }
+                    require(body.size <= LIST_FILE) { "Choose a smaller file. Rules and lists can be up to 4 MiB." }
+                    Triple(name, if (body.take(3) == "SRS".map { it.code.toByte() }) Pasted.One(RuleImport.list(Libbox.readRuleList(body))) else pasted(body.toString(Charsets.UTF_8)), null)
+                }
+            } catch (e: Exception) { Triple(name, Pasted.Bad(Redact.message(e, "Couldn't read that file.")), null) }
+        }
+        if (listDraft.text == null) return // closed meanwhile
+        listDraft.file = name
+        listDraft.read = read ?: if (dat == null) Pasted.Bad("That file is empty.") else null
+        listDraft.dat = dat?.let { uri to it }
+    }
+
+    /** The ticked categories of a .dat file, each a list of its own going [to] one place. */
+    internal suspend fun addFromDat(uri: android.net.Uri, names: List<String>, to: String, profile: String?) {
+        val read = withContext(Dispatchers.IO) { runCatching { getApplication<Application>().contentResolver.openInputStream(uri)!!.use { RuleDat.read(it, names.toSet()) } } }
+        read.fold({ all -> addRules(ListAdd(names.mapNotNull { n -> all[n]?.let { NewRule(n, to, terms = it) } }, null, false, profile)) },
+            { e -> listDraft.dat = null; listDraft.read = Pasted.Bad(Redact.message(e, "Couldn't read that file.")) })
+    }
+
+    /** Opens a list of the user's own in the editor. */
+    internal suspend fun openOwnList(id: String): Boolean {
+        val l = setup.value.lists.firstOrNull { it.id == id } ?: return false
+        val text = withContext(Dispatchers.IO) { runCatching { Lists.body(l)?.let { b -> listOfNotNull(b.names, b.ips).joinToString("\n") { RuleImport.list(it).lines() } } }.getOrNull() }
+        if (text == null || text.length > LIST_FIELD) { refusal.value = "This list is too long to edit here. Delete it and add a new one."; return false }
+        listDraft.close()
+        listDraft.editing = id
+        listDraft.text = text
+        return true
+    }
+
+    /** Own list [id] with new contents, everywhere it is used. */
+    internal suspend fun saveOwnList(id: String, name: String, terms: Terms): Boolean {
+        val kept = withContext(Dispatchers.IO) { runCatching { Lists.put(terms.ruleSet(), terms.ipSet()) } }.getOrElse { listDraft.read = Pasted.Bad(Redact.message(it, "Couldn't save this list.")); return false }
+        editList(id) { kept.list(id, name, null, null, null, false, null, 0) }
+        return true
     }
 
     /** App [a] gives up its own route and follows the default of the profile being viewed. */

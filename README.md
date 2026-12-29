@@ -67,6 +67,8 @@ without a VPN. Every app follows the *default route* unless you give it one of i
 - Block a whole list of websites at once: paste it or open a text file (one website per line, or a hosts file),
   check what will be blocked, then confirm. *Undo* takes it back for ten seconds or more. A profile holds up to 5,000
   websites.
+- Send whole public lists of websites and addresses (geosite and geoip) through a route, Direct or nowhere: search
+  them by country or service, or bring the routing rules of v2rayNG, Hiddify, Clash, sing-box or Happ.
 - Use the VPN accounts you already have, and mix them: one route can go through Mullvad while another uses NordVPN.
 - Send apps through a proxy app on the same phone, such as v2RayTun, which helps where VPNs are blocked. unbraid
   works with any app that offers a SOCKS5 proxy (a common, simple way for apps to hand traffic to each other), for
@@ -252,6 +254,27 @@ such a "Not applied" website still keeps its VPN connection open.
 A rule can cover a whole ending, such as com, de or co.uk: it then applies to every website that ends in it, except
 those with a more specific rule. An imported block list never adds such a rule; add it by hand. Versions before this
 one can't read settings or a backup with a rule for a single-word ending such as com.
+
+### Can I use geosite and geoip lists, or the rules of another app?
+
+Yes. On the Apps tab, **Lists** holds rules for whole lists, checked from the top: the first match wins. Your own
+website rules come before them, and the route of the app after them. As with websites, they work in apps that go
+through unbraid, and a blocked app stays blocked.
+
+- **+** opens a catalogue of public lists. Search it by country, service or name (Germany, youtube, telegram), tick what
+  you need and choose where it goes. The lists come from their publishers on GitHub, through a route you choose, never
+  beside the VPN. They can be updated once a day.
+- **Type or import** takes names and addresses of your own, the address of a list, and rules from other apps: the
+  routing part of a v2rayNG, Hiddify, Clash, sing-box or Happ setup, a sing-box `.srs` or JSON rule set, and
+  `geosite.dat` or `geoip.dat` with the categories you pick. You see every rule before it is added, with what is left
+  out and why. unbraid never makes a rule cover more than it did.
+
+A list of addresses also applies when an app asks for a website by name. unbraid then uses the addresses the app's own
+route found for that name. When the app's own route is Direct, that lookup uses your phone's connection.
+
+When a list's route is down, unbraid refuses what is on the list. It never moves to another route. A profile can have
+16 of these rules on, holding up to 250,000 entries together. Conditions that unbraid doesn't have, such as a port, a
+process or a country of the server, are shown and left out.
 
 ### What does Block do?
 

@@ -85,6 +85,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.data.BLOCK
 import app.unbraid.data.DIRECT
+import app.unbraid.data.Lists
 import app.unbraid.data.Prefs
 import app.unbraid.data.RestoreTraffic.AppPath
 import app.unbraid.data.RestoreTraffic.AppRule
@@ -97,6 +98,8 @@ import app.unbraid.vpn.AutoSwitch
 import app.unbraid.vpn.Health
 import app.unbraid.vpn.UnbraidVpn
 import app.unbraid.vpn.VpnState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private fun Setup.codeOf(id: String) = route(id)?.code ?: "··"
 private fun Setup.colorOf(id: String) = route(id)?.let { Ink.route(it.hue) } ?: if (id == BLOCK) Ink.bad else Ink.direct
@@ -269,14 +272,21 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     // What points at one profile's exits starts over when another is viewed; the search stays.
     var filter by rememberSaveable(viewing) { mutableStateOf<String?>(null) }
     var showSystem by rememberSaveable { mutableStateOf(false) }
-    // The page's two lists: apps, and websites with a route of their own.
-    var sites by rememberSaveable { mutableStateOf(false) }
+    // The page's lists: apps, websites with a route of their own, and lists of websites and addresses.
+    var shelf by rememberSaveable { mutableStateOf(Shelf.Apps) }
+    val sites = shelf == Shelf.Websites
+    val lists = shelf == Shelf.Lists
+    var openRule by rememberSaveable(viewing) { mutableStateOf<String?>(null) }
+    var openList by rememberSaveable { mutableStateOf<String?>(null) }
+    // The lists whose contents are on this phone; null while that is being looked up.
+    val here by produceState<Set<String>?>(null, setup.lists) { value = withContext(Dispatchers.IO) { setup.lists.filter(Lists::here).mapTo(HashSet()) { it.id } } }
     var openSite by rememberSaveable(viewing) { mutableStateOf<String?>(null) }
     // The websites' own search and exit filter: the two lists work alike, each on what it lists.
     var siteQ by rememberSaveable { mutableStateOf("") }
     var siteFilter by rememberSaveable(viewing) { mutableStateOf<String?>(null) }
     // The profile it was opened for ("" = none): the sheet goes when another is in use.
     var addSite by rememberSaveable { mutableStateOf<String?>(null) }
+    var findList by rememberSaveable { mutableStateOf<String?>(null) }
     var open by rememberSaveable(viewing, routes.profileName) { mutableStateOf<String?>(null) }
     // The app and profile it was opened for: a restored tab never opens it for another.
     val explaining = "$open|${routes.profileName}|${setup.profile}"
@@ -288,12 +298,13 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     val list = rememberLazyListState()
     val scrollControls = shortScreen()
     // On a short screen the keyboard may leave room for just the search and a result.
-    @OptIn(ExperimentalLayoutApi::class) val typing = scrollControls && !sites && WindowInsets.isImeVisible
+    @OptIn(ExperimentalLayoutApi::class) val typing = scrollControls && shelf == Shelf.Apps && WindowInsets.isImeVisible
     LaunchedEffect(typing) { if (typing) list.scrollToItem(0) }
     var land by remember(viewing) { mutableStateOf<String?>(null) }
     // Tapping Apps again closes the open app and the exit filter; the search stays. With neither, it scrolls to the top.
     OnReselect(Tab.Apps) {
-        if (sites) { if (openSite != null || siteFilter != null) { openSite = null; siteFilter = null } else list.animateScrollToItem(0) }
+        if (lists) { if (openRule != null) openRule = null else list.animateScrollToItem(0) }
+        else if (sites) { if (openSite != null || siteFilter != null) { openSite = null; siteFilter = null } else list.animateScrollToItem(0) }
         else if (open != null || filter != null) { open = null; openedAs = null; filter = null } else list.animateScrollToItem(0)
     }
 
@@ -363,8 +374,8 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
                 if (setup.defaultRoute.isNotEmpty()) Secondary("Use $viewing", { switchTo(viewing.orEmpty()) })
             }
         }
-        if (!typing) AppsOrSites(sites) { sites = it }
-        if (sites) SearchField(siteQ, { siteQ = it }, "Search websites") else SearchField(q, { q = it }, "Search apps")
+        if (!typing) Shelves(shelf) { shelf = it }
+        if (sites) SearchField(siteQ, { siteQ = it }, "Search websites") else if (!lists) SearchField(q, { q = it }, "Search apps")
     }
     val listControls = @Composable {
         // The same exits filter either list: the one in use is the open list's own.
@@ -407,15 +418,17 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
         // Before the app list may be read its counts are unknown, not 0.
         overline = if (disclosed) "${apps.size} installed" else "", title = if (typing) "" else "Apps",
         sub = listOfNotNull(if (disclosed) routes.appRuleSummary(rules) else null,
-            setup.sites.size.takeIf { it > 0 }?.let { if (it == 1) "1 website" else "$it websites" }).joinToString(" · "),
+            setup.sites.size.takeIf { it > 0 }?.let { if (it == 1) "1 website" else "$it websites" },
+            setup.rules.count { it.on }.takeIf { it > 0 }?.let { if (it == 1) "1 list" else "$it lists" }).joinToString(" · "),
         scrollHeader = scrollControls,
         search = {
             searchControls()
-            if (scrollControls && !typing) listControls()
+            if (scrollControls && !typing && !lists) listControls()
         },
         // Websites are added from the bar under their list, where Profiles has Add profile.
         bottom = {
-            if (sites) AddSiteBar(ui, setup, routes.profileName) { addSite = routes.profileName.orEmpty() }
+            if (lists) AddListBar(ui) { findList = routes.profileName.orEmpty() }
+            else if (sites) AddSiteBar(ui, setup, routes.profileName) { addSite = routes.profileName.orEmpty() }
             else ui.appUndo.collectAsStateWithLifecycle().value?.takeIf { it.current(routes.saved) }?.let { offer ->
                 fun choice(id: String?) = if (id == null) "Follow default (${setup.appChoice(setup.defaultRoute)})" else setup.appChoice(id)
                 Notice(Icons.apps, Ink.accent, "${offer.label}: ${choice(offer.chosen)}.",
@@ -429,11 +442,15 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
                 val (text, action) = refusedSwitch(f)
                 Notice(Icons.error, Ink.bad, text, action, dismiss = { ui.switchFailed.value = null }, live = true) { switchTo(f.to) }
             }
-            if (!scrollControls) listControls()
+            if (!scrollControls && !lists) listControls()
         },
     ) {
         if (sites) {
             websites(ui, setup, siteRoutes, siteQ.trim(), siteFilter, { siteFilter = null }, openSite, { openSite = it }, outside = !lockdown && setup.apps.keys.any(setup::outside))
+            return@Screen
+        }
+        if (lists) {
+            lists(ui, setup, siteRoutes, here, openRule, { openRule = it }) { openList = it }
             return@Screen
         }
         if (!disclosed) item("disclose") {
@@ -471,6 +488,9 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     if (explain == explaining) apps.firstOrNull { it.pkg == open }?.let { a -> AppConnectionSheet(ui, routes, a) { explain = "" } }
     if (addSite == routes.profileName.orEmpty()) SiteSheet(setup, siteRoutes, offered.size != siteRoutes.size,
         ui.vpn.collectAsStateWithLifecycle().value.tsSuffix, { site, to -> ui.site(site, to); addSite = null }, { addSite = null })
+    if (findList == routes.profileName.orEmpty()) FindListSheet(ui, setup, siteRoutes, routes.profileName) { findList = null }
+    OwnRulesSheet(ui, setup, siteRoutes, routes.profileName)
+    openList?.let { id -> ListSheet(ui, setup, siteRoutes, id, here == null || id in here.orEmpty()) { openList = null } }
 }
 
 @Composable

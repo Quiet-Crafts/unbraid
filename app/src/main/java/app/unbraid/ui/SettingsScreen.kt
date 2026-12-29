@@ -1615,7 +1615,7 @@ internal fun linkOption(value: String) = when (value) {
 
 /** A radio mark for a single-choice row (the row itself is the target). */
 @Composable
-private fun Radio(on: Boolean) = Box(Modifier.size(24.dp).clip(RoundedCornerShape(12.dp)).border(if (on) 7.dp else 2.dp, if (on) Ink.accent else Ink.dim, RoundedCornerShape(12.dp)))
+internal fun Radio(on: Boolean) = Box(Modifier.size(24.dp).clip(RoundedCornerShape(12.dp)).border(if (on) 7.dp else 2.dp, if (on) Ink.accent else Ink.dim, RoundedCornerShape(12.dp)))
 
 /** Which server a network signs in at: [name]'s own, or the user's at [url]. */
 @Composable
