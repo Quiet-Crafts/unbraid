@@ -1491,7 +1491,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         return saved
     }
 
-    internal fun saveSubscription(sub: Subscription) = store.edit { s ->
+    internal fun saveSubscription(sub: Subscription) = store.update { s ->
         s.copy(subscriptions = s.subscriptions.map { if (it.id == sub.id) sub else it })
     }
 

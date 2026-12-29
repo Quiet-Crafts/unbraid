@@ -1649,6 +1649,8 @@ private fun SubscriptionDialog(ui: Ui, setup: Setup, sub: Subscription, phase: P
                 Text("$title · ${servers.size}", style = Type.body, color = Ink.text)
                 if (servers.isNotEmpty()) Text(servers.joinToString { it.name }, style = Type.sub)
             }
+            val affected = plan.before.routes.filter { r -> plan.changed.any { it.id == r.own || it.id == r.spare } }
+            if (affected.isNotEmpty()) Text("Routes using changed servers · ${affected.joinToString { it.name }}", style = Type.sub)
         }
     } else {
         val routes = setup.routes.filter { it.socks5 == null }
@@ -1659,8 +1661,8 @@ private fun SubscriptionDialog(ui: Ui, setup: Setup, sub: Subscription, phase: P
             val url = sub.url ?: runCatching { Manual.subscription(address)?.toString() }.getOrNull()
             if (url == null) problem = "Enter the HTTPS address of the subscription."
             else {
-                ui.saveSubscription(sub.copy(url = url, via = via, auto = auto))
-                if (address.isNotEmpty()) ui.clearClipboardIf(address)
+                val saved = ui.saveSubscription(sub.copy(url = url, via = via, auto = auto))
+                if (saved && address.isNotEmpty()) ui.clearClipboardIf(address)
                 dismiss()
             }
         }, dismiss, enabled = !busy && (sub.url != null || address.isNotBlank()), secure = true) {
