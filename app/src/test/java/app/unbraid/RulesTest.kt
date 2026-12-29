@@ -32,10 +32,16 @@ import app.unbraid.data.listRoutes
 import app.unbraid.data.newSetup
 import app.unbraid.data.restoredFrom
 import app.unbraid.data.withoutSecrets
+import app.unbraid.stats.Collector
+import app.unbraid.stats.Stats
+import app.unbraid.support.Report
 import app.unbraid.ui.copyRoute
 import app.unbraid.ui.withoutTailscale
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.LinkPicker
+import app.unbraid.vpn.VpnState
+import app.unbraid.vpn.glance
+import app.unbraid.vpn.usesLabel
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -668,5 +674,42 @@ class RulesTest {
         val i = Compiler.Input(s, s.routes.associate { it.id to wg(it.id) }, "app.unbraid", false, "", "")
         val path = RestoreTraffic.preview(Compiler.compile(i), i, Compiler.shared(s, i.links), setOf("com.c"), false)!!
         assertEquals(RestoreTraffic.AppRule.Default to "nl", path.rule to path.route); assertFalse(path.blocked)
+    }
+
+    // ---- where they are counted ----
+
+    /** What went by a list counts under its name, on the route of its rule. The engine tells by the rule's text, here as 1.14.11 writes it. */
+    @Test fun aListsTrafficCountsUnderIt() {
+        val l = list("l", listOf("example.org"), listOf("203.0.113.0/24"))
+        val s = base.with(null to BLOCK, l to "it", l.copy(id = "same") to "us")
+        val (names, ips) = listOf(true, false).map { Lists.tag(l.digest, it) }
+        for (text in listOf("rule_set=$names", "inbound=tun network=[tcp udp] package_name_regex=. && !(domain_regex=.) && !(ip_cidr=172.19.0.0/30) && rule_set=$ips"))
+            assertEquals(text, ListRule("l", "it") to l, Lists.ofRule(text, s))
+        for (text in listOf("", "package_name=com.a", "domain=ok.example.org domain_suffix=.ok.example.org", "ip_cidr=[10.0.0.0/8 172.16.0.0/12 192.168.0.0/16...]",
+            "inbound=tun network=udp port=443 package_name_regex=.", "rule_set=${Lists.tag("0".repeat(64), true)}")) assertNull(text, Lists.ofRule(text, s))
+        assertNull(Lists.ofRule("rule_set=$names", s.off()))
+        // Routes that share a tunnel: the rule says which of them it was.
+        assertEquals("it", Collector.exitOf("r-nl", Lists.ofRule("rule_set=$names", s)!!.first.to, mapOf("nl" to "r-nl", "it" to "r-nl")))
+        assertFalse(Stats.isPackage(Stats.LIST + l.name))
+    }
+
+    @Test fun aReportCountsListsAndNamesNone() {
+        val l = described("l", text(listOf("hidden.example", "example.org"), listOf("203.0.113.0/24"))).copy(name = "HIDDEN", url = "https://lists.example/a?token=hidden")
+        val s = base.copy(prefs = Prefs(filter = Filter("quad9", routes = true))).with(l to "us", l.copy(id = "m") to "us", l.copy(id = "n") to DIRECT, l.copy(id = "o") to BLOCK, null to BLOCK)
+        fun report(s: Setup) = Report.build("1", "foss", "17", "Phone", s, VpnState(), s, null)
+        val lines = report(s).lines()
+        for (line in listOf("List rules on: 4 (12 names and addresses), QUIC blocked", "2. NordVPN NordLynx, US, active, 1 app, 2 lists", "- Direct, active, 0 apps, 1 list", "- Block, active, 1 app, 1 list"))
+            assertTrue(line, line in lines)
+        assertTrue("filtered Direct apps: 0, Direct lists off" in report(s)); assertTrue("Direct websites and lists off" in report(s.copy(sites = mapOf("a.example" to DIRECT))))
+        for (secret in listOf("hidden", "example", "203.0")) assertFalse(secret, report(s).contains(secret, ignoreCase = true))
+        assertTrue("List rules on: 0" in report(s.off()).lines())
+    }
+
+    /** A route that only a list goes to is in use, and Direct has its row for one. */
+    @Test fun theWidgetsCountLists() {
+        val l = described("l", text(listOf("example.org")))
+        val g = glance(VpnState(VpnState.Phase.On), base.copy(apps = emptyMap()).with(l to "it", l.copy(id = "m") to "it", l.copy(id = "n") to DIRECT, null to BLOCK))
+        assertEquals(listOf("Italy" to "2 lists", "United States" to "", "Direct" to "1 list"), g.others.map { it.name to it.uses() })
+        assertEquals("2 apps · 3 websites · 1 list", usesLabel(2, 3, lists = 1)); assertEquals("1 app, 2 sites, 2 lists", usesLabel(1, 2, short = true, lists = 2))
     }
 }

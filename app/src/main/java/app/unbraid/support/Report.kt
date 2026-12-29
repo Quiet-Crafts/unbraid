@@ -8,6 +8,7 @@ import app.unbraid.data.Providers
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.data.Sites
+import app.unbraid.data.UDP443
 import app.unbraid.vpn.AfterUpdate
 import app.unbraid.vpn.VpnState
 
@@ -54,12 +55,17 @@ object Report {
         val held = if (running == null) 0 else s.apps.count { (pkg, id) -> id == BLOCK && running.apps[pkg] != BLOCK }
         // Websites whose rule applies in what runs: a saved one a lookup rule answers first carries nothing.
         val sites = Sites.applied(s, reported = vpn.tsSuffix)
+        // Lists by where the rules that are on send them, and how much they hold together: counts only, like websites.
+        val listed = s.rules.filter { it.on && it.list != UDP443 }
+        val lists = listed.groupingBy { it.to }.eachCount()
+        val terms = s.lists.filter { l -> listed.any { it.list == l.id } }.sumOf { it.names + it.addresses }
         val used = s.activeRoutes.map { it.id }.toSet()
         // On the default route: the apps that follow it plus those chosen for it.
         fun apps(id: String): String =
             if (id == s.defaultRoute) "the rest of the apps" + installed?.let { " (${(it - s.apps.size).coerceAtLeast(0) + s.apps.count { a -> a.value == id }})" }.orEmpty()
             else s.apps.count { it.value == id }.let { if (it == 1) "1 app" else "$it apps" } +
-                sites.count { it.value == id }.let { if (it == 0) "" else if (it == 1) ", 1 website" else ", $it websites" } // a count only, never an address
+                sites.count { it.value == id }.let { if (it == 0) "" else if (it == 1) ", 1 website" else ", $it websites" } + // a count only, never an address
+                (lists[id] ?: 0).let { if (it == 0) "" else if (it == 1) ", 1 list" else ", $it lists" }
         val routes = s.routes.mapIndexed { i, r ->
             val status = when {
                 vpn.phase == VpnState.Phase.On && r.id in used && r.id !in vpn.servers -> "no tunnel"
@@ -73,16 +79,17 @@ object Report {
             val label = kind(actual) + if (actual === r) "" else " on spare"
             "${i + 1}. $label, $place, $status, ${apps(r.id)}" + (r.socks5?.let { ", UDP ${on(it.allowUdp)}" } ?: "")
         }
-        val direct = listOfNotNull("- Direct, active, ${apps(DIRECT)}".takeIf { s.defaultRoute == DIRECT || DIRECT in s.apps.values || DIRECT in sites.values })
+        val direct = listOfNotNull("- Direct, active, ${apps(DIRECT)}".takeIf { s.defaultRoute == DIRECT || DIRECT in s.apps.values || DIRECT in sites.values || DIRECT in lists })
         val pending = if (held == 0) "" else ", $held pending verification"
-        val block = listOfNotNull("- Block, active, ${apps(BLOCK)}$pending".takeIf { BLOCK in s.apps.values || BLOCK in sites.values })
+        val block = listOfNotNull("- Block, active, ${apps(BLOCK)}$pending".takeIf { BLOCK in s.apps.values || BLOCK in sites.values || BLOCK in lists })
         val filter = s.prefs.filter
         val directDefault = s.defaultRoute == DIRECT && filter.direct && filter.server() != null
         // Use the choices before grouping apps to report website filtering.
         val filtered = s.apps.filter { (pkg, id) -> id == DIRECT && filter.through(pkg) }
         // Count the Direct rules in use after grouping apps by Android user ID.
         val directApps = filtered.keys.count { it !in blockedKin }
-        val directSites = if (DIRECT in sites.values) ", Direct websites ${on(directDefault || filtered.isNotEmpty())}" else ""
+        val directSites = listOfNotNull("websites".takeIf { DIRECT in sites.values }, "lists".takeIf { DIRECT in lists }).joinToString(" and ")
+            .let { if (it.isEmpty()) "" else ", Direct $it ${on(directDefault || filtered.isNotEmpty())}" }
         val filterKind = when (filter.id) { null -> "off"; Filters.OWN -> "own server"; "nextdns" -> "personal profile"; else -> "public resolver" }
         fun flag(value: Boolean) = when (vpn.phase) {
             VpnState.Phase.On, VpnState.Phase.Paused -> on(value)
@@ -108,6 +115,7 @@ object Report {
             "Home ${s.home.wg?.protocol ?: "WireGuard"}: ${on(s.home.wg != null)}",
             "Profiles: ${s.profiles.size}",
             "Local name rules: ${s.prefs.dnsRules.size}", // a count only, never a name, a server or a tunnel
+            "List rules on: ${listed.size}" + (if (listed.isEmpty()) "" else " ($terms names and addresses)") + if (s.rules.any { it.on && it.list == UDP443 }) ", QUIC blocked" else "",
             "",
             "Problems",
             "Current error: " + when (vpn.error) {
