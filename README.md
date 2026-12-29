@@ -14,7 +14,7 @@
   <tr>
     <td align="center" width="560">
       <h3>Support unbraid</h3>
-      <p>unbraid is free, with no ads and no paid features, but making it costs us money: VPN subscriptions for testing, AI subscriptions, and the AI inference that supports our coding. If you find the app useful, even a small amount, once or every month, really helps.</p>
+      <p>unbraid is free, with no ads or paid features. If you enjoy using it, a small donation, once or monthly, helps us pay for the VPN subscriptions and AI tools we use to build and test it. Thank you!</p>
       <p><a href="https://github.com/sponsors/giulioc84"><img src=".github/sponsor.png" alt="Sponsor unbraid on GitHub" height="40"></a></p>
       <p></p>
     </td>
