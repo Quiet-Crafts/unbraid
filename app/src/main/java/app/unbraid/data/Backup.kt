@@ -866,7 +866,9 @@ private fun Setup.mergeBackup(source: Setup, keepAs: String?, now: Long, keys: B
         .let { u -> (u + u.mapNotNull { route(it.via) }).distinct().sortedBy { it.via != null } }
     val subIds = r.subscriptions.mapTo(mutableSetOf()) { it.id }
     val subs = subscriptions.associateWith { sub ->
-        (if (sub.id in subIds && sub !in r.subscriptions) fresh("sub", subIds) else sub.id).also { subIds += it }
+        val shared = sub in r.subscriptions &&
+            servers.filter { it.sub == sub.id }.toSet() == r.servers.filter { it.sub == sub.id }.toSet()
+        (if (sub.id in subIds && !shared) fresh("sub", subIds) else sub.id).also { subIds += it }
     }
     if (subIds.size > Subscriptions.MAX) return null
     val serverIds = r.servers.map { it.id }.toMutableSet()
@@ -905,7 +907,7 @@ private fun Setup.mergeBackup(source: Setup, keepAs: String?, now: Long, keys: B
     // The old profile keeps its own cutoff even when the new backup names the same package, route and signer.
     val prior = PendingProfile(kept, pending(live).due.filterKeys { it in apps })
     val keptSubs = subs.mapNotNull { (sub, id) ->
-        if (sub in r.subscriptions) null else sub.via?.let(rt::get).let { via -> sub.copy(id = id, via = via, auto = sub.auto && via != null) }
+        if (r.subscriptions.any { it.id == id }) null else sub.via?.let(rt::get).let { via -> sub.copy(id = id, via = via, auto = sub.auto && via != null) }
     }
     val merged = r.copy(routes = r.routes + addRoutes, servers = r.servers + addServers, subscriptions = r.subscriptions + keptSubs)
         .withWaits(r.pending(r.live), r.profiles.map(r::pending) + prior)

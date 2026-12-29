@@ -10,6 +10,7 @@ import app.unbraid.data.Setup
 import app.unbraid.data.Subscription
 import app.unbraid.data.Subscriptions
 import app.unbraid.data.WgPeer
+import app.unbraid.data.restoredFrom
 import app.unbraid.ui.ImportDraft
 import app.unbraid.vpn.ListFetch
 import app.unbraid.vpn.Redact
@@ -74,6 +75,23 @@ class SubscriptionsTest {
             assertEquals("s0", next.kept.single().id)
             assertNotEquals("s0", next.added.single().id)
         }
+    }
+
+    @Test fun restoreSharesOnlyWholeIdenticalSubscriptions() {
+        val s = saved(link("a"), link("b"))
+        val backup = Backup.read(Backup.export(s, "", 1, keys = true)).setup
+        val same = s.restoredFrom(backup, "Old", 2)!!
+        assertEquals(listOf(sub), same.subscriptions)
+        assertEquals(s.servers, same.servers)
+        val a = s.servers.first()
+        val renamed = s.copy(servers = listOf(a.copy(relay = a.relay!!.copy(name = "Mine")), s.servers.last()))
+        val merged = renamed.restoredFrom(backup, "Old", 2)!!
+        val kept = merged.subscriptions.single { it.id != sub.id }
+        assertEquals(listOf("Mine", "b"), merged.servers.filter { it.sub == kept.id }.map { it.name })
+        assertEquals(s.servers, merged.servers.filter { it.sub == sub.id })
+        val p = Subscriptions.plan(merged, sub, read(link("new", "a"), link("b")))
+        assertEquals("s0", p.changed.single().id)
+        assertTrue(p.removed.isEmpty() && p.kept.isEmpty())
     }
 
     @Test fun reorderAndPanelRenameRespectPersonalNames() {
