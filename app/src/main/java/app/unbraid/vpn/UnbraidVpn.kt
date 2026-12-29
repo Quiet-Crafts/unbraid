@@ -87,6 +87,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -2463,6 +2464,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         try {
             val config = Compiler.serverCheck(s, input.setup.prefs.filter, credentials, cache.path)
             // start() would replace the running engine's command socket. Only the private proxy listens here.
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             val test = CommandServer(this, platform)
             try {
                 test.startOrReloadService(config, OverrideOptions())

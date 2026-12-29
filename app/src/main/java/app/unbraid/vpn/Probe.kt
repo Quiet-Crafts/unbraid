@@ -22,6 +22,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
@@ -33,6 +34,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * proxy, whose user name picks the tunnel, then TLS with the system's certificate and host-name checks.
  */
 object Probe {
+    private const val PARALLEL = 4
+
     /** A running server follows its route's latest check, including one that comes in while the list is open. */
     internal class ServerCheck(val text: String, val route: String? = null, /** Null when it wasn't tried. */ val passed: Boolean? = null) {
         fun latest(vpn: VpnState, net: Long?, running: Setup?): ServerCheck {
@@ -91,16 +94,22 @@ object Probe {
         input: Compiler.Input, choices: Map<String, Map<String, Link>>,
         check: suspend (OwnServer, String?) -> Long?,
     ): Map<String, Link> {
-        val wanted = choices.values.flatMapTo(HashSet()) { it.keys }
-        val servers = input.setup.servers.filter { it.id in wanted }
         val times = java.util.concurrent.ConcurrentHashMap<String, Long>()
         withTimeoutOrNull(4_000) {
-            servers.groupBy(::session).values.forEach { group ->
+            val gate = Semaphore(PARALLEL)
+            // Give each route its first candidate before starting the second round.
+            val order = choices.values.map { it.keys.toList() }
+            val wanted = linkedSetOf<String>()
+            for (i in 0 until (order.maxOfOrNull { it.size } ?: 0))
+                for (ids in order) ids.getOrNull(i)?.let { wanted += it }
+            val servers = input.setup.servers.associateBy { it.id }
+            wanted.mapNotNull(servers::get).groupBy(::session).values.forEach { group ->
                 launch {
-                    for (s in group) {
+                    for (s in group) gate.withPermit {
+                        ensureActive()
                         val used = inUse(s, input)
                         // A key already in use, a Via or a DNS filter can rule out a separate test tunnel.
-                        if (used != null && used.route == null) continue
+                        if (used != null && used.route == null) return@withPermit
                         try { check(s, used?.route)?.let { times[s.id] = it } }
                         catch (e: CancellationException) { throw e }
                         catch (_: Exception) { /* No answer. */ }
@@ -116,7 +125,7 @@ object Probe {
         servers: List<OwnServer>, input: Compiler.Input, check: suspend (OwnServer) -> Long?,
         report: suspend (String, ServerCheck) -> Unit,
     ) = coroutineScope {
-        val gate = Semaphore(4)
+        val gate = Semaphore(PARALLEL)
         val waiting = servers.filter { !it.keyless && it.socks5 == null }.filter { s ->
             val used = inUse(s, input)
             if (used != null) report(s.id, used)

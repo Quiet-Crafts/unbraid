@@ -583,6 +583,29 @@ class HealthTest {
         assertTrue(faster.values.all { it.server.spare == "c" })
     }
 
+    @Test fun fastestChecksAtMostFourAndInterleavesRoutes() = runBlocking {
+        val servers = (1..6).map { OwnServer("s$it", wg = wg.copy(publicKey = "key$it", endpoint = "192.0.2.$it:51820")) }
+        val input = installed(Setup(servers = servers, routes = emptyList(), defaultRoute = DIRECT), emptyMap())
+        fun candidates(rows: List<OwnServer>) = rows.associate { s ->
+            s.id to WgLink(Server(s.name, s.id, "", "", 0), s.wg!!)
+        }
+        val choices = mapOf("a" to candidates(servers.take(3)), "b" to candidates(servers.drop(3)))
+        val started = mutableListOf<String>()
+        var active = 0
+        var peak = 0
+        Probe.fastest(input, choices) { server, running ->
+            assertNull(running)
+            started += server.id
+            active++
+            peak = maxOf(peak, active)
+            kotlinx.coroutines.yield()
+            active--
+            20L
+        }
+        assertEquals(4, peak)
+        assertEquals(listOf("s1", "s4", "s2", "s5", "s3", "s6"), started)
+    }
+
     @Test fun fastestSkipsFailedMembersUntilTheRouteRecovers() {
         val r = main.copy(moreSpares = listOf("c"), fastest = true)
         val s = setup.copy(routes = listOf(r), servers = setup.servers + spare.copy(id = "c"))
