@@ -286,7 +286,7 @@ internal fun Setup.allowsLocalProxy(target: String?, proxyPackage: String? = nul
     if (target == null || target.isEmpty() || target == "default" || target.startsWith("app:")) return true
     val current = route(target) ?: return false
     return current.via == null && routes.none { it.via == target } &&
-        (profiles + live).none { p -> target in p.sites.values || p.rules.any { it.to == target } }
+        (saved + live).none { p -> target in p.sites.values || p.rules.any { it.to == target } }
 }
 
 /** Said while a device signed out of here is still listed there. */
@@ -2156,8 +2156,9 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     private suspend fun readyRule(r: NewRule, add: ListAdd): ReadyRule {
         if (r.udp443) return ReadyRule(r, null)
         val got = r.url?.let { ListFetch.get(add.via ?: error("Connect first, then try again."), it) }
-        val held = ListUpdate.held(if (got != null) ListUpdate.read(got.body ?: error("The list didn't arrive in full. Try again.")) else r.terms!!)
-        return ReadyRule(r, held.list(newListId(setup.value.lists), r.name.trim().asServerName(), r.url, r.ref, add.via.takeIf { r.url != null }, add.auto && r.url != null, got?.etag, System.currentTimeMillis()), held.text)
+        val terms = if (got != null) ListUpdate.read(got.body ?: error("The list didn't arrive in full. Try again.")) else r.terms!!
+        val held = ListUpdate.held(terms)
+        return ReadyRule(r, held.list(newListId(setup.value.lists), r.name.trim().asServerName(), r.url, r.ref, add.via.takeIf { r.url != null }, add.auto && r.url != null, got?.etag, System.currentTimeMillis()), held.text, r.dialled || terms.noResolve)
     }
 
     /** Adds what is ready to the profile it was started for. */

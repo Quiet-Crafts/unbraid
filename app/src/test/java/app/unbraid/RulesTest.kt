@@ -21,6 +21,7 @@ import app.unbraid.data.Route
 import app.unbraid.data.RuleList
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
+import app.unbraid.data.ShadowTls
 import app.unbraid.data.Socks5Profile
 import app.unbraid.data.SsLink
 import app.unbraid.data.SsProfile
@@ -41,6 +42,7 @@ import app.unbraid.ui.websitesAndLists
 import app.unbraid.ui.withoutTailscale
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.LinkPicker
+import app.unbraid.vpn.ListUpdate
 import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.glance
 import app.unbraid.vpn.usesLabel
@@ -257,6 +259,38 @@ class RulesTest {
         assertEquals("direct", Engine(base.with(list("any", ips = listOf("0.0.0.0/0")) to "it")).go("nas.example", at = listOf("192.168.1.20")))
     }
 
+    /** Android can't always name the app of a connection: an address list decides about it all the same. */
+    @Test fun anAddressListTakesAConnectionOfNoNamedApp() {
+        val any = list("any", ips = listOf("0.0.0.0/0")); val direct = base.copy(defaultRoute = DIRECT, apps = emptyMap())
+        for ((exit, out) in listOf("it" to "r-it", BLOCK to "reject")) for (network in listOf("tcp", "udp"))
+            assertEquals(out, Engine(direct.with(any to exit)).go("203.0.113.5", "", network = network))
+        assertEquals("reject", Engine(direct.with(null to BLOCK)).go("203.0.113.5", "", network = "udp"))
+        // It may be a blocked app's: with one, it goes nowhere.
+        assertEquals("reject", Engine(base.with(any to "it")).go("203.0.113.5", ""))
+    }
+
+    /** Clash's no-resolve: the addresses are for connections to them, and a website that is at one keeps its app's route. */
+    @Test fun aDialledRuleLeavesWebsitesAlone() {
+        val s = base.with(list("l", listOf("example.org"), listOf("203.0.113.0/24")) to "it").let { it.copy(rules = it.rules.map { r -> r.copy(dialled = true) }) }
+        Engine(s).run {
+            assertEquals("r-it", go("203.0.113.5")); assertEquals("r-it", go("example.org"))
+            assertEquals("r-nl", go("other.example", at = listOf("203.0.113.5"))); assertEquals("r-us", go("other.example", "com.a", at = listOf("203.0.113.5")))
+        }
+        assertTrue(LinkPicker.leavesDirect(s, s.copy(rules = s.rules.map { it.copy(dialled = false) }), emptySet()))
+    }
+
+    /** An app on a server that carries no UDP: a website's address on a list of another route still goes there. */
+    @Test fun anAppWithoutUdpStillGoesByAnAddressList() {
+        val tls = SsProfile("s", "198.51.100.4", 8388, "aes-256-gcm", "p", plugin = "shadow-tls", shadow = ShadowTls("a.example", "q"))
+        val s = base.copy(routes = base.routes + Route("ss", ss = tls), apps = mapOf("com.a" to "ss")).with(list("l", ips = listOf("203.0.113.0/24")) to "it")
+        val links = base.routes.associate { it.id to wg(it.id) } + ("ss" to SsLink(Server("s", "198.51.100.4", "198.51.100.4", "", 0), tls))
+        Engine(s, links = links).run {
+            assertEquals("r-it", go("other.example", "com.a", network = "udp", port = 444, at = listOf("203.0.113.5")))
+            assertEquals("reject", go("other.example", "com.a", network = "udp", port = 444, at = listOf("198.51.100.7")))
+            assertEquals("r-ss", go("other.example", "com.a", at = listOf("198.51.100.7")))
+        }
+    }
+
     /** The phone's calling service connects outside the VPN: a list that has its gateway's name leaves its lookup alone, a website typed by hand doesn't. */
     @Test fun aListLeavesWifiCallingItsAddress() {
         val gateway = "epdg.epc.mnc004.mcc204.pub.3gppnetwork.org"
@@ -371,7 +405,8 @@ class RulesTest {
 
     @Test fun rulesFollowTheirProfileTheirRouteAndTheirList() {
         val l = list("l", listOf("example.org")).copy(via = "us"); val m = list("m", listOf("example.net"))
-        val s = base.with(l to "us", m to "it", null to BLOCK).saveAs("Work").add("Trip", empty = false)
+        val s = base.with(l.copy(url = "https://lists.example/l", auto = true) to "us", m to "it", null to BLOCK).saveAs("Work").add("Trip", empty = false)
+        assertEquals("us", ListUpdate.via(s, s.lists.first()))
         assertEquals(s.rules, s.profiles[1].rules)
         assertEquals(s.rules, s.editing("Trip") { it.copy(rules = emptyList()) }.use("Trip").use("Work").rules)
         assertEquals(emptyList<ListRule>(), s.editing("Trip") { it.copy(rules = emptyList()) }.use("Trip").rules)
@@ -379,6 +414,7 @@ class RulesTest {
         val without = s.copy(routes = s.routes.filter { it.id != "us" }).tidy(setOf("us"))
         for (p in without.profiles + without.live) assertEquals(listOf("m", UDP443), p.rules.map { it.list })
         assertEquals(listOf(null, null), without.lists.map { it.via })
+        assertNull("never through another route by itself", ListUpdate.via(without, without.lists.first()))
         // One copied for a profile keeps that profile's rules.
         assertEquals(listOf("copy", "it", BLOCK), s.copyRoute("Trip", "us", "copy").profiles.single { it.name == "Trip" }.rules.map { it.to })
         assertEquals(listOf("us", "it", BLOCK), s.copyRoute("Trip", "us", "copy").rules.map { it.to })
@@ -411,6 +447,8 @@ class RulesTest {
         assertNotNull(Lists.tooMany(s(Lists.MAX + 1, 0, 1))); assertNotNull(Lists.tooMany(s(3, 3, Lists.MAX_TERMS / 2)))
         val saved = s(3, 3, Lists.MAX_TERMS / 2).let { it.copy(rules = emptyList(), profiles = listOf(Profile("Trip", "nl", rules = it.rules))) }
         assertNotNull("a saved profile's too", Lists.tooMany(saved))
+        // The profile in use counts as it is now, not as it was last saved.
+        assertNull(Lists.tooMany(saved.copy(profile = "Trip")))
     }
 
     // ---- what is on the phone ----
@@ -512,7 +550,8 @@ class RulesTest {
         val t = text(listOf("example.org")); val l = described("l", t).copy(url = "https://lists.example/get?token=sEcReT", auto = true)
         val here = phone(base.with(l to "us"), t)
         assertFalse(Backup.hasSecrets(base)); assertTrue(Backup.hasSecrets(here.setup.value))
-        for ((url, secret) in listOf("https://me:pass@lists.example/a.json" to true, "https://lists.example/a.json" to false, "https://cdn.example/gh/owner/repo@main/a.json" to false)) assertEquals(url, secret, l.copy(url = url).secret)
+        for ((url, secret) in listOf("https://me:pass@lists.example/a.json" to true, "https://lists.example/r/sEcReT/a.json" to true,
+            "https://cdn.jsdelivr.net/gh/owner/repo@main/a.json" to false, "https://raw.githubusercontent.com/owner/repo/main/a.srs" to false, "https://raw.githubusercontent.com/owner/repo/main/a.srs?token=sEcReT" to true)) assertEquals(url, secret, l.copy(url = url).secret)
         assertTrue("sEcReT" in here.saved().decodeToString()); assertFalse("sEcReT" in "$l")
         val plain = here.saved(keys = false); assertFalse("lists.example" in plain.decodeToString())
         // Elsewhere it is a list like the user's own, with what it held. This phone knows its address.
@@ -534,7 +573,7 @@ class RulesTest {
         val privateList = remote("https://lists.example/get?key=test")
         assertNull(backupListNote(privateList, true, here.lists))
         assertEquals(note, backupListNote(privateList, false, here.lists))
-        assertNull(backupListNote(remote("https://lists.example/news"), false, here.lists))
+        assertNull(backupListNote(remote("https://raw.githubusercontent.com/owner/repo/main/news.srs"), false, here.lists))
         val plain = here.saved()
         assertEquals(listOf(true, false, true), Backup.read(plain).setup.lists.map { it.text != null })
         assertEquals(listOf(true, false, true), Store(tmp.newFolder()) { key }.restored(plain).rules.map { it.on })
@@ -593,12 +632,15 @@ class RulesTest {
         val all = list("all", listOf("example.org", ".kids.example"), listOf("203.0.113.0/24", "192.168.0.0/16"))
         val one = list("one", listOf("www.example.org"), listOf("203.0.113.7/32"))
         val words = worded("words", """{"domain":["one.example"],"domain_keyword":["track"]}""")
+        val any = list("any", ips = listOf("0.0.0.0/0"))
         val sites = base.copy(sites = mapOf("ok.example.org" to "it", "ads.example" to BLOCK))
         val filtered = Prefs(filter = Filter("quad9", routes = true, direct = true))
         for (s in listOf(
             sites.with(null to BLOCK, one to BLOCK, all to "us", words to DIRECT), sites.with(words to "us", all to "it", null to BLOCK, one to DIRECT), sites.with(one to "gone", words to BLOCK, all to DIRECT),
             sites.copy(defaultRoute = DIRECT).with(one to "us", all to BLOCK, words to "it"), base.copy(apps = emptyMap(), prefs = filtered).with(one to DIRECT, null to BLOCK, all to "us"),
             base.copy(defaultRoute = DIRECT, prefs = filtered.copy(lan = false)).with(all to DIRECT, words to "us"),
+            // An address list above one by name, for a connection still under a stand-in; and one that leaves websites alone.
+            sites.with(any to "us", all to DIRECT), sites.with(any to BLOCK, words to "it").let { it.copy(rules = it.rules.map { r -> r.copy(dialled = true) }) },
             base.copy(routes = listOf(Route("ss", ss = ss)), defaultRoute = DIRECT, apps = emptyMap()).with(one to DIRECT, all to "ss"),
         )) {
             val engine = Engine(s, links = ssLink.takeIf { s.route("ss") != null })
@@ -757,10 +799,10 @@ class RulesTest {
         val l = list("l", listOf("example.org"), listOf("203.0.113.0/24"))
         val s = base.with(null to BLOCK, l to "it", l.copy(id = "same") to "us")
         val (names, ips) = listOf(true, false).map { Lists.tag(l.digest, it) }
-        for (text in listOf("rule_set=$names", "inbound=tun network=[tcp udp] package_name_regex=. && !(domain_regex=.) && !(ip_cidr=172.19.0.0/30) && rule_set=$ips"))
+        for (text in listOf("rule_set=$names", "inbound=tun network=[tcp udp] && !(ip_cidr=172.19.0.0/30) && rule_set=$ips"))
             assertEquals(text, ListRule("l", "it") to l, Lists.ofRule(text, s))
         for (text in listOf("", "package_name=com.a", "domain=ok.example.org domain_suffix=.ok.example.org", "ip_cidr=[10.0.0.0/8 172.16.0.0/12 192.168.0.0/16...]",
-            "inbound=tun network=udp port=443 package_name_regex=.", "rule_set=${Lists.tag("0".repeat(64), true)}")) assertNull(text, Lists.ofRule(text, s))
+            "inbound=tun network=udp port=443", "rule_set=${Lists.tag("0".repeat(64), true)}")) assertNull(text, Lists.ofRule(text, s))
         assertNull(Lists.ofRule("rule_set=$names", s.off()))
         // Routes that share a tunnel: the rule says which of them it was.
         assertEquals("it", Collector.exitOf("r-nl", Lists.ofRule("rule_set=$names", s)!!.first.to, mapOf("nl" to "r-nl", "it" to "r-nl")))

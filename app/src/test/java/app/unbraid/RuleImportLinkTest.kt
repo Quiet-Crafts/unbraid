@@ -54,7 +54,8 @@ class RuleImportLinkTest {
         assertEquals(setOf("example.org"), policy.rows[0].terms.under)
         assertEquals(setOf("192.0.2.1/32"), policy.rows[0].terms.ip)
         assertFalse(policy.rows[1].on)
-        assertEquals(Ref(Ref.Kind.URL, "a.srs", "https://example.org/a.srs"), policy.rows[1].refs.single())
+        // Named by its site: any part of an address may be a key, and the name is kept where the address isn't.
+        assertEquals(Ref(Ref.Kind.URL, "example.org", "https://example.org/a.srs"), policy.rows[1].refs.single())
         assertTrue(policy.rows[2].udp443)
     }
 

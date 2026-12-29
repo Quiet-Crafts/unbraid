@@ -44,7 +44,7 @@ data class RuleList(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val text: ListText? = null,
 ) {
     /** Its [url] may hold a key or a password: a backup without keys leaves it out ([Backup.contents]). */
-    val secret get() = url.orEmpty().let { '?' in it || '@' in it.substringAfter("://").substringBefore('/') }
+    val secret get() = url != null && !Lists.shared(url)
     override fun toString() = "RuleList($id, $digest)" // never where it comes from
 }
 
@@ -53,7 +53,11 @@ data class RuleList(
  * [DIRECT] or [BLOCK]. The first line that is [on] and holds a name or address decides about it.
  */
 @Serializable
-data class ListRule(val list: String, val to: String, val on: Boolean = true)
+data class ListRule(
+    val list: String, val to: String, val on: Boolean = true,
+    /** The list's addresses count only where an app opens one itself, not for a website that turns out to be at one (Clash's no-resolve). */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val dialled: Boolean = false,
+)
 
 /** The list [r] goes by; null for [UDP443], and for one that is gone. */
 fun Setup.list(r: ListRule): RuleList? = lists.firstOrNull { it.id == r.list }
@@ -88,13 +92,18 @@ object Lists {
     fun tooMany(s: Setup): String? {
         if (s.lists.size > MAX) return "unbraid keeps at most $MAX lists. Remove one, then add this one."
         val terms = s.lists.associate { it.id to it.names + it.addresses }
-        val on = (s.profiles + s.live).map { p -> p.rules.filter { it.on } }
+        val on = (s.saved + s.live).map { p -> p.rules.filter { it.on } }
         return when {
             on.any { l -> l.sumOf { terms[it.list] ?: 0 } > MAX_TERMS } -> String.format(java.util.Locale.ROOT,
                 "The rules a profile has on can hold %,d names and addresses together. Turn one off, or use a smaller list.", MAX_TERMS)
             else -> null
         }
     }
+
+    private val SITES = setOf("raw.githubusercontent.com", "github.com", "cdn.jsdelivr.net")
+
+    /** Whether [url] is a plain one on a site of files anybody can have. Of any other, each part may be a key: its path too. */
+    fun shared(url: String) = runCatching { java.net.URI(url) }.getOrNull()?.let { it.host in SITES && it.rawQuery == null && it.rawUserInfo == null } == true
 
     /** Why nothing runs while a rule is on whose list ([list], null for one that is gone) isn't all on this phone. An update needs a connection, so the rule goes off first. */
     fun absent(list: RuleList?) = "${list?.let(::named) ?: "A rule's list"} isn't on this phone. To connect without it, turn its rule off."

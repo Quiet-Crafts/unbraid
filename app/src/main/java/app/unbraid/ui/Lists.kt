@@ -264,6 +264,8 @@ private fun RuleRow(ui: Ui, setup: Setup, r: ListRule, place: Int, offered: List
         AnimatedVisibility(expanded) {
             Column {
                 if (r.list != UDP443) RouteTiles(routeTiles(setup, offered), r.to, ruleNote(r.to)) { to -> change { it.copy(to = to) } }
+                if (list != null && list.addresses > 0) GroupRow(0, 1, "Also websites at its addresses", "Off: only for addresses an app opens itself.",
+                    onClick = { change { it.copy(dialled = !it.dialled) } }, checked = !r.dialled, trailing = { Toggle(!r.dialled) })
                 GroupRow(0, 1, "Use this rule", if (here) null else "Download the list first, in Details.", onClick = { if (here || r.on) change { it.copy(on = !it.on) } else onDetails() },
                     checked = r.on, trailing = { Toggle(r.on) })
                 FlowRow(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
@@ -481,6 +483,7 @@ private fun OwnRules(ui: Ui, setup: Setup, offered: List<Route>, draft: ListDraf
             Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(holds(terms).ifEmpty { "Nothing $APP can use" }, style = Type.sub)
                 if (read.wide.isNotEmpty()) Text(endings(read.wide), style = Type.caption, color = Ink.dim)
+                if (terms.noResolve) Text(DIALLED, style = Type.caption, color = Ink.dim)
                 if (terms.ip6 > 0) Text("IPv6 ranges left out: ${terms.ip6}. $APP routes IPv4.", style = Type.caption, color = Ink.dim)
             }
             NameField(draft.name, "Name") { draft.name = it }

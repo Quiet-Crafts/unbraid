@@ -12,7 +12,10 @@ import kotlinx.serialization.json.put
 import java.net.URLDecoder
 import java.util.Base64
 
-/** [suffix] includes the name itself, [under] starts one label below it. [dropped] counts repeats. */
+/**
+ * [suffix] includes the name itself, [under] starts one label below it. [dropped] counts repeats. [noResolve]: an address
+ * among them counts only where an app opens it itself, as Clash says it.
+ */
 data class Terms(
     val exact: Set<String> = emptySet(),
     val suffix: Set<String> = emptySet(),
@@ -22,6 +25,7 @@ data class Terms(
     val ip: Set<String> = emptySet(),
     val ip6: Int = 0,
     val dropped: Int = 0,
+    val noResolve: Boolean = false,
 ) {
     fun wide(): Set<String> = (suffix.asSequence() + under.asSequence()).filter(Sites::wide).toSet()
 
@@ -62,7 +66,6 @@ data class Row(
     val on: Boolean = true,
     val lan: Boolean = false,
     val problem: String? = null,
-    val noResolve: Boolean = false,
 )
 
 data class Policy(
@@ -179,7 +182,7 @@ object RuleImport {
         var all = false
         var noResolve = false
 
-        fun terms() = Terms(exact, suffix, under, keyword, regex, ip, ip6, dropped)
+        fun terms() = Terms(exact, suffix, under, keyword, regex, ip, ip6, dropped, noResolve)
 
         private fun noDestinations() = exact.isEmpty() && suffix.isEmpty() && under.isEmpty() &&
             keyword.isEmpty() && regex.isEmpty() && ip.isEmpty()
@@ -283,7 +286,7 @@ object RuleImport {
                     if (!on) unsupported("A disabled rule cannot set the default route.")
                     if (catchAll < 0) catchAll = rows.size
                 }
-                Row(label, act, target, match.terms(), match.refs, match.udp443, on, match.lan, noResolve = match.noResolve)
+                Row(label, act, target, match.terms(), match.refs, match.udp443, on, match.lan)
             } catch (e: Unsupported) {
                 Row(label, act, target, Terms(ip6 = match.ip6), on = on, problem = e.message)
             }
@@ -335,7 +338,8 @@ object RuleImport {
             value.startsWith("full:") -> exact(term)
             value.startsWith("domain:") -> suffix(term)
             value.startsWith("keyword:") -> keyword(term)
-            value.startsWith("regexp:") -> pattern(term)
+            // Names under a name, written as a pattern: taken as that, so they don't use up the limit on patterns.
+            value.startsWith("regexp:") -> underPattern.matchEntire(term)?.groupValues?.get(1)?.replace("\\.", ".")?.takeIf { DnsRules.canonical(it) == it }?.let { under(it) } ?: pattern(term)
             value.startsWith("geosite:") && xray -> ref(Ref.Kind.SITE, term)
             value.startsWith("include:") -> unsupported("This list includes other files. Choose a list with the includes expanded.")
             value.startsWith("ext:") -> unsupported("This rule needs an external file. Choose a list with the names included.")
@@ -597,6 +601,7 @@ object RuleImport {
     private val dlc = setOf("regexp", "keyword", "full", "domain")
     private val sinks = setOf("0.0.0.0", "127.0.0.1", "::", "::1")
     private val space = Regex("\\s+")
+    private val underPattern = Regex("""\\\.((?:[a-z0-9_-]+\\\.)*[a-z][a-z0-9_-]*)\$""")
 
     private fun Match.line(line: String, provider: Boolean) {
         when {
@@ -611,9 +616,8 @@ object RuleImport {
             ',' in line -> {
                 val parts = line.split(',', limit = 4).map { it.trim() }
                 val type = parts.first().uppercase()
-                if (parts.size != 2 && !(type in ipConditions && parts.size == 3 && parts.last() == "no-resolve")) {
-                    unsupported("This looks like a routing rule with a target. Open it as a policy.")
-                }
+                if (parts.size == 3 && parts.last() == "no-resolve" && type in ipConditions) noResolve = true
+                else if (parts.size != 2) unsupported("This looks like a routing rule with a target. Open it as a policy.")
                 clash(type, parts[1], false)
             }
             line.startsWith("+.") -> suffix(line.drop(2))
@@ -719,7 +723,8 @@ object RuleImport {
                 val mixed = !empty()
                 r.values("rule_set").forEach { url ->
                     if (mixed) unsupported("This rule mixes a remote list with other destinations. Choose a separate list rule.")
-                    remote(url.substringBefore('?').substringAfterLast('/'), url)
+                    // The name is kept and shown where the address isn't, and any part of a private one may be its key.
+                    remote(if (Lists.shared(url)) url.substringAfterLast('/') else hostOf(url), url)
                 }
                 val network = when (val net = r.text("network").orEmpty()) {
                     "", "0", "all" -> emptyList()

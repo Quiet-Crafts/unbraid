@@ -554,17 +554,18 @@ object Compiler {
             r to list
         }
         // What a rule says about its list's addresses. A name that isn't looked up yet has none, so before the lookup only a
-        // connection to an address the app dialled matches. Android's own resolver, pings and the tunnel's own addresses never do.
+        // connection to an address the app dialled matches, also one Android names no app for: the address decides, whoever asks.
+        // Pings and the tunnel's own addresses never do, and Android's own resolver never gets this far.
         fun byAddress(rule: ListRule, list: RuleList?): List<JsonObject> {
             if (list == null || list.addresses == 0) return emptyList()
-            val held = listOf(obj("inbound" to arr("tun"), "package_name_regex" to arr("."), "network" to arr("tcp", "udp")),
+            val held = listOf(obj("inbound" to arr("tun"), "network" to arr("tcp", "udp")),
                 obj("ip_cidr" to arr(canonical("$TUN_ADDR/$TUN_PREFIX")!!), "invert" to true), obj("rule_set" to arr(Lists.tag(list.digest, names = false))))
             fun all(rules: List<JsonObject>, vararg then: Pair<String, Any>) = obj("type" to "logical", "mode" to "and", "rules" to JsonArray(rules), *then)
             if (rule.to in refused) return listOf(all(held, "action" to "reject", "no_drop" to true))
             return listOfNotNull(all(held + obj("network" to "udp"), "action" to "reject", "no_drop" to true).takeIf { tcpOnly(rule.to) }, all(held, "outbound" to tag(rule.to)))
         }
         // Repeated after the lookup at an app's or the default's exit: a website no name rule has goes by its addresses there.
-        val listAddresses = listed.flatMap { (r, l) -> byAddress(r, l) }
+        val listAddresses = listed.filter { !it.first.dialled }.flatMap { (r, l) -> byAddress(r, l) }
         val listNames = listed.mapNotNull { (r, l) -> l?.takeIf { it.names > 0 }?.let { r.to to obj("rule_set" to arr(Lists.tag(it.digest, names = true))) } }
         // A website typed by hand wins over every list. The connections come to it first; a lookup is kept out of the lists by
         // one shared set of these names, as thousands of them would otherwise stand in every list's rules.
@@ -1130,7 +1131,7 @@ object Compiler {
                     }
                     for ((rule, list) in listed) {
                         // Whatever the name or address: the app falls back to TCP, where it can.
-                        if (list == null) { add(obj("inbound" to arr("tun"), "package_name_regex" to arr("."), "network" to "udp", "port" to 443, "action" to "reject", "no_drop" to true)); continue }
+                        if (list == null) { add(obj("inbound" to arr("tun"), "network" to "udp", "port" to 443, "action" to "reject", "no_drop" to true)); continue }
                         if (list.names > 0) byName(rule.to, obj("rule_set" to arr(Lists.tag(list.digest, names = true))))
                         byAddress(rule, list).forEach { add(it) }
                     }
@@ -1141,14 +1142,16 @@ object Compiler {
                             signIn(id).forEach { add(obj("package_name" to p, it, "outbound" to "direct")) }
                             add(obj("package_name" to p, "action" to "reject", "no_drop" to true)); continue
                         }
-                        if (shadow(id) || i.links[id] is Socks5Link && tcpOnly(id))
-                            add(obj("package_name" to p, "network" to "udp", "action" to "reject", "no_drop" to true))
+                        val noUdp = obj("package_name" to p, "network" to "udp", "action" to "reject", "no_drop" to true).takeIf { shadow(id) || i.links[id] is Socks5Link && tcpOnly(id) }
+                        // Lists may send a website's address to a route that does carry UDP: they come first then.
+                        if (listAddresses.isEmpty()) noUdp?.let { add(it) }
                         // Before its exit's DNS, which an exit node not yet signed in can't answer; Direct resolves locally.
                         login(id).forEach { add(obj("package_name" to p, it, "outbound" to "direct")) }
                         if (letOut != null && s.apps[letOut] == id) add(obj("package_name" to arr(letOut), "outbound" to "direct"))
                         byWifi(obj("package_name" to p, "action" to "resolve", "server" to dnsFor(id)), dnsFor(id)).forEach { add(it) }
                         network.forEach { add(it) }
                         listAddresses.forEach { add(it) }
+                        if (listAddresses.isNotEmpty()) noUdp?.let { add(it) }
                         add(obj("package_name" to p, "outbound" to tag(id)))
                     }
                     // Everything left follows the default: refused while it has no tunnel, after the LAN and home rules above.

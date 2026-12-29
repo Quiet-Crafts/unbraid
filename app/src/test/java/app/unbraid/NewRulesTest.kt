@@ -80,9 +80,11 @@ class NewRulesTest {
         val again = kept("x", "2", a.url)
         val b = kept("b", "3")
         val out = s.withRules(null, listOf(ready(b), ReadyRule(NewRule("QUIC", BLOCK, udp443 = true), null), ready(again)))
-        // The list under the same address keeps its id and takes what was just downloaded; its rule keeps its place and goes where the new one does.
+        // The list under the same address keeps its id and takes what was just downloaded. Its rule left its place: there it would come before "b", which the import has above it.
         assertEquals(listOf("a" to again.digest, "b" to b.digest), out.lists.map { it.id to it.digest })
-        assertEquals(listOf(ListRule("a", DIRECT), ListRule("z", BLOCK), ListRule("b", DIRECT), ListRule(UDP443, BLOCK)), out.rules)
+        assertEquals(listOf(ListRule("z", BLOCK), ListRule("b", DIRECT), ListRule(UDP443, BLOCK), ListRule("a", DIRECT)), out.rules)
+        // With the order kept either way, it stays where it was and goes where the new one does.
+        assertEquals(listOf(ListRule("a", DIRECT), ListRule("z", BLOCK), ListRule("b", DIRECT)), s.withRules(null, listOf(ready(again), ready(b))).rules)
     }
 
     @Test fun aRuleThatIsOffNeverStandsInForOneThatIsOn() {
@@ -97,6 +99,28 @@ class NewRulesTest {
         val out = Setup().withRules(null, listOf(ready(kept("home", "1")), ready(kept("office", "1"), BLOCK)))
         assertEquals(listOf("home", "office"), out.lists.map { it.id })
         assertEquals(2, out.rules.size)
+    }
+
+    @Test fun aSecondListOfTheSameNameGetsANumber() {
+        val out = Setup().withRules(null, listOf(ready(kept("My list", "1").copy(id = "a")), ready(kept("My list", "2").copy(id = "b")), ready(kept("My list", "3").copy(id = "c"))))
+        assertEquals(listOf("My list", "My list 2", "My list 3"), out.lists.map { it.name })
+    }
+
+    /** Clash's no-resolve stays with its rule, and its addresses never share a list with ones that count for websites too. */
+    @Test fun noResolveStaysWithItsAddresses() {
+        val rules = RuleImport.read("""
+            rules:
+              - DOMAIN,one.example,Proxy
+              - IP-CIDR,203.0.113.0/24,Proxy,no-resolve
+              - DOMAIN,two.example,Proxy
+              - IP-CIDR,198.51.100.0/24,Proxy
+              - GEOIP,telegram,Proxy,no-resolve
+        """.trimIndent()).plan("nl", null).also { assertEquals(listOf(null, DIALLED, null, null, DIALLED), it.map { r -> r.note }) }.toAdd()
+        assertEquals(listOf(true, false, true), rules.map { it.dialled })
+        assertEquals(setOf("one.example", "two.example"), rules[0].terms!!.exact)
+        assertEquals(setOf("198.51.100.0/24"), rules[1].terms!!.ip)
+        val out = Setup().withRules(null, rules.mapIndexed { i, r -> ReadyRule(r, kept("l$i", "$i", r.url)) })
+        assertEquals(listOf(true, false, true), out.rules.map { it.dialled })
     }
 
     @Test fun tooManyListsAreRefusedBeforeAnyIsDownloaded() {
@@ -120,9 +144,13 @@ class NewRulesTest {
         assertEquals(terms.exact, back.exact)
         assertEquals(terms.suffix, back.suffix)
         assertEquals(terms.keyword, back.keyword)
-        assertEquals(terms.regex + "\\.example\\.org$", back.regex)
+        assertEquals(terms.regex, back.regex)
+        assertEquals(terms.under, back.under)
         assertEquals(terms.ip, back.ip)
         assertEquals(terms.size, back.size)
+        // More of them than a list may have patterns.
+        val many = Terms(under = List(300) { "s$it.example" }.toSet(), suffix = setOf("ru"))
+        assertEquals(many, RuleImport.list(many.lines()))
     }
 
     @Test fun onlyListsInUseAreLookedAtAgainEachDay() {

@@ -49,9 +49,11 @@ class RuleImportListTest {
         assertEquals(setOf("a.example"), list.exact)
         assertEquals(setOf("shop"), list.keyword)
         assertEquals(setOf("192.0.2.0/24"), list.ip)
+        assertTrue(list.noResolve)
         val ips = RuleImport.list("payload:\n - 203.0.113.8\n - '2001:db8::/32'")
         assertEquals(setOf("203.0.113.8/32"), ips.ip)
         assertEquals(1, ips.ip6)
+        assertFalse(ips.noResolve)
     }
 
     @Test fun clashReadsJustTheRulesSection() {
@@ -69,7 +71,7 @@ proxies: []
         assertEquals("Office", policy.rows[0].tag)
         assertEquals(setOf("example.org"), policy.rows[0].terms.suffix)
         assertEquals(setOf("203.0.113.0/24"), policy.rows[1].terms.ip)
-        assertTrue(policy.rows[1].noResolve)
+        assertTrue(policy.rows[1].terms.noResolve)
         assertTrue(RuleImport.read("GEOIP,example,DIRECT").notes.any { "no-resolve" in it })
         assertEquals(Act.BLOCK, policy.rows[2].act)
         assertNotNull(policy.rows[3].problem)
