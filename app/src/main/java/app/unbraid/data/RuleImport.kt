@@ -372,8 +372,14 @@ object RuleImport {
             }
             rules.row(r.text("remarks") ?: r.text("ruletag"), tag, r.flag("enabled", true), act) {
                 r.only(xrayKeys)
-                if (act == Act.DIRECT && (target?.get("settings") as? JsonObject)?.get("fragment") != null) {
-                    unsupported("This rule needs Direct with fragmentation. Choose a different rule.")
+                if (act == Act.DIRECT && target != null) {
+                    val settings = target["settings"] as? JsonObject
+                    if (settings?.get("fragment") != null) unsupported("This rule needs Direct with fragmentation. Choose a different rule.")
+                    if (settings?.text("redirect") != null) unsupported("This rule redirects traffic to another destination. Choose a different rule.")
+                    val sockopt = (target["streamSettings"] as? JsonObject)?.get("sockopt") as? JsonObject
+                    if (sockopt?.text("dialerProxy") != null || (target["proxySettings"] as? JsonObject)?.text("tag") != null) {
+                        unsupported("This rule needs another proxy to connect. Choose a different rule.")
+                    }
                 }
                 if (r.text("type")?.let { it != "field" } == true) unsupported("This is not a field rule. Choose a simple destination rule.")
                 if (r.text("ruletype")?.lowercase() !in setOf(null, "all", "routing", "0", "1")) {

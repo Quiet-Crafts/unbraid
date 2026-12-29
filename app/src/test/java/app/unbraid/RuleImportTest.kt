@@ -144,6 +144,24 @@ class RuleImportTest {
         assertTrue("fragment" in rows[2].problem.orEmpty())
     }
 
+    @Test fun chainedAndRedirectedXrayOutboundsCannotBecomeDirect() {
+        val policy = RuleImport.read("""{"outbounds":[
+            {"tag":"office","protocol":"socks"},
+            {"tag":"via","protocol":"freedom","streamSettings":{"sockopt":{"dialerProxy":"office"}}},
+            {"tag":"chain","protocol":"direct","proxySettings":{"tag":"office"}},
+            {"tag":"other","protocol":"freedom","settings":{"redirect":"192.0.2.1:443"}}
+        ],"routing":{"rules":[
+            {"outboundTag":"via","domain":"example"},
+            {"outboundTag":"chain","domain":"example"},
+            {"outboundTag":"other","port":"0-65535"}
+        ]}}""")
+        assertNull(policy.final)
+        assertTrue("proxy" in policy.rows[0].problem.orEmpty())
+        assertTrue("proxy" in policy.rows[1].problem.orEmpty())
+        assertTrue("redirect" in policy.rows[2].problem.orEmpty())
+        assertTrue(policy.rows.all { it.terms == Terms() })
+    }
+
     @Test fun singBoxNamesAndAddressesAreAlternativesAndCompileSeparately() {
         val policy = RuleImport.read("""{"route":{"rules":[
             {"action":"reject","domain":"www.example.org","domain_suffix":["example.net",".example.com"],
