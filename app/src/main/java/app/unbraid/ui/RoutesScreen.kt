@@ -127,13 +127,16 @@ import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.data.Server
 import app.unbraid.data.Sites
+import app.unbraid.data.UDP443
 import app.unbraid.data.WgPeer
+import app.unbraid.data.builtIn
 import app.unbraid.vpn.ExitReport
 import app.unbraid.vpn.Health
 import app.unbraid.vpn.NetMonitor
 import app.unbraid.vpn.UnbraidVpn
 import app.unbraid.vpn.VpnState
 import app.unbraid.vpn.VpnState.Phase
+import app.unbraid.vpn.usesLabel
 import app.unbraid.vpn.vpnOn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -161,18 +164,22 @@ internal fun throughText(through: List<String>, entry: String) =
     "${through.joinToString()} ${if (through.size == 1) "goes" else "go"} through $entry and will be blocked until you change Via.".takeIf { through.isNotEmpty() }
 
 /** Asked before route removal: [chose] apps chose it (in use), and it also goes from the saved profiles [others]. */
-internal fun removeText(chose: Int, others: List<String>, sites: Int = 0, through: List<String> = emptyList()) = listOfNotNull(
+internal fun removeText(chose: Int, others: List<String>, sites: Int = 0, through: List<String> = emptyList(), lists: Int = 0) = listOfNotNull(
     throughText(through, "this route"),
     if (chose == 0) "No app chose it." else "${if (chose == 1) "1 app chose it and follows" else "$chose apps chose it and follow"} the default route from now on.",
     sitesLose(sites),
+    listsLose(lists),
     "It also goes from ${others.joinToString()}.".takeIf { others.isNotEmpty() },
-    "You can add the route again, but not those choices.".takeIf { chose > 0 || sites > 0 || others.isNotEmpty() },
+    "You can add the route again, but not those choices.".takeIf { chose > 0 || sites > 0 || lists > 0 || others.isNotEmpty() },
 ).joinToString(" ")
 
 /** Asked before route removal from profile [draft], not in use, where [chose] apps chose it; [elsewhere]: another profile or the setup in use lists it. */
-internal fun dropText(draft: String, chose: Int, elsewhere: Boolean = true, removes: Boolean = false, sites: Int = 0) =
-    (if (chose == 0) "No app in $draft chose it." else "In $draft, ${if (chose == 1) "1 app that chose it follows" else "$chose apps that chose it follow"} $draft's default route from now on.") + sitesLose(sites)?.let { " $it" }.orEmpty() +
-        when { removes -> " No other profile lists this route, so it is removed."; elsewhere -> " The route stays for other profiles."; else -> " No other profile uses it." }
+internal fun dropText(draft: String, chose: Int, elsewhere: Boolean = true, removes: Boolean = false, sites: Int = 0, lists: Int = 0) = listOfNotNull(
+    if (chose == 0) "No app in $draft chose it." else "In $draft, ${if (chose == 1) "1 app that chose it follows" else "$chose apps that chose it follow"} $draft's default route from now on.",
+    sitesLose(sites),
+    listsLose(lists),
+    when { removes -> "No other profile lists this route, so it is removed."; elsewhere -> "The route stays for other profiles."; else -> "No other profile uses it." },
+).joinToString(" ")
 
 /** The sheet action that takes a route out of profile [draft]: the route itself goes when no other profile lists it ([removes]). */
 internal fun dropLabel(draft: String, removes: Boolean) = if (removes) "Remove route" else "Remove from $draft"
@@ -313,11 +320,26 @@ internal fun currentExitReport(report: ExitReport?, vpn: VpnState, id: String, n
 internal fun Setup.removedSiteCount(gone: Set<String>) = sites.values.count { it in gone } +
     profiles.filter { it.name != profile }.sumOf { p -> p.sites.values.count { it in gone } }
 
+/** A rule that is off goes too. Its list stays. */
+internal fun Setup.removedListCount(gone: Set<String>) = rules.count { it.to in gone } +
+    profiles.filter { it.name != profile }.sumOf { p -> p.rules.count { it.to in gone } }
+
 internal fun sitesLose(n: Int) = if (n == 0) null else
-    "${if (n == 1) "1 website rule is" else "$n website rules are"} removed. A broader rule like Direct or Block takes over. Otherwise the app's route applies."
+    "${if (n == 1) "1 website rule is" else "$n website rules are"} removed. A broader website rule or a list can take over. Otherwise the app's route applies."
+
+internal fun listsLose(n: Int) = when (n) {
+    0 -> null
+    1 -> "1 list rule is removed. What the list holds then follows the rules after it and each app's route."
+    else -> "$n list rules are removed. What the lists hold then follows the remaining rules and each app's route."
+}
 
 internal fun missingSitesText(n: Int) =
     "${if (n == 1) "1 website is on a route that no longer exists, so it's" else "$n websites are on a route that no longer exists, so they're"} blocked. Remove ${if (n == 1) "it" else "them"}, or choose a route on Apps."
+
+internal fun Setup.missingListRules() = rules.filter { it.on && !builtIn(it.to) && route(it.to) == null }
+
+internal fun missingListsText(n: Int) =
+    "${if (n == 1) "1 list uses" else "$n lists use"} a route that no longer exists. Traffic matching ${if (n == 1) "its rule" else "those rules"} is blocked. Choose a route in Apps, Lists."
 
 /** Apps whose chosen route no longer exists: [n] of them, offline until they get another. */
 internal fun missingAppsText(n: Int) =
@@ -485,13 +507,13 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     val hideApps = shown.apps.isNotEmpty() && (!disclosed || apps.none { it.identity != null })
     val byRoute = remember(shown, hideApps) { if (hideApps) emptyMap() else shown.apps.entries.groupBy({ it.value }, { it.key }) }
     val sitesBy = remember(shown, vpn.tsSuffix) { sitesBy(shown, vpn.tsSuffix) }
+    val listsBy = remember(shown) { shown.rules.filter { it.on && it.list != UDP443 }.groupBy({ it.to }, { ruleName(shown, it) }) }
     val live = if (lit) vpn.servers else emptyMap()
     val actual = remember(shown, live) { shown.onSpares(live) }
     // A profile lists its own routes, and routes nothing uses yet (one just added), never another profile's.
     val hidden = remember(setup, draft) { setup.hiddenRoutes(draft) }
-    // Direct is built in, not a route: listed once an app or a website in this profile uses it (its default shows as the card above).
-    // Block is built in too: listed last, once an app or a website is on it.
-    val exceptions = (shown.routes.map { it.id } + DIRECT + BLOCK).filter { it != shown.defaultRoute && it !in hidden && (!app.unbraid.data.builtIn(it) || it in byRoute || it in sitesBy) }
+    // Direct and Block are built in: listed once an app, website or list uses them (the default has its own card).
+    val exceptions = (shown.routes.map { it.id } + DIRECT + BLOCK).filter { it != shown.defaultRoute && it !in hidden && (!builtIn(it) || it in byRoute || it in sitesBy || it in listsBy) }
     val labels = remember(apps) { apps.associate { it.pkg to it.label } }
     // The default carries every app not sent elsewhere. Its card counts and shows them as the Apps list does by default:
     // hidden system parts (no icon to open) left out, unless one was given this route of its own.
@@ -514,6 +536,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
         apps.filter { it.pkg in missing }
     }
     val missingSites = shown.sitesOnMissing
+    val missingLists = shown.missingListRules()
     val shownError = vpn.error?.let { e ->
         listOf(serviceMissingLine.takeIf { missingApps.isNotEmpty() }, app.unbraid.vpn.Compiler.MISSING_DEFAULT.takeIf { shown.defaultMissing })
             .fold(homeError(e, setup, vpn.blocked)) { t, line -> if (line == null) t else t.replace(line, "") }.trim().ifEmpty { null }
@@ -786,11 +809,17 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                 if (missingSites.isNotEmpty()) item(key = "missingSites") {
                     Notice(Icons.error, Ink.bad, missingSitesText(missingSites.size), "Remove", live = true) { missingSites.forEach { ui.site(it, null) } }
                 }
+                if (missingLists.isNotEmpty()) item(key = "missingLists") {
+                    Notice(Icons.error, Ink.bad, missingListsText(missingLists.size), if (missingLists.size == 1) "Remove rule" else "Remove rules", live = true) {
+                        ui.editRules { it - missingLists.toSet() }
+                    }
+                }
                 if (exceptions.isNotEmpty()) item(key = "exLabel") { SectionLabel("Exceptions", tall = true) }
                 itemsIndexed(exceptions, key = { _, id -> id }) { i, id ->
                     val route = shown.route(id)
                     Rise("routes", i + 1, reveal) { RouteRow(
-                        ui, appRoutes.saved, actual, route?.let(::placeRoute), live, byRoute[id].orEmpty(), labels, lit, groupShape(i, exceptions.size), sites = sitesBy[id].orEmpty(), hideApps = hideApps,
+                        ui, appRoutes.saved, actual, route?.let(::placeRoute), live, byRoute[id].orEmpty(), labels, lit, groupShape(i, exceptions.size),
+                        sites = sitesBy[id].orEmpty(), lists = listsBy[id].orEmpty(), hideApps = hideApps,
                         exit = if (route == null || exitDown(vpn, route)) null else exitOf(id)?.let { it to pendingOf(it) },
                         keyNote = keyNote(route),
                         warning = warning(id, route, ownWarning(lit, route, failedOwn, vpn)), blocked = id == BLOCK,
@@ -800,7 +829,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                     Text("Open Apps to check saved app assignments.", style = Type.sub, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp))
                 }
                 // Nothing set apart yet: say what that means instead of leaving the page empty.
-                if (!hideApps && shown.apps.values.all { it == shown.defaultRoute } && sitesBy.isEmpty() && shown.defaultRoute.isNotEmpty()) item(key = "allDefault") {
+                if (!hideApps && shown.apps.values.all { it == shown.defaultRoute } && sitesBy.isEmpty() && listsBy.isEmpty() && shown.defaultRoute.isNotEmpty()) item(key = "allDefault") {
                     Text("Tap + to split apps", style = Type.sub, color = Ink.dim, modifier = Modifier.padding(start = 24.dp, end = Gutter, top = 12.dp))
                 }
                 // One home is one row; with both, Tailscale's row and the Home tunnel's are drawn one under the other.
@@ -944,7 +973,8 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
     removing?.let { id ->
         val others = setup.saved.filter { p -> p.name != setup.profile && id in p.own }.map { it.name }
         Prompt("Remove ${routeTitle(id) ?: "this route"}?", "Remove", { removing = null; ui.removeRoute(id)?.let(refuse) }, { removing = null }, danger = true) {
-            Text(removeText(setup.apps.values.count { it == id }, others, setup.removedSiteCount(setOf(id)), setup.routes.filter { it.via == id }.map { it.name }), style = Type.sub)
+            Text(removeText(setup.apps.values.count { it == id }, others, setup.removedSiteCount(setOf(id)),
+                setup.routes.filter { it.via == id }.map { it.name }, setup.removedListCount(setOf(id))), style = Type.sub)
         }
     }
     dropping?.let { id ->
@@ -953,9 +983,8 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
         val removes = ui.dropRemoves(id)
         val name = routeTitle(id) ?: "this route"
         if (d != null) Prompt(if (removes) "Remove $name?" else "Remove $name from $d?", "Remove", { dropping = null; ui.dropRoute(id) }, { dropping = null }, danger = true) {
-            val elsewhere = setup.saved.any { p -> p.name != d && id in p.own } ||
-                (setup.profile == null && (setup.defaultRoute == id || id in setup.apps.values || id in setup.sites.values || id in setup.added))
-            Text(dropText(d, shown.apps.values.count { it == id }, elsewhere, removes, shown.sites.values.count { it == id }), style = Type.sub)
+            val elsewhere = setup.saved.any { p -> p.name != d && id in p.own } || (setup.profile == null && id in setup.live.own)
+            Text(dropText(d, shown.apps.values.count { it == id }, elsewhere, removes, shown.sites.values.count { it == id }, shown.rules.count { it.to == id }), style = Type.sub)
         }
     }
     confirmDefault?.takeIf { it.second == appRoutes.profileName }?.let { (id) ->
@@ -1256,10 +1285,10 @@ private fun AddMenu(expanded: Boolean, onExpanded: (Boolean) -> Unit, onRoute: (
 }
 
 /** App labels for a small group ("Signal", "Bank A, Bank B"), the app count for a larger one ("7 apps"). */
-internal fun appsLabel(pkgs: List<String>, labels: Map<String, String>, sites: List<String> = emptyList()) = when {
-    pkgs.isEmpty() && sites.isEmpty() -> "No apps assigned"
-    pkgs.size + sites.size <= 3 -> (pkgs.map { labels[it] ?: it.substringAfterLast('.') } + sites.map(Sites::shown)).joinToString(", ")
-    else -> listOfNotNull(count(pkgs.size).takeIf { pkgs.isNotEmpty() }, (if (sites.size == 1) "1 website" else "${sites.size} websites").takeIf { sites.isNotEmpty() }).joinToString(" · ")
+internal fun appsLabel(pkgs: List<String>, labels: Map<String, String>, sites: List<String> = emptyList(), lists: List<String> = emptyList()) = when {
+    pkgs.isEmpty() && sites.isEmpty() && lists.isEmpty() -> "No apps assigned"
+    pkgs.size + sites.size + lists.size <= 3 -> (pkgs.map { labels[it] ?: it.substringAfterLast('.') } + sites.map(Sites::shown) + lists).joinToString(", ")
+    else -> usesLabel(pkgs.size, sites.size, lists = lists.size)
 }
 
 /**
@@ -1271,7 +1300,7 @@ internal fun appsLabel(pkgs: List<String>, labels: Map<String, String>, sites: L
 @Composable
 private fun RouteRow(
     ui: Ui, setup: Setup, /** With the servers in use: the entry can be on its spare too. */ running: Setup, route: Route?, live: Map<String, Server>, pkgs: List<String>, labels: Map<String, String>, lit: Boolean, shape: Shape,
-    exit: Pair<ExitReport, Boolean>? = null, warning: String? = null, keyNote: String? = null, sites: List<String> = emptyList(), blocked: Boolean = false, hideApps: Boolean = false,
+    exit: Pair<ExitReport, Boolean>? = null, warning: String? = null, keyNote: String? = null, sites: List<String> = emptyList(), lists: List<String> = emptyList(), blocked: Boolean = false, hideApps: Boolean = false,
     appsLabel: String? = null, meta: String? = null, outline: Color? = null, soft: Color? = null, extra: String? = null,
     shared: String? = route?.id, modifier: Modifier = Modifier, onClick: () -> Unit,
 ) {
@@ -1289,13 +1318,15 @@ private fun RouteRow(
     val spare = route?.let { setup.runningRoute(it, live) }?.takeUnless { it === route }
     val spareLine = remember(setup, route, live) { route?.let { setup.spareLine(it, live) } }
     val apps = @Composable {
-        // Websites only: their mark in place of the empty app slot.
-        if (pkgs.isEmpty() && sites.isNotEmpty()) Box(Modifier.size(24.dp).clip(RoundedCornerShape(8.dp)).background(Ink.surfaceTop), Alignment.Center) { Icon(Icons.link, null, Modifier.size(16.dp), tint = Ink.text) }
+        val noRules = sites.isEmpty() && lists.isEmpty()
+        if (pkgs.isEmpty() && !noRules) Box(Modifier.size(24.dp).clip(RoundedCornerShape(8.dp)).background(Ink.surfaceTop), Alignment.Center) {
+            Icon(if (sites.isEmpty()) Icons.rule else Icons.link, null, Modifier.size(16.dp), tint = Ink.text)
+        }
         // The default's line already counts its apps: no "+N" beside its icons to read against it.
         else AppStack(ui, pkgs, labels, edge = if (direct) Ink.ground else fill, more = !full)
         // The helper is reached through its package: this row's own [appsLabel] parameter shadows its name.
-        val text = appsLabel ?: if (hideApps && sites.isEmpty()) "App list unavailable" else app.unbraid.ui.appsLabel(pkgs, labels, sites)
-        Text(text, style = Type.caption, color = if (pkgs.isEmpty() && sites.isEmpty()) Ink.dim else Ink.text, maxLines = if (stacked || full) 2 else 1, overflow = TextOverflow.Ellipsis)
+        val text = appsLabel ?: if (hideApps && noRules) "App list unavailable" else app.unbraid.ui.appsLabel(pkgs, labels, sites, lists)
+        Text(text, style = Type.caption, color = if (pkgs.isEmpty() && noRules) Ink.dim else Ink.text, maxLines = if (stacked || full) 2 else 1, overflow = TextOverflow.Ellipsis)
     }
     val where = @Composable { end: Boolean ->
         val suffix = route?.let { setup.spareSuffix(it) }.orEmpty()

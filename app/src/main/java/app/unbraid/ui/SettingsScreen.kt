@@ -84,6 +84,7 @@ import app.unbraid.vpn.Redact
 import app.unbraid.data.Providers
 import app.unbraid.data.disguise
 import app.unbraid.vpn.VpnState.Phase
+import app.unbraid.vpn.usesLabel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -383,11 +384,11 @@ internal fun taildropRow(reach: Boolean, exitNode: Boolean, signedIn: Boolean, c
 }
 
 /** What removing a saved server says: what is removed with it. */
-internal fun removeServerText(used: Int, sites: Int = 0, through: List<String> = emptyList(), spare: Boolean = false): String {
+internal fun removeServerText(used: Int, sites: Int = 0, through: List<String> = emptyList(), spare: Boolean = false, lists: Int = 0): String {
     val kept = "Routes that use it as a spare keep their main servers."
     if (used == 0) return if (spare) kept else "It isn't used by any route."
     val gone = if (spare) "Routes that use it as their main server are removed." else "Its routes are removed."
-    return listOfNotNull(throughText(through, "it"), "$gone Their apps follow the default route.", sitesLose(sites), kept.takeIf { spare }).joinToString(" ")
+    return listOfNotNull(throughText(through, "it"), "$gone Their apps follow the default route.", sitesLose(sites), listsLose(lists), kept.takeIf { spare }).joinToString(" ")
 }
 
 /** The profile whose default a refused removal needs changed: null for the setup in use. */
@@ -883,9 +884,12 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     if (routes.isNotEmpty()) group("Used by", routes.map { r ->
                         val apps = setup.apps.count { it.value == r.id }
                         val sites = app.unbraid.data.Sites.applied(setup, reported = vpn.tsSuffix).count { it.value == r.id }
+                        val lists = setup.rules.count { it.on && it.to == r.id }
+                        val default = r.id == setup.defaultRoute
+                        val uses = if (default && sites + lists == 0) null else usesLabel(if (default) 0 else apps, sites, lists = lists)
                         // A route that turned the provider's blocking on or off for itself says so.
                         val own = r.filter?.takeIf { protect != null }?.let { "${protect!!.label} ${if (it) "on" else "off"} here" }
-                        Item(r.name, listOfNotNull(if (r.id == setup.defaultRoute) "Default route" else "$apps ${if (apps == 1) "app" else "apps"}", sites.takeIf { it > 0 }?.let { if (it == 1) "1 website" else "$it websites" }, vpn.servers[r.id]?.name, disguiseLabel(disguiseMode), own).joinToString(" · ")) { RouteMark(r.code, Ink.route(r.hue), Modifier.clearAndSetSemantics {}, hops = r.hops) }
+                        Item(r.name, listOfNotNull("Default route".takeIf { default }, uses, vpn.servers[r.id]?.name, disguiseLabel(disguiseMode), own).joinToString(" · ")) { RouteMark(r.code, Ink.route(r.hue), Modifier.clearAndSetSemantics {}, hops = r.hops) }
                     })
                     val adv = shownOpts.filter { it.advanced }
                     // How the key was made, read from its config, and where configs are managed: shown, never changed here.
@@ -1558,7 +1562,8 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     if (refused != null) Prompt("Choose another default first", "Choose default", { dialog = null; pickDefault(refused) }, { dialog = null }) {
                         Text(refused.text, style = Type.sub)
                     } else Prompt("Remove ${s.name}?", "Remove", { dialog = null; ui.removeServer(s.id)?.let { ui.notice.value = it.text } }, { dialog = null }, danger = true) {
-                        Text(removeServerText(used.size, setup.removedSiteCount(used), setup.routes.filter { it.via in used && it.id !in used }.map { it.name }, setup.routes.any { s.id in it.spares }) +
+                        Text(removeServerText(used.size, setup.removedSiteCount(used), setup.routes.filter { it.via in used && it.id !in used }.map { it.name },
+                            setup.routes.any { s.id in it.spares }, setup.removedListCount(used)) +
                             if (s.socks5 != null) " Its proxy app keeps its own route." else "", style = Type.sub)
                     }
                 }
@@ -1636,7 +1641,7 @@ private fun SubscriptionDialog(ui: Ui, setup: Setup, sub: Subscription, phase: P
             GroupRow(0, 1, "Remove its servers too", "Otherwise they stay as saved servers.", onClick = { removeServers = !removeServers },
                 checked = removeServers, trailing = { Toggle(removeServers) })
             if (removeServers) Text(refused?.text ?: removeServerText(used.size, setup.removedSiteCount(used),
-                setup.routes.filter { it.via in used && it.id !in used }.map { it.name }, setup.routes.any { r -> r.spares.any { it in ids } }), style = Type.sub)
+                setup.routes.filter { it.via in used && it.id !in used }.map { it.name }, setup.routes.any { r -> r.spares.any { it in ids } }, setup.removedListCount(used)), style = Type.sub)
         }
     } else if (plan != null) {
         Prompt("Refresh ${sub.name}?", "Apply changes", {

@@ -3,6 +3,7 @@ package app.unbraid
 import app.unbraid.data.BLOCK
 import app.unbraid.data.Backup
 import app.unbraid.data.DIRECT
+import app.unbraid.data.ListRule
 import app.unbraid.data.Location
 import app.unbraid.data.Nord
 import app.unbraid.data.Profile
@@ -11,19 +12,24 @@ import app.unbraid.data.Server
 import app.unbraid.data.Setup
 import app.unbraid.data.Sites
 import app.unbraid.data.Store
+import app.unbraid.data.UDP443
 import app.unbraid.data.VERSION
 import app.unbraid.data.WgLink
 import app.unbraid.data.restoredFrom
 import app.unbraid.stats.Stats
 import app.unbraid.ui.appLabel
 import app.unbraid.ui.appsLabel
+import app.unbraid.ui.flowCounts
 import app.unbraid.ui.flowsSub
 import app.unbraid.ui.laneCount
 import app.unbraid.ui.dropText
 import app.unbraid.ui.emptySites
 import app.unbraid.ui.shownSites
+import app.unbraid.ui.missingListRules
+import app.unbraid.ui.missingListsText
 import app.unbraid.ui.missingSitesText
 import app.unbraid.ui.removeText
+import app.unbraid.ui.removedListCount
 import app.unbraid.ui.removedSiteCount
 import app.unbraid.ui.routeTiles
 import app.unbraid.ui.siteAddLabels
@@ -403,11 +409,34 @@ class SitesTest {
         assertEquals("example.com", appsLabel(emptyList(), emptyMap(), listOf("example.com")))
         assertEquals("3 apps · 1 website", appsLabel(listOf("a", "b", "c"), emptyMap(), listOf("example.com")))
         assertEquals("4 websites", appsLabel(emptyList(), emptyMap(), listOf("a.com", "b.com", "c.com", "d.com")))
-        val next = "A broader rule like Direct or Block takes over. Otherwise the app's route applies."
+        val next = "A broader website rule or a list can take over. Otherwise the app's route applies."
         assertEquals("No app chose it. 1 website rule is removed. $next You can add the route again, but not those choices.", removeText(0, emptyList(), 1))
         assertEquals("No app in Work chose it. 2 website rules are removed. $next The route stays for other profiles.", dropText("Work", 0, sites = 2))
         assertEquals("1 website is on a route that no longer exists, so it's blocked. Remove it, or choose a route on Apps.", missingSitesText(1))
         assertEquals("Netherlands · 1 app elsewhere · 3 websites", summary(setup, Profile("P", "nl", setup.apps, sites = setup.sites)))
+    }
+
+    @Test fun aRouteCanCarryListsAloneOrAlongsideAppsAndWebsites() {
+        assertEquals("News", appsLabel(emptyList(), emptyMap(), lists = listOf("News")))
+        assertEquals("Mail, example.com, News", appsLabel(listOf("org.mail"), mapOf("org.mail" to "Mail"), listOf("example.com"), listOf("News")))
+        assertEquals("1 app · 1 website · 2 lists", appsLabel(listOf("a"), emptyMap(), listOf("example.com"), listOf("News", "Work")))
+        val rules = listOf(ListRule("news", "gone"), ListRule("work", "gone", on = false), ListRule("local", DIRECT), ListRule(UDP443, BLOCK))
+        val s = setup.copy(apps = emptyMap(), sites = emptyMap(), rules = rules)
+        assertEquals(listOf(rules.first()), s.missingListRules())
+        assertEquals("1 list uses a route that no longer exists. Traffic matching its rule is blocked. Choose a route in Apps, Lists.", missingListsText(1))
+        assertEquals("Netherlands · no apps elsewhere · 3 lists, 1 off", summary(s, s.live))
+    }
+
+    @Test fun removalCountsEachListRuleOnceAcrossProfilesEvenWhenOff() {
+        val live = listOf(ListRule("news", "it"))
+        val work = Profile("Work", "nl", rules = live + ListRule("office", "us", on = false))
+        val s = setup.copy(profile = "Home", rules = live, profiles = listOf(Profile("Home", "nl", rules = live), work))
+        assertEquals(2, s.removedListCount(setOf("it")))
+        assertEquals(3, s.removedListCount(setOf("it", "us")))
+        assertEquals("No app chose it. 2 list rules are removed. What the lists hold then follows the remaining rules and each app's route. You can add the route again, but not those choices.",
+            removeText(0, emptyList(), lists = 2))
+        assertEquals("No app in Work chose it. 1 list rule is removed. What the list holds then follows the rules after it and each app's route. The route stays for other profiles.",
+            dropText("Work", 0, lists = 1))
     }
 
     @Test fun removalCountsEachWebsiteRuleOnceAcrossProfiles() {
@@ -448,6 +477,17 @@ class SitesTest {
         assertEquals("1 app into 1 route · Direct traffic not shown", flowsSub(listOf("a"), 1))
         assertEquals(2, setup.copy(sites = emptyMap(), apps = emptyMap()).stamped.version)
         assertEquals("1 app · 2 websites", laneCount(listOf("a", Stats.SITE + "x.com", Stats.SITE + "y.com"))); assertEquals("1 website", laneCount(listOf(Stats.SITE + "x.com"))); assertEquals("0 apps", laneCount(emptyList()))
+    }
+
+    @Test fun flowsNameListsAndCountThemApartFromAppsAndWebsites() {
+        val list = Stats.LIST + "My news"
+        assertEquals("My news", appLabel(list, null, null))
+        assertEquals("1 list", laneCount(listOf(list)))
+        assertEquals("1 list into 1 route · Direct traffic not shown", flowsSub(listOf(list), 1))
+        val names = listOf("org.mail", Stats.SITE + "example.com", list, Stats.LIST + "Work")
+        assertEquals(listOf("1" to "app", "1" to "website", "2" to "lists"), flowCounts(names))
+        assertEquals("1 app · 1 website · 2 lists", laneCount(names))
+        assertEquals("1 app, 1 website and 2 lists into 3 routes · Direct traffic not shown", flowsSub(names, 3))
     }
 
     /** A website a tailnet rule answers is off the same way, the rule named; with "Use your tailnet's rules" off it applies again. */

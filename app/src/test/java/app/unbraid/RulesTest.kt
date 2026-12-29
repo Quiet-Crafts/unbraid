@@ -35,7 +35,9 @@ import app.unbraid.data.withoutSecrets
 import app.unbraid.stats.Collector
 import app.unbraid.stats.Stats
 import app.unbraid.support.Report
+import app.unbraid.ui.backupListNote
 import app.unbraid.ui.copyRoute
+import app.unbraid.ui.websitesAndLists
 import app.unbraid.ui.withoutTailscale
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.LinkPicker
@@ -496,9 +498,26 @@ class RulesTest {
         val texts = listOf(big(1), big(2), text(listOf("example.net")))
         assertTrue(texts.take(2).all { it.bytes < Lists.BACKUP } && texts.take(2).sumOf { it.bytes } > Lists.BACKUP)
         val here = phone(base.with(*texts.mapIndexed { n, t -> described("l$n", t) to "us" }.toTypedArray()), *texts.toTypedArray())
+        val s = here.setup.value
+        val note = "This backup can hold 2 MiB of list contents. Some won't fit. Keep a separate copy."
+        assertEquals(note, backupListNote(s, true, here.lists))
+        // A private download address left out of the backup leaves the contents to fit beside the user's own.
+        fun remote(url: String) = s.copy(lists = s.lists.map { if (it.id == "l0") it.copy(url = url) else it })
+        val privateList = remote("https://lists.example/get?key=test")
+        assertNull(backupListNote(privateList, true, here.lists))
+        assertEquals(note, backupListNote(privateList, false, here.lists))
+        assertNull(backupListNote(remote("https://lists.example/news"), false, here.lists))
         val plain = here.saved()
         assertEquals(listOf(true, false, true), Backup.read(plain).setup.lists.map { it.text != null })
         assertEquals(listOf(true, false, true), Store(tmp.newFolder()) { key }.restored(plain).rules.map { it.on })
+    }
+
+    @Test fun aBackupCountsSharedListsOnceAndUnusedListsToo() {
+        val l = described("l", text(listOf("example.org")))
+        val s = base.with(l to "us").copy(sites = mapOf("news.example" to "it"))
+        assertEquals("", websitesAndLists(base))
+        assertEquals("1 website, 1 list, ", websitesAndLists(s.copy(profiles = listOf(s.live.copy(name = "Work")))))
+        assertEquals("1 website, 2 lists, ", websitesAndLists(s.copy(lists = s.lists + l.copy(id = "unused"))))
     }
 
     @Test fun aBackupsListsAreCheckedLikeTheRest() {

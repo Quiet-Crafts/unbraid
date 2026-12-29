@@ -276,7 +276,14 @@ fun summary(s: Setup, p: Profile, reported: String? = null): String {
     if (!p.ready) return "Empty · no default route yet"
     val default = if (p.defaultRoute == DIRECT) "Direct" else s.route(p.defaultRoute)?.name ?: "Default route no longer exists"
     return "$default · ${if (n == 0) "no apps elsewhere" else if (n == 1) "1 app elsewhere" else "$n apps elsewhere"}" +
-        websitesText(s, p.sites, reported)
+        websitesText(s, p.sites, reported) + p.listsText()?.let { " · $it" }.orEmpty()
+}
+
+private fun Profile.listsText(): String? {
+    val lists = rules.filter { it.list != app.unbraid.data.UDP443 }
+    if (lists.isEmpty()) return null
+    val off = lists.count { !it.on }
+    return (if (lists.size == 1) "1 list" else "${lists.size} lists") + if (off > 0) ", $off off" else ""
 }
 
 /**
@@ -292,7 +299,7 @@ fun ProfileSheet(setup: Setup, editing: String?, startEmpty: Boolean, onSave: (S
     var empty by rememberSaveable { mutableStateOf(startEmpty) }
     val ok = setup.profileName(name, except = editing)
     val taken = name.isNotBlank() && ok == null && graphemes(name.trim()) <= PROFILE_NAME
-    val shown = setup.saved.firstOrNull { it.name == editing } ?: if (empty) Profile("", "") else Profile("", setup.defaultRoute, setup.apps, sites = setup.sites)
+    val shown = setup.saved.firstOrNull { it.name == editing } ?: if (empty) Profile("", "") else setup.live
     val title = when { editing != null -> "Edit profile"; setup.profile == null && !empty -> "Save this setup"; else -> "New profile" }
     val sub = when {
         editing != null -> "Rename it, or delete it"
@@ -343,6 +350,7 @@ fun ProfileSheet(setup: Setup, editing: String?, startEmpty: Boolean, onSave: (S
                 Keeps("Apps elsewhere", ex.take(3).ifEmpty { listOf("None") } + listOfNotNull(if (ex.size > 3) "+${ex.size - 3} more" else null))
             }
             if (shown.sites.isNotEmpty()) Text(if (shown.sites.size == 1) "And 1 website with its own route." else "And ${shown.sites.size} websites with their own routes.", style = Type.caption, color = Ink.dim)
+            shown.listsText()?.let { Text("And $it.", style = Type.caption, color = Ink.dim) }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                 if (editing != null) { Secondary("Delete", { deleting = true }, color = Ink.bad); Box(Modifier.weight(1f)) }
                 Secondary("Cancel", onDismiss, color = Ink.dim)

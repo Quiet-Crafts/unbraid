@@ -28,6 +28,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +50,8 @@ import app.unbraid.data.deadline
 import app.unbraid.data.Backup
 import app.unbraid.data.BEFORE_RESTORE
 import app.unbraid.data.DIRECT
+import app.unbraid.data.ListFiles
+import app.unbraid.data.Lists
 import app.unbraid.data.checkedApps
 import app.unbraid.data.Providers
 import app.unbraid.data.RestoreTraffic
@@ -59,21 +62,22 @@ import app.unbraid.vpn.AutoSwitch
 import app.unbraid.vpn.Profiles
 import app.unbraid.vpn.UnbraidVpn
 import app.unbraid.vpn.VpnState
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private const val KEYS_OFF = "Off: no server keys, passwords or home WireGuard. After restoring, add your WireGuard and AmneziaWG configs and server links again, even on this phone. Other servers need their config on a new phone. Until then, traffic on those routes is blocked."
-private const val KEYS_ON = "The file holds your own servers' keys and passwords, so it needs a strong passphrase."
-private const val KEYS_NONE = "You have no own servers or home WireGuard, so there are no keys or passwords to include."
-private const val KEEP_TOO_MUCH = "Your current setup can't be kept beside this backup: together they hold more profiles, routes or own servers than unbraid keeps, or more than one backup file can hold."
+private const val KEYS_OFF = "Off: no server keys, passwords, home WireGuard, subscription addresses or list addresses that may hold a key. After restoring, add your WireGuard and AmneziaWG configs and server links again, even on this phone. Other servers need their config on a new phone. Until then, traffic on those routes is blocked."
+private const val KEYS_ON = "The file can hold keys, passwords and private download addresses, so it needs a strong passphrase."
+private const val KEYS_NONE = "You have no own servers, home WireGuard, subscription addresses or private list addresses to include."
+private const val KEEP_TOO_MUCH = "Your current setup can't be kept beside this backup: together they hold more profiles, routes, lists or own servers than unbraid keeps, or more than one backup file can hold."
 private const val KEEP_NO_ROOM = "$KEEP_TOO_MUCH Turn off keeping your current setup, or cancel."
 
 /** What a backup file holds, for the captions. */
-const val BACKUP_HOLDS = "Your routes, app and website choices, favourites, profiles, own servers and your settings. Keys and passwords of your own servers and home WireGuard only if you choose."
-const val BACKUP_LEAVES = "Provider sign-ins are never saved in a backup, and neither are Tailscale and NetBird ones: on a new phone, sign in again. Statistics stay on this phone."
+const val BACKUP_HOLDS = "Your routes, app and website choices, lists and their rules, favourites, profiles, own servers and settings. Server keys and passwords, home WireGuard, subscription addresses and private list addresses only if you choose."
+const val BACKUP_LEAVES = "Provider sign-ins are never saved in a backup, nor are Tailscale and NetBird sign-ins. On a new phone, sign in again and download lists saved by address. Statistics stay on this phone."
 
 /**
  * Why passphrase [pass] (typed again as [again]) can't save yet: null when it can, "" while there is nothing to say.
@@ -370,7 +374,7 @@ class BackupFlow(private val ui: Ui) {
             val wrote = withContext(Dispatchers.IO) { saveInto(b, { cr.openInputStream(uri)!!.use { it.read() == -1 } }, { cr.openOutputStream(uri, "wt")!! }) }
             busy = false
             when (wrote) {
-                true -> finish(true, "Backup saved${if (left) " without server keys and passwords" else ""}. Keep the file and your passphrase: without the passphrase nobody can open it, not even you.")
+                true -> finish(true, "Backup saved${if (left) " without server keys, passwords or private download addresses" else ""}. Keep the file and your passphrase: without the passphrase nobody can open it, not even you.")
                 // The form stays, passphrases and all, for another try.
                 null -> message = SAVE_TAKEN
                 false -> finish(false, "Couldn't save the backup there. The file may be left empty or cut: delete it, and try another place.")
@@ -502,7 +506,12 @@ private fun BackupSheet(ui: Ui, flow: BackupFlow) {
                     backupWifiNote(here)?.let { Text(it, style = Type.caption, color = Ink.dim) }
                     val secrets = Backup.hasSecrets(here)
                     val (canInclude, keysText) = keysSwitch(secrets, flow.keys)
-                    Switch("Include server keys and passwords", keysText, flow.keys && canInclude, canInclude && !flow.sealing) { flow.keys = it }
+                    Switch("Include keys, passwords and private links", keysText, flow.keys && canInclude, canInclude && !flow.sealing) { flow.keys = it }
+                    val keys = flow.keys
+                    val listNote by produceState<String?>(null, here.lists, keys) {
+                        value = withContext(Dispatchers.IO) { backupListNote(here, keys, Unbraid.store.lists) }
+                    }
+                    listNote?.let { Text(it, style = Type.caption, color = Ink.text) }
                     Text(BACKUP_LEAVES, style = Type.caption, color = Ink.dim)
                     // Locked while the backup made with them waits for its file.
                     DialogField(flow.pass, { if (!flow.sealing) flow.pass = it }, "Passphrase", secret = true)
@@ -547,10 +556,10 @@ private fun Confirm(ui: Ui, flow: BackupFlow) {
     val canKeep = flow.keepable == true
     Text("Restore this backup?", style = Type.title)
     Text("Saved on $date${c.app.takeIf { it.isNotEmpty() }?.let { " by unbraid $it" }.orEmpty()}: ${count(b.routes.size, "route")}, " +
-        "${count(appChoices(b), "app choice")}, ${websites(b)}${count(b.profiles.size, "profile")}, ${count(b.servers.size, "own server")}.", style = Type.sub)
+        "${count(appChoices(b), "app choice")}, ${websitesAndLists(b)}${count(b.profiles.size, "profile")}, ${count(b.servers.size, "own server")}.", style = Type.sub)
     // With the setup in use kept, its routes and own servers stay: what goes is the rest.
     if (!here.nothingToReplace) Text(if (canKeep && flow.keep) "It replaces your profiles, favourites and settings on this phone." else "It replaces what is on this phone now: ${count(here.routes.size, "route")}, " +
-        "${count(appChoices(here), "app choice")}, ${websites(here)}${count(here.profiles.size, "profile")}, ${count(here.servers.size, "own server")}, your favourites and settings.", style = Type.sub)
+        "${count(appChoices(here), "app choice")}, ${websitesAndLists(here)}${count(here.profiles.size, "profile")}, ${count(here.servers.size, "own server")}, your favourites and settings.", style = Type.sub)
     Text("Your sign-ins to providers, Tailscale and NetBird stay as they are." + (flow.signIns(b)?.let { " What goes through $it stays blocked until you sign in." } ?: ""), style = Type.caption, color = Ink.dim)
     flow.missing?.let { Text(it, style = Type.caption, color = Ink.bad) }
     val homePeer = here.home.wg
@@ -606,7 +615,7 @@ private fun Setup.missingServers() = servers.filter { it.keyless && it.socks5 ==
 
 internal fun Setup.missingUses(missing: List<OwnServer>) = buildString {
     val ids = missing.map { it.id }
-    if (routes.any { it.own in ids }) append(" Routes without a main server config stay blocked. Website, home and local rules still apply.")
+    if (routes.any { it.own in ids }) append(" Routes without a main server config stay blocked. Website, list, home and local rules still apply.")
     if (routes.any { r -> r.spares.any { it in ids } }) append(" Spares without a config are unavailable.")
 }
 
@@ -627,8 +636,20 @@ fun homeNote(keys: Boolean, backupHas: Boolean, protocol: String) = when {
 /** One choice per app and profile. A setup in use outside the saved profiles counts once too. */
 internal fun appChoices(s: Setup) = s.saved.sumOf { it.apps.size } + if (s.loose) s.apps.size else 0
 
-/** The websites of [s], every profile's too, for a list of what a setup holds: "3 websites, " or nothing. */
-private fun websites(s: Setup) = (s.sites.keys + s.profiles.flatMap { it.sites.keys }).size.takeIf { it > 0 }?.let { count(it, "website") + ", " }.orEmpty()
+/** Only lists left without a download address share [Lists.BACKUP]. Count their bytes without loading their contents. */
+internal fun backupListNote(s: Setup, keys: Boolean, files: ListFiles): String? {
+    val bytes = s.lists.filter { (it.url == null || !keys && it.secret) && files.has(it) }.sumOf {
+        File(files.path, ListFiles.names(it.digest)).length() + File(files.path, ListFiles.ips(it.digest)).length()
+    }
+    return "This backup can hold ${Lists.BACKUP shr 20} MiB of list contents. Some won't fit. Keep a separate copy.".takeIf { bytes > Lists.BACKUP }
+}
+
+/** Websites across all profiles and the lists they share, including those with no rule. */
+internal fun websitesAndLists(s: Setup) = buildString {
+    val sites = (s.sites.keys + s.profiles.flatMap { it.sites.keys }).size
+    if (sites > 0) append("${count(sites, "website")}, ")
+    if (s.lists.isNotEmpty()) append("${count(s.lists.size, "list")}, ")
+}
 
 private fun count(n: Int, what: String) = "$n ${if (n == 1) what else what + "s"}"
 

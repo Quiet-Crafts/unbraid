@@ -152,8 +152,10 @@ class SettingsTextsTest {
         assertEquals("Routes that use it as their main server are removed. Their apps follow the default route. Routes that use it as a spare keep their main servers.",
             removeServerText(1, spare = true))
         assertEquals("Its routes are removed. Their apps follow the default route.", removeServerText(1))
-        assertEquals("Its routes are removed. Their apps follow the default route. 2 website rules are removed. A broader rule like Direct or Block takes over. Otherwise the app's route applies.",
+        assertEquals("Its routes are removed. Their apps follow the default route. 2 website rules are removed. A broader website rule or a list can take over. Otherwise the app's route applies.",
             removeServerText(2, sites = 2))
+        assertEquals("Its routes are removed. Their apps follow the default route. 1 list rule is removed. What the list holds then follows the rules after it and each app's route.",
+            removeServerText(1, lists = 1))
         assertEquals("Japan goes through it and will be blocked until you change Via. Its routes are removed. Their apps follow the default route.",
             removeServerText(1, through = listOf("Japan")))
     }

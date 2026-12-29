@@ -188,29 +188,35 @@ private fun View.fastestDown(e: String) = tests[e]?.down ?: 0
 private fun View.byProvider(): List<Pair<String, Long>> =
     byExit.groupBy({ providerOf(it.first, exits[it.first]) }, { it.second.total }).mapValues { it.value.sum() }.entries.sortedByDescending { it.value }.map { it.key to it.value }
 
-/**
- * What an app is called in Flows: its current name; after it is removed, the name saved when it was first seen
- * ("Removed app (Name)", never a piece of its package name); traffic of a uid with no app is one "Other system traffic".
- * An app that shares its uid with others is named "Name and others", since their traffic counts under it. A website
- * with a route of its own stands beside the apps under its address.
- */
-/** On a route's lane: how many apps it carried, and websites with a route of their own when it carried any. */
-internal fun laneCount(names: List<String>): String {
+/** Apps, websites and lists with data, for the Flows tile, title and lanes. */
+internal fun flowCounts(names: List<String>): List<Pair<String, String>> {
     val sites = names.count { it.startsWith(Stats.SITE) }
-    val apps = names.size - sites
-    return listOfNotNull((if (apps == 1) "1 app" else "$apps apps").takeIf { apps > 0 || sites == 0 }, (if (sites == 1) "1 website" else "$sites websites").takeIf { sites > 0 }).joinToString(" · ")
+    val lists = names.count { it.startsWith(Stats.LIST) }
+    val apps = names.size - sites - lists
+    return listOfNotNull(
+        ("$apps" to if (apps == 1) "app" else "apps").takeIf { apps > 0 || names.isEmpty() },
+        ("$sites" to if (sites == 1) "website" else "websites").takeIf { sites > 0 },
+        ("$lists" to if (lists == 1) "list" else "lists").takeIf { lists > 0 },
+    )
 }
 
-/** Under the Flows title: how many apps, and websites when some have data, go into how many routes. */
+internal fun laneCount(names: List<String>) = flowCounts(names).joinToString(" · ") { (n, kind) -> "$n $kind" }
+
 internal fun flowsSub(names: List<String>, routes: Int): String {
-    val sites = names.count { it.startsWith(Stats.SITE) }
-    val apps = names.size - sites
-    return listOfNotNull(if (apps == 1) "1 app" else "$apps apps", (if (sites == 1) "1 website" else "$sites websites").takeIf { sites > 0 }).joinToString(" and ") +
+    val parts = flowCounts(names).map { (n, kind) -> "$n $kind" }
+    return listOf(parts.dropLast(1).joinToString(), parts.last()).filter { it.isNotEmpty() }.joinToString(" and ") +
         " into ${if (routes == 1) "1 route" else "$routes routes"} · Direct traffic not shown"
 }
 
+/**
+ * What an app is called in Flows: its current name; after it is removed, the name saved when it was first seen
+ * ("Removed app (Name)", never a piece of its package name); traffic of a uid with no app is one "Other system traffic".
+ * An app that shares its uid with others is named "Name and others", since their traffic counts under it.
+ * Websites stand beside the apps under their addresses, lists under their names.
+ */
 internal fun appLabel(pkg: String, installed: String?, saved: Stats.AppName?): String = when {
     pkg.startsWith(Stats.SITE) -> Sites.shown(pkg.removePrefix(Stats.SITE)) // a website with a route of its own, by its address
+    pkg.startsWith(Stats.LIST) -> pkg.removePrefix(Stats.LIST)
     pkg == "?" -> "Unknown app"
     pkg == Stats.OTHER -> "Other system traffic"
     installed != null -> if (saved?.shared == true) "$installed and others" else installed
@@ -560,15 +566,13 @@ private fun Hub(ui: Ui, v: View?, p: Period, recording: Boolean, periodPicker: L
                     }
                 }, {
                     HubTile("flows", "Flows", Icons.flows, 2, play, go) {
-                        // Where the data went: the share by exit as a ring, in the exits' colours, and how many apps.
+                        // Where the data went: the share by exit as a ring, and what used the routes.
                         val exits = v?.byExit?.filter { it.first != DIRECT }.orEmpty()
                         if (v == null || exits.isEmpty()) Text("No data yet", style = Type.sub, color = Ink.dim) else {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Ring(flowParts(v.byExit) { v.exits[it]?.color ?: Ink.faint }, "Share by route: " + exits.joinToString { (id, b) -> "${v.exits[id]?.name} ${bytesText(b.total)}" }, size = 56.dp, stroke = 8.dp)
                                 Column {
-                                    // Apps only: a website with a route of its own is no app.
-                                    val apps = v.apps.filter { it.second != DIRECT && !it.first.startsWith(Stats.SITE) }.map { it.first }.distinct().size
-                                    Num("$apps", if (apps == 1) "app" else "apps", 26)
+                                    Num(flowCounts(v.apps.filter { it.second != DIRECT }.map { it.first }.distinct()), 26)
                                     Text("into ${exits.size} ${if (exits.size == 1) "route" else "routes"}", style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
@@ -795,16 +799,25 @@ private fun Flows(ui: Ui, v: View, p: Period, periodPicker: LazyListScope.() -> 
     if (v.apps.isNotEmpty() && v.appNames.isEmpty()) return // still loading the names for this section
     val name = { pkg: String -> if (pkg == BuildConfig.APPLICATION_ID) APP /* its own: speed tests, health checks */ else v.appNames[pkg] ?: appLabel(pkg, null, null) }
     val apps = v.apps.filter { it.second != DIRECT }
+    val names = apps.map { it.first }.distinct()
+    val sites = names.any { it.startsWith(Stats.SITE) }
+    val lists = names.any { it.startsWith(Stats.LIST) }
+    val kinds = when {
+        sites && lists -> "apps, websites and lists"
+        lists -> "apps and lists"
+        sites -> "apps and websites"
+        else -> "apps"
+    }
     val exits = v.byExit.map { it.first }.filter { it != DIRECT }
     val total = v.total.total.coerceAtLeast(1) // of all the data, as in Usage
     val biggest = v.byExit.firstOrNull { it.first != DIRECT }?.second?.total?.coerceAtLeast(1) ?: 1
     var picked by rememberSaveable { mutableStateOf(from) }
     val only = picked?.takeIf { it == from || it in exits }
     var all by rememberSaveable { mutableStateOf(false) }
-    Section("flows", rangeLabel(p, v.periodStart()), "Flows", flowsSub(apps.map { it.first }.distinct(), exits.size), back = { go(from?.let { "tunnel:$it" }) }) {
+    Section("flows", rangeLabel(p, v.periodStart()), "Flows", flowsSub(names, exits.size), back = { go(from?.let { "tunnel:$it" }) }) {
         periodPicker()
         if (apps.isEmpty()) { item { Empty("No data in this period yet.") }; return@Section }
-        item(key = "lanesLabel") { SectionLabel(if (apps.any { it.first.startsWith(Stats.SITE) }) "Routes · data, their apps and websites" else "Routes · data and their apps") }
+        item(key = "lanesLabel") { SectionLabel(if (sites || lists) "Routes · data, their $kinds" else "Routes · data and their apps") }
         // The exits' shares of all data, as one thin bar.
         item(key = "share") {
             Row(Modifier.padding(horizontal = Gutter).padding(bottom = 10.dp).fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp)), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -818,9 +831,9 @@ private fun Flows(ui: Ui, v: View, p: Period, periodPicker: LazyListScope.() -> 
         // The list: every app by data, filtered by exit; long lists open on request.
         val shown = apps.filter { only == null || it.second == only }
         item(key = "listLabel") {
-            SectionLabel(if (apps.any { it.first.startsWith(Stats.SITE) }) "Apps and websites · by data" else "Apps · by data")
+            SectionLabel("${kinds.replaceFirstChar(Char::uppercase)} · by data")
             LazyRow(Modifier.fillMaxWidth().selectableGroup(), contentPadding = PaddingValues(horizontal = Gutter), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                item { FilterPill(null, "All", apps.map { it.first }.distinct().size, only == null) { picked = null; all = false } }
+                item { FilterPill(null, "All", names.size, only == null) { picked = null; all = false } }
                 items(exits) { e -> FilterPill(v.exits[e], v.exits[e]?.name ?: e, apps.count { it.second == e }, only == e) { picked = e; all = false } }
             }
             if (only != null && shown.isEmpty()) Empty("No data for ${v.exits[only]?.name ?: only} in this period.")
@@ -831,9 +844,10 @@ private fun Flows(ui: Ui, v: View, p: Period, periodPicker: LazyListScope.() -> 
             val (pkg, exit, b) = list[i]
             val ex = v.exits[exit]
             StatsRow(i, list.size, name(pkg), null, leading = {
-                // A website wears the mark it has on Apps, in an app icon's place.
-                if (pkg.startsWith(Stats.SITE)) Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(Ink.surfaceTop), contentAlignment = Alignment.Center) { Icon(Icons.link, null, Modifier.size(18.dp), tint = Ink.text) }
-                else AppIcon(ui, pkg, name(pkg), 32.dp)
+                val listRule = pkg.startsWith(Stats.LIST)
+                if (listRule || pkg.startsWith(Stats.SITE)) Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(Ink.surfaceTop), contentAlignment = Alignment.Center) {
+                    Icon(if (listRule) Icons.rule else Icons.link, if (listRule) "List" else "Website", Modifier.size(18.dp), tint = Ink.text)
+                } else AppIcon(ui, pkg, name(pkg), 32.dp)
             }, trailing = {
                 Column(Modifier.width(150.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Chip(ex); Text(bytesText(b), style = Type.code.copy(fontSize = 14.sp), color = Ink.text) }
