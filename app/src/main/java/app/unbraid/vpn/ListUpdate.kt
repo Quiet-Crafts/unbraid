@@ -42,15 +42,15 @@ internal object ListUpdate {
     fun routes(vpn: VpnState): List<Route> = if (vpn.phase != VpnState.Phase.On) emptyList()
         else UnbraidVpn.running?.let { s -> s.copy(testing = emptySet()).activeRoutes.filter { it.socks5 == null && it.id !in vpn.blocked } }.orEmpty()
 
-    /** The route a list is downloaded through: its own choice while that exists, else the default. */
-    fun via(s: Setup, l: RuleList) = l.via?.takeIf { s.route(it) != null } ?: s.defaultRoute
+    /** The route a list is downloaded through; null while the user has to pick one. */
+    fun via(s: Setup, l: RuleList) = l.via?.takeIf { s.route(it) != null }
 
     /** Asks for list [id] again; true when what it holds changed. Throws with a sentence for the screen. */
     suspend fun refresh(store: Store, id: String): Boolean {
         val s = store.setup.value
         val l = s.lists.firstOrNull { it.id == id } ?: return false
         val url = l.url ?: return false
-        val got = ListFetch.get(via(s, l), url, l.etag.takeIf { store.lists.has(l) })
+        val got = ListFetch.get(via(s, l) ?: error("Choose the route to download it through."), url, l.etag.takeIf { store.lists.has(l) })
         val new = got.body?.let { held(read(it)) }
         val now = System.currentTimeMillis()
         // The list may have been renamed, or its address changed, while the download ran.
@@ -75,8 +75,8 @@ internal object ListUpdate {
         val now = System.currentTimeMillis()
         for (id in due(store.setup.value, now)) {
             val s = store.setup.value
-            // One whose route isn't running waits for it, without counting as failed.
-            if (now - (failed[id] ?: 0) < AGAIN || s.lists.none { it.id == id && ListFetch.resolver(via(s, it)) != null }) continue
+            // One whose route isn't running, or was removed, waits for it, without counting as failed.
+            if (now - (failed[id] ?: 0) < AGAIN || s.lists.none { it.id == id && via(s, it)?.let(ListFetch::resolver) != null }) continue
             try { refresh(store, id); failed.remove(id) }
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (_: Exception) { failed[id] = now }
