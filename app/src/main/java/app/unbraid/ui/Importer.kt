@@ -62,7 +62,7 @@ private const val CAP = 64 * 1024
 private const val ONE_SERVER = "Use one link or config to restore this server."
 internal const val CONFIG_FORMATS = "WireGuard or AmneziaWG (.conf) · Amnezia key (.vpn) · OpenVPN (.ovpn)"
 internal const val SERVER_INPUT = "Server link or QR code"
-internal const val SERVER_FORMATS = "VLESS, Trojan, VMess, Shadowsocks (including ShadowTLS v3), Hysteria2, TUIC v5 or AnyTLS links · HTTPS subscription · WireGuard or AmneziaWG config · Amnezia key"
+internal const val SERVER_FORMATS = "VLESS, Trojan, VMess, Shadowsocks (including ShadowTLS v3), Hysteria2, TUIC v5 or AnyTLS links · HTTPS subscription · sing-box, Xray, Clash, Mihomo or SIP008 config · WireGuard or AmneziaWG config · Amnezia key"
 
 private val RelayProfile.address get() = if (ports == null) "$server · port $port" else "$server · ports $ports"
 

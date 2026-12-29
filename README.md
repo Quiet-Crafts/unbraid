@@ -138,7 +138,7 @@ trusts the list from gluetun-servers. Your Proton password and codes are used on
 in encrypted storage on the phone.
 
 You can also import your own WireGuard, AmneziaWG or OpenVPN config, or add a VLESS, Trojan, VMess, Shadowsocks,
-Hysteria2 or AnyTLS [server link](#how-do-i-add-a-server-link). A SOCKS5 proxy that another app runs on the phone
+Hysteria2, TUIC v5 or AnyTLS [server link](#how-do-i-add-a-server-link). A SOCKS5 proxy that another app runs on the phone
 works too, and so does a Tailscale or NetBird network, including a self-hosted Headscale or NetBird server.
 
 While connected, tap *Check servers* under *Change location* → *Own servers* to see which saved servers reach the
@@ -310,7 +310,7 @@ NetBird, for example with an exit node at home.
 ### How do I add a server link?
 
 In **Settings > Providers & servers > Add connection > Server link or QR code**, paste a `vless://`, `trojan://`,
-`vmess://`, `hysteria2://` (`hy2://`), `anytls://` or `ss://` link and tap **Preview**. You can also open a text file
+`vmess://`, `hysteria2://` (`hy2://`), `tuic://` (TUIC v5), `anytls://` or `ss://` link and tap **Preview**. You can also open a text file
 or read a QR code. Check the server, transport and security, edit the suggested name if needed and tap **Save**. A
 single `ss://` link opens its own page with an **Import** button.
 
@@ -319,12 +319,13 @@ Anyone who scans it can use the server.
 
 To add several servers, paste up to 50 links, one per line, and tap **Preview**. You can mix the link types. Leave the
 servers you want ticked and save them together. If a line asks you to import it on its own, open that link separately to
-read the warning. A list encoded in Base64 works too. WireGuard and AmneziaWG configs go in one at a time.
+read the warning. A list encoded in Base64 works too. Import standalone WireGuard and AmneziaWG .conf files one at a time.
 
 A whole config of another app works as well, pasted, opened as a file or as a subscription: sing-box, Xray (v2rayNG,
 Happ), Clash or Mihomo, and Shadowsocks SIP008. unbraid takes the servers and leaves out the rest. A server with a
 setting it can't keep, such as a chain or a pinned certificate, is listed with the reason and isn't added. To use the
 rules of such a config, see [lists](#can-i-use-geosite-and-geoip-lists-or-the-rules-of-another-app).
+A local sing-box config can include several WireGuard endpoints. Subscriptions skip WireGuard endpoints.
 
 If you have an HTTPS subscription address, paste it on its own and tap **Preview**, or scan its QR code.
 Check the site and tap **Get list**. The site sees your IP address, and unbraid doesn't follow redirects. Servers you
@@ -338,7 +339,7 @@ Saving from Settings leaves your routes alone. To use a saved server, pick it un
 On first launch, **Sign in > Server link or QR code** sets up your default route. For a list, it uses the first ticked
 server.
 
-You can use these servers for apps and websites, including UDP if the server allows it. VLESS, Trojan, VMess, Hysteria2
+You can use these servers for apps and websites, including UDP if the server allows it. VLESS, Trojan, VMess, Hysteria2, TUIC
 and AnyTLS servers can't be part of a *Via* chain. A Shadowsocks server can be the first one in a chain if it has no
 plugin and supports UDP. If a Shadowsocks server without a plugin has UDP turned off, names can't be looked up through
 it, so sites don't load. Links to the phone itself or to a tailnet address are refused.
@@ -492,7 +493,7 @@ Android allows one VPN app at a time, so unbraid runs a single `VpnService` with
 ```
 apps -> TUN -> sing-box -> rules: block, DNS, home, LAN, website routes, the app's route, default
                            |- one WireGuard, AmneziaWG or OpenVPN exit per location
-                           |- a VLESS, Trojan, VMess, Shadowsocks, Hysteria2 or AnyTLS server
+                           |- a VLESS, Trojan, VMess, Shadowsocks, Hysteria2, TUIC or AnyTLS server
                            |- a SOCKS5 proxy app on the phone
                            |- Tailscale node, NetBird client (home)
                            '- direct
