@@ -80,7 +80,7 @@ object RuleImport {
     private const val TOO_MANY = "Choose a smaller list with at most 250,000 entries."
     private const val EMPTY = "No routing rules found. Paste a rule or open a list."
     private const val JSON = "The routing JSON is incomplete or invalid. Export the rules again."
-    private const val OMITTED = "Only routing rules were read. DNS settings, downloads, servers and commands were left out."
+    private const val OMITTED = "Only routing rules were read. DNS settings, servers and commands were left out."
 
     /** A bad condition rules out its whole row. Size limits always stop the whole import. */
     private class Unsupported(override val message: String) : IllegalArgumentException(message)

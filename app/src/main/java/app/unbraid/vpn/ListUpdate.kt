@@ -22,7 +22,7 @@ internal object ListUpdate {
     private val failed = HashMap<String, Long>()
 
     /** What a server sent or a file held: sing-box's compiled format, its JSON, or plain names and addresses. */
-    fun read(body: ByteArray): Terms = RuleImport.list(if (compiled(body)) Libbox.readRuleList(body) else body.toString(Charsets.UTF_8))
+    fun read(body: ByteArray): Terms = if (compiled(body)) RuleImport.decodedSrs(Libbox.readRuleList(body)) else RuleImport.list(body.toString(Charsets.UTF_8))
 
     fun compiled(body: ByteArray) = body.take(3) == "SRS".map { it.code.toByte() }
 
