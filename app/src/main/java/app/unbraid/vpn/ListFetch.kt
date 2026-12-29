@@ -2,7 +2,6 @@ package app.unbraid.vpn
 
 import app.unbraid.data.DIRECT
 import java.io.ByteArrayOutputStream
-import java.io.IOException
 import java.io.InputStream
 import java.net.Socket
 import java.net.URI
@@ -84,8 +83,8 @@ internal object ListFetch {
             val fields = headers.groupBy({ it.substringBefore(':').lowercase() }, { it.substringAfter(':').trim() })
             fun field(name: String): String? = fields[name]?.let { it.singleOrNull() ?: incomplete() }
             if (code == 304) return Download(null, etag ?: incomplete())
-            if (code in 300..399) throw IOException("Use the final HTTPS address of the list.")
-            if (code != 200) throw IOException("The list server returned HTTP $code. Check the address or try again.")
+            if (code in 300..399) throw Fail("Use the final HTTPS address of the list.")
+            if (code != 200) throw Fail("The list server returned HTTP $code. Check the address or try again.")
             val next = field("etag")?.takeIf(validator::matches)
             val length = field("content-length")
             val transfer = field("transfer-encoding")
@@ -94,7 +93,7 @@ internal object ListFetch {
                 transfer.equals("chunked", true) && length == null -> chunks(input, limit)
                 transfer == null && length != null && length.all { it in '0'..'9' } -> {
                     val n = length.toLongOrNull() ?: incomplete()
-                    if (n > limit) throw IOException(SMALLER)
+                    if (n > limit) throw Fail(SMALLER)
                     input.readNBytes(n.toInt()).also { if (it.size != n.toInt()) incomplete() }
                 }
                 else -> incomplete()
@@ -111,7 +110,7 @@ internal object ListFetch {
             val digits = line(input).substringBefore(';').trimEnd()
             if (digits.any { it !in "0123456789abcdefABCDEF" }) incomplete()
             var left = digits.toLongOrNull(16) ?: incomplete()
-            if (left > limit - body.size()) throw IOException(SMALLER)
+            if (left > limit - body.size()) throw Fail(SMALLER)
             if (left == 0L) {
                 var trailers = 0
                 while (true) {
@@ -143,5 +142,5 @@ internal object ListFetch {
         incomplete()
     }
 
-    private fun incomplete(): Nothing = throw IOException(INCOMPLETE)
+    private fun incomplete(): Nothing = throw Fail(INCOMPLETE)
 }

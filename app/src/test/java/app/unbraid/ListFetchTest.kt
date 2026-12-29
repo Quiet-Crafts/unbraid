@@ -2,6 +2,7 @@ package app.unbraid
 
 import app.unbraid.data.Route
 import app.unbraid.data.Setup
+import app.unbraid.vpn.Fail
 import app.unbraid.vpn.ListFetch
 import app.unbraid.vpn.Probe
 import app.unbraid.vpn.UnbraidVpn
@@ -108,7 +109,7 @@ class ListFetchTest {
             "Content-Length: 0\r\nContent-Length: 2\r\n\r\n", "\r\nabc", "${chunked}1\r\nx\r\n", "${chunked}0\r\n",
             "${chunked}2\r\nx\r\n0\r\n\r\n", "${chunked}1\r\nx\r\n400000\r\n", "${chunked}-1\r\n",
         )) assertThrows(IOException::class.java) { read("HTTP/1.1 200 OK\r\n$reply") }
-        val error = assertThrows(IOException::class.java) { read("HTTP/1.1 302 Found\r\nLocation: $url\r\n\r\n") }
+        val error = assertThrows(Fail::class.java) { read("HTTP/1.1 302 Found\r\nLocation: $url\r\n\r\n") }
         assertFalse(error.message.orEmpty().contains("key="))
     }
 }
