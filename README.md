@@ -321,6 +321,11 @@ To add several servers, paste up to 50 links, one per line, and tap **Preview**.
 servers you want ticked and save them together. If a line asks you to import it on its own, open that link separately to
 read the warning. A list encoded in Base64 works too. WireGuard and AmneziaWG configs go in one at a time.
 
+A whole config of another app works as well, pasted, opened as a file or as a subscription: sing-box, Xray (v2rayNG,
+Happ), Clash or Mihomo, and Shadowsocks SIP008. unbraid takes the servers and leaves out the rest. A server with a
+setting it can't keep, such as a chain or a pinned certificate, is listed with the reason and isn't added. To use the
+rules of such a config, see [lists](#can-i-use-geosite-and-geoip-lists-or-the-rules-of-another-app).
+
 If you have an HTTPS subscription address, paste it on its own and tap **Preview**, or scan its QR code.
 Check the site and tap **Get list**. The site sees your IP address, and unbraid doesn't follow redirects. Servers you
 already have are marked **Already saved**. A list can hold up to 200 links. Leave **Keep and refresh this subscription**

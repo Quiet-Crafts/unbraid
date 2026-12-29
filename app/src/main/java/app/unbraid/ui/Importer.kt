@@ -424,7 +424,8 @@ class Importer(
         }
         attempt(emptyList(), { Manual.parseServers(link, ui.setup.value.servers) }) { lines ->
             if (draft.serverLink == link) {
-                if (lines.size > 1) {
+                // A config can hold a lone server that can't be read, or a Shadowsocks one, which has no preview of its own.
+                if (lines.size > 1 || lines.single().server.let { it == null || it.ss != null }) {
                     draft.previewLinks(lines)
                     return@attempt null
                 }
@@ -485,8 +486,8 @@ class Importer(
                     ) {
                         Column(Modifier.weight(1f)) {
                             val server = line.server
-                            Text("Line ${line.number}" + if (server == null) "" else " · ${server.name}", style = Type.body, color = Ink.text)
-                            if (server != null) Text("${server.kind} · ${server.relay?.address ?: server.ss?.address}", style = Type.caption)
+                            Text("${line.number}" + if (server == null) "" else " · ${server.name}", style = Type.body, color = Ink.text)
+                            if (server != null) Text("${server.kind} · ${server.relay?.address ?: server.ss?.address ?: server.wg?.endpoint}", style = Type.caption)
                             line.problem?.let { Text(it, style = Type.sub) }
                         }
                         Checkbox(checked, null, enabled = enabled, colors = CheckboxDefaults.colors(
@@ -511,7 +512,7 @@ class Importer(
             Prompt(SERVER_INPUT, "Preview", { preview(link) }, { dismiss() }, enabled = link.isNotBlank(), secure = true) {
                 val privacy = if (link.contains("https://", true)) Modifier.clearAndSetSemantics { contentDescription = "Subscription address entered" } else Modifier
                 Box(privacy.heightIn(max = 160.dp)) {
-                    val hint = if (draft.refill == null) "One link per line, vpn:// or .conf" else "Paste a link, vpn:// key or .conf"
+                    val hint = if (draft.refill == null) "Links, vpn://, .conf or another app's config" else "Paste a link, vpn:// key or .conf"
                     DialogField(link, { draft.serverLink = it; draft.error = null }, "Link, key or config", hint, secret = true, singleLine = false)
                 }
                 if (draft.refill == null) Text("Subscription: one HTTPS address", style = Type.caption)

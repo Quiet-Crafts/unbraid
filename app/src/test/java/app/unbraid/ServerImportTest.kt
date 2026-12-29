@@ -179,4 +179,20 @@ class ServerImportTest {
             assertFalse("private-pass" in e.message.orEmpty())
         }
     }
+
+    @Test fun aConfigGoesThroughTheServerPromptLikeAListOfLinks() {
+        fun trojan(name: String, host: String) = """{type: trojan, name: $name, server: $host, port: 443, password: demo}"""
+        val text = "proxies: [${trojan("A", "one.example.org")}, ${trojan("A", "two.example.org")}, ${trojan("B", "one.example.org")}, {type: snell, name: C}]"
+        val read = Manual.parseServers(text, emptyList())
+        assertEquals(listOf("A", "A 2", "B", null), read.map { it.server?.name })
+        assertEquals(listOf(null, null, "Same as server 1", "Choose a supported server type."), read.map { it.problem })
+        assertEquals("Already saved", Manual.parseServers(text, listOf(read[0].server!!.copy(id = "s1"))).first().problem)
+        assertThrows(IllegalArgumentException::class.java) { Manual.parseServers("{\"outbounds\":[{\"type\":\"direct\"}]}", emptyList()) }
+    }
+
+    @Test fun anEmojiWrittenAsACodeInAClashNameIsRead() {
+        val name = "\"\\U0001F1E9\\U0001F1EA Berlin\""
+        assertEquals("\uD83C\uDDE9\uD83C\uDDEA Berlin",
+            rows("proxies:\n  - {type: trojan, name: $name, server: $server, port: 443, password: demo}\n").single().server!!.name)
+    }
 }

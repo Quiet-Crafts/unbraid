@@ -1045,6 +1045,10 @@ object Manual {
     internal fun parseServers(text: String, saved: List<OwnServer>, subscription: Boolean = false): List<ServerLine> {
         require(text.length <= MAX_LIST) { "The server list is too large." }
         if (!subscription && isWgConfig(text)) return listOf(ServerLine(1, parseServer(text)))
+        ServerImport.read(text)?.let { servers ->
+            require(servers.isNotEmpty()) { "This config has no servers." }
+            return distinct(servers, saved, subscription, "server")
+        }
         val most = if (subscription) MAX_SUBSCRIPTION else MAX_LINKS
         val input = listText(text)
         // Panels put notes about the list on lines of their own.
@@ -1060,21 +1064,30 @@ object Manual {
             }
         } else if (lines.size <= 1) return listOf(ServerLine(1, parseServer(input)))
 
-        val keys = relayKeys(saved)
+        return distinct(lines.map { (index, line) ->
+            try { ServerLine(index + 1, parseLine(line)) }
+            catch (e: IllegalArgumentException) { ServerLine(index + 1, null, Redact.message(e, "Couldn't read that server link")) }
+        }, saved, subscription, "line")
+    }
+
+    /** Names a repeated or saved server, by its [place] in what was pasted, and gives each other one a name of its own. */
+    private fun distinct(read: List<ServerLine>, saved: List<OwnServer>, subscription: Boolean, place: String): List<ServerLine> {
+        fun identity(s: OwnServer) = linkKey(s) ?: s.wg?.copy(name = "")
+        val keys = saved.mapNotNullTo(HashSet()) { if (it.keyless) null else identity(it) }
         val seen = mutableMapOf<Any, Int>()
         val names = saved.mapTo(mutableSetOf()) { it.name }
-        return lines.map { (index, line) ->
-            val number = index + 1
-            val s = try { parseLine(line) } catch (e: IllegalArgumentException) {
-                return@map ServerLine(number, null, Redact.message(e, "Couldn't read that server link"))
-            }
+        return read.map { line ->
+            val number = line.number
+            val s = line.server ?: return@map line
             if (subscription && "://" in s.name) return@map ServerLine(number, null, "Use a server name without a link.")
-            val key = linkKey(s)!!
+            val key = identity(s)!!
             val previous = seen.putIfAbsent(key, number)
             val problem = when {
+                // A subscription follows its servers by their links.
+                subscription && s.wg != null -> "Import this WireGuard server's config on its own"
                 s.relay?.options?.get("sni") == "fake_ip_for_sub_link" -> "Hiddify's note about your plan, not a server"
                 key in keys -> "Already saved"
-                previous != null -> "Same as line $previous"
+                previous != null -> "Same as $place $previous"
                 else -> null
             }
             var name = s.name
@@ -1083,7 +1096,7 @@ object Manual {
                 val suffix = " ${n++}"
                 name = fitName(s.name, 256 - suffix.length).takeGraphemes(40 - suffix.length).trimEnd() + suffix
             }
-            ServerLine(number, s.copy(relay = s.relay?.copy(name = name), ss = s.ss?.copy(name = name)), problem, s.name)
+            ServerLine(number, s.copy(relay = s.relay?.copy(name = name), ss = s.ss?.copy(name = name), wg = s.wg?.copy(name = name)), problem, s.name)
         }
     }
 

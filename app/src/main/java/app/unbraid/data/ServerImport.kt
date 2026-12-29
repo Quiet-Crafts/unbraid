@@ -581,7 +581,11 @@ internal object ServerImport {
                     if (c == quote) {
                         i++
                         if (quote == '"') return try {
-                            (Json.parseToJsonElement(s.substring(from, i)) as JsonPrimitive).content
+                            // The one escape for an emoji that JSON doesn't have. An escaped backslash before a U stays.
+                            val text = Regex("""\\\\|\\U([0-9A-Fa-f]{8})""").replace(s.substring(from, i)) { m ->
+                                if (m.groupValues[1].isEmpty()) m.value else String(Character.toChars(m.groupValues[1].toInt(16)))
+                            }
+                            (Json.parseToJsonElement(text) as JsonPrimitive).content
                         } catch (_: IllegalArgumentException) { refuse(YAML) }
                         if (c != '\'') return s.substring(from + 1, i - 1).replace("''", "'")
                     } else if (quote == '"' && c == '\\') i++
