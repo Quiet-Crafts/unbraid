@@ -359,11 +359,11 @@ internal fun viaEntries(s: Setup, r: Route): List<Route> {
 
 /** Two routes through the same saved server can switch to different spares, or only one can switch. */
 internal fun Setup.spareSuffix(r: Route, choices: List<Route>? = null): String {
-    if (r.own == null || (choices ?: offered(null)).none { it.own == r.own && it.name == r.name && (it.spares != r.spares || it.fastest != r.fastest) }) return ""
+    if (r.own == null || (choices ?: offered(null)).none { it.own == r.own && it.name == r.name && (it.spares != r.spares || it.fastestFirst != r.fastestFirst) }) return ""
     if (r.spare == null) return " · no spare"
     val names = r.spares.joinToString(", ") { id -> servers.firstOrNull { it.id == id }?.name ?: "unavailable" }
     val label = if (r.moreSpares.isEmpty()) "spare" else "spares"
-    return " · $label $names" + if (r.fastest) " · fastest first" else ""
+    return " · $label $names" + if (r.fastestFirst) " · fastest first" else ""
 }
 
 /**
@@ -893,7 +893,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                     setup.route(id)?.takeIf { draft == null && (it.wg != null || it.ovpn != null || it.ss != null || it.relay != null || it.socks5 != null) }?.let { r ->
                         val note = r.spares.firstNotNullOfOrNull { setup.spareRoute(r, it) }?.takeUnless { r.keyless }?.let {
                             when {
-                                r.fastest -> "Check which server answers fastest on connect and if the current one stops answering."
+                                r.fastestFirst -> "Check which server answers fastest on connect and if the current one stops answering."
                                 r.moreSpares.isNotEmpty() -> "If a server stops answering, try the next one in order."
                                 else -> "If the main server stops answering, use ${it.name}."
                             }

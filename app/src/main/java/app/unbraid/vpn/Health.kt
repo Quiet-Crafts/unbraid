@@ -358,7 +358,7 @@ object Health {
             // Ranking can visit spares out of order. Don't bounce between two failures before recovery.
             val back = l.server.spare == null
             val skip = skipped(r.id) + listOfNotNull(failedSpare, r.own.takeIf { back })
-            tried[r.id] = Trial(checkedAs(r), back && !r.fastest, now + COOLDOWN, skip, entryServer(previous, r, links))
+            tried[r.id] = Trial(checkedAs(r), back && !r.fastestFirst, now + COOLDOWN, skip, entryServer(previous, r, links))
         }
 
         fun failed(s: app.unbraid.data.Setup, attempted: Map<String, app.unbraid.data.Link>, links: Map<String, app.unbraid.data.Link>) {

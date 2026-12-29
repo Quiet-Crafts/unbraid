@@ -296,6 +296,8 @@ data class Route(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val fastest: Boolean = false,
 ) {
     internal val spares get() = listOfNotNull(spare) + moreSpares
+    // A check through another route cannot measure this route's Via.
+    internal val fastestFirst get() = fastest && via == null
     internal fun withSpares(ids: List<String>, fastest: Boolean = this.fastest) = copy(spare = ids.firstOrNull(), moreSpares = ids.drop(1), fastest = fastest && ids.isNotEmpty())
 
     val name get() = wg?.label ?: ovpn?.label ?: ss?.label ?: relay?.label ?: socks5?.label ?: tsName ?: tsExit ?: nbName ?: nbExit ?: loc.country ?: loc.automaticLabel

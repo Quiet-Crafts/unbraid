@@ -1054,8 +1054,8 @@ object RestoreTraffic {
             (lost.mapNotNull { server(current, it)?.let { s -> "Restored $who loses its spare, ${label(s)}" } } +
                 listOfNotNull(
                     "$who: spare off, no internet check".takeIf { n.spare != null && !n.checksInternet && old?.checksInternet == true && old.spare != null },
-                    "$who starts on the fastest server.".takeIf { n.fastest && old?.fastest != true && n.checksInternet },
-                    "$who starts on the main server.".takeIf { !n.fastest && old?.fastest == true && n.spare != null },
+                    "$who starts on the fastest server.".takeIf { n.fastestFirst && old?.fastestFirst != true && n.checksInternet },
+                    "$who starts on the main server.".takeIf { !n.fastestFirst && old?.fastestFirst == true && n.spare != null },
                 ) + n.spares.mapNotNull { id ->
                     server(next, id)?.takeIf { it.keyless }?.let { "$who: add ${label(it)}'s settings again before it can take over" }
                 }).map { Note(it, group = Group.Spare) }

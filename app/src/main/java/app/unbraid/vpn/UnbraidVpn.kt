@@ -1837,7 +1837,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val initial = lock.withLock {
             val s = running ?: return@withLock null
             val network = net.network ?: return@withLock null
-            val own = links.filterKeys { s.route(it)?.fastest == true }
+            val own = links.filterKeys { s.route(it)?.fastestFirst == true }
             if (own.isEmpty()) return@withLock null
             trials.round(s, network.networkHandle, links, portStep)
             val retry = PinRetry(network, s, store.accounts.value[Mullvad.id], shadowsocks, emptyMap(), trials, own)
@@ -2149,7 +2149,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private suspend fun Move.fastest(start: Boolean = false): Move = coroutineScope {
         val retry = pinRetry ?: return@coroutineScope this@fastest
         val setup = retry.setup
-        val routes = retry.own.keys.mapNotNull(setup::route).filter { it.fastest && it.checksInternet }
+        val routes = retry.own.keys.mapNotNull(setup::route).filter { it.fastestFirst && it.checksInternet }
         if (routes.isEmpty()) return@coroutineScope this@fastest
         var selected = emptyMap<String, Link>()
         val job = lock.withLock {

@@ -873,7 +873,9 @@ class HealthTest {
 
     @Test fun aSpareThatFailedThroughAnEntryCanBeTriedAgainWithoutIt() {
         val entry = Route("in", ovpn = ovpn)
-        val via = main.copy(via = entry.id)
+        val via = main.copy(via = entry.id, fastest = true)
+        assertFalse(via.fastestFirst)
+        assertTrue(via.copy(via = null).fastestFirst)
         val second = OwnServer("b", wg = wg.copy(endpoint = "192.0.2.2:51820"))
         val s = setup.copy(routes = listOf(via, entry), servers = listOf(OwnServer("a", wg = wg), second))
         val trials = Health.OwnTrials()

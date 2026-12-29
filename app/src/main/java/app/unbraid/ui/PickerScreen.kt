@@ -144,7 +144,7 @@ internal fun Setup.spareLine(r: app.unbraid.data.Route, live: Map<String, app.un
         if (!r.checksInternet) return SpareLine("Spares off · turn on internet checks", warn = true)
         val ready = r.spares.count { spareRoute(r, it) != null }
         if (ready != r.spares.size) return SpareLine("$ready of ${r.spares.size} spares ready · check settings", warn = true)
-        return SpareLine("${r.spares.size} spares" + if (r.fastest) " · fastest first" else " in order")
+        return SpareLine("${r.spares.size} spares" + if (r.fastestFirst) " · fastest first" else " in order")
     }
     val named = spareSuffix(r).isNotEmpty()
     val spare = servers.firstOrNull { it.id == r.spare }
@@ -153,7 +153,7 @@ internal fun Setup.spareLine(r: app.unbraid.data.Route, live: Map<String, app.un
         spare?.keyless == true -> SpareLine("Add the spare server’s settings again", warn = true)
         spareRoute(r) == null -> SpareLine("Spare unusable: check settings", warn = true)
         !r.checksInternet -> SpareLine(SPARE_OFF, warn = true)
-        r.fastest -> SpareLine("Spare ${spare?.name} · fastest first")
+        r.fastestFirst -> SpareLine("Spare ${spare?.name} · fastest first")
         else -> if (named) null else SpareLine("Spare: ${spare?.name}")
     }
 }
@@ -950,7 +950,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
                 val value = if (route.moreSpares.isEmpty()) shownSetup.spareChoice(route) else "${route.spares.size} spares"
                 val mode = when {
                     !route.checksInternet && route.moreSpares.isNotEmpty() -> " · checks off"
-                    route.fastest && route.checksInternet -> " · fastest first"
+                    route.fastestFirst && route.checksInternet -> " · fastest first"
                     else -> ""
                 }
                 BarButton("Spare servers", value + mode, Modifier.fillMaxWidth()) { sheet = "spares" }
@@ -1076,10 +1076,10 @@ private fun LazyListScope.spareSheet(ui: Ui, setup: Setup, route: app.unbraid.da
         }
     }
     if (ids.isNotEmpty()) item {
-        GroupRow(0, 1, "Start on the fastest server",
+        if (route.via != null) Caption("Spares that need Via can only be tried in order.")
+        else GroupRow(0, 1, "Start on the fastest server",
             "After connecting and when a server fails, time an HTTPS check through each ready tunnel. Use the shortest time. If none answer in 4 seconds, follow the order above.",
             onClick = { ui.setSpares(route, ids, !route.fastest) }, checked = route.fastest, trailing = { Toggle(route.fastest) })
-        if (route.fastest && route.via != null) Caption("Spares that need Via can only be tried in order.")
         if (!route.checksInternet) {
             InfoNote(if (ids.size == 1) SPARE_OFF else "Spares off · no internet checks", spareOffInfo(draft), warn = true)
             if (draft == null) Secondary("Turn on checks", { ui.setCheckInternet(route.id, true) })

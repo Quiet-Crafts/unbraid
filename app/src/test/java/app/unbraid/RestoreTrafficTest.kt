@@ -123,6 +123,9 @@ class RestoreTrafficTest {
         assertTrue(lines.any { "spare server 1 \"Box 3\"" in it })
         assertTrue(lines.any { "spare server 2 \"Box 2\"" in it })
         assertTrue(notes(changed, changed).isEmpty())
+        val via = changed.routes.single().copy(via = "entry")
+        assertFalse(via.fastestFirst)
+        assertTrue(notes(here, changed.copy(routes = listOf(via, Route("entry", wg = wg(4))))).none { "fastest server" in it })
     }
 
     @Test fun restoreComparesTheChosenSpareEvenWhenBothServersAreSaved() {
