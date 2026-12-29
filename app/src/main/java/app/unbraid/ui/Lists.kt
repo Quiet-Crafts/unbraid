@@ -127,6 +127,7 @@ internal fun ruleNote(to: String) = when (to) {
 internal val LISTS_INFO = Info("Lists", "How lists work", "Your own websites come first, then these lists from the top down. The first match decides, and an app's own route comes after them.", listOf(
     "They work only in apps that pass through $APP. A blocked app stays blocked.",
     "Your home network, tailnet and local network keep their own routes.",
+    "A website is checked by name first, in all lists. Only then do its addresses count, as the app's own route finds them. For an app on Direct, your phone's connection looks them up.",
     "When a list's route is down, what the list holds is refused. It never moves to another route.",
 ))
 
