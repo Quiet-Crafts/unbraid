@@ -37,15 +37,20 @@ class SubscriptionsTest {
         d.previewLinks(lines)
         assertTrue(d.keep)
         d.unticked = setOf(2)
-        val kept = d.selectedSubscription()!!
-        assertEquals(setOf(Subscriptions.digest(lines.last().server!!)), kept.ignored)
-        assertEquals(sub.url, kept.url)
+        val prepare = d.prepareSelection()
         assertEquals("a", d.selectedLinks.single().name)
         d.keep = false
-        assertNull(d.selectedSubscription())
+        val once = d.prepareSelection()()
+        assertNull(once.second)
+        assertNull(once.first.single().panel)
         d.clear()
+        val (members, subscription) = prepare()
+        val kept = checkNotNull(subscription)
+        assertEquals(Subscriptions.member(lines.first(), kept.id), members.single())
+        assertEquals(setOf(Subscriptions.digest(lines.last().server!!)), kept.ignored)
+        assertEquals(sub.url, kept.url)
         d.previewLinks(lines)
-        assertNull(d.selectedSubscription())
+        assertNull(d.prepareSelection()().second)
     }
 
     @Test fun panelNamesSurviveBothBackupModesAfterImportAndRefresh() {

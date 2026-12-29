@@ -183,11 +183,15 @@ class ImportDraft {
         unticked = emptySet()
     }
 
-    internal fun selectedSubscription(): Subscription? {
-        val sub = offer?.takeIf { keep } ?: return null
-        val ignored = links.filter { it.number in unticked || it.problem == "Already saved" }
-            .mapNotNull { it.server }.mapTo(mutableSetOf(), Subscriptions::digest)
-        return sub.copy(ignored = ignored)
+    /** Snapshot the prompt here. Build the members and hash their links on the parse worker. */
+    internal fun prepareSelection(): () -> Pair<List<OwnServer>, Subscription?> {
+        val sub = offer?.takeIf { keep }
+        val selected = links.filter(::ticked)
+        val ignored = links.filter { it.number in unticked || it.problem == "Already saved" }.mapNotNull { it.server }
+        return {
+            val servers = if (sub == null) selected.mapNotNull { it.server } else selected.map { Subscriptions.member(it, sub.id) }
+            servers to sub?.copy(ignored = ignored.mapTo(mutableSetOf(), Subscriptions::digest))
+        }
     }
 
     /** Compare only the server details a backup keeps. The name is editable and starts out as the old one. */
@@ -316,11 +320,9 @@ class Importer(
     }
 
     /** Saves new servers. Where the first becomes a route's main server, losing that route's spare is asked like a weak cipher. */
-    private fun add(servers: List<OwnServer>): Boolean? {
+    private fun add(servers: List<OwnServer>, sub: Subscription? = null): Boolean? {
         if (!draft.accepts(null, servers.first(), ui.importLoss(target, servers.first()))) return null
-        val sub = draft.selectedSubscription()
-        val members = if (sub == null) servers else draft.links.filter(draft::ticked).map { Subscriptions.member(it, sub.id) }
-        return ui.importServers(target, members, sub)
+        return ui.importServers(target, servers, sub)
     }
 
     /** The name typed in the open prompt, or [fallback] when it was left empty. */
@@ -464,7 +466,8 @@ class Importer(
             val selected = draft.selectedLinks
             val good = draft.links.count { it.problem == null }
             Prompt("Choose servers", saveServers(selected.size), {
-                attempt(listOf(link), { selected }, ::add)
+                val prepare = draft.prepareSelection()
+                attempt(listOf(link), { prepare() }) { (servers, sub) -> add(servers, sub) }
             }, { dismiss() }, enabled = selected.isNotEmpty(), secure = true) {
                 Problems()
                 Text(if (target == "") "This adds a route through the first ticked server. On first setup it becomes your default."
