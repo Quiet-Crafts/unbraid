@@ -1094,14 +1094,19 @@ object Manual {
                 previous != null -> "Same as $place $previous"
                 else -> null
             }
-            var name = label
-            var n = 2
-            while (problem == null && !names.add(name)) {
-                val suffix = " ${n++}"
-                name = fitName(label, 256 - suffix.length).takeGraphemes(40 - suffix.length).trimEnd() + suffix
-            }
+            val name = if (problem == null) serverName(label, names) else label
             ServerLine(number, s.named(name), problem, label)
         }
+    }
+
+    internal fun serverName(label: String, names: MutableSet<String>): String {
+        var name = label
+        var n = 2
+        while (!names.add(name)) {
+            val suffix = " ${n++}"
+            name = fitName(label, 256 - suffix.length).takeGraphemes(40 - suffix.length).trimEnd() + suffix
+        }
+        return name
     }
 
     /** One server per link. Show the suggested name before saving it. */

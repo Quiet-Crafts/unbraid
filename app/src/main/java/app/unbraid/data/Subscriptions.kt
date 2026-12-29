@@ -120,14 +120,10 @@ internal object Subscriptions {
         val known = old.associateBy { it.panel?.key ?: digest(it) }
         val labels = old.groupBy { it.panel?.name ?: it.name }
         val counts = active.groupingBy { it.panelName }.eachCount()
-        val incoming = active.associateBy { digest(it.server!!) }
+        val incoming = active.associateBy { digest(it.server!!) }.filterKeys { it !in sub.ignored }
         val matched = incoming.keys.mapNotNullTo(mutableSetOf()) { known[it]?.id }
-        val changed = mutableListOf<OwnServer>()
-        val added = mutableListOf<OwnServer>()
-        val taken = setup.servers.mapTo(mutableSetOf()) { it.id }
-        val others = Manual.relayKeys(setup.servers.filter { it.sub != sub.id })
-        for ((key, line) in incoming) {
-            if (key in sub.ignored) continue
+        val reserved = setup.servers.associate { it.id to it.name }.toMutableMap()
+        val matches = incoming.mapValues { (key, line) ->
             val server = line.server!!
             val name = line.panelName
             val previous = known[key] ?: labels[name]?.singleOrNull()?.takeIf {
@@ -136,18 +132,31 @@ internal object Subscriptions {
                     name != server.ss?.server && name != it.ss?.server && counts[name] == 1 && it.id !in matched &&
                     it.relay?.protocol == server.relay?.protocol && it.ss?.shadowTls == server.ss?.shadowTls
             }
-            if (previous == null) {
-                if (Manual.linkKey(server)!! in others) continue
-                val id = generateSequence(line.number) { it + 1 }.map { "s${read.time.toString(36)}-$it" }.first { taken.add(it) }
-                added += member(line, sub.id).copy(id = id)
-                continue
+            if (previous != null) {
+                matched += previous.id
+                val was = previous.panel
+                if (was != null && was.name != name && previous.name == was.assigned) reserved.remove(previous.id)
             }
-            matched += previous.id
-            val was = previous.panel
-            val assigned = if (was != null && name == was.name) was.assigned else server.name
-            val display = if (was != null && previous.name != was.assigned) previous.name else assigned
+            previous
+        }
+        val missing = if (partial) emptyList() else old.filter { it.id !in matched }
+        val (kept, removed) = missing.partition { s -> setup.routes.any { it.own == s.id || s.id in it.spares } }
+        removed.forEach { reserved.remove(it.id) }
+        val names = reserved.values.toMutableSet()
+        val changed = mutableListOf<OwnServer>()
+        val added = mutableListOf<OwnServer>()
+        val taken = setup.servers.mapTo(mutableSetOf()) { it.id }
+        val others = Manual.relayKeys(setup.servers.filter { it.sub != sub.id })
+        for ((key, line) in incoming) {
+            val server = line.server!!
+            val name = line.panelName
+            val previous = matches[key]
+            if (previous == null && Manual.linkKey(server)!! in others) continue
+            val was = previous?.panel
+            val assigned = if (was != null && name == was.name) was.assigned else Manual.serverName(name, names)
+            val display = if (previous != null && was != null && previous.name != was.assigned) previous.name else assigned
             // Only a profile changed since the last panel key has local connection settings to carry over.
-            val edited = previous.takeIf { !it.keyless && digest(it) != was?.key }
+            val edited = previous?.takeIf { !it.keyless && digest(it) != was?.key }
             val relay = server.relay?.let { p ->
                 val prior = edited?.relay ?: return@let p
                 val fp = prior.fingerprint
@@ -160,11 +169,12 @@ internal object Subscriptions {
             }?.copy(name = display)
             relay?.let { Manual.relayOutbound("", it) }
             ss?.let { Manual.ssOutbound("", it) }
-            val updated = previous.copy(relay = relay, ss = ss, keyless = false, panel = PanelLink(name, assigned, key))
-            if (updated != previous) changed += updated
+            val updated = (previous ?: server).copy(relay = relay, ss = ss, keyless = false, sub = sub.id, panel = PanelLink(name, assigned, key))
+            if (previous == null) {
+                val id = generateSequence(line.number) { it + 1 }.map { "s${read.time.toString(36)}-$it" }.first { taken.add(it) }
+                added += updated.copy(id = id)
+            } else if (updated != previous) changed += updated
         }
-        val missing = if (partial) emptyList() else old.filter { it.id !in matched }
-        val (kept, removed) = missing.partition { s -> setup.routes.any { it.own == s.id || s.id in it.spares } }
         require(setup.servers.size - removed.size + added.size <= Backup.MAX_EACH) { "Remove some saved servers before refreshing." }
         val next = sub.copy(name = read.title ?: sub.name, usage = read.usage, refreshed = read.time)
         val plan = Plan(setup, next, added, changed, removed, kept, partial)
