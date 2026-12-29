@@ -646,9 +646,14 @@ class BackupTest {
         val main = Route("r", wg = wg, own = "a", spare = "b")
         val phone = Setup(routes = listOf(main), defaultRoute = "r", servers = listOf(OwnServer("a", wg = wg), OwnServer("b", ovpn = ovpn)))
         val full = Backup.export(phone, "", 0)
-        assertFalse(String(full).contains("moreSpares"))
-        assertFalse(String(full).contains("fastest"))
+        val json = store().explicit
+        val stored = json.encodeToString(Setup.serializer(), phone.stamped)
+        for (text in listOf(stored, String(full))) {
+            assertFalse("moreSpares" in text)
+            assertFalse("fastest" in text)
+        }
         assertEquals(16, phone.stamped.version)
+        assertEquals(phone.stamped, json.decodeFromString(Setup.serializer(), stored).migrated().stamped)
         assertEquals(main, Backup.read(full).setup.routes.single())
         assertEquals(Reason.Invalid, reason { Backup.read(String(full).replace("\"version\":16", "\"version\":15").toByteArray()) })
         for (bad in listOf("a", "missing")) assertEquals(Reason.Invalid, reason { Backup.valid(phone.copy(routes = listOf(main.copy(spare = bad)))) })
