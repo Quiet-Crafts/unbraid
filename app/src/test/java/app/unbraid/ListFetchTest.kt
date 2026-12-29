@@ -96,6 +96,9 @@ class ListFetchTest {
         val unchanged = read("HTTP/1.1 304 Not Modified\r\n\r\n")
         assertNull(unchanged.body)
         assertEquals("W/\"old\"", unchanged.etag)
+        val different = "HTTP/1.1 304 Not Modified\r\nETag: \"new\"\r\n\r\n"
+        assertEquals("W/\"old\"", read(different).etag)
+        assertThrows(IOException::class.java) { ListFetch.Request(url, null).read(different.byteInputStream()) }
     }
 
     @Test fun noPartialOrOversizedListAndNoRedirect() {

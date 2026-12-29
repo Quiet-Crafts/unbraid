@@ -8,7 +8,7 @@ import java.net.Socket
 import java.net.URI
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** A list travels through an installed tunnel, including the lookup of its host. */
+/** HTTPS uses an installed tunnel. Its resolver can ask the home filter directly on trusted Wi-Fi. */
 internal object ListFetch {
     private const val LIMIT = 4 * 1024 * 1024
     private const val INCOMPLETE = "The list didn't arrive in full. Try again."
@@ -83,13 +83,10 @@ internal object ListFetch {
             if (headers.any { ':' !in it || it.substringBefore(':').any(Char::isWhitespace) }) incomplete()
             val fields = headers.groupBy({ it.substringBefore(':').lowercase() }, { it.substringAfter(':').trim() })
             fun field(name: String): String? = fields[name]?.let { it.singleOrNull() ?: incomplete() }
-            val next = field("etag")?.takeIf(validator::matches)
-            if (code == 304) {
-                if (etag == null) incomplete()
-                return Download(null, next ?: etag)
-            }
+            if (code == 304) return Download(null, etag ?: incomplete())
             if (code in 300..399) throw IOException("Use the final HTTPS address of the list.")
             if (code != 200) throw IOException("The list server returned HTTP $code. Check the address or try again.")
+            val next = field("etag")?.takeIf(validator::matches)
             val length = field("content-length")
             val transfer = field("transfer-encoding")
             if (field("content-encoding")?.equals("identity", true) == false) incomplete()
