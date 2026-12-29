@@ -188,7 +188,8 @@ object LinkPicker {
         }, emptyMap()))
 
     /** Saved order from the main on connect, or from the server after [failed] on a retry. */
-    internal fun ownCandidates(setup: Setup, r: Route, failed: String? = null, skip: Set<String> = emptySet()): Sequence<Link> {
+    internal fun ownCandidates(setup: Setup, r: Route, failed: String? = null, skip: Set<String> = emptySet(),
+                               live: Map<String, Link> = emptyMap(), step: Map<String, Int> = emptyMap()): Sequence<Link> {
         val main = r.own ?: return emptySequence()
         if (r.spare == null || r.keyless || !r.checksInternet) return emptySequence()
         val ids = listOf(main) + r.spares
@@ -198,13 +199,17 @@ object LinkPicker {
             if (id != main) setup.spareRoute(r, id)?.let { ownLink(setup, it, id) }
             else if (r.ovpn?.let(Manual::ovpnProblem) != null) null
             else try { ownLink(setup, r) } catch (_: AuthException) { null }
+        }.filter { candidate ->
+            // The saved setup doesn't know a provider's current peer or port. Don't let a clash hide later spares.
+            candidate !is WgLink || live.isEmpty() || Compiler.clashes(setup, ported(setup, live + (r.id to candidate), step)).isEmpty()
         }
     }
 
-    internal fun retryOwn(setup: Setup, id: String, link: Link, tried: Boolean = false, skip: Set<String> = emptySet()): Link? {
+    internal fun retryOwn(setup: Setup, id: String, link: Link, tried: Boolean = false, skip: Set<String> = emptySet(),
+                          live: Map<String, Link> = emptyMap(), step: Map<String, Int> = emptyMap()): Link? {
         val r = setup.route(id) ?: return null
         if (tried && link.server.spare == null) return null
-        return ownCandidates(setup, r, link.server.spare ?: r.own, skip).firstOrNull()
+        return ownCandidates(setup, r, link.server.spare ?: r.own, skip, live, step).firstOrNull()
     }
 
     /**

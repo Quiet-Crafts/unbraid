@@ -1838,7 +1838,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             val network = net.network ?: return@withLock null
             val own = links.filterKeys { s.route(it)?.fastest == true }
             if (own.isEmpty()) return@withLock null
-            trials.round(s, network.networkHandle, links)
+            trials.round(s, network.networkHandle, links, portStep)
             val retry = PinRetry(network, s, store.accounts.value[Mullvad.id], shadowsocks, emptyMap(), trials, own)
             Move(links, emptySet(), generation, emptySet(), true, retry, emptySet())
         }
@@ -1889,7 +1889,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 checkedGeneration = generation
                 val s = (running ?: return@withLock emptyMap()).also { ran = it }
                 shadowsocks.round(network.networkHandle, links.values)
-                trials.round(s, network.networkHandle, links)
+                trials.round(s, network.networkHandle, links, portStep)
                 // Pinned routes still keep their relay; Mullvad Shadowsocks can change the hop on that relay.
                 links.keys.filter { id -> s.route(id)?.let(Health::eligible) == true }
                     .groupBy { tags[it] }.filterKeys { it != null && it != Compiler.TS_TAG }
@@ -2155,12 +2155,14 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             val input = lastInput ?: return@coroutineScope this@fastest
             if (this@fastest.generation != this@UnbraidVpn.generation || !mayServe() || !retry.isCurrent() || setup != applied)
                 return@coroutineScope this@fastest
+            val live = links
+            val step = portStep
             val runningTags = tags
             checks?.cancelAndJoin()
             launch {
                 val choices = routes.associate { r ->
                     val failed = if (start) null else (input.links[r.id]?.server?.spare ?: r.own)
-                    val candidates = LinkPicker.ownCandidates(setup, r, failed, retry.trials.skipped(r.id))
+                    val candidates = LinkPicker.ownCandidates(setup, r, failed, retry.trials.skipped(r.id), live, step)
                     r.id to candidates.associateBy { it.server.spare ?: r.own!! }
                 }.filterValues { it.isNotEmpty() }
                 selected = Probe.fastest(input, choices) measure@{ server, running ->

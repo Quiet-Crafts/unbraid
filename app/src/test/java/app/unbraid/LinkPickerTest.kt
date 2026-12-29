@@ -1439,6 +1439,23 @@ class LinkPickerTest {
         assertEquals(setOf(main.id, other.id), pickOwn(mains).links.keys)
     }
 
+    @Test fun aClashOnTheProvidersCurrentPortSkipsToTheNextSpare() {
+        val provider = Route("provider", Location("fake"))
+        val running = link(a).copy(ports = listOf(51820, 443))
+        val peer = OwnServer("b", wg = running.peer.copy(endpoint = "${a.ip}:443"))
+        val r = main.copy(moreSpares = listOf("c"))
+        val s = pair.copy(routes = listOf(provider, r), defaultRoute = provider.id,
+            servers = listOf(OwnServer("a", wg = wg), peer, spare.copy(id = "c")))
+        val live = mapOf(r.id to pickOwn().links.getValue(r.id), provider.id to running)
+        val trials = Health.OwnTrials()
+        fun next(step: Int): String? {
+            trials.round(s, 1, live, mapOf(ka to step))
+            return trials.replacements(s, listOf(r.id), live, 0).getValue(r.id).server.spare
+        }
+        assertEquals("c", next(0))
+        assertEquals("b", next(1))
+    }
+
     @Test fun aNewOrKeptSpareLeavesTheProvidersTunnelAloneInEitherOrder() {
         val provider = Route("provider", Location("fake"))
         val running = link(a).copy(ports = listOf(51820, 443, 53))

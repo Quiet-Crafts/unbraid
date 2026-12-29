@@ -261,8 +261,11 @@ object Health {
         private var on: Long? = null
         private var previous: app.unbraid.data.Setup? = null
         private var oneAtATime = false
+        private var step = emptyMap<String, Int>()
 
-        fun round(s: app.unbraid.data.Setup, network: Long, links: Map<String, app.unbraid.data.Link> = emptyMap()) {
+        fun round(s: app.unbraid.data.Setup, network: Long, links: Map<String, app.unbraid.data.Link> = emptyMap(),
+                  step: Map<String, Int> = emptyMap()) {
+            this.step = step
             if (on != network) { tried.clear(); oneAtATime = false; on = network }
             if (tried.isNotEmpty()) {
                 val active = s.activeRoutes.associateBy { it.id }
@@ -311,7 +314,7 @@ object Health {
             dead.asSequence().mapNotNull { id ->
                 val t = tried[id]
                 if (t != null && now < t.hold || waitingForEntry(s, id, failing)) return@mapNotNull null
-                LinkPicker.retryOwn(s, id, links.getValue(id), t?.back == true, t?.skipped.orEmpty())?.let { id to it }
+                LinkPicker.retryOwn(s, id, links.getValue(id), t?.back == true, skipped(id), links, step)?.let { id to it }
             }.take(if (oneAtATime) 1 else Int.MAX_VALUE).toMap()
 
         /** Each failure already had an answer elsewhere. On a validated network the two quick checks can be
