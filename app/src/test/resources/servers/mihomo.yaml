@@ -1,0 +1,21 @@
+dns:
+  enable: true
+proxies:
+- name: 'West #1' # Keep the number
+  type: trojan
+  server: edge.example.org
+  port: 443
+  udp: true
+  password: 'a+b''c'
+  skip-cert-verify: false
+  sni: cover.example.org
+  alpn:
+  - h2
+  network: grpc
+  grpc-opts:
+    grpc-service-name: demo
+- {name: "East", type: tuic, server: 192.0.2.9, port: 10443,
+   uuid: 12345678-1234-4234-8234-123456789abc, password: "p@ss:+",
+   sni: edge.example.org, alpn: [h3], udp-relay-mode: quic, congestion-controller: bbr}
+rules:
+  - MATCH,East

@@ -1,0 +1,22 @@
+{
+  "dns": {"servers": [{"type": "https", "server": "dns.example.org"}]},
+  "outbounds": [
+    {"type": "selector", "tag": "choice", "outbounds": ["Hop", "Idle"]},
+    {
+      "type": "hysteria2", "tag": "Hop",
+      "server": "edge.example.org", "server_ports": ["4000:4020", "4443:4443"],
+      "up_mbps": 20, "down_mbps": 50,
+      "obfs": {"type": "salamander", "password": "plus+sign"},
+      "password": "test?#", "tls": {"enabled": true, "server_name": "edge.example.org"}
+    },
+    {
+      "type": "anytls", "tag": "Idle",
+      "server": "192.0.2.5", "server_port": 443, "password": "demo",
+      "idle_session_check_interval": "30s", "idle_session_timeout": "30s", "min_idle_session": 5,
+      "tls": {"enabled": true, "server_name": "edge.example.org", "utls": {"enabled": true, "fingerprint": "firefox"}}
+    },
+    {"type": "direct"},
+    {"type": "urltest", "tag": "fast", "outbounds": ["Hop", "Idle"]}
+  ],
+  "route": {"final": "choice"}
+}

@@ -1,0 +1,42 @@
+[
+  {
+    "remarks": "North",
+    "outbounds": [
+      {
+        "protocol": "vless", "tag": "proxy",
+        "settings": {
+          "address": "edge.example.org", "port": 443,
+          "id": "12345678-1234-4234-8234-123456789abc", "encryption": "none", "flow": "xtls-rprx-vision"
+        },
+        "streamSettings": {
+          "network": "tcp", "security": "reality",
+          "realitySettings": {
+            "fingerprint": "chrome", "serverName": "cover.example.org",
+            "publicKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA", "spiderX": "", "shortId": "1a2b"
+          }
+        }
+      },
+      {"protocol": "freedom"}, {"protocol": "blackhole"}
+    ]
+  },
+  {
+    "remarks": "South",
+    "outbounds": [
+      {
+        "protocol": "vmess", "tag": "proxy",
+        "settings": {
+          "vnext": [{
+            "address": "192.0.2.2", "port": 8443,
+            "users": [{"id": "12345678-1234-4234-8234-123456789abc", "alterId": 0, "security": "aes-128-gcm"}]
+          }]
+        },
+        "streamSettings": {
+          "security": "tls", "tlsSettings": {"serverName": "edge.example.org", "allowInsecure": false},
+          "network": "ws", "wsSettings": {"path": "/test", "headers": {"Host": "cover.example.org"}}
+        },
+        "mux": {"enabled": false, "concurrency": 8}
+      },
+      {"protocol": "dns"}
+    ]
+  }
+]

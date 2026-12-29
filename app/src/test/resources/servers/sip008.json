@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "bytes_used": 1000,
+  "bytes_remaining": 2000,
+  "servers": [
+    {
+      "id": "12345678-1234-4234-8234-123456789abc",
+      "remarks": "South",
+      "server": "edge.example.org",
+      "server_port": 8388,
+      "password": "test+pass",
+      "method": "aes-256-gcm",
+      "plugin": "obfs-local",
+      "plugin_opts": "obfs=tls;obfs-host=cover.example.org"
+    }
+  ]
+}
