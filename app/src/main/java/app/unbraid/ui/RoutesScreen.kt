@@ -359,10 +359,11 @@ internal fun viaEntries(s: Setup, r: Route): List<Route> {
 
 /** Two routes through the same saved server can switch to different spares, or only one can switch. */
 internal fun Setup.spareSuffix(r: Route, choices: List<Route>? = null): String {
-    if (r.own == null || (choices ?: offered(null)).none { it.own == r.own && it.name == r.name && it.spare != r.spare }) return ""
+    if (r.own == null || (choices ?: offered(null)).none { it.own == r.own && it.name == r.name && (it.spares != r.spares || it.fastest != r.fastest) }) return ""
     if (r.spare == null) return " · no spare"
-    val spare = servers.firstOrNull { it.id == r.spare } ?: return " · spare unavailable"
-    return " · spare ${spare.name}"
+    val names = r.spares.joinToString(", ") { id -> servers.firstOrNull { it.id == id }?.name ?: "unavailable" }
+    val label = if (r.moreSpares.isEmpty()) "spare" else "spares"
+    return " · $label $names" + if (r.fastest) " · fastest first" else ""
 }
 
 /**
@@ -890,7 +891,13 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                     if (actual.route(id)?.let { it.ss?.plugin != null || it.socks5?.allowUdp == false } == true) SheetNote("Calls and other UDP traffic don't go through this server.", sub = true)
                     // An own server may not reach the internet by design (a home network only): its check is the user's call.
                     setup.route(id)?.takeIf { draft == null && (it.wg != null || it.ovpn != null || it.ss != null || it.relay != null || it.socks5 != null) }?.let { r ->
-                        val note = setup.spareRoute(r)?.takeUnless { r.keyless }?.let { "If the main server stops answering, use ${it.name}." }
+                        val note = r.spares.firstNotNullOfOrNull { setup.spareRoute(r, it) }?.takeUnless { r.keyless }?.let {
+                            when {
+                                r.fastest -> "Check which server answers fastest on connect and if the current one stops answering."
+                                r.moreSpares.isNotEmpty() -> "If a server stops answering, try the next one in order."
+                                else -> "If the main server stops answering, use ${it.name}."
+                            }
+                        }
                             ?: if (ownWarning(lit, r, failedOwn, vpn) && setup.servers.any { it.id == r.own && it.plainWireGuard && !it.junkPackets })
                                 "Not answering. Try Junk packets in this server's settings."
                             else "Shows Not answering when this server stops reaching the internet. Turn off for a server that only reaches a private network."

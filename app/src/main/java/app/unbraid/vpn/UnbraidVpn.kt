@@ -228,7 +228,9 @@ internal fun signOutKeepsVpn(phase: VpnState.Phase, rest: Setup) = phase == VpnS
 internal fun noticeRoute(setup: Setup, saved: Route, live: Map<String, Server>, uses: Int): String {
     val r = setup.runningRoute(saved, live)
     val label = if (saved.id == setup.defaultRoute) "${r.code} default" else "${r.code} $uses"
-    return if (r === saved) label else "$label, on spare server (${r.source})"
+    if (r === saved) return label
+    val position = if (saved.moreSpares.isEmpty()) "" else " ${saved.spares.indexOf(r.own.orEmpty()) + 1} of ${saved.spares.size}"
+    return "$label, on spare server$position (${r.source})"
 }
 
 /**

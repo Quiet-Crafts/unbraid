@@ -34,6 +34,7 @@ import app.unbraid.data.KeyProvider
 import app.unbraid.data.PROTON_CONFIGURED
 import app.unbraid.data.PROTON_CATALOGUE
 import app.unbraid.data.PROTON_DIRECT
+import app.unbraid.data.MAX_SPARES
 import app.unbraid.data.OwnServer
 import app.unbraid.data.disguise
 import androidx.compose.ui.unit.sp
@@ -126,11 +127,9 @@ private fun CheckLine(c: Probe.ServerCheck) = Row(verticalAlignment = Alignment.
 /** The Via choice that uses no other route. */
 internal const val STRAIGHT = "Straight to the server"
 
-private val SPARE_INFO = Info("Route", "About the spare server",
-    "Used when the main server stops answering. If the spare fails too, the route goes back to the main. Reconnecting starts on the main.")
 internal const val SPARE_OFF = "Spare off: no internet check"
 /** [draft]: the profile shown while another is in use; its route menu has no switch. */
-internal fun spareOffInfo(draft: String?) = Info("Route", "Why the spare is off", "The spare can't take over while internet checks are off." +
+internal fun spareOffInfo(draft: String?) = Info("Route", "Why spares are off", "Turn on Check internet access to let a spare take over." +
     draft?.let { " Use $it first, then turn on Check internet access in the route menu." }.orEmpty())
 
 /** What route [r]'s row says about its spare: [warn] when it can't take over. */
@@ -139,6 +138,14 @@ internal class SpareLine(val text: String, val warn: Boolean = false)
 /** Nothing for a route that stays blocked until its own config is back; no name where [spareSuffix] already gives it. */
 internal fun Setup.spareLine(r: app.unbraid.data.Route, live: Map<String, app.unbraid.data.Server>): SpareLine? {
     if (r.spare == null || r.keyless) return null
+    if (r.moreSpares.isNotEmpty()) {
+        val active = runningRoute(r, live)
+        if (active !== r) return SpareLine("Using spare ${r.spares.indexOf(active.own.orEmpty()) + 1} of ${r.spares.size} · ${active.name}")
+        if (!r.checksInternet) return SpareLine("Spares off · turn on internet checks", warn = true)
+        val ready = r.spares.count { spareRoute(r, it) != null }
+        if (ready != r.spares.size) return SpareLine("$ready of ${r.spares.size} spares ready · check settings", warn = true)
+        return SpareLine("${r.spares.size} spares" + if (r.fastest) " · fastest first" else " in order")
+    }
     val named = spareSuffix(r).isNotEmpty()
     val spare = servers.firstOrNull { it.id == r.spare }
     return when {
@@ -146,15 +153,16 @@ internal fun Setup.spareLine(r: app.unbraid.data.Route, live: Map<String, app.un
         spare?.keyless == true -> SpareLine("Add the spare server’s settings again", warn = true)
         spareRoute(r) == null -> SpareLine("Spare unusable: check settings", warn = true)
         !r.checksInternet -> SpareLine(SPARE_OFF, warn = true)
+        r.fastest -> SpareLine("Spare ${spare?.name} · fastest first")
         else -> if (named) null else SpareLine("Spare: ${spare?.name}")
     }
 }
 
-internal fun Setup.spareChoice(r: app.unbraid.data.Route): String {
-    val spare = servers.firstOrNull { it.id == r.spare } ?: return "None"
+internal fun Setup.spareChoice(r: app.unbraid.data.Route, id: String? = r.spare): String {
+    val spare = servers.firstOrNull { it.id == id } ?: return "None"
     return when {
         spare.keyless -> "Needs its config · ${spare.name}"
-        spareRoute(r) == null -> "Unavailable · ${spare.name}"
+        spareRoute(r, id) == null -> "Unavailable · ${spare.name}"
         !r.checksInternet -> "Checks off · ${spare.name}"
         else -> spare.name
     }
@@ -181,8 +189,11 @@ internal fun Setup.spareLoss(target: String?, draft: String?, to: String, server
     val r = target?.let(::route) ?: return null
     val spare = servers.firstOrNull { it.id == r.spare }?.name ?: return null
     if (server != null && server == r.own) return null
-    val loss = if (server == r.spare) "$spare becomes the main server. No spare remains."
-        else (if (draft == null) "" else "In $draft, ") + "${r.name} will use $to and lose its spare, $spare."
+    val loss = when {
+        r.moreSpares.isNotEmpty() -> "${r.name} will use $to. All ${r.spares.size} spares will be removed from this route."
+        server == r.spare -> "$spare becomes the main server. No spare remains."
+        else -> (if (draft == null) "" else "In $draft, ") + "${r.name} will use $to and lose its spare, $spare."
+    }
     return if (copies || !sharedRoute(draft, r.id)) loss else "$loss Also changes other profiles using this route."
 }
 
@@ -936,28 +947,13 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
                 }
             }
             if (mine && route?.own != null && route.socks5 == null && !route.meshExit) Column(Modifier.padding(horizontal = Gutter).padding(bottom = 8.dp)) {
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                Dropdown("Spare server", shownSetup.spareChoice(route)) { done ->
-                    val others = savedServers.filter { it.id != route.own }
-                    val note = when {
-                        others.isEmpty() -> "Add another server in Settings to use a spare."
-                        draft == null && setup.sharedRoute(null, route.id) -> "Changes all profiles using this route."
-                        else -> null
-                    }
-                    note?.let { Text(it, style = Type.caption, color = Ink.dim, modifier = Modifier.padding(12.dp)) }
-                    MenuRow("None", selected = route.spare == null, tint = tint) { ui.setSpare(route.id, null); done() }
-                    others.forEach { s ->
-                        val usable = shownSetup.spareRoute(route, s.id) != null
-                        MenuRow(s.name, when { s.keyless -> "Needs its config again"; !usable -> "Can't use this server here"; else -> s.kind },
-                            selected = s.id == route.spare, enabled = usable, tint = tint) { ui.setSpare(route.id, s.id); done() }
-                    }
+                val value = if (route.moreSpares.isEmpty()) shownSetup.spareChoice(route) else "${route.spares.size} spares"
+                val mode = when {
+                    !route.checksInternet && route.moreSpares.isNotEmpty() -> " · checks off"
+                    route.fastest && route.checksInternet -> " · fastest first"
+                    else -> ""
                 }
-                InfoTap(SPARE_INFO)
-              }
-              if (route.spare != null && !route.checksInternet) {
-                  InfoNote(SPARE_OFF, spareOffInfo(draft), warn = true)
-                  if (draft == null) Secondary("Turn on checks", { ui.setCheckInternet(route.id, true) })
-              }
+                BarButton("Spare servers", value + mode, Modifier.fillMaxWidth()) { sheet = "spares" }
             }
             SearchField(q, { q = it }, if (mine) "Server or device" else "Country or city")
             Gap(4.dp)
@@ -1007,6 +1003,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
         val servers = listed?.first
         LazyColumn(Modifier.padding(bottom = 16.dp)) {
             when {
+                s == "spares" && route?.own != null -> spareSheet(ui, setup, route, savedServers, draft, tint)
                 s == "options" -> {
                     item { SheetTitle("Route options") }
                     if (provider == "nord") {
@@ -1037,6 +1034,55 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
                 }
                 country != null && all != null -> countrySheet(ui, country, all, ownFavs, pick, serversOpen, { serversOpen = !serversOpen }, servers)
             }
+        }
+    }
+}
+
+private fun LazyListScope.spareSheet(ui: Ui, setup: Setup, route: app.unbraid.data.Route, servers: List<OwnServer>, draft: String?, tint: Color) {
+    val ids = route.spares
+    val shown = setup.viewAs(draft)
+    item {
+        SheetTitle("Spare servers")
+        Caption("Connect through ${route.name} first. If a server stops answering, try the next one in order. After the last spare, try ${route.name} again.")
+        if (setup.sharedRoute(draft, route.id)) Caption("Changes all profiles using this route.")
+    }
+    itemsIndexed(ids, key = { _, id -> id }) { i, id ->
+        val name = servers.firstOrNull { it.id == id }?.name ?: "spare ${i + 1}"
+        fun move(to: Int) = ui.setSpares(route, ids.toMutableList().apply { add(to, removeAt(i)) })
+        GroupRow(i, ids.size, "${i + 1}. ${shown.spareChoice(route, id)}", trailing = {
+            Row {
+                if (i > 0) Icon(Icons.expand, "Move $name up", Modifier.size(48.dp).clip(CircleShape)
+                    .tap({ move(i - 1) }, role = Role.Button).padding(12.dp).rotate(180f))
+                if (i < ids.lastIndex) Icon(Icons.expand, "Move $name down", Modifier.size(48.dp).clip(CircleShape)
+                    .tap({ move(i + 1) }, role = Role.Button).padding(12.dp))
+                IconTap(Icons.close, "Remove $name from spares", { ui.setSpares(route, ids - id) })
+            }
+        })
+    }
+    val others = servers.filter { it.id != route.own && it.id !in ids }
+    item {
+        when {
+            ids.size >= MAX_SPARES -> Caption("Remove a spare to add another. A route can have up to $MAX_SPARES.")
+            others.isEmpty() -> Caption("Add another server in Settings to use it as a spare.")
+            else -> Row(Modifier.padding(horizontal = Gutter, vertical = 8.dp)) {
+                Dropdown("Add a spare", "Choose a server") { done ->
+                    others.forEach { s ->
+                        val usable = shown.spareRoute(route, s.id) != null
+                        MenuRow(s.name, when { s.keyless -> "Add its settings again"; !usable -> "Unavailable for this route"; else -> s.kind },
+                            enabled = usable, tint = tint) { ui.setSpares(route, ids + s.id); done() }
+                    }
+                }
+            }
+        }
+    }
+    if (ids.isNotEmpty()) item {
+        GroupRow(0, 1, "Start on the fastest server",
+            "After connecting and when a server fails, time an HTTPS check through each ready tunnel. Use the shortest time. If none answer in 4 seconds, follow the order above.",
+            onClick = { ui.setSpares(route, ids, !route.fastest) }, checked = route.fastest, trailing = { Toggle(route.fastest) })
+        if (route.fastest && route.via != null) Caption("Spares that need Via can only be tried in order.")
+        if (!route.checksInternet) {
+            InfoNote(if (ids.size == 1) SPARE_OFF else "Spares off · no internet checks", spareOffInfo(draft), warn = true)
+            if (draft == null) Secondary("Turn on checks", { ui.setCheckInternet(route.id, true) })
         }
     }
 }

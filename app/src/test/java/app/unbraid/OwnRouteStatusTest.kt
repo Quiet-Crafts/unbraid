@@ -69,6 +69,18 @@ class OwnRouteStatusTest {
         assertFalse("first" in spareOffInfo(null).lead)
     }
 
+    @Test fun aLaterSpareShowsItsPositionAndThePickerNamesTheOneWithoutKeys() {
+        val route = own.copy(own = "a", spare = "b", moreSpares = listOf("c"), fastest = true)
+        val s = running.copy(routes = listOf(route), servers = listOf(OwnServer("a", ovpn = route.ovpn),
+            OwnServer("b", ovpn = own.ovpn, keyless = true), OwnServer("c", ovpn = other.ovpn)))
+        assertEquals("Needs its config · Home", s.spareChoice(route, "b"))
+        assertEquals("Work", s.spareChoice(route, "c"))
+        assertEquals("1 of 2 spares ready · check settings", s.spareLine(route, emptyMap())?.text)
+        val live = mapOf(route.id to servers.getValue(other.id).copy(spare = "c"))
+        assertEquals("Using spare 2 of 2 · Work", s.spareLine(route, live)?.text)
+        assertEquals("Using spare 1 of 2 · Work", s.spareLine(route.withSpares(listOf("c", "b")), live)?.text)
+    }
+
     @Test fun onlyAConfirmedFailureOfTheCurrentExitCounts() {
         fun failed(v: VpnState = down, s: Setup = running, net: Long? = 11L) = ownFailures(v, s, net)
         assertEquals(setOf(own.id), failed())
