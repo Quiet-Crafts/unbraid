@@ -746,6 +746,28 @@ object Manual {
     private val TLS_DOMAIN = Regex("(?:[a-zA-Z0-9](?:[\\w-]*[a-zA-Z0-9])?\\.)+(?:[a-zA-Z]{2,63}|xn--[\\w-]*\\w)")
     private val FINGERPRINTS = setOf("chrome", "firefox", "edge", "safari", "360", "qq", "ios", "android", "random", "randomized")
 
+    /** Use the same restrictions as import, including ALPN, REALITY, ECH and explicit cipher suites. */
+    internal fun fingerprints(p: RelayProfile) = if (p.protocol == "hysteria2") emptyList() else
+        (FINGERPRINTS + "unsafe").filter { fp -> runCatching { checkFingerprint(p.withFingerprint(fp)) }.isSuccess }
+
+    // The pinned 360 preset has no key share. Keep older backups readable so the user can change it.
+    private fun checkFingerprint(p: RelayProfile) {
+        require(p.options["security"] != "reality" || p.fingerprint != "360") { "Choose another fp for REALITY" }
+        relayOutbound("check", p)
+    }
+
+    internal fun canSplit(p: RelayProfile) = runCatching { relayOutbound("", p.copy(split = "fragment")) }.isSuccess
+
+    // The engine splits at the SNI extension. A literal IP sends none.
+    private fun JsonObjectBuilder.splitHello(p: RelayProfile, sni: String) {
+        val split = p.split ?: return
+        require(split == "fragment" || split == "record_fragment") { "Choose TLS records or TCP packets" }
+        require(p.protocol != "hysteria2" && p.options["security"] != "reality" && ':' !in sni && Compiler.ipv4(sni) == null) {
+            "To split the first packet, use ordinary TLS with a server name"
+        }
+        put(split, true)
+    }
+
     // sing-box accepts the names in Go's tls.CipherSuites().
     private val TLS_SUITE = Regex("TLS_(AES_128_GCM_SHA256|AES_256_GCM_SHA384|CHACHA20_POLY1305_SHA256|" +
         "ECDHE_(ECDSA|RSA)_WITH_(AES_(128|256)_CBC_SHA|AES_128_GCM_SHA256|AES_256_GCM_SHA384|CHACHA20_POLY1305_SHA256))")
@@ -994,7 +1016,7 @@ object Manual {
             }
         }
         val p = if (protocol == "vmess" && '@' !in body) vmessLink(body) else serverUri(protocol, body, text.substringAfter('#', ""))
-        relayOutbound("check", p)
+        checkFingerprint(p)
         return p
     }
 
@@ -1130,7 +1152,7 @@ object Manual {
         return RelayProfile(relayName(name, id, "VMess", opts), "vmess", server, port, id, opts)
     }
 
-    /** Only share a link the other phone can read back with every saved field intact. */
+    /** Round-trip every link field. Local connection options travel in a backup with keys. */
     internal fun serverLink(s: OwnServer): String {
         require(!s.keyless) { "Add this server's config again first" }
         s.ss?.let { p ->
@@ -1146,8 +1168,8 @@ object Manual {
             require(read == p) { "Can't share these Shadowsocks plugin settings" }
             return link
         }
-        val p = requireNotNull(s.relay) { "This server has no link" }
-        relayOutbound("check", p)
+        val p = requireNotNull(s.relay) { "This server has no link" }.copy(split = null)
+        checkFingerprint(p)
         val link = when {
             // VMess JSON always reads back with a transport and drops headerType=none. Keep those URI settings in a URI.
             p.protocol == "vmess" && "type" in p.options && "headerType" !in p.options -> {
@@ -1292,6 +1314,7 @@ object Manual {
             putJsonObject("tls") {
                 put("enabled", true)
                 put("server_name", sni)
+                splitHello(p, sni)
                 if (!hysteria) {
                     opts.remove("fp")?.let { fp ->
                         require(fp in FINGERPRINTS) { "Unsupported fp (TLS fingerprint)" }
@@ -1396,6 +1419,7 @@ object Manual {
             put("enabled", true)
             require(if (reality) WgConf.hostname(sni) && sni.any(Char::isLetter) else WgConf.hostname(sni) || WgConf.ipv6(sni)) { "Invalid or missing sni" }
             put("server_name", sni)
+            splitHello(p, sni)
             val fp = opts.remove("fp") ?: "chrome"
             // Xray calls standard TLS without a browser fingerprint "unsafe". Certificate checks stay on.
             if (fp == "unsafe") {

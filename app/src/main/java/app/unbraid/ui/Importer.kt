@@ -496,6 +496,7 @@ class Importer(
             }, { dismiss() }, secure = true) {
                 Text(p.address, style = Type.sub)
                 Text("${p.kind} · ${p.transport} · ${p.security}", style = Type.sub)
+                if (p.protocol != "hysteria2") Text("Fingerprint · ${linkOption(p.fingerprint)}", style = Type.caption)
                 DialogField(draft.name, { draft.name = it }, "Name (optional)", p.kind)
                 Text(when {
                     draft.refill != null -> "The backup kept only the name and type. Check the address before saving this server's config."

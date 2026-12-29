@@ -283,6 +283,43 @@ class ManualTest {
         }
     }
 
+    @Test fun theEditorOffersOnlyFingerprintsTheLinkCanUse() {
+        val vision = relay("$vless&security=reality&flow=xtls-rprx-vision&pbk=${"A".repeat(43)}")
+        val choices = Manual.fingerprints(vision)
+        assertTrue("firefox" in choices && "android" !in choices && "360" !in choices && "unsafe" !in choices)
+        rejects("fp") { Manual.parseRelay("$vless&security=reality&pbk=${"A".repeat(43)}&fp=360") }
+        val changed = vision.withFingerprint("firefox")
+        assertEquals(changed, relay(Manual.serverLink(OwnServer("", relay = changed))))
+        assertEquals("firefox", Manual.relayOutbound("", changed).obj("tls").obj("utls").str("fingerprint"))
+        val any = relay("anytls://demo@server.example?alpn=h2")
+        assertEquals(any, any.withFingerprint("chrome").withFingerprint("unsafe"))
+        assertFalse("android" in Manual.fingerprints(any))
+        assertFalse("randomized" in Manual.fingerprints(relay("$vless&security=tls&type=grpc")))
+        assertTrue(Manual.fingerprints(relay("hy2://demo@server.example")).isEmpty())
+    }
+
+    @Test fun splittingNeedsOrdinaryTlsWithAServerName() {
+        for (link in listOf("$vless&security=tls", "anytls://demo@server.example", "trojan://demo@server.example:443?fp=unsafe")) {
+            val p = relay(link)
+            assertTrue(Manual.canSplit(p))
+            val tls = Manual.relayOutbound("", p).obj("tls")
+            assertFalse("fragment" in tls || "record_fragment" in tls)
+            for (mode in listOf("fragment", "record_fragment")) {
+                val split = p.copy(split = mode)
+                assertEquals(tls + (mode to JsonPrimitive(true)), Manual.relayOutbound("", split).obj("tls"))
+                assertEquals(p, Manual.parseRelay(Manual.serverLink(OwnServer("", relay = split))))
+                assertNotEquals(Manual.linkKey(OwnServer("", relay = p)), Manual.linkKey(OwnServer("", relay = split)))
+            }
+            rejects("TLS records") { Manual.relayOutbound("", p.copy(split = "insecure")) }
+        }
+        for (link in listOf("$vless&security=reality&pbk=${"A".repeat(43)}", "hy2://demo@server.example",
+            "trojan://demo@192.0.2.1:443", "anytls://demo@[2001:db8::1]:443")) {
+            val p = relay(link)
+            assertFalse(Manual.canSplit(p))
+            rejects("ordinary TLS") { Manual.relayOutbound("", p.copy(split = "record_fragment")) }
+        }
+    }
+
     @Test fun vlessRealityAndVision() {
         val key = "a".repeat(42) + "A"
         val p = relay("$vless&security=reality&flow=xtls-rprx-vision&pbk=$key&sid=1a2b3c4d&fp=chrome#private")

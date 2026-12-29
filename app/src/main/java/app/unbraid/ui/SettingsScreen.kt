@@ -74,6 +74,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.BuildConfig
 import app.unbraid.data.DISGUISE_OPT
 import app.unbraid.data.JUNK
+import app.unbraid.data.Manual
 import app.unbraid.data.Providers
 import app.unbraid.data.disguise
 import app.unbraid.vpn.VpnState.Phase
@@ -1449,10 +1450,13 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 d.startsWith("server:") -> setup.servers.firstOrNull { it.id == arg }?.let { s ->
                     var name by retain(s.id) { mutableStateOf(s.name) } // may hold a password pasted by mistake: never in saved state
                     var junk by rememberSaveable(s.id) { mutableStateOf(s.junkPackets) }
+                    var fp by rememberSaveable(s.id) { mutableStateOf(s.relay?.fingerprint) }
+                    var split by rememberSaveable(s.id) { mutableStateOf(s.relay?.split) }
+                    val relay = s.relay?.let { it.withFingerprint(fp ?: it.fingerprint).copy(split = split) }
                     var showQr by remember(s.id) { mutableStateOf(false) }
                     val used = setup.routes.count { it.own == s.id || it.spare == s.id }
-                    if (showQr) ServerQrSheet(s) { showQr = false }
-                    else Prompt(s.name, "Save", { ui.editServer(s.id, name, junk); dialog = null }, { dialog = null }, enabled = name.isNotBlank()) {
+                    if (showQr) ServerQrSheet(s.copy(relay = relay)) { showQr = false }
+                    else Prompt(s.name, "Save", { ui.editServer(s.id, name, junk, relay); dialog = null }, { dialog = null }, enabled = name.isNotBlank()) {
                         Text("${s.kind}${if (used > 0) " · used by ${if (used == 1) "1 route" else "$used routes"}" else ""}", style = Type.sub)
                         DialogField(name, { name = it.asServerName() }, "Name", "e.g. Home VPS")
                         if (s.keyless) {
@@ -1466,6 +1470,14 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                             })
                         }
                         if (!s.keyless && (s.ss != null || s.relay != null)) {
+                            if (relay != null) {
+                                val choices = remember(s) { Manual.fingerprints(relay) }
+                                if (choices.size > 1) LinkChoice("Browser fingerprint", relay.fingerprint, choices) { fp = it }
+                                if (remember(s) { Manual.canSplit(relay) }) {
+                                    LinkChoice("Split the first packet", split.orEmpty(), listOf("", "record_fragment", "fragment")) { split = it.ifEmpty { null } }
+                                }
+                                if (split != null) Text("Set packet splitting separately on a phone that scans this code.", style = Type.caption)
+                            }
                             Secondary("Show QR code", { showQr = true })
                         }
                         if (s.plainWireGuard) {
@@ -1566,6 +1578,28 @@ internal fun Tonal(text: String, icon: ImageVector, onClick: () -> Unit) = Row(
     Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(28.dp)).background(Ink.accentContainer).clickable(role = Role.Button, onClick = onClick),
     horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
 ) { Icon(icon, null, Modifier.size(22.dp), tint = Ink.accent); Text("  $text", style = Type.body, color = Ink.text) }
+
+@Composable
+private fun LinkChoice(title: String, current: String, choices: List<String>, choose: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    GroupRow(0, 1, title, linkOption(current), onClick = { open = !open },
+        modifier = Modifier.semantics { stateDescription = if (open) "Expanded" else "Collapsed" },
+        trailing = { Icon(Icons.expand, null, Modifier.size(24.dp).rotate(if (open) 180f else 0f), tint = Ink.dim) })
+    if (open) choices.forEachIndexed { i, value ->
+        GroupRow(i, choices.size, linkOption(value), null, onClick = { choose(value); open = false },
+            selected = value == current, trailing = { Radio(value == current) })
+    }
+}
+
+internal fun linkOption(value: String) = when (value) {
+    "" -> "Off"
+    "record_fragment" -> "TLS records"
+    "fragment" -> "TCP packets"
+    "unsafe" -> "Standard TLS"
+    "ios" -> "iOS"
+    "qq" -> "QQ"
+    else -> value.replaceFirstChar { it.uppercase() }
+}
 
 /** A radio mark for a single-choice row (the row itself is the target). */
 @Composable

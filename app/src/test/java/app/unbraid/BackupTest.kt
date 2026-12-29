@@ -36,6 +36,7 @@ import app.unbraid.ui.BACKUP_LEAVES
 import app.unbraid.ui.RestoreGate
 import app.unbraid.ui.keepKnown
 import app.unbraid.ui.keysSwitch
+import app.unbraid.ui.editedServer
 import app.unbraid.ui.withoutServer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -705,6 +706,25 @@ class BackupTest {
         val refilled = back.refilled("s", sv)!!
         assertEquals(phone.routes, refilled.routes)
         assertEquals(phone.servers, refilled.servers)
+    }
+
+    @Test fun aLinkEditUpdatesAllItsCopiesAndKeepsItsRoutes() {
+        val p = Manual.parseRelay("trojan://demo@server.example:443")
+        val a = Route("a", own = "s", relay = p, spare = "b")
+        val b = Route("b", own = "b", relay = p.copy(server = "other.example"), spare = "s")
+        val s = Setup(servers = listOf(OwnServer("s", relay = p), OwnServer("b", relay = b.relay)),
+            routes = listOf(a, a.copy(id = "c"), b), defaultRoute = "a")
+        val edited = p.withFingerprint("firefox").copy(split = "record_fragment")
+        val changed = s.editedServer("s", "Home", null, edited)
+        val saved = edited.copy(name = "Home")
+        assertEquals(s.routes.map { if (it.own == "s") it.copy(relay = saved) else it }, changed.routes)
+        assertEquals(saved, changed.spareRoute(b)!!.relay)
+        assertEquals(20, changed.stamped.version)
+        val full = Backup.export(changed, "", 0)
+        assertEquals(changed.routes, Backup.read(full).setup.routes)
+        assertEquals(Reason.Invalid, reason { Backup.read(String(full).replace("\"version\":20", "\"version\":19").toByteArray()) })
+        val renamed = changed.editedServer("s", "Away", null, null)
+        assertEquals(saved.copy(name = "Away"), renamed.route("a")!!.relay)
     }
 
     @Test fun hysteria2AndAnyTlsNeedFormat17EvenWithoutKeysOrOnlyAsASpare() {

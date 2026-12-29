@@ -399,6 +399,7 @@ object Backup {
         if (setup.anyPeer { it.isAmnezia }) need(setup.version >= 15, "AmneziaWG needs the newer setup format")
         if (!c.keys) need(!setup.anyPeer { it.amnezia.isNotEmpty() }, "a backup without keys holds AmneziaWG settings")
         if (setup.servers.any { it.junkPackets }) need(setup.version >= 14, "a server's Junk packets switch needs the newer setup format")
+        if (setup.hasFormat20Links) need(setup.version >= 20, "server link settings need the newer setup format")
         if (setup.hasHysteriaOrAnyTls) need(setup.version >= 17, "Hysteria2 and AnyTLS need the newer setup format")
         if (setup.hasWholeEnding) need(setup.version >= 18, "a rule for a whole ending needs the newer setup format")
         if (setup.routes.any { it.spare != null }) need(setup.version >= 16, "a spare server needs the newer setup format")

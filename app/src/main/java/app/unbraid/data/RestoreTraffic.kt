@@ -922,7 +922,7 @@ object RestoreTraffic {
                             val openVpnTrust: OpenVpnTrust?, val wgProtocol: String?, val settings: Any? = null)
 
     /** What says which server answers a link: the TLS name, key and pin it is held to. The rest, its password included, only says how. */
-    private fun linkIdentity(p: RelayProfile) = "${p.protocol}|" + Manual.relayOutbound("", p).obj("tls")?.filterKeys { it !in setOf("alpn", "utls", "cipher_suites") }
+    private fun linkIdentity(p: RelayProfile) = "${p.protocol}|" + Manual.relayOutbound("", p).obj("tls")?.filterKeys { it !in setOf("alpn", "utls", "cipher_suites", "fragment", "record_fragment") }
 
     private data class OpenVpnTrust(
         val authorities: Set<String>, val fingerprints: Set<String>, val name: String?, val nameType: String?,

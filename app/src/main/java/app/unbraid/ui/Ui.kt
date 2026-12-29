@@ -55,6 +55,7 @@ import app.unbraid.data.NordApi
 import app.unbraid.data.Provider
 import app.unbraid.data.Providers
 import app.unbraid.data.Prefs
+import app.unbraid.data.RelayProfile
 import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Limits
@@ -378,6 +379,16 @@ internal fun Store.pickExit(target: String, exit: String, name: String, draft: S
 private fun Setup.without(gone: Set<String>) = copy(routes = routes.filter { it.id !in gone }, apps = apps.filterValues { it !in gone })
 
 private fun Setup.serverRoutes(id: String) = routes.filter { it.own == id }.map { it.id }.toSet()
+
+/** Routes hold their own copies. A spare follows the server by id. */
+internal fun Setup.editedServer(id: String, name: String, junk: Boolean?, relay: RelayProfile?): Setup {
+    val old = servers.firstOrNull { it.id == id } ?: return this
+    val saved = old.copy(wg = old.wg?.copy(name = name), ovpn = old.ovpn?.copy(name = name), ss = old.ss?.copy(name = name),
+        relay = (relay ?: old.relay)?.copy(name = name), socks5 = old.socks5?.copy(name = name), junkPackets = junk ?: old.junkPackets)
+    return copy(servers = servers.map { if (it.id == id) saved else it },
+        routes = routes.map { r -> if (r.own != id) r else r.copy(wg = r.wg?.copy(name = name), ovpn = r.ovpn?.copy(name = name),
+            ss = saved.ss, relay = saved.relay, socks5 = r.socks5?.copy(name = name)) })
+}
 
 internal fun Setup.withoutServer(id: String) = without(serverRoutes(id)).let { s ->
     s.copy(servers = s.servers.filter { it.id != id }, routes = s.routes.map { if (it.spare == id) it.copy(spare = null) else it })
@@ -1619,16 +1630,8 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         s.withVia(id, via, native, draft) { refusal.value = it }
     }
 
-    /** Saves the server's settings and renames every route using it. A rename alone keeps the switch. */
-    fun editServer(id: String, name: String, junk: Boolean? = null) = Manual.cleanName(name, 40).takeIf { it.isNotEmpty() }?.let { n ->
-        fun OwnServer.named() = copy(wg = wg?.copy(name = n), ovpn = ovpn?.copy(name = n), ss = ss?.copy(name = n), relay = relay?.copy(name = n), socks5 = socks5?.copy(name = n), junkPackets = junk ?: junkPackets)
-        store.edit { s ->
-            s.copy(
-                servers = s.servers.map { if (it.id == id) it.named() else it },
-                routes = s.routes.map { r -> if (r.own != id) r else r.copy(wg = r.wg?.copy(name = n), ovpn = r.ovpn?.copy(name = n), ss = r.ss?.copy(name = n), relay = r.relay?.copy(name = n), socks5 = r.socks5?.copy(name = n)) },
-            )
-        }
-    }
+    fun editServer(id: String, name: String, junk: Boolean? = null, relay: RelayProfile? = null) =
+        Manual.cleanName(name, 40).takeIf { it.isNotEmpty() }?.let { n -> store.edit { it.editedServer(id, n, junk, relay) } }
 
     private fun Setup.serverName(id: String) = servers.firstOrNull { it.id == id }?.name.orEmpty().ifEmpty { "This server" }
 
