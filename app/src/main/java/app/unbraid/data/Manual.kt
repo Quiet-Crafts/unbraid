@@ -623,6 +623,36 @@ object Manual {
     internal fun relaySecrets(credential: String, options: Map<String, String>) =
         listOf(credential, linkPassword(credential), credential.substringBefore(':', "").takeIf(UUID::matches), options["pbk"], options["sid"], options["obfs-password"])
 
+    private fun fieldCount(text: String): Int {
+        // A flat object has one colon outside strings per field. JsonObject alone keeps the last value of a repeated key.
+        var quoted = false
+        var escape = false
+        var fields = 0
+        for (c in text) when {
+            escape -> escape = false
+            c == '\\' -> escape = true
+            c == '"' -> quoted = !quoted
+            !quoted && c == ':' -> fields++
+        }
+        return fields
+    }
+
+    /** Shadowrocket puts the second login in a Base64 JSON query field. Never quote it in an error. */
+    private fun shadowTls(encoded: String): ShadowTls {
+        val text = requireNotNull(b64(encoded)) { "Can't decode the ShadowTLS settings" }
+        val obj = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()
+        require(obj != null && obj.keys == setOf("version", "host", "password") && fieldCount(text) == 3) {
+            "Use a ShadowTLS link with version, host and password"
+        }
+        require((obj["version"] as? JsonPrimitive)?.content == "3") { "Use ShadowTLS version 3" }
+        fun field(key: String) = (obj[key] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+        val host = field("host")
+        val password = field("password")
+        require(WgConf.hostname(host) && Compiler.ipv4(host) == null) { "Use a server name for the ShadowTLS host" }
+        require(validPassword(password)) { "Check the ShadowTLS password" }
+        return ShadowTls(host, password)
+    }
+
     // Older backups may contain modes the picker has to block. Keep those servers readable.
     internal fun readSs(link: String, name: String): SsProfile {
         require(link.length <= MAX_LINK) { "That link is too long to be a Shadowsocks key" }
@@ -672,7 +702,7 @@ object Manual {
                 "security" -> require(value.lowercase() in listOf("", "none")) { "This Shadowsocks security setting isn't supported" }
                 "uot" -> require(value.lowercase() in listOf("false", "0", "off", "no")) { "UDP over TCP (uot) isn't supported for Shadowsocks links" }
             }
-            key to value
+            (if (key.equals("shadow-tls", true)) "shadow-tls" else key) to value
         }
         require("prefix" !in params) { "Outline connection prefixes aren't supported" }
         val spec = params["plugin"]?.takeIf { it.isNotBlank() }
@@ -687,6 +717,10 @@ object Manual {
         // wouldn't read back and the backup holding it would fail. Shortened to nothing, it falls back as an empty one.
         val named = given.ifBlank { tag }.ifBlank { host }
         val label = if (named == host) named else fitName(named, MAX_SS_NAME).trim().ifBlank { tag.ifBlank { host } }
+        params["shadow-tls"]?.let {
+            require(params.size == 1) { "Use a Shadowsocks link with only the shadow-tls option" }
+            return SsProfile(label, host, port, method, password, "shadow-tls", shadow = shadowTls(it))
+        }
         val opts = spec?.substringAfter(';', "")?.ifEmpty { null }
         // v2ray-plugin's cert= names a file on the phone, which the engine would read: only an inline certificate is taken.
         // SIP003 escapes with backslashes; they're dropped first so "c\ert=" can't slip past.
@@ -720,7 +754,14 @@ object Manual {
     private fun linkHost(host: String) = if (':' in host) "[$host]" else host
 
     /** Keep the backup check's escaping: the encoded length counts towards its limit. */
-    fun ssLink(p: SsProfile): String = "ss://${esc("${p.method}:${p.password}")}@${ssAddress(p)}"
+    fun ssLink(p: SsProfile): String {
+        if (!p.shadowTls) return "ss://${esc("${p.method}:${p.password}")}@${ssAddress(p)}"
+        val shadow = requireNotNull(p.shadow) { "Add the ShadowTLS link again" }
+        val json = buildJsonObject { put("version", "3"); put("host", shadow.host); put("password", shadow.password) }
+        val user = "${p.method}:${p.password}@${p.address}"
+        fun encode(text: String) = Base64.getEncoder().encodeToString(text.toByteArray())
+        return "ss://${encode(user)}?shadow-tls=${encode(json.toString())}"
+    }
 
     private fun esc(v: String) = v.toByteArray().joinToString("") { b -> val c = b.toInt() and 0xff; if (c < 128 && c.toChar().isLetterOrDigit()) "${c.toChar()}" else "%%%02X".format(c) }
 
@@ -745,15 +786,43 @@ object Manual {
         put("server_port", p.port)
         put("method", p.method)
         put("password", p.password)
-        p.plugin?.let { put("plugin", it) }
-        p.pluginOpts?.let { put("plugin_opts", it) }
+        if (p.shadowTls) {
+            put("detour", "shadow-$tag")
+            put("network", "tcp")
+        } else {
+            p.plugin?.let { put("plugin", it) }
+            p.pluginOpts?.let { put("plugin_opts", it) }
+        }
         multiplex(p.mux)
+    }
+
+    /** Only the outer connection dials the server. Shadowsocks still carries the destination. */
+    internal fun shadowOutbound(tag: String, p: SsProfile): JsonObject = buildJsonObject {
+        val shadow = requireNotNull(p.shadow) { "Add the ShadowTLS link again" }
+        require(shadow.fingerprint in SHADOW_FINGERPRINTS) { "Choose another fingerprint for ShadowTLS v3" }
+        put("type", "shadowtls")
+        put("tag", "shadow-$tag")
+        put("server", p.server)
+        put("server_port", p.port)
+        put("version", 3)
+        put("password", shadow.password)
+        putJsonObject("tls") {
+            put("enabled", true)
+            put("server_name", shadow.host)
+            if (shadow.fingerprint != "unsafe") putJsonObject("utls") {
+                put("enabled", true)
+                put("fingerprint", shadow.fingerprint)
+            }
+        }
     }
 
     private val UUID = Regex("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
     // The domain part of Android's Patterns.DOMAIN_NAME for hosts already checked by WgConf.
     private val TLS_DOMAIN = Regex("(?:[a-zA-Z0-9](?:[\\w-]*[a-zA-Z0-9])?\\.)+(?:[a-zA-Z]{2,63}|xn--[\\w-]*\\w)")
     private val FINGERPRINTS = setOf("chrome", "firefox", "edge", "safari", "360", "qq", "ios", "android", "random", "randomized")
+
+    // Strict ShadowTLS v3 needs a TLS 1.3 handshake.
+    internal val SHADOW_FINGERPRINTS = (FINGERPRINTS - "360" - "android" + "unsafe").toList()
 
     /** Use the same restrictions as import, including ALPN, REALITY, ECH and explicit cipher suites. */
     internal fun fingerprints(p: RelayProfile) = if (p.quic) emptyList() else
@@ -1124,17 +1193,7 @@ object Manual {
         // Panels include nested transport settings for XHTTP.
         (obj["net"] as? JsonPrimitive)?.content?.let { checkTransport(it) }
         require("fm" !in obj) { "Unsupported VMess FinalMask (fm)" }
-        // A flat object has one colon outside strings per field. JsonObject alone keeps the last value of a repeated key.
-        var quoted = false
-        var escape = false
-        var fields = 0
-        for (c in text) when {
-            escape -> escape = false
-            c == '\\' -> escape = true
-            c == '"' -> quoted = !quoted
-            !quoted && c == ':' -> fields++
-        }
-        require(fields == obj.size) { "Repeated or nested VMess field" }
+        require(fieldCount(text) == obj.size) { "Repeated or nested VMess field" }
         // In VMess JSON type is the header, even when the transport is omitted.
         val values = relayOptions(obj.mapValuesTo(mutableMapOf("net" to "tcp")) { (key, value) ->
             require(value is JsonPrimitive && (value.isString || key in setOf("v", "port", "aid", "heartbeatPeriod") && value.content.all(Char::isDigit) ||
@@ -1175,13 +1234,16 @@ object Manual {
     /** Round-trip every link field. Local connection options travel in a backup with keys. */
     internal fun serverLink(s: OwnServer): String {
         require(!s.keyless) { "Add this server's config again first" }
-        s.ss?.copy(mux = null)?.let { p ->
+        s.ss?.linkFields?.let { p ->
             require(WgConf.hostname(p.server) || WgConf.ipv6(p.server)) { "Can't share this Shadowsocks server address" }
             require(!hasLink(p.name)) { "Choose another server name before sharing" }
-            // SIP002 requires plain userinfo for AEAD-2022.
-            val user = if (p.method.startsWith("2022-")) "${percent(p.method)}:${percent(p.password)}"
-                else Base64.getUrlEncoder().withoutPadding().encodeToString("${p.method}:${p.password}".toByteArray())
-            val link = "ss://$user@${ssAddress(p)}#${percent(p.name)}"
+            val body = if (p.shadowTls) ssLink(p) else {
+                // SIP002 requires plain userinfo for AEAD-2022.
+                val user = if (p.method.startsWith("2022-")) "${percent(p.method)}:${percent(p.password)}"
+                    else Base64.getUrlEncoder().withoutPadding().encodeToString("${p.method}:${p.password}".toByteArray())
+                "ss://$user@${ssAddress(p)}"
+            }
+            val link = "$body#${percent(p.name)}"
             val read = parseSs(link)
             require(read.name == p.name) { "Choose another server name before sharing" }
             require(read.password == p.password) { "Can't share this Shadowsocks password" }

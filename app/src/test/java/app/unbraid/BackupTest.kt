@@ -767,6 +767,21 @@ class BackupTest {
         assertNull(Backup.read(Backup.export(next, "", 0, keys = false)).setup.route("e")!!.ss!!.mux)
     }
 
+    @Test fun keylessShadowTlsStillNeedsThePair() {
+        val inner = Manual.parseSs("ss://aes-128-gcm:inner-pass@server.example:443#Home")
+        val p = inner.copy(name = "outer-pass", plugin = "shadow-tls", shadow = app.unbraid.data.ShadowTls("cover.example", "outer-pass", "firefox"))
+        val sv = OwnServer("s", ss = p)
+        val s = Setup(servers = listOf(sv), routes = listOf(Route("r", own = "s", ss = p)), defaultRoute = "r")
+        assertEquals(p, Backup.read(Backup.export(s, "", 0)).setup.route("r")!!.ss)
+        val bytes = Backup.export(s, "", 0, keys = false)
+        for (secret in listOf("inner-pass", "outer-pass", "cover.example")) assertFalse(secret in String(bytes))
+        val waiting = Backup.read(bytes).setup
+        assertEquals(20, waiting.stamped.version)
+        assertEquals("shadow-tls", waiting.route("r")!!.ss!!.plugin)
+        assertNull(waiting.refilled("s", OwnServer("s", ss = inner)))
+        assertEquals(p, waiting.refilled("s", sv)!!.route("r")!!.ss)
+    }
+
     @Test fun tuicNeedsFormat20WithOrWithoutKeys() {
         val id = "12345678-1234-4234-8234-1234567890ab"
         val p = Manual.parseRelay("tuic://$id:private-pass@private.example:443?alpn=h3#Work")

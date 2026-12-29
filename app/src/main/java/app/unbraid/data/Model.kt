@@ -176,14 +176,24 @@ data class RelayProfile(
     override fun toString() = kind
 }
 
+@Serializable
+data class ShadowTls(val host: String, val password: String, val fingerprint: String = "unsafe") {
+    override fun toString() = "ShadowTLS v3"
+}
+
 /** A Shadowsocks server (e.g. an Outline access key). */
 @Serializable
 data class SsProfile(
     val name: String, val server: String, val port: Int, val method: String, val password: String,
     val plugin: String? = null, val pluginOpts: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val mux: String? = null,
+    /** A keyless copy keeps the plugin name so its routes stay TCP-only. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val shadow: ShadowTls? = null,
 ) {
-    val label get() = if (Manual.hasLink(name) || Manual.nameHolds(name, listOf(password))) "Shadowsocks" else name
+    internal val shadowTls get() = plugin == "shadow-tls"
+    internal val needs20 get() = mux != null || shadowTls || shadow != null
+    internal val linkFields get() = copy(mux = null, shadow = shadow?.copy(fingerprint = "unsafe"))
+    val label get() = if (Manual.hasLink(name) || Manual.nameHolds(name, listOf(password, shadow?.password))) "Shadowsocks" else name
     val address get() = if (':' in server) "[$server]:$port" else "$server:$port"
 }
 
@@ -457,12 +467,12 @@ data class OwnServer(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val relay: RelayProfile? = null,
 ) {
     val name get() = wg?.label ?: ovpn?.label ?: ss?.label ?: relay?.label ?: socks5?.label.orEmpty()
-    val kind get() = when { wg != null -> wg.protocol; ovpn != null -> "OpenVPN"; socks5 != null -> "SOCKS5"; relay != null -> relay.kind; else -> "Shadowsocks" }
+    val kind get() = when { wg != null -> wg.protocol; ovpn != null -> "OpenVPN"; socks5 != null -> "SOCKS5"; relay != null -> relay.kind; ss?.shadowTls == true -> "Shadowsocks · ShadowTLS v3"; else -> "Shadowsocks" }
     val code get() = when { wg != null -> "WG"; ovpn != null -> "OVPN"; socks5 != null -> "S5"; relay != null -> relay.code; else -> "SS" }
     /** Only a complete historical WireGuard descriptor can identify a local config for automatic refill. */
     fun sameAs(o: OwnServer): Boolean {
         // Ask for the full server link when restoring a name and protocol.
-        if (relay != null || o.relay != null) return this == o
+        if (relay != null || o.relay != null || ss?.shadowTls == true || o.ss?.shadowTls == true) return this == o
         // Ask for a configuration when the Shadowsocks label is generic.
         if (ss != null && (ss.name != o.ss?.name || ss.label == "Shadowsocks")) return false
         // Two names replaced by "OpenVPN" aren't the same server.
@@ -481,7 +491,7 @@ fun WgPeer.identity() = WgIdentity(label, endpoint, publicKey, isAmnezia)
 fun WgPeer.withoutSecrets() = identity().waiting()
 /** An OpenVPN profile holds its keys inside the config: only the name stays. */
 fun OvpnProfile.withoutSecrets() = OvpnProfile(label, "")
-fun SsProfile.withoutSecrets() = copy(name = label, password = "", pluginOpts = null, mux = null)
+fun SsProfile.withoutSecrets() = copy(name = label, password = "", pluginOpts = null, mux = null, shadow = null)
 fun Socks5Profile.withoutSecrets() = copy(name = label, username = "", password = "", needsConfirmation = true)
 fun OwnServer.withoutSecrets() = copy(wg = wg?.withoutSecrets(), ovpn = ovpn?.withoutSecrets(), ss = ss?.withoutSecrets(), relay = relay?.withoutSecrets(), socks5 = socks5?.withoutSecrets(), keyless = true)
 fun Route.withoutSecrets() = if (!imported || meshExit) this else copy(wg = wg?.withoutSecrets(), ovpn = ovpn?.withoutSecrets(), ss = ss?.withoutSecrets(), relay = relay?.withoutSecrets(), socks5 = socks5?.withoutSecrets(), keyless = true)
@@ -566,7 +576,7 @@ fun String.takeGraphemes(n: Int): String = chars(this).let { b -> var end = 0; r
  * 16: a spare server, which older builds would drop.
  * 17: Hysteria2 and AnyTLS server links.
  * 18: a website rule for a single label ("com"), which older builds would call damaged.
- * 20: TUIC and server link settings older builds would drop.
+ * 20: TUIC, ShadowTLS v3 and server link settings older builds would drop.
  */
 const val VERSION = 20
 
@@ -996,8 +1006,8 @@ data class Setup(
 
     internal val hasWholeEnding get() = (profiles + live).any { p -> p.sites.keys.any { '.' !in it } }
 
-    internal val hasFormat20Links get() = routes.any { it.relay?.needs20 == true || it.ss?.mux != null } ||
-        servers.any { it.relay?.needs20 == true || it.ss?.mux != null }
+    internal val hasFormat20Links get() = routes.any { it.relay?.needs20 == true || it.ss?.needs20 == true } ||
+        servers.any { it.relay?.needs20 == true || it.ss?.needs20 == true }
 
     internal val hasHysteriaOrAnyTls get() = routes.any { it.relay != null && it.relay.protocol in FORMAT_17_LINKS } ||
         servers.any { it.relay != null && it.relay.protocol in FORMAT_17_LINKS }

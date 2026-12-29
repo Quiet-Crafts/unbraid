@@ -411,6 +411,8 @@ object Backup {
         // No backup ever holds a sign-in, with keys or without.
         need(setup.home.nbSetupKey == null && setup.home.nbPrivateKey == null, "it holds a NetBird key")
         if (!c.keys) {
+            need(setup.servers.none { it.ss?.needs20 == true && !it.keyless } && setup.routes.none { it.ss?.needs20 == true && !it.keyless },
+                "a backup without keys holds a Shadowsocks config")
             need(setup.servers.none { it.socks5 != null && !it.keyless } && setup.routes.none { it.socks5 != null && !it.keyless },
                 "a backup without keys holds a local proxy config")
         }
@@ -532,6 +534,7 @@ object Backup {
             }
             need(r.keyless == (own?.keyless == true) && (!r.keyless || (n == 1 && !r.meshExit)), "a route and its own server don't match")
             if (r.socks5 != null || own?.socks5 != null) need(own != null && own.socks5 == r.socks5, "a local proxy and its route do not match")
+            if (r.ss?.needs20 == true || own?.ss?.needs20 == true) need(r.ss == own?.ss, "a Shadowsocks link and its route do not match")
             need(r.relay == own?.relay, "a server link and its route do not match")
             if (r.keyless) keyless(r.name, r.wg, r.ovpn, r.ss, r.socks5, r.relay) else server(r.name, r.wg, r.ovpn, r.ss, r.socks5, r.relay)
         }
@@ -599,7 +602,7 @@ object Backup {
             relay != null -> plainName(relay.name) && relay.protocol in RELAY_KINDS && relay == RelayProfile(relay.name, relay.protocol)
             ovpn != null -> ovpn == OvpnProfile(ovpn.name, "")
             socks5 != null -> socks5.username.isEmpty() && socks5.password.isEmpty() && socks5.needsConfirmation && runCatching { socks5.checked() }.isSuccess
-            ss != null -> ss.password.isEmpty() && ss.pluginOpts == null && ss.mux == null && ss.server.length <= 253 && ss.method.length <= 64 && ss.port in 1..65535 &&
+            ss != null -> ss.password.isEmpty() && ss.pluginOpts == null && ss.mux == null && ss.shadow == null && ss.server.length <= 253 && ss.method.length <= 64 && ss.port in 1..65535 &&
                 (ss.plugin?.length ?: 0) <= 64 && (ss.server + ss.method + ss.plugin.orEmpty()).none(Char::isISOControl)
             else -> false
         }
@@ -613,7 +616,11 @@ object Backup {
             ovpn?.let { require(plainName(it.name) && it.config.length <= 256 * 1024 && it.username.length <= 1024 && it.password.length <= 1024) { "it is damaged" }; Manual.ovpnEndpoint("check", it) }
             relay?.let { require(plainName(it.name)) { "its server name is damaged" }; Manual.relayOutbound("check", it) }
             socks5?.checked()
-            ss?.let { require(plainName(it.name) && (it.mux == null || it.mux in Manual.MUXES) && Manual.readSs(Manual.ssLink(it), it.name) == it.copy(mux = null)) { "its Shadowsocks settings are damaged" } }
+            ss?.let {
+                require(plainName(it.name) && (it.mux == null || it.mux in Manual.MUXES) &&
+                    Manual.readSs(Manual.ssLink(it), it.name) == it.linkFields) { "its Shadowsocks settings are damaged" }
+                if (it.shadowTls) Manual.shadowOutbound("check", it)
+            }
         }.exceptionOrNull() ?: return
         bad("own server ${relay?.kind ?: label(name, "with no visible name", 40)}:${(why.message ?: "it is damaged").replaceFirstChar(Char::lowercase).removeSuffix(".")}")
     }
@@ -636,6 +643,7 @@ fun Setup.refilled(id: String, server: OwnServer, expectedProxy: OwnServer? = nu
     val saved = servers.firstOrNull { it.id == id } ?: return null
     if (expectedProxy != null && (saved.socks5 == null || saved != expectedProxy)) return null
     if (!saved.keyless && saved.socks5?.needsConfirmation != true && expectedProxy == null) return null
+    if (saved.ss?.shadowTls == true && server.ss?.shadow == null) return null
     if (saved.relay?.protocol != server.relay?.protocol) return null
     if (saved.socks5 != null || server.socks5 != null) {
         if (expectedProxy == null) return null

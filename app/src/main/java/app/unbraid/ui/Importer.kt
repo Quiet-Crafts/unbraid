@@ -58,7 +58,7 @@ private const val CAP = 64 * 1024
 private const val ONE_SERVER = "Use one link or config to restore this server."
 internal const val CONFIG_FORMATS = "WireGuard or AmneziaWG (.conf) · Amnezia key (.vpn) · OpenVPN (.ovpn)"
 internal const val SERVER_INPUT = "Server link or QR code"
-internal const val SERVER_FORMATS = "VLESS, Trojan, VMess, Shadowsocks, Hysteria2, TUIC v5 or AnyTLS links · HTTPS subscription · WireGuard or AmneziaWG config · Amnezia key"
+internal const val SERVER_FORMATS = "VLESS, Trojan, VMess, Shadowsocks (including ShadowTLS v3), Hysteria2, TUIC v5 or AnyTLS links · HTTPS subscription · WireGuard or AmneziaWG config · Amnezia key"
 
 private val RelayProfile.address get() = if (ports == null) "$server · port $port" else "$server · ports $ports"
 
@@ -172,6 +172,7 @@ class ImportDraft {
 
     /** Compare only the server details a backup keeps. The name is editable and starts out as the old one. */
     internal fun accepts(saved: OwnServer?, next: OwnServer, loss: String? = null): Boolean {
+        require(saved?.ss?.shadowTls != true || next.ss?.shadow != null) { "Use this server's Shadowsocks link with ShadowTLS v3" }
         val change = when {
             saved?.wg != null && next.wg != null -> {
                 val old = saved.wg
@@ -546,6 +547,7 @@ class Importer(
             SecureWindow()
             Prompt("Shadowsocks link", importLabel(), { importSs(link) }, { dismiss() }, enabled = link.isNotBlank(), danger = draft.warning != null, secure = true) {
                 Problems()
+                if (link.contains("shadow-tls=", true)) Text("ShadowTLS v3 carries TCP only. Calls and other UDP traffic are blocked.", style = Type.caption)
                 DialogField(link, { draft.link = it; draft.clip = null; draft.error = null; draft.warning = null }, "Link", "ss://…", secret = true)
                 DialogField(draft.name, { draft.name = it; draft.error = null }, "Name (optional)", "e.g. Outline")
             }

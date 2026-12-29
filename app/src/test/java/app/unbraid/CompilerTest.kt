@@ -1849,6 +1849,35 @@ class CompilerTest {
     private fun ssSetup(p: SsProfile, prefs: Prefs = Prefs(lan = false)) = Setup(routes = listOf(Route("s", ss = p)), defaultRoute = "s", home = Home(), prefs = prefs)
     private fun ssCompile(p: SsProfile, prefs: Prefs = Prefs(lan = false)) = compile(ssSetup(p, prefs), links = mapOf("s" to SsLink(sv("s"), p)))
 
+    @Test fun shadowTlsOnlyDialsTheServerAndNeverCarriesUdp() {
+        val shadow = app.unbraid.data.ShadowTls("cover.example", "outer", "firefox")
+        val p = ssPlain.copy(server = "server.example", plugin = "shadow-tls", shadow = shadow)
+        val c = ssCompile(p)
+        val out = c["outbounds"]!!.jsonArray.map { it.jsonObject }
+        val outer = out.single { it.str("type") == "shadowtls" }
+        val inner = out.single { it.str("type") == "shadowsocks" }
+        assertEquals("shadow-r-s", outer.str("tag"))
+        assertEquals("3", outer.str("version"))
+        assertEquals("outer", outer.str("password"))
+        assertEquals(serverResolver, outer["domain_resolver"])
+        assertEquals(Json.parseToJsonElement("""{"enabled":true,"server_name":"cover.example","utls":{"enabled":true,"fingerprint":"firefox"}}"""), outer["tls"])
+        assertEquals("r-s", inner.str("tag"))
+        assertEquals("shadow-r-s", inner.str("detour"))
+        assertEquals(ssPlain.password, inner.str("password"))
+        assertFalse("plugin" in inner || "domain_resolver" in inner)
+        assertEquals(setOf("r-s"), Compiler.tcpOnly(c.toString()))
+        assertEquals("tcp", c.dnsServer("dns-r-s").str("type"))
+        assertTrue(c.rules().any { it.refuses() && it.str("network") == "udp" && "package_name" !in it && "user_id" !in it })
+        val s = ssSetup(p).copy(defaultRoute = DIRECT, sites = mapOf("example.com" to "s"), apps = mapOf("com.example" to "s"))
+        val rules = compile(s, links = mapOf("s" to SsLink(sv("s"), p))).rules().filter { it.refuses() && it.str("network") == "udp" }
+        assertTrue(rules.any { "package_name" in it })
+        assertTrue(rules.any { "domain" in it })
+        assertNotNull(s.viaProblem(Route("other", via = "s")))
+        fun key(q: SsProfile) = Compiler.linkKey(Route("s", ss = q), SsLink(sv("s"), q))
+        assertNotEquals(key(p), key(p.copy(shadow = shadow.copy(password = "another"))))
+        assertNotEquals(key(p), key(p.copy(shadow = shadow.copy(fingerprint = "chrome"))))
+    }
+
     /** A plugin carries TCP only, so lookups go over TCP through the route and no UDP is handed to the server past the plugin. */
     @Test fun shadowsocksRouteWithAPluginResolvesOverTcp() = listOf("obfs-local" to "obfs=http;obfs-host=a.example", "v2ray-plugin" to "tls;host=a.example").forEach { (plugin, opts) ->
         val p = ssPlain.copy(plugin = plugin, pluginOpts = opts)

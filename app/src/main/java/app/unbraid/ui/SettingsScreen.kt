@@ -1450,11 +1450,11 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 d.startsWith("server:") -> setup.servers.firstOrNull { it.id == arg }?.let { s ->
                     var name by retain(s.id) { mutableStateOf(s.name) } // may hold a password pasted by mistake: never in saved state
                     var junk by rememberSaveable(s.id) { mutableStateOf(s.junkPackets) }
-                    var fp by rememberSaveable(s.id) { mutableStateOf(s.relay?.fingerprint) }
+                    var fp by rememberSaveable(s.id) { mutableStateOf(s.relay?.fingerprint ?: s.ss?.shadow?.fingerprint) }
                     var split by rememberSaveable(s.id) { mutableStateOf(s.relay?.split) }
                     var mux by rememberSaveable(s.id) { mutableStateOf(s.relay?.mux ?: s.ss?.mux) }
                     val relay = s.relay?.let { it.withFingerprint(fp ?: it.fingerprint).copy(split = split, mux = mux) }
-                    val ss = s.ss?.copy(mux = mux)
+                    val ss = s.ss?.let { p -> p.copy(mux = mux, shadow = p.shadow?.let { it.copy(fingerprint = fp ?: it.fingerprint) }) }
                     var showQr by remember(s.id) { mutableStateOf(false) }
                     val used = setup.routes.count { it.own == s.id || it.spare == s.id }
                     if (showQr) ServerQrSheet(s.copy(relay = relay)) { showQr = false }
@@ -1478,6 +1478,11 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                                 if (remember(s) { Manual.canSplit(relay) }) {
                                     LinkChoice("Split the first packet", split.orEmpty(), listOf("", "record_fragment", "fragment")) { split = it.ifEmpty { null } }
                                 }
+                            }
+                            ss?.shadow?.let {
+                                Text("ShadowTLS v3 carries TCP only.", style = Type.caption)
+                                LinkChoice("Browser fingerprint", it.fingerprint, Manual.SHADOW_FINGERPRINTS) { fp = it }
+                                if (it.fingerprint != "unsafe") Text("Set this fingerprint separately on the phone that scans the QR code.", style = Type.caption)
                             }
                             if (ss != null || relay?.canMux == true) {
                                 LinkChoice("Multiplex", mux.orEmpty(), listOf("") + Manual.MUXES) { mux = it.ifEmpty { null } }

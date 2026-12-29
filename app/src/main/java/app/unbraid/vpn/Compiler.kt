@@ -454,7 +454,8 @@ object Compiler {
         }
         // A route on its OpenVPN server's pushed DNS asks that tunnel's one DNS server (the engine allows one per tunnel).
         val ovpnDns = { id: String -> i.links[id] is OvpnLink && s.route(id)?.let(pushedDns) == true }
-        // A Shadowsocks plugin (obfs-local, v2ray-plugin) carries TCP only: the engine sends UDP straight to the server,
+        fun shadow(id: String) = (i.links[id] as? SsLink)?.profile?.shadowTls == true
+        // A Shadowsocks plugin carries TCP only: the engine sends UDP straight to the server,
         // past the plugin, where a server behind one often doesn't answer. Such routes look names up over TCP and carry no UDP.
         val tcpOnly = { id: String ->
             i.links[id] is Socks5Link && i.socksBridges[id]?.allowUdp != true ||
@@ -918,7 +919,11 @@ object Compiler {
                     add(Manual.relayOutbound(tag(r.id), it.profile).resolveServer())
                 } }
                 active.filter { shared[it.id] == "r-${it.id}" }.forEach { r -> (i.links[r.id] as? SsLink)?.let {
-                    add(Manual.ssOutbound(tag(r.id), it.profile).resolveServer().let { o -> if (tcpOnly(r.id)) JsonObject(o + ("network" to JsonPrimitive("tcp"))) else o })
+                    val out = Manual.ssOutbound(tag(r.id), it.profile)
+                    if (it.profile.shadowTls) {
+                        add(Manual.shadowOutbound(tag(r.id), it.profile).resolveServer())
+                        add(out)
+                    } else add(out.resolveServer().let { o -> if (tcpOnly(r.id)) JsonObject(o + ("network" to JsonPrimitive("tcp"))) else o })
                 } }
                 active.forEach { r ->
                     if (i.links[r.id] is Socks5Link) i.socksBridges.getValue(r.id).let { bridge ->
@@ -1075,7 +1080,7 @@ object Compiler {
                             signIn(id).forEach { add(obj("package_name" to p, it, "outbound" to "direct")) }
                             add(obj("package_name" to p, "action" to "reject", "no_drop" to true)); continue
                         }
-                        if (i.links[id] is Socks5Link && tcpOnly(id))
+                        if (shadow(id) || i.links[id] is Socks5Link && tcpOnly(id))
                             add(obj("package_name" to p, "network" to "udp", "action" to "reject", "no_drop" to true))
                         // Before its exit's DNS, which an exit node not yet signed in can't answer; Direct resolves locally.
                         login(id).forEach { add(obj("package_name" to p, it, "outbound" to "direct")) }
@@ -1112,7 +1117,7 @@ object Compiler {
                     byWifi(obj("action" to "resolve", "server" to defaultDns), defaultDns).forEach { add(it) }
                     network.forEach { add(it) }
                     // A proxy carries no ping, and no UDP unless it is allowed. After the LAN and home rules, names resolved.
-                    if (socksDefault) {
+                    if (socksDefault || shadow(s.defaultRoute)) {
                         add(obj("network" to "icmp", "action" to "reject"))
                         if (tcpOnly(s.defaultRoute)) add(obj("network" to "udp", "action" to "reject", "no_drop" to true))
                     }
@@ -1481,7 +1486,8 @@ object Compiler {
         // Same remotes but another protocol, CA or login is another tunnel: compare the whole profile.
         is OvpnLink -> listOf("ovpn", sha(l.profile.config), l.profile.username, sha(l.profile.password))
         // Include the plugin, its options and multiplex without the display name or route tag.
-        is SsLink -> listOf("ss", sha(Manual.ssOutbound("", l.profile).toString()))
+        is SsLink -> listOfNotNull("ss", sha(Manual.ssOutbound("", l.profile).toString()),
+            if (l.profile.shadowTls) sha(Manual.shadowOutbound("", l.profile).toString()) else null)
         // Every transport and TLS setting, without the display name or route tag.
         is RelayLink -> listOf("relay", relayKey(l.profile))
         is Socks5Link -> listOf("socks5", r.id)

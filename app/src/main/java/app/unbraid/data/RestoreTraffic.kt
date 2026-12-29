@@ -326,7 +326,10 @@ object RestoreTraffic {
     private fun standIn(r: Route, n: Int): Link {
         val key = { salt: String -> Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest((salt + r.id).toByteArray())) }
         val host = "198.51.100.${n % 250 + 1}"
-        r.ss?.let { return SsLink(Server(r.name, host, host, "", 0), it.copy(server = host, password = key("password"))) }
+        r.ss?.let {
+            val shadow = if (it.shadowTls) ShadowTls("server.example", key("shadow")) else null
+            return SsLink(Server(r.name, host, host, "", 0), it.copy(server = host, password = key("password"), shadow = shadow))
+        }
         val peer = WgPeer(r.name, key("private"), listOf("10.5.0.2/32"), key("public"), null, "$host:51820", listOf("0.0.0.0/0"))
         return WgLink(Server(r.name, host, host, peer.publicKey, 0), peer)
     }
@@ -988,7 +991,7 @@ object RestoreTraffic {
                     .map { "${it.str("server")}:${it["server_port"]}/${it.str("network")}" }
             }.orEmpty()
             val host = wg?.endpoint?.substringBeforeLast(':')?.trim('[', ']') ?: relay?.server ?: ss?.server ?: socks5?.host ?: remotes.firstOrNull()?.let(::hostOf)
-            return Exit(key, name, host, remotes.map { it.lowercase() }, wg?.publicKey ?: relay?.let(::linkIdentity) ?: socks5?.let { "${it.packageName}/${it.identity}" }, wg?.dns.orEmpty(),
+            return Exit(key, name, host, remotes.map { it.lowercase() }, wg?.publicKey ?: relay?.let(::linkIdentity) ?: ss?.shadow?.host ?: socks5?.let { "${it.packageName}/${it.identity}" }, wg?.dns.orEmpty(),
                 endpoint?.obj("tls")?.let(::openVpnTrust), wg?.protocol, relay?.let(Compiler::relayKey) ?: ss?.copy(name = ""))
         }
         return s.servers.filter { !it.keyless }.map { exit("s:" + it.id, it.name, it.wg, it.ovpn, it.ss, it.socks5, it.relay) } +

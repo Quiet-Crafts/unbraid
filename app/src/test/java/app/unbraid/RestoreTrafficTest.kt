@@ -1236,6 +1236,14 @@ class RestoreTrafficTest {
     }
 
     /** A Shadowsocks route waiting for its config keeps its plugin's limit: UDP stays refused once the config is added. */
+    @Test fun aWaitingShadowTlsRouteStillRefusesUdp() {
+        val p = SsProfile("Box", "server.example", 443, "aes-128-gcm", "", "shadow-tls")
+        val waiting = Setup(servers = listOf(OwnServer("s", ss = p, keyless = true)),
+            routes = listOf(Route("r", own = "s", ss = p, keyless = true)), defaultRoute = "r")
+        val config = RestoreTraffic.compile(waiting, { emptySet() }, given = true)!!
+        assertEquals(RestoreTraffic.TCP_ONLY, RestoreTraffic.connect(config, setOf(OTHER), null, net = "udp")!!.exit)
+    }
+
     @Test fun aWaitingShadowsocksRouteKeepsItsPluginsLimit() {
         val ss = Manual.parseSs("ss://chacha20-ietf-poly1305:secret@203.0.113.30:8388/?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dexample.com", "Obfs")
         val here = base.copy(routes = base.routes + Route("x", ss = ss, own = "sx"), servers = base.servers + OwnServer("sx", ss = ss), defaultRoute = "x")

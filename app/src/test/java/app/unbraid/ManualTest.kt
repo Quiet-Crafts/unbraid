@@ -534,6 +534,29 @@ class ManualTest {
             "Expected a VLESS, Trojan, VMess, Hysteria2, TUIC v5 or AnyTLS link", null), rows.map { it.problem })
     }
 
+    @Test fun shadowrocketCarriesTwoLoginsInOneShadowsocksLink() {
+        fun encode(s: String) = Base64.getEncoder().encodeToString(s.toByteArray())
+        val account = "2022-blake3-aes-128-gcm:AAECAwQFBgcICQoLDA0ODw==@server.example:443"
+        val json = """{"version":"3","host":"cover.example","password":"cover:pass"}"""
+        val prefix = "ss://${encode(account)}?shadow-tls="
+        val link = prefix + encode(json)
+        val p = shadowsocks("$link#Home")
+        assertEquals(link, Manual.ssLink(p))
+        assertEquals("Home", p.label)
+        assertEquals("cover.example", p.shadow!!.host)
+        assertEquals("Shadowsocks", Manual.parseSs("$link#cover%3Apass").label)
+        val other = prefix + encode(json.replace("cover:pass", "other"))
+        assertEquals(listOf(null, "Same as line 1", null), Manual.parseServers("$link\n$link\n$other", emptyList()).map { it.problem })
+        for (invalid in listOf(json.replace("\"3\"", "2"), json.replace("cover.example", "192.0.2.1"),
+            json.replace("cover:pass", ""), json.replace("{", "{\"host\":\"other.example\","), json.replace("{", "{\"insecure\":true,"), "{")) {
+            val why = runCatching { Manual.parseSs(prefix + encode(invalid)) }.exceptionOrNull()!!.message!!
+            assertTrue("ShadowTLS" in why)
+            assertFalse("cover:pass" in why)
+        }
+        rejects("shadow-tls") { Manual.parseSs("$link&plugin=obfs-local") }
+        rejects("ShadowTLS") { Manual.parseSs(prefix) }
+    }
+
     @Test fun shadowsocksLinksInAListReadLikeTheOthers() {
         val ss = "ss://aes-256-gcm:pw@a.example:443"
         val saved = OwnServer("s", ss = Manual.parseSs("ss://aes-256-gcm:pw@b.example:443#Old"))
