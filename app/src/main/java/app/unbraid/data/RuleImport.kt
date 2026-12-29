@@ -484,8 +484,9 @@ object RuleImport {
         if ("outboundtag" in lower || "balancertag" in lower) return xray(JsonArray(listOf(o)), "Xray")
         val items = o["rules"]?.array() ?: throw IllegalArgumentException(EMPTY)
         if ("version" in o) throw IllegalArgumentException("This is a destination list. Open it as a list and choose a route.")
-        if (items.any { "list_order" in it.obj() || "outbound" in it.obj() || "1" in it.obj() }) return hiddify(o)
-        return xray(items, "Xray", o)
+        // A single Hiddify proxy rule can omit both zero-valued fields (outbound and list_order).
+        val hasTag = items.any { item -> item.obj().keys.any { it.equals("outboundTag", true) || it.equals("balancerTag", true) } }
+        return if (hasTag) xray(items, "Xray", o) else hiddify(o)
     }
 
     fun list(text: String): Terms {

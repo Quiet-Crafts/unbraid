@@ -48,6 +48,9 @@ class RuleImportLinkTest {
     }
 
     @Test fun namedHiddifyConditionsStayAttached() {
+        val proxy = RuleImport.read("""{"rules":[{"enabled":true,"domain":"example.org"}]}""").rows.single()
+        assertEquals(Act.PROXY, proxy.act)
+        assertEquals(setOf("example.org"), proxy.terms.exact)
         val file = """{"rules":[
             {"name":"builtin:bypassLan","enabled":true},
             {"outbound":"direct_with_fragment","domain":"example.org"},
