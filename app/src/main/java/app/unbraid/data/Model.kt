@@ -465,6 +465,8 @@ data class OwnServer(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val wgIdentity: WgIdentity? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val socks5: Socks5Profile? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val relay: RelayProfile? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val sub: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val panel: PanelLink? = null,
 ) {
     val name get() = wg?.label ?: ovpn?.label ?: ss?.label ?: relay?.label ?: socks5?.label.orEmpty()
     val kind get() = when { wg != null -> wg.protocol; ovpn != null -> "OpenVPN"; socks5 != null -> "SOCKS5"; relay != null -> relay.kind; ss?.shadowTls == true -> "Shadowsocks · ShadowTLS v3"; else -> "Shadowsocks" }
@@ -634,6 +636,7 @@ data class Setup(
     /** Choices of waiting apps a later restore kept ([restoredFrom]), app → route → deadline: each until its own instead of [waitingUntil]. */
     val waitingEach: Map<String, Map<String, Long>> = emptyMap(),
     val waitOverrides: Map<String, Long> = emptyMap(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val subscriptions: List<Subscription> = emptyList(),
     /** Routes without apps connected only for a combined speed test; never saved. */
     @kotlinx.serialization.Transient val testing: Set<String> = emptySet(),
 ) {
@@ -809,9 +812,13 @@ data class Setup(
     fun tidy(gone: Set<String>): Setup {
         val ok = { id: String -> id !in gone }
         val whole = { p: Profile -> p.apps.values.all(ok) && p.added.all(ok) && p.sites.values.all(ok) }
-        if (gone.isEmpty() || whole(live) && profiles.all(whole)) return this
+        if (gone.isEmpty()) return this
+        val kept = if (subscriptions.none { it.via in gone }) this else copy(subscriptions = subscriptions.map {
+            if (it.via in gone) it.copy(via = null, auto = false) else it
+        })
+        if (whole(live) && profiles.all(whole)) return kept
         val mend = { p: Profile -> p.copy(apps = p.apps.filterValues(ok), added = p.added.filter(ok), sites = p.sites.filterValues(ok)) }
-        return routedAs(mend(live)).copy(profiles = profiles.map(mend))
+        return kept.routedAs(mend(live)).copy(profiles = profiles.map(mend))
     }
 
     /** The default of the setup in use names no route (damaged or older settings): the engine refuses to connect until another is chosen. */
@@ -850,7 +857,7 @@ data class Setup(
     val untouched get() = pristine && Setup().let { routes == it.routes && defaultRoute == it.defaultRoute } && apps.isEmpty() && sites.isEmpty() && profiles.isEmpty() && added.isEmpty()
 
     /** Nothing here for a restore to replace: [untouched], and no own server saved before a route was chosen. */
-    val nothingToReplace get() = untouched && servers.isEmpty()
+    val nothingToReplace get() = untouched && servers.isEmpty() && subscriptions.isEmpty()
 
     /**
      * This setup after a change from [old]: one that changes what the user sets up is no longer [pristine]. A saved
@@ -981,7 +988,7 @@ data class Setup(
      * server, drop the websites, and take a blocked app for one on a route that is gone.
      */
     val stamped get() = copy(version = when {
-        hasFormat20Links -> 20
+        hasFormat20Links || subscriptions.isNotEmpty() -> 20
         hasWholeEnding -> 18
         hasHysteriaOrAnyTls -> 17
         routes.any { it.spare != null } -> 16

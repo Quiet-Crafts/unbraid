@@ -855,6 +855,12 @@ object RestoreTraffic {
         if (current.routes.any { it.socks5 != null } || next.routes.any { it.socks5 != null }) {
             out += Note("This comparison treats proxy server routes as blocked because it cannot verify a running proxy app.")
         }
+        for (sub in next.subscriptions) {
+            val host = sub.host
+            if (host == null) out += Note("Enter the address for ${sub.name} again to refresh its servers.")
+            else out += Note("Servers in ${sub.name} refresh from $host. " + if (sub.auto)
+                "Daily refresh is on and can change where your traffic goes." else "Turning on daily refresh can change where your traffic goes.")
+        }
         if (next.servers.any { it.socks5?.needsConfirmation == true }) {
             out += Note("Restored proxy servers stay blocked until you confirm the proxy app on this phone.")
         }

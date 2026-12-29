@@ -193,9 +193,10 @@ class RedactTest {
 
     /** URL logins and tokens are still found after the scans were made linear. */
     @Test fun urlLoginsAndTokensStillHidden() {
-        assertEquals("proxy https://[hidden]@host.invalid/x", Redact.clean("proxy https://user:p@ss@host.invalid/x"))
+        assertEquals("proxy [hidden]", Redact.clean("proxy https://user:p@ss@host.invalid/x"))
         assertEquals("a://[hidden]@h b://[hidden]@h", Redact.clean("a://u:p1@h b://u:p2@h"))
-        assertEquals("https://host.invalid/x y@z", Redact.clean("https://host.invalid/x y@z"))
+        assertEquals("[hidden] y@z", Redact.clean("https://host.invalid/x y@z"))
+        assertEquals("GET [hidden] failed", Redact.clean("GET HTTPS://panel.invalid/secret-list?x=y failed"))
         assertEquals("Bearer [hidden]", Redact.clean("Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln"))
         assertEquals("[hidden] tail", Redact.clean("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln tail"))
     }

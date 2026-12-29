@@ -37,6 +37,9 @@ object Redact {
     /** A server link can carry keys in the query, path or label, even when there is no login part. */
     private val SERVER_LINK = Regex("""(?i)(?:vless|trojan|vmess|hysteria2|hy2|tuic|anytls|vpn|(?<!w)ss)://[^\r\n]*""")
 
+    // A subscription secret may be the entire path, with no named parameter.
+    private val HTTPS = Regex("""(?i)https://[^\s"'<>]+""")
+
     /** A TLS name mismatch quotes both the requested name and those on the certificate. */
     private val CERTIFICATE_NAMES = Regex("""x509: (?:certificate is valid for|cannot validate certificate for|certificate is not valid for any names, but wanted to match) [^\r\n]*""")
 
@@ -82,7 +85,7 @@ object Redact {
     private fun fragment(s: String) = mixed(s) || s.any(Char::isDigit) && ('+' in s || '/' in s)
 
     fun clean(s: String?): String {
-        var t = blocks((s ?: "").replace(SERVER_LINK, HIDDEN))
+        var t = blocks((s ?: "").replace(SERVER_LINK, HIDDEN).replace(HTTPS, HIDDEN))
         t = t.replace(CERTIFICATE_NAMES, "x509: certificate name mismatch")
         t = userinfo(t)
         t = named(t)

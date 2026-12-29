@@ -344,7 +344,7 @@ object Backup {
             waiting = emptySet(), waitingUntil = 0, waitingEach = emptyMap(), version = VERSION, testing = emptySet())
         if (keys) return if (c.routes.any { it.socks5 != null && c.servers.none { sv -> sv.id == it.own } }) linked(c, localOnly = true) else c
         val linked = linked(c)
-        return linked.copy(home = Home(), servers = linked.servers.map { it.withoutSecrets() }, routes = linked.routes.map { it.withoutSecrets() })
+        return linked.copy(home = Home(), subscriptions = linked.subscriptions.map { it.copy(url = null, auto = false) }, servers = linked.servers.map { it.withoutSecrets() }, routes = linked.routes.map { it.withoutSecrets() })
     }
 
     /** [s] with imported non-Tailscale routes tied to own servers (only SOCKS5 routes if [localOnly]). */
@@ -361,7 +361,7 @@ object Backup {
     }
 
     /** Whether [s] holds anything [contents] leaves out without keys: own servers, imported routes or a home peer. */
-    fun hasSecrets(s: Setup) = s.servers.isNotEmpty() || s.home.wg != null || s.routes.any { it.imported && !it.meshExit }
+    fun hasSecrets(s: Setup) = s.subscriptions.any { it.url != null } || s.servers.isNotEmpty() || s.home.wg != null || s.routes.any { it.imported && !it.meshExit }
 
     fun export(s: Setup, app: String, now: Long, keys: Boolean = true): ByteArray {
         val setup = contents(s, keys).stamped
@@ -399,6 +399,10 @@ object Backup {
         if (setup.anyPeer { it.isAmnezia }) need(setup.version >= 15, "AmneziaWG needs the newer setup format")
         if (!c.keys) need(!setup.anyPeer { it.amnezia.isNotEmpty() }, "a backup without keys holds AmneziaWG settings")
         if (setup.servers.any { it.junkPackets }) need(setup.version >= 14, "a server's Junk packets switch needs the newer setup format")
+        if (setup.subscriptions.isNotEmpty() || setup.servers.any { it.sub != null || it.panel != null }) {
+            need(setup.version >= 20, "subscriptions need the newer setup format")
+            need(c.keys || setup.subscriptions.none { it.url != null }, "a backup without keys holds a subscription address")
+        }
         if (setup.hasFormat20Links) need(setup.version >= 20, "server link settings need the newer setup format")
         if (setup.hasHysteriaOrAnyTls) need(setup.version >= 17, "Hysteria2 and AnyTLS need the newer setup format")
         if (setup.hasWholeEnding) need(setup.version >= 18, "a rule for a whole ending needs the newer setup format")
@@ -512,6 +516,9 @@ object Backup {
         need(s.routes.size <= MAX_EACH && s.servers.size <= MAX_EACH && s.favorites.size <= 2000 && s.profiles.size <= MAX_PROFILES, "it holds more than unbraid keeps")
         val routeIds = s.routes.mapTo(HashSet()) { it.id }
         val serverById = s.servers.associateBy { it.id }
+        need(s.subscriptions.size <= Subscriptions.MAX && s.subscriptions.distinctBy { it.id }.size == s.subscriptions.size &&
+            s.subscriptions.all { ID.matches(it.id) && (it.via == null || it.via in routeIds) && Subscriptions.valid(it) }, "a subscription is invalid")
+        need(s.servers.all { Subscriptions.valid(it, s.subscriptions) }, "a server has an invalid subscription")
         need(s.routes.all { ID.matches(it.id) && !builtIn(it.id) } && s.routes.map { it.id }.toSet().size == s.routes.size, "a route has a missing or repeated name")
         need(s.servers.all { ID.matches(it.id) } && s.servers.map { it.id }.toSet().size == s.servers.size, "an own server has a missing or repeated name")
         s.servers.forEach { sv ->
@@ -658,7 +665,7 @@ fun Setup.refilled(id: String, server: OwnServer, expectedProxy: OwnServer? = nu
             old.packageName == next.packageName && old.identity == next.identity && old.port == next.port &&
             old.username == next.username && old.password == next.password)
     }
-    val sv = server.copy(id = id, keyless = false, socks5 = proxy, junkPackets = server.plainWireGuard && saved.junkPackets)
+    val sv = server.copy(id = id, keyless = false, sub = saved.sub, panel = saved.panel, socks5 = proxy, junkPackets = server.plainWireGuard && saved.junkPackets)
     return copy(servers = servers.map { if (it.id == id) sv else it },
         routes = routes.map { r -> if (r.own != id) r else r.copy(wg = sv.wg, ovpn = sv.ovpn, ss = sv.ss, relay = sv.relay, socks5 = sv.socks5, keyless = false) })
 }
@@ -854,10 +861,16 @@ private fun Setup.mergeBackup(source: Setup, keepAs: String?, now: Long, keys: B
     // A kept route's Via entry is kept with it, entries first: a Via route then points at the entry's id as kept.
     val used = (setOf(defaultRoute) + apps.values + sites.values + listed).mapNotNull(::route)
         .let { u -> (u + u.mapNotNull { route(it.via) }).distinct().sortedBy { it.via != null } }
+    val subIds = r.subscriptions.mapTo(mutableSetOf()) { it.id }
+    val subs = subscriptions.associateWith { sub ->
+        (if (sub.id in subIds && sub !in r.subscriptions) fresh("sub", subIds) else sub.id).also { subIds += it }
+    }
+    if (subIds.size > Subscriptions.MAX) return null
     val serverIds = r.servers.map { it.id }.toMutableSet()
     val sv = HashMap<String, String>()
     // Every own server here stays, one no route uses too: keeping replaces only profiles, favourites and settings.
-    val addServers = servers.mapNotNull { s ->
+    val addServers = servers.mapNotNull { old ->
+        val s = if (old.sub == null) old else old.copy(sub = subs.entries.first { it.key.id == old.sub }.value)
         val there = r.servers.firstOrNull { it.id == s.id }
         val id = if (there == null) s.id else if (there == s) { sv[s.id] = s.id; return@mapNotNull null } else fresh("s", serverIds)
         sv[s.id] = id; serverIds += id; s.copy(id = id)
@@ -888,7 +901,10 @@ private fun Setup.mergeBackup(source: Setup, keepAs: String?, now: Long, keys: B
     val kept = Profile(name, if (ok(defaultRoute) && defaultRoute.isNotEmpty()) m(defaultRoute) else "", apps.mapValues { m(it.value) }, listed.filter(ok).map(m), sites.mapValues { m(it.value) }, appSigners.filterKeys { it in apps })
     // The old profile keeps its own cutoff even when the new backup names the same package, route and signer.
     val prior = PendingProfile(kept, pending(live).due.filterKeys { it in apps })
-    val merged = r.copy(routes = r.routes + addRoutes, servers = r.servers + addServers)
+    val keptSubs = subs.mapNotNull { (sub, id) ->
+        if (sub in r.subscriptions) null else sub.via?.let(rt::get).let { via -> sub.copy(id = id, via = via, auto = sub.auto && via != null) }
+    }
+    val merged = r.copy(routes = r.routes + addRoutes, servers = r.servers + addServers, subscriptions = r.subscriptions + keptSubs)
         .withWaits(r.pending(r.live), r.profiles.map(r::pending) + prior)
     // Kept, it must still fit a backup with keys: large OpenVPN configs of both setups together could pass the counts but not the size.
     if (runCatching { Backup.export(merged, "", now, true).size + 1024 > Backup.MAX }.getOrDefault(false)) return null

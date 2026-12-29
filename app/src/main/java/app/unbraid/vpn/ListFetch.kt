@@ -17,7 +17,7 @@ internal object ListFetch {
     private val validator = Regex("(?:W/)?\"[!#-~]*\"")
 
     /** A null body means the saved copy still matches. */
-    class Download(val body: ByteArray?, val etag: String?)
+    class Download(val body: ByteArray?, val etag: String?, val title: String? = null, val userInfo: String? = null)
 
     private fun tag(route: String): String? {
         val state = UnbraidVpn.state.value
@@ -31,8 +31,8 @@ internal object ListFetch {
     /** Routes sharing a tunnel also share the first route's probe resolver. */
     fun resolver(route: String): String? = tag(route)?.let { UnbraidVpn.tunnelDns[it] }
 
-    suspend fun get(route: String, url: String, etag: String? = null): Download {
-        val request = Request(url, etag)
+    suspend fun get(route: String, url: String, etag: String? = null, limit: Int = LIMIT): Download {
+        val request = Request(url, etag, limit.coerceAtMost(LIMIT))
         return withTimeoutOrNull(30_000) {
             Probe.cancellable { raw ->
                 // Read the tag and credentials from the same engine. Release the lock before connecting.
@@ -45,7 +45,7 @@ internal object ListFetch {
         } ?: error("The download took over 30 seconds. Try another route.")
     }
 
-    internal class Request(url: String, private val etag: String?) {
+    internal class Request(url: String, private val etag: String?, private val limit: Int = LIMIT) {
         private val host: String
         private val port: Int
         val text: String
@@ -94,27 +94,27 @@ internal object ListFetch {
             val transfer = field("transfer-encoding")
             if (field("content-encoding")?.equals("identity", true) == false) incomplete()
             val body = when {
-                transfer.equals("chunked", true) && length == null -> chunks(input)
+                transfer.equals("chunked", true) && length == null -> chunks(input, limit)
                 transfer == null && length != null && length.all { it in '0'..'9' } -> {
                     val n = length.toLongOrNull() ?: incomplete()
-                    if (n > LIMIT) throw IOException(SMALLER)
+                    if (n > limit) throw IOException(SMALLER)
                     input.readNBytes(n.toInt()).also { if (it.size != n.toInt()) incomplete() }
                 }
                 else -> incomplete()
             }
-            return Download(body, next)
+            return Download(body, next, fields["profile-title"]?.singleOrNull(), fields["subscription-userinfo"]?.singleOrNull())
         }
     }
 
     /** Only the empty line after the last chunk's trailers completes a chunked body. */
-    private fun chunks(input: InputStream): ByteArray {
+    private fun chunks(input: InputStream, limit: Int): ByteArray {
         val body = ByteArrayOutputStream()
         val buffer = ByteArray(8192)
         while (true) {
             val digits = line(input).substringBefore(';').trimEnd()
             if (digits.any { it !in "0123456789abcdefABCDEF" }) incomplete()
             var left = digits.toLongOrNull(16) ?: incomplete()
-            if (left > LIMIT - body.size()) throw IOException(SMALLER)
+            if (left > limit - body.size()) throw IOException(SMALLER)
             if (left == 0L) {
                 var trailers = 0
                 while (true) {

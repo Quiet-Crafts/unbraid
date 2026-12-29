@@ -2,6 +2,7 @@ package app.unbraid.data
 
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.Fail
+import app.unbraid.vpn.ListFetch
 import app.unbraid.vpn.Redact
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -969,7 +970,7 @@ object Manual {
         return OwnServer("", relay = parseRelay(text))
     }
 
-    internal class ServerLine(val number: Int, val server: OwnServer?, val problem: String? = null)
+    internal class ServerLine(val number: Int, val server: OwnServer?, val problem: String? = null, val panelName: String = server?.name.orEmpty())
 
     internal fun relayKeys(saved: List<OwnServer>) = saved.mapNotNullTo(mutableSetOf()) { if (it.keyless) null else linkKey(it) }
 
@@ -992,7 +993,7 @@ object Manual {
     }
 
     /** One request, without the provider client's retry. Closing the prompt stops a blocked read too. */
-    private suspend fun readSubscription(address: URI) = suspendCancellableCoroutine<ByteArray> { reply ->
+    private suspend fun readSubscription(address: URI) = suspendCancellableCoroutine<ListFetch.Download> { reply ->
         val io = Dispatchers.IO.asExecutor()
         io.execute {
             reply.resumeWith(runCatching {
@@ -1008,20 +1009,30 @@ object Manual {
                     reply.context.ensureActive()
                     val code = c.responseCode
                     if (code != 200) throw Http.Status(code, "HTTP $code")
-                    c.inputStream.use { it.readNBytes(MAX_LIST + 1) }
+                    val bytes = c.inputStream.use { it.readNBytes(MAX_LIST + 1) }
+                    require(c.contentLengthLong < 0 || bytes.size.toLong() == c.contentLengthLong)
+                    ListFetch.Download(bytes, null, c.getHeaderField("profile-title"), c.getHeaderField("subscription-userinfo"))
                 } finally { c.disconnect() }
             })
         }
     }
 
     /** [limit] is for the whole reply: a server that keeps sending a little never runs into the read timeout. */
-    internal suspend fun fetchSubscription(address: URI, saved: List<OwnServer>, limit: Long = 30_000): List<ServerLine> {
-        val bytes = try { withTimeoutOrNull(limit) { readSubscription(address) } ?: error("too slow") } catch (e: CancellationException) { throw e } catch (e: Http.Status) {
+    internal suspend fun fetchSubscription(address: URI, saved: List<OwnServer>, limit: Long = 30_000, via: String? = null): Subscriptions.ListRead {
+        val reply = try {
+            withTimeoutOrNull(limit) {
+                if (via == null) readSubscription(address) else ListFetch.get(via, address.toASCIIString().substringBefore('#'), limit = MAX_LIST)
+            } ?: error("too slow")
+        } catch (e: CancellationException) { throw e } catch (e: Http.Status) {
             throw Fail(if (e.code in 300..399) "This address redirects. Use the final HTTPS address."
                 else "Couldn't get the server list (error ${e.code}).")
         } catch (_: Exception) { throw Fail("Check the address and connection.") }
+        val bytes = reply.body ?: throw Fail("Check the subscription address.")
         require(bytes.size <= MAX_LIST) { "The server list is too large." }
-        return parseServers(bytes.toString(Charsets.UTF_8), saved, subscription = true)
+        val text = runCatching { bytes.decodeToString(throwOnInvalidSequence = true) }.getOrNull()
+            ?: throw Fail("Check that the subscription supplies a list of links.")
+        val lines = parseServers(text, saved, subscription = true)
+        return Subscriptions.ListRead(lines, Subscriptions.title(reply.title), Subscriptions.usage(reply.userInfo), System.currentTimeMillis())
     }
 
     /** The links in [text], which may be one Base64 text. */
@@ -1044,7 +1055,7 @@ object Manual {
         if (subscription) {
             require(lines.isNotEmpty()) { "The server list is empty." }
             val link = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
-            require(lines.all { link.containsMatchIn(it.value.trimStart()) }) {
+            require(lines.none { it.value.trimStart().startsWith('<') } && lines.any { link.containsMatchIn(it.value.trimStart()) }) {
                 "Expected a list of server links, one per line or in Base64."
             }
         } else if (lines.size <= 1) return listOf(ServerLine(1, parseServer(input)))
@@ -1057,6 +1068,7 @@ object Manual {
             val s = try { parseLine(line) } catch (e: IllegalArgumentException) {
                 return@map ServerLine(number, null, Redact.message(e, "Couldn't read that server link"))
             }
+            if (subscription && "://" in s.name) return@map ServerLine(number, null, "Use a server name without a link.")
             val key = linkKey(s)!!
             val previous = seen.putIfAbsent(key, number)
             val problem = when {
@@ -1071,7 +1083,7 @@ object Manual {
                 val suffix = " ${n++}"
                 name = fitName(s.name, 256 - suffix.length).takeGraphemes(40 - suffix.length).trimEnd() + suffix
             }
-            ServerLine(number, s.copy(relay = s.relay?.copy(name = name), ss = s.ss?.copy(name = name)), problem)
+            ServerLine(number, s.copy(relay = s.relay?.copy(name = name), ss = s.ss?.copy(name = name)), problem, s.name)
         }
     }
 
