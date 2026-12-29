@@ -143,7 +143,7 @@ object RuleImport {
         it.value()
     }
 
-    private class Limits {
+    internal class Limits {
         private var entries = 0
         private var patterns = 0
 
@@ -163,7 +163,7 @@ object RuleImport {
             ?: unsupported("A website name is invalid. Use a name such as example.org.")
     }
 
-    private class Match(val limits: Limits) {
+    internal class Match(val limits: Limits) {
         private val exact = linkedSetOf<String>()
         private val suffix = linkedSetOf<String>()
         private val under = linkedSetOf<String>()
@@ -211,6 +211,10 @@ object RuleImport {
             if (!WgConf.ipv6(value.substringBefore('/')) || bits.toIntOrNull()?.takeIf { it in 0..128 }?.toString() != bits) {
                 unsupported("Check the IPv6 address or prefix, such as 2001:db8::/32.")
             }
+            ipv6()
+        }
+
+        fun ipv6() {
             limits.entry()
             ip6++
         }
@@ -218,7 +222,10 @@ object RuleImport {
         fun ref(kind: Ref.Kind, name: String, url: String? = null) {
             limits.entry()
             if (name.isBlank() || name.startsWith('!')) unsupported("Choose a named list without exclusions.")
-            if (kind != Ref.Kind.URL && '@' in name) unsupported("This category filters entries by attribute. Choose an expanded list.")
+            if (kind != Ref.Kind.URL && '@' in name &&
+                (kind != Ref.Kind.SITE || name.startsWith('@') || name.endsWith('@') || name.count { it == '@' } > 1)) {
+                unsupported("Choose a site category with just one attribute.")
+            }
             refs += Ref(kind, name, url)
         }
 

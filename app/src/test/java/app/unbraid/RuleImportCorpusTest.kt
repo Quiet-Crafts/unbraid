@@ -53,10 +53,10 @@ class RuleImportCorpusTest {
         assertEquals(Act.DIRECT, policy.final)
         assertEquals(21, policy.rows.size)
         val refs = policy.rows.flatMap { it.refs }
-        // Three of 15 site categories have attribute filters. The provider and port rule are also unavailable.
-        assertEquals(15 - 3, refs.count { it.kind == Ref.Kind.SITE })
+        assertEquals(15, refs.count { it.kind == Ref.Kind.SITE })
+        assertEquals(3, refs.count { '@' in it.name })
         assertEquals(4, refs.count { it.kind == Ref.Kind.IP })
-        assertEquals(5, policy.rows.count { it.problem != null })
+        assertEquals(2, policy.rows.count { it.problem != null })
         assertEquals(2, policy.rows.count { it.lan })
     }
 
