@@ -1067,7 +1067,7 @@ data class Setup(
         if (routes.none { it.socks5 != null }) return true
         val proxies = routes.filter { it.socks5 != null }.mapTo(HashSet()) { it.id }
         return routes.none { it.via in proxies || it.socks5 != null && it.via != null } &&
-            (profiles + live).none { p -> p.sites.values.any(proxies::contains) || p.rules.any { it.to in proxies } }
+            (saved + live).none { p -> p.sites.values.any(proxies::contains) || p.rules.any { it.to in proxies } }
     }
 
     /** [provider]'s page setting [key], or its default. */

@@ -336,6 +336,8 @@ class ImportDraftTest {
         val travel = Profile("Travel", DIRECT, rules = listOf(rule.copy(on = false)))
         assertFalse(s.copy(profiles = listOf(travel)).allowsLocalProxy(route.id))
         assertTrue(s.copy(profiles = listOf(travel)).allowsLocalProxy(other.id))
+        // The profile in use counts as it is now, not as it was last saved.
+        assertTrue(s.copy(profile = "Travel", profiles = listOf(travel)).allowsLocalProxy(route.id))
         assertFalse(s.copy(routes = listOf(route.copy(via = other.id), other)).allowsLocalProxy(route.id))
         assertFalse(s.copy(routes = listOf(route, other.copy(via = route.id))).allowsLocalProxy(route.id))
     }
