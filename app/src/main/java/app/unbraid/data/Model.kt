@@ -128,7 +128,7 @@ data class TaildropPermission(val choice: Boolean, val generation: Long)
 /** What a Taildrop use may rely on: the saved choice, only while Reach your tailnet is on (an exit node alone never counts). */
 data class TaildropSnapshot(val allowed: Boolean, val generation: Long)
 
-internal val RELAY_KINDS = mapOf("vless" to "VLESS", "trojan" to "Trojan", "vmess" to "VMess", "hysteria2" to "Hysteria2", "anytls" to "AnyTLS")
+internal val RELAY_KINDS = mapOf("vless" to "VLESS", "trojan" to "Trojan", "vmess" to "VMess", "hysteria2" to "Hysteria2", "anytls" to "AnyTLS", "tuic" to "TUIC")
 private val FORMAT_17_LINKS = setOf("hysteria2", "anytls")
 
 /** A server link. Its name and protocol are all a backup without keys keeps. */
@@ -148,9 +148,11 @@ data class RelayProfile(
         else -> copy(options = options + ("fp" to fp))
     }
     val kind get() = RELAY_KINDS[protocol] ?: "Server link"
-    val code get() = when (protocol) { "trojan" -> "TR"; "vmess" -> "VM"; "hysteria2" -> "HY"; "anytls" -> "AT"; else -> "VL" }
+    val code get() = when (protocol) { "trojan" -> "TR"; "vmess" -> "VM"; "hysteria2" -> "HY"; "anytls" -> "AT"; "tuic" -> "TU"; else -> "VL" }
     val portText get() = ports ?: port.toString()
-    val transport get() = if (protocol == "hysteria2") "QUIC" else when (options["type"]) {
+    val quic get() = protocol == "hysteria2" || protocol == "tuic"
+    internal val needs20 get() = protocol == "tuic" || split != null
+    val transport get() = if (quic) "QUIC" else when (options["type"]) {
         "http", "h2" -> "HTTP/2"
         "ws", "websocket" -> "WebSocket"
         "grpc" -> "gRPC"
@@ -558,7 +560,7 @@ fun String.takeGraphemes(n: Int): String = chars(this).let { b -> var end = 0; r
  * 16: a spare server, which older builds would drop.
  * 17: Hysteria2 and AnyTLS server links.
  * 18: a website rule for a single label ("com"), which older builds would call damaged.
- * 20: server link settings older builds would drop.
+ * 20: TUIC and server link settings older builds would drop.
  */
 const val VERSION = 20
 
@@ -988,7 +990,7 @@ data class Setup(
 
     internal val hasWholeEnding get() = (profiles + live).any { p -> p.sites.keys.any { '.' !in it } }
 
-    internal val hasFormat20Links get() = routes.any { it.relay?.split != null } || servers.any { it.relay?.split != null }
+    internal val hasFormat20Links get() = routes.any { it.relay?.needs20 == true } || servers.any { it.relay?.needs20 == true }
 
     internal val hasHysteriaOrAnyTls get() = routes.any { it.relay != null && it.relay.protocol in FORMAT_17_LINKS } ||
         servers.any { it.relay != null && it.relay.protocol in FORMAT_17_LINKS }

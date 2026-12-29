@@ -752,6 +752,23 @@ class BackupTest {
         }
     }
 
+    @Test fun tuicNeedsFormat20WithOrWithoutKeys() {
+        val id = "12345678-1234-4234-8234-1234567890ab"
+        val p = Manual.parseRelay("tuic://$id:private-pass@private.example:443?alpn=h3#Work")
+        val sv = OwnServer("s", relay = p)
+        val s = Setup(servers = listOf(sv), routes = listOf(Route("r", own = "s", relay = p)), defaultRoute = "r")
+        assertEquals(20, Setup(servers = listOf(sv)).stamped.version)
+        assertEquals(20, Setup(routes = s.routes).stamped.version)
+        assertEquals(p, Backup.read(Backup.export(s, "", 0)).setup.route("r")!!.relay)
+        val bytes = Backup.export(s, "", 0, keys = false)
+        assertFalse(id in String(bytes) || "private-pass" in String(bytes) || "private.example" in String(bytes))
+        val waiting = Backup.read(bytes).setup
+        assertEquals(20, waiting.stamped.version)
+        assertEquals(p.withoutSecrets(), waiting.route("r")!!.relay)
+        assertEquals(p, waiting.refilled("s", sv)!!.route("r")!!.relay)
+        assertEquals(Reason.Invalid, reason { Backup.read(String(bytes).replace("\"version\":20", "\"version\":19").toByteArray()) })
+    }
+
     @Test fun trojanBackupsKeepPasswordsOnlyWithKeys() {
         val p = Manual.parseRelay("trojan://private-pass@secret.example:443?type=grpc&serviceName=private-service#Home-PRIVATE-pass")
         assertEquals("Trojan", p.name)

@@ -619,9 +619,9 @@ object Manual {
         }
     }
 
-    /** What must never show in a server link's name. The user name before a password isn't a secret on its own. */
+    /** A TUIC UUID is a credential too, even without its password. */
     internal fun relaySecrets(credential: String, options: Map<String, String>) =
-        listOf(credential, linkPassword(credential), options["pbk"], options["sid"], options["obfs-password"])
+        listOf(credential, linkPassword(credential), credential.substringBefore(':', "").takeIf(UUID::matches), options["pbk"], options["sid"], options["obfs-password"])
 
     // Older backups may contain modes the picker has to block. Keep those servers readable.
     internal fun readSs(link: String, name: String): SsProfile {
@@ -747,7 +747,7 @@ object Manual {
     private val FINGERPRINTS = setOf("chrome", "firefox", "edge", "safari", "360", "qq", "ios", "android", "random", "randomized")
 
     /** Use the same restrictions as import, including ALPN, REALITY, ECH and explicit cipher suites. */
-    internal fun fingerprints(p: RelayProfile) = if (p.protocol == "hysteria2") emptyList() else
+    internal fun fingerprints(p: RelayProfile) = if (p.quic) emptyList() else
         (FINGERPRINTS + "unsafe").filter { fp -> runCatching { checkFingerprint(p.withFingerprint(fp)) }.isSuccess }
 
     // The pinned 360 preset has no key share. Keep older backups readable so the user can change it.
@@ -762,7 +762,7 @@ object Manual {
     private fun JsonObjectBuilder.splitHello(p: RelayProfile, sni: String) {
         val split = p.split ?: return
         require(split == "fragment" || split == "record_fragment") { "Choose TLS records or TCP packets" }
-        require(p.protocol != "hysteria2" && p.options["security"] != "reality" && ':' !in sni && Compiler.ipv4(sni) == null) {
+        require(!p.quic && p.options["security"] != "reality" && ':' !in sni && Compiler.ipv4(sni) == null) {
             "To split the first packet, use ordinary TLS with a server name"
         }
         put(split, true)
@@ -1012,7 +1012,7 @@ object Manual {
                 "ss" -> "Import this Shadowsocks link on its own"
                 "vpn" -> "Import this Amnezia key on its own"
                 "wireguard", "wg" -> "Import this server's .conf file"
-                else -> "Expected a VLESS, Trojan, VMess, Hysteria2 or AnyTLS link"
+                else -> "Expected a VLESS, Trojan, VMess, Hysteria2, TUIC v5 or AnyTLS link"
             }
         }
         val p = if (protocol == "vmess" && '@' !in body) vmessLink(body) else serverUri(protocol, body, text.substringAfter('#', ""))
@@ -1036,17 +1036,28 @@ object Manual {
         val server = endpoint.substringBeforeLast(':').removeSurrounding("[", "]")
         val port = endpoint.substringAfterLast(':').toInt()
         val credential = unpercent(address.substringBefore('@'))
-        val secret = if (tlsLink) linkPassword(credential) else credential
+        val secret = if (tlsLink || protocol == "tuic") linkPassword(credential) else credential
+        val uuid = credential.substringBefore(':').takeIf { protocol == "tuic" }
         val opts = mutableMapOf<String, String>()
         for (pair in body.substringAfter('?', "").split('&')) {
             if (pair.isEmpty()) continue
-            require('=' in pair) { "Invalid query in the server link" }
             val key = unpercent(pair.substringBefore('='))
-            require(key !in opts) { "Repeated ${parameter(key, secret, opts["obfs-password"])} in the link" }
+            require('=' in pair) {
+                if (protocol == "tuic") "Invalid ${parameter(key, secret, uuid)} in the server link"
+                else "Invalid query in the server link"
+            }
+            require(key !in opts) { "Repeated ${parameter(key, secret, uuid, opts["obfs-password"])} in the link" }
             // Panels write a space as "+", but a password or Base64 holds a "+" of its own.
             opts[key] = unpercent(pair.substringAfter('=').let { if (key == "obfs-password" || key == "ech") it else it.replace('+', ' ') })
         }
         val fallback = RELAY_KINDS.getValue(protocol)
+        if (protocol == "tuic") {
+            for (key in listOf("insecure", "allowInsecure", "allow_insecure", "disable_sni", "zero_rtt_handshake", "udp_over_stream")) {
+                if (opts[key] == "0" || opts[key] == "false") opts.remove(key)
+            }
+            val name = relayName(unpercent(fragment), credential, fallback, opts)
+            return RelayProfile(name, protocol, server, port, credential, opts)
+        }
         if (tlsLink) {
             opts.values.removeAll { it.isEmpty() }
             opts.remove("security", "tls")
@@ -1195,7 +1206,9 @@ object Manual {
                     val key = if (k == "scy") "encryption" else k
                     "$key=${percent(v)}"
                 }
-                "${p.protocol}://${percent(p.credential)}@${linkHost(p.server)}:${p.portText}" +
+                val login = if (p.protocol == "tuic") p.credential.substringBefore(':') + ":" + percent(p.credential.substringAfter(':'))
+                    else percent(p.credential)
+                "${p.protocol}://$login@${linkHost(p.server)}:${p.portText}" +
                     (if (query.isEmpty()) "" else "?$query") + "#${percent(p.name)}"
             }
         }
@@ -1286,6 +1299,7 @@ object Manual {
     fun relayOutbound(tag: String, p: RelayProfile): JsonObject = buildJsonObject {
         val trojan = p.protocol == "trojan"
         val vmess = p.protocol == "vmess"
+        val tuic = p.protocol == "tuic"
         val hysteria = p.protocol == "hysteria2"
         require(p.protocol in RELAY_KINDS) { "Unsupported server link" }
         require(p.ports == null || hysteria) { "Only Hysteria2 supports port hopping" }
@@ -1302,12 +1316,34 @@ object Manual {
             require(ranges.first().first == p.port) { "Invalid Hysteria2 ports" }
             ranges.forEach { add("${it.first}:${it.last}") }
         }
-        if (hysteria || p.protocol == "anytls") {
-            for (key in listOf("allowInsecure", "insecure")) {
+        if (p.quic || p.protocol == "anytls") {
+            for (key in listOf("allowInsecure", "allow_insecure", "insecure")) {
                 require(key !in opts) { "$key isn't supported. Use a link with certificate checks." }
             }
-            require(validPassword(p.credential)) { "Invalid ${p.kind} password" }
-            put("password", p.credential)
+            if (tuic) {
+                val id = p.credential.substringBefore(':')
+                val password = p.credential.substringAfter(':', "")
+                require(UUID.matches(id) && validPassword(password)) { "Use a TUIC v5 link with a UUID and password" }
+                put("uuid", id.lowercase())
+                put("password", password)
+                opts.remove("congestion_control")?.let {
+                    require(it in setOf("cubic", "new_reno", "bbr")) { "Choose cubic, new_reno or bbr for congestion_control" }
+                    if (it != "cubic") put("congestion_control", it)
+                }
+                opts.remove("udp_over_stream")?.let {
+                    require(it == "1" || it == "true") { "Invalid udp_over_stream" }
+                    require("udp_relay_mode" !in opts) { "Choose either udp_relay_mode or udp_over_stream" }
+                    put("udp_over_stream", true)
+                }
+                opts.remove("udp_relay_mode")?.let {
+                    require(it == "native" || it == "quic") { "Choose native or quic for udp_relay_mode" }
+                    if (it == "quic") put("udp_relay_mode", it)
+                }
+                opts.putIfAbsent("alpn", "h3")
+            } else {
+                require(validPassword(p.credential)) { "Invalid ${p.kind} password" }
+                put("password", p.credential)
+            }
             require("pinSHA256" !in opts) { "Unsupported certificate pin (pinSHA256)" }
             val sni = opts.remove("sni") ?: p.server
             require(WgConf.hostname(sni) || WgConf.ipv6(sni)) { "Invalid or missing sni" }
@@ -1316,7 +1352,7 @@ object Manual {
                 put("server_name", sni)
                 splitHello(p, sni)
                 if (!hysteria) {
-                    opts.remove("fp")?.let { fp ->
+                    if (!tuic) opts.remove("fp")?.let { fp ->
                         require(fp in FINGERPRINTS) { "Unsupported fp (TLS fingerprint)" }
                         require(fp !in setOf("android", "randomized") || "alpn" !in opts) { "This fp can't be used with alpn" }
                         putJsonObject("utls") { put("enabled", true); put("fingerprint", fp) }
@@ -1353,7 +1389,7 @@ object Manual {
             }
             require("obfs-password" !in opts) { "Unsupported obfs-password in the server link" }
             require(opts.isEmpty()) {
-                val key = parameter(opts.keys.first(), linkPassword(p.credential), p.options["obfs-password"])
+                val key = parameter(opts.keys.first(), linkPassword(p.credential), p.options["obfs-password"], p.credential.substringBefore(':').takeIf { tuic })
                 "Unsupported $key in the server link"
             }
             return@buildJsonObject

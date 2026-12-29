@@ -1792,9 +1792,10 @@ class CompilerTest {
         assertEquals(Compiler.CHECK, ovpn.dnsServer("dns-ovpn-r-check").str("endpoint"))
     }
 
-    @Test fun hysteria2AndAnyTlsCarryDnsAndCannotBeUsedWithVia() {
-        for (scheme in listOf("hysteria2", "anytls")) {
-            val p = Manual.parseRelay("$scheme://test@server.test#Home")
+    @Test fun quicAndAnyTlsCarryDnsAndCannotBeUsedWithVia() {
+        for (scheme in listOf("hysteria2", "anytls", "tuic")) {
+            val login = if (scheme == "tuic") "12345678-1234-4234-8234-1234567890ab:test" else "test"
+            val p = Manual.parseRelay("$scheme://$login@server.example:443#Home")
             val route = Route("a", own = "s", relay = p)
             val setup = Setup(routes = listOf(route, Route("other")), servers = listOf(OwnServer("s", relay = p)), defaultRoute = "a")
             val picked = app.unbraid.vpn.LinkPicker.pick(setup, emptyMap(), null, emptyMap(), emptyMap(), emptyMap(), offline = true) { null }

@@ -45,8 +45,8 @@ class RedactTest {
         assertEquals("Invalid AmneziaWG I3", Redact.clean("Invalid AmneziaWG I3"))
     }
 
-    @Test fun hysteria2AndAnyTlsLinksHideTheAddressQueryAndNameToo() {
-        for (scheme in listOf("Hysteria2", "hy2", "AnyTLS")) {
+    @Test fun quicAndAnyTlsLinksHideTheAddressQueryAndNameToo() {
+        for (scheme in listOf("Hysteria2", "hy2", "TuIc", "AnyTLS")) {
             assertEquals("[hidden]", Redact.clean("$scheme://private@server.test:443?obfs-password=hidden#Home"))
         }
     }

@@ -35,7 +35,7 @@ object Redact {
     )
 
     /** A server link can carry keys in the query, path or label, even when there is no login part. */
-    private val SERVER_LINK = Regex("""(?i)(?:vless|trojan|vmess|hysteria2|hy2|anytls|vpn|(?<!w)ss)://[^\r\n]*""")
+    private val SERVER_LINK = Regex("""(?i)(?:vless|trojan|vmess|hysteria2|hy2|tuic|anytls|vpn|(?<!w)ss)://[^\r\n]*""")
 
     /** A TLS name mismatch quotes both the requested name and those on the certificate. */
     private val CERTIFICATE_NAMES = Regex("""x509: (?:certificate is valid for|cannot validate certificate for|certificate is not valid for any names, but wanted to match) [^\r\n]*""")

@@ -58,7 +58,7 @@ private const val CAP = 64 * 1024
 private const val ONE_SERVER = "Use one link or config to restore this server."
 internal const val CONFIG_FORMATS = "WireGuard or AmneziaWG (.conf) · Amnezia key (.vpn) · OpenVPN (.ovpn)"
 internal const val SERVER_INPUT = "Server link or QR code"
-internal const val SERVER_FORMATS = "VLESS, Trojan, VMess, Shadowsocks, Hysteria2 or AnyTLS links · HTTPS subscription · WireGuard or AmneziaWG config · Amnezia key"
+internal const val SERVER_FORMATS = "VLESS, Trojan, VMess, Shadowsocks, Hysteria2, TUIC v5 or AnyTLS links · HTTPS subscription · WireGuard or AmneziaWG config · Amnezia key"
 
 private val RelayProfile.address get() = if (ports == null) "$server · port $port" else "$server · ports $ports"
 
@@ -496,7 +496,7 @@ class Importer(
             }, { dismiss() }, secure = true) {
                 Text(p.address, style = Type.sub)
                 Text("${p.kind} · ${p.transport} · ${p.security}", style = Type.sub)
-                if (p.protocol != "hysteria2") Text("Fingerprint · ${linkOption(p.fingerprint)}", style = Type.caption)
+                if (!p.quic) Text("Fingerprint · ${linkOption(p.fingerprint)}", style = Type.caption)
                 DialogField(draft.name, { draft.name = it }, "Name (optional)", p.kind)
                 Text(when {
                     draft.refill != null -> "The backup kept only the name and type. Check the address before saving this server's config."

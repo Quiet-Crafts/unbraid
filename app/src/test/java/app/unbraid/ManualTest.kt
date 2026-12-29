@@ -136,6 +136,38 @@ class ManualTest {
         }
     }
 
+    @Test fun tuicV5KeepsBothCredentialsAndQuicOptions() {
+        val link = "tuic://$id:p%40ss%3A%2B@192.0.2.1:443?alpn=h3&congestion_control=bbr&sni=server.example&udp_relay_mode=quic"
+        val p = relay("$link#Home")
+        assertEquals("$link#Home", Manual.serverLink(OwnServer("", relay = p)))
+        assertEquals("TUIC", p.kind)
+        assertEquals("QUIC", p.transport)
+        assertTrue(Manual.fingerprints(p).isEmpty())
+        assertFalse(Manual.canSplit(p))
+        val out = Manual.relayOutbound("r-a", p)
+        assertEquals(Json.parseToJsonElement("""{"type":"tuic","tag":"r-a","server":"192.0.2.1","server_port":443,
+            "uuid":"$id","password":"p@ss:+","congestion_control":"bbr","udp_relay_mode":"quic",
+            "tls":{"enabled":true,"server_name":"server.example","alpn":["h3"]}}"""), out)
+        write("tuic", "r-a", outbound = out)
+        val simple = "tuic://$id:demo@[2001:db8::1]:443"
+        val rows = Manual.parseServers("$simple\n$simple?congestion_control=cubic&udp_relay_mode=native&alpn=h3&allow_insecure=0&disable_sni=0", emptyList(), true)
+        assertEquals(listOf(null, "Same as line 1"), rows.map { it.problem })
+        assertEquals("true", Manual.relayOutbound("", relay("$simple?udp_over_stream=true")).str("udp_over_stream"))
+        for (secret in listOf(id, id.replace("-", ""), "demo")) assertEquals("TUIC", relay("$simple#$secret").name)
+    }
+
+    @Test fun tuicRefusesUnknownParametersAndUncheckedCertificatesByName() {
+        for (login in listOf("token", "bad:secret", id, "$id:")) rejects("UUID") { Manual.parseRelay("tuic://$login@server.example:443") }
+        val link = "tuic://$id:private-pass@server.example:443"
+        for (bad in listOf("insecure=1", "allow_insecure=true", "allowInsecure=1", "alpn=,", "disable_sni=1",
+            "fp=chrome", "udp_relay_mode=other", "congestion_control=other", "udp_over_stream=1&udp_relay_mode=native",
+            "udp_over_stream=other", "extra=private-value", "flag", "unknown=", "sni=a&sni=b")) {
+            val message = runCatching { Manual.parseRelay("$link?$bad") }.exceptionOrNull()!!.message!!
+            assertTrue(bad.substringBefore('=') in message)
+            assertFalse("private" in message || id in message)
+        }
+    }
+
     @Test fun aSingleHysteria2PortDoesNotStartPortHopping() {
         for (host in listOf("edge.test", "[2001:db8::1]")) {
             val link = "hy2://demo@$host"
@@ -473,7 +505,7 @@ class ManualTest {
         val rows = servers("$note\nss://aes-256-cfb:pw@a.example:443\nwireguard://key@a.example:51820\nwg://key@a.example:51820\nother://a\n$good", emptyList())
         assertEquals(listOf("Hiddify's note about your plan, not a server", "Import this Shadowsocks link on its own",
             "Import this server's .conf file", "Import this server's .conf file",
-            "Expected a VLESS, Trojan, VMess, Hysteria2 or AnyTLS link", null), rows.map { it.problem })
+            "Expected a VLESS, Trojan, VMess, Hysteria2, TUIC v5 or AnyTLS link", null), rows.map { it.problem })
     }
 
     @Test fun shadowsocksLinksInAListReadLikeTheOthers() {

@@ -493,6 +493,11 @@ class ImportDraftTest {
         assertEquals(server, Manual.parseServers(scan(server), emptyList()).single().server)
     }
 
+    @Test fun tuicQrKeepsThePasswordSeparateFromTheUuid() {
+        val server = Manual.parseServer("tuic://12345678-1234-4234-8234-1234567890ab:p%3A%40%2B@server.example:8443?alpn=h3#Work")
+        assertEquals(server, Manual.parseServer(scan(server)))
+    }
+
     @Test fun aShadowsocksCodeKeepsThePluginAndPassword() {
         val ss = Manual.parseSs("ss://aes-128-gcm:p%40ss@server.test:443/?plugin=obfs-local%3Bobfs%3Dtls#Office")
         assertTrue(ss == Manual.parseSs(scan(OwnServer("s", ss = ss))))
