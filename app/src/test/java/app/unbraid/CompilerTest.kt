@@ -1840,6 +1840,7 @@ class CompilerTest {
         val p = SsProfile("a", "h.example", 8388, "aes-256-gcm", "pw", "v2ray-plugin", "tls;host=a.example")
         fun key(q: SsProfile) = Compiler.linkKey(Route("a", ss = q), SsLink(sv("a"), q))
         assertEquals(key(p), key(p.copy(name = "b")))
+        assertNotEquals(key(p), key(p.copy(mux = "smux")))
         assertNotEquals(key(p), key(p.copy(pluginOpts = "host=a.example")))
         assertNotEquals(key(p), key(p.copy(plugin = null, pluginOpts = null)))
     }

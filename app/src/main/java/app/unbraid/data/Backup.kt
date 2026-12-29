@@ -599,7 +599,7 @@ object Backup {
             relay != null -> plainName(relay.name) && relay.protocol in RELAY_KINDS && relay == RelayProfile(relay.name, relay.protocol)
             ovpn != null -> ovpn == OvpnProfile(ovpn.name, "")
             socks5 != null -> socks5.username.isEmpty() && socks5.password.isEmpty() && socks5.needsConfirmation && runCatching { socks5.checked() }.isSuccess
-            ss != null -> ss.password.isEmpty() && ss.pluginOpts == null && ss.server.length <= 253 && ss.method.length <= 64 && ss.port in 1..65535 &&
+            ss != null -> ss.password.isEmpty() && ss.pluginOpts == null && ss.mux == null && ss.server.length <= 253 && ss.method.length <= 64 && ss.port in 1..65535 &&
                 (ss.plugin?.length ?: 0) <= 64 && (ss.server + ss.method + ss.plugin.orEmpty()).none(Char::isISOControl)
             else -> false
         }
@@ -613,7 +613,7 @@ object Backup {
             ovpn?.let { require(plainName(it.name) && it.config.length <= 256 * 1024 && it.username.length <= 1024 && it.password.length <= 1024) { "it is damaged" }; Manual.ovpnEndpoint("check", it) }
             relay?.let { require(plainName(it.name)) { "its server name is damaged" }; Manual.relayOutbound("check", it) }
             socks5?.checked()
-            ss?.let { require(plainName(it.name) && Manual.readSs(Manual.ssLink(it), it.name) == it) { "its Shadowsocks settings are damaged" } }
+            ss?.let { require(plainName(it.name) && (it.mux == null || it.mux in Manual.MUXES) && Manual.readSs(Manual.ssLink(it), it.name) == it.copy(mux = null)) { "its Shadowsocks settings are damaged" } }
         }.exceptionOrNull() ?: return
         bad("own server ${relay?.kind ?: label(name, "with no visible name", 40)}:${(why.message ?: "it is damaged").replaceFirstChar(Char::lowercase).removeSuffix(".")}")
     }

@@ -1452,11 +1452,13 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                     var junk by rememberSaveable(s.id) { mutableStateOf(s.junkPackets) }
                     var fp by rememberSaveable(s.id) { mutableStateOf(s.relay?.fingerprint) }
                     var split by rememberSaveable(s.id) { mutableStateOf(s.relay?.split) }
-                    val relay = s.relay?.let { it.withFingerprint(fp ?: it.fingerprint).copy(split = split) }
+                    var mux by rememberSaveable(s.id) { mutableStateOf(s.relay?.mux ?: s.ss?.mux) }
+                    val relay = s.relay?.let { it.withFingerprint(fp ?: it.fingerprint).copy(split = split, mux = mux) }
+                    val ss = s.ss?.copy(mux = mux)
                     var showQr by remember(s.id) { mutableStateOf(false) }
                     val used = setup.routes.count { it.own == s.id || it.spare == s.id }
                     if (showQr) ServerQrSheet(s.copy(relay = relay)) { showQr = false }
-                    else Prompt(s.name, "Save", { ui.editServer(s.id, name, junk, relay); dialog = null }, { dialog = null }, enabled = name.isNotBlank()) {
+                    else Prompt(s.name, "Save", { ui.editServer(s.id, name, junk, relay, ss); dialog = null }, { dialog = null }, enabled = name.isNotBlank()) {
                         Text("${s.kind}${if (used > 0) " · used by ${if (used == 1) "1 route" else "$used routes"}" else ""}", style = Type.sub)
                         DialogField(name, { name = it.asServerName() }, "Name", "e.g. Home VPS")
                         if (s.keyless) {
@@ -1476,8 +1478,12 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                                 if (remember(s) { Manual.canSplit(relay) }) {
                                     LinkChoice("Split the first packet", split.orEmpty(), listOf("", "record_fragment", "fragment")) { split = it.ifEmpty { null } }
                                 }
-                                if (split != null) Text("Set packet splitting separately on a phone that scans this code.", style = Type.caption)
                             }
+                            if (ss != null || relay?.canMux == true) {
+                                LinkChoice("Multiplex", mux.orEmpty(), listOf("") + Manual.MUXES) { mux = it.ifEmpty { null } }
+                                Text("To use multiplex, the server must run sing-box with multiplex enabled.", style = Type.caption)
+                            }
+                            if (split != null || mux != null) Text("The QR code leaves out packet splitting and multiplex.", style = Type.caption)
                             Secondary("Show QR code", { showQr = true })
                         }
                         if (s.plainWireGuard) {
@@ -1595,6 +1601,7 @@ internal fun linkOption(value: String) = when (value) {
     "" -> "Off"
     "record_fragment" -> "TLS records"
     "fragment" -> "TCP packets"
+    in Manual.MUXES -> value
     "unsafe" -> "Standard TLS"
     "ios" -> "iOS"
     "qq" -> "QQ"

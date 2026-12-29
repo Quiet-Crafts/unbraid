@@ -729,6 +729,14 @@ object Manual {
         return "${linkHost(p.server)}:${p.port}$plugin"
     }
 
+    internal val MUXES = listOf("h2mux", "smux", "yamux")
+
+    private fun JsonObjectBuilder.multiplex(mux: String?) {
+        if (mux == null) return
+        require(mux in MUXES) { "Choose h2mux, smux or yamux for multiplex" }
+        putJsonObject("multiplex") { put("enabled", true); put("protocol", mux) }
+    }
+
     /** A sing-box `shadowsocks` outbound for [p]. */
     fun ssOutbound(tag: String, p: SsProfile): JsonObject = buildJsonObject {
         put("type", "shadowsocks")
@@ -739,6 +747,7 @@ object Manual {
         put("password", p.password)
         p.plugin?.let { put("plugin", it) }
         p.pluginOpts?.let { put("plugin_opts", it) }
+        multiplex(p.mux)
     }
 
     private val UUID = Regex("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -1166,7 +1175,7 @@ object Manual {
     /** Round-trip every link field. Local connection options travel in a backup with keys. */
     internal fun serverLink(s: OwnServer): String {
         require(!s.keyless) { "Add this server's config again first" }
-        s.ss?.let { p ->
+        s.ss?.copy(mux = null)?.let { p ->
             require(WgConf.hostname(p.server) || WgConf.ipv6(p.server)) { "Can't share this Shadowsocks server address" }
             require(!hasLink(p.name)) { "Choose another server name before sharing" }
             // SIP002 requires plain userinfo for AEAD-2022.
@@ -1179,7 +1188,7 @@ object Manual {
             require(read == p) { "Can't share these Shadowsocks plugin settings" }
             return link
         }
-        val p = requireNotNull(s.relay) { "This server has no link" }.copy(split = null)
+        val p = requireNotNull(s.relay) { "This server has no link" }.copy(split = null, mux = null)
         checkFingerprint(p)
         val link = when {
             // VMess JSON always reads back with a transport and drops headerType=none. Keep those URI settings in a URI.
@@ -1316,6 +1325,8 @@ object Manual {
             require(ranges.first().first == p.port) { "Invalid Hysteria2 ports" }
             ranges.forEach { add("${it.first}:${it.last}") }
         }
+        require(p.mux == null || p.canMux) { "Turn off multiplex for this server link" }
+        multiplex(p.mux)
         if (p.quic || p.protocol == "anytls") {
             for (key in listOf("allowInsecure", "allow_insecure", "insecure")) {
                 require(key !in opts) { "$key isn't supported. Use a link with certificate checks." }

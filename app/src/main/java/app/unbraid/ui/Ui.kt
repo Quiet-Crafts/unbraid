@@ -60,6 +60,7 @@ import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Limits
 import app.unbraid.data.Setup
+import app.unbraid.data.SsProfile
 import app.unbraid.data.Store
 import app.unbraid.data.MAX_PROFILES
 import app.unbraid.vpn.Profiles
@@ -381,9 +382,9 @@ private fun Setup.without(gone: Set<String>) = copy(routes = routes.filter { it.
 private fun Setup.serverRoutes(id: String) = routes.filter { it.own == id }.map { it.id }.toSet()
 
 /** Routes hold their own copies. A spare follows the server by id. */
-internal fun Setup.editedServer(id: String, name: String, junk: Boolean?, relay: RelayProfile?): Setup {
+internal fun Setup.editedServer(id: String, name: String, junk: Boolean?, relay: RelayProfile?, ss: SsProfile? = null): Setup {
     val old = servers.firstOrNull { it.id == id } ?: return this
-    val saved = old.copy(wg = old.wg?.copy(name = name), ovpn = old.ovpn?.copy(name = name), ss = old.ss?.copy(name = name),
+    val saved = old.copy(wg = old.wg?.copy(name = name), ovpn = old.ovpn?.copy(name = name), ss = (ss ?: old.ss)?.copy(name = name),
         relay = (relay ?: old.relay)?.copy(name = name), socks5 = old.socks5?.copy(name = name), junkPackets = junk ?: old.junkPackets)
     return copy(servers = servers.map { if (it.id == id) saved else it },
         routes = routes.map { r -> if (r.own != id) r else r.copy(wg = r.wg?.copy(name = name), ovpn = r.ovpn?.copy(name = name),
@@ -1630,8 +1631,8 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         s.withVia(id, via, native, draft) { refusal.value = it }
     }
 
-    fun editServer(id: String, name: String, junk: Boolean? = null, relay: RelayProfile? = null) =
-        Manual.cleanName(name, 40).takeIf { it.isNotEmpty() }?.let { n -> store.edit { it.editedServer(id, n, junk, relay) } }
+    fun editServer(id: String, name: String, junk: Boolean? = null, relay: RelayProfile? = null, ss: SsProfile? = null) =
+        Manual.cleanName(name, 40).takeIf { it.isNotEmpty() }?.let { n -> store.edit { it.editedServer(id, n, junk, relay, ss) } }
 
     private fun Setup.serverName(id: String) = servers.firstOrNull { it.id == id }?.name.orEmpty().ifEmpty { "This server" }
 

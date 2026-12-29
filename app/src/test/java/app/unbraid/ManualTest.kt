@@ -352,6 +352,32 @@ class ManualTest {
         }
     }
 
+    @Test fun multiplexIsLocalAndOptInForCompatibleLinksOnly() {
+        for (link in listOf("$vless&security=tls", "vmess://$id@server.example:443?security=tls", "trojan://demo@server.example:443")) {
+            val p = relay(link)
+            assertFalse("multiplex" in Manual.relayOutbound("", p))
+            assertTrue(p.canMux)
+            for (mux in listOf("h2mux", "smux", "yamux")) {
+                val on = p.copy(mux = mux)
+                val out = Manual.relayOutbound("", on)
+                assertEquals(Json.parseToJsonElement("""{"enabled":true,"protocol":"$mux"}"""), out["multiplex"])
+                assertEquals(p, Manual.parseRelay(Manual.serverLink(OwnServer("", relay = on))))
+                assertNotEquals(Manual.linkKey(OwnServer("", relay = p)), Manual.linkKey(OwnServer("", relay = on)))
+            }
+            rejects("multiplex") { Manual.relayOutbound("", p.copy(mux = "other")) }
+        }
+        for (link in listOf("$vless&security=tls&flow=xtls-rprx-vision-udp443", "hy2://demo@server.example",
+            "tuic://$id:demo@server.example:443", "anytls://demo@server.example")) {
+            val p = relay(link)
+            assertFalse(p.canMux)
+            rejects("multiplex") { Manual.relayOutbound("", p.copy(mux = "smux")) }
+        }
+        val ss = shadowsocks("ss://aes-128-gcm:demo@server.example:443")
+        assertFalse("multiplex" in Manual.ssOutbound("", ss))
+        assertEquals("yamux", Manual.ssOutbound("", ss.copy(mux = "yamux")).obj("multiplex").str("protocol"))
+        assertEquals(ss, Manual.parseSs(Manual.serverLink(OwnServer("", ss = ss.copy(mux = "yamux")))))
+    }
+
     @Test fun vlessRealityAndVision() {
         val key = "a".repeat(42) + "A"
         val p = relay("$vless&security=reality&flow=xtls-rprx-vision&pbk=$key&sid=1a2b3c4d&fp=chrome#private")

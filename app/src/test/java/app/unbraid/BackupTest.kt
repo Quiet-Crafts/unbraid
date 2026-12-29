@@ -752,6 +752,21 @@ class BackupTest {
         }
     }
 
+    @Test fun multiplexOnAShadowsocksEntryKeepsViaAndTravelsInAFullBackup() {
+        val p = Manual.parseSs("ss://aes-128-gcm:demo@server.example:443#Entry")
+        val entry = Route("e", own = "s", ss = p)
+        val exit = Route("r", own = "w", wg = wg.copy(endpoint = "192.0.2.1:51820"), via = "e")
+        val s = Setup(servers = listOf(OwnServer("s", ss = p), OwnServer("w", wg = exit.wg)), routes = listOf(entry, exit), defaultRoute = "r")
+        val on = p.copy(mux = "smux")
+        val next = s.editedServer("s", "Entry", null, null, on)
+        assertEquals(20, next.stamped.version)
+        assertEquals(exit, next.route("r"))
+        assertNull(next.viaProblem(exit))
+        assertEquals(on, next.route("e")!!.ss)
+        assertEquals(next.routes, Backup.read(Backup.export(next, "", 0)).setup.routes)
+        assertNull(Backup.read(Backup.export(next, "", 0, keys = false)).setup.route("e")!!.ss!!.mux)
+    }
+
     @Test fun tuicNeedsFormat20WithOrWithoutKeys() {
         val id = "12345678-1234-4234-8234-1234567890ab"
         val p = Manual.parseRelay("tuic://$id:private-pass@private.example:443?alpn=h3#Work")

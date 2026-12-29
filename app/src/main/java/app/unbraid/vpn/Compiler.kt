@@ -1480,8 +1480,8 @@ object Compiler {
         is WgLink -> listOf(wgKey(l.peer))
         // Same remotes but another protocol, CA or login is another tunnel: compare the whole profile.
         is OvpnLink -> listOf("ovpn", sha(l.profile.config), l.profile.username, sha(l.profile.password))
-        // The plugin and its options (TLS, certificate, host) are part of the tunnel too.
-        is SsLink -> listOf("ss", l.profile.server, l.profile.port.toString(), l.profile.method, sha(l.profile.password), l.profile.plugin.orEmpty(), sha(l.profile.pluginOpts.orEmpty()))
+        // Include the plugin, its options and multiplex without the display name or route tag.
+        is SsLink -> listOf("ss", sha(Manual.ssOutbound("", l.profile).toString()))
         // Every transport and TLS setting, without the display name or route tag.
         is RelayLink -> listOf("relay", relayKey(l.profile))
         is Socks5Link -> listOf("socks5", r.id)

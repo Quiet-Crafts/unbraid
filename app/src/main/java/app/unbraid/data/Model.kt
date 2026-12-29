@@ -140,6 +140,7 @@ data class RelayProfile(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val ports: String? = null,
     /** Local first-packet setting. Server links carry the fingerprint but have no field for this. */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val split: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val mux: String? = null,
 ) {
     val fingerprint get() = options["fp"] ?: if (protocol == "anytls") "unsafe" else "chrome"
     fun withFingerprint(fp: String) = when {
@@ -151,7 +152,8 @@ data class RelayProfile(
     val code get() = when (protocol) { "trojan" -> "TR"; "vmess" -> "VM"; "hysteria2" -> "HY"; "anytls" -> "AT"; "tuic" -> "TU"; else -> "VL" }
     val portText get() = ports ?: port.toString()
     val quic get() = protocol == "hysteria2" || protocol == "tuic"
-    internal val needs20 get() = protocol == "tuic" || split != null
+    internal val canMux get() = protocol == "vmess" || protocol == "trojan" || protocol == "vless" && options["flow"].isNullOrEmpty()
+    internal val needs20 get() = protocol == "tuic" || split != null || mux != null
     val transport get() = if (quic) "QUIC" else when (options["type"]) {
         "http", "h2" -> "HTTP/2"
         "ws", "websocket" -> "WebSocket"
@@ -176,7 +178,11 @@ data class RelayProfile(
 
 /** A Shadowsocks server (e.g. an Outline access key). */
 @Serializable
-data class SsProfile(val name: String, val server: String, val port: Int, val method: String, val password: String, val plugin: String? = null, val pluginOpts: String? = null) {
+data class SsProfile(
+    val name: String, val server: String, val port: Int, val method: String, val password: String,
+    val plugin: String? = null, val pluginOpts: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val mux: String? = null,
+) {
     val label get() = if (Manual.hasLink(name) || Manual.nameHolds(name, listOf(password))) "Shadowsocks" else name
     val address get() = if (':' in server) "[$server]:$port" else "$server:$port"
 }
@@ -475,7 +481,7 @@ fun WgPeer.identity() = WgIdentity(label, endpoint, publicKey, isAmnezia)
 fun WgPeer.withoutSecrets() = identity().waiting()
 /** An OpenVPN profile holds its keys inside the config: only the name stays. */
 fun OvpnProfile.withoutSecrets() = OvpnProfile(label, "")
-fun SsProfile.withoutSecrets() = copy(name = label, password = "", pluginOpts = null)
+fun SsProfile.withoutSecrets() = copy(name = label, password = "", pluginOpts = null, mux = null)
 fun Socks5Profile.withoutSecrets() = copy(name = label, username = "", password = "", needsConfirmation = true)
 fun OwnServer.withoutSecrets() = copy(wg = wg?.withoutSecrets(), ovpn = ovpn?.withoutSecrets(), ss = ss?.withoutSecrets(), relay = relay?.withoutSecrets(), socks5 = socks5?.withoutSecrets(), keyless = true)
 fun Route.withoutSecrets() = if (!imported || meshExit) this else copy(wg = wg?.withoutSecrets(), ovpn = ovpn?.withoutSecrets(), ss = ss?.withoutSecrets(), relay = relay?.withoutSecrets(), socks5 = socks5?.withoutSecrets(), keyless = true)
@@ -990,7 +996,8 @@ data class Setup(
 
     internal val hasWholeEnding get() = (profiles + live).any { p -> p.sites.keys.any { '.' !in it } }
 
-    internal val hasFormat20Links get() = routes.any { it.relay?.needs20 == true } || servers.any { it.relay?.needs20 == true }
+    internal val hasFormat20Links get() = routes.any { it.relay?.needs20 == true || it.ss?.mux != null } ||
+        servers.any { it.relay?.needs20 == true || it.ss?.mux != null }
 
     internal val hasHysteriaOrAnyTls get() = routes.any { it.relay != null && it.relay.protocol in FORMAT_17_LINKS } ||
         servers.any { it.relay != null && it.relay.protocol in FORMAT_17_LINKS }
