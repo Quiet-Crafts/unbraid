@@ -119,6 +119,15 @@ class RuleImportTest {
         }
     }
 
+    @Test fun onlyDecodedSrsCanUseTheFullExpansionBudget() {
+        val source = """{"version":2,"rules":[{"domain":["a.example"]}]}""".padEnd(16 * 1024 * 1024)
+        assertEquals(setOf("a.example"), RuleImport.decodedSrs(source).exact)
+        val text = assertThrows(IllegalArgumentException::class.java) { RuleImport.list(source) }
+        assertTrue("4 MiB" in text.message.orEmpty())
+        val large = assertThrows(IllegalArgumentException::class.java) { RuleImport.decodedSrs(source + " ") }
+        assertTrue("16 MiB" in large.message.orEmpty())
+    }
+
     @Test fun limitsApplyBeforeDeduplicationAcrossTheWholeInput() {
         fun rejected(part: String, read: () -> Unit) {
             val why = assertThrows(IllegalArgumentException::class.java) { read() }.message.orEmpty()

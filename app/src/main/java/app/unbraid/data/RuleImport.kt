@@ -76,7 +76,6 @@ data class Policy(
 
 /** Read for preview only. A reference is a request to choose a list, never permission to fetch one. */
 object RuleImport {
-    private const val BYTES = 4 * 1024 * 1024
     private const val TERMS = 250_000
     private const val TOO_MANY = "Choose a smaller list with at most 250,000 entries."
     private const val EMPTY = "No routing rules found. Paste a rule or open a list."
@@ -88,9 +87,10 @@ object RuleImport {
 
     private fun unsupported(reason: String): Nothing = throw Unsupported(reason)
 
-    private fun input(text: String): String {
-        require(text.length <= BYTES && (text.length <= BYTES / 3 || text.toByteArray().size <= BYTES)) {
-            "Choose a smaller file. Routing text can be up to 4 MiB."
+    private fun input(text: String, limitMiB: Int = 4): String {
+        val bytes = limitMiB * 1024 * 1024
+        require(text.length <= bytes && (text.length <= bytes / 3 || text.toByteArray().size <= bytes)) {
+            "Choose a smaller file. Routing text can be up to $limitMiB MiB."
         }
         require(text.none { it < ' ' && it !in "\r\n\t" || it == '\uFFFD' }) {
             "This looks like binary data or damaged text. Choose a UTF-8 text or JSON file."
@@ -498,7 +498,13 @@ object RuleImport {
 
     fun list(text: String): Terms {
         val s = input(text)
-        if (s.first() !in "[{") return plain(s)
+        return if (s.first() !in "[{") plain(s) else sourceList(s)
+    }
+
+    /** JSON expanded by Libbox.readRuleList has the decoder's 16 MiB limit. */
+    fun decodedSrs(text: String): Terms = sourceList(input(text, 16))
+
+    private fun sourceList(s: String): Terms {
         val match = Match(Limits())
         val o = json(s).obj()
         o.only(setOf("version", "rules"))
