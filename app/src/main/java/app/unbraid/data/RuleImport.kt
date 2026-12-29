@@ -365,8 +365,8 @@ object RuleImport {
             val tag = r.text("outboundtag")
             val target = tag?.let { targets[it] }
             val act = when (target?.text("protocol")) {
-                "freedom" -> Act.DIRECT
-                "blackhole" -> Act.BLOCK
+                "freedom", "direct" -> Act.DIRECT
+                "blackhole", "block" -> Act.BLOCK
                 null -> action(tag)
                 else -> Act.PROXY
             }

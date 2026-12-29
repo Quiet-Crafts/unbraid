@@ -127,6 +127,23 @@ class RuleImportTest {
         assertNotNull(rows[4].problem)
     }
 
+    @Test fun xrayDirectAndBlockAliasesUseTheSameChecks() {
+        val rows = RuleImport.read("""{"outbounds":[
+            {"tag":"local","protocol":"direct"},
+            {"tag":"deny","protocol":"block"},
+            {"tag":"split","protocol":"direct","settings":{"fragment":{}}}
+        ],"routing":{"rules":[
+            {"outboundTag":"local","domain":"example"},
+            {"outboundTag":"deny","domain":"ads"},
+            {"outboundTag":"split","domain":"example"}
+        ]}}""").rows
+        assertEquals(Act.DIRECT, rows[0].act)
+        assertNull(rows[0].problem)
+        assertEquals(Act.BLOCK, rows[1].act)
+        assertNull(rows[1].problem)
+        assertTrue("fragment" in rows[2].problem.orEmpty())
+    }
+
     @Test fun singBoxNamesAndAddressesAreAlternativesAndCompileSeparately() {
         val policy = RuleImport.read("""{"route":{"rules":[
             {"action":"reject","domain":"www.example.org","domain_suffix":["example.net",".example.com"],
