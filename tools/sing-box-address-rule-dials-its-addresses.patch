@@ -1,25 +1,20 @@
-Changes to sing-box v1.14.11 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-07:
-a route chosen by a rule's own destination ip_cidr (or ip_is_private) dials only the resolved addresses that rule
-covers. Before, the rule matched when any one address of a name's answer was covered, and its outbound got the whole
-list: one local address in an answer took the name's public addresses out on the local route ("Local network bypasses
-the VPN", the home tunnels) too. A rule that matched otherwise (a domain item, a rule set, an inverted rule, a DNS
-answer) keeps every address. A logical rule with mode "and" narrows through one of its sub-rules only when exactly one
-of them constrains the addresses that way (a default rule with destination ip_cidr / ip_is_private items, or a nested
-and rule that does): with two of them the outcome would depend on their order, so neither narrows. A logical rule with
-mode "or" and an inverted logical rule keep every address. A narrowed answer is never left empty either, because the
-dialer reads an empty DestinationAddresses as "resolve the name again" and would dial anything.
-Applied by tools/build-libbox.sh; git apply skips these lines.
+Changes to sing-box v1.14.11 (GNU GPL v3.0 or later), made by the unbraid authors, last on 2026-12-29:
+a route picked by a destination ip_cidr or ip_is_private dials only the resolved addresses the rule covers. A rule
+set with destination IP ranges does the same when the outer rule has no address or domain items of its own.
+Each address is tested alone, without the name. If only a name in the set matched, the whole answer stays.
+A domain match on the rule itself, an inverted rule, a source match or a DNS answer never narrows the list.
+A logical and narrows through exactly one constraining child, including a nested and. Two such children could
+disagree, so neither narrows. A logical or and an inverted logical rule keep every address.
+Applied by tools/build-libbox.sh. git apply skips these lines.
 
-Why: one local address in a name's answer used to send the name's public addresses out on the local route too, so
-a rule meant to keep local traffic off the VPN sent some of it around the tunnel instead. The app now writes "names AND
-home ranges AND this Wi-Fi -> direct" as a logical rule, so the narrowing has to reach it too: a name that resolves to
-a home address and a public one must not dial the public one on the local route, and an empty answer must not fall back
-to resolving the name again and dialing anything.
+One local address used to take public addresses along on a route meant for the local network. The same issue
+arises when one address matches an imported list. Keep the order of the covered addresses and never return an
+empty answer, which the dialer would read as a request to resolve the name again.
 
 Tests: TestNarrowDestinationAddressesOnAConfiguredRule, TestNarrowDestinationAddressesOnAConfiguredLogicalRule,
 TestNarrowDestinationAddressesNeverEmptiesTheList (route/route_narrow_test.go);
 TestNarrowDestinationAddressesKeepsWhatTheRuleCovers, TestNarrowDestinationAddressesLeavesOtherMatchesAlone,
-TestNarrowDestinationAddressesThroughALogicalAndRule,
+TestNarrowDestinationAddressesByRuleSet, TestNarrowDestinationAddressesThroughALogicalAndRule,
 TestNarrowDestinationAddressesSkipsAnAndRuleWithTwoAddressChildren,
 TestNarrowDestinationAddressesThroughANestedAndRule, TestNarrowDestinationAddressesLeavesLogicalOrAndInvertedAlone
 (route/rule/rule_narrow_test.go).
@@ -177,7 +172,7 @@ index 0000000..92c726a
 +	metadata.DestinationAddresses = nil
 +}
 diff --git a/route/rule/rule_abstract.go b/route/rule/rule_abstract.go
-index e2c4287..581c8ee 100644
+index e2c4287..f6f7f73 100644
 --- a/route/rule/rule_abstract.go
 +++ b/route/rule/rule_abstract.go
 @@ -2,6 +2,7 @@ package rule
@@ -188,37 +183,46 @@ index e2c4287..581c8ee 100644
  	"strings"
  
  	"github.com/sagernet/sing-box/adapter"
-@@ -141,6 +142,38 @@ func (r *abstractDefaultRule) evaluateGroups(metadata *adapter.InboundContext) r
+@@ -141,6 +142,47 @@ func (r *abstractDefaultRule) evaluateGroups(metadata *adapter.InboundContext) r
  	return groups
  }
  
-+// destinationAddressConstrainer is a rule whose own items narrow the resolved addresses to what they cover, so that
-+// narrowing through it means something. A rule matched by a domain item narrows nothing and does not qualify.
++// A matched rule can narrow a mixed answer when it identifies the addresses to dial (unbraid).
 +type destinationAddressConstrainer interface {
 +	constrainsDestinationAddresses() bool
 +	NarrowDestinationAddresses(*adapter.InboundContext)
 +}
 +
-+// constrainsDestinationAddresses reports whether the rule's own destination ip_cidr (or ip_is_private) items decide
-+// which addresses it matched on: not inverted, and not reached through a rule set (unbraid).
 +func (r *abstractDefaultRule) constrainsDestinationAddresses() bool {
-+	return !r.invert && r.ruleSetItem == nil && len(r.destinationIPCIDRItems) > 0
++	if r.invert {
++		return false
++	}
++	if r.ruleSetItem != nil {
++		return len(r.destinationAddressItems) == 0 && len(r.destinationIPCIDRItems) == 0 && r.ruleSetItem.ContainsDestinationIPCIDRRule()
++	}
++	return len(r.destinationIPCIDRItems) > 0
 +}
 +
-+// NarrowDestinationAddresses keeps only the resolved addresses the rule's own destination ip_cidr (or ip_is_private)
-+// covers, when that is what matched: one local address in a name's answer must not take its public ones along to a
-+// route meant for local ones (unbraid). Called for a matched rule that picks an outbound.
++// NarrowDestinationAddresses keeps a route picked by one address from dialling the others (unbraid).
 +func (r *abstractDefaultRule) NarrowDestinationAddresses(metadata *adapter.InboundContext) {
-+	// Inverted, with a rule set, matched on a DNS answer or by a domain item: what matched is not these items alone.
-+	if r.invert || r.ruleSetItem != nil || !r.destinationIPCIDRMatchesDestination(metadata) || metadata.DestinationAddressMatchFromResponse ||
-+		metadata.Destination.IsIP() || len(metadata.DestinationAddresses) < 2 || matchAnyItem(r.destinationAddressItems, metadata) {
++	if len(metadata.DestinationAddresses) < 2 || metadata.Destination.IsIP() || metadata.DestinationAddressMatchFromResponse ||
++		metadata.IgnoreDestinationIPCIDRMatch || metadata.IPCIDRMatchSource || !r.constrainsDestinationAddresses() || matchAnyItem(r.destinationAddressItems, metadata) {
 +		return
 +	}
 +	covered := common.Filter(metadata.DestinationAddresses, func(address netip.Addr) bool {
 +		single := *metadata
++		if r.ruleSetItem != nil {
++			// A name in a mixed set must not make every address match.
++			single.Domain = ""
++			single.Destination.Fqdn = ""
++			single.Destination.Addr = address
++			single.DestinationAddresses = nil
++			return r.ruleSetItem.Match(&single)
++		}
 +		single.DestinationAddresses = []netip.Addr{address}
 +		return matchAnyItem(r.destinationIPCIDRItems, &single)
 +	})
++	// A name alone can match a set. An empty answer would trigger another lookup.
 +	if len(covered) > 0 {
 +		metadata.DestinationAddresses = covered
 +	}
@@ -227,7 +231,7 @@ index e2c4287..581c8ee 100644
  func (r *abstractDefaultRule) Action() adapter.RuleAction {
  	return r.action
  }
-@@ -238,6 +271,37 @@ func (r *abstractLogicalRule) Match(metadata *adapter.InboundContext) bool {
+@@ -238,6 +280,37 @@ func (r *abstractLogicalRule) Match(metadata *adapter.InboundContext) bool {
  	return matched
  }
  
@@ -267,18 +271,21 @@ index e2c4287..581c8ee 100644
  }
 diff --git a/route/rule/rule_narrow_test.go b/route/rule/rule_narrow_test.go
 new file mode 100644
-index 0000000..c951833
+index 0000000..8e6ca03
 --- /dev/null
 +++ b/route/rule/rule_narrow_test.go
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,214 @@
 +package rule
 +
 +import (
++	"context"
 +	"net/netip"
 +	"testing"
 +
 +	"github.com/sagernet/sing-box/adapter"
 +	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
 +
 +	"github.com/stretchr/testify/require"
 +)
@@ -423,5 +430,62 @@ index 0000000..c951833
 +		require.True(t, rule.Match(&metadata))
 +		rule.NarrowDestinationAddresses(&metadata)
 +		require.Equal(t, []netip.Addr{netip.MustParseAddr("203.0.113.5"), netip.MustParseAddr("192.168.1.10")}, metadata.DestinationAddresses)
++	}
++}
++
++// A set can also match by name. Only a match against the address alone can restrict what gets dialled.
++func TestNarrowDestinationAddressesByRuleSet(t *testing.T) {
++	t.Parallel()
++	name := []string{"nas.example"}
++	cidr := []string{"203.0.113.0/24"}
++	other := []string{"198.51.100.0/24"}
++	addresses := []netip.Addr{netip.MustParseAddr("198.51.100.2"), netip.MustParseAddr("203.0.113.5")}
++	setRule := func(names, networks []string) *DefaultHeadlessRule {
++		set, err := NewLocalRuleSet(context.Background(), log.StdLogger(), "sites", option.RuleSet{
++			Type: C.RuleSetTypeInline,
++			InlineOptions: option.PlainRuleSet{Rules: []option.HeadlessRule{{
++				Type:           C.RuleTypeDefault,
++				DefaultOptions: option.DefaultHeadlessRule{Domain: names, IPCIDR: networks},
++			}}},
++		})
++		require.NoError(t, err)
++		return headlessDefaultRule(t, func(r *abstractDefaultRule) {
++			addRuleSetItem(r, &RuleSetItem{setList: []adapter.RuleSet{set}})
++		})
++	}
++	guard := func(r *abstractDefaultRule) {
++		addDestinationIPCIDRItem(t, r, []string{"192.0.2.0/24"})
++		r.invert = true
++	}
++	byName := headlessDefaultRule(t, func(r *abstractDefaultRule) { addDestinationAddressItem(t, r, name, nil) })
++	tcp := headlessDefaultRule(t, func(r *abstractDefaultRule) { addOtherItem(r, NewNetworkItem([]string{"tcp"})) })
++	withOwn := setRule(nil, cidr)
++	addDestinationAddressItem(t, &withOwn.abstractDefaultRule, name, nil)
++	inverted := setRule(nil, []string{"192.0.2.0/24"})
++	inverted.invert = true
++	for _, test := range []struct {
++		name string
++		rule adapter.HeadlessRule
++		want []netip.Addr
++	}{
++		{"addresses", setRule(nil, cidr), addresses[1:]},
++		{"names", setRule(name, nil), addresses},
++		{"both", setRule(name, cidr), addresses[1:]},
++		{"name alone matched", setRule(name, []string{"192.0.2.0/24"}), addresses},
++		{"own domain", withOwn, addresses},
++		{"inverted", inverted, addresses},
++		{"guards", headlessLogicalRule(C.LogicalTypeAnd, false, byName, tcp, headlessDefaultRule(t, guard), setRule(nil, cidr)), addresses[1:]},
++		{"name set guard", headlessLogicalRule(C.LogicalTypeAnd, false, setRule(name, nil), setRule(nil, cidr)), addresses[1:]},
++		{"two address children", headlessLogicalRule(C.LogicalTypeAnd, false, setRule(nil, cidr), setRule(nil, other)), addresses},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			metadata := resolvedForTest(addresses...)
++			metadata.Domain = "nas.example"
++			require.True(t, test.rule.Match(&metadata))
++			test.rule.(destinationAddressConstrainer).NarrowDestinationAddresses(&metadata)
++			require.Equal(t, test.want, metadata.DestinationAddresses)
++			require.Equal(t, "nas.example", metadata.Destination.Fqdn)
++			require.Equal(t, "nas.example", metadata.Domain)
++		})
 +	}
 +}
