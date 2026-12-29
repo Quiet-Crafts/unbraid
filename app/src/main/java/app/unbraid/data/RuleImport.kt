@@ -442,6 +442,7 @@ object RuleImport {
 
     fun read(text: String): Policy {
         val s = input(text)
+        if (s.first() !in "[{") return clashRules(s)
         val root = json(s)
         if (root is JsonArray) return xray(root, "v2rayNG / v2rayN")
         val o = root.obj()
@@ -462,11 +463,121 @@ object RuleImport {
 
     fun list(text: String): Terms {
         val s = input(text)
+        if (s.first() !in "[{") return plain(s)
         val match = Match(Limits())
         val o = json(s).obj()
         o.only(setOf("version", "rules"))
         require(o.text("version") in setOf("1", "2", "3", "4", "5")) { "Choose a sing-box source list with a supported version." }
         match.source(o["rules"]?.array() ?: throw IllegalArgumentException(EMPTY))
+        return match.terms()
+    }
+
+    private fun uncomment(line: String): String {
+        val hash = line.indexOf('#')
+        return if (hash == 0 || hash > 0 && line[hash - 1].isWhitespace()) line.take(hash).trimEnd() else line.trimEnd()
+    }
+
+    /** Only flat YAML strings. A provider and a routing policy can both be called .txt. */
+    private fun lines(text: String, section: String): Sequence<String> {
+        val lines = text.lineSequence().map(::uncomment).filter { it.isNotBlank() }
+        val yaml = lines.any { it == section }
+        val body = if (yaml) lines.dropWhile { it != section }.drop(1)
+            .takeWhile { it.first().isWhitespace() || it.startsWith("- ") || ':' !in it } else lines
+        return body.map {
+            val line = it.trim()
+            require(!yaml || line.startsWith("- ")) { "Choose a flat list with one rule per line." }
+            val value = line.removePrefix("- ").trim()
+            when {
+                value.startsWith('"') -> json(value).value()
+                value.startsWith('\'') && value.endsWith('\'') && value.length >= 2 -> value.drop(1).dropLast(1).replace("''", "'")
+                else -> value
+            }
+        }
+    }
+
+    private fun Match.clash(type: String, value: String, policy: Boolean) {
+        when (type) {
+            "DOMAIN" -> exact(value)
+            "DOMAIN-SUFFIX" -> suffix(value)
+            "DOMAIN-KEYWORD" -> keyword(value)
+            "DOMAIN-REGEX" -> pattern(value)
+            "IP-CIDR", "IP-CIDR6" -> address(value)
+            "GEOSITE", "GEOIP" -> {
+                if (!policy) unsupported("This provider refers to another list. Choose a list of names or addresses.")
+                ref(if (type == "GEOSITE") Ref.Kind.SITE else Ref.Kind.IP, value)
+            }
+            "RULE-SET" -> unsupported("This rule needs a named provider. Choose its list separately.")
+            "DST-PORT", "NETWORK" -> unsupported("A port or network alone cannot match just UDP port 443.")
+            "PROCESS-NAME", "PROCESS-PATH" -> unsupported("This rule matches a process. Choose an app in unbraid instead.")
+            else -> unsupported("This Clash condition (${type.take(40)}) cannot be matched. Choose a destination rule.")
+        }
+    }
+
+    private fun clashRules(text: String): Policy {
+        val rules = Rules()
+        rules.notes += OMITTED
+        for (line in lines(text, "rules:")) {
+            val parts = line.split(',', limit = 5).map { it.trim() }
+            val type = parts.first().uppercase()
+            val last = if (type == "MATCH") 1 else 2
+            val tag = parts.getOrNull(last)
+            require(!tag.isNullOrEmpty()) { "A Clash rule needs a target. Open a file without targets as a list." }
+            val act = when (tag) {
+                "DIRECT" -> Act.DIRECT
+                "REJECT" -> Act.BLOCK
+                else -> Act.PROXY
+            }
+            rules.row(null, tag, act = act) {
+                if (tag == "REJECT-DROP" || tag == "PASS") unsupported("This Clash action is unavailable. Choose a route or a regular reject.")
+                if (parts.size != last + 1 && !(parts.size == 4 && parts.last() == "no-resolve" && type in ipConditions)) {
+                    unsupported("This rule has additional conditions. Choose a simple destination rule.")
+                }
+                if (type == "MATCH") all = true else clash(type, parts[1], true)
+            }
+        }
+        return rules.policy("Clash")
+    }
+
+    private val ipConditions = setOf("IP-CIDR", "IP-CIDR6", "GEOIP")
+    private val dlc = setOf("regexp", "keyword", "full", "domain")
+    private val sinks = setOf("0.0.0.0", "127.0.0.1", "::", "::1")
+    private val space = Regex("\\s+")
+
+    private fun Match.line(line: String, provider: Boolean) {
+        when {
+            !provider && line.startsWith("include:") -> unsupported("This list includes other files. Choose a list with the includes expanded.")
+            !provider && " @" in line -> unsupported("This list uses attributes. Choose a list without attribute filters.")
+            !provider && ':' in line && line.substringBefore(':') in dlc -> site(line, false)
+            !provider && ',' !in line && line.any { it.isWhitespace() } -> {
+                val parts = line.splitToSequence(space)
+                if (parts.first() !in sinks) unsupported("Use a blocking hosts address or put one name on each line.")
+                parts.drop(1).forEach { exact(it) }
+            }
+            ',' in line -> {
+                val parts = line.split(',', limit = 4).map { it.trim() }
+                val type = parts.first().uppercase()
+                if (parts.size != 2 && !(type in ipConditions && parts.size == 3 && parts.last() == "no-resolve")) {
+                    unsupported("This looks like a routing rule with a target. Open it as a policy.")
+                }
+                clash(type, parts[1], false)
+            }
+            line.startsWith("+.") -> suffix(line.drop(2))
+            line.startsWith('.') -> under(line.drop(1))
+            // A Clash star consumes exactly one label, unlike a leading dot.
+            line.startsWith("*.") -> pattern("^[^.]+\\." + domain(line.drop(2)).replace(".", "\\.") + "$")
+            '/' in line || ':' in line || line.all { it in '0'..'9' || it == '.' } -> address(line)
+            provider -> exact(line)
+            else -> site(line, false)
+        }
+    }
+
+    private fun plain(text: String): Terms {
+        val match = Match(Limits())
+        val entries = lines(text, "payload:")
+        val provider = text.lineSequence().any { uncomment(it) == "payload:" } ||
+            entries.any { it.startsWith("+.") || it.startsWith("*.") || it.startsWith('.') }
+        for (entry in entries) match.line(entry, provider)
+        require(!match.empty()) { EMPTY }
         return match.terms()
     }
 }
