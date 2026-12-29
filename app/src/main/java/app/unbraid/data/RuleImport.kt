@@ -467,7 +467,7 @@ object RuleImport {
                         unsupported("The way this list combines with other destinations depends on its contents. Choose a separate list rule.")
                     }
                     when (set.text("type") ?: "inline") {
-                        "remote" -> remote(key, set.text("url"))
+                        "remote" -> remote(key, set.text("url")?.replace("{tag}", key))
                         "inline" -> source(set["rules"]?.array() ?: unsupported(EMPTY))
                         else -> unsupported("This rule needs a local file. Choose the list separately.")
                     }

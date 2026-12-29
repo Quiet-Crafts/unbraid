@@ -173,6 +173,15 @@ class RuleImportTest {
         assertEquals("direct", policy.finalTag)
     }
 
+    @Test fun singBoxExpandsTheTagInRemoteListUrls() {
+        val policy = RuleImport.read("""{"route":{
+            "rule_set":[{"tag":"News","type":"remote","url":"https://example.org/{tag}.srs?name={tag}"}],
+            "rules":[{"outbound":"direct","rule_set":"News"}]
+        }}""")
+        val ref = policy.rows.single().refs.single()
+        assertEquals(Ref(Ref.Kind.URL, "News", "https://example.org/News.srs?name=News"), ref)
+    }
+
     @Test fun singBoxNamesAndAddressesAreAlternativesAndCompileSeparately() {
         val policy = RuleImport.read("""{"route":{"rules":[
             {"action":"reject","domain":"www.example.org","domain_suffix":["example.net",".example.com"],
