@@ -1851,6 +1851,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             if (rankingPending) {
                 val initial = lock.withLock {
                     val s = running ?: return@withLock null
+                    if (s.routes.none { it.fastestFirst }) { rankingPending = false; return@withLock null }
                     if (!mayServe() || lastInput?.probe == null || applied != s || store.setup.value != s) return@withLock null
                     val network = net.defaultInterface?.network ?: return@withLock null
                     val own = links.filterKeys { s.route(it)?.fastestFirst == true }
