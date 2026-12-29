@@ -131,7 +131,7 @@ class NewRulesTest {
         assertEquals(listOf("l0", "l1", "l2", "l3"), add(Setup()).rules.map { it.list })
         assertEquals(listOf("l2", "l3"), add(add(Setup())).lists.filter { it.url != null }.map { it.id })
         // Edited, each address still says it.
-        val own = Terms(suffix = setOf("example.com"), ip = setOf("203.0.113.0/24"), noResolve = true)
+        val own = Terms(suffix = setOf("example.com"), ip = setOf("203.0.113.0/24", "198.51.100.7/32"), noResolve = true)
         assertEquals(own, RuleImport.list(own.lines()))
     }
 

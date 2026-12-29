@@ -158,4 +158,4 @@ internal val Terms.size get() = exact.size + suffix.size + under.size + keyword.
  * text mean that very name only.
  */
 internal fun Terms.lines(): String = (suffix.sorted() + exact.sorted().map { "full:$it" } + under.sorted().map { "regexp:\\.${it.replace(".", "\\.")}$" } +
-    keyword.sorted().map { "keyword:$it" } + regex.sorted().map { "regexp:$it" } + ip.sorted().map { if (noResolve) "IP-CIDR,$it,no-resolve" else it }).joinToString("\n")
+    keyword.sorted().map { "keyword:$it" } + regex.sorted().map { "regexp:$it" } + ip.sorted().map { it.removeSuffix("/32") }.map { if (noResolve) "IP-CIDR,$it,no-resolve" else it }).joinToString("\n")

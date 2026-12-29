@@ -622,6 +622,7 @@ class RulesTest {
         assertEquals(listOf(theirs.digest, mine.digest), r.lists.map { it.digest }); assertEquals(theirs.digest to "it", r.listRoutes.single())
         val kept = r.viewAs("Old"); assertEquals(listOf(mine.digest, UDP443), kept.listRoutes.map { it.first }); assertEquals("Italy", kept.route(old.rules.first().to)!!.loc.country)
         assertEquals(listOf(theirs, mine), r.lists.map { here.lists.read(it) })
+        assertEquals(listOf("List l", "List l 2"), r.lists.map { it.name })
         Backup.valid(r)
         // The very same list is there once, and a list more than unbraid keeps leaves no room.
         val same = phone(base.with(described("l", mine) to "it"), mine)

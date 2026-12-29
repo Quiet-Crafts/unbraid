@@ -949,11 +949,12 @@ private fun Setup.mergeBackup(source: Setup, keepAs: String?, now: Long, keys: B
     // Every list here stays too, one no rule goes by included.
     val listIds = r.lists.mapTo(HashSet()) { it.id }
     val ls = HashMap<String, String>()
+    var allLists = r.lists
     val addLists = lists.mapNotNull { l ->
         val there = r.lists.firstOrNull { it.id == l.id }
         if (there != null && there.digest == l.digest && there.url == l.url) return@mapNotNull null
         val id = if (there == null) l.id else fresh("l", listIds)
-        ls[l.id] = id; listIds += id; l.copy(id = id, via = l.via?.let(rt::get))
+        ls[l.id] = id; listIds += id; l.copy(id = id, name = allLists.freeName(l.name), via = l.via?.let(rt::get)).also { allLists = allLists + it }
     }
     // The first profile: every route shown until now stays listed, as when the first profile is saved ([Setup.saveAs]).
     if (r.profiles.isEmpty()) r = r.copy(added = (r.added + (r.routes.map { it.id } - (setOf(r.defaultRoute) + r.apps.values + r.sites.values + r.rules.map { it.to } + r.added))).distinct())
