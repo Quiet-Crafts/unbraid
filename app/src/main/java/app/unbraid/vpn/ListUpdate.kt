@@ -34,7 +34,7 @@ internal object ListUpdate {
             val check = """{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"rules":[$rule]}}"""
             require(runCatching { Libbox.checkConfig(check) }.isSuccess) { "A regular expression in this list can't be used. Remove or correct it." }
         }
-        val text = ListText(terms.ruleSet(), terms.ipSet())
+        val text = ListText(terms.ruleSet(), terms.ipSet(), terms.noResolve && terms.ip.isNotEmpty())
         return Held(text, requireNotNull(ListTerms.of(text)) { "This list has no names or addresses that can be used here." })
     }
 
@@ -51,7 +51,8 @@ internal object ListUpdate {
         val l = s.lists.firstOrNull { it.id == id } ?: return false
         val url = l.url ?: return false
         val got = ListFetch.get(via(s, l) ?: error("Choose the route to download it through."), url, l.etag.takeIf { store.lists.has(l) })
-        val new = got.body?.let { held(read(it)) }
+        // The catalogue's files don't say no-resolve: there it came with the rule. Any other list says it itself.
+        val new = got.body?.let { b -> held(read(b).let { if (l.ref != null) it.copy(noResolve = l.noResolve) else it }) }
         val now = System.currentTimeMillis()
         // The list may have been renamed, or its address changed, while the download ran.
         val change = { cur: Setup -> cur.copy(lists = cur.lists.map {

@@ -565,7 +565,7 @@ object Compiler {
             return listOfNotNull(all(held + obj("network" to "udp"), "action" to "reject", "no_drop" to true).takeIf { tcpOnly(rule.to) }, all(held, "outbound" to tag(rule.to)))
         }
         // Repeated after the lookup at an app's or the default's exit: a website no name rule has goes by its addresses there.
-        val listAddresses = listed.filter { !it.first.dialled }.flatMap { (r, l) -> byAddress(r, l) }
+        val listAddresses = listed.filter { it.second?.noResolve == false }.flatMap { (r, l) -> byAddress(r, l) }
         val listNames = listed.mapNotNull { (r, l) -> l?.takeIf { it.names > 0 }?.let { r.to to obj("rule_set" to arr(Lists.tag(it.digest, names = true))) } }
         // A website typed by hand wins over every list. The connections come to it first; a lookup is kept out of the lists by
         // one shared set of these names, as thousands of them would otherwise stand in every list's rules.

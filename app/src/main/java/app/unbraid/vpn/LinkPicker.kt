@@ -484,7 +484,7 @@ object LinkPicker {
         new.apps.any { (pkg, to) -> to == BLOCK && old.apps[pkg] != BLOCK } || new.sites.any { (site, to) -> to == BLOCK && old.sites[site] != BLOCK } || // newly blocked: not a moment longer on what it had
         // So is one let through under a blocked site, once its own rule is gone: the nearest rule above it decides.
         old.sites.any { (site, to) -> to != BLOCK && site !in new.sites && generateSequence(site) { it.substringAfter('.', "").ifEmpty { null } }.firstNotNullOfOrNull(new.sites::get) == BLOCK } ||
-        old.listRoutes != new.listRoutes || old.rules.filter { it.on }.map { it.dialled } != new.rules.filter { it.on }.map { it.dialled } ||
+        old.listRoutes != new.listRoutes ||
         // A home rule applies even with no route in use. Only the checks below need a route.
         routes.isNotEmpty() && (
             new.defaultRoute in routes && old.defaultRoute == DIRECT ||

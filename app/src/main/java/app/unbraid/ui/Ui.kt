@@ -42,6 +42,7 @@ import app.unbraid.data.RuleImport
 import app.unbraid.data.RuleList
 import app.unbraid.data.SiteImport
 import app.unbraid.data.Terms
+import app.unbraid.data.freeName
 import app.unbraid.data.lines
 import app.unbraid.data.newListId
 import app.unbraid.data.noRoom
@@ -2125,7 +2126,10 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** Changes the list rules of the profile being viewed. */
     internal fun editRules(f: (List<ListRule>) -> List<ListRule>) = editRoutes { p -> p.copy(rules = f(p.rules)) }
     internal fun editList(id: String, f: (RuleList) -> RuleList) = store.edit { s -> s.copy(lists = s.lists.map { if (it.id == id) f(it) else it }) }
-    internal fun renameList(id: String, name: String) { val n = name.trim(); if (n.isNotEmpty() && setup.value.lists.any { it.id == id && it.name != n }) editList(id) { it.copy(name = n) } }
+    internal fun renameList(id: String, name: String) {
+        val n = name.trim()
+        if (n.isNotEmpty() && setup.value.lists.any { it.id == id && it.name != n }) store.edit { s -> s.copy(lists = s.lists.map { l -> if (l.id == id) l.copy(name = s.lists.filter { it.id != id }.freeName(n)) else l }) }
+    }
     /** Its rules go with it, in every profile. */
     internal fun deleteList(id: String) = store.edit { s -> s.copy(lists = s.lists.filter { it.id != id }) }
 
@@ -2157,8 +2161,8 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         if (r.udp443) return ReadyRule(r, null)
         val got = r.url?.let { ListFetch.get(add.via ?: error("Connect first, then try again."), it) }
         val terms = if (got != null) ListUpdate.read(got.body ?: error("The list didn't arrive in full. Try again.")) else r.terms!!
-        val held = ListUpdate.held(terms)
-        return ReadyRule(r, held.list(newListId(setup.value.lists), r.name.trim().asServerName(), r.url, r.ref, add.via.takeIf { r.url != null }, add.auto && r.url != null, got?.etag, System.currentTimeMillis()), held.text, r.dialled || terms.noResolve)
+        val held = ListUpdate.held(terms.copy(noResolve = terms.noResolve || r.noResolve))
+        return ReadyRule(r, held.list(newListId(setup.value.lists), r.name.trim().asServerName(), r.url, r.ref, add.via.takeIf { r.url != null }, add.auto && r.url != null, got?.etag, System.currentTimeMillis()), held.text)
     }
 
     /** Adds what is ready to the profile it was started for. */
@@ -2220,7 +2224,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     /** Opens a list of the user's own in the editor. */
     internal suspend fun openOwnList(id: String): Boolean {
         val l = setup.value.lists.firstOrNull { it.id == id } ?: return false
-        val text = withContext(Dispatchers.IO) { runCatching { store.lists.read(l)?.let { b -> listOfNotNull(b.names, b.ips).joinToString("\n") { RuleImport.list(it).lines() } } }.getOrNull() }
+        val text = withContext(Dispatchers.IO) { runCatching { store.lists.read(l)?.let { b -> listOfNotNull(b.names, b.ips).joinToString("\n") { RuleImport.list(it).copy(noResolve = b.noResolve).lines() } } }.getOrNull() }
         if (text == null || text.length > LIST_FIELD) { refusal.value = "This list is too long to edit here. Delete it and add a new one."; return false }
         listDraft = ListDraft(appProfile(), text, id, l.name)
         return true
@@ -2234,7 +2238,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
             d.busy = false
             if (listDraft !== d) return@launch // closed meanwhile
             val new = held.getOrElse { d.problem = Redact.message(it, "Couldn't save this list."); return@launch }
-            val change = { s: Setup -> s.copy(lists = s.lists.map { if (it.id == id) new.list(id, name, null, null, null, false, null, 0) else it }) }
+            val change = { s: Setup -> s.copy(lists = s.lists.map { if (it.id == id) new.list(id, s.lists.filter { l -> l.id != id }.freeName(name), null, null, null, false, null, 0) else it }) }
             d.problem = Lists.tooMany(change(setup.value))
             if (d.problem == null) save(listOf(new.text), { listDraft = null }, change)
         }

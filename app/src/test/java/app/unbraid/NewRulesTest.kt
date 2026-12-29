@@ -104,9 +104,10 @@ class NewRulesTest {
     @Test fun aSecondListOfTheSameNameGetsANumber() {
         val out = Setup().withRules(null, listOf(ready(kept("My list", "1").copy(id = "a")), ready(kept("My list", "2").copy(id = "b")), ready(kept("My list", "3").copy(id = "c"))))
         assertEquals(listOf("My list", "My list 2", "My list 3"), out.lists.map { it.name })
+        assertEquals("My list 4", out.lists.freeName("My list")); assertEquals("Office", out.lists.freeName("Office"))
     }
 
-    /** Clash's no-resolve stays with its rule, and its addresses never share a list with ones that count for websites too. */
+    /** Clash's no-resolve stays with its addresses, and they never share a list with ones that count for websites too. */
     @Test fun noResolveStaysWithItsAddresses() {
         val rules = RuleImport.read("""
             rules:
@@ -115,12 +116,30 @@ class NewRulesTest {
               - DOMAIN,two.example,Proxy
               - IP-CIDR,198.51.100.0/24,Proxy
               - GEOIP,telegram,Proxy,no-resolve
-        """.trimIndent()).plan("nl", null).also { assertEquals(listOf(null, DIALLED, null, null, DIALLED), it.map { r -> r.note }) }.toAdd()
-        assertEquals(listOf(true, false, true), rules.map { it.dialled })
+              - GEOIP,telegram,REJECT
+              - GEOIP,telegram,DIRECT,no-resolve
+        """.trimIndent()).plan("nl", null).also {
+            assertEquals(listOf(null, DIALLED, null, null, DIALLED, null), it.take(6).map { r -> r.note })
+            // The rule above it has all of the list.
+            assertTrue(it.last().rules.isEmpty())
+        }.toAdd()
+        assertEquals(listOf(true, false, true, false), rules.map { it.noResolve }); assertEquals(listOf("nl", "nl", "nl", BLOCK), rules.map { it.to })
         assertEquals(setOf("one.example", "two.example"), rules[0].terms!!.exact)
         assertEquals(setOf("198.51.100.0/24"), rules[1].terms!!.ip)
-        val out = Setup().withRules(null, rules.mapIndexed { i, r -> ReadyRule(r, kept("l$i", "$i", r.url)) })
-        assertEquals(listOf(true, false, true), out.rules.map { it.dialled })
+        // The same download twice, as two lists: the first leaves the websites at its addresses to the second.
+        fun add(s: Setup) = s.withRules(null, rules.mapIndexed { i, r -> ReadyRule(r, kept("l$i", "$i", r.url).copy(ref = r.ref, noResolve = r.noResolve)) })
+        assertEquals(listOf("l0", "l1", "l2", "l3"), add(Setup()).rules.map { it.list })
+        assertEquals(listOf("l2", "l3"), add(add(Setup())).lists.filter { it.url != null }.map { it.id })
+        // Edited, each address still says it.
+        val own = Terms(suffix = setOf("example.com"), ip = setOf("203.0.113.0/24"), noResolve = true)
+        assertEquals(own, RuleImport.list(own.lines()))
+    }
+
+    /** A list says no-resolve in lines without a target: they are no policy whose route is called that. */
+    @Test fun aListWithNoResolveIsNoPolicy() {
+        for (text in listOf("IP-CIDR,203.0.113.0/24,no-resolve", "payload:\n  - IP-CIDR,203.0.113.0/24,no-resolve\n  - IP-CIDR6,2001:db8::/32"))
+            assertTrue(text, (pasted(text) as Pasted.One).terms.noResolve)
+        assertTrue("no-resolve" in (pasted("payload:\n  - IP-CIDR,203.0.113.0/24,no-resolve\n  - IP-CIDR,198.51.100.0/24") as Pasted.Bad).why)
     }
 
     @Test fun tooManyListsAreRefusedBeforeAnyIsDownloaded() {

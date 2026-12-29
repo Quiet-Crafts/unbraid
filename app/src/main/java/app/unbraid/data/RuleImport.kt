@@ -13,8 +13,8 @@ import java.net.URLDecoder
 import java.util.Base64
 
 /**
- * [suffix] includes the name itself, [under] starts one label below it. [dropped] counts repeats. [noResolve]: an address
- * among them counts only where an app opens it itself, as Clash says it.
+ * [suffix] includes the name itself, [under] starts one label below it. [dropped] counts repeats. [noResolve]: the
+ * addresses count only where an app opens one itself ([ListText.noResolve]).
  */
 data class Terms(
     val exact: Set<String> = emptySet(),
@@ -205,9 +205,12 @@ object RuleImport {
             add(regex, value)
         }
 
-        fun address(value: String) {
+        fun address(value: String, dialled: Boolean = false) {
             if (':' !in value) {
-                add(ip, Compiler.canonical(value) ?: unsupported("Check the IPv4 address or prefix, such as 203.0.113.0/24."))
+                val range = Compiler.canonical(value) ?: unsupported("Check the IPv4 address or prefix, such as 203.0.113.0/24.")
+                if (ip.isNotEmpty() && dialled != noResolve) unsupported("Some addresses here say no-resolve and others don't. Keep them in two lists.")
+                noResolve = dialled
+                add(ip, range)
                 return
             }
             val bits = value.substringAfter('/', "128")
@@ -409,7 +412,7 @@ object RuleImport {
         r.values("domain_suffix").forEach { if (it.startsWith('.')) under(it.drop(1)) else suffix(it) }
         r.values("domain_keyword").forEach { keyword(it) }
         r.values("domain_regex").forEach(::pattern)
-        r.values("ip_cidr").forEach(::address)
+        r.values("ip_cidr").forEach { address(it) }
     }
 
     private fun JsonObject.simple(keys: Set<String>) {
@@ -550,16 +553,17 @@ object RuleImport {
         }
     }
 
-    private fun Match.clash(type: String, value: String, policy: Boolean) {
+    private fun Match.clash(type: String, value: String, policy: Boolean, dialled: Boolean) {
         when (type) {
             "DOMAIN" -> exact(value)
             "DOMAIN-SUFFIX" -> suffix(value)
             "DOMAIN-KEYWORD" -> keyword(value)
             "DOMAIN-REGEX" -> pattern(if (value.isBlank()) value else "(?i)$value")
-            "IP-CIDR", "IP-CIDR6" -> address(value)
+            "IP-CIDR", "IP-CIDR6" -> address(value, dialled)
             "GEOSITE", "GEOIP" -> {
                 if (!policy) unsupported("This provider refers to another list. Choose a list of names or addresses.")
                 ref(if (type == "GEOSITE") Ref.Kind.SITE else Ref.Kind.IP, value)
+                noResolve = dialled
             }
             "RULE-SET" -> unsupported("This rule needs a named provider. Choose its list separately.")
             "DST-PORT", "NETWORK" -> unsupported("A port or network alone cannot match just UDP port 443.")
@@ -576,7 +580,7 @@ object RuleImport {
             val type = parts.first().uppercase()
             val last = if (type == "MATCH") 1 else 2
             val tag = parts.getOrNull(last)
-            require(!tag.isNullOrEmpty()) { "A Clash rule needs a target. Open a file without targets as a list." }
+            require(!tag.isNullOrEmpty() && tag != "no-resolve") { "A Clash rule needs a target. Open a file without targets as a list." }
             val act = when (tag) {
                 "DIRECT" -> Act.DIRECT
                 "REJECT" -> Act.BLOCK
@@ -584,14 +588,14 @@ object RuleImport {
             }
             rules.row(null, tag, act = act) {
                 if (tag == "REJECT-DROP" || tag == "PASS") unsupported("This Clash action is unavailable. Choose a route or a regular reject.")
-                noResolve = parts.size == 4 && parts.last() == "no-resolve" && type in ipConditions
-                if (parts.size != last + 1 && !noResolve) {
+                val dialled = parts.size == 4 && parts.last() == "no-resolve" && type in ipConditions
+                if (parts.size != last + 1 && !dialled) {
                     unsupported("This rule has additional conditions. Choose a simple destination rule.")
                 }
-                if (type in ipConditions && !noResolve) {
+                if (type in ipConditions && !dialled) {
                     rules.notes += "Clash looks names up at IP rules without no-resolve. Here all rules by name come first. Then a website goes by the addresses its app's route found."
                 }
-                if (type == "MATCH") all = true else clash(type, parts[1], true)
+                if (type == "MATCH") all = true else clash(type, parts[1], true, dialled)
             }
         }
         return rules.policy("Clash")
@@ -616,9 +620,9 @@ object RuleImport {
             ',' in line -> {
                 val parts = line.split(',', limit = 4).map { it.trim() }
                 val type = parts.first().uppercase()
-                if (parts.size == 3 && parts.last() == "no-resolve" && type in ipConditions) noResolve = true
-                else if (parts.size != 2) unsupported("This looks like a routing rule with a target. Open it as a policy.")
-                clash(type, parts[1], false)
+                val dialled = parts.size == 3 && parts.last() == "no-resolve" && type in ipConditions
+                if (parts.size != 2 && !dialled) unsupported("This looks like a routing rule with a target. Open it as a policy.")
+                clash(type, parts[1], false, dialled)
             }
             line.startsWith("+.") -> suffix(line.drop(2))
             line.startsWith('.') -> under(line.drop(1))

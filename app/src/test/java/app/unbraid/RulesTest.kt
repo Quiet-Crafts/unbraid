@@ -102,6 +102,7 @@ class RulesTest {
 
     /** Rules in this order, all on; no list means UDP to port 443. */
     private fun Setup.with(vararg rules: Pair<RuleList?, String>) = copy(lists = rules.mapNotNull { it.first }.distinctBy { it.id }, rules = rules.map { (l, to) -> ListRule(l?.id ?: UDP443, to) })
+    private fun RuleList.noResolve() = copy(digest = files.read(this)!!.copy(noResolve = true).also { assertTrue(files.save(it)) }.digest, noResolve = true)
     private fun Setup.off() = copy(rules = rules.map { it.copy(on = false) })
 
     /** [s] compiled, asked where things go. C is an app without a route of its own. */
@@ -270,20 +271,28 @@ class RulesTest {
     }
 
     /** Clash's no-resolve: the addresses are for connections to them, and a website that is at one keeps its app's route. */
-    @Test fun aDialledRuleLeavesWebsitesAlone() {
-        val s = base.with(list("l", listOf("example.org"), listOf("203.0.113.0/24")) to "it").let { it.copy(rules = it.rules.map { r -> r.copy(dialled = true) }) }
+    @Test fun aListWithNoResolveLeavesWebsitesAlone() {
+        val l = list("l", listOf("example.org"), listOf("203.0.113.0/24"))
+        val s = base.with(l.noResolve() to "it")
         Engine(s).run {
             assertEquals("r-it", go("203.0.113.5")); assertEquals("r-it", go("example.org"))
             assertEquals("r-nl", go("other.example", at = listOf("203.0.113.5"))); assertEquals("r-us", go("other.example", "com.a", at = listOf("203.0.113.5")))
         }
-        assertTrue(LinkPicker.leavesDirect(s, s.copy(rules = s.rules.map { it.copy(dialled = false) }), emptySet()))
+        // Another list for the engine, the phone's files and what is counted.
+        assertNotEquals(l.digest, s.lists.single().digest); assertEquals(s.lists.single().digest, files.read(s.lists.single())!!.digest)
+        assertTrue(LinkPicker.leavesDirect(s, base.with(l to "it"), emptySet()))
+        Engine(base.with(l.noResolve() to "it", l.copy(id = "all") to BLOCK)).run { assertEquals("r-it", go("203.0.113.5")); assertEquals("reject", go("other.example", at = listOf("203.0.113.5"))) }
+        // A backup brings it back as it is.
+        val here = phone(base.with(l.noResolve() to "it"), files.read(s.lists.single())!!)
+        assertEquals(s.lists, Store(tmp.newFolder()) { key }.restored(here.saved()).lists)
     }
 
     /** An app on a server that carries no UDP: a website's address on a list of another route still goes there. */
     @Test fun anAppWithoutUdpStillGoesByAnAddressList() {
         val tls = SsProfile("s", "198.51.100.4", 8388, "aes-256-gcm", "p", plugin = "shadow-tls", shadow = ShadowTls("a.example", "q"))
         val s = base.copy(routes = base.routes + Route("ss", ss = tls), apps = mapOf("com.a" to "ss")).with(list("l", ips = listOf("203.0.113.0/24")) to "it")
-        val links = base.routes.associate { it.id to wg(it.id) } + ("ss" to SsLink(Server("s", "198.51.100.4", "198.51.100.4", "", 0), tls))
+        // A server for each: routes to the same one share its tunnel.
+        val links = base.routes.withIndex().associate { (n, r) -> r.id to wg(r.id).let { it.copy(peer = it.peer.copy(endpoint = "192.0.2.${n + 1}:51820")) } } + ("ss" to SsLink(Server("s", "198.51.100.4", "198.51.100.4", "", 0), tls))
         Engine(s, links = links).run {
             assertEquals("r-it", go("other.example", "com.a", network = "udp", port = 444, at = listOf("203.0.113.5")))
             assertEquals("reject", go("other.example", "com.a", network = "udp", port = 444, at = listOf("198.51.100.7")))
@@ -640,7 +649,7 @@ class RulesTest {
             sites.copy(defaultRoute = DIRECT).with(one to "us", all to BLOCK, words to "it"), base.copy(apps = emptyMap(), prefs = filtered).with(one to DIRECT, null to BLOCK, all to "us"),
             base.copy(defaultRoute = DIRECT, prefs = filtered.copy(lan = false)).with(all to DIRECT, words to "us"),
             // An address list above one by name, for a connection still under a stand-in; and one that leaves websites alone.
-            sites.with(any to "us", all to DIRECT), sites.with(any to BLOCK, words to "it").let { it.copy(rules = it.rules.map { r -> r.copy(dialled = true) }) },
+            sites.with(any to "us", all to DIRECT), sites.with(any.noResolve() to BLOCK, words to "it"),
             base.copy(routes = listOf(Route("ss", ss = ss)), defaultRoute = DIRECT, apps = emptyMap()).with(one to DIRECT, all to "ss"),
         )) {
             val engine = Engine(s, links = ssLink.takeIf { s.route("ss") != null })

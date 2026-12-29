@@ -40,6 +40,8 @@ data class RuleList(
     val etag: String? = null,
     /** When its address was last asked; 0 for one without an address. */
     val checked: Long = 0,
+    /** [ListText.noResolve] of what it holds. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val noResolve: Boolean = false,
     /** Backup wire form only ([Backup.export]): what one without a [url] holds. A restore moves it to [ListFiles]. */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val text: ListText? = null,
 ) {
@@ -53,11 +55,7 @@ data class RuleList(
  * [DIRECT] or [BLOCK]. The first line that is [on] and holds a name or address decides about it.
  */
 @Serializable
-data class ListRule(
-    val list: String, val to: String, val on: Boolean = true,
-    /** The list's addresses count only where an app opens one itself, not for a website that turns out to be at one (Clash's no-resolve). */
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val dialled: Boolean = false,
-)
+data class ListRule(val list: String, val to: String, val on: Boolean = true)
 
 /** The list [r] goes by; null for [UDP443], and for one that is gone. */
 fun Setup.list(r: ListRule): RuleList? = lists.firstOrNull { it.id == r.list }
@@ -127,12 +125,13 @@ object Lists {
 
 /**
  * What a list holds, as its files do: sing-box source JSON (version 2), its names in one and its addresses in the other,
- * null when it has none.
+ * null when it has none. [noResolve], as Clash says it: its addresses count only where an app opens one itself, not for a
+ * website that turns out to be at one.
  */
 @Serializable
-data class ListText(val names: String? = null, val ips: String? = null) {
-    /** One for both: the list is another one when either changes. */
-    val digest: String get() = MessageDigest.getInstance("SHA-256").digest("${names.orEmpty()}\u0000${ips.orEmpty()}".toByteArray()).toHexString()
+data class ListText(val names: String? = null, val ips: String? = null, @EncodeDefault(EncodeDefault.Mode.NEVER) val noResolve: Boolean = false) {
+    /** One for all of it: the list is another one when any changes. */
+    val digest: String get() = MessageDigest.getInstance("SHA-256").digest("${names.orEmpty()}\u0000${ips.orEmpty()}${if (noResolve) "\u0000no-resolve" else ""}".toByteArray()).toHexString()
     val bytes get() = names.orEmpty().toByteArray().size + ips.orEmpty().toByteArray().size
 }
 
@@ -216,7 +215,7 @@ class ListFiles(private val dir: File) {
 
     /** What [list] holds, or null when it isn't all on this phone. */
     fun read(list: RuleList): ListText? = if (!has(list)) null else runCatching {
-        ListText(if (list.names > 0) File(dir, names(list.digest)).readText() else null, if (list.addresses > 0) File(dir, ips(list.digest)).readText() else null)
+        ListText(if (list.names > 0) File(dir, names(list.digest)).readText() else null, if (list.addresses > 0) File(dir, ips(list.digest)).readText() else null, list.noResolve)
     }.getOrNull()
 
     /** The first list a rule in use is on for that isn't all on this phone; null when every one is. */

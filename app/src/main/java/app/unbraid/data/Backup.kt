@@ -445,7 +445,7 @@ object Backup {
         return s.copy(lists = s.lists.map { l ->
             val text = l.text ?: return@map l
             val terms = ListTerms.of(text) ?: bad("a list of names and addresses is damaged")
-            l.copy(digest = text.digest, names = terms.names, addresses = terms.ranges.size, wide = terms.wide)
+            l.copy(digest = text.digest, names = terms.names, addresses = terms.ranges.size, wide = terms.wide, noResolve = text.noResolve)
         })
     }
 

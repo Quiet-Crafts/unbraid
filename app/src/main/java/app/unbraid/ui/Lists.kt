@@ -68,6 +68,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.APP
 import app.unbraid.data.Act
 import app.unbraid.data.BLOCK
+import app.unbraid.data.DIALLED
 import app.unbraid.data.DIRECT
 import app.unbraid.data.ListRule
 import app.unbraid.data.NewRule
@@ -257,6 +258,7 @@ private fun RuleRow(ui: Ui, setup: Setup, r: ListRule, place: Int, offered: List
                 Text(ruleName(setup, r), style = Type.body, color = if (r.on) Ink.text else Ink.dim, maxLines = if (expanded) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
                 Text(state, style = Type.caption, color = if (!builtIn(r.to) && route == null) Ink.bad else Ink.dim)
                 if (expanded && list != null) Text(listCounts(list.names, list.addresses), style = Type.caption, color = Ink.dim)
+                if (expanded && list?.noResolve == true) Text(DIALLED, style = Type.caption, color = Ink.dim)
             }
             if (!r.on) Icon(Icons.pause, null, Modifier.size(20.dp), tint = Ink.dim)
             RouteMark(route?.code ?: "··", route?.let { Ink.route(it.hue) } ?: if (r.to == BLOCK) Ink.bad else Ink.direct, Modifier.clearAndSetSemantics {}, direct = r.to == DIRECT, hops = route?.hops ?: 1, block = r.to == BLOCK)
@@ -264,8 +266,6 @@ private fun RuleRow(ui: Ui, setup: Setup, r: ListRule, place: Int, offered: List
         AnimatedVisibility(expanded) {
             Column {
                 if (r.list != UDP443) RouteTiles(routeTiles(setup, offered), r.to, ruleNote(r.to)) { to -> change { it.copy(to = to) } }
-                if (list != null && list.addresses > 0) GroupRow(0, 1, "Also websites at its addresses", "Off: only for addresses an app opens itself.",
-                    onClick = { change { it.copy(dialled = !it.dialled) } }, checked = !r.dialled, trailing = { Toggle(!r.dialled) })
                 GroupRow(0, 1, "Use this rule", if (here) null else "Download the list first, in Details.", onClick = { if (here || r.on) change { it.copy(on = !it.on) } else onDetails() },
                     checked = r.on, trailing = { Toggle(r.on) })
                 FlowRow(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
@@ -595,6 +595,7 @@ internal fun ListSheet(ui: Ui, setup: Setup, offered: List<Route>, id: String, h
                 val from = list.url?.let { u -> list.ref?.let { r -> RuleCatalog.resolve(r).firstOrNull { it.url == u }?.publisher } ?: hostOf(u) }
                 Text(if (from != null) "From $from" else "Typed or imported on this phone", style = Type.sub)
                 if (list.checked > 0) Text("Checked ${android.text.format.DateUtils.getRelativeTimeSpanString(list.checked)}", style = Type.caption, color = Ink.dim)
+                if (list.noResolve) Text(DIALLED, style = Type.caption, color = Ink.dim)
                 if (list.wide > 0) Text("Holds ${counted(list.wide, "whole ending", "whole endings")}. Each covers every website under it.", style = Type.caption, color = Ink.dim)
                 if (!here) Text("What it holds isn't on this phone. " + if (list.url != null) "Update it to use it." else "Import it again to use it.", style = Type.caption, color = Ink.text)
             }
