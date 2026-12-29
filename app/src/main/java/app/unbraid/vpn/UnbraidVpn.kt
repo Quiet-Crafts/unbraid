@@ -1835,19 +1835,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val moves = HashMap<String, Health.Moves>() // tag → its dead tunnels handled in a row on this network
         val shadowsocks = Health.ShadowsocksAttempts()
         val trials = Health.OwnTrials()
-        val initial = lock.withLock {
-            val s = running ?: return@withLock null
-            val network = net.network ?: return@withLock null
-            val own = links.filterKeys { s.route(it)?.fastestFirst == true }
-            if (own.isEmpty()) return@withLock null
-            trials.round(s, network.networkHandle, links, portStep)
-            val retry = PinRetry(network, s, store.accounts.value[Mullvad.id], shadowsocks, emptyMap(), trials, own)
-            Move(links, emptySet(), generation, emptySet(), true, retry, emptySet())
-        }
-        if (initial != null) {
-            val picked = initial.fastest(start = true)
-            if (picked.keep != initial.keep) reload(picked)
-        }
+        var rankingPending = true
         var moved = -1 // the engine start the last move made: its restart keeps the history the move was judged on
         var slow = 1
         var grace = SystemClock.elapsedRealtime() + Health.GRACE // no check before this
@@ -1859,6 +1847,27 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             streaks.clear(); if (!keep) history.clear(); failing = emptySet(); state.update { it.rechecked(slept && basis == (starts to net.network) && now - last < Health.KEPT, keep) }; grace = now + Health.GRACE; round = grace
         }
         while (true) {
+            // Count the initial ranking only once it has had a usable network and engine throughout.
+            if (rankingPending) {
+                val initial = lock.withLock {
+                    val s = running ?: return@withLock null
+                    if (!mayServe() || lastInput?.probe == null || applied != s || store.setup.value != s) return@withLock null
+                    val network = net.defaultInterface?.network ?: return@withLock null
+                    val own = links.filterKeys { s.route(it)?.fastestFirst == true }
+                    if (own.isEmpty()) { rankingPending = false; return@withLock null }
+                    trials.round(s, network.networkHandle, links, portStep)
+                    val retry = PinRetry(network, s, store.accounts.value[Mullvad.id], shadowsocks, emptyMap(), trials, own)
+                    Move(links, emptySet(), generation, emptySet(), true, retry, emptySet())
+                }
+                if (initial != null) {
+                    val picked = initial.fastest(start = true)
+                    val retry = checkNotNull(initial.pinRetry)
+                    rankingPending = lock.withLock {
+                        initial.generation != generation || !retry.isCurrent() || net.defaultInterface?.network != retry.network
+                    }
+                    if (!rankingPending && picked.keep != initial.keep) reload(picked)
+                }
+            }
             // Block turned on or off in Android's settings while connected: excluded apps and networks change at once
             // (Android sends no event for it), not only when the app is opened next. Once per change.
             // Before the wait: a tunnel built for an old note of it ([blockSetting]) is put right as soon as it is up.
@@ -1868,7 +1877,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             // At least 5 s, then in slices: waits don't count deep sleep, and a sleep, an engine start or a new network
             // ends one early.
             kotlinx.coroutines.delay(5_000)
-            while (SystemClock.elapsedRealtime() < wake && asleep() - slept < Health.SLEPT && basis == (starts to net.network) && lockdown == isLockdownEnabled)
+            while (!rankingPending && SystemClock.elapsedRealtime() < wake && asleep() - slept < Health.SLEPT && basis == (starts to net.network) && lockdown == isLockdownEnabled)
                 kotlinx.coroutines.delay((wake - SystemClock.elapsedRealtime()).coerceIn(1, 15_000))
             if (lockdown != isLockdownEnabled) continue
             var now = SystemClock.elapsedRealtime()
