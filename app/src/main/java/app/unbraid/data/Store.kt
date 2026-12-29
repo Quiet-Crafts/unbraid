@@ -1103,7 +1103,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
 
     /** Back to first run only when nothing is left. Turning Reach off keeps the phone's name and sign-in. */
     internal val hasSetup get() = setup.value.let { s ->
-        accounts.value.isNotEmpty() || s.routes.any { it.imported } || s.servers.isNotEmpty() || s.home.wg != null ||
+        accounts.value.isNotEmpty() || s.routes.any { it.imported } || s.servers.isNotEmpty() || s.subscriptions.isNotEmpty() || s.home.wg != null ||
             s.home.netbird || s.home.netbirdReady || s.home.nbHost != null ||
             s.home.tailscale || s.home.tsAuthKey != null || tsStored || File(dir, TS_NAME).exists()
     }
