@@ -1,0 +1,141 @@
+[
+  {
+    "remarks": "绕过bittorrent",
+    "outboundTag": "direct",
+    "protocol": [
+      "bittorrent"
+    ]
+  },
+  {
+    "remarks": "阻断udp443",
+    "outboundTag": "block",
+    "port": "443",
+    "network": "udp"
+  },
+  {
+    "remarks": "代理Google",
+    "outboundTag": "proxy",
+    "domain": [
+      "geosite:google"
+    ]
+  },
+  {
+    "remarks": "绕过局域网IP",
+    "outboundTag": "direct",
+    "ip": [
+      "geoip:private"
+    ]
+  },
+  {
+    "remarks": "绕过局域网域名",
+    "outboundTag": "direct",
+    "domain": [
+      "geosite:private"
+    ]
+  },
+  {
+    "remarks": "代理海外公共DNSIP",
+    "outboundTag": "proxy",
+    "ip": [
+      "192.0.2.1",
+      "192.0.2.2",
+      "2001:db8::3",
+      "2001:db8::4",
+      "192.0.2.5",
+      "192.0.2.6",
+      "2001:db8::7",
+      "2001:db8::8",
+      "192.0.2.9",
+      "192.0.2.10",
+      "2001:db8::b",
+      "2001:db8::c",
+      "192.0.2.13",
+      "192.0.2.14",
+      "2001:db8::f",
+      "2001:db8::10",
+      "192.0.2.17",
+      "192.0.2.18",
+      "2001:db8::13",
+      "2001:db8::14",
+      "192.0.2.21",
+      "192.0.2.22",
+      "2001:db8::17",
+      "2001:db8::18",
+      "192.0.2.25",
+      "192.0.2.26",
+      "2001:db8::1b",
+      "2001:db8::1c",
+      "192.0.2.29",
+      "192.0.2.30",
+      "2001:db8::1f",
+      "2001:db8::20",
+      "192.0.2.33",
+      "192.0.2.34",
+      "2001:db8::23",
+      "2001:db8::24",
+      "192.0.2.37",
+      "192.0.2.38",
+      "2001:db8::27",
+      "2001:db8::28",
+      "192.0.2.41",
+      "192.0.2.42",
+      "2001:db8::2b",
+      "2001:db8::2c",
+      "192.0.2.45",
+      "192.0.2.46",
+      "2001:db8::2f",
+      "2001:db8::30",
+      "192.0.2.49",
+      "192.0.2.50",
+      "2001:db8::33",
+      "2001:db8::34",
+      "192.0.2.53",
+      "192.0.2.54",
+      "2001:db8::37",
+      "2001:db8::38",
+      "192.0.2.57",
+      "192.0.2.58",
+      "2001:db8::3b",
+      "2001:db8::3c"
+    ]
+  },
+  {
+    "remarks": "代理海外公共DNS域名",
+    "outboundTag": "proxy",
+    "domain": [
+      "domain:site1.example",
+      "domain:site2.example",
+      "domain:site3.example",
+      "domain:site4.example",
+      "domain:site5.example",
+      "domain:site6.example",
+      "domain:site7.example",
+      "domain:site8.example"
+    ]
+  },
+  {
+    "remarks": "代理IP",
+    "outboundTag": "proxy",
+    "ip": [
+      "geoip:facebook",
+      "geoip:fastly",
+      "geoip:google",
+      "geoip:netflix",
+      "geoip:telegram",
+      "geoip:twitter"
+    ]
+  },
+  {
+    "remarks": "代理GFW",
+    "outboundTag": "proxy",
+    "domain": [
+      "geosite:gfw",
+      "geosite:greatfire"
+    ]
+  },
+  {
+    "remarks": "最终直连",
+    "port": "0-65535",
+    "outboundTag": "direct"
+  }
+]

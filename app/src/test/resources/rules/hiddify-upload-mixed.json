@@ -1,0 +1,11 @@
+{"1":[{"1":0,"2":true,"3":"builtin:bypassLan"},{"1":1,"2":true,"3":"builtin:systemDirect"},{"1":2,"2":false,"3":"builtin:blockAds"},
+{"1":3,"2":true,"3":"Work VPN","4":0,"16":["corp.example.com"],"13":["192.0.2.0/24"]},
+{"1":4,"2":true,"3":"Bypass VPN","4":1,"5":["https://example.org/geoip-pk.srs"]},
+{"1":5,"2":true,"3":"Telegram via VPN","4":0,"5":["https://example.org/geosite-telegram.srs"]},
+{"1":6,"2":false,"3":"Old rule","4":1,"5":["https://example.org/geosite-netflix.srs"]},
+{"1":7,"2":true,"3":"Steam fragment","4":2,"5":["https://example.org/geosite-steam.srs"]},
+{"1":8,"2":true,"3":"Chrome direct","4":1,"7":["example.exe"]},
+{"1":9,"2":true,"3":"Mixed","4":1,"5":["https://example.org/geosite-github.srs"],"15":["api.example.org"]},
+{"1":10,"2":true,"3":"UDP only","4":1,"9":"udp","10":["443"]},
+{"1":11,"2":true,"3":"AdBlock","4":3,"5":["https://example.org/geosite-category-ads-all.srs"]}
+]}

@@ -1,0 +1,47 @@
+include:github-copilot
+include:npmjs
+
+site3.example
+site4.example
+site5.example
+site6.example
+site7.example
+site8.example
+site9.example
+site10.example
+site11.example
+site12.example
+site13.example
+site14.example
+site15.example
+site16.example
+site17.example
+site18.example
+site19.example
+site20.example
+site21.example
+site22.example
+site23.example
+site24.example
+site25.example
+site26.example
+site27.example
+site28.example
+site29.example
+
+full:site31.example
+
+# Amazon S3
+full:site34.example
+full:site35.example
+full:site36.example
+full:site37.example
+full:site38.example
+full:site39.example
+
+# Azure Blob Storage
+regexp:^site\d+\.example$
+
+# Telemetry
+site45.example @telemetry
+site46.example @telemetry
