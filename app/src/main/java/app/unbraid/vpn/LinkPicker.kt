@@ -187,15 +187,24 @@ object LinkPicker {
             it.id to ownLink(s, it, spare = if (it.id == r.id) r.own else null)
         }, emptyMap()))
 
-    /** A confirmed failure tries the spare, then the main. If neither works, keep the warning until recovery. */
-    internal fun retryOwn(setup: Setup, id: String, link: Link, tried: Boolean = false): Link? {
+    /** Saved order from the main on connect, or from the server after [failed] on a retry. */
+    internal fun ownCandidates(setup: Setup, r: Route, failed: String? = null, skip: Set<String> = emptySet()): Sequence<Link> {
+        val main = r.own ?: return emptySequence()
+        if (r.spare == null || r.keyless || !r.checksInternet) return emptySequence()
+        val ids = listOf(main) + r.spares
+        val i = failed?.let(ids::indexOf) ?: -1
+        val order = if (i < 0) ids else ids.drop(i + 1) + ids.take(i)
+        return order.asSequence().filterNot { it in skip }.mapNotNull { id ->
+            if (id != main) setup.spareRoute(r, id)?.let { ownLink(setup, it, id) }
+            else if (r.ovpn?.let(Manual::ovpnProblem) != null) null
+            else try { ownLink(setup, r) } catch (_: AuthException) { null }
+        }
+    }
+
+    internal fun retryOwn(setup: Setup, id: String, link: Link, tried: Boolean = false, skip: Set<String> = emptySet()): Link? {
         val r = setup.route(id) ?: return null
-        if (r.spare == null || r.keyless || !r.checksInternet) return null
-        // The main may have become one that can't be used since.
-        if (link.server.spare != null) return try { ownLink(setup, r) } catch (_: AuthException) { null }
-        // [tried]: back on the main because the spare failed too.
-        if (tried) return null
-        return setup.spareRoute(r)?.let { ownLink(setup, it, r.spare) }
+        if (tried && link.server.spare == null) return null
+        return ownCandidates(setup, r, link.server.spare ?: r.own, skip).firstOrNull()
     }
 
     /**
@@ -247,8 +256,8 @@ object LinkPicker {
                 r.nbExit != null -> if (setup.home.netbirdReady) NbLink(Server(r.name, r.nbExit, "", "", 0)) else throw AuthException("Sign in to NetBird in Settings for ${r.name}")
                 r.imported -> {
                     // On its spare already, with nothing about the main changed: stays there, on the spare as saved now.
-                    val spare = if (r.spare != null && keep[r.id]?.server?.spare == r.spare && applied?.let { sameMain(it, setup, r) } == true) setup.spareRoute(r) else null
-                    if (spare == null) ownLink(setup, r) else ownLink(setup, spare, r.spare)
+                    val spare = keep[r.id]?.server?.spare?.takeIf { it in r.spares && applied?.let { sameMain(it, setup, r) } == true }
+                    setup.spareRoute(r, spare)?.let { ownLink(setup, it, spare) } ?: ownLink(setup, r)
                 }
                 else -> {
                     val provider = providers(r.loc.provider)
@@ -525,7 +534,7 @@ object LinkPicker {
         val broken = links.entries.mapNotNullTo(HashSet()) { (id, link) ->
             val spare = link.server.spare ?: return@mapNotNullTo null
             val r = saved.route(id)
-            id.takeIf { if (r == null) saved.servers.none { it.id == spare } else r.own != spare && (r.spare != spare || saved.spareRoute(r) == null) }
+            id.takeIf { if (r == null) saved.servers.none { it.id == spare } else r.own != spare && (spare !in r.spares || saved.spareRoute(r, spare) == null) }
         }
         return withViaExits(saved.routes, broken)
     }

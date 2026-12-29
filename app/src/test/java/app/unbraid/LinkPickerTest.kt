@@ -1150,6 +1150,44 @@ class LinkPickerTest {
     private fun pickOwn(s: Setup = pair, keep: Map<String, Link> = emptyMap()) =
         LinkPicker.pick(s, keep, if (keep.isEmpty()) null else s, emptyMap(), emptyMap(), emptyMap(), offline = true) { error("No provider") }
 
+    @Test fun retryFollowsTheLiveServerThroughReorderingChangesAndRemoval() {
+        val route = main.withSpares(listOf("b", "empty", "c"))
+        val third = spare.copy(id = "c", ovpn = ovpn.copy(name = "Third"))
+        val s = pair.copy(routes = listOf(route), servers = pair.servers + listOf(spare.copy(id = "empty", keyless = true), third))
+        val first = pickOwn(s).links.getValue("r")
+        val b = LinkPicker.retryOwn(s, "r", first)!!
+        val c = LinkPicker.retryOwn(s, "r", b)!!
+        assertEquals("b", b.server.spare)
+        assertEquals("c", c.server.spare)
+        assertEquals(first, LinkPicker.retryOwn(s, "r", c))
+        val live = mapOf("r" to c)
+        assertEquals("c", s.runningRoute(route, live.mapValues { it.value.server }).own)
+        val changed = s.copy(servers = s.servers.dropLast(1) + third.copy(ovpn = ovpn.copy(name = "Changed")))
+        assertEquals("Changed", pickOwn(changed, live).links.getValue("r").server.name)
+        val reordered = s.copy(routes = listOf(route.withSpares(listOf("c", "b"))))
+        assertEquals(live, pickOwn(reordered, live).links)
+        assertTrue(LinkPicker.withdrawnSpares(reordered, live).isEmpty())
+        assertEquals(b, LinkPicker.retryOwn(reordered, "r", c))
+        val removed = s.withoutServer("c")
+        assertEquals(setOf("r"), LinkPicker.withdrawnSpares(removed, live))
+        assertEquals(first, pickOwn(removed, live).links["r"])
+        assertEquals(first, pickOwn(s).links["r"])
+    }
+
+    @Test fun twoLaterSparesCanShareOneTunnelOnlyOnTheSamePath() {
+        val shared = OwnServer("d", wg = wg.copy(name = "Shared", publicKey = "shared", endpoint = "192.0.2.4:51820"))
+        val r = main.withSpares(listOf("b", "d"))
+        val other = main.copy(id = "other", own = "c", wg = wg.copy(publicKey = "other"), via = "in", spare = "e", moreSpares = listOf("d"))
+        val s = pair.copy(routes = listOf(r, other, Route("in", ovpn = ovpn)), defaultRoute = other.id,
+            servers = pair.servers + listOf(shared, spare.copy(id = "e")))
+        assertNull(s.spareRoute(r, "d"))
+        assertNull(s.spareRoute(other, "d"))
+        val straight = s.copy(routes = listOf(r, other.copy(via = null)))
+        val live = straight.activeRoutes.associate { it.id to LinkPicker.ownCandidates(straight, it).last() }
+        assertTrue(live.values.all { it.server.spare == "d" })
+        assertEquals(1, Compiler.shared(straight, pickOwn(straight, live).links).values.distinct().size)
+    }
+
     @Test fun onlyTheFirstMoveToAUsableSpareCanBeEarly() {
         val trials = Health.OwnTrials()
         trials.round(pair, 1)

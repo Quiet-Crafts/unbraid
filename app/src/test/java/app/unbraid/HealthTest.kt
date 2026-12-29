@@ -793,7 +793,7 @@ class HealthTest {
         val trials = Health.OwnTrials()
         trials.round(s, 1)
         val back = pick(s).links
-        trials.failed(s, setOf("r"), back)
+        trials.failed(s, trials.replacements(s, listOf("r"), back, 0), back)
         trials.round(s.copy(apps = mapOf("org.example.other" to "r")), 1)
         assertTrue(trials.replacements(s, listOf("r"), back, Health.COOLDOWN).isEmpty())
         val junk = s.copy(servers = listOf(OwnServer("a", wg = wg, junkPackets = true), second))
@@ -849,6 +849,30 @@ class HealthTest {
         assertEquals(second, trials.replacements(setup, listOf("r"), first, Health.COOLDOWN))
     }
 
+    @Test fun laterSparesGetTheSameCooldownAndAnUnstartableOneDoesNotEndTheRun() {
+        val route = main.withSpares(listOf("b", "c", "d"))
+        val s = setup.copy(routes = listOf(route), servers = setup.servers + listOf(spare.copy(id = "c"), spare.copy(id = "d")))
+        val trials = Health.OwnTrials()
+        val first = pick(s).links
+        trials.round(s, 1)
+        fun next(live: Map<String, Link>, now: Long) = trials.replacements(s, listOf("r"), live, now)
+        val b = next(first, 0)
+        trials.installed(route, b.getValue("r"), 0)
+        assertTrue(next(b, Health.COOLDOWN - 1).isEmpty())
+        val c = next(b, Health.COOLDOWN)
+        assertEquals("c", c.getValue("r").server.spare)
+        trials.failed(s, c, b)
+        val d = next(b, 2 * Health.COOLDOWN)
+        assertEquals("d", d.getValue("r").server.spare)
+        trials.installed(route, d.getValue("r"), 2 * Health.COOLDOWN)
+        assertEquals(first, next(d, 3 * Health.COOLDOWN))
+        trials.installed(route, first.getValue("r"), 3 * Health.COOLDOWN)
+        assertTrue(next(first, 4 * Health.COOLDOWN).isEmpty())
+        val changed = s.copy(servers = s.servers.dropLast(1) + spare.copy(id = "d", ovpn = ovpn.copy(config = ovpn.config + "\nremote 192.0.2.4 1194")))
+        trials.round(changed, 1)
+        assertEquals(b, trials.replacements(changed, listOf("r"), first, 4 * Health.COOLDOWN))
+    }
+
     @Test fun aSpareThatFailsToStartWaitsForANewNetworkOrEdit() {
         val newSpare = spare.copy(id = "c")
         val saved = setup.copy(servers = setup.servers + newSpare)
@@ -859,16 +883,16 @@ class HealthTest {
         fun next(s: Setup = saved) = trials.replacements(s, ids, live, 10 * Health.COOLDOWN)
         val move = next()
         assertEquals("b", move[main.id]?.server?.spare)
-        trials.failed(saved, move.keys, live)
+        trials.failed(saved, move, live)
         trials.round(saved, 1)
         assertTrue(next().isEmpty())
         trials.round(saved, 2)
         assertEquals(move, next())
-        trials.failed(saved, move.keys, live)
+        trials.failed(saved, move, live)
         val edited = saved.copy(routes = listOf(main.copy(spare = newSpare.id)))
         trials.round(edited, 2)
         assertEquals(newSpare.id, next(edited)[main.id]?.server?.spare)
-        trials.failed(edited, move.keys, live)
+        trials.failed(edited, next(edited), live)
         val updated = edited.copy(servers = saved.servers.dropLast(1) + newSpare.copy(ovpn = ovpn.copy(config = ovpn.config + "\nremote 192.0.2.4 1194")))
         trials.round(updated, 2)
         assertEquals(newSpare.id, next(updated)[main.id]?.server?.spare)
@@ -891,7 +915,7 @@ class HealthTest {
         fun next() = trials.replacements(s, ids, live, Health.COOLDOWN)
         val together = next()
         assertEquals(ids.toSet(), together.keys)
-        trials.failed(s, together.keys, live)
+        trials.failed(s, together, live)
 
         val tags = Compiler.shared(s, live)
         val byTag: Map<String?, List<String>> = tags.entries.groupBy({ it.value }, { it.key })
@@ -906,7 +930,7 @@ class HealthTest {
 
         val first = next()
         assertEquals(setOf(main.id), first.keys)
-        trials.failed(s, first.keys, live)
+        trials.failed(s, first, live)
         val other = next()
         assertEquals(setOf(entry.id), other.keys)
         assertEquals(entry.spare, other[entry.id]?.server?.spare)
@@ -925,7 +949,7 @@ class HealthTest {
         trials.installed(main, second.getValue(main.id), 0)
         val back = trials.replacements(setup, ids, second, Health.COOLDOWN)
         assertEquals(first, back)
-        trials.failed(setup, back.keys, second)
+        trials.failed(setup, back, second)
         assertTrue(trials.replacements(setup, ids, second, 10 * Health.COOLDOWN).isEmpty())
         repeat(3) { trials.checked(main.id, true) }
         assertEquals(back, trials.replacements(setup, ids, second, 10 * Health.COOLDOWN))

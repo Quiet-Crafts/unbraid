@@ -73,8 +73,8 @@ object Probe {
             return ServerCheck("WireGuard key in use")
         for (r in setup.routes) {
             if (r.via == null) continue
-            val copy = s.wg != null && (s.wg.sameKeys(r.wg) || setup.servers.any { it.id == r.spare && s.wg.sameKeys(it.wg) })
-            if (r.own == s.id || r.spare == s.id || copy) return ServerCheck("Not checked: needs Via")
+            val copy = s.wg != null && (s.wg.sameKeys(r.wg) || setup.servers.any { it.id in r.spares && s.wg.sameKeys(it.wg) })
+            if (r.own == s.id || s.id in r.spares || copy) return ServerCheck("Not checked: needs Via")
         }
         val filter = setup.prefs.filter
         val dns = filter.server()

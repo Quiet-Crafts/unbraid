@@ -255,7 +255,7 @@ object Health {
     /** Routes may split and rejoin one tunnel. Only the probes belong to its tag. */
     internal class OwnTrials {
         /** [back]: the last move was to the main again, as the spare failed too. */
-        private class Trial(val route: app.unbraid.data.Route, val back: Boolean, val hold: Long, val failedStart: Boolean,
+        private class Trial(val route: app.unbraid.data.Route, val back: Boolean, val hold: Long, val skipped: Set<String>,
                             var entry: String?, var answers: List<Boolean> = emptyList())
         private val tried = HashMap<String, Trial>()
         private var on: Long? = null
@@ -268,7 +268,7 @@ object Health {
                 val active = s.activeRoutes.associateBy { it.id }
                 tried.entries.removeIf { (id, t) ->
                     val via = t.route.via
-                    fun spare(x: app.unbraid.data.Setup?) = x?.servers?.firstOrNull { it.id == t.route.spare }?.let {
+                    fun spares(x: app.unbraid.data.Setup?) = t.route.spares.mapNotNull { id -> x?.servers?.firstOrNull { it.id == id } }.map {
                         it.copy(wg = it.wg?.copy(name = ""), ovpn = it.ovpn?.copy(name = ""), ss = it.ss?.copy(name = ""), relay = it.relay?.copy(name = ""))
                     }
                     fun junk(x: app.unbraid.data.Setup?) = x?.servers?.firstOrNull { it.id == t.route.own }?.junkPackets
@@ -277,7 +277,7 @@ object Health {
                     // No link for the entry says nothing about which server it will come back on.
                     if (t.entry == null) t.entry = entry
                     active[id]?.let(::checkedAs) != t.route || changedEntry || previous !== s &&
-                        (spare(previous) != spare(s) || junk(previous) != junk(s) || via != null && previous?.route(via)?.let(::checkedAs) != s.route(via)?.let(::checkedAs))
+                        (spares(previous) != spares(s) || junk(previous) != junk(s) || via != null && previous?.route(via)?.let(::checkedAs) != s.route(via)?.let(::checkedAs))
                 }
             }
             previous = s
@@ -310,8 +310,8 @@ object Health {
                          failing: Set<String> = dead.toSet()) =
             dead.asSequence().mapNotNull { id ->
                 val t = tried[id]
-                if (t?.failedStart == true || t != null && now < t.hold || waitingForEntry(s, id, failing)) return@mapNotNull null
-                LinkPicker.retryOwn(s, id, links.getValue(id), t?.back == true)?.let { id to it }
+                if (t != null && now < t.hold || waitingForEntry(s, id, failing)) return@mapNotNull null
+                LinkPicker.retryOwn(s, id, links.getValue(id), t?.back == true, t?.skipped.orEmpty())?.let { id to it }
             }.take(if (oneAtATime) 1 else Int.MAX_VALUE).toMap()
 
         /** Each failure already had an answer elsewhere. On a validated network the two quick checks can be
@@ -349,14 +349,15 @@ object Health {
         }
 
         fun installed(r: app.unbraid.data.Route, l: app.unbraid.data.Link, now: Long, links: Map<String, app.unbraid.data.Link> = emptyMap()) {
-            tried[r.id] = Trial(checkedAs(r), l.server.spare == null, now + COOLDOWN, false, entryServer(previous, r, links))
+            tried[r.id] = Trial(checkedAs(r), l.server.spare == null, now + COOLDOWN, tried[r.id]?.skipped.orEmpty(), entryServer(previous, r, links))
         }
 
-        fun failed(s: app.unbraid.data.Setup, ids: Set<String>, links: Map<String, app.unbraid.data.Link>) {
+        fun failed(s: app.unbraid.data.Setup, attempted: Map<String, app.unbraid.data.Link>, links: Map<String, app.unbraid.data.Link>) {
             // If several moved, the start cannot tell us which one broke it. Try them separately from now on.
-            if (ids.size > 1) oneAtATime = true
-            else ids.singleOrNull()?.let(s::route)?.let { r ->
-                tried[r.id] = Trial(checkedAs(r), false, 0, true, entryServer(s, r, links))
+            if (attempted.size > 1) oneAtATime = true
+            else attempted.keys.singleOrNull()?.let(s::route)?.let { r ->
+                val failed = attempted.getValue(r.id).server.spare ?: r.own ?: return
+                tried[r.id] = Trial(checkedAs(r), false, 0, tried[r.id]?.skipped.orEmpty() + failed, entryServer(s, r, links))
             }
         }
     }

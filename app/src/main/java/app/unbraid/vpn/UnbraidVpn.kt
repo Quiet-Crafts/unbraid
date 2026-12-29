@@ -2110,7 +2110,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             own.filter { (id, next) -> before[id] != next && picked[id] == next && id !in blocked }
 
         fun failed(before: Map<String, Link>, picked: Map<String, Link>, blocked: Set<String>) {
-            trials.failed(setup, ownTried(before, picked, blocked).keys, before)
+            trials.failed(setup, ownTried(before, picked, blocked), before)
         }
 
         // Record only the replacement a pair installed and still current consumes: a blocked route's hop is not spent.
