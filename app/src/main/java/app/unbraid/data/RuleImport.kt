@@ -432,7 +432,7 @@ object RuleImport {
         ref(Ref.Kind.URL, name, url)
     }
 
-    private fun sing(route: JsonObject, outbounds: JsonArray?): Policy {
+    private fun sing(route: JsonObject, outbounds: JsonArray?, endpoints: JsonArray?): Policy {
         val rules = Rules()
         rules.notes += OMITTED
         val definitions = mutableMapOf<String, JsonObject>()
@@ -442,7 +442,7 @@ object RuleImport {
             require(definitions.put(name, set) == null) { "Two lists share a tag. Give each list a different name." }
         }
         // A legacy outbound named "block" can be a regular proxy. Only an explicit reject or a known type blocks.
-        val types = outbounds.orEmpty().associate { it.obj().text("tag") to it.obj().text("type") }
+        val types = (endpoints.orEmpty() + outbounds.orEmpty()).associate { it.obj().text("tag") to it.obj().text("type") }
         fun target(tag: String?) = when (tag?.let { types[it] }) {
             "direct" -> Act.DIRECT
             "block" -> Act.BLOCK
@@ -489,7 +489,7 @@ object RuleImport {
         if ("GlobalProxy" in o || groups.keys.any { it in o }) return happ(o)
         if ("1" in o) return hiddify(o)
         o["route-rule"]?.let { return hiddify(it.obj()) }
-        o["route"]?.let { return sing(it.obj(), o["outbounds"]?.array()) }
+        o["route"]?.let { return sing(it.obj(), o["outbounds"]?.array(), o["endpoints"]?.array()) }
         o["routing"]?.let {
             val routing = it.obj()
             return xray(routing["rules"]?.array() ?: throw IllegalArgumentException(EMPTY), "Xray", routing, o["outbounds"]?.array())

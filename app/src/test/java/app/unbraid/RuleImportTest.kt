@@ -162,6 +162,17 @@ class RuleImportTest {
         assertTrue(policy.rows.all { it.terms == Terms() })
     }
 
+    @Test fun singBoxEndpointNamedDirectStillNeedsARoute() {
+        val policy = RuleImport.read("""{"endpoints":[{"type":"wireguard","tag":"direct"}],
+            "route":{"rules":[{"outbound":"direct","domain":"example.org"}],"final":"direct"}}""")
+        val row = policy.rows.single()
+        assertNull(row.problem)
+        assertEquals(Act.PROXY, row.act)
+        assertEquals("direct", row.tag)
+        assertEquals(Act.PROXY, policy.final)
+        assertEquals("direct", policy.finalTag)
+    }
+
     @Test fun singBoxNamesAndAddressesAreAlternativesAndCompileSeparately() {
         val policy = RuleImport.read("""{"route":{"rules":[
             {"action":"reject","domain":"www.example.org","domain_suffix":["example.net",".example.com"],
