@@ -585,7 +585,7 @@ object RuleImport {
                     unsupported("This rule has additional conditions. Choose a simple destination rule.")
                 }
                 if (type in ipConditions && !noResolve) {
-                    rules.notes += "Clash can look up names for IP rules without no-resolve. Here IP rules cover connections made by address only."
+                    rules.notes += "Clash looks names up at IP rules without no-resolve. Here all rules by name come first. Then a website goes by the addresses its app's route found."
                 }
                 if (type == "MATCH") all = true else clash(type, parts[1], true)
             }

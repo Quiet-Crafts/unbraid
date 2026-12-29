@@ -163,8 +163,9 @@ object RoutingProbe {
      * [connect] and the addresses that connection dials. [answer]: what the engine's own lookup of [name] gives instead
      * of one address, such as a local and a public one. [resolved]: filled with the servers the route asked, in order.
      * [trustedWifi]: whether the phone is on a trusted Wi-Fi (matches `wifi_ssid` rules carrying [Compiler.TRUSTED_WIFI]).
-     * A rule chosen by its own `ip_cidr` dials only the addresses it covers, as the engine is patched to
-     * (tools/sing-box-address-rule-dials-its-addresses.patch); other rules dial all.
+     * A rule chosen by addresses dials only those it covers, as the engine is patched to
+     * (tools/sing-box-address-rule-dials-its-addresses.patch): its own `ip_cidr`, or that of the only part of a rule of
+     * rules that has one; other rules dial all.
      * [name] can also be an IPv4 address the app dials without a lookup. [network] and [port]: of the connection. [uid]: its
      * Android user id, for the one a rule asks for (Android's own resolver, which has no app).
      */
@@ -199,14 +200,15 @@ object RoutingProbe {
             )
             return checks.all { it } != (r.text("invert") == "true")
         }
+        fun covers(r: JsonObject): List<String>? = when {
+            domain == null || r.text("invert") == "true" -> null
+            r.text("type") == "logical" -> r["rules"]!!.jsonArray.mapNotNull { covers(it.jsonObject) }.singleOrNull()?.takeIf { r.text("mode") == "and" }
+            else -> r.list("ip_cidr")?.takeIf { named(r, domain) != true }
+        }
         for (r in route["rules"]!!.jsonArray.map { it.jsonObject }) {
             if (!match(r)) continue
             when (r.text("action")) {
-                null, "route" -> {
-                    val cidr = r.list("ip_cidr")
-                    val own = cidr != null && r.text("type") != "logical" && domain != null && named(r, domain) != true && r.text("invert") != "true"
-                    return r.text("outbound")!! to if (own) ips.filter { ip -> cidr!!.any { inCidr(ip, it) } } else ips
-                }
+                null, "route" -> return r.text("outbound")!! to (covers(r)?.let { cidr -> ips.filter { ip -> cidr.any { inCidr(ip, it) } } } ?: ips)
                 "reject" -> return "reject" to emptyList()
                 "resolve" -> if (domain != null) {
                     val server = r.text("server")!!

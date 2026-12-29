@@ -274,9 +274,9 @@ through unbraid, and a blocked app stays blocked.
 A list of addresses also applies when an app asks for a website by name. unbraid then uses the addresses the app's own
 route found for that name. When the app's own route is Direct, that lookup uses your phone's connection.
 
-When a list's route is down, unbraid refuses what is on the list. It never moves to another route. A profile can have
-16 of these rules on, holding up to 250,000 entries together. Conditions that unbraid doesn't have, such as a port, a
-process or a country of the server, are shown and left out.
+When a list's route is down, unbraid refuses what is on the list. It never moves to another route. unbraid keeps up
+to 64 lists, and the rules a profile has on can hold 250,000 names and addresses together. Conditions that unbraid
+doesn't have, such as a port, a process or a country of the server, are shown and left out.
 
 ### What does Block do?
 

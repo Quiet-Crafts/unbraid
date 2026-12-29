@@ -269,7 +269,7 @@ object RestoreTraffic {
     private fun decided(list: List<JsonObject>): List<By> {
         val first = list.indexOfFirst { r -> keys(r).any { it in setOf("domain", "domain_suffix", "domain_regex", "rule_set", "ip_cidr", "network", "port", "protocol", "query_type") } }.let { if (it < 0) Int.MAX_VALUE else it }
         return list.mapIndexed { i, r -> keys(r).let { k -> when {
-            // A list's rule for its addresses tests the app and the name too: it only takes connections that have no name.
+            // A list's rule for its addresses tests the app and the tunnel's own range too.
             "rule_set" in k -> if (tagsOf(r).any { it.endsWith("-n") }) By.Name else By.Address
             refusesQuic(r) -> By.Address
             "domain" in k || "domain_suffix" in k || "domain_regex" in k -> By.Name
@@ -366,8 +366,10 @@ object RestoreTraffic {
         val paused = if (homeWg > 0 && s.home.pauseOnWifi) homeWg + 2 else 0
         val ranges = homeWg + paused + s.home.subnets.size + 12
         val sites = Sites.applied(s).size
-        val lists = s.rules.count { it.on }.let { n -> if (n == 0) 0L else n * (ranges + 120L) + ranges + sites * 2 + 40 } // the websites once more, in one set for all of them
-        return (s.apps.values.toSet().size + sites + 3L) * (ranges + 6) + s.apps.size + sites * 8L + s.routes.size * 8L + s.prefs.dnsRules.size + lists
+        val exits = s.apps.values.toSet().size + 3L
+        // The websites once more, in one set for all of them. The lists' addresses come again after every app group too.
+        val lists = s.rules.count { it.on }.let { n -> if (n == 0) 0L else n * (ranges + 120L + exits * 24) + ranges + sites * 2 + 40 }
+        return (exits + sites) * (ranges + 6) + s.apps.size + sites * 8L + s.routes.size * 8L + s.prefs.dnsRules.size + lists
     }
 
     /**

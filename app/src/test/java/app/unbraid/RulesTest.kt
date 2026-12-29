@@ -106,9 +106,9 @@ class RulesTest {
         val dns get() = config.first
         val route get() = config.second
         fun ask(name: String, type: String = "A", app: String = "com.c", wifi: Boolean = false) = RoutingProbe.lookup(dns, app, name, type, trustedWifi = wifi)
-        /** Where a connection to [dest], a name or an address the app dials itself, goes; "reject" also when its lookup was refused. [kept]: by a stand-in address from before. */
-        fun go(dest: String, app: String = "com.c", kept: Boolean = false, network: String = "tcp", port: Int = 443, uid: Int? = null) =
-            RoutingProbe.dial(route, dns, app, dest, if (kept) "fake" else null, network = network, port = port, uid = uid).first.replace("none", "reject")
+        /** Where a connection to [dest], a name or an address the app dials itself, goes; "reject" also when its lookup was refused. [kept]: by a stand-in address from before. [at]: the addresses its name turns out to have. */
+        fun go(dest: String, app: String = "com.c", kept: Boolean = false, network: String = "tcp", port: Int = 443, uid: Int? = null, at: List<String>? = null) =
+            RoutingProbe.dial(route, dns, app, dest, if (kept) "fake" else null, answer = at, network = network, port = port, uid = uid).first.replace("none", "reject")
     }
 
     private fun raw(s: Setup) = RoutingProbe.compiled(s, null, lists = files).let { (dns, route) -> "$dns$route" }
@@ -226,15 +226,42 @@ class RulesTest {
         }
     }
 
-    /** An address counts only where the app dials it: a name is never looked up to see whether its address is in a list. */
-    @Test fun anAddressListTakesOnlyConnectionsWithoutAName() = Engine(base.with(list("l", ips = listOf("203.0.113.0/24")) to "it")).run {
+    @Test fun anAddressListTakesWhatAnAppDials() = Engine(base.with(list("l", ips = listOf("203.0.113.0/24")) to "it")).run {
         for (app in listOf("com.a", "com.c")) for (network in listOf("tcp", "udp")) assertEquals("r-it", go("203.0.113.5", app, network = network))
         assertEquals("r-nl", go("198.51.100.7")); assertEquals("r-us", go("198.51.100.7", "com.a"))
         // The tunnel's own addresses are no destination of an app.
         assertEquals("r-nl", Engine(base.copy(prefs = Prefs(lan = false)).with(list("any", ips = listOf("0.0.0.0/0")) to "it")).go("172.19.0.2"))
-        val asked = mutableListOf<String>()
-        assertEquals("r-nl" to listOf("203.0.113.5", "198.51.100.7"), RoutingProbe.dial(route, dns, "com.c", "example.org", answer = listOf("203.0.113.5", "198.51.100.7"), resolved = asked))
-        assertEquals(listOf("dns-r-nl"), asked) // the route it takes anyway, and nobody else
+    }
+
+    /** A website no rule has by name goes by its addresses, as its app's route finds them: nobody else is asked, and only what is on the list is dialled. */
+    @Test fun anAddressListTakesWebsitesByTheirAddresses() {
+        val ips = list("ips", ips = listOf("203.0.113.0/24")); val mixed = listOf("203.0.113.5", "198.51.100.7")
+        val s = base.with(ips to "it", list("names", listOf("example.org")) to BLOCK).copy(sites = mapOf("example.net" to "nl"))
+        for ((setup, asks) in listOf(s to mapOf("com.a" to "dns-r-us", "com.c" to "dns-r-nl"), s.copy(defaultRoute = DIRECT) to mapOf("com.a" to "dns-r-us", "com.c" to "local"))) Engine(setup).run {
+            for ((app, server) in asks) for (network in listOf("tcp", "udp")) {
+                val asked = mutableListOf<String>()
+                assertEquals("r-it" to listOf("203.0.113.5"), RoutingProbe.dial(route, dns, app, "other.example", answer = mixed, resolved = asked, network = network, port = 444))
+                assertEquals(listOf(server), asked)
+                // A website typed by hand and every list with the name come first, whatever the order.
+                assertEquals("r-nl", go("example.net", app, at = mixed)); assertEquals("reject", go("example.org", app, kept = true, at = mixed))
+            }
+            assertEquals("reject", go("other.example", "com.b", kept = true, at = mixed))
+            assertEquals(if (setup.defaultRoute == DIRECT) "direct" else "r-nl", go("other.example", at = listOf("198.51.100.7")))
+        }
+        // Refused where the list is blocked or its route is down, and the upper list of two decides.
+        for (exit in listOf(BLOCK, "it")) assertEquals("reject", Engine(base.with(ips to exit, ips.copy(id = "again") to "us"), blocked = setOf("it")).go("other.example", at = mixed))
+        assertEquals("r-us", Engine(base.with(ips.copy(id = "again") to "us", ips to BLOCK)).go("other.example", at = mixed))
+        // Your own networks come before it.
+        assertEquals("direct", Engine(base.with(list("any", ips = listOf("0.0.0.0/0")) to "it")).go("nas.example", at = listOf("192.168.1.20")))
+    }
+
+    /** The phone's calling service connects outside the VPN: a list that has its gateway's name leaves its lookup alone, a website typed by hand doesn't. */
+    @Test fun aListLeavesWifiCallingItsAddress() {
+        val gateway = "epdg.epc.mnc004.mcc204.pub.3gppnetwork.org"
+        for (exit in listOf("us", BLOCK)) Engine(base.with(list("l", listOf("org")) to exit)).run {
+            assertEquals("dns-r-nl", ask(gateway)); assertEquals(if (exit == BLOCK) "reject" else "fake", ask("example.org"))
+        }
+        assertEquals("fake", Engine(base.with(list("l", listOf("org")) to BLOCK).copy(sites = mapOf("3gppnetwork.org" to "us"))).ask(gateway))
     }
 
     /** An app keeps the stand-in address it got: the name it carries goes by the list as it is now. */
@@ -565,9 +592,8 @@ class RulesTest {
                 for ((net, port) in listOf("tcp" to 443, "udp" to 444, UDP443 to 443)) {
                     for (ip in listOf("203.0.113.5", "203.0.113.7", "198.51.100.7", "192.168.1.20"))
                         assertEquals("$why $ip $net", engine.go(ip, app, network = if (net == "tcp") net else "udp", port = port), exit(RestoreTraffic.connect(config, pkgs, null, ip, net)!!))
-                    // The address a name turns out to have is in a list too, which decides nothing.
-                    for (name in names)
-                        assertEquals("$why $name $net", engine.go(name, app, network = if (net == "tcp") net else "udp", port = port), exit(RestoreTraffic.connect(config, pkgs, name, "203.0.113.7", net)!!))
+                    for (name in names) for (ip in listOf("203.0.113.7", "198.51.100.7"))
+                        assertEquals("$why $name $ip $net", engine.go(name, app, network = if (net == "tcp") net else "udp", port = port, at = listOf(ip)), exit(RestoreTraffic.connect(config, pkgs, name, ip, net)!!))
                 }
                 for (name in names) for (type in types)
                     assertEquals("$why $name $type", engine.ask(name, type, app), RestoreTraffic.lookup(config, pkgs, name, type)!!.let { it.tag ?: exit(it.out) })

@@ -11,6 +11,7 @@ import app.unbraid.data.Filters
 import app.unbraid.data.Home
 import app.unbraid.data.Link
 import app.unbraid.data.ListFiles
+import app.unbraid.data.ListRule
 import app.unbraid.data.Lists
 import app.unbraid.data.Manual
 import app.unbraid.data.OvpnLink
@@ -552,6 +553,18 @@ object Compiler {
             if (r.list != UDP443 && (list == null || list.names + list.addresses == 0)) throw MissingList(list)
             r to list
         }
+        // What a rule says about its list's addresses. A name that isn't looked up yet has none, so before the lookup only a
+        // connection to an address the app dialled matches. Android's own resolver, pings and the tunnel's own addresses never do.
+        fun byAddress(rule: ListRule, list: RuleList?): List<JsonObject> {
+            if (list == null || list.addresses == 0) return emptyList()
+            val held = listOf(obj("inbound" to arr("tun"), "package_name_regex" to arr("."), "network" to arr("tcp", "udp")),
+                obj("ip_cidr" to arr(canonical("$TUN_ADDR/$TUN_PREFIX")!!), "invert" to true), obj("rule_set" to arr(Lists.tag(list.digest, names = false))))
+            fun all(rules: List<JsonObject>, vararg then: Pair<String, Any>) = obj("type" to "logical", "mode" to "and", "rules" to JsonArray(rules), *then)
+            if (rule.to in refused) return listOf(all(held, "action" to "reject", "no_drop" to true))
+            return listOfNotNull(all(held + obj("network" to "udp"), "action" to "reject", "no_drop" to true).takeIf { tcpOnly(rule.to) }, all(held, "outbound" to tag(rule.to)))
+        }
+        // Repeated after the lookup at an app's or the default's exit: a website no name rule has goes by its addresses there.
+        val listAddresses = listed.flatMap { (r, l) -> byAddress(r, l) }
         val listNames = listed.mapNotNull { (r, l) -> l?.takeIf { it.names > 0 }?.let { r.to to obj("rule_set" to arr(Lists.tag(it.digest, names = true))) } }
         // A website typed by hand wins over every list. The connections come to it first; a lookup is kept out of the lists by
         // one shared set of these names, as thousands of them would otherwise stand in every list's rules.
@@ -810,19 +823,10 @@ object Compiler {
                     // While an app is blocked, a lookup Android names no app for may be that app's: other than an address (or
                     // a local name allowed above), answered empty or refused before the remaining website rules.
                     if (barred.isNotEmpty()) unnamedLookups.forEach { add(it) }
-                    // The lists' names, the upper rule first, as a website's below: a stand-in for an address, hints answered
-                    // empty, the rest from the list's exit, and nothing at all where that is blocked or can't run. Before
-                    // whatever answers for the default or an app.
-                    for ((id, names) in listNames) {
-                        if (id in refused) { add(untyped(names, "action" to "reject")); continue }
-                        add(untyped(JsonObject(names + obj("query_type" to arr("A", "AAAA"))), "server" to "fake", "rewrite_ttl" to 1))
-                        add(untyped(JsonObject(names + obj("query_type" to arr("HTTPS", "SVCB"))), "action" to "predefined", "rcode" to "NOERROR"))
-                        byWifi(untyped(names, "server" to siteDns(id)), siteDns(id)).forEach { add(it) }
-                    }
                     // Wi-Fi Calling: the phone's calling service looks its carrier's gateway up here but connects outside the
                     // VPN, where a stand-in address leads nowhere. These names get their real address, from the default's own
                     // resolver, so nobody else learns them. A name a website rule of the user's covers keeps the stand-in (a rule for
-                    // a whole ending, such as org, doesn't: it isn't about the carrier), and so does an
+                    // a whole ending, such as org, doesn't: it isn't about the carrier, and neither is a list), and so does an
                     // app with a route or resolver of its own, or, while one has, a lookup Android names no app for.
                     if (!defaultBlocked) {
                         val own = perApp.values.flatten()
@@ -835,6 +839,15 @@ object Compiler {
                             obj("package_name" to JsonArray(own), "invert" to true).takeIf { own.isNotEmpty() })
                         val match = all.singleOrNull() ?: obj("type" to "logical", "mode" to "and", "rules" to JsonArray(all))
                         byWifi(JsonObject(match + ("server" to JsonPrimitive(defaultDns))), defaultDns).forEach { add(it) }
+                    }
+                    // The lists' names, the upper rule first, as a website's below: a stand-in for an address, hints answered
+                    // empty, the rest from the list's exit, and nothing at all where that is blocked or can't run. Before
+                    // whatever answers for the default or an app.
+                    for ((id, names) in listNames) {
+                        if (id in refused) { add(untyped(names, "action" to "reject")); continue }
+                        add(untyped(JsonObject(names + obj("query_type" to arr("A", "AAAA"))), "server" to "fake", "rewrite_ttl" to 1))
+                        add(untyped(JsonObject(names + obj("query_type" to arr("HTTPS", "SVCB"))), "action" to "predefined", "rcode" to "NOERROR"))
+                        byWifi(untyped(names, "server" to siteDns(id)), siteDns(id)).forEach { add(it) }
                     }
                     add(obj("query_type" to arr("A", "AAAA"), "server" to "fake", "rewrite_ttl" to 1))
                     // HTTPS and SVCB records can carry address hints, which a program would connect to as they are: not stand-in
@@ -1119,17 +1132,7 @@ object Compiler {
                         // Whatever the name or address: the app falls back to TCP, where it can.
                         if (list == null) { add(obj("inbound" to arr("tun"), "package_name_regex" to arr("."), "network" to "udp", "port" to 443, "action" to "reject", "no_drop" to true)); continue }
                         if (list.names > 0) byName(rule.to, obj("rule_set" to arr(Lists.tag(list.digest, names = true))))
-                        if (list.addresses > 0) {
-                            // Only where the app dialled an address: a connection that has a name went by names above, and
-                            // looking a name's address up to test it here would show it to a resolver no rule chose.
-                            val dialled = listOf(obj("inbound" to arr("tun"), "package_name_regex" to arr("."), "network" to arr("tcp", "udp")),
-                                obj("domain_regex" to arr("."), "invert" to true), obj("ip_cidr" to arr(canonical("$TUN_ADDR/$TUN_PREFIX")!!), "invert" to true),
-                                obj("rule_set" to arr(Lists.tag(list.digest, names = false))))
-                            fun all(rules: List<JsonObject>, vararg then: Pair<String, Any>) = add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(rules), *then))
-                            if (rule.to in refused) { all(dialled, "action" to "reject", "no_drop" to true); continue }
-                            if (tcpOnly(rule.to)) all(dialled + obj("network" to "udp"), "action" to "reject", "no_drop" to true)
-                            all(dialled, "outbound" to tag(rule.to))
-                        }
+                        byAddress(rule, list).forEach { add(it) }
                     }
                     // The browser the user let out directly while NetBird's sign-in page is open: that page may send it on to any host.
                     s.home.nbSignInApp?.takeIf { s.route(s.routeOf(it))?.nbExit != null }?.let { add(obj("package_name" to arr(it), "outbound" to "direct")) }
@@ -1145,6 +1148,7 @@ object Compiler {
                         if (letOut != null && s.apps[letOut] == id) add(obj("package_name" to arr(letOut), "outbound" to "direct"))
                         byWifi(obj("package_name" to p, "action" to "resolve", "server" to dnsFor(id)), dnsFor(id)).forEach { add(it) }
                         network.forEach { add(it) }
+                        listAddresses.forEach { add(it) }
                         add(obj("package_name" to p, "outbound" to tag(id)))
                     }
                     // Everything left follows the default: refused while it has no tunnel, after the LAN and home rules above.
@@ -1174,6 +1178,7 @@ object Compiler {
                     else obj("package_name_regex" to arr("."), "invert" to true, "action" to "reject"))
                     byWifi(obj("action" to "resolve", "server" to defaultDns), defaultDns).forEach { add(it) }
                     network.forEach { add(it) }
+                    listAddresses.forEach { add(it) }
                     // A proxy carries no ping, and no UDP unless it is allowed. After the LAN and home rules, names resolved.
                     if (socksDefault || shadow(s.defaultRoute)) {
                         add(obj("network" to "icmp", "action" to "reject"))
