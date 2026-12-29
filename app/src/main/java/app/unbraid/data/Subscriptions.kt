@@ -167,7 +167,12 @@ internal object Subscriptions {
         val (kept, removed) = missing.partition { s -> setup.routes.any { it.own == s.id || s.id in it.spares } }
         require(setup.servers.size - removed.size + added.size <= Backup.MAX_EACH) { "Remove some saved servers before refreshing." }
         val next = sub.copy(name = read.title ?: sub.name, usage = read.usage, refreshed = read.time)
-        return Plan(setup, next, added, changed, removed, kept, partial)
+        val plan = Plan(setup, next, added, changed, removed, kept, partial)
+        val after = apply(setup, plan)
+        for (r in setup.routes) if (r.via != null && setup.viaProblem(r) == null) {
+            after.viaProblem(r)?.let { throw IllegalArgumentException("Can't refresh this list. $it.") }
+        }
+        return plan
     }
 
     /** Apply only what was previewed. All route copies move in the same store edit. */

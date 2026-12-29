@@ -9,8 +9,10 @@ import app.unbraid.data.Route
 import app.unbraid.data.Setup
 import app.unbraid.data.Subscription
 import app.unbraid.data.Subscriptions
+import app.unbraid.data.WgPeer
 import app.unbraid.ui.ImportDraft
 import app.unbraid.vpn.ListFetch
+import app.unbraid.vpn.Redact
 import java.net.URI
 import java.util.Base64
 import kotlinx.coroutines.runBlocking
@@ -97,6 +99,21 @@ class SubscriptionsTest {
         val twoNew = plan(saved(a), link("c", "Paris"), link("d", "Paris"))
         assertEquals(2, twoNew.added.size)
         assertEquals(1, twoNew.removed.size)
+    }
+
+    @Test fun aPluginCannotBreakAnExitThroughTheRefreshedEntry() {
+        val a = "ss://aes-128-gcm:demo@one.example:443"
+        val s = saved("$a#Entry")
+        val entry = Route("nl", own = "s0", ss = s.servers.single().ss)
+        val peer = WgPeer("Work", "private", listOf("10.0.0.2/32"), "public", endpoint = "192.0.2.1:51820", allowedIps = listOf("0.0.0.0/0"))
+        val exit = Route("x", wg = peer, via = entry.id)
+        val setup = s.copy(routes = listOf(entry, exit))
+        assertNull(setup.viaProblem(exit))
+        assertEquals(1, plan(setup, a.replace("one", "two") + "#Entry").changed.size)
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            plan(setup, "$a/?plugin=obfs-local%3Bobfs%3Dtls#Entry")
+        }
+        assertTrue("Work can't go through a Shadowsocks server with a plugin" in Redact.message(error, "Failed"))
     }
 
     @Test fun oneChangedKeyUpdatesEveryCopyAndKeepsSettingsAndSpare() {

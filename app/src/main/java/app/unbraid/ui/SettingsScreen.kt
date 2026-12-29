@@ -80,6 +80,7 @@ import app.unbraid.data.Setup
 import app.unbraid.data.Subscription
 import app.unbraid.data.Subscriptions
 import app.unbraid.vpn.ListFetch
+import app.unbraid.vpn.Redact
 import app.unbraid.data.Providers
 import app.unbraid.data.disguise
 import app.unbraid.vpn.VpnState.Phase
@@ -1695,8 +1696,8 @@ private fun SubscriptionDialog(ui: Ui, setup: Setup, sub: Subscription, phase: P
                         preview = ui.refreshSubscription(sub, phone)
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
-                    } catch (_: Exception) {
-                        problem = "Couldn't refresh the list. Check the address and connection. Your servers haven't changed."
+                    } catch (e: Exception) {
+                        problem = Redact.message(e, "Couldn't refresh the list. Check the address and connection. Your servers haven't changed.")
                     } finally { busy = false }
                 }
             }, enabled = !busy && !changed && (phone || ready))
