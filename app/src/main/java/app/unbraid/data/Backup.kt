@@ -524,9 +524,9 @@ object Backup {
     private fun savedSite(k: String) = Sites.clean(k) == k || k.split('.').let { l -> k.length <= 253 && l.all(LABEL::matches) && !l.last().all(Char::isDigit) }
 
     private val DIGEST = Regex("([0-9a-f]{64})?")
-    /** A list as unbraid keeps it. Where it comes from is only asked for with the user's consent, and checked again then. */
+    /** A list as unbraid keeps it. Where it comes from, as long an address as a download takes, is only asked for with the user's consent, and checked again then. */
     private fun listed(l: RuleList) = ID.matches(l.id) && l.id != UDP443 && DIGEST.matches(l.digest) && l.names in 0..Lists.MAX_TERMS && l.addresses in 0..Lists.MAX_TERMS && l.wide in 0..l.names &&
-        listOfNotNull(l.url, l.ref).all { it.length <= 2048 && it.none(Char::isISOControl) } && (l.url == null || l.url.startsWith("https://"))
+        listOfNotNull(l.url, l.ref).all { it.length <= 8192 && it.none(Char::isISOControl) } && (l.url == null || l.url.startsWith("https://", ignoreCase = true))
 
     /**
      * [s] if every part of it is as unbraid itself would save it: own servers pass the same checks as an import, every

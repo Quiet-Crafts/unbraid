@@ -507,6 +507,8 @@ class RulesTest {
         assertEquals(s, Backup.valid(s)); assertNull(Backup.valid(s.copy(lists = listOf(l.copy(via = "gone")))).lists.single().via)
         for (bad in listOf(l.copy(id = "../l"), l.copy(digest = "../x"), l.copy(names = -1), l.copy(names = Lists.MAX_TERMS + 1), l.copy(wide = 2), l.copy(url = "http://lists.example/a"), l.copy(url = "https://lists.example/a\nb")))
             refused(base.copy(lists = listOf(bad)))
+        // What a download takes, a backup does: it is read back when it is made, and one refused would leave the user without any.
+        for (url in listOf("HTTPS://lists.example/a", "https://lists.example/".padEnd(8192, 'a'))) s.copy(lists = listOf(l.copy(url = url))).let { assertEquals(it, Backup.valid(it)) }
         refused(s.copy(lists = listOf(l, l))); refused(s.copy(rules = s.rules + s.rules)); refused(s.copy(lists = List(Lists.MAX + 1) { l.copy(id = "l$it") }, rules = emptyList()))
         for (r in listOf(ListRule("gone", "us"), ListRule("l", "gone"), ListRule(UDP443, "us"))) { refused(s.copy(rules = listOf(r))); refused(s.copy(profiles = listOf(Profile("Trip", "nl", rules = listOf(r))))) }
         // What a list brings along counts, not what the file says of it, and it can bring nothing but names and addresses.
