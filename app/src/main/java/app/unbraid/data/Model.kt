@@ -746,9 +746,14 @@ data class Setup(
         return servers.firstOrNull { it.id == id }?.let { r.through(it) } ?: r
     }
 
-    /** As it runs. A spare that only differs from its main in the login is marked by [Route.spare], so the two keep a history each. */
+    /** Mark a spare sharing a history with its main or another spare so each keeps its own history. */
     internal fun onSpares(live: Map<String, Server>) = if (live.values.none { it.spare != null }) this
-        else copy(routes = routes.map { r -> runningRoute(r, live).let { if (it !== r && Stats.idOf(it) == Stats.idOf(r)) it.copy(spare = it.own) else it } })
+        else copy(routes = routes.map { r ->
+            val active = runningRoute(r, live).takeUnless { it === r } ?: return@map r
+            val key = Stats.idOf(active)
+            val others = r.spares - active.own.orEmpty()
+            if (key == Stats.idOf(r) || servers.any { it.id in others && Stats.idOf(r.through(it)) == key }) active.copy(spare = active.own) else active
+        })
 
     /** Changes the default and exceptions of profile [name] with [f]: only its saved copy, unless it is the one in use (or null). */
     fun editing(name: String?, f: (Profile) -> Profile): Setup {

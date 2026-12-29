@@ -5,6 +5,7 @@ import app.unbraid.data.OwnServer
 import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
+import app.unbraid.data.SsProfile
 import app.unbraid.data.Store
 import app.unbraid.data.WgPeer
 import app.unbraid.stats.SpeedTest
@@ -134,6 +135,17 @@ class SpeedTestTest {
         assertEquals("Second", choices.getValue(ids.getValue("other")).name)
         assertEquals("Main on spare Second", s.spareLabel(actual.route("r")!!))
         assertNull(s.spareLabel(other))
+    }
+
+    @Test fun twoSparesAtOneAddressKeepSeparateHistories() {
+        val main = SsProfile("Main", "main.example", 443, "aes-128-gcm", "login")
+        val other = main.copy(name = "Second", server = "spare.example")
+        val route = Route("r", own = "a", ss = main, spare = "b", moreSpares = listOf("c"))
+        val s = Setup(routes = listOf(route), defaultRoute = "r", servers = listOf(OwnServer("a", ss = main),
+            OwnServer("b", ss = other), OwnServer("c", ss = other.copy(name = "Third", password = "another"))))
+        fun history(id: String) = Stats.idOf("r", s.onSpares(mapOf("r" to Server("Spare", "spare.example", "", "", 0, spare = id))))
+        assertTrue(history("b") != history("c"))
+        assertEquals(Stats.idOf(route.withSpares(emptyList())), Stats.idOf("r", s))
     }
 
     @Test fun aSpareAtTheSameServerKeepsItsOwnHistory() {
