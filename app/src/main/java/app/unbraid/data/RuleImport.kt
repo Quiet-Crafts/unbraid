@@ -9,6 +9,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.net.URLDecoder
+import java.util.Base64
 
 /** [suffix] includes the name itself, [under] starts one label below it. [dropped] counts repeats. */
 data class Terms(
@@ -442,10 +444,14 @@ object RuleImport {
 
     fun read(text: String): Policy {
         val s = input(text)
+        if (s.startsWith("routing:", true) || s.startsWith("happ:") || s.startsWith("hiddify:")) return link(s)
         if (s.first() !in "[{") return clashRules(s)
         val root = json(s)
         if (root is JsonArray) return xray(root, "v2rayNG / v2rayN")
         val o = root.obj()
+        if ("GlobalProxy" in o || groups.keys.any { it in o }) return happ(o)
+        if ("1" in o) return hiddify(o)
+        o["route-rule"]?.let { return hiddify(it.obj()) }
         o["route"]?.let { return sing(it.obj(), o["outbounds"]?.array()) }
         o["routing"]?.let {
             val routing = it.obj()
@@ -458,6 +464,7 @@ object RuleImport {
         if ("outboundtag" in lower || "balancertag" in lower) return xray(JsonArray(listOf(o)), "Xray")
         val items = o["rules"]?.array() ?: throw IllegalArgumentException(EMPTY)
         if ("version" in o) throw IllegalArgumentException("This is a destination list. Open it as a list and choose a route.")
+        if (items.any { "list_order" in it.obj() || "outbound" in it.obj() || "1" in it.obj() }) return hiddify(o)
         return xray(items, "Xray", o)
     }
 
@@ -579,5 +586,103 @@ object RuleImport {
         for (entry in entries) match.line(entry, provider)
         require(!match.empty()) { EMPTY }
         return match.terms()
+    }
+
+    private fun decoded(value: String): JsonElement {
+        val text = try {
+            // A literal + belongs to ordinary Base64, even in a query.
+            val encoded = URLDecoder.decode(value.replace("+", "%2B"), "UTF-8")
+            Base64.getUrlDecoder().decode(encoded.replace('+', '-').replace('/', '_')).toString(Charsets.UTF_8)
+        } catch (_: IllegalArgumentException) {
+            throw IllegalArgumentException("The routing link is incomplete. Copy the full link again.")
+        }
+        return json(input(text))
+    }
+
+    private fun link(text: String): Policy {
+        if (text.startsWith("hiddify:")) {
+            val url = text.substringBefore('?')
+            require(url == "hiddify:///settings/routing-options") { "Choose a Hiddify routing options link." }
+            val value = text.substringAfter('?', "").substringBefore('#').splitToSequence('&')
+                .singleOrNull { it.startsWith("routeRule=") } ?: throw IllegalArgumentException("Choose a link with one Hiddify rule list.")
+            val data = decoded(value.substringAfter('='))
+            // Link exports have an extra layer of JSON quoting. File exports do not.
+            return hiddify((if (data is JsonPrimitive) json(data.value()) else data).obj())
+        }
+        val url = if (text.startsWith("routing:", true)) text.substringAfter(':').trim() else text
+        require(url.startsWith("happ://routing/add/") || url.startsWith("happ://routing/onadd/")) {
+            "This is a command, not a rule list. Choose a Happ add or onadd link."
+        }
+        return happ(decoded(url.substringAfter("routing/").substringAfter('/')).obj())
+    }
+
+    private val groups = mapOf("DirectSites" to "direct", "DirectIp" to "direct", "ProxySites" to "proxy",
+        "ProxyIp" to "proxy", "BlockSites" to "block", "BlockIp" to "block")
+
+    private fun happ(o: JsonObject): Policy {
+        val rules = Rules()
+        rules.notes += OMITTED
+        val fallback = if ("GlobalProxy" in o) {
+            if (o.flag("GlobalProxy", false)) "proxy" else "direct"
+        } else null
+        // The export groups destinations by action and can put the same category in opposing groups.
+        for (key in o.keys) {
+            val tag = groups[key] ?: continue
+            val entries = o.values(key)
+            if (entries.any()) rules.row(key, tag) {
+                entries.forEach { if (key.endsWith("Ip")) xrayIp(it) else site(it, true) }
+            }
+        }
+        rules.notes += "Happ groups are shown in file order. Check which rule comes first when groups overlap."
+        return rules.policy("Happ", o.text("Name"), fallback)
+    }
+
+    // RouteRule.writeToJson uses field numbers. Options files use the schema's JSON names.
+    private val hiddifyFields = listOf("list_order", "enabled", "name", "outbound", "rule_set", "package_name",
+        "process_name", "process_path", "network", "port_range", "source_port_range", "protocol", "ip_cidr",
+        "source_ip_cidr", "domain", "domain_suffix", "domain_keyword", "domain_regex", "proxy_filter")
+    private val hiddifyKeys = fields + setOf("list_order", "enabled", "name", "outbound", "rule_set", "network", "port_range")
+
+    private fun hiddify(o: JsonObject): Policy {
+        val rules = Rules()
+        rules.notes += OMITTED
+        val items = o["1"] ?: o["rules"] ?: throw IllegalArgumentException(EMPTY)
+        val rows = items.array().map { item ->
+            item.obj().keysBy { key ->
+                val index = key.toIntOrNull()
+                if (index != null && index in 1..hiddifyFields.size) hiddifyFields[index - 1] else key
+            }
+        }
+        for (r in rows.sortedBy { it.text("list_order")?.toLongOrNull() ?: 0L }) {
+            val name = r.text("name")
+            val tag = when (val value = r.text("outbound")) {
+                null, "0" -> "proxy"
+                "1" -> "direct"
+                "2" -> "direct_with_fragment"
+                "3" -> "block"
+                else -> value
+            }
+            rules.row(name, tag, r.flag("enabled", false)) {
+                if (tag == "direct_with_fragment") unsupported("This rule needs Direct with fragmentation. Choose a different rule.")
+                if (tag !in setOf("direct", "block", "proxy")) unsupported("This Hiddify route is unknown. Choose a different rule.")
+                r.only(hiddifyKeys)
+                destinations(r)
+                val mixed = !empty()
+                r.values("rule_set").forEach { url ->
+                    if (mixed) unsupported("This rule mixes a remote list with other destinations. Choose a separate list rule.")
+                    remote(url.substringBefore('?').substringAfterLast('/'), url)
+                }
+                val network = when (val net = r.text("network")) {
+                    null, "0", "all" -> emptyList()
+                    "2" -> listOf("udp")
+                    else -> listOf(net)
+                }
+                ports(r.values("port_range").toList(), network)
+                if (name?.startsWith("builtin:") == true && refs.isEmpty() && empty() && !udp443 && !all) {
+                    unsupported("Only the name of this built-in rule was exported. Choose a file with its destinations.")
+                }
+            }
+        }
+        return rules.policy("Hiddify")
     }
 }
