@@ -162,7 +162,8 @@ class ServerImportTest {
         assertEquals(1408, peer.mtu)
         assertEquals(0, peer.keepalive)
         for (bad in listOf(text.replace("0.0.0.0/0", "192.0.2.0/24"), text.replace("0.0.0.0/0", "0.0.0.0/0\",\"::/0"),
-            text.replace(""""peers":""", """"mtu":1600,"peers":"""), text.replace(""""port":""", """"reserved":[1,2,3],"port":"""))) {
+            text.replace("51820", "\"051820\""), text.replace(""""peers":""", """"mtu":1600,"peers":"""),
+            text.replace(""""port":""", """"reserved":[1,2,3],"port":"""))) {
             rejected(rows(bad).single(), key)
         }
     }
@@ -188,6 +189,22 @@ class ServerImportTest {
         assertEquals(listOf(null, null, "Same as server 1", "Choose a supported server type."), read.map { it.problem })
         assertEquals("Already saved", Manual.parseServers(text, listOf(read[0].server!!.copy(id = "s1"))).first().problem)
         assertThrows(IllegalArgumentException::class.java) { Manual.parseServers("{\"outbounds\":[{\"type\":\"direct\"}]}", emptyList()) }
+    }
+
+    @Test fun ambiguousPortsAreRefusedInEveryConfigFormat() {
+        val rowsWithZeros = listOf(
+            "proxies: [{type: trojan, name: West, server: $server, port: 0443, password: demo}]",
+            """{"outbounds":[{$vless,"tls":{"enabled":true}}]}""".replace(":443", ":\"0443\""),
+            fixture("xray.json").replace(": 443", ": \"0443\""),
+            fixture("sip008.json").replace("8388", "\"08388\""),
+            fixture("sing-box.json").replace("4443:4443", "4443:04443"),
+        )
+        for (text in rowsWithZeros) rejected(rows(text).first(), "demo")
+    }
+
+    @Test fun yamlUnicodeEscapesAreDecodedOnlyOnce() {
+        val text = """proxies: [{type: trojan, name: West, server: $server, port: 443, password: "p\U0000005Cu0061\U00000022\\U00000041"}]"""
+        assertEquals("p\\u0061\"\\U00000041", rows(text).single().server!!.relay!!.credential)
     }
 
     @Test fun anEmojiWrittenAsACodeInAClashNameIsRead() {

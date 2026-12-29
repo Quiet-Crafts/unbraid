@@ -80,7 +80,7 @@ internal object ServerImport {
                 require(single.kind("version") in listOf("", "1")) { "Use a version 1 SIP008 server list." }
                 for (item in single.array("servers")) add {
                     val f = item.fields()
-                    val ss = shadowsocks(f, f.take("remarks"), f.take("server"), f.take("server_port"), false, null)
+                    val ss = shadowsocks(f, f.take("remarks"), f.take("server"), checkedPort(f.take("server_port")), false, null)
                     f.finish("id")
                     ss
                 }
@@ -164,6 +164,12 @@ internal object ServerImport {
 
     private fun encode(value: String) = Http.enc(value).replace("+", "%20")
 
+    // A leading zero can mean octal in the original config. Check each end of a port range too.
+    private fun checkedPort(value: String): String {
+        if (value.split(',', ':', '-').any { it.length > 1 && it.startsWith('0') }) refuse()
+        return value
+    }
+
     /** Use the link reader for validation, defaults, name redaction and port ranges. */
     private fun relay(type: String, name: String, server: String, port: String, login: String, q: Options, mux: String? = null): OwnServer {
         if (port.isEmpty() || port.any { it !in '0'..'9' && (type != "hysteria2" || it !in ",:-") }) refuse()
@@ -178,7 +184,7 @@ internal object ServerImport {
         val type = f.take("type")
         val name = f.take(if (clash) "name" else "tag")
         val server = f.take("server")
-        var port = f.take(if (clash) "port" else "server_port")
+        var port = checkedPort(f.take(if (clash) "port" else "server_port"))
         if (!f.flag("udp", true)) refuse("Choose a server that also carries UDP.")
         val m = f.obj(if (clash) "smux" else "multiplex")
         val mux = if (m.flag("enabled")) {
@@ -255,7 +261,7 @@ internal object ServerImport {
             }
             "hysteria2" -> {
                 val ports = f.list(if (clash) "ports" else "server_ports")
-                if (ports.isNotEmpty()) port = ports.joinToString(",")
+                if (ports.isNotEmpty()) port = checkedPort(ports.joinToString(","))
                 if (f.take(if (clash) "hop-interval" else "hop_interval") !in listOf("", "30", "30s")) refuse()
                 for (key in listOf("up", "down")) {
                     val rate = f.take(if (clash) key else "${key}_mbps")
@@ -342,7 +348,7 @@ internal object ServerImport {
         // Xray's current single-server form puts address and credentials directly in settings.
         val target = if (key in s) s.one(key).also { s.finish() } else s
         val server = target.take("address")
-        val port = target.take("port")
+        val port = checkedPort(target.take("port"))
         val account = if (uuid && "users" in target) target.one("users").also { target.finish() } else target
         val network = stream.take("network")
         val security = stream.take("security")
@@ -464,7 +470,7 @@ internal object ServerImport {
             address = f.list("address"),
             publicKey = peer.take("public_key"),
             presharedKey = peer.take("pre_shared_key").ifEmpty { null },
-            endpoint = "${host(peer.take("address"))}:${peer.take("port")}",
+            endpoint = "${host(peer.take("address"))}:${checkedPort(peer.take("port"))}",
             allowedIps = peer.list("allowed_ips"),
             mtu = f.take("mtu").ifEmpty { "1408" }.toInt(),
             keepalive = peer.take("persistent_keepalive_interval").ifEmpty { "0" }.toInt(),
@@ -581,11 +587,19 @@ internal object ServerImport {
                     if (c == quote) {
                         i++
                         if (quote == '"') return try {
-                            // The one escape for an emoji that JSON doesn't have. An escaped backslash before a U stays.
-                            val text = Regex("""\\\\|\\U([0-9A-Fa-f]{8})""").replace(s.substring(from, i)) { m ->
-                                if (m.groupValues[1].isEmpty()) m.value else String(Character.toChars(m.groupValues[1].toInt(16)))
+                            // Decode the JSON-compatible spans separately so a YAML \U0000005C stays a literal backslash.
+                            val raw = s.substring(from + 1, i - 1)
+                            buildString {
+                                var start = 0
+                                fun span(end: Int) = (Json.parseToJsonElement("\"${raw.substring(start, end)}\"") as JsonPrimitive).content
+                                for (m in Regex("""\\\\|\\U([0-9A-Fa-f]{8})""").findAll(raw)) {
+                                    if (m.groupValues[1].isEmpty()) continue
+                                    append(span(m.range.first))
+                                    appendCodePoint(m.groupValues[1].toInt(16))
+                                    start = m.range.last + 1
+                                }
+                                append(span(raw.length))
                             }
-                            (Json.parseToJsonElement(text) as JsonPrimitive).content
                         } catch (_: IllegalArgumentException) { refuse(YAML) }
                         if (c != '\'') return s.substring(from + 1, i - 1).replace("''", "'")
                     } else if (quote == '"' && c == '\\') i++
