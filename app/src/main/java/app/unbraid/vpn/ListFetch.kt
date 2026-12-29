@@ -11,7 +11,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal object ListFetch {
     private const val LIMIT = 4 * 1024 * 1024
     private const val INCOMPLETE = "The list didn't arrive in full. Try again."
-    private const val SMALLER = "Choose a list of at most 4 MiB."
+    private const val SMALLER = "This list is too large. Choose a smaller one."
     private const val CONNECT = "Connect the chosen route or choose another running route."
     private val validator = Regex("(?:W/)?\"[!#-~]*\"")
 
