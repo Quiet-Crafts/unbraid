@@ -55,11 +55,11 @@ internal object RuleCatalog {
         }
     }
 
+    private val byReference by lazy { entries.groupBy { it.reference } }
+
     /** The same tag from different publishers can cover quite different destinations. */
-    fun resolve(reference: String, family: String? = null): List<Entry> {
-        val key = reference.trim().lowercase()
-        return entries.filter { it.reference == key && (family == null || it.family.equals(family, true)) }
-    }
+    fun resolve(reference: String, family: String? = null): List<Entry> =
+        byReference[reference.trim().lowercase()].orEmpty().filter { family == null || it.family.equals(family, true) }
 
     fun search(query: String): List<Entry> {
         if (query.isBlank()) return entries

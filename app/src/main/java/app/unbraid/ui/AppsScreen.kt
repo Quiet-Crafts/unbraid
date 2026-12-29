@@ -427,7 +427,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
         },
         // Websites are added from the bar under their list, where Profiles has Add profile.
         bottom = {
-            if (lists) AddListBar(ui) { findList = routes.profileName.orEmpty() }
+            if (lists) AddListBar(ui, routes.profileName) { findList = routes.profileName.orEmpty() }
             else if (sites) AddSiteBar(ui, setup, routes.profileName) { addSite = routes.profileName.orEmpty() }
             else ui.appUndo.collectAsStateWithLifecycle().value?.takeIf { it.current(routes.saved) }?.let { offer ->
                 fun choice(id: String?) = if (id == null) "Follow default (${setup.appChoice(setup.defaultRoute)})" else setup.appChoice(id)

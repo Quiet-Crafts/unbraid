@@ -33,6 +33,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -62,6 +63,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.APP
 import app.unbraid.data.Act
@@ -76,15 +78,16 @@ import app.unbraid.data.Route
 import app.unbraid.data.RuleCatalog
 import app.unbraid.data.RuleDat
 import app.unbraid.data.RuleImport
-import app.unbraid.data.RuleList
 import app.unbraid.data.Setup
 import app.unbraid.data.Terms
 import app.unbraid.data.builtIn
 import app.unbraid.data.families
+import app.unbraid.data.hostOf
 import app.unbraid.data.list
 import app.unbraid.data.moved
 import app.unbraid.data.plan
 import app.unbraid.data.size
+import app.unbraid.data.toAdd
 import app.unbraid.vpn.ListUpdate
 import app.unbraid.vpn.Redact
 import java.util.Locale
@@ -117,7 +120,7 @@ internal fun ruleState(s: Setup, r: ListRule, here: Boolean): String {
 /** Under the tiles of a list's rule: what the choice means. */
 internal fun ruleNote(to: String) = when (to) {
     DIRECT -> "Direct: these skip the VPN in every app that passes through $APP."
-    BLOCK -> "Block: no app that passes through $APP can reach these. Apps using their own secure DNS can still look names up."
+    BLOCK -> "Block: while $APP is connected, apps that pass through it can't reach these. An app using its own secure DNS is only stopped by the addresses on the list."
     else -> null
 }
 
@@ -147,9 +150,9 @@ internal fun catalogue(query: String, country: String): List<RuleCatalog.Entry> 
 /** What a text turned out to be. */
 internal sealed interface Pasted {
     /** Rules that say where each part goes. */
-    class Rules(val policy: Policy) : Pasted
+    class Rules(val policy: Policy) : Pasted { val families = policy.families() }
     /** Names and addresses only: where they go is still to be chosen. */
-    class One(val terms: Terms) : Pasted
+    class One(val terms: Terms) : Pasted { val wide = terms.wide() }
     /** The address of a list. */
     class Link(val url: String) : Pasted
     class Bad(val why: String) : Pasted
@@ -161,24 +164,35 @@ internal fun pasted(text: String): Pasted? {
     if (s.startsWith("https://", true) && s.none(Char::isWhitespace)) return Pasted.Link(s)
     val rules = runCatching { RuleImport.read(s) }
     rules.getOrNull()?.let { return Pasted.Rules(it) }
-    // A list has no targets, so the rules reader refuses it. A JSON that is neither gets the first reason: it is the likelier one.
+    // A list has no targets, so the rules reader refuses it. Text that is neither gets the likelier reason: a JSON with a version is a list.
     val one = runCatching { RuleImport.list(s) }
-    return one.getOrNull()?.let { Pasted.One(it) } ?: Pasted.Bad(Redact.message((if (s.first() in "[{") rules else one).exceptionOrNull()!!, "Couldn't read these rules."))
+    return one.getOrNull()?.let { Pasted.One(it) } ?: Pasted.Bad(Redact.message((if (s.first() in "[{" && "\"version\"" !in s) rules else one).exceptionOrNull()!!, "Couldn't read these rules."))
 }
 
-/** Lists and rules being typed, read or downloaded. Held by [Ui], so turning the phone loses nothing. */
+/**
+ * Lists and rules being typed or read for profile [profile], with the choices made about them; [editing] = the own list
+ * whose contents these are. Held by [Ui] while its sheet is open, so turning the phone loses nothing. What was started
+ * for one that is closed or replaced meanwhile is dropped.
+ */
 @Stable
-internal class ListDraft {
-    /** The text being typed; null = the sheet is closed. */
-    var text by mutableStateOf<String?>(null)
+internal class ListDraft(val profile: String?, text: String = "", val editing: String? = null, name: String = "") {
+    var text by mutableStateOf(text)
     /** The file it was read from: its contents aren't shown in the field. */
     var file by mutableStateOf<String?>(null)
+    /** What it holds; null while that is being read. */
     var read by mutableStateOf<Pasted?>(null)
     /** A geosite.dat or geoip.dat, by its categories, to choose from. */
     var dat by mutableStateOf<Pair<android.net.Uri, List<RuleDat.Category>>?>(null)
-    /** The own list being edited; null = a new one. */
-    var editing by mutableStateOf<String?>(null)
-    fun close() { text = null; file = null; read = null; dat = null; editing = null }
+    var picked by mutableStateOf(listOf<String>())
+    /** A file is being opened, or this is being saved. */
+    var busy by mutableStateOf(false)
+    /** Why it couldn't be saved. */
+    var problem by mutableStateOf<String?>(null)
+    var name by mutableStateOf(name)
+    var to by mutableStateOf<String?>(null)
+    var family by mutableStateOf<String?>(null)
+    var via by mutableStateOf<String?>(null)
+    var auto by mutableStateOf(true)
 }
 
 /** Rules on their way into profile [profile]: read or downloaded one by one, then added together in their order. */
@@ -189,8 +203,9 @@ internal class ListAdd(val rules: List<NewRule>, val via: String?, val auto: Boo
     val failed = mutableStateMapOf<Int, String>()
     /** The one being read now; -1 = none. */
     var at by mutableIntStateOf(-1)
-    /** Why they couldn't be added although all are ready. */
+    /** Why they couldn't be added. */
     var problem by mutableStateOf<String?>(null)
+    var saved = false
 }
 
 // ---- the page ----
@@ -214,7 +229,7 @@ internal fun LazyListScope.lists(ui: Ui, setup: Setup, offered: List<Route>, her
     }
     if (setup.rules.none { it.list == Lists.UDP443 }) item("lists-quic") {
         Gap(12.dp)
-        GroupRow(0, 1, "Block $QUIC", "Apps then use ordinary HTTPS. Helps where a server carries UDP badly.", onClick = { ui.editRules { listOf(ListRule(Lists.UDP443, BLOCK)) + it } },
+        GroupRow(0, 1, "Block $QUIC", "Most apps then use ordinary HTTPS. Helps where a server carries UDP badly.", onClick = { ui.editRules { listOf(ListRule(Lists.UDP443, BLOCK)) + it } },
             checked = false, trailing = { Toggle(false) })
     }
     item("lists-note") { InfoNote("Checked from the top, after your own websites", LISTS_INFO, Modifier.padding(start = 24.dp, end = Gutter)) }
@@ -263,10 +278,10 @@ private fun RuleRow(ui: Ui, setup: Setup, r: ListRule, place: Int, offered: List
 
 /** Under the list: a public list from the catalogue, or rules and addresses of your own. */
 @Composable
-internal fun AddListBar(ui: Ui, onFind: () -> Unit) = Row(
+internal fun AddListBar(ui: Ui, profile: String?, onFind: () -> Unit) = Row(
     Modifier.fillMaxWidth().padding(Gutter), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically,
 ) {
-    Secondary("Type or import", { ui.listDraft.text = "" })
+    Secondary("Type or import", { ui.listDraft = ListDraft(profile) })
     Box(Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(Ink.accent).tap(onFind, role = Role.Button), contentAlignment = Alignment.Center) {
         Icon(Icons.add, "Find a public list", Modifier.size(24.dp), tint = Ink.onAccent)
     }
@@ -278,7 +293,7 @@ internal fun AddListBar(ui: Ui, onFind: () -> Unit) = Row(
 @Composable
 private fun ChoiceRow(title: String, current: String, choices: List<Pair<String, String>>, choose: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    GroupRow(0, 1, title, choices.firstOrNull { it.first == current }?.second ?: "Not chosen", onClick = { open = !open },
+    GroupRow(0, 1, title, choices.firstOrNull { it.first == current }?.second ?: "Choose a running route", onClick = { open = !open },
         modifier = Modifier.semantics { stateDescription = if (open) "Expanded" else "Collapsed" },
         trailing = { Icon(Icons.expand, null, Modifier.size(24.dp).rotate(if (open) 180f else 0f), tint = Ink.dim) })
     if (open) choices.forEachIndexed { i, (id, label) ->
@@ -295,9 +310,9 @@ private fun usable(routes: List<Route>, chosen: String?, setup: Setup) =
 /** Which running route a download takes, and whether it is repeated every day. */
 @Composable
 private fun Through(routes: List<Route>, setup: Setup, via: String?, onVia: (String) -> Unit, auto: Boolean, onAuto: (Boolean) -> Unit) {
-    if (routes.isEmpty()) { Text(CONNECT_FIRST, style = Type.sub, color = Ink.text, modifier = Modifier.padding(horizontal = 24.dp)); return }
     Column {
-        ChoiceRow("Download through", via.orEmpty(), routes.map { it.id to (setup.choiceLabel(it.id) ?: it.name) }, onVia)
+        if (routes.isEmpty()) Text(CONNECT_FIRST, style = Type.sub, color = Ink.text, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
+        else ChoiceRow("Download through", via.orEmpty(), routes.map { it.id to (setup.choiceLabel(it.id) ?: it.name) }, onVia)
         GroupRow(0, 1, "Update every day", "Through the same route, while $APP is connected.", onClick = { onAuto(!auto) }, checked = auto, trailing = { Toggle(auto) })
     }
 }
@@ -312,11 +327,10 @@ private fun Progress(ui: Ui, add: ListAdd) = Column(Modifier.padding(horizontal 
     add.failed.toSortedMap().forEach { (i, why) -> Text("✗ ${add.rules[i].name}: $why", style = Type.sub, color = Ink.text) }
     add.problem?.let { Text(it, style = Type.sub, color = Ink.bad) }
     if (add.at < 0) {
-        if (add.failed.isNotEmpty()) Primary("Try again", { ui.addRules(add) })
+        Primary(if (add.failed.isNotEmpty() || add.problem != null) "Try again" else "Add", { ui.addRules(add) })
         if (add.failed.isNotEmpty() && add.ready.isNotEmpty()) Secondary("Add the other ${add.ready.size}", { ui.saveRules(add) })
-        else if (add.problem != null) Primary("Try again", { ui.saveRules(add) })
     }
-    Secondary("Cancel", { ui.dropRules() }, color = Ink.dim)
+    Secondary("Back", { ui.dropRules() }, color = Ink.dim)
 }
 
 @Composable
@@ -354,9 +368,9 @@ internal fun FindListSheet(ui: Ui, setup: Setup, offered: List<Route>, profile: 
     val through = usable(routes, via, setup)
     // Read off the main thread: the first search opens the whole index.
     val shown by produceState<List<RuleCatalog.Entry>?>(null, query) { value = withContext(Dispatchers.Default) { catalogue(query, Locale.getDefault().country) } }
-    var started by rememberSaveable { mutableStateOf(false) }
-    // Added: the sheet has nothing left to do.
-    LaunchedEffect(add) { if (add != null) started = true else if (started) close() }
+    var last by remember { mutableStateOf<ListAdd?>(null) }
+    // Added: the sheet has nothing left to do. Stopped before that: the choices are still here.
+    LaunchedEffect(add) { if (add != null) last = add else if (last?.saved == true) close() }
     ModalBottomSheet({ ui.dropRules(); close() }, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text) {
         val running = add
         if (running != null) Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -383,7 +397,7 @@ internal fun FindListSheet(ui: Ui, setup: Setup, offered: List<Route>, profile: 
             Column(Modifier.padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 val goal = to
                 Primary("Download and add", {
-                    if (goal != null) ui.addRules(ListAdd(entries.map { NewRule(it.reference, goal, url = it.url, ref = it.reference) }, through, auto, profile))
+                    if (goal != null) ui.addRules(ListAdd(entries.map { NewRule(it.reference, goal, url = it.url, ref = it.reference, from = it.family) }, through, auto, profile))
                 }, enabled = goal != null && through != null && entries.isNotEmpty())
                 Secondary("Back", { next = false }, color = Ink.dim)
             }
@@ -396,125 +410,124 @@ internal fun FindListSheet(ui: Ui, setup: Setup, offered: List<Route>, profile: 
 /** Rules, a list or an address of one, typed, pasted or read from a file; also the editor of a list of your own. */
 @Composable
 internal fun OwnRulesSheet(ui: Ui, setup: Setup, offered: List<Route>, profile: String?) {
-    val draft = ui.listDraft
-    if (draft.text == null) return
+    val draft = ui.listDraft ?: return
     val add by ui.listAdd.collectAsStateWithLifecycle()
-    ModalBottomSheet({ ui.dropRules(); draft.close() }, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text) {
+    // A whole config can hold a server's password, and a list's address a token.
+    ModalBottomSheet({ ui.dropRules(); ui.listDraft = null }, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text,
+        properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
+        SecureWindow()
         Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             val running = add
-            if (running == null) OwnRules(ui, setup, offered, profile) else { SheetTitle("Getting lists", null); Progress(ui, running) }
+            if (running != null) { SheetTitle("Getting lists", null); Progress(ui, running) }
+            else if (draft.profile != profile) SheetTitle("The profile changed", "Close this and start again in the profile you want.")
+            else OwnRules(ui, setup, offered, draft)
         }
     }
 }
 
 @Composable
-private fun OwnRules(ui: Ui, setup: Setup, offered: List<Route>, profile: String?) {
-    val draft = ui.listDraft
-    val raw = draft.text.orEmpty()
+private fun OwnRules(ui: Ui, setup: Setup, offered: List<Route>, draft: ListDraft) {
     val dat = draft.dat
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val vpn by ui.vpn.collectAsStateWithLifecycle()
     val routes = remember(vpn) { ListUpdate.routes(vpn) }
-    var name by rememberSaveable { mutableStateOf(draft.editing?.let { id -> setup.lists.firstOrNull { it.id == id }?.name }.orEmpty()) }
-    var to by rememberSaveable { mutableStateOf<String?>(null) }
-    var family by rememberSaveable { mutableStateOf<String?>(null) }
-    var via by rememberSaveable { mutableStateOf<String?>(null) }
-    var auto by rememberSaveable { mutableStateOf(true) }
-    var picked by rememberSaveable { mutableStateOf(listOf<String>()) }
-    var busy by remember { mutableStateOf(false) }
-    val through = usable(routes, via, setup)
-    val goal = to
+    val through = usable(routes, draft.via, setup)
+    val goal = draft.to
     val tiles = routeTiles(setup, offered)
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch { busy = true; picked = emptyList(); ui.openRules(uri); busy = false }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) ui.openRules(draft, uri) }
+    LaunchedEffect(draft, draft.text) {
+        val text = draft.text
+        val read = withContext(Dispatchers.Default) { pasted(text) }
+        if (draft.file == null && !draft.busy && draft.text == text) draft.read = read
     }
-    LaunchedEffect(raw) {
-        if (draft.file == null) draft.read = withContext(Dispatchers.Default) { pasted(raw) }
-    }
+    fun add(rules: List<NewRule>, via: String?, auto: Boolean) = ui.addRules(ListAdd(rules, via, auto, draft.profile))
     SheetTitle(if (draft.editing != null) "Edit list" else "Your own rules", if (draft.editing != null) null else "Websites and addresses, or the rules of v2rayNG, Hiddify, Clash, sing-box, Happ and others")
-    if (dat != null) DatChoice(dat.second, picked) { picked = it }
+    if (dat != null) DatChoice(dat.second, draft.picked) { draft.picked = it }
     else if (draft.file != null) Text("From ${draft.file}", style = Type.sub, modifier = Modifier.padding(horizontal = 24.dp))
     else OutlinedTextField(
-        raw, { if (it.length <= LIST_FIELD) draft.text = it }, Modifier.fillMaxWidth().padding(horizontal = 24.dp), minLines = 4, maxLines = 10,
+        draft.text, {
+            // What the old text held goes at once, so a tap can't add it while the new one is being read.
+            if (it.length > LIST_FIELD) draft.read = Pasted.Bad("This is too long to paste. Save it as a file and open that.")
+            else { if (it != draft.text) draft.read = null; draft.text = it }
+        }, Modifier.fillMaxWidth().padding(horizontal = 24.dp), enabled = !draft.busy, minLines = 4, maxLines = 10,
         label = { Text("One per line, a link or a whole config", style = Type.caption) }, placeholder = { Text("example.com\n203.0.113.0/24", style = Type.body, color = Ink.dim) },
         textStyle = Type.body, colors = inkFieldColors(), shape = RoundedCornerShape(16.dp),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
     )
     if (draft.editing == null) FlowRow(Modifier.padding(horizontal = 8.dp)) {
-        Secondary("Open file", { context.openSystemScreen(NO_FILE_PICKER) { pick.launch(arrayOf("*/*")) } }, enabled = !busy)
-        if (draft.file != null) Secondary("Type instead", { draft.close(); draft.text = "" }, color = Ink.dim)
+        Secondary("Open file", { context.openSystemScreen(NO_FILE_PICKER) { pick.launch(arrayOf("*/*")) } }, enabled = !draft.busy)
+        if (draft.file != null) Secondary("Type instead", { ui.listDraft = ListDraft(draft.profile) }, color = Ink.dim)
     }
-    if (busy) Text("Reading the file…", style = Type.sub, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp))
+    if (draft.busy) Text("One moment…", style = Type.sub, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp))
+    draft.problem?.let { Text(it, style = Type.sub, color = Ink.bad, modifier = Modifier.padding(horizontal = 24.dp)) }
     if (dat != null) {
-        Destination(tiles, to) { to = it }
-        Finish("Add ${counted(picked.size, "list", "lists")}", goal != null && picked.isNotEmpty() && !busy) {
-            if (goal != null) scope.launch { busy = true; ui.addFromDat(dat.first, picked, goal, profile); busy = false }
-        }
+        Destination(tiles, goal) { draft.to = it }
+        Finish("Add ${counted(draft.picked.size, "list", "lists")}", goal != null && draft.picked.isNotEmpty() && !draft.busy) { if (goal != null) ui.addFromDat(draft, dat.first, goal) }
     } else when (val read = draft.read) {
         null -> {}
         is Pasted.Bad -> Text(read.why, style = Type.sub, color = Ink.text, modifier = Modifier.padding(horizontal = 24.dp))
         is Pasted.Link -> {
             Text("A list to download from ${hostOf(read.url)}.", style = Type.sub, modifier = Modifier.padding(horizontal = 24.dp))
-            NameField(name, "Name") { name = it }
-            Destination(tiles, to) { to = it }
-            Through(routes, setup, through, { via = it }, auto) { auto = it }
+            NameField(draft.name, "Name") { draft.name = it }
+            Destination(tiles, goal) { draft.to = it }
+            Through(routes, setup, through, { draft.via = it }, draft.auto) { draft.auto = it }
             Finish("Download and add", goal != null && through != null) {
-                if (goal != null) ui.addRules(ListAdd(listOf(NewRule(name.trim().ifEmpty { hostOf(read.url) }, goal, url = read.url)), through, auto, profile))
+                if (goal != null) add(listOf(NewRule(draft.name.trim().ifEmpty { hostOf(read.url) }, goal, url = read.url)), through, draft.auto)
             }
         }
         is Pasted.One -> {
             val terms = read.terms
-            val wide = remember(terms) { terms.wide() }
             Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(listCounts(terms.size - terms.ip.size, terms.ip.size).ifEmpty { "Nothing $APP can use" }, style = Type.sub)
-                if (wide.isNotEmpty()) Text("Whole endings: ${wide.sorted().take(8).joinToString { ".$it" }}${if (wide.size > 8) " and ${wide.size - 8} more" else ""}. Each covers every website under it.", style = Type.caption, color = Ink.dim)
+                Text(holds(terms).ifEmpty { "Nothing $APP can use" }, style = Type.sub)
+                if (read.wide.isNotEmpty()) Text(endings(read.wide), style = Type.caption, color = Ink.dim)
                 if (terms.ip6 > 0) Text("IPv6 ranges left out: ${terms.ip6}. $APP routes IPv4.", style = Type.caption, color = Ink.dim)
             }
-            NameField(name, "Name") { name = it }
+            NameField(draft.name, "Name") { draft.name = it }
             val editing = draft.editing
-            if (editing == null) Destination(tiles, to) { to = it }
-            Finish(if (editing != null) "Save" else "Add", terms.size > 0 && (editing != null || goal != null)) {
-                val called = name.trim().ifEmpty { draft.file?.substringBeforeLast('.') ?: "My list" }
-                if (editing != null) scope.launch { if (ui.saveOwnList(editing, called, terms)) draft.close() }
-                else if (goal != null) ui.addRules(ListAdd(listOf(NewRule(called, goal, terms = terms)), null, false, profile))
+            if (editing == null) Destination(tiles, goal) { draft.to = it }
+            Finish(if (editing != null) "Save" else "Add", terms.size > 0 && (editing != null || goal != null) && !draft.busy) {
+                val called = draft.name.trim().ifEmpty { draft.file?.substringBeforeLast('.') ?: "My list" }
+                if (editing != null) ui.saveOwnList(draft, editing, called, terms)
+                else if (goal != null) add(listOf(NewRule(called, goal, terms = terms)), null, false)
             }
         }
         is Pasted.Rules -> {
             val policy = read.policy
-            val families = remember(policy) { policy.families() }
-            val planned = remember(policy, to, family) { policy.plan(to, family) }
-            val rules = planned.flatMap { it.rules }
+            // Block isn't offered for a policy's proxy rules: one chosen for what was here before doesn't count.
+            val to = goal.takeIf { it != BLOCK }
+            val planned = remember(policy, to, draft.family) { policy.plan(to, draft.family) }
+            val rules = remember(planned) { planned.toAdd() }
             val downloads = rules.any { it.url != null }
-            Text("${policy.format}${policy.name?.let { " · $it" }.orEmpty()} · ${counted(policy.rows.size, "rule", "rules")}", style = Type.sub, modifier = Modifier.padding(horizontal = 24.dp))
-            if (policy.rows.any { it.act == Act.PROXY && it.problem == null }) {
+            val proxied = policy.rows.any { it.act == Act.PROXY && it.problem == null }
+            Text("${policy.format}${policy.name?.let { " · ${shortName(it)}" }.orEmpty()} · ${counted(policy.rows.size, "rule", "rules")}", style = Type.sub, modifier = Modifier.padding(horizontal = 24.dp))
+            if (proxied) {
                 Text("Its proxy rules go to", style = Type.sub, modifier = Modifier.padding(horizontal = 24.dp))
-                Box(Modifier.padding(start = 10.dp)) { RouteTiles(tiles.filter { it.id != BLOCK }, to, null, indent = false) { to = it } }
+                Box(Modifier.padding(start = 10.dp)) { RouteTiles(tiles.filter { it.id != BLOCK }, to, null, indent = false) { draft.to = it } }
             }
-            if (families.size > 1) ChoiceRow("Named lists come from", family.orEmpty(), listOf("" to "The first that has them") + families.map { it to it }) { family = it.ifEmpty { null } }
+            if (read.families.size > 1) ChoiceRow("Named lists come from", draft.family.orEmpty(), listOf("" to "The first that has them") + read.families.map { it to it }) { draft.family = it.ifEmpty { null } }
+            LazyColumn(Modifier.heightIn(max = 400.dp).padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                itemsIndexed(planned) { i, p -> PlanLine(i, p, setup) }
+            }
             Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                planned.take(SHOWN).forEachIndexed { i, p -> PlanLine(i, p, setup) }
-                if (planned.size > SHOWN) Text("And ${planned.size - SHOWN} more", style = Type.caption, color = Ink.dim)
                 policy.final?.let { Text("It sends everything else ${when (it) { Act.DIRECT -> "Direct"; Act.BLOCK -> "nowhere"; Act.PROXY -> "through a proxy" }}. Your default route stays as it is; change it on Routes.", style = Type.caption, color = Ink.dim) }
                 policy.notes.forEach { Text(it, style = Type.caption, color = Ink.dim) }
             }
-            if (downloads) Through(routes, setup, through, { via = it }, auto) { auto = it }
-            Finish(if (rules.isEmpty()) "Nothing to add" else "Add ${counted(rules.size, "rule", "rules")}", rules.isNotEmpty() && (!downloads || through != null)) {
-                ui.addRules(ListAdd(rules, through.takeIf { downloads }, auto, profile))
+            if (downloads) Through(routes, setup, through, { draft.via = it }, draft.auto) { draft.auto = it }
+            Finish(if (rules.isEmpty()) "Nothing to add" else "Add ${counted(rules.size, "rule", "rules")}", rules.isNotEmpty() && (!proxied || to != null) && (!downloads || through != null)) {
+                add(rules, through.takeIf { downloads }, draft.auto)
             }
         }
     }
 }
 
+private fun holds(t: Terms) = listCounts(t.size - t.ip.size, t.ip.size)
+
+private fun endings(wide: Set<String>) = "Whole endings: ${wide.sorted().take(8).joinToString { ".$it" }}${if (wide.size > 8) " and ${wide.size - 8} more" else ""}. Each covers every website under it."
+
 /** What the field takes: a longer text comes as a file. */
 internal const val LIST_FIELD = 256 * 1024
 /** The largest file of rules or of one list that is read whole. */
 internal const val LIST_FILE = 4 * 1024 * 1024
-/** Rules shown one by one in a preview. */
-private const val SHOWN = 40
-
-private fun hostOf(url: String) = runCatching { java.net.URI(url).host }.getOrNull() ?: "that address"
-
 @Composable
 private fun NameField(name: String, label: String, onName: (String) -> Unit) = OutlinedTextField(
     name, { onName(it.asServerName()) }, Modifier.fillMaxWidth().padding(horizontal = 24.dp), singleLine = true, label = { Text(label, style = Type.caption) },
@@ -536,9 +549,11 @@ private fun PlanLine(i: Int, p: app.unbraid.data.PlannedRow, setup: Setup) = Col
     val mark = if (p.rules.isEmpty()) "✗" else if (p.note != null) "⚠" else "✓"
     val to = p.rules.firstOrNull()?.to?.let { if (it == BLOCK) "Block" else if (it == DIRECT) "Direct" else setup.choiceLabel(it) }
         ?: when (p.row.act) { Act.PROXY -> "proxy"; Act.DIRECT -> "Direct"; Act.BLOCK -> "Block" }
-    Text("$mark ${i + 1}. ${p.row.name} → $to${if (p.row.on) "" else " · off"}", style = Type.sub, color = if (p.rules.isEmpty()) Ink.dim else Ink.text)
-    val holds = p.rules.joinToString { r -> r.terms?.let { t -> listCounts(t.size - t.ip.size, t.ip.size) } ?: r.name }
-    if (holds.isNotEmpty()) Text(holds, style = Type.caption, color = Ink.dim)
+    Text("$mark ${i + 1}. ${shortName(p.row.name)} → $to${if (p.row.on) "" else " · off"}", style = Type.sub, color = if (p.rules.isEmpty()) Ink.dim else Ink.text)
+    val parts = p.rules.joinToString { r -> r.terms?.let(::holds) ?: (shortName(r.name) + r.from?.let { " ($it)" }.orEmpty()) }
+    if (parts.isNotEmpty()) Text(parts, style = Type.caption, color = Ink.dim)
+    val wide = remember(p) { p.rules.firstNotNullOfOrNull { it.terms }?.wide().orEmpty() }
+    if (wide.isNotEmpty()) Text(endings(wide), style = Type.caption, color = Ink.dim)
     p.note?.let { Text(it, style = Type.caption, color = Ink.dim) }
 }
 
@@ -549,7 +564,7 @@ private fun DatChoice(all: List<RuleDat.Category>, picked: List<String>, onPick:
     val found = remember(all, query) { all.filter { query.isBlank() || query.trim().lowercase() in it.name } }
     SearchField(query, { query = it }, "Search ${all.size} categories")
     LazyColumn(Modifier.heightIn(max = 320.dp)) {
-        items(found, key = { it.name }) { c ->
+        items(found) { c ->
             TickRow(c.name, counted(c.entries, "entry", "entries"), c.name in picked) { onPick(if (c.name in picked) picked - c.name else picked + c.name) }
         }
     }
@@ -567,7 +582,7 @@ internal fun ListSheet(ui: Ui, setup: Setup, offered: List<Route>, id: String, h
     var busy by remember { mutableStateOf(false) }
     var said by rememberSaveable(id) { mutableStateOf<String?>(null) }
     var deleting by rememberSaveable(id) { mutableStateOf(false) }
-    val used = (setup.profiles.map { it.rules } + listOf(setup.rules)).any { rules -> rules.any { it.list == id } }
+    val used = (setup.saved + setup.live).any { p -> p.rules.any { it.list == id } }
     ModalBottomSheet({ ui.renameList(id, name); close() }, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text) {
         Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             SheetTitle(list.name, listCounts(list.names, list.addresses))
@@ -577,14 +592,15 @@ internal fun ListSheet(ui: Ui, setup: Setup, offered: List<Route>, id: String, h
                 Text(if (from != null) "From $from" else "Typed or imported on this phone", style = Type.sub)
                 if (list.checked > 0) Text("Checked ${android.text.format.DateUtils.getRelativeTimeSpanString(list.checked)}", style = Type.caption, color = Ink.dim)
                 if (list.wide > 0) Text("Holds ${counted(list.wide, "whole ending", "whole endings")}. Each covers every website under it.", style = Type.caption, color = Ink.dim)
-                if (!here) Text("What it holds isn't on this phone. Update it to use it.", style = Type.caption, color = Ink.text)
+                if (!here) Text("What it holds isn't on this phone. " + if (list.url != null) "Update it to use it." else "Import it again to use it.", style = Type.caption, color = Ink.text)
             }
             if (list.url != null) {
                 val vpn by ui.vpn.collectAsStateWithLifecycle()
                 val routes = remember(vpn) { ListUpdate.routes(vpn) }
-                Through(routes, setup, list.via ?: setup.defaultRoute, { v -> ui.editList(id) { it.copy(via = v) } }, list.auto) { on -> ui.editList(id) { it.copy(auto = on) } }
+                val via = ListUpdate.via(setup, list)
+                Through(routes, setup, via, { v -> ui.editList(id) { it.copy(via = v) } }, list.auto) { on -> ui.editList(id) { it.copy(auto = on) } }
                 Column(Modifier.padding(horizontal = 24.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
-                    Primary("Update now", { scope.launch { busy = true; said = ui.updateList(id); busy = false } }, enabled = routes.isNotEmpty(), busy = busy)
+                    Primary("Update now", { scope.launch { busy = true; said = ui.updateList(id); busy = false } }, enabled = routes.any { it.id == via }, busy = busy)
                     said?.let { Text(it, style = Type.sub, modifier = Modifier.padding(top = 8.dp)) }
                 }
             }

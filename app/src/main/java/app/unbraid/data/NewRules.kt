@@ -7,6 +7,8 @@ package app.unbraid.data
 internal class NewRule(
     val name: String, val to: String, val on: Boolean = true,
     val terms: Terms? = null, val url: String? = null, val ref: String? = null, val udp443: Boolean = false,
+    /** Who keeps a list to download, for the preview: its publisher in the catalogue, else the site it is on. */
+    val from: String? = null,
 )
 
 /** One rule of an imported policy: what it adds here, and what is left out of it and why. */
@@ -38,44 +40,83 @@ internal fun Policy.plan(proxy: String?, family: String?): List<PlannedRow> {
             to == null -> PlannedRow(row, emptyList(), "Choose a route for it above.")
             row.udp443 -> PlannedRow(row, listOf(NewRule("QUIC", BLOCK, row.on, udp443 = true)), null)
             else -> {
-                val missing = mutableListOf<String>()
+                val notes = mutableListOf<String>()
                 val own = listOfNotNull(row.terms.takeIf { it.size > 0 }?.let { NewRule(row.name, to, row.on, terms = it) })
                 val named = row.refs.mapNotNull { ref ->
                     val key = ref.reference
-                    if (key == null) NewRule(ref.name.ifBlank { row.name }, to, row.on, url = ref.url)
+                    val rule = if (key == null) NewRule(ref.name.ifBlank { row.name }, to, row.on, url = ref.url, from = ref.url?.let(::hostOf))
                     else RuleCatalog.resolve(key).let { all -> all.firstOrNull { it.family == family } ?: all.firstOrNull() }
-                        ?.let { NewRule(it.reference, to, row.on, url = it.url, ref = it.reference) }
-                        ?: null.also { missing += key }
-                }.filter { it.url != null && (!row.on || taken.add(it.url)) } // the first rule that is on decides for a list
-                PlannedRow(row, own + named, listOfNotNull(
-                    "No public list called ${missing.joinToString()}.".takeIf { missing.isNotEmpty() },
-                    "IPv6 ranges left out: ${row.terms.ip6}.".takeIf { row.terms.ip6 > 0 }).joinToString(" ").ifEmpty { null })
+                        ?.let { NewRule(it.reference, to, row.on, url = it.url, ref = it.reference, from = it.family) }
+                    when {
+                        rule == null -> { notes += "No public list called $key."; null }
+                        // The first rule that is on decides for a list.
+                        row.on && !taken.add(rule.url.orEmpty()) -> { notes += "${rule.name}: a rule above already has it."; null }
+                        else -> rule
+                    }
+                }
+                if (row.terms.ip6 > 0) notes += "IPv6 ranges left out: ${row.terms.ip6}."
+                if (row.noResolve) notes += "Here it also covers websites whose address is on it."
+                PlannedRow(row, own + named, notes.joinToString(" ").ifEmpty { null })
             }
         }
     }
+}
+
+/** The site a list comes from: its address can hold a secret, so only this much is shown. */
+internal fun hostOf(url: String) = runCatching { java.net.URI(url).host }.getOrNull() ?: "that address"
+
+/**
+ * The rules this plan adds, in order. Names and addresses written out in rules that follow one another to the same place
+ * go into one list: Clash has a line for every name, and a profile holds a limited number of lists.
+ */
+internal fun List<PlannedRow>.toAdd(): List<NewRule> {
+    val out = mutableListOf<MutableList<NewRule>>() // each one rule, or the parts of one list
+    var own: MutableList<NewRule>? = null
+    for (r in flatMap { it.rules }) {
+        val last = out.lastOrNull()?.first()
+        if (last == null || last.to != r.to || last.on != r.on) own = null
+        val open = own
+        if (r.terms != null && open != null) open += r
+        else out += mutableListOf(r).also { if (r.terms != null) own = it }
+    }
+    return out.map { parts ->
+        val first = parts.first()
+        if (parts.size == 1) first else NewRule("${first.name} and ${parts.size - 1} more", first.to, first.on, terms = parts.mapNotNull { it.terms }.joined())
+    }
+}
+
+private fun List<Terms>.joined(): Terms {
+    fun all(of: (Terms) -> Set<String>): Set<String> = flatMapTo(LinkedHashSet(), of)
+    return Terms(all { it.exact }, all { it.suffix }, all { it.under }, all { it.keyword }, all { it.regex }, all { it.ip }, sumOf { it.ip6 }, sumOf { it.dropped })
 }
 
 /** A new rule with its list read and kept on this phone; null for the built-in rule. */
 internal class ReadyRule(val rule: NewRule, val list: RuleList?)
 
 /**
- * These rules added to profile [name] ([Setup.editing]), in their order, after those it has; UDP 443 first, as it is
- * about every connection. A list saved already under the same address is used again. A profile keeps one rule per list,
- * so one that has a rule for it keeps that.
+ * These rules added to profile [name] ([Setup.editing]), in their order, after those it has. A list saved already under
+ * the same address is used again, with what was downloaded now. A profile keeps one rule per list: where it has one, that
+ * rule keeps its place and goes where the new one does.
  */
 internal fun Setup.withRules(name: String?, ready: List<ReadyRule>): Setup {
     var all = lists
     val rules = ready.map { r ->
-        if (r.list == null) return@map ListRule(Lists.UDP443, BLOCK, r.rule.on)
-        val same = all.firstOrNull { it.url == r.list.url && it.digest == r.list.digest } ?: all.firstOrNull { it.url != null && it.url == r.list.url }
-        all = if (same == null) all + r.list else all.map { if (it.id == same.id && r.list.url != null) r.list.copy(id = same.id, name = same.name, via = same.via ?: r.list.via, auto = same.auto) else it }
-        ListRule((same ?: r.list).id, r.rule.to, r.rule.on)
+        val list = r.list ?: return@map ListRule(Lists.UDP443, BLOCK, r.rule.on)
+        val same = all.firstOrNull { if (list.url != null) it.url == list.url else it.url == null && it.name == list.name && it.digest == list.digest }
+        if (same == null) all = all + list
+        else if (list.url != null) all = all.map { if (it.id == same.id) list.copy(id = same.id, name = same.name) else it }
+        ListRule((same ?: list).id, r.rule.to, r.rule.on)
     }
+    // One that is off never stands in for one of the same list that is on.
+    val new = rules.filter { r -> r.on || rules.none { it.on && it.list == r.list } }.distinctBy { it.list }
     return copy(lists = all).editing(name) { p ->
-        val new = rules.distinctBy { it.list }.filter { n -> p.rules.none { it.list == n.list } }
-        p.copy(rules = new.filter { it.list == Lists.UDP443 } + p.rules + new.filter { it.list != Lists.UDP443 })
+        p.copy(rules = p.rules.map { r -> new.firstOrNull { it.on && it.list == r.list } ?: r } + new.filter { n -> p.rules.none { it.list == n.list } })
     }
 }
+
+/** Why these can't all be added to profile [name], as far as it is known before anything is downloaded; null = there is room. */
+internal fun Setup.noRoom(name: String?, rules: List<NewRule>): String? =
+    withRules(name, rules.mapIndexed { i, r -> ReadyRule(r, if (r.udp443) null else RuleList("new$i", r.name, "new$i", url = r.url)) }).listProblem()
 
 internal fun newListId(taken: List<RuleList>) = generateSequence { "l" + java.util.UUID.randomUUID().toString().take(8) }.first { id -> taken.none { it.id == id } }
 

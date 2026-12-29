@@ -269,7 +269,7 @@ through unbraid, and a blocked app stays blocked.
 - **Type or import** takes names and addresses of your own, the address of a list, and rules from other apps: the
   routing part of a v2rayNG, Hiddify, Clash, sing-box or Happ setup, a sing-box `.srs` or JSON rule set, and
   `geosite.dat` or `geoip.dat` with the categories you pick. You see every rule before it is added, with what is left
-  out and why. unbraid never makes a rule cover more than it did.
+  out and why. A name with conditions that unbraid can't check is left out, not widened.
 
 A list of addresses also applies when an app asks for a website by name. unbraid then uses the addresses the app's own
 route found for that name. When the app's own route is Direct, that lookup uses your phone's connection.

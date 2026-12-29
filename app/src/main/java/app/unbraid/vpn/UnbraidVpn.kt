@@ -743,7 +743,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // A revoked permission (switch off, Reach off, identity change) ends a send even while one of its writes is blocked.
         scope.launch { store.taildropChoice.collect { taildrop.recheck() } }
         scope.launch { store.inboundChoice.collect { inboundGate.wake() } }
-        scope.launch { refreshSubscriptions() }
+        scope.launch { refreshDaily() }
         scope.launch {
             for (w in inboundGate.wakes) try { lock.withLock { letIn() } }
             catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { Log.e(TAG, "incoming: ${logLine(e)}") }
@@ -1787,8 +1787,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     private var health: Job? = null
 
-    /** A failed attempt consumes its day too. Keep this phone's clock separate from the last successful refresh. */
-    private suspend fun refreshSubscriptions() {
+    /** Subscriptions and lists, once a day while a route runs. A failed attempt at a subscription consumes its day too. Keep this phone's clock separate from the last successful refresh. */
+    private suspend fun refreshDaily() {
         val attempts = getSharedPreferences("subscription-attempts", Context.MODE_PRIVATE)
         state.map { if (it.phase == VpnState.Phase.On) it.engine else null }.distinctUntilChanged().collectLatest { engine ->
             if (engine == null) return@collectLatest
@@ -1811,6 +1811,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                         // Leave the last working servers in place.
                     }
                 }
+                ListUpdate.daily(store)
                 delay(60_000)
             }
         }

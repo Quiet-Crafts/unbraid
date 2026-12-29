@@ -51,18 +51,58 @@ class NewRulesTest {
             {"outboundTag":"direct","domain":["geosite:youtube"]}
         ]}}""").plan(null, null)
         assertEquals(BLOCK, planned[0].rules.single().to)
-        assertTrue(planned[1].rules.isEmpty())
+        assertTrue(planned[1].rules.isEmpty()); assertNotNull(planned[1].note)
     }
 
-    @Test fun newRulesGoAfterTheOnesThereAndAListHasOneRule() {
+    @Test fun namesWrittenOneByOneBecomeOneListWhereTheyFollowEachOther() {
+        val rules = RuleImport.read("""
+            rules:
+              - DOMAIN-SUFFIX,one.example,Proxy
+              - DOMAIN,two.example,Proxy
+              - GEOSITE,youtube,Proxy
+              - IP-CIDR,203.0.113.0/24,Proxy
+              - DOMAIN-SUFFIX,direct.example,DIRECT
+              - DOMAIN-SUFFIX,late.example,Proxy
+        """.trimIndent()).plan("nl", null).toAdd()
+        assertEquals(listOf("nl", "nl", DIRECT, "nl"), rules.map { it.to })
+        val first = rules[0].terms!!
+        assertEquals(setOf("one.example"), first.suffix)
+        assertEquals(setOf("two.example"), first.exact)
+        assertEquals(setOf("203.0.113.0/24"), first.ip)
+        assertEquals("geosite:youtube", rules[1].ref)
+        // Direct stands between them: the last one stays behind it.
+        assertEquals(setOf("late.example"), rules[3].terms!!.suffix)
+    }
+
+    @Test fun newRulesGoAfterTheOnesThereInTheirOwnOrder() {
         val a = kept("a", "1", "https://example.com/a")
-        val s = Setup(lists = listOf(a), rules = listOf(ListRule("a", BLOCK)))
+        val s = Setup(lists = listOf(a), rules = listOf(ListRule("a", BLOCK), ListRule("z", BLOCK)))
         val again = kept("x", "2", a.url)
         val b = kept("b", "3")
-        val out = s.withRules(null, listOf(ready(again), ready(b), ReadyRule(NewRule("QUIC", BLOCK, udp443 = true), null)))
-        // The list under the same address keeps its id and takes what was just downloaded; its rule stays.
+        val out = s.withRules(null, listOf(ready(b), ReadyRule(NewRule("QUIC", BLOCK, udp443 = true), null), ready(again)))
+        // The list under the same address keeps its id and takes what was just downloaded; its rule keeps its place and goes where the new one does.
         assertEquals(listOf("a" to again.digest, "b" to b.digest), out.lists.map { it.id to it.digest })
-        assertEquals(listOf(ListRule(Lists.UDP443, BLOCK), ListRule("a", BLOCK), ListRule("b", DIRECT)), out.rules)
+        assertEquals(listOf(ListRule("a", DIRECT), ListRule("z", BLOCK), ListRule("b", DIRECT), ListRule(Lists.UDP443, BLOCK)), out.rules)
+    }
+
+    @Test fun aRuleThatIsOffNeverStandsInForOneThatIsOn() {
+        val a = kept("a", "1", "https://example.com/a")
+        val off = ReadyRule(NewRule("a", DIRECT, on = false, url = a.url), a)
+        assertEquals(listOf(ListRule("a", BLOCK)), Setup().withRules(null, listOf(off, ready(a, BLOCK))).rules)
+        val s = Setup(lists = listOf(a), rules = listOf(ListRule("a", BLOCK)))
+        assertEquals(s.rules, s.withRules(null, listOf(off)).rules)
+    }
+
+    @Test fun listsOfTheirOwnWithTheSameContentsStayApart() {
+        val out = Setup().withRules(null, listOf(ready(kept("home", "1")), ready(kept("office", "1"), BLOCK)))
+        assertEquals(listOf("home", "office"), out.lists.map { it.id })
+        assertEquals(2, out.rules.size)
+    }
+
+    @Test fun tooManyListsAreRefusedBeforeAnyIsDownloaded() {
+        fun rules(n: Int) = List(n) { NewRule("list $it", BLOCK, url = "https://example.com/$it") }
+        assertNull(Setup().noRoom(null, rules(3)))
+        assertNotNull(Setup().noRoom(null, rules(Lists.MAX + 1)))
     }
 
     @Test fun aRuleMovesOnePlaceAndNeverPastTheEnd() {
@@ -90,7 +130,8 @@ class NewRulesTest {
         fun l(id: String, auto: Boolean = true, checked: Long = 0) = kept(id, "1", "https://example.com/$id").copy(auto = auto, checked = checked)
         val s = Setup(lists = listOf(l("old"), l("fresh", checked = day), l("manual", auto = false), l("unused"), l("off"), l("elsewhere")),
             rules = listOf(ListRule("old", BLOCK), ListRule("fresh", BLOCK), ListRule("manual", BLOCK), ListRule("off", BLOCK, on = false)),
-            profiles = listOf(Profile("Work", DIRECT, rules = listOf(ListRule("elsewhere", BLOCK)))))
+            // The profile in use as it was before its rule was switched off.
+            profile = "Home", profiles = listOf(Profile("Home", DIRECT, rules = listOf(ListRule("off", BLOCK))), Profile("Work", DIRECT, rules = listOf(ListRule("elsewhere", BLOCK)))))
         assertEquals(listOf("old", "elsewhere"), ListUpdate.due(s, day + 1))
     }
 
@@ -99,6 +140,8 @@ class NewRulesTest {
         assertTrue(shown.first().countryCode == "DE")
         assertTrue(shown.any { it.reference == "geosite:youtube" })
         assertEquals(shown.size, shown.distinctBy { it.url }.size)
-        assertTrue(catalogue("telegram", "DE").all { "telegram" in it.reference })
+        val found = catalogue("telegram", "DE")
+        assertTrue(found.any { it.reference == "geosite:telegram" })
+        assertTrue(found.all { "telegram" in it.reference })
     }
 }
