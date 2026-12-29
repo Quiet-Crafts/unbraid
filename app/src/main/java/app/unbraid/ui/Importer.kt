@@ -193,13 +193,13 @@ class ImportDraft {
     }
 
     /** Snapshot the prompt here. Build the members and hash their links on the parse worker. */
-    internal fun prepareSelection(): () -> Pair<List<OwnServer>, Subscription?> {
+    internal fun prepareSelection(saved: Setup): () -> Pair<List<OwnServer>, Subscription?> {
         val sub = offer?.takeIf { keep }
         val selected = links.filter(::ticked)
         val ignored = links.filter { it.number in unticked || it.problem == "Already saved" }.mapNotNull { it.server }
         return {
             val servers = if (sub == null) selected.mapNotNull { it.server } else selected.map { Subscriptions.member(it, sub.id) }
-            servers to sub?.copy(ignored = ignored.mapTo(mutableSetOf(), Subscriptions::digest))
+            saved.serversToImport(servers) to sub?.copy(ignored = ignored.mapTo(mutableSetOf(), Subscriptions::digest))
         }
     }
 
@@ -324,7 +324,7 @@ class Importer(
     private fun save(server: OwnServer): Boolean? {
         val id = draft.refill
         val saved = id?.let { ui.setup.value.servers.firstOrNull { it.id == id } }
-        if (id == null) return add(listOf(server))
+        if (id == null) return add(ui.setup.value.serversToImport(listOf(server)))
         return if (draft.accepts(saved, server)) ui.refillServer(id, server) else null
     }
 
@@ -470,8 +470,12 @@ class Importer(
             val selected = draft.selectedLinks
             val good = draft.links.count { it.problem == null }
             Prompt("Choose servers", saveServers(selected.size), {
-                val prepare = draft.prepareSelection()
-                attempt(listOf(link), { prepare() }) { (servers, sub) -> add(servers, sub) }
+                val saved = ui.setup.value
+                val prepare = draft.prepareSelection(saved)
+                attempt(listOf(link), { prepare() }) { (servers, sub) ->
+                    require(ui.setup.value.servers == saved.servers) { "The saved servers changed. Preview the list again." }
+                    add(servers, sub)
+                }
             }, { dismiss() }, enabled = selected.isNotEmpty(), secure = true) {
                 Problems()
                 Text(if (target == "") "This adds a route through the first ticked server. On first setup it becomes your default."

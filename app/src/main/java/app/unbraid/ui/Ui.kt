@@ -1474,8 +1474,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
      * Saves the servers together. A [target] ("" new route, "app:<pkg>" or a route id) uses the first one.
      * On a new install the first config gets a route too ([Setup.importFor]). False if not written.
      */
-    fun importServers(target: String?, servers: List<OwnServer>, subscription: Subscription? = null): Boolean {
-        val added = setup.value.serversToImport(servers)
+    fun importServers(target: String?, added: List<OwnServer>, subscription: Subscription? = null): Boolean {
         val s = added.first()
         val to = importedTo(target, s)
         val saved = store.update { setup ->

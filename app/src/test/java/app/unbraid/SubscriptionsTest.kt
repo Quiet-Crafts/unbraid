@@ -37,20 +37,23 @@ class SubscriptionsTest {
         d.previewLinks(lines)
         assertTrue(d.keep)
         d.unticked = setOf(2)
-        val prepare = d.prepareSelection()
+        val prepare = d.prepareSelection(Setup())
         assertEquals("a", d.selectedLinks.single().name)
         d.keep = false
-        val once = d.prepareSelection()()
+        val once = d.prepareSelection(Setup())()
         assertNull(once.second)
         assertNull(once.first.single().panel)
         d.clear()
         val (members, subscription) = prepare()
         val kept = checkNotNull(subscription)
-        assertEquals(Subscriptions.member(lines.first(), kept.id), members.single())
+        assertTrue(members.single().id.isNotBlank())
+        assertEquals(Subscriptions.member(lines.first(), kept.id).copy(id = members.single().id), members.single())
         assertEquals(setOf(Subscriptions.digest(lines.last().server!!)), kept.ignored)
         assertEquals(sub.url, kept.url)
         d.previewLinks(lines)
-        assertNull(d.prepareSelection()().second)
+        assertNull(d.prepareSelection(Setup())().second)
+        val repeated = d.prepareSelection(Setup(servers = members))
+        assertEquals("That server link is already saved", assertThrows(IllegalArgumentException::class.java) { repeated() }.message)
     }
 
     @Test fun panelNamesSurviveBothBackupModesAfterImportAndRefresh() {
