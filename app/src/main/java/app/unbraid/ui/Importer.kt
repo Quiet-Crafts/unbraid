@@ -170,6 +170,15 @@ class ImportDraft {
         }.also { it.start() }
     }
 
+    /** Only a refill checks a single server against the chosen target instead of the saved list. */
+    internal fun previewServers(lines: List<Manual.ServerLine>): OwnServer? {
+        val line = lines.singleOrNull()
+        val server = line?.server
+        if (line != null && server != null && server.ss == null && (refill != null || line.problem == null)) return server
+        previewLinks(lines)
+        return null
+    }
+
     internal fun previewLinks(lines: List<Manual.ServerLine>) {
         require(refill == null) { ONE_SERVER }
         offer = subscription?.let { uri ->
@@ -426,12 +435,7 @@ class Importer(
         }
         attempt(emptyList(), { Manual.parseServers(link, ui.setup.value.servers) }) { lines ->
             if (draft.serverLink == link) {
-                // A config can hold a lone server that can't be read, or a Shadowsocks one, which has no preview of its own.
-                if (lines.size > 1 || lines.single().server.let { it == null || it.ss != null }) {
-                    draft.previewLinks(lines)
-                    return@attempt null
-                }
-                val server = checkNotNull(lines.single().server)
+                val server = draft.previewServers(lines) ?: return@attempt null
                 if (old != null) require(if (old.wg != null) server.wg != null else old.relay != null && old.relay.protocol == server.relay?.protocol) { wrong }
                 server.wg?.let { draft.previewWg(it, link) }
                 server.relay?.let { p ->

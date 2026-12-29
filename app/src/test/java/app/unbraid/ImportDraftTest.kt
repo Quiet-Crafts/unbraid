@@ -177,6 +177,27 @@ class ImportDraftTest {
         assertEquals(why, runCatching { Setup().serversToImport(listOf(first, again)) }.exceptionOrNull()?.message)
     }
 
+    @Test fun oneProblemRowStaysDisabledUnlessRefillingAServer() {
+        val config = """{"outbounds":[{"type":"trojan","server":"one.example","server_port":443,
+            "password":"demo","tls":{"enabled":true,"server_name":"fake_ip_for_sub_link"}}]}"""
+        val d = ImportDraft()
+        val note = Manual.parseServers(config, emptyList())
+        assertTrue(note.single().server != null)
+        assertNull(d.previewServers(note))
+        assertEquals("Hiddify's note about your plan, not a server", d.links.single().problem)
+        assertTrue(d.selectedLinks.isEmpty())
+        d.clear()
+        val plain = config.replace("fake_ip_for_sub_link", "one.example")
+        val server = checkNotNull(d.previewServers(Manual.parseServers(plain, emptyList())))
+        val duplicate = Manual.parseServers(plain, listOf(server))
+        assertNull(d.previewServers(duplicate))
+        assertEquals("Already saved", d.links.single().problem)
+        d.clear()
+        d.refill = "s"
+        assertEquals(server, d.previewServers(duplicate))
+        assertTrue(d.links.isEmpty())
+    }
+
     @Test fun restoringOneServerRefusesAList() {
         val d = ImportDraft()
         d.refill = "s"
