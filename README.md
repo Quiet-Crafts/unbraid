@@ -64,6 +64,18 @@ computers at home while apps use their VPNs.
 There is also [unbraid for Mac](https://github.com/quiet-crafts/unbraid-mac), with the same idea and the same
 providers. It needs macOS 26 or later.
 
+## The experimental version
+
+Some releases are marked *experimental*. You find them on the
+[releases page](https://github.com/quiet-crafts/unbraid/releases), not behind the download links above, and the app's
+update check doesn't offer them. The rest of this page describes the official version.
+
+The current experimental version also works with more kinds of server of your own (such as VLESS, Trojan, Hysteria2,
+TUIC and AmneziaWG), keeps server subscriptions up to date, switches to spare servers, sends public lists of websites
+or a whole ending such as .ru through a route, lets you rename your routes, and tries to start the VPN again after a
+crash. It has had less testing. Save a backup before you install it: older versions can't read settings that use the
+new features. The release notes list the limits.
+
 ## What you can do
 
 A *route* is a path to the internet that you name in unbraid, and its *exit* is where your
@@ -398,7 +410,7 @@ you picked for that app, or for that website when it has a route of its own.
 
 Apps you set to Direct are left out of the VPN by Android itself, unless you turn on "Block connections without VPN"
 or set the DNS filter to cover Direct traffic. Then they go through unbraid and are sent straight out from inside the
-app. Android does this by user id, which a few apps share (such as Google Play services and Google Services
+app. A proxy app you use as a route also stays inside the VPN. Android does this by user id, which a few apps share (such as Google Play services and Google Services
 Framework). An app set to Direct that shares one with an app that uses a VPN route or Block goes as that app does,
 filtered or not, and its Apps menu says so. While connected, unbraid applies your setup again when an app with a saved
 choice is installed, or when an install or removal changes which apps share a user id. Apps that only follow a Direct
