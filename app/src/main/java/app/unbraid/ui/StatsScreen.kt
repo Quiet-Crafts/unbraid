@@ -138,10 +138,10 @@ private val sharedHostNames by lazy { Providers.all.filter { LinkPicker.sharedHo
 
 /** An exit as stats show it: the route's current look if it still exists, else the label it had when used. */
 internal data class Ex(val id: String, val code: String, val title: String, val via: String, val color: Color, val older: Boolean = false,
-                      val sharedPin: Boolean = false, val storedOnly: Boolean = false) {
+                      val sharedPin: Boolean = false, val storedOnly: Boolean = false, val place: String = title) {
     val name get() = label(title)
     // Standalone pins can share a history ID. Only a test of the same server belongs on today's pin.
-    fun otherPin(t: Stats.Test) = sharedPin && t.server.isNotEmpty() && t.server != title
+    fun otherPin(t: Stats.Test) = sharedPin && t.server.isNotEmpty() && t.server != place
     // A stored exit keeps only its last label. Each test still has the server it measured.
     fun forTest(t: Stats.Test) = if (otherPin(t) || storedOnly && t.server.isNotEmpty() && t.via in sharedHostNames) copy(title = t.server) else this
     fun label(server: String) = if (older) "$server (older data)" else server
@@ -292,12 +292,12 @@ internal fun statsExits(setup: Setup, running: Setup?, stored: Map<String, Stats
     val current = buildMap<String, Route> {
         for (s in listOfNotNull(setup, running)) for (r in s.routes) put(Stats.idOf(r, s), r)
     }
-    val named = current.values.mapTo(HashSet()) { it.id to it.choiceName }
+    val named = current.values.mapTo(HashSet()) { it.id to it.locationChoiceName }
     return (stored.keys + current.keys + DIRECT).associateWith { id ->
         val r = current[id]; val s = stored[id]
         when {
-            r != null -> Ex(id, r.code, setup.spareLabel(r) ?: r.choiceName, Stats.via(r), Ink.route(r.hue),
-                sharedPin = !r.imported && r.via == null && r.loc.pinned != null && LinkPicker.sharedHost(r.loc.provider))
+            r != null -> Ex(id, r.code, setup.spareLabel(r) ?: setup.route(r.id)?.providerName?.takeUnless { r.imported } ?: r.choiceName, Stats.via(r), Ink.route(r.hue),
+                sharedPin = !r.imported && r.via == null && r.loc.pinned != null && LinkPicker.sharedHost(r.loc.provider), place = r.locationChoiceName)
             id == DIRECT -> Ex(id, "··", "Direct", "outside the VPN", Ink.direct)
             // An earlier path under the name the route still has would read as the current one, also after Via is cleared.
             s != null -> Ex(id, s.code, s.name, if (Stats.legacy(id)) "Unknown (older data)" else s.via,
@@ -753,7 +753,7 @@ private fun Live(v: View, go: (String?) -> Unit) {
     val vpn by UnbraidVpn.state.collectAsStateWithLifecycle()
     // One snapshot for the lazy rows below: the state is reset to empty when the subscription restarts.
     val down = live.down
-    val ids = down.keys.filter { it != DIRECT }.sortedBy { v.exits[it]?.name }
+    val ids = down.keys.filter { it != DIRECT }.sortedBy { v.exits[it]?.place }
     Section("live", "Now · ${ids.size} ${if (ids.size == 1) "route" else "routes"}", "Live", back = { go(null) }) {
         if (!Unbraid.store.setup.value.prefs.stats) { item { Empty("Live speeds are measured while statistics are on.") }; return@Section }
         if (vpn.phase != Phase.On) { item { Empty(offText(vpn.phase, "see live speeds")) }; return@Section }
@@ -1027,7 +1027,7 @@ private fun Tunnels(v: View, p: Period, periodPicker: LazyListScope.() -> Unit, 
     val fastest = v::fastestDown
     val inUse = UnbraidVpn.runningForStats?.let { r -> UnbraidVpn.tags.keys.filter { it != DIRECT }.map { Stats.idOf(it, r) } }.orEmpty()
     val ids = tunnelIds(inUse, v.tests.keys, v.byExit)
-        .sortedWith(compareByDescending<String> { fastest(it) }.thenBy { v.exits[it]?.name ?: it })
+        .sortedWith(compareByDescending<String> { fastest(it) }.thenBy { v.exits[it]?.place ?: it })
     val top = ids.maxOfOrNull(fastest)?.coerceAtLeast(1) ?: 1
     val bestTest = v.tests.values.maxByOrNull { it.down }
     Section("tunnels", rangeLabel(p, v.periodStart()), "Routes", back = { go(null) }) {
@@ -1149,16 +1149,16 @@ private fun Speed(ui: Ui, v: View, go: (String?) -> Unit, from: String? = null) 
     val options = remember(vpn.phase, vpn.tsRouting, vpn.tsExitNodes, vpn.servers, v.exits) {
         // Tests start by route id; the label is that of the route's current history.
         val running = UnbraidVpn.runningForStats ?: setup
-        UnbraidVpn.tags.keys.filter { it != DIRECT }.map { (v.exits[Stats.idOf(it, running)] ?: Ex(it, "?", it, "", Ink.faint)).copy(id = it) }.sortedBy { it.name } +
+        UnbraidVpn.tags.keys.filter { it != DIRECT }.map { (v.exits[Stats.idOf(it, running)] ?: Ex(it, "?", it, "", Ink.faint)).copy(id = it) }.sortedBy { it.place } +
             SpeedTest.nodes().map { Ex(SpeedTest.NODE + it.ip, "TS", it.name, "Tailscale", Ink.text) }
     }
     // Every route at once ("ALL") once there are two, with apps or without (those connect for the run); a Tailscale
     // node without a route can't join.
     // Two routes by the same name ("Fastest") are told apart by their provider.
     val routed = setup.routes.map { r ->
-        val name = saved.spareLabel(r) ?: r.choiceName
-        Ex(r.id, r.code, if (setup.routes.count { it.choiceName == name } > 1) "$name · ${r.source}" else name, r.source, Ink.route(r.hue))
-    }.sortedBy { it.name }
+        val name = saved.spareLabel(r) ?: setup.choiceCaption(r, setup.routes)
+        Ex(r.id, r.code, name, r.source, Ink.route(r.hue), place = r.locationChoiceName)
+    }.sortedBy { it.place }
     val together by SpeedTest.all.collectAsStateWithLifecycle()
     var chosen by rememberSaveable { mutableStateOf(if (together != null) SpeedTest.ALL else null) }
     // Opened from an exit's page: that exit, once it runs; never another one in its place until one is picked.

@@ -32,6 +32,7 @@ import app.unbraid.data.clearAppWait
 import app.unbraid.data.deadline
 import app.unbraid.data.resolveWaiting
 import app.unbraid.data.BLOCK
+import app.unbraid.data.builtIn
 import app.unbraid.data.ListRule
 import app.unbraid.data.ListText
 import app.unbraid.data.Lists
@@ -294,7 +295,7 @@ internal fun Setup.allowsLocalProxy(target: String?, proxyPackage: String? = nul
 private const val NB_LEFT = "Couldn't remove this phone from your NetBird network. Remove it in the NetBird dashboard."
 
 /** Picking the same node again keeps the name the user gave this route. */
-internal fun Route.nbNode(exit: String, name: String) = if (nbExit == exit) this else copy(nbExit = exit, nbName = name)
+internal fun Route.nbNode(exit: String, name: String) = if (nbExit == exit) this else copy(nbExit = exit, nbName = name, customName = null)
 
 /** The active routes whose exit node is used: with two of one network, the second one is blocked, and so is one that kept a Via. */
 internal fun Setup.exitsInUse() = app.unbraid.vpn.Compiler.otherNodes(this).let { blocked -> activeRoutes.filter { it.id !in blocked && !(it.meshExit && it.via != null) } }
@@ -320,7 +321,7 @@ internal fun Setup.nbReplacements(target: String, draft: String?): List<Route> {
 private fun Setup.newId() = generateSequence { "r" + java.util.UUID.randomUUID().toString().take(8) }.first { id -> routes.none { it.id == id } }
 private fun nextHue(s: Setup) = (0..6).firstOrNull { h -> s.routes.none { it.hue == h } } ?: s.routes.size
 
-private fun Setup.blankRoute(id: String) = route(id)?.copy(loc = Location(), wg = null, ovpn = null, ss = null, relay = null, socks5 = null, tsExit = null, tsName = null, nbExit = null, nbName = null, own = null, spare = null, moreSpares = emptyList(), fastest = false, keyless = false) ?: Route(id, hue = nextHue(this))
+private fun Setup.blankRoute(id: String) = route(id)?.copy(loc = Location(), wg = null, ovpn = null, ss = null, relay = null, socks5 = null, tsExit = null, tsName = null, nbExit = null, nbName = null, own = null, spare = null, moreSpares = emptyList(), fastest = false, keyless = false, customName = null) ?: Route(id, hue = nextHue(this))
 
 /** Only the signed-out chooser on a new install. The route picker also uses an empty target. */
 internal fun ImportDraft.firstProxy(s: Setup, signedIn: Boolean, hasAccounts: Boolean) =
@@ -354,7 +355,7 @@ internal fun Store.pickExit(target: String, exit: String, name: String, draft: S
     fun Route.atNode() = when {
         !tailscale -> nbNode(exit, name)
         tsExit == exit -> this
-        else -> copy(tsExit = exit, tsName = name)
+        else -> copy(tsExit = exit, tsName = name, customName = null)
     }
     // A profile from before could use two nodes of one network at once: picking the checked one again puts its routes on that node.
     val used = setup.value.viewAs(draft).copy(testing = emptySet(), fetching = null).activeRoutes.filter { it.node() != null && it.via == null }
@@ -1418,7 +1419,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
      */
     fun setLocation(id: String, loc: Location, blocking: Boolean? = null) = guarded { s ->
         // A route's blocking choice belongs to its provider: another provider starts from its own page.
-        s.copy(routes = s.routes.map { if (it.id == id) it.copy(loc = loc, wg = null, ovpn = null, ss = null, relay = null, socks5 = null, tsExit = null, tsName = null, nbExit = null, nbName = null, own = null, spare = null, moreSpares = emptyList(), fastest = false, keyless = false, filter = it.filter.takeIf { _ -> it.loc.provider == loc.provider && !it.imported }) else it })
+        s.copy(routes = s.routes.map { if (it.id == id) it.changingLocation(loc) else it })
             .let { n -> if (blocking == null) n else n.blocking(id, blocking) }
     }
 
@@ -1792,15 +1793,11 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         _signedIn.value = true
     }
 
-    /** Renames one of the user's own servers (WireGuard, OpenVPN, Shadowsocks, Tailscale exit); a saved one everywhere. */
+    /** A saved own server is renamed everywhere it is used. */
     fun renameRoute(id: String, name: String) {
-        setup.value.route(id)?.own?.let { editServer(it, name); return }
-        val n = Manual.cleanName(name, 40).ifEmpty { return }
-        store.edit { s ->
-            s.copy(routes = s.routes.map { r ->
-                if (r.id != id) r else r.copy(wg = r.wg?.copy(name = n), ovpn = r.ovpn?.copy(name = n), ss = r.ss?.copy(name = n), relay = r.relay?.copy(name = n), socks5 = r.socks5?.copy(name = n), tsName = r.tsExit?.let { n }, nbName = r.nbExit?.let { n })
-            })
-        }
+        if (draft != null || builtIn(id)) return
+        setup.value.route(id)?.takeIf { it.imported }?.own?.let { editServer(it, name); return }
+        store.edit { s -> s.copy(routes = s.routes.map { if (it.id == id) it.renamed(name) else it }) }
     }
 
     private fun Setup.routeName(id: String) = route(id)?.let { it.name + spareSuffix(it) } ?: "This route"

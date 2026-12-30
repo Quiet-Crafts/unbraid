@@ -483,10 +483,10 @@ object RestoreTraffic {
         val host = "198.51.100.${n % 250 + 1}"
         r.ss?.let {
             val shadow = if (it.shadowTls) ShadowTls("server.example", key("shadow")) else null
-            return SsLink(Server(r.name, host, host, "", 0), it.copy(server = host, password = key("password"), shadow = shadow))
+            return SsLink(Server(r.originalName, host, host, "", 0), it.copy(server = host, password = key("password"), shadow = shadow))
         }
-        val peer = WgPeer(r.name, key("private"), listOf("10.5.0.2/32"), key("public"), null, "$host:51820", listOf("0.0.0.0/0"))
-        return WgLink(Server(r.name, host, host, peer.publicKey, 0), peer)
+        val peer = WgPeer(r.originalName, key("private"), listOf("10.5.0.2/32"), key("public"), null, "$host:51820", listOf("0.0.0.0/0"))
+        return WgLink(Server(r.originalName, host, host, peer.publicKey, 0), peer)
     }
 
     private fun ip(a: String) = Compiler.ipv4(a)!!.first

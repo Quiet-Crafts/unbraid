@@ -170,7 +170,7 @@ internal fun tickedTile(s: Setup, pkg: String) = s.apps[pkg] ?: FOLLOW
 /** The line under "Follow default": where the default goes. A Direct default still runs through the app (filter, home). */
 internal fun followSub(s: Setup): String? = if (s.defaultRoute == DIRECT) "Direct, through $APP" else s.choiceLabel(s.defaultRoute)
 
-internal fun Setup.choiceLabel(id: String?) = route(id)?.let { it.choiceName + spareSuffix(it) }
+internal fun Setup.choiceLabel(id: String?) = route(id)?.let { choiceCaption(it, if (it.own == null) routes else offered(null)) }
 
 /** The apps of [kin], the others of app [pkg]'s Android user id, that keep it from going Direct on its own, by label. */
 internal fun keptWith(s: Setup, pkg: String, kin: List<AppInfo>) = kin.filter { s.apps[pkg] == DIRECT && app.unbraid.vpn.Compiler.keeps(s, pkg, it.pkg) }.map { it.label }
@@ -315,7 +315,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     val motion = MaterialTheme.motionScheme
     // Grouped by exit: the other exits A to Z by name (Albania, Bulgaria, United States), then Direct, then Block, then the default.
     val rank = remember(setup) {
-        (setup.routes.sortedBy { it.name.lowercase() }.map { it.id } + DIRECT + BLOCK).filter { it != setup.defaultRoute }
+        (setup.routes.sortedBy { it.originalName.lowercase() }.map { it.id } + DIRECT + BLOCK).filter { it != setup.defaultRoute }
             .withIndex().associate { (i, id) -> id to i }
     }
     // `apps` is already sorted by label, and sortedBy is stable, so each group stays in label order.
@@ -657,9 +657,9 @@ internal fun RouteTiles(tiles: List<Tile>, ticked: String?, note: String?, inden
 
 /** A route as a tile: the tiles of every profile route, in the order an app's menu shows them. */
 internal fun routeTiles(setup: Setup, offered: List<Route>) = offered.sortedByDescending { it.id == setup.defaultRoute }.map {
-    val suffix = setup.spareSuffix(it, offered)
-    Tile(it.id, if (it.imported) it.name + suffix else it.loc.pinName ?: it.loc.city ?: it.name, if (it.meshExit) Icons.home else Icons.tunnel,
-        Ink.route(it.hue), sub = it.source.takeIf { s -> s != it.name }, wrap = it.loc.pinCity != null || suffix.isNotEmpty())
+    val label = setup.choiceCaption(it, offered) { r -> r.providerName ?: r.loc.pinName ?: r.loc.city?.takeUnless { r.imported } ?: r.name }
+    Tile(it.id, label, if (it.meshExit) Icons.home else Icons.tunnel,
+        Ink.route(it.hue), sub = it.source.takeIf { s -> s != it.name }, wrap = it.loc.pinCity != null || label != it.name)
 } + Tile(DIRECT, "Direct", Icons.direct, Ink.direct, tinted = false) + Tile(BLOCK, "Block", Icons.block, Ink.bad, tinted = false, sub = "No internet")
 
 internal fun Setup.appChoice(id: String): String {
@@ -669,7 +669,9 @@ internal fun Setup.appChoice(id: String): String {
     val r = route(id) ?: return MISSING_ROUTE
     if (r.meshExit && r.tsName.isNullOrBlank() && r.nbName.isNullOrBlank()) return "Route ${r.source} exit"
     val same = (if (r.own == null) routes else offered(null)).filter { it.choiceName == r.choiceName }
-    return "Route " + if (same.size <= 1) r.choiceName else viaLabels(same).getOrDefault(id, r.choiceName)
+    val label = if (r.providerName != null || same.any { it.providerName != null }) choiceLabel(id)
+        else if (same.size <= 1) r.choiceName else viaLabels(same).getOrDefault(id, r.choiceName)
+    return "Route $label"
 }
 
 internal fun savedAppChoice(s: Setup, pkg: String, destination: String = s.appChoice(s.routeOf(pkg))) =

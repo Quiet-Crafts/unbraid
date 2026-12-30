@@ -899,7 +899,7 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
     Screen(
         scrollHeader = shortScreen(),
         overline = if (route != null) "${route.code} route · location" else if (target == "default") "Default route" else "New route",
-        title = route?.let { it.name + shownSetup.spareSuffix(it) } ?: "Choose a location",
+        title = route?.let { it.originalName + shownSetup.spareSuffix(it) } ?: "Choose a location",
         sub = when {
             route?.tsExit != null -> "Tailscale exit node"
             route?.nbExit != null -> "NetBird exit node"
@@ -930,7 +930,10 @@ fun PickerScreen(ui: Ui, target: String, close: () -> Unit, settings: () -> Unit
             if (route != null && (route.via != null || route.wg != null || !route.imported && route.loc.protocol?.startsWith("openvpn") != true)) {
                 val entries = viaEntries(setup, route)
                 val names = setup.viaLabels(entries, setup.saved + listOfNotNull(setup.live.takeIf { setup.profile == null }))
-                fun label(r: app.unbraid.data.Route) = names[r.id] ?: setup.viaLabels(listOf(r)).getValue(r.id)
+                fun label(r: app.unbraid.data.Route): String {
+                    val name = names[r.id] ?: return setup.viaLabels(listOf(r)).getValue(r.id)
+                    return if (names.values.count { it == name } > 1) setup.choiceCaption(r, entries) else name
+                }
                 Row(Modifier.padding(horizontal = Gutter).padding(bottom = 8.dp)) {
                     val hops = Providers.get(route.loc.provider)?.takeIf { !route.imported && it.nativeHop }
                     Dropdown("Via", setup.route(route.via.orEmpty())?.let { label(it) + if (route.viaNative) ", one tunnel" else "" } ?: if (route.via != null) "Entry route removed" else STRAIGHT) { done ->

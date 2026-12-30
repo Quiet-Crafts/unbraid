@@ -277,7 +277,7 @@ internal fun wifiSignInNotice(net: Long?, signInOn: Long?) =
 /** The engine's [error] with the [blocked] server links by the name the user gave them (the engine says only their kind), and of many routes two names, so the reason stays in view. */
 internal fun homeError(error: String, setup: Setup, blocked: List<String>): String {
     val routes = blocked.map { setup.route(it) ?: return error }
-    val engine = "Traffic via ${routes.joinToString { it.relay?.kind ?: it.name }} is blocked. "
+    val engine = "Traffic via ${routes.joinToString { it.relay?.kind ?: it.originalName }} is blocked. "
     if (!error.startsWith(engine)) return error
     val why = error.removePrefix(engine) // the first route's reason
     val first = routes.first()
@@ -381,11 +381,33 @@ internal fun viaEntries(s: Setup, r: Route): List<Route> {
 
 /** Two routes through the same saved server can switch to different spares, or only one can switch. */
 internal fun Setup.spareSuffix(r: Route, choices: List<Route>? = null): String {
-    if (r.own == null || (choices ?: offered(null)).none { it.own == r.own && it.name == r.name && (it.spares != r.spares || it.fastestFirst != r.fastestFirst) }) return ""
+    if (r.own == null || (choices ?: offered(null)).none { it.own == r.own && (it.spares != r.spares || it.fastestFirst != r.fastestFirst) }) return ""
     if (r.spare == null) return " · no spare"
     val names = r.spares.joinToString(", ") { id -> servers.firstOrNull { it.id == id }?.name ?: "unavailable" }
     val label = if (r.moreSpares.isEmpty()) "spare" else "spares"
     return " · $label $names" + if (r.fastestFirst) " · fastest first" else ""
+}
+
+private fun Route.choicePlace(): String = when {
+    !imported -> listOfNotNull(loc.pinName ?: loc.city ?: originalName,
+        NordGroups.firstOrNull { it.first != null && it.first == loc.group }?.second.takeIf { loc.provider == "nord" }).joinToString(" · ")
+    else -> wg?.endpoint?.substringBeforeLast(':') ?: ss?.server ?: socks5?.let { "${it.host}:${it.port}" }
+        ?: relay?.server ?: tsExit?.takeIf { tsName != null } ?: nbExit?.takeIf { nbName != null } ?: source
+}
+
+private fun reservedRouteName(name: String) = name.equals("Direct", true) || name.equals("Block", true) || name.equals("Blocked", true)
+
+/** Qualify a menu label just far enough to tell it from the other choices. */
+internal fun Setup.choiceCaption(r: Route, choices: List<Route>, base: (Route) -> String = { it.choiceName }): String {
+    val name = base(r)
+    val suffix = spareSuffix(r, choices)
+    val same = choices.filter { it.id != r.id && base(it) == name && spareSuffix(it, choices) == suffix }
+    if (same.isEmpty() && !reservedRouteName(name)) return name + suffix
+    val place = r.choicePlace()
+    val label = if (place == name) "$name · ${r.source}" else "$name · $place"
+    val nearby = same.filter { it.choicePlace() == place }
+    val qualified = if (nearby.isEmpty() || place == name) label else "$label · ${r.source}"
+    return qualified + suffix + if (nearby.any { it.source == r.source }) " · ${r.id}" else ""
 }
 
 /**
@@ -403,6 +425,10 @@ internal fun Setup.viaLabels(entries: List<Route>, profiles: List<Profile> = thi
         val twice = names.values.groupingBy { it }.eachCount().filterValues { it > 1 }.keys.ifEmpty { break }
         entries.filter { names[it.id] in twice }.forEach { r -> tier(r)?.let { names[r.id] = it } }
     }
+    entries.filter { r -> r.providerName != null || reservedRouteName(r.choiceName) ||
+        entries.any { it.providerName != null && it.choiceName == r.choiceName } }.forEach { r ->
+        names[r.id] = choiceCaption(r, entries)
+    }
     return names
 }
 
@@ -410,8 +436,11 @@ internal fun Setup.viaLabels(entries: List<Route>, profiles: List<Profile> = thi
 internal fun viaTag(r: Route, routes: List<Route>): String? = r.via?.let { v -> routes.firstOrNull { it.id == v }?.code ?: "?" }
 
 /** What TalkBack adds to the line, since the tag is decorative: ", via Netherlands, one tunnel". */
-internal fun Setup.viaSpoken(r: Route): String =
-    route(r.via)?.let { ", via ${it.name}${spareSuffix(it, viaEntries(this, r))}${if (r.viaNative) ", one tunnel" else ""}" }.orEmpty()
+internal fun Setup.viaSpoken(r: Route): String = route(r.via)?.let { entry ->
+    val choices = viaEntries(this, r)
+    val label = if (entry.providerName != null) choiceCaption(entry, choices) { it.name } else entry.name + spareSuffix(entry, choices)
+    ", via $label${if (r.viaNative) ", one tunnel" else ""}"
+}.orEmpty()
 
 /** The small outlined entry tag: mono code, or the bolt for "··"; red "?" when the entry route is gone. Same size at any text scale. */
 @Composable
@@ -447,7 +476,10 @@ internal fun where(r: Route, live: Map<String, Server>) = when {
     else -> listOfNotNull(
         r.source,
         NordGroups.firstOrNull { it.first != null && it.first == r.loc.group }?.second.takeIf { r.loc.provider == "nord" },
-        r.loc.pinName ?: r.loc.city ?: live[r.id]?.city?.ifBlank { null } ?: r.loc.automaticLabel,
+        (r.loc.pinName ?: r.loc.city ?: live[r.id]?.city?.ifBlank { null }).let { city ->
+            if (r.providerName == null) city ?: r.loc.automaticLabel
+            else listOfNotNull(r.loc.country?.takeUnless { it == city }, city).joinToString(" · ").ifEmpty { r.loc.automaticLabel }
+        },
         when (Nord.tech(r.loc).takeIf { r.loc.provider == "nord" } ?: r.loc.protocol) {
             "openvpn_udp" -> "OpenVPN"
             "openvpn_tcp" -> "OpenVPN TCP"
@@ -891,6 +923,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                     SheetNote(directSheetNote(vpn.lockdown), sub = true)
                     if (shown.defaultRoute != DIRECT) SheetAction("Make default") { act { makeDefault(DIRECT) } }
                 } else {
+                    shown.route(id)?.takeIf { it.providerName != null }?.let { r -> SheetNote(where(placeRoute(r), vpn.servers), sub = true) }
                     // In a profile not in use, a route the live setup uses too is copied first: nothing live changes.
                     SheetAction("Change location") { act { openPicker(ui.ownRoute(id)) } }
                     remember(setup, id, draft) { setup.locationChangeNote(id, draft) }?.let { SheetNote(it) }
@@ -910,7 +943,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                             SheetNote("Its apps in $draft will use its default route.")
                         }
                     } else {
-                        setup.route(id)?.takeIf { it.imported }?.let { r -> SheetAction("Rename") { act { newName = r.name; renaming = id } } }
+                        setup.route(id)?.let { r -> SheetAction("Rename") { act { newName = if (r.imported) r.name else r.providerName.orEmpty(); renaming = id } } }
                     }
                     shown.route(id)?.let { r -> r.socks5?.let { p ->
                         context.packageManager.getLaunchIntentForPackage(p.packageName)?.let { open -> SheetAction("Open its proxy app") { act { runCatching { context.startActivity(open) } } } }
@@ -997,11 +1030,14 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
             }
         }
     }
-    renaming?.let { id ->
-        Prompt("Rename", "Save", { ui.renameRoute(id, newName); renaming = null }, { renaming = null }, enabled = newName.isNotBlank()) {
-            DialogField(newName, { newName = it.asServerName() }, "Name", "e.g. Home VPS")
+    renaming?.let { id -> setup.route(id)?.let { r ->
+        val imported = r.imported
+        Prompt("Rename", "Save", { ui.renameRoute(id, newName); renaming = null }, { renaming = null },
+            enabled = !imported || app.unbraid.data.Manual.cleanName(newName, 40).isNotEmpty()) {
+            DialogField(newName, { newName = if (imported) it.asServerName() else it },
+                if (imported) "Name" else "Name (optional)", if (imported) "e.g. Home VPS" else r.loc.label)
         }
-    }
+    } }
 }
 
 /** A card on Routes (and on Apps, for the whole setup's refusals) that asks for one thing: [action] does it, [dismiss] (when given) puts it away. */

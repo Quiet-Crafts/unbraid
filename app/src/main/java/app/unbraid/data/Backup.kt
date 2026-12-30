@@ -682,8 +682,8 @@ private fun Setup.trimmedServerNames() = copy(
         if (n == v.name) v else v.copy(wg = v.wg?.copy(name = n), ovpn = v.ovpn?.copy(name = n), ss = v.ss?.copy(name = n), relay = v.relay?.copy(name = n), socks5 = v.socks5?.copy(name = n))
     },
     routes = routes.map { r ->
-        val n = r.name.trimEnd()
-        if (n == r.name) r else r.copy(wg = r.wg?.copy(name = n), ovpn = r.ovpn?.copy(name = n), ss = r.ss?.copy(name = n), relay = r.relay?.copy(name = n), socks5 = r.socks5?.copy(name = n))
+        val n = r.originalName.trimEnd()
+        if (n == r.originalName) r else r.copy(wg = r.wg?.copy(name = n), ovpn = r.ovpn?.copy(name = n), ss = r.ss?.copy(name = n), relay = r.relay?.copy(name = n), socks5 = r.socks5?.copy(name = n))
     },
 )
 
@@ -939,7 +939,10 @@ private fun Setup.mergeBackup(source: Setup, keepAs: String?, now: Long, keys: B
             via = x.via?.let { v -> rt[v] ?: fresh("r", routeIds).also { routeIds += it; rt[v] = it } })
         val there = r.route(x.id)
         // The same route as the file holds it ([Backup.named], [Backup.shown]); one tied here to no own server is the same as the file's tied one.
-        val same = there != null && Backup.shown(c.copy(loc = Backup.bare(c.loc))).let { f -> there == f || (f.own == null && there.copy(own = null) == f) }
+        val same = there != null && Backup.shown(c.copy(loc = Backup.bare(c.loc))).withoutCustomName().let { f ->
+            val saved = there.withoutCustomName()
+            saved == f || (f.own == null && saved.copy(own = null) == f)
+        }
         // Shared, it keeps the pin this phone trusts (address and key from the provider's list), not the file's name alone.
         if (same) { rt[x.id] = x.id; Backup.shown(c.loc).let { if (it != there!!.loc) pins[x.id] = it }; return@mapNotNull null }
         val id = if (x.id !in routeIds) x.id else fresh("r", routeIds)

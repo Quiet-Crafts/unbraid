@@ -228,7 +228,8 @@ internal fun signOutKeepsVpn(phase: VpnState.Phase, rest: Setup) = phase == VpnS
 
 internal fun noticeRoute(setup: Setup, saved: Route, live: Map<String, Server>, uses: Int): String {
     val r = setup.runningRoute(saved, live)
-    val label = if (saved.id == setup.defaultRoute) "${r.code} default" else "${r.code} $uses"
+    val name = saved.providerName ?: r.code
+    val label = if (saved.id == setup.defaultRoute) "$name default" else "$name $uses"
     if (r === saved) return label
     val position = if (saved.moreSpares.isEmpty()) "" else " ${saved.spares.indexOf(r.own.orEmpty()) + 1} of ${saved.spares.size}"
     return "$label, on spare server$position (${r.source})"
@@ -1114,6 +1115,13 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     val revoked = lastInput?.let { input ->
                         FakePool.revokedProtonRoutes(input.setup, links, appliedAccounts, a).any { it in links }
                     } == true
+                    // Only what a route is called changed: the engine runs this setup already, and keeps its connections.
+                    applied?.takeIf { it != s && it.sameRouting(s) && rejected == null && store.setup.value == s }?.let { was ->
+                        applied = s
+                        running = running?.let { r -> s.takeIf { r == was } ?: r }
+                        state.update { if (it.applied == was.hashCode()) it.copy(applied = s.hashCode()) else it }
+                        notify(s, keepAlert = true)
+                    }
                     val due = revoked || policyRecovery.reloadNeeded(ranRestores != store.restoreGeneration, s != applied || a != appliedAccounts, rejected?.same(s, a) == true)
                     // What was refused may be put back, an account too: nothing reloads then, so incoming connections are looked
                     // at again here, and a new address that was refused along with it may be asked for again.
@@ -1702,6 +1710,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 // A new address may be asked for again. Looked at again here only if what runs is what is saved; otherwise
                 // whoever changed it reloads.
                 if (inboundAsked.forget() && !inboundReloadDue(ranRestores != store.restoreGeneration, store.setup.value to store.accounts.value, applied to appliedAccounts)) inboundGate.wake()
+                // A rename reloads nothing by itself, so what this was for is asked again.
+                if (connected && !superseded && store.setup.value != ask.setup && store.setup.value.sameRouting(ask.setup)) scope.launch { reload() }
                 return
             }
             // A provider list read meanwhile may rule out a server picked from an older one (Mullvad-owned only): picked again.
@@ -3626,7 +3636,7 @@ internal fun retryNeeded(setup: Setup?, blocked: Map<String, Exception>, removed
 /** One line for Routes: which routes are blocked and why, and that apps on a route that is gone are blocked too. */
 internal fun blockedText(setup: Setup, blocked: Map<String, Exception>): String? = listOfNotNull(
     blocked.entries.firstOrNull()?.let { (_, e) ->
-        val names = blocked.keys.joinToString { id -> setup.route(id)?.let { it.relay?.kind ?: it.name } ?: id }
+        val names = blocked.keys.joinToString { id -> setup.route(id)?.let { it.relay?.kind ?: Redact.routeLabel(it) } ?: id }
         "Traffic via $names is blocked. ${Redact.message(e, "no connection")}"
     },
     "Apps on a route that no longer exists are blocked. Choose a route for them in $APP.".takeIf { Compiler.missing(setup).isNotEmpty() },

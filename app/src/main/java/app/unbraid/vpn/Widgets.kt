@@ -154,7 +154,7 @@ fun glance(vpn: VpnState, setup: Setup, net: Long? = null, held: Boolean = false
         val lists = ruled.count { it == id }
         val r = setup.route(id) ?: return if (id == DIRECT) WidgetRoute("", "Direct", 0, apps, direct = true, live = on, failing = false, sites = sites, lists = lists) else null
         // The name of an own server or a Tailscale device is the user's own: only its kind shows on a home screen.
-        val name = if (r.imported) r.source else r.name
+        val name = if (r.imported) r.source else r.originalName
         if (id !in active) return WidgetRoute(r.code, name, r.hue, apps, direct = false, live = false, failing = false, savedOnly = true)
         val f = failing(id)
         val actual = if (on) setup.runningRoute(r, vpn.servers) else r

@@ -167,7 +167,7 @@ object SpeedTest {
 
     /** A relay's server name repeats the protocol. Leave it empty so history shows the exit name. */
     internal fun historyServer(route: Route?, server: Server?) =
-        if (route?.relay != null) "" else server?.name ?: route?.name.orEmpty()
+        if (route?.relay != null) "" else server?.name ?: route?.originalName.orEmpty()
 
     /** On a relay link the local proxy can report success before the relay gets the target. */
     internal fun canPing(route: Route?) = route?.relay == null

@@ -206,7 +206,7 @@ object Stats {
         val r = setup.route(routeId)
         val id = r?.let { idOf(it, setup) } ?: routeId
         when {
-            r != null -> Exit(id, r.code, r.choiceName, r.hue, via(r))
+            r != null -> Exit(id, r.code, r.locationChoiceName, r.hue, via(r))
             id == HOME -> Exit(id, "HM", "Home network", 3, listOfNotNull("Tailscale".takeIf { setup.home.tailscale }, "NetBird".takeIf { setup.home.netbird && setup.home.netbirdReady }, setup.home.wg?.protocol).joinToString(" & ").ifEmpty { "Tailscale" })
             id.startsWith(SpeedTest.NODE) -> Exit(id, "TS", UnbraidVpn.state.value.tsExitNodes.firstOrNull { SpeedTest.NODE + it.ip == id }?.name ?: id.removePrefix(SpeedTest.NODE), -1, "Tailscale")
             else -> null

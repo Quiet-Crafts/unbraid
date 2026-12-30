@@ -237,6 +237,7 @@ object LinkPicker {
         step: Map<String, Int> = emptyMap(),
         providers: (String) -> Provider?,
     ): Result {
+        @Suppress("NAME_SHADOWING") val setup = setup.routingSetup() // what it says about a route may be logged: never a typed name
         val used = avoid.toMutableSet()
         // The provider's own multi-hop runs on as it was built while its route still goes by it to an unchanged entry.
         fun sameHop(r: Route, l: Link) = (l as? WgLink)?.hopEntry == null ||

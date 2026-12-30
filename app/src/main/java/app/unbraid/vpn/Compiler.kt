@@ -288,7 +288,7 @@ object Compiler {
         val routes = routed.filter { !it.meshExit && it.id !in blocked }
         require(clashes(s, links, routed).isEmpty()) { CLASH } // [LinkPicker] blocks them first
         return routes.associate { r ->
-            val link = links[r.id] ?: error("No server for ${r.relay?.kind ?: r.name}")
+            val link = links[r.id] ?: error("No server for ${r.relay?.kind ?: Redact.routeLabel(r)}")
             // A tunnel through another route is a tunnel of its own, never shared with one that goes straight there.
             r.id to owners.getOrPut(linkKey(r, link) + "|via=" + r.via.orEmpty()) { "r-${r.id}" }
         }
@@ -931,7 +931,7 @@ object Compiler {
                 active.filter { shared[it.id] == "r-${it.id}" }.forEach { r ->
                     when (val l = i.links.getValue(r.id)) {
                         // The provider's own multi-hop is one ordinary tunnel to the entry's server: no detour.
-                        is WgLink -> add(wg(tag(r.id), l.peer, r.name, r.via?.takeIf { !r.viaNative }?.let { v -> shared[v] ?: error("${r.name}: its Via isn't connected") }))
+                        is WgLink -> add(wg(tag(r.id), l.peer, Redact.routeLabel(r), r.via?.takeIf { !r.viaNative }?.let { v -> shared[v] ?: error("${Redact.routeLabel(r)}: its Via isn't connected") }))
                         // Keep pushed DNS when a route on this tunnel uses it and the profile allows it.
                         is OvpnLink -> Manual.ovpnEndpoint(tag(r.id), l.profile).resolveServer().let { e -> add(if (tunnelDns[tag(r.id)]?.noPull == false) openVpn(e) else e) }
                         is Socks5Link, is RelayLink, is SsLink, is TsLink, is NbLink -> Unit

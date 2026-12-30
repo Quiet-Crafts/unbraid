@@ -148,7 +148,7 @@ internal fun sitesInfo(outside: Boolean) = Info("Websites", "How website rules w
  * apps: the other exits A to Z by name, then Direct, then Block, then the default; addresses A to Z inside each.
  */
 internal fun shownSites(s: Setup, query: String, filter: String?): List<String> {
-    val rank = (s.routes.sortedBy { it.name.lowercase() }.map { it.id } + DIRECT + BLOCK).filter { it != s.defaultRoute }.withIndex().associate { (i, id) -> id to i }
+    val rank = (s.routes.sortedBy { it.originalName.lowercase() }.map { it.id } + DIRECT + BLOCK).filter { it != s.defaultRoute }.withIndex().associate { (i, id) -> id to i }
     return s.sites.filter { (site, id) -> (filter == null || id == filter) && (query.isEmpty() || Sites.readings(site).any { it.contains(query, true) }) }.keys
         .sortedWith(compareBy({ rank[s.sites[it]] ?: Int.MAX_VALUE }, { it }))
 }

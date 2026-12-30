@@ -4,7 +4,11 @@ package app.unbraid.data
 
 import app.unbraid.stats.Stats
 import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.nullable
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.encoding.Decoder
 
 const val DIRECT = "direct"
 /**
@@ -246,6 +250,12 @@ internal fun validNode(s: String) = nodeName.matches(s) && (!dotted.matches(s) |
 
 internal const val MAX_SPARES = 8
 
+private fun routeName(raw: String) = Manual.cleanName(raw, 40).ifEmpty { null }
+
+private object RouteNameSerializer : KSerializer<String?> by String.serializer().nullable {
+    override fun deserialize(decoder: Decoder): String? = String.serializer().nullable.deserialize(decoder)?.let(::routeName)
+}
+
 /**
  * One exit. Exactly one source: a provider [loc], an imported [wg]/[ovpn]/[ss]/[relay]/[socks5] server, [tsExit] — a Tailscale
  * exit node (name or 100.x address) reached through the built-in Tailscale client — or [nbExit], a NetBird exit node.
@@ -294,15 +304,33 @@ data class Route(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val spare: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val moreSpares: List<String> = emptyList(),
     @EncodeDefault(EncodeDefault.Mode.NEVER) val fastest: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) @Serializable(with = RouteNameSerializer::class) val customName: String? = null,
 ) {
     internal val spares get() = listOfNotNull(spare) + moreSpares
     // A check through another route cannot measure this route's Via.
     internal val fastestFirst get() = fastest && via == null
     internal fun withSpares(ids: List<String>, fastest: Boolean = this.fastest) = copy(spare = ids.firstOrNull(), moreSpares = ids.drop(1), fastest = fastest && ids.isNotEmpty())
 
-    val name get() = wg?.label ?: ovpn?.label ?: ss?.label ?: relay?.label ?: socks5?.label ?: tsName ?: tsExit ?: nbName ?: nbExit ?: loc.country ?: loc.automaticLabel
-    /** Two routes can pin different servers in the same country. */
-    internal val choiceName get() = loc.pinName ?: name
+    internal val originalName get() = wg?.label ?: ovpn?.label ?: ss?.label ?: relay?.label ?: socks5?.label ?: tsName ?: tsExit ?: nbName ?: nbExit ?: loc.country ?: loc.automaticLabel
+    internal val providerName get() = customName.takeUnless { imported }
+    val name get() = providerName ?: originalName
+    internal val locationChoiceName get() = loc.pinName ?: originalName
+    internal val choiceName get() = providerName ?: locationChoiceName
+
+    internal fun withoutCustomName() = if (customName == null) this else copy(customName = null)
+
+    internal fun renamed(raw: String): Route {
+        if (builtIn(id)) return this
+        val n = routeName(raw)
+        if (!imported) return copy(customName = n)
+        if (n == null) return this
+        return copy(wg = wg?.copy(name = n), ovpn = ovpn?.copy(name = n), ss = ss?.copy(name = n),
+            relay = relay?.copy(name = n), socks5 = socks5?.copy(name = n), tsName = tsExit?.let { n }, nbName = nbExit?.let { n }, customName = null)
+    }
+
+    internal fun changingLocation(to: Location) = copy(loc = to, wg = null, ovpn = null, ss = null, relay = null, socks5 = null,
+        tsExit = null, tsName = null, nbExit = null, nbName = null, own = null, spare = null, moreSpares = emptyList(), fastest = false,
+        keyless = false, customName = providerName, filter = filter.takeIf { !imported && loc.provider == to.provider })
     val code get() = when { wg != null -> "WG"; ovpn != null -> "OV"; ss != null -> "SS"; relay != null -> relay.code; socks5 != null -> "S5"; tsExit != null -> "TS"; nbExit != null -> "NB"; else -> loc.code }
     /** Slashes on the route's chip: two when it goes through another route first, so a Via route reads at a glance. */
     val hops get() = if (via != null) 2 else 1
@@ -663,6 +691,12 @@ data class Setup(
 ) {
     fun route(id: String?) = routes.firstOrNull { it.id == id }
 
+    /** User-written provider names belong to the interface, never the engine or its change checks. */
+    internal fun routingSetup() = if (routes.none { it.customName != null }) this else copy(routes = routes.map(Route::withoutCustomName))
+
+    /** Whether the two differ in nothing but what provider routes are called. */
+    internal fun sameRouting(other: Setup?) = other != null && routingSetup() == other.routingSetup().copy(pristine = pristine)
+
     /** [profiles] as they stand: the one in use with the current default and exceptions. */
     val saved get() = profiles.map { if (it.name == profile) live else it }
 
@@ -902,7 +936,8 @@ data class Setup(
      * install's placeholder goes and [r] is the default. Local proxies always keep the existing default.
      */
     fun imported(id: String, r: Route, alone: Boolean): Setup {
-        val next = copy(routes = if (route(id) != null) routes.map { if (it.id == id) r else it } else routes + r)
+        val imported = r.withoutCustomName()
+        val next = copy(routes = if (route(id) != null) routes.map { if (it.id == id) imported else it } else routes + imported)
         if (r.socks5 != null || !alone || !untouched) return next
         val gone = routes.map { it.id }.toSet() - id
         return next.copy(routes = next.routes.filter { it.id !in gone }, apps = next.apps.filterValues { it !in gone }, defaultRoute = id, pristine = false)
@@ -1086,11 +1121,13 @@ data class Setup(
      * route (now unbraid's filter set to that server, on VPN routes).
      */
     fun migrated(): Setup {
-        if (version >= VERSION) return this
-        var s = copy(version = VERSION)
+        val clean = if (routes.none { it.imported && it.customName != null }) this else
+            copy(routes = routes.map { if (it.imported) it.withoutCustomName() else it })
+        if (version >= VERSION) return clean
+        var s = clean.copy(version = VERSION)
         if (version < 1) {
             // NordVPN routes had no blocking switch of their own: a flag one kept from another provider meant nothing then.
-            s = s.copy(routes = routes.map { if (!it.imported && it.loc.provider == "nord") it.copy(filter = null) else it })
+            s = s.copy(routes = s.routes.map { if (!it.imported && it.loc.provider == "nord") it.copy(filter = null) else it })
             if (!prefs.threatProtection) s = s.copy(opts = opts + ("nord" to (opts["nord"].orEmpty() + (PROTECT to "off"))), prefs = s.prefs.copy(threatProtection = true))
             prefs.customDns.firstOrNull()?.let { s = s.copy(prefs = s.prefs.copy(customDns = emptyList(), filter = s.prefs.filter.takeIf { it.id != null } ?: Filter(Filters.OWN, it, routes = true))) }
         }
