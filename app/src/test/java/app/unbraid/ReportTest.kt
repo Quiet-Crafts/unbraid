@@ -118,6 +118,30 @@ class ReportTest {
         assertTrue(lines.any { it == "- Direct, active, 1 app" })
     }
 
+    @Test fun netbirdExitReportsFixedReasonsWhenDown() {
+        val route = Route("nb", nbExit = "exit.example", nbName = "node.example")
+        val s = Setup(routes = listOf(route), defaultRoute = route.id,
+            home = Home(nbManagementUrl = "https://netbird.example", nbPrivateKey = "example-key"))
+        val v = VpnState(phase = VpnState.Phase.On,
+            servers = mapOf(route.id to Server("node.example", "exit.example", "192.0.2.7", "", 0)))
+        val failed = app.unbraid.vpn.NbStatus(state = "failed", error = "detail.example")
+        val gone = app.unbraid.vpn.NbStatus(state = "running")
+        fun report(setup: Setup, state: VpnState, label: String) {
+            val text = Report.build("1", "foss", "17", "Phone", setup, state, setup, null,
+                exits = mapOf(route.id to Report.Exit.Seen))
+            assertTrue(text.lines().any { it == "1. NetBird exit, n/a, $label, the rest of the apps" })
+            for (name in listOf("exit.example", "node.example", "detail.example", "netbird.example", "192.0.2.7")) {
+                assertFalse(text.contains(name))
+            }
+        }
+        report(s.copy(home = Home()), v.copy(servers = emptyMap()), "sign-in needed")
+        report(s, v.copy(nb = failed.copy(needsLogin = true)), "sign-in needed")
+        report(s, v.copy(nb = failed), "unreachable")
+        report(s, v.copy(nb = failed.copy(state = "starting")), "unreachable")
+        report(s, v.copy(nb = gone), "no longer offered")
+        report(s, v.copy(nb = gone.copy(exitNodes = listOf(app.unbraid.vpn.NbStatus.ExitNode("exit.example")))), "address seen")
+    }
+
     /** Apps chosen for the default route count with those that follow it. */
     @Test fun appsChosenOnTheDefaultCount() {
         val chosen = setup.copy(apps = setup.apps + ("com.secret.five" to "a"))

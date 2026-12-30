@@ -66,8 +66,16 @@ object Report {
             else s.apps.count { it.value == id }.let { if (it == 1) "1 app" else "$it apps" } +
                 sites.count { it.value == id }.let { if (it == 0) "" else if (it == 1) ", 1 website" else ", $it websites" } + // a count only, never an address
                 (lists[id] ?: 0).let { if (it == 0) "" else if (it == 1) ", 1 list" else ", $it lists" }
+        val nb = vpn.nb
         val routes = s.routes.mapIndexed { i, r ->
-            val status = when {
+            val nbReason = if (running != null && vpn.phase == VpnState.Phase.On && r.id in used && r.nbExit != null) when {
+                !s.home.netbirdReady || nb?.needsLogin == true ||
+                    s.home.nbRefused && nb?.running != true && !(nb?.state == "starting" && nb.registered) -> "sign-in needed"
+                nb?.state == "failed" || nb?.retrying == true -> "unreachable"
+                nb?.running == true && nb.exitNodes.none { it.id == r.nbExit } -> "no longer offered"
+                else -> null
+            } else null
+            val status = nbReason ?: when {
                 vpn.phase == VpnState.Phase.On && r.id in used && r.id !in vpn.servers -> "no tunnel"
                 r.id in vpn.notAnswering -> "not answering"
                 r.id in vpn.dropping -> "dropping"

@@ -630,11 +630,16 @@ object Compiler {
         // A filter that lives in a home network is asked through that tunnel, as any connection to its address goes.
         val filterVia = filter?.let { homeVia(s, it, tsDomains = tsDomains, nb = nbNets, rule = filterRule?.takeIf(placed::get)?.let(dnsRules::get)) }
         // What looks its name up: the rule's server (nothing, when the rule can't run), or the DNS of the home tunnel it is
-        // reached through; null = neither has the name, so each route looks it up in its own tunnel, and Direct with the phone's DNS.
+        // reached through; otherwise Direct looks it up with the phone's DNS.
         val filterBoot = if (filterRule != null) (if (placed[filterRule]) ruleDns[filterRule] else "dns-none") else when (filterVia) { NB_TAG -> "dns-netbird"; TS_TAG -> "dns-tailnet"; else -> null }
+        // A device on this network is known only here. An own server may know its network's .internal names.
+        val filterName = filter?.takeIf { Filters.byName(it) && filterVia == null && filterBoot == null }?.ip
+        val localFilter = filterName != null && (LOCAL_NAMES + listOf("localhost", "arpa")).any { Sites.under(filterName, it) }
+        val internalFilter = filterName != null && Sites.under(filterName, "internal")
+        fun filterBootFor(r: Route) = filterBoot ?: "dns-none".takeIf { localFilter || internalFilter && !r.imported }
         // A filter reached by name, on an imported OpenVPN route, is looked up with that tunnel's pushed DNS (it may only be known there).
-        val ovpnBoot = { id: String -> filterRoutes && filter != null && filterBoot == null && Filters.byName(filter) && i.links[id] is OvpnLink && s.route(id)?.imported == true }
-        val tunnelDns = active.filter { ovpnDns(it.id) || ovpnBoot(it.id) }.distinctBy { tag(it.id) }
+        fun ovpnBoot(r: Route) = filterRoutes && filter != null && filterBootFor(r) == null && Filters.byName(filter) && i.links[r.id] is OvpnLink && r.imported
+        val tunnelDns = active.filter { ovpnDns(it.id) || ovpnBoot(it) }.distinctBy { tag(it.id) }
             .associate { tag(it.id) to Manual.ovpnDns((i.links.getValue(it.id) as OvpnLink).profile) }
         fun openVpnDns(endpoint: String, name: String) = obj("type" to "openvpn", "tag" to name, "endpoint" to endpoint,
             "accept_default_resolvers" to true, "fallback_server" to (tunnelDns.getValue(endpoint).fallback ?: "9.9.9.9"))
@@ -710,12 +715,13 @@ object Compiler {
                             // The same filter asked straight on the network, for the trusted Wi-Fi: nothing changed but the tunnel.
                             if (filterLan) add(filterDns(filter, "dns-r-${r.id}-lan", "direct", "local"))
                         } else {
-                            // A filter reached by name is looked up first through the same tunnel, with the route's own resolver, unless a rule has the name.
-                            if (Filters.byName(filter) && filterBoot == null && boots.add(boot)) add(
-                                if (ovpnBoot(r.id)) openVpnDns(tag(r.id), boot)
+                            // Other names use the route's own resolver through the same tunnel.
+                            val resolver = filterBootFor(r)
+                            if (Filters.byName(filter) && resolver == null && boots.add(boot)) add(
+                                if (ovpnBoot(r)) openVpnDns(tag(r.id), boot)
                                 else JsonObject(own + ("tag" to JsonPrimitive(boot))),
                             )
-                            add(filterDns(filter, "dns-r-${r.id}", tag(r.id), filterBoot ?: boot, tcpDns(r.id)))
+                            add(filterDns(filter, "dns-r-${r.id}", tag(r.id), resolver ?: boot, tcpDns(r.id)))
                         }
                     }
                     // Direct traffic the filter applies to goes to it straight, not through a tunnel.
@@ -723,8 +729,8 @@ object Compiler {
                         add(filterDns(filter, "dns-filter", filterVia ?: "direct", filterBoot ?: "local"))
                         if (filterLan) add(filterDns(filter, "dns-filter-lan", "direct", "local"))
                     }
-                    // A rule that can't run answers nothing, so the filter it names isn't found and nothing is asked past it.
-                    if (filter != null && filterBoot == "dns-none" && (filterRoutes || directSitesFiltered))
+                    // Refused filter names get no address and are never passed to another resolver.
+                    if (filter != null && (directSitesFiltered && filterBoot == "dns-none" || filterRoutes && active.any { filterBootFor(it) == "dns-none" }))
                         add(JsonObject(obj("type" to "hosts", "tag" to "dns-none") + ("predefined" to obj(filter.ip to arr()))))
                     active.filter { ovpnDns(it.id) }.map { tag(it.id) }.distinct().forEach { t ->
                         add(openVpnDns(t, "dns-ovpn-$t"))
@@ -768,7 +774,8 @@ object Compiler {
                             val ask = listOf(names, obj("inbound" to arr("tun"), "query_type" to arr("A")))
                             // A record under the same domain may point anywhere. NetBird leaves peers out of this list.
                             val domains = nbDomains(s.home)
-                            val records = s.home.nbDns.filter { r -> r.servers.isEmpty() && domains.any { r.names.removePrefix("*.").endsWith(".$it") } }
+                            val records = s.home.nbDns.takeIf { s.prefs.netbirdDns }.orEmpty()
+                                .filter { r -> r.servers.isEmpty() && domains.any { r.names.removePrefix("*.").endsWith(".$it") } }
                                 .map { DnsRule(it.names, "", DnsRules.VIA_NB) }
                             if (records.isNotEmpty()) add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(ask + obj(*named(records))), "server" to server))
                             add(obj("type" to "logical", "mode" to "and", "rules" to JsonArray(ask),

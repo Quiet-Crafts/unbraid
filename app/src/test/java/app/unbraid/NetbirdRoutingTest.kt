@@ -107,6 +107,17 @@ class NetbirdRoutingTest {
         }
     }
 
+    @Test fun recordsUnderThePeersDomainUsePeerAddressChecksWhenRulesAreOff() {
+        val s = setup.copy(prefs = setup.prefs.copy(netbirdDns = false), home = home.copy(nbDns = listOf(
+            TsDnsRoute("web.netbird.cloud", emptyList()), TsDnsRoute("*.dev.netbird.cloud", emptyList()),
+        )))
+        val c = config(input(s))
+        for (name in listOf("web.netbird.cloud", "box.dev.netbird.cloud")) {
+            assertEquals(name, RestoreTraffic.REJECT, RestoreTraffic.connect(c, app, name, "192.0.2.3")!!.exit)
+            assertEquals(name, Compiler.NB_TAG, RestoreTraffic.connect(c, app, name, "100.101.0.7")!!.exit)
+        }
+    }
+
     /** A server of your own can name any domain: only the one the user said yes to is NetBird's, and never a shared or a Tailscale one. */
     @Test fun anotherDomainNeedsTheUsersYes() {
         val yes = setup.copy(home = home.copy(nbSuffixAllowed = "mesh.example"))

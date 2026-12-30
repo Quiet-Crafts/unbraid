@@ -3172,6 +3172,29 @@ class CompilerTest {
 
     // ---- a DNS filter whose name a rule answers ----
 
+    @Test fun aLocalFilterNameNeverGoesToAProviderResolver() {
+        val own = Route("own", wg = homeLan.copy(allowedIps = listOf("0.0.0.0/0")))
+        val s = example.copy(routes = example.routes + own, apps = example.apps + ("com.example.own" to own.id))
+        for (name in listOf("nas.lan", "dns.fritz.box", "dns.local", "dns.home.arpa", "dns.internal")) {
+            val filter = Filter(Filters.OWN, "tls://$name", routes = true, directApps = true)
+            val dns = compile(s.copy(prefs = Prefs(filter = filter, lan = false))).dnsServers()
+            assertEquals(name, "dns-none", dns.getValue("dns-r-nl").str("domain_resolver"))
+            assertEquals(name, if (name == "dns.internal") "boot-r-own" else "dns-none",
+                dns.getValue("dns-r-own").str("domain_resolver"))
+            assertEquals(name, "local", dns.getValue("dns-filter").str("domain_resolver"))
+            assertEquals(name, "hosts", dns.getValue("dns-none").str("type"))
+            assertEquals(name, """{"$name":[]}""", dns.getValue("dns-none")["predefined"].toString())
+            assertEquals(name, if (name == "dns.internal") setOf("boot-r-own") else emptySet<String>(),
+                dns.keys.filter { it.startsWith("boot-") }.toSet())
+        }
+        val rule = DnsRule("lan", "192.168.1.1", "wg")
+        val prefs = Prefs(filter = Filter(Filters.OWN, "tls://nas.lan", routes = true), dnsRules = listOf(rule))
+        val dns = compile(example.copy(home = Home(wg = homeLan), prefs = prefs)).dnsServers()
+        val resolver = dns.getValue("dns-r-nl").str("domain_resolver")!!
+        assertEquals("192.168.1.1", dns.getValue(resolver).str("server"))
+        assertEquals("home-wg", dns.getValue(resolver).str("detour"))
+    }
+
     /** [ruled], with a DNS filter reached by name on each route and for Direct traffic. */
     private fun ruledFilter(vararg rules: DnsRule, home: Home? = null) = ruled(*rules).let { s ->
         s.copy(home = home ?: s.home, prefs = s.prefs.copy(filter = Filter(Filters.OWN, "tls://dns.corp.example", routes = true, directApps = true)))
