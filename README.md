@@ -266,7 +266,7 @@ such a "Not applied" website still keeps its VPN connection open.
 
 A rule can cover a whole ending, such as com, de or co.uk: it then applies to every website that ends in it, except
 those with a more specific rule. An imported block list never adds such a rule; add it by hand. Versions before this
-one can't read settings or a backup with a rule for a single-word ending such as com.
+one can't read settings or a backup with such a rule.
 
 ### Can I use geosite and geoip lists, or the rules of another app?
 
@@ -290,6 +290,9 @@ A Clash rule or list with `no-resolve` applies only to addresses that apps open 
 When a list's route is down, unbraid refuses what is on the list. It never moves to another route. unbraid keeps up
 to 64 lists, and the rules a profile has on can hold 250,000 names and addresses together. Conditions that unbraid
 doesn't have, such as a port, a process or a country of the server, are shown and left out.
+
+A backup keeps your lists and their rules. What a downloaded list holds isn't in it: after a restore, those rules are off
+until you update the list and turn them on.
 
 ### What does Block do?
 
