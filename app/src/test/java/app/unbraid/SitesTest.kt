@@ -83,7 +83,7 @@ class SitesTest {
             "netflix.com" to "netflix.com", " https://www.Netflix.com/browse?x=1#top " to "netflix.com", "http://user:pw@Example.org:8080/a" to "example.org",
             "sub.example.co.uk." to "sub.example.co.uk", "www.rai.it" to "rai.it", "www.www.example.com" to "example.com", "WWW.www.com" to "www.com", "münchen.de" to "xn--mnchen-3ya.de", "www.com" to "www.com",
         )) assertEquals(raw, want, Sites.clean(raw))
-        for ((raw, want) in listOf("com" to "com", " .DE " to "de", "рф" to "xn--p1ai", "co.uk" to "co.uk", "lan" to "lan", "https://ru/" to "ru")) assertEquals(raw, want, Sites.clean(raw))
+        for ((raw, want) in listOf("com" to "com", " .DE " to "de", "рф" to "xn--p1ai", "co.uk" to "co.uk", "lan" to "lan", "https://ru/" to "ru", ".it" to "it", ".co.uk" to "co.uk")) assertEquals(raw, want, Sites.clean(raw))
         for (bad in listOf("", "   ", "123", "192.168.1.1", "http://10.0.0.1/x", "[2001:db8::1]", "exa mple.com", "-bad.com", "bad-.com", "a_b.com", "*.example.com",
             "example..com", "a".repeat(64) + ".com", ("a".repeat(60) + ".").repeat(5) + "com")) assertNull(bad, Sites.clean(bad))
         // What is kept reads back as itself: a saved address is checked that way.
@@ -129,10 +129,30 @@ class SitesTest {
         val block = compile(setup.copy(sites = mapOf("com" to BLOCK, "example.com" to "it"))).dns().first { it.text("action") == "reject" }
         assertEquals(listOf(".com"), block["rules"]!!.jsonArray[0].jsonObject.strings("domain_suffix"))
         assertEquals(listOf(".example.com"), block["rules"]!!.jsonArray[1].jsonObject.strings("domain_suffix"))
+        // An ending goes to the exit it was given, as any website does.
+        assertEquals("r-it", compile(setup.copy(sites = mapOf("it" to "it"))).rules().single { it.strings("domain_suffix") == listOf(".it") && it["outbound"] != null }.text("outbound"))
         // The carrier's gateways keep their real addresses under a rule for org: it isn't about them.
         fun gateways(site: String) = compile(setup.copy(sites = mapOf(site to DIRECT))).dns().first { "3gppnetwork.org" in it.toString() }.toString()
         assertFalse("\".org\"" in gateways("org")); assertTrue("\".3gppnetwork.org\"" in gateways("3gppnetwork.org"))
         assertEquals("Covers every website ending in .co.uk, unrelated ones too. More specific rules still apply.", app.unbraid.ui.siteHint(setup, "co.uk", "it"))
+    }
+
+    /** An ending covers itself and names under it, by whole labels: never a name that only looks alike, whatever the ending or the route. */
+    @Test fun anEndingCatchesNeitherTooMuchNorTooLittle() {
+        val cases = mapOf(
+            "it" to (listOf("it", "corriere.it", "www.corriere.it", "a.b.gov.it") to listOf("digit", "summit.com", "it.com", "it.example.com", "corriere.it.example.com", "example.kit", "example.italy")),
+            "co.uk" to (listOf("bbc.co.uk", "www.bbc.co.uk") to listOf("notco.uk", "gov.uk", "example.uk", "co.uk.example.com", "bbc.co")),
+            "xn--p1ai" to (listOf("xn--e1afmkfd.xn--p1ai") to listOf("xn--e1afmkfd.ru")),
+        )
+        for ((ending, names) in cases) for ((id, tag) in listOf("us" to "r-us", DIRECT to "direct")) {
+            val rule = compile(setup.copy(sites = mapOf(ending to id))).rules().single { it["domain"] != null && it["outbound"] != null }
+            assertEquals(tag, rule.text("outbound"))
+            assertTrue(listOf("domain_keyword", "domain_regex").none { it in rule })
+            // As the engine reads the two: a whole name, or an ending that starts at a dot.
+            fun caught(name: String) = name in rule.strings("domain")!! || rule.strings("domain_suffix")!!.any { s -> assertTrue(s.startsWith(".")); name.endsWith(s) }
+            for (n in names.first) assertTrue("$ending $n", caught(n))
+            for (n in names.second) assertFalse("$ending $n", caught(n))
+        }
     }
 
     /** A name is only ever the one a lookup gave: nothing is read off a connection, where an app could write any name to take a website's route. */
