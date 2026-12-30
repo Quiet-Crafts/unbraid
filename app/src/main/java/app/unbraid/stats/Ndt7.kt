@@ -89,7 +89,7 @@ object Ndt7 {
         internal fun forget(s: java.net.Socket) { dialling -= s; runCatching { s.close() } }
     }
 
-    private const val SECONDS = 10
+    internal const val SECONDS = 10
     private const val LOCATE = "locate.measurementlab.net"
 
     /** The status code in an "HTTP 500 ..." failure message, or null. */
@@ -213,7 +213,7 @@ object Ndt7 {
                 if (now - told >= 250) { told = now; rate(got * 8000 / (now - start).coerceAtLeast(1)) }
             }
             checkProgress()
-            if (!stop()) downloadEnd(input, close, data)
+            if (!stop()) downloadEnd(input, close, data, SystemClock.elapsedRealtime() - start)
             sample(SystemClock.elapsedRealtime(), got)
             return got * 8000 / (SystemClock.elapsedRealtime() - start).coerceAtLeast(1)
         } catch (e: java.io.IOException) {
@@ -357,9 +357,9 @@ internal fun downloadBody(input: DataInputStream, len: Long, scratch: ByteArray,
 }
 
 /** Reports alone aren't a download. A close with a status must say it ended normally. */
-internal fun downloadEnd(input: DataInputStream, close: Long, data: Boolean) {
+internal fun downloadEnd(input: DataInputStream, close: Long, data: Boolean, elapsedMs: Long = Long.MAX_VALUE) {
     if (!data) throw java.io.IOException("No download data from the test server")
-    if (close == 0L) return
+    if (close == 0L && elapsedMs >= Ndt7.SECONDS * 800L) return
     if (close !in 2L..125L || input.readUnsignedShort() != 1000) throw java.io.IOException("The test server stopped the download")
     input.readFully(ByteArray(close.toInt() - 2))
 }

@@ -457,7 +457,8 @@ object Compiler {
         val homeTs = s.home.tailscale
         val inbound = i.inbound?.takeIf { homeTs }
         // The same for NetBird: its peers and routed networks for every app only with the home toggle on.
-        val nb = s.netbird && (s.home.netbird || active.any { it.nbExit != null })
+        // Keep the client able to learn when a blocked exit is offered again.
+        val nb = s.netbird
         val nbNets = nbHome(s, i.nbNets)
         // The lookups NetBird answers ([nbAnswers]): its server and sign-in page, under its own domain, keep their usual way.
         val nbNames = nbDomains(s.home).takeIf { it.isNotEmpty() }?.let { d ->

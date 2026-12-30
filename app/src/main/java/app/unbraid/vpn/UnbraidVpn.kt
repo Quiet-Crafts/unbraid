@@ -278,8 +278,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         @Volatile internal var refuseNext: String? = null
         private fun handed(step: String, json: String) =
             if (app.unbraid.BuildConfig.DEBUG && refuseNext == step) "{".also { refuseNext = null } else json
-        /** The way to sign in to Tailscale the user just chose ([TsLogin.KEY] or BROWSER): kept until the node runs. */
+        /** A browser sign-in the user just chose, kept until the node runs. */
         val tsTry = MutableStateFlow<String?>(null)
+        internal class TsKeyAttempt {
+            @Volatile var saved = false
+        }
+        internal val tsKeyTry = MutableStateFlow<TsKeyAttempt?>(null)
         /** The tailnet's devices, kept apart from [state] on purpose: device names and addresses never reach reports or anything else built from it. */
         val tsDevices = TsDeviceSlot()
         /** Live Wi-Fi trust state for the Trusted Wi-Fi page; kept apart from [state] so Wi-Fi names never reach reports. */
@@ -966,12 +970,14 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                         // named and whether or not this process ever numbered one, so it connects here, in this
                         // serialized command. Arming that same end again and stopping instead would cancel the wake it
                         // arms as the service goes ([onDestroy]), leaving the pause with nothing to end it.
-                        if (held > 0) { connect(AfterUpdate.RESUME); return }
+                        if (held > 0) { resumeTimed { connect(AfterUpdate.RESUME) }; return }
                         // No note to end: a stale alarm, of a pause since stopped, resumed by hand or replaced. Nothing
                         // reconnects on it, and the service goes.
                         stopWanted = true
                         return
                     }
+                    resumeTimed { connect(AfterUpdate.RESUME) }
+                    return
                 }
                 // Android's own start (after it killed the app, or Always-on): the VPN interface, or nothing named at
                 // all. Never a start the app made, which carries a request number ([ask]), nor one a notification's
@@ -1218,10 +1224,11 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             if (blocks && tun != null && may() == leftOut) true // the one there already does
             // Checked again with it up: an app changed meanwhile comes inside.
             else put(may()) && (may() == leftOut || put(may()))
-        }.onFailure { Log.e(TAG, "block: ${logLine(it)}") }.getOrNull()
-            ?: runCatching { put(listOf(packageName)) }.getOrNull()
+        }.onFailure { Log.e(TAG, "block: ${logLine(it)}") }.getOrDefault(false)
+            // A tunnel Android refuses says so with a null, not an error: the next way is tried after either.
+            || runCatching { put(listOf(packageName)) }.getOrDefault(false)
             // The one there stays, with nothing behind it, if Android still has it up as ours (asked as in [openTun]).
-            ?: (tun != null && !taken && runCatching { setUnderlyingNetworks(null) }.getOrDefault(false))
+            || (tun != null && !taken && runCatching { setUnderlyingNetworks(null) }.getOrDefault(false))
     }
 
     /**
@@ -1326,7 +1333,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /** Validates first, so a bad config never replaces a working engine. */
     /** [accounts] is the snapshot [links] were picked with: a sign-out after it differs, so the watcher reloads again. */
-    private fun apply(srv: CommandServer, setup: Setup, picked: LinkPicker.Result, accounts: Map<String, String>, seen: Long, pinRetry: PinRetry? = null) {
+    private fun apply(srv: CommandServer, setup: Setup, picked: LinkPicker.Result, accounts: Map<String, String>, seen: Long, pinRetry: PinRetry? = null, forTestStart: Int? = null) {
         requireCurrent(seen)
         generation++
         val counted = installs.get() // before the user ids are read for the setup: one installed after is counted after
@@ -1356,6 +1363,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             // A new block starts from a deleted table: never an old file, which a missing or bad one would follow into it.
             requireCurrent(seen)
             if (pinRetry?.let { !it.isCurrent() } == true) throw StalePinRetry()
+            if (forTestStart?.let(SpeedTest::healthCurrent) == false) throw StalePinRetry()
             if (engine("$APP couldn't save its state. Try again.") { FakePool.spend(input.fakeBlock, lastBlock, filesDir) { store.fakeBlock = it } }) {
                 blockSince = SystemClock.elapsedRealtime(); newBlock = true
             }
@@ -1387,6 +1395,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         requireCurrent(seen)
         if (!fresh) {
             if (pinRetry?.let { !it.isCurrent() } == true) throw StalePinRetry()
+            if (forTestStart?.let(SpeedTest::healthCurrent) == false) throw StalePinRetry()
             tunPolicy = TunPolicy(input, seen)
         }
         lastGood = json
@@ -1490,7 +1499,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             // Local-name rules as saved now: one new or changed since never answers the old way, its names are refused.
             val disguised = FakePool.blockedPlain(restored, store.setup.value)
             val consent = FakePool.blockedProton(disguised, links, appliedAccounts, store.accounts.value)
-            val input = FakePool.ruled(consent, store.setup.value)
+            val input = FakePool.ruled(FakePool.blockRoutes(consent, withdrawnNbExits(consent)), store.setup.value)
             // [applied] stays the setup it was: the watcher reloads once the disguise that blocked these routes is off,
             // or the rule edit is undone.
             if (input.links.size != restored.links.size) policyRecovery.reduced()
@@ -1554,6 +1563,15 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private fun movedNb() = lastInput?.let { i ->
         Compiler.nbHome(i.setup, nbMap(store.setup.value)) != Compiler.nbHome(i.setup, i.nbNets)
     } == true
+
+    /** A route blocked for its exit node, which NetBird offers again. Caller holds [lock]. */
+    private fun returnedNbExit() = retrying.any { (id, e) -> e is LinkPicker.NetbirdExitGone && applied?.route(id)?.nbExit?.let { nbExits?.contains(it) } == true }
+
+    /** Running routes whose NetBird exit node isn't offered any more. Caller holds [lock]. */
+    private fun withdrawnNbExits(i: Compiler.Input): Set<String> {
+        val offered = nbOffered(i.setup) ?: return emptySet()
+        return i.links.keys.filterTo(HashSet()) { id -> i.setup.route(id)?.nbExit?.let { it !in offered } == true }
+    }
 
     private var pool: Job? = null
     /** Said once per block: lookups of new names fail until the next move. */
@@ -1619,13 +1637,14 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
      * [lock] itself and lets go of it while providers are asked for servers, so a newer change (one that must block an
      * app at once) never waits for them; what they answer is applied only if nothing changed meanwhile.
      */
-    private suspend fun reload(move: Move? = null, keep: Map<String, Link>? = move?.keep, keepFrom: Int = move?.generation ?: generation, forInstall: Boolean = false, timer: Long = 0, forSession: Int = -1) {
+    private suspend fun reload(move: Move? = null, keep: Map<String, Link>? = move?.keep, keepFrom: Int = move?.generation ?: generation, forInstall: Boolean = false, timer: Long = 0, forSession: Int = -1, forTestStart: Int? = move?.testStart) {
         val pinRetry = move?.pinRetry
         val avoid = move?.avoid.orEmpty()
-        fun retryCurrent() = pinRetry?.isCurrent() != false
+        fun retryCurrent() = pinRetry?.isCurrent() != false && forTestStart?.let(SpeedTest::healthCurrent) != false
         class Ask(val srv: CommandServer, val setup: Setup, val accounts: Map<String, String>, val ready: LinkPicker.Result, val applied: Setup?,
                   val appliedAccounts: Map<String, String>, val refused: Map<String, Exception>, val last: Map<String, Link>,
-                  val generation: Int, val seen: Long, val protonVersion: Long, val refresh: Set<String>, val pinsOnly: Boolean)
+                  val generation: Int, val seen: Long, val protonVersion: Long, val refresh: Set<String>, val pinsOnly: Boolean,
+                  val offeredNetbirdExits: Set<String>?)
         val ask = lock.withLock {
             // While the settings won't open, what the store holds are defaults, not the user's setup: nothing to apply.
             // A destroyed instance's phase is the next instance's: never act on that connection.
@@ -1634,6 +1653,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             if (timer != 0L && timer != retryTicket) return
             // Nor does a network change seen on a connection that has since ended (a pause and resume between).
             if (forSession >= 0 && forSession != session) return
+            if (!retryCurrent()) return
             if (pinRetry != null && (keepFrom != generation || !retryCurrent())) return
             // An install retry that another reload caught up with, or that the VPN stopping cancelled, does nothing.
             if (forInstall && (installs.get() == builtInstalls || !kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!.isActive)) return
@@ -1650,7 +1670,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             // before any provider is asked.
             if (setup.defaultMissing || refresh.isEmpty() && ready.blocked.values.none { it is LinkPicker.Waiting }) {
                 if (!retryCurrent()) return
-                install(srv, setup, ready, accounts, seen, pinRetry)
+                install(srv, setup, ready, accounts, seen, pinRetry, forTestStart = forTestStart)
                 return
             }
             // While a provider is asked for a server, apps moving off Direct already leave through their new route, or
@@ -1671,6 +1691,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 Compiler.nbHome(it.setup, it.nbNets) != Compiler.nbHome(setup, nbMap(setup)) || Compiler.nbDomains(it.setup.home) != Compiler.nbDomains(setup.home)
             } == true
             val stopNow = staleNb() || nbChanged || socksChanged || lastInput?.tsLoginApp != letOutNow() || lastInput?.setup?.tailscale == true && !setup.tailscale || ready.blocked.any { (id, e) -> (e is AuthException || e is LinkPicker.Unsuited) && id in links } ||
+                ready.blocked.any { (id, e) -> e is LinkPicker.NetbirdExitGone && id in links } ||
                 ready.blocked.keys.any { id -> setup.route(id)?.via != null && (id in links || applied?.let { LinkPicker.movedOnto(it, setup, id) } == true) } ||
                 ready.blocked.keys.any { id -> applied?.let { LinkPicker.movedOntoDisguised(it, setup, id) } == true } ||
                 links.keys.any { id -> setup.route(id)?.via != applied?.route(id)?.via || plain(setup, id) } ||
@@ -1680,13 +1701,13 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             // So does an app installed into what Android may leave out: applied now, not once the provider answers.
             if (stopNow || installs.get() != builtInstalls || LinkPicker.leavesDirect(applied, setup, setup.activeRoutes.mapTo(HashSet()) { it.id }, lastInput?.tsSuffix, store.tsSuffix)) {
                 if (!retryCurrent()) return
-                if (!install(srv, setup, ready, accounts, seen, pinRetry)) return
+                if (!install(srv, setup, ready, accounts, seen, pinRetry, forTestStart = forTestStart)) return
             }
             // A pin check alone must not retry other blocked routes, including Dedicated IP with its token.
             val pinsOnly = refresh.isNotEmpty() && move?.anyMovable == false && ready.links.keys == links.keys
             val refused = refusedFor(setup, accounts)
             Ask(srv, setup, accounts, ready, applied, appliedAccounts, if (pinsOnly) retrying + refused else refused, store.lastLinks(accounts), generation, seen,
-                app.unbraid.data.ProtonDirectory.revocations.value, refresh, pinsOnly)
+                app.unbraid.data.ProtonDirectory.revocations.value, refresh, pinsOnly, nbOffered(setup))
         }
         // A route without a tunnel (signed out, refused, unreachable) is blocked; the others keep running. Tunnels come
         // from the offline pass, which already dropped any a changed location or account can't keep.
@@ -1696,7 +1717,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         }
         val pickAt = if (timeMullvad) SystemClock.elapsedRealtime() else 0L
         val online = if (ask.refresh.isEmpty()) ask.ready.links else ask.ready.links - ask.refresh
-        val picked = LinkPicker.pick(ask.setup, online, ask.applied, ask.appliedAccounts, ask.accounts, ask.last, avoid + failing, ask.refused, false, portStep, Providers::get)
+        val picked = LinkPicker.pick(ask.setup, online, ask.applied, ask.appliedAccounts, ask.accounts, ask.last, avoid + failing, ask.refused, ask.offeredNetbirdExits, false, portStep, Providers::get)
         val pickedAt = if (timeMullvad) SystemClock.elapsedRealtime() else 0L
         if (timeMullvad) Log.d(TAG, "Mullvad location selection: ${pickedAt - pickAt} ms")
         lock.withLock {
@@ -1708,7 +1729,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 if (connected && superseded && timer != 0L && timer == retryTicket &&
                     store.setup.value == applied && store.accounts.value == appliedAccounts) retryBlocked(retrying)
                 // A rename reloads nothing by itself, so what this was for is asked again.
-                if (connected && !superseded && store.setup.value != ask.setup && store.setup.value.sameRouting(ask.setup)) scope.launch { reload(move, keep, keepFrom, forInstall) }
+                if (connected && !superseded && store.setup.value != ask.setup && store.setup.value.sameRouting(ask.setup)) scope.launch { reload(move, keep, keepFrom, forInstall, forTestStart = forTestStart) }
                 // A new address may be asked for again. Looked at again here only if what runs is what is saved; otherwise
                 // whoever changed it reloads.
                 if (inboundAsked.forget() && !inboundReloadDue(ranRestores != store.restoreGeneration, store.setup.value to store.accounts.value, applied to appliedAccounts)) inboundGate.wake()
@@ -1716,12 +1737,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             }
             // A provider list read meanwhile may rule out a server picked from an older one (Mullvad-owned only): picked again.
             if (store.restoreGeneration != ask.seen || app.unbraid.data.ProtonDirectory.revocations.value != ask.protonVersion ||
-                !LinkPicker.stillSuits(ask.setup, picked.links, Providers::get)) { scope.launch { reload() }; return }
+                ask.offeredNetbirdExits != nbOffered(ask.setup) || !LinkPicker.stillSuits(ask.setup, picked.links, Providers::get)) { scope.launch { reload() }; return }
             // An unchanged peer (even at a new load) leaves the engine and other routes' retry timers alone.
             if (ask.pinsOnly && ask.refresh.all { (picked.links[it] as? WgLink)?.peer == (links[it] as? WgLink)?.peer }) return
             noteRefusals(ask.setup, ask.accounts, picked)
             runCatching { store.rememberLinks(picked.remember, ask.accounts) }.onFailure { Log.w(TAG, "last servers not saved") }
-            val applied = install(ask.srv, ask.setup, picked, ask.accounts, ask.seen, pinRetry, pinsOnly = ask.pinsOnly)
+            val applied = install(ask.srv, ask.setup, picked, ask.accounts, ask.seen, pinRetry, pinsOnly = ask.pinsOnly, forTestStart = forTestStart)
             if (timeMullvad) Log.d(TAG, "Mullvad location apply: ${SystemClock.elapsedRealtime() - pickedAt} ms, applied=$applied")
         }
     }
@@ -1731,11 +1752,11 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
      * read now, for [rejected]: a sign-in that begins or ends meanwhile isn't what was refused.
      */
     private fun install(srv: CommandServer, setup: Setup, selection: LinkPicker.Result, accounts: Map<String, String>, seen: Long, pinRetry: PinRetry? = null,
-                        login: Int = tsLoginTurns, pinsOnly: Boolean = false, started: Int = starts): Boolean = try {
+                        login: Int = tsLoginTurns, pinsOnly: Boolean = false, started: Int = starts, forTestStart: Int? = null): Boolean = try {
         val previousLinks = links
         val previousStart = starts
         val picked = prepareSocks(setup, selection)
-        apply(srv, setup, picked, accounts, seen, pinRetry)
+        apply(srv, setup, picked, accounts, seen, pinRetry, forTestStart)
         if (renewBlockedRetry(pinsOnly, retrying, picked.blocked)) retryBlocked(picked.blocked)
         requireCurrent(seen)
         ranRestores = seen
@@ -1777,7 +1798,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val outcome = FakePool.afterFailure(restarted || LinkPicker.plainRoutes(store.setup.value, lastInput?.setup, lastInput?.links.orEmpty()).isNotEmpty() ||
             LinkPicker.withdrawnSpares(store.setup.value, lastInput?.links.orEmpty()).isNotEmpty() ||
             lastInput?.tsLoginApp.let { it != null && it != letOutNow() } || // a browser let out for a sign-in that is over
-            lastInput?.let { FakePool.unruled(it, store.setup.value) || FakePool.blockedProton(it, links, appliedAccounts, store.accounts.value) !== it } == true || staleNb() || movedNb() ||
+            lastInput?.let { FakePool.unruled(it, store.setup.value) || FakePool.blockedProton(it, links, appliedAccounts, store.accounts.value) !== it || withdrawnNbExits(it).isNotEmpty() } == true || staleNb() || movedNb() ||
             // Nor one that still lets apps out to a sign-in page, or a browser, of a sign-in that ended or changed since.
             lastInput?.setup?.home?.let { it.nbSignInHost != null && it.nbSignIn != store.setup.value.home.nbSignIn } == true,
             { ranRestores == store.restoreGeneration }) { restoreLastGood(srv) }
@@ -1868,7 +1889,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         while (true) {
             // Count the initial ranking only once it has had a usable network and engine throughout.
             if (rankingPending) {
+                val rankingTestStart = SpeedTest.testStarts
                 val initial = lock.withLock {
+                    if (!SpeedTest.healthCurrent(rankingTestStart)) return@withLock null
                     val s = running ?: return@withLock null
                     if (s.routes.none { it.fastestFirst }) { rankingPending = false; return@withLock null }
                     if (!mayServe() || lastInput?.probe == null || applied != s || store.setup.value != s) return@withLock null
@@ -1877,13 +1900,14 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     if (own.isEmpty()) { rankingPending = false; return@withLock null }
                     trials.round(s, network.networkHandle, links, portStep)
                     val retry = PinRetry(network, s, store.accounts.value[Mullvad.id], shadowsocks, emptyMap(), trials, own)
-                    Move(links, emptySet(), generation, emptySet(), true, retry, emptySet())
+                    Move(links, emptySet(), generation, emptySet(), true, retry, emptySet(), rankingTestStart)
                 }
                 if (initial != null) {
                     val picked = initial.fastest(start = true)
                     val retry = checkNotNull(initial.pinRetry)
                     rankingPending = lock.withLock {
-                        initial.generation != generation || !retry.isCurrent() || net.defaultInterface?.network != retry.network
+                        initial.generation != generation || !retry.isCurrent() || net.defaultInterface?.network != retry.network ||
+                            !SpeedTest.healthCurrent(rankingTestStart)
                     }
                     if (!rankingPending && picked.keep != initial.keep) reload(picked)
                 }
@@ -1905,7 +1929,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             // A sleep in between (Doze, screen off) says nothing about the servers.
             if (asleep() - slept >= Health.SLEPT) { restart(now, slept = true); continue }
             if (basis != null && basis?.second != net.network) state.update { it.copy(notAnswering = emptySet()) }
-            if (state.value.phase != VpnState.Phase.On || net.network == null || SpeedTest.testing) { if (now >= round) round = now + jitter(); continue }
+            val testStart = SpeedTest.testStarts
+            if (state.value.phase != VpnState.Phase.On || net.network == null || !SpeedTest.healthCurrent(testStart)) { if (now >= round) round = now + jitter(); continue }
             val network = net.network ?: continue
             // What Automatic learned on another network doesn't hold here: back to WireGuard, on each provider's first port.
             if (network != portNet) { portNet = network; if (app.unbraid.data.AutoProtocol.reset() || portStep.isNotEmpty()) { portStep = emptyMap(); reload(); continue } }
@@ -1984,7 +2009,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
             var dnsMoved = false
             val ordered = lock.withLock {
                 // Stopped, restarted or moved to another network meanwhile: this round says nothing (the next starts afresh).
-                if (state.value.phase != VpnState.Phase.On || starts != engine || generation != checkedGeneration || net.network != network) return@withLock null
+                if (state.value.phase != VpnState.Phase.On || starts != engine || generation != checkedGeneration || net.network != network || !SpeedTest.healthCurrent(testStart)) return@withLock null
                 // What the widgets count as working, for every round: one blamed on the phone's network included.
                 last = now
                 state.update { it.copy(passed = Health.round(it.passed, engine, network.networkHandle, byTag.filterKeys { t -> t in attempted }.mapKeys { (t, _) -> t.orEmpty() }, failed) { id -> ran?.route(id) }) }
@@ -2100,11 +2125,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 Log.w(TAG, "health: ${dead.size + ownMoves.size} route(s) stopped answering, ${movable.size + ownMoves.size} to move to another server")
                 Move((links - movable.toSet()) + retryLinks + ownMoves, movable.mapNotNull { id -> s.route(id)?.let { r -> links[id]?.let { LinkPicker.serverKey(r, it) } } }.toSet(), generation,
                     dead.mapNotNull { id -> s.route(id)?.loc?.provider }.toSet(), movable.isNotEmpty() || steppedIds.isNotEmpty() || pinRetry != null, pinRetry,
-                    LinkPicker.nordPinsToRefresh(s, links, dead))
+                    LinkPicker.nordPinsToRefresh(s, links, dead), testStart)
             }
             if (regular) round = now + jitter() * slow
+            if (!SpeedTest.healthCurrent(testStart)) continue
             val move = ordered?.fastest()
-            if (move == null) { if (dnsMoved) { reload(); moved = starts }; continue }
+            if (move == null) { if (dnsMoved) { reload(forTestStart = testStart); moved = starts }; continue }
             // A dead tunnel can mean the provider dropped this phone (its device removed on the website): then its routes
             // wait blocked for a new sign-in instead of trying server after server.
             val accounts = store.accounts.value
@@ -2116,9 +2142,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 currentDrops.isNotEmpty()
             }
             // Revocation must take effect even if the transport retry was superseded while checking it.
-            if (revoked && move.pinRetry != null) { reload(); moved = starts }
+            if (revoked && move.pinRetry != null) { reload(forTestStart = testStart); moved = starts }
             else if (move.anyMovable || revoked || move.nordPins.isNotEmpty() && !dnsMoved) { reload(move); moved = starts }
-            else if (dnsMoved) { reload(); moved = starts } // before a pin's new address, which waits for its next turn: that one may change nothing
+            else if (dnsMoved) { reload(forTestStart = testStart); moved = starts } // before a pin's new address, which waits for its next turn: that one may change nothing
         }
     }
 
@@ -2173,7 +2199,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     }
 
     private data class Move(val keep: Map<String, Link>, val avoid: Set<String>, val generation: Int, val providers: Set<String>,
-                       val anyMovable: Boolean, val pinRetry: PinRetry?, val nordPins: Set<String>)
+                       val anyMovable: Boolean, val pinRetry: PinRetry?, val nordPins: Set<String>, val testStart: Int)
 
     /** A separate check needs a running VPN. Start in order, then choose once here and only after failures. */
     private suspend fun Move.fastest(start: Boolean = false): Move = coroutineScope {
@@ -2213,7 +2239,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /** Caller holds [lock]. */
     private fun pickLinks(setup: Setup, keep: Map<String, Link>, accounts: Map<String, String>, avoid: Set<String> = emptySet(), offline: Boolean = false): LinkPicker.Result {
-        val r = LinkPicker.pick(setup, keep, applied, appliedAccounts, accounts, store.lastLinks(accounts), avoid + failing, refusedFor(setup, accounts), offline, portStep, Providers::get)
+        val r = LinkPicker.pick(setup, keep, applied, appliedAccounts, accounts, store.lastLinks(accounts), avoid + failing, refusedFor(setup, accounts), nbOffered(setup), offline, portStep, Providers::get)
         noteRefusals(setup, accounts, r)
         // Only a fallback cache: failing to write it never stops a connection.
         if (!offline) runCatching { store.rememberLinks(r.remember, accounts) }.onFailure { Log.w(TAG, "last servers not saved") }
@@ -2272,6 +2298,12 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
 
     /** The NetBird account [nbNets] belong to: another one starts from what it reported itself, or from nothing. */
     private var nbAccount: String? = "none yet"
+    private var nbExits: Set<String>? = null
+
+    private fun nbOffered(setup: Setup): Set<String>? {
+        nbMap(setup)
+        return nbExits
+    }
 
     /** The networks [setup]'s NetBird account reported last. Caller holds [lock]. */
     private fun nbMap(setup: Setup): Compiler.NbNets {
@@ -2279,7 +2311,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         if (account != nbAccount) {
             nbAccount = account
             // What this account last reported, so its networks are routed from the first packet; another's never.
-            nbNets = NbStatus.parse(store.nbMap(account)).networks
+            val saved = NbStatus.parse(store.nbMap(account))
+            nbNets = saved.networks
+            nbExits = saved.takeIf { it.running }?.exitNodes?.mapTo(HashSet()) { it.id }
         }
         return nbNets
     }
@@ -2598,6 +2632,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private fun watchTailscale() {
         val mine = session
         val engine = state.value.engine
+        val keyAttempt = tsKeyTry.value?.takeIf { it.saved }
         val currentEngine = { session == mine && state.value.engine == engine && state.value.tsRouting != null }
         val inboundCurrent = { !destroyed && current === this && currentEngine() } // for what is noted about incoming connections only
         val client = Libbox.newStandaloneCommandClient()
@@ -2650,7 +2685,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     // (a key the engine ran with is the fallback answer). The label is written first so the screen finds it.
                     val ran = lastInput?.setup?.home?.tsAuthKey
                     val was = store.tsSignIn
-                    val now = TsLogin.signIn(ep.backendState, was, tsTry.value, ran != null)
+                    val now = TsLogin.signIn(ep.backendState, was, if (keyAttempt != null) TsLogin.KEY else tsTry.value, ran != null)
                     if (now != was) store.tsSignIn = now
                     // The first word of a node with no answer saved is that it needs a sign-in: it is new, until the server takes it.
                     if (was == null && now == TsLogin.NONE && reported == null) runCatching { store.tsNew = true }
@@ -2666,7 +2701,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     // one saved meanwhile stays.
                     if (ep.backendState == "Running") {
                         tsTry.value = null
-                        if (ran != null) store.update { st -> if (st.home.tsAuthKey == ran) st.copy(home = st.home.copy(tsAuthKey = null)) else st }
+                        if (tsKeyTry.value === keyAttempt && ran != null) store.update { st ->
+                            if (tsKeyTry.value === keyAttempt && st.home.tsAuthKey == ran) st.copy(home = st.home.copy(tsAuthKey = null)) else st
+                        }
+                        tsKeyTry.compareAndSet(keyAttempt, null)
                     }
                     // The sign-in pages' way around the exit opens with a sign-in link and closes only once signed in: a
                     // restarted engine reports no link at first, which must not close it (each reload restarts Tailscale).
@@ -2707,6 +2745,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         nbWatch = scope.launch {
             val me = coroutineContext[Job]
             val reloads = NbReloads()
+            val exitMoves = NbExitMoves()
             var cached: Any? = null
             class Ask(val gen: Int, val account: String, val key: String?)
             while (true) {
@@ -2750,7 +2789,10 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     lastInput?.let(Compiler::nbFilter)?.takeIf { ip -> store.setup.value.let { it.home.netbird && it.home.nbFilter != ip && it.prefs.filter.server()?.ip == ip } }?.let { ip ->
                         store.update { s -> if (s.home.nbAccount == ask.account) s.copy(home = s.home.copy(nbFilter = ip)) else s }
                     }
+                    val previousExits = nbOffered(store.setup.value)
                     nbNets = st.networks
+                    nbExits = st.exitNodes.mapTo(HashSet()) { it.id }
+                    val exitMoved = exitMoves.due(previousExits != nbExits, lastInput?.let(::withdrawnNbExits).orEmpty().isNotEmpty(), returnedNbExit(), SystemClock.elapsedRealtime())
                     // Kept for the next start (routed from its first packet) and the picker; written only when it changed.
                     val map = listOf(ask.account, st.networks, st.exitNodes.map { it.id to it.name })
                     if (map != cached && raw != null && store.saveNbMap(ask.account, raw)) cached = map
@@ -2761,7 +2803,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     val nets = movedNb()
                     val named = if (nets) answers(dns) != answers(home.nbDns) else dns != home.nbDns
                     val due = (nets || named) && lastInput?.let { reloads.due(it.nbNets, nbNets, SystemClock.elapsedRealtime(), named) } == true
-                    moved = nets && due
+                    moved = exitMoved || nets && due
                     // Its own DNS rules, saved before the reload is asked for, so that one restart takes both; else they wait with its networks,
                     // and a name NetBird answers already keeps its rule.
                     if (home.nbRefused || dns != home.nbDns && due) store.update { s -> if (s.home.nbAccount == ask.account) s.copy(home = s.home.copy(nbDns = dns, nbRefused = false)) else s }
@@ -2928,6 +2970,13 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private fun pausedLive(p: VpnState) = p.phase == VpnState.Phase.Paused &&
         (resume != null || (p.pausedUntil == 0L && synchronized(durable) { PauseNote.wake(this) == null }))
 
+    private fun resumeTimed(resume: () -> Unit) {
+        PauseNote.resumeDue(vpnReady(), resume = resume, keepPaused = {
+            cancelResume()
+            pause(0, again = true, wakeAt = null)
+        })
+    }
+
     /** Traffic leaves without the VPN until resumed, by hand or after [minutes]. Caller holds [lock]. */
     private fun pause(minutes: Int) = pause(if (minutes > 0) minutes * 60_000L else 0L, again = false, wakeAt = null)
 
@@ -2967,7 +3016,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         if (wake > 0) resume = scope.launch {
             while (SystemClock.elapsedRealtime() < wake) kotlinx.coroutines.delay((wake - SystemClock.elapsedRealtime()).coerceIn(1, 15_000))
             // A Stop or a revoke handed to this instance meanwhile ends the pause: this timer connects past neither.
-            lock.withLock { if (state.value.phase == VpnState.Phase.Paused && pauses == pause && !stopDelivered && !revokedBySystem) connect(AfterUpdate.RESUME) }
+            lock.withLock { if (state.value.phase == VpnState.Phase.Paused && pauses == pause && !stopDelivered && !revokedBySystem) resumeTimed { connect(AfterUpdate.RESUME) } }
         }
         val paused = VpnState(VpnState.Phase.Paused, pausedUntil = until, pausedAt = began ?: System.currentTimeMillis(), pausedAbout = !exact, lockdown = flags.lockdown, alwaysOn = flags.alwaysOn)
         cancelPausedNotice() // the service's own notice, under its own id, speaks for the pause from here
@@ -3628,6 +3677,7 @@ internal fun retryNeeded(setup: Setup?, blocked: Map<String, Exception>, removed
     blocked.any { (id, e) ->
         when (e) {
             is AuthException -> false
+            is LinkPicker.NetbirdExitGone -> false
             is app.unbraid.data.NoLongerOffered -> setup?.route(id)?.loc?.let(removed) != true
             is LinkPicker.EntryGone -> setup?.let { it.route(it.route(id)?.via) }?.loc?.let(removed) != true
             else -> true

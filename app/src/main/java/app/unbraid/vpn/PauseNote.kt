@@ -50,6 +50,11 @@ object PauseNote {
     /** Whether a note of this boot has reached its own end, whatever that end was: an alarm from before it carried one. */
     fun due(c: Context): Boolean = wake(c)?.let { SystemClock.elapsedRealtime() >= it } == true
 
+    /** A due timer can resume only while Android still grants this app VPN access. */
+    internal inline fun resumeDue(ownsVpn: Boolean, resume: () -> Unit, keepPaused: () -> Unit) {
+        if (ownsVpn) resume() else keepPaused()
+    }
+
     /** The noted pause's end on the elapsed clock of this boot, also one that has since passed, or null when none holds. */
     fun wake(c: Context): Long? = runCatching {
         val p = prefs(c)

@@ -79,6 +79,8 @@ object SpeedTest {
     private val _run = MutableStateFlow<Run?>(null)
     val run = _run.asStateFlow()
     @Volatile private var attempt = 0
+    @Volatile internal var testStarts = 0
+        private set
     /** The ndt7 run the current test dials on: its own cancel, so a newer test never clears a cancelled run's workers. */
     private var ndt: Ndt7.Run? = null
     /** Guards [attempt] with [_run] and [_all]: a cancelled test can't publish once a newer one (or none) took over. */
@@ -199,7 +201,7 @@ object SpeedTest {
         }
         var bound: (() -> Boolean)? = null
         val recordAs = Stats.note(exit, setup)
-        val mine = synchronized(lock) { this.ndt = ndt; _run.value = Run(exit); ++attempt }
+        val mine = synchronized(lock) { testStarts++; this.ndt = ndt; _run.value = Run(exit); ++attempt }
         val stop = { attempt != mine }
         // A tested node after an engine restart: what goes through Tailscale since leaves by the configured node.
         val moved = { tag == Compiler.TS_TAG && (bound?.invoke() == false ||
@@ -409,7 +411,7 @@ object SpeedTest {
         val id = System.currentTimeMillis()
         val epoch = Stats.epoch
         val recordAs = legs.associateWith { Stats.note(it, setup) }
-        val mine = synchronized(lock) { this.ndt = ndt; _all.value = All(id, legs.map { Leg(it) }, metered); ++attempt }
+        val mine = synchronized(lock) { testStarts++; this.ndt = ndt; _all.value = All(id, legs.map { Leg(it) }, metered); ++attempt }
         val stop = { attempt != mine || ndt.cancelled() }
         val set = { f: (All) -> All -> synchronized(lock) { if (!stop()) _all.value?.let { _all.value = f(it) } } }
         val leg = { exit: String, f: (Leg) -> Leg -> set { a -> a.legs.map { if (it.exit == exit) f(it) else it }.let { l -> a.copy(legs = l, now = l.sumOf { it.now }) } } }
@@ -459,7 +461,10 @@ object SpeedTest {
             val going = _all.value?.legs.orEmpty().filter { it.usable && (!it.missing || it.exit in nearest) }
             if (going.size < 2) return failed("At least two routes need a test server to run together.")
             if (!fits(Unbraid.store.testsToday, going.size)) return failed("M-Lab allows $PER_DAY tests a day; this run needs ${going.size} of them. Try fewer routes, or tomorrow.")
-            set { it.copy(legs = going, phase = Phase.Preparing) }
+            set {
+                if (it.phase == Phase.Deciding) testStarts++
+                it.copy(legs = going, phase = Phase.Preparing)
+            }
             parallel(going.filter { canPing(setup.route(it.exit)) }.map { it.exit }) { e ->
                 val p = Ndt7.ping(ndt, tag(e), going.first { it.exit == e }.server!!)
                 leg(e) { it.copy(ping = p) }
@@ -633,6 +638,8 @@ object SpeedTest {
 
     /** A test is under way (Tailscale may be on its test node on purpose). */
     val testing get() = _run.value?.phase.busy || _all.value?.phase.busy
+    internal fun healthCurrent(before: Int) = synchronized(lock) { healthCurrent(before, testStarts, testing) }
+    internal fun healthCurrent(before: Int, now: Int, busy: Boolean) = before == now && !busy
 
     /** A status update may retry pending recovery. A running node test still owns its switch. */
     fun restoreNode() = queueRestore(null)

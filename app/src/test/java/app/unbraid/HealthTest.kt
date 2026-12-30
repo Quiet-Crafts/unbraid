@@ -33,6 +33,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HealthTest {
+    @Test fun aSpeedTestStartedDuringAProbeInvalidatesItsMove() {
+        val src = java.io.File("src/main/java/app/unbraid/vpn/UnbraidVpn.kt").readText()
+        val probe = src.indexOf("val answered = coroutineScope")
+        val stamp = src.indexOf("val testStart = SpeedTest.testStarts")
+        assertTrue(stamp in 0 until probe)
+        assertTrue(src.substring(probe).substringBefore("last = now").contains("SpeedTest.healthCurrent(testStart)"))
+        assertTrue(src.substringAfter("fun retryCurrent()").substringBefore("class Ask").contains("SpeedTest::healthCurrent"))
+        val before = 3
+        assertTrue(app.unbraid.stats.SpeedTest.healthCurrent(before, now = before, busy = false))
+        assertFalse(app.unbraid.stats.SpeedTest.healthCurrent(before, now = before + 1, busy = false))
+    }
+
     @Test fun onlyARecoveredRouteStillMissingItsAddressGetsAnotherExitCheck() {
         val route = Route("one", Location(provider = "nord"))
         val routes = mapOf(route.id to route)

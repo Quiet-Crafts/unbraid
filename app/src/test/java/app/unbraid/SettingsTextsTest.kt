@@ -14,6 +14,7 @@ import app.unbraid.ui.tailscaleHomeSub
 import app.unbraid.ui.tailscaleHubSub
 import app.unbraid.ui.taildropRow
 import app.unbraid.data.CarriesDefault
+import kotlinx.coroutines.launch
 import org.junit.Test
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -21,6 +22,35 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 
 class SettingsTextsTest {
+    @Test fun aReplacementKeyGetsItsOwnFullWarningDelay() = kotlinx.coroutines.runBlocking {
+        val src = java.io.File("src/main/java/app/unbraid/ui/SettingsScreen.kt").readText()
+        val warning = src.substringAfter("val tsKeyStuck =").substringBefore("LaunchedEffect(tsWant)")
+        assertTrue(warning.contains("LaunchedEffect(tsTrying, tsKeyStuck)"))
+        assertTrue(warning.contains("remember(tsTrying)"))
+        var now = 0L
+        var current = Any()
+        val first = current
+        val timers = mutableMapOf<Long, kotlin.coroutines.Continuation<Unit>>()
+        suspend fun wait(ms: Long) = kotlinx.coroutines.suspendCancellableCoroutine<Unit> { timers[now + ms] = it }
+        val shown = mutableListOf<Any>()
+        launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            if (app.unbraid.ui.tsKeyWarning({ current === first }, ::wait)) shown += first
+        }
+        now = 19_000
+        val replacement = Any()
+        current = replacement
+        launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            if (app.unbraid.ui.tsKeyWarning({ current === replacement }, ::wait)) shown += replacement
+        }
+        assertEquals(setOf(20_000L, 39_000L), timers.keys)
+        timers.getValue(20_000).resumeWith(Result.success(Unit))
+        kotlinx.coroutines.yield()
+        assertTrue(shown.isEmpty())
+        timers.getValue(39_000).resumeWith(Result.success(Unit))
+        kotlinx.coroutines.yield()
+        assertEquals(listOf(replacement), shown)
+    }
+
     /** The own DNS server's line says how a server at home is reached, or what it still needs. */
     @Test fun ownDnsServerLine() {
         fun line(v: String, home: app.unbraid.data.Home = app.unbraid.data.Home(tailscale = true)) =

@@ -557,6 +557,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         // One after the other, each in memory at once and then its file: up to three small ones, cleared before the browser opens.
         store.revokeTaildrop(); store.setInbound(false)
         UnbraidVpn.tsTry.value = TsLogin.BROWSER
+        UnbraidVpn.tsKeyTry.value = null
         if (setup.value.home.tsAuthKey != null) setHome { it.copy(tsAuthKey = null) }
     }
     /** Signed-in provider accounts, keyed by provider id. */
@@ -1073,21 +1074,33 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         val gone = { s: Setup -> if (tsServerDropsRoutes(url, s.home, stored, s.tsRoutes)) s.tsRoutes else emptySet() }
         val drops = gone(setup.value).isNotEmpty()
         if (drops) store.reserve(gone, "Tailscale")?.let { return it }
-        viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) { switchTailscaleServer(url, authKey, drops) }.invokeOnCompletion { if (drops) store.unreserve(gone) }
+        val attempt = authKey?.let { UnbraidVpn.Companion.TsKeyAttempt() }
+        if (attempt != null) {
+            UnbraidVpn.tsTry.value = null
+            UnbraidVpn.tsKeyTry.value = attempt
+        } else if (!TsLogin.sameServer(url, setup.value.home.tsControlUrl)) UnbraidVpn.tsKeyTry.value = null
+        viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
+            switchTailscaleServer(url, authKey, drops, attempt)
+        }.invokeOnCompletion {
+            if (drops) store.unreserve(gone)
+            if (attempt != null && !attempt.saved) UnbraidVpn.tsKeyTry.compareAndSet(attempt, null)
+        }
         return null
     }
 
-    private suspend fun switchTailscaleServer(url: String?, authKey: String?, drops: Boolean) {
+    private suspend fun switchTailscaleServer(url: String?, authKey: String?, drops: Boolean, attempt: UnbraidVpn.Companion.TsKeyAttempt?) {
         if (authKey == null && TsLogin.sameServer(url, store.setup.value.home.tsControlUrl)) return // nothing changed: keep the sign-in
         store.beginIdentityChange() // a new server or key is a new identity: the file choice goes before anything stops or is deleted
-        store.finishIdentityChange { switchTailscaleIdentity(url, authKey, drops) }
+        store.finishIdentityChange { switchTailscaleIdentity(url, authKey, drops, attempt) }
     }
 
-    private suspend fun switchTailscaleIdentity(url: String?, authKey: String?, drops: Boolean) {
+    private suspend fun switchTailscaleIdentity(url: String?, authKey: String?, drops: Boolean, attempt: UnbraidVpn.Companion.TsKeyAttempt?) {
+        if (attempt != null && UnbraidVpn.tsKeyTry.value !== attempt) return
         if (authKey == null) UnbraidVpn.tsTry.value = null // a new server: no key is being tried on it
         // Tailscale not in use: nothing runs on the old server, so nothing is stopped or restarted.
         if (!store.setup.value.tailscale) {
-            store.update { it.let { s -> if (drops) s.without(s.tsRoutes) else s }.let { it.copy(home = it.home.copy(tsControlUrl = url, tsAuthKey = authKey ?: it.home.tsAuthKey.takeIf { _ -> url == it.home.tsControlUrl }, tsSuffixAllowed = null, tsDns = null)) } }
+            val saved = store.update { it.let { s -> if (drops) s.without(s.tsRoutes) else s }.let { it.copy(home = it.home.copy(tsControlUrl = url, tsAuthKey = authKey ?: it.home.tsAuthKey.takeIf { _ -> url == it.home.tsControlUrl }, tsSuffixAllowed = null, tsDns = null)) } }
+            if (attempt != null) attempt.saved = saved
             File(getApplication<Application>().filesDir, "tailscale").deleteRecursively(); store.tsSuffix = null
             authKey?.let(::clearClipboardIf); checkTailscale(); return
         }
@@ -1100,6 +1113,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
             File(getApplication<Application>().filesDir, "tailscale").deleteRecursively()
             store.tsSuffix = null
             saved = store.update { it.let { s -> if (drops) s.without(s.tsRoutes) else s }.let { it.copy(home = it.home.copy(tsControlUrl = url, tsAuthKey = authKey ?: it.home.tsAuthKey.takeIf { _ -> url == it.home.tsControlUrl }, tsSuffixAllowed = null, tsDns = null)) } }
+            if (attempt != null) attempt.saved = saved
         }) return
         if (saved) authKey?.let(::clearClipboardIf)
         checkTailscale()
@@ -1122,6 +1136,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         store.reserve(gone, "Tailscale")?.let { return it }
         val had = setup.value.tailscale
         UnbraidVpn.tsTry.value = null // signed out: no sign-in is being tried
+        UnbraidVpn.tsKeyTry.value = null
         val stays = app.unbraid.vpn.signOutKeepsVpn(vpn.value.phase, withoutTailscale(setup.value)) // as the dialog said, whatever is tapped meanwhile
         store.beginIdentityChange() // accepted: no file transfer relies on this identity from here on
         viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) { store.finishIdentityChange {

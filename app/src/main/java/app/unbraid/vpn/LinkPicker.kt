@@ -221,6 +221,13 @@ object LinkPicker {
      * fails (signed out, refused, unreachable) is [Result.blocked]: the others still run.
      */
     fun pick(
+        setup: Setup, keep: Map<String, Link>, applied: Setup?, appliedAccounts: Map<String, String>,
+        accounts: Map<String, String>, last: Map<String, Link>, avoid: Set<String> = emptySet(),
+        refused: Map<String, Exception> = emptyMap(), offline: Boolean = false, step: Map<String, Int> = emptyMap(),
+        providers: (String) -> Provider?,
+    ): Result = pick(setup, keep, applied, appliedAccounts, accounts, last, avoid, refused, null, offline, step, providers)
+
+    fun pick(
         setup: Setup,
         keep: Map<String, Link>,
         applied: Setup?,
@@ -231,6 +238,7 @@ object LinkPicker {
         avoid: Set<String> = emptySet(),
         /** Routes whose provider refused the account it still has: blocked as they are, never given a cached tunnel. */
         refused: Map<String, Exception> = emptyMap(),
+        offeredNetbirdExits: Set<String>?,
         /** No provider calls: a route without a tunnel it can keep is blocked, for a policy to install before them. */
         offline: Boolean = false,
         /** Automatic's port steps the tunnels will be installed with ([ported]). */
@@ -260,7 +268,11 @@ object LinkPicker {
                 r.socks5 != null -> Socks5Link(Server(r.name, "", "", "", 0))
                 r.tsExit != null -> TsLink(Server(r.name, r.tsExit, "", "", 0))
                 // Signed out of NetBird: the route waits for it, as one of a provider signed out of.
-                r.nbExit != null -> if (setup.home.netbirdReady) NbLink(Server(r.name, r.nbExit, "", "", 0)) else throw AuthException("Sign in to NetBird in Settings for ${r.name}")
+                r.nbExit != null -> when {
+                    !setup.home.netbirdReady -> throw AuthException("Sign in to NetBird in Settings for ${r.name}")
+                    offeredNetbirdExits?.contains(r.nbExit) == false -> throw NetbirdExitGone()
+                    else -> NbLink(Server(r.name, r.nbExit, "", "", 0))
+                }
                 r.imported -> {
                     // On its spare already, with nothing about the main changed: stays there, on the spare as saved now.
                     val spare = keep[r.id]?.server?.spare?.takeIf { it in r.spares && applied?.let { sameMain(it, setup, r) } == true }
@@ -387,6 +399,8 @@ object LinkPicker {
             made.mapNotNull { (r, l) -> (cacheKey(r) to l).takeIf { cacheKey(r) !in last || l !== keep[r.id] && last.values.none { it === l } } }
         return Result(out, remember.toMap(), blocked)
     }
+
+    internal class NetbirdExitGone : Fail("The NetBird exit is no longer offered. Choose another exit.")
 
     /** Compatible routes use the held hop first, or share a fresh candidate chosen after a recent failure. */
     private fun shareRunningShadowsocks(setup: Setup, keep: Map<String, Link>, out: MutableMap<String, Link>) {

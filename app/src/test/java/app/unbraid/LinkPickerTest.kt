@@ -56,6 +56,27 @@ import org.junit.Test
 private fun link(sv: Server) = WgLink(sv, WgPeer(sv.name, "priv", listOf("10.5.0.2/32"), sv.publicKey, endpoint = "${sv.ip}:51820", allowedIps = listOf("0.0.0.0/0")))
 
 class LinkPickerTest {
+    @Test fun aKnownEmptyNetbirdListHoldsTheExitAndKeepsTheClient() {
+        val r = Route("exit", nbExit = "peer", nbName = "Exit")
+        val s = setup(r).copy(home = app.unbraid.data.Home(nbManagementUrl = "https://netbird.example",
+            nbPrivateKey = java.util.Base64.getEncoder().encodeToString(ByteArray(32) { 1 })))
+        fun pick(offered: Set<String>?) = LinkPicker.pick(s, emptyMap(), null, emptyMap(), emptyMap(), emptyMap(),
+            offeredNetbirdExits = offered) { null }
+        val picked = pick(emptySet())
+        assertTrue(picked.links.isEmpty())
+        assertTrue(picked.blocked[r.id] is LinkPicker.NetbirdExitGone)
+        val input = Compiler.Input(s, picked.links, "app.test", false, "", "", blocked = picked.blocked.keys)
+        assertTrue(r.id in Compiler.refused(input))
+        val json = Compiler.compile(input)
+        assertTrue(json.contains(Compiler.NB_TAG))
+        assertFalse(json.contains("\"exit_node\""))
+        val traffic = app.unbraid.data.RestoreTraffic
+        assertEquals(traffic.REJECT, traffic.connect(app.unbraid.data.RestoreTraffic.Config(json, s),
+            setOf("com.example"), "example.org", "203.0.113.1")?.exit)
+        assertTrue(r.id in pick(null).links)
+        assertTrue(r.id in pick(setOf("peer")).links)
+    }
+
     private fun server(n: String, ip: String = "203.0.113.${n.length}", host: String = "shared.example") = Server(n, host, ip, "pub", 0)
 
     /** [best] is what connect() returns for an unpinned location; a pinned one returns its own server. */

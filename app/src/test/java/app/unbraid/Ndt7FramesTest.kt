@@ -17,6 +17,15 @@ import java.io.File
 import java.io.IOException
 
 class Ndt7FramesTest {
+    @Test fun oneSecondOfDownloadDataThenEofFails() {
+        val input = DataInputStream(byteArrayOf(42).inputStream())
+        downloadBody(input, 1, ByteArray(1), { false }) {}
+        val error = runCatching { downloadEnd(input, 0, true, 1_000) }.exceptionOrNull()
+        assertTrue(error is IOException)
+        downloadEnd(input, 0, true, 8_000)
+        downloadEnd(DataInputStream(byteArrayOf(3, 1000.toByte()).inputStream()), 2, true, 1_000)
+    }
+
     private val network = AutoSwitch.State(watched = true, here = AutoSwitch.Net(null, 1L))
 
     @Test fun onlyAStartedDownloadThatStoppedMovingStalls() {

@@ -68,6 +68,25 @@ class NbStatusTest {
         assertTrue(reloads.due(map(3), map(4), t + 151_000L))
     }
 
+    @Test fun onlyAnExitNodeInUseRestartsTheEngine() {
+        val moves = app.unbraid.vpn.NbExitMoves(); val t = 1_000_000L
+        assertFalse(moves.due(changed = true, lost = false, back = false, t)) // another exit node came or went
+        assertTrue(moves.due(changed = true, lost = true, back = false, t + 5_000))
+        assertFalse(moves.due(changed = false, lost = true, back = false, t + 10_000)) // its restart is still under way
+        assertFalse(moves.due(changed = true, lost = false, back = true, t + 15_000))
+        assertTrue(moves.due(changed = false, lost = false, back = true, t + 35_000)) // back for long enough
+        assertTrue(moves.due(changed = true, lost = true, back = false, t + 36_000)) // gone again: never waits
+    }
+
+    /** A null from Android's builder is a refusal too: the next way to keep apps offline must still be tried. */
+    @Test fun aRefusedBlockingTunnelTriesTheNextWay() {
+        val vpn = java.io.File("src/main/java/app/unbraid/vpn/UnbraidVpn.kt").readText()
+        val block = vpn.substringAfter("private fun block(): Boolean {").substringBefore("The engine is gone and what ran before")
+        assertFalse("getOrNull()" in block)
+        assertTrue("|| runCatching { put(listOf(packageName)) }.getOrDefault(false)" in block)
+        assertTrue("|| (tun != null && !taken && runCatching { setUnderlyingNetworks(null) }.getOrDefault(false))" in block)
+    }
+
     @Test fun aNetworkThatKeepsGrowingRestartsLessAndLess() {
         fun map(n: Int) = NbStatus("running", routes = (1..n).map { "192.168.$it.0/24" }).networks
         val reloads = NbReloads()

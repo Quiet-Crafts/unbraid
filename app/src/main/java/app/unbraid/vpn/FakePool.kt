@@ -139,7 +139,7 @@ object FakePool {
         return exits + dependents
     }
 
-    private fun blockRoutes(input: Compiler.Input, drop: Set<String>): Compiler.Input {
+    internal fun blockRoutes(input: Compiler.Input, drop: Set<String>): Compiler.Input {
         if (drop.isEmpty()) return input
         return Compiler.Input(input.setup, input.links - drop, input.selfPackage, input.lockdown, input.tsDir, input.cacheFile,
             input.tsSuffix, input.probe, input.fakeBlock, input.blocked + drop, input.tsLoginPending, input.blockedKin, input.socksBridges, tsName = input.tsName, taildrop = input.taildrop, taildropMinFree = input.taildropMinFree, inbound = input.inbound, nbNets = input.nbNets, dnsRoute = input.dnsRoute, listDir = input.listDir)

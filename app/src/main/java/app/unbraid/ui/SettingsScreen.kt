@@ -245,6 +245,11 @@ internal fun tsSignedIn(method: String, controlUrl: String?) = when (method) {
 /** A key sign-in that still asks to sign in (never while starting or waiting for approval, never a browser one). */
 internal fun tsKeySlow(trying: String?, on: Boolean, state: String?) = trying == app.unbraid.vpn.TsLogin.KEY && on && state == "NeedsLogin"
 
+internal suspend fun tsKeyWarning(stillTrying: () -> Boolean, wait: suspend (Long) -> Unit = { delay(it) }): Boolean {
+    wait(20_000)
+    return stillTrying()
+}
+
 internal fun tailscaleSub(enabled: Boolean, connected: Boolean, state: String?, keySaved: Boolean = false) = when {
     !enabled -> IDLE
     !connected && keySaved -> "Key saved · turn on $APP to sign in"
@@ -528,12 +533,15 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
         vpn.tsLoginUrl?.takeIf { it != tsOldLink }?.let { tsWant = false; tsLogin(it) }
         if (vpn.tsState == "Running" || vpn.tsState == "NeedsMachineAuth") tsWant = false
     }
-    val tsTrying by UnbraidVpn.tsTry.collectAsStateWithLifecycle()
+    val tsTrying by UnbraidVpn.tsKeyTry.collectAsStateWithLifecycle()
     val tsLetOut by UnbraidVpn.tsLoginApp.collectAsStateWithLifecycle()
-    val tsKeyStuck = setup.tailscale && tsKeySlow(tsTrying, vpn.phase == Phase.On, vpn.tsState)
-    var tsSlow by remember { mutableStateOf(false) }
-    var tsWaited by remember { mutableStateOf(false) }
-    LaunchedEffect(tsKeyStuck) { tsSlow = false; if (tsKeyStuck) { delay(20_000); tsSlow = true } }
+    val tsKeyStuck = setup.tailscale && tsTrying != null && tsKeySlow(app.unbraid.vpn.TsLogin.KEY, vpn.phase == Phase.On, vpn.tsState)
+    var tsSlow by remember(tsTrying, tsKeyStuck) { mutableStateOf(false) }
+    var tsWaited by remember(tsTrying) { mutableStateOf(false) }
+    LaunchedEffect(tsTrying, tsKeyStuck) {
+        val attempt = tsTrying
+        if (tsKeyStuck && attempt != null) tsSlow = tsKeyWarning({ UnbraidVpn.tsKeyTry.value === attempt })
+    }
     LaunchedEffect(tsWant) { if (tsWant) { delay(45_000); tsWant = false } } // a start that never brings a link ends here
     val nbSaved = rememberNbSaved(ui, home)
     LaunchedEffect(stack, setup.tailscale) { ui.checkTailscale() } // a node left behind can be signed out of
@@ -1328,7 +1336,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
             val off = vpn.phase != Phase.On
             val validServer = home.tsControlUrl?.let { app.unbraid.vpn.TsLogin.control(it) != null } ?: true
             Prompt("Sign in with an auth key", if (off) "Save key" else "Sign in", {
-                dialog = null; UnbraidVpn.tsTry.value = app.unbraid.vpn.TsLogin.KEY; tsWaited = false; ui.setTailscaleServer(home.tsControlUrl, key.trim())
+                dialog = null; ui.setTailscaleServer(home.tsControlUrl, key.trim())
             }, { dialog = null }, enabled = key.isNotBlank() && validServer, secure = true) {
                 if (!validServer) Text(app.unbraid.vpn.TsLogin.CONTROL_ERROR, style = Type.sub, color = Ink.bad)
                 Text("Signs in to ${tsServerName(home.tsControlUrl)}." + if (off) " $APP is off, so the key is saved and used when it connects." else "", style = Type.sub)

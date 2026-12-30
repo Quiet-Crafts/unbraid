@@ -41,6 +41,24 @@ internal class NbReloads {
     }
 }
 
+/**
+ * When an exit node that a route uses comes or goes, the engine restarts for it; for any other exit node it never does.
+ * One that goes is acted on at once. One that returns, and a try that didn't take, wait out [WAIT] since the last restart.
+ */
+internal class NbExitMoves {
+    private var at: Long? = null
+
+    /** [changed]: the list differs from the poll before. [lost], [back]: a route in use lost its exit node, or has it again. */
+    fun due(changed: Boolean, lost: Boolean, back: Boolean, now: Long): Boolean {
+        if (!lost && !back) return false
+        if (!(changed && lost) && at?.let { now - it < WAIT } == true) return false
+        at = now
+        return true
+    }
+
+    private companion object { const val WAIT = 30_000L }
+}
+
 /** Android gets the deadline alone. Use NetBird's ten-minute warning lead on the usual status poll. */
 internal class NbExpiry(private val notice: (Long?) -> Unit) {
     private var shown: Pair<String, Long>? = null

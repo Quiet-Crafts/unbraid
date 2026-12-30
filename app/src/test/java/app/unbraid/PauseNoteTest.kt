@@ -15,6 +15,19 @@ import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 
 class PauseNoteTest {
+    @Test fun aDueTimerChecksOwnershipBeforeEndingThePause() {
+        val src = java.io.File("src/main/java/app/unbraid/vpn/UnbraidVpn.kt").readText()
+        val resume = src.substringAfter("private fun resumeTimed(").substringBefore("\n    }")
+        assertTrue(resume.contains("PauseNote.resumeDue(vpnReady(), resume = resume"))
+        assertTrue(src.contains("resumeTimed { connect(AfterUpdate.RESUME) }"))
+        assertTrue(resume.contains("pause(0, again = true, wakeAt = null)"))
+        var reconnected = false
+        var manualPause = false
+        PauseNote.resumeDue(ownsVpn = false, resume = { reconnected = true }, keepPaused = { manualPause = true })
+        assertFalse(reconnected)
+        assertTrue(manualPause)
+    }
+
     /**
      * A pause this boot already passed is still that pause: the note keeps its recorded deadline for cleanup that finds
      * it later, so the deadline is what [PauseNote.wake] reports rather than nothing because it is overdue. Only the
