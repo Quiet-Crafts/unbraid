@@ -2205,7 +2205,11 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         var said: String? = null
         try {
             connecting(via)
-            said = if (withContext(Dispatchers.IO) { ListUpdate.refresh(store, id) }) "Updated" else "No changes since the last time"
+            said = when (withContext(Dispatchers.IO) { ListUpdate.refresh(store, id) }) {
+                true -> "Updated"
+                false -> "No changes since the last time"
+                null -> null
+            }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { said = Redact.message(e, "Couldn't update this list. The saved one stays in use.") }
         finally { listAsked = said?.let { id to it } }
     }

@@ -1045,7 +1045,7 @@ data class Setup(
 
     internal val hasLists get() = lists.isNotEmpty() || (profiles + live).any { it.rules.isNotEmpty() }
 
-    internal val hasWholeEnding get() = (profiles + live).any { p -> p.sites.keys.any { '.' !in it } }
+    internal val hasWholeEnding get() = (profiles + live).any { p -> p.sites.keys.any(Sites::wide) }
 
     internal val hasFormat20Spares get() = routes.any { it.moreSpares.isNotEmpty() || it.fastest }
 

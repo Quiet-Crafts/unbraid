@@ -1,6 +1,9 @@
 package app.unbraid
 
 import app.unbraid.data.Act
+import app.unbraid.data.DIRECT
+import app.unbraid.data.NewRule
+import app.unbraid.data.plan
 import app.unbraid.data.Ref
 import app.unbraid.data.RuleImport
 import app.unbraid.data.Terms
@@ -9,6 +12,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RuleImportTest {
+    @Test fun importedListNamesNeverShowAnAddress() {
+        val clash = RuleImport.list("payload:\n - example.org")
+        for ((label, expected) in listOf("https://example.invalid/private?test=1" to "My list",
+            "News https://example.invalid/private?test=1" to "My list", "News" to "News")) {
+            val sing = """{"route":{"rule_set":[{"type":"remote","tag":"$label","url":"https://example.invalid/list"}],
+                "rules":[{"rule_set":["$label"],"outbound":"direct"}]}}"""
+            assertEquals(expected, RuleImport.read(sing).plan(null, null).single().rules.single().name)
+            assertEquals(expected, NewRule(label, DIRECT, terms = clash).name)
+        }
+    }
+
     @Test fun v2rayNWrapperPreservesOrderAliasesAndSwitches() {
         val rules = """[
             {"Remarks":"First","Enabled":false,"OutboundTag":"Office","Domain":["# note","Example","full:www.Example.org"]},

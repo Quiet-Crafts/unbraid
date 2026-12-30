@@ -1348,6 +1348,28 @@ class StoreTest {
         assertEquals(full.copy(version = VERSION), Store(old) { key }.setup.value)
     }
 
+    @OptIn(app.unbraid.data.SavedSites::class)
+    @Test fun sharedWebsiteEndingsStampFormat18InLiveAndSavedProfiles() {
+        val sites = mapOf("co.uk" to BLOCK)
+        val live = Setup(version = 3, sites = sites)
+        val saved = live.copy(sites = emptyMap(), profiles = listOf(Profile("Home", DIRECT, sites = sites)))
+        assertEquals(18, live.stamped.version)
+        assertEquals(18, saved.stamped.version)
+        assertEquals(3, live.copy(sites = mapOf("example.co.uk" to BLOCK)).stamped.version)
+    }
+
+    @OptIn(app.unbraid.data.SavedSites::class)
+    @Test fun olderSettingsFilesWithSharedWebsiteEndingsStillLoad() {
+        val dir = tmp.newFolder()
+        val sites = mapOf("co.uk" to BLOCK)
+        val setup = Setup(version = 3, sites = sites, profiles = listOf(Profile("Home", DIRECT, sites = sites)))
+        File(dir, "setup.bin").writeBytes(sealed(NordApi.json.encodeToString(Setup.serializer(), setup)))
+        val store = Store(dir) { key }
+        assertFalse(store.unreadable.value)
+        assertEquals(sites, store.setup.value.sites)
+        assertEquals(sites, store.setup.value.profiles.single().sites)
+    }
+
     /** Settings saved by a newer version, profiles included, are not read: kept as they are, like settings that won't open. */
     @Test fun newerFormatIsRefusedAndKept() {
         val dir = tmp.newFolder()

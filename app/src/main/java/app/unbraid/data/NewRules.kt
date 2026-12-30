@@ -5,13 +5,15 @@ package app.unbraid.data
  * downloaded first ([url]). [udp443] is the built-in rule, which has no list.
  */
 internal class NewRule(
-    val name: String, val to: String, val on: Boolean = true,
+    name: String, val to: String, val on: Boolean = true,
     val terms: Terms? = null, val url: String? = null, val ref: String? = null, val udp443: Boolean = false,
     /** Who keeps a list to download, for the preview: its publisher in the catalogue, else the site it is on. */
     val from: String? = null,
     /** [ListText.noResolve], as far as it is known before the list is downloaded. */
     val noResolve: Boolean = terms?.noResolve == true,
-)
+) {
+    val name = Lists.name(name)
+}
 
 /** Said of [ListText.noResolve]. */
 internal const val DIALLED = "Addresses count only where an app opens one itself, not for websites at them (no-resolve)."
@@ -104,7 +106,10 @@ private fun List<Terms>.joined(): Terms {
 internal class ReadyRule(val rule: NewRule, val list: RuleList?, val text: ListText? = null)
 
 /** [name], with a number where a list here has it already: lists are told apart by it in the rules and in Statistics. */
-internal fun List<RuleList>.freeName(name: String) = (sequenceOf(name) + generateSequence(2) { it + 1 }.map { "$name $it" }).first { n -> none { it.name == n } }
+internal fun List<RuleList>.freeName(name: String): String {
+    val safe = Lists.name(name)
+    return (sequenceOf(safe) + generateSequence(2) { it + 1 }.map { "$safe $it" }).first { n -> none { it.name == n } }
+}
 
 /**
  * These rules added to profile [name] ([Setup.editing]), in their order, after those it has. A list saved already under
@@ -118,7 +123,10 @@ internal fun Setup.withRules(name: String?, ready: List<ReadyRule>): Setup {
         val list = r.list ?: return@map ListRule(UDP443, BLOCK, r.rule.on)
         val same = all.firstOrNull { if (list.url != null) it.url == list.url && (it.noResolve == list.noResolve || it.ref == null && list.ref == null) else it.url == null && it.name == list.name && it.digest == list.digest }
         if (same == null) all = all + list.copy(name = all.freeName(list.name))
-        else if (list.url != null) all = all.map { if (it.id == same.id) list.copy(id = same.id, name = same.name) else it }
+        else if (list.url != null) {
+            val keptName = Lists.name(same.name).let { if (it == same.name) it else all.filter { l -> l.id != same.id }.freeName(it) }
+            all = all.map { if (it.id == same.id) list.copy(id = same.id, name = keptName) else it }
+        }
         ListRule((same ?: list).id, r.rule.to, r.rule.on)
     }
     // One that is off never stands in for one of the same list that is on.

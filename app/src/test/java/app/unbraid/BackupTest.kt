@@ -16,6 +16,8 @@ import app.unbraid.data.PREVIOUS
 import app.unbraid.data.Prefs
 import app.unbraid.data.Profile
 import app.unbraid.data.Route
+import app.unbraid.data.RuleList
+import app.unbraid.data.Subscription
 import app.unbraid.data.Scrypt
 import app.unbraid.data.Setup
 import app.unbraid.data.Store
@@ -104,7 +106,7 @@ class BackupTest {
     /** Rules for whole endings come back as saved. One for a single label needs the format older builds refuse to read. */
     @OptIn(app.unbraid.data.SavedSites::class)
     @Test fun wholeEndingWebsiteRulesAreKept() {
-        val shared = full().copy(sites = mapOf("co.uk" to BLOCK, "example.co.uk" to BLOCK))
+        val shared = full().copy(sites = mapOf("other.co.uk" to BLOCK, "example.co.uk" to BLOCK))
         assertEquals(shared.sites, Backup.read(Backup.export(shared, "3.0.0", 0)).setup.sites)
         assertTrue(shared.stamped.version < 18)
         val single = shared.copy(sites = mapOf("com" to BLOCK))
@@ -114,6 +116,54 @@ class BackupTest {
         assertEquals(18, profile.stamped.version)
         val old = kotlinx.serialization.json.Json { encodeDefaults = true }.encodeToString(Backup.Contents.serializer(), Backup.Contents(setup = single.copy(version = 17)))
         assertTrue(runCatching { Backup.read(old.toByteArray()) }.exceptionOrNull() is Backup.Failed)
+    }
+
+    @OptIn(app.unbraid.data.SavedSites::class)
+    @Test fun olderBackupsWithSharedWebsiteEndingsStillLoad() {
+        val sites = mapOf("co.uk" to BLOCK)
+        val older = Setup(defaultRoute = DIRECT, sites = sites, version = 3)
+        val bytes = kotlinx.serialization.json.Json { encodeDefaults = true }.encodeToString(
+            Backup.Contents.serializer(), Backup.Contents(setup = older)).toByteArray()
+        assertEquals(sites, Backup.read(bytes).setup.sites)
+    }
+
+    @Test fun keylessBackupStripsLegacyAddressesFromListNames() {
+        val addr = "https://example.invalid/private?test=1"
+        val original = Setup(lists = listOf(RuleList("l1", "News $addr", "a", url = addr), RuleList("l2", "News", "b")))
+        val names = Backup.contents(original, keys = false).lists.map { it.name }
+        assertTrue(names == listOf("My list", "News"))
+        assertEquals(original.lists, Backup.contents(original).lists)
+    }
+
+    @Test fun keepingCurrentSetupKeepsDownloadOnlyRoutes() {
+        val listRoute = Route("nl", Location("nord", countryCode = "NL", country = "Netherlands"))
+        val panelRoute = Route("de", Location("nord", countryCode = "DE", country = "Germany"))
+        val unused = Route("us", Location("nord", countryCode = "US", country = "United States"))
+        val original = Setup(routes = listOf(listRoute, panelRoute, unused), profiles = listOf(Profile("Home", DIRECT)), defaultRoute = DIRECT,
+            lists = listOf(RuleList("l1", "News", "a".repeat(64), url = "https://example.invalid/list", via = listRoute.id)),
+            subscriptions = listOf(Subscription("s1", "Panel", "https://example.invalid/panel", via = panelRoute.id, auto = true)))
+        val restored = original.restoredFrom(Setup(defaultRoute = DIRECT), "Old", 0)!!
+        val listVia = restored.lists.single().via
+        assertTrue(listVia != listRoute.id) // The backup already uses this route ID for another route.
+        assertEquals(listRoute.loc, restored.route(listVia)?.loc)
+        assertEquals(panelRoute, restored.route(restored.subscriptions.single().via))
+        assertTrue(restored.subscriptions.single().auto)
+        assertNull(restored.route(unused.id))
+    }
+
+    @Test fun restoreWritesOffMainAndCompletesOnMainEvenIfTheScreenCloses() {
+        val source = java.io.File("src/main/java/app/unbraid/ui/Backup.kt").readText()
+        val commit = source.substringAfter("fun commit(").substringBefore("\n    /**")
+        assertTrue(commit.contains("withContext(NonCancellable)"))
+        assertTrue(Regex("withContext\\(Dispatchers.IO\\)\\s*\\{[^\\n]*store.restore").containsMatchIn(commit))
+        assertTrue(commit.indexOf("ui.restored(here)") > commit.indexOf("store.restore"))
+    }
+
+    @Test fun restoreChecksThePreviewAgainBeforeCommittingAndReleasesBusy() {
+        val source = java.io.File("src/main/java/app/unbraid/ui/Backup.kt").readText()
+        val apply = source.substringAfter("    fun apply() {").substringBefore("fun commit(")
+        assertTrue(apply.contains("Unbraid.store.setup.value !== here) return@launch"))
+        assertTrue(apply.contains("finally { busy = false }"))
     }
 
     @Test fun eachSaveIsDifferent() {

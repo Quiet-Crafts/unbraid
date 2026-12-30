@@ -86,6 +86,10 @@ fun Setup.sharedTexts(): Setup {
 }
 
 object Lists {
+    internal const val DEFAULT_NAME = "My list"
+
+    internal fun name(value: String) = value.takeUnless { "://" in Backup.safe(it, it.length) } ?: DEFAULT_NAME
+
     /** Starting limits, before any was measured on a phone: raise them only with its memory and reconnect time seen. */
     const val MAX = 64
     const val MAX_TERMS = 250_000

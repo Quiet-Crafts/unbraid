@@ -119,7 +119,8 @@ internal object Subscriptions {
         val partial = read.any { it.server == null }
         val known = old.associateBy { it.panel?.key ?: digest(it) }
         val labels = old.groupBy { it.panel?.name ?: it.name }
-        val counts = active.groupingBy { it.panelName }.eachCount()
+        val counts = read.groupingBy { it.panelName }.eachCount()
+        val unknownLabel = read.any { it.server == null && it.panelName.isBlank() }
         val incoming = active.associateBy { digest(it.server!!) }.filterKeys { it !in sub.ignored }
         val matched = incoming.keys.mapNotNullTo(mutableSetOf()) { known[it]?.id }
         val reserved = setup.servers.associate { it.id to it.name }.toMutableMap()
@@ -128,7 +129,7 @@ internal object Subscriptions {
             val name = line.panelName
             val previous = known[key] ?: labels[name]?.singleOrNull()?.takeIf {
                 // Generated names and names cut to the display limit cannot identify a replacement.
-                name.isNotBlank() && graphemes(name) < 40 && name != (server.relay?.kind ?: "Shadowsocks") &&
+                !unknownLabel && name.isNotBlank() && graphemes(name) < 40 && name != (server.relay?.kind ?: "Shadowsocks") &&
                     name != server.ss?.server && name != it.ss?.server && counts[name] == 1 && it.id !in matched &&
                     it.relay?.protocol == server.relay?.protocol && it.ss?.shadowTls == server.ss?.shadowTls
             }

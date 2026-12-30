@@ -1056,9 +1056,9 @@ object Manual {
             line.isBlank() || subscription && line.trimStart().let { it.startsWith("#") || it.startsWith("//") }
         }.take(most + 1).toList()
         require(lines.size <= most) { if (subscription) "The server list has more than $most links." else "You can import up to $most server links at a time." }
+        val link = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
         if (subscription) {
             require(lines.isNotEmpty()) { "The server list is empty." }
-            val link = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
             require(lines.none { it.value.trimStart().startsWith('<') } && lines.any { link.containsMatchIn(it.value.trimStart()) }) {
                 "Expected a list of server links, one per line or in Base64."
             }
@@ -1066,7 +1066,16 @@ object Manual {
 
         return distinct(lines.map { (index, line) ->
             try { ServerLine(index + 1, parseLine(line)) }
-            catch (e: IllegalArgumentException) { ServerLine(index + 1, null, Redact.message(e, "Couldn't read that server link")) }
+            catch (e: IllegalArgumentException) {
+                val trimmed = line.trim()
+                val body = trimmed.substringBefore('#')
+                val embedded = body.startsWith("vmess://", true) && '@' !in body
+                val label = if (subscription && !embedded && link.containsMatchIn(trimmed)) {
+                    runCatching { Backup.label(unpercent(trimmed.substringAfter('#', "").substringBefore("?serverDescription=")), "", 256) }
+                        .getOrDefault("").takeUnless { "://" in it }.orEmpty()
+                } else ""
+                ServerLine(index + 1, null, Redact.message(e, "Couldn't read that server link"), label)
+            }
         }, saved, subscription, "line")
     }
 

@@ -74,6 +74,7 @@ import app.unbraid.data.BLOCK
 import app.unbraid.data.DIALLED
 import app.unbraid.data.DIRECT
 import app.unbraid.data.ListRule
+import app.unbraid.data.Lists
 import app.unbraid.data.NewRule
 import app.unbraid.data.Policy
 import app.unbraid.data.ReadyRule
@@ -507,7 +508,7 @@ private fun OwnRules(ui: Ui, setup: Setup, offered: List<Route>, draft: ListDraf
             val editing = draft.editing
             if (editing == null) Destination(tiles, goal) { draft.to = it }
             Finish(if (editing != null) "Save" else "Add", terms.size > 0 && (editing != null || goal != null) && !draft.busy) {
-                val called = draft.name.trim().ifEmpty { draft.file?.substringBeforeLast('.') ?: "My list" }
+                val called = draft.name.trim().ifEmpty { draft.file?.substringBeforeLast('.') ?: Lists.DEFAULT_NAME }
                 if (editing != null) ui.saveOwnList(draft, editing, called, terms)
                 else if (goal != null) add(listOf(NewRule(called, goal, terms = terms)), null, false)
             }

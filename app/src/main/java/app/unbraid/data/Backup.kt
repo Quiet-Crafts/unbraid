@@ -347,7 +347,7 @@ object Backup {
         if (keys) return if (c.routes.any { it.socks5 != null && c.servers.none { sv -> sv.id == it.own } }) linked(c, localOnly = true) else c
         val linked = linked(c)
         return linked.copy(home = Home(), subscriptions = linked.subscriptions.map { it.copy(url = null, auto = false) }, servers = linked.servers.map { it.withoutSecrets() }, routes = linked.routes.map { it.withoutSecrets() },
-            lists = linked.lists.map { if (it.secret) it.copy(url = null) else it })
+            lists = linked.lists.map { it.copy(name = Lists.name(it.name), url = if (it.secret) null else it.url) })
     }
 
     /** [s] with imported non-Tailscale routes tied to own servers (only SOCKS5 routes if [localOnly]). */
@@ -418,7 +418,10 @@ object Backup {
         if (setup.hasFormat20Spares) need(setup.version >= 20, "these spare server settings need the newer setup format")
         if (setup.hasFormat20Links) need(setup.version >= 20, "server link settings need the newer setup format")
         if (setup.hasHysteriaOrAnyTls) need(setup.version >= 17, "Hysteria2 and AnyTLS need the newer setup format")
-        if (setup.hasWholeEnding) need(setup.version >= 18, "a rule for a whole ending needs the newer setup format")
+        // Older writers already saved dotted shared endings at lower versions.
+        if (setup.version < 18 && (setup.profiles + setup.live).any { p -> p.sites.keys.any { '.' !in it } }) {
+            bad("a rule for a whole ending needs the newer setup format")
+        }
         if (setup.hasLists) need(setup.version >= 19, "lists of names and addresses need the newer setup format")
         if (setup.routes.any { it.spare != null }) need(setup.version >= 16, "a spare server needs the newer setup format")
         if (netbird(setup)) need(setup.version >= 13, "NetBird needs the newer setup format")
@@ -907,7 +910,8 @@ private fun Setup.mergeBackup(source: Setup, keepAs: String?, now: Long, keys: B
     // Without profiles every route here shows, those no app uses too: all of them are kept, as saving a first profile does.
     val listed = if (profiles.isEmpty()) (added + (routes.map { it.id } - (setOf(defaultRoute) + apps.values + sites.values + rules.map { it.to } + added))).distinct() else added
     // A kept route's Via entry is kept with it, entries first: a Via route then points at the entry's id as kept.
-    val used = (setOf(defaultRoute) + apps.values + sites.values + rules.map { it.to } + listed).mapNotNull(::route)
+    val downloadRoutes = lists.mapNotNull { it.via } + subscriptions.mapNotNull { it.via }
+    val used = (setOf(defaultRoute) + apps.values + sites.values + rules.map { it.to } + listed + downloadRoutes).mapNotNull(::route)
         .let { u -> (u + u.mapNotNull { route(it.via) }).distinct().sortedBy { it.via != null } }
     val subIds = r.subscriptions.mapTo(mutableSetOf()) { it.id }
     val subs = subscriptions.associateWith { sub ->

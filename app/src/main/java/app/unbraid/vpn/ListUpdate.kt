@@ -61,25 +61,44 @@ internal object ListUpdate {
         return Got(l, got.etag, got.body?.let { b -> held(read(b).let { if (l.ref != null) it.copy(noResolve = l.noResolve) else it }) })
     }
 
-    /** [s] with what [got] brought. The list may have been renamed or deleted, or its address changed, while the download ran. */
+    private fun RuleList.sameDownload(other: RuleList) = id == other.id && digest == other.digest &&
+        etag == other.etag && checked == other.checked && url == other.url && via == other.via
+
+    /** [s] with what [got] brought, if the list's download is still the one that was asked for. */
     internal fun put(s: Setup, got: Got, now: Long): Setup {
         val l = got.list
-        if (s.lists.none { it.id == l.id && it.url == l.url }) return s
+        if (s.lists.none { it.sameDownload(l) }) return s
         return s.copy(lists = s.lists.map {
             if (it.id != l.id) it
             else got.held?.list(l.id, it.name, l.url, it.ref, it.via, it.auto, got.etag, now) ?: it.copy(checked = now, etag = got.etag)
         })
     }
 
-    /** Asks for list [id] again; true when what it holds changed, or wasn't on this phone. Throws with a sentence for the screen. */
-    suspend fun refresh(store: Store, id: String): Boolean {
+    /** Asks for list [id] again. True if its contents changed or were missing, null if the download has been superseded. */
+    suspend fun refresh(store: Store, id: String): Boolean? {
         val s = store.setup.value
-        val l = s.lists.firstOrNull { it.id == id && it.url != null } ?: return false
+        val l = s.lists.firstOrNull { it.id == id && it.url != null } ?: return null
         val had = store.lists.has(l)
-        val got = ask(store, l, via(s, l) ?: error("Choose the route to download it through."))
+        val got = try {
+            ask(store, l, via(s, l) ?: error("Choose the route to download it through."))
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) {
+            if (store.setup.value.lists.none { it.sameDownload(l) }) return null
+            throw e
+        }
         val now = System.currentTimeMillis()
-        Lists.tooMany(put(store.setup.value, got, now))?.let { error(it) }
-        check(store.update(listOfNotNull(got.held?.text)) { put(it, got, now) }) { "Couldn't save this list on this phone." }
+        val current = store.setup.value
+        val next = put(current, got, now)
+        if (next === current) return null
+        Lists.tooMany(next)?.let { error(it) }
+        var applied: Boolean? = null
+        val saved = store.update(listOfNotNull(got.held?.text)) { before ->
+            val result = put(before, got, now)
+            applied = result !== before
+            result
+        }
+        if (applied == false || applied == null && store.setup.value.lists.none { it.sameDownload(l) }) return null
+        check(saved) { "Couldn't save this list on this phone." }
         return got.held != null && (!had || got.held.text.digest != l.digest)
     }
 

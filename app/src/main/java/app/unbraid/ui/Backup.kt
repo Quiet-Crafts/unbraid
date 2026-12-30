@@ -65,6 +65,7 @@ import app.unbraid.vpn.VpnState
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -438,12 +439,13 @@ class BackupFlow(private val ui: Ui) {
         }
     }
 
-    private fun commit(here: Setup, t: Setup, c: Backup.Contents) {
+    private suspend fun commit(here: Setup, t: Setup, c: Backup.Contents) = withContext(NonCancellable) {
+        // A restore that took effect still needs its UI and VPN follow-up if the screen has gone away.
         var taken = false
-        val saved = Unbraid.store.restore(here, t) { taken = it }
+        val saved = withContext(Dispatchers.IO) { Unbraid.store.restore(here, t) { taken = it } }
         if (!taken) {
             finish(false, "Couldn't restore: your settings are busy. Try again.")
-            return
+            return@withContext
         }
         ui.restored(here)
         // The switch by network decided and picked for the setup that is gone: the restored rules apply afresh.
@@ -578,9 +580,9 @@ private fun Confirm(ui: Ui, flow: BackupFlow) {
         }
         notes.filter { it.group == null }.ifEmpty { null }?.let { rest -> Text(rest.joinToString("\n") { it.text }, style = Type.caption, color = Ink.bad) }
     }
-    if (notes != null && flow.weak.isNotEmpty()) Switch(WEAK_TITLE, weakCaption(flow.weak), flow.acceptWeak) { flow.acceptWeak = it }
+    if (notes != null && flow.weak.isNotEmpty()) Switch(WEAK_TITLE, weakCaption(flow.weak), flow.acceptWeak, enabled = !flow.busy) { flow.acceptWeak = it }
     if (vpn.phase == VpnState.Phase.On) Text("unbraid is connected. It reconnects with the restored setup, and apps may be offline for a few seconds.", style = Type.caption, color = Ink.dim)
-    if (canKeep) Switch("Keep my current setup", "Saved as the profile ${flow.keptAs ?: BEFORE_RESTORE}, to switch back later. Your other profiles here are replaced.", flow.keep) { flow.keep = it }
+    if (canKeep) Switch("Keep my current setup", "Saved as the profile ${flow.keptAs ?: BEFORE_RESTORE}, to switch back later. Your other profiles here are replaced.", flow.keep, enabled = !flow.busy) { flow.keep = it }
     else if (flow.keepable == false && !here.nothingToReplace) Text(KEEP_TOO_MUCH, style = Type.caption, color = Ink.dim)
     Buttons(flow, "Restore", enabled = flow.ready(here)) { flow.apply() }
 }

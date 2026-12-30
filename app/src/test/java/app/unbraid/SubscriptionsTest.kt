@@ -216,9 +216,26 @@ class SubscriptionsTest {
         assertFalse(back.servers.first().panel!!.gone)
     }
 
+    @Test fun unreadableRowsPreventAmbiguousLabelMatchesButKeepExactMatches() {
+        val s = saved(link("a", "London"), link("b", "Paris"))
+        for (unreadable in listOf("unknown://unsupported#London", "unknown://unsupported")) {
+            val p = plan(s, unreadable, link("c", "London"), link("b", "Paris renamed"))
+            assertEquals("s1", p.changed.single().id)
+            assertEquals("London", p.added.single().panel!!.name)
+            assertEquals(s.servers.first(), Subscriptions.apply(s, p).servers.first())
+        }
+    }
+
+    @Test fun unsupportedRowsWithOtherLabelsStillAllowLabelMatches() {
+        val s = saved(link("a", "London"))
+        val p = plan(s, "unknown://unsupported#Paris", link("c", "London"))
+        assertEquals("s0", p.changed.single().id)
+        assertTrue(p.added.isEmpty())
+    }
+
     @Test fun partialListCannotWithdrawAndGarbageCannotReplace() {
         val s = saved(link("a"), link("b"))
-        val p = plan(s, "unknown://unsupported", link("c", "a"), link("d"))
+        val p = plan(s, "unknown://unsupported#Other", link("c", "a"), link("d"))
         assertTrue(p.partial)
         assertEquals(1, p.changed.size)
         assertEquals(1, p.added.size)

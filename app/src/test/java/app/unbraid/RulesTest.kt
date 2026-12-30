@@ -567,6 +567,19 @@ class RulesTest {
         assertEquals("what was said is what the phone got", RestoreTraffic.notes(old, r, files = { new.lists }), said)
     }
 
+    @Test fun aLateDownloadLeavesNewerListStateAlone() {
+        val original = described("far", text(listOf("example.org"))).copy(url = "https://example.invalid/list", via = "us")
+        val body = text(listOf("example.net"))
+        for (held in listOf(Held(body, ListTerms.of(body)!!), null)) {
+            val got = ListUpdate.Got(original, "old-response", held)
+            for (list in listOf(original.copy(digest = body.digest), original.copy(etag = "newer"),
+                original.copy(checked = 8), original.copy(url = "https://example.invalid/other"), original.copy(via = "nl"))) {
+                val setup = base.with(list to "us")
+                assertTrue(setup === ListUpdate.put(setup, got, 7))
+            }
+        }
+    }
+
     /** The list may have been renamed or deleted while it was asked for again. */
     @Test fun whatADownloadBringsGoesToItsList() {
         val t = text(listOf("example.net")); val far = described("far", text(listOf("example.org"))).copy(url = "https://lists.example/a.txt")
