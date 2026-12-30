@@ -1707,11 +1707,11 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                 // A pin refresh can leave the fired ticket current. Stopping or setting a new timer changes it.
                 if (connected && superseded && timer != 0L && timer == retryTicket &&
                     store.setup.value == applied && store.accounts.value == appliedAccounts) retryBlocked(retrying)
+                // A rename reloads nothing by itself, so what this was for is asked again.
+                if (connected && !superseded && store.setup.value != ask.setup && store.setup.value.sameRouting(ask.setup)) scope.launch { reload(move, keep, keepFrom, forInstall) }
                 // A new address may be asked for again. Looked at again here only if what runs is what is saved; otherwise
                 // whoever changed it reloads.
                 if (inboundAsked.forget() && !inboundReloadDue(ranRestores != store.restoreGeneration, store.setup.value to store.accounts.value, applied to appliedAccounts)) inboundGate.wake()
-                // A rename reloads nothing by itself, so what this was for is asked again.
-                if (connected && !superseded && store.setup.value != ask.setup && store.setup.value.sameRouting(ask.setup)) scope.launch { reload() }
                 return
             }
             // A provider list read meanwhile may rule out a server picked from an older one (Mullvad-owned only): picked again.
@@ -3360,7 +3360,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         // tunnel is said too, never the Wi-Fi it is paused on.
         val live = state.value.servers
         val routes = setup.activeRoutes.map { r ->
-            noticeRoute(setup, r, live, setup.apps.count { it.value == r.id } + sites.count { it.value == r.id } + setup.rules.count { it.on && it.to == r.id })
+            // [setup] can be the one the engine was given, from before a rename.
+            noticeRoute(setup, r.copy(customName = store.setup.value.route(r.id)?.customName), live, setup.apps.count { it.value == r.id } + sites.count { it.value == r.id } + setup.rules.count { it.on && it.to == r.id })
         }
         notice(runningNoticeText(setup, routes, homePaused = trusted != null), keepAlert)
     }
